@@ -12,8 +12,13 @@ describe('shiftInto (issue #863)', () => {
         expect(shiftInto(-20, 180, 800, false)).toBe(28);
     });
 
-    it('a box wider than the window starts at its leading edge', () => {
+    it('a box larger than the window starts at its leading edge', () => {
         expect(shiftInto(50, 550, 390, false)).toBe(-42);
         expect(shiftInto(-150, 350, 390, true)).toBe(32);
+    });
+
+    it('a list that ends under the window moves up (issue #1184)', () => {
+        expect(shiftInto(85, 509, 485, false)).toBe(-32);
+        expect(shiftInto(85, 459, 390, false)).toBe(-77);
     });
 });

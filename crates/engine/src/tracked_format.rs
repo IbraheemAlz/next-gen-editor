@@ -48,7 +48,8 @@ use crate::{
 /// vertical alignment as the baseline, an unset colour as the automatic one
 /// and unset colours behind the text as none.
 pub(crate) struct Look<'a> {
-    cascade: StyleCascade<'a>,
+    /// `None`: how it looks does not count ([`Self::as_written`]).
+    cascade: Option<StyleCascade<'a>>,
     base: SpanStyle,
 }
 
@@ -82,15 +83,27 @@ impl<'a> Look<'a> {
         style_id: Option<&str>,
     ) -> Self {
         Self {
-            cascade,
+            cascade: Some(cascade),
             base: cascade.run(run_defaults, style_id),
         }
     }
 
+    /// Issue #1298 — for a command that keeps how the text looks and moves
+    /// what makes it look so into a style: a record is of no change any more
+    /// only where the text SAYS what was recorded.
+    pub(crate) fn as_written() -> Self {
+        Self {
+            cascade: None,
+            base: SpanStyle::default(),
+        }
+    }
+
     pub(crate) fn of(&self, style: &SpanStyle) -> SpanStyle {
-        let mut s = self
-            .cascade
-            .text_style(&self.base, Some(&style.for_typing()));
+        let own = style.for_typing();
+        let Some(cascade) = self.cascade else {
+            return own;
+        };
+        let mut s = cascade.text_style(&self.base, Some(&own));
         for flag in [
             &mut s.bold,
             &mut s.bold_cs,

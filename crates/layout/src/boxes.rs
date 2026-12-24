@@ -1202,10 +1202,8 @@ impl LayoutBlock {
     /// What of the block's height must have room on a page (`LineBox::needs`
     /// of its last line).
     pub fn needs(&self) -> f32 {
-        match self {
-            LayoutBlock::Paragraph(p) => p.size.height - p.hangs(),
-            LayoutBlock::Table(t) => t.size.height,
-        }
+        let hangs = self.as_paragraph().map_or(0.0, ParagraphBox::hangs);
+        self.depth() - hangs
     }
 
     /// Issues #83 / #169 — overflow clipping for a container that does
@@ -1780,12 +1778,20 @@ pub struct PageDecor {
     /// the blocks' origins). [`PageBox::body_top`] and
     /// [`PageBox::body_bottom`] read it.
     pub exact_margins: engine::ExactMargins,
+    /// Issue #1327 — how far down the text went for its section's vertical
+    /// alignment, stamped by the paginator (the blocks stand there): what is
+    /// placed on the page moves with it.
+    pub text_down: f32,
     /// Issue #47 — the bars beside the page's changed lines.
     pub change_bars: crate::change_bars::ChangeBars,
     /// Issue #1006 — the page's number as a `PAGE` field shows it, stamped by
     /// the paginator for what is laid out behind it (text boxes). `None`
     /// where fields do not show their values (the field-code view).
     pub number: Option<String>,
+    /// Issue #983 — the blocks that are dropped letters and reach below their
+    /// own text: the lines behind it run beside them
+    /// ([`crate::dropped_letter`]).
+    pub letters: Vec<usize>,
 }
 
 impl PageDecor {

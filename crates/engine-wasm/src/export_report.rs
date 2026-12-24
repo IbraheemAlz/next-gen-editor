@@ -27,6 +27,7 @@ pub(crate) fn bridge_export_notes(warnings: &[PdfWarning]) -> Vec<ExportNote> {
                     count: 0,
                     formats: Vec::new(),
                     characters: Vec::new(),
+                    fonts: Vec::new(),
                 });
                 out.len() - 1
             }
@@ -132,6 +133,7 @@ mod tests {
             count,
             formats: Vec::new(),
             characters: Vec::new(),
+            fonts: Vec::new(),
         }
     }
 
@@ -168,9 +170,11 @@ mod tests {
                     count: 4,
                     formats: vec!["EMF".into(), "SVG".into()],
                     characters: vec![],
+                    fonts: vec![],
                 },
                 ExportNote {
                     characters: vec!["\u{2714}".into(), "\u{1F600}".into()],
+                    fonts: vec![],
                     ..note(ExportNoteKind::TextNotDrawable, 7)
                 },
             ]

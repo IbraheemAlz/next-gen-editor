@@ -6,7 +6,7 @@
  */
 
 /** One spelling per family, as the engine compares names. */
-const spelled = (family: string): string =>
+export const spelled = (family: string): string =>
     family
         .toLowerCase()
         .split(/[\s_'"-]+/)

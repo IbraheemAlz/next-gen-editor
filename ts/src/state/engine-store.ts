@@ -27,9 +27,8 @@ import type {
     TextAttrs,
 } from '../engine/types';
 import { topPos } from '../engine/types';
-import { bandOf, t, tEngine, tError, tn, type Band } from '@nge/core';
+import { bandOf, tEngine, tn, type Band } from '@nge/core';
 import { commandMeta } from '@nge/core/command-meta';
-import { isShownByItsControl } from '@nge/ui/error-owners';
 import { framingOf, type Framing } from '@nge/ui/picture-model';
 import {
     adjacentPicture,
@@ -335,6 +334,9 @@ export interface ImageRectCss {
     textBox: boolean;
     /** Issue #1304 — how a shape or text box is painted. */
     look: ShapeLook | undefined;
+    /** Issue #123 — of an object behind the text: the lines of text over it,
+     *  CSS px, document-absolute. A press on one is the text's. */
+    textOver: Rect[];
 }
 export interface ImageAddr {
     path: BlockPath;
@@ -400,7 +402,8 @@ export const sameImageAddr = (a: ImageAddr, b: ImageAddr): boolean =>
  *  the active story's drawings when a header / footer is edited, never a
  *  header / footer picture otherwise), if any. No side effect. The list is in
  *  the order of painting, what stands in a box behind the box, so the last hit
- *  is on top. Issue #167 — a text box is hit by its border; its inside is its
+ *  is on top. Issue #123 — the letters over an object behind the text are the
+ *  text's. Issue #167 — a text box is hit by its border; its inside is its
  *  text's, whatever lies under it. `only` narrows the candidates further. */
 export function imageAtPoint(
     cssX: number,
@@ -411,6 +414,7 @@ export function imageAtPoint(
     let hit: ImageRectCss | undefined;
     for (const im of imageRectsSig()) {
         if (!pictureHittable(im, active) || !only(im)) continue;
+        if (im.textOver.some((line) => onFrame(line, 0, cssX, cssY))) continue;
         if (im.textBox) {
             const part = boxPart(im.rect, cssX, cssY);
             if (part) hit = part === 'border' ? im : undefined;
@@ -753,6 +757,7 @@ export function createEngineStore(client: EngineClient) {
                 line: im.line ?? false,
                 textBox: im.text_box ?? false,
                 look: im.look,
+                textOver: (im.text_over ?? []).map((line) => toCssRect(line, dpr)),
             }));
             batch(() => {
                 setImageRectsSig(rects);
@@ -967,17 +972,10 @@ export function createEngineStore(client: EngineClient) {
                 setAnnouncement('');
                 queueMicrotask(() => setAnnouncement(tEngine(ev.message)));
             }
-        } else if (ev.type === 'ERROR' && !isShownByItsControl(ev)) {
-            /* Sprint 10 — errors interrupt; the engine doesn't emit an
-               explicit Assertive announcement for these (Event::Error
-               is the primary reply, not a broadcast), so we synthesise
-               one client-side. A control that shows the refusal itself (the
-               page box, a print) announces it in its own words. */
-            setAssertiveAnnouncement('');
-            queueMicrotask(() =>
-                setAssertiveAnnouncement(t('Error: {message}', { message: tError(ev.message) })),
-            );
         }
+        /* An `ERROR` is not repeated here: whoever shows a refusal (the
+           toast, the File menu's banner, the dialog that asked) is a live
+           region of its own, and in the user's words. */
     };
     /* What one event says is drawn in one go. */
     client.subscribe((ev) => batch(() => onEvent(ev)));

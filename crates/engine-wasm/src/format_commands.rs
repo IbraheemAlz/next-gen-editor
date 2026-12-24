@@ -13,7 +13,7 @@ use engine::{AlignTo, CopiedFormat, FontSizeStep, LetterCase, RangeTarget, Revie
 
 use super::*;
 
-type Span = (BridgeLogicalPos, BridgeLogicalPos);
+pub(crate) type Span = (BridgeLogicalPos, BridgeLogicalPos);
 
 pub(crate) fn no_selection(command: &str) -> Event {
     Event::error_kind(
@@ -49,7 +49,7 @@ impl Engine {
     /// What layout falls back to for text no level sizes or names a font
     /// for. During a recovery's replay there is no layout config: the
     /// shell's own, which is what it boots with.
-    fn default_text_look(&self) -> SpanStyle {
+    pub(crate) fn default_text_look(&self) -> SpanStyle {
         let (id, size) = match &self.layout_cfg {
             Some(cfg) => (cfg.font_id.as_str(), cfg.px_size),
             None => (SHELL_SEED_FONT_ID, SHELL_PX_SIZE),
@@ -380,7 +380,7 @@ impl Engine {
 }
 
 /// The paragraph `at` stands in, whole.
-fn whole_paragraph(doc: &DocumentTree, at: &BridgeLogicalPos) -> Vec<RangeTarget> {
+pub(crate) fn whole_paragraph(doc: &DocumentTree, at: &BridgeLogicalPos) -> Vec<RangeTarget> {
     let path = bridge_to_engine_path(at.path.clone());
     doc.paragraph_at_path(&path)
         .map(|p| p.text.len() as u32)
@@ -396,7 +396,7 @@ fn whole_paragraph(doc: &DocumentTree, at: &BridgeLogicalPos) -> Vec<RangeTarget
 
 /// The word a bare caret at `at` stands in or touches: a word a reader sees,
 /// the hidden text at its ends left out.
-fn word_at_caret(doc: &DocumentTree, at: &BridgeLogicalPos) -> Option<RangeTarget> {
+pub(crate) fn word_at_caret(doc: &DocumentTree, at: &BridgeLogicalPos) -> Option<RangeTarget> {
     let path = bridge_to_engine_path(at.path.clone());
     let para = doc.paragraph_at_path(&path)?;
     let seen = doc.hidden_text().visible_at(doc, &path, para);

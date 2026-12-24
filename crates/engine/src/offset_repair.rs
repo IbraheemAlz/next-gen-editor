@@ -290,9 +290,13 @@ struct Pending<'a> {
     block: &'a Block,
 }
 
-/// [`paragraph_offsets_hold`] over every paragraph reachable from `roots`
+/// `holds` over every paragraph reachable from `roots`
 /// (cells and text boxes at any depth, a worklist like [`repair_blocks`]).
-fn check_blocks<'a>(story: &str, roots: impl IntoIterator<Item = &'a Block>) -> Result<(), String> {
+fn check_blocks<'a>(
+    story: &str,
+    roots: impl IntoIterator<Item = &'a Block>,
+    holds: Rule,
+) -> Result<(), String> {
     let story: Rc<str> = Rc::from(story);
     let mut stack: Vec<Pending<'a>> = roots
         .into_iter()
@@ -311,7 +315,7 @@ fn check_blocks<'a>(story: &str, roots: impl IntoIterator<Item = &'a Block>) -> 
     {
         match block {
             Block::Paragraph(p) => {
-                if let Err(why) = paragraph_offsets_hold(p) {
+                if let Err(why) = holds(p) {
                     return Err(format!("issue #686: {story} paragraph {steps:?}: {why}"));
                 }
                 for io in &p.inline_objects {
@@ -381,7 +385,31 @@ fn check_comment_ranges(doc: &DocumentTree) -> Result<(), String> {
 /// footers, notes) and the comment anchors. `Err` names the first
 /// offender. Run by `Engine::check_invariants_for_fuzzing`.
 pub fn check_text_offsets(doc: &DocumentTree) -> Result<(), String> {
-    check_blocks("body", doc.blocks.iter())?;
+    check_stories(doc, paragraph_offsets_hold)?;
+    check_comment_ranges(doc)
+}
+
+/// Issue #619 — every U+FFFC in the text of `doc`, in any story, has an object
+/// of its own, and every object a U+FFFC: whoever reads the text takes one for
+/// the other. Not a part of [`check_text_offsets`]: what a restored snapshot
+/// brings may hold a mark without an object.
+pub fn check_object_marks(doc: &DocumentTree) -> Result<(), String> {
+    check_stories(doc, |p| {
+        objects_hold(&p.text, &p.inline_objects)?;
+        let marks = p.text.matches(crate::text_input::OBJECT_SENTINEL).count();
+        if marks == p.inline_objects.len() {
+            return Ok(());
+        }
+        let objects = p.inline_objects.len();
+        Err(format!("{marks} object marks for {objects} objects"))
+    })
+}
+
+/// What a check asks of each paragraph.
+type Rule = fn(&Paragraph) -> Result<(), String>;
+
+fn check_stories(doc: &DocumentTree, holds: Rule) -> Result<(), String> {
+    check_blocks("body", doc.blocks.iter(), holds)?;
     let mut parts: Vec<(&str, &String, &Vec<Block>)> = doc
         .headers
         .iter()
@@ -390,7 +418,7 @@ pub fn check_text_offsets(doc: &DocumentTree) -> Result<(), String> {
         .collect();
     crate::sort::by(&mut parts, |a, b| (a.0, a.1).cmp(&(b.0, b.1)));
     for (kind, id, blocks) in parts {
-        check_blocks(&format!("{kind} {id}"), blocks.iter())?;
+        check_blocks(&format!("{kind} {id}"), blocks.iter(), holds)?;
     }
     let mut notes: Vec<(&str, i32, &Vec<Block>)> = doc
         .footnote_stories
@@ -404,9 +432,9 @@ pub fn check_text_offsets(doc: &DocumentTree) -> Result<(), String> {
         .collect();
     crate::sort::by_key(&mut notes, |(kind, id, _)| (*kind, *id));
     for (kind, id, body) in notes {
-        check_blocks(&format!("{kind} {id}"), body.iter())?;
+        check_blocks(&format!("{kind} {id}"), body.iter(), holds)?;
     }
-    check_comment_ranges(doc)
+    Ok(())
 }
 
 impl DocumentTree {

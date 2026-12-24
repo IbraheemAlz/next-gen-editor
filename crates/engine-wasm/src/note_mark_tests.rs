@@ -299,7 +299,13 @@ fn a_pdf_has_the_marks_in_the_same_size() {
     caret_at(&mut e, &bpos_top(0, 3));
     insert(&mut e, NoteKind::Footnote, "the note");
     let conformance = PdfConformance::Plain;
-    let Event::PdfExported { bytes, .. } = ok(&mut e, Command::ExportPdf { conformance }) else {
+    let Event::PdfExported { bytes, .. } = ok(
+        &mut e,
+        Command::ExportPdf {
+            conformance,
+            page_background: None,
+        },
+    ) else {
         panic!("a PDF");
     };
     assert_eq!(sizes_in(&bytes), [65, 78, 100, 120]);

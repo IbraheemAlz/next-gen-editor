@@ -235,7 +235,13 @@ fn no_file_copy_or_export_has_a_mark() {
         run(&mut e, Command::SelectAll);
         let mut out = Vec::new();
         let conformance = PdfConformance::A1b;
-        match run(&mut e, Command::ExportPdf { conformance }) {
+        match run(
+            &mut e,
+            Command::ExportPdf {
+                conformance,
+                page_background: None,
+            },
+        ) {
             Event::PdfExported { bytes, .. } => out.push(bytes),
             other => panic!("{other:?}"),
         }

@@ -18,6 +18,7 @@
 //! declared lengths, and is bounded ([`MAX_SEGMENTS`], [`MAX_TAGS`]).
 
 use crate::image_framing::{FULL_TURN, ImageFraming};
+use std::borrow::Cow;
 
 /// Segments of a JPEG looked at for the EXIF data. It stands first or second;
 /// a colour profile in front of it can take up to 255.
@@ -142,14 +143,17 @@ fn turned_by_browsers(bytes: &[u8]) -> bool {
     mark(bytes).is_some_and(|m| m.value != 1)
 }
 
-/// A copy of the picture `bytes` for a browser, whose decoder then gives the
-/// pixels as they are stored: a photo's mark says "as stored" in it.
-pub fn stored_pixels(bytes: &[u8]) -> Vec<u8> {
+/// The picture `bytes` for a browser, whose decoder then gives the pixels as
+/// they are stored: a copy in which the mark says so, where a photo has another.
+pub fn stored_pixels(bytes: &[u8]) -> Cow<'_, [u8]> {
+    let Some(at) = mark(bytes).filter(|m| m.value != 1).map(|m| m.at) else {
+        return Cow::Borrowed(bytes);
+    };
     let mut copy = bytes.to_vec();
-    if let Some(low) = mark(bytes).and_then(|m| copy.get_mut(m.at)) {
+    if let Some(low) = copy.get_mut(at) {
         *low = 1;
     }
-    copy
+    Cow::Owned(copy)
 }
 
 /// What the style of an `<img>` with the picture `bytes` has to say, so that a

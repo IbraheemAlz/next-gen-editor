@@ -709,6 +709,7 @@ fn query_cases() -> Vec<Case> {
                 seq: None,
                 detach_package: None,
                 known_package_hash: None,
+                detach_parts: None,
             },
         ),
         case("images: rects", text_doc, vec![], Command::GetImageRects),

@@ -245,6 +245,8 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SET_AUTO_HYPHENATION: 'setAutoHyphenation',
     /* ---- The file's password (#445) ------------------------------------- */
     SET_DOCUMENT_PASSWORD: 'setDocumentPassword',
+    NEW_STYLE: 'newStyle',
+    UPDATE_STYLE: 'updateStyle',
 };
 
 /** What a facade member dispatches: live command types, `'host'` (a host
@@ -441,6 +443,8 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         pasteHtml: ['PASTE_HTML'],
         raw: 'raw',
         goToNote: ['GO_TO_NOTE'],
+        newStyle: ['NEW_STYLE'],
+        updateStyle: ['UPDATE_STYLE'],
         getParagraphProperties: ['GET_PARAGRAPH_PROPERTIES'],
         setParagraphProperties: ['SET_PARAGRAPH_PROPERTIES'],
         setAutoHyphenation: ['SET_AUTO_HYPHENATION'],

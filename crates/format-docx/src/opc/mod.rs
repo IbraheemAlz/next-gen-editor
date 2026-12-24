@@ -18,11 +18,15 @@ pub mod cfb_write;
 pub mod content_types;
 pub(crate) mod encrypt;
 pub mod limits;
+pub(crate) mod mend;
 pub mod offcrypto;
 pub mod part_names;
 pub mod relationships;
 pub(crate) mod row_edit;
 pub(crate) mod rows;
+pub(crate) mod salvage;
+#[cfg(test)]
+mod salvage_tests;
 pub(crate) mod signature;
 pub mod splice;
 pub(crate) mod well_formed;
@@ -32,15 +36,29 @@ use crate::error::DocxError;
 use std::io::{Cursor, Write};
 use zip::write::{SimpleFileOptions, ZipWriter};
 
+/// How the entry `name` is packed. A photo is packed already: to do it again
+/// takes time for every megabyte and saves next to nothing, so it is stored as
+/// it is.
+pub(crate) fn packing(name: &str) -> SimpleFileOptions {
+    let kind = name.rsplit('.').next().unwrap_or_default();
+    let packed = ["jpeg", "jpg", "png", "gif", "webp"]
+        .iter()
+        .any(|packed| kind.eq_ignore_ascii_case(packed));
+    SimpleFileOptions::default()
+        .compression_method(if packed {
+            zip::CompressionMethod::Stored
+        } else {
+            zip::CompressionMethod::Deflated
+        })
+        .unix_permissions(0o644)
+}
+
 /// `entries` as a package.
 pub(crate) fn zipped(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>, DocxError> {
     let mut buf = Vec::with_capacity(entries.iter().map(|(_, data)| data.len() / 2).sum());
     let mut zip = ZipWriter::new(Cursor::new(&mut buf));
-    let deflated = SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated)
-        .unix_permissions(0o644);
     for (name, data) in entries {
-        zip.start_file(name, deflated)?;
+        zip.start_file(name, packing(name))?;
         zip.write_all(data)?;
     }
     zip.finish()?;

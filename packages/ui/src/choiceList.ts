@@ -1,7 +1,7 @@
 /**
  * choiceList — what a `<select>` in the ribbon or the status bar needs so that
  * one types on in the document after choosing (issue #1155). Spread the answer
- * onto it; `choose` gets the new value.
+ * onto it; `choose` gets the new value, and whether a key only stepped to it.
  *
  * A list that was opened is done when it closes: by a choice, by the same one
  * again (no `change`; Chrome tells it with a click nobody made) or by Escape.
@@ -16,7 +16,7 @@ const opens = (e: KeyboardEvent): boolean =>
     e.key === ' ' || e.key === 'F4' || (e.key.startsWith('Arrow') && (e.altKey || onApple()));
 const ends = (e: KeyboardEvent): boolean => e.key === 'Enter' || e.key === 'Escape';
 
-export function choiceList(choose: (value: string) => void) {
+export function choiceList(choose: (value: string, stepping: boolean) => void) {
     let stepping = false;
     return {
         onPointerDown: () => {
@@ -31,7 +31,7 @@ export function choiceList(choose: (value: string) => void) {
             focusEditorInput();
         },
         onChange: (e: { currentTarget: HTMLSelectElement }) => {
-            choose(e.currentTarget.value);
+            choose(e.currentTarget.value, stepping);
             if (!stepping) focusEditorInput();
         },
         onClick: (e: MouseEvent) => {

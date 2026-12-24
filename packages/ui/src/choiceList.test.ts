@@ -32,7 +32,7 @@ describe('choiceList (#1155)', () => {
             else on.onKeyDown(key(open));
             expect(back, open).not.toHaveBeenCalled();
             change('b');
-            expect(choose).toHaveBeenLastCalledWith('b');
+            expect(choose).toHaveBeenLastCalledWith('b', false);
             expect(back, open).toHaveBeenCalledTimes(1);
         }
     });
@@ -45,6 +45,7 @@ describe('choiceList (#1155)', () => {
             on.onKeyUp(key(step));
         }
         expect(choose).toHaveBeenCalledTimes(3);
+        expect(choose, 'only a step').toHaveBeenLastCalledWith('End', true);
         expect(back).not.toHaveBeenCalled();
         const enter = key('Enter');
         on.onKeyDown(enter);
