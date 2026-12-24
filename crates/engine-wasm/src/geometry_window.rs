@@ -173,7 +173,7 @@ impl Engine {
     /// above it, or begin below it.
     pub(super) fn is_past_the_text(&self, y: f32, down: bool) -> Result<bool, Box<Event>> {
         let misses = |(top, bottom): (f32, f32)| if down { bottom <= y } else { top > y };
-        if let Some(lines) = self.story_lines()? {
+        if let Some(lines) = self.story_lines(false)? {
             let reach = |l: &LineGeom| (l.top(), l.bottom());
             return Ok(lines.iter().map(reach).all(misses));
         }
