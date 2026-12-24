@@ -16,7 +16,9 @@ import { createMenu } from './createMenu';
 import { createTableTools } from './createTableTools';
 import { Chevron, Icon, Tick, type IconName } from './icons';
 import { protectionGate } from './protectionGate';
-import { SortTableDialog } from './SortTableDialog';
+import { untrackedReason } from './reviewGate';
+import { SortDialog } from './SortDialog';
+import type { SortTarget } from './sortForm';
 import { TablePropertiesDialog } from './TablePropertiesDialog';
 import './TableLayoutButton.css';
 
@@ -30,7 +32,7 @@ export const TableLayoutButton: Component = () => {
     const tools = createTableTools(cmd, state);
     const menu = createMenu();
     const [properties, setProperties] = createSignal<TablePropertiesReport>();
-    const [sorting, setSorting] = createSignal<TablePropertiesReport>();
+    const [sorting, setSorting] = createSignal<SortTarget>();
 
     /* Issue #449 — the protection modes refuse every table edit. */
     const gate = protectionGate(
@@ -179,13 +181,15 @@ export const TableLayoutButton: Component = () => {
                                 ? 'A table with cells merged across rows cannot be sorted'
                                 : 'Sort the rows'
                         }
-                        onPick={() => void openWith(setSorting)}
+                        onPick={() =>
+                            void openWith((t) => setSorting(t && { of: 'rows', table: t }))
+                        }
                     />
                     <Item label="Table Properties…" onPick={() => void openWith(setProperties)} />
                 </ul>
             </Show>
             <TablePropertiesDialog table={properties()} onClose={() => setProperties(undefined)} />
-            <SortTableDialog table={sorting()} onClose={() => setSorting(undefined)} />
+            <SortDialog target={sorting()} onClose={() => setSorting(undefined)} />
         </div>
     );
 };
@@ -200,8 +204,7 @@ export const TableCellButtons: Component = () => {
         state,
         'insertRow',
         'insertColumn',
-        'deleteRow',
-        'deleteColumn',
+        'deleteTableSelection',
         'deleteTable',
         'mergeCells',
         'splitCell',
@@ -231,12 +234,18 @@ export const TableCellButtons: Component = () => {
             <span class="nge-btn__word">{p.word}</span>
         </button>
     );
-    const Delete: Component<{ label: string; onPick: () => Promise<void> }> = (p) => (
+    const Delete: Component<{
+        label: string;
+        closed?: string | undefined;
+        onPick: () => Promise<void>;
+    }> = (p) => (
         <li role="none">
             <button
                 class="nge-menu__item"
                 type="button"
                 role="menuitem"
+                disabled={p.closed !== undefined}
+                title={p.closed}
                 onClick={() => run(p.onPick)}
             >
                 {p.label}
@@ -285,7 +294,11 @@ export const TableCellButtons: Component = () => {
                 <Show when={menu.open()}>
                     <ul class="nge-menu" {...menu.list}>
                         <Delete label="Delete row" onPick={tools.deleteRow} />
-                        <Delete label="Delete column" onPick={tools.deleteColumn} />
+                        <Delete
+                            label="Delete column"
+                            closed={untrackedReason(state)}
+                            onPick={tools.deleteColumn}
+                        />
                         <Delete label="Delete table" onPick={tools.deleteTable} />
                     </ul>
                 </Show>

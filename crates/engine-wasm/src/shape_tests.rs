@@ -248,6 +248,7 @@ fn a_new_wrap_of_a_shape_is_saved() {
                 at: im.at,
                 wrap,
                 story: im.story.clone(),
+                place: None,
             },
         );
     }

@@ -11,8 +11,8 @@ use crate::common::{
 };
 use crate::review::{ChangeTarget, MarkupView};
 use crate::table::{
-    TableAlignment, TableAutoFit, TableAxis, TableCellsPatch, TableColumnsPatch, TableRowsPatch,
-    TableSortKey, TableStyleOptions, TableWidth,
+    CellMarginSides, ParagraphSortKey, TableAlignment, TableAutoFit, TableAxis, TableCellsPatch,
+    TableColumnsPatch, TableRowsPatch, TableSortKey, TableStyleOptions, TableWidth, TextSeparator,
 };
 
 /// A command issued to the engine. Serialized internally-tagged
@@ -358,12 +358,13 @@ pub enum Command {
         #[serde(default)]
         story: Vec<TextBoxHop>,
     },
-    /// Issue #82 — set the text-wrap mode of the FLOATING image anchored
-    /// at `(path, at)` (Word's "Wrap Text" menu): the body text is cut
-    /// around it per the mode on the next layout. Side rule, distances
-    /// and an existing wrap polygon are kept. Replies `Event::Error` when
-    /// the address holds no floating image (inline ↔ floating conversion
-    /// is not a wrap mode).
+    /// Issue #82 — how the text goes with the picture anchored at
+    /// `(path, at)` (Word's "Wrap Text" menu). Of a floating one the side
+    /// rule, the distances and an existing wrap polygon are kept. Issue #137
+    /// — from the line of text to floating the picture stays where it stands
+    /// on the page, its anchor at its place in the text; with
+    /// `ImageWrapMode::Inline` a floating one goes to its anchor. Refused
+    /// (`UnsupportedHere`) where `ImageRect::can_float` is `false`.
     SetImageWrap {
         path: BlockPath,
         at: u32,
@@ -372,6 +373,13 @@ pub enum Command {
         /// `ImageRect.story` of the picture); empty / absent ⇒ the body.
         #[serde(default)]
         story: Vec<TextBoxHop>,
+        /// Issue #137 — where a picture that leaves the line of text stood,
+        /// from its column's left edge and its paragraph's top. The engine
+        /// measures it; a crash-recovery journal carries it, since a replay
+        /// has no layout. Leave it out.
+        #[serde(default)]
+        #[tsify(optional)]
+        place: Option<PictureOffset>,
     },
 
     /* Selection */
@@ -614,7 +622,8 @@ pub enum Command {
     // ===================================================================
     /// Paste HTML at the caret, replacing any non-empty selection. The engine
     /// parses the markup into styled paragraphs (`engine::html`) and splices
-    /// them in — the rich counterpart of [`Command::PastePlain`].
+    /// them in, in the story being edited too (issue #1084) — the rich
+    /// counterpart of [`Command::PastePlain`].
     PasteHtml {
         html: String,
     },
@@ -1081,9 +1090,9 @@ pub enum Command {
     /// Issues #874 / #610 — Word's Page Setup > OK: everything the user
     /// changed there as ONE change of the document, one undo step. A part
     /// left out (or already so) stays as it is; when every part is, there
-    /// is no step. `paper`, `orientation`, `direction` and `margins` are
-    /// those of its sections, each as in the command that sets it
-    /// alone. Refused as a whole (`OutOfRange`) when the margins leave no
+    /// is no step. `paper`, `orientation`, `direction`, `margins` and
+    /// `vertical_alignment` are those of its sections, each as in the command
+    /// that sets it alone. Refused as a whole (`OutOfRange`) when the margins leave no
     /// text area on a page as it will lie.
     ///
     /// Issue #998 — which sections every page setup command changes: with
@@ -1117,6 +1126,11 @@ pub enum Command {
         #[serde(default)]
         #[tsify(optional)]
         mirror_margins: Option<bool>,
+        /// Issue #1080 — Word's Layout > "Vertical alignment"
+        /// (`<w:sectPr><w:vAlign>`). Additive.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        vertical_alignment: Option<PageVerticalAlignment>,
     },
     /// Sprint 5 (UI Edition) — toggle list membership on every
     /// paragraph the range spans. `Off` clears `list_item`;
@@ -1284,12 +1298,12 @@ pub enum Command {
     DeleteComment {
         id: u32,
     },
-    /// Sprint 11 (#13) — replace `<w:pPr><w:tabs>` on every paragraph
-    /// the range spans. Empty `stops` clears the paragraph's custom
-    /// tab grid (falls back to the default 0.5-inch grid). The Ruler
-    /// dispatches this ONCE on `pointerup` after a drag — never
-    /// continuously on `pointermove` — so one user action produces
-    /// exactly one undo entry.
+    /// Sprint 11 (#13) — the tab stops every paragraph the range spans is
+    /// to show, its style's among them (issue #1073): the engine stores
+    /// what the paragraph has to say itself. Empty `stops`: none (the
+    /// default 0.5-inch grid). The Ruler dispatches this ONCE on
+    /// `pointerup` after a drag — never continuously on `pointermove` —
+    /// so one user action produces exactly one undo entry.
     SetTabStops {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
@@ -1820,8 +1834,10 @@ pub enum Command {
     /// and move to next" is this and then [`Command::GoToChange`].
     ResolveSelectedChanges {
         accept: bool,
-        /// These instead, by `revision_id`: what the journal keeps of a
-        /// decision about the change `GoToChange` had gone to.
+        /// These records instead, by `revision_id`, wherever they are: a
+        /// card of the review pane, and what the journal keeps of a decision
+        /// about the change `GoToChange` had gone to. A typed error when none
+        /// of them is there any more.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         changes: Option<Vec<u32>>,
@@ -1917,6 +1933,39 @@ pub enum Command {
         /// The story `path` is rooted in (`ImageRect.story`).
         #[serde(default)]
         story: Vec<TextBoxHop>,
+    },
+    /// Issue #1064 — Word's "Delete Rows" / "Delete Columns": every row (grid
+    /// column) of the innermost table the selection touches goes, in one
+    /// undo step; the engine knows the selection, so nothing is passed. With
+    /// only the caret in a merged cell that is the first row (column) it
+    /// spans. A merged cell that runs on below the rows stays with its
+    /// content, and with no row left the table goes. The caret goes to the
+    /// row (column) that took their place. In review mode the rows are
+    /// recorded as deleted; columns cannot be recorded yet and are refused
+    /// (`ErrorKind::CannotTrackChange`). Outside a table: `NoSuchTarget`.
+    DeleteTableSelection {
+        axis: TableAxis,
+    },
+    /// Issue #921 — Word's Sort for text: the paragraphs the live selection
+    /// reaches change places, ordered as [`Command::SortTable`] orders rows,
+    /// by the whole paragraph or by a field of it. `header` keeps the first
+    /// one where it is. One undo step, none when they are in order. Refused
+    /// with `UnsupportedHere` when a table, a section break or a field over
+    /// several paragraphs is among them, and in review mode
+    /// (`CannotTrackChange`).
+    SortParagraphs {
+        keys: Vec<ParagraphSortKey>,
+        separator: TextSeparator,
+        header: bool,
+    },
+    /// Issues #920 / #921 — how many paragraphs the live selection reaches
+    /// and how many fields they have, for the dialogs that ask by which. A
+    /// pure read; replies [`crate::Event::TextFields`].
+    GetTextFields {
+        /// Count the fields between this character too.
+        #[serde(default)]
+        #[tsify(optional)]
+        other: Option<char>,
     },
 }
 
@@ -2149,12 +2198,17 @@ pub struct TablePropertiesPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub cells: Option<TableCellsPatch>,
+    /// `<w:tblCellMar>` — the margins of every cell without its own (issue
+    /// #919).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub cell_margins: Option<CellMarginSides>,
 }
 
 /// Wire shape for `engine::CellBorders` — per-edge strokes for one
 /// cell. Phase 5 PR 3b: cell-level only; the `inside_*` edges apply
 /// only at table level and have no wire path yet.
-#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct BridgeCellBorders {
     pub top: Option<BridgeBorderStroke>,
@@ -2166,7 +2220,7 @@ pub struct BridgeCellBorders {
 /// Wire shape for `engine::BorderStroke` — one edge. `size_eighth_pt`
 /// is `<w:sz>` (eighths of a point, OOXML unit). `color: None` →
 /// inherit from style.
-#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct BridgeBorderStroke {
     pub style: BridgeBorderStyle,
@@ -2309,6 +2363,20 @@ pub struct DropCapMeasure {
     pub half_points: u32,
     /// How far the letter is lowered (`-w:position`), half-points.
     pub lowered: i32,
+}
+
+/// Issue #1080 — where the text of a section's pages stands between the top
+/// and the bottom margin, in Word's words (`w:val="both"` is "Justified").
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum PageVerticalAlignment {
+    #[default]
+    Top,
+    Center,
+    /// A full page's paragraphs are spread from margin to margin; any other
+    /// page is `Top`.
+    Justified,
+    Bottom,
 }
 
 /// Issue #865 — `<w:lnNumType w:restart>`.
@@ -2530,7 +2598,7 @@ pub enum InsertSide {
 
 /// Wire shape for `engine::BorderStyle`. PR 3b ships the common
 /// subset; round-tripped exotic styles stay engine-side.
-#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default)]
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum BridgeBorderStyle {
     #[default]

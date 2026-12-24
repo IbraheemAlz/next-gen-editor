@@ -412,7 +412,9 @@ impl DocumentTree {
     /// fresh mark) and each middle paragraph's; the last pasted
     /// paragraph's mark gives way to the target's original one, which
     /// ends the tail (`Paragraph::concat`), so a one-paragraph paste
-    /// creates none. Rejecting the result removes the text and merges the
+    /// creates none. That original mark then has the last pasted
+    /// paragraph's look (issue #1085), which is a recorded change like a
+    /// command's. Rejecting the result removes the text and merges the
     /// paragraphs back; accepting keeps everything.
     pub fn tracked_insert_rich_blocks(
         &self,
@@ -464,6 +466,11 @@ impl DocumentTree {
         for i in created {
             let _ = mutate_paragraph_in_top(&mut blocks, &child(container, i), |p| {
                 p.mark_revisions = vec![mark_change(RevisionKind::Insert, author, date)];
+            });
+        }
+        if let Some(was) = target.as_ref().and_then(|(t, _)| self.paragraph_at_path(t)) {
+            let _ = mutate_paragraph_in_top(&mut blocks, &caret.path, |p| {
+                p.settle_replaced_props(was, ReviewStamp { author, date });
             });
         }
         out.blocks = blocks;
@@ -1032,7 +1039,7 @@ impl DocumentTree {
     /// removed), every mark but the cell's last swallowed, a nested
     /// table's rows marked deleted ([`Self::mark_rows_deleted`]) down to
     /// [`crate::MAX_TABLE_NESTING`] levels (issue #440).
-    fn tracked_delete_cell_content(
+    pub(crate) fn tracked_delete_cell_content(
         &mut self,
         table: &BlockPath,
         r: u32,
@@ -1142,9 +1149,7 @@ impl DocumentTree {
         out
     }
 
-    /// [`Self::delete_row`] with review mode on: row `row` is marked
-    /// deleted by `author` with its contents (a row they inserted is
-    /// removed outright). A row index past the table is a no-op.
+    /// [`Self::delete_row`] with review mode on.
     pub fn tracked_delete_row(
         &self,
         table_path: BlockPath,
@@ -1152,14 +1157,27 @@ impl DocumentTree {
         author: &str,
         date: &str,
     ) -> Self {
+        self.tracked_delete_rows(table_path, (row, row), author, date)
+    }
+
+    /// [`Self::delete_rows`] with review mode on: rows `from ..= to` are
+    /// marked deleted by `author` with their contents (a row they inserted
+    /// is removed outright). A first row past the table is a no-op.
+    pub fn tracked_delete_rows(
+        &self,
+        table_path: BlockPath,
+        (from, to): (u32, u32),
+        author: &str,
+        date: &str,
+    ) -> Self {
         if self
             .table_at_path(&table_path)
-            .is_none_or(|t| row as usize >= t.rows.len())
+            .is_none_or(|t| from as usize >= t.rows.len())
         {
             return self.clone();
         }
         let mut out = self.clone();
-        out.mark_rows_deleted(&table_path, row, row, author, date);
+        out.mark_rows_deleted(&table_path, from, to, author, date);
         /* Issue #741 — the reviewer's own inserted row goes outright: list
         items after it renumber at once. */
         out.with_list_markers_refreshed()
@@ -1300,7 +1318,7 @@ impl DocumentTree {
     }
 
     /// Record rows `rows` of the table at `table` as inserted by `author`.
-    fn stamp_rows_inserted(
+    pub(crate) fn stamp_rows_inserted(
         &mut self,
         table: &BlockPath,
         rows: std::ops::Range<usize>,
@@ -1363,23 +1381,29 @@ pub(crate) fn stamp_inserted(block: &Block, author: &str, date: &str) -> Block {
                 row.props.revisions = vec![mark_change(RevisionKind::Insert, author, date)];
             }
             for cell in t.rows.iter_mut().flat_map(|r| r.cells.iter_mut()) {
-                let n = cell.blocks.len();
-                for (i, b) in cell.blocks.iter_mut().enumerate() {
-                    let mut stamped = stamp_inserted(b, author, date);
-                    if let Block::Paragraph(p) = &mut stamped {
-                        p.mark_revisions = if i + 1 < n {
-                            vec![mark_change(RevisionKind::Insert, author, date)]
-                        } else {
-                            Vec::new()
-                        };
-                    }
-                    *b = stamped;
-                }
+                stamp_container_inserted(&mut cell.blocks, author, date);
             }
             t.dirty = true;
             t.source_xml = None;
             Block::Table(t)
         }
+    }
+}
+
+/// [`stamp_inserted`] for all that is in a cell or a note: the last mark ends
+/// the container, every other one was pasted too.
+pub(crate) fn stamp_container_inserted(blocks: &mut [Block], author: &str, date: &str) {
+    let n = blocks.len();
+    for (i, b) in blocks.iter_mut().enumerate() {
+        let mut stamped = stamp_inserted(b, author, date);
+        if let Block::Paragraph(p) = &mut stamped {
+            p.mark_revisions = if i + 1 < n {
+                vec![mark_change(RevisionKind::Insert, author, date)]
+            } else {
+                Vec::new()
+            };
+        }
+        *b = stamped;
     }
 }
 

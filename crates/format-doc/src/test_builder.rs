@@ -43,6 +43,7 @@
 //! byte 2048.
 
 pub mod art;
+pub mod changes;
 pub mod lists;
 pub mod stories;
 
@@ -205,6 +206,9 @@ pub struct DocSpec {
     pub comments: Vec<CommentSpec>,
     /// `GrpXstAtnOwners`.
     pub comment_authors: Vec<String>,
+    /// `SttbfRMark`, the authors of the tracked changes ([`changes`]); the
+    /// first one is nobody known.
+    pub reviewers: Vec<String>,
     /// The stories of `PlcftxbxTxt` and of `PlcfHdrtxbxTxt`.
     pub text_boxes: Vec<Vec<Para>>,
     pub header_text_boxes: Vec<Vec<Para>>,
@@ -242,6 +246,7 @@ impl DocSpec {
             headers: Vec::new(),
             comments: Vec::new(),
             comment_authors: Vec::new(),
+            reviewers: Vec::new(),
             text_boxes: Vec::new(),
             header_text_boxes: Vec::new(),
             bookmarks: Vec::new(),
@@ -482,7 +487,7 @@ pub fn font_table(fonts: &[String]) -> Vec<u8> {
 
 /// Property-modifier builders ([MS-DOC] 2.6): each returns one `Prl`.
 pub mod sprm {
-    fn prl(op: u16, operand: &[u8]) -> Vec<u8> {
+    pub(super) fn prl(op: u16, operand: &[u8]) -> Vec<u8> {
         let mut v = op.to_le_bytes().to_vec();
         v.extend_from_slice(operand);
         v
@@ -799,6 +804,10 @@ pub mod sprm {
     /// `sprmSBkc`: 0 continuous, 2 new page, 3 even, 4 odd.
     pub fn section_start(bkc: u8) -> Vec<u8> {
         prl(0x3009, &[bkc])
+    }
+    /// `sprmSVjc`: 0 top, 1 centre, 2 justified, 3 bottom.
+    pub fn vertical_alignment(vjc: u8) -> Vec<u8> {
+        prl(0x301A, &[vjc])
     }
     /// `sprmSFTitlePage`.
     pub fn title_page(on: bool) -> Vec<u8> {
@@ -1393,6 +1402,10 @@ pub fn streams(spec: &DocSpec) -> (Vec<u8>, Vec<u8>) {
         let (starts, ends) = stories::bookmark_places(&places.collect::<Vec<_>>(), total);
         put(22, starts);
         put(23, ends);
+    }
+    if !spec.reviewers.is_empty() {
+        let names = spec.reviewers.iter().map(|n| (n.as_str(), Vec::new()));
+        put(51, stories::sttb(&names.collect::<Vec<_>>(), 0));
     }
     put(31, spec.dop.clone());
     if !spec.lists.lists.is_empty() {

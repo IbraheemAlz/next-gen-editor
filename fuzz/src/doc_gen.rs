@@ -18,7 +18,8 @@ mod beside;
 
 use arbitrary::Unstructured;
 use format_doc::test_builder::{
-    DocSpec, Encoding, Para, PieceSpec, Tc, build, prc_data, run, sprm, streams, styled_sample,
+    DocSpec, Encoding, Para, PieceSpec, Tc, build, changes, prc_data, run, sprm, streams,
+    styled_sample,
 };
 
 /// The committed `corpus/doc_reader/` seeds: `(file name, .doc bytes)`.
@@ -149,6 +150,8 @@ pub fn doc_seeds() -> Vec<(&'static str, Vec<u8>)> {
         ("seed_tables.doc", build(&tables)),
         /* Issue #575 — a style sheet and a font table. */
         ("seed_styles.doc", build(&styled_sample())),
+        /* Issue #1081 — tracked changes of every kind. */
+        ("seed_reviewed.doc", build(&changes::reviewed_sample())),
     ]
 }
 

@@ -1573,6 +1573,11 @@ pub use settings::*;
 mod tab_details;
 pub use tab_details::*;
 
+/// Issue #1073 — tab stops in the styles.
+#[path = "test_fixtures_style_tabs.rs"]
+mod style_tabs;
+pub use style_tabs::*;
+
 /// Issue #872 — exact top and bottom margins under tall bands.
 #[path = "test_fixtures_page_margins.rs"]
 mod page_margins;

@@ -54,7 +54,7 @@ impl DocumentTree {
         let Some((t, SortedRows { range, order })) = sorted else {
             return Ok(None);
         };
-        if !shared_envelopes(&t.rows).is_empty() {
+        if !shared_envelopes(t.rows.iter()).is_empty() {
             return Err(SortRefusal::Untrackable);
         }
         let commented = self.rows_under_comments(table_path, t.rows.len());

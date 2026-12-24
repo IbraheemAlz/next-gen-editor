@@ -42,10 +42,10 @@ impl RendererBackend {
 /// content exceeds one page (the real-world Phase 6 multi-page bug). The
 /// remaining Vello work (default promotion + a GPU-runner golden CI lane)
 /// is tracked in GitHub Issues (issue #1). The wgpu
-/// device probe below **does** drive the return value: callers opt in per
-/// surface (the `?renderer=vello` harness and the SettingsMenu renderer
-/// switch route through here), and a worker without an acquirable WebGPU
-/// device falls back to Canvas2D.
+/// device probe below **does** drive the return value: only callers that
+/// want the GPU renderer ask (the `?renderer=vello` harness and the
+/// SettingsMenu renderer switch; an ordinary start never does, issue #233),
+/// and a worker without an acquirable WebGPU device falls back to Canvas2D.
 pub async fn detect_backend() -> RendererBackend {
     /* Confirm we are in a Worker scope — never touch `web_sys::window()`. */
     if js_sys::global()

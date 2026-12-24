@@ -37,6 +37,10 @@ pub(crate) trait Place {
     fn has_list(&mut self, num_id: &str) -> bool;
     /// Whether text goes along that nobody sees.
     fn takes_hidden(&self) -> bool;
+    /// Whether an object can only stand in the line there (issue #1084).
+    fn in_line(&self) -> bool {
+        false
+    }
     fn family(&self) -> NsFamily;
 }
 
@@ -216,7 +220,10 @@ impl<'p> Filter<'p> {
         let Some(prefix) = prefix_of(ns.as_ref()) else {
             return Some(false);
         };
-        let local = std::str::from_utf8(local.as_ref()).ok()?.to_owned();
+        let mut local = std::str::from_utf8(local.as_ref()).ok()?.to_owned();
+        if prefix == "wp" && local == "anchor" && self.place.in_line() {
+            local = "inline".into();
+        }
         let name = (prefix, local);
         let start = self.out.len();
         match self.fate(&name, reader, e)? {
@@ -393,6 +400,13 @@ impl<'p> Filter<'p> {
                 keep_if(id.is_some_and(|id| self.place.relationship(&id).is_some()))
             }
             ("c", "userShapes") => Fate::Leave,
+            /* Where it floats, and how the text goes round it. */
+            ("wp", "simplePos" | "positionH" | "positionV") | ("wp14", "sizeRelH" | "sizeRelV")
+                if self.place.in_line() =>
+            {
+                Fate::Leave
+            }
+            ("wp", _) if self.place.in_line() && local.starts_with("wrap") => Fate::Leave,
             _ => Fate::Keep,
         })
     }
@@ -537,6 +551,8 @@ impl<'p> Filter<'p> {
                 (Some("w14"), "paraId" | "textId") | (Some("wp14"), "anchorId" | "editId") => {}
                 (Some("w"), id) if id.starts_with("rsid") => {}
                 (Some("mc"), _) => {}
+                (None, _) if name.0 == "wp" && name.1 == "inline" && !local.starts_with("dist") => {
+                }
                 (None, "Requires") if name.0 == "mc" => {
                     let needs = self.required(reader, e)?;
                     for p in &needs {

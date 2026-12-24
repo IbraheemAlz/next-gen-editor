@@ -63,6 +63,7 @@ fn on(width_pt: f32, height_pt: f32) -> Command {
             width_pt,
             height_pt,
         }),
+        vertical_alignment: None,
     }
 }
 
