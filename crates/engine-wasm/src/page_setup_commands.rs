@@ -28,8 +28,8 @@ impl Engine {
     }
 
     fn selection_scope(&self) -> Option<SectionScope> {
-        let selection = self.selection.as_ref()?;
-        let (from, to) = ordered(selection.anchor.clone(), selection.caret.clone());
+        let selection = self.settled_selection()?;
+        let (from, to) = ordered(selection.anchor, selection.caret);
         Some(SectionScope::Range {
             from: to_engine_pos(from),
             to: to_engine_pos(to),

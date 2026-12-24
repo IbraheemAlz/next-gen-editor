@@ -74,7 +74,7 @@ fn assert_refused(e: &Engine, evt: &Event, before: [u64; 5], cmd: &Command, why:
 }
 
 fn field_command(at: BridgeLogicalPos, kind: FieldKind) -> Command {
-    Command::InsertField { at, kind }
+    Command::InsertField { at: Some(at), kind }
 }
 
 /// The 24 findings: a block that is not there, offset `u32::MAX`. Refused
@@ -193,9 +193,9 @@ fn a_note_at_a_huge_offset_lands_at_the_paragraph_end() {
             let mut e = engine_over("hello");
             let at = bpos_top(0, offset);
             let cmd = if endnote {
-                Command::InsertEndnote { at }
+                Command::InsertEndnote { at: Some(at) }
             } else {
-                Command::InsertFootnote { at }
+                Command::InsertFootnote { at: Some(at) }
             };
             let evt = e.apply_sync(cmd);
             assert!(
@@ -218,9 +218,9 @@ fn a_note_on_a_block_that_does_not_exist_is_refused_with_nothing_applied() {
             let mut e = engine_over("hello");
             let at = bpos_top(block, offset);
             let cmd = if endnote {
-                Command::InsertEndnote { at }
+                Command::InsertEndnote { at: Some(at) }
             } else {
-                Command::InsertFootnote { at }
+                Command::InsertFootnote { at: Some(at) }
             };
             let before = e.state_fingerprint_for_fuzzing();
             let evt = e.apply_sync(cmd.clone());
@@ -300,7 +300,7 @@ fn position_commands(from: BridgeLogicalPos, to: BridgeLogicalPos) -> Vec<Vec<Co
         }),
         one(Command::SplitParagraph { at: Some(at()) }),
         one(Command::InsertImage {
-            at: at(),
+            at: Some(at()),
             image: bridge::ImageBlob {
                 bytes: vec![0x89, b'P', b'N', b'G'],
                 mime: "image/png".into(),
@@ -326,11 +326,11 @@ fn position_commands(from: BridgeLogicalPos, to: BridgeLogicalPos) -> Vec<Vec<Co
             Command::EndComposition { commit: true },
         ],
         one(Command::SetParagraphAlign {
-            range: range(),
+            range: Some(range()),
             align: BridgeAlignment::Center,
         }),
         one(Command::SetParagraphDirection {
-            range: range(),
+            range: Some(range()),
             direction: BridgeDirection::Rtl,
         }),
         one(Command::SetColumns {
@@ -346,26 +346,26 @@ fn position_commands(from: BridgeLogicalPos, to: BridgeLogicalPos) -> Vec<Vec<Co
             kind: SectionBreakKind::NextPage,
         }),
         one(Command::InsertField {
-            at: at(),
+            at: Some(at()),
             kind: FieldKind::Page,
         }),
-        one(Command::InsertFootnote { at: at() }),
-        one(Command::InsertEndnote { at: at() }),
+        one(Command::InsertFootnote { at: Some(at()) }),
+        one(Command::InsertEndnote { at: Some(at()) }),
         one(Command::InsertTextBox {
-            at: at(),
+            at: Some(at()),
             width_emu: 1_000_000,
             height_emu: 500_000,
         }),
         one(Command::SetFieldInstruction {
-            at: at(),
+            at: Some(at()),
             instruction: "PAGE".into(),
         }),
         one(Command::InsertToc {
-            at: at(),
+            at: Some(at()),
             switches: TocSwitches::default(),
         }),
         one(Command::SetParagraphBorders {
-            range: range(),
+            range: Some(range()),
             borders: BridgeCellBorders::default(),
         }),
         one(Command::SetPageMargins {
@@ -401,11 +401,11 @@ fn position_commands(from: BridgeLogicalPos, to: BridgeLogicalPos) -> Vec<Vec<Co
             numbering: Some(bridge::LineNumberingPatch::default()),
         }),
         one(Command::SuppressLineNumbers {
-            range: range(),
+            range: Some(range()),
             suppress: true,
         }),
         one(Command::SetDropCap {
-            at: at(),
+            at: Some(at()),
             drop_cap: bridge::BridgeDropCap {
                 kind: bridge::DropCapKind::Dropped,
                 lines: 3,
@@ -414,34 +414,34 @@ fn position_commands(from: BridgeLogicalPos, to: BridgeLogicalPos) -> Vec<Vec<Co
             measured: None,
         }),
         one(Command::ToggleList {
-            range: range(),
+            range: Some(range()),
             kind: ListKind::Bullet,
         }),
         one(Command::ChangeListLevel {
-            range: range(),
+            range: Some(range()),
             delta: 1,
         }),
         one(Command::SetParagraphIndent {
-            range: range(),
+            range: Some(range()),
             start_pt: 18.0,
             end_pt: 0.0,
             first_line_pt: 0.0,
         }),
         one(Command::SetLineSpacing {
-            range: range(),
+            range: Some(range()),
             multiplier: 1.5,
         }),
         one(Command::SetParagraphShading {
-            range: range(),
+            range: Some(range()),
             color: None,
         }),
         one(Command::InsertComment {
-            range: range(),
+            range: Some(range()),
             text: "note".into(),
             author: "a".into(),
         }),
         one(Command::SetTabStops {
-            range: range(),
+            range: Some(range()),
             stops: Vec::<BridgeTabStop>::new(),
         }),
         one(Command::ApplyStyle {

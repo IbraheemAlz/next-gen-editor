@@ -298,7 +298,13 @@ fn a_paragraph_without_its_mark_is_one_with_the_next() {
         end: caret_at(&e),
     };
     let align = BridgeAlignment::Center;
-    apply(&mut e, Command::SetParagraphAlign { range, align });
+    apply(
+        &mut e,
+        Command::SetParagraphAlign {
+            range: Some(range),
+            align,
+        },
+    );
     for n in 0..2 {
         let p = e.undo.stored().nth_paragraph(n).expect("a paragraph");
         let center = Some(engine::Alignment::Center);

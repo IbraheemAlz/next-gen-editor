@@ -267,6 +267,9 @@ mod paragraph_merge_tests;
 /// snapped to whole rows of a table it enters, cleared or removed.
 mod range_delete;
 pub use range_delete::RowDelete;
+/// Issue #901 — which paragraphs of a selection a paragraph tool acts on.
+#[cfg(test)]
+mod paragraph_targets_tests;
 #[cfg(test)]
 mod plain_text_tests;
 #[cfg(test)]
@@ -364,6 +367,10 @@ mod tracked_paste_tests;
 mod tracked_table_tests;
 #[cfg(test)]
 mod tracked_tests;
+mod typing_format;
+#[cfg(test)]
+mod typing_format_tests;
+pub use typing_format::TypingFormat;
 /// Issue #757 — Backspace over every cell of a table deletes the table.
 #[cfg(test)]
 mod whole_table_delete_tests;
@@ -15903,11 +15910,36 @@ impl DocumentTree {
 
     /// The paths of [`Self::range_targets`] — what the paragraph-level
     /// range commands (alignment, indent, list, style, borders, …) act on.
+    /// Every paragraph the range reaches: a caller that acts on a SELECTION
+    /// first leaves out what it does not hold ([`Self::paragraph_targets`]).
     pub fn range_paragraph_paths(&self, a: &LogicalPos, b: &LogicalPos) -> Vec<BlockPath> {
         self.range_targets(a, b)
             .into_iter()
             .map(|t| t.path)
             .collect()
+    }
+
+    /// Issue #901 — the targets of a selection a PARAGRAPH tool (alignment,
+    /// indents, spacing, a list, a style …) acts on and reads: all of them
+    /// but a last paragraph the selection merely ends at the start of. A
+    /// paragraph's formatting belongs to its mark, and such a selection holds
+    /// neither that mark nor anything a reader sees of the paragraph:
+    /// Shift+Down over one line selects ONE paragraph. A bare caret's
+    /// paragraph stays, and so does the empty last cell of rows selected from
+    /// outside the table (issue #615 made the selection end there because it
+    /// holds the whole row).
+    pub fn paragraph_targets<'t>(&self, targets: &'t [RangeTarget]) -> &'t [RangeTarget] {
+        let [first, .., last] = targets else {
+            return targets;
+        };
+        let container = last.path.steps.split_last().map_or(&[][..], |(_, up)| up);
+        let ends_at_start = !last.mark
+            && first.path.steps.starts_with(container)
+            && self.paragraph_at_path(&last.path).is_some_and(|p| {
+                let shown = self.hidden_text().visible_at(self, &last.path, p);
+                shown.at_start(last.hi)
+            });
+        &targets[..targets.len() - usize::from(ends_at_start)]
     }
 
     /// Issue #783 — the ONE mutation behind every paragraph-level range

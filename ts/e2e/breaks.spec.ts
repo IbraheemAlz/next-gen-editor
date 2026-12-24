@@ -11,7 +11,6 @@ import { block, caretRectAt, client, inCell, openDocx, p, tbl } from './helpers/
 
 const INPUT = 'textarea[data-nge-hidden-input]';
 const PAGE = '\f';
-const COLUMN = '\u000e';
 
 async function saved(page: Page): Promise<string[]> {
     await settle(page);
@@ -23,6 +22,8 @@ async function saved(page: Page): Promise<string[]> {
     return xml.match(/<w:p[ >][\s\S]*?<\/w:p>/g) ?? [];
 }
 
+/** The document's plain text. A column break is a new line there, as a line
+ *  break is (issue #1038); {@link separator} tells which it is. */
 const lines = async (page: Page): Promise<string[]> => (await documentText(page)).split('\n');
 
 const pages = (page: Page) => page.locator('.editor-page[data-page-index]');
@@ -107,7 +108,7 @@ test('a column break goes on in the next column, from the key and from the menu'
     /* A column of (21 - 2 x 2.54 - 1.27) / 2 cm and the space behind it. */
     expect(second.x - start.x).toBeCloseTo((((11906 - 2880 - 720) / 2 + 720) / 1440) * 96, 0);
     await page.keyboard.type('X');
-    expect(await lines(page)).toEqual([`first ${COLUMN}Xsecond third`]);
+    expect(await lines(page)).toEqual(['first ', 'Xsecond third']);
     await expect(separator(page, 'Column break')).toHaveCount(1);
 
     await page.keyboard.press('Control+End');
@@ -116,7 +117,7 @@ test('a column break goes on in the next column, from the key and from the menu'
     await page.keyboard.press('Control+KeyZ');
     await fromMenu(page, /^Page Break/);
     expect((await caret(page)).page).toBe(1);
-    expect(await lines(page)).toEqual([`first ${COLUMN}Xsecond third`, PAGE, '']);
+    expect(await lines(page)).toEqual(['first ', 'Xsecond third', PAGE, '']);
 });
 
 /* The commands carry no position: pressed before the engine answered the click,
@@ -189,8 +190,9 @@ test('copied breaks are pasted as breaks', async ({ page }) => {
     await page.keyboard.press('Control+End');
     await page.keyboard.press('Enter');
     await page.keyboard.press('Control+KeyV');
-    const copied = [`one ${COLUMN}two`, PAGE, 'three'];
+    const copied = ['one ', 'two', PAGE, 'three'];
     await expect.poll(() => lines(page)).toEqual([...copied, ...copied]);
+    await expect(separator(page, 'Column break')).toHaveCount(2);
 });
 
 test('a click on the text behind a break finds it', async ({ page }) => {
@@ -203,5 +205,6 @@ test('a click on the text behind a break finds it', async ({ page }) => {
     const at = await client(page, behind.x + 2, behind.y + behind.h / 2);
     await page.mouse.click(at.x, at.y);
     await page.keyboard.type('X');
-    expect(await lines(page)).toEqual([`one ${COLUMN}Xtwo`]);
+    expect(await lines(page)).toEqual(['one ', 'Xtwo']);
+    await expect(separator(page, 'Column break')).toHaveCount(1);
 });

@@ -596,8 +596,8 @@ flag. The SDK packages (`@nge/core`, `@nge/ui`) install no globals.
   markers are stamped over the same deep walk (`visit_rendered_paragraphs` /
   `rendered_paragraphs_mut`, also the `.docx` reader's `resolve_markers_blocks`):
   a numId counts in document order through cells; a marker stamp is derived state
-  and never dirties a table. Stories: character formatting honours the rectangle,
-  paragraph commands in a story stay linear (`story_mutate`).
+  and never dirties a table. Stories resolve the same way
+  (`format_story_paragraphs`).
 - **Deleting / copying a range reaches every paragraph too (issue #561).** Every
   untracked selection delete (Delete / Backspace, typing / pasting / Enter / IME
   over a selection, `DeleteRange`, `ReplaceRange`, body and stories) goes through

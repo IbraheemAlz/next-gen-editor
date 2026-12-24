@@ -413,7 +413,7 @@ fn a_field_put_beside_hidden_text_shows() {
     apply(
         &mut e,
         Command::InsertField {
-            at,
+            at: Some(at),
             kind: bridge::FieldKind::Page,
         },
     );
@@ -442,7 +442,7 @@ fn a_text_box_put_beside_hidden_text_shows() {
     apply(
         &mut e,
         Command::InsertTextBox {
-            at,
+            at: Some(at),
             width_emu: emu,
             height_emu: emu,
         },
@@ -470,12 +470,9 @@ fn a_table_put_beside_hidden_text_has_lines_to_type_in() {
 /// A list item whose text `pieces` are, after another one.
 fn second_item(pieces: &[(&str, bool)]) -> Engine {
     let mut e = engine_of(vec![runs(&[("first", false)]), runs(pieces)]);
-    let range = BridgeLogicalRange {
-        start: bpos_top(0, 0),
-        end: bpos_top(1, 0),
-    };
-    let kind = bridge::ListKind::Number;
-    apply(&mut e, Command::ToggleList { range, kind });
+    apply(&mut e, Command::SelectAll);
+    let op = bridge::SelectionFormat::NumberedList;
+    apply(&mut e, Command::FormatSelection { op });
     e
 }
 

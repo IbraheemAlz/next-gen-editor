@@ -1098,7 +1098,7 @@ fn caption(picture: Option<BridgeLogicalPos>) -> Command {
 
 fn drop_cap(i: usize, at: usize) -> Command {
     Command::SetDropCap {
-        at: bpos_top(i as u32, at as u32),
+        at: Some(bpos_top(i as u32, at as u32)),
         drop_cap: bridge::BridgeDropCap {
             kind: bridge::DropCapKind::Dropped,
             lines: 3,
@@ -1111,7 +1111,7 @@ fn drop_cap(i: usize, at: usize) -> Command {
 
 fn picture(i: usize, at: usize) -> Command {
     Command::InsertImage {
-        at: bpos_top(i as u32, at as u32),
+        at: Some(bpos_top(i as u32, at as u32)),
         image: BridgeImageBlob {
             mime: "image/png".into(),
             bytes: vec![0x89, b'P', b'N', b'G'],
@@ -1146,7 +1146,7 @@ fn locked_content_refuses_everything_that_is_put_in() {
         (
             "contents",
             Command::InsertToc {
-                at: bpos_top(n as u32, 4),
+                at: Some(bpos_top(n as u32, 4)),
                 switches: Default::default(),
             },
         ),
@@ -1363,7 +1363,7 @@ fn a_new_table_of_contents_goes_where_the_caret_is() {
     ] {
         place(&mut e, i, at);
         let toc = Command::InsertToc {
-            at: bpos_top(i as u32, at as u32),
+            at: Some(bpos_top(i as u32, at as u32)),
             switches: Default::default(),
         };
         let evt = apply(&mut e, toc);

@@ -111,11 +111,12 @@ fn opened(body: &str) -> Engine {
     tests::test_engine_with_doc(format_docx::read_docx(&bytes).expect("read").document)
 }
 
-/// The paragraphs `from..=to`.
+/// The paragraphs `from..=to`: into the last one, a range that only ends at its
+/// start does not hold it (issue #901).
 fn whole(from: u32, to: u32) -> BridgeLogicalRange {
     BridgeLogicalRange {
         start: bpos_top(from, 0),
-        end: bpos_top(to, 0),
+        end: bpos_top(to, u32::from(from != to)),
     }
 }
 
@@ -172,7 +173,13 @@ fn the_new_pages_paragraph_is_formatted_alone() {
     page_break(&mut e);
     let range = whole(2, 2);
     let align = BridgeAlignment::Center;
-    run(&mut e, Command::SetParagraphAlign { range, align });
+    run(
+        &mut e,
+        Command::SetParagraphAlign {
+            range: Some(range),
+            align,
+        },
+    );
     let xml = saved_xml(&mut e);
     let paragraphs: Vec<_> = xml.split("</w:p>").collect();
     assert_eq!(paragraphs.len(), 4, "{xml}");
@@ -223,7 +230,13 @@ fn the_breaks_paragraph_has_the_spacing_only() {
     let mut e = engine(&["abcd", "e"]);
     let range = whole(0, 1);
     let kind = bridge::ListKind::Number;
-    run(&mut e, Command::ToggleList { range, kind });
+    run(
+        &mut e,
+        Command::ToggleList {
+            range: Some(range),
+            kind,
+        },
+    );
     caret_to(&mut e, 0, 2);
     page_break(&mut e);
     let got = paragraphs(&e);

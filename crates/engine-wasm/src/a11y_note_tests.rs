@@ -84,8 +84,8 @@ fn type_text(e: &mut Engine, text: &str) {
 fn add_note(e: &mut Engine, kind: engine::NoteKind, block: u32, offset: u32, text: &str) {
     let at = bpos_top(block, offset);
     let cmd = match kind {
-        engine::NoteKind::Footnote => Command::InsertFootnote { at },
-        engine::NoteKind::Endnote => Command::InsertEndnote { at },
+        engine::NoteKind::Footnote => Command::InsertFootnote { at: Some(at) },
+        engine::NoteKind::Endnote => Command::InsertEndnote { at: Some(at) },
     };
     apply(e, cmd);
     type_text(e, text);
@@ -186,7 +186,12 @@ fn a_footnote_edit_is_one_region_update() {
     let mut e = engine_with(doc_of(&["Alpha body text", "Second paragraph"]));
     add_note(&mut e, engine::NoteKind::Footnote, 0, 5, "note");
     /* A second footnote on the second paragraph; the caret stays in it. */
-    apply(&mut e, Command::InsertFootnote { at: bpos_top(1, 0) });
+    apply(
+        &mut e,
+        Command::InsertFootnote {
+            at: Some(bpos_top(1, 0)),
+        },
+    );
     let _ = e.build_a11y_delta();
     type_text(&mut e, "x");
     let patches = e.build_a11y_delta();
@@ -203,7 +208,12 @@ fn a_footnote_edit_is_one_region_update() {
 fn an_endnote_edit_is_one_region_update() {
     let mut e = engine_with(doc_of(&["Alpha body text"]));
     add_note(&mut e, engine::NoteKind::Endnote, 0, 5, "end");
-    apply(&mut e, Command::InsertEndnote { at: bpos_top(0, 0) });
+    apply(
+        &mut e,
+        Command::InsertEndnote {
+            at: Some(bpos_top(0, 0)),
+        },
+    );
     let len = e.build_a11y_nodes().len();
     let _ = e.build_a11y_delta();
     type_text(&mut e, "y");
@@ -269,7 +279,12 @@ fn entering_a_note_announces_it() {
     let mut e = engine_with(doc_of(&["Alpha body text"]));
     add_note(&mut e, engine::NoteKind::Footnote, 0, 5, "n");
     e.pending_announcements.clear();
-    apply(&mut e, Command::InsertFootnote { at: bpos_top(0, 0) });
+    apply(
+        &mut e,
+        Command::InsertFootnote {
+            at: Some(bpos_top(0, 0)),
+        },
+    );
     assert!(
         e.pending_announcements
             .iter()

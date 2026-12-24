@@ -123,7 +123,12 @@ fn a_binding_gutter_takes_its_room_from_every_width_of_the_page() {
     let mut doc = letter_doc(1);
     doc.body_section.geometry.gutter = 36.0;
     let mut e = engine_with(doc.clone());
-    apply(&mut e, Command::InsertFootnote { at: bpos_top(0, 3) });
+    apply(
+        &mut e,
+        Command::InsertFootnote {
+            at: Some(bpos_top(0, 3)),
+        },
+    );
     apply(&mut e, Command::ExitHeaderFooter);
     apply(
         &mut e,

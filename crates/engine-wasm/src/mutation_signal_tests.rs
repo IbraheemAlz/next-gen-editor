@@ -327,7 +327,7 @@ fn mutating_cases() -> Vec<Case> {
             text_doc,
             vec![],
             Command::SetParagraphAlign {
-                range: range(0, 0, 0),
+                range: Some(range(0, 0, 0)),
                 align: BridgeAlignment::Center,
             },
         ),
@@ -336,7 +336,7 @@ fn mutating_cases() -> Vec<Case> {
             text_doc,
             vec![],
             Command::SetParagraphDirection {
-                range: range(0, 0, 0),
+                range: Some(range(0, 0, 0)),
                 direction: Direction::Rtl,
             },
         ),
@@ -345,7 +345,7 @@ fn mutating_cases() -> Vec<Case> {
             text_doc,
             vec![],
             Command::SetParagraphIndent {
-                range: range(0, 0, 0),
+                range: Some(range(0, 0, 0)),
                 start_pt: 18.0,
                 end_pt: 0.0,
                 first_line_pt: 0.0,
@@ -356,7 +356,7 @@ fn mutating_cases() -> Vec<Case> {
             text_doc,
             vec![],
             Command::SetLineSpacing {
-                range: range(0, 0, 0),
+                range: Some(range(0, 0, 0)),
                 multiplier: 2.0,
             },
         ),
@@ -365,7 +365,7 @@ fn mutating_cases() -> Vec<Case> {
             text_doc,
             vec![],
             Command::SetParagraphSpacing {
-                range: range(0, 0, 0),
+                range: Some(range(0, 0, 0)),
                 before_pt: Some(12.0),
                 after_pt: None,
             },
@@ -375,7 +375,7 @@ fn mutating_cases() -> Vec<Case> {
             text_doc,
             vec![],
             Command::SetParagraphShading {
-                range: range(0, 0, 0),
+                range: Some(range(0, 0, 0)),
                 color: Some(red()),
             },
         ),
@@ -393,7 +393,7 @@ fn mutating_cases() -> Vec<Case> {
             text_doc,
             vec![],
             Command::ToggleList {
-                range: range(0, 0, 0),
+                range: Some(range(0, 0, 0)),
                 kind: ListKind::Bullet,
             },
         ),
@@ -401,11 +401,11 @@ fn mutating_cases() -> Vec<Case> {
             "list: level",
             text_doc,
             vec![Command::ToggleList {
-                range: range(0, 0, 0),
+                range: Some(range(0, 0, 0)),
                 kind: ListKind::Number,
             }],
             Command::ChangeListLevel {
-                range: range(0, 0, 0),
+                range: Some(range(0, 0, 0)),
                 delta: 1,
             },
         ),
@@ -452,7 +452,7 @@ fn mutating_cases() -> Vec<Case> {
             text_doc,
             vec![],
             Command::InsertField {
-                at: bpos_top(0, 0),
+                at: Some(bpos_top(0, 0)),
                 kind: FieldKind::Page,
             },
         ),
@@ -461,7 +461,7 @@ fn mutating_cases() -> Vec<Case> {
             text_doc,
             vec![],
             Command::InsertToc {
-                at: bpos_top(0, 0),
+                at: Some(bpos_top(0, 0)),
                 switches: TocSwitches::default(),
             },
         ),
@@ -469,20 +469,24 @@ fn mutating_cases() -> Vec<Case> {
             "note: footnote",
             text_doc,
             vec![],
-            Command::InsertFootnote { at: bpos_top(0, 5) },
+            Command::InsertFootnote {
+                at: Some(bpos_top(0, 5)),
+            },
         ),
         case(
             "note: endnote",
             text_doc,
             vec![],
-            Command::InsertEndnote { at: bpos_top(0, 5) },
+            Command::InsertEndnote {
+                at: Some(bpos_top(0, 5)),
+            },
         ),
         case(
             "story: text box",
             text_doc,
             vec![],
             Command::InsertTextBox {
-                at: bpos_top(0, 5),
+                at: Some(bpos_top(0, 5)),
                 width_emu: 914_400,
                 height_emu: 457_200,
             },
@@ -502,7 +506,7 @@ fn mutating_cases() -> Vec<Case> {
             text_doc,
             vec![],
             Command::InsertImage {
-                at: bpos_top(0, 5),
+                at: Some(bpos_top(0, 5)),
                 image: image(),
                 fit: ImageFit::Original,
             },
@@ -570,7 +574,7 @@ fn mutating_cases() -> Vec<Case> {
             text_doc,
             vec![],
             Command::InsertComment {
-                range: range(0, 0, 5),
+                range: Some(range(0, 0, 5)),
                 text: "note".into(),
                 author: "A".into(),
             },
@@ -954,7 +958,7 @@ fn a_missed_class_now_yields_a_fine_grained_a11y_update() {
     apply(
         &mut e,
         Command::InsertField {
-            at: bpos_top(0, 0),
+            at: Some(bpos_top(0, 0)),
             kind: FieldKind::Page,
         },
     );
@@ -1191,21 +1195,21 @@ fn formatting_families(r: BridgeLogicalRange) -> Vec<(&'static str, Command)> {
         (
             "paragraph: align",
             Command::SetParagraphAlign {
-                range: r.clone(),
+                range: Some(r.clone()),
                 align: BridgeAlignment::Center,
             },
         ),
         (
             "paragraph: direction",
             Command::SetParagraphDirection {
-                range: r.clone(),
+                range: Some(r.clone()),
                 direction: Direction::Rtl,
             },
         ),
         (
             "paragraph: indent",
             Command::SetParagraphIndent {
-                range: r.clone(),
+                range: Some(r.clone()),
                 start_pt: 18.0,
                 end_pt: 0.0,
                 first_line_pt: -9.0,
@@ -1214,7 +1218,7 @@ fn formatting_families(r: BridgeLogicalRange) -> Vec<(&'static str, Command)> {
         (
             "paragraph: tab stops",
             Command::SetTabStops {
-                range: r.clone(),
+                range: Some(r.clone()),
                 stops: vec![bridge::BridgeTabStop {
                     position_pt: 72.0,
                     kind: bridge::BridgeTabKind::Center,
@@ -1225,21 +1229,21 @@ fn formatting_families(r: BridgeLogicalRange) -> Vec<(&'static str, Command)> {
         (
             "paragraph: line spacing",
             Command::SetLineSpacing {
-                range: r.clone(),
+                range: Some(r.clone()),
                 multiplier: 2.0,
             },
         ),
         (
             "paragraph: shading",
             Command::SetParagraphShading {
-                range: r.clone(),
+                range: Some(r.clone()),
                 color: Some(red()),
             },
         ),
         (
             "paragraph: borders",
             Command::SetParagraphBorders {
-                range: r.clone(),
+                range: Some(r.clone()),
                 borders: single_border(),
             },
         ),
@@ -1438,7 +1442,7 @@ fn a_formatting_no_op_keeps_the_source_bytes() {
     apply(
         &mut e,
         Command::SetParagraphAlign {
-            range: range(0, 0, 3),
+            range: Some(range(0, 0, 3)),
             align: BridgeAlignment::Center,
         },
     );
@@ -1450,7 +1454,7 @@ fn a_formatting_no_op_keeps_the_source_bytes() {
     apply(
         &mut e,
         Command::SetParagraphAlign {
-            range: both_paragraphs(),
+            range: Some(both_paragraphs()),
             align: BridgeAlignment::Center,
         },
     );
@@ -1541,17 +1545,17 @@ fn page_setup_families() -> Vec<(&'static str, Command)> {
         (
             "section: a paragraph without line numbers",
             Command::SuppressLineNumbers {
-                range: BridgeLogicalRange {
+                range: Some(BridgeLogicalRange {
                     start: at(),
                     end: at(),
-                },
+                }),
                 suppress: true,
             },
         ),
         (
             "section: a drop cap",
             Command::SetDropCap {
-                at: at(),
+                at: Some(at()),
                 drop_cap: bridge::BridgeDropCap {
                     kind: bridge::DropCapKind::InMargin,
                     lines: 2,

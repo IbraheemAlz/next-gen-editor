@@ -969,7 +969,7 @@ fn a_click_into_a_text_box_while_composing_commits_in_the_body_first() {
     apply(
         &mut e,
         Command::InsertTextBox {
-            at: bpos_top(0, 5),
+            at: Some(bpos_top(0, 5)),
             width_emu: 1_371_600,
             height_emu: 685_800,
         },
@@ -1052,10 +1052,12 @@ fn inserting_a_note_or_a_text_box_while_composing_commits_first() {
         apply(&mut e, Command::BeginComposition { at: None });
         compose(&mut e, "日本");
         let cmd = if note {
-            Command::InsertFootnote { at: bpos_top(0, 5) }
+            Command::InsertFootnote {
+                at: Some(bpos_top(0, 5)),
+            }
         } else {
             Command::InsertTextBox {
-                at: bpos_top(0, 5),
+                at: Some(bpos_top(0, 5)),
                 width_emu: 1_371_600,
                 height_emu: 685_800,
             }

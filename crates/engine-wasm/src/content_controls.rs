@@ -612,20 +612,25 @@ impl Engine {
                 Some(at) => at.clone(),
                 None => selected()?.0,
             },
-            Command::InsertImage { at, .. } => match selected() {
-                Some((start, end)) if start == *at || end == *at => return Some((start, end)),
-                _ => at.clone(),
-            },
+            Command::InsertImage { at, .. } => {
+                let at = self.caret_place(at)?;
+                match selected() {
+                    Some((start, end)) if start == at || end == at => return Some((start, end)),
+                    _ => at,
+                }
+            }
             Command::InsertField { at, .. }
             | Command::SetFieldInstruction { at, .. }
             | Command::InsertFootnote { at }
             | Command::InsertEndnote { at }
             | Command::InsertTextBox { at, .. }
-            | Command::InsertToc { at, .. }
-            | Command::InsertCaption {
+            | Command::InsertToc { at, .. } => self.caret_place(at)?,
+            Command::InsertCaption {
                 picture: Some(at), ..
+            } => at.clone(),
+            Command::SetDropCap { at, .. } => {
+                at.clone().or_else(|| self.shown_paragraph_start())?
             }
-            | Command::SetDropCap { at, .. } => at.clone(),
             Command::InsertTable { .. }
             | Command::InsertTableAtCaret { .. }
             | Command::InsertCaption { .. }

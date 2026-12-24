@@ -137,14 +137,14 @@ fn list_off_on_a_style_item_stays_off_across_a_save() {
     ok(
         &mut e,
         Command::ToggleList {
-            range: range(3),
+            range: Some(range(3)),
             kind: bridge::ListKind::Off,
         },
     );
     ok(
         &mut e,
         Command::ChangeListLevel {
-            range: range(2),
+            range: Some(range(2)),
             delta: 1,
         },
     );
@@ -179,7 +179,7 @@ fn a_command_border_survives_a_restyle_and_a_save() {
     ok(
         &mut e,
         Command::SetParagraphBorders {
-            range: range(4),
+            range: Some(range(4)),
             borders: bottom_rule(),
         },
     );
@@ -195,7 +195,7 @@ fn a_command_border_survives_a_restyle_and_a_save() {
     ok(
         &mut e,
         Command::SetParagraphBorders {
-            range: range(5),
+            range: Some(range(5)),
             borders: BridgeCellBorders::default(),
         },
     );

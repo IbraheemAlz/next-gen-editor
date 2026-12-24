@@ -321,10 +321,10 @@ fn the_numbers_of_a_right_to_left_section_stand_on_the_right() {
 
 fn suppress(from: u32, to: u32, suppress: bool) -> Command {
     Command::SuppressLineNumbers {
-        range: BridgeLogicalRange {
+        range: Some(BridgeLogicalRange {
             start: bpos_top(from, 0),
             end: bpos_top(to, 1),
-        },
+        }),
         suppress,
     }
 }

@@ -19,6 +19,11 @@ use crate::table::{
 ///
 /// `tsify-next` renders `Option<T>` as `T | undefined`; TS callers must pass
 /// `undefined`, never `null`.
+///
+/// Issue #964 — an absent `at` / `range` is the engine's OWN caret or
+/// selection when the command's turn comes (engine-wasm `live_place`), and
+/// `ErrorKind::NoSelection` when there is none. A control sends none: its copy
+/// of the selection is one reply behind.
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[tsify(into_wasm_abi, from_wasm_abi)]
@@ -298,12 +303,14 @@ pub enum Command {
         right: ParagraphId,
     },
     /// Insert a picture at `at` (`fit`: its natural size, or shrunk to the
-    /// text column / page). Issue #613 — an `at` that is an end of the
-    /// live non-empty selection (the shell sends the caret: the toolbar's
-    /// Insert → Image, a pasted screenshot) REPLACES that selection, as a
-    /// paste does, in one undo step; any other `at` inserts beside it.
+    /// text column / page). Issue #613 — without an `at` (the toolbar's
+    /// Insert → Image, a pasted screenshot), or with one that is an end of
+    /// the live non-empty selection, it REPLACES that selection, as a paste
+    /// does, in one undo step; any other `at` inserts beside it.
     InsertImage {
-        at: LogicalPos,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        at: Option<LogicalPos>,
         image: ImageBlob,
         fit: ImageFit,
     },
@@ -573,7 +580,9 @@ pub enum Command {
     /// Set the paragraph alignment of every paragraph the `range` spans. A
     /// real edit — pushes undo and reflows — but the selection is preserved.
     SetParagraphAlign {
-        range: LogicalRange,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        range: Option<LogicalRange>,
         align: Alignment,
     },
 
@@ -585,7 +594,9 @@ pub enum Command {
     /// direction automatically swaps which visual edge those resolve
     /// to. A real edit (undo + reflow); selection preserved.
     SetParagraphDirection {
-        range: LogicalRange,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        range: Option<LogicalRange>,
         direction: Direction,
     },
 
@@ -721,7 +732,7 @@ pub enum Command {
     /// refused `OutOfRange` outside it. Issue #812 — columns the section
     /// already has push no undo step.
     SetColumns {
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         at: Option<LogicalPos>,
         count: u8,
@@ -752,7 +763,7 @@ pub enum Command {
     /// is selected. Rejected with `Event::Error` inside a table cell and in
     /// header/footer stories.
     InsertPageBreak {
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         at: Option<LogicalPos>,
     },
@@ -765,10 +776,11 @@ pub enum Command {
     /// `kind` (Word semantics: `<w:type>` describes how the section it
     /// opens starts relative to the previous one). Distinct from
     /// `InsertPageBreak`, which inserts a manual page break (FORM FEED)
-    /// inside the current section. Rejected with `Event::Error` when `at`
+    /// inside the current section. Without an `at` it goes in front of the
+    /// selected text (Word). Rejected with `Event::Error` when `at`
     /// sits inside a table cell (Word-parity there is deferred).
     InsertSectionBreak {
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         at: Option<LogicalPos>,
         kind: SectionBreakKind,
@@ -830,7 +842,9 @@ pub enum Command {
     /// engine splices placeholder text + the field overlay; layout
     /// resolves the live value per page.
     InsertField {
-        at: LogicalPos,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        at: Option<LogicalPos>,
         kind: FieldKind,
     },
     /// Issue #80 — author a footnote referenced at `at` (a body
@@ -842,12 +856,16 @@ pub enum Command {
     /// reports `area: Footnote`. `ExitHeaderFooter` returns to the body
     /// at the reference.
     InsertFootnote {
-        at: LogicalPos,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        at: Option<LogicalPos>,
     },
     /// Issue #80 — endnote twin of [`Command::InsertFootnote`]; the note
     /// collects at section / document end per `<w:endnotePr><w:pos>`.
     InsertEndnote {
-        at: LogicalPos,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        at: Option<LogicalPos>,
     },
     /// Issue #83 — insert a floating text box anchored at `at` (a body
     /// paragraph; rejected with `Event::Error` inside table cells and
@@ -860,7 +878,9 @@ pub enum Command {
     /// `ExitHeaderFooter`) returns to the body; a click inside any text
     /// box enters its story.
     InsertTextBox {
-        at: LogicalPos,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        at: Option<LogicalPos>,
         width_emu: i64,
         height_emu: i64,
     },
@@ -913,7 +933,9 @@ pub enum Command {
     /// selection is preserved. Rejected with `Event::Error` when `at`
     /// addresses no field or `instruction` is blank. Body or story.
     SetFieldInstruction {
-        at: LogicalPos,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        at: Option<LogicalPos>,
         instruction: String,
     },
     /// Issues #862 / #448 — give the content control (or the legacy form
@@ -939,7 +961,9 @@ pub enum Command {
     /// regenerates it. Rejected with `Event::Error` inside a table, a
     /// header/footer/note story, or an existing TOC.
     InsertToc {
-        at: LogicalPos,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        at: Option<LogicalPos>,
         #[serde(default)]
         switches: TocSwitches,
     },
@@ -948,14 +972,16 @@ pub enum Command {
     /// paragraph-border model that shipped in Sprint 5. Pass an
     /// all-edges-`None` `BridgeCellBorders` to clear the borders.
     SetParagraphBorders {
-        range: LogicalRange,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        range: Option<LogicalRange>,
         borders: BridgeCellBorders,
     },
     /// Sprint 4 (UI Edition) — set `<w:pgMar>` on the sections `at` says
     /// (issue #998, see [`Command::SetPageSetup`]). All four edges in points
     /// (1 pt = 1/72 inch).
     SetPageMargins {
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         at: Option<LogicalPos>,
         top_pt: f32,
@@ -969,7 +995,7 @@ pub enum Command {
     /// Word's rule): to landscape the left one comes out on top, the top one
     /// on the right, and back again. A page that lies that way already stays.
     SetPageOrientation {
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         at: Option<LogicalPos>,
         orientation: PageOrientation,
@@ -980,7 +1006,7 @@ pub enum Command {
     /// paragraph changes direction (that is
     /// [`Command::SetParagraphDirection`]).
     SetSectionDirection {
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         at: Option<LogicalPos>,
         direction: Direction,
@@ -996,7 +1022,7 @@ pub enum Command {
     /// (`ErrorKind::CannotTrackChange`) with review mode on: the engine
     /// writes no `<w:sectPrChange>` yet.
     SetPageBorders {
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         at: Option<LogicalPos>,
         borders: PageBordersPatch,
@@ -1009,7 +1035,7 @@ pub enum Command {
     /// stop (absent `numbering`). Refused with review mode on like
     /// [`Command::SetPageBorders`].
     SetLineNumbering {
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         at: Option<LogicalPos>,
         #[serde(default)]
@@ -1021,7 +1047,9 @@ pub enum Command {
     /// out of the line numbering, or count its lines again. Direct
     /// paragraph formatting, recorded in review mode like any other.
     SuppressLineNumbers {
-        range: LogicalRange,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        range: Option<LogicalRange>,
         suppress: bool,
     },
     /// Issue #865 — Word's Drop Cap (`<w:framePr w:dropCap>`): give the body
@@ -1033,7 +1061,9 @@ pub enum Command {
     /// be none (`Event::SelectionChanged.drop_cap` says so before) and with
     /// review mode on (`ErrorKind::CannotTrackChange`).
     SetDropCap {
-        at: LogicalPos,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        at: Option<LogicalPos>,
         drop_cap: BridgeDropCap,
         /// How large the letter came out, which only the loaded FONTS can
         /// tell. Absent from a live dispatch; the event log records it
@@ -1055,7 +1085,7 @@ pub enum Command {
     /// `at` the one containing it, else every one the live selection touches
     /// (a caret: its own), in one undo step.
     SetPageSetup {
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         at: Option<LogicalPos>,
         /// Word's "Apply to".
@@ -1094,7 +1124,9 @@ pub enum Command {
     /// #690 — a toggle that changes nothing (`Off` on plain text, a kind
     /// on that list's own level-0 items) takes no undo step.
     ToggleList {
-        range: LogicalRange,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        range: Option<LogicalRange>,
         kind: ListKind,
     },
     /// Issue #42 — demote (`delta: 1`) or promote (`delta: -1`) the
@@ -1104,7 +1136,9 @@ pub enum Command {
     /// — a change that moves no level takes no undo step. The Tab key
     /// reaches it through [`Command::TabKey`].
     ChangeListLevel {
-        range: LogicalRange,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        range: Option<LogicalRange>,
         delta: i8,
     },
     /// Issue #768 — move the WHOLE list the paragraph at `at` is in by
@@ -1118,7 +1152,9 @@ pub enum Command {
     /// first line would leave the text area. Answers the selection with no
     /// undo step when nothing moves (not a list item, at the edge).
     ShiftListIndent {
-        at: LogicalPos,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        at: Option<LogicalPos>,
         delta: i8,
     },
     /// Issue #744 — Word's "Restart at 1" / "Continue Numbering" on the
@@ -1129,7 +1165,9 @@ pub enum Command {
     /// restart on the item that already starts its list, a continue with
     /// no previous list of the same kind.
     SetListNumbering {
-        at: LogicalPos,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        at: Option<LogicalPos>,
         mode: ListNumbering,
     },
     /// Sprint 6 (UI Edition) — set `<w:pPr><w:ind>` on every
@@ -1138,7 +1176,9 @@ pub enum Command {
     /// populates `<w:firstLine>` (Word's mutually-exclusive
     /// semantics — engine handles the swap).
     SetParagraphIndent {
-        range: LogicalRange,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        range: Option<LogicalRange>,
         start_pt: f32,
         end_pt: f32,
         first_line_pt: f32,
@@ -1148,7 +1188,9 @@ pub enum Command {
     /// 2.0 = double). Multiplier `<= 0.0` clears the line-height
     /// override (paragraph inherits the renderer default).
     SetLineSpacing {
-        range: LogicalRange,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        range: Option<LogicalRange>,
         multiplier: f32,
     },
     /// Issue #815 — set the space above (`<w:spacing w:before>`) and / or
@@ -1157,14 +1199,18 @@ pub enum Command {
     /// holds the style's gap off). A command that changes nothing takes no
     /// undo step.
     SetParagraphSpacing {
-        range: LogicalRange,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        range: Option<LogicalRange>,
         before_pt: Option<f32>,
         after_pt: Option<f32>,
     },
     /// Sprint 6 (UI Edition) — set `<w:pPr><w:shd w:fill>` paragraph
     /// background colour. `None` clears the shading.
     SetParagraphShading {
-        range: LogicalRange,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        range: Option<LogicalRange>,
         color: Option<Color>,
     },
     /// Sprint 7 (UI Edition) — toggle the engine's tracked-changes
@@ -1222,7 +1268,9 @@ pub enum Command {
     /// Sprint 7 (UI Edition) — insert a new `<w:comment>` anchored
     /// to `range`. Engine assigns a fresh sequential `w:id`.
     InsertComment {
-        range: LogicalRange,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        range: Option<LogicalRange>,
         text: String,
         author: String,
     },
@@ -1237,7 +1285,9 @@ pub enum Command {
     /// continuously on `pointermove` — so one user action produces
     /// exactly one undo entry.
     SetTabStops {
-        range: LogicalRange,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        range: Option<LogicalRange>,
         stops: Vec<BridgeTabStop>,
     },
     /// Sprint 14 (#14) — UI calls this when the user enters their

@@ -37,7 +37,7 @@ fn comment(e: &mut Engine, a: (u32, u32), b: (u32, u32)) {
     apply(
         e,
         Command::InsertComment {
-            range: range(a, b),
+            range: Some(range(a, b)),
             text: "note".into(),
             author: "Ada".into(),
         },

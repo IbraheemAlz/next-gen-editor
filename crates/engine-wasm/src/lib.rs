@@ -24,7 +24,7 @@ use engine::words::{word_stop_backward, word_stop_forward};
 use engine::{
     Alignment as EngineAlignment, BlockPath as EngineBlockPath, DocumentTree,
     FontFamily as EngineFontFamily, LogicalPos as EnginePos, PathStep as EnginePathStep, RowDelete,
-    SeamSide, SpanStyle, UndoStack,
+    SeamSide, SpanStyle, TypingFormat, UndoStack,
 };
 use hidden_view::{CaretWalk, OBJECT_LEN};
 use kurbo::Rect;
@@ -75,6 +75,8 @@ mod grapheme_slots;
 mod hidden_view;
 /// Issues #846 / #149 / #850 - links, and the places they point to.
 mod links;
+/// Issue #964 — where a command that names no place acts.
+mod live_place;
 /// Issue #506 - which media blobs still need a decoded bitmap (content
 /// fingerprints, so a re-minted key is decoded again).
 mod media_registry;
@@ -392,7 +394,7 @@ struct EngineSnapshotV1 {
     selection: Option<SelectionState>,
     stashed_body_selection: Option<SelectionState>,
     active_story: StoryTarget,
-    pending_format: Option<SpanStyle>,
+    pending_format: Option<TypingFormat>,
     /// Issue #847 — the Format Painter's copied formatting. Absent while
     /// nothing was copied (and in older snapshots).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -531,13 +533,46 @@ struct UndoCarets {
     /// After it (or after the last command that amended it): what Redo
     /// restores.
     after: SelectionState,
-    /// The story both were expressed in.
+    /// The story `before` was expressed in, by its address then.
     story: StoryTarget,
+    /// Issue #1037 — `after`'s, where that is not the same: the step moved
+    /// the address (a Replace All in front of the open text box), or took the
+    /// caret into another story (a new footnote).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    story_after: Option<StoryTarget>,
+    /// Issue #1037 — the body selection waiting behind the story, before and
+    /// after the step, where the step changed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stash: Option<Box<StashMove>>,
     /// Issue #774 — the typing / deleting burst the step still collects
     /// (`undo_burst`): the next keystroke of the same kind at `after`
     /// amends this step instead of pushing one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     burst: Option<OpenBurst>,
+}
+
+/// See [`UndoCarets::stash`].
+#[derive(Clone, ::serde::Serialize, ::serde::Deserialize)]
+struct StashMove {
+    before: Option<SelectionState>,
+    after: Option<SelectionState>,
+}
+
+impl UndoCarets {
+    /// The story `after` is expressed in.
+    fn story_after(&self) -> &StoryTarget {
+        self.story_after.as_ref().unwrap_or(&self.story)
+    }
+}
+
+/// The session as a command found it: what [`Engine::record_undo_carets`]
+/// records for the undo step the command may push.
+struct BeforeStep {
+    step: Option<u64>,
+    revision: u64,
+    selection: Option<SelectionState>,
+    story: StoryTarget,
+    stash: Option<SelectionState>,
 }
 
 /// An in-progress IME composition (PHASE_4_HEADLESS_UI.md §6). Tracked
@@ -574,7 +609,7 @@ struct CompositionOrigin {
     /// The story it addresses (its paths are rooted there).
     story: StoryTarget,
     /// The sticky formatting armed at the caret (moving away drops it).
-    pending: Option<SpanStyle>,
+    pending: Option<TypingFormat>,
 }
 
 impl CompositionState {
@@ -1188,7 +1223,8 @@ enum StoryTarget {
     /// `InsertTextBox`; left by a click outside every box or
     /// `ExitHeaderFooter`. Body edits are gated while it is active, so
     /// only an Undo / Redo of one made before moves `(host, at)`, and that
-    /// re-addresses it ([`Engine::follow_text_box`], issue #787).
+    /// re-addresses it ([`Engine::follow_text_box`], issue #787), and a
+    /// Replace All (issues #845 / #1037).
     TextBox {
         host: EngineBlockPath,
         at: u32,
@@ -1445,7 +1481,7 @@ pub struct Engine {
     /// dispatches `ApplyFormatting` over a collapsed caret; the next
     /// interactive `InsertText` overlays it onto the typed text. It persists
     /// across keystrokes and is cleared only when the caret moves.
-    pending_format: Option<SpanStyle>,
+    pending_format: Option<TypingFormat>,
     /// Issue #847 — the formatting the Format Painter carries
     /// (`Command::CopyFormatting`), until the next copy or a new document.
     copied_format: Option<engine::CopiedFormat>,
@@ -4609,7 +4645,7 @@ fn composition_style(
         style
     };
     match &c.origin.pending {
-        Some(armed) => shown.merged_with(armed.clone()),
+        Some(armed) => armed.over(shown, base, &sctx.hidden),
         None => shown,
     }
 }
@@ -9808,29 +9844,6 @@ fn sample_paragraph_segments(
     }
 }
 
-/// Paths to every paragraph STRICTLY BETWEEN `start_path` and `end_path`
-/// in the doc-flat walk — i.e., the middle paragraphs of a
-/// cross-paragraph selection, excluding the endpoints themselves.
-/// Returns an empty vec when no such paragraphs exist (adjacent or
-/// same-paragraph selection).
-fn doc_paragraph_paths_between(
-    doc: &DocumentTree,
-    start_path: &EngineBlockPath,
-    end_path: &EngineBlockPath,
-) -> Vec<EngineBlockPath> {
-    let all = doc_paragraph_paths(doc);
-    let Some(si) = all.iter().position(|p| p == start_path) else {
-        return Vec::new();
-    };
-    let Some(ei) = all.iter().position(|p| p == end_path) else {
-        return Vec::new();
-    };
-    if si + 1 >= ei {
-        return Vec::new();
-    }
-    all[si + 1..ei].to_vec()
-}
-
 /// Issue #551 — the innermost table cell `path` lies in, as the cell's
 /// own path (the enclosing table's path + its `Cell` step). `None`
 /// outside every table. The innermost table handles cell selection, as
@@ -10336,13 +10349,11 @@ fn paragraph_is_empty(doc: &DocumentTree, at: &BridgeLogicalPos) -> bool {
 /// `Paragraph::split_at` does from the new paragraph's mark, and the rest
 /// of the armed formatting keeps riding into the new paragraph (as before
 /// #777). `None` when nothing else stays armed.
-fn pending_after_enter(pending: Option<SpanStyle>) -> Option<SpanStyle> {
-    pending
-        .map(|p| SpanStyle {
-            vert_align: None,
-            ..p
-        })
-        .filter(|p| *p != SpanStyle::default())
+fn pending_after_enter(mut pending: Option<TypingFormat>) -> Option<TypingFormat> {
+    if let Some(p) = &mut pending {
+        p.patch.vert_align = None;
+    }
+    pending.filter(|p| *p != TypingFormat::default())
 }
 
 /// Issue #276 — apply [`replaced_text_style`]'s result to the `len` bytes
@@ -11499,7 +11510,7 @@ impl Engine {
                     &bridge_to_engine_path(start.path.clone()),
                     &bridge_to_engine_path(end.path.clone()),
                 ));
-        let ilvl = self.list_ilvl_for_caret(&sel.caret.path);
+        let ilvl = self.list_ilvl_for_caret(&self.shown_paragraph(sel));
         let start_in_list = self.list_ilvl_for_caret(&start.path).is_some();
         /* Word: only a Tab at an item's START (or over whole items)
         changes the level; inside its text it is a tab character. */
@@ -11527,12 +11538,12 @@ impl Engine {
                     });
                 return if first {
                     Command::ShiftListIndent {
-                        at: start,
+                        at: Some(start),
                         delta: 1,
                     }
                 } else {
                     Command::ChangeListLevel {
-                        range: level_range,
+                        range: Some(level_range),
                         delta: 1,
                     }
                 };
@@ -11541,7 +11552,7 @@ impl Engine {
             table takes the key. */
             if !(in_cell && collapsed && ilvl == Some(0)) {
                 return Command::ChangeListLevel {
-                    range: level_range,
+                    range: Some(level_range),
                     delta: -1,
                 };
             }
@@ -11552,7 +11563,7 @@ impl Engine {
         if shift {
             return if ilvl.is_some() {
                 Command::ChangeListLevel {
-                    range: level_range,
+                    range: Some(level_range),
                     delta: -1,
                 }
             } else {
@@ -11591,8 +11602,7 @@ impl Engine {
         /* Epic #555 row 35 — the caret before the command, for the undo
         step it may push. */
         let step_before = self.undo.current_step();
-        let selection_before = self.step_selection_before(&cmd);
-        let story_before = self.active_story.clone();
+        let was = self.before_step(&cmd);
         /* Issue #774 — a keystroke that continues the burst the current
         step collects amends that step instead of pushing one. */
         let meta = cmd.meta();
@@ -11621,7 +11631,7 @@ impl Engine {
                 bridge::CommandKind::Undo | bridge::CommandKind::Redo
             )
         {
-            self.record_undo_carets(step_before, selection_before, story_before, revision_before);
+            self.record_undo_carets(was);
         }
         self.settle_burst(
             burst,
@@ -11659,55 +11669,61 @@ impl Engine {
         evt
     }
 
-    /// Epic #555 row 35 — the selection before `cmd`, for the undo step it
+    /// Epic #555 row 35 — the session before `cmd`, for the undo step it
     /// may push. Issue #663 — an IME commit's step starts where the
     /// composition started (memo §10), even when the selection moved while
     /// composing.
-    fn step_selection_before(&self, cmd: &Command) -> Option<SelectionState> {
-        match (cmd, &self.composition) {
+    fn before_step(&self, cmd: &Command) -> BeforeStep {
+        let selection = match (cmd, &self.composition) {
             (Command::EndComposition { commit: true }, Some(c)) => self
                 .composition_commit_selection(c)
                 .or_else(|| self.selection.clone()),
             _ => self.selection.clone(),
+        };
+        BeforeStep {
+            step: self.undo.current_step(),
+            revision: self.undo.revision(),
+            selection,
+            story: self.active_story.clone(),
+            stash: self.stashed_body_selection.clone(),
         }
     }
 
     /// Epic #555 row 35 (cursor memo §10) — after a command: when it
     /// pushed a new undo step, remember the selection before it (what
-    /// Undo restores) and after it (what Redo restores); when it amended
-    /// the current step in place (`replace_current`), refresh the step's
-    /// `after`. A step pushed in another story than the one the command
-    /// started in, or by a command that had no selection, records nothing
-    /// (Undo then clamps the live selection, the pre-#555 behaviour).
-    fn record_undo_carets(
-        &mut self,
-        step_before: Option<u64>,
-        selection_before: Option<SelectionState>,
-        story_before: StoryTarget,
-        revision_before: u64,
-    ) {
+    /// Undo restores) and after it (what Redo restores), each with the story
+    /// it is in and the body selection behind that; when it amended the
+    /// current step in place (`replace_current`), refresh the step's `after`.
+    /// A command that had no selection records nothing (Undo then clamps the
+    /// live selection, the pre-#555 behaviour), and a step that has its entry
+    /// keeps it: a composition committed on the way out of its story
+    /// ([`Self::flush_composition_for_story_switch`]).
+    fn record_undo_carets(&mut self, was: BeforeStep) {
         let Some(step) = self.undo.current_step() else {
             return;
         };
-        if Some(step) != step_before {
-            if let (Some(before), Some(after)) = (selection_before, self.selection.clone())
-                && story_before == self.active_story
-            {
-                self.undo_carets.insert(
-                    step,
-                    UndoCarets {
-                        before,
-                        after,
-                        story: story_before,
-                        burst: None,
-                    },
-                );
+        if Some(step) != was.step {
+            if let (Some(before), Some(after)) = (was.selection, self.selection.clone()) {
+                let (story, stash) = (&self.active_story, &self.stashed_body_selection);
+                self.undo_carets.entry(step).or_insert_with(|| UndoCarets {
+                    before,
+                    after,
+                    story_after: (*story != was.story).then(|| story.clone()),
+                    stash: (*stash != was.stash).then(|| {
+                        Box::new(StashMove {
+                            before: was.stash,
+                            after: stash.clone(),
+                        })
+                    }),
+                    story: was.story,
+                    burst: None,
+                });
             }
             let undo = &self.undo;
             self.undo_carets.retain(|id, _| undo.has_step(*id));
-        } else if self.undo.revision() != revision_before
+        } else if self.undo.revision() != was.revision
             && let Some(entry) = self.undo_carets.get_mut(&step)
-            && entry.story == self.active_story
+            && *entry.story_after() == self.active_story
             && let Some(after) = self.selection.clone()
         {
             entry.after = after;
@@ -11715,21 +11731,43 @@ impl Engine {
     }
 
     /// Epic #555 row 35 — put back the selection an undo step recorded
-    /// (`before` for Undo, `after` for Redo) when the step was taken in
-    /// the story that is active now; `false` when there is none to put
-    /// back (the caller's clamp keeps the live selection).
+    /// (`before` for Undo, `after` for Redo) when the edited story is the one
+    /// the step left (for Redo: started in); otherwise the caller's clamp
+    /// keeps the live selection. Issue #1037 — the story and the body
+    /// selection waiting behind it go back too, by the address they had in
+    /// the very tree the step goes to: `true` when they did, and there is
+    /// nothing left to map ([`Self::story_validity_guard`]).
     fn restore_undo_caret(&mut self, step: Option<u64>, redo: bool) -> bool {
         let Some(entry) = step.and_then(|id| self.undo_carets.get(&id)) else {
             return false;
         };
-        if entry.story != self.active_story {
+        let (from, to, sel) = if redo {
+            (&entry.story, entry.story_after(), &entry.after)
+        } else {
+            (entry.story_after(), &entry.story, &entry.before)
+        };
+        if *from != self.active_story {
             return false;
         }
-        let sel = if redo { &entry.after } else { &entry.before };
+        if let Some(stash) = entry.stash.as_deref() {
+            let (from, to) = if redo {
+                (&stash.before, &stash.after)
+            } else {
+                (&stash.after, &stash.before)
+            };
+            /* Another one was left there since: it stays, clamped. */
+            if *from == self.stashed_body_selection {
+                self.stashed_body_selection = to.clone();
+            }
+        }
         self.selection = Some(SelectionState {
             ideal_x: None,
             ..sel.clone()
         });
+        self.active_story = to.clone();
+        if !self.story_active() {
+            self.stashed_body_selection = None;
+        }
         self.pending_format = None;
         self.caret_affinity = CaretAffinity::default();
         true
@@ -12049,7 +12087,9 @@ impl Engine {
             // Sprint 3 (UI Edition) — wired now (was a Phase 3 stub
             // through Sprint 1, which silently broke the InsertImageButton
             // I shipped over it).
-            Command::InsertImage { at, image, fit } => self.do_insert_image(at, image, fit),
+            Command::InsertImage { at, image, fit } => {
+                self.at_caret(at, |e, at| e.do_insert_image(at, image, fit))
+            }
             Command::ResizeImage {
                 path,
                 at,
@@ -12197,12 +12237,12 @@ impl Engine {
 
             // Backlog sprint 1 — paragraph alignment (Backlog #9).
             Command::SetParagraphAlign { range, align } => {
-                self.do_set_paragraph_align(range, align)
+                self.over_selection(range, |e, r| e.do_set_paragraph_align(r, align))
             }
             // Phase 9c — paragraph base direction (`<w:bidi>`), distinct
             // from alignment (UX_BEHAVIOR_SPEC §III, ISO/IEC 29500).
             Command::SetParagraphDirection { range, direction } => {
-                self.do_set_paragraph_direction(range, direction)
+                self.over_selection(range, |e, r| e.do_set_paragraph_direction(r, direction))
             }
 
             // Phase 5 PR 3 — table mutation commands. `BlockPath` flows
@@ -12318,15 +12358,23 @@ impl Engine {
             Command::ResolveSelectedChanges { accept, changes } => {
                 self.do_resolve_selected_changes(accept, changes)
             }
-            Command::InsertField { at, kind } => self.do_insert_field(at, kind),
-            Command::InsertToc { at, switches } => self.do_insert_toc(at, switches),
-            Command::InsertFootnote { at } => self.do_insert_note(at, engine::NoteKind::Footnote),
-            Command::InsertEndnote { at } => self.do_insert_note(at, engine::NoteKind::Endnote),
+            Command::InsertField { at, kind } => {
+                self.at_caret(at, |e, at| e.do_insert_field(at, kind))
+            }
+            Command::InsertToc { at, switches } => {
+                self.at_caret(at, |e, at| e.do_insert_toc(at, switches))
+            }
+            Command::InsertFootnote { at } => {
+                self.at_caret(at, |e, at| e.do_insert_note(at, engine::NoteKind::Footnote))
+            }
+            Command::InsertEndnote { at } => {
+                self.at_caret(at, |e, at| e.do_insert_note(at, engine::NoteKind::Endnote))
+            }
             Command::InsertTextBox {
                 at,
                 width_emu,
                 height_emu,
-            } => self.do_insert_text_box(at, width_emu, height_emu),
+            } => self.at_caret(at, |e, at| e.do_insert_text_box(at, width_emu, height_emu)),
             Command::SetRenderDate {
                 year,
                 month,
@@ -12338,10 +12386,10 @@ impl Engine {
             Command::UpdateFields => self.do_update_fields(),
             Command::SetFieldCodeView { enabled } => self.do_set_field_code_view(enabled),
             Command::SetFieldInstruction { at, instruction } => {
-                self.do_set_field_instruction(at, instruction)
+                self.at_caret(at, |e, at| e.do_set_field_instruction(at, instruction))
             }
             Command::SetParagraphBorders { range, borders } => {
-                self.do_set_paragraph_borders(range, borders)
+                self.over_selection(range, |e, r| e.do_set_paragraph_borders(r, borders))
             }
 
             // Sprint 4 (UI Edition) — page setup commands.
@@ -12417,39 +12465,47 @@ impl Engine {
                 self.do_set_line_numbering(at, numbering)
             }
             Command::SuppressLineNumbers { range, suppress } => {
-                self.do_suppress_line_numbers(range, suppress)
+                self.over_selection(range, |e, r| e.do_suppress_line_numbers(r, suppress))
             }
             Command::SetDropCap {
                 at,
                 drop_cap,
                 measured,
-            } => self.do_set_drop_cap(at, drop_cap, measured),
+            } => self.at_shown_paragraph(at, |e, at| e.do_set_drop_cap(at, drop_cap, measured)),
 
             // Sprint 5 (UI Edition) — list toggle. Off path mutates
             // the model; Bullet / Number return Error until the
             // numbering synthesizer ships.
-            Command::ToggleList { range, kind } => self.do_toggle_list(range, kind),
-            Command::ChangeListLevel { range, delta } => self.do_change_list_level(range, delta),
-            Command::ShiftListIndent { at, delta } => self.list_edit_at(
-                at,
-                move |d, p| d.shift_list_indent_at(p, delta),
-                if delta < 0 {
-                    "List indent decreased"
-                } else {
-                    "List indent increased"
-                },
-            ),
-            Command::SetListNumbering { at, mode } => self.list_edit_at(
-                at,
-                move |d, p| match mode {
-                    bridge::ListNumbering::Restart => d.restart_numbering_at(p),
-                    bridge::ListNumbering::Continue => d.continue_numbering_at(p),
-                },
-                match mode {
-                    bridge::ListNumbering::Restart => "Numbering restarted",
-                    bridge::ListNumbering::Continue => "Numbering continued",
-                },
-            ),
+            Command::ToggleList { range, kind } => {
+                self.over_selection(range, |e, r| e.do_toggle_list(r, kind))
+            }
+            Command::ChangeListLevel { range, delta } => {
+                self.over_selection(range, |e, r| e.do_change_list_level(r, delta))
+            }
+            Command::ShiftListIndent { at, delta } => self.at_shown_paragraph(at, |e, at| {
+                e.list_edit_at(
+                    at,
+                    move |d, p| d.shift_list_indent_at(p, delta),
+                    if delta < 0 {
+                        "List indent decreased"
+                    } else {
+                        "List indent increased"
+                    },
+                )
+            }),
+            Command::SetListNumbering { at, mode } => self.at_shown_paragraph(at, |e, at| {
+                e.list_edit_at(
+                    at,
+                    move |d, p| match mode {
+                        bridge::ListNumbering::Restart => d.restart_numbering_at(p),
+                        bridge::ListNumbering::Continue => d.continue_numbering_at(p),
+                    },
+                    match mode {
+                        bridge::ListNumbering::Restart => "Numbering restarted",
+                        bridge::ListNumbering::Continue => "Numbering continued",
+                    },
+                )
+            }),
 
             // Sprint 6 (UI Edition) — paragraph indent, line spacing,
             // shading.
@@ -12458,9 +12514,15 @@ impl Engine {
                 start_pt,
                 end_pt,
                 first_line_pt,
-            } => self.do_set_paragraph_indent(range, start_pt, end_pt, first_line_pt),
-            Command::SetTabStops { range, stops } => self.do_set_tab_stops(range, stops),
-            Command::ApplyStyle { range, style_id } => self.do_apply_style(range, style_id),
+            } => self.over_selection(range, |e, r| {
+                e.do_set_paragraph_indent(r, start_pt, end_pt, first_line_pt)
+            }),
+            Command::SetTabStops { range, stops } => {
+                self.over_selection(range, |e, r| e.do_set_tab_stops(r, stops))
+            }
+            Command::ApplyStyle { range, style_id } => {
+                self.over_selection(range, |e, r| e.do_apply_style(r, style_id))
+            }
             Command::ModifyStyle {
                 style_id,
                 properties,
@@ -12469,12 +12531,14 @@ impl Engine {
                 range,
                 before_pt,
                 after_pt,
-            } => self.do_set_paragraph_spacing(range, before_pt, after_pt),
+            } => self.over_selection(range, |e, r| {
+                e.do_set_paragraph_spacing(r, before_pt, after_pt)
+            }),
             Command::SetLineSpacing { range, multiplier } => {
-                self.do_set_line_spacing(range, multiplier)
+                self.over_selection(range, |e, r| e.do_set_line_spacing(r, multiplier))
             }
             Command::SetParagraphShading { range, color } => {
-                self.do_set_paragraph_shading(range, color)
+                self.over_selection(range, |e, r| e.do_set_paragraph_shading(r, color))
             }
 
             // Sprint 14 (#14) — review recording commands.
@@ -12500,7 +12564,7 @@ impl Engine {
                 range,
                 text,
                 author,
-            } => self.do_insert_comment(range, text, author),
+            } => self.over_selection(range, |e, r| e.do_insert_comment(r, text, author)),
             Command::DeleteComment { id } => self.do_delete_comment(id),
             Command::ResolveComment { id, resolved } => self.do_resolve_comment(id, resolved),
             Command::ReplyToComment {
@@ -12998,12 +13062,12 @@ impl Engine {
     fn do_undo(&mut self) -> Event {
         /* Issues #715 / #787 — where the open story is, read off the tree
         the step is taken from. */
-        let history = self.story_history();
+        let mut history = self.story_history();
         /* Epic #555 row 35 — Undo restores the caret from before the
         step it takes back. */
         let step = self.undo.current_step();
-        if self.undo.undo() {
-            self.restore_undo_caret(step, false);
+        if self.undo.undo() && self.restore_undo_caret(step, false) {
+            history = None;
         }
         /* Issue #346 — no `layout_cache.clear()` here, on purpose: the
         paragraph / table caches are keyed by CONTENT (every layout input,
@@ -13054,20 +13118,30 @@ impl Engine {
         let Some((new_host, new_at)) = hops.next() else {
             return false;
         };
-        let new_page = self.text_box_page(&new_host, new_at);
         if let StoryTarget::TextBox {
             host,
             at,
-            page,
             section_block,
             inner,
+            ..
         } = &mut self.active_story
         {
-            *page = new_page.unwrap_or(*page);
             *section_block = lazy_nav::top_block_of(&new_host).unwrap_or(0);
             (*host, *at, *inner) = (new_host, new_at, hops.next());
         }
         true
+    }
+
+    /// The open text box may be on another page after an edit or a history
+    /// step: re-read it.
+    pub(crate) fn refresh_text_box_page(&mut self) {
+        let now = match &self.active_story {
+            StoryTarget::TextBox { host, at, .. } => self.text_box_page(host, *at),
+            _ => None,
+        };
+        if let (Some(now), StoryTarget::TextBox { page, .. }) = (now, &mut self.active_story) {
+            *page = now;
+        }
     }
 
     /// The page the body text box at `(host, at)` is laid out on; `None`
@@ -13113,8 +13187,9 @@ impl Engine {
     /// page could name another section's page or none at all). A text box is
     /// followed to where its anchor went ([`Self::follow_text_box`], issue
     /// #787), and a note story's reference block is re-read from the note
-    /// itself. `None` (a restored snapshot: story and tree were stored
-    /// together) only re-validates.
+    /// itself. `None` (a restored snapshot, or an undo step that recorded the
+    /// address, issue #1037: story and tree were stored together) only
+    /// re-validates.
     fn story_validity_guard(&mut self, history: Option<&StoryHistory>) {
         if !self.story_active() {
             return;
@@ -13133,6 +13208,7 @@ impl Engine {
                     self.exit_story_to_body();
                     return;
                 }
+                self.refresh_text_box_page();
                 /* Issue #715 — the reference paragraph may have moved
                 under an undone body edit: re-read it from the note. */
                 if let StoryTarget::Note { kind, id, .. } = &self.active_story
@@ -13845,7 +13921,7 @@ impl Engine {
         paste of it names no size) and the layout config's base size. */
         if let Some(pending) = s.pending_format.as_mut() {
             bounds_repaired =
-                bounds_repaired.saturating_add(engine::repair_span_style_sizes(pending));
+                bounds_repaired.saturating_add(engine::repair_span_style_sizes(&mut pending.patch));
         }
         if let Some(copied) = s.copied_format.as_mut() {
             bounds_repaired = bounds_repaired.saturating_add(copied.repair_bounds());
@@ -13951,10 +14027,10 @@ impl Engine {
 
     fn do_redo(&mut self) -> Event {
         /* Issues #715 / #787 — see `do_undo`. */
-        let history = self.story_history();
+        let mut history = self.story_history();
         /* Epic #555 row 35 — Redo restores the caret the step left. */
-        if self.undo.redo() {
-            self.restore_undo_caret(self.undo.current_step(), true);
+        if self.undo.redo() && self.restore_undo_caret(self.undo.current_step(), true) {
+            history = None;
         }
         /* Issue #346 — no cache clear: see `do_undo`. */
         self.story_validity_guard(history.as_ref());
@@ -16233,11 +16309,11 @@ impl Engine {
     }
 
     /// Issue #509 — the `(start, end)` ranges a PARAGRAPH-level command
-    /// folds over: one (the range itself) normally, one per selected
-    /// cell (its whole content, first paragraph to last) for a
-    /// `TABLE_CELLS` selection. Each range goes through the engine's
-    /// deep range walk, so a piece spanning a cell with a nested table
-    /// reaches the nested paragraphs too.
+    /// folds over: one (the range itself, issue #901: without a paragraph it
+    /// only ends at the start of) normally, one per selected cell (its whole
+    /// content, first paragraph to last) for a `TABLE_CELLS` selection. Each
+    /// range goes through the engine's deep range walk, so a piece spanning a
+    /// cell with a nested table reaches the nested paragraphs too.
     fn format_pieces(
         &self,
         doc: &DocumentTree,
@@ -16245,7 +16321,20 @@ impl Engine {
         end: &BridgeLogicalPos,
     ) -> Vec<(EnginePos, EnginePos)> {
         let linear = || {
-            let (start, end) = self.whole_on_page(start, end);
+            let mut end = end.clone();
+            if start.path != end.path {
+                let targets = self.format_targets_in(doc, start, &end);
+                let held = doc.paragraph_targets(&targets);
+                if held.len() < targets.len()
+                    && let Some(last) = held.last()
+                {
+                    end = BridgeLogicalPos {
+                        path: engine_to_bridge_path(last.path.clone()),
+                        offset: last.hi,
+                    };
+                }
+            }
+            let (start, end) = self.whole_on_page(start, &end);
             vec![(to_engine_pos(start), to_engine_pos(end))]
         };
         let Some(CellRect { table, rows, cols }) = self.cell_rect_for(start, end) else {
@@ -16323,6 +16412,22 @@ impl Engine {
             }
         }
         changed
+    }
+
+    /// [`Self::fold_changed_pieces`] for the story being edited, committed:
+    /// one undo step, the selection kept, none when `f` changed nothing. (A
+    /// story's paragraph changes are not recorded in review mode, #368.)
+    fn format_story_paragraphs(
+        &mut self,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+        f: impl FnMut(&DocumentTree, EnginePos, EnginePos) -> Option<DocumentTree>,
+    ) -> Event {
+        let Some(doc) = self.story_doc() else {
+            return self.story_vanished();
+        };
+        let changed = self.fold_pieces_in(&doc, start, end, false, f);
+        self.story_mutate_changed(move |_| changed, start.clone(), true)
     }
 
     /// Issue #662 — who records a tracked paragraph-property change:
@@ -18558,6 +18663,7 @@ impl Engine {
             self.caret_style(&self.first_shown(&start, &end), false)
         };
         let fonts = self.font_slots_of(&caret_style);
+        let shown = self.shown_paragraph(&sel);
         /* Issue #801 — a selection's: the one all of its text is in. */
         let character_style_id = if start == end {
             caret_style.char_style.clone()
@@ -18588,9 +18694,9 @@ impl Engine {
             /* A collapsed caret reflects any armed pending style; a real
             selection reports the document's own attributes (Backlog #11). */
             attrs_at_caret: self.text_attrs_of(&caret_style),
-            paragraph_alignment: self.paragraph_alignment_at(&sel.caret.path),
+            paragraph_alignment: self.paragraph_alignment_at(&shown),
             paragraph_style_id: self.with_selection_doc(|d| {
-                d.paragraph_at_path(&bridge_to_engine_path(sel.caret.path.clone()))
+                d.paragraph_at_path(&bridge_to_engine_path(shown.clone()))
                     .and_then(|p| p.style_id.clone())
             }),
             can_undo: self.undo.can_undo(),
@@ -18600,13 +18706,13 @@ impl Engine {
             paragraph_direction: self.paragraph_direction_over(&start, &end),
             section_geometry: self.section_geometry_for_caret(&sel.caret.path),
             cell_properties: self.cell_properties_for_caret(&sel.caret.path),
-            tab_stops: self.tab_stops_for_caret(&sel.caret.path),
-            paragraph_indent: self.indent_for_caret(&sel.caret.path),
+            tab_stops: self.tab_stops_for_caret(&shown),
+            paragraph_indent: self.indent_for_caret(&shown),
             paragraph_spacing: self.paragraph_spacing_over(&start, &end),
             is_tracking_changes: self.tracking_changes,
             undo_depth: self.undo.depth(),
-            list_ilvl: self.list_ilvl_for_caret(&sel.caret.path),
-            paragraph_borders: self.paragraph_borders_for_caret(&sel.caret.path),
+            list_ilvl: self.list_ilvl_for_caret(&shown),
+            paragraph_borders: self.paragraph_borders_for_caret(&shown),
             editing_story: self.bridge_story_ref(),
             field_code_view: self.field_code_view,
             field_at_caret: self.field_ref_at_selection(&sel),
@@ -18626,8 +18732,8 @@ impl Engine {
             reveal_caret: false,
             /* Issue #616 — set by the paste that left pictures behind. */
             pictures_not_pasted: Vec::new(),
-            line_numbers_suppressed: self.line_numbers_suppressed_at(&sel.caret.path),
-            drop_cap: self.drop_cap_at(&sel.caret.path),
+            line_numbers_suppressed: self.line_numbers_suppressed_at(&shown),
+            drop_cap: self.drop_cap_at(&shown),
             character_style_id,
             /* Issue #845 — set by the replacement it answers. */
             replaced: None,
@@ -19231,14 +19337,7 @@ impl Engine {
         end: &BridgeLogicalPos,
     ) -> bridge::BridgeParagraphSpacing {
         let doc = &self.selection_doc();
-        let paths: Vec<EngineBlockPath> = if start == end {
-            vec![bridge_to_engine_path(start.path.clone())]
-        } else {
-            self.format_targets_in(doc, start, end)
-                .into_iter()
-                .map(|t| t.path)
-                .collect()
-        };
+        let paths = self.formatted_paragraphs_in(doc, start, end);
         let mut gaps = paths.iter().filter_map(|p| doc.paragraph_gaps_at(p));
         let Some(first) = gaps.next() else {
             return bridge::BridgeParagraphSpacing::default();
@@ -19277,25 +19376,49 @@ impl Engine {
         if start.path == end.path {
             return Some(to_bridge(self.paragraph_direction_at(&start.path)));
         }
-        /* Multi-paragraph: walk every paragraph in the range and require
-        uniform agreement. Cross-container ranges fall back to the
-        endpoints (matching `attrs_mixed_over`'s behavior). */
-        let head = to_bridge(self.paragraph_direction_at(&start.path));
-        let tail = to_bridge(self.paragraph_direction_at(&end.path));
-        if head != tail {
-            return None;
+        let paths = self.formatted_paragraphs_in(&self.selection_doc(), start, end);
+        let mut directions = paths
+            .into_iter()
+            .map(|p| self.paragraph_direction_at(&engine_to_bridge_path(p)));
+        let first = directions
+            .next()
+            .unwrap_or_else(|| self.paragraph_direction_at(&start.path));
+        directions.all(|d| d == first).then(|| to_bridge(first))
+    }
+
+    /// The paragraphs of `doc` a paragraph tool over `[start, end]` changes,
+    /// and the toolbar reads: [`Self::format_targets_in`] less one the range
+    /// only ends at the start of (issue #901). A bare caret's own.
+    fn formatted_paragraphs_in(
+        &self,
+        doc: &DocumentTree,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+    ) -> Vec<EngineBlockPath> {
+        if start.path == end.path {
+            return vec![bridge_to_engine_path(start.path.clone())];
         }
-        let doc = &self.selection_doc();
-        let engine_start = bridge_to_engine_path(start.path.clone());
-        let engine_end = bridge_to_engine_path(end.path.clone());
-        for path in doc_paragraph_paths_between(doc, &engine_start, &engine_end) {
-            let bridge_path = engine_to_bridge_path(path);
-            let d = to_bridge(self.paragraph_direction_at(&bridge_path));
-            if d != head {
-                return None;
-            }
+        let targets = self.format_targets_in(doc, start, end);
+        let held = doc.paragraph_targets(&targets);
+        held.iter().map(|t| t.path.clone()).collect()
+    }
+
+    /// Issue #901 — the paragraph whose alignment, indents, style, list …
+    /// the toolbar shows for the selection `sel`: the caret's, or, when the
+    /// selection only ends at the start of that one, the last paragraph it
+    /// does hold (the one the tools act on).
+    fn shown_paragraph(&self, sel: &SelectionState) -> BridgeBlockPath {
+        let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
+        if start.path == end.path || sel.caret != end {
+            return sel.caret.path.clone();
         }
-        Some(head)
+        let held = self.with_selection_doc(|d| {
+            let targets = self.format_targets_in(d, &start, &end);
+            let held = d.paragraph_targets(&targets);
+            (held.len() < targets.len())
+                .then(|| held.last().map(|t| engine_to_bridge_path(t.path.clone())))
+        });
+        held.flatten().unwrap_or(end.path)
     }
 
     /// Where the selection `[start, end)` reads its character formatting: at
@@ -19376,24 +19499,26 @@ impl Engine {
         let pending = self.pending_format.clone().filter(|_| collapsed);
         let (full, direct, char_style, complex, script_hint) = self.with_selection_doc(|doc| {
             let Some(p) = doc.paragraph_at_path(&engine_path) else {
-                let armed = pending.unwrap_or_default();
+                let armed = pending.unwrap_or_default().patch;
                 return (armed.clone(), armed, None, false, "Arab");
-            };
-            let mut direct = if collapsed {
-                let layer = doc.table_layer_at(&engine_path);
-                doc.hidden_text()
-                    .in_table_cell(layer.as_ref())
-                    .typing_style(p, pos.offset, &doc.char_styles)
-            } else {
-                p.style_at(pos.offset)
             };
             /* Backlog #11 — formatting armed for typing is the next text's
             own; issue #801 — the character style among it brings its look. */
             let mut styles = std::borrow::Cow::Borrowed(doc);
-            if let Some(mut patch) = pending {
-                styles = char_style::defined_for(doc, &mut patch);
-                direct = direct.merged_with(patch);
-            }
+            let direct = if collapsed {
+                let layer = doc.table_layer_at(&engine_path);
+                let hidden = doc.hidden_text().in_table_cell(layer.as_ref());
+                let own = hidden.typing_style(p, pos.offset, &doc.char_styles);
+                match pending {
+                    Some(mut armed) => {
+                        styles = char_style::defined_for(doc, &mut armed.patch);
+                        armed.over(own, p, &hidden)
+                    }
+                    None => own,
+                }
+            } else {
+                p.style_at(pos.offset)
+            };
             (
                 /* Issue #558 — with the default character style;
                 issue #356 — and a table cell's style layer. */
@@ -21530,7 +21655,7 @@ impl Engine {
         start: &BridgeLogicalPos,
         end: BridgeLogicalPos,
         text: &str,
-        armed: Option<SpanStyle>,
+        armed: Option<TypingFormat>,
     ) -> Result<(DocumentTree, BridgeLogicalPos), Box<Event>> {
         let end = typing_replace_end(doc, start, end, text);
         let replaced = replaced_text_style(doc, start, &end);
@@ -22521,15 +22646,12 @@ impl Engine {
 
     fn flush_composition(&mut self) {
         let cmd = Command::EndComposition { commit: true };
-        let step_before = self.undo.current_step();
-        let revision_before = self.undo.revision();
-        let selection_before = self.step_selection_before(&cmd);
-        let story_before = self.active_story.clone();
+        let was = self.before_step(&cmd);
         let _ = match self.protection_gate(&cmd) {
             Some(handled) => handled,
             None => self.do_end_composition(true),
         };
-        self.record_undo_carets(step_before, selection_before, story_before, revision_before);
+        self.record_undo_carets(was);
         /* Whatever the commit answered, the composition is over. */
         if self.take_composition().is_some() {
             let _ = self.render_document(None);
@@ -23147,25 +23269,12 @@ impl Engine {
         range: BridgeLogicalRange,
         align: BridgeAlignment,
     ) -> Event {
-        if self.story_active() {
-            let (start, end) = ordered(range.start, range.end);
-            let caret = start.clone();
-            return self.story_mutate_changed(
-                move |d| {
-                    d.try_set_alignment(
-                        to_engine_pos(start),
-                        to_engine_pos(end),
-                        engine_align(align),
-                    )
-                },
-                caret,
-                true,
-            );
-        }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
-            d.try_set_alignment(s, e, engine_align(align))
-        });
+        let edit = |d: &DocumentTree, s, e| d.try_set_alignment(s, e, engine_align(align));
+        if self.story_active() {
+            return self.format_story_paragraphs(&start, &end, edit);
+        }
+        let new_doc = self.fold_changed_pieces(&start, &end, edit);
         /* Issue #783 — a command that sets what every paragraph already
         has answers the selection: no undo step, no repaint. */
         if !self.undo.push_if_changed(new_doc) {
@@ -23202,19 +23311,12 @@ impl Engine {
             Direction::Ltr => engine::TextDirection::Ltr,
             Direction::Rtl => engine::TextDirection::Rtl,
         };
-        if self.story_active() {
-            let (start, end) = ordered(range.start, range.end);
-            let caret = start.clone();
-            return self.story_mutate_changed(
-                move |d| d.try_set_direction(to_engine_pos(start), to_engine_pos(end), engine_dir),
-                caret,
-                true,
-            );
-        }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
-            d.try_set_direction(s, e, engine_dir)
-        });
+        let edit = |d: &DocumentTree, s, e| d.try_set_direction(s, e, engine_dir);
+        if self.story_active() {
+            return self.format_story_paragraphs(&start, &end, edit);
+        }
+        let new_doc = self.fold_changed_pieces(&start, &end, edit);
         /* Issue #783 — a command that sets what every paragraph already
         has answers the selection: no undo step, no repaint. */
         if !self.undo.push_if_changed(new_doc) {
@@ -23500,27 +23602,14 @@ impl Engine {
         end_pt: f32,
         first_line_pt: f32,
     ) -> Event {
-        if self.story_active() {
-            let (start, end) = ordered(range.start, range.end);
-            let caret = start.clone();
-            return self.story_mutate_changed(
-                move |d| {
-                    d.try_set_paragraph_indent(
-                        to_engine_pos(start),
-                        to_engine_pos(end),
-                        start_pt,
-                        end_pt,
-                        first_line_pt,
-                    )
-                },
-                caret,
-                true,
-            );
-        }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
+        let edit = |d: &DocumentTree, s, e| {
             d.try_set_paragraph_indent(s, e, start_pt, end_pt, first_line_pt)
-        });
+        };
+        if self.story_active() {
+            return self.format_story_paragraphs(&start, &end, edit);
+        }
+        let new_doc = self.fold_changed_pieces(&start, &end, edit);
         /* Issue #783 — a command that sets what every paragraph already
         has answers the selection: no undo step, no repaint. */
         if !self.undo.push_if_changed(new_doc) {
@@ -23572,21 +23661,12 @@ impl Engine {
                 }),
             })
             .collect();
-        if self.story_active() {
-            let (start, end) = ordered(range.start, range.end);
-            let caret = start.clone();
-            return self.story_mutate_changed(
-                move |d| {
-                    d.try_set_tab_stops(to_engine_pos(start), to_engine_pos(end), engine_stops)
-                },
-                caret,
-                true,
-            );
-        }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
-            d.try_set_tab_stops(s, e, engine_stops.clone())
-        });
+        let edit = |d: &DocumentTree, s, e| d.try_set_tab_stops(s, e, engine_stops.clone());
+        if self.story_active() {
+            return self.format_story_paragraphs(&start, &end, edit);
+        }
+        let new_doc = self.fold_changed_pieces(&start, &end, edit);
         /* Issue #783 — a command that sets what every paragraph already
         has answers the selection: no undo step, no repaint. */
         if !self.undo.push_if_changed(new_doc) {
@@ -23606,28 +23686,7 @@ impl Engine {
     /// every paragraph the range spans, then recomputes the resolved
     /// `props` view from `style_cascade(style_id) ∪ direct_overrides`.
     /// Pre-existing direct edits survive.
-    fn do_apply_style(
-        &mut self,
-        range: Option<BridgeLogicalRange>,
-        style_id: Option<String>,
-    ) -> Event {
-        /* Issue #748 — `None` binds to the engine-owned live selection
-        (the heading shortcuts), never the shell's mirror. */
-        let range = match range {
-            Some(r) => r,
-            None => match self.selection.as_ref() {
-                Some(sel) => {
-                    let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
-                    BridgeLogicalRange { start, end }
-                }
-                None => {
-                    return Event::error_kind(
-                        bridge::ErrorKind::NoSelection,
-                        "ApplyStyle: no range given and no active selection",
-                    );
-                }
-            },
-        };
+    fn do_apply_style(&mut self, range: BridgeLogicalRange, style_id: Option<String>) -> Event {
         let (start, end) = ordered(range.start, range.end);
         /* Issue #801 — part of a paragraph takes a linked style's half. */
         if let Some(reply) = self.apply_linked_half(&start, &end, style_id.as_deref()) {
@@ -23637,18 +23696,11 @@ impl Engine {
         armed for typing (a size picked before the text was typed) goes too:
         the next keystroke types with the style. */
         self.pending_format = None;
+        let edit = |d: &DocumentTree, s, e| d.try_set_paragraph_style(s, e, style_id.clone());
         if self.story_active() {
-            let caret = start.clone();
-            let sid = style_id.clone();
-            return self.story_mutate_changed(
-                move |d| d.try_set_paragraph_style(to_engine_pos(start), to_engine_pos(end), sid),
-                caret,
-                true,
-            );
+            return self.format_story_paragraphs(&start, &end, edit);
         }
-        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
-            d.try_set_paragraph_style(s, e, style_id.clone())
-        });
+        let new_doc = self.fold_changed_pieces(&start, &end, edit);
         /* Issue #783 — a command that sets what every paragraph already
         has answers the selection: no undo step, no repaint. */
         if !self.undo.push_if_changed(new_doc) {
@@ -23795,21 +23847,12 @@ impl Engine {
 
     /// `Command::SetLineSpacing` (Sprint 6 UI Edition).
     fn do_set_line_spacing(&mut self, range: BridgeLogicalRange, multiplier: f32) -> Event {
-        if self.story_active() {
-            let (start, end) = ordered(range.start, range.end);
-            let caret = start.clone();
-            return self.story_mutate_changed(
-                move |d| {
-                    d.try_set_line_spacing(to_engine_pos(start), to_engine_pos(end), multiplier)
-                },
-                caret,
-                true,
-            );
-        }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
-            d.try_set_line_spacing(s, e, multiplier)
-        });
+        let edit = |d: &DocumentTree, s, e| d.try_set_line_spacing(s, e, multiplier);
+        if self.story_active() {
+            return self.format_story_paragraphs(&start, &end, edit);
+        }
+        let new_doc = self.fold_changed_pieces(&start, &end, edit);
         /* Issue #783 — a command that sets what every paragraph already
         has answers the selection: no undo step, no repaint. */
         if !self.undo.push_if_changed(new_doc) {
@@ -23833,20 +23876,11 @@ impl Engine {
         after_pt: Option<f32>,
     ) -> Event {
         let (start, end) = ordered(range.start, range.end);
+        let edit = |d: &DocumentTree, s, e| d.try_set_paragraph_spacing(s, e, before_pt, after_pt);
         if self.story_active() {
-            let caret = start.clone();
-            return self.story_mutate_changed(
-                move |d| {
-                    let (s, e) = (to_engine_pos(start), to_engine_pos(end));
-                    d.try_set_paragraph_spacing(s, e, before_pt, after_pt)
-                },
-                caret,
-                true,
-            );
+            return self.format_story_paragraphs(&start, &end, edit);
         }
-        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
-            d.try_set_paragraph_spacing(s, e, before_pt, after_pt)
-        });
+        let new_doc = self.fold_changed_pieces(&start, &end, edit);
         if !self.undo.push_if_changed(new_doc) {
             return self.selection_changed();
         }
@@ -23864,21 +23898,12 @@ impl Engine {
         color: Option<Color>,
     ) -> Event {
         let target = color.map(|c| [c.r, c.g, c.b, c.a]);
-        if self.story_active() {
-            let (start, end) = ordered(range.start, range.end);
-            let caret = start.clone();
-            return self.story_mutate_changed(
-                move |d| {
-                    d.try_set_paragraph_shading(to_engine_pos(start), to_engine_pos(end), target)
-                },
-                caret,
-                true,
-            );
-        }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
-            d.try_set_paragraph_shading(s, e, target)
-        });
+        let edit = |d: &DocumentTree, s, e| d.try_set_paragraph_shading(s, e, target);
+        if self.story_active() {
+            return self.format_story_paragraphs(&start, &end, edit);
+        }
+        let new_doc = self.fold_changed_pieces(&start, &end, edit);
         /* Issue #783 — a command that sets what every paragraph already
         has answers the selection: no undo step, no repaint. */
         if !self.undo.push_if_changed(new_doc) {
@@ -23907,37 +23932,22 @@ impl Engine {
         /* Issue #690 — every arm answers `None` when the toggle changes
         nothing (Off on plain text, Bullet on items already in that list):
         no undo step, no repaint, no announcement. */
-        if self.story_active() {
-            let (start, end) = ordered(range.start, range.end);
-            let caret = start.clone();
-            /* Story branches skip `announce`. */
-            return self.story_mutate_changed(
-                move |d| {
-                    let (s, e) = (to_engine_pos(start), to_engine_pos(end));
-                    match synth {
-                        None => d.try_clear_list_item_on_range(s, e),
-                        Some(k) => d.toggle_list_on_range_joining(s, e, k, None).0,
-                    }
-                },
-                caret,
-                true,
-            );
-        }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc = match synth {
-            None => self
-                .fold_changed_pieces(&start, &end, |d, s, e| d.try_clear_list_item_on_range(s, e)),
+        /* Issue #689 — a cell rectangle is ONE list: every piece after the
+        first joins the list the first one chose. */
+        let mut list = None;
+        let edit = |d: &DocumentTree, s, e| match synth {
+            None => d.try_clear_list_item_on_range(s, e),
             Some(k) => {
-                /* Issue #689 — a cell rectangle is ONE list: every piece
-                after the first joins the list the first one chose. */
-                let mut list = None;
-                self.fold_changed_pieces(&start, &end, |d, s, e| {
-                    let (doc, num) = d.toggle_list_on_range_joining(s, e, k, list);
-                    list = list.or(num);
-                    doc
-                })
+                let (doc, num) = d.toggle_list_on_range_joining(s, e, k, list);
+                list = list.or(num);
+                doc
             }
         };
+        if self.story_active() {
+            return self.format_story_paragraphs(&start, &end, edit);
+        }
+        let new_doc = self.fold_changed_pieces(&start, &end, edit);
         if !self.undo.push_if_changed(new_doc) {
             return self.selection_changed();
         }
@@ -23964,25 +23974,12 @@ impl Engine {
         /* Issue #672 — a level change that moves no paragraph (Shift+Tab
         on a top-level item, Tab at level 8, no list item in the range)
         answers the selection without an undo step. */
-        if self.story_active() {
-            let (start, end) = ordered(range.start, range.end);
-            let caret = start.clone();
-            return self.story_mutate_changed(
-                move |d| {
-                    d.try_change_list_level_on_range(
-                        to_engine_pos(start),
-                        to_engine_pos(end),
-                        delta,
-                    )
-                },
-                caret,
-                true,
-            );
-        }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
-            d.try_change_list_level_on_range(s, e, delta)
-        });
+        let edit = |d: &DocumentTree, s, e| d.try_change_list_level_on_range(s, e, delta);
+        if self.story_active() {
+            return self.format_story_paragraphs(&start, &end, edit);
+        }
+        let new_doc = self.fold_changed_pieces(&start, &end, edit);
         if !self.undo.push_if_changed(new_doc) {
             return self.selection_changed();
         }
@@ -24918,21 +24915,12 @@ impl Engine {
             && engine_borders.bottom.is_none()
             && engine_borders.right.is_none();
         let target = if cleared { None } else { Some(engine_borders) };
-        if self.story_active() {
-            let (start, end) = ordered(range.start, range.end);
-            let caret = start.clone();
-            return self.story_mutate_changed(
-                move |d| {
-                    d.try_set_paragraph_borders(to_engine_pos(start), to_engine_pos(end), target)
-                },
-                caret,
-                true,
-            );
-        }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
-            d.try_set_paragraph_borders(s, e, target.clone())
-        });
+        let edit = |d: &DocumentTree, s, e| d.try_set_paragraph_borders(s, e, target.clone());
+        if self.story_active() {
+            return self.format_story_paragraphs(&start, &end, edit);
+        }
+        let new_doc = self.fold_changed_pieces(&start, &end, edit);
         /* Issue #783 — a command that sets what every paragraph already
         has answers the selection: no undo step, no repaint. */
         if !self.undo.push_if_changed(new_doc) {
@@ -29038,7 +29026,7 @@ mod tests {
         let evt = engine.do_insert_text_box(bpos_top(0, 5), 1_371_600, 685_800);
         assert!(matches!(evt, Event::SelectionChanged { .. }));
         let gated = engine.story_gate(&Command::InsertTextBox {
-            at: bpos_top(0, 0),
+            at: Some(bpos_top(0, 0)),
             width_emu: 10,
             height_emu: 10,
         });
@@ -29046,7 +29034,9 @@ mod tests {
             panic!("expected a gate rejection, got {gated:?}");
         };
         assert!(message.contains("text box"), "{message}");
-        let gated = engine.story_gate(&Command::InsertFootnote { at: bpos_top(0, 0) });
+        let gated = engine.story_gate(&Command::InsertFootnote {
+            at: Some(bpos_top(0, 0)),
+        });
         assert!(matches!(gated, Some(Event::Error { .. })));
         let enter = engine.do_enter_header_footer(0, bridge::HeaderFooterArea::TextBox, None);
         assert!(matches!(enter, Event::Error { .. }));
@@ -29545,7 +29535,9 @@ mod tests {
         let mut engine = test_engine_with_doc(DocumentTree::from_text("Alpha body text"));
         let evt = engine.do_insert_note(bpos_top(0, 5), engine::NoteKind::Footnote);
         assert!(matches!(evt, Event::SelectionChanged { .. }));
-        let gated = engine.story_gate(&Command::InsertFootnote { at: bpos_top(0, 0) });
+        let gated = engine.story_gate(&Command::InsertFootnote {
+            at: Some(bpos_top(0, 0)),
+        });
         let Some(Event::Error { message, .. }) = gated else {
             panic!("expected a gate rejection, got {gated:?}");
         };
@@ -34811,7 +34803,7 @@ mod tests {
                     html: format!("<p>{text}</p>"),
                 },
                 Command::InsertComment {
-                    range,
+                    range: Some(range),
                     text: text.to_string(),
                     author: text.to_string(),
                 },
@@ -35622,7 +35614,7 @@ mod snapshot_tests {
             ideal_x: None,
             kind: SelectionKind::Linear,
         });
-        e.pending_format = Some(SpanStyle {
+        e.arm_typing_format(SpanStyle {
             bold: Some(true),
             ..Default::default()
         });
@@ -35658,7 +35650,7 @@ mod snapshot_tests {
         let sel = b.selection.as_ref().expect("selection restored");
         assert_eq!(sel.anchor.offset, 5);
         assert_eq!(sel.caret.offset, 5);
-        assert_eq!(b.pending_format.as_ref().unwrap().bold, Some(true));
+        assert_eq!(b.pending_format.as_ref().unwrap().patch.bold, Some(true));
         assert!(b.tracking_changes);
         assert_eq!(b.review_author, "Reviewer");
         assert_eq!(b.review_date, "2026-09-01T12:00:00Z");
@@ -36423,7 +36415,7 @@ mod snapshot_tests {
         let evt = apply(
             &mut e,
             Command::InsertImage {
-                at: bpos_top(0, 0),
+                at: Some(bpos_top(0, 0)),
                 image: BridgeImageBlob {
                     bytes: b"GIF89a\x01\x00\x01\x00".to_vec(),
                     mime: "image/gif".into(),
@@ -37988,7 +37980,7 @@ mod wire_validation_tests {
                 attrs: bold_patch(),
             },
             Command::InsertComment {
-                range: bogus,
+                range: Some(bogus),
                 text: "c".into(),
                 author: "a".into(),
             },
@@ -38111,7 +38103,7 @@ mod wire_validation_tests {
         let evt = apply(
             &mut e,
             Command::InsertImage {
-                at: bpos_top(7, 3),
+                at: Some(bpos_top(7, 3)),
                 image: bridge::ImageBlob {
                     bytes: vec![0x89, b'P', b'N', b'G'],
                     mime: "image/png".into(),
@@ -38594,7 +38586,7 @@ mod wire_validation_tests {
         let evt = apply(
             &mut e,
             Command::InsertComment {
-                range: range(bpos_top(0, 0), bpos_top(0, 5)),
+                range: Some(range(bpos_top(0, 0), bpos_top(0, 5))),
                 text: "note".into(),
                 author: "me".into(),
             },
@@ -38619,7 +38611,7 @@ mod wire_validation_tests {
         apply(
             &mut e,
             Command::InsertComment {
-                range: range(bpos_top(0, 6), bpos_top(0, 11)),
+                range: Some(range(bpos_top(0, 6), bpos_top(0, 11))),
                 text: "n2".into(),
                 author: "me".into(),
             },
@@ -38791,3 +38783,22 @@ mod tab_detail_tests;
 top / bottom margins, from the file to the page. */
 #[cfg(test)]
 mod page_margin_tests;
+
+/// Issue #901 — a selection that ends at the very start of a paragraph
+/// formats the one above it only.
+#[cfg(test)]
+mod range_end_tests;
+
+/// Issue #902 — Ctrl+Space at a caret: what is typed next holds no
+/// formatting.
+#[cfg(test)]
+mod plain_typing_tests;
+
+/// Issue #1037 — Undo / Redo put back the story of a step and the body
+/// selection behind it.
+#[cfg(test)]
+mod undo_story_tests;
+
+/// Issue #964 — commands that name no place, over a click and a selection.
+#[cfg(test)]
+mod live_place_tests;

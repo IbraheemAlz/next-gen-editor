@@ -63,7 +63,7 @@ fn long_list(count: u32, kind: bridge::ListKind) -> Engine {
     apply(
         &mut e,
         Command::ToggleList {
-            range: range(0, count - 1),
+            range: Some(range(0, count - 1)),
             kind,
         },
     );
@@ -406,7 +406,7 @@ fn applying_the_deltas_rebuilds_the_tree() {
             4,
             0,
             Command::ChangeListLevel {
-                range: range(4, 4),
+                range: Some(range(4, 4)),
                 delta: -1,
             },
         ),
@@ -414,7 +414,7 @@ fn applying_the_deltas_rebuilds_the_tree() {
             3,
             0,
             Command::ToggleList {
-                range: range(3, 5),
+                range: Some(range(3, 5)),
                 kind: bridge::ListKind::Off,
             },
         ),
@@ -422,7 +422,7 @@ fn applying_the_deltas_rebuilds_the_tree() {
             3,
             0,
             Command::ToggleList {
-                range: range(3, 7),
+                range: Some(range(3, 7)),
                 kind: bridge::ListKind::Number,
             },
         ),

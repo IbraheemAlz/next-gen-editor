@@ -192,6 +192,7 @@ impl Engine {
             .is_some_and(|at| paragraph_is_empty(&tree, at));
         let date = self.tracking_changes.then(|| self.current_review_date());
         let review = self.review_stamp(date.as_deref());
+        let look = look.map(engine::TypingFormat::from);
         let edit = engine::LinkEdit {
             address: address.as_deref(),
             text: text.as_deref(),

@@ -68,7 +68,7 @@ fn cell_borders(borders: BridgeCellBorders) -> Command {
 
 fn paragraph_borders(borders: BridgeCellBorders) -> Command {
     Command::SetParagraphBorders {
-        range: whole(),
+        range: Some(whole()),
         borders,
     }
 }
@@ -337,7 +337,7 @@ fn set_tab_stops_refuses_more_than_64_stops() {
         let mut e = engine_over("hello");
         let before = e.state_fingerprint_for_fuzzing();
         let evt = e.apply_sync(Command::SetTabStops {
-            range: whole(),
+            range: Some(whole()),
             stops: stops(n),
         });
         assert_refused(&e, &evt, before, "SetTabStops", "stops");
@@ -353,7 +353,7 @@ fn set_tab_stops_accepts_up_to_64_stops() {
     for n in [0usize, 1, 63, 64] {
         let mut e = engine_over("hello");
         let evt = e.apply_sync(Command::SetTabStops {
-            range: whole(),
+            range: Some(whole()),
             stops: stops(n),
         });
         assert_accepted(&e, &evt, &format!("{n} stops"));
@@ -376,7 +376,7 @@ fn a_too_long_list_is_refused_before_its_positions_are_looked_at() {
     let mut e = engine_over("hello");
     let before = e.state_fingerprint_for_fuzzing();
     let evt = e.apply_sync(Command::SetTabStops {
-        range: whole(),
+        range: Some(whole()),
         stops: list,
     });
     assert_refused(&e, &evt, before, "SetTabStops", "stops");
