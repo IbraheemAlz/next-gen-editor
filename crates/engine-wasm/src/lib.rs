@@ -243,6 +243,10 @@ mod row_exceptions_tests;
 mod shown_rows;
 #[cfg(test)]
 mod shown_rows_tests;
+/// Issue #1348 — what a style says, for the dialog that edits it.
+mod style_report;
+#[cfg(test)]
+mod style_report_tests;
 mod table_cache;
 /// Issue #864 — table styles, Table Properties, distribute, AutoFit, sort.
 mod table_commands;
@@ -12816,6 +12820,7 @@ impl Engine {
             Command::SetPageColor { color, theme } => self.do_set_page_color(color, theme),
             Command::SetWatermark { watermark } => self.do_set_watermark(watermark),
             Command::SetCaretReading { on, passed } => self.do_set_caret_reading(on, passed),
+            Command::GetStyleProperties { style_id } => self.do_get_style_properties(&style_id),
             Command::SetPictureWatermark {
                 image,
                 scale,
@@ -24225,44 +24230,15 @@ impl Engine {
             }
             out
         });
-        /* Issue #359 — a style edit sets both script slots, like direct
-        formatting, unless (issue #430) it names one. */
-        let run_patch = props.run_props.map(|r| {
-            let (family, slot) = self.picked_font(r.font_family.as_deref(), r.font_slot);
-            let patch = engine::SpanStyle {
-                bold: r.bold,
-                italic: r.italic,
-                underline: r.underline.map(bridge_to_engine_underline),
-                strike: r.strike,
-                font_size: r.font_size,
-                color: r.color.map(|c| text_color([c.r, c.g, c.b, c.a])),
-                bg_color: None,
-                bg_pattern: None,
-                highlight: None,
-                font_family: family,
-                caps: r.caps,
-                small_caps: r.small_caps,
-                vanish: None,
-                advanced: Default::default(),
-                typography: Default::default(),
-                vert_align: None,
-                raw_font_family: None,
-                font_theme: None,
-                grab_bag: None,
-                font_bindings: None,
-                color_theme: None,
-                lang: None,
-                rtl: None,
-                font_size_cs: None,
-                bold_cs: None,
-                italic_cs: None,
-                font_family_cs: None,
-                char_style: None,
-            };
-            let patch = text_effects::with_patch(patch, r.effects)
-                .with_color_behind(r.bg_color.map(|c| [c.r, c.g, c.b, c.a]));
-            picked_font::into_font_slot(patch, slot)
+        let complex = props.complex_script.map(|r| bridge::BridgeSpanStylePatch {
+            font_slot: Some(bridge::FontSlot::ComplexScript),
+            ..r
         });
+        let run_patch = [props.run_props, complex]
+            .iter()
+            .flatten()
+            .map(|r| self.style_run_patch(r))
+            .reduce(SpanStyle::merged_with);
         let based_on = if props.clear_based_on == Some(true) {
             Some(None)
         } else {
@@ -24270,13 +24246,17 @@ impl Engine {
         };
         let doc = self.undo.current();
         let new_doc = if paragraph_style {
-            doc.try_modify_style(
-                &style_id,
-                para_patch,
-                run_patch,
+            let change = engine::StyleChange {
+                para: para_patch,
+                settings: props
+                    .paragraph
+                    .map(paragraph_dialog::lowered)
+                    .unwrap_or_default(),
+                run: run_patch,
                 based_on,
-                props.display_name,
-            )
+                name: props.display_name,
+            };
+            doc.try_change_style(&style_id, change)
         } else {
             doc.try_modify_char_style(&style_id, run_patch, based_on, props.display_name)
         };

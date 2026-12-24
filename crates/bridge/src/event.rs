@@ -970,6 +970,10 @@ pub enum Event {
         /// (the indents of a list item: its list's).
         style: crate::ParagraphValues,
     },
+    /// Issue #1348 — reply to [`crate::Command::GetStyleProperties`].
+    StyleProperties {
+        style: StyleReport,
+    },
     /// Issue #1221 — reply to [`crate::Command::GetNumbering`]: what the
     /// list menus show as chosen.
     Numbering {
@@ -1411,6 +1415,44 @@ pub struct StyleGalleryEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub preview: Option<StylePreview>,
+}
+
+/// Issue #1348 — what a style says ([`Event::StyleProperties`]), what it has
+/// from the styles it is based on and from the document included.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug)]
+pub struct StyleReport {
+    pub id: String,
+    /// The name a menu shows.
+    pub name: String,
+    /// The look of its text; the font, the size, bold and italic of each
+    /// script stand in `slot_formats`.
+    pub attrs: TextAttrs,
+    pub slot_formats: BridgeSlotFormats,
+    /// The names of the two fonts, and where each comes from.
+    pub font_latin: String,
+    pub font_cs: String,
+    pub font_source: BridgeFontSources,
+    /// Its paragraphs; absent for a character style.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub paragraph: Option<crate::ParagraphValues>,
+    /// Of a character style alone: what neither it nor a style it is based on
+    /// says, so that its text has it from the paragraph (`slot_formats` says it
+    /// of a font, a size, bold and italic, as `mixed`). `attrs` shows it in
+    /// the document's body text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub silent: Option<StyleSilence>,
+}
+
+/// See [`StyleReport::silent`]; `true`: nothing is said of it.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StyleSilence {
+    pub color: bool,
+    pub hidden: bool,
+    pub spacing: bool,
+    pub scale: bool,
+    pub position: bool,
 }
 
 /// Issue #658 — what a style menu row previews: the style's text

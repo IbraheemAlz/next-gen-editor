@@ -16,7 +16,7 @@ export interface Offset {
     by: number;
 }
 
-/** `undefined` is a field the dialog leaves as it is ("Edit style"). */
+/** `undefined`: a character style says nothing of it (`styleForm.ts`). */
 export interface EffectsDraft {
     /** `mixed`: the selection holds hidden and visible text, or the field is
      *  left as it is. */
@@ -55,14 +55,6 @@ export const NO_EFFECTS: EffectsDraft = {
     scale: 100,
     spacing: { way: 'normal', by: 0 },
     position: { way: 'normal', by: 0 },
-};
-
-/** What "Edit style" opens with: every field is left as it is. */
-export const UNTOUCHED_EFFECTS: EffectsDraft = {
-    hidden: 'mixed',
-    scale: undefined,
-    spacing: undefined,
-    position: undefined,
 };
 
 /** What the dialog opens with. */

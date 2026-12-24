@@ -1,0 +1,177 @@
+/**
+ * "Edit style" without its DOM (issue #1348): what its boxes open with, the
+ * style as the engine tells it, and what of them goes out. What nobody changed
+ * is not sent, so OK without a change writes nothing, and a value the style has
+ * from the one it is based on stays that one's.
+ *
+ * A character style leaves most of the look to the paragraph its text is in:
+ * an empty box, an undecided check mark (as in the Font dialog over text that
+ * does not agree, `fontSlots.ts`).
+ */
+import {
+    tEngine,
+    type BridgeSpanStylePatch,
+    type BridgeStyleProperties,
+    type FontSlot,
+    type SlotFormatPatch,
+    type StyleReport,
+} from '@nge/core';
+import {
+    effectsPatch,
+    effectsProblem,
+    effectsSeed,
+    NO_EFFECTS,
+    type EffectsDraft,
+} from './fontEffects';
+import { sizeProblem, slotCommands, slotPatch, slotSeed, type SlotDraft } from './fontSlots';
+import { t } from './language';
+import { AUTOMATIC_COLOR, fromHex, toHex } from './pagePalette';
+import { openForm, patchFrom, type NumberField, type ParagraphForm } from './paragraphForm';
+
+/** The colour that goes by what is behind the text (issue #1070). */
+export const AUTOMATIC = 'automatic';
+
+export interface StyleForm {
+    name: string;
+    latin: SlotDraft;
+    complex_script: SlotDraft;
+    /** `#rrggbb` or `AUTOMATIC`; `undefined`: the paragraph's. */
+    color: string | undefined;
+    effects: EffectsDraft;
+    /** Absent for a character style. */
+    paragraph: ParagraphForm | undefined;
+}
+
+export function openStyle(style: StyleReport): StyleForm {
+    const { attrs, silent, slot_formats } = style;
+    const effects = effectsSeed(attrs, undefined);
+    return {
+        name: tEngine(style.name),
+        latin: slotSeed(slot_formats.latin),
+        complex_script: slotSeed(slot_formats.complex_script),
+        color: silent?.color ? undefined : attrs.color_automatic ? AUTOMATIC : toHex(attrs.color),
+        effects: {
+            hidden: silent?.hidden ? 'mixed' : effects.hidden,
+            scale: silent?.scale ? undefined : effects.scale,
+            spacing: silent?.spacing ? undefined : effects.spacing,
+            position: silent?.position ? undefined : effects.position,
+        },
+        paragraph: style.paragraph && openForm(style.paragraph),
+    };
+}
+
+/** What `now` says: a value taken back to "as in the paragraph" is the plain
+ *  one, a style has no way to say nothing any more. */
+function plain(was: EffectsDraft, now: EffectsDraft): EffectsDraft {
+    const or = <K extends 'scale' | 'spacing' | 'position'>(key: K): EffectsDraft[K] =>
+        now[key] === undefined && was[key] !== undefined ? NO_EFFECTS[key] : now[key];
+    return { ...now, scale: or('scale'), spacing: or('spacing'), position: or('position') };
+}
+
+const NOTHING: BridgeSpanStylePatch = {
+    bold: undefined,
+    italic: undefined,
+    underline: undefined,
+    strike: undefined,
+    font_size: undefined,
+    color: undefined,
+    bg_color: undefined,
+    font_family: undefined,
+    caps: undefined,
+    small_caps: undefined,
+};
+
+const inSlot = (
+    slot: FontSlot,
+    set: SlotFormatPatch,
+    nameOf: (font: string) => string,
+): BridgeSpanStylePatch => ({
+    ...NOTHING,
+    bold: set.bold,
+    italic: set.italic,
+    font_size: set.fontSize,
+    font_family: set.fontFamily === undefined ? undefined : nameOf(set.fontFamily),
+    font_slot: slot,
+});
+
+/** `patch`, unless all it says is which script it is about. */
+const said = (patch: BridgeSpanStylePatch | undefined): BridgeSpanStylePatch | undefined =>
+    patch &&
+    Object.entries(patch).some(([key, value]) => key !== 'font_slot' && value !== undefined)
+        ? patch
+        : undefined;
+
+/** The box a refused value stands in: the end of its id. */
+export type StyleBox = 'name' | 'latin-size' | 'cs-size' | `paragraph-${NumberField}`;
+
+export type StyleAnswer =
+    /** `undefined`: nothing was changed. */
+    { properties: BridgeStyleProperties | undefined } | { error: string; box?: StyleBox };
+
+/** The fonts picked, to be loaded before the style names them. */
+export function fontsPicked(opened: StyleForm, form: StyleForm): string[] {
+    return (['latin', 'complex_script'] as const).flatMap(
+        (key) => slotPatch(opened[key], form[key]).fontFamily ?? [],
+    );
+}
+
+/** What OK sends: what differs from `opened`, all of it in one change. */
+export function styleChange(
+    opened: StyleForm,
+    form: StyleForm,
+    nameOf: (font: string) => string,
+): StyleAnswer {
+    const name = form.name.trim();
+    if (name === '') return { error: t('Type a name for the style.'), box: 'name' };
+    for (const [key, legend, box] of [
+        ['latin', 'Latin text', 'latin-size'],
+        ['complex_script', 'Complex scripts', 'cs-size'],
+    ] as const) {
+        const refused = sizeProblem(opened[key], form[key]);
+        if (refused !== null) return { error: `${t(legend)}: ${refused}`, box };
+    }
+    const effects = plain(opened.effects, form.effects);
+    const refused = effectsProblem(effects);
+    if (refused !== null) return { error: refused };
+    const paragraph =
+        opened.paragraph && form.paragraph && patchFrom(opened.paragraph, form.paragraph, false);
+    if (paragraph && 'error' in paragraph) {
+        return { error: paragraph.error, box: `paragraph-${paragraph.field}` };
+    }
+
+    /* The colour and the effects are for all text: they stand with the first
+       set. */
+    const [first, second] = slotCommands(
+        slotPatch(opened.latin, form.latin),
+        slotPatch(opened.complex_script, form.complex_script),
+    ).map(([slot, set]) => inSlot(slot, set, nameOf));
+    const changed = effectsPatch(opened.effects, effects);
+    const { color } = form;
+    const run_props = said({
+        ...(first ?? NOTHING),
+        color:
+            color === undefined || color === opened.color
+                ? undefined
+                : color === AUTOMATIC
+                  ? AUTOMATIC_COLOR
+                  : fromHex(color),
+        ...(changed ? { effects: changed } : {}),
+    });
+    const complex_script = said(second);
+    const display_name = name === opened.name ? undefined : name;
+    const settings = paragraph?.patch;
+    if (!run_props && !complex_script && !settings && display_name === undefined) {
+        return { properties: undefined };
+    }
+    return {
+        properties: {
+            para_props: undefined,
+            run_props,
+            based_on: undefined,
+            clear_based_on: undefined,
+            display_name,
+            ...(complex_script ? { complex_script } : {}),
+            ...(settings ? { paragraph: settings } : {}),
+        },
+    };
+}

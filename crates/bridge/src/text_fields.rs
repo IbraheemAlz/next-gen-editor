@@ -342,8 +342,10 @@ impl TextSlots for BridgeStyleProperties {
             based_on,
             clear_based_on: _,
             display_name,
+            complex_script,
+            paragraph: _,
         } = self;
-        if let Some(run) = run_props {
+        for run in [run_props, complex_script].into_iter().flatten() {
             run.visit_text("properties.run_props", TextClass::Nested, f)?;
         }
         based_on.visit_text("properties.based_on", TextClass::Line, f)?;

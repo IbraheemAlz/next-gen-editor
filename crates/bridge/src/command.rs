@@ -2367,6 +2367,13 @@ pub enum Command {
         #[tsify(optional)]
         passed: bool,
     },
+    /// Issue #1348 — what the paragraph or character style `style_id` says,
+    /// what it has from the styles it is based on included, for the dialog
+    /// that edits it. A pure read; replies [`crate::Event::StyleProperties`],
+    /// an id that names no style of the document `NoSuchTarget`.
+    GetStyleProperties {
+        style_id: String,
+    },
 }
 
 /// Issue #1339 — how the footnotes or the endnotes are numbered: what
@@ -3389,6 +3396,17 @@ pub struct BridgeStyleProperties {
     pub based_on: Option<String>,
     pub clear_based_on: Option<bool>,
     pub display_name: Option<String>,
+    /// Issue #1348 — `run_props` for the complex-script set alone (font, size,
+    /// bold, italic), so that both sets change in one step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub complex_script: Option<BridgeSpanStylePatch>,
+    /// Issue #1348 — the settings of the Paragraph dialog, laid over
+    /// `para_props`: a value the style shows already is not written, one the
+    /// style it is based on gives is left to that one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub paragraph: Option<ParagraphPropertiesPatch>,
 }
 
 /// Issue #286 — the attribute a [`Command::ToggleFormatting`] flips.

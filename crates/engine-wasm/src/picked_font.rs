@@ -77,23 +77,29 @@ impl Engine {
     /// `cmd` as the journal keeps it: the font it picks by name. A replay has
     /// no fonts to ask for it.
     pub(crate) fn with_named_font(&self, mut cmd: Command) -> Command {
-        let (font, slot) = match &mut cmd {
+        type Slot<'a> = Option<&'a mut Option<bridge::FontSlot>>;
+        let fonts: Vec<(&mut Option<String>, Slot<'_>)> = match &mut cmd {
             Command::ApplyFormatting { attrs, .. } => {
-                (&mut attrs.font_family, Some(&mut attrs.font_slot))
+                vec![(&mut attrs.font_family, Some(&mut attrs.font_slot))]
             }
-            Command::SetDropCap { drop_cap, .. } => (&mut drop_cap.font_family, None),
-            Command::ModifyStyle { properties, .. } => match &mut properties.run_props {
-                Some(run) => (&mut run.font_family, Some(&mut run.font_slot)),
-                None => return cmd,
-            },
+            Command::SetDropCap { drop_cap, .. } => vec![(&mut drop_cap.font_family, None)],
+            Command::ModifyStyle { properties, .. } => {
+                let sets = [&mut properties.run_props, &mut properties.complex_script];
+                let sets = sets.into_iter().flatten();
+                sets.map(|run| (&mut run.font_family, Some(&mut run.font_slot)))
+                    .collect()
+            }
             _ => return cmd,
         };
-        let (family, slots) = self.picked_font(font.as_deref(), slot.as_deref().copied().flatten());
-        if let Some(family) = family {
-            *font = Some(family.display_name().to_string());
-        }
-        if let Some(slot) = slot {
-            *slot = slots;
+        for (font, slot) in fonts {
+            let (family, slots) =
+                self.picked_font(font.as_deref(), slot.as_deref().copied().flatten());
+            if let Some(family) = family {
+                *font = Some(family.display_name().to_string());
+            }
+            if let Some(slot) = slot {
+                *slot = slots;
+            }
         }
         cmd
     }

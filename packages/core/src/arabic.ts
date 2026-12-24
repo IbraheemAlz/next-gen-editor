@@ -2285,28 +2285,17 @@ export const ARABIC: Words = {
     'Position must be between 0 and {max} pt.': 'يجب أن يكون الموضع بين 0 و{max} نقطة.',
 
     /* The style dialog */
-    'Leave unchanged': 'ترك دون تغيير',
-    'Leave unchanged (on)': 'ترك دون تغيير (مفعّل)',
-    'Leave unchanged (off)': 'ترك دون تغيير (غير مفعّل)',
     On: 'مفعّل',
     Off: 'غير مفعّل',
-    'Reset {field} to "Leave unchanged"': 'إعادة {field} إلى «ترك دون تغيير»',
-    'Reset to "Leave unchanged"': 'إعادة إلى «ترك دون تغيير»',
-    'spacing before': 'التباعد قبل الفقرة',
-    'spacing after': 'التباعد بعد الفقرة',
-    bold: 'الغامق',
-    italic: 'المائل',
-    hidden: 'المخفي',
-    'font size': 'حجم الخط',
-    'text colour': 'لون الخط',
-    'Font size must be between {min} and {max} pt.': 'يجب أن يكون حجم الخط بين {min} و{max} نقطة.',
     'Edit style — {name}': 'تعديل النمط: {name}',
-    'Blank fields are left unchanged. Applied changes show wherever the document uses this style.':
-        'تُترك الحقول الفارغة دون تغيير. وتظهر التغييرات المطبّقة حيثما استُخدم هذا النمط في المستند.',
+    'Changes show wherever the document uses this style.':
+        'تظهر التغييرات حيثما استُخدم هذا النمط في المستند.',
+    'Changes show wherever the document uses this style. An empty box means that the text has it from its paragraph.':
+        'تظهر التغييرات حيثما استُخدم هذا النمط في المستند. ويعني المربع الفارغ أن النص يأخذ هذه القيمة من فقرته.',
+    'As in the paragraph': 'كما في الفقرة',
+    'Type a name for the style.': 'اكتب اسمًا للنمط.',
     'Modify the "{name}" definition': 'تعديل تعريف «{name}»',
     'Display name': 'الاسم المعروض',
-    'Single (1.0)': 'مفرد (1.0)',
-    'Double (2.0)': 'مزدوج (2.0)',
     '{keys}+click to follow': 'اضغط {keys} وانقر لفتح الارتباط',
     'Notes inside table cells aren’t supported yet': 'لا يمكن بعد إدراج الحواشي داخل خلايا الجدول',
 
@@ -2408,13 +2397,6 @@ export const ARABIC: Words = {
     'Text direction: place the cursor in a table first': 'اتجاه النص: ضع المؤشر في جدول أولًا',
     'Text Direction': 'اتجاه النص',
 
-    /* Scripts of a style */
-    'For text in': 'للنص بالكتابة',
-    'Bold, italic and the size are kept apart for Latin text and for the complex scripts':
-        'يُحفظ الغامق والمائل والحجم للنص اللاتيني على حدة، وللكتابات المعقدة على حدة',
-    'All scripts': 'كل الكتابات',
-    'Latin script': 'الكتابة اللاتينية',
-    'Complex scripts (Arabic, Hebrew, …)': 'الكتابات المعقدة (العربية والعبرية وغيرهما)',
     'Not available: this table is in a control whose content is locked':
         'غير متوفر: هذا الجدول داخل عنصر تحكم محتواه مقفل',
 

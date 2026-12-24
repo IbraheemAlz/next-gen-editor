@@ -1,0 +1,218 @@
+//! Issue #1348 — what the dialog that edits a style is told of it, and what
+//! its one answer changes.
+
+use super::*;
+use crate::review_record_tests::{done, open, p, parts, save};
+use crate::story_tab_tests::apply;
+use bridge::{
+    BridgeSpanStylePatch, BridgeStyleProperties, ErrorKind, ParagraphPropertiesPatch,
+    ParagraphValues, StyleReport, StyleSilence, TextEffectsPatch,
+};
+
+/// `Own` (bold in the Latin set, 14 and 18 pt, 2 pt wider) on `Base` (blue,
+/// centred, half an inch in, 10 pt below); `Loud`, a character style that says
+/// "italic" and nothing else.
+fn styled() -> Vec<u8> {
+    let paragraph = |style: &str, text: &str| {
+        format!(
+            "<w:p><w:pPr><w:pStyle w:val=\"{style}\"/></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"
+        )
+    };
+    let body = paragraph("Own", "own") + &p("plain") + &paragraph("Base", "base");
+    let styles = "<w:style w:type=\"paragraph\" w:customStyle=\"1\" w:styleId=\"Base\">\
+         <w:name w:val=\"Base\"/><w:pPr><w:spacing w:after=\"200\"/><w:ind w:left=\"720\"/>\
+         <w:jc w:val=\"center\"/></w:pPr><w:rPr><w:color w:val=\"0000FF\"/></w:rPr></w:style>\
+         <w:style w:type=\"paragraph\" w:customStyle=\"1\" w:styleId=\"Own\">\
+         <w:name w:val=\"Own\"/><w:basedOn w:val=\"Base\"/><w:rPr><w:b/>\
+         <w:spacing w:val=\"40\"/><w:sz w:val=\"28\"/><w:szCs w:val=\"36\"/></w:rPr></w:style>\
+         <w:style w:type=\"character\" w:customStyle=\"1\" w:styleId=\"Loud\">\
+         <w:name w:val=\"Loud\"/><w:rPr><w:i/><w:iCs/></w:rPr></w:style>";
+    format_docx::test_fixtures::package_with_styles(&body, "", styles)
+}
+
+fn report(e: &mut Engine, style_id: &str) -> StyleReport {
+    let style_id = style_id.to_owned();
+    match apply(e, Command::GetStyleProperties { style_id }) {
+        Event::StyleProperties { style } => style,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn change(e: &mut Engine, style_id: &str, properties: BridgeStyleProperties) {
+    let style_id = style_id.to_owned();
+    done(apply(
+        e,
+        Command::ModifyStyle {
+            style_id,
+            properties,
+        },
+    ));
+}
+
+fn definitions(e: &mut Engine) -> String {
+    parts(&save(e))["word/styles.xml"].clone()
+}
+
+#[test]
+fn a_style_says_what_it_has_from_the_one_it_is_based_on() {
+    let mut e = open(&styled());
+    let own = report(&mut e, "Own");
+    assert_eq!((own.id.as_str(), own.name.as_str()), ("Own", "Own"));
+    let Color { r, g, b, .. } = own.attrs.color;
+    assert_eq!((r, g, b, own.attrs.color_automatic), (0, 0, 255, false));
+    assert_eq!(own.attrs.effects.spacing_pt, 2.0);
+    let (latin, complex) = (&own.slot_formats.latin, &own.slot_formats.complex_script);
+    assert_eq!((latin.font_size, latin.bold), (14.0, true));
+    assert_eq!((complex.font_size, complex.bold), (18.0, false));
+    assert_eq!((latin.mixed, own.silent), (None, None));
+    let paragraph = own.paragraph.expect("a paragraph style");
+    assert_eq!(paragraph.align, Some(BridgeAlignment::Center));
+    assert_eq!(
+        (paragraph.start_pt, paragraph.after_pt),
+        (Some(36.0), Some(10.0))
+    );
+
+    let unknown = Command::GetStyleProperties {
+        style_id: "Nobody".into(),
+    };
+    let Event::Error { kind, .. } = apply(&mut e, unknown) else {
+        panic!("an error");
+    };
+    assert_eq!(kind, Some(ErrorKind::NoSuchTarget));
+}
+
+/// Text in it has the rest from its paragraph: the dialog has nothing to show
+/// there, and any value is a change.
+#[test]
+fn a_character_style_says_what_it_leaves_to_the_paragraph() {
+    let mut e = open(&styled());
+    let loud = report(&mut e, "Loud");
+    assert!(loud.paragraph.is_none());
+    let latin = loud.slot_formats.latin;
+    assert!(latin.italic);
+    let mixed = latin.mixed.expect("what it says nothing of");
+    assert_eq!(
+        (mixed.italic, mixed.bold, mixed.font_size, mixed.font_family),
+        (false, true, true, true)
+    );
+    let silent = StyleSilence {
+        color: true,
+        hidden: true,
+        spacing: true,
+        scale: true,
+        position: true,
+    };
+    assert_eq!(loud.silent, Some(silent));
+
+    let run_props = BridgeSpanStylePatch {
+        effects: Some(TextEffectsPatch {
+            hidden: Some(false),
+            ..Default::default()
+        }),
+        color: Some(Color {
+            r: 1,
+            g: 2,
+            b: 3,
+            a: 255,
+        }),
+        ..Default::default()
+    };
+    let properties = BridgeStyleProperties {
+        run_props: Some(run_props),
+        ..Default::default()
+    };
+    change(&mut e, "Loud", properties);
+    let silent = report(&mut e, "Loud").silent.expect("a character style");
+    assert_eq!(
+        (silent.color, silent.hidden, silent.spacing),
+        (false, false, true)
+    );
+}
+
+/// All the values it was told, sent back: no undo step, not one byte.
+#[test]
+fn what_a_style_says_already_changes_nothing() {
+    let source = styled();
+    let mut e = open(&source);
+    for style in ["Own", "Base"] {
+        let said = report(&mut e, style);
+        let slot = |f: &bridge::BridgeSlotFormat, slot| BridgeSpanStylePatch {
+            font_size: Some(f.font_size),
+            bold: f.bold.then_some(true),
+            font_slot: Some(slot),
+            ..Default::default()
+        };
+        let own = style == "Own";
+        let properties = BridgeStyleProperties {
+            run_props: own.then(|| slot(&said.slot_formats.latin, bridge::FontSlot::Latin)),
+            complex_script: own
+                .then(|| slot(&said.slot_formats.complex_script, bridge::FontSlot::Both)),
+            paragraph: Some(ParagraphPropertiesPatch {
+                set: said.paragraph.expect("a paragraph style"),
+                from_style: Vec::new(),
+            }),
+            ..Default::default()
+        };
+        change(&mut e, style, properties);
+        assert!(!e.undo.can_undo(), "{style}");
+    }
+    assert_eq!(
+        definitions(&mut e),
+        parts(&source)["word/styles.xml"].clone()
+    );
+}
+
+#[test]
+fn both_sets_and_the_paragraph_change_in_one_step() {
+    let mut e = open(&styled());
+    let before = definitions(&mut e);
+    let properties = BridgeStyleProperties {
+        run_props: Some(BridgeSpanStylePatch {
+            font_size: Some(20.0),
+            font_slot: Some(bridge::FontSlot::Latin),
+            ..Default::default()
+        }),
+        complex_script: Some(BridgeSpanStylePatch {
+            font_size: Some(24.0),
+            bold: Some(true),
+            ..Default::default()
+        }),
+        paragraph: Some(ParagraphPropertiesPatch {
+            set: ParagraphValues {
+                align: Some(BridgeAlignment::Right),
+                after_pt: Some(10.0),
+                before_pt: Some(6.0),
+                keep_next: Some(true),
+                ..Default::default()
+            },
+            from_style: Vec::new(),
+        }),
+        ..Default::default()
+    };
+    change(&mut e, "Own", properties);
+    let now = report(&mut e, "Own");
+    let (latin, complex) = (&now.slot_formats.latin, &now.slot_formats.complex_script);
+    assert_eq!((latin.font_size, latin.bold), (20.0, true));
+    assert_eq!((complex.font_size, complex.bold), (24.0, true));
+
+    let xml = definitions(&mut e);
+    let own = xml.split("w:styleId=\"Own\"").nth(1).expect("the style");
+    let own = own.split("</w:style>").next().expect("its end");
+    for part in [
+        "<w:keepNext/>",
+        "<w:jc w:val=\"right\"/>",
+        "<w:sz w:val=\"40\"/>",
+        "<w:szCs w:val=\"48\"/>",
+        "<w:bCs/>",
+        "w:before=\"120\"",
+    ] {
+        assert!(own.contains(part), "{part} in {own}");
+    }
+    /* The space below is still that of the style it is based on. */
+    assert!(!own.contains("w:after"), "{own}");
+    assert!(!own.contains("w:ind "), "{own}");
+
+    apply(&mut e, Command::Undo);
+    assert!(!e.undo.can_undo());
+    assert_eq!(definitions(&mut e), before);
+}

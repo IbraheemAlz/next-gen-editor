@@ -48,7 +48,10 @@ paths:
 - **An edited style is on the page at once, in every story (#966):** `with_styles_applied` folds the new table into body,
   bands, notes and the text of objects (not DrawingML text, `TextBoxStory::unstyled`); a new home of paragraphs joins it. No
   part is marked as changed: only `styles.xml` is written.
-  "Edit style" sends only what was touched (`undefined` = as it is), hidden text and character spacing too (#917).
+- **"Edit style" opens with what the style shows, the styles it is based on included (#1348):** `GetStyleProperties`
+  (`style_report.rs`), nothing of its own beside the caret's and the Paragraph dialog's read-back. `styleForm.ts` sends what
+  differs from that, both sets of a run, the effects and the paragraph in one `ModifyStyle`; `engine/src/style_change.rs`
+  leaves a paragraph setting to the style beneath where that says the same. OK without a change writes nothing.
 - **Which style a built-in id names has ONE answer, `DocumentTree::style_answering_to` (#844):** the id itself, else the
   style with Word's English name (`heading 1` under `berschrift1`), for `Normal` the default style. A gallery row says it
   (`builtin_id`): a label or a key asks for that, never for the row's id.

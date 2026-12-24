@@ -1038,6 +1038,10 @@ export interface EditorCommands {
      *  and regenerates styles.xml on the next save. Issue #801 — a
      *  character style's too (it has no paragraph properties). */
     modifyStyle(styleId: ParagraphStyleId, properties: BridgeStyleProperties): Promise<Event>;
+    /** Issue #1348 — what a paragraph or character style says, what it has from
+     *  the styles it is based on included (`STYLE_PROPERTIES`): what the dialog
+     *  that edits it opens with. Read-only. */
+    getStyleProperties(styleId: string): Promise<Event>;
     /** Issue #1298 — a style made from the formatting of the selection (a bare
      *  caret: its paragraph, for a character style its word), which is put into
      *  it. `basedOn` omitted = the style the text is in, `next` omitted = the
@@ -1816,6 +1820,8 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             dispatch({ type: 'APPLY_CHARACTER_STYLE', range, style_id: styleId }),
         modifyStyle: (styleId, properties) =>
             dispatch({ type: 'MODIFY_STYLE', style_id: styleId, properties }),
+        getStyleProperties: (styleId) =>
+            dispatch({ type: 'GET_STYLE_PROPERTIES', style_id: styleId }),
         newStyle: ({ name, kind, basedOn, next }) =>
             dispatch({
                 type: 'NEW_STYLE',

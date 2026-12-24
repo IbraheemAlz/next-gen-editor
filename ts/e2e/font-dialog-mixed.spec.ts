@@ -103,9 +103,11 @@ test('a style gets another size for the complex scripts alone', async ({ page })
     test.setTimeout(60_000);
     await open(page);
     await (await styleTool(page, 'Heading 1', 'Edit style…')).click();
-    await page.locator('#nge-style-edit-size').fill('22');
-    await page.locator('#nge-style-edit-italic').click();
-    await page.getByLabel('For text in').selectOption('Complex scripts (Arabic, Hebrew, …)');
+    const complex = (name: string) =>
+        page.locator(`.nge-dialog [data-nge-font-slot="ComplexScript"][data-nge-field="${name}"]`);
+    await expect(complex('size')).toHaveValue('16');
+    await complex('size').fill('22');
+    await complex('italic').click();
     await applyDialog(page);
 
     const heading = /<w:style [^>]*w:styleId="Heading1".*?<\/w:style>/s;

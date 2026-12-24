@@ -1,0 +1,177 @@
+import { describe, expect, it } from 'vitest';
+import type { BridgeSlotFormat, StyleReport } from '@nge/core';
+import { NO_EFFECTS } from './fontEffects';
+import { AUTOMATIC, fontsPicked, openStyle, styleChange, type StyleForm } from './styleForm';
+
+const slot = (font_size: number, bold: boolean): BridgeSlotFormat =>
+    ({ font_family: 'liberation', font_size, bold, italic: false }) as BridgeSlotFormat;
+
+/** A heading: 16 and 18 pt, blue, letters 1 pt apart, 12 pt above, centred. */
+const heading = {
+    id: 'Heading1',
+    name: 'Heading 1',
+    attrs: {
+        color: { r: 0x2f, g: 0x54, b: 0x96, a: 255 },
+        color_automatic: false,
+        effects: { hidden: false, spacing_pt: 1, scale_pct: 100, position_pt: 0 },
+    },
+    slot_formats: { latin: slot(16, true), complex_script: slot(18, false) },
+    font_latin: 'Liberation Sans',
+    font_cs: 'Liberation Sans',
+    paragraph: {
+        align: 'Center',
+        direction: 'Ltr',
+        outline_level: 1,
+        start_pt: 0,
+        end_pt: 0,
+        first_line_pt: 0,
+        before_pt: 12,
+        after_pt: 0,
+        line: { rule: 'MULTIPLE', lines: 1 },
+        keep_next: true,
+    },
+} as unknown as StyleReport;
+
+/** A character style that says "bold" and nothing else. */
+const strong = {
+    ...heading,
+    id: 'Strong',
+    name: 'Strong',
+    slot_formats: {
+        latin: {
+            ...slot(11, true),
+            mixed: { font_family: true, font_size: true, bold: false, italic: true },
+        },
+        complex_script: {
+            ...slot(11, true),
+            mixed: { font_family: true, font_size: true, bold: false, italic: true },
+        },
+    },
+    paragraph: undefined,
+    silent: { color: true, hidden: true, spacing: true, scale: true, position: true },
+} as unknown as StyleReport;
+
+const change = (style: StyleReport, patch: Partial<StyleForm> = {}) => {
+    const opened = openStyle(style);
+    return styleChange(opened, { ...opened, ...patch }, (font) => `the font ${font}`);
+};
+const sent = (style: StyleReport, patch: Partial<StyleForm>) => {
+    const answer = change(style, patch);
+    if ('error' in answer || !answer.properties) throw new Error(JSON.stringify(answer));
+    /* What stays as it is, left out. */
+    return JSON.parse(JSON.stringify(answer.properties)) as Record<string, unknown>;
+};
+const refused = (style: StyleReport, patch: Partial<StyleForm>) => {
+    const answer = change(style, patch);
+    return 'error' in answer ? [answer.error, answer.box] : answer;
+};
+
+describe('the boxes of "Edit style" (issue #1348)', () => {
+    it('open with what the style has', () => {
+        const form = openStyle(heading);
+        expect(form.name).toBe('Heading 1');
+        expect([form.latin.size, form.latin.bold]).toEqual([16, true]);
+        expect([form.complex_script.size, form.complex_script.bold]).toEqual([18, false]);
+        expect(form.color).toBe('#2f5496');
+        expect(form.effects).toEqual({ ...NO_EFFECTS, spacing: { way: 'more', by: 1 } });
+        expect(form.paragraph).toMatchObject({ align: 'Center', before: '12', keepNext: 'yes' });
+        const plain = { ...heading, attrs: { ...heading.attrs, color_automatic: true } };
+        expect(openStyle(plain).color).toBe(AUTOMATIC);
+    });
+
+    it('are empty where a character style leaves it to the paragraph', () => {
+        const form = openStyle(strong);
+        expect(form.latin).toMatchObject({ size: undefined, family: undefined, bold: true });
+        expect(form.latin.italic).toBeUndefined();
+        expect(form.color).toBeUndefined();
+        expect(form.effects.hidden).toBe('mixed');
+        expect(form.effects.scale).toBeUndefined();
+        expect(form.paragraph).toBeUndefined();
+    });
+
+    it('send nothing when nothing was changed', () => {
+        for (const style of [heading, strong]) {
+            expect(change(style)).toEqual({ properties: undefined });
+            expect(change(style, { name: ` ${style.name} ` })).toEqual({ properties: undefined });
+        }
+    });
+
+    it('send what was changed, in one piece', () => {
+        const { latin, complex_script, effects, paragraph } = openStyle(heading);
+        expect(sent(heading, { complex_script: { ...complex_script, size: 22 } })).toEqual({
+            complex_script: { font_size: 22, font_slot: 'ComplexScript' },
+        });
+        expect(
+            sent(heading, {
+                name: 'Chapter',
+                latin: { ...latin, size: 20 },
+                complex_script: { ...complex_script, bold: true },
+                color: AUTOMATIC,
+                effects: { ...effects, hidden: true },
+                paragraph: { ...paragraph!, after: '6' },
+            }),
+        ).toEqual({
+            display_name: 'Chapter',
+            run_props: {
+                font_size: 20,
+                color: { r: 0, g: 0, b: 0, a: 0 },
+                effects: { hidden: true },
+                font_slot: 'Latin',
+            },
+            complex_script: { bold: true, font_slot: 'ComplexScript' },
+            paragraph: { set: { after_pt: 6 }, from_style: [] },
+        });
+        expect(sent(heading, { color: '#ff0000' })).toEqual({
+            run_props: { color: { r: 255, g: 0, b: 0, a: 255 }, font_slot: 'Both' },
+        });
+    });
+
+    it('name a font by its name, in both sets with one value', () => {
+        const opened = openStyle(heading);
+        const patch = {
+            latin: { ...opened.latin, family: 'cairo' },
+            complex_script: { ...opened.complex_script, family: 'cairo' },
+        };
+        expect(fontsPicked(opened, { ...opened, ...patch })).toEqual(['cairo', 'cairo']);
+        expect(sent(heading, patch)).toEqual({
+            run_props: { font_family: 'the font cairo', font_slot: 'Both' },
+        });
+    });
+
+    it('take any value for a change where a character style said none', () => {
+        const { latin, effects } = openStyle(strong);
+        expect(sent(strong, { latin: { ...latin, size: 11, italic: false } })).toEqual({
+            run_props: { italic: false, font_size: 11, font_slot: 'Latin' },
+        });
+        expect(sent(strong, { effects: { ...effects, spacing: { way: 'normal', by: 0 } } })).toEqual(
+            { run_props: { effects: { spacing_pt: 0 }, font_slot: 'Both' } },
+        );
+        /* What it did say goes back to the plain value. */
+        const said = { ...strong, silent: { ...strong.silent!, spacing: false } } as StyleReport;
+        const back = { ...openStyle(said).effects, spacing: undefined };
+        expect(sent(said, { effects: back })).toEqual({
+            run_props: { effects: { spacing_pt: 0 }, font_slot: 'Both' },
+        });
+    });
+
+    it('refuse what the engine would, and name the box', () => {
+        const { latin, complex_script, effects, paragraph } = openStyle(heading);
+        expect(refused(heading, { name: '  ' })).toEqual(['Type a name for the style.', 'name']);
+        expect(refused(heading, { latin: { ...latin, size: 0 } })).toEqual([
+            'Latin text: size must be between 1 and 1638 pt.',
+            'latin-size',
+        ]);
+        expect(refused(heading, { complex_script: { ...complex_script, size: NaN } })).toEqual([
+            'Complex scripts: size must be between 1 and 1638 pt.',
+            'cs-size',
+        ]);
+        expect(refused(heading, { effects: { ...effects, scale: 0 } })).toEqual([
+            'Scale must be between 1 and 600 %.',
+            undefined,
+        ]);
+        expect(refused(heading, { paragraph: { ...paragraph!, after: '2000' } })).toEqual([
+            'After: type a number from 0 to 1584 pt.',
+            'paragraph-after',
+        ]);
+    });
+});

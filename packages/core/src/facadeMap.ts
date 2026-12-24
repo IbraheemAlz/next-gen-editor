@@ -256,6 +256,7 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     PROTECT_DOCUMENT: 'protectDocument',
     /* ---- Screen reader support (#1322) ---------------------------------- */
     SET_CARET_READING: 'setCaretReading',
+    GET_STYLE_PROPERTIES: 'getStyleProperties', // the dialog that edits a style (#1348)
 };
 
 /** What a facade member dispatches: live command types, `'host'` (a host
@@ -401,6 +402,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         toggleTrackChanges: ['TOGGLE_TRACK_CHANGES'],
         setReviewIdentity: ['SET_REVIEW_IDENTITY'],
         setCaretReading: ['SET_CARET_READING'],
+        getStyleProperties: ['GET_STYLE_PROPERTIES'],
         snapshot: ['SNAPSHOT'],
         acceptRevision: ['ACCEPT_REVISION'],
         rejectRevision: ['REJECT_REVISION'],
