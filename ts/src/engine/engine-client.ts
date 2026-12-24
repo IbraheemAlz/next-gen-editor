@@ -32,6 +32,7 @@ import { clockFor } from './render-clock';
 import {
     PRIMARY_DB,
     appendCommand,
+    continueLog,
     archiveLog,
     clearRendererStreak,
     deleteGivenUp,
@@ -1161,7 +1162,9 @@ export class EngineClient {
         if (held.length === 0) return spelled;
         const write = async (): Promise<boolean> => {
             /* The rows of another session count from 1 as well (#1128). */
-            if (!this.isOurs(await loadLogSession())) return false;
+            const session = await loadLogSession();
+            if (!this.isOurs(session)) return false;
+            continueLog(session);
             /* Issue #446 - as the worker writes them. */
             const now = sealedFor(this.passwordState);
             for (const { seq, cmd, ...keeping } of held) {

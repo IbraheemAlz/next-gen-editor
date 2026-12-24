@@ -95,13 +95,11 @@ describe('what a stopped worker still writes into the log of the next session (i
         expect(texts(await recovered.loadRecoveryLog())).toEqual(['new', 'er']);
     });
 
-    it('alone is nothing to bring back, and hides nothing', async () => {
+    it('does not hide its document from the other tabs', async () => {
         const { stopped, next } = await reloaded();
-        /* Of a document with a password: only its own tab can read it. */
-        await stopped.appendCommand(3, insertText('late'), { sealed: true });
-        expect(await next.inspectActiveLog()).toMatchObject({ clean: true, hasContent: false });
         await next.appendCommand(1, insertText('new'));
-        expect(await next.inspectActiveLog()).toMatchObject({ hasContent: true });
+        /* The document before had a password: only this tab can read the row. */
+        await stopped.appendCommand(2, insertText('late'), { sealed: true });
         const elsewhere = await another();
         expect(await elsewhere.isLogReadable()).toBe(true);
     });

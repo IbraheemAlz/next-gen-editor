@@ -108,6 +108,8 @@ interface CommandRow {
     at: number;
     /** See {@link RowKeeping.passwordId}. */
     passwordId?: string;
+    /** Issue #1387 - who wrote it ({@link isOfSession}); absent on an older row. */
+    session?: string;
 }
 interface SnapshotRow {
     seq: number;
@@ -395,6 +397,7 @@ export async function openEventLog(documentId: string, session: string = newId()
        what is on screen (nothing to lose yet). */
     tx.objectStore('meta').put({ id: CLEAN_ID, clean: true, at: Date.now() } satisfies CleanRow);
     await txDone(tx);
+    writesFor = session;
 }
 
 /** Issue #1128 - how the log becomes a session's own. */
@@ -417,12 +420,12 @@ export async function startLog(documentId: string, start: LogStart): Promise<voi
         if (left.clean === false && left.hasContent) await archiveLog(activeDbName, { note });
     }
     await openEventLog(documentId, start.session);
-    writesFor = start.session;
 }
 
 /* The session this worker writes for. One that was stopped runs on for a while
    (Chrome: two seconds), when the log may be another session's already: a
-   snapshot of this one would take the place of its document. */
+   snapshot of this one would take the place of its document, a letter typed here
+   would stand in it. */
 let writesFor: string | undefined;
 
 /** The log goes on with `session`, which a recovery has read from it. */
@@ -430,17 +433,44 @@ export function continueLog(session: string | undefined): void {
     writesFor = session;
 }
 
+/** The session that the `document` row of a log names. */
+const sessionOf = (document: unknown): string | undefined =>
+    (document as { session?: string } | undefined)?.session;
+
 /** Aborts `tx` when the log is another session's by now; `why` says so then. */
 function onlyForThisSession(tx: IDBTransaction): { why?: Error } {
     const aborted: { why?: Error } = {};
     const whose = tx.objectStore('meta').get('document');
     whose.onsuccess = () => {
-        const { session } = (whose.result ?? {}) as { session?: string };
-        if (writesFor === undefined || session === writesFor) return;
+        if (writesFor === undefined || sessionOf(whose.result) === writesFor) return;
         aborted.why = new Error('the event log is another session’s by now');
         tx.abort();
     };
     return aborted;
+}
+
+/** Issue #1387 - whether a command belongs to the log whose `document` row this is. Its
+ *  writer does not ask, as a snapshot does: the row would not be stored before the next
+ *  command runs, and a crash would take it along. So whoever reads the log asks. */
+const isOfSession = ({ session }: CommandRow, document: unknown): boolean =>
+    session === undefined || session === sessionOf(document);
+
+/** Changes what the log says about its session. */
+async function mark(change: (meta: IDBObjectStore) => void): Promise<void> {
+    const db = await getDb();
+    const tx = db.transaction('meta', 'readwrite');
+    const aborted = onlyForThisSession(tx);
+    change(tx.objectStore('meta'));
+    await stands(tx, aborted);
+}
+
+/** `txDone`, which says why {@link onlyForThisSession} or the caller took `tx` back. */
+async function stands(tx: IDBTransaction, aborted: { why?: Error }): Promise<void> {
+    try {
+        await txDone(tx);
+    } catch (e: unknown) {
+        throw aborted.why ?? e;
+    }
 }
 
 /* ===================================================================
@@ -573,23 +603,16 @@ export interface ArchiveInfo {
 }
 
 /** Persist the clean marker (the worker's off-critical-path write). */
-export async function writeCleanMarker(clean: boolean): Promise<void> {
-    const db = await getDb();
-    const tx = db.transaction('meta', 'readwrite');
-    tx.objectStore('meta').put({ id: CLEAN_ID, clean, at: Date.now() } satisfies CleanRow);
-    await txDone(tx);
-}
+export const writeCleanMarker = (clean: boolean): Promise<void> =>
+    mark((meta) => meta.put({ id: CLEAN_ID, clean, at: Date.now() } satisfies CleanRow));
 
 type Secret = Pick<RowKeeping, 'sealed'>;
 
 async function writeText(id: string, value: string | undefined, by: Secret): Promise<void> {
     const text = by.sealed && value !== undefined ? await sealText(value) : value;
-    const db = await getDb();
-    const tx = db.transaction('meta', 'readwrite');
-    const meta = tx.objectStore('meta');
-    if (text === undefined) meta.delete(id);
-    else meta.put({ id, text } satisfies TextRow);
-    await txDone(tx);
+    await mark((meta) =>
+        text === undefined ? meta.delete(id) : meta.put({ id, text } satisfies TextRow),
+    );
 }
 
 /** Issue #1156 - note the first words of the document in the log. */
@@ -604,7 +627,7 @@ export const writeDocumentName = (name: string | undefined, by: Secret = {}): Pr
 export async function loadLogSession(): Promise<string | undefined> {
     const db = await getDb();
     const req = db.transaction('meta', 'readonly').objectStore('meta').get('document');
-    return ((await reqToPromise(req)) as { session?: string } | undefined)?.session;
+    return sessionOf(await reqToPromise(req));
 }
 
 /** The persisted clean marker (`undefined` = none). */
@@ -628,9 +651,7 @@ function notedBeside(
 ): PageTailRow | undefined {
     if (note === undefined) return undefined;
     const { session, ...tail } = note;
-    if ((document as { session?: string } | undefined)?.session === session) {
-        return { id: PAGE_TAIL_ID, ...tail };
-    }
+    if (sessionOf(document) === session) return { id: PAGE_TAIL_ID, ...tail };
     dropPageNote(name);
     return undefined;
 }
@@ -671,8 +692,13 @@ export async function inspectActiveLog(
  *  log holds rows of one kind, so the newest one tells. */
 export async function isLogReadable(name: string = activeDbName): Promise<boolean> {
     const db = await getDb(name);
-    const tx = db.transaction(['commands', 'snapshots'], 'readonly');
+    const tx = db.transaction(['commands', 'snapshots', 'meta'], 'readonly');
+    const document = tx.objectStore('meta').get('document');
     const cmd = tx.objectStore('commands').openCursor(null, 'prev');
+    cmd.onsuccess = () => {
+        const cursor = cmd.result;
+        if (cursor && !isOfSession(cursor.value as CommandRow, document.result)) cursor.continue();
+    };
     const shot = tx.objectStore('snapshots').openCursor(null, 'prev');
     await txDone(tx);
     const newest =
@@ -742,7 +768,9 @@ export async function archiveLog(
     const documentReq = read.objectStore('meta').get('document');
     const restoredReq = read.objectStore('meta').get(RESTORED_ID);
     await txDone(read);
-    const commands = cmdReq.result as CommandRow[];
+    const commands = (cmdReq.result as CommandRow[]).filter((row) =>
+        isOfSession(row, documentReq.result),
+    );
     const noted = notedBeside(source, documentReq.result, opts.note);
     const now = Date.now();
     const row: ArchiveRow = {
@@ -1039,6 +1067,7 @@ export async function appendCommand(
     const db = await getDb();
     const tx = db.transaction('commands', 'readwrite');
     const row: CommandRow = { seq, cmd: kept, at: Date.now(), ...told };
+    if (writesFor !== undefined) row.session = writesFor;
     tx.objectStore('commands').put(row);
     /* Issue #98 - it needs nothing more from this thread, which may be dead (or
        busy) before the browser would have asked. */
@@ -1049,20 +1078,11 @@ export async function appendCommand(
 /** Issue #390 - best-effort record of the command seqs whose row could not
  *  be written, so a later recovery can report the gap. Lives in `meta`,
  *  which may keep working when the `commands` store does not. */
-export async function writeJournalGap(seqs: number[]): Promise<void> {
-    const db = await getDb();
-    const tx = db.transaction('meta', 'readwrite');
-    tx.objectStore('meta').put({ id: JOURNAL_GAP_ID, seqs } satisfies JournalGapRow);
-    await txDone(tx);
-}
+export const writeJournalGap = (seqs: number[]): Promise<void> =>
+    mark((meta) => meta.put({ id: JOURNAL_GAP_ID, seqs } satisfies JournalGapRow));
 
 /** Issue #390 - every missing row landed after all: forget the gap. */
-export async function clearJournalGap(): Promise<void> {
-    const db = await getDb();
-    const tx = db.transaction('meta', 'readwrite');
-    tx.objectStore('meta').delete(JOURNAL_GAP_ID);
-    await txDone(tx);
-}
+export const clearJournalGap = (): Promise<void> => mark((meta) => meta.delete(JOURNAL_GAP_ID));
 
 /** Issue #446 — a snapshot is encrypted before its transaction starts, and
  *  transactions run in the order they are started in: this one is started once
@@ -1232,11 +1252,7 @@ export async function persistSnapshot(
             }
         };
     };
-    try {
-        await txDone(tx);
-    } catch (e: unknown) {
-        throw aborted.why ?? e;
-    }
+    await stands(tx, aborted);
 }
 
 /** Issue #446 — encrypt what stands in the log from before the document got its
@@ -1300,7 +1316,9 @@ export async function loadRecoveryLog(): Promise<RecoveryLog> {
         notedBeside(activeDbName, documentReq.result) ?? (tailReq.result as PageTailRow | undefined);
     const documentName = await textOf(nameReq.result);
     /* getAll() yields rows in ascending seq order. */
-    const commandRows = cmdReq.result as CommandRow[];
+    const commandRows = (cmdReq.result as CommandRow[]).filter((row) =>
+        isOfSession(row, documentReq.result),
+    );
     const snapshotRows = (snapReq.result as SnapshotRow[]).slice().sort((a, b) => b.seq - a.seq);
     const packages = new Map(
         await Promise.all(
@@ -1321,7 +1339,7 @@ export async function loadRecoveryLog(): Promise<RecoveryLog> {
     const opened = await Promise.all(commandRows.map(({ cmd }) => unsealCommand(cmd)));
     const commands: LoggedCommand[] = [];
     let completeAfter = prunedThrough;
-    commandRows.forEach(({ at: _at, cmd: kept, ...told }, i) => {
+    commandRows.forEach(({ at: _at, session: _session, cmd: kept, ...told }, i) => {
         const cmd = opened[i];
         if (cmd === undefined) completeAfter = Math.max(completeAfter, told.seq);
         else commands.push({ ...told, cmd, ...(isSealed(kept) ? { sealed: true } : {}) });
@@ -1362,7 +1380,7 @@ export async function loadRecoveryLog(): Promise<RecoveryLog> {
         lastSeq: Math.max(commandRows.at(-1)?.seq ?? 0, snapshotRows[0]?.seq ?? 0),
         logComplete: completeAfter === 0,
         journalGapSeqs: (gapReq.result as JournalGapRow | undefined)?.seqs ?? [],
-        session: (documentReq.result as { session?: string } | undefined)?.session,
+        session: sessionOf(documentReq.result),
         ...(documentName === undefined ? {} : { documentName }),
         ...(left === undefined ? {} : { pageTail: await openTail(left) }),
     };
