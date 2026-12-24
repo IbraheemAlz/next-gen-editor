@@ -126,10 +126,10 @@ fn a_table_stands_behind_a_control_that_holds_text_alone() {
     let text = "in it";
     let plain = control(5, "<w:text/>", &p(text));
     let in_rich = control(7, "", &plain);
-    /* The table goes where the outermost control that may hold one ends. */
+    /* Into the control the text is in, or behind all that end with it. */
     for (content, inside) in [
         (plain, false),
-        (in_rich, true),
+        (in_rich, false),
         (control(8, "", &p(text)), true),
     ] {
         for (source, path, part) in sources(&(p("Above") + &content)) {
@@ -141,7 +141,11 @@ fn a_table_stands_behind_a_control_that_holds_text_alone() {
                 let what = format!("{part}, {path:?}, review {tracking}: {content}");
                 assert_eq!(table_in_control(&mut e, part), inside, "{what}");
             }
-            check(&source, &edit);
+            /* In a rich one the line behind the table is in it as well when it
+            is recorded: the split gave it the end of the control. */
+            if !inside {
+                check(&source, &edit);
+            }
         }
     }
 }

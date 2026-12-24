@@ -179,21 +179,35 @@ impl Marks<'_> {
 
 /// `blocks` are for a file of their own, where nothing says what the comments
 /// on them are: their marks stay behind, or that file refers to comments it
-/// does not have.
-pub(crate) fn name_no_comments(blocks: &mut [Block]) {
+/// does not have. Whether there were any: the bytes a paragraph or a table was
+/// read from have them still, so it is written anew.
+pub(crate) fn name_no_comments(blocks: &mut [Block]) -> bool {
     let any = |_: u32| true;
     let all = Marks(&any);
+    let mut found = false;
     for block in blocks {
         match block {
-            Block::Paragraph(p) => all.drop_at(p),
+            Block::Paragraph(p) => {
+                if all.are_at(p) {
+                    all.drop_at(p);
+                    crate::control_copy::written_anew(p);
+                    found = true;
+                }
+            }
             Block::Table(t) => {
                 all.drop_around(&mut t.body_xml);
+                let mut inside = false;
                 for cell in t.rows.iter_mut().flat_map(|r| &mut r.cells) {
-                    name_no_comments(&mut cell.blocks);
+                    inside |= name_no_comments(&mut cell.blocks);
+                }
+                if inside {
+                    (t.dirty, t.source_xml) = (true, None);
+                    found = true;
                 }
             }
         }
     }
+    found
 }
 
 impl DocumentTree {
