@@ -88,7 +88,7 @@ test('the header, the footnote and the text box follow an edited style at once',
     expect(await inks(page)).toEqual(all('black'));
 });
 
-test('a style expands its text, and hides it and shows it again', async ({ page }) => {
+test('a style expands its text, on the page and in the file', async ({ page }) => {
     const width = async (): Promise<number> => {
         const at = (offset: number) => caretRectAt(page, block(0), offset);
         const [from, to] = [await at(0), await at(HEADING.length)];
@@ -104,6 +104,16 @@ test('a style expands its text, and hides it and shows it again', async ({ page 
     /* One point behind each letter. */
     expect(Math.round(((await width()) - before) * 0.75)).toBe(HEADING.length);
 
+    const saved = await saveThroughFileMenu(page);
+    expect(partXml(saved, 'word/styles.xml')).toMatch(
+        /w:styleId="berschrift1".*?<w:spacing w:val="20"\/>.*?<\/w:style>/,
+    );
+    await openThroughFileMenu(page, saved);
+    await expect(mirror(page)).toContainText('Note item');
+    expect(Math.round(((await width()) - before) * 0.75)).toBe(HEADING.length);
+});
+
+test('a style hides its text and shows it again', async ({ page }) => {
     const hide = (on: boolean) =>
         editStyle(page, 'Kapitel', async (dialog) => {
             const box = dialog.getByRole('checkbox', { name: 'Hidden' });
@@ -115,16 +125,14 @@ test('a style expands its text, and hides it and shows it again', async ({ page 
     await hide(true);
     await expect(mirror(page)).not.toContainText('Maintenance');
     const saved = await saveThroughFileMenu(page);
-    await hide(false);
-    await expect(mirror(page)).toContainText('Maintenance');
-
-    const styles = partXml(saved, 'word/styles.xml');
-    expect(styles).toMatch(/w:styleId="berschrift1".*?<w:spacing w:val="20"\/>.*?<\/w:style>/);
-    expect(styles).toMatch(/w:styleId="Kapitel".*?<w:vanish\/>.*?<\/w:style>/);
+    expect(partXml(saved, 'word/styles.xml')).toMatch(
+        /w:styleId="Kapitel".*?<w:vanish\/>.*?<\/w:style>/,
+    );
     await openThroughFileMenu(page, saved);
     await expect(mirror(page)).toContainText('Note item');
     await expect(mirror(page)).not.toContainText('Maintenance');
-    expect(Math.round(((await width()) - before) * 0.75)).toBe(HEADING.length);
+    await hide(false);
+    await expect(mirror(page)).toContainText('Maintenance');
 });
 
 test('the heading of a German document names its key, and the key applies it', async ({
