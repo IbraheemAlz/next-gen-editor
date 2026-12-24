@@ -1735,6 +1735,10 @@ pub struct PageDecor {
     /// the paginator for what is laid out behind it (text boxes). `None`
     /// where fields do not show their values (the field-code view).
     pub number: Option<String>,
+    /// Issue #983 — the blocks that are dropped letters and reach below their
+    /// own text: the lines behind it run beside them
+    /// ([`crate::dropped_letter`]).
+    pub letters: Vec<usize>,
 }
 
 impl PageDecor {

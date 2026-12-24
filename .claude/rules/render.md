@@ -321,9 +321,12 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   lowers it there with `w:position`, so that shift is part of the way, never on
   top of it (`into_frame`). A page break before either paragraph is before both
   (#992), and the paragraph's automatic gap is the frame's. Beside a text of
-  fewer lines the letter hangs from the first line's capitals and what follows
-  begins below it (`DropCapCarry::place`; Word sets the next lines beside it:
-  #983). A command makes the letter as large as reaches from the first line's
+  fewer lines the letter hangs from the first line's capitals
+  (`DropCapCarry::place`) and the lines behind the text run beside it (#983):
+  `layout::dropped_letter` knows how deep the letter reaches though its box has
+  no height, the wrap loop cuts what follows as a floating object does, a table,
+  another letter and the endnotes begin below it. It stands whole on its page or
+  goes to the next one with its text (#1192, measured). A command makes the letter as large as reaches from the first line's
   capitals to the last baseline (`Engine::drop_cap_size`): the column's real
   lines, without the paragraph mark, which is in the taller Arabic face in a
   right-to-left paragraph.

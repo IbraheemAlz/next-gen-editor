@@ -483,7 +483,8 @@ pub fn float_key(page: &PageBox, f: &FloatBox) -> Option<FloatKey> {
 /// nothing. Split paragraphs: fragment `j` of a paragraph shifts its
 /// cutouts by the heights of fragments `0..j`, and cutouts are clipped
 /// to the fragment's own rows on the side that faces another fragment
-/// (a page-1 float must not cut rows that live on page 2).
+/// (a page-1 float must not cut rows that live on page 2). A dropped letter
+/// cuts what runs beside it behind its own text (issue #983).
 ///
 /// `slab_h` slices tight / through polygons; `notes` receives one
 /// [`DegradeReason::WrapPolygonFallback`] per page whose tight / through
@@ -497,7 +498,10 @@ pub fn derive_plan(
     /* Issue #922 — most pages have no such float, most documents none. */
     let beside: HashSet<u32> = pages
         .iter()
-        .filter(|page| page.floats.iter().any(|f| f.wrap.cuts_text() && !f.hidden))
+        .filter(|page| {
+            let mut floats = page.floats.iter();
+            !page.decor.letters.is_empty() || floats.any(|f| f.wrap.cuts_text() && !f.hidden)
+        })
         .flat_map(|page| &page.blocks)
         .filter_map(LayoutBlock::as_paragraph)
         .map(|p| p.source_paragraph_id)
@@ -528,6 +532,7 @@ pub fn derive_plan(
         let last = frags.len() - 1;
         let mut offset = 0.0_f32;
         let mut cuts: Vec<WrapCutout> = Vec::new();
+        let mut letters: Vec<WrapCutout> = Vec::new();
         for (j, &(pi, bi)) in frags.iter().enumerate() {
             let page = &pages[pi];
             let LayoutBlock::Paragraph(p) = &page.blocks[bi] else {
@@ -539,6 +544,21 @@ pub fn derive_plan(
             let para_y = page.margins.top + p.origin.y + p.text_top();
             let frag_top = offset;
             let frag_bottom = offset + p.text_height();
+            /* Its own rows alone. */
+            let of_fragment = |mut c: WrapCutout| {
+                if j > 0 {
+                    c.y0 = c.y0.max(frag_top);
+                }
+                if j < last {
+                    c.y1 = c.y1.min(frag_bottom);
+                }
+                (c.y1 > c.y0).then_some(c)
+            };
+            let beside = crate::dropped_letter::cuts(page, bi).map(|mut c| {
+                (c.y0, c.y1) = (c.y0 + offset, c.y1 + offset);
+                c
+            });
+            letters.extend(beside.filter_map(of_fragment));
             let mut fallback = false;
             for f in &page.floats {
                 if !f.wrap.cuts_text() || f.hidden {
@@ -549,7 +569,7 @@ pub fn derive_plan(
                 {
                     continue;
                 }
-                for mut c in cutouts_for_float(
+                let around = cutouts_for_float(
                     f,
                     para_x,
                     p.size.width,
@@ -557,17 +577,8 @@ pub fn derive_plan(
                     slab_h,
                     ROOM_BESIDE_PT * page.scale,
                     &mut fallback,
-                ) {
-                    if j > 0 {
-                        c.y0 = c.y0.max(frag_top);
-                    }
-                    if j < last {
-                        c.y1 = c.y1.min(frag_bottom);
-                    }
-                    if c.y1 > c.y0 {
-                        cuts.push(c);
-                    }
-                }
+                );
+                cuts.extend(around.into_iter().filter_map(of_fragment));
             }
             if fallback {
                 notes.push(LayoutDegradation {
@@ -577,9 +588,11 @@ pub fn derive_plan(
             }
             offset = frag_bottom;
         }
+        let scale = pages[frags[0].0].scale;
+        cuts.extend(strips_between(&cuts, ROOM_BESIDE_PT * scale));
+        /* The inch is asked for beside objects, not beside a letter. */
+        cuts.append(&mut letters);
         if !cuts.is_empty() {
-            let scale = pages[frags[0].0].scale;
-            cuts.extend(strips_between(&cuts, ROOM_BESIDE_PT * scale));
             plan.insert(id, cuts);
         }
     }
@@ -810,7 +823,7 @@ impl WrapConvergence {
             is_table: false,
             fresh: true,
         };
-        if self.watchdog.observe(fp) >= DegradeStage::DropOptional {
+        if !positions.is_empty() && self.watchdog.observe(fp) >= DegradeStage::DropOptional {
             let moved = positions.iter().find(|(key, pi, y)| {
                 !self.frozen.contains(key)
                     && self

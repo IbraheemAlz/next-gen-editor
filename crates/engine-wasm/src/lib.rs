@@ -8621,12 +8621,6 @@ fn block_hit_claims(blocks: &[LayoutBlock], container: Option<(f32, f32)>) -> Ve
     let beside = |a: usize, b: usize| {
         !blocks[b].is_collapsed() && boxes[a].0 < boxes[b].1 && boxes[b].0 < boxes[a].1
     };
-    /* Issue #1047 — a drop cap stands beside the paragraph that follows it,
-    and the space above belongs to both. */
-    let is_drop_cap = |b: &LayoutBlock| {
-        b.as_paragraph()
-            .is_some_and(|p| p.size.height == 0.0 && !p.lines.is_empty())
-    };
     let n = boxes.len();
     let mut below = vec![0.0_f32; n];
     for i in 0..n {
@@ -8652,7 +8646,9 @@ fn block_hit_claims(blocks: &[LayoutBlock], container: Option<(f32, f32)>) -> Ve
             },
         };
         let above = match out.last() {
-            Some(&(shared, _)) if is_drop_cap(&blocks[i - 1]) => shared,
+            /* Issue #1047 — a drop cap stands beside the paragraph that
+            follows it, and the space above belongs to both. */
+            Some(&(shared, _)) if blocks[i - 1].is_dropped_letter() => shared,
             _ => above,
         };
         out.push((above, below[i].max(0.0)));
@@ -15961,7 +15957,6 @@ impl Engine {
                             sctx,
                         );
                         let mut para_box = para_box;
-                        let mut cap_bottom = None;
                         /* Issue #328 — push the waiting drop cap first,
                         zero-height, at this paragraph's top (it takes
                         the spacing above), baseline-aligned with line N. */
@@ -15972,7 +15967,6 @@ impl Engine {
                             paragraph_decor::stamp_paragraph_decor(
                                 &mut probe, para, sctx.theme, scale,
                             );
-                            cap_bottom = c.bottom_in_text(&probe, &font_stack);
                             let mut frame = c.into_frame(&probe, &font_stack);
                             frame.flow.auto_before = paragraph_gap::automatic_before(para, sctx);
                             pag.push_block(LayoutBlock::Paragraph(frame), before_px, 0.0);
@@ -16074,10 +16068,7 @@ impl Engine {
                         if comp.is_none() && cuts.is_empty() && drop_probe.is_none() {
                             column_reflow.register(para_box.source_paragraph_id, block_idx);
                         }
-                        /* Issue #865 — a letter taller than its text: what
-                        follows begins below it. */
-                        let room = cap_bottom.map_or(0.0, |b| b - para_box.size.height);
-                        let gaps = (before_px, after_px.max(room));
+                        let gaps = (before_px, after_px);
                         let laid = preview_text.as_deref();
                         column_breaks::push(pag, para, laid, para_box, gaps, sctx);
                         processed_blocks += 1;
@@ -37703,6 +37694,10 @@ mod border_scale_tests;
 /// Issue #865 — drop caps by command.
 #[cfg(test)]
 mod drop_cap_command_tests;
+/// Issues #983 / #1192 — what stands behind a letter's text, and the foot of
+/// a page.
+#[cfg(test)]
+mod dropped_letter_tests;
 /// Issue #865 — page borders and line numbers by command.
 #[cfg(test)]
 mod page_decor_command_tests;

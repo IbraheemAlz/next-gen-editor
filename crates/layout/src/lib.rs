@@ -23,6 +23,7 @@ mod column_flow_tests;
 mod cuts_meet_tests;
 pub mod decor;
 pub mod drawing;
+pub mod dropped_letter;
 pub mod floats;
 #[cfg(test)]
 mod fragment_layout_tests;

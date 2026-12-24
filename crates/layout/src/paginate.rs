@@ -26,6 +26,7 @@ use crate::boxes::{
     stacked_height,
 };
 use crate::column_flow::{ColumnReflow, refit_fragment};
+use crate::dropped_letter;
 use crate::note_separator::{NoteSeparator, NoteSeparators};
 use crate::page::Margins;
 use crate::para_border::{self, BorderJoin};
@@ -970,7 +971,7 @@ impl<'r> Paginator<'r> {
         let blocks = &self.cur_blocks[self.cur_section_start_idx..];
         let deepest = blocks
             .iter()
-            .map(|b| b.origin().y + b.size().height + stored_gaps(b).1)
+            .map(|b| b.origin().y + b.depth() + stored_gaps(b).1)
             .fold(self.cur_y, f32::max);
         self.cur_y = deepest;
         self.cur_below = deepest - column_balance::deepest_bottom(blocks);
@@ -1015,7 +1016,7 @@ impl<'r> Paginator<'r> {
                     .fold(f32::INFINITY, f32::min);
                 let bottom = span
                     .iter()
-                    .map(|b| b.origin().y + b.size().height)
+                    .map(|b| b.origin().y + b.depth())
                     .fold(f32::NEG_INFINITY, f32::max);
                 let last_column = span.iter().map(|b| b.column_in(&layout)).max()?;
                 Some(ColumnRegion {
@@ -1575,6 +1576,10 @@ impl<'r> Paginator<'r> {
         /* Issue #278 — the page's header / footer notes open its band
         before any body line is fitted against it. */
         self.seed_band_notes();
+        /* Issue #983 — only the lines of a paragraph run beside a letter. */
+        if block.is_dropped_letter() || block.as_paragraph().is_none() {
+            self.go_below_letters();
+        }
         /* Apply the paragraph's `<w:spacing w:before>` first — the engine
         layer already had this concept; we keep it here so the paginator
         owns every Y-coordinate. Issue #826 — the cursor already stands the
@@ -1616,7 +1621,7 @@ impl<'r> Paginator<'r> {
         }
 
         let remaining = self.body_budget();
-        let block_height = block.size().height;
+        let block_height = block.depth();
 
         /* Paragraphs always run through the line-fitter: issue #80
         reserves note-band space PER LINE (the reference line must fit
@@ -1687,6 +1692,17 @@ impl<'r> Paginator<'r> {
                 self.push_table_split(t, after)
             }
         }
+    }
+
+    /// Issue #983 — the cursor goes below the letters it stands beside; the
+    /// way counts as space the block above leaves.
+    fn go_below_letters(&mut self) {
+        let x = self.current_column_origin_x();
+        let end = x + self.column_width();
+        let bottom = dropped_letter::bottom_over(&self.cur_blocks, x, end);
+        let down = bottom.map_or(0.0, |y| (y - self.cur_y).max(0.0));
+        self.cur_y += down;
+        self.cur_below += down;
     }
 
     /// Issue #80 — the vertical room left for body content in the
@@ -2268,10 +2284,11 @@ impl<'r> Paginator<'r> {
         if notes.is_empty() {
             return;
         }
+        self.go_below_letters();
         if self.columns.is_multi() {
             let deepest = self.cur_blocks[self.cur_section_start_idx.min(self.cur_blocks.len())..]
                 .iter()
-                .map(|b| b.origin().y + b.size().height)
+                .map(|b| b.origin().y + b.depth())
                 .fold(0.0_f32, f32::max);
             self.cur_y = self.cur_y.max(deepest);
             self.cur_below = 0.0;
@@ -3517,6 +3534,7 @@ impl<'r> Paginator<'r> {
         self.align_text(&mut blocks, regions.first().map(|(_, l)| l), v_align);
         /* Issue #460 — the page's column regions. */
         let column_regions = self.column_regions(regions, &blocks);
+        let letters = dropped_letter::that_reach_down(&blocks);
         /* L2.3 (#8) — `cur_blocks` was just emptied; the next push
         starts the section's first-on-this-page block at index 0. */
         self.cur_section_start_idx = 0;
@@ -3542,7 +3560,7 @@ impl<'r> Paginator<'r> {
         let band_content_h: f32 = self.cur_notes.iter().map(|n| n.height).sum();
         let body_bottom = blocks
             .iter()
-            .map(|b| b.origin().y + b.size().height)
+            .map(|b| b.origin().y + b.depth())
             .fold(0.0_f32, f32::max);
         let footnote_band_continuation = self
             .cur_notes
@@ -3650,6 +3668,7 @@ impl<'r> Paginator<'r> {
                 columns: column_regions,
                 exact_margins: self.geometry.exact,
                 number,
+                letters,
                 ..Default::default()
             },
         };
@@ -3820,7 +3839,7 @@ fn blocks_height(blocks: &[LayoutBlock]) -> f32 {
     blocks
         .iter()
         .filter(|b| !b.is_collapsed())
-        .map(|b| b.origin().y + b.size().height)
+        .map(|b| b.origin().y + b.depth())
         .fold(0.0_f32, f32::max)
 }
 

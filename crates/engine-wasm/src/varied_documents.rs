@@ -267,6 +267,28 @@ impl Writer<'_> {
         format!("<w:p><w:pPr>{props}</w:pPr>{runs}</w:p>")
     }
 
+    /// Issue #983 — a paragraph that begins with a dropped letter, mostly of
+    /// fewer lines than it: what follows runs beside it.
+    fn letter(&mut self) -> String {
+        let lines = 2 + self.rng.below(3);
+        let count = 1 + self.rng.below(12);
+        let text = words(self.rng, count, &LATIN);
+        let (exact, size) = (lines * 276, lines * 25);
+        let letter = run(&format!(r#"<w:sz w:val="{size}"/>"#), "A");
+        format!(
+            concat!(
+                r#"<w:p><w:pPr><w:keepNext/><w:framePr w:dropCap="drop" w:lines="{}" "#,
+                r#"w:hSpace="72" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/>"#,
+                r#"<w:spacing w:after="0" w:line="{}" w:lineRule="exact"/></w:pPr>{}</w:p>"#,
+                "<w:p>{}</w:p>"
+            ),
+            lines,
+            exact,
+            letter,
+            run("", &text)
+        )
+    }
+
     fn table(&mut self, depth: usize) -> String {
         let cols = 1 + self.rng.below(3);
         let rows = 1 + self.rng.below(if depth == 0 { 14 } else { 3 });
@@ -409,6 +431,9 @@ pub(crate) fn varied_document(rng: &mut Rng, blocks: usize, with: With) -> Docum
         if with.tables && w.rng.chance(12) {
             body.push_str(&w.table(0));
         } else {
+            if with.drawings && w.rng.chance(5) {
+                body.push_str(&w.letter());
+            }
             body.push_str(&w.paragraph(false));
         }
         if with.sections && w.rng.chance(5) {
