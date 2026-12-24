@@ -1660,16 +1660,11 @@ impl<'r> Paginator<'r> {
         };
         match block {
             LayoutBlock::Paragraph(p) => {
-                /* Issue #1192 — the letter of a drop cap takes no height of
-                the flow, and yet stands beside its lines: without room for
-                all of them it goes to the next page, and its paragraph with
-                it (`keep_next`), as in Word. */
-                let hangs = p.lines.last().filter(|_| p.size.height == 0.0);
-                let reach = hangs.map_or(block_height, |l| l.origin.y + l.needs());
                 /* The nominal note-free fast path is byte-identical to
                 the pre-#80 "fits whole" step; the fitter takes over as
                 soon as a line carries a reference. */
-                if !has_forced_break && reach <= remaining && !paragraph_has_note_anchors(&p) {
+                if !has_forced_break && block_height <= remaining && !paragraph_has_note_anchors(&p)
+                {
                     self.place_atomic(LayoutBlock::Paragraph(p), after);
                     return None;
                 }

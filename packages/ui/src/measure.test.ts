@@ -36,6 +36,16 @@ describe('readMeasure', () => {
         expect(readMeasure('-1', 'in', 0, 1584)).toBeUndefined();
     });
 
+    it('reads another unit behind the number, a comma and the sign of a share', () => {
+        expect(readMeasure('2 cm', 'in', 0, 1584)).toBeCloseTo(56.69, 2);
+        expect(readMeasure('18pt', 'in', 0, 1584)).toBe(18);
+        expect(readMeasure('1,5', 'in', 0, 1584)).toBe(108);
+        expect(readMeasure('60 cm', 'in', 0, 1584)).toBeUndefined();
+        expect(readMeasure('12,5 %', '%', 0, 100)).toBe(12.5);
+        expect(readMeasure('-45°', '°', -360, 360)).toBe(-45);
+        expect(readMeasure('2 cm', '%', 0, 100)).toBeUndefined();
+    });
+
     it('takes the largest value as it is shown, and holds it to the exact limit', () => {
         /* Three equal columns of a 6.5 in text area: 156 pt = 2.1666... in. */
         expect(readMeasure('2.17', 'in', 36, 156)).toBe(156);
@@ -49,6 +59,8 @@ describe('typedLength', () => {
         expect(typedLength('0.5', 'pt')).toBe(0.5);
         expect(typedLength('2.54 cm', 'pt')).toBeCloseTo(72, 6);
         expect(typedLength('12PT', 'in')).toBe(12);
+        expect(typedLength('2 pi', 'in')).toBe(24);
+        expect(typedLength('1,5"', 'pt')).toBe(108);
         expect(typedLength('٢٫٥٤ سم', 'in')).toBeCloseTo(72, 6);
         expect(typedLength('2 parsecs', 'in')).toBeNaN();
     });
@@ -78,6 +90,7 @@ describe('typedPoints', () => {
         expect(typedPoints('-0,25', 'in', -1584, 1584)).toBe(-18);
         expect(typedPoints('99', 'in', -1584, 1584)).toBe(1584);
         expect(typedPoints('6.33', 'pt', 0, 1584)).toBe(6.35);
+        expect(typedPoints('1 cm', 'pt', 0, 1584)).toBe(28.35);
         expect(typedPoints('', 'in', 0, 1584)).toBeUndefined();
         expect(typedPoints('auto', 'pt', 0, 1584)).toBeUndefined();
     });

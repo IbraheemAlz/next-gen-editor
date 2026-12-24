@@ -5,6 +5,7 @@
  */
 import { splitProps, type Component, type JSX } from 'solid-js';
 import { bindNumber, numberIn, numberText } from './numberBox';
+import { showNumber } from './numberKeys';
 
 export interface NumberFieldProps
     extends Omit<
@@ -31,11 +32,12 @@ export const NumberField: Component<NumberFieldProps> = (props) => {
             {...rest}
             ref={el}
             type="number"
+            data-nge-typed=""
             onInput={(e) => own.onNumber(numberIn(e.currentTarget.value))}
             onBlur={(e) => {
                 own.onLeave?.();
                 /* Half a number is not applied: do not leave it standing. */
-                e.currentTarget.value = numberText(own.value);
+                showNumber(e.currentTarget, numberText(own.value));
             }}
         />
     );

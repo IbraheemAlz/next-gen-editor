@@ -10,17 +10,12 @@ const EXACT: &str = "<w:spacing w:before=\"0\" w:after=\"0\" w:line=\"240\" w:li
 /// Pages of `room` lines, `above` of them taken in front of a letter of
 /// `lines` lines and its paragraph of nine.
 fn pages(room: f32, above: usize, lines: u8, columns: &str) -> Vec<PageBox> {
-    let exact = format!("w:line=\"{}\" w:lineRule=\"exact\"", 240 * u32::from(lines));
-    pages_with(room, above, lines, columns, &exact)
-}
-
-/// The same, the line of the letter as high as `spacing` says.
-fn pages_with(room: f32, above: usize, lines: u8, columns: &str, spacing: &str) -> Vec<PageBox> {
     let filler = format!("<w:p><w:pPr>{EXACT}</w:pPr><w:r><w:t>above</w:t></w:r></w:p>");
     let letter = format!(
         "<w:p><w:pPr><w:framePr w:dropCap=\"drop\" w:lines=\"{lines}\" w:wrap=\"around\" \
-         w:vAnchor=\"text\" w:hAnchor=\"text\"/><w:spacing {spacing}/>\
+         w:vAnchor=\"text\" w:hAnchor=\"text\"/><w:spacing w:line=\"{}\" w:lineRule=\"exact\"/>\
          </w:pPr><w:r><w:rPr><w:sz w:val=\"{}\"/></w:rPr><w:t>T</w:t></w:r></w:p>",
+        240 * u32::from(lines),
         28 * u32::from(lines),
     );
     let text = "words of a paragraph that is long enough for the letter ".repeat(9);
@@ -95,28 +90,4 @@ fn it_goes_to_the_next_column_too() {
         assert_eq!(letter.origin.x, text.origin.x, "{above} lines above");
         assert_eq!(letter.origin.y == 0.0, column == 1, "{above} lines above");
     }
-}
-
-/// A letter in a line spacing above single: what the spacing adds below it
-/// may hang over the end of the page, the letter itself may not.
-#[test]
-fn the_extra_space_of_its_line_needs_no_room() {
-    let mut turned = false;
-    for above in 3..=9 {
-        let spacing = "w:line=\"360\" w:lineRule=\"auto\"";
-        let pages = pages_with(10.0, above, 3, "", spacing);
-        let all = paragraphs(&pages);
-        let (page, letter) = all[above];
-        let line = &letter.lines[0];
-        assert!(
-            line.spare > 1.0,
-            "{above} above: the spacing adds {}",
-            line.spare
-        );
-        assert_eq!(all[above + 1].0, page, "{above} above: together");
-        let fits = above as f32 * 12.0 + line.origin.y + line.needs() <= 120.0;
-        assert_eq!(page, usize::from(!fits), "{above} above");
-        turned |= !fits;
-    }
-    assert!(turned, "one of them has no room");
 }

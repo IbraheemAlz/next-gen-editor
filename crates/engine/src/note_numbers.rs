@@ -69,7 +69,7 @@ impl DocumentTree {
                     continue;
                 }
                 let n = next.unwrap_or(props.num_start);
-                out.insert(r.anchor, props.num_format.render(n, language));
+                out.insert(r.anchor, props.mark(n, language));
                 next = Some(n.saturating_add(1));
             }
         }

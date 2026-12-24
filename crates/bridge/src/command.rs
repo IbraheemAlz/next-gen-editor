@@ -2335,6 +2335,17 @@ pub enum Command {
         #[serde(default)]
         story: Vec<TextBoxHop>,
     },
+    /// Issue #1339 — number the footnotes, or the endnotes, of the sections
+    /// the live selection touches (the one an open note belongs to), or of the
+    /// whole document. One undo step, none when they are numbered so already.
+    /// Answers `SelectionChanged`. Refused with `InvalidArgument`: an unknown
+    /// number format, endnotes counted by the page; with `OutOfRange`: a first
+    /// number that is none of 1 to 16383.
+    SetNoteNumbering {
+        endnotes: bool,
+        numbering: NoteNumbering,
+        whole_document: bool,
+    },
     /// Issue #1175 — the tables on page `page` (0-based) of the text that is
     /// being edited, for the pointer: its lines and its rows and columns.
     /// Answers [`crate::Event::TableFrames`].
@@ -2369,6 +2380,24 @@ pub enum Command {
         from: u32,
         to: u32,
     },
+}
+
+/// Issue #1339 — how the footnotes or the endnotes are numbered: what
+/// [`Command::SetNoteNumbering`] gives them, and what
+/// [`crate::BridgeSectionGeometry`] says those of a section have.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct NoteNumbering {
+    /// A `w:numFmt` value (`decimal`, `arabicAlpha`), or `custom` for the one
+    /// `pattern` says.
+    pub format: String,
+    /// A `w:format` pattern, its first numbers: `١, ٢, ٣, ...`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub pattern: Option<String>,
+    /// The first number, also of a count that begins anew.
+    pub start_at: u32,
+    pub restart: LineNumberRestart,
 }
 
 /// Issue #1050 — where in a header or footer the page number stands.
@@ -2841,7 +2870,8 @@ pub enum PageVerticalAlignment {
     Bottom,
 }
 
-/// Issue #865 — `<w:lnNumType w:restart>`.
+/// Issue #865 — `<w:lnNumType w:restart>`; issue #1339 — `<w:numRestart>` of the
+/// notes.
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum LineNumberRestart {
