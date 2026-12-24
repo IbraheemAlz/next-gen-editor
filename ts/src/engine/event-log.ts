@@ -1079,11 +1079,27 @@ export async function appendCommand(
     const tx = db.transaction('commands', 'readwrite');
     const row: CommandRow = { seq, cmd: kept, at: Date.now(), ...told };
     if (writesFor !== undefined) row.session = writesFor;
-    tx.objectStore('commands').put(row);
+    const added = tx.objectStore('commands').add(row);
     /* Issue #98 - it needs nothing more from this thread, which may be dead (or
        busy) before the browser would have asked. */
     tx.commit();
-    await txDone(tx);
+    try {
+        await txDone(tx);
+    } catch (e: unknown) {
+        if (added.error?.name !== 'ConstraintError') throw e;
+        await takeNumber(db, row);
+    }
+}
+
+/** Issue #1290 - the number of `row` is taken: by the row itself, stored once before,
+ *  or by one of another session, whose worker ran on when its page went. This session's
+ *  row goes over it, that one's own may not come back over ours: so rare that it may
+ *  ask whose log it is. */
+async function takeNumber(db: IDBDatabase, row: CommandRow): Promise<void> {
+    const tx = db.transaction(['commands', 'meta'], 'readwrite');
+    const aborted = onlyForThisSession(tx);
+    tx.objectStore('commands').put(row);
+    await stands(tx, aborted);
 }
 
 /** Issue #390 - best-effort record of the command seqs whose row could not

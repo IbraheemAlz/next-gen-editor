@@ -42,7 +42,7 @@ const patch = (trouble: LogTrouble) => `
     IDBDatabase.prototype.transaction = function (...of) {
         return self.__logTrouble === 'taken' && isLog(this.name) ? nobody : transaction.apply(this, of);
     };
-    for (const method of ['put', 'clear', 'delete']) {
+    for (const method of ['put', 'add', 'clear', 'delete']) {
         const write = IDBObjectStore.prototype[method];
         IDBObjectStore.prototype[method] = function (...row) {
             if (self.__logTrouble === 'write' && isLog(this.transaction.db.name)) {
