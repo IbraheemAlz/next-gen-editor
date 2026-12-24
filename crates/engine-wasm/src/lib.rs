@@ -10,12 +10,11 @@ use bridge::{
     BridgeBorderStroke, BridgeBorderStyle, BridgeCellBorders, BridgeCellProperties, BridgeColumn,
     BridgeIndent, BridgeSectionGeometry, BridgeStyleProperties, Color, Command,
     DefaultPageSize as BridgeDefaultPageSize, Direction, DocFormat, DocumentDefaults, EngineStats,
-    Event, FontMetrics as BridgeMetrics, ImageBlob as BridgeImageBlob, ImageFit,
-    LayoutDegradeReason, LayoutDegraded, LogicalPos as BridgeLogicalPos,
-    LogicalRange as BridgeLogicalRange, MoveDirection, PageOrientation as BridgePageOrientation,
-    PathStep as BridgePathStep, PdfConformance, Point as BridgePoint, Rect as BridgeRect,
-    SectionBreakKind, SelectionKind, SelectionUnit, TextAttrs, TextAttrsPatch, UnderlineStyle,
-    VerticalScript,
+    Event, FontMetrics as BridgeMetrics, ImageBlob as BridgeImageBlob, LayoutDegradeReason,
+    LayoutDegraded, LogicalPos as BridgeLogicalPos, LogicalRange as BridgeLogicalRange,
+    MoveDirection, PageOrientation as BridgePageOrientation, PathStep as BridgePathStep,
+    PdfConformance, Point as BridgePoint, Rect as BridgeRect, SectionBreakKind, SelectionKind,
+    SelectionUnit, TextAttrs, TextAttrsPatch, UnderlineStyle, VerticalScript,
 };
 use engine::snapshot::SnapshotError;
 /* Issue #598 — the ONE word model (Ctrl+arrows, Ctrl+Backspace / Delete;
@@ -90,6 +89,7 @@ mod paragraph_gap;
 mod pdf_semantics;
 /// Issue #853 — crop, turn, mirror, size and place of a picture.
 mod picture_commands;
+mod picture_insert;
 /// Issue #853 — where the pictures of tables and notes stand.
 mod picture_rects;
 mod read_report;
@@ -11306,8 +11306,8 @@ impl Engine {
     /// - `ExitsStory` — document loads / close tear the story's ground
     ///   away: the command exits to the body itself, at its commit point
     ///   (issue #341 — a refused load must leave the story open).
-    /// - `BodyOnly` — everything else (images, comments, sections, page
-    ///   setup, notes, rich paste, …) is rejected loudly.
+    /// - `BodyOnly` — everything else (comments, sections, page setup,
+    ///   notes, rich paste, …) is rejected loudly.
     ///   The UI disables these controls in story mode (Honest UX); this
     ///   is the engine-side backstop, never the primary affordance.
     ///
@@ -11916,10 +11916,15 @@ impl Engine {
             } => self.toggle_formatting(attr, underline_style),
             Command::SplitParagraph { at } => self.do_split_paragraph(at),
             Command::MergeParagraph { .. } => phase3_stub("MergeParagraph"),
-            // Sprint 3 (UI Edition) — wired now (was a Phase 3 stub
-            // through Sprint 1, which silently broke the InsertImageButton
-            // I shipped over it).
-            Command::InsertImage { at, image, fit } => self.do_insert_image(at, image, fit),
+            Command::InsertImage {
+                at,
+                image,
+                fit,
+                more,
+            } => {
+                let images = std::iter::once(image).chain(more).collect();
+                self.do_insert_images(at, images, fit)
+            }
             Command::ResizeImage {
                 path,
                 at,
@@ -24370,141 +24375,6 @@ impl Engine {
         Event::Pong
     }
 
-    /// Sprint 3 (UI Edition) — insert an inline image at `at` (or at
-    /// the active caret when `at` lands on a no-longer-resolvable
-    /// path), sized in EMU (914_400 / inch).
-    ///
-    /// Issue #720 — Word's rule, never a fixed width: the picture lands at
-    /// its NATURAL size ([`engine::natural_extent_emu`]: the pixel size at
-    /// 96 dpi, or at the density a PNG `pHYs` / JPEG JFIF header declares)
-    /// and is only ever scaled DOWN, keeping its aspect ratio, to fit the
-    /// text area at the insertion point ([`engine::DocumentTree::text_area_at`]
-    /// — the ONE "available width at this position": the section's column
-    /// width, or the content width of the table cell it lands in).
-    /// `ImageFit::Original` keeps the natural size whatever the room;
-    /// `FitWidth` shrinks to the width; `FitPage` also to the page's
-    /// content height.
-    ///
-    /// **Renderer note.** The blob lands in `DocumentTree.media`; the
-    /// renderer paints a placeholder rect until the worker decodes
-    /// the bytes via `createImageBitmap` and calls
-    /// `Engine::register_image(rel_id, bitmap)`. Issue #506 - the worker
-    /// does so right after this command's reply: it asks
-    /// [`Engine::pending_media_entries`] after every command that can
-    /// change the document, decodes the new blob and repaints.
-    fn do_insert_image(
-        &mut self,
-        at: BridgeLogicalPos,
-        image: BridgeImageBlob,
-        fit: ImageFit,
-    ) -> Event {
-        /* Issue #117 (fuzz-found) — resolve where the sentinel actually
-        lands, mirroring `insert_inline_image_at`: `at.path` when it
-        names a paragraph, else the last top-level paragraph; offset
-        snapped (issue #115). The live selection is then shifted past
-        the 3-byte U+FFFC like any other insertion — otherwise a caret
-        at/after the insertion point in that paragraph would end up
-        INSIDE the sentinel scalar. (InsertImage is story-gated, so the
-        selection always addresses the body here.) */
-        /* Issue #613 — an insert aimed at the live selection (the shell
-        sends the caret: a pasted picture, the toolbar's Insert → Image)
-        REPLACES a non-empty selection, as a paste does (`paste_base`: the
-        range removed, or recorded as a tracked deletion in review mode),
-        and the picture lands where the range's start landed. */
-        let replaced = self
-            .selection
-            .as_ref()
-            .filter(|s| s.anchor != s.caret && (at == s.caret || at == s.anchor))
-            .map(|s| ordered(s.anchor.clone(), s.caret.clone()));
-        let replacing = replaced.is_some();
-        let (base, at) = match replaced {
-            Some((start, end)) => match self.paste_base("InsertImage", &start, end) {
-                Ok(d) => d,
-                Err(e) => return *e,
-            },
-            None => (self.undo.current().clone(), at),
-        };
-        let (ins_epath, ins_off) = {
-            let doc = &base;
-            let epath = bridge_to_engine_path(at.path.clone());
-            let path = if doc.paragraph_at_path(&epath).is_some() {
-                epath
-            } else {
-                doc.path_to_last_top_paragraph()
-                    .unwrap_or(EngineBlockPath::top(0))
-            };
-            let off = doc
-                .paragraph_at_path(&path)
-                .map_or(0, |p| p.snap_offset(at.offset));
-            (path, off)
-        };
-        let ins_path = engine_to_bridge_path(ins_epath.clone());
-
-        let (natural_w, natural_h) =
-            engine::natural_extent_emu(&image.bytes, image.width, image.height);
-        let (w_emu, h_emu) = match fit {
-            ImageFit::Original => (natural_w, natural_h),
-            ImageFit::FitWidth | ImageFit::FitPage => {
-                let room = base.text_area_at(&ins_epath);
-                let max_height = matches!(fit, ImageFit::FitPage)
-                    .then_some(room.page_height_emu)
-                    .flatten();
-                engine::shrink_to_fit(natural_w, natural_h, room.width_emu, max_height)
-            }
-        };
-
-        /* Issue #459 - a natural size (`Original`, a decoder-reported
-        `u32` px count) or an extreme aspect can still pass Word's 22 in:
-        scale it down, keeping the aspect ratio, so no picture the engine
-        authors is wider or taller than the reader would accept. */
-        let (w_emu, h_emu) = engine::fit_extent_within_bound(w_emu, h_emu);
-        let engine_blob = engine::ImageBlob {
-            content_type: image.mime,
-            data: image.bytes.into(),
-        };
-        /* Issue #804 — with review mode on the picture is a tracked
-        insertion, like any other inserted content. */
-        let pos = to_engine_pos(at.clone());
-        let new_doc = if self.tracking_changes {
-            let (author, date) = (&self.review_author, self.current_review_date());
-            base.tracked_insert_inline_image_at(pos, engine_blob, w_emu, h_emu, author, &date)
-        } else {
-            base.insert_inline_image_at(pos, engine_blob, w_emu, h_emu)
-        };
-        let new_doc = hidden_view::shown_insertion(new_doc, &at, OBJECT_LEN);
-        const SENTINEL_LEN: u32 = '\u{FFFC}'.len_utf8() as u32;
-        let behind = BridgeLogicalPos {
-            path: ins_path.clone(),
-            offset: ins_off + SENTINEL_LEN,
-        };
-        /* Issue #862 — as after typing in a content control. */
-        let (new_doc, _) = self.settle_live_story(new_doc, &behind);
-        self.undo.push(new_doc);
-        if replacing {
-            /* The replaced range is gone: the caret follows the picture. */
-            let caret = behind;
-            self.selection = Some(SelectionState {
-                anchor: caret.clone(),
-                caret,
-                ideal_x: None,
-                kind: SelectionKind::Linear,
-            });
-        } else if let Some(sel) = self.selection.as_mut() {
-            for p in [&mut sel.anchor, &mut sel.caret] {
-                if p.path == ins_path && p.offset >= ins_off {
-                    p.offset += SENTINEL_LEN;
-                }
-            }
-        }
-        self.reclamp_selection();
-        self.layout_cache.get_mut().clear();
-        self.dirty.invalidate(full_page_rect(self.scale()));
-        if let Err(e) = self.maybe_repaint_result() {
-            return *e;
-        }
-        self.selection_changed()
-    }
-
     /// Issue #573 — `true` while a header / footer part, or (issue #853) a
     /// footnote / endnote, is the active story: an image command's empty
     /// `story` then addresses a picture of THAT part (`path` rooted in it),
@@ -36467,14 +36337,15 @@ mod snapshot_tests {
         let evt = apply(
             &mut e,
             Command::InsertImage {
-                at: bpos_top(0, 0),
+                at: Some(bpos_top(0, 0)),
                 image: BridgeImageBlob {
                     bytes: b"GIF89a\x01\x00\x01\x00".to_vec(),
                     mime: "image/gif".into(),
                     width: 1,
                     height: 1,
                 },
-                fit: ImageFit::Original,
+                fit: bridge::ImageFit::Original,
+                more: Vec::new(),
             },
         );
         assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
@@ -38131,14 +38002,15 @@ mod wire_validation_tests {
         let evt = apply(
             &mut e,
             Command::InsertImage {
-                at: bpos_top(7, 3),
+                at: Some(bpos_top(7, 3)),
                 image: bridge::ImageBlob {
                     bytes: vec![0x89, b'P', b'N', b'G'],
                     mime: "image/png".into(),
                     width: 10,
                     height: 10,
                 },
-                fit: ImageFit::Original,
+                fit: bridge::ImageFit::Original,
+                more: Vec::new(),
             },
         );
         assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
@@ -38816,6 +38688,9 @@ mod page_margin_tests;
 every story. */
 #[cfg(test)]
 mod picture_command_tests;
+
+#[cfg(test)]
+mod picture_insert_tests;
 /* Issue #896 - what a picture says to somebody who cannot see it. */
 #[cfg(test)]
 mod alt_text_tests;

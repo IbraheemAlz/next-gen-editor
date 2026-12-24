@@ -1382,6 +1382,9 @@ error_kinds! {
     /// Issue #448 — a text form field already holds as many characters as
     /// its `<w:maxLength>` allows.
     FormFieldFull,
+    /// Issue #897 — with the pictures put in the document would get larger
+    /// than this editor opens again.
+    PicturesTooLarge,
     /// Issue #865 — review mode is on and the engine cannot record this
     /// change as a tracked one yet (a section's page borders or line
     /// numbers, a drop cap). Nothing was changed: an edit the reviewer

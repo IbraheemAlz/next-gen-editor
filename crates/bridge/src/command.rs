@@ -297,15 +297,23 @@ pub enum Command {
         left: ParagraphId,
         right: ParagraphId,
     },
-    /// Insert a picture at `at` (`fit`: its natural size, or shrunk to the
-    /// text column / page). Issue #613 — an `at` that is an end of the
-    /// live non-empty selection (the shell sends the caret: the toolbar's
-    /// Insert → Image, a pasted screenshot) REPLACES that selection, as a
-    /// paste does, in one undo step; any other `at` inserts beside it.
+    /// Insert a picture (`fit`: its natural size, or shrunk to the text
+    /// column / page) in the story being edited, one undo step. Issue #897 —
+    /// without an `at` it goes where typing would go: at the engine's caret,
+    /// in place of a selection (issue #613). An `at` that is an end of the
+    /// live selection says the same (journals of before hold it); any other
+    /// `at` inserts there and leaves the selection where it is. `more` are
+    /// further pictures, each behind the one before (several files dropped
+    /// at once).
     InsertImage {
-        at: LogicalPos,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        at: Option<LogicalPos>,
         image: ImageBlob,
         fit: ImageFit,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        more: Vec<ImageBlob>,
     },
     /// Issue #44 — overwrite the display extent (`<wp:extent>`) of the
     /// inline image anchored at `(path, at)`. `at` is the `U+FFFC`

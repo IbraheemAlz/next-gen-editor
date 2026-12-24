@@ -52,6 +52,7 @@ pub mod test_fixtures;
 pub mod writer;
 
 pub use error::{DocxError, DocxWarning, WriteNote};
+pub use media_plan::saved_media_bytes;
 pub use opc::archive::{
     DOC_XML, DocxArchive, check_document_xml_well_formed, check_part_xml_well_formed,
     first_forbidden_character, read_docx, read_docx_with_limits, read_docx_with_password,

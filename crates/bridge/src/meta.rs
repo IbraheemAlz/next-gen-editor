@@ -494,7 +494,7 @@ command_meta! {
     // Issue #396 — stable paragraph ids do not exist yet; Backspace/Delete
     // across a boundary (`DeleteAtCaret`) is the interactive merge.
     MergeParagraph { .. } => M::EDIT.body_only().stub(396) ; (),
-    InsertImage { .. } => M::EDIT.body_only() ; (image: T::Nested),
+    InsertImage { .. } => M::EDIT ; (image: T::Nested, more: T::Nested),
     // Issues #206 / #573 / #853 — a picture command names the story its
     // picture is in: a text box by the chain from the body, a picture of the
     // header, footer or note being edited by an empty chain.

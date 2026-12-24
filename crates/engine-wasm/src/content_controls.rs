@@ -606,7 +606,8 @@ impl Engine {
                 Some((start, end)) if start != end => return Some((start, end)),
                 _ => at.clone(),
             },
-            Command::InsertImage { at, .. } => match selected() {
+            Command::InsertImage { at: None, .. } => return selected(),
+            Command::InsertImage { at: Some(at), .. } => match selected() {
                 Some((start, end)) if start == *at || end == *at => return Some((start, end)),
                 _ => at.clone(),
             },

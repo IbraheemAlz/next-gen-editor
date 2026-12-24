@@ -8,8 +8,8 @@
 
 use super::*;
 use bridge::{
-    BlockPath as WirePath, FieldKind, FormattingToggle, HeaderFooterArea, InsertSide, ListKind,
-    TocSwitches,
+    BlockPath as WirePath, FieldKind, FormattingToggle, HeaderFooterArea, ImageFit, InsertSide,
+    ListKind, TocSwitches,
 };
 
 fn block_on<F: std::future::Future>(fut: F) -> F::Output {
@@ -500,9 +500,10 @@ fn mutating_cases() -> Vec<Case> {
             text_doc,
             vec![],
             Command::InsertImage {
-                at: bpos_top(0, 5),
+                at: Some(bpos_top(0, 5)),
                 image: image(),
                 fit: ImageFit::Original,
+                more: Vec::new(),
             },
         ),
         case(

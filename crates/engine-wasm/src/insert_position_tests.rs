@@ -300,7 +300,7 @@ fn position_commands(from: BridgeLogicalPos, to: BridgeLogicalPos) -> Vec<Vec<Co
         }),
         one(Command::SplitParagraph { at: Some(at()) }),
         one(Command::InsertImage {
-            at: at(),
+            at: Some(at()),
             image: bridge::ImageBlob {
                 bytes: vec![0x89, b'P', b'N', b'G'],
                 mime: "image/png".into(),
@@ -308,6 +308,7 @@ fn position_commands(from: BridgeLogicalPos, to: BridgeLogicalPos) -> Vec<Vec<Co
                 height: 10,
             },
             fit: ImageFit::Original,
+            more: Vec::new(),
         }),
         one(Command::SetSelection {
             range: range(),

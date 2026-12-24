@@ -57,7 +57,7 @@ fn insert_png(e: &mut Engine, at: BridgeLogicalPos, bytes: Vec<u8>) {
     ok(
         e,
         Command::InsertImage {
-            at,
+            at: Some(at),
             image: bridge::ImageBlob {
                 bytes,
                 mime: "image/png".into(),
@@ -65,6 +65,7 @@ fn insert_png(e: &mut Engine, at: BridgeLogicalPos, bytes: Vec<u8>) {
                 height: 100,
             },
             fit: bridge::ImageFit::Original,
+            more: Vec::new(),
         },
     );
 }

@@ -1,41 +1,41 @@
-//! Issue #135 — images inserted into an OPENED document.
+//! Every picture a save writes is reached from the part it stands in.
 //!
-//! `write_docx` re-emits the source package's sibling entries verbatim, so
-//! a picture the user inserted after open (`DocumentTree::media` gains an
-//! engine-minted key such as `nge_img_1`) has no `word/media/*` part, no
-//! `<Relationship>` and possibly no `[Content_Types].xml` `<Default>` for
-//! its extension. This module plans the additive OPC plumbing:
+//! A picture names its file by a relationship id, and an id means something
+//! only in the rels of the part that uses it: a header's `rId5` is not the
+//! body's (issue #188). The writer re-emits the source package's entries
+//! verbatim, so what the rels say of the pictures that came with the file
+//! stays good. This module plans the rows that are missing:
 //!
-//! * a **new** image is a `doc.media` key that some story references
-//!   (`InlineKind::Image::rel_id` of a picture WITHOUT a reader-resolved
-//!   `media_key` — issue #188) but that is NOT a relationship id of
-//!   `word/_rels/document.xml.rels` — imported pictures keep their ids and
-//!   their parts byte-identical;
-//! * every new image gets a Word-shaped relationship id `rIdN` above the
-//!   highest `rIdN` of EVERY `.rels` part of the package (one id that is
-//!   free in the document, header, footer and note scopes at once, so the
-//!   same id can be declared in whichever parts reference the picture),
-//!   and a media part name `word/media/imageK.<ext>` above the highest
-//!   existing `imageK` (never colliding with any entry);
-//! * the writer renames the model's id to the package id on a copy of the
-//!   tree ([`rename_image_rel_ids`]) so every emitter writes `r:embed`
-//!   consistently, then splices one `<Relationship>` row per referencing
-//!   part into that part's rels (existing rows untouched) and one
-//!   `<Default Extension>` per extension the package does not type yet.
+//! * a picture put in after open (issue #135) - its bytes are in
+//!   `DocumentTree::media` under a key of the engine's (`nge_img_1`) - gets a
+//!   media part, a row in every part that shows it, and a `<Default>` for an
+//!   extension the package does not type yet;
+//! * one copied into another story of its document gets a row there, for the
+//!   part that is already in the package;
+//! * in a save WITHOUT the source package (a document made here, a recovered
+//!   one whose package was lost, a fragment for the clipboard) no part has
+//!   rows, so every picture gets one.
 //!
-//! Unreferenced media (a picture inserted then deleted) is not written.
+//! A picture keeps its own id wherever its part has no other use for it, so
+//! that markup which is replayed still says the truth. The others take an id
+//! above the highest `rIdN` of the whole package, and [`with_part_ids`]
+//! writes it into a copy of the tree. A picture nothing shows any more is not
+//! written.
 
+use crate::opc::archive::{picture_entry, resolve_in_package};
 use crate::opc::part_names::{PartNames, resolve_part_target};
-use crate::opc::relationships::parse_relationships;
+use crate::opc::relationships::{Relationships, parse_relationships};
 use crate::opc::rows::RelIds;
+use crate::writer::hf_part_rels_name;
+use engine::media::SharedBytes;
 use engine::{Block, DocumentTree, InlineKind};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{HashMap, HashSet};
 
 pub(crate) const IMAGE_REL_TYPE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
 
 /// The part an image reference lives in — each owns its own rels scope.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum StoryPart {
     Body,
     /// Header part by its `word/_rels/document.xml.rels` id.
@@ -45,34 +45,36 @@ pub(crate) enum StoryPart {
     Endnotes,
 }
 
-/// One image the package does not carry yet.
+/// One picture file the package does not carry yet.
 #[derive(Debug, Clone)]
 pub(crate) struct NewMedia {
-    /// Relationship id declared in every referencing part's rels.
-    pub rel_id: String,
     /// Archive entry name, `word/media/imageK.<ext>`.
     pub entry_name: String,
-    /// Rels target, relative to `word/` (`media/imageK.<ext>`).
-    pub target: String,
     pub extension: &'static str,
     /// Content type for the extension's `<Default>` row.
     pub default_content_type: &'static str,
-    pub data: Vec<u8>,
-    pub parts: BTreeSet<StoryPart>,
+    pub data: SharedBytes,
 }
+
+/// One relationship a part does not have yet: `rel_id` leads to `entry`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PictureRow {
+    pub part: StoryPart,
+    pub rel_id: String,
+    /// The archive entry name of the picture file.
+    pub entry: String,
+}
+
+/// A picture as the model names it: the part it stands in, its relationship
+/// id, and the key of its bytes when that is another name.
+type PictureRef = (StoryPart, String, Option<String>);
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct MediaPlan {
     pub new_media: Vec<NewMedia>,
-    /// Model id → package id, for [`rename_image_rel_ids`].
-    pub renames: BTreeMap<String, String>,
-}
-
-#[cfg(test)]
-impl MediaPlan {
-    pub fn is_empty(&self) -> bool {
-        self.new_media.is_empty()
-    }
+    pub rows: Vec<PictureRow>,
+    /// The pictures whose part knows them by another id than their own.
+    ids: HashMap<PictureRef, String>,
 }
 
 /// Derive the extension a `word/media/*` part uses from its MIME type, and
@@ -83,6 +85,7 @@ pub(crate) fn media_extension_and_type(content_type: &str) -> (&'static str, &'s
         "image/png" => ("png", "image/png"),
         "image/jpeg" | "image/jpg" => ("jpeg", "image/jpeg"),
         "image/gif" => ("gif", "image/gif"),
+        "image/webp" => ("webp", "image/webp"),
         "image/bmp" => ("bmp", "image/bmp"),
         "image/tiff" => ("tiff", "image/tiff"),
         "image/x-emf" | "image/emf" => ("emf", "image/x-emf"),
@@ -92,70 +95,82 @@ pub(crate) fn media_extension_and_type(content_type: &str) -> (&'static str, &'s
     }
 }
 
-/// Every engine-keyed image `rel_id` referenced by `blocks`, recursing
-/// into table cells (any depth) and text-box stories. Issue #188 — a
-/// picture carrying a `media_key` was resolved by the reader against its
-/// own part's rels, so its relationship and media part already exist in
-/// the package: only pictures whose `rel_id` IS their media key (engine-
-/// inserted, or a pre-#188 snapshot) are candidates.
-fn collect_image_refs(blocks: &[Block], out: &mut BTreeSet<String>) {
+/// Every picture `blocks` show, in document order: in table cells and in the
+/// texts of boxes and shapes too, which belong to the part they are in.
+fn for_each_picture<'a>(blocks: &'a [Block], f: &mut impl FnMut(&'a str, Option<&'a str>)) {
     for b in blocks {
         match b {
             Block::Paragraph(p) => {
                 for io in &p.inline_objects {
-                    match &io.kind {
-                        InlineKind::Image {
-                            rel_id,
-                            media_key: None,
-                            ..
-                        } if !rel_id.is_empty() => {
-                            out.insert(rel_id.clone());
-                        }
-                        InlineKind::TextBox { story, .. } => collect_image_refs(&story.body, out),
-                        _ => {}
+                    if let InlineKind::Image {
+                        rel_id, media_key, ..
+                    } = &io.kind
+                        && !rel_id.is_empty()
+                    {
+                        f(rel_id, media_key.as_deref());
+                    }
+                    for story in io.stories() {
+                        for_each_picture(&story.body, f);
                     }
                 }
             }
             Block::Table(t) => {
-                for row in &t.rows {
-                    for cell in &row.cells {
-                        collect_image_refs(&cell.blocks, out);
-                    }
+                for cell in t.rows.iter().flat_map(|r| &r.cells) {
+                    for_each_picture(&cell.blocks, f);
                 }
             }
         }
     }
 }
 
-/// `(story part, image ids it references)` for every part the writer can
-/// emit: the body, each referenced header / footer, both note parts.
-fn image_refs_by_part(doc: &DocumentTree) -> Vec<(StoryPart, BTreeSet<String>)> {
+/// The pictures of every part the writer can emit (the body, each header and
+/// footer a section names, both note parts), each once.
+fn pictures(doc: &DocumentTree) -> Vec<PictureRef> {
+    let mut seen = HashSet::new();
     let mut out = Vec::new();
+    let mut take = |part: &StoryPart, blocks: &[Block]| {
+        for_each_picture(blocks, &mut |id, key| {
+            let one = (part.clone(), id.to_owned(), key.map(str::to_owned));
+            if seen.insert(one.clone()) {
+                out.push(one);
+            }
+        });
+    };
     let body: Vec<Block> = doc.blocks.iter().cloned().collect();
-    let mut ids = BTreeSet::new();
-    collect_image_refs(&body, &mut ids);
-    out.push((StoryPart::Body, ids));
+    take(&StoryPart::Body, &body);
     doc.for_each_referenced_story(&mut |header, rid, blocks| {
-        let mut ids = BTreeSet::new();
-        collect_image_refs(blocks, &mut ids);
-        let part = if header {
-            StoryPart::Header(rid.to_string())
-        } else {
-            StoryPart::Footer(rid.to_string())
+        let part = match header {
+            true => StoryPart::Header(rid.to_owned()),
+            false => StoryPart::Footer(rid.to_owned()),
         };
-        out.push((part, ids));
+        take(&part, blocks);
     });
     for (part, stories) in [
         (StoryPart::Footnotes, &doc.footnote_stories),
         (StoryPart::Endnotes, &doc.endnote_stories),
     ] {
-        let mut ids = BTreeSet::new();
-        for story in stories.values() {
-            collect_image_refs(&story.body, &mut ids);
+        let mut stories: Vec<_> = stories.iter().collect();
+        stories.sort_by_key(|(id, _)| **id);
+        for (_, story) in stories {
+            take(&part, &story.body);
         }
-        out.push((part, ids));
     }
     out
+}
+
+/// What the pictures of `doc` weigh in the package a save writes: the ones it
+/// shows, and every one that came with its file (those parts are written back
+/// whatever became of the text).
+pub fn saved_media_bytes(doc: &DocumentTree) -> u64 {
+    let shown: HashSet<String> = pictures(doc)
+        .into_iter()
+        .map(|(_, id, key)| key.unwrap_or(id))
+        .collect();
+    doc.media
+        .iter()
+        .filter(|(key, _)| key.contains('/') || shown.contains(*key))
+        .map(|(_, blob)| blob.data.len() as u64)
+        .sum()
 }
 
 /// Numeric suffix of a `word/media/imageK.<ext>` entry name.
@@ -165,40 +180,75 @@ fn media_index(entry: &str, media_dir: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
-/// Plan the OPC additions for every image in `doc` the package `entries`
-/// (the source archive's non-`document.xml` entries) does not carry.
+/// What the rels of `part` say of pictures: the ids it uses, and the file
+/// each one that leads to a picture stands for. A header the engine copied
+/// starts with the rows of the part it is a copy of.
+fn known_pictures(
+    part: &StoryPart,
+    main: &Relationships,
+    entries: &[(String, Vec<u8>)],
+    doc: &DocumentTree,
+    names: &PartNames,
+) -> (HashSet<String>, HashMap<String, String>) {
+    let of_row = |rid: &str| {
+        let row = main
+            .by_id(rid)
+            .or_else(|| doc.copied_from(rid).find_map(|from| main.by_id(from)))?;
+        Some(resolve_in_package(entries, &names.main, &row.target))
+    };
+    let entry = match part {
+        StoryPart::Body => Some(names.main.clone()),
+        StoryPart::Header(rid) | StoryPart::Footer(rid) => of_row(rid),
+        StoryPart::Footnotes => Some(names.footnotes.clone()),
+        StoryPart::Endnotes => Some(names.endnotes.clone()),
+    };
+    let Some(entry) = entry else {
+        return Default::default();
+    };
+    let rels_name = match part {
+        StoryPart::Body => names.main_rels.clone(),
+        _ => hf_part_rels_name(&entry),
+    };
+    let rows = entries
+        .iter()
+        .find(|(n, _)| *n == rels_name)
+        .and_then(|(_, bytes)| parse_relationships(bytes).ok())
+        .unwrap_or_default()
+        .items;
+    let files = rows
+        .iter()
+        .filter_map(|r| Some((r.id.clone(), picture_entry(entries, &entry, &r.target)?)))
+        .collect();
+    (rows.into_iter().map(|r| r.id).collect(), files)
+}
+
+/// The rows and files the pictures of `doc` need and the package `entries`
+/// (the source archive's non-`document.xml` entries) does not have.
 pub(crate) fn plan_new_media(
     entries: &[(String, Vec<u8>)],
     doc: &DocumentTree,
     names: &PartNames,
 ) -> MediaPlan {
-    let part_dir = names.main.rsplit_once('/').map_or("", |(d, _)| d);
-    let media_dir = if part_dir.is_empty() {
-        "media/".to_string()
-    } else {
-        format!("{part_dir}/media/")
+    let media_dir = match names.main.rsplit_once('/') {
+        Some((dir, _)) => format!("{dir}/media/"),
+        None => "media/".to_string(),
     };
-    let doc_rel_ids: HashSet<String> = entries
+    let main = entries
         .iter()
         .find(|(n, _)| *n == names.main_rels)
         .and_then(|(_, b)| parse_relationships(b).ok())
-        .map(|r| r.items.into_iter().map(|i| i.id).collect())
         .unwrap_or_default();
+    let pictures = pictures(doc);
 
-    /* model id → every part referencing it. */
-    let mut referencing: BTreeMap<String, BTreeSet<StoryPart>> = BTreeMap::new();
-    for (part, ids) in image_refs_by_part(doc) {
-        for id in ids {
-            if doc.media.contains_key(&id) && !doc_rel_ids.contains(&id) {
-                referencing.entry(id).or_default().insert(part.clone());
-            }
-        }
-    }
-
-    /* Every id already declared by ANY rels part, and every media name one
-    points at — issue #636: a row whose part is missing still names it, so a
-    new picture under that name would show up in the missing one's place. */
-    let mut taken_ids: Vec<String> = Vec::new();
+    /* Every id some rels part declares or some picture or section names, and
+    every media name a row points at — issue #636: a row whose part is missing
+    still names it, so a new picture under that name would show up in the
+    missing one's place. */
+    let stories = || doc.headers.keys().chain(doc.footers.keys());
+    let mut taken_ids: Vec<String> = stories()
+        .chain(pictures.iter().map(|(_, id, _)| id))
+        .cloned()
+        .collect();
     let mut named_media: Vec<String> = Vec::new();
     for (name, bytes) in entries {
         if name.ends_with(".rels")
@@ -211,7 +261,7 @@ pub(crate) fn plan_new_media(
             }
         }
     }
-    let mut rel_ids = RelIds::new(taken_ids);
+    let mut minted = RelIds::new(taken_ids);
     let entry_names: HashSet<String> = entries
         .iter()
         .map(|(n, _)| n.to_ascii_lowercase())
@@ -225,95 +275,145 @@ pub(crate) fn plan_new_media(
         .map_or(1, |n| u64::from(n) + 1);
 
     let mut plan = MediaPlan::default();
-    for (model_id, parts) in referencing {
-        let Some(blob) = doc.media.get(&model_id) else {
+    /* Part → the ids in use there, and the picture file behind each. */
+    let mut parts: HashMap<StoryPart, (HashSet<String>, HashMap<String, String>)> = HashMap::new();
+    /* Key of the bytes → the file they are in; → the id minted for it. */
+    let mut files: HashMap<String, String> = HashMap::new();
+    let mut fresh: HashMap<String, String> = HashMap::new();
+    for one in pictures {
+        let (part, id, media_key) = &one;
+        let (ids, known) = parts.entry(part.clone()).or_insert_with(|| {
+            let (mut ids, known) = known_pictures(part, &main, entries, doc, names);
+            if *part == StoryPart::Body {
+                ids.extend(stories().cloned());
+            }
+            (ids, known)
+        });
+        let key = media_key.as_ref().unwrap_or(id);
+        /* An id of the main part with no file resolved for it came with the
+        document as well (a snapshot from before issue #188). */
+        if known.get(id) == Some(key) || media_key.is_none() && main.by_id(id).is_some() {
+            continue;
+        }
+        let Some(blob) = doc.media.get(key) else {
             continue;
         };
-        let rel_id = rel_ids.mint();
-        let (extension, default_content_type) = media_extension_and_type(&blob.content_type);
-        let entry_name = loop {
-            let candidate = format!("{media_dir}image{next_media}.{extension}");
-            next_media += 1;
-            if !entry_names.contains(&candidate.to_ascii_lowercase()) {
-                break candidate;
+        let entry = files.entry(key.clone()).or_insert_with(|| {
+            if entries.iter().any(|(n, _)| n == key) {
+                return key.clone();
+            }
+            let (extension, default_content_type) = media_extension_and_type(&blob.content_type);
+            let entry_name = loop {
+                let candidate = format!("{media_dir}image{next_media}.{extension}");
+                next_media += 1;
+                if !entry_names.contains(&candidate.to_ascii_lowercase()) {
+                    break candidate;
+                }
+            };
+            plan.new_media.push(NewMedia {
+                entry_name: entry_name.clone(),
+                extension,
+                default_content_type,
+                data: blob.data.clone(),
+            });
+            entry_name
+        });
+        let own = (RelIds::is_word_shaped(id) && !ids.contains(id)).then_some(id);
+        let there = known.iter().filter(|(_, file)| *file == entry);
+        let rel_id = match (own, there.map(|(id, _)| id).min()) {
+            (None, Some(row)) => row.clone(),
+            (own, _) => {
+                let mint = || minted.mint();
+                let rel_id = match own {
+                    Some(id) => id.clone(),
+                    None => fresh.entry(key.clone()).or_insert_with(mint).clone(),
+                };
+                ids.insert(rel_id.clone());
+                known.insert(rel_id.clone(), entry.clone());
+                plan.rows.push(PictureRow {
+                    part: part.clone(),
+                    rel_id: rel_id.clone(),
+                    entry: entry.clone(),
+                });
+                rel_id
             }
         };
-        let target = entry_name
-            .strip_prefix(&format!("{part_dir}/"))
-            .unwrap_or(&entry_name)
-            .to_string();
-        if rel_id != model_id {
-            plan.renames.insert(model_id.clone(), rel_id.clone());
+        if rel_id != *id {
+            plan.ids.insert(one, rel_id);
         }
-        plan.new_media.push(NewMedia {
-            rel_id,
-            entry_name,
-            target,
-            extension,
-            default_content_type,
-            data: blob.data.to_vec(),
-            parts,
-        });
     }
     plan
 }
 
-fn rename_in_blocks(blocks: &mut [Block], renames: &BTreeMap<String, String>) {
+/// Give the pictures of `blocks`, which stand in `part`, the ids `part` knows
+/// them by; whether one changed. What holds such a picture is written from
+/// the model: its source bytes name another one.
+fn rename_in(blocks: &mut [Block], part: &StoryPart, ids: &HashMap<PictureRef, String>) -> bool {
+    let mut any = false;
     for b in blocks {
         match b {
             Block::Paragraph(p) => {
+                let mut here = false;
                 for io in &mut p.inline_objects {
-                    match &mut io.kind {
-                        InlineKind::Image { rel_id, .. } => {
-                            if let Some(new) = renames.get(rel_id.as_str()) {
-                                *rel_id = new.clone();
-                            }
-                        }
-                        InlineKind::TextBox { story, .. } => {
-                            rename_in_blocks(&mut story.body, renames)
-                        }
-                        _ => {}
+                    if let InlineKind::Image {
+                        rel_id, media_key, ..
+                    } = &mut io.kind
+                        && let Some(new) =
+                            ids.get(&(part.clone(), rel_id.clone(), media_key.clone()))
+                    {
+                        rel_id.clone_from(new);
+                        here = true;
+                    }
+                    if let InlineKind::TextBox { story, .. } = &mut io.kind
+                        && rename_in(&mut story.body, part, ids)
+                    {
+                        story.dirty = true;
+                        here = true;
                     }
                 }
+                p.dirty |= here;
+                any |= here;
             }
             Block::Table(t) => {
-                for row in &mut t.rows {
-                    for cell in &mut row.cells {
-                        rename_in_blocks(&mut cell.blocks, renames);
-                    }
+                let mut here = false;
+                for cell in t.rows.iter_mut().flat_map(|r| &mut r.cells) {
+                    here |= rename_in(&mut cell.blocks, part, ids);
                 }
+                t.dirty |= here;
+                any |= here;
             }
         }
     }
+    any
 }
 
-/// A copy of `doc` whose image references (and `media` keys) use the
-/// package ids of `renames`. Only the write path sees the copy; the live
+/// A copy of `doc` whose pictures name themselves by the ids of their parts,
+/// or `None` when they do. Only the write path sees the copy; the live
 /// document keeps its engine ids.
-pub(crate) fn rename_image_rel_ids(
-    doc: &DocumentTree,
-    renames: &BTreeMap<String, String>,
-) -> DocumentTree {
+pub(crate) fn with_part_ids(doc: &DocumentTree, plan: &MediaPlan) -> Option<DocumentTree> {
+    if plan.ids.is_empty() {
+        return None;
+    }
     let mut out = doc.clone();
     let mut body: Vec<Block> = out.blocks.iter().cloned().collect();
-    rename_in_blocks(&mut body, renames);
-    out.blocks = body.into_iter().collect();
-    for blocks in out.headers.values_mut().chain(out.footers.values_mut()) {
-        rename_in_blocks(blocks, renames);
+    if rename_in(&mut body, &StoryPart::Body, &plan.ids) {
+        out.blocks = body.into_iter().collect();
     }
-    for story in out
-        .footnote_stories
-        .values_mut()
-        .chain(out.endnote_stories.values_mut())
-    {
-        rename_in_blocks(&mut story.body, renames);
+    for (rid, blocks) in &mut out.headers {
+        rename_in(blocks, &StoryPart::Header(rid.clone()), &plan.ids);
     }
-    for (old, new) in renames {
-        if let Some(blob) = out.media.remove(old) {
-            out.media.insert(new.clone(), blob);
+    for (rid, blocks) in &mut out.footers {
+        rename_in(blocks, &StoryPart::Footer(rid.clone()), &plan.ids);
+    }
+    for (part, stories) in [
+        (StoryPart::Footnotes, &mut out.footnote_stories),
+        (StoryPart::Endnotes, &mut out.endnote_stories),
+    ] {
+        for story in stories.values_mut() {
+            story.dirty |= rename_in(&mut story.body, &part, &plan.ids);
         }
     }
-    out
+    Some(out)
 }
 
 #[cfg(test)]
@@ -334,141 +434,191 @@ mod tests {
         s.into_bytes()
     }
 
-    fn doc_with_images(ids: &[&str]) -> DocumentTree {
-        let mut doc = DocumentTree::from_paragraphs(["pic".to_string()]);
-        for id in ids {
-            doc.media.insert(
-                (*id).to_string(),
-                ImageBlob {
-                    content_type: "image/png".into(),
-                    data: vec![1, 2, 3].into(),
-                },
-            );
-            doc = with_image(&doc, id);
+    fn blob(data: &[u8]) -> ImageBlob {
+        ImageBlob {
+            content_type: "image/png".into(),
+            data: data.to_vec().into(),
         }
+    }
+
+    /// A document whose first paragraph shows pictures of these ids and keys.
+    fn doc_with(pictures: &[(&str, Option<&str>)]) -> DocumentTree {
+        let mut doc = DocumentTree::from_paragraphs(["pic".to_string()]);
+        for &(id, key) in pictures {
+            let key = key.unwrap_or(id).to_string();
+            doc.media.insert(key.clone(), blob(key.as_bytes()));
+        }
+        doc.blocks = [Block::Paragraph(shows(pictures))].into_iter().collect();
         doc
     }
 
-    fn with_image(doc: &DocumentTree, id: &str) -> DocumentTree {
-        let mut d = doc.clone();
-        let mut blocks: Vec<Block> = d.blocks.iter().cloned().collect();
-        if let Some(Block::Paragraph(p)) = blocks.first_mut() {
-            p.inline_objects.push(engine::InlineObject {
-                at: 0,
-                kind: InlineKind::Image {
-                    rel_id: id.to_string(),
-                    width_emu: 10,
-                    height_emu: 10,
-                    media_key: None,
-                    framing: Default::default(),
-                },
-                anchor: None,
-                source_xml: None,
-                drawing: None,
-            });
+    fn shows(pictures: &[(&str, Option<&str>)]) -> engine::Paragraph {
+        engine::Paragraph {
+            text: "\u{FFFC}".repeat(pictures.len()),
+            inline_objects: pictures
+                .iter()
+                .enumerate()
+                .map(|(i, (id, key))| engine::InlineObject {
+                    at: i as u32 * 3,
+                    kind: InlineKind::Image {
+                        rel_id: id.to_string(),
+                        width_emu: 10,
+                        height_emu: 10,
+                        media_key: key.map(str::to_string),
+                        framing: Default::default(),
+                    },
+                    anchor: None,
+                    source_xml: None,
+                    drawing: None,
+                })
+                .collect(),
+            ..Default::default()
         }
-        d.blocks = blocks.into_iter().collect();
-        d
+    }
+
+    fn row(part: StoryPart, rel_id: &str, entry: &str) -> PictureRow {
+        PictureRow {
+            part,
+            rel_id: rel_id.into(),
+            entry: entry.into(),
+        }
+    }
+
+    fn ids(blocks: impl IntoIterator<Item = Block>) -> Vec<String> {
+        let mut out = Vec::new();
+        for_each_picture(&blocks.into_iter().collect::<Vec<_>>(), &mut |id, _| {
+            out.push(id.to_owned())
+        });
+        out
+    }
+
+    /// A package with two pictures of the body and one of its header, which
+    /// is `rId1` of the body and calls its picture `rId3` too.
+    fn package() -> Vec<(String, Vec<u8>)> {
+        vec![
+            (
+                PartNames::default().main_rels,
+                rels(&[
+                    ("rId1", "header1.xml"),
+                    ("rId3", "media/image1.png"),
+                    ("rId7", "media/image2.png"),
+                ]),
+            ),
+            (
+                "word/_rels/header1.xml.rels".to_string(),
+                rels(&[("rId3", "media/image9.png"), ("rId12", "media/image4.png")]),
+            ),
+            ("word/header1.xml".to_string(), vec![0]),
+            ("word/media/image1.png".to_string(), vec![0]),
+            ("word/media/image2.png".to_string(), vec![0]),
+            ("word/media/image9.png".to_string(), vec![0]),
+        ]
+    }
+
+    const FIRST: &str = "word/media/image1.png";
+    const NINTH: &str = "word/media/image9.png";
+
+    fn plan(entries: &[(String, Vec<u8>)], doc: &DocumentTree) -> MediaPlan {
+        plan_new_media(entries, doc, &PartNames::default())
     }
 
     #[test]
     fn plans_ids_above_every_rels_part_and_media_names_above_existing() {
-        let entries = vec![
-            (
-                PartNames::default().main_rels,
-                rels(&[("rId3", "media/image1.png"), ("rId7", "media/image2.png")]),
-            ),
-            (
-                "word/_rels/header1.xml.rels".to_string(),
-                rels(&[("rId12", "media/image9.png")]),
-            ),
-            ("word/media/image1.png".to_string(), vec![0]),
-            ("word/media/image2.png".to_string(), vec![0]),
-            ("word/media/image9.png".to_string(), vec![0]),
-        ];
-        /* `rId3` is imported (a document rel) — never planned. */
-        let doc = doc_with_images(&["rId3", "nge_img_1"]);
-        let plan = plan_new_media(&entries, &doc, &PartNames::default());
-        assert_eq!(plan.new_media.len(), 1);
-        let m = &plan.new_media[0];
-        assert_eq!(m.rel_id, "rId13");
-        assert_eq!(m.entry_name, "word/media/image10.png");
-        assert_eq!(m.target, "media/image10.png");
-        assert_eq!(m.parts, BTreeSet::from([StoryPart::Body]));
+        /* `rId3` came with the document (a snapshot from before #188). */
+        let doc = doc_with(&[("rId3", None), ("nge_img_1", None)]);
+        let plan = plan(&package(), &doc);
+        let new: Vec<&str> = plan
+            .new_media
+            .iter()
+            .map(|m| m.entry_name.as_str())
+            .collect();
+        assert_eq!(new, ["word/media/image10.png"]);
         assert_eq!(
-            plan.renames.get("nge_img_1").map(String::as_str),
-            Some("rId13")
+            plan.rows,
+            [row(StoryPart::Body, "rId13", "word/media/image10.png")]
         );
-
-        let renamed = rename_image_rel_ids(&doc, &plan.renames);
-        assert!(renamed.media.contains_key("rId13"));
-        assert!(!renamed.media.contains_key("nge_img_1"));
-        let mut ids = BTreeSet::new();
-        collect_image_refs(
-            &renamed.blocks.iter().cloned().collect::<Vec<_>>(),
-            &mut ids,
-        );
-        assert_eq!(
-            ids,
-            BTreeSet::from(["rId3".to_string(), "rId13".to_string()])
-        );
+        let renamed = with_part_ids(&doc, &plan).expect("a new id");
+        assert_eq!(ids(renamed.blocks), ["rId3", "rId13"]);
     }
 
-    /// Issue #188 — a picture the reader resolved against its own part's
-    /// rels (`media_key` set, media keyed by target path) already has its
-    /// relationship and part: never planned, even when its part-local
-    /// `rel_id` is absent from `document.xml.rels`.
+    /// Issue #188 - what the part's own rels lead to needs nothing.
     #[test]
-    fn reader_resolved_pictures_are_not_planned() {
-        let entries = vec![
-            (
-                PartNames::default().main_rels,
-                rels(&[("rId3", "media/image1.png")]),
-            ),
-            (
-                "word/_rels/header1.xml.rels".to_string(),
-                rels(&[("rId12", "media/image2.png")]),
-            ),
-            ("word/media/image2.png".to_string(), vec![0]),
-        ];
-        let mut doc = DocumentTree::from_paragraphs(["pic".to_string()]);
-        doc.media.insert(
-            "word/media/image2.png".into(),
-            ImageBlob {
-                content_type: "image/png".into(),
-                data: vec![0].into(),
-            },
+    fn pictures_that_came_with_the_file_are_not_planned() {
+        let mut doc = doc_with(&[("rId3", Some(FIRST)), ("rId3", Some(FIRST))]);
+        doc.media.insert(NINTH.into(), blob(b"9"));
+        let header = shows(&[("rId3", Some(NINTH))]);
+        doc.headers
+            .insert("rId1".into(), vec![Block::Paragraph(header)]);
+        doc.body_section.header_refs.default = Some("rId1".into());
+        let plan = plan(&package(), &doc);
+        assert!(
+            plan.rows.is_empty() && plan.new_media.is_empty(),
+            "{plan:?}"
         );
-        let mut blocks: Vec<Block> = doc.blocks.iter().cloned().collect();
-        if let Some(Block::Paragraph(p)) = blocks.first_mut() {
-            p.inline_objects.push(engine::InlineObject {
-                at: 0,
-                kind: InlineKind::Image {
-                    rel_id: "rId12".into(),
-                    width_emu: 10,
-                    height_emu: 10,
-                    media_key: Some("word/media/image2.png".into()),
-                    framing: Default::default(),
-                },
-                anchor: None,
-                source_xml: None,
-                drawing: None,
-            });
-        }
-        doc.blocks = blocks.into_iter().collect();
-        assert!(plan_new_media(&entries, &doc, &PartNames::default()).is_empty());
+        assert!(with_part_ids(&doc, &plan).is_none());
+    }
+
+    /// Copied from the body into the header and the other way: the id it had
+    /// there means another picture here, or none.
+    #[test]
+    fn a_picture_copied_into_another_story_gets_a_row_there() {
+        let mut doc = doc_with(&[("rId3", Some(FIRST)), ("rId3", Some(NINTH))]);
+        let header = shows(&[
+            ("rId3", Some(NINTH)),
+            ("rId3", Some(FIRST)),
+            ("rId7", Some("word/media/image2.png")),
+        ]);
+        doc.media.insert("word/media/image2.png".into(), blob(b"2"));
+        doc.headers
+            .insert("rId1".into(), vec![Block::Paragraph(header)]);
+        doc.body_section.header_refs.default = Some("rId1".into());
+        let plan = plan(&package(), &doc);
+        assert!(plan.new_media.is_empty(), "the files are there");
+        let header = || StoryPart::Header("rId1".into());
+        assert_eq!(
+            plan.rows,
+            [
+                row(StoryPart::Body, "rId13", NINTH),
+                row(header(), "rId14", FIRST),
+                row(header(), "rId7", "word/media/image2.png"),
+            ]
+        );
+        let out = with_part_ids(&doc, &plan).expect("new ids");
+        assert_eq!(ids(out.blocks), ["rId3", "rId13"]);
+        assert_eq!(ids(out.headers["rId1"].clone()), ["rId3", "rId14", "rId7"]);
+    }
+
+    /// Without its package a document keeps every id its markup spells, each
+    /// a row of the part it stands in, and one file per picture.
+    #[test]
+    fn without_the_package_every_part_gets_its_own_rows() {
+        let mut doc = doc_with(&[("rId3", Some(FIRST)), ("rId5", Some(FIRST))]);
+        doc.media.insert(NINTH.into(), blob(b"9"));
+        let header = shows(&[("rId3", Some(NINTH))]);
+        doc.headers
+            .insert("rId1".into(), vec![Block::Paragraph(header)]);
+        doc.body_section.header_refs.default = Some("rId1".into());
+        let plan = plan(&[], &doc);
+        assert_eq!(plan.new_media.len(), 2);
+        assert_eq!(
+            plan.rows,
+            [
+                row(StoryPart::Body, "rId3", "word/media/image1.png"),
+                row(StoryPart::Body, "rId5", "word/media/image1.png"),
+                row(
+                    StoryPart::Header("rId1".into()),
+                    "rId3",
+                    "word/media/image2.png"
+                ),
+            ]
+        );
+        assert!(with_part_ids(&doc, &plan).is_none());
     }
 
     #[test]
-    fn unreferenced_media_is_not_planned() {
+    fn a_picture_nothing_shows_is_not_planned() {
         let mut doc = DocumentTree::from_paragraphs(["x".to_string()]);
-        doc.media.insert(
-            "nge_img_1".into(),
-            ImageBlob {
-                content_type: "image/gif".into(),
-                data: vec![0].into(),
-            },
-        );
-        assert!(plan_new_media(&[], &doc, &PartNames::default()).is_empty());
+        doc.media.insert("nge_img_1".into(), blob(&[0]));
+        assert!(plan(&[], &doc).new_media.is_empty());
     }
 }

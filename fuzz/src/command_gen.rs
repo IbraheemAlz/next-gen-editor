@@ -851,10 +851,10 @@ impl Scenario {
                     // The reproducer's exact image: 640 730 085 × 261 489 430
                     // px, kept at its original size.
                     Command::InsertImage {
-                        at: LogicalPos {
+                        at: Some(LogicalPos {
                             path: BlockPath::top(0),
                             offset: 7,
-                        },
+                        }),
                         image: ImageBlob {
                             bytes: vec![148, 164, 30],
                             mime: "\thS".to_string(),
@@ -862,6 +862,7 @@ impl Scenario {
                             height: 261_489_430,
                         },
                         fit: ImageFit::Original,
+                        more: Vec::new(),
                     },
                     Command::SelectAll,
                     underline(UnderlineStyle::Wavy),
@@ -1888,7 +1889,7 @@ fn gen_note_command(u: &mut Unstructured) -> Option<Command> {
 fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
     Some(match small(u, 5) {
         0 => Command::InsertImage {
-            at: pos(u),
+            at: Some(pos(u)),
             image: ImageBlob {
                 bytes: vec![0x89, b'P', b'N', b'G'],
                 mime: "image/png".to_string(),
@@ -1906,6 +1907,7 @@ fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
             fit: *u
                 .choose(&[ImageFit::Original, ImageFit::FitWidth, ImageFit::FitPage])
                 .ok()?,
+            more: Vec::new(),
         },
         /* Issue #459 - `ResizeImage` with hostile integer extents: the
         `i64` extremes, zero, and the 22 in bound +-1 (the guard refuses the

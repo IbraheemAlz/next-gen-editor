@@ -1111,14 +1111,15 @@ fn drop_cap(i: usize, at: usize) -> Command {
 
 fn picture(i: usize, at: usize) -> Command {
     Command::InsertImage {
-        at: bpos_top(i as u32, at as u32),
+        at: Some(bpos_top(i as u32, at as u32)),
         image: BridgeImageBlob {
             mime: "image/png".into(),
             bytes: vec![0x89, b'P', b'N', b'G'],
             width: 4,
             height: 4,
         },
-        fit: ImageFit::Original,
+        fit: bridge::ImageFit::Original,
+        more: Vec::new(),
     }
 }
 

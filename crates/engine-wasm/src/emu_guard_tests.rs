@@ -281,10 +281,10 @@ fn the_fuzz_invariant_sees_an_out_of_bound_picture() {
 
 fn insert_image(e: &mut Engine, w: u32, h: u32, fit: bridge::ImageFit) -> Event {
     e.apply_sync(Command::InsertImage {
-        at: bridge::LogicalPos {
+        at: Some(bridge::LogicalPos {
             path: bridge::BlockPath::top(0),
             offset: 0,
-        },
+        }),
         image: bridge::ImageBlob {
             bytes: vec![0x89, b'P', b'N', b'G'],
             mime: "image/png".to_string(),
@@ -292,6 +292,7 @@ fn insert_image(e: &mut Engine, w: u32, h: u32, fit: bridge::ImageFit) -> Event 
             height: h,
         },
         fit,
+        more: Vec::new(),
     })
 }
 

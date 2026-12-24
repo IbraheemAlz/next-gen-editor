@@ -1265,30 +1265,10 @@ fn register_part_media(
     media: &mut HashMap<String, ImageBlob>,
 ) -> HashMap<String, String> {
     let mut keys: HashMap<String, String> = HashMap::new();
-    let exists = |name: &str| entries.iter().any(|(n, _)| n == name);
     for (rid, target) in rels {
-        let mut entry = resolve_part_relative_target(source_part, target);
-        /* Issue #353 — a percent-encoded target (`my%20pic.png`) names the
-        decoded entry. */
-        if !exists(&entry)
-            && let Ok(candidates) = target_candidates(source_part, target)
-            && let Some(found) = candidates.into_iter().find(|c| exists(c))
-        {
-            entry = found;
-        }
-        /* Pre-#188 leniency: a malformed `word/media/…` target written
-        package-relative without its leading slash still resolves. */
-        if !exists(&entry) {
-            let legacy = resolve_target(target);
-            if exists(&legacy) {
-                entry = legacy;
-            }
-        }
-        /* Issue #353 — media live in a `media/` directory next to the
-        main part, which is `word/media/` unless the main part moved. */
-        if !(entry.starts_with("media/") || entry.contains("/media/")) {
+        let Some(entry) = picture_entry(entries, source_part, target) else {
             continue;
-        }
+        };
         if !media.contains_key(&entry) {
             let Some(bytes) = entries
                 .iter()
@@ -1308,6 +1288,36 @@ fn register_part_media(
         keys.insert(rid.clone(), entry);
     }
     keys
+}
+
+/// The archive entry of the picture a relationship `target` of the part
+/// `source_part` leads to; `None` for a relationship that names none.
+pub(crate) fn picture_entry(
+    entries: &[(String, Vec<u8>)],
+    source_part: &str,
+    target: &str,
+) -> Option<String> {
+    let exists = |name: &str| entries.iter().any(|(n, _)| n == name);
+    let mut entry = resolve_part_relative_target(source_part, target);
+    /* Issue #353 — a percent-encoded target (`my%20pic.png`) names the
+    decoded entry. */
+    if !exists(&entry)
+        && let Ok(candidates) = target_candidates(source_part, target)
+        && let Some(found) = candidates.into_iter().find(|c| exists(c))
+    {
+        entry = found;
+    }
+    /* Pre-#188 leniency: a malformed `word/media/…` target written
+    package-relative without its leading slash still resolves. */
+    if !exists(&entry) {
+        let legacy = resolve_target(target);
+        if exists(&legacy) {
+            entry = legacy;
+        }
+    }
+    /* Issue #353 — media live in a `media/` directory next to the
+    main part, which is `word/media/` unless the main part moved. */
+    (entry.starts_with("media/") || entry.contains("/media/")).then_some(entry)
 }
 
 /// Issue #188 — stamp each picture in `blocks` (tables and text-box

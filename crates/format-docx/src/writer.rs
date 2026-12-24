@@ -5089,17 +5089,12 @@ fn write_docx_raw(
         Some((dir, _)) => format!("{dir}/"),
         None => String::new(),
     };
-    /* Issue #135 — images inserted after open: plan their media parts,
-    package relationship ids and content-type defaults, and write from a
-    copy of the tree whose image references carry the package ids. */
+    /* Issue #135 — pictures the package does not have: plan their media
+    parts, the rows of the parts that show them and their content types, and
+    write from a copy of the tree in which each has the id its part knows. */
     let media_plan = crate::media_plan::plan_new_media(&archive.other_entries, doc, names);
-    let renamed_doc;
-    let doc: &DocumentTree = if media_plan.renames.is_empty() {
-        doc
-    } else {
-        renamed_doc = crate::media_plan::rename_image_rel_ids(doc, &media_plan.renames);
-        &renamed_doc
-    };
+    let renamed_doc = crate::media_plan::with_part_ids(doc, &media_plan);
+    let doc = renamed_doc.as_ref().unwrap_or(doc);
     let mut buf: Vec<u8> = Vec::with_capacity(8192);
     {
         let mut zip = ZipWriter::new(Cursor::new(&mut buf));
@@ -5375,14 +5370,15 @@ fn write_docx_raw(
             .and_then(|xml| crate::opc::relationships::parse_relationships(xml).ok())
             .unwrap_or_default();
         /* Every id this save mints for the main part's rels comes from one
-        counter, above the source's ids and the new pictures' (issue #135):
-        the parts below, then the links. */
+        counter, above the source's ids, the new pictures' (issue #135) and
+        the headers' and footers': the parts below, then the links. */
         let mut rel_ids = RelIds::new(
             existing_rels
                 .items
                 .iter()
                 .map(|r| r.id.clone())
-                .chain(media_plan.new_media.iter().map(|m| m.rel_id.clone())),
+                .chain(media_plan.rows.iter().map(|r| r.rel_id.clone()))
+                .chain(doc.headers.keys().chain(doc.footers.keys()).cloned()),
         );
         /* Issue #636 — the parts this save creates that the main part
         reaches by relationship TYPE (nothing in the content names their
@@ -5459,7 +5455,8 @@ fn write_docx_raw(
         `ngeHfN`) becomes a fresh `word/headerN.xml` / `footerN.xml`
         appended after the loop, with its `<Relationship>` +
         `<Override>` rows spliced in. Clean parts ride the passthrough
-        byte-identical. */
+        byte-identical; one the package does not have (a recovered document
+        whose package was lost) is written like an edited one. */
         let mut hf_replacements: HashMap<String, Vec<u8>> = HashMap::new();
         /* (rid, part name, bytes, rel type, content type) */
         let mut hf_new_parts: Vec<(String, String, Vec<u8>, &str, &str)> = Vec::new();
@@ -5552,57 +5549,56 @@ fn write_docx_raw(
                 }
                 Ok(())
             };
-            for rid in &doc.hf_dirty.headers {
-                if referenced.contains(&rid.as_str())
-                    && let Some(blocks) = doc.headers.get(rid)
-                {
-                    plan(rid, blocks, true, &mut planned)?;
-                }
-            }
-            for rid in &doc.hf_dirty.footers {
-                if referenced.contains(&rid.as_str())
-                    && let Some(blocks) = doc.footers.get(rid)
-                {
-                    plan(rid, blocks, false, &mut planned)?;
+            for (parts, dirty, header) in [
+                (&doc.headers, &doc.hf_dirty.headers, true),
+                (&doc.footers, &doc.hf_dirty.footers, false),
+            ] {
+                let mut to_write: Vec<_> = parts
+                    .iter()
+                    .filter(|(rid, _)| referenced.contains(&rid.as_str()))
+                    .filter(|(rid, _)| dirty.contains(*rid) || existing_rels.by_id(rid).is_none())
+                    .collect();
+                to_write.sort_by_key(|(rid, _)| *rid);
+                for (rid, blocks) in to_write {
+                    plan(rid, blocks, header, &mut planned)?;
                 }
             }
         }
-        /* Issue #135 — one image `<Relationship>` row per (new picture,
-        referencing part), keyed by the part's rels entry name, plus one
-        `<Default Extension>` per extension the package does not type. */
+        /* Issue #135 — the image rows a part is missing, keyed by its rels
+        entry name. */
         let mut media_rels_rows: BTreeMap<String, Vec<NewRel<'_>>> = BTreeMap::new();
-        for m in &media_plan.new_media {
-            for part in &m.parts {
-                use crate::media_plan::StoryPart;
-                let rels_name = match part {
-                    StoryPart::Body => Some(names.main_rels.to_string()),
-                    StoryPart::Header(rid) | StoryPart::Footer(rid) => hf_new_parts
-                        .iter()
-                        .find(|(r, ..)| r == rid)
-                        .map(|(_, part_name, ..)| part_name.clone())
-                        .or_else(|| {
-                            existing_rels.by_id(rid).map(|rel| {
-                                crate::opc::archive::resolve_in_package(
-                                    &archive.other_entries,
-                                    names.main.as_str(),
-                                    &rel.target,
-                                )
-                            })
-                        })
-                        .map(|part_name| hf_part_rels_name(&part_name)),
-                    StoryPart::Footnotes => Some(hf_part_rels_name(names.footnotes.as_str())),
-                    StoryPart::Endnotes => Some(hf_part_rels_name(names.endnotes.as_str())),
-                };
-                if let Some(rels_name) = rels_name {
-                    media_rels_rows.entry(rels_name).or_default().push(NewRel {
-                        id: m.rel_id.as_str().into(),
-                        rel_type: fam(crate::media_plan::IMAGE_REL_TYPE),
-                        target: m.target.as_str().into(),
-                        external: false,
-                        named: true,
-                    });
+        for row in &media_plan.rows {
+            use crate::media_plan::StoryPart;
+            let (part_name, rels_name) = match &row.part {
+                StoryPart::Body => (names.main.clone(), Some(names.main_rels.clone())),
+                StoryPart::Header(rid) | StoryPart::Footer(rid) => {
+                    let new = hf_new_parts.iter().find(|(r, ..)| r == rid);
+                    let part = match (new, existing_rels.by_id(rid)) {
+                        (Some((_, part_name, ..)), _) => part_name.clone(),
+                        (None, Some(rel)) => crate::opc::archive::resolve_in_package(
+                            &archive.other_entries,
+                            names.main.as_str(),
+                            &rel.target,
+                        ),
+                        (None, None) => continue,
+                    };
+                    (part, None)
                 }
-            }
+                StoryPart::Footnotes => (names.footnotes.clone(), None),
+                StoryPart::Endnotes => (names.endnotes.clone(), None),
+            };
+            let rels_name = rels_name.unwrap_or_else(|| hf_part_rels_name(&part_name));
+            let dir = &part_name[..part_name.rfind('/').map_or(0, |i| i + 1)];
+            media_rels_rows.entry(rels_name).or_default().push(NewRel {
+                id: row.rel_id.as_str().into(),
+                rel_type: fam(crate::media_plan::IMAGE_REL_TYPE),
+                target: match row.entry.strip_prefix(dir) {
+                    Some(beside) => beside.into(),
+                    None => format!("/{}", row.entry).into(),
+                },
+                external: false,
+                named: true,
+            });
         }
 
         let mut media_rels_written: Vec<String> = Vec::new();
@@ -5908,12 +5904,7 @@ pub fn save_docx_with_notes(doc: &DocumentTree) -> Result<(Vec<u8>, Vec<WriteNot
 }
 
 /// Build a minimal valid `.docx` from a freshly created document — no
-/// existing archive to base on. When the document references media
-/// (`doc.media`), the writer pulls the blobs into `word/media/*` and
-/// generates one `<Relationship>` per blob in `word/_rels/document.xml.rels`
-/// so each inline `<w:drawing>` resolves. `[Content_Types].xml` learns
-/// one `<Default>` per distinct image extension; absent that, Word
-/// rejects the file with a "no content type" parse error.
+/// existing archive to base on.
 pub fn build_minimal_docx(doc: &DocumentTree) -> Result<Vec<u8>, DocxError> {
     build_fragment_docx(doc, None)
 }
@@ -5926,31 +5917,10 @@ pub(crate) fn build_fragment_docx(
     doc: &DocumentTree,
     cut_from: Option<&engine::SourcePackage>,
 ) -> Result<Vec<u8>, DocxError> {
-    let view = minimal_media_view(doc);
-    let doc = view.as_ref().unwrap_or(doc);
-    let extensions = media_extensions(doc);
-    let content_types = build_content_types(&extensions);
-    let doc_rels = build_doc_rels(doc);
-    let mut other_entries: Vec<(String, Vec<u8>)> = vec![
-        ("[Content_Types].xml".into(), content_types.into_bytes()),
-        ("_rels/.rels".into(), DOT_RELS_XML.as_bytes().to_vec()),
-        ("word/_rels/document.xml.rels".into(), doc_rels.into_bytes()),
-    ];
-    /* One `word/media/<filename>` entry per image blob the engine
-    holds, named after the relationship id so the `<a:blip r:embed>`
-    lookups in `word/document.xml` agree with the rels target. Issue
-    #258 — sorted by rel_id so the zip entry order (and so the archive's
-    bytes) is deterministic across process runs, same as
-    `media_extensions` / `build_doc_rels`. */
-    let mut rel_ids: Vec<&String> = doc.media.keys().collect();
-    rel_ids.sort_unstable();
-    for rel_id in rel_ids {
-        let blob = &doc.media[rel_id];
-        let filename = media_filename(rel_id, &blob.content_type);
-        other_entries.push((format!("word/media/{filename}"), blob.data.to_vec()));
-    }
+    /* The pictures are new to this package like one put into an opened
+    document: `media_plan` gives each its part and its rows. */
     let archive = DocxArchive {
-        other_entries,
+        other_entries: empty_package(),
         document: doc.clone(),
         /* Issue #100 — this is the live editor's save path (engine-wasm
         `SaveDocx` / `SaveDocument`). A document opened from `.docx`
@@ -5970,198 +5940,23 @@ pub(crate) fn build_fragment_docx(
     write_docx_inner(&archive, doc, cut_from)
 }
 
-/// Issue #188 — [`build_minimal_docx`] declares every picture in the ONE
-/// `word/_rels/document.xml.rels` it synthesizes, one relationship per
-/// `media` key (`Id` = key). A tree read from `.docx` instead keys media
-/// by resolved target path (`word/media/image2.png`) and its pictures by
-/// part-scoped rel ids (a header's `rId5` may differ from the body's), so
-/// it is re-keyed first on a copy: every distinct media key gets ONE
-/// relationship id — the first referencing picture's `rel_id` while that
-/// is free, else a minted `nge_media_N` — and every picture is rewritten
-/// to it. Unreferenced path-keyed blobs are dropped (nothing embeds them).
-/// `None` when the tree has no path-keyed media (engine-authored trees,
-/// pre-#188 snapshots): the output stays byte-identical.
-fn minimal_media_view(doc: &DocumentTree) -> Option<DocumentTree> {
-    let path_keyed = |k: &str| k.contains('/');
-    let mut out = doc.clone();
-    let mut assign: HashMap<String, String> = HashMap::new();
-    let mut used: std::collections::HashSet<String> = doc
-        .media
-        .keys()
-        .filter(|k| !path_keyed(k))
-        .cloned()
-        .collect();
-    let mut changed = doc.media.keys().any(|k| path_keyed(k));
-    let mut minted = 0u32;
-    let mut visit = |kind: &mut InlineKind| {
-        /* Issue #859 — a chart's key names its part, not a picture; the
-        object is written from its own bytes. */
-        if kind.chart_part().is_some() {
-            return;
-        }
-        if let InlineKind::Image {
-            rel_id, media_key, ..
-        } = kind
-            && let Some(key) = media_key.take()
-        {
-            changed = true;
-            let rid = assign.entry(key).or_insert_with(|| {
-                if !rel_id.is_empty() && used.insert(rel_id.clone()) {
-                    return rel_id.clone();
-                }
-                loop {
-                    minted += 1;
-                    let candidate = format!("nge_media_{minted}");
-                    if used.insert(candidate.clone()) {
-                        return candidate;
-                    }
-                }
-            });
-            *rel_id = rid.clone();
-        }
-    };
-    let mut body: Vec<Block> = out.blocks.iter().cloned().collect();
-    engine::for_each_image_mut(&mut body, &mut visit);
-    /* Deterministic minting: body, then parts and notes in key order. */
-    let mut header_ids: Vec<String> = out.headers.keys().cloned().collect();
-    header_ids.sort();
-    for id in &header_ids {
-        if let Some(blocks) = out.headers.get_mut(id) {
-            engine::for_each_image_mut(blocks, &mut visit);
-        }
-    }
-    let mut footer_ids: Vec<String> = out.footers.keys().cloned().collect();
-    footer_ids.sort();
-    for id in &footer_ids {
-        if let Some(blocks) = out.footers.get_mut(id) {
-            engine::for_each_image_mut(blocks, &mut visit);
-        }
-    }
-    for stories in [&mut out.footnote_stories, &mut out.endnote_stories] {
-        let mut ids: Vec<i32> = stories.keys().copied().collect();
-        ids.sort_unstable();
-        for id in ids {
-            if let Some(story) = stories.get_mut(&id) {
-                engine::for_each_image_mut(&mut story.body, &mut visit);
-            }
-        }
-    }
-    if !changed {
-        return None;
-    }
-    out.blocks = body.into_iter().collect();
-    out.media = doc
-        .media
-        .iter()
-        .filter_map(|(k, blob)| match assign.get(k) {
-            Some(rid) => Some((rid.clone(), blob.clone())),
-            None if path_keyed(k) => None,
-            None => Some((k.clone(), blob.clone())),
-        })
-        .collect();
-    Some(out)
+/// The parts every package starts from, with nothing in them yet.
+fn empty_package() -> Vec<(String, Vec<u8>)> {
+    [
+        (CONTENT_TYPES_PART, CONTENT_TYPES_XML),
+        ("_rels/.rels", DOT_RELS_XML),
+        ("word/_rels/document.xml.rels", EMPTY_RELS_XML),
+    ]
+    .map(|(name, xml)| (name.to_owned(), xml.as_bytes().to_vec()))
+    .to_vec()
 }
 
-/// Derive the file extension a `word/media/*` entry uses from its
-/// MIME content type. Falls back to `bin` for unrecognised types so
-/// the archive still validates as ZIP even if Word would later
-/// reject the file.
-fn media_extension(content_type: &str) -> &'static str {
-    match content_type.trim().to_ascii_lowercase().as_str() {
-        "image/png" => "png",
-        "image/jpeg" | "image/jpg" => "jpeg",
-        "image/gif" => "gif",
-        "image/bmp" => "bmp",
-        "image/tiff" => "tiff",
-        "image/x-emf" | "image/emf" => "emf",
-        "image/x-wmf" | "image/wmf" => "wmf",
-        "image/svg+xml" => "svg",
-        _ => "bin",
-    }
-}
-
-fn media_filename(rel_id: &str, content_type: &str) -> String {
-    format!("{rel_id}.{ext}", ext = media_extension(content_type))
-}
-
-/// Distinct media extensions referenced by `doc.media`. Used to emit
-/// one `<Default Extension="png" ContentType="image/png"/>` per type
-/// in `[Content_Types].xml`.
-///
-/// Issue #258 — `doc.media` is a `HashMap`, so a plain `.values()` walk
-/// visits blobs in a different order every process run; that leaked
-/// straight into `[Content_Types].xml`'s `<Default>` order, making
-/// `build_minimal_docx` non-deterministic for any document with more than
-/// one distinct image extension (a `--check-fixtures`-style "regenerate and
-/// diff" gate needs byte-identical output for the same input). Walking the
-/// keys sorted first fixes the order without changing the dedup logic.
-fn media_extensions(doc: &DocumentTree) -> Vec<(&'static str, &'static str)> {
-    let mut rel_ids: Vec<&String> = doc.media.keys().collect();
-    rel_ids.sort_unstable();
-    let mut out: Vec<(&'static str, &'static str)> = Vec::new();
-    for rel_id in rel_ids {
-        let blob = &doc.media[rel_id];
-        let ext = media_extension(&blob.content_type);
-        let mime: &'static str = match ext {
-            "png" => "image/png",
-            "jpeg" => "image/jpeg",
-            "gif" => "image/gif",
-            "bmp" => "image/bmp",
-            "tiff" => "image/tiff",
-            "emf" => "image/x-emf",
-            "wmf" => "image/x-wmf",
-            "svg" => "image/svg+xml",
-            _ => "application/octet-stream",
-        };
-        if !out.iter().any(|(e, _)| *e == ext) {
-            out.push((ext, mime));
-        }
-    }
-    out
-}
-
-fn build_content_types(extra_defaults: &[(&'static str, &'static str)]) -> String {
-    let mut out = String::with_capacity(512);
-    out.push_str(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
-         <Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\n\
-         <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\n\
-         <Default Extension=\"xml\" ContentType=\"application/xml\"/>\n",
-    );
-    for (ext, mime) in extra_defaults {
-        out.push_str(&format!(
-            "<Default Extension=\"{ext}\" ContentType=\"{mime}\"/>\n"
-        ));
-    }
-    out.push_str(
-        "<Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>\n\
-         </Types>",
-    );
-    out
-}
-
-fn build_doc_rels(doc: &DocumentTree) -> String {
-    let mut out = String::with_capacity(512);
-    out.push_str(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
-         <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\n",
-    );
-    /* Issue #258 — sort by rel_id so this is deterministic across process
-    runs (see `media_extensions`'s doc comment). */
-    let mut rel_ids: Vec<&String> = doc.media.keys().collect();
-    rel_ids.sort_unstable();
-    for rel_id in rel_ids {
-        let blob = &doc.media[rel_id];
-        let filename = media_filename(rel_id, &blob.content_type);
-        out.push_str(&format!(
-            "<Relationship Id=\"{rel_id}\" \
-             Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" \
-             Target=\"media/{filename}\"/>\n"
-        ));
-    }
-    out.push_str("</Relationships>");
-    out
-}
+const CONTENT_TYPES_XML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
+     <Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\n\
+     <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\n\
+     <Default Extension=\"xml\" ContentType=\"application/xml\"/>\n\
+     <Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>\n\
+     </Types>";
 
 const DOT_RELS_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
@@ -6213,7 +6008,7 @@ const SETTINGS_REL_TYPE: &str =
 
 /// Issue #72 — the OPC rels entry name for a part:
 /// `word/header1.xml` → `word/_rels/header1.xml.rels`.
-fn hf_part_rels_name(part_entry: &str) -> String {
+pub(crate) fn hf_part_rels_name(part_entry: &str) -> String {
     match part_entry.rsplit_once('/') {
         Some((dir, base)) => format!("{dir}/_rels/{base}.rels"),
         None => format!("_rels/{part_entry}.rels"),
@@ -9688,12 +9483,11 @@ mod tests {
             }
             other => panic!("expected Image kind, got {other:?}"),
         }
-        /* Image bytes land at `word/media/rId7.png`; the reader keys the
-        blob by that resolved target path (issue #188). */
+        /* The reader keys the blob by the path of its part (issue #188). */
         let media = parsed
             .document
             .media
-            .get("word/media/rId7.png")
+            .get("word/media/image1.png")
             .expect("media blob round-trips");
         assert_eq!(media.content_type, "image/png");
         assert_eq!(
@@ -9785,7 +9579,7 @@ mod tests {
         );
         assert!(back.layout_in_cell && back.allow_overlap && !back.simple_pos && !back.locked);
         /* Media resolves exactly as for an inline picture. */
-        assert!(parsed.document.media.contains_key("word/media/rId7.png"));
+        assert!(parsed.document.media.contains_key("word/media/image1.png"));
     }
 
     /// A float read from a Word file regenerates with its verbatim wrap /
@@ -9873,19 +9667,12 @@ mod tests {
         );
 
         let doc = DocumentTree::from_text("body");
-        let extensions = media_extensions(&doc);
-        let content_types = build_content_types(&extensions);
-        let doc_rels = build_doc_rels(&doc);
-        let other = vec![
-            ("[Content_Types].xml".into(), content_types.into_bytes()),
-            ("_rels/.rels".into(), DOT_RELS_XML.as_bytes().to_vec()),
-            ("word/_rels/document.xml.rels".into(), doc_rels.into_bytes()),
-            ("word/comments.xml".into(), comments_xml.into_bytes()),
-            (
-                "word/commentsExtended.xml".into(),
-                extended_xml.clone().into_bytes(),
-            ),
-        ];
+        let mut other = empty_package();
+        other.push(("word/comments.xml".into(), comments_xml.into_bytes()));
+        other.push((
+            "word/commentsExtended.xml".into(),
+            extended_xml.clone().into_bytes(),
+        ));
         let archive = DocxArchive {
             other_entries: other,
             document: doc.clone(),
@@ -10121,17 +9908,9 @@ mod tests {
             </w:comments>";
 
         let doc = DocumentTree::from_text("body");
-        let extensions = media_extensions(&doc);
-        let content_types = build_content_types(&extensions);
-        let doc_rels = build_doc_rels(&doc);
-        let original_ct = content_types.clone();
-        let original_rels = doc_rels.clone();
-        let other = vec![
-            ("[Content_Types].xml".into(), content_types.into_bytes()),
-            ("_rels/.rels".into(), DOT_RELS_XML.as_bytes().to_vec()),
-            ("word/_rels/document.xml.rels".into(), doc_rels.into_bytes()),
-            ("word/comments.xml".into(), comments_xml.as_bytes().to_vec()),
-        ];
+        let (original_ct, original_rels) = (CONTENT_TYPES_XML, EMPTY_RELS_XML);
+        let mut other = empty_package();
+        other.push(("word/comments.xml".into(), comments_xml.as_bytes().to_vec()));
         let archive = DocxArchive {
             other_entries: other,
             document: doc.clone(),

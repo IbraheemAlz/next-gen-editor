@@ -650,7 +650,7 @@ fn cells_keep_their_lists_headings_and_pictures() {
     ok(
         &mut e,
         Command::InsertImage {
-            at: in_cell(1, 2, 2),
+            at: Some(in_cell(1, 2, 2)),
             image: bridge::ImageBlob {
                 bytes: png.clone(),
                 mime: "image/png".into(),
@@ -658,6 +658,7 @@ fn cells_keep_their_lists_headings_and_pictures() {
                 height: 16,
             },
             fit: bridge::ImageFit::Original,
+            more: Vec::new(),
         },
     );
     select(&mut e, in_cell(0, 1, 0), in_cell(1, 2, 2));

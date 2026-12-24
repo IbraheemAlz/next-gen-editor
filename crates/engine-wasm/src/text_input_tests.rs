@@ -469,7 +469,7 @@ fn an_image_mime_type_is_cleaned_like_any_one_line_value() {
     let evt = apply(
         &mut e,
         Command::InsertImage {
-            at: bpos_top(0, 1),
+            at: Some(bpos_top(0, 1)),
             image: bridge::ImageBlob {
                 bytes: vec![0x89, b'P', b'N', b'G'],
                 mime: "image/png\u{1}".into(),
@@ -477,6 +477,7 @@ fn an_image_mime_type_is_cleaned_like_any_one_line_value() {
                 height: 10,
             },
             fit: bridge::ImageFit::Original,
+            more: Vec::new(),
         },
     );
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
