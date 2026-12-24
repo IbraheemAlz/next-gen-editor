@@ -50,6 +50,21 @@ describe('the name of the reviewer', () => {
         expect(page.signature()).toBe('Reviewer A');
     });
 
+    it('is shown in the language of the interface, and goes into the document in one', async () => {
+        const page = await load();
+        const { setInterfaceLanguage } = await import('@nge/core');
+        setInterfaceLanguage('ar');
+        expect(page.reviewerName()).toBe('أنت');
+        expect(page.authorName('You')).toBe('أنت');
+        expect(page.authorName('Reviewer A')).toBe('Reviewer A');
+        expect(page.authorName('')).toBe('مجهول');
+        /* The box as it stands, confirmed. */
+        page.nameReviewer('أنت');
+        expect(page.signature()).toBe('You');
+        page.nameReviewer('أنت أيضًا');
+        expect(page.signature()).toBe('أنت أيضًا');
+    });
+
     it('follows another tab', async () => {
         const page = await load();
         toldElsewhere({ key: 'nge.theme', newValue: 'dark' });

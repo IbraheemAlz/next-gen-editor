@@ -59,7 +59,7 @@ import { Icon } from './icons';
 import { t } from './language';
 import { protectionGate } from './protectionGate';
 import { reviewDate } from './reviewDate';
-import { signature } from './reviewer';
+import { authorName, signature } from './reviewer';
 import { reviewPaneFor } from './reviewPane';
 import { activeCommentId, comparePos } from './commentConnector';
 import './CommentsRail.css';
@@ -89,7 +89,7 @@ function fmtDate(iso: string): string {
 
 function authorInitials(author: string): string {
     if (!author) return '?';
-    const parts = author.trim().split(/\s+/).slice(0, 2);
+    const parts = authorName(author).trim().split(/\s+/).slice(0, 2);
     return parts.map((p) => p[0]?.toUpperCase() ?? '').join('') || '?';
 }
 
@@ -315,7 +315,7 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                             <li
                                 class={`nge-cm__card ${thread.root.resolved ? 'nge-cm__card--resolved' : ''} ${activeId() === thread.root.id ? 'nge-cm__card--active' : ''}`}
                                 tabindex={-1}
-                                aria-label={`${thread.root.author || t('Anonymous')}: ${thread.root.text}`}
+                                aria-label={`${authorName(thread.root.author)}: ${thread.root.text}`}
                                 data-nge-card
                                 data-comment-id={thread.root.id}
                                 data-anchor={describePos(anchorOf(thread.root).start)}
@@ -342,13 +342,13 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                     <div
                                         class="nge-cm__avatar"
                                         aria-hidden="true"
-                                        title={thread.root.author || t('Anonymous')}
+                                        title={authorName(thread.root.author)}
                                     >
                                         {authorInitials(thread.root.author)}
                                     </div>
                                     <div class="nge-cm__byline">
                                         <span class="nge-cm__author">
-                                            {thread.root.author || t('Anonymous')}
+                                            {authorName(thread.root.author)}
                                         </span>
                                         <time class="nge-cm__date">{fmtDate(thread.root.date)}</time>
                                     </div>
@@ -377,13 +377,13 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                                         <div
                                                             class="nge-cm__avatar nge-cm__avatar--reply"
                                                             aria-hidden="true"
-                                                            title={r.author || t('Anonymous')}
+                                                            title={authorName(r.author)}
                                                         >
                                                             {authorInitials(r.author)}
                                                         </div>
                                                         <div class="nge-cm__byline">
                                                             <span class="nge-cm__author">
-                                                                {r.author || t('Anonymous')}
+                                                                {authorName(r.author)}
                                                             </span>
                                                             <time class="nge-cm__date">
                                                                 {fmtDate(r.date)}

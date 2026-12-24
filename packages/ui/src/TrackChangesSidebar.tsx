@@ -29,6 +29,7 @@ import { Icon } from './icons';
 import { t, tParts } from './language';
 import { protectionGate } from './protectionGate';
 import { reviewDate } from './reviewDate';
+import { authorName } from './reviewer';
 import { ListsShown, reviewPaneFor } from './reviewPane';
 import { locationLabel, storyLabel } from './revisionLocation';
 import './TrackChangesSidebar.css';
@@ -126,7 +127,7 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
                                             {card.label}
                                         </span>
                                         <span class="nge-tc__author">
-                                            {card.first.author || t('Anonymous')}
+                                            {authorName(card.first.author)}
                                         </span>
                                     </span>
                                     <Show when={card.words || card.by}>
