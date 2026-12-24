@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { documentText, ribbonTool, settle } from './helpers/editor';
 import { oneStep, open, para, sameAfterReopening, start } from './helpers/combo-pages';
 import { savedXml } from './helpers/clipboard';
+import { ar, Walk } from './helpers/interface-walk';
 import { NS, REL, XML, docxPackage } from './helpers/picture-docx';
 
 /* Issue #1035 - "Figure 2-1": a caption that counts in its chapter, through
@@ -113,4 +114,21 @@ test('a document without such a heading says so, and one without numbers too', a
     await inChapter(page).check();
     await expect(dialog(page).getByText(/Heading 1 has no number here/)).toBeVisible();
     await expect(preview(page)).toHaveText('Figure 0-1');
+});
+
+test('in Arabic all of it is Arabic, and nothing is cut off', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('nge.language', 'ar'));
+    await start(page, thesis(para('text') + para('more')));
+    await page.locator('.nge-ribbon').getByRole('tab', { name: ar('References'), exact: true }).click();
+    await page
+        .getByRole('button', { name: ar('Caption'), exact: true })
+        .filter({ visible: true })
+        .click();
+    const box = page.getByRole('dialog', { name: ar('Caption') });
+    await box.getByRole('checkbox', { name: ar('Include chapter number') }).check();
+    await expect(box.getByText(/لا يوجد في النص/)).toBeVisible();
+    await expect(box.getByRole('combobox', { name: ar('Separator') })).toBeVisible();
+    const walk = new Walk(page);
+    await walk.look('a caption in its chapter');
+    expect(walk.found).toEqual([]);
 });

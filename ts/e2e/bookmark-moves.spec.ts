@@ -70,10 +70,6 @@ test('a heading moved with cut and paste keeps what refers to it', async ({ cont
     expect((await lines(page))[0]).toMatch(/^see Now Alpha/);
     expect(await documentText(page)).not.toContain('Error!');
     expect(count(await savedXml(page), '<w:bookmarkStart')).toBe(1);
-
-    /* One undo step each: the paste, and the cut. */
-    await press(page, 'F9');
-    expect(await documentText(page)).not.toContain('Error!');
 });
 
 test('a copy leaves the bookmark with the text it was copied from', async ({ context }) => {

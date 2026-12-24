@@ -86,7 +86,7 @@ impl Asked {
         });
         let titles = match last {
             Some((then, last)) => last.titles.as_ref().and_then(|titles| {
-                let ends = incremental_layout::common_ends(&then.blocks, &doc.blocks);
+                let ends = then.blocks.common_ends(&doc.blocks);
                 titles.of_changed(doc, then.blocks.len(), ends)
             }),
             None => StyledTexts::of_bands(doc),
