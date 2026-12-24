@@ -25,6 +25,8 @@ paths:
   through which every edit reaches the undo stack. It marks the paragraphs whose text or direction changed by the ONE rule
   `text_pipeline::typed_marks` (the marks with which Word shows the line in the order it has here). Never push onto the undo
   stack beside it; never mark in a command or in the writer.
+  Text an edit only MOVES (the cells behind a new column, sorted rows, a copied header) was there too and keeps its marks
+  (#1210, `Held`), and a number in the place of another one reads like it.
 - **What a file says stays.** A character whose mark is not the rule's is left alone, new text beside it is marked like it, a
   file that was only opened saves byte for byte, and Arabic without marks shows as in Word: in the Latin size, its signs from
   left to right. A date typed in Arabic turns around its slashes as in Word (`24/12/2026` reads from the right).

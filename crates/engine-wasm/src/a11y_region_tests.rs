@@ -3,6 +3,7 @@
 
 use super::a11y_delta::{diff_a11y, region_id};
 use super::a11y_semantics_tests::apply_patches;
+use super::note_container_tests::{inline_text_box, one_cell_table, para, para_with};
 use super::story_tab_tests::{apply, engine_with};
 use super::*;
 use bridge::{A11yCell, A11yNode, A11yNote, A11yPatch, A11yRow, A11yStory, A11yTable, PathStep};
@@ -67,18 +68,42 @@ fn a_letter_in_a_cells_note_sends_the_note_alone() {
     assert_eq!(sent(1), sent(60));
 }
 
-/// What is not inside a region is sent with its table, as before.
+/// What is not inside a region is sent with its row (issue #1071).
 #[test]
-fn a_letter_in_the_cell_sends_the_table() {
+fn a_letter_in_the_cell_sends_the_row() {
     let mut e = in_a_cells_note(3);
     ok(&mut e, Command::ExitHeaderFooter);
     let _ = e.build_a11y_delta();
     typed(&mut e, "x");
     let patches = e.build_a11y_delta();
-    assert!(
-        matches!(patches.as_slice(), [A11yPatch::Update { index: 1, .. }]),
-        "{patches:#?}"
-    );
+    let [A11yPatch::Rows { rows, .. }] = patches.as_slice() else {
+        panic!("{patches:#?}");
+    };
+    assert_eq!(rows.len(), 1);
+}
+
+/// A text box is part of its row: the row is read again, the box alone is
+/// sent.
+#[test]
+fn a_letter_in_a_cells_text_box_sends_the_text_box_alone() {
+    let table = |text: &str| {
+        let boxed = inline_text_box(para(text, &[]));
+        engine::Block::Table(one_cell_table(para_with("cell", boxed, " text")))
+    };
+    let mut doc = DocumentTree::from_text("before");
+    doc.blocks.push_back(table("box"));
+    let mut e = engine_with(doc.clone());
+    let mut mirror = Vec::new();
+    apply_patches(&mut mirror, e.build_a11y_delta());
+    doc.blocks.set(1, table("boxx"));
+    e.undo.push(doc);
+    let patches = e.build_a11y_delta();
+    let [A11yPatch::UpdateRegion { index: 1, node, .. }] = patches.as_slice() else {
+        panic!("{patches:#?}");
+    };
+    assert!(matches!(node, A11yNode::TextBox(_)), "{node:#?}");
+    apply_patches(&mut mirror, patches);
+    assert_eq!(mirror, e.build_a11y_nodes());
 }
 
 fn table(nodes: Vec<A11yNode>) -> A11yNode {

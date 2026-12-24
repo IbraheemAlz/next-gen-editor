@@ -4,10 +4,9 @@
 //! pixel of a letter's box. That is right on bare paper, and on one colour
 //! the painter knows ([`GlyphRun::bg_color`]). Anywhere else the run is
 //! composited ([`GlyphRun::composite`]), or each letter stands in a box of
-//! its own. The scene paints the fills, so it knows which of the three it is;
-//! pictures, drawings and a coloured page are noticed by the back end
-//! (`canvas2d_path::Painted`). Vello and the PDF composite everything and
-//! read none of this.
+//! its own. The scene paints the fills, so it knows which of the three it is.
+//! Since #900 the back end notices all of it by itself
+//! (`canvas2d_text::Painted`) and nobody reads this: it goes (#1248).
 //!
 //! [`GlyphRun::bg_color`]: crate::scene::GlyphRun::bg_color
 //! [`GlyphRun::composite`]: crate::scene::GlyphRun::composite

@@ -24,9 +24,10 @@ import type { PictureSkipReason } from './types';
  *  pinned to it by the engine test `clipboard_budget_matches_the_shell`). */
 export const MAX_CLIPBOARD_MEDIA_BYTES = 16 * 1024 * 1024;
 
-/** Why a picture stayed out: what the engine says of a rich paste, and what
- *  only files can be. */
-export type LeftOutReason = PictureSkipReason | 'TOO_MANY';
+/** Why a picture stayed out: what the engine says of a rich paste, what only
+ *  files can be, and what became of a picture the clipboard had no room for
+ *  (issue #837: this browser keeps it beside the clipboard for a while). */
+export type LeftOutReason = PictureSkipReason | 'TOO_MANY' | 'NOT_KEPT' | 'NO_ROOM';
 
 /** Pictures that did not come in, for one reason: the engine's
  *  `PictureNotPasted`, or files, then with their names (`pictureFiles.ts`). */
@@ -62,6 +63,13 @@ const WHY: Record<LeftOutReason, (n: number) => string> = {
         '(the copy carried no picture data).',
     NO_DATA: () => 'carried no picture data.',
     TOO_MANY: (n) => `${plural(n, 'is', 'are')} too much for one paste.`,
+    NOT_KEPT: (n) =>
+        `${plural(n, 'is', 'are')} too large for the clipboard, and this browser has no copy of ` +
+        `${plural(n, 'it', 'them')} (it keeps none from a document with a password). ` +
+        `Copy ${plural(n, 'it', 'them')} again in this browser, then paste.`,
+    NO_ROOM: () =>
+        'would make the document too large to be opened again ' +
+        '(all its pictures together may have 112 MiB).',
     DRAWING: (n) =>
         `${plural(n, 'is', 'are')} of a kind that cannot be copied yet ` +
         '(SmartArt, an embedded object); only the text was pasted.',

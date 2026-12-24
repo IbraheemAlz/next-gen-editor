@@ -7,6 +7,9 @@ import type { Command, Event } from '../../../crates/engine-wasm/pkg/engine_wasm
 
 vi.mock('./tab-session', () => ({
     claimTabSession: async () => ({ token: 't', db: 'engine-log', sweptArchives: 0 }),
+    keepSweeping: () => ({ look: async () => undefined, stop: () => undefined }),
+    makeRoom: async () => undefined,
+    waitingSessions: async () => 0,
 }));
 
 import { EngineClient } from './engine-client';
@@ -50,6 +53,10 @@ describe('the archive ring', () => {
         const ids = (await waiting()).map((e) => e.id);
         expect(ids.sort()).toEqual(unsaved.sort());
         expect(ids).not.toContain(downloaded);
+        /* Issue #653 - nor does the next one push any of them out. */
+        await session('downloaded too');
+        await log.archiveLog(undefined, { replaced: true });
+        expect((await waiting()).map((e) => e.id).sort()).toEqual(ids);
     });
 
     it('comes back as a document with unsaved changes', async () => {

@@ -1,0 +1,34 @@
+/* Issue #1156 - the first words of a kept document. The same width in every
+   row, so that the buttons beside them stand below each other; in a narrow
+   window the buttons go below the words. */
+.nge-kept-document {
+    display: flex;
+    flex: 0 1 28rem;
+    flex-direction: column;
+    min-width: min(14rem, 100%);
+}
+
+.nge-kept-document:empty {
+    display: none;
+}
+
+/* The words begin at the side the interface begins at: `start` is the side
+   their own direction begins at. */
+.nge-kept-document__words,
+.nge-kept-document__none {
+    text-align: var(--nge-text-start, left);
+    overflow-wrap: anywhere;
+}
+
+.nge-kept-document__words {
+    font-weight: 600;
+}
+
+.nge-kept-document__none {
+    font-style: italic;
+}
+
+.nge-kept-document__edits {
+    color: var(--nge-color-text-muted);
+    font-size: var(--nge-font-size-xs);
+}

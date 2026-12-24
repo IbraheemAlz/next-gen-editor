@@ -14,13 +14,19 @@
  *
  * A pure module (no wasm, no DOM), covered by vitest. */
 import type { FilePasswordState } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
-import type { LoggedCommand, RecoveryCandidate } from './event-log';
+import type { LoggedCommand, RecoveryCandidate, RowKeeping } from './event-log';
 import type { Command } from './types';
 
 /** The password `cmd` gives the document. An empty one is none. */
 export function passwordOf(cmd: Command): string | undefined {
     if (cmd.type !== 'OPEN_DOCUMENT' && cmd.type !== 'SET_DOCUMENT_PASSWORD') return undefined;
     return cmd.password === '' ? undefined : cmd.password;
+}
+
+/** Issue #446 - how the log keeps a row about a document whose password is
+ *  `state`: the worker's rows, and those the page writes when no worker is left. */
+export function sealedFor(state: FilePasswordState | undefined): Pick<RowKeeping, 'sealed'> {
+    return (state ?? 'None') === 'None' ? {} : { sealed: true };
 }
 
 /** The passwords this page has sent (`EngineClient`). */

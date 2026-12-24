@@ -66,8 +66,10 @@ function shows(value: unknown, needle: string): boolean {
     );
 }
 
-/** Three commands, the snapshot after the second, and its package. */
+/** Three commands, the snapshot after the second, its package, and the words the
+ *  recovery bar names it by. */
 async function session(keeping: { sealed?: true }): Promise<void> {
+    await log.writeFirstWords(`${SECRET} 1`, keeping);
     await log.appendCommand(1, insert(`${SECRET} 1`), keeping);
     await log.appendCommand(2, insert(`${SECRET} 2`), { ...keeping, passwordId: 'p1' });
     await log.persistSnapshot(
@@ -83,7 +85,7 @@ async function session(keeping: { sealed?: true }): Promise<void> {
 describe('the log of a document with a password', () => {
     it('shows nothing of the document, where that of another document shows all', async () => {
         await session({});
-        expect(await readableIn(SECRET)).toEqual(['commands', 'packages', 'snapshots']);
+        expect(await readableIn(SECRET)).toEqual(['commands', 'meta', 'packages', 'snapshots']);
         await log.openEventLog('doc-2');
         await session(sealed);
         expect(await readableIn(SECRET)).toEqual([]);
@@ -152,6 +154,7 @@ describe('a snapshot that is alone', () => {
             { hash: 'h', bytes: bytes('its package') },
             { ...after, pin: true, alone: true },
         );
+        await log.writeFirstWords('all of it', after);
         await log.appendCommand(4, insert('four'), after);
         expect(await readableIn(SECRET)).toEqual([]);
         const r = await log.loadRecoveryLog();
@@ -196,7 +199,7 @@ describe('the session set aside', () => {
         expect(await log.listArchive()).toEqual([]);
 
         await asTab(own);
-        expect((await log.listArchive()).map((a) => a.id)).toEqual([id]);
+        expect(await log.listArchive()).toMatchObject([{ id, firstWords: `${SECRET} 1` }]);
         await log.restoreArchive(id);
         const r = await log.loadRecoveryLog();
         expect(r.commands.map((c) => c.seq)).toEqual([1, 2, 3]);
@@ -228,6 +231,16 @@ describe('the session set aside', () => {
         await log.archiveLog();
         await asTab();
         expect(await threeOthers()).toEqual(await offered());
+    });
+
+    it('is told apart before it is set aside', async () => {
+        expect(await log.isLogReadable(), 'an empty log').toBe(true);
+        await log.appendCommand(1, insert(SECRET), sealed);
+        expect(await log.isLogReadable()).toBe(true);
+        await asTab();
+        expect(await log.isLogReadable()).toBe(false);
+        await log.persistSnapshot(2, bytes('of this tab'), undefined, { alone: true });
+        expect(await log.isLogReadable()).toBe(true);
     });
 
     it('takes the place of none this tab can read', async () => {

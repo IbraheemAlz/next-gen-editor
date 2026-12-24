@@ -46,8 +46,8 @@
  * COMMITTED, see `engine.worker.ts` `takeSnapshot`).
  *
  * Issue #446 — while the document has a password, the rows that hold any of
- * it (commands, snapshots, packages) are written so that only this tab can
- * read them (`sealed-rows.ts`). The first snapshot after a document got its
+ * it (commands, snapshots, packages, its first words) are written so that only
+ * this tab can read them (`sealed-rows.ts`). The first snapshot after a document got its
  * password, or lost it, is ALONE in the log (`persistSnapshot(…, { alone })`):
  * nothing written before stays. A row nobody here can read counts as one that
  * is not there. */
@@ -57,8 +57,10 @@ import {
     opensHere,
     seal,
     sealCommand,
+    sealText,
     unseal,
     unsealCommand,
+    unsealText,
     type Sealed,
 } from './sealed-rows';
 
@@ -164,6 +166,13 @@ export interface RowKeeping {
     sealed?: true;
 }
 
+/** Issue #1156 - `meta` row: the first words of the document in the log
+ *  (`first-words.ts`), by which the recovery bar names it once it is set aside. */
+interface FirstWordsRow {
+    id: 'first-words';
+    text: string | Sealed;
+}
+const FIRST_WORDS_ID = 'first-words';
 /** Issue #268 — options of `persistSnapshot`. */
 export interface PersistSnapshotOptions extends RowKeeping {
     /** Make this snapshot the document's pinned base (see the header). */
@@ -223,6 +232,21 @@ export interface RecoveryLog {
      *  worker's best-effort `journal-gap` record); the worker counts the
      *  ones that are still missing after the base it restores. */
     journalGapSeqs: number[];
+    /** Issue #1128 - the session that wrote it. A log that could not be opened
+     *  for a new session still holds the one before. */
+    session: string | undefined;
+}
+
+/** Nothing to recover from. */
+export function emptyRecoveryLog(): RecoveryLog {
+    return {
+        candidates: [{ seq: 0, snapshot: new Uint8Array(0) }],
+        commands: [],
+        lastSeq: 0,
+        logComplete: false,
+        journalGapSeqs: [],
+        session: undefined,
+    };
 }
 
 /** Resolve when an `IDBRequest` succeeds; reject on error. */
@@ -301,20 +325,40 @@ function getDb(name: string = activeDbName): Promise<IDBDatabase> {
  *  tail. Crash recovery WITHIN a session never re-opens the log (the RECOVER
  *  path resumes the sequence past what is persisted), so this clear cannot
  *  eat a live session's history. */
-export async function openEventLog(documentId: string): Promise<void> {
+export async function openEventLog(documentId: string, session: string = newId()): Promise<void> {
     const db = await getDb();
     const tx = db.transaction(['commands', 'snapshots', 'meta', 'packages'], 'readwrite');
     tx.objectStore('commands').clear();
     tx.objectStore('snapshots').clear();
     tx.objectStore('packages').clear();
-    tx.objectStore('meta').put({ id: 'document', documentId, openedAt: Date.now(), session: newId() });
+    tx.objectStore('meta').put({ id: 'document', documentId, openedAt: Date.now(), session });
     tx.objectStore('meta').put({ id: PRUNED_ID, through: 0 } satisfies PrunedRow);
     tx.objectStore('meta').delete(PINNED_ID);
     tx.objectStore('meta').delete(JOURNAL_GAP_ID);
+    tx.objectStore('meta').delete(FIRST_WORDS_ID);
+    tx.objectStore('meta').delete(RESTORED_ID);
     /* Issue #388 - a freshly opened log describes a document that equals
        what is on screen (nothing to lose yet). */
     tx.objectStore('meta').put({ id: CLEAN_ID, clean: true, at: Date.now() } satisfies CleanRow);
     await txDone(tx);
+}
+
+/** Issue #1128 - how the log becomes a session's own. */
+export interface LogStart {
+    session: string;
+    /** It could not be looked into when the page started, so nobody knows what
+     *  it holds. */
+    unread: boolean;
+}
+
+/** Make the log `start.session`'s. Opening it clears it: unsaved edits nobody
+ *  could look at are set aside first. */
+export async function startLog(documentId: string, start: LogStart): Promise<void> {
+    if (start.unread) {
+        const left = await inspectActiveLog();
+        if (left.clean === false && left.hasContent) await archiveLog();
+    }
+    await openEventLog(documentId, start.session);
 }
 
 /* ===================================================================
@@ -347,7 +391,26 @@ const ARCHIVE_STORE = 'archive';
 export const ARCHIVE_RING_SIZE = 3;
 
 /** The `meta` rows an archived session carries back with it. */
-const ARCHIVED_META_IDS = ['document', PRUNED_ID, PINNED_ID, CLEAN_ID, 'journal-gap'];
+const ARCHIVED_META_IDS = [
+    'document',
+    PRUNED_ID,
+    PINNED_ID,
+    CLEAN_ID,
+    JOURNAL_GAP_ID,
+    FIRST_WORDS_ID,
+];
+
+/** Issue #443 - in a log brought back from the archive: the entry it came from,
+ *  which this log therefore stands for. The two may lie in two databases, so no
+ *  transaction takes both. */
+interface RestoredRow {
+    id: 'restored-from';
+    entry: string;
+}
+const RESTORED_ID = 'restored-from';
+
+/** The stores of the live session. */
+const ACTIVE_STORES = ['commands', 'snapshots', 'packages', 'meta'] as const;
 
 /** Issue #426 - whether the user has seen the offer and moved on:
  *  `undecided` = never offered, or offered and still open; `seen` = the
@@ -359,12 +422,16 @@ interface ArchiveRow {
     id: string;
     /** When the session was set aside (ms since the epoch). */
     archivedAt: number;
+    /** Issue #443 - see {@link ArchiveInfo.closedAt}. */
+    closedAt?: number;
     /** When the archived log's last document edit was logged. */
     lastEditAt: number | undefined;
     /** Issue #426 - per-entry decision state. Absent on a #388 row. */
     decision?: ArchiveDecision;
     /** Issue #1022 - see {@link ArchiveInfo.replaced}. */
     replaced?: boolean;
+    /** Issue #653 - see {@link ArchiveInfo.gaveWay}. */
+    gaveWay?: number;
     commands: CommandRow[];
     snapshots: SnapshotRow[];
     packages: PackageRow[];
@@ -395,13 +462,25 @@ export interface ActiveLogStatus {
 export interface ArchiveInfo {
     /** Issue #426 - the ring entry's id (`recoverPreviousSession(id)`). */
     id: string;
+    /** When it became an offer. */
     archivedAt: number;
+    /** Issue #443 - when its page was last there: the order of the offers. */
+    closedAt: number;
     lastEditAt: number | undefined;
     commandCount: number;
     decision: ArchiveDecision;
     /** Issue #1022 - no unsaved edits: a document that New, Close or Open
      *  replaced after it was saved as a download. */
     replaced?: true;
+    /** Issue #1156 - the first words of the document; '' = it has no text.
+     *  Absent on a session logged before they were noted. */
+    firstWords?: string;
+    /** Issue #653 - how many sessions with unsaved edits nobody had decided on
+     *  the full ring gave up for this one. */
+    gaveWay?: number;
+    /** Issue #443 - on the first offer: how many older sessions wait until one of
+     *  these is decided on. */
+    waiting?: number;
 }
 
 /** Persist the clean marker (the worker's off-critical-path write). */
@@ -410,6 +489,25 @@ export async function writeCleanMarker(clean: boolean): Promise<void> {
     const tx = db.transaction('meta', 'readwrite');
     tx.objectStore('meta').put({ id: CLEAN_ID, clean, at: Date.now() } satisfies CleanRow);
     await txDone(tx);
+}
+
+/** Issue #1156 - note the first words of the document in the log. */
+export async function writeFirstWords(
+    words: string,
+    { sealed }: Pick<RowKeeping, 'sealed'> = {},
+): Promise<void> {
+    const text = sealed ? await sealText(words) : words;
+    const db = await getDb();
+    const tx = db.transaction('meta', 'readwrite');
+    tx.objectStore('meta').put({ id: FIRST_WORDS_ID, text } satisfies FirstWordsRow);
+    await txDone(tx);
+}
+
+/** Issue #1128 - the session whose log this is. */
+export async function loadLogSession(): Promise<string | undefined> {
+    const db = await getDb();
+    const req = db.transaction('meta', 'readonly').objectStore('meta').get('document');
+    return ((await reqToPromise(req)) as { session?: string } | undefined)?.session;
 }
 
 /** The persisted clean marker (`undefined` = none). */
@@ -438,6 +536,20 @@ export async function inspectActiveLog(name: string = activeDbName): Promise<Act
     };
 }
 
+/** Issue #446 - whether this tab can bring back the log of database `name`. A
+ *  log holds rows of one kind, so the newest one tells. */
+export async function isLogReadable(name: string = activeDbName): Promise<boolean> {
+    const db = await getDb(name);
+    const tx = db.transaction(['commands', 'snapshots'], 'readonly');
+    const cmd = tx.objectStore('commands').openCursor(null, 'prev');
+    const shot = tx.objectStore('snapshots').openCursor(null, 'prev');
+    await txDone(tx);
+    const newest =
+        (shot.result?.value as SnapshotRow | undefined)?.bytes ??
+        (cmd.result?.value as CommandRow | undefined)?.cmd;
+    return newest === undefined || opensHere(newest);
+}
+
 /** Issue #649 - options of `archiveLog`. */
 export interface ArchiveLogOptions {
     /** The entry a session restore is about to swap in (and so drop from
@@ -448,10 +560,20 @@ export interface ArchiveLogOptions {
      *  one took its place. The ring holds ONE such entry, the latest, and
      *  gives it up before any session with unsaved edits. */
     replaced?: boolean;
+    /** Issue #443 - nobody writes `source` any more, and it is the primary
+     *  database, which cannot be deleted: empty it in the same transaction. */
+    empty?: boolean;
+    /** Issue #443 - when the page of a tab that is gone was last there. */
+    closedAt?: number;
 }
 
-/** A short id no other row has. */
-function newId(): string {
+/** The latest closed first. */
+const closedAt = (r: ArchiveRow): number => r.closedAt ?? r.archivedAt;
+const latestFirst = (a: ArchiveRow, b: ArchiveRow): number =>
+    closedAt(b) - closedAt(a) || (b.lastEditAt ?? 0) - (a.lastEditAt ?? 0);
+
+/** A short id no other row, and no other session, has. */
+export function newId(): string {
     return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
@@ -483,12 +605,14 @@ export async function archiveLog(
     const snapReq = read.objectStore('snapshots').getAll();
     const pkgReq = read.objectStore('packages').getAll();
     const metaReqs = ARCHIVED_META_IDS.map((id) => read.objectStore('meta').get(id));
+    const restoredReq = read.objectStore('meta').get(RESTORED_ID);
     await txDone(read);
     const commands = cmdReq.result as CommandRow[];
     const now = Date.now();
     const row: ArchiveRow = {
         id: `a-${newId()}`,
         archivedAt: now,
+        ...(opts.closedAt === undefined ? {} : { closedAt: opts.closedAt }),
         lastEditAt: commands.at(-1)?.at,
         decision: 'undecided',
         ...(opts.replaced ? { replaced: true } : {}),
@@ -500,38 +624,62 @@ export async function archiveLog(
             .filter((r): r is Record<string, unknown> => r !== undefined),
     };
     const primary = await getDb(PRIMARY_DB);
-    const write = primary.transaction(ARCHIVE_STORE, 'readwrite');
+    const write = primary.transaction(
+        opts.empty ? [ARCHIVE_STORE, ...ACTIVE_STORES] : ARCHIVE_STORE,
+        'readwrite',
+    );
+    if (opts.empty) {
+        for (const name of ACTIVE_STORES) if (name !== 'meta') write.objectStore(name).clear();
+        const meta = write.objectStore('meta');
+        for (const id of [...ARCHIVED_META_IDS, RESTORED_ID]) meta.delete(id);
+        meta.put({ id: CLEAN_ID, clean: true, at: now } satisfies CleanRow);
+    }
     const store = write.objectStore(ARCHIVE_STORE);
     store.put(row);
+    /* The entry this session was brought back from, and what was given up. */
+    const settled = new Set([(restoredReq.result as RestoredRow | undefined)?.entry, ...givenUp()]);
     /* Ring eviction, in the same transaction as the new entry. */
     const all = store.getAll();
     all.onsuccess = () => {
         const stale = (r: ArchiveRow): boolean =>
             r.id !== row.id &&
             r.id !== opts.leaving &&
-            ((opts.replaced === true && r.replaced === true) || sameSession(r, row));
+            ((opts.replaced === true && r.replaced === true) ||
+                settled.has(r.id) ||
+                sameSession(r, row));
         const found = all.result as ArchiveRow[];
         for (const r of found.filter(stale)) store.delete(r.id);
         const rows = found.filter((r) => !stale(r));
         const leaving = rows.some((r) => r.id === opts.leaving) ? 1 : 0;
-        let over = rows.length - leaving - ARCHIVE_RING_SIZE;
+        const over = rows.length - leaving - ARCHIVE_RING_SIZE;
         const order = (r: ArchiveRow): number =>
             !isReadable(r) ? -1 : r.replaced ? 0 : r.decision === 'seen' ? 1 : 2;
         /* One that nobody here can read takes the place of no other (#446). */
         const victims = [...rows]
-            .filter((r) => r.id !== opts.leaving && (r.id !== row.id || !isReadable(r)))
-            .sort((x, y) => order(x) - order(y) || x.archivedAt - y.archivedAt);
-        while (over-- > 0 && victims.length > 0) {
-            const v = victims.shift()!;
+            .filter(
+                (r) => r.id !== opts.leaving && (r.id !== row.id || r.replaced || !isReadable(r)),
+            )
+            .sort((x, y) => order(x) - order(y) || latestFirst(y, x))
+            .slice(0, Math.max(0, over));
+        for (const v of victims) {
             console.warn(
                 `[event-log] archive ring full: dropping the ${v.decision ?? 'undecided'} ` +
                     `session set aside at ${new Date(v.archivedAt).toISOString()}`,
             );
             store.delete(v.id);
         }
+        /* Issue #653 - the offer says so (`previousSessionNotice`). */
+        const gaveWay = victims.filter((r) => order(r) === 2).length;
+        if (gaveWay > 0 && !row.replaced) store.put({ ...row, gaveWay });
     };
     await txDone(write);
     return row.id;
+}
+
+async function firstWordsOf({ meta }: ArchiveRow): Promise<Pick<ArchiveInfo, 'firstWords'>> {
+    const row = meta.find((m) => m['id'] === FIRST_WORDS_ID) as FirstWordsRow | undefined;
+    const words = row && (await unsealText(row.text));
+    return words === undefined ? {} : { firstWords: words };
 }
 
 /** The archived previous sessions waiting for a decision, newest first, as far
@@ -541,17 +689,39 @@ export async function listArchive(): Promise<ArchiveInfo[]> {
     const tx = db.transaction(ARCHIVE_STORE, 'readonly');
     const req = tx.objectStore(ARCHIVE_STORE).getAll();
     await txDone(tx);
-    return (req.result as ArchiveRow[])
-        .filter(isReadable)
-        .map((row) => ({
+    const gone = givenUp();
+    const offers = (req.result as ArchiveRow[])
+        .filter((row) => !gone.includes(row.id) && isReadable(row))
+        .sort(latestFirst);
+    return Promise.all(
+        offers.map(async (row) => ({
             id: row.id,
             archivedAt: row.archivedAt,
+            closedAt: closedAt(row),
             lastEditAt: row.lastEditAt,
             commandCount: row.commands.length,
             decision: row.decision ?? 'undecided',
             ...(row.replaced ? { replaced: true as const } : {}),
-        }))
-        .sort((a, b) => b.archivedAt - a.archivedAt);
+            ...(await firstWordsOf(row)),
+            ...(row.gaveWay ? { gaveWay: row.gaveWay } : {}),
+        })),
+    );
+}
+
+/** Issue #443 - a session nobody has decided on is given up without having been
+ *  an offer: the latest offer says so. */
+export async function noteGaveWay(): Promise<void> {
+    const db = await getDb(PRIMARY_DB);
+    const tx = db.transaction(ARCHIVE_STORE, 'readwrite');
+    const store = tx.objectStore(ARCHIVE_STORE);
+    const all = store.getAll();
+    all.onsuccess = () => {
+        const [latest] = (all.result as ArchiveRow[])
+            .filter((r) => !r.replaced && isReadable(r))
+            .sort(latestFirst);
+        if (latest) store.put({ ...latest, gaveWay: (latest.gaveWay ?? 0) + 1 });
+    };
+    await txDone(tx);
 }
 
 /** Issue #426 - mark entries as seen-and-dismissed (the banner's
@@ -571,13 +741,15 @@ export async function markArchiveSeen(ids: string[]): Promise<void> {
     await txDone(tx);
 }
 
-/** Make archive entry `id` (default: the newest) the ACTIVE log of this
- *  context. The active stores are replaced in one transaction; the entry is
- *  removed afterwards - a crash in between leaves a duplicate offer, never a
- *  lost session. Resolves `false` when there is no such entry. */
-export async function restoreArchive(id?: string): Promise<boolean> {
-    const entries = await listArchive();
-    const target = id === undefined ? entries[0]?.id : id;
+/** Make archive entry `id` (default: the newest) the log of database `into`
+ *  (default: the ACTIVE one of this context). The stores are replaced in one
+ *  transaction, and the entry goes in the same one, or, from the database of
+ *  another tab, right behind it: the log then says where it came from (issue
+ *  #443), so a page that dies in between does not offer the session twice.
+ *  Resolves `false` when there is no such entry; rejects when nothing was
+ *  replaced. */
+export async function restoreArchive(id?: string, into = activeDbName): Promise<boolean> {
+    const target = id ?? (await listArchive())[0]?.id;
     if (target === undefined) return false;
     const primary = await getDb(PRIMARY_DB);
     const read = primary.transaction(ARCHIVE_STORE, 'readonly');
@@ -585,8 +757,12 @@ export async function restoreArchive(id?: string): Promise<boolean> {
     await txDone(read);
     const row = req.result as ArchiveRow | undefined;
     if (!row) return false;
-    const db = await getDb();
-    const tx = db.transaction(['commands', 'snapshots', 'meta', 'packages'], 'readwrite');
+    const db = await getDb(into);
+    const here = db === primary;
+    const tx = db.transaction(
+        here ? [...ACTIVE_STORES, ARCHIVE_STORE] : [...ACTIVE_STORES],
+        'readwrite',
+    );
     tx.objectStore('commands').clear();
     tx.objectStore('snapshots').clear();
     tx.objectStore('packages').clear();
@@ -599,20 +775,72 @@ export async function restoreArchive(id?: string): Promise<boolean> {
     /* A session restored from the archive is, by construction, one that
        had unsaved edits (or one that may be in no file, issue #1022). */
     meta.put({ id: CLEAN_ID, clean: false, at: Date.now() } satisfies CleanRow);
+    if (here) tx.objectStore(ARCHIVE_STORE).delete(target);
+    else meta.put({ id: RESTORED_ID, entry: target } satisfies RestoredRow);
     await txDone(tx);
-    await discardArchive(target);
+    if (!here) {
+        /* The session is back, whatever becomes of its entry. */
+        noteGivenUp([...givenUp(), target]);
+        await deleteGivenUp().catch((e: unknown) =>
+            console.warn('[event-log] a restored session is still in the archive', e),
+        );
+    }
     return true;
 }
 
+/* What the user gave up (Discard) is noted in `localStorage`, which has it when
+   the call returns: the browser deletes in its own time, a minute on a busy disk,
+   and a page that is closed or reloaded meanwhile takes the deletion with it. The
+   offer would be back at the next start, which now finishes the job
+   (`deleteGivenUp`). A worker has no such storage and decides nothing. */
+const GIVEN_UP_KEY = 'nge.archive-given-up';
+
+function givenUp(): string[] {
+    try {
+        const ids: unknown = JSON.parse(globalThis.localStorage?.getItem(GIVEN_UP_KEY) ?? '[]');
+        return Array.isArray(ids) ? ids.filter((id) => typeof id === 'string') : [];
+    } catch {
+        return [];
+    }
+}
+
+function noteGivenUp(ids: readonly string[]): void {
+    try {
+        if (ids.length > 0) globalThis.localStorage?.setItem(GIVEN_UP_KEY, JSON.stringify(ids));
+        else globalThis.localStorage?.removeItem(GIVEN_UP_KEY);
+    } catch {
+        /* storage blocked: the deletion alone has to do */
+    }
+}
+
+/** Delete the entries that were given up. */
+export async function deleteGivenUp(): Promise<void> {
+    const ids = givenUp();
+    if (ids.length === 0) return;
+    await deleteEntries(ids);
+    noteGivenUp(givenUp().filter((id) => !ids.includes(id)));
+}
+
+async function deleteEntries(ids: readonly string[]): Promise<void> {
+    const db = await getDb(PRIMARY_DB);
+    const tx = db.transaction(ARCHIVE_STORE, 'readwrite');
+    for (const id of ids) tx.objectStore(ARCHIVE_STORE).delete(id);
+    await txDone(tx);
+}
+
 /** Throw archive entry `id` away (the user chose Discard); without an id,
- *  the newest entry. */
+ *  the newest entry. With an id it is decided when the call returns; when the
+ *  browser then refuses to delete it, the entry is back and the promise says
+ *  why. */
 export async function discardArchive(id?: string): Promise<void> {
     const target = id ?? (await listArchive())[0]?.id;
     if (target === undefined) return;
-    const db = await getDb(PRIMARY_DB);
-    const tx = db.transaction(ARCHIVE_STORE, 'readwrite');
-    tx.objectStore(ARCHIVE_STORE).delete(target);
-    await txDone(tx);
+    noteGivenUp([...givenUp(), target]);
+    try {
+        await deleteEntries([target]);
+    } finally {
+        noteGivenUp(givenUp().filter((other) => other !== target));
+    }
 }
 
 /** Issue #426 - delete a (secondary) tab database whose tab is gone. */
@@ -650,6 +878,9 @@ export async function appendCommand(
     const tx = db.transaction('commands', 'readwrite');
     const row: CommandRow = { seq, cmd: kept, at: Date.now(), ...told };
     tx.objectStore('commands').put(row);
+    /* Issue #98 - it needs nothing more from this thread, which may be dead (or
+       busy) before the browser would have asked. */
+    tx.commit();
     await txDone(tx);
 }
 
@@ -818,6 +1049,7 @@ export async function loadRecoveryLog(): Promise<RecoveryLog> {
     const prunedReq = tx.objectStore('meta').get(PRUNED_ID);
     const pinnedReq = tx.objectStore('meta').get(PINNED_ID);
     const gapReq = tx.objectStore('meta').get(JOURNAL_GAP_ID);
+    const documentReq = tx.objectStore('meta').get('document');
     const pkgReq = tx.objectStore('packages').getAll();
     await txDone(tx);
     /* getAll() yields rows in ascending seq order. */
@@ -873,6 +1105,7 @@ export async function loadRecoveryLog(): Promise<RecoveryLog> {
         lastSeq: Math.max(commandRows.at(-1)?.seq ?? 0, snapshotRows[0]?.seq ?? 0),
         logComplete: completeAfter === 0,
         journalGapSeqs: (gapReq.result as JournalGapRow | undefined)?.seqs ?? [],
+        session: (documentReq.result as { session?: string } | undefined)?.session,
     };
 }
 
@@ -942,5 +1175,24 @@ export async function clearRendererStreak(): Promise<void> {
     const db = await getDb(PRIMARY_DB);
     const tx = db.transaction('meta', 'readwrite');
     tx.objectStore('meta').delete(STREAK_ID);
+    await txDone(tx);
+}
+
+/* Issue #444 - the renderer somebody chose, for every tab, until another choice. */
+const PREF_ID = 'renderer-pref';
+
+export async function loadRendererPref(): Promise<'vello' | 'canvas2d' | undefined> {
+    const db = await getDb(PRIMARY_DB);
+    const tx = db.transaction('meta', 'readonly');
+    const req = tx.objectStore('meta').get(PREF_ID);
+    await txDone(tx);
+    const kind = (req.result as { kind?: unknown } | undefined)?.kind;
+    return kind === 'vello' || kind === 'canvas2d' ? kind : undefined;
+}
+
+export async function saveRendererPref(kind: 'vello' | 'canvas2d' | undefined): Promise<void> {
+    const db = await getDb(PRIMARY_DB);
+    const tx = db.transaction('meta', 'readwrite');
+    tx.objectStore('meta').put({ id: PREF_ID, kind });
     await txDone(tx);
 }

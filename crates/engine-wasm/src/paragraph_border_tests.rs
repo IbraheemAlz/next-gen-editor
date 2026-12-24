@@ -61,7 +61,8 @@ fn cell_doc(cell: Vec<engine::Block>) -> DocumentTree {
                 ..Default::default()
             }],
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     };
     doc_of(vec![

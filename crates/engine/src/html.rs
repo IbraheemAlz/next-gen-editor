@@ -2641,7 +2641,7 @@ mod tests {
         Table {
             grid: vec![6765],
             props: TableProperties::default(),
-            rows: vec![row],
+            rows: vec![row].into(),
             dirty: true,
             source_xml: None,
             body_xml: None,
@@ -3635,7 +3635,8 @@ mod tests {
                     cell("f", 2, VMergeRole::None),
                     cell("", 1, VMergeRole::Continue),
                 ]),
-            ],
+            ]
+            .into(),
             dirty: true,
             source_xml: None,
             body_xml: None,

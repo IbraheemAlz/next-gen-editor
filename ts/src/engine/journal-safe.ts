@@ -34,26 +34,29 @@ export function journalSafe(cmd: Command): Command {
     return cmd;
 }
 
+/** Issue #909 - what the page tells every engine anew, the one after a crash too
+ *  (`setupEngine`), and no document holds. A row of each put the font files into
+ *  the browser's storage: 3 MB per session, 11 for the first emoji. */
+const TOLD_ANEW: ReadonlySet<Command['type']> = new Set(['LOAD_FONT', 'SET_FONT_PRIORITY']);
+
 /**
- * Whether the log keeps `cmd`, which the engine has just answered (`ok`: not
- * with an `ERROR`). Recovery replays the tail through `dispatch`, so anything
- * that moves engine state a later logged command depends on must be kept —
- * document mutations, selection/caret moves (caret-relative edits like
- * `INSERT_TEXT` at `undefined` replay wrong without them), composition, font
- * loads, and view state. Pure read-back queries are skipped: they replay as
- * no-ops, and the per-pointermove `HIT_TEST` alone would grow the commands
- * store without bound; the recovery primitives (`SNAPSHOT` / `RECOVER`, issue
- * #85) are never part of the history they persist / restore. `PING` stays
- * logged — the D2.6 exit gate (e2e/event-log-replay.spec.ts) drives the
- * sequence with it. Issue #342 — which is which is `CommandMeta.logged`,
- * generated from the one list in `crates/bridge/src/meta.rs`.
+ * Whether the log keeps a command the engine has run (`ok`: and not answered with
+ * an `ERROR`). Recovery replays the tail,
+ * so anything that moves engine state a later command depends on is kept:
+ * document changes, moves of the selection (what is typed goes where the caret
+ * is), compositions, view state. Read-back queries are not (one `HIT_TEST` per
+ * pointer move would grow the log without bound), nor are the recovery's own
+ * `SNAPSHOT` / `RECOVER` (issue #85). `PING` is: the D2.6 gate counts with it.
+ * Which is which says `CommandMeta.logged`, the one list in
+ * `crates/bridge/src/meta.rs` (issue #342).
  *
  * A refused command replays as the same refusal, but for one: a password the
  * engine did not take is not in the row, so the replay would not refuse it and
  * forget the one the document has (issue #445).
  */
-export function isJournalled(cmd: Command, ok: boolean): boolean {
-    return commandMeta(cmd.type).logged && (ok || cmd.type !== 'SET_DOCUMENT_PASSWORD');
+export function isJournalled(cmd: Command, ok = true): boolean {
+    if (cmd.type === 'SET_DOCUMENT_PASSWORD' && !ok) return false;
+    return commandMeta(cmd.type).logged && !TOLD_ANEW.has(cmd.type);
 }
 
 /** The engine's resolved form of a command it has just applied
