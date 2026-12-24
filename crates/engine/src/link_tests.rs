@@ -805,6 +805,7 @@ fn a_link_over_a_picture_is_made_in_place() {
             width_emu: 914_400,
             height_emu: 914_400,
             media_key: None,
+            framing: Default::default(),
         },
         anchor: None,
         source_xml: None,

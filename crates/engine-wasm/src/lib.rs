@@ -3163,6 +3163,20 @@ fn image_wrap_mode(anchor: &engine::FloatAnchor) -> bridge::ImageWrapMode {
     }
 }
 
+/// Issue #191 — the box a line reserves for an inline picture whose
+/// unrotated frame is `size`: the frame itself, or a turned one's bounding
+/// box.
+fn inline_picture_bounds(size: layout::Size, framing: &engine::ImageFraming) -> layout::Size {
+    if framing.rotation == 0 {
+        return size;
+    }
+    let (w, h) = framing.bounds(f64::from(size.width), f64::from(size.height));
+    layout::Size {
+        width: w as f32,
+        height: h as f32,
+    }
+}
+
 /// Phase 7 — build the layout-side inline object table for one paragraph.
 /// EMU dimensions become layout pixels at the current scale: 914400 EMU is
 /// one inch, one inch is 72 pt, so `px = emu * scale / 12700`. The
@@ -3187,26 +3201,49 @@ fn build_inline_object_infos(
             kind @ engine::InlineKind::Image {
                 width_emu,
                 height_emu,
+                framing,
                 ..
-            } => layout::paragraph::InlineObjectInfo {
-                at: obj.at,
-                width_px: engine::emu_to_pt(*width_emu) * scale,
-                height_px: engine::emu_to_pt(*height_emu) * scale,
+            } => {
+                /* The unrotated frame. */
+                let size = layout::Size {
+                    width: engine::emu_to_pt(*width_emu) * scale,
+                    height: engine::emu_to_pt(*height_emu) * scale,
+                };
                 /* Issue #69 — a `<wp:anchor>` image floats: the sentinel
                 reserves no width and the positioning spec rides to the
                 paginator (`layout::floats`) with EMUs already scaled to
-                layout px. `<wp:inline>` keeps the Phase 7 in-line box. */
-                kind: match obj.anchor.as_deref() {
-                    Some(anchor) => layout::paragraph::InlineObjectInfoKind::FloatingImage {
-                        rel_id: kind.image_media_key().unwrap_or_default().to_string(),
-                        spec: float_spec_from_anchor(anchor, scale),
-                        wrap: float_wrap_from_anchor(anchor, scale),
-                    },
-                    None => layout::paragraph::InlineObjectInfoKind::Image {
-                        rel_id: kind.image_media_key().unwrap_or_default().to_string(),
-                    },
-                },
-            },
+                layout px. `<wp:inline>` keeps the Phase 7 in-line box.
+                Issue #191 — of a turned picture, the line reserves the
+                bounding box of its frame (`<wp:effectExtent>`: "the
+                appropriate line height for inline objects"). */
+                let (reserved, kind) = match obj.anchor.as_deref() {
+                    Some(anchor) => (
+                        size,
+                        layout::paragraph::InlineObjectInfoKind::FloatingImage {
+                            rel_id: kind.image_media_key().unwrap_or_default().to_string(),
+                            framing: *framing,
+                            spec: float_spec_from_anchor(anchor, scale),
+                            wrap: float_wrap_from_anchor(anchor, scale),
+                        },
+                    ),
+                    None => (
+                        inline_picture_bounds(size, framing),
+                        layout::paragraph::InlineObjectInfoKind::Image {
+                            rel_id: kind.image_media_key().unwrap_or_default().to_string(),
+                            frame: (!framing.is_identity()).then_some(layout::PictureFrame {
+                                size,
+                                framing: *framing,
+                            }),
+                        },
+                    ),
+                };
+                layout::paragraph::InlineObjectInfo {
+                    at: obj.at,
+                    width_px: reserved.width,
+                    height_px: reserved.height,
+                    kind,
+                }
+            }
             /* Issue #80 — note references shape their document-order
             marker (`"1"`, `"iv"`, …) as real superscript glyphs at
             layout time (`layout::paragraph::shape_note_marker`); the
@@ -7893,8 +7930,10 @@ fn collect_table_line_geom_at(
 /// paragraph box. Mirrors the display-list image math in `render::scene`
 /// exactly: the image's bottom edge sits flush with the line baseline,
 /// its height is the glyph's `inline_object_height` (the grown ascent),
-/// and its width is the reserved glyph advance. Coordinates are absolute
-/// device px, matching `LineGeom` / `SelectionChanged.rects`.
+/// and its width is the reserved glyph advance — issue #191: of a turned
+/// picture that is the bounding box, and the rect is the frame centred in it.
+/// Coordinates are absolute device px, matching `LineGeom` /
+/// `SelectionChanged.rects`.
 fn collect_paragraph_image_rects(
     para_box: &ParagraphBox,
     parent_origin_x: f32,
@@ -7913,20 +7952,20 @@ fn collect_paragraph_image_rects(
         for run in &line.runs {
             for g in &run.glyphs {
                 if let Some(rel) = g.inline_image_rel_id.as_deref() {
-                    let x0 = line_x + pen;
-                    let y1 = baseline;
-                    let y0 = y1 - g.inline_object_height;
+                    /* Issue #191 — the picture's own (unrotated) frame. */
+                    let (at, size, framing) = g.picture_frame_at(line_x + pen, baseline);
                     out.push(bridge::ImageRect {
                         path: path.clone(),
                         at: run.source_range.start + g.cluster,
                         rel_id: rel.to_string(),
                         media_key: rel.to_string(),
                         rect: BridgeRect {
-                            x: x0,
-                            y: y0,
-                            w: g.x_advance,
-                            h: g.inline_object_height,
+                            x: at.x,
+                            y: at.y,
+                            w: size.width,
+                            h: size.height,
                         },
+                        rotation_deg: framing.degrees() as f32,
                         /* Filled from the document model in
                         `image_geometry` — the layout box doesn't carry
                         the EMU extent. */
@@ -7974,6 +8013,7 @@ fn float_image_rect(
             w: f.size.width,
             h: f.size.height,
         },
+        rotation_deg: f.framing.degrees() as f32,
         width_emu: 0,
         height_emu: 0,
         floating: true,
@@ -25164,6 +25204,7 @@ mod tests {
             inline_footnote_marker: None,
             inline_note_anchor: None,
             inline_object_height: 0.0,
+            inline_picture: None,
             float: None,
             leader: None,
         };
@@ -28250,6 +28291,7 @@ mod tests {
                     width_emu: 914_400,  // 1 inch
                     height_emu: 457_200, // 0.5 inch,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,
@@ -28298,6 +28340,7 @@ mod tests {
                     width_emu: 457_200,
                     height_emu: 457_200,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,
@@ -28329,6 +28372,7 @@ mod tests {
                     width_emu: 914_400,
                     height_emu: 457_200,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: Some(Box::new(anchor)),
                 source_xml: None,
@@ -28347,6 +28391,7 @@ mod tests {
                     width_emu: 914_400,
                     height_emu: 457_200,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,
@@ -28374,6 +28419,7 @@ mod tests {
                     width_emu: 457_200,
                     height_emu: 228_600,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor,
                 source_xml: None,
@@ -28526,6 +28572,7 @@ mod tests {
                     width_emu: 914_400,
                     height_emu: 457_200,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: Some(Box::new(engine::FloatAnchor {
                     position_h: engine::HPosition {
@@ -28978,6 +29025,7 @@ mod tests {
                 width_emu: 685_800,
                 height_emu: 457_200,
                 media_key: None,
+                framing: Default::default(),
             },
             anchor: Some(Box::new(engine::FloatAnchor {
                 dist_right_emu: 57_150,
@@ -29466,6 +29514,7 @@ mod tests {
                         width_emu: 228_600,
                         height_emu: 228_600,
                         media_key: None,
+                        framing: Default::default(),
                     },
                     anchor: None,
                     source_xml: None,
@@ -29986,6 +30035,7 @@ mod tests {
                     width_emu: 914_400,
                     height_emu: 457_200,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,
@@ -35705,6 +35755,11 @@ mod image_fit_tests;
 /// commands with an empty `story`, deleted through their sentinel.
 #[cfg(test)]
 mod band_picture_tests;
+
+/// Issue #191 — cropped, turned and mirrored pictures from the opened file to
+/// the display list, the PDF, the reported rects and the saved file.
+#[cfg(test)]
+mod picture_framing_tests;
 
 #[cfg(test)]
 mod para_style_edit_tests;

@@ -22,9 +22,10 @@ fn kind_of(w: &DocxWarning) -> ReadWarningKind {
         DocxWarning::InvalidMeasure { .. } => ReadWarningKind::InvalidMeasure,
         /* Issue #407 — an EMU coordinate clamped is the same class as a
         twips measure clamped; the detail names the unit. */
-        DocxWarning::MeasureClamped { .. } | DocxWarning::EmuClamped { .. } => {
-            ReadWarningKind::MeasureClamped
-        }
+        DocxWarning::MeasureClamped { .. }
+        | DocxWarning::EmuClamped { .. }
+        /* Issue #191 — and so is a crop edge. */
+        | DocxWarning::CropClamped { .. } => ReadWarningKind::MeasureClamped,
         DocxWarning::UnclosedField { .. } => ReadWarningKind::UnclosedField,
         DocxWarning::StrayFieldChar { .. } => ReadWarningKind::StrayFieldChar,
         DocxWarning::FieldNestingTooDeep { .. } => ReadWarningKind::FieldNestingTooDeep,

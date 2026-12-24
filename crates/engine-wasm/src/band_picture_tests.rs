@@ -69,6 +69,7 @@ fn part_with_pictures(doc: &mut DocumentTree, label: &str, top_emu: i64) -> Vec<
                 width_emu: 914_400,
                 height_emu: 457_200,
                 media_key: None,
+                framing: Default::default(),
             },
             anchor: Some(Box::new(engine::FloatAnchor {
                 position_h: engine::HPosition {

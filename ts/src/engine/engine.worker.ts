@@ -59,6 +59,8 @@ import DROP_CAP_DOCX_URL from '../../../crates/format-docx/tests/fixtures/drop_c
 import CELL_DECOR_DOCX_URL from '../../../crates/format-docx/tests/fixtures/cell_paragraph_decor.docx?url';
 /* Issue #487 — the `border-styles` golden. */
 import BORDER_STYLES_DOCX_URL from '../../../crates/format-docx/tests/fixtures/border_styles.docx?url';
+/* Issue #191 — the `picture-framing` golden. */
+import FRAMED_PICTURES_DOCX_URL from '../../../crates/format-docx/tests/fixtures/framed_pictures.docx?url';
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -1201,6 +1203,35 @@ async function handleInit(msg: InitMsg): Promise<void> {
                               : DROP_CAP_DOCX_URL,
                 ),
             } as Command);
+            break;
+        }
+
+        case 'picture-framing': {
+            /* Issue #191 — one 2 x 1 in frame per framing of the same
+               picture: whole, cropped (`<a:srcRect>`), a quarter turn,
+               padded (a negative crop), and a floating mirrored one tilted
+               by 30 degrees with text around its bounding box. A4 at 1:1. */
+            await dispatch({
+                type: 'RENDER_PAGE',
+                text: '',
+                font_id: LATIN_ID,
+                base_direction: 'LTR',
+                px_size: 15,
+                line_height: 22,
+                align: 'START',
+            } as Command);
+            await dispatch({
+                type: 'LOAD_DOCX',
+                bytes: await fetchBytes(FRAMED_PICTURES_DOCX_URL),
+            } as Command);
+            /* This protocol runs no decode pass of its own (`runMediaPass`):
+               decode the picture, then paint it over the placeholders. */
+            await decodeAndRegisterMedia();
+            paintEvt = await dispatch({
+                type: 'REQUEST_PAINT',
+                viewport: { x: 0, y: 0, w: 0, h: 0 },
+                dirty: undefined,
+            });
             break;
         }
 

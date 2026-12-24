@@ -112,6 +112,15 @@ pub enum DocxWarning {
         value: String,
         emu: i64,
     },
+    /// Issue #191 — a picture's crop edge (`a:srcRect/@l`, VML
+    /// `v:imagedata/@cropleft`) held a finite `value` outside its range
+    /// (`engine::MIN_CROP..=MAX_CROP`); the model uses it clamped to
+    /// `thousandths` of a percent. The source bytes are kept.
+    CropClamped {
+        attr: String,
+        value: String,
+        thousandths: i32,
+    },
     /// Issue #350 — complex fields still open in their instruction part
     /// when their paragraph ended (`count` of them): closed there, so their
     /// hidden instruction never swallows the following paragraphs.
@@ -175,6 +184,7 @@ impl DocxWarning {
             | DocxWarning::InvalidMeasure { .. }
             | DocxWarning::MeasureClamped { .. }
             | DocxWarning::EmuClamped { .. }
+            | DocxWarning::CropClamped { .. }
             | DocxWarning::UnclosedField { .. }
             | DocxWarning::StrayFieldChar { .. }
             | DocxWarning::FieldNestingTooDeep { .. }
@@ -203,6 +213,14 @@ impl DocxWarning {
             DocxWarning::EmuClamped { attr, value, emu } => {
                 format!("{attr} = \"{value}\" → {emu} EMU")
             }
+            DocxWarning::CropClamped {
+                attr,
+                value,
+                thousandths,
+            } => format!(
+                "{attr} = \"{value}\" → {} %",
+                f64::from(*thousandths) / 1000.0
+            ),
             DocxWarning::UnclosedField { count } => {
                 format!("{count} field(s) closed at the end of their paragraph")
             }

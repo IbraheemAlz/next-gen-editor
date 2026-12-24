@@ -28,12 +28,13 @@ use crate::schema::ct_ppr::ppr_child_rank;
 use crate::schema::ct_rpr::{mark_rpr_style, rpr_child_rank, unmodeled_rpr_children};
 use crate::schema::ct_tbl::{tbl_pr_child_rank, tc_pr_child_rank, tr_pr_child_rank};
 use crate::schema::drawing::scan_drawing;
+use crate::schema::drawing_patch::patch_drawing;
 use crate::schema::grab_bag::fragment_qname;
 use crate::schema::source_markup::{
     adopt_source_children, adopt_source_rpr_children, attrs_xml, explicit_off_twin,
     has_top_level_child, text_needs_preserve,
 };
-use crate::schema::wp_anchor::emit_anchor_open;
+use crate::schema::wp_anchor::{emit_anchor_open, emit_effect_extent};
 use engine::{
     Alignment, Block, BorderStroke, CellBorders, CellWidth, DocumentTree, Field, FontFamily,
     Hyperlink, InlineKind, InlineObject, LineHeight, ParaProperties, Paragraph, PathStep, Revision,
@@ -2984,16 +2985,18 @@ fn run_leaf_element(ch: char) -> Option<&'static str> {
 const OBJECT_REPLACE_UTF8: &str = "\u{FFFC}";
 
 /// Issue #119 — `true` when the object's verbatim source element still
-/// describes it: the same picture, extent and (typed) anchor come out of
-/// a re-scan of the bytes. A resize, a drag or a wrap change makes the
-/// model diverge and the writer regenerates from the typed fields.
+/// describes it: the same picture, extent, framing (issue #191: crop,
+/// rotation, flips) and (typed) anchor come out of a re-scan of the bytes.
+/// A resize or a drag makes the model diverge: the writer then changes only
+/// those numbers in the bytes (`schema::drawing_patch`, checked by this
+/// same re-scan) and regenerates from the typed fields when it cannot.
 fn preserved_drawing_is_current(obj: &InlineObject, src: &[u8]) -> bool {
     let scan = scan_drawing(src);
     let (rel_id, cx, cy) = scan.image_fields();
     let same_image = matches!(
         &obj.kind,
-        InlineKind::Image { rel_id: r, width_emu: w, height_emu: h, .. }
-            if *r == rel_id && *w == cx && *h == cy
+        InlineKind::Image { rel_id: r, width_emu: w, height_emu: h, framing, .. }
+            if *r == rel_id && *w == cx && *h == cy && *framing == scan.framing
     );
     same_image && scan.anchor == obj.anchor
 }
@@ -3035,6 +3038,7 @@ fn emit_inline_object(
             rel_id,
             width_emu,
             height_emu,
+            framing,
             ..
         } => {
             /* Issue #119 — verified passthrough of the source element
@@ -3053,6 +3057,20 @@ fn emit_inline_object(
                 out.push_str("</w:r>");
                 return;
             }
+            /* Issue #191 — resized or dragged: only the numbers that
+            changed are re-written, so crop, rotation, alternative text and
+            effects keep their source bytes. */
+            if let Some(patched) = obj
+                .source_xml
+                .as_deref()
+                .and_then(|bytes| patch_drawing(obj, bytes))
+                .filter(|p| preserved_drawing_is_current(obj, p.as_bytes()))
+            {
+                open_source_run(style, src, out);
+                out.push_str(&patched);
+                out.push_str("</w:r>");
+                return;
+            }
             if rel_id.is_empty() {
                 /* No picture and no bytes (a pre-#119 snapshot, or a
                 fragment the part root could not bind): nothing to write. */
@@ -3060,10 +3078,15 @@ fn emit_inline_object(
             }
             match obj.anchor.as_deref() {
                 /* Issue #69 — a floating picture is a `<wp:anchor>` run. */
-                Some(anchor) => {
-                    emit_anchored_image_drawing(rel_id, *width_emu, *height_emu, anchor, style, out)
-                }
-                None => emit_image_drawing(rel_id, *width_emu, *height_emu, style, out),
+                Some(anchor) => emit_anchored_image_drawing(
+                    rel_id,
+                    (*width_emu, *height_emu),
+                    framing,
+                    anchor,
+                    style,
+                    out,
+                ),
+                None => emit_image_drawing(rel_id, (*width_emu, *height_emu), framing, style, out),
             }
         }
         InlineKind::FootnoteRef {
@@ -3173,8 +3196,8 @@ fn open_note_mark_run(style: &SpanStyle, src: Option<RunSource<'_>>, out: &mut S
 /// recovery prompt.
 fn emit_image_drawing(
     rel_id: &str,
-    width_emu: i64,
-    height_emu: i64,
+    (width_emu, height_emu): (i64, i64),
+    framing: &engine::ImageFraming,
     style: &SpanStyle,
     out: &mut String,
 ) {
@@ -3187,11 +3210,12 @@ fn emit_image_drawing(
     out.push_str("<w:drawing>");
     out.push_str(&format!(
         "<wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">\
-         <wp:extent cx=\"{cx}\" cy=\"{cy}\"/>\
-         <wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/>\
-         <wp:docPr id=\"1\" name=\"Picture\"/>"
+         <wp:extent cx=\"{cx}\" cy=\"{cy}\"/>"
     ));
-    emit_pic_graphic(rel_id, cx, cy, out);
+    /* Issue #191 — what a rotated picture reaches past its extent. */
+    emit_effect_extent(framing.effect_extent_emu(cx, cy), out);
+    out.push_str("<wp:docPr id=\"1\" name=\"Picture\"/>");
+    emit_pic_graphic(rel_id, cx, cy, framing, out);
     out.push_str("</wp:inline></w:drawing></w:r>");
 }
 
@@ -3203,8 +3227,8 @@ fn emit_image_drawing(
 /// placement wrapper.
 fn emit_anchored_image_drawing(
     rel_id: &str,
-    width_emu: i64,
-    height_emu: i64,
+    (width_emu, height_emu): (i64, i64),
+    framing: &engine::ImageFraming,
     anchor: &engine::FloatAnchor,
     style: &SpanStyle,
     out: &mut String,
@@ -3214,16 +3238,26 @@ fn emit_anchored_image_drawing(
     out.push_str("<w:r>");
     emit_rpr(style, out);
     out.push_str("<w:drawing>");
-    emit_anchor_open(anchor, cx, cy, out);
-    emit_pic_graphic(rel_id, cx, cy, out);
+    emit_anchor_open(anchor, cx, cy, framing.effect_extent_emu(cx, cy), out);
+    emit_pic_graphic(rel_id, cx, cy, framing, out);
     out.push_str("</wp:anchor></w:drawing></w:r>");
 }
 
 /// `<wp:cNvGraphicFramePr/>` + the `<a:graphic>` picture body shared by
 /// the inline and anchored emitters. Byte-identical to the Phase 7 inline
-/// output (the visual-diff / round-trip fixtures pin it).
-fn emit_pic_graphic(rel_id: &str, cx: i64, cy: i64, out: &mut String) {
+/// output (the visual-diff / round-trip fixtures pin it) for an upright,
+/// uncropped picture; issue #191 — else with its `<a:srcRect>` and the
+/// attributes of its `<a:xfrm>`.
+fn emit_pic_graphic(
+    rel_id: &str,
+    cx: i64,
+    cy: i64,
+    framing: &engine::ImageFraming,
+    out: &mut String,
+) {
     let graphic_data_uri = fam("http://schemas.openxmlformats.org/drawingml/2006/picture");
+    let src_rect = src_rect_xml(&framing.crop);
+    let turn = xfrm_attrs(framing);
     out.push_str(&format!(
         "<wp:cNvGraphicFramePr/>\
          <a:graphic>\
@@ -3231,17 +3265,53 @@ fn emit_pic_graphic(rel_id: &str, cx: i64, cy: i64, out: &mut String) {
          <pic:pic>\
          <pic:nvPicPr><pic:cNvPr id=\"0\" name=\"Image\"/><pic:cNvPicPr/></pic:nvPicPr>\
          <pic:blipFill>\
-         <a:blip r:embed=\"{rel_id}\"/>\
+         <a:blip r:embed=\"{rel_id}\"/>{src_rect}\
          <a:stretch><a:fillRect/></a:stretch>\
          </pic:blipFill>\
          <pic:spPr>\
-         <a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm>\
+         <a:xfrm{turn}><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm>\
          <a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>\
          </pic:spPr>\
          </pic:pic>\
          </a:graphicData>\
          </a:graphic>"
     ));
+}
+
+/// Issue #191 — `<a:srcRect>` of a cropped picture (the edges that cut or
+/// pad, in 1000ths of a percent); nothing for a whole one.
+fn src_rect_xml(crop: &engine::ImageCrop) -> String {
+    if crop.is_none() {
+        return String::new();
+    }
+    let mut out = String::from("<a:srcRect");
+    for (edge, v) in [
+        ("l", crop.left),
+        ("t", crop.top),
+        ("r", crop.right),
+        ("b", crop.bottom),
+    ] {
+        if v != 0 {
+            out.push_str(&format!(" {edge}=\"{v}\""));
+        }
+    }
+    out.push_str("/>");
+    out
+}
+
+/// Issue #191 — the `<a:xfrm>` attributes of a turned or mirrored picture.
+fn xfrm_attrs(framing: &engine::ImageFraming) -> String {
+    let mut out = String::new();
+    if framing.rotation != 0 {
+        out.push_str(&format!(" rot=\"{}\"", framing.rotation));
+    }
+    if framing.flip_h {
+        out.push_str(" flipH=\"1\"");
+    }
+    if framing.flip_v {
+        out.push_str(" flipV=\"1\"");
+    }
+    out
 }
 
 /// Phase 3 passthrough optimisation. A paragraph that was loaded from a
@@ -9250,6 +9320,7 @@ mod tests {
                     width_emu: 1_905_000,
                     height_emu: 1_524_000,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,
@@ -9318,6 +9389,7 @@ mod tests {
                     width_emu: 914_400,
                     height_emu: 457_200,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: Some(Box::new(anchor)),
                 source_xml: None,
@@ -10910,10 +10982,12 @@ mod tests {
     }
 
     /// Issue #119 — a picture's source element is verbatim (docPr name /
-    /// descr, `<a:extLst>` kept) until the picture is resized, then it
-    /// regenerates from the typed fields.
+    /// descr, `<a:extLst>` kept). Issue #191 — a resize changes only the
+    /// extents in those bytes (it used to regenerate the picture from the
+    /// typed fields, dropping its alternative text); a picture whose
+    /// element cannot be patched still regenerates.
     #[test]
-    fn picture_source_is_verbatim_until_resized() {
+    fn a_resized_picture_keeps_its_source_but_the_extents() {
         let drawing = concat!(
             r#"<w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0" wp14:anchorId="1A2B3C4D">"#,
             r#"<wp:extent cx="914400" cy="457200"/><wp:effectExtent l="0" t="0" r="0" b="0"/>"#,
@@ -10941,7 +11015,7 @@ mod tests {
         let out = String::from_utf8(document_xml_bytes(&bytes)).unwrap();
         assert_eq!(out, xml.replacen("pic </w:t>", "A pic </w:t>", 1));
 
-        /* Resize → regenerated picture: new extent, typed shape. */
+        /* Resize → the same bytes with the new extent. */
         let mut resized = parsed.document.clone();
         let mut p = resized.nth_paragraph(0).unwrap().clone();
         if let InlineKind::Image { width_emu, .. } = &mut p.inline_objects[0].kind {
@@ -10953,18 +11027,29 @@ mod tests {
         let bytes = write_docx(&parsed, &resized).expect("write resized");
         crate::check_document_xml_well_formed(&bytes).expect("well-formed");
         let out = String::from_utf8(document_xml_bytes(&bytes)).unwrap();
+        assert_eq!(
+            out,
+            xml.replace(r#"cx="914400" cy="457200""#, r#"cx="1828800" cy="457200""#)
+        );
+        /* A model whose rotation no byte of the source spells (no command
+        makes one yet) has nothing to patch: regenerated, typed fields. */
+        let mut turned = resized.clone();
+        let mut p = turned.nth_paragraph(0).unwrap().clone();
+        if let InlineKind::Image { framing, .. } = &mut p.inline_objects[0].kind {
+            framing.rotation = 5_400_000;
+        }
+        turned.blocks.set(0, Block::Paragraph(p));
+        let bytes = write_docx(&parsed, &turned).expect("write turned");
+        crate::check_document_xml_well_formed(&bytes).expect("well-formed");
+        let out = String::from_utf8(document_xml_bytes(&bytes)).unwrap();
         assert!(
-            out.contains(r#"<wp:extent cx="1828800" cy="457200"/>"#),
+            out.contains(r#"<w:r><w:rPr><w:noProof/></w:rPr><w:drawing>"#)
+                && out.contains(r#"<wp:extent cx="1828800" cy="457200"/>"#)
+                && out.contains(r#"<wp:effectExtent l="0" t="685800" r="0" b="685800"/>"#)
+                && out.contains(r#"<a:xfrm rot="5400000">"#),
             "{out}"
         );
-        assert!(
-            !out.contains("alt text that must survive"),
-            "regenerated from the typed fields"
-        );
-        assert!(
-            out.contains(r#"<w:r><w:rPr><w:noProof/></w:rPr><w:drawing>"#),
-            "{out}"
-        );
+        assert!(!out.contains("alt text that must survive"), "{out}");
     }
 
     /// Issue #112 — the trailing `<w:sectPr>` is the source's bytes until

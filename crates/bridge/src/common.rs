@@ -187,7 +187,16 @@ pub struct ImageRect {
     /// #214's audit: no reason to make tsify-next mark this optional when
     /// the engine always emits it).
     pub media_key: String,
+    /// The picture's frame. Issue #191 — always the UNROTATED frame: a
+    /// turned picture is this rect turned by [`Self::rotation_deg`] about
+    /// its centre, so the handles sit on the picture's own corners and
+    /// `new_emu = emu × new_px / old_px` keeps holding.
     pub rect: Rect,
+    /// Issue #191 — the picture's clockwise rotation in degrees
+    /// (`0.0..360.0`); absent / `0` for an upright one. A crop or a mirror
+    /// does not move the frame and is not reported.
+    #[serde(default)]
+    pub rotation_deg: f32,
     /// Current display extent in EMU (`<wp:extent>`). Lets the resize
     /// handles scale by a pure CSS-px ratio (`new_emu = emu × new_px /
     /// old_px`) — zoom / DPR independent, no reconstruction of the layout
