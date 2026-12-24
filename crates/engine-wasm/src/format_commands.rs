@@ -24,7 +24,7 @@ fn no_selection(command: &str) -> Event {
 
 impl Engine {
     /// The live selection's ends, in document order.
-    fn live_span(&self) -> Option<Span> {
+    pub(crate) fn live_span(&self) -> Option<Span> {
         let sel = self.selection.as_ref()?;
         Some(ordered(sel.anchor.clone(), sel.caret.clone()))
     }
@@ -105,10 +105,8 @@ impl Engine {
         if collapsed && scope == S::Character {
             return self.arm_plain_typing(&start);
         }
-        let targets = if collapsed {
-            whole_paragraph(&doc, &start)
-        } else {
-            self.format_targets_in(&doc, &start, &end)
+        let Some(targets) = self.cleared_targets(&doc) else {
+            return no_selection("ClearFormatting");
         };
         let (scope, said) = match scope {
             S::All => (engine::ClearScope::All, "Formatting cleared"),
@@ -159,19 +157,17 @@ impl Engine {
 
     /// `Command::PasteFormatting`.
     pub(crate) fn do_paste_formatting(&mut self) -> Event {
-        let Some((start, end)) = self.live_span() else {
+        if self.selection.is_none() {
             return no_selection("PasteFormatting");
-        };
+        }
         let Some(copied) = self.copied_format.clone() else {
             return self.selection_changed();
         };
         let Some(doc) = self.format_doc() else {
             return self.story_vanished();
         };
-        let targets = if start == end {
-            painted_at_caret(&doc, &start, &copied)
-        } else {
-            self.format_targets_in(&doc, &start, &end)
+        let Some(targets) = self.painted_targets(&doc, &copied) else {
+            return no_selection("PasteFormatting");
         };
         let defaults = self.default_text_look();
         let changed = self
@@ -185,6 +181,32 @@ impl Engine {
         self.copied_format
             .as_ref()
             .is_some_and(CopiedFormat::has_paragraph)
+    }
+
+    /// The text of `doc` (the story being edited) `Command::ClearFormatting`
+    /// is about: what is selected, else the paragraph at the caret.
+    pub(crate) fn cleared_targets(&self, doc: &DocumentTree) -> Option<Vec<RangeTarget>> {
+        let (start, end) = self.live_span()?;
+        Some(if start == end {
+            whole_paragraph(doc, &start)
+        } else {
+            self.format_targets_in(doc, &start, &end)
+        })
+    }
+
+    /// The text of `doc` (the story being edited) `Command::PasteFormatting`
+    /// gives the look of `copied`.
+    pub(crate) fn painted_targets(
+        &self,
+        doc: &DocumentTree,
+        copied: &CopiedFormat,
+    ) -> Option<Vec<RangeTarget>> {
+        let (start, end) = self.live_span()?;
+        Some(if start == end {
+            painted_at_caret(doc, &start, copied)
+        } else {
+            self.format_targets_in(doc, &start, &end)
+        })
     }
 
     /// The text of `doc` (the story being edited) `Command::ChangeCase` is

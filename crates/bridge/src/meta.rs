@@ -1388,10 +1388,7 @@ mod tests {
             );
             /* Run formatting is what the characters-only refusal is about. */
             if m.protection == ProtectionClass::Formatting {
-                assert!(
-                    matches!(m.reach, Reach::Characters | Reach::Link),
-                    "{k:?}"
-                );
+                assert!(matches!(m.reach, Reach::Characters | Reach::Link), "{k:?}");
             }
         }
     }

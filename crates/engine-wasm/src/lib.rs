@@ -67,6 +67,7 @@ mod chart;
 mod column_breaks;
 use chart::{chart_description, chart_key, chart_picture, restore_charts};
 mod content_controls;
+mod control_gate;
 mod error_reply;
 /// Issue #190 — what a PDF export left out, on the wire.
 mod export_report;

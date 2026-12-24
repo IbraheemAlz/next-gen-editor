@@ -758,8 +758,14 @@ pub struct ControlState {
     pub block: bool,
     /// The content is the placeholder.
     pub placeholder: bool,
-    /// The content cannot be edited.
+    /// The content cannot be edited: by the control's own lock, or by that of
+    /// a control around it.
     pub content_locked: bool,
+    /// Issue #1045 — neither can the table the selection is in: such a
+    /// control is around the table.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[tsify(optional)]
+    pub table_locked: bool,
     /// The control cannot be deleted.
     pub control_locked: bool,
     pub appearance: ControlAppearance,
