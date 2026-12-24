@@ -60,7 +60,7 @@ fn core(namespace: &str, name: &str) -> BoundPlace {
 #[test]
 fn a_value_is_found_by_the_id_of_its_part_and_its_path() {
     let package = package();
-    let is = |place: &BoundPlace| stored(&package, place);
+    let is = |place: &BoundPlace| stored(Some(&package), place);
     assert_eq!(is(&core(DC, "title")), value("Annual report"));
     assert_eq!(is(&core(CP, "keywords")), Stored::Missing);
     let app = "http://schemas.openxmlformats.org/officeDocument/2006/extended-properties";
@@ -85,6 +85,8 @@ fn a_value_is_found_by_the_id_of_its_part_and_its_path() {
     assert_eq!(is(&form("/form/row")), Stored::Unusable, "elements inside");
     let other = place("{00000000-0000-0000-0000-000000000000}", "", "/form/row");
     assert_eq!(is(&other), Stored::Nowhere);
+    assert_eq!(stored(None, &other), Stored::Nowhere);
+    assert_eq!(stored(None, &core(DC, "title")), Stored::Unusable);
 }
 
 #[test]
@@ -97,7 +99,7 @@ fn every_binding_of_the_fixture_leads_to_its_controls_words() {
     for c in doc.bound_controls() {
         let id = c.control.control.id.expect("an id");
         let says = match &c.binding {
-            Binding::Place(place) => match stored(&package, place) {
+            Binding::Place(place) => match stored(Some(&package), place) {
                 Stored::Value(text) => text,
                 other => format!("{other:?}"),
             },

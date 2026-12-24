@@ -14,13 +14,16 @@ impl Engine {
     pub(crate) fn push_edit(&mut self, doc: DocumentTree) {
         let doc = self.settled(doc);
         self.undo.push(doc);
+        self.reclamp_stashed_selection();
     }
 
     /// [`Self::push_edit`] of an edit that may have changed nothing (`None`:
     /// no step). Answers whether there was one.
     pub(crate) fn push_edit_if_changed(&mut self, doc: Option<DocumentTree>) -> bool {
         let doc = doc.map(|doc| self.settled(doc));
-        self.undo.push_if_changed(doc)
+        let changed = self.undo.push_if_changed(doc);
+        self.reclamp_stashed_selection();
+        changed
     }
 
     /// `doc`, an edit of the current document, as it is stored.

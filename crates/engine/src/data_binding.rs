@@ -11,17 +11,21 @@
 //!
 //! This module says which controls are bound ([`DocumentTree::
 //! bound_controls`]), where to ([`BoundPlace`], the paths Word writes:
-//! `/ns0:root[1]/ns0:child[1]`, `/…/@attribute`) and whether an edit reached
-//! one ([`DocumentTree::reaches_bound_controls`], asked for every edit: it
-//! compares pointers and looks into the changed blocks only). What an edit
-//! did to the parts is [`BoundData`]: it lies in the document's settings, so
-//! undo, a story's tree and a recovery carry it like everything else.
+//! `/ns0:root[1]/ns0:child[1]`, `/…/@attribute`), what a value is on both
+//! sides ([`BoundControl::stored`], [`Shown::of`]) and whether an edit
+//! reached a bound control ([`DocumentTree::reaches_bound_controls`], asked
+//! for every edit: it compares pointers and looks into the changed blocks
+//! only). What an edit did to the parts is [`BoundData`]: it lies in the
+//! document's settings, so undo, a story's tree and a recovery carry it like
+//! everything else.
 
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 
-use crate::content_control::{ControlKind, Head, PlacedControl, attr_range, decode, find};
+use crate::content_control::{
+    ContentControl, ControlKind, Head, ListEntry, PlacedControl, StoredDate, find, parse_full_date,
+};
 use crate::nesting::for_each_paragraph_nested;
 use crate::{
     Block, BodyFragment, BodyPassthrough, DocumentTree, InlineKind, Paragraph, PathStep,
@@ -121,6 +125,111 @@ pub struct BoundControl {
     pub control: PlacedControl,
     pub binding: Binding,
     pub says: ControlSays,
+}
+
+/// What a control shows for a value of its part.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Shown {
+    /// Its placeholder.
+    Nothing,
+    Text(String),
+    Check(bool),
+    /// An item of its list.
+    Item(ListEntry),
+    Day((i32, u32, u32)),
+}
+
+impl Shown {
+    /// `None` for a value the control has no way to show (one that is not on
+    /// its list, a date that is none): it stays as it is.
+    pub fn of(control: &ContentControl, value: &str) -> Option<Self> {
+        let item = |items: &[ListEntry]| {
+            let found = items.iter().find(|i| i.value == value);
+            found.cloned().map(Self::Item)
+        };
+        match &control.kind {
+            ControlKind::CheckBox { .. } => {
+                let value = value.trim();
+                let on = value == "1" || value.eq_ignore_ascii_case("true");
+                Some(Self::Check(on))
+            }
+            ControlKind::PlainText { .. }
+            | ControlKind::DropDownList { .. }
+            | ControlKind::ComboBox { .. }
+            | ControlKind::Date(_)
+                if value.is_empty() =>
+            {
+                Some(Self::Nothing)
+            }
+            ControlKind::PlainText { multi_line } => {
+                let line_break = if *multi_line { "\u{2028}" } else { " " };
+                Some(Self::Text(value.replace('\n', line_break)))
+            }
+            ControlKind::DropDownList { items } => item(items),
+            ControlKind::ComboBox { items } => {
+                Some(item(items).unwrap_or_else(|| Self::Text(value.to_owned())))
+            }
+            ControlKind::Date(spec) => match spec.stored_as {
+                StoredDate::Text => Some(Self::Text(value.to_owned())),
+                _ => parse_full_date(value.trim()).map(Self::Day),
+            },
+            _ => None,
+        }
+    }
+}
+
+impl BoundControl {
+    /// What the part has to say for what the control says; `None` when no
+    /// value says it: text in more than one paragraph, words in a control
+    /// that stores a day.
+    pub fn stored(&self) -> Option<String> {
+        let control = &self.control.control;
+        if let ControlKind::CheckBox { checked, .. } = control.kind {
+            return Some(checked.to_string());
+        }
+        if !self.control.is_inline() {
+            return None;
+        }
+        let text = || self.says.text.replace('\u{2028}', "\n");
+        let item = |items: &[ListEntry]| {
+            let found = items.iter().find(|i| i.display == self.says.text);
+            found.map(|i| i.value.clone())
+        };
+        match &control.kind {
+            _ if self.says.text.is_empty() => Some(String::new()),
+            ControlKind::PlainText { .. } => Some(text()),
+            ControlKind::DropDownList { items } => item(items),
+            ControlKind::ComboBox { items } => Some(item(items).unwrap_or_else(text)),
+            ControlKind::Date(spec) => match (spec.stored_as, self.says.date) {
+                (StoredDate::Text, _) => Some(text()),
+                (_, None) => None,
+                (StoredDate::Date, Some((y, m, d))) => Some(format!("{y:04}-{m:02}-{d:02}")),
+                (StoredDate::DateTime, Some((y, m, d))) => {
+                    Some(format!("{y:04}-{m:02}-{d:02}T00:00:00"))
+                }
+            },
+            _ => None,
+        }
+    }
+
+    /// Whether the control shows `value` as it is. A day counts by itself:
+    /// how it is written is the file's.
+    pub fn shows(&self, value: &Shown) -> bool {
+        let says = &self.says;
+        match value {
+            Shown::Nothing => says.text.is_empty(),
+            Shown::Text(text) => says.text == *text,
+            Shown::Item(item) => says.text == item.display,
+            Shown::Check(on) => says.checked == *on,
+            Shown::Day(day) => says.date == Some(*day) && !says.text.is_empty(),
+        }
+    }
+
+    /// Whether `other` has its value in the same paragraph.
+    pub fn is_beside(&self, other: &Self) -> bool {
+        let (a, b) = (&self.control, &other.control);
+        self.story == other.story && a.start.path == b.start.path
+    }
 }
 
 const ELEMENT: &[u8] = b"dataBinding";
@@ -363,7 +472,88 @@ fn says(blocks: &[&Block], c: &PlacedControl) -> ControlSays {
     }
 }
 
+/// Give `new`, the blocks `old` with other words in some controls, the source
+/// bytes of `old` back.
+fn give_back(new: &mut [Block], old: &[Block]) {
+    for (new, old) in new.iter_mut().zip(old) {
+        give_block_back(new, old);
+    }
+}
+
+fn give_block_back(new: &mut Block, old: &Block) {
+    match (new, old) {
+        (Block::Paragraph(new), Block::Paragraph(old)) => {
+            new.dirty = old.dirty;
+            new.source_xml.clone_from(&old.source_xml);
+            for (io, was) in new.inline_objects.iter_mut().zip(&old.inline_objects) {
+                if let InlineKind::TextBox { story, .. } = &mut io.kind
+                    && let InlineKind::TextBox { story: was, .. } = &was.kind
+                {
+                    story.dirty = was.dirty;
+                    give_back(&mut story.body, &was.body);
+                }
+            }
+        }
+        (Block::Table(new), Block::Table(old)) => {
+            new.dirty = old.dirty;
+            new.source_xml.clone_from(&old.source_xml);
+            for (row, was) in new.rows.iter_mut().zip(&old.rows) {
+                for (cell, was) in row.cells.iter_mut().zip(&was.cells) {
+                    give_back(&mut cell.blocks, &was.blocks);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 impl DocumentTree {
+    /// This document, `read` with the values of its data parts in the
+    /// controls, as clean as that: nobody edited it, so a save writes the
+    /// bytes it was read from. A control may say something else there; the
+    /// part wins in every program, as it did here.
+    pub fn with_source_of(mut self, read: &DocumentTree) -> Self {
+        for i in 0..self.blocks.len().min(read.blocks.len()) {
+            let (new, old) = (self.blocks.shared(i), read.blocks.shared(i));
+            if new
+                .zip(old)
+                .is_some_and(|(a, b)| std::sync::Arc::ptr_eq(a, b))
+            {
+                continue;
+            }
+            if let (Some(new), Some(old)) = (self.blocks.get_mut(i), read.blocks.get(i)) {
+                give_block_back(new, old);
+            }
+        }
+        for (new, old) in [
+            (&mut self.headers, &read.headers),
+            (&mut self.footers, &read.footers),
+        ] {
+            if !new.same(old) {
+                for (rid, blocks) in new.iter_mut() {
+                    give_back(blocks, old.get(rid).map_or(&[], Vec::as_slice));
+                }
+            }
+        }
+        for (new, old) in [
+            (&mut self.footnote_stories, &read.footnote_stories),
+            (&mut self.endnote_stories, &read.endnote_stories),
+        ] {
+            if !new.same(old) {
+                for (id, note) in new.iter_mut() {
+                    if let Some(old) = old.get(id) {
+                        note.dirty = old.dirty;
+                        note.source_xml.clone_from(&old.source_xml);
+                        give_back(&mut note.body, &old.body);
+                    }
+                }
+            }
+        }
+        self.hf_dirty = read.hf_dirty.clone();
+        self.notes_dirty = read.notes_dirty.clone();
+        self
+    }
+
     /// Remember that the document has bound controls, if it has: asked once,
     /// for a file that was opened or a session that was restored.
     pub fn note_bound_controls(&mut self) {
@@ -469,12 +659,6 @@ impl DocumentTree {
         let edited = tree.with_control_bytes(&c.control, without_binding)?;
         self.with_story_edit(&c.story, &edited)
     }
-}
-
-/// The attribute `name` of the element whose start tag is `tag`, decoded:
-/// what a patch of a data part compares with.
-pub fn attribute_value(xml: &[u8], tag: &Range<usize>, name: &[u8]) -> Option<String> {
-    attr_range(xml, tag, name).map(|r| decode(&xml[r]))
 }
 
 #[cfg(test)]

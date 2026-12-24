@@ -351,7 +351,8 @@ pub(crate) fn document_metadata(doc: &engine::DocumentTree) -> format_pdf::Docum
             let name = format_docx::opc::part_names::PartNames::core_props_name(&get);
             pkg.entry(&name)
         })
-        .and_then(|xml| format_docx::parts::core_props::parse_core_props_xml(xml).ok())
+        .map(|xml| format_docx::parts::bound_data::core_part(xml, &doc.settings.bound.changed))
+        .and_then(|xml| format_docx::parts::core_props::parse_core_props_xml(&xml).ok())
         .unwrap_or_default();
     format_pdf::DocumentMetadata {
         title: core.title,

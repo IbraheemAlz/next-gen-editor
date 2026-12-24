@@ -40,6 +40,7 @@ use engine::content_control::{
     self as cc, ControlContent, ControlKind, ControlRefusal, PlacedControl,
 };
 use engine::control_date::control_date_text;
+use engine::data_binding::Shown;
 use engine::form_field::{self, FormField, PlacedField};
 use format_docx::parts::glossary;
 
@@ -54,6 +55,95 @@ fn control_text(doc: &DocumentTree, c: &PlacedControl) -> Option<String> {
         .text
         .get(c.start.offset as usize..c.end.offset as usize)
         .map(str::to_owned)
+}
+
+/// What the emptied control `c` shows: the glossary entry it names (in
+/// `package`, the document's), else what it showed when the document was
+/// opened, else Word's text for its kind.
+fn placeholder_content(
+    package: Option<&engine::SourcePackage>,
+    c: &PlacedControl,
+) -> ControlContent {
+    let named = c.control.placeholder_part.as_deref().and_then(|name| {
+        glossary::placeholder_text(package?.entry(glossary::GLOSSARY_PART)?, name)
+    });
+    ControlContent {
+        text: named
+            .or_else(|| c.placeholder_text.clone())
+            .unwrap_or_else(|| c.control.default_placeholder().to_owned()),
+        style: glossary::placeholder_style(package.and_then(|p| p.entry("word/styles.xml"))),
+        symbol: None,
+    }
+}
+
+/// `doc`, the story `c` is in, with `shown` in it: in the look of its text, or
+/// in the control's own where that is a placeholder. Content in one paragraph
+/// only; `None` for what its kind cannot show. Answers the new content range.
+pub(crate) fn filled(
+    package: Option<&engine::SourcePackage>,
+    doc: &DocumentTree,
+    c: &PlacedControl,
+    shown: &Shown,
+) -> Option<(DocumentTree, EnginePos, EnginePos)> {
+    let own_text = !c.control.placeholder && !c.is_empty();
+    let style = match doc.paragraph_at_path(&c.start.path) {
+        Some(p) if own_text => p.style_at(c.start.offset),
+        _ => control_style(c),
+    };
+    let mut content = ControlContent {
+        text: String::new(),
+        style,
+        symbol: None,
+    };
+    let without_day = |xml: &[u8]| cc::with_full_date(xml, None).unwrap_or_else(|| xml.to_vec());
+    match (shown, &c.control.kind) {
+        (Shown::Nothing, _) => {
+            doc.with_control_content(c, &placeholder_content(package, c), |xml| {
+                cc::with_placeholder_flag(&without_day(xml), true)
+            })
+        }
+        (Shown::Check(want), ControlKind::CheckBox { on, off, .. }) => {
+            let (glyph, other) = if *want { (on, off) } else { (off, on) };
+            if text_pipeline::SymbolFont::of_family(&glyph.font).is_some() {
+                let code = if glyph.code < 0x100 {
+                    0xF000 + glyph.code
+                } else {
+                    glyph.code
+                };
+                content.symbol = Some((glyph.font.clone(), code));
+            } else {
+                content.text = char::from_u32(glyph.code)
+                    .map(String::from)
+                    .unwrap_or_default();
+                if glyph.font != other.font || !own_text {
+                    content.style.font_family = parse_font_family(&glyph.font);
+                }
+            }
+            doc.with_control_content(c, &content, |xml| {
+                cc::with_placeholder_flag(&cc::with_checked(xml, *want)?, false)
+            })
+        }
+        (Shown::Item(item), _) => {
+            content.text.clone_from(&item.display);
+            doc.with_control_content(c, &content, |xml| {
+                let xml = cc::with_last_value(xml, &item.value).unwrap_or_else(|| xml.to_vec());
+                cc::with_placeholder_flag(&xml, false)
+            })
+        }
+        (Shown::Day(day), ControlKind::Date(spec)) => {
+            content.text = control_date_text(spec, *day)?;
+            doc.with_control_content(c, &content, |xml| {
+                cc::with_placeholder_flag(&cc::with_full_date(xml, Some(*day))?, false)
+            })
+        }
+        (Shown::Text(text), _) => {
+            content.text.clone_from(text);
+            doc.with_control_content(c, &content, |xml| {
+                cc::with_placeholder_flag(&without_day(xml), false)
+            })
+        }
+        _ => None,
+    }
 }
 
 /// Whether a selection `[start, end]` that lies within the control's
@@ -892,33 +982,9 @@ impl Engine {
         }
     }
 
-    /// What the emptied control `c` shows: the glossary entry it names,
-    /// else what it showed when the document was opened, else Word's text
-    /// for its kind.
-    fn placeholder_content(&self, c: &PlacedControl) -> ControlContent {
-        let package = self.undo.current().source_package.as_deref();
-        let named = c.control.placeholder_part.as_deref().and_then(|name| {
-            glossary::placeholder_text(package?.entry(glossary::GLOSSARY_PART)?, name)
-        });
-        ControlContent {
-            text: named
-                .or_else(|| c.placeholder_text.clone())
-                .unwrap_or_else(|| c.control.default_placeholder().to_owned()),
-            style: glossary::placeholder_style(package.and_then(|p| p.entry("word/styles.xml"))),
-            symbol: None,
-        }
-    }
-
-    /// `doc` with the placeholder back in the control `c`.
-    fn with_placeholder(
-        &self,
-        doc: &DocumentTree,
-        c: &PlacedControl,
-    ) -> Option<(DocumentTree, EnginePos, EnginePos)> {
-        doc.with_control_content(c, &self.placeholder_content(c), |xml| {
-            let xml = cc::with_full_date(xml, None).unwrap_or_else(|| xml.to_vec());
-            cc::with_placeholder_flag(&xml, true)
-        })
+    /// The package the document was opened from.
+    fn package(&self) -> Option<&engine::SourcePackage> {
+        self.undo.current().source_package.as_deref()
     }
 
     /// What a text edit leaves to do for the control the caret is in now
@@ -944,7 +1010,7 @@ impl Engine {
                 if before.is_empty() || !c.control.has_placeholder() {
                     continue;
                 }
-                if let Some((out, s, e)) = self.with_placeholder(&new, &c) {
+                if let Some((out, s, e)) = filled(self.package(), &new, &c, &Shown::Nothing) {
                     return (out, Some((to_bridge_pos(s), to_bridge_pos(e))));
                 }
                 continue;
@@ -1060,45 +1126,13 @@ impl Engine {
             );
         };
         let own_text = !c.control.placeholder && !c.is_empty();
-        let style = if own_text {
-            doc.paragraph_at_path(&c.start.path)
-                .map(|p| p.style_at(c.start.offset))
-                .unwrap_or_default()
-        } else {
-            control_style(&c)
-        };
-        let shown = |text: String| ControlContent {
-            text,
-            style: style.clone(),
-            symbol: None,
-        };
-        let filled = match (&c.control.kind, &value) {
-            (ControlKind::CheckBox { checked, on, off }, ControlValue::Check { checked: want }) => {
+        let shown = match (&c.control.kind, &value) {
+            (ControlKind::CheckBox { checked, .. }, ControlValue::Check { checked: want }) => {
                 let want = want.unwrap_or(!*checked);
                 if want == *checked && own_text {
                     return self.selection_changed();
                 }
-                let (glyph, other) = if want { (on, off) } else { (off, on) };
-                let mut content = shown(String::new());
-                if text_pipeline::SymbolFont::of_family(&glyph.font).is_some() {
-                    let code = if glyph.code < 0x100 {
-                        0xF000 + glyph.code
-                    } else {
-                        glyph.code
-                    };
-                    content.symbol = Some((glyph.font.clone(), code));
-                } else {
-                    content.text = char::from_u32(glyph.code)
-                        .map(String::from)
-                        .unwrap_or_default();
-                    if glyph.font != other.font || !own_text {
-                        content.style.font_family = parse_font_family(&glyph.font);
-                    }
-                }
-                doc.with_control_content(&c, &content, |xml| {
-                    let xml = cc::with_checked(xml, want)?;
-                    cc::with_placeholder_flag(&xml, false)
-                })
+                Shown::Check(want)
             }
             (
                 ControlKind::DropDownList { items } | ControlKind::ComboBox { items },
@@ -1112,22 +1146,18 @@ impl Engine {
                 };
                 /* The first entry Word gives a new list says what the
                 placeholder says and brings it back. */
-                let nothing =
-                    item.value.is_empty() || item.display == self.placeholder_content(&c).text;
-                if nothing {
-                    if c.control.placeholder {
-                        return self.selection_changed();
-                    }
-                    self.with_placeholder(&doc, &c)
-                } else {
-                    if own_text && text_now == item.display {
-                        return self.selection_changed();
-                    }
-                    doc.with_control_content(&c, &shown(item.display.clone()), |xml| {
-                        let xml =
-                            cc::with_last_value(xml, &item.value).unwrap_or_else(|| xml.to_vec());
-                        cc::with_placeholder_flag(&xml, false)
-                    })
+                let nothing = item.value.is_empty()
+                    || item.display == placeholder_content(self.package(), &c).text;
+                let as_it_is = match nothing {
+                    true => c.control.placeholder,
+                    false => own_text && text_now == item.display,
+                };
+                if as_it_is {
+                    return self.selection_changed();
+                }
+                match nothing {
+                    true => Shown::Nothing,
+                    false => Shown::Item(item.clone()),
                 }
             }
             (ControlKind::Date(spec), ControlValue::Date { year, month, day }) => {
@@ -1141,14 +1171,12 @@ impl Engine {
                 if own_text && text == text_now && spec.full_date == Some(date) {
                     return self.selection_changed();
                 }
-                doc.with_control_content(&c, &shown(text), |xml| {
-                    let xml = cc::with_full_date(xml, Some(date))?;
-                    cc::with_placeholder_flag(&xml, false)
-                })
+                Shown::Day(date)
             }
-            _ => None,
+            /* `fits` let no other pair through. */
+            _ => return self.selection_changed(),
         };
-        let Some((mut out, s, e)) = filled else {
+        let Some((mut out, s, e)) = filled(self.package(), &doc, &c, &shown) else {
             return Event::error_kind(
                 bridge::ErrorKind::NoSuchTarget,
                 format!("{NAME}: the control is gone"),

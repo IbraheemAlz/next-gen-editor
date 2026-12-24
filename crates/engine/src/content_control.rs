@@ -366,6 +366,19 @@ pub struct ListEntry {
     pub value: String,
 }
 
+/// `<w:storeMappedDataAs>`: how a date control's day stands in the data part
+/// it is bound to (issue #1190).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StoredDate {
+    /// As the control shows it; so without the element too.
+    #[default]
+    Text,
+    /// `2026-12-24`
+    Date,
+    /// `2026-12-24T00:00:00`
+    DateTime,
+}
+
 /// `<w:date>`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DateSpec {
@@ -377,6 +390,7 @@ pub struct DateSpec {
     pub language: String,
     /// `<w:calendar>`.
     pub calendar: DateCalendar,
+    pub stored_as: StoredDate,
 }
 
 /// What a control is.
@@ -453,7 +467,7 @@ fn parse_hex_color(v: &str) -> Option<[u8; 3]> {
 }
 
 /// `2026-12-24T00:00:00Z` → `(2026, 12, 24)`.
-fn parse_full_date(v: &str) -> Option<(i32, u32, u32)> {
+pub(crate) fn parse_full_date(v: &str) -> Option<(i32, u32, u32)> {
     let mut parts = v.split('T').next()?.splitn(3, '-');
     let y = parts.next()?.parse().ok()?;
     let m = parts.next()?.parse().ok()?;
@@ -606,6 +620,11 @@ impl Head<'_> {
                         },
                         language: val(b"lid"),
                         calendar: DateCalendar::from_token(&val(b"calendar")),
+                        stored_as: match val(b"storeMappedDataAs").as_str() {
+                            "date" => StoredDate::Date,
+                            "dateTime" => StoredDate::DateTime,
+                            _ => StoredDate::Text,
+                        },
                     })
                 }
                 b"picture" => ControlKind::Picture,

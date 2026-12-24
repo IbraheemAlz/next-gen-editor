@@ -22856,9 +22856,20 @@ impl Engine {
     /// Idempotent, so running it both before the repaint and again in
     /// `after_history_change` is harmless.
     fn reclamp_selection(&mut self) {
-        /* Issue #478 — the body a story stashed its caret in may have
-        changed under it too (undo / redo of a body edit while a story is
-        active): keep the stash inside the current body. */
+        self.reclamp_stashed_selection();
+        let Some(sel) = self.selection.clone() else {
+            return;
+        };
+        let (anchor, caret) =
+            self.with_selection_doc(|doc| (clamp_pos(doc, sel.anchor), clamp_pos(doc, sel.caret)));
+        self.store_selection(anchor, caret, None);
+    }
+
+    /// Issue #478 — the body a story stashed its caret in may have changed
+    /// under it too (undo / redo of a body edit while a story is active, a
+    /// value the body shows as well, #1190): keep the stash inside the
+    /// current body.
+    fn reclamp_stashed_selection(&mut self) {
         if let Some(stashed) = self.stashed_body_selection.clone() {
             let body = self.undo.current();
             self.stashed_body_selection = Some(SelectionState {
@@ -22868,12 +22879,6 @@ impl Engine {
                 kind: stashed.kind,
             });
         }
-        let Some(sel) = self.selection.clone() else {
-            return;
-        };
-        let (anchor, caret) =
-            self.with_selection_doc(|doc| (clamp_pos(doc, sel.anchor), clamp_pos(doc, sel.caret)));
-        self.store_selection(anchor, caret, None);
     }
 
     /// Re-emit selection after an undo/redo, clamping the caret into the
@@ -24341,7 +24346,9 @@ impl Engine {
                 is visibly degraded, never indistinguishable from a clean
                 one. */
                 let warnings = read_report::bridge_read_warnings(&archive.warnings);
-                let installed = self.install_new_document(archive.document);
+                /* Issue #1190 — a control shows what its data part says. */
+                let document = bound_data::with_data_shown(archive.document);
+                let installed = self.install_new_document(document);
                 self.file_password = file_password::FilePassword::of_opened(
                     password,
                     format_docx::sniff_compound_file(bytes)

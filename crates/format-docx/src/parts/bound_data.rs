@@ -325,9 +325,15 @@ fn one_line_end(text: String) -> String {
     }
 }
 
-/// What stands at `place`.
-pub fn stored(package: &SourcePackage, place: &BoundPlace) -> Stored {
-    let entries = package.entries.iter();
+/// Whether `place` is the document's author (`dc:creator`).
+pub fn is_author(place: &BoundPlace) -> bool {
+    let name = place.steps.last().map(|s| (&*s.namespace, &*s.name));
+    place.store == CORE_STORE && name == Some(("http://purl.org/dc/elements/1.1/", "creator"))
+}
+
+/// What stands at `place`, in the package the document was opened from.
+pub fn stored(package: Option<&SourcePackage>, place: &BoundPlace) -> Stored {
+    let entries = package.into_iter().flat_map(|p| &p.entries);
     let parts: Parts<'_> = entries.map(|e| (&*e.name, &*e.data)).collect();
     let Some(name) = part_of(&parts, &place.store) else {
         /* Word always has the two property parts, empty ones if need be. */
@@ -393,6 +399,16 @@ fn with_value(xml: &[u8], place: &BoundPlace, value: &str) -> Option<Vec<u8>> {
         out.drain(bom + nil.start..bom + nil.end);
     }
     Some(out)
+}
+
+/// The document's core properties (`docProps/core.xml`), with the values the
+/// edits gave them.
+pub fn core_part<'x>(xml: &'x [u8], changed: &[BoundValue]) -> Cow<'x, [u8]> {
+    let of_core = changed.iter().filter(|v| v.place.store == CORE_STORE);
+    of_core.fold(Cow::Borrowed(xml), |xml, v| {
+        let new = with_value(&xml, &v.place, &v.value);
+        new.map_or(xml, Cow::Owned)
+    })
 }
 
 /// Put what the edits made of the values into the parts of a package. A part
