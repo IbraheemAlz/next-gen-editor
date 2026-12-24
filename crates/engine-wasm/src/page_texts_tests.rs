@@ -369,3 +369,51 @@ fn an_update_stores_the_first_page_and_a_save_nothing() {
     apply(&mut e, Command::UpdateFields);
     assert_eq!(e.undo.depth(), depth + 1, "nothing left to store");
 }
+
+/// Every key asks which page fields the text has. It reads what it changed:
+/// one paragraph of many, one row of a long table. The answer is the one a
+/// walk over everything gives.
+#[test]
+fn a_key_reads_its_own_paragraph_for_page_fields() {
+    let read = || READ.with(std::cell::Cell::get);
+    let row = |text: &str| engine::TableRow {
+        cells: vec![engine::TableCell {
+            blocks: vec![Block::Paragraph(with_fields(text))],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut doc = doc_of(&vec![("", "text".to_owned()); 300]);
+    let rows = (0..100).map(|_| row("cell"));
+    doc.blocks.push_back(Block::Table(engine::Table {
+        rows: rows.collect(),
+        ..Default::default()
+    }));
+    let sections = doc.effective_sections();
+    let first = Asked::of(&doc, &sections, None);
+    assert!(!first.needs_every_page());
+
+    let mut last = (doc, first);
+    let table = last.0.blocks.len() - 1;
+    for (in_table, text, all) in [
+        (false, "{NUMPAGES|9}", true),
+        (true, "{SECTIONPAGES|9}", true),
+        (false, "letters", true),
+        (true, "more letters", false),
+    ] {
+        let mut doc = last.0.clone();
+        match doc.blocks.get_mut(if in_table { table } else { 150 }) {
+            Some(Block::Table(t)) => *t.rows.get_mut(50).expect("a row") = row(text),
+            Some(block) => *block = Block::Paragraph(with_fields(text)),
+            None => panic!("a block"),
+        }
+        let before = read();
+        let asked = Asked::of(&doc, &sections, Some((&last.0, &last.1)));
+        let cost = read() - before;
+        assert!(cost <= 8, "{text}: {cost} paragraphs");
+        assert_eq!(asked.needs_every_page(), all, "{text}");
+        let whole = Asked::of(&doc, &sections, None);
+        assert_eq!(whole.needs_every_page(), all, "{text}");
+        last = (doc, asked);
+    }
+}

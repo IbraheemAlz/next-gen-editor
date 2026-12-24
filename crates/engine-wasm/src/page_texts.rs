@@ -12,18 +12,25 @@
 use super::*;
 use engine::PageTexts;
 use engine::style_ref::{StyledText, StyledTexts};
+use engine::{BlockTally, NoteStory, Parts, Shared};
 use std::rc::Rc;
 
-/// The page fields that stand somewhere.
+#[cfg(test)]
+thread_local! {
+    /// The paragraphs this thread read for their page fields.
+    pub(super) static READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many page fields stand somewhere.
 #[derive(Clone, Copy, Default)]
 struct Fields {
     /// `NUMPAGES`
-    total: bool,
+    total: u32,
     /// `PAGE`
-    page: bool,
-    /// `SECTION` or `SECTIONPAGES`, and whether one of them counts pages.
-    section: bool,
-    section_pages: bool,
+    page: u32,
+    /// `SECTION` or `SECTIONPAGES`, and those of them that count pages.
+    section: u32,
+    section_pages: u32,
 }
 
 impl Fields {
@@ -42,12 +49,17 @@ impl Fields {
     }
 
     fn read_paragraph(&mut self, p: &engine::Paragraph, boxes: u32) {
+        #[cfg(test)]
+        READ.with(|n| n.set(n.get() + 1));
         for (_, field) in p.self_updating_fields() {
             match field.keyword().as_str() {
-                "NUMPAGES" => self.total = true,
-                "PAGE" => self.page = true,
-                "SECTION" => self.section = true,
-                "SECTIONPAGES" => (self.section, self.section_pages) = (true, true),
+                "NUMPAGES" => self.total += 1,
+                "PAGE" => self.page += 1,
+                "SECTION" => self.section += 1,
+                "SECTIONPAGES" => {
+                    self.section += 1;
+                    self.section_pages += 1;
+                }
                 _ => {}
             }
         }
@@ -59,9 +71,68 @@ impl Fields {
     }
 }
 
+/// The page fields of the text and its notes, counted from one layout to the
+/// next: every key asks for them, and only what it made new is read.
+struct TextFields {
+    /// `NUMPAGES`, `PAGE`, `SECTION` with `SECTIONPAGES`, `SECTIONPAGES`.
+    body: [BlockTally; 4],
+    /// Those in these footnotes and endnotes.
+    notes: Option<([Shared<Parts<i32, NoteStory>>; 2], Fields)>,
+}
+
+impl Default for TextFields {
+    fn default() -> Self {
+        fn of(block: &engine::Block) -> Fields {
+            let mut fields = Fields::default();
+            fields.read([block], MAX_TEXT_BOX_LAYOUT_DEPTH);
+            fields
+        }
+        Self {
+            body: [
+                BlockTally::new(|block| of(block).total),
+                BlockTally::new(|block| of(block).page),
+                BlockTally::new(|block| of(block).section),
+                BlockTally::new(|block| of(block).section_pages),
+            ],
+            notes: None,
+        }
+    }
+}
+
+impl TextFields {
+    fn of(&mut self, doc: &DocumentTree) -> Fields {
+        let stories = [&doc.footnote_stories, &doc.endnote_stories];
+        let known = self.notes.as_ref().filter(|(of, _)| {
+            let mut pairs = of.iter().zip(stories);
+            pairs.all(|(then, now)| then.same(now))
+        });
+        let notes = match known {
+            Some((_, fields)) => *fields,
+            None => {
+                let mut fields = Fields::default();
+                for note in stories.iter().flat_map(|notes| notes.values()) {
+                    fields.read(&note.body, MAX_TEXT_BOX_LAYOUT_DEPTH);
+                }
+                self.notes = Some((stories.map(Shared::clone), fields));
+                fields
+            }
+        };
+        let [total, page, section, section_pages] =
+            self.body.each_mut().map(|tally| tally.sum(&doc.blocks));
+        Fields {
+            total: total.saturating_add(notes.total),
+            page: page.saturating_add(notes.page),
+            section: section.saturating_add(notes.section),
+            section_pages: section_pages.saturating_add(notes.section_pages),
+        }
+    }
+}
+
 /// What the fields of a document ask of its finished pages.
 #[derive(Clone, Default)]
 pub(super) struct Asked {
+    /// Handed on to the next layout's.
+    text: Rc<RefCell<TextFields>>,
     /// How many pages the document has: with one more, every page may say
     /// something else.
     pub(super) total: bool,
@@ -83,13 +154,8 @@ impl Asked {
         sections: &[engine::Section],
         last: Option<(&DocumentTree, &Self)>,
     ) -> Self {
-        let mut text = Fields::default();
-        text.read(&doc.blocks, MAX_TEXT_BOX_LAYOUT_DEPTH);
-        for notes in [&doc.footnote_stories, &doc.endnote_stories] {
-            for note in notes.values() {
-                text.read(&note.body, MAX_TEXT_BOX_LAYOUT_DEPTH);
-            }
-        }
+        let counted = last.map_or_else(Rc::default, |(_, last)| Rc::clone(&last.text));
+        let text = counted.borrow_mut().of(doc);
         let mut bands = Fields::default();
         doc.for_each_referenced_story(&mut |_, _, blocks| {
             bands.read(blocks, MAX_TEXT_BOX_LAYOUT_DEPTH);
@@ -103,11 +169,12 @@ impl Asked {
             None => StyledTexts::of_pages(doc, sections),
         };
         Self {
-            total: text.total || bands.total,
-            section_pages: text.section_pages || bands.section_pages,
-            section: text.section || bands.section,
-            section_in_text: text.section,
-            page_in_text: text.page,
+            text: counted,
+            total: text.total + bands.total > 0,
+            section_pages: text.section_pages + bands.section_pages > 0,
+            section: text.section + bands.section > 0,
+            section_in_text: text.section > 0,
+            page_in_text: text.page > 0,
             titles: titles.map(Rc::new),
         }
     }
@@ -147,9 +214,12 @@ impl Asked {
             .collect();
         let of = sections_of(sections, &blocks);
         if self.section {
+            let mut long = vec![0; sections.len().max(1)];
+            for &section in &of {
+                long[section] += 1;
+            }
             for (text, &section) in out.iter_mut().zip(&of) {
-                let pages = of.iter().filter(|&&s| s == section).count();
-                text.section = Some((section as u32 + 1, pages as u32));
+                text.section = Some((section as u32 + 1, long[section]));
             }
         }
         let Some(titles) = &self.titles else {
