@@ -343,6 +343,7 @@ function buildTable(node: Extract<A11yNode, { kind: 'TABLE' }>): HTMLTableElemen
     el.setAttribute('role', 'table');
     el.dataset.blockIndex = String(node.block_index);
     const tbody = document.createElement('tbody');
+    tbody.setAttribute('role', 'rowgroup');
     for (const row of node.rows) tbody.appendChild(buildRow(row));
     el.appendChild(tbody);
     return el;
