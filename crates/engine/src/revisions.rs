@@ -129,9 +129,35 @@ impl DocumentTree {
                 map.insert(at, moved);
             }
         }
-        let (out, moved) = out.resolve_own_revisions(accept, &pick.within(&StoryRef::body()));
+        let (mut out, moved) = out.resolve_own_revisions(accept, &pick.within(&StoryRef::body()));
         map.insert(StoryRef::body(), moved);
+        if !accept {
+            out.drop_notes_gone_since(self);
+        }
         (out, map)
+    }
+
+    /// Issue #830 — a rejected note is gone whole: the story of every note
+    /// that had a reference in `before` and has none any more goes with it.
+    /// (A deleted reference leaves its story to the writer, which saves only
+    /// the notes something refers to.)
+    fn drop_notes_gone_since(&mut self, before: &Self) {
+        let normal = |s: &crate::NoteStory| s.note_type == crate::NoteType::Normal;
+        let kinds = [crate::NoteKind::Footnote, crate::NoteKind::Endnote];
+        if !kinds
+            .iter()
+            .any(|k| self.note_stories(*k).values().any(normal))
+        {
+            return;
+        }
+        let now = self.all_note_reference_anchors();
+        for gone in before.all_note_reference_anchors().difference(&now) {
+            if let Ok(id) = i32::try_from(gone.id)
+                && self.note_stories_mut(gone.kind).remove(&id).is_some()
+            {
+                self.notes_dirty.mark(gone.kind);
+            }
+        }
     }
 
     /// [`Self::resolve_revisions_mapped`] over this tree's own blocks — the

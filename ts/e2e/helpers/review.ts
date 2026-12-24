@@ -63,14 +63,29 @@ export async function saveThroughFileMenu(page: Page): Promise<Buffer> {
     return readFileSync(await (await download).path());
 }
 
-/** File -> Open of `bytes`. */
+/** File -> Open of `bytes`; done when the document is the one of the file. */
 export async function openThroughFileMenu(page: Page, bytes: Buffer): Promise<void> {
+    const opened = page.evaluate(
+        () =>
+            new Promise<void>((done) => {
+                const { __engineClient: client } = window as unknown as {
+                    __engineClient: { subscribe(fn: (e: { type: string }) => void): () => void };
+                };
+                const stop = client.subscribe((e) => {
+                    if (e.type !== 'DOCUMENT_LOADED') return;
+                    stop();
+                    done();
+                });
+            }),
+    );
     await page.locator('.nge-fm__trigger').click();
     await page.locator('.nge-fm input[type="file"]').setInputFiles({
         name: 'reviewed.docx',
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         buffer: bytes,
     });
+    await opened;
+    await settle(page);
     await expect(page.locator('.nge-fm__error')).toHaveCount(0);
 }
 

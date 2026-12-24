@@ -5320,7 +5320,10 @@ fn write_docx_raw(
                 .values()
                 .any(|s| s.note_type == engine::NoteType::Normal);
             let regen = dirty || stories.values().any(|s| s.dirty) || (!present && any_normal);
-            if !regen {
+            /* Nothing of it is left to write (a note put in and taken back):
+            a part there is keeps its bytes, and none is made. */
+            let written = written_notes(kind, doc);
+            if !regen || !notes_differ(kind, existing.map(|(_, bytes)| &bytes[..]), &written) {
                 return Ok((present, None));
             }
             /* Issue #100 — no source part in the archive (the UI save
@@ -5336,7 +5339,6 @@ fn write_docx_raw(
             };
             /* Issue #285 — a link of a regenerated note is a row of the
             note part's own rels. */
-            let written = written_notes(kind, doc);
             let regenerated = written
                 .iter()
                 .filter(|(_, s)| note_source(s).is_none())
@@ -6390,6 +6392,35 @@ fn written_notes(kind: engine::NoteKind, doc: &DocumentTree) -> Vec<(i32, &engin
         .collect();
     notes.sort_unstable_by_key(|(id, _)| *id);
     notes
+}
+
+/// Whether a notes part holding `written` says anything else than `source`,
+/// the part the document came with: another note, or one that was edited.
+fn notes_differ(
+    kind: engine::NoteKind,
+    source: Option<&[u8]>,
+    written: &[(i32, &engine::NoteStory)],
+) -> bool {
+    let Some(source) = source else {
+        let normal = engine::NoteType::Normal;
+        return written.iter().any(|(_, s)| s.note_type == normal);
+    };
+    let root: &[u8] = match kind {
+        engine::NoteKind::Footnote => b"w:footnotes",
+        engine::NoteKind::Endnote => b"w:endnotes",
+    };
+    let Some(layout) = part_edit::scan(source, root) else {
+        return true;
+    };
+    let there: std::collections::HashSet<&[u8]> = layout
+        .children
+        .iter()
+        .map(|c| &source[c.start..c.end])
+        .collect();
+    layout.children.len() != written.len()
+        || !written
+            .iter()
+            .all(|(_, s)| note_source(s).is_some_and(|src| there.contains(src)))
 }
 
 /// `true` when a text box is not written with its source bytes: its story

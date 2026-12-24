@@ -1842,6 +1842,15 @@ pub struct NotesDirty {
     pub endnotes: bool,
 }
 
+impl NotesDirty {
+    pub(crate) fn mark(&mut self, kind: NoteKind) {
+        match kind {
+            NoteKind::Footnote => self.footnotes = true,
+            NoteKind::Endnote => self.endnotes = true,
+        }
+    }
+}
+
 /// Issue #80 — the key every numbering / layout table uses for one
 /// referenced note: `(kind, w:id)`. Shared with the layout crate so a
 /// glyph anchor and a laid-out note body agree by construction.
@@ -8835,8 +8844,7 @@ impl DocumentTree {
     }
 
     /// Replace (or create) the body of note `id` of `kind` and mark the
-    /// entry + its part dirty for the writer — the only mutation path into
-    /// the story maps, so `notes_dirty` can never desync from the content.
+    /// entry + its part dirty for the writer.
     /// Section markers are stripped: a note body is not the body.
     pub fn with_updated_note_story(&self, kind: NoteKind, id: i32, body: Vec<Block>) -> Self {
         let mut next = self.clone();
@@ -8862,10 +8870,7 @@ impl DocumentTree {
                 );
             }
         }
-        match kind {
-            NoteKind::Footnote => next.notes_dirty.footnotes = true,
-            NoteKind::Endnote => next.notes_dirty.endnotes = true,
-        }
+        next.notes_dirty.mark(kind);
         next
     }
 
