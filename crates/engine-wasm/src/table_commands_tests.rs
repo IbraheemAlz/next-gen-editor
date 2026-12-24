@@ -234,7 +234,7 @@ fn a_command_in_a_header_leaves_the_body_tables_their_lines() {
     };
     for cmd in [
         Command::SetParagraphAlign {
-            range: head.clone(),
+            range: Some(head.clone()),
             align: BridgeAlignment::Center,
         },
         Command::ApplyFormatting {

@@ -116,7 +116,7 @@ fn attr(name: &str, value: &str) -> SourceAttr {
 
 fn tree(paras: Vec<Paragraph>) -> DocumentTree {
     let mut doc = DocumentTree::from_blocks(paras.into_iter().map(Block::Paragraph));
-    doc.char_styles = word_styles();
+    doc.char_styles = word_styles().into();
     doc
 }
 
@@ -396,16 +396,22 @@ fn a_link_at_the_caret_is_new_text() {
     assert_eq!(show(first(&out)), format!("[one two|b][{A}|b L {A}]"));
     assert_eq!(end, 7 + A.len() as u32);
 
-    let armed = SpanStyle {
+    /* Formatting armed for typing goes on it: not bold, or (issue #902)
+    from nothing. */
+    let not_bold = crate::TypingFormat::from(SpanStyle {
         bold: Some(false),
         ..Default::default()
-    };
-    let edit = LinkEdit {
-        typing: Some(&armed),
-        ..edit
-    };
-    let (out, _) = set(&doc, &caret(&doc, 0), edit);
-    assert_eq!(show(first(&out)), format!("[link|L {A}][one two|b]"));
+    });
+    let mut plain = crate::TypingFormat::default();
+    plain.arm_plain();
+    for armed in [not_bold, plain] {
+        let edit = LinkEdit {
+            typing: Some(&armed),
+            ..edit
+        };
+        let (out, _) = set(&doc, &caret(&doc, 0), edit);
+        assert_eq!(show(first(&out)), format!("[link|L {A}][one two|b]"));
+    }
 
     let no_address = doc.try_set_link(&caret(&doc, 4), text("link"), None);
     assert!(no_address.is_none());

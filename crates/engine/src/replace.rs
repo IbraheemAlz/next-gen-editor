@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use im::Vector;
+use crate::Vector;
 
 use crate::char_styles::CharacterStyles;
 use crate::find::{FindResults, Reader};
@@ -25,7 +25,7 @@ use crate::stories::{StoryRef, StoryRoot};
 use crate::text_input::LINE_BREAK;
 use crate::text_remap::TextEdit;
 use crate::{
-    Block, BlockPath, DocumentTree, InlineKind, NoteKind, Paragraph, ReviewStamp, RevisionKind,
+    Block, BlockPath, DocumentTree, InlineKind, Paragraph, ReviewStamp, RevisionKind,
     STALE_TEXT_LEN, TextDirection, strip_section_markers, tracked, visible_pieces,
 };
 
@@ -175,10 +175,7 @@ impl DocumentTree {
                 part
             }
             StoryRoot::Note(kind, id) => {
-                match kind {
-                    NoteKind::Footnote => self.notes_dirty.footnotes = true,
-                    NoteKind::Endnote => self.notes_dirty.endnotes = true,
-                }
+                self.notes_dirty.mark(*kind);
                 let note = self.note_stories_mut(*kind).get_mut(id)?;
                 note.dirty = true;
                 note.source_xml = None;

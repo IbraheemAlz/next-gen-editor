@@ -1,6 +1,8 @@
 import { test, expect, type Page } from '@playwright/test';
 import { bandBox, pageCard } from './helpers/bands';
+import { clipboardText } from './helpers/clipboard';
 import { boot, settle } from './helpers/editor';
+import { pickTableSize } from './helpers/tables';
 
 /* Issue #615 — the Word for the web oracle (2026-12-23), through the REAL
  * UI: a paragraph `Before`, then a 3 x 3 table whose rows read
@@ -133,7 +135,7 @@ async function oracleDoc(page: Page): Promise<void> {
     await input.focus();
     await page.keyboard.press('Control+A');
     await page.keyboard.type('Before');
-    await page.getByRole('button', { name: 'Insert 3×3 table' }).click();
+    await pickTableSize(page);
     await expect(page.locator('.a11y-mirror td[role="gridcell"]')).toHaveCount(9);
     await input.focus();
     for (let r = 0; r < 3; r++) {
@@ -244,23 +246,7 @@ test('Cut over a selection snapped to whole rows copies them and removes them', 
     await selectIntoB2(page, p);
     await page.keyboard.press('Control+x');
     await expect
-        .poll(
-            () =>
-                page.evaluate(async () => {
-                    /* A read racing the shell's write throws: poll again. */
-                    try {
-                        for (const item of await navigator.clipboard.read()) {
-                            if (item.types.includes('text/plain')) {
-                                return (await item.getType('text/plain')).text();
-                            }
-                        }
-                    } catch {
-                        /* fall through */
-                    }
-                    return '';
-                }),
-            { timeout: 10_000 },
-        )
+        .poll(() => clipboardText(page), { timeout: 10_000 })
         .toBe('Before\na1\ta2\ta3\nb1\tb2\tb3');
     await expect.poll(async () => (await mirror(page)).body).toEqual(['After']);
     expect(rows((await mirror(page)).cells)).toEqual([['c1', 'c2', 'c3']]);
@@ -377,7 +363,7 @@ test('the same over a table in a header, with and without review mode (#756)', a
     await page.mouse.dblclick((card.left + card.right) / 2, card.top + 30);
     await bandBox(page, 0, false);
     await page.keyboard.type('Head');
-    await page.getByRole('button', { name: 'Insert 3×3 table' }).click();
+    await pickTableSize(page);
     const banner = page.locator('.a11y-mirror [role="banner"]').first();
     await expect(banner.locator('td')).toHaveCount(9);
     await page.locator(INPUT).focus();

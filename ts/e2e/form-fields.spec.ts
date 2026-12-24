@@ -87,5 +87,6 @@ test('Tab goes from field to field; a list opens with Alt+Down, a text field fil
     /* The text around the fields stays as it is. */
     await clickOn(page, 0, 2);
     await page.keyboard.type('x');
+    await settle(page);
     await expect(line(page, 0)).toHaveText('Old form fields.');
 });

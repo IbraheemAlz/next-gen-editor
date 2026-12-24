@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot } from './helpers/editor';
+import { openFile } from './helpers/files';
 
 /* Issue #339 — `OPEN_DOCUMENT` with `plain_text` / `html` used to answer
  * `Event::Error` although the engine already had the plain-text model and
@@ -18,7 +19,7 @@ async function openThroughFileMenu(
     /* Honest UX: every Open format is engine-real — no pending badge. */
     await expect(menu).not.toContainText('Engine pending');
     await expect(menu).toContainText('.txt');
-    await page.locator('.nge-fm input[type="file"]').setInputFiles(file);
+    await openFile(page, file);
 }
 
 async function engineHtml(page: Page): Promise<string> {

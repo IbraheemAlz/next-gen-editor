@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { boot, burst, documentText, settle } from './helpers/editor';
 import { RED, dispatch, insertPng, waitForImages } from './helpers/images';
+import { openFile } from './helpers/files';
+import { block, caretRectAt, caretRectsAt, type Rect } from './helpers/tables';
 
 /* The width every line is broken in, end to end through the REAL shell:
  *
@@ -29,27 +31,16 @@ const INPUT = 'textarea[data-nge-hidden-input]';
 
 test.use({ viewport: { width: 1280, height: 1000 } });
 
-interface Caret {
-    x: number;
-    y: number;
-    h: number;
-}
+/** READ: the caret rectangles of byte `offsets` in top-level paragraph 0. */
+const caretsAt = (page: Page, offsets: number[]): Promise<Rect[]> =>
+    caretRectsAt(
+        page,
+        offsets.map((offset) => ({ steps: block(0), offset })),
+    );
 
-/** READ: the caret rectangle of byte `offset` in top-level paragraph
- *  `block` (default 0). */
-async function caretAt(page: Page, offset: number, block = 0): Promise<Caret> {
-    return page.evaluate(async ([off, idx]) => {
-        const p = { path: { steps: [{ kind: 'BLOCK', idx }] }, offset: off };
-        const sel = await (window as any).__dispatch({
-            type: 'SET_SELECTION',
-            range: { start: p, end: p },
-            caret: p,
-        });
-        if (sel.type !== 'SELECTION_CHANGED') throw new Error(sel.type);
-        const c = sel.caret as Caret;
-        return { x: c.x, y: c.y, h: c.h };
-    }, [offset, block] as const);
-}
+/** READ: the caret rectangle of byte `offset` in top-level paragraph `idx`. */
+const caretAt = (page: Page, offset: number, idx = 0): Promise<Rect> =>
+    caretRectAt(page, block(idx), offset);
 
 const bytes = (s: string): number => new TextEncoder().encode(s).length;
 
@@ -78,14 +69,7 @@ async function inkExtents(page: Page, text: string): Promise<Array<[number, numb
         const [lo, hi] = byLine.get(y) ?? [Infinity, -Infinity];
         byLine.set(y, [Math.min(lo, x), Math.max(hi, x)]);
     };
-    for (const off of starts) {
-        const c = await caretAt(page, off);
-        note(c.y, c.x);
-    }
-    for (const off of ends) {
-        const c = await caretAt(page, off);
-        note(c.y, c.x);
-    }
+    for (const c of await caretsAt(page, [...starts, ...ends])) note(c.y, c.x);
     return [...byLine.entries()].sort((a, b) => a[0] - b[0]).map(([, e]) => e);
 }
 
@@ -212,7 +196,7 @@ test('#761: a word longer than a line hyphenates at its own points on every line
 }) => {
     await boot(page);
     /* The real File -> Open flow. */
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name: 'hyphenation_on.docx',
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         buffer: readFileSync(HYPHENATION_ON),
@@ -246,13 +230,8 @@ test('#761: a word longer than a line hyphenates at its own points on every line
 
     /* READ: where each line of the word starts (the caret of an offset
        that starts a line sits on that line). */
-    const starts: number[] = [];
-    let prev = (await caretAt(page, 0)).y;
-    for (let off = 1; off < word.length; off++) {
-        const y = (await caretAt(page, off)).y;
-        if (y > prev) starts.push(off);
-        prev = y;
-    }
+    const lines = (await caretsAt(page, [...word].map((_, off) => off))).map((c) => c.y);
+    const starts = lines.flatMap((y, off) => (off > 0 && y > lines[off - 1]! ? [off] : []));
     /* en-US gives the WHOLE word the points dis-pro-por-tion-ately (3, 6,
        9, 13). Lines: `dis-` `pro-` (two hyphenated lines: the limit), then
        a bare cut `porti`, then `on-` — the whole word's point 13. Before

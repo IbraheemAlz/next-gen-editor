@@ -381,6 +381,7 @@ test('a link in a header is written into the header part (#846, #285)', async ({
 test('a protected document opens no link dialog and says why (#846)', async ({ page }) => {
     await open(page, p('Locked'), 'Locked', protectionSettingsXml('readOnly'));
     await select(page, 0, 0, 3);
+    await settle(page);
     await expect(page.getByRole('button', { name: 'Link', exact: true })).toBeDisabled();
     await page.keyboard.press('Control+k');
     await expect(page.locator('.nge-toast__message')).toBeVisible();

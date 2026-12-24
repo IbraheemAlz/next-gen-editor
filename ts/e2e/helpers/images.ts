@@ -79,12 +79,15 @@ export interface PngOptions {
 
 /** Feed a PNG filled with `color` through the toolbar's real file input: a
  *  `File` built from a canvas `toBlob`, put on the input with a
- *  `DataTransfer`, then the `change` event `InsertImageButton` listens for. */
+ *  `DataTransfer`, then the `change` event `InsertImageButton` listens for.
+ *  The button sends the caret the shell last heard of (#964), so the engine
+ *  answers what came before first; nobody picks a file faster than that. */
 export async function insertPng(
     page: Page,
     color: string,
     options: PngOptions = {},
 ): Promise<void> {
+    await settle(page);
     await page.evaluate(
         async ({ fill, width, height, ppm }) => {
             const canvas = document.createElement('canvas');
@@ -187,8 +190,10 @@ export async function clientPoint(
     return { x: box.x + x / dpr, y: box.y + y / dpr };
 }
 
-/** A real click on the centre of a picture's rect. */
+/** A real click on the centre of a picture's rect. The shell finds the picture
+ *  in its own list, asked for after each paint: that answer has to be in. */
 export async function clickRect(page: Page, r: Img['rect']): Promise<void> {
+    await settle(page);
     const p = await clientPoint(page, r.x + r.w / 2, r.y + r.h / 2);
     await page.mouse.click(p.x, p.y);
 }

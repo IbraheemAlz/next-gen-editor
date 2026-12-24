@@ -146,18 +146,18 @@ test('Ctrl+F finds while typing, and Enter walks the matches', async ({ page }) 
 
 test('the box starts with the selected words', async ({ page }) => {
     await boot(page);
-    await open(page, 'one two\nTwo one');
+    await open(page, 'one two\nTwo one two');
     await page.keyboard.press('Control+Shift+ArrowRight');
     await page.keyboard.press('Control+f');
     await expect(box(page)).toHaveValue(/^one ?$/);
-    await expect(count(page)).toHaveText(/Result 1 of/);
+    await expect(count(page)).toHaveText('Result 1 of 2');
     /* Typing replaces them. */
     await page.keyboard.type('two');
     await expect(box(page)).toHaveValue('two');
-    await expect(count(page)).toHaveText('Result 1 of 2');
+    await expect(count(page)).toHaveText('Result 1 of 3');
     /* Ctrl+H in the box goes on with its text, not with the match "Two". */
     await page.keyboard.press('Enter');
-    await expect(count(page)).toHaveText('Result 2 of 2');
+    await expect(count(page)).toHaveText('Result 2 of 3');
     await page.keyboard.press('Control+h');
     await expect(page.getByRole('tab', { name: 'Replace' })).toHaveAttribute(
         'aria-selected',
@@ -180,14 +180,15 @@ test('the filter narrows the search and says so', async ({ page }) => {
     await option('Match case').click();
     await expect(count(page)).toHaveText('Result 1 of 1');
     await expect(option('Match case')).toHaveAttribute('aria-checked', 'true');
-    await expect(page.locator('.nge-navigation__options')).toHaveText(
-        '(Match case, Whole words only)',
-    );
+    const said = page.locator('.nge-navigation__options');
+    await expect(said).toHaveText('(Match case, Whole words only)');
     /* Ctrl+F goes back to the box, its text and options kept. */
     await page.keyboard.press('Control+f');
+    await settle(page);
     await expect(option('Match case')).toHaveCount(0);
     await expect(box(page)).toBeFocused();
     await expect(box(page)).toHaveValue('zcat');
+    await expect(said).toHaveText('(Match case, Whole words only)');
     await expect(count(page)).toHaveText('Result 1 of 1');
     /* The first Escape closes the menu, the next one the pane. */
     await page.getByRole('button', { name: 'Search options' }).click();

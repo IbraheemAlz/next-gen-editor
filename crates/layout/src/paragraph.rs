@@ -11,7 +11,7 @@
 //! opportunities. Acceptable for the PoC; Phase 3 will cache widths.
 
 use crate::boxes::{
-    LineBox, LineSegment, MarkerBox, ParagraphBox, Point, PositionedGlyph, Size, SpanFace,
+    LineBox, LineSegment, MarkerBox, ParagraphBox, Point, PositionedGlyph, ReadsAs, Size, SpanFace,
     StyleSpan, TextAttrs, VisualRun,
 };
 use crate::break_rules::{BreakRules, is_justify_space};
@@ -612,7 +612,7 @@ fn layout_paragraph_in(
             baseline,
             height,
             width: 0.0,
-            runs: Vec::new(),
+            runs: Default::default(),
             alignment: cfg.alignment,
             /* Empty paragraph → caret at offset 0 (issue #460: an empty
             fragment's caret sits at the fragment's start). */
@@ -779,11 +779,7 @@ pub fn layout_paragraph_wrapped_with_cap(
     let box_x0 = leading_off;
     let box_x1 = leading_off + content_width;
     let widths = LineWidths::of(&cfg, content_width);
-    let band_h = if cfg.line_height > 0.5 {
-        cfg.line_height
-    } else {
-        12.0
-    };
+    let band_h = crate::wrap::nominal_band(cfg.line_height);
     let min_seg = MIN_SEGMENT_LINE_HEIGHTS * band_h;
     let filler = LineFiller::new(&cfg);
     let soft = soft_break_segments(cfg.text);
@@ -2368,7 +2364,7 @@ pub(crate) fn build_line(
                         fx: span.fx.only_raised(),
                     },
                     metrics_font: metrics_font.clone(),
-                    reads_as: Some(reads_as),
+                    reads_as: Some(ReadsAs::Symbol(reads_as)),
                     math: None,
                 });
                 continue;
@@ -2638,7 +2634,7 @@ pub(crate) fn build_line(
         origin: Point::default(),
         baseline: 0.0,
         height: 0.0,
-        runs,
+        runs: runs.into(),
         alignment: cfg.alignment,
         /* The line's source offset — load-bearing when the range is empty
         (a soft-break placeholder line) and `runs` carries no byte info. */
@@ -2814,7 +2810,7 @@ fn shape_symbol(
             fx: span.fx.only_raised(),
         },
         metrics_font: None,
-        reads_as: Some(reads_as),
+        reads_as: Some(ReadsAs::Symbol(reads_as)),
         math: None,
     }
 }
@@ -3701,7 +3697,7 @@ mod tests {
             baseline: 0.0,
             height: 0.0,
             width: 0.0,
-            runs,
+            runs: runs.into(),
             alignment: Alignment::Start,
             source_start: 0,
             segments: Vec::new(),

@@ -40,7 +40,7 @@ use crate::boxes::{
 };
 use crate::watchdog::{BlockFingerprint, DegradeReason, DegradeStage, LayoutDegradation, Watchdog};
 use engine::WrapKind;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 /// One horizontal exclusion interval over a y-band, in
@@ -117,6 +117,31 @@ pub fn segments_for_band(
         out.push(LineSegment { x0: cursor, x1 });
     }
     out
+}
+
+/// The height a wrapped line is first tried with, from the paragraph's
+/// nominal line height.
+pub(crate) fn nominal_band(line_height: f32) -> f32 {
+    if line_height > 0.5 { line_height } else { 12.0 }
+}
+
+/// Issue #870 — whether one of `cuts` meets a line of a paragraph that is
+/// `whole` when it is laid out without them. When none does, it is laid out
+/// with them like that too, and nobody has to do it again. `line_height` is
+/// the paragraph's nominal one, `outside` how far its text may stand out of
+/// its column on either side.
+pub fn cuts_meet(
+    cuts: &[WrapCutout],
+    whole: &ParagraphBox,
+    line_height: f32,
+    outside: f32,
+) -> bool {
+    let band = nominal_band(line_height);
+    let last = whole.lines.last();
+    let bottom = last.map_or(0.0, |l| l.origin.y + l.height.max(band));
+    let (left, right) = (-outside, whole.size.width + outside);
+    cuts.iter()
+        .any(|c| c.intersects_band(0.0, bottom) && c.x1 > left && c.x0 < right)
 }
 
 /// Where the band situation next changes below `y0`: the lowest bottom
@@ -417,12 +442,24 @@ pub fn derive_plan(
     frozen: &BTreeSet<FloatKey>,
     notes: &mut Vec<LayoutDegradation>,
 ) -> WrapPlan {
+    /* Issue #922 — most pages have no such float, most documents none. */
+    let beside: HashSet<u32> = pages
+        .iter()
+        .filter(|page| page.floats.iter().any(|f| f.wrap.cuts_text() && !f.hidden))
+        .flat_map(|page| &page.blocks)
+        .filter_map(LayoutBlock::as_paragraph)
+        .map(|p| p.source_paragraph_id)
+        .collect();
+    if beside.is_empty() {
+        return WrapPlan::new();
+    }
     /* Pass 1 — fragment inventory per paragraph id, in page order. */
     let mut fragments: HashMap<u32, Vec<(usize, usize)>> = HashMap::new();
     for (pi, page) in pages.iter().enumerate() {
         for (bi, block) in page.blocks.iter().enumerate() {
             if let LayoutBlock::Paragraph(p) = block
                 && p.source_paragraph_id != ParagraphBox::NO_SOURCE_ID
+                && beside.contains(&p.source_paragraph_id)
             {
                 fragments
                     .entry(p.source_paragraph_id)
@@ -939,7 +976,7 @@ mod tests {
                     baseline: 12.0,
                     height: 16.0,
                     width: 400.0,
-                    runs: Vec::new(),
+                    runs: Default::default(),
                     alignment: Alignment::Start,
                     source_start: 0,
                     segments: Vec::new(),

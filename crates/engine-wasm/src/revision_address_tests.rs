@@ -1,7 +1,7 @@
 //! Issues #305 / #304 — `Command::AcceptRevision` / `RejectRevision` end
 //! to end through `Engine::apply`: the single revision resolves through
 //! the accept-all resolver (one undo step, selection clamped like
-//! accept-all's), an address that names no revision pushes nothing, and
+//! accept-all's), an address that names no revision is refused, and
 //! the `revisions_snapshot` rows carry a stable `revision_id` that
 //! addresses every listed revision — the outer of two wrappers over one
 //! range included — with a tracked move resolving as a pair.
@@ -38,6 +38,15 @@ fn apply(e: &mut Engine, cmd: Command) -> Event {
     let evt = block_on(e.apply(cmd));
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
     evt
+}
+
+/// The command is refused because it names nothing (issue #960).
+fn apply_to_nothing(e: &mut Engine, cmd: Command) {
+    let evt = block_on(e.apply(cmd));
+    let Event::Error { kind, .. } = &evt else {
+        panic!("not refused: {evt:?}");
+    };
+    assert_eq!(*kind, Some(bridge::ErrorKind::NoSuchTarget), "{evt:?}");
 }
 
 fn accept(block: u32, start: u32, end: u32, revision_id: Option<u32>) -> Command {
@@ -144,7 +153,7 @@ fn single_accepts_are_one_undo_step_each_and_clamp_the_selection() {
 }
 
 #[test]
-fn an_address_naming_no_revision_pushes_no_undo_step() {
+fn an_address_naming_no_revision_is_refused_and_changes_nothing() {
     let mut e = engine_with_deleted_paragraph();
     let depth = e.undo.depth();
     let stale = revision_rows(e.undo.current())
@@ -161,7 +170,7 @@ fn an_address_naming_no_revision_pushes_no_undo_step() {
         (0, 0, 4) still names a revision. */
         accept(0, 0, 4, Some(stale)),
     ] {
-        apply(&mut e, cmd);
+        apply_to_nothing(&mut e, cmd);
     }
     assert_eq!(e.undo.depth(), depth);
     assert_eq!(texts(&e), vec!["gone", "kept"]);
@@ -240,8 +249,8 @@ fn the_outer_wrapper_is_addressable_and_the_move_resolves_as_a_pair() {
     /* The surviving rows kept their ids. */
     assert_eq!(left[0].revision_id, rows[0].revision_id);
     assert_eq!(left[1].revision_id, rows[1].revision_id);
-    /* The same id again (a double click) names nothing now. */
-    apply(
+    /* The same id again names nothing now. */
+    apply_to_nothing(
         &mut e,
         accept(outer.block, outer.start, outer.end, Some(outer.revision_id)),
     );

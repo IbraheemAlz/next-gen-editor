@@ -20,13 +20,15 @@
 //! | `U+0009` TAB, `U+000A` LF, `U+000D` CR | kept                 | → space       |
 //! | `U+000B` VERTICAL TAB              | → `U+2028` (line break)  | → space       |
 //! | `U+000C` FORM FEED                 | kept (the model's page break) | → space  |
+//! | `U+000E` SHIFT OUT                 | kept (the model's column break) | → space |
 //! | other C0 (`U+0000..=U+001F`)       | dropped                  | dropped       |
 //! | `U+FFFC` OBJECT REPLACEMENT        | dropped                  | dropped       |
 //! | `U+FFFE`, `U+FFFF`                 | refused / lossy: `U+FFFD` | same         |
 //!
-//! The model spells a manual line break as `U+2028` and a manual page break
-//! as `U+000C` (`run_content`, the writer's `<w:br/>` / `<w:br
-//! w:type="page"/>`), so mapping Word's paste behaviour (a vertical tab is
+//! The model spells a manual line break as `U+2028`, a manual page break as
+//! `U+000C` and a manual column break as `U+000E` (`run_content`, the
+//! writer's `<w:br/>` / `<w:br w:type="page"/>` / `<w:br
+//! w:type="column"/>`), so mapping Word's paste behaviour (a vertical tab is
 //! a soft return, a form feed a page break) is a character-for-character
 //! translation. `U+007F` and the C1 range are legal XML characters and are
 //! kept.
@@ -61,6 +63,22 @@ pub const PAGE_BREAK: char = '\u{000C}';
 /// The model's spelling of a manual column break (issue #871:
 /// `<w:br w:type="column"/>`; Word's own character for it).
 pub const COLUMN_BREAK: char = '\u{000E}';
+
+/// Whether `c` ends a line: the breaks the model writes, and every newline
+/// Unicode knows (UAX #29, WB3a / WB3b).
+pub fn is_break(c: char) -> bool {
+    matches!(
+        c,
+        '\n' | '\u{B}' | PAGE_BREAK | '\r' | COLUMN_BREAK | '\u{85}' | LINE_BREAK | '\u{2029}'
+    )
+}
+
+/// Whether `c` stands between words: white space, and the column break, a
+/// control character to Unicode (the page break is white space there).
+pub fn is_space_or_break(c: char) -> bool {
+    c.is_whitespace() || c == COLUMN_BREAK
+}
+
 /// What a character XML cannot carry becomes when it is repaired.
 pub const REPLACEMENT: char = '\u{FFFD}';
 /// The model's inline-object sentinel (issue #580): never accepted from a

@@ -525,10 +525,10 @@ fn enter_in_an_empty_list_item_leaves_the_list_instead_of_splitting() {
     apply(
         &mut e,
         Command::ToggleList {
-            range: BridgeLogicalRange {
+            range: Some(BridgeLogicalRange {
                 start: top(0, 4),
                 end: top(0, 4),
-            },
+            }),
             kind: bridge::ListKind::Bullet,
         },
     );
@@ -555,7 +555,7 @@ fn enter_in_an_empty_list_item_leaves_the_list_instead_of_splitting() {
     apply(
         &mut e,
         Command::ToggleList {
-            range: range.clone(),
+            range: Some(range.clone()),
             kind: bridge::ListKind::Number,
         },
     );
@@ -567,7 +567,7 @@ fn enter_in_an_empty_list_item_leaves_the_list_instead_of_splitting() {
     let evt = apply(
         &mut e,
         Command::ChangeListLevel {
-            range: range1,
+            range: Some(range1),
             delta: 1,
         },
     );

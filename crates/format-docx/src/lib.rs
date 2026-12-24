@@ -42,7 +42,6 @@ mod reader_hardening_tests;
 mod reader_well_formed_tests;
 mod restored_settings;
 pub mod schema;
-mod section_source;
 pub mod style_resolver;
 #[cfg(test)]
 mod symbol_marker_tests;

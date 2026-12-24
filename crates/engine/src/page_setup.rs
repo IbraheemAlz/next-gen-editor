@@ -1,65 +1,160 @@
-//! Word's Page Setup as ONE change of the document (issues #874 / #610): the
-//! orientation, direction and margins of the section the caret is in and the
-//! document's mirrored margins, changed together or not at all. The commands
-//! that change one of them (`SetPageMargins`, `SetPageOrientation`,
-//! `SetSectionDirection`) are a visit that changed one thing, so the rules
-//! below hold for them too.
+//! Word's Page Setup as ONE change of the document (issues #874 / #610 /
+//! #998): the paper, orientation, direction and margins of the sections it is
+//! for ([`SectionScope`]) and the document's mirrored margins, changed
+//! together or not at all. The commands that change one of them
+//! (`SetPageMargins`, `SetPageOrientation`, `SetSectionDirection`) are a
+//! visit that changed one thing, so the rules below hold for them too.
 
 use crate::{
-    Block, BlockPath, DocumentSettings, DocumentTree, GutterSide, LogicalPos, MIN_TEXT_AREA_PT,
-    PageGeometry, Section, SectionProps, TextAreaAxis, margins_leave_text_area,
+    Block, BlockPath, DocumentSettings, DocumentTree, GutterSide, MIN_TEXT_AREA_PT, PageGeometry,
+    Section, SectionProps, SectionScope, TextAreaAxis, margins_leave_text_area,
     mutate_paragraph_in_top,
 };
 
-/// The margins of a section's page, in points. In a document with mirrored
-/// margins `left` is the INSIDE margin and `right` the OUTSIDE one, as in
-/// the file (`<w:pgMar w:left w:right>`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// New margins for a section's page, in points; a side left out keeps the
+/// one it has. In a document with mirrored margins `left` is the INSIDE
+/// margin and `right` the OUTSIDE one, as in the file
+/// (`<w:pgMar w:left w:right>`).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct PageMargins {
-    pub top: f32,
-    pub right: f32,
-    pub bottom: f32,
-    pub left: f32,
+    pub top: Option<f32>,
+    pub right: Option<f32>,
+    pub bottom: Option<f32>,
+    pub left: Option<f32>,
 }
 
-/// What a visit to Page Setup changes; `None` leaves that part as it is.
+impl PageMargins {
+    pub const fn all(top: f32, right: f32, bottom: f32, left: f32) -> Self {
+        Self {
+            top: Some(top),
+            right: Some(right),
+            bottom: Some(bottom),
+            left: Some(left),
+        }
+    }
+}
+
+/// The two sides of a sheet of paper, in points, whichever is the longer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PaperSize {
+    pub width: f32,
+    pub height: f32,
+}
+
+/// What a visit to Page Setup changes; what is left out stays as it is.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct PageSetupChange {
-    /// The section's page lies on its long side. Its margins keep their
-    /// edges: `<w:pgMar>` names edges, not sides of the paper.
+    /// The paper. A page keeps the way it lies, and its margins.
+    pub paper: Option<PaperSize>,
+    /// The section's page lies on its long side. Issue #974 — its margins
+    /// turn with it, as in Word (measured in Word for the web): to landscape
+    /// the left one comes out on top and the top one on the right, and the
+    /// way back is the exact inverse. The header, the footer and the gutter
+    /// stay. A square page lies neither way.
     pub landscape: Option<bool>,
     /// `<w:sectPr><w:bidi/>`: the section's columns run right to left.
     pub rtl: Option<bool>,
-    pub margins: Option<PageMargins>,
+    /// The margins of the page as it lies in the end.
+    pub margins: PageMargins,
     /// `<w:mirrorMargins/>`: of the DOCUMENT, not of the section.
     pub mirror_margins: Option<bool>,
 }
 
+/// Two lengths of a page setup (pt) a user cannot tell apart: a page size or
+/// a margin that came back from the shell rounded.
+pub fn same_page_length(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.05
+}
+
+/// Issue #872 — a top or bottom margin of `to` points where the page had
+/// `from`: exact (below zero) stays exact.
+fn exact_as(from: f32, to: f32) -> f32 {
+    if from < 0.0 && to > 0.0 { -to } else { to }
+}
+
 impl PageSetupChange {
     fn page(&self, g: &mut PageGeometry) {
+        if let Some(PaperSize { width, height }) = self.paper {
+            let (short, long) = (width.min(height), width.max(height));
+            let (w, h) = if g.width > g.height {
+                (long, short)
+            } else {
+                (short, long)
+            };
+            if !(same_page_length(g.width, w) && same_page_length(g.height, h)) {
+                (g.width, g.height) = (w, h);
+            }
+        }
         if let Some(landscape) = self.landscape
             && landscape != (g.width > g.height)
+            && g.width != g.height
         {
-            std::mem::swap(&mut g.width, &mut g.height);
+            turn(g, landscape);
         }
-        if let Some(m) = self.margins {
-            /* Issue #872 — page setup shows an exact margin (below zero) as
-            the distance it is and sends all four back: the same distance
-            leaves it exact, another one is an ordinary margin. */
-            let edge = |from: f32, to: f32| {
-                let to = to.max(0.0);
-                if from < 0.0 && (from + to).abs() < 0.05 {
-                    from
-                } else {
-                    to
-                }
-            };
-            g.margin_top = edge(g.margin_top, m.top);
-            g.margin_right = m.right.max(0.0);
-            g.margin_bottom = edge(g.margin_bottom, m.bottom);
-            g.margin_left = m.left.max(0.0);
+        /* Issue #872 — page setup shows an exact margin as the distance it
+        is: the same distance leaves it exact, another one is an ordinary
+        margin. */
+        let vertical = |margin: &mut f32, to: Option<f32>| match to.map(|pt| pt.max(0.0)) {
+            Some(to) if !(*margin < 0.0 && same_page_length(-*margin, to)) => *margin = to,
+            _ => {}
+        };
+        let PageMargins {
+            top,
+            right,
+            bottom,
+            left,
+        } = self.margins;
+        vertical(&mut g.margin_top, top);
+        vertical(&mut g.margin_bottom, bottom);
+        if let Some(right) = right {
+            g.margin_right = right.max(0.0);
+        }
+        if let Some(left) = left {
+            g.margin_left = left.max(0.0);
         }
     }
+
+    /// It can move the text area of a page.
+    fn is_about_the_page(&self) -> bool {
+        let Self {
+            paper,
+            landscape,
+            rtl: _,
+            margins,
+            mirror_margins,
+        } = self;
+        paper.is_some()
+            || landscape.is_some()
+            || mirror_margins.is_some()
+            || *margins != PageMargins::default()
+    }
+}
+
+/// The page a quarter turned, its margins with it
+/// ([`PageSetupChange::landscape`]). "Exactly" stays with the top and the
+/// bottom edge: it is about the header and the footer there.
+fn turn(g: &mut PageGeometry, landscape: bool) {
+    (g.width, g.height) = (g.height, g.width);
+    let was = g.with_margin_distances();
+    let (top, right, bottom, left) = if landscape {
+        (
+            was.margin_left,
+            was.margin_top,
+            was.margin_right,
+            was.margin_bottom,
+        )
+    } else {
+        (
+            was.margin_right,
+            was.margin_bottom,
+            was.margin_left,
+            was.margin_top,
+        )
+    };
+    g.margin_top = exact_as(g.margin_top, top);
+    g.margin_right = right;
+    g.margin_bottom = exact_as(g.margin_bottom, bottom);
+    g.margin_left = left;
 }
 
 /// Margins that leave no room for text on the page they would be on.
@@ -122,24 +217,27 @@ impl DocumentSettings {
 }
 
 impl DocumentTree {
-    /// Issues #874 / #610 — make every part of `change`, in the section
-    /// covering `pos` and (mirrored margins) the document. `Ok(None)` when
+    /// Issues #874 / #610 / #998 — make every part of `change`, in the
+    /// sections of `at` and (mirrored margins) the document. `Ok(None)` when
     /// they all say what is there already: no undo step. Refused as a whole
-    /// when it touches the page and the page that comes out of it — turned,
-    /// with its new margins and the gutter where it will lie — has no room
-    /// for text.
+    /// when a page that comes out of it — turned, with its new margins and
+    /// the gutter where it will lie — has no room for text.
     pub fn try_set_page_setup_at(
         &self,
-        pos: &LogicalPos,
+        at: impl Into<SectionScope>,
         change: &PageSetupChange,
     ) -> Result<Option<Self>, NoTextArea> {
-        let Some(next) = self.with_page_setup_at(pos, change) else {
+        let Some(next) = self.with_page_setup_at(&at.into(), change) else {
             return Ok(None);
         };
-        if change.landscape.is_some() || change.margins.is_some() || change.mirror_margins.is_some()
-        {
-            next.settings
-                .leaves_text_area(next.section_geometry_at(pos))?;
+        if change.is_about_the_page() {
+            let page =
+                |doc: &Self, s: &SectionProps| doc.settings.section_on(s.geometry).page_geometry();
+            for (was, now) in self.section_props().zip(next.section_props()) {
+                if page(self, was) != page(&next, now) {
+                    next.settings.leaves_text_area(now.geometry)?;
+                }
+            }
         }
         Ok(Some(next))
     }
@@ -147,21 +245,21 @@ impl DocumentTree {
     /// [`Self::try_set_page_setup_at`] without the question whether text
     /// still fits.
     ///
-    /// Issue #705 — when the text area's width moves, the section's explicit
+    /// Issue #705 — when the text area's width moves, a section's explicit
     /// column widths are stored rescaled to it ([`crate::ColumnSpec::fit_to`]),
     /// once for the whole change: the columns keep their proportions on
     /// screen (THE resolution has always fitted them) and the saved
     /// `<w:col w:w>` list keeps adding up to the text width.
     pub(crate) fn with_page_setup_at(
         &self,
-        pos: &LogicalPos,
+        at: &SectionScope,
         change: &PageSetupChange,
     ) -> Option<Self> {
         let mirrored = change
             .mirror_margins
             .and_then(|on| self.try_with_mirror_margins(on));
         let doc = mirrored.as_ref().unwrap_or(self);
-        let section = doc.try_update_section_props_at(pos, |props| {
+        let sections = doc.try_update_sections_in(at, |props| {
             let before = doc.text_width_of(props.geometry);
             change.page(&mut props.geometry);
             if let Some(rtl) = change.rtl {
@@ -172,7 +270,7 @@ impl DocumentTree {
                 props.columns.fit_to(after);
             }
         });
-        section.or(mirrored)
+        sections.or(mirrored)
     }
 
     /// Issue #610 — `<w:mirrorMargins/>`, Word's Page Setup > "Multiple

@@ -51,7 +51,7 @@ describe('marginsFit', () => {
     it('measures the page as it will lie', () => {
         const strip = { ...letter, width_pt: 288, height_pt: 792 };
         expect(marginsFit(strip, preset('Wide'))).toBe(false);
-        expect(marginsFit(strip, preset('Wide'), true)).toBe(true);
+        expect(marginsFit(strip, preset('Wide'), { width: 792, height: 288 })).toBe(true);
     });
 
     it('keeps the binding gutter\'s share', () => {

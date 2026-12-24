@@ -951,7 +951,8 @@ fn a_field_character_outside_every_paragraph_hides_nothing() {
 /// Issue #358 — a 40-deep balanced chain (one `separate` for the
 /// innermost field, so every outer field is still in its instruction when
 /// the result appears) and one past the reader's nesting cap both read,
-/// hide the nested result and save byte-identical.
+/// hide the nested result and save byte-identical. The outermost one is a
+/// page number without a result (issue #1051).
 #[test]
 fn deep_field_chains_read_and_round_trip() {
     for depth in [40usize, 41] {
@@ -966,7 +967,7 @@ fn deep_field_chains_read_and_round_trip() {
             runs.push_str(&fld("end"));
         }
         let a = assert_zero_edit_identity(&document(&format!("<w:p>{runs}</w:p>"), SECT));
-        assert_eq!(a.document.to_plain_text(), "a", "depth {depth}");
+        assert_eq!(a.document.to_plain_text(), "a1", "depth {depth}");
     }
 }
 

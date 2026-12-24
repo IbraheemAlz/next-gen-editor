@@ -235,6 +235,7 @@ fn a_word_that_leaves_its_shaded_cell_is_composited() {
         border_above: 0.0,
         border_below: 0.0,
         closed: false,
+        changed: false,
     };
     let table = TableBox {
         origin,

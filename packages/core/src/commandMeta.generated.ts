@@ -27,7 +27,8 @@ export type ProtectionClass =
     | 'text'
     | 'formatting'
     | 'review_toggle'
-    | 'other';
+    | 'other'
+    | 'resolve';
 
 /** One command's dispatch metadata (`bridge::CommandMeta`). */
 export interface CommandMeta {
@@ -167,10 +168,10 @@ export const COMMAND_META: { readonly [K in CommandType]: CommandMeta } = {
     SET_PARAGRAPH_SPACING: { variant: 'SetParagraphSpacing', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reads_clock: false },
     SET_PARAGRAPH_SHADING: { variant: 'SetParagraphShading', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reads_clock: false },
     TOGGLE_TRACK_CHANGES: { variant: 'ToggleTrackChanges', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'review_toggle', reads_clock: false },
-    ACCEPT_REVISION: { variant: 'AcceptRevision', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reads_clock: false },
-    REJECT_REVISION: { variant: 'RejectRevision', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reads_clock: false },
-    ACCEPT_ALL_REVISIONS: { variant: 'AcceptAllRevisions', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reads_clock: false },
-    REJECT_ALL_REVISIONS: { variant: 'RejectAllRevisions', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reads_clock: false },
+    ACCEPT_REVISION: { variant: 'AcceptRevision', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'resolve', reads_clock: false },
+    REJECT_REVISION: { variant: 'RejectRevision', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'resolve', reads_clock: false },
+    ACCEPT_ALL_REVISIONS: { variant: 'AcceptAllRevisions', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'resolve', reads_clock: false },
+    REJECT_ALL_REVISIONS: { variant: 'RejectAllRevisions', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'resolve', reads_clock: false },
     INSERT_COMMENT: { variant: 'InsertComment', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'body_only', status: { kind: 'implemented' }, protection: 'comment', reads_clock: false },
     DELETE_COMMENT: { variant: 'DeleteComment', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'body_only', status: { kind: 'implemented' }, protection: 'comment', reads_clock: false },
     SET_TAB_STOPS: { variant: 'SetTabStops', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reads_clock: false },
@@ -220,6 +221,13 @@ export const COMMAND_META: { readonly [K in CommandType]: CommandMeta } = {
     SET_PAGE_COLOR: { variant: 'SetPageColor', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reads_clock: false },
     SET_WATERMARK: { variant: 'SetWatermark', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reads_clock: false },
     INSERT_HORIZONTAL_LINE: { variant: 'InsertHorizontalLine', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reads_clock: false },
+    INSERT_PAGE_NUMBERS: { variant: 'InsertPageNumbers', mutates_doc: true, moves_selection: false, logged: true, journal: 'resolved', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reads_clock: false },
+    REMOVE_PAGE_NUMBERS: { variant: 'RemovePageNumbers', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reads_clock: false },
+    SET_PAGE_NUMBERING: { variant: 'SetPageNumbering', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reads_clock: false },
+    INSERT_COLUMN_BREAK: { variant: 'InsertColumnBreak', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'body_only', status: { kind: 'implemented' }, protection: 'other', reads_clock: false },
+    SET_MARKUP_VIEW: { variant: 'SetMarkupView', mutates_doc: false, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reads_clock: false },
+    GO_TO_CHANGE: { variant: 'GoToChange', mutates_doc: false, moves_selection: true, logged: true, journal: 'resolved', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reads_clock: false },
+    RESOLVE_SELECTED_CHANGES: { variant: 'ResolveSelectedChanges', mutates_doc: true, moves_selection: true, logged: true, journal: 'resolved', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'resolve', reads_clock: false },
 };
 
 /** Issue #345 — the protection classes each enforced mode admits
@@ -241,6 +249,10 @@ export const PROTECTION_ADMITS_IN_STORY: { readonly [mode: string]: readonly Pro
     trackedChanges: ['exempt', 'text', 'formatting', 'review_toggle'],
     forms: ['exempt'],
 };
+
+/** Issue #47 — the classes the Original view admits
+ *  (`bridge::ProtectionClass::admitted_in_original_view`). */
+export const ORIGINAL_VIEW_ADMITS: readonly ProtectionClass[] = ['exempt', 'comment', 'review_toggle', 'resolve'];
 
 /** A conservative stand-in for a type the table does not know (a
  *  newer/older wire message): logged, counted as a write. */

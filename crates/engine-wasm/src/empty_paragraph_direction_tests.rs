@@ -287,10 +287,10 @@ fn leaving_a_cell_follows_the_table_direction_not_the_paragraphs() {
     let mut e = hello_and_table();
     place(&mut e, pos(cell(1, 0, 1), 0));
     let evt = e.apply_sync(Command::SetParagraphDirection {
-        range: BridgeLogicalRange {
+        range: Some(BridgeLogicalRange {
             start: pos(cell(1, 0, 1), 0),
             end: pos(cell(1, 0, 1), 0),
-        },
+        }),
         direction: Direction::Rtl,
     });
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");

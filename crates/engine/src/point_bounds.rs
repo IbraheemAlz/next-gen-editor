@@ -60,6 +60,11 @@ pub fn margin_in_bound(pt: f32) -> bool {
     (0.0..=MAX_POINT_FIELD_PT).contains(&pt)
 }
 
+/// A side of a page the command path accepts: `7.2 ..= 1584` pt.
+pub fn page_side_in_bound(pt: f32) -> bool {
+    (MIN_PAGE_SIDE_PT..=MAX_POINT_FIELD_PT).contains(&pt)
+}
+
 /// An indent (start / end / first line, hanging as a negative first line)
 /// the command path accepts: `|pt| <= 1584`. An outdent past the margin is
 /// legal (negative `w:start`), so the lower bound is symmetric.

@@ -1,5 +1,6 @@
 /**
- * The File menu's shortcuts: Ctrl+S (save) and Ctrl+P (print, issue #849).
+ * The File menu's shortcuts: Ctrl+S (save), Ctrl+Shift+S and F12 (save as,
+ * issue #895: both are Word's) and Ctrl+P (print, issue #849).
  *
  * The browser has a command of its own on both keys (save / print the web
  * PAGE), and it follows the letter the keyboard layout gives the key: Ctrl+P
@@ -9,15 +10,18 @@
  */
 import { shortcutChord, shortcutCode, type ChordKeyEvent } from '@nge/core';
 
-export type FileShortcut = 'save' | 'print';
+export type FileShortcut = 'save' | 'save-as' | 'print';
 
 /** Which File shortcut this press is, if any. */
 export function fileShortcut(
     e: ChordKeyEvent & { readonly shiftKey: boolean },
 ): FileShortcut | undefined {
-    if (e.shiftKey || shortcutChord(e) !== 'ctrl') return undefined;
+    if (e.key === 'F12') {
+        return e.shiftKey || e.ctrlKey || e.metaKey || e.altKey ? undefined : 'save-as';
+    }
+    if (shortcutChord(e) !== 'ctrl') return undefined;
     const code = shortcutCode(e);
-    if (code === 'KeyS') return 'save';
-    if (code === 'KeyP') return 'print';
+    if (code === 'KeyS') return e.shiftKey ? 'save-as' : 'save';
+    if (code === 'KeyP' && !e.shiftKey) return 'print';
     return undefined;
 }

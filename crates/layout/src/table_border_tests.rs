@@ -73,6 +73,7 @@ fn grid(
             border_above: above,
             border_below: border_room(&edge(r + 1 == rows), 1.0),
             closed: false,
+            changed: false,
         });
         y += height;
     }

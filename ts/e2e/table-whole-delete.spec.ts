@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, settle } from './helpers/editor';
+import { pickTableSize } from './helpers/tables';
 
 /* Issue #757 (oracle row C9) — `Before`, a 3 x 3 table, `After`; the mouse
  * is dragged from the first cell to the last, so every cell is selected:
@@ -52,7 +53,7 @@ async function oracleDoc(page: Page): Promise<Point[][]> {
     await input.focus();
     await page.keyboard.press('Control+A');
     await page.keyboard.type('Before');
-    await page.getByRole('button', { name: 'Insert 3×3 table' }).click();
+    await pickTableSize(page);
     await expect(page.locator('.a11y-mirror td[role="gridcell"]')).toHaveCount(9);
     await input.focus();
     for (const label of ORIGINAL.flat()) {

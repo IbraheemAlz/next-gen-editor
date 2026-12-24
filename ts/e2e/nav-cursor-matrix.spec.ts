@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, scrollViewportTo, settle } from './helpers/editor';
+import { firePaste } from './helpers/clipboard';
+import { answered, boot, scrollViewportTo, settle } from './helpers/editor';
 
 /* Epic #555 — the NAVIGATION / STORY rows of the cursor-behaviour matrix,
  * one `test()` per row, each driving the REAL UI: keys go to the hidden
@@ -57,7 +58,7 @@ async function recordSelection(page: Page): Promise<void> {
 
 /** The engine's selection after every command already posted. */
 async function sel(page: Page): Promise<Sel> {
-    await settle(page);
+    await answered(page);
     return page.evaluate(() => (window as any).__navSel as Sel);
 }
 
@@ -360,6 +361,7 @@ test('row 17: Up / Down inside a header story go line by line and never leave it
     expect((await sel(page)).editing_story).toMatchObject({ area: 'Header' });
     /* The caret walked the band's own lines: its overlay stays in the
        header band the whole time. */
+    await settle(page);
     const band = (await box(page, '.story-band'))!;
     const caret = (await box(page, '.caret'))!;
     expect(caret.top).toBeGreaterThanOrEqual(band.top - 3);
@@ -595,6 +597,8 @@ test('row 21: PageDown / PageUp move by the viewport height and keep the sticky 
     const now = await view.evaluate((v) => v.clientHeight);
     await page.setViewportSize({ width, height: height + 400 - now });
     await expect.poll(() => view.evaluate((v) => v.clientHeight)).toBe(400);
+    /* The shell tells the engine the new height a frame later. */
+    await settle(page);
     await park(page, top(0), 9);
     const s0 = await sel(page);
     const dpr = await page.evaluate(() => window.devicePixelRatio || 1);
@@ -730,10 +734,8 @@ async function pasteText(page: Page, plain: string): Promise<void> {
             ],
             configurable: true,
         });
-        document
-            .querySelector('textarea[data-nge-hidden-input]')!
-            .dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true }));
     }, plain);
+    await firePaste(page);
 }
 
 test('row 35: paste leaves the caret after the pasted content; Undo / Redo restore the caret of their snapshot', async ({

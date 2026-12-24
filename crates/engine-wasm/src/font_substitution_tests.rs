@@ -183,7 +183,7 @@ fn a_latin_family_substitutes_its_metric_clone() {
         font_family_cs: EngineFontFamily::from_display_name("Arial"),
         ..Default::default()
     };
-    let e = tests::test_engine_with_doc(doc);
+    let mut e = tests::test_engine_with_doc(doc);
     assert_eq!(
         e.font_substitutions(),
         [sub(
@@ -348,7 +348,8 @@ fn a_word_document_takes_its_line_pitch_from_the_faces() {
         body_tag: b"<w:body>".to_vec(),
         tail: b"</w:body></w:document>".to_vec(),
         ..Default::default()
-    };
+    }
+    .into();
     let word = paragraph_heights(&tests::test_engine_with_doc(doc));
     let single = 16.0 * 2355.0 / 2048.0;
     let want = [single, 2.0 * single, 30.0, 20.0, single];
@@ -375,7 +376,8 @@ fn an_empty_word_paragraph_is_sized_by_its_mark() {
         body_tag: b"<w:body>".to_vec(),
         tail: b"</w:body></w:document>".to_vec(),
         ..Default::default()
-    };
+    }
+    .into();
     let h = paragraph_heights(&tests::test_engine_with_doc(doc));
     assert!((h[0] - 24.0 * 2355.0 / 2048.0).abs() < 1e-3, "{h:?}");
 }

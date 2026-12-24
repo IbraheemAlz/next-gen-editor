@@ -148,7 +148,7 @@ fn a_moved_table_of_contents_is_one() {
     ok(
         &mut e,
         Command::InsertToc {
-            at: bpos_top(0, 5),
+            at: Some(bpos_top(0, 5)),
             switches: Default::default(),
         },
     );

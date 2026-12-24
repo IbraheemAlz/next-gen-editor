@@ -58,7 +58,7 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 
-use im::Vector;
+use crate::Vector;
 use text_pipeline::normalize::{
     canonical_decomposition, combining_class, compatibility_decomposition,
 };

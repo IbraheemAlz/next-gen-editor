@@ -125,7 +125,7 @@ pub(super) fn run_mirror_margins_roundtrip() -> Result<()> {
         };
         let edited = archive
             .document
-            .try_set_page_setup_at(&LogicalPos::new(BlockPath::top(0), 0), &change)
+            .try_set_page_setup_at(LogicalPos::new(BlockPath::top(0), 0), &change)
             .map_err(|refused| anyhow!("{refused}"))?
             .context("the switch is a change")?;
         let saved = write_docx(&archive, &edited)?;

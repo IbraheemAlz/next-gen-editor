@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { clipboardText } from './helpers/clipboard';
 import { boot, documentText, settle } from './helpers/editor';
 
 /* Issue #561 — a selection whose ends sit in different containers (body
@@ -182,21 +183,7 @@ test('Ctrl+C copies a Tab-selected cell, and a body selection into the table cel
     context,
 }) => {
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);
-    const plain = (): Promise<string> =>
-        page.evaluate(async () => {
-            /* A read racing the shell's write throws "Clipboard data has
-               changed": poll again. */
-            try {
-                for (const item of await navigator.clipboard.read()) {
-                    if (item.types.includes('text/plain')) {
-                        return (await item.getType('text/plain')).text();
-                    }
-                }
-            } catch {
-                /* fall through */
-            }
-            return '';
-        });
+    const plain = (): Promise<string> => clipboardText(page);
     await page.evaluate(() => navigator.clipboard.writeText('before'));
 
     await clickInto(page, cell(0, 0), 1);

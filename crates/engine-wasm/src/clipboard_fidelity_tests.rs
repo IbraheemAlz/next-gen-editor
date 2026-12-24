@@ -129,28 +129,28 @@ fn source() -> Engine {
     ok(
         &mut e,
         Command::SetParagraphDirection {
-            range: whole(0, 1),
+            range: Some(whole(0, 1)),
             direction: Direction::Rtl,
         },
     );
     ok(
         &mut e,
         Command::SetParagraphAlign {
-            range: whole(0, 1),
+            range: Some(whole(0, 1)),
             align: BridgeAlignment::Center,
         },
     );
     ok(
         &mut e,
         Command::ToggleList {
-            range: range(pos(top(0), 0), pos(top(1), 1)),
+            range: Some(range(pos(top(0), 0), pos(top(1), 1))),
             kind: ListKind::Bullet,
         },
     );
     ok(
         &mut e,
         Command::ChangeListLevel {
-            range: whole(1, 1),
+            range: Some(whole(1, 1)),
             delta: 1,
         },
     );

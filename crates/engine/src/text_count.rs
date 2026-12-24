@@ -26,7 +26,8 @@ use std::collections::HashSet;
 
 use crate::{
     Block, BlockPath, DocumentTree, MAX_TABLE_NESTING, NoteKind, Paragraph, PathStep, RangeTarget,
-    Revision, RevisionKind, VMergeRole, text_input::OBJECT_SENTINEL,
+    Revision, RevisionKind, VMergeRole,
+    text_input::{OBJECT_SENTINEL, is_space_or_break},
 };
 
 /// The document's counts, from one walk.
@@ -197,7 +198,7 @@ impl WordCounter {
             return;
         }
         self.end_unspaced();
-        if c.is_whitespace() || c == OBJECT_SENTINEL {
+        if is_space_or_break(c) || c == OBJECT_SENTINEL {
             self.end_stretch();
         } else if is_invisible(c) {
             /* Neither starts a word nor ends one. */

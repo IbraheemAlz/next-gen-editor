@@ -18,7 +18,7 @@
 //! size below the baseline, the line thin and black, a ticked box holds a thin
 //! cross from corner to corner.
 
-use crate::boxes::{Point, VisualRun};
+use crate::boxes::{Point, ReadsAs, VisualRun};
 
 /// Side of the square, in the run's size.
 pub const BOX_SIDE_EM: f32 = 0.8;
@@ -106,7 +106,10 @@ impl VisualRun {
     /// The box this run is drawn as, with its pen at `pen_x` on `baseline`:
     /// a run that stands for a box character and has no glyph for it.
     pub fn check_box_at(&self, pen_x: f32, baseline: f32) -> Option<CheckBoxShape> {
-        let mark = check_mark(self.reads_as?)?;
+        let Some(ReadsAs::Symbol(symbol)) = self.reads_as else {
+            return None;
+        };
+        let mark = check_mark(symbol)?;
         let [glyph] = self.glyphs.as_slice() else {
             return None;
         };

@@ -429,11 +429,10 @@ mod tests {
     }
 
     #[test]
-    fn page_break_above_does_not_move_the_comment() {
-        /* `InsertPageBreak` flips `page_break_before` — no block moves. */
-        let doc =
-            commented_doc().set_page_break_before(LogicalPos::new(BlockPath::top(1), 0), true);
-        assert_eq!(top(&doc), (2, 0, 2, 6));
+    fn page_break_above_keeps_the_comment_on_its_paragraph() {
+        let doc = commented_doc().split_paragraph(LogicalPos::new(BlockPath::top(1), 0));
+        let doc = doc.insert_page_break_behind(&BlockPath::top(1), None);
+        assert_eq!(top(&doc), (4, 0, 4, 6));
         assert_eq!(commented_text(&doc), "target");
     }
 

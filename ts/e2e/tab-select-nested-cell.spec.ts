@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { clipboardText } from './helpers/clipboard';
 import { boot, settle } from './helpers/editor';
 import { documentXml, readZipEntry, storedDocx } from './helpers/docx';
 
@@ -212,24 +213,7 @@ test('Ctrl+C on a Tab-selected cell holding a nested table copies all of it (#56
     await page.keyboard.press('Control+c');
     /* Before the fix: `inner1`, the span's first paragraph alone. */
     await expect
-        .poll(
-            () =>
-                page.evaluate(async () => {
-                    /* A read racing the shell's write throws "Clipboard
-                       data has changed": poll again. */
-                    try {
-                        for (const item of await navigator.clipboard.read()) {
-                            if (item.types.includes('text/plain')) {
-                                return (await item.getType('text/plain')).text();
-                            }
-                        }
-                    } catch {
-                        /* fall through */
-                    }
-                    return '';
-                }),
-            { timeout: 10_000 },
-        )
+        .poll(() => clipboardText(page), { timeout: 10_000 })
         .toBe('inner1\tinner2\nafter');
 });
 

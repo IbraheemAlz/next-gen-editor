@@ -92,14 +92,14 @@ fn cap(kind: DropCapKind) -> BridgeDropCap {
 
 fn set(at: u32, drop_cap: BridgeDropCap) -> Command {
     Command::SetDropCap {
-        at: bpos_top(at, 0),
+        at: Some(bpos_top(at, 0)),
         drop_cap,
         measured: None,
     }
 }
 
 /// What the menu shows.
-fn shown(e: &Engine) -> Option<BridgeDropCap> {
+fn shown(e: &mut Engine) -> Option<BridgeDropCap> {
     match e.selection_changed() {
         Event::SelectionChanged { drop_cap, .. } => drop_cap,
         other => panic!("{other:?}"),
@@ -157,11 +157,11 @@ fn the_letter_fills_its_lines_and_the_text_goes_around_it() {
         });
         let first = text.chars().next().expect("a letter").len_utf8() as u32;
         let depth = e.undo.depth();
-        assert_eq!(shown(&e).map(|c| c.kind), Some(DropCapKind::None));
+        assert_eq!(shown(&mut e).map(|c| c.kind), Some(DropCapKind::None));
 
         apply(&mut e, set(1, cap(DropCapKind::Dropped)));
         assert_eq!(e.undo.depth(), depth + 1, "one step");
-        assert_eq!(shown(&e), Some(cap(DropCapKind::Dropped)));
+        assert_eq!(shown(&mut e), Some(cap(DropCapKind::Dropped)));
         assert_eq!(ends(&e).1, bpos_top(2, 7 - first), "the same character");
 
         let pages = pages_of(&e);
@@ -357,7 +357,7 @@ fn the_same_again_is_nothing_and_none_puts_the_letter_back() {
         assert_eq!(e.undo.depth(), depth + 1, "the same again");
     }
     select(&mut e, bpos_top(1, 1), bpos_top(1, 1));
-    let shown_now = shown(&e).expect("a drop cap");
+    let shown_now = shown(&mut e).expect("a drop cap");
     assert_eq!(shown_now.font_family.as_deref(), Some("amiri"));
     assert_eq!(shown_now.distance_pt, 7.2, "whole twips");
 
@@ -369,7 +369,7 @@ fn the_same_again_is_nothing_and_none_puts_the_letter_back() {
     let mut other = engine(LATIN, |_| {});
     other.undo = UndoStack::new(reopened, 100);
     select(&mut other, bpos_top(2, 0), bpos_top(2, 0));
-    assert_eq!(shown(&other), Some(shown_now.clone()));
+    assert_eq!(shown(&mut other), Some(shown_now.clone()));
     let step = other.undo.depth();
     apply(&mut other, set(2, wanted));
     assert_eq!(other.undo.depth(), step);
@@ -402,7 +402,7 @@ fn what_cannot_have_one_and_what_cannot_be_recorded_is_refused() {
         assert_eq!(e.undo.current().to_plain_text(), doc);
     };
     let mut e = engine(" starts with a space", |_| {});
-    assert_eq!(shown(&e), None);
+    assert_eq!(shown(&mut e), None);
     refused(
         &mut e,
         set(1, cap(DropCapKind::Dropped)),

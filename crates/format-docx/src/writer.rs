@@ -24,6 +24,7 @@ use crate::parts::footnotes::emit_note_pr;
 use crate::parts::omml;
 use crate::schema::NsFamily;
 use crate::schema::block_envelope::EnvelopeStack;
+use crate::schema::breaks::BreakKind;
 use crate::schema::comment_anchors;
 use crate::schema::ct_ppr::ppr_child_rank;
 use crate::schema::ct_rpr::{mark_rpr_style, rpr_child_rank, unmodeled_rpr_children};
@@ -1360,13 +1361,9 @@ fn serialize_paragraph_body(para: &Paragraph, out: &mut String, hyperlink_rel_ma
     the cut-point walk. The fast path stays open for plain
     paragraphs that carry no overlays AND no break characters. */
     let has_break = para.text.chars().any(|c| {
-        c == '\u{2028}'
-            || c == '\u{000C}'
-            || c == engine::text_input::COLUMN_BREAK
-            /* Issue #357 — `<w:cr/>`; issue #335 — a tab or a hyphen
-            element is a leaf of its own; the `<w:dir>` / `<w:bdo>` controls
-            become wrappers. */
-            || c == engine::run_content::CARRIAGE_RETURN
+        BreakKind::of(c).is_some()
+            /* Issue #335 — a hyphen element is a leaf of its own; the
+            `<w:dir>` / `<w:bdo>` controls become wrappers. */
             || engine::run_content::is_bidi_wrapper_control(c)
             || run_leaf_element(c).is_some()
     });
@@ -2046,38 +2043,34 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
                 first: run.start as usize == lo,
             })
     };
-    /* Phase 2 audit (gap A.12) — `<w:br>` round-trip. Reader maps
-    `<w:br/>` to U+2028 LINE SEPARATOR and `<w:br w:type="page"/>` to
-    U+000C FORM FEED in `para.text`. Both characters are mandatory-
-    break per UAX-14, so the layout shaper already line-breaks at
-    them. The writer emits a dedicated `<w:r><w:br/></w:r>` /
-    `<w:r><w:br w:type="page"/></w:r>` run at each occurrence so the
-    re-saved file uses Word's structural form, not the bare Unicode
-    character (which Word would render as a "missing-glyph" box). */
-    let mut break_at: std::collections::HashMap<usize, BreakKind> =
-        std::collections::HashMap::new();
-    /* Audit gap A.M5 — `<w:tab/>` round-trip. Reader stashes the literal
-    U+0009 byte at every tab anchor; the writer reinjects the structural
-    `<w:r><w:tab/></w:r>` run at the same offset. Tabs sit alongside
-    `<w:br>` in the cut set because the same boundary mechanic applies. */
+    /* Audit gaps A.12 / A.M5 — a break and a tab are characters of the text
+    here (U+2028, U+000C, U+000E, U+000D; U+0009) and elements of a run in
+    the file, never the bare character, which Word would draw as a
+    "missing-glyph" box. Issue #871 — a break the source spelled with more
+    than its kind (`w:clear`) keeps its own element. */
+    let source_breaks: std::collections::HashMap<usize, &[u8]> = markup
+        .map_or(&[][..], |m| m.markers.as_slice())
+        .iter()
+        .filter(|mk| mk.role == engine::MarkerRole::Break)
+        .map(|mk| (mk.at as usize, mk.xml.as_slice()))
+        .collect();
+    let break_element = |at: usize, kind: BreakKind| -> &str {
+        source_breaks
+            .get(&at)
+            .filter(|xml| kind.is_spelled_by(xml))
+            .and_then(|xml| std::str::from_utf8(xml).ok())
+            .unwrap_or(kind.element())
+    };
     /* Issue #335 — the soft / non-breaking hyphen characters ride the same
     mechanic: each is its own leaf (`<w:softHyphen/>` /
     `<w:noBreakHyphen/>`), never the raw character inside a `<w:t>` —
     except inside a source run that spelled them literally
     ([`SourceRun::literal_hyphens`]), which keeps its spelling. */
-    let mut leaf_at: std::collections::HashMap<usize, &'static str> =
-        std::collections::HashMap::new();
+    let mut leaf_at: std::collections::HashMap<usize, &str> = std::collections::HashMap::new();
     let mut bidi_ctrl_at: std::collections::HashSet<usize> = std::collections::HashSet::new();
     for (idx, ch) in para.text.char_indices() {
-        let kind = match ch {
-            '\u{2028}' => Some(BreakKind::Line),
-            '\u{000C}' => Some(BreakKind::Page),
-            engine::text_input::COLUMN_BREAK => Some(BreakKind::Column),
-            engine::run_content::CARRIAGE_RETURN => Some(BreakKind::CarriageReturn),
-            _ => None,
-        };
-        if let Some(k) = kind {
-            break_at.insert(idx, k);
+        if let Some(kind) = BreakKind::of(ch) {
+            leaf_at.insert(idx, break_element(idx, kind));
             cuts.insert(idx);
             cuts.insert(idx + ch.len_utf8());
         }
@@ -2367,9 +2360,7 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
                 open_run = Some(key);
                 open_run_pad = src.run.pad.as_ref().map_or(&[], |p| p.close.as_slice());
             }
-            if let Some(&kind) = break_at.get(&lo) {
-                sink.push_str(kind.element());
-            } else if let Some(leaf) = leaf_at.get(&lo) {
+            if let Some(leaf) = leaf_at.get(&lo) {
                 sink.push_str(leaf);
             } else if let Some(leaf) = &object_leaf {
                 sink.push_str(leaf);
@@ -2377,16 +2368,10 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
                 push_text_element(&para.text[lo..hi], in_del, Some(src.run), sink);
             }
             continue;
-        } else if let Some(&kind) = break_at.get(&lo) {
-            /* `<w:br/>` / `<w:br w:type="page"/>` runs replace the
-            U+2028 / U+000C character — emit the structural element so
-            Word doesn't render the bare Unicode char as a tofu box. */
-            emit_br_run(kind, out);
         } else if let Some(leaf) = leaf_at.get(&lo) {
-            /* Audit gap A.M5 — emit the structural `<w:tab/>` element
-            instead of a literal HT byte; the rPr applies to the tab
-            run so an inherited bold/italic style still survives. Issue
-            #335 — the hyphen elements likewise. */
+            /* Audit gap A.M5 — the element, not the character, in a run
+            with its formatting: a line that holds nothing but a tab or a
+            break is as high as that says. */
             emit_leaf_run(&style_at(lo), leaf, out);
         } else if let Some(leaf) = &object_leaf {
             /* Issue #357 — `<w:sym>` / `<w:ptab>` outside a source run. */
@@ -2734,6 +2719,9 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
             m.markers
                 .iter()
                 .filter(|mk| valid || mk.role.must_survive())
+                /* Issue #871 — a break's element is written with its
+                character. */
+                .filter(|mk| mk.role != engine::MarkerRole::Break)
                 /* Issue #243 — a comment anchor only while the tree agrees. */
                 .filter(|mk| comment_anchors::keep_marker(para, mk))
                 /* Issue #384 — a `_Toc*` bookmark end only while the
@@ -3104,39 +3092,8 @@ fn emit_field_epilogue(out: &mut String) {
     out.push_str("<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>");
 }
 
-/// Phase 2 audit (gap A.12) — `<w:br>` variants. Reader maps
-/// `<w:br/>` (default or `w:type="textWrapping"`) to U+2028 LINE
-/// SEPARATOR and `<w:br w:type="page"/>` to U+000C FORM FEED.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BreakKind {
-    Line,
-    Page,
-    /// Issue #871 — U+000E.
-    Column,
-    /// Issue #357 — `<w:cr/>` (U+000D): a line break written as the
-    /// element it was read from.
-    CarriageReturn,
-}
-
-impl BreakKind {
-    fn element(self) -> &'static str {
-        match self {
-            BreakKind::Line => "<w:br/>",
-            BreakKind::Page => "<w:br w:type=\"page\"/>",
-            BreakKind::Column => "<w:br w:type=\"column\"/>",
-            BreakKind::CarriageReturn => "<w:cr/>",
-        }
-    }
-}
-
-fn emit_br_run(kind: BreakKind, out: &mut String) {
-    out.push_str("<w:r>");
-    out.push_str(kind.element());
-    out.push_str("</w:r>");
-}
-
-/// Audit gap A.M5 — `<w:tab/>` round-trip. Emitted as its own `<w:r>`
-/// so the surrounding rPr applies (bold/italic on a tab is legal and
+/// Audit gap A.M5 — `<w:tab/>` and `<w:br/>` round-trip. Emitted as its own
+/// `<w:r>` so the surrounding rPr applies (bold/italic on a tab is legal and
 /// Word emits it that way). `delete_kind` flips the wrapping element
 /// when the tab sits inside a `<w:del>` block — the tab element itself
 /// has no body so it does not switch tag names, only the enclosing
@@ -4609,8 +4566,11 @@ fn push_utf8(bytes: &[u8], out: &mut String) {
 
 /// Issue #112 — the section's source bytes, when a re-parse of them yields
 /// exactly its live properties: they stand in for a regenerated
-/// `<w:sectPr>`. Issue #102 — with the new references in them when only the
-/// section's headers and footers changed (its first header, a watermark).
+/// `<w:sectPr>`. Issue #102 — else the source element with only the children
+/// that say something else now ([`ppr_splice::splice_sect_pr`]): the line
+/// grid, the paper tray, the vertical alignment of a cover page and whatever
+/// the model does not know stay. `None` when that would not read back as the
+/// live section (a malformed element): it is written anew.
 fn sect_pr_from_source(props: &engine::SectionProps) -> Option<Cow<'_, str>> {
     /* The re-parse fills a `<w:sectPr>` that omits `<w:pgSz>` / `<w:pgMar>`
     with the same fallback the reader used (issue #109's default page
@@ -4623,18 +4583,12 @@ fn sect_pr_from_source(props: &engine::SectionProps) -> Option<Cow<'_, str>> {
     if same_section_props(&read, props) {
         return Some(Cow::Borrowed(src));
     }
-    let read = engine::SectionProps {
-        header_refs: props.header_refs.clone(),
-        footer_refs: props.footer_refs.clone(),
-        ..read
-    };
-    if !same_section_props(&read, props) {
-        return None;
-    }
-    let mut references = String::new();
-    emit_hf_references("w:headerReference", &props.header_refs, &mut references);
-    emit_hf_references("w:footerReference", &props.footer_refs, &mut references);
-    crate::section_source::with_references(src, &references).map(Cow::Owned)
+    let live = sect_pr_children(props);
+    let spliced = ppr_splice::splice_sect_pr(src, &sect_pr_children(&read), &live)?;
+    /* Compared as it is written: a margin typed between two twips reads back
+    as the twip it was rounded to. */
+    let again = parse_sect_pr_fragment(spliced.as_bytes(), default_geometry);
+    (sect_pr_children(&again) == live).then_some(Cow::Owned(spliced))
 }
 
 /// Issue #349 — verified-reuse equality of two sections' properties
@@ -4981,59 +4935,93 @@ fn emit_cols(cols: &engine::ColumnSpec, out: &mut String) {
 /// r:id/>` per populated role slot, stable default → first → even order.
 /// Requires `xmlns:r` bound at the document root
 /// ([`doc_has_section_hf_refs`] feeds the root-variant selection).
-fn emit_hf_references(elem: &str, refs: &engine::HeaderFooterRefs, out: &mut String) {
-    for (role, rid) in [
+fn hf_references(elem: &str, refs: &engine::HeaderFooterRefs) -> Vec<String> {
+    [
         ("default", refs.default.as_deref()),
         ("first", refs.first.as_deref()),
         ("even", refs.even.as_deref()),
-    ] {
-        if let Some(rid) = rid {
-            out.push_str(&format!("<{elem} w:type=\"{role}\" r:id=\""));
-            push_escaped_attr(rid, out);
-            out.push_str("\"/>");
-        }
-    }
+    ]
+    .into_iter()
+    .filter_map(|(role, rid)| {
+        let mut out = format!("<{elem} w:type=\"{role}\" r:id=\"");
+        push_escaped_attr(rid?, &mut out);
+        out.push_str("\"/>");
+        Some(out)
+    })
+    .collect()
 }
 
 /// Phase 3 (#40) — emit one complete `<w:sectPr>…</w:sectPr>` from a
-/// [`engine::SectionProps`], children in the TRUE CT_SectPr schema
-/// sequence (ECMA-376 §17.6.17): headerReference*/footerReference* →
-/// type → pgSz → pgMar → pgNumType → cols → titlePg → bidi → rtlGutter.
-/// `pgSz`/`pgMar` always emit (Word stamps them in every sectPr it
-/// writes — dropping them makes Word fall back to Letter on reopen); the
-/// remaining children skip their defaults. `w:orient="landscape"` rides pgSz when
-/// width exceeds height, closing audit gap C.5's metadata loss.
+/// [`engine::SectionProps`]: its source, with what changed in it
+/// ([`sect_pr_from_source`]), else its children one after the other.
 fn emit_sect_pr(props: &engine::SectionProps, out: &mut String) {
-    /* Issue #112 — verified passthrough: the source `<w:sectPr>` bytes
-    stand in for the regenerated element while a re-parse of them still
-    yields these exact properties (so `<w:docGrid>`, `w:rsidSect` and
-    every other unmodeled child survive a resave), or while only the
-    header and footer references changed; a changed page setup or type
-    falls through to regeneration. */
     if let Some(source) = sect_pr_from_source(props) {
         out.push_str(&source);
         return;
     }
     out.push_str("<w:sectPr>");
-    emit_hf_references("w:headerReference", &props.header_refs, out);
-    emit_hf_references("w:footerReference", &props.footer_refs, out);
+    for (_, child) in sect_pr_children(props) {
+        out.push_str(&child);
+    }
+    out.push_str("</w:sectPr>");
+}
+
+/// The children a `<w:sectPr>` with these properties has, each with its
+/// place in the TRUE CT_SectPr sequence (ECMA-376 §17.6.17,
+/// [`crate::schema::ct_sectpr::sect_pr_child_rank`]). `pgSz`/`pgMar` always
+/// emit (Word stamps them in every sectPr it writes — dropping them makes
+/// Word fall back to Letter on reopen); the remaining children skip their
+/// defaults. `w:orient="landscape"` rides pgSz when width exceeds height,
+/// closing audit gap C.5's metadata loss.
+fn sect_pr_children(props: &engine::SectionProps) -> Vec<(u16, String)> {
+    let mut children: Vec<(u16, String)> = Vec::new();
+    let mut push = |xml: String| {
+        if !xml.is_empty() {
+            let rank = crate::schema::ct_sectpr::sect_pr_child_rank(fragment_qname(xml.as_bytes()));
+            children.push((rank, xml));
+        }
+    };
+    let emitted = |emit: &dyn Fn(&mut String)| {
+        let mut xml = String::new();
+        emit(&mut xml);
+        xml
+    };
+    for (elem, refs) in [
+        ("w:headerReference", &props.header_refs),
+        ("w:footerReference", &props.footer_refs),
+    ] {
+        for reference in hf_references(elem, refs) {
+            push(reference);
+        }
+    }
     /* Issue #80 — CT_SectPr order: footnotePr, endnotePr precede type. */
-    emit_note_pr("w:footnotePr", &props.footnote_props, out);
-    emit_note_pr("w:endnotePr", &props.endnote_props, out);
-    emit_sect_type(props.section_type, out);
+    push(emitted(&|out| {
+        emit_note_pr("w:footnotePr", &props.footnote_props, out)
+    }));
+    push(emitted(&|out| {
+        emit_note_pr("w:endnotePr", &props.endnote_props, out)
+    }));
+    push(emitted(&|out| emit_sect_type(props.section_type, out)));
     let g = &props.geometry;
     let tw = |pt: f32| (pt * 20.0).round() as i64;
-    out.push_str(&format!(
-        "<w:pgSz w:w=\"{}\" w:h=\"{}\"",
+    let orient = if g.width > g.height {
+        " w:orient=\"landscape\""
+    } else {
+        ""
+    };
+    push(format!(
+        "<w:pgSz w:w=\"{}\" w:h=\"{}\"{orient}/>",
         tw(g.width),
         tw(g.height)
     ));
-    if g.width > g.height {
-        out.push_str(" w:orient=\"landscape\"");
-    }
-    out.push_str("/>");
-    out.push_str(&format!(
-        "<w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:header=\"{}\" w:footer=\"{}\"",
+    /* Issue #610 — the binding gutter, only when there is one (absent
+    reads as 0). */
+    let gutter = match tw(g.gutter) {
+        0 => String::new(),
+        gutter => format!(" w:gutter=\"{gutter}\""),
+    };
+    push(format!(
+        "<w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:header=\"{}\" w:footer=\"{}\"{gutter}/>",
         tw(g.margin_top),
         tw(g.margin_right),
         tw(g.margin_bottom),
@@ -5041,38 +5029,32 @@ fn emit_sect_pr(props: &engine::SectionProps, out: &mut String) {
         tw(g.header_offset),
         tw(g.footer_offset)
     ));
-    /* Issue #610 — the binding gutter, only when there is one (absent
-    reads as 0). */
-    if tw(g.gutter) != 0 {
-        out.push_str(&format!(" w:gutter=\"{}\"", tw(g.gutter)));
-    }
-    out.push_str("/>");
     /* Issue #328 — CT_SectPr order: pgMar, paperSrc, pgBorders,
     lnNumType, pgNumType. */
     if let Some(b) = &props.page_borders {
-        emit_pg_borders(b, out);
+        push(emitted(&|out| emit_pg_borders(b, out)));
     }
     if let Some(n) = &props.line_numbering {
-        emit_ln_num_type(n, out);
+        push(emitted(&|out| emit_ln_num_type(n, out)));
     }
-    emit_pg_num_type(props.page_num, out);
+    push(emitted(&|out| emit_pg_num_type(props.page_num, out)));
     /* Issue #705 — one column that keeps a "Line between" or a space of
     its own says so: both come back with the second column, as in Word. */
     if !props.columns.is_implicit() {
-        emit_cols(&props.columns, out);
-    }
-    if props.title_pg {
-        out.push_str("<w:titlePg/>");
+        push(emitted(&|out| emit_cols(&props.columns, out)));
     }
     /* Issue #460 — CT_SectPr order: titlePg, textDirection, bidi,
     rtlGutter (#610). */
-    if props.bidi {
-        out.push_str("<w:bidi/>");
+    for (on, xml) in [
+        (props.title_pg, "<w:titlePg/>"),
+        (props.bidi, "<w:bidi/>"),
+        (g.rtl_gutter, "<w:rtlGutter/>"),
+    ] {
+        if on {
+            push(xml.to_string());
+        }
     }
-    if g.rtl_gutter {
-        out.push_str("<w:rtlGutter/>");
-    }
-    out.push_str("</w:sectPr>");
+    children
 }
 
 /// Phase 3 (#40) — exact-compare against the stock A4 constructor. The
@@ -5378,7 +5360,10 @@ fn write_docx_raw(
                 .values()
                 .any(|s| s.note_type == engine::NoteType::Normal);
             let regen = dirty || stories.values().any(|s| s.dirty) || (!present && any_normal);
-            if !regen {
+            /* Nothing of it is left to write (a note put in and taken back):
+            a part there is keeps its bytes, and none is made. */
+            let written = written_notes(kind, doc);
+            if !regen || !notes_differ(kind, existing.map(|(_, bytes)| &bytes[..]), &written) {
                 return Ok((present, None));
             }
             /* Issue #100 — no source part in the archive (the UI save
@@ -5394,7 +5379,6 @@ fn write_docx_raw(
             };
             /* Issue #285 — a link of a regenerated note is a row of the
             note part's own rels. */
-            let written = written_notes(kind, doc);
             let regenerated = written
                 .iter()
                 .filter(|(_, s)| note_source(s).is_none())
@@ -5952,7 +5936,7 @@ pub fn save_docx_with_notes(doc: &DocumentTree) -> Result<(Vec<u8>, Vec<WriteNot
         other_entries,
         /* `write_docx` writes `doc`, never `archive.document`. */
         document: DocumentTree::default(),
-        document_root_attrs: doc.document_root_attrs.clone(),
+        document_root_attrs: doc.document_root_attrs.to_vec(),
         warnings: Vec::new(),
         part_names,
     };
@@ -6016,7 +6000,7 @@ pub(crate) fn build_fragment_docx(
         exactly as `write_docx` does for an archive, or passthrough
         `w14:paraId` paragraphs are written with an unbound prefix. Empty
         for an engine-authored document (minimal root unchanged). */
-        document_root_attrs: doc.document_root_attrs.clone(),
+        document_root_attrs: doc.document_root_attrs.to_vec(),
         warnings: Vec::new(),
         part_names: Default::default(),
     };
@@ -6464,6 +6448,35 @@ fn written_notes(kind: engine::NoteKind, doc: &DocumentTree) -> Vec<(i32, &engin
     notes
 }
 
+/// Whether a notes part holding `written` says anything else than `source`,
+/// the part the document came with: another note, or one that was edited.
+fn notes_differ(
+    kind: engine::NoteKind,
+    source: Option<&[u8]>,
+    written: &[(i32, &engine::NoteStory)],
+) -> bool {
+    let Some(source) = source else {
+        let normal = engine::NoteType::Normal;
+        return written.iter().any(|(_, s)| s.note_type == normal);
+    };
+    let root: &[u8] = match kind {
+        engine::NoteKind::Footnote => b"w:footnotes",
+        engine::NoteKind::Endnote => b"w:endnotes",
+    };
+    let Some(layout) = part_edit::scan(source, root) else {
+        return true;
+    };
+    let there: std::collections::HashSet<&[u8]> = layout
+        .children
+        .iter()
+        .map(|c| &source[c.start..c.end])
+        .collect();
+    layout.children.len() != written.len()
+        || !written
+            .iter()
+            .all(|(_, s)| note_source(s).is_some_and(|src| there.contains(src)))
+}
+
 /// `true` when a text box is not written with its source bytes: its story
 /// was edited, or they name a relationship this save does not have.
 pub(crate) fn text_box_rewritten(story: &engine::TextBoxStory) -> bool {
@@ -6547,6 +6560,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         let doc = DocumentTree::from_rich_paragraphs([para]);
@@ -6591,6 +6605,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         let doc = DocumentTree::from_rich_paragraphs([para]);
@@ -6639,6 +6654,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         let doc = DocumentTree::from_rich_paragraphs([para]);
@@ -6701,6 +6717,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         let doc = DocumentTree::from_rich_paragraphs([para]);
@@ -6752,6 +6769,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         let doc = DocumentTree::from_rich_paragraphs([para]);
@@ -6879,6 +6897,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         let doc = DocumentTree::from_rich_paragraphs([para]);
@@ -8757,6 +8776,7 @@ mod tests {
                 body_xml: None,
                 source_markup: None,
                 mark_revisions: Vec::new(),
+                changed: Vec::new(),
                 mark_style: None,
             };
             let doc = DocumentTree::from_rich_paragraphs([para]);
@@ -8819,6 +8839,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         let doc = DocumentTree::from_rich_paragraphs([para]);
@@ -8956,6 +8977,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         let doc = DocumentTree::from_rich_paragraphs([para]);
@@ -8989,6 +9011,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         let doc = DocumentTree::from_rich_paragraphs([para]);
@@ -9050,6 +9073,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         let xml = build_document_xml(&DocumentTree::from_rich_paragraphs([para]), &HashMap::new());
@@ -9734,6 +9758,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         let mut blocks = doc.blocks.clone();
@@ -10277,6 +10302,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         let doc = DocumentTree::from_rich_paragraphs([para]);
@@ -11395,8 +11421,8 @@ mod tests {
         assert!(!out.contains("alt text that must survive"), "{out}");
     }
 
-    /// Issue #112 — the trailing `<w:sectPr>` is the source's bytes until
-    /// page setup changes, then it regenerates.
+    /// Issue #112 — the trailing `<w:sectPr>` is the source's bytes; issue
+    /// #102 — a page setup change writes what changed into them.
     #[test]
     fn section_source_is_verbatim_until_page_setup_changes() {
         let xml = word_document(r#"<w:p><w:r><w:t>x</w:t></w:r></w:p>"#);
@@ -11415,10 +11441,7 @@ mod tests {
             out.contains(r#"<w:pgSz w:w="16840" w:h="11900" w:orient="landscape"/>"#),
             "{out}"
         );
-        assert!(
-            !out.contains("w:docGrid"),
-            "regenerated: unmodeled children gone"
-        );
+        assert!(out.contains("<w:docGrid"), "the line grid stays: {out}");
         assert!(out.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<w:document xmlns:wpc="));
         assert!(out.ends_with("</w:sectPr></w:body>\r\n</w:document>\r\n"));
     }
@@ -12080,6 +12103,11 @@ mod tests {
 #[path = "writer_inline_span_tests.rs"]
 mod inline_span_tests;
 
+/* Issue #871 — the breaks of a run. */
+#[cfg(test)]
+#[path = "writer_break_tests.rs"]
+mod break_tests;
+
 /// Issue #866 — bookmarks added, edited around and deleted.
 #[cfg(test)]
 #[path = "writer_bookmark_tests.rs"]
@@ -12125,6 +12153,11 @@ mod theme_tests;
 #[cfg(test)]
 #[path = "writer_columns_tests.rs"]
 mod columns_tests;
+
+/// Issue #102 — an edited `<w:sectPr>` keeps what the model does not hold.
+#[cfg(test)]
+#[path = "writer_section_splice_tests.rs"]
+mod section_splice_tests;
 
 /// Issue #865 — `<w:sectPrChange>`: what a section was, not what it is.
 #[cfg(test)]
