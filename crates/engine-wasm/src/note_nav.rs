@@ -37,7 +37,11 @@ impl Engine {
     }
 
     /// What a pointer resting on the reference to `anchor` is shown.
+    /// Nothing when the file has no such note.
     pub(crate) fn note_tip(&mut self, anchor: engine::NoteAnchor) -> String {
+        if self.undo.current().note_story(anchor).is_none() {
+            return String::new();
+        }
         let note = StoryTarget::Note {
             kind: anchor.kind,
             id: anchor.id as i32,

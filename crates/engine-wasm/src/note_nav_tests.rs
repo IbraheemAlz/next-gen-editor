@@ -194,6 +194,22 @@ fn a_pointer_on_a_reference_is_shown_the_note() {
     }
 }
 
+/// A file may name a note it does not have.
+#[test]
+fn a_reference_without_a_note_leads_nowhere() {
+    let (mut e, marks) = with_notes(NoteKind::Footnote, "one two", false);
+    let mut doc = e.undo.current().clone();
+    doc.footnote_stories = Default::default();
+    e.push_edit(doc);
+    e.invalidate_layout_snapshot();
+    caret_at(&mut e, &behind(&marks[0]));
+    let at = mark_point(&e, &marks[0]);
+    assert_eq!(tip(&mut e, at).as_deref(), Some(""));
+    assert_eq!(go(&mut e).0, behind(&marks[0]));
+    ok(&mut e, Command::SelectWordAt { at });
+    assert_eq!(note(&e), None);
+}
+
 /// Between two references the one in front of the caret is meant.
 #[test]
 fn between_two_references_the_first_is_followed() {
