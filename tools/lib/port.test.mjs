@@ -178,7 +178,7 @@ describe('resolveOrigin (issue #470)', () => {
 
 describe('no consumer re-forks the derivation', () => {
     const TS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'ts');
-    it.each(['playwright.config.ts', 'e2e/telemetry.spec.ts', 'e2e/open-warnings.spec.ts'])(
+    it.each(['playwright.config.ts', 'e2e-server.mjs', 'e2e/helpers/telemetry.ts'])(
         '%s imports tools/lib/port.mjs and has no private hash',
         (rel) => {
             const src = readFileSync(join(TS_DIR, rel), 'utf8');

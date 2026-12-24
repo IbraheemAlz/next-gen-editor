@@ -48,12 +48,14 @@ function printCheckoutBanner(): Plugin {
 }
 
 /** `PW_SLOW_ENGINE=<ms>`: the editor waits that much longer for every answer,
- *  to find the specs that depend on the machine's speed. Dev server only. */
+ *  to find the specs that depend on the machine's speed. Never in a release
+ *  build, only on the dev server and in the bundle of the browser tests. */
 function slowEngineOnDemand(): Plugin {
     const ms = slowEngineMs();
     return {
         name: 'slow-engine-on-demand',
-        apply: 'serve',
+        apply: (_config, { command }) =>
+            command === 'serve' || process.env.NODE_ENV === 'development',
         transformIndexHtml: () =>
             ms > 0
                 ? [{ tag: 'script', injectTo: 'head-prepend', children: slowPageScript(ms) }]

@@ -7,8 +7,9 @@ import { devServerPort, telemetrySinkPort, telemetrySinkPorts } from '../tools/l
 
 /* Phase 2 exit-gate e2e suite (PHASE_2_BRIDGE_MEMORY.md §11).
  *
- * Runs against the Vite dev server, which serves the COOP/COEP headers that
- * SharedArrayBuffer + cross-origin isolation require. Uses the system Chrome
+ * Runs against a bundle of the editor (`e2e-server.mjs`), served with the
+ * COOP/COEP headers that SharedArrayBuffer + cross-origin isolation require.
+ * How to write a test here: `e2e/README.md`. Uses the system Chrome
  * (`channel: 'chrome'`) so no Playwright browser download is needed —
  * consistent with tools/visual-diff. */
 
@@ -30,9 +31,7 @@ const REPO_ROOT = resolve(HERE, '..');
  * which, and Playwright sets `PW_PORT` / `PW_TELEMETRY_PORT` from that line for
  * the test workers. Set by hand, either one is an order (issue #792). A server
  * that already runs is never trusted; `PW_REUSE_SERVER=1` opts back into that
- * for fast local iteration (the telemetry sink too: it is a stateful service,
- * `telemetry.spec.ts` empties it — `POST /reset` — mid-test, so two worktrees
- * must not share one).
+ * for fast local iteration (the telemetry sink too).
  *
  * Issue #470 — the derivation (and `PW_PORT`) now lives in ONE shared module,
  * `tools/lib/port.mjs`, so the `tools/*` harnesses (perf, memory-profile,
@@ -47,7 +46,8 @@ const BASE_URL = `http://localhost:${PORT}`;
  * derivation here: a distinct salt (`::telemetry-sink`) on the same
  * REPO_ROOT seed, in a disjoint range (4200-4999) so it can never collide
  * with the dev-server port above even for a checkout path that hashes to
- * the same offset in both ranges. The specs ask `telemetrySinkPort` too. */
+ * the same offset in both ranges. The specs ask `helpers/telemetry.ts`, which
+ * gives each test a box of its own in the sink. */
 const TELEMETRY_SINK_ENTRY = join(HERE, '..', 'tools', 'telemetry-sink', 'run.mjs');
 const TELEMETRY_SINK_OUT = join(HERE, '..', 'tools', 'telemetry-sink', '.e2e-received.jsonl');
 
@@ -70,14 +70,16 @@ const upWhen = (says: RegExp, url: string) =>
 export default defineConfig({
     testDir: './e2e',
     timeout: 30_000,
-    /* Serial: the throughput + boot tests are timing-sensitive. */
-    workers: 1,
-    /* Issue #230 — CI is now a blocking gate on this suite. One retry
-     * absorbs the rare cold-cache flake (observed once locally: Vite's
-     * dependency-optimizer full-reload racing a mid-test `page.evaluate`,
-     * "Execution context was destroyed") without masking a real, repeatable
-     * failure — a genuine regression fails the retry too. Local runs stay
-     * retry-free so a flaky spec is loud, not silently green on attempt 2. */
+    /* Files can run side by side: every test has its own page, storage and box
+     * in the telemetry sink, and none measures time (that is `tools/perf`).
+     * Three do on CI's 4 CPUs, where one took 19 of the job's 20 minutes; one
+     * locally, where many checkouts share a machine (`--workers=4` otherwise). */
+    workers: process.env.CI ? 3 : 1,
+    /* Issue #230 — CI is now a blocking gate on this suite. The one retry was
+     * for a rare flake of the dev server (its dependency optimizer reloaded the
+     * page in mid-test), which the bundle cannot have; a genuine regression
+     * fails the retry too. Local runs stay retry-free so a flaky spec is loud,
+     * not silently green on attempt 2. */
     retries: process.env.CI ? 1 : 0,
     /* Issue #688 - a committed `test.only` / `describe.only` makes Playwright
      * run just the focused tests and still exit 0, so the blocking `e2e` job
@@ -93,12 +95,12 @@ export default defineConfig({
     },
     webServer: [
         {
-            command: 'node dev-server.mjs',
+            command: 'node e2e-server.mjs',
             /* Issue #340 - the dev hooks (window.__dispatch, ...) are build-time
-             * gated; a dev server has them already, the flag keeps the contract
-             * explicit (and covers a future non-dev e2e server). */
+             * gated; this bundle has them already, the flag keeps the contract
+             * explicit. */
             env: { VITE_NGE_DEV_HOOKS: '1' },
-            ...upWhen(/\[dev-server\] on port (?<PW_PORT>\d+)\n/, BASE_URL),
+            ...upWhen(/\[e2e-server\] on port (?<PW_PORT>\d+)\n/, BASE_URL),
             timeout: 60_000,
         },
         /* Issue #86 — D5.7 real telemetry: `telemetry.spec.ts` points the

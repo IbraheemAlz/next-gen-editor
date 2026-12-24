@@ -204,14 +204,12 @@ jobs:
     name: Playwright e2e suite
     needs: wasm
     runs-on: ubuntu-24.04
-    # Issue #230 — `workers: 1` (several specs are timing-sensitive, see
-    # playwright.config.ts); the suite runs in ~4 min locally and took
-    # 4.7 min on the runner at 129 specs (2026-10-10), so the old 5-minute
-    # cap cancelled a fully green run at the "129 passed" line.
+    # Issue #230 — 680 tests took one Playwright worker 19 of these 20 minutes
+    # (2026-12-24); playwright.config.ts now gives CI three (`workers`).
     # No Rust toolchain / wasm-pack build in this job (the `wasm` job's
-    # artifact is reused below). The cap exists to catch a Vite dev-server
-    # boot stall or a hung spec, not to bound the suite — keep it at least
-    # 3× the suite's runner time.
+    # artifact is reused below). The cap exists to catch a server that never
+    # comes up or a hung spec, not to bound the suite: when the suite comes
+    # near it again, split the run (`--shard`) instead of raising it.
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
