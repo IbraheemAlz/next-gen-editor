@@ -37258,6 +37258,9 @@ mod pdf_validate_fixtures_tests;
 /// Issue #328 — page borders, line numbers and drop caps, end to end.
 #[cfg(test)]
 mod border_scale_tests;
+/// Issue #1192 — a drop cap at the foot of a page.
+#[cfg(test)]
+mod drop_cap_break_tests;
 /// Issue #865 — drop caps by command.
 #[cfg(test)]
 mod drop_cap_command_tests;
@@ -37293,6 +37296,9 @@ mod page_part_command_tests;
 /* Issue #1080 - the text of a page in the middle, at the foot, spread. */
 #[cfg(all(test, feature = "fuzz-native"))]
 mod page_valign_tests;
+/* Issue #1327 - sections that share a page, objects placed on it. */
+#[cfg(all(test, feature = "fuzz-native"))]
+mod page_valign_shared_tests;
 /// Issues #1017 / #1018 — links in every story of a PDF, and to a bookmark in
 /// front of a table, a row or a cell.
 #[cfg(test)]
@@ -37361,6 +37367,9 @@ mod section_endnote_tests;
 /// Issue #1208 — the line through text goes through its letters.
 #[cfg(test)]
 mod strike_line_tests;
+/// Issue #1213 — lines and backgrounds stand on whole device pixels.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod whole_pixel_tests;
 
 /// Issue #133 — between a reference and its note.
 #[cfg(test)]

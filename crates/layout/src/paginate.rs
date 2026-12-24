@@ -1646,11 +1646,16 @@ impl<'r> Paginator<'r> {
         };
         match block {
             LayoutBlock::Paragraph(p) => {
+                /* Issue #1192 — the letter of a drop cap takes no height of
+                the flow, and yet stands beside its lines: without room for
+                all of them it goes to the next page, and its paragraph with
+                it (`keep_next`), as in Word. */
+                let hangs = p.lines.last().filter(|_| block_height == 0.0);
+                let reach = hangs.map_or(block_height, |l| l.origin.y + l.height);
                 /* The nominal note-free fast path is byte-identical to
                 the pre-#80 "fits whole" step; the fitter takes over as
                 soon as a line carries a reference. */
-                if !has_forced_break && block_height <= remaining && !paragraph_has_note_anchors(&p)
-                {
+                if !has_forced_break && reach <= remaining && !paragraph_has_note_anchors(&p) {
                     self.place_atomic(LayoutBlock::Paragraph(p), after);
                     return None;
                 }
@@ -3104,8 +3109,9 @@ impl<'r> Paginator<'r> {
         let section_is_here = blocks.len() > self.cur_section_start_idx;
         let regions = std::mem::take(&mut self.cur_regions);
         /* Issue #1080 — first of all, the text goes to its place. */
-        let v_align = self.page_align.turn(section_is_here, front_goes_on);
-        self.align_text(&mut blocks, regions.first().map(|(_, l)| l), v_align);
+        let plain = self.cur_endnotes.is_empty() && !regions.iter().any(|(_, l)| l.is_multi());
+        let v_align = self.page_align.turn(section_is_here, front_goes_on, plain);
+        let text_down = self.align_text(&mut blocks, regions.first().map(|(_, l)| l), v_align);
         /* Issue #460 — the page's column regions. */
         let column_regions = self.column_regions(regions, &blocks);
         let letters = dropped_letter::that_reach_down(&blocks);
@@ -3228,6 +3234,7 @@ impl<'r> Paginator<'r> {
             page_number,
             floats: Vec::new(),
             decor: PageDecor {
+                text_down,
                 columns: column_regions,
                 exact_margins: self.geometry.exact,
                 number,

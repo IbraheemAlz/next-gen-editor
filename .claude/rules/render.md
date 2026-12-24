@@ -354,7 +354,9 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   next one with its text (#1192, measured). A command makes the letter as large as reaches from the first line's
   capitals to the last baseline (`Engine::drop_cap_size`): the column's real
   lines, without the paragraph mark, which is in the taller Arabic face in a
-  right-to-left paragraph.
+  right-to-left paragraph. A letter without room for ALL the lines it stands
+  beside begins the next page or column, and its paragraph with it (#1192,
+  measured; `place_step` asks the letter's line, its box has no height).
 
 ## Font substitution and line pitch (issue #329)
 
@@ -1084,9 +1086,20 @@ hard failure so CI catches a new loop instead of a silent recovery.
   is dropped). Beside a float the outline and the fill follow the shortened
   lines, no side line there (`para_border::Steps`, #823). Never stroke a
   `ParagraphBox` rect.
-- **What text lands on is noticed by the back end** (`canvas2d_text::Painted`,
-  #900, above). `render::ground` (#936: `GlyphRun::{bg_color, composite}`) said
-  it from the scene before; no painter reads that any more, and it goes (#1248).
+- **In a cell it stands between the lines of the cell:** those are painted over
+  it on whole pixels, their room in the layout is exact. `layout::seen_in_cell`
+  says between which heights a line inside is seen, `seen_between` moves an edge
+  in by what was rounded.
+- **What belongs to a text stands on whole pixels too (#1213).** The canvas cuts
+  the place of a letter to a pixel row, so everything counts from that row,
+  `BorderUnits::row`: `render/src/text_lines.rs` (underline, strike, leaders; a
+  pattern goes on over runs of one look), the highlight, the rules of formulas,
+  check boxes, the lines between columns and above notes. `span` / `line` /
+  `thick` round (two that touch still do), nothing is a literal pixel. Turned
+  text has no rows: `units_under` hands it exact units, as the PDF's painter
+  has. `whole_pixel_tests` reads whole pages: a new kind of line joins it.
+- What text lands on is noticed by the back end (`canvas2d_text::Painted`, #900,
+  above); the scene says nothing about it.
 
 ## Drawn check boxes (issues #862 / #275)
 
