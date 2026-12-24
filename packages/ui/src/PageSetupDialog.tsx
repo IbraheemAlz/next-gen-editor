@@ -30,6 +30,7 @@ import {
 } from '@nge/core';
 import { Dialog } from './Dialog';
 import { refusalText } from './ErrorToast';
+import { t, tn } from './language';
 import { PageIcon } from './layoutIcons';
 import { marginsFit, sideLabel, type Margins } from './marginPresets';
 import { measureLabel, PT_PER_INCH, type MeasureUnit } from './measure';
@@ -68,6 +69,12 @@ const SIDES: readonly { side: Side; label: (mirrored: boolean) => string }[] = [
     { side: 'left', label: (mirrored) => sideLabel('left', mirrored) },
     { side: 'right', label: (mirrored) => sideLabel('right', mirrored) },
 ];
+
+const WANTED = {
+    width: 'Enter a width from {min} to {max}',
+    height: 'Enter a height from {min} to {max}',
+    margin: 'Enter a margin from {min} to {max}',
+} as const;
 
 /** Word's words, in Word's order. */
 const VERTICAL: readonly PageVerticalAlignment[] = ['Top', 'Center', 'Justified', 'Bottom'];
@@ -124,8 +131,12 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
         setDraft(next);
         setError('');
     };
-    const range = (min: number) =>
-        `from ${measureLabel(min, unit())} to ${measureLabel(MAX_PT, unit())}`;
+    /** What a field takes, for its tooltip and the message after a refusal. */
+    const wanted = (field: keyof typeof WANTED) =>
+        t(WANTED[field], {
+            min: measureLabel(field === 'margin' ? 0 : MIN_PAGE_PT, unit()),
+            max: measureLabel(MAX_PT, unit()),
+        });
     const refuse = (text: string) => {
         refused = true;
         setError(text);
@@ -158,7 +169,9 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
         const [g, page, { margins }] = [section(), shownPage(draft()), draft()];
         const moved = patch.paper ?? patch.orientation ?? patch.margins;
         if (g && page && moved && allMargins(margins) && !marginsFit(g, margins, page)) {
-            setError('These margins leave no room for text on this page. Make them smaller.');
+            setError(
+                t('These margins leave no room for text on this page. Make them smaller.'),
+            );
             return;
         }
         setBusy(true);
@@ -176,12 +189,17 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
     return (
         <Dialog
             open={props.open}
-            title="Page Setup"
-            description={`Paper, orientation, direction, vertical alignment and margins of ${
-                selected() > 1
-                    ? `the ${selected()} selected sections`
-                    : 'the section containing the caret'
-            }. Mirrored margins are for the whole document.`}
+            title={t('Page Setup')}
+            description={t(
+                'Paper, orientation, direction, vertical alignment and margins of {sections}. Mirrored margins are for the whole document.',
+                {
+                    sections: tn(
+                        selected(),
+                        'the section containing the caret',
+                        'the {n} selected sections',
+                    ),
+                },
+            )}
             onClose={props.onClose}
             size="md"
             footer={
@@ -191,10 +209,10 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
                         type="button"
                         onClick={() => edit({ ...draft(), margins: uniform() })}
                     >
-                        Reset to default
+                        {t('Reset to default')}
                     </button>
                     <button class="nge-btn" type="button" onClick={props.onClose}>
-                        Cancel
+                        {t('Cancel')}
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
@@ -204,7 +222,7 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
                         onPointerDown={newPress}
                         onKeyDown={newPress}
                     >
-                        Apply
+                        {t('Apply')}
                     </button>
                 </>
             }
@@ -220,11 +238,11 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
                 }}
             >
                 <div class="nge-form__row">
-                    <label class="nge-form__label" for="nge-page-size">Paper size</label>
+                    <label class="nge-form__label" for="nge-page-size">{t('Paper size')}</label>
                     <select
                         id="nge-page-size"
                         class="nge-form__select"
-                        title="A size of its own: enter the width and the height of the page"
+                        title={t('A size of its own: enter the width and the height of the page')}
                         value={paperSize()}
                         onChange={(e) => {
                             const size = PAGE_SIZES.find((s) => s.id === e.currentTarget.value);
@@ -232,20 +250,20 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
                         }}
                     >
                         <Show when={paperSize() === 'mixed'}>
-                            <option value="mixed" disabled>Mixed</option>
+                            <option value="mixed" disabled>{t('Mixed')}</option>
                         </Show>
                         <For each={PAGE_SIZES}>
-                            {(s) => <option value={s.id}>{s.label}</option>}
+                            {(s) => <option value={s.id}>{t(s.label)}</option>}
                         </For>
                         <Show when={paperSize() === 'custom'}>
-                            <option value="custom">Custom size</option>
+                            <option value="custom">{t('Custom size')}</option>
                         </Show>
                     </select>
                 </div>
 
                 <div class="nge-form__row">
-                    <span class="nge-form__label">Orientation</span>
-                    <div class="nge-form__radiogroup" role="radiogroup" aria-label="Orientation">
+                    <span class="nge-form__label">{t('Orientation')}</span>
+                    <div class="nge-form__radiogroup" role="radiogroup" aria-label={t('Orientation')}>
                         <button
                             type="button"
                             role="radio"
@@ -255,7 +273,7 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
                             onClick={() => edit(withOrientation(found(), draft(), 'Portrait'))}
                         >
                             <PageIcon page={laid(LETTER, 'Portrait')} />
-                            <span>Portrait</span>
+                            <span>{t('Portrait')}</span>
                         </button>
                         <button
                             type="button"
@@ -266,7 +284,7 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
                             onClick={() => edit(withOrientation(found(), draft(), 'Landscape'))}
                         >
                             <PageIcon page={laid(LETTER, 'Landscape')} />
-                            <span>Landscape</span>
+                            <span>{t('Landscape')}</span>
                         </button>
                     </div>
                 </div>
@@ -274,35 +292,35 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
                 {/* Issue #705 — which side the section's first column is on.
                     Paragraphs keep their own direction (the toolbar's). */}
                 <div class="nge-form__row">
-                    <span class="nge-form__label">Section direction</span>
+                    <span class="nge-form__label">{t('Section direction')}</span>
                     <div
                         class="nge-form__radiogroup"
                         role="radiogroup"
-                        aria-label="Section direction"
+                        aria-label={t('Section direction')}
                     >
                         <button
                             type="button"
                             role="radio"
                             class="nge-form__radio"
-                            title="The first column is on the left"
+                            title={t('The first column is on the left')}
                             aria-checked={draft().direction === 'Ltr'}
                             data-selected={draft().direction === 'Ltr'}
                             onClick={() => edit({ ...draft(), direction: 'Ltr' })}
                         >
                             <span aria-hidden="true">→</span>
-                            <span>Left-to-right</span>
+                            <span>{t('Left-to-right')}</span>
                         </button>
                         <button
                             type="button"
                             role="radio"
                             class="nge-form__radio"
-                            title="The first column is on the right"
+                            title={t('The first column is on the right')}
                             aria-checked={draft().direction === 'Rtl'}
                             data-selected={draft().direction === 'Rtl'}
                             onClick={() => edit({ ...draft(), direction: 'Rtl' })}
                         >
                             <span aria-hidden="true">←</span>
-                            <span>Right-to-left</span>
+                            <span>{t('Right-to-left')}</span>
                         </button>
                     </div>
                 </div>
@@ -311,12 +329,14 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
                     dialog. */}
                 <div class="nge-form__row">
                     <label class="nge-form__label" for="nge-page-valign">
-                        Vertical alignment
+                        {t('Vertical alignment')}
                     </label>
                     <select
                         id="nge-page-valign"
                         class="nge-form__select"
-                        title="Where the text of a page stands between the top and the bottom margin. Justified: the paragraphs of a full page are spread over it"
+                        title={t(
+                            'Where the text of a page stands between the top and the bottom margin. Justified: the paragraphs of a full page are spread over it',
+                        )}
                         value={draft().verticalAlignment ?? 'mixed'}
                         onChange={(e) => {
                             const value = e.currentTarget.value;
@@ -325,63 +345,67 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
                         }}
                     >
                         <Show when={draft().verticalAlignment === undefined}>
-                            <option value="mixed" disabled>Mixed</option>
+                            <option value="mixed" disabled>{t('Mixed')}</option>
                         </Show>
-                        <For each={VERTICAL}>{(v) => <option value={v}>{v}</option>}</For>
+                        <For each={VERTICAL}>{(v) => <option value={v}>{t(v)}</option>}</For>
                     </select>
                 </div>
 
                 {/* Issue #610 — Word's "Multiple pages". */}
                 <div class="nge-form__row">
-                    <label class="nge-form__label" for="nge-page-multiple">Multiple pages</label>
+                    <label class="nge-form__label" for="nge-page-multiple">
+                        {t('Multiple pages')}
+                    </label>
                     <select
                         id="nge-page-multiple"
                         class="nge-form__select"
-                        title="Mirror margins: for a document printed on both sides, the inside margin is at the binding of every page"
+                        title={t(
+                            'Mirror margins: for a document printed on both sides, the inside margin is at the binding of every page',
+                        )}
                         value={draft().mirrorMargins ? 'mirror' : 'normal'}
                         onChange={(e) =>
                             edit({ ...draft(), mirrorMargins: e.currentTarget.value === 'mirror' })
                         }
                     >
-                        <option value="normal">Normal</option>
-                        <option value="mirror">Mirror margins</option>
+                        <option value="normal">{t('Normal')}</option>
+                        <option value="mirror">{t('Mirror margins')}</option>
                     </select>
                 </div>
 
                 <div class="nge-form__row">
-                    <label class="nge-form__label" for="nge-page-unit">Units</label>
+                    <label class="nge-form__label" for="nge-page-unit">{t('Units')}</label>
                     <select
                         id="nge-page-unit"
                         class="nge-form__select"
                         value={unit()}
                         onChange={(e) => setUnit(e.currentTarget.value as MeasureUnit)}
                     >
-                        <option value="in">Inches</option>
-                        <option value="pt">Points</option>
+                        <option value="in">{t('Inches')}</option>
+                        <option value="pt">{t('Points')}</option>
                     </select>
                 </div>
 
                 <div>
-                    <div class="nge-form__sublabel">Page ({unit()})</div>
-                    <div class="nge-form__grid-4" role="group" aria-label="Page">
+                    <div class="nge-form__sublabel">
+                        {t('Page ({unit})', { unit: t(unit()) })}
+                    </div>
+                    <div class="nge-form__grid-4" role="group" aria-label={t('Page')}>
                         <For each={['width', 'height'] as const}>
                             {(measure) => (
                                 <div class="nge-form__inline">
                                     <label class="nge-form__label" for={`nge-page-${measure}`}>
-                                        {measure === 'width' ? 'Width' : 'Height'}
+                                        {t(measure === 'width' ? 'Width' : 'Height')}
                                     </label>
                                     <MeasureField
                                         id={`nge-page-${measure}`}
-                                        title={`Enter a ${measure} ${range(MIN_PAGE_PT)}`}
+                                        title={wanted(measure)}
                                         value={shownPage(draft())?.[measure]}
                                         mixed
                                         unit={unit()}
                                         min={MIN_PAGE_PT}
                                         max={MAX_PT}
                                         onCommit={(pt) => editPage({ [measure]: pt })}
-                                        onReject={() =>
-                                            refuse(`Enter a ${measure} ${range(MIN_PAGE_PT)}.`)
-                                        }
+                                        onReject={() => refuse(`${wanted(measure)}.`)}
                                     />
                                 </div>
                             )}
@@ -390,17 +414,19 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
                 </div>
 
                 <div>
-                    <div class="nge-form__sublabel">Margins ({unit()})</div>
-                    <div class="nge-form__grid-4" role="group" aria-label="Margins">
+                    <div class="nge-form__sublabel">
+                        {t('Margins ({unit})', { unit: t(unit()) })}
+                    </div>
+                    <div class="nge-form__grid-4" role="group" aria-label={t('Margins')}>
                         <For each={SIDES}>
                             {({ side, label }) => (
                                 <div class="nge-form__inline">
                                     <label class="nge-form__label" for={`nge-margin-${side}`}>
-                                        {label(draft().mirrorMargins)}
+                                        {t(label(draft().mirrorMargins))}
                                     </label>
                                     <MeasureField
                                         id={`nge-margin-${side}`}
-                                        title={`Enter a margin ${range(0)}`}
+                                        title={wanted('margin')}
                                         value={draft().margins[side]}
                                         mixed
                                         unit={unit()}
@@ -413,7 +439,7 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
                                                 margins: { ...draft().margins, [side]: pt },
                                             })
                                         }
-                                        onReject={() => refuse(`Enter a margin ${range(0)}.`)}
+                                        onReject={() => refuse(`${wanted('margin')}.`)}
                                     />
                                 </div>
                             )}
@@ -423,7 +449,9 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
 
                 <Show when={sections() > 1}>
                     <div class="nge-form__row">
-                        <label class="nge-form__label" for="nge-page-apply-to">Apply to</label>
+                        <label class="nge-form__label" for="nge-page-apply-to">
+                            {t('Apply to')}
+                        </label>
                         <select
                             id="nge-page-apply-to"
                             class="nge-form__select"
@@ -434,16 +462,19 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
                             }}
                         >
                             <option value="Selection">
-                                {selected() > 1 ? 'Selected sections' : 'This section'}
+                                {t(selected() > 1 ? 'Selected sections' : 'This section')}
                             </option>
-                            <option value="WholeDocument">Whole document</option>
+                            <option value="WholeDocument">{t('Whole document')}</option>
                         </select>
                     </div>
                     <Show when={applyTo() === 'WholeDocument'}>
                         <div class="nge-form__hint" role="status">
-                            {changedParts(found(), draft())
-                                ? `All ${sections()} sections get what you changed here and keep the rest.`
-                                : `All ${sections()} sections get the page setup shown here.`}
+                            {t(
+                                changedParts(found(), draft())
+                                    ? 'All {n} sections get what you changed here and keep the rest.'
+                                    : 'All {n} sections get the page setup shown here.',
+                                { n: sections() },
+                            )}
                         </div>
                     </Show>
                 </Show>

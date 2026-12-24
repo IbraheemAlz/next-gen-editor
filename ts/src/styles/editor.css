@@ -224,6 +224,17 @@
     z-index: 3;
 }
 
+/* Issue #1261 — the anchor beside the paragraph of a selected floating object,
+   in the colour of the other marks (`layout::format_marks`). */
+.object-anchor {
+    position: absolute;
+    display: grid;
+    place-items: center;
+    color: #7a8fad;
+    pointer-events: none;
+    z-index: 2;
+}
+
 /* Word's "Layout options" beside the selected picture. */
 .image-options {
     position: absolute;
@@ -472,6 +483,10 @@
         margin: 2cm;
         font: 14pt/1.5 system-ui, sans-serif;
         color: #000000;
+    }
+
+    [data-nge-language="ar"] body::before {
+        content: "لطباعة المستند، اختر ملف > طباعة في المحرر (أو اضغط Ctrl+P).";
     }
 }
 

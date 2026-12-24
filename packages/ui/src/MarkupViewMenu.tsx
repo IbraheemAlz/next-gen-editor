@@ -7,6 +7,7 @@ import { For, Show, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState, type MarkupView } from '@nge/core';
 import { createMenu } from './createMenu';
 import { Chevron, Icon } from './icons';
+import { t } from './language';
 
 const VIEWS: readonly { id: MarkupView; name: string; shows: string }[] = [
     { id: 'ALL_MARKUP', name: 'All Markup', shows: 'Every change marked in the text' },
@@ -27,7 +28,10 @@ export const MarkupViewMenu: Component = () => {
     const cmd = createEditorCommands();
     const state = createEditorState();
     const menu = createMenu();
-    const current = () => VIEWS.find((v) => v.id === state.markupView());
+    const name = () => {
+        const view = VIEWS.find((v) => v.id === state.markupView());
+        return view ? t(view.name) : '';
+    };
 
     const choose = (view: MarkupView) => {
         menu.close();
@@ -39,13 +43,13 @@ export const MarkupViewMenu: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                aria-label={`Markup view: ${current()?.name ?? ''}`}
-                title="How the page shows tracked changes"
+                aria-label={t('Markup view: {view}', { view: name() })}
+                title={t('How the page shows tracked changes')}
                 disabled={state.selection() === undefined}
                 {...menu.trigger}
             >
                 <Icon name="markup-view" />
-                <span class="nge-btn__word">{current()?.name}</span>
+                <span class="nge-btn__word">{name()}</span>
                 <Chevron />
             </button>
             <Show when={menu.open()}>
@@ -58,10 +62,10 @@ export const MarkupViewMenu: Component = () => {
                                     aria-checked={state.markupView() === view.id}
                                     class="nge-menu__item"
                                     type="button"
-                                    title={view.shows}
+                                    title={t(view.shows)}
                                     onClick={() => choose(view.id)}
                                 >
-                                    {view.name}
+                                    {t(view.name)}
                                 </button>
                             </li>
                         )}

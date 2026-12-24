@@ -156,6 +156,10 @@ pub struct LvlDef {
     /// properties only; anything else of it stays in the part.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub marker_style: Option<Box<SpanStyle>>,
+    /// Issue #1224 — `<w:pStyle>`: the paragraph style this level belongs to
+    /// (`Heading1`), which names it in turn. Absent from snapshots while unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
 }
 
 impl Default for LvlDef {
@@ -173,6 +177,7 @@ impl Default for LvlDef {
             align: LvlAlign::default(),
             tab_stops: Vec::new(),
             marker_style: None,
+            style: None,
         }
     }
 }
@@ -264,7 +269,7 @@ impl NumInstance {
 
     /// Its override of level `ilvl`; an empty one is added, in level
     /// order, when it has none.
-    fn override_entry(&mut self, ilvl: u8) -> &mut LvlOverride {
+    pub(crate) fn override_entry(&mut self, ilvl: u8) -> &mut LvlOverride {
         let overrides = &mut self.overrides;
         let at = overrides
             .iter()
@@ -413,15 +418,19 @@ impl NumberingDefinitions {
     }
 
     /// Issue #689 — the list kind `num_id` renders as: its level 0 is a
-    /// bullet ([`ListSynthesisKind::Bullet`]) or a decimal counter
-    /// ([`ListSynthesisKind::Number`]); `None` for an unknown num or any
-    /// other format (letters, roman, none, …). This is what "the adjacent
-    /// paragraph is in a list of the same kind" means for a list toggle.
+    /// bullet ([`ListSynthesisKind::Bullet`]) or a number
+    /// ([`ListSynthesisKind::Number`]), since issue #1221 in any format; one
+    /// with words around it (`Article I.`) is no list a button makes, and
+    /// `None` like an unknown num. This is what "the adjacent paragraph is in
+    /// a list of the same kind" means for a list toggle.
     pub fn list_kind_of(&self, num_id: u32) -> Option<ListSynthesisKind> {
-        match self.level_for(num_id, 0)?.num_fmt {
+        let level = self.level_for(num_id, 0)?;
+        match level.num_fmt {
             NumFmt::Bullet => Some(ListSynthesisKind::Bullet),
             NumFmt::Decimal => Some(ListSynthesisKind::Number),
-            _ => None,
+            NumFmt::None => None,
+            _ if level.lvl_text.contains(char::is_alphabetic) => None,
+            _ => Some(ListSynthesisKind::Number),
         }
     }
 
@@ -449,7 +458,7 @@ impl NumberingDefinitions {
         self.start_list_of(stock_levels_for(kind))
     }
 
-    /// [`Self::start_new_list`] with levels of its own (issue #1063).
+    /// [`Self::start_new_list`] with levels of its own (issues #1063 / #1221).
     pub(crate) fn start_list_of(&mut self, levels: Vec<LvlDef>) -> u32 {
         let counts = levels.iter().any(|l| l.num_fmt != NumFmt::Bullet);
         let borrowed = (!counts)
@@ -468,7 +477,7 @@ impl NumberingDefinitions {
     }
 
     /// A fresh `<w:num>` over `abstract_num_id`. Sets `self.dirty`.
-    fn add_num(&mut self, abstract_num_id: u32, overrides: Vec<LvlOverride>) -> u32 {
+    pub(crate) fn add_num(&mut self, abstract_num_id: u32, overrides: Vec<LvlOverride>) -> u32 {
         let num_id = self.next_num_id();
         self.num_instances.insert(
             num_id,
@@ -482,6 +491,23 @@ impl NumberingDefinitions {
         num_id
     }
 
+    /// Every level a definition or a num has of its own.
+    pub(crate) fn levels_anywhere(&self) -> impl Iterator<Item = &LvlDef> {
+        let of_definitions = self.abstract_nums.values().flat_map(|a| &a.levels);
+        let nums = self.num_instances.values().flat_map(|n| &n.overrides);
+        of_definitions.chain(nums.filter_map(|o| o.lvl.as_ref()))
+    }
+
+    /// [`Self::levels_anywhere`], to be changed.
+    pub(crate) fn levels_anywhere_mut(&mut self) -> impl Iterator<Item = &mut LvlDef> {
+        let of_definitions = self.abstract_nums.values_mut().flat_map(|a| &mut a.levels);
+        let nums = self
+            .num_instances
+            .values_mut()
+            .flat_map(|n| &mut n.overrides);
+        of_definitions.chain(nums.filter_map(|o| o.lvl.as_mut()))
+    }
+
     /// Issue #803 — do the nums `a` and `b` share one count (the same
     /// abstract definition)?
     pub fn count_together(&self, a: u32, b: u32) -> bool {
@@ -491,11 +517,14 @@ impl NumberingDefinitions {
 
     /// Issue #744 — do the lists `a` and `b` number the same way, so that
     /// "Continue numbering" may join one to the other: the same abstract
-    /// definition, or the same [`Self::list_kind_of`] (two decimal lists,
-    /// two bullet lists).
+    /// definition, or a level 0 in the same format (two decimal lists, two
+    /// bullet lists, two of small letters).
     pub fn same_list_kind(&self, a: u32, b: u32) -> bool {
-        let kind = self.list_kind_of(a);
-        self.count_together(a, b) || (kind.is_some() && kind == self.list_kind_of(b))
+        let format = |num_id| {
+            self.list_kind_of(num_id)?;
+            Some(&self.level_for(num_id, 0)?.num_fmt)
+        };
+        self.count_together(a, b) || (format(a).is_some() && format(a) == format(b))
     }
 
     /// Issue #744 — Word's "Restart at 1" on an item at level `ilvl` of
@@ -776,7 +805,7 @@ impl DocumentTree {
 /// indents (twips), and `lvl_text` templates match the values
 /// Word.exe stamps on a freshly-clicked "Bullet" / "Number" toolbar
 /// button.
-fn stock_levels_for(kind: ListSynthesisKind) -> Vec<LvlDef> {
+pub(crate) fn stock_levels_for(kind: ListSynthesisKind) -> Vec<LvlDef> {
     match kind {
         ListSynthesisKind::Bullet => stock_bullet_levels(),
         ListSynthesisKind::Number => stock_number_levels(),

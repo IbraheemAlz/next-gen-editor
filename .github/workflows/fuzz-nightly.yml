@@ -6,7 +6,7 @@ name: fuzz-nightly
 # `fuzz/dictionaries/docx.dict` libFuzzer dictionary since issue #358, the
 # `.doc` leg with `doc.dict` since issue #583) — nightly
 # `cargo +nightly fuzz run` for each structure-aware target in `fuzz/`.
-# `ci.yml`'s `rust-native` job only compile-checks `fuzz/` on stable
+# `ci.yml`'s `rust-lint` job only compile-checks `fuzz/` on stable
 # (`cargo check --manifest-path fuzz/Cargo.toml`); running the targets for
 # real wall-clock time needs the nightly toolchain + libFuzzer sanitizer
 # runtime, which is why this lives in its own scheduled workflow rather
@@ -95,6 +95,9 @@ jobs:
           - target: doc_reader
             corpus_dir: doc_reader
             dict: dictionaries/doc.dict
+          # Issue #1145 — pasted HTML and `.html` files (engine::html).
+          - target: html_reader
+            corpus_dir: html_reader
           # Issue #1082 — Windows metafiles (EMF, WMF) through their player.
           - target: metafile_play
             corpus_dir: metafile_play

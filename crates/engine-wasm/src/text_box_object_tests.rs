@@ -557,6 +557,42 @@ fn the_way_out_of_a_note_is_behind_its_reference() {
     assert_eq!((back.story_active(), caret(&back)), (false, bpos_top(0, 6)));
 }
 
+/// The page may not know yet what the caret is in when Escape is pressed: the
+/// engine leaves it, and only the way out of a note or an equation takes the
+/// view along, as the commands for them do.
+#[test]
+fn escape_leaves_whatever_the_caret_is_in() {
+    use super::cell_note_tests::{caret_at, insert};
+    let revealed = |evt: Event| match evt {
+        Event::SelectionChanged { reveal_caret, .. } => reveal_caret,
+        other => panic!("{other:?}"),
+    };
+    let mut e = engine_with(DocumentTree::from_text("one two"));
+    caret_at(&mut e, &bpos_top(0, 3));
+    insert(&mut e, engine::NoteKind::Footnote, "note");
+    let anchor = engine::NoteAnchor {
+        kind: engine::NoteKind::Footnote,
+        id: 1,
+    };
+    e.enter_note_story(anchor, 0, 0);
+    assert!(revealed(ok(&mut e, Command::StepOut)));
+    assert_eq!((e.story_active(), caret(&e)), (false, bpos_top(0, 6)));
+
+    let formula = Command::InsertEquation {
+        linear: String::new(),
+        replace: false,
+    };
+    ok(&mut e, formula);
+    assert!(e.in_equation());
+    assert!(revealed(ok(&mut e, Command::StepOut)));
+    assert!(!e.in_equation());
+    assert_eq!(caret(&e), bpos_top(0, 9));
+
+    /* Nothing to leave. */
+    assert!(!revealed(ok(&mut e, Command::StepOut)));
+    assert_eq!(caret(&e), bpos_top(0, 9));
+}
+
 /// The place an in-line box is lifted from is its paragraph's, right to left
 /// too; and what the author says about the box goes along.
 #[test]
