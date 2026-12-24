@@ -72,6 +72,11 @@ impl MathEditor {
     /// The formula as it is now. One with nothing in it says
     /// [`PLACEHOLDER`], selected, so that the next character takes its place.
     pub fn close(mut self) -> Result<(MathFormula, MathSelection), MathTooLarge> {
+        /* In a line of text a break with nothing behind it breaks nothing. */
+        let lines = &mut self.tree.lines;
+        while !self.tree.display && lines.len() > 1 && lines[lines.len() - 1].row.is_empty() {
+            lines.pop();
+        }
         if self.tree.lines.iter().all(|line| line.row.is_empty()) {
             let look = Rc::new(Look {
                 run: MathRun {

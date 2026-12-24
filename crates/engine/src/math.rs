@@ -842,6 +842,12 @@ impl MathBuilder {
         }
     }
 
+    /// `false` once text was cut or left its place: the formula says less
+    /// than what was read.
+    pub fn is_whole(&self) -> bool {
+        !self.cut && self.left_over.is_empty()
+    }
+
     /// The element the next run comes from.
     pub fn next_run_from(&mut self, origin: MathOrigin) {
         self.run_origin = origin;

@@ -49,7 +49,7 @@ impl Said {
 fn said(xml: &[u8]) -> Said {
     /* Almost no formula has the element: the others are not read again. */
     if xml.windows(8).any(|w| w == b"w:vanish") {
-        Walk::over(xml, false).said
+        Walk::over(xml, false, false).said
     } else {
         Said::default()
     }
