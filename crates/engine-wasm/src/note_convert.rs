@@ -48,7 +48,7 @@ impl Engine {
             Ok(Some(made)) => made,
             Ok(None) => return self.selection_changed(),
             Err(_) => {
-                let why = engine::ControlRefusal::ContentLocked;
+                let why = engine::content_control::ControlRefusal::ContentLocked;
                 return self.refuse_control_edit(NAME, None, why);
             }
         };

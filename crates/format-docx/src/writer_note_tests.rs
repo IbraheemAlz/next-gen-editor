@@ -558,7 +558,8 @@ fn a_converted_note_takes_what_it_shows_along() {
             let again = read(&saved);
             assert_eq!(shows(&again, other, "secret"), SECRET_SHOWN, "{what}");
             assert_eq!(again.media[PICTURE].data, b"secret".to_vec());
-            assert_eq!(again.charts.len(), doc.charts.len(), "{what}");
+            let charts = |doc: &DocumentTree| doc.charts.as_ref().map(|c| c.len());
+            assert_eq!(charts(&again), charts(&doc), "{what}");
             if own {
                 assert_eq!(shows(&again, other, "own"), OWN_SHOWN);
                 assert!(left.contains_key("word/media/nobody.png"));
