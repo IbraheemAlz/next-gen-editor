@@ -23,7 +23,6 @@ import { commandMeta } from '@nge/core/command-meta';
 import type { PictureLeftOut } from '@nge/core/paste-notes';
 import { clockFor } from './render-clock';
 import {
-    NO_LOG,
     PRIMARY_DB,
     appendCommand,
     archiveLog,
@@ -85,9 +84,6 @@ type WorkerReply = LogNote & {
     /** Issue #240 — INIT reply: whether the worker probed the GPU backend
      *  (`false` when the client forced Canvas2D). */
     probed?: boolean;
-    /** Issue #98 — INIT reply: the event log could not be opened, so this
-     *  session has none (`NO_LOG`). */
-    unlogged?: true;
     /** Issue #241 — RECOVER reply: newer snapshots skipped because they
      *  would not restore before one did (or the log base was used). */
     snapshotFallbacks?: number;
@@ -750,7 +746,6 @@ export class EngineClient {
         this.releaseHeldCommands();
         const r = await started;
         if (!r.ok) throw new Error(r.error);
-        if (r.unlogged) setActiveLogDb((this.logDb = NO_LOG));
         this.workerIsolated = r.crossOriginIsolated === true;
         this.activeRenderer = r.renderer ?? 'canvas2d';
         this.bootProbed = r.probed === true;
@@ -1235,11 +1230,9 @@ export class EngineClient {
      * the log holds its head, then a one-shot token is left in
      * `sessionStorage`; the next boot's `init()` honours it by recovering
      * from the log instead of starting a new session (which would clear
-     * it). A plain reload without this call still starts a new session, and so
-     * does one of a session without a log: the browser asks before it.
+     * it). A plain reload without this call still starts a new session.
      */
     async prepareCarryOver(): Promise<void> {
-        if (this.logDb === NO_LOG) return;
         let restart: (() => void) | undefined;
         if (!this.recoveryPending && !this.recovering && !this.retiring) {
             this.retiring = true;

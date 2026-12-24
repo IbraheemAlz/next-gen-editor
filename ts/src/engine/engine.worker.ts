@@ -9,7 +9,6 @@ import type {
 import { commandMeta } from '@nge/core/command-meta';
 import { MediaDecoder, mediaDecodePlan, runMediaPass, type MediaEntry } from './media-decode';
 import {
-    NO_LOG,
     openEventLog,
     setActiveLogDb,
     appendCommand,
@@ -1637,18 +1636,8 @@ async function handleClientInit(msg: ClientInitMsg): Promise<void> {
         engine = await constructEngine(msg.canvas, probe);
         pageSurfaces.set(0, msg.canvas);
         watchSurface(0, msg.canvas);
-        if (msg.logDb !== undefined) setActiveLogDb(msg.logDb);
-        const unlogged = await openEventLog(msg.documentId).then(
-            () => false,
-            (e: unknown) => {
-                /* Issue #98 - no storage, or a full one: the editor works all the
-                   same. The page keeps the rows, the banner says that nothing is
-                   recorded. What is still in there is another session's. */
-                console.warn('[event-log] not available; nothing is recorded', e);
-                setActiveLogDb(NO_LOG);
-                return true;
-            },
-        );
+        if (msg.logDb) setActiveLogDb(msg.logDb);
+        await openEventLog(msg.documentId);
         cleanMark = { clean: true };
         snap.committedPackageHash = undefined;
         snap.pendingPackage = undefined;
@@ -1669,7 +1658,6 @@ async function handleClientInit(msg: ClientInitMsg): Promise<void> {
             crossOriginIsolated: self.crossOriginIsolated,
             renderer,
             probed,
-            ...(unlogged ? { unlogged } : {}),
         });
     } catch (e: unknown) {
         replyError(msg.id, e);
@@ -1686,7 +1674,7 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
                 import.meta.url,
             ),
         });
-        if (msg.logDb !== undefined) setActiveLogDb(msg.logDb);
+        if (msg.logDb) setActiveLogDb(msg.logDb);
         /* Issue #66 — pick the backend exactly as INIT does. The fresh
            canvas has taken no context yet, so Vello is available again
            whenever the GPU is. The engine reports what it ACTUALLY paints
