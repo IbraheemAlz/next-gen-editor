@@ -636,7 +636,10 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         /* Nothing else may wait here: the click is good for the browser's own
          * box for a few seconds only. The answer to this one is a new click. */
         if (state.filePassword() === 'Forgotten' && !(await filePassword.ask('save'))) {
-            return { kind: 'not-saved', why: 'The document is not saved: it needs its password.' };
+            return {
+                kind: 'not-saved',
+                why: t('The document is not saved: it needs its password.'),
+            };
         }
         /* A new name is a new file. */
         const outcome = await (as || names.renamed() ? saving.saveAs() : saving.save());

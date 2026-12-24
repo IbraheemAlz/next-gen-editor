@@ -118,7 +118,9 @@ export const LinkTip: Component<{ quiet: boolean }> = (props) => {
                                 <>
                                     <Show
                                         when={
-                                            link().reference ? 'Cross-reference' : link().tooltip
+                                            link().reference
+                                                ? t('Cross-reference')
+                                                : link().tooltip
                                         }
                                     >
                                         {(words) => <span dir="auto">{words()}</span>}
