@@ -521,12 +521,13 @@ fn a_control_is_what_its_properties_say_and_nothing_else() {
     /* What is no property of a control stays out. */
     let evil = "<w:tag w:val=\"t\" onclick=\"x()\" r:id=\"rId1\"/><w:altChunk r:id=\"rId9\"/>\
         <w:date><w:pict><v:rect href=\"http://evil.example\"/></w:pict></w:date>\
-        <a:blip r:embed=\"rId9\"/><w:object/><w:r><w:t>evil</w:t></w:r>evil";
+        <a:blip r:embed=\"rId9\"/><w:object/><w:r><w:t>evil</w:t></w:r>";
     let open = pasted_control(&control(evil, "")).expect("a control");
     assert!(open.contains("<w:tag w:val=\"t\""), "{open}");
     for what in ["evil", "rId", "altChunk", "pict", "object", "blip", "w:r>"] {
         assert!(!open.contains(what), "{what}: {open}");
     }
+    assert_eq!(pasted_control(&control("evil", "")), None);
 }
 
 #[test]
@@ -546,18 +547,16 @@ fn a_payload_is_one_empty_control_or_none() {
         "<w:customXml w:element=\"e\"><w:sdtContent></w:sdtContent></w:customXml>".to_string(),
     ] {
         let there = pasted_control(&bad);
-        /* Text beside it or in it is left out, a second one is refused. */
+        /* What is beside it or in it is left out, another control too. */
         let harmless = there.as_deref().is_none_or(|open| {
-            open.starts_with("<w:sdt ")
+            open.starts_with("<w:sdt>")
                 && open.ends_with("<w:sdtContent>")
+                && open.matches("<w:sdt>").count() == 1
                 && !open.contains("more")
         });
         assert!(harmless, "{bad}: {there:?}");
-        assert!(
-            there.is_none() || bad.matches("<w:sdt ").count() == 1,
-            "{bad}"
-        );
     }
+    assert_eq!(pasted_control(&[one.as_str(), &one].concat()), None);
     let paster = said("x");
     let read = |bytes: &[u8]| ObjectPaster::new(&paster).control(bytes);
     let whole = document_xml(&one);
