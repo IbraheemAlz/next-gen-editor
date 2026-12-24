@@ -62,6 +62,15 @@ describe('at a caret', () => {
         expect(caret([row], inCell(2, 0, 3), 0)).toBeUndefined();
     });
 
+    it('is how its table is set, from every cell (#660)', () => {
+        const table = change({ kind: 'format', formatted: 'table', block: 2, start: 0, end: 0 });
+        expect(caret([table], inCell(2, 1, 3), 4)).toEqual({ ids: [1] });
+        expect(caret([table], block(1), 0)).toBeUndefined();
+        expect(caret([table], inCell(3, 1, 3), 4)).toBeUndefined();
+        const typed = change({ revision_id: 9, path: inCell(2, 0, 0), block: 2 });
+        expect(caret([typed, table], inCell(2, 0, 0), 6)).toEqual({ ids: [9] });
+    });
+
     it('asks only the story the caret is in', () => {
         const header = change({ revision_id: 8, story: { area: 'Header', rid: 'rId7' } });
         expect(caret([header], block(0), 5)).toBeUndefined();

@@ -57,10 +57,12 @@ const pathOf = (r: RevisionSnapshot): BlockPath =>
     r.path ?? { steps: [{ kind: 'BLOCK', idx: r.block }] };
 
 /** How close the record is to a caret: inside changed text, beside it, the
- *  formatting of the caret's paragraph, the caret's table row. */
+ *  formatting of the caret's paragraph, the caret's table row or its table. */
 function closeness(r: RevisionSnapshot, caret: LogicalPos): 4 | 3 | 2 | 1 | undefined {
     const path = pathOf(r);
     if (r.row !== undefined) return cellRow(caret.path, path) === r.row ? 1 : undefined;
+    /* How a table is set (issue #660): the record names the table. */
+    if (r.formatted === 'table') return cellRow(caret.path, path) === undefined ? undefined : 1;
     if (r.formatted === 'section' || !samePath(caret.path, path)) return undefined;
     if (r.para_props) return 2;
     if (caret.offset < r.start || caret.offset > r.end) return undefined;
