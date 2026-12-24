@@ -14,8 +14,8 @@
  *        File Name   → `FILENAME`  (the opened file's name, #77)
  *        Author      → `AUTHOR`    (`docProps/core.xml` creator, #77)
  *      at the caret in the body or in a header / footer story, in a table
- *      cell of either (issue #126); **Table of Contents** (`InsertToc`), body
- *      paragraphs only; **Update fields (F9)**: every field of the document,
+ *      cell of either (issue #126); **Table of Contents** (`InsertToc`), in
+ *      the body and its tables; **Update fields (F9)**: every field of the document,
  *      one undo step; **Field codes (Alt+F9)**: the canvas paints
  *      `{ INSTRUCTION }` in place of the results. In a right-to-left paragraph
  *      two dates stand in the place of Date (#827): Gregorian with the month's
@@ -127,17 +127,17 @@ function createFieldActions() {
         insertTitle: insertGate.title,
         canInsert: () => ready() && !insertGate.locked(),
         insert: (kind: FieldKind) => inDocument(cmd.insertField(kind)),
-        /** Issue #81 — a table of contents needs paragraphs of the body. */
+        /** Issue #81 — a table of contents needs paragraphs of the body; a
+         *  table cell has them too (issue #1147). */
         canInsertToc: () =>
             ready() &&
-            state.cellProperties() === undefined &&
             state.editingStory() === undefined &&
             !tocGate.locked(),
         tocTitle: () =>
             tocGate.refusal()?.title ??
             t(
-                state.cellProperties() || state.editingStory()
-                    ? 'A table of contents goes in the document body — not in a table, header, footer or note'
+                state.editingStory()
+                    ? 'A table of contents goes in the document body — not in a header, footer or note'
                     : 'Insert a table of contents built from the document’s headings (levels 1–3, linked, with page numbers)',
             ),
         insertToc: () => inDocument(cmd.insertToc()),

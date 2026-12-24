@@ -77,8 +77,10 @@ const NOT_IN_TABLE = {
     section: 'Section breaks cannot be inserted inside a table',
 } as const;
 
-/** Where a break can go: the body, outside its tables (the engine rejects a
- *  cell-anchored one: Word never paginates it). */
+/** Where a break can go: the text, outside its tables (the engine rejects a
+ *  cell-anchored one: Word never paginates it). A page and a column break go
+ *  into an open header or footer as well (issue #1302), where they start a
+ *  line; a new section only begins in the body. */
 function createBreaks() {
     const cmd = createEditorCommands();
     const state = createEditorState();
@@ -89,45 +91,50 @@ function createBreaks() {
         'insertTextWrappingBreak',
         'insertSectionBreak',
     );
-    /* All but the text wrapping break are for the body alone. */
-    const bodyGate = protectionGate(
-        state,
-        'insertPageBreak',
-        'insertColumnBreak',
-        'insertSectionBreak',
-    );
+    const gates = {
+        page: protectionGate(state, 'insertPageBreak'),
+        column: protectionGate(state, 'insertColumnBreak'),
+        section: protectionGate(state, 'insertSectionBreak'),
+    };
+    type Kind = keyof typeof gates;
     const ready = () => state.selection() !== undefined;
-    const inBody = () => ready() && state.editingStory() === undefined;
     const inTable = createMemo(() => state.cellProperties() !== undefined);
-    const insert = (send: () => Promise<Event>) => {
-        if (inBody() && !inTable()) void send();
+    const fits = (kind: Kind) => ready() && !gates[kind].closed() && !inTable();
+    const insert = (kind: Kind, send: () => Promise<Event>) => {
+        if (fits(kind)) void send();
     };
     return {
         gate,
         ready,
-        /** Whether a break of the body can go here. */
-        fits: () => inBody() && !inTable(),
+        /** Whether a `kind` break can go here. */
+        fits,
+        inBand: () => state.editingStory() !== undefined,
         /** What a button for a `kind` break says of itself. */
-        title: (kind: keyof typeof NOT_IN_TABLE, what: string) =>
-            bodyGate.title(inBody() && inTable() ? t(NOT_IN_TABLE[kind]) : what),
-        page: () => insert(() => cmd.insertPageBreak()),
-        column: () => insert(() => cmd.insertColumnBreak()),
+        title: (kind: Kind, what: string) =>
+            gates[kind].title(ready() && inTable() ? t(NOT_IN_TABLE[kind]) : what),
+        page: () => insert('page', () => cmd.insertPageBreak()),
+        column: () => insert('column', () => cmd.insertColumnBreak()),
         /** A line break, so it goes into a table and a header too. */
         textWrapping: () => {
             if (ready()) void cmd.insertTextWrappingBreak();
         },
-        section: (kind: SectionBreakKind) => insert(() => cmd.insertSectionBreak(kind)),
+        section: (kind: SectionBreakKind) =>
+            insert('section', () => cmd.insertSectionBreak(kind)),
     };
 }
 
-const pageBreakTitle = () =>
+const pageBreakTitle = (inBand: boolean) =>
     withShortcut(
-        t('Insert a page break at the caret — the text after it starts a new page'),
+        inBand
+            ? t('Insert a page break at the caret — in a header or footer it starts a new line')
+            : t('Insert a page break at the caret — the text after it starts a new page'),
         'page-break',
     );
-const columnBreakTitle = () =>
+const columnBreakTitle = (inBand: boolean) =>
     withShortcut(
-        t('Insert a column break at the caret — the text after it goes on in the next column'),
+        inBand
+            ? t('Insert a column break at the caret — in a header or footer it starts a new line')
+            : t('Insert a column break at the caret — the text after it goes on in the next column'),
         'column-break',
     );
 const TEXT_WRAPPING_BREAK =
@@ -139,8 +146,8 @@ export const PageBreakButton: Component = () => {
         <button
             class="nge-btn"
             type="button"
-            title={breaks.title('page', pageBreakTitle())}
-            disabled={!breaks.fits() || breaks.gate.locked()}
+            title={breaks.title('page', pageBreakTitle(breaks.inBand()))}
+            disabled={!breaks.fits('page') || breaks.gate.locked()}
             onClick={breaks.page}
         >
             <Icon name="page-break" />
@@ -158,8 +165,8 @@ export const BreaksMenu: Component = () => {
         label: string;
         title: string;
         aside?: string | undefined;
-        /** Goes into a table and a header as well. */
-        anywhere?: boolean;
+        /** Whether it can go where the caret is. */
+        fits: boolean;
         insert: () => void;
     }> = (entry) => (
         <li role="none">
@@ -167,7 +174,7 @@ export const BreaksMenu: Component = () => {
                 role="menuitem"
                 class="nge-menu__item"
                 type="button"
-                disabled={!breaks.fits() && entry.anywhere !== true}
+                disabled={!entry.fits}
                 title={entry.title}
                 onClick={() => {
                     menu.close();
@@ -199,20 +206,22 @@ export const BreaksMenu: Component = () => {
                 <ul class="nge-menu" {...menu.list}>
                     <Entry
                         label={t('Page Break')}
-                        title={breaks.title('page', pageBreakTitle())}
+                        title={breaks.title('page', pageBreakTitle(breaks.inBand()))}
                         aside={formatShortcutLabel('page-break')}
+                        fits={breaks.fits('page')}
                         insert={breaks.page}
                     />
                     <Entry
                         label={t('Column Break')}
-                        title={breaks.title('column', columnBreakTitle())}
+                        title={breaks.title('column', columnBreakTitle(breaks.inBand()))}
                         aside={formatShortcutLabel('column-break')}
+                        fits={breaks.fits('column')}
                         insert={breaks.column}
                     />
                     <Entry
                         label={t('Text Wrapping Break')}
                         title={t(TEXT_WRAPPING_BREAK)}
-                        anywhere
+                        fits
                         insert={breaks.textWrapping}
                     />
                     <li role="separator" class="nge-menu__separator" />
@@ -221,6 +230,7 @@ export const BreaksMenu: Component = () => {
                             <Entry
                                 label={t(label)}
                                 title={breaks.title('section', t(what))}
+                                fits={breaks.fits('section')}
                                 insert={() => breaks.section(kind)}
                             />
                         )}

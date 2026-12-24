@@ -284,6 +284,19 @@ describe('write epoch and writes in flight (#260 / #57)', () => {
         expect(client.writeEpoch).toBe(before);
     });
 
+    it('a scroll is a write under way, and no edit (#1436)', async () => {
+        const rect = { x: 0, y: 0, w: 1, h: 1 };
+        const scroll = client.dispatch({ type: 'SET_VIEWPORT', rect });
+        const key = client.dispatch(insert);
+        expect([client.writesInFlight, client.editsInFlight]).toEqual([2, 1]);
+        worker().fail(worker().last.id, 'nope');
+        await expect(key).rejects.toThrow();
+        expect([client.writesInFlight, client.editsInFlight]).toEqual([1, 0]);
+        worker().reply(worker().sent[0]!.id, painted);
+        await scroll;
+        expect(client.writesInFlight).toBe(0);
+    });
+
     it('an id-less event (a11y delta) does not move the epoch', () => {
         const before = client.writeEpoch;
         worker().push(ev({ type: 'A11Y_DELTA' }));

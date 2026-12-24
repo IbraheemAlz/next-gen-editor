@@ -145,6 +145,51 @@ fn a_new_style_is_appended() {
     );
 }
 
+/// Issue #1375 — a style that was given a language says it beside the ones of
+/// its other text, one made here brings its languages along; the kerning beside
+/// them and every other byte stay.
+#[test]
+fn the_languages_of_a_style_are_written() {
+    let style = |kind: &str, id: &str, lang: &str| {
+        format!(
+            r#"<w:style w:type="{kind}" w:customStyle="1" w:styleId="{id}"><w:name w:val="{id}"/><w:rPr>{lang}</w:rPr></w:style>"#
+        )
+    };
+    let own = |bidi: &str| {
+        let lang = format!(
+            r#"<w:kern w:val="28"/><w:cs/><w:lang w:val="de-DE" w:eastAsia="ja-JP"{bidi}/>"#
+        );
+        style("paragraph", "Own", &lang)
+    };
+    let source = crate::test_fixtures::package_with_styles("<w:p/>", "", &own(""));
+    let archive = read_docx(&source).expect("read");
+    let egypt = SpanStyle {
+        lang: Some(Box::new(engine::Lang {
+            bidi: Some("ar-EG".into()),
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    let mut doc = archive
+        .document
+        .modify_style("Own", None, Some(egypt.clone()), None, None);
+    let loud = CharacterStyle {
+        id: "Loud".into(),
+        name: "Loud".into(),
+        run: egypt,
+        ..Default::default()
+    };
+    doc.char_styles.insert("Loud".into(), loud);
+    let (bytes, out) = save_styles(&archive, &doc);
+    let bidi = r#" w:bidi="ar-EG""#;
+    let fresh = style("character", "Loud", &format!("<w:lang{bidi}/>"));
+    let expected = styles_xml_of(&source).replace(&own(""), &(own(bidi) + &fresh));
+    assert_eq!(out, expected);
+    let back = read_docx(&bytes).expect("re-read").document;
+    assert_eq!(back.styles["Own"].run.lang, doc.styles["Own"].run.lang);
+    assert_eq!(back.char_styles["Loud"].run, doc.char_styles["Loud"].run);
+}
+
 /// Issue #658 — the reader keeps each paragraph style's user-interface
 /// children (`<w:uiPriority>`, `<w:qFormat>`, `<w:semiHidden>`,
 /// `<w:unhideWhenUsed>`, `<w:hidden>`) on the engine model; a style the

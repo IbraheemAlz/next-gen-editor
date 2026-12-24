@@ -2,7 +2,7 @@
 //! with the text below the table. Lines are 16 pt high, a page has 43 of them.
 
 use super::tests::{
-    a4_geometry, cell_lines, fake_note_bodies, fake_paragraph,
+    a4_geometry, cell_lines, fake_band_tall, fake_note_bodies, fake_paragraph,
     fake_paragraph_with_footnote_ref_on_line, fake_row, table_of, tables_on,
 };
 use super::*;
@@ -26,7 +26,16 @@ fn text(lines: usize) -> LayoutBlock {
 
 /// `lines` lines, the table, and a paragraph of `below` lines.
 fn lay_out(lines: usize, rows: Vec<TableRowBox>, below: LayoutBlock) -> Vec<PageBox> {
-    let mut pag = Paginator::with_default_bands(a4_geometry(), None, None);
+    let pag = Paginator::with_default_bands(a4_geometry(), None, None);
+    lay_out_in(pag, lines, rows, below)
+}
+
+fn lay_out_in(
+    mut pag: Paginator<'_>,
+    lines: usize,
+    rows: Vec<TableRowBox>,
+    below: LayoutBlock,
+) -> Vec<PageBox> {
     for _ in 0..lines {
         pag.push_block(text(1), 0.0, 0.0);
     }
@@ -139,6 +148,35 @@ fn more_rows_than_a_page_holds_with_the_text_are_released() {
         assert_eq!(lines(&kept), lines(&loose), "{n}");
         stands_in_order(&kept);
     }
+}
+
+/// So is what a page does not hold because its header is higher than its
+/// margin: 39 lines have room below this one, not 43.
+#[test]
+fn a_high_header_leaves_the_rows_less_room() {
+    let below = || {
+        let mut p = fake_paragraph(5, LINE);
+        p.flow.widow_control = true;
+        LayoutBlock::Paragraph(p)
+    };
+    let high = || Some(fake_band_tall(9, 100.0));
+    let everywhere = || Paginator::with_default_bands(a4_geometry(), high(), None);
+    let lines = |pages: &[PageBox]| pages.iter().map(shown).collect::<Vec<_>>();
+    /* 38 rows and two lines of the text. */
+    let pages = lay_out_in(everywhere(), 1, rows(38, 0, |_| true), below());
+    assert_eq!(lines(&pages), [(Vec::from_iter(0..38), 0), (vec![], 5)]);
+    /* 42 rows (issue #156). */
+    let pages = lay_out_in(everywhere(), 1, rows(42, 0, |_| true), text(1));
+    let parts = [(Vec::from_iter(0..38), 0), (Vec::from_iter(38..42), 1)];
+    assert_eq!(lines(&pages), parts);
+    /* The letterhead of the first page takes nothing from the next one. */
+    let first = HeaderBands {
+        first: high(),
+        ..Default::default()
+    };
+    let pag = Paginator::new(a4_geometry(), first, HeaderBands::default(), true, false);
+    let pages = lay_out_in(pag, 1, rows(38, 0, |_| true), below());
+    assert_eq!(lines(&pages), [(vec![], 1), (Vec::from_iter(0..38), 5)]);
 }
 
 /// Every line stands on one page, whatever keeps and wherever the table

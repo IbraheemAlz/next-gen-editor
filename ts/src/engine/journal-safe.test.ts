@@ -155,6 +155,12 @@ describe('journalEntry (#708)', () => {
         expect(journalEntry(format('house'), true, () => named)).toBe(named);
     });
 
+    it('asks the engine whether there was a step to take (#1428)', () => {
+        for (const type of ['UNDO', 'REDO'] as const) {
+            expect(journalEntry({ type }, true, () => restore)).toBe(restore);
+        }
+    });
+
     it('journals every other logged command as sent, without asking the engine', () => {
         const resolve = vi.fn(() => restore);
         for (const cmd of [

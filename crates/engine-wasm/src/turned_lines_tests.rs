@@ -206,13 +206,19 @@ fn the_caret_walks_through_a_turned_cell() {
     assert_eq!(press(&mut e, Down), in_cell(1, 1));
 }
 
+/// A turned cell that holds a table of two columns, 80 pt in all, in a row
+/// 120 pt high.
+fn doc_with_a_table() -> Engine {
+    let inner = r#"<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="800"/><w:gridCol w:w="800"/></w:tblGrid><w:tr><w:tc><w:tcPr/><w:p><w:r><w:t>aa</w:t></w:r></w:p></w:tc><w:tc><w:tcPr/><w:p><w:r><w:t>bb</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p/>"#;
+    open(&format!(
+        r#"<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="1600"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="2400" w:hRule="atLeast"/></w:trPr><w:tc><w:tcPr><w:textDirection w:val="btLr"/></w:tcPr>{inner}</w:tc></w:tr></w:tbl><w:p/>"#
+    ))
+}
+
 /// Nested in a turned cell, a table is hit where it is painted.
 #[test]
 fn a_table_in_a_turned_cell_turns_with_it() {
-    let inner = r#"<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="800"/><w:gridCol w:w="800"/></w:tblGrid><w:tr><w:tc><w:tcPr/><w:p><w:r><w:t>aa</w:t></w:r></w:p></w:tc><w:tc><w:tcPr/><w:p><w:r><w:t>bb</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p/>"#;
-    let e = open(&format!(
-        r#"<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="1600"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="2400" w:hRule="atLeast"/></w:trPr><w:tc><w:tcPr><w:textDirection w:val="btLr"/></w:tcPr>{inner}</w:tc></w:tr></w:tbl><w:p/>"#
-    ));
+    let e = doc_with_a_table();
     let geom = e.document_geometry().expect("lines");
     let of = |text: u32| {
         geom.iter()
@@ -242,19 +248,24 @@ fn a_table_in_a_turned_cell_turns_with_it() {
 }
 
 /// A table with such a cell is known again at the next layout: it comes out
-/// of the cache, and no note calls the cache broken.
+/// of the cache, and no note calls the cache broken. So does one whose turned
+/// cell holds a table that is shorter than the row is high.
 #[test]
 fn a_table_with_a_turned_cell_comes_out_of_the_cache() {
     let hits = || table_cache::TABLE_CACHE_HITS.with(std::cell::Cell::get);
-    for way in ["btLr", "tbRl"] {
-        let e = doc(way);
+    for (what, e) in [
+        ("up", doc("btLr")),
+        ("down", doc("tbRl")),
+        ("with a table", doc_with_a_table()),
+    ] {
         let lay = || {
             let before = hits();
             let (pages, _, _, info) = e.build_pages(1.0, false, None).expect("lays out");
-            assert!(info.degradations.is_empty(), "{:?}", info.degradations);
+            let notes = info.degradations;
+            assert!(notes.is_empty(), "{what}: {notes:?}");
             (pages, hits() - before)
         };
         let (first, _) = lay();
-        assert_eq!(lay(), (first, 1), "{way}");
+        assert_eq!(lay(), (first, 1), "{what}");
     }
 }

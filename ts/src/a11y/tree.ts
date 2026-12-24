@@ -88,20 +88,20 @@ import { byLanguage, languageOf, languageOfParagraph, type TextLanguage } from '
 
 /** What the attributes of an element say in the language of the interface:
  *  they are said again when it changes (`A11yReconciler.relabel`). */
-const spoken = new WeakMap<Element, Map<string, () => string>>();
+const spoken = new WeakMap<Element, Map<string, () => void>>();
 
 /** Issue #1324 - an element is read in the language of its name, whatever the
- *  text around it is in. */
-function putWords(el: Element, attribute: string, words: string): void {
-    el.setAttribute(attribute, words);
-    if (attribute !== 'alt' && attribute !== 'aria-label') return;
-    setAttr(el, 'lang', languageOf(words) ?? null);
-}
-
-function say(el: Element, attribute: string, words: () => string): void {
-    putWords(el, attribute, words());
-    const all = spoken.get(el) ?? new Map<string, () => string>();
-    spoken.set(el, all.set(attribute, words));
+ *  text around it is in; `named` are the ones the document names for it. */
+function say(el: Element, attribute: string, words: () => string, named?: readonly string[]): void {
+    const put = (): void => {
+        const now = words();
+        el.setAttribute(attribute, now);
+        if (attribute !== 'alt' && attribute !== 'aria-label') return;
+        setAttr(el, 'lang', languageOf(now, named) ?? null);
+    };
+    put();
+    const all = spoken.get(el) ?? new Map<string, () => void>();
+    spoken.set(el, all.set(attribute, put));
 }
 
 /** Inline CSS for a run, so a screen reader can announce its formatting. */
@@ -153,11 +153,13 @@ const SEPARATORS: Partial<Record<A11yObjectRef['kind'], string>> = {
  *  or "Column break", or a plain `<a>` referencing the
  *  `TEXT_BOX` region for a text box — the object IS the run's content, so
  *  `run.text` is empty and never rendered here. */
-function buildObjectRun(object: A11yObjectRef): HTMLElement {
+function buildObjectRun(object: A11yObjectRef, languages?: readonly string[]): HTMLElement {
     if (object.kind === 'IMAGE') {
+        const { alt } = object;
         const img = document.createElement('img');
         img.setAttribute('role', 'img');
-        say(img, 'alt', () => object.alt ?? t('Image'));
+        if (alt === undefined) say(img, 'alt', () => t('Image'));
+        else say(img, 'alt', () => alt, languages);
         return img;
     }
     if (object.kind === 'MATH') {
@@ -205,9 +207,9 @@ function buildRun(run: A11yRun, around: TextLanguage | undefined): HTMLElement[]
         if (style) el.style.cssText = style;
         return el;
     };
-    if (run.object !== undefined) return [styled(buildObjectRun(run.object))];
+    if (run.object !== undefined) return [styled(buildObjectRun(run.object, run.languages))];
     if (run.note_ref !== undefined) return [styled(buildNoteRef(run.note_ref, run.text))];
-    return byLanguage(run.text).map(({ text, lang }) => {
+    return byLanguage(run.text, run.languages).map(({ text, lang }) => {
         const el = document.createElement('span');
         if (lang !== undefined && lang !== around) el.lang = lang;
         el.textContent = text;
@@ -377,8 +379,8 @@ function buildParagraph(p: A11yParagraph): HTMLParagraphElement {
     el.dir = rtl ? 'rtl' : 'ltr';
     /* Issue #1324 — the voice for it: a screen reader takes another one where
        the language changes. */
-    const text = p.runs.map((run) => (run.note_ref === undefined ? run.text : ''));
-    const lang = languageOfParagraph(text.join(''), rtl);
+    const text = p.runs.filter((run) => run.note_ref === undefined);
+    const lang = languageOfParagraph(text.flatMap((run) => byLanguage(run.text, run.languages)), rtl);
     if (lang !== undefined) el.lang = lang;
     if (p.heading !== undefined) {
         if (hasContent(p)) {
@@ -919,7 +921,7 @@ export function createA11yReconciler(root: HTMLElement): A11yReconciler {
 
     const relabel = (): void => {
         for (const el of root.querySelectorAll('[aria-label], [aria-description], [alt]')) {
-            spoken.get(el)?.forEach((words, attribute) => putWords(el, attribute, words()));
+            spoken.get(el)?.forEach((put) => put());
         }
     };
 

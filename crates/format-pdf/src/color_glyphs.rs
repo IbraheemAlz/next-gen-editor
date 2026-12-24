@@ -57,7 +57,7 @@ fn color_face<'s>(run: &VisualRun, fonts: &'s FontStack) -> Option<&'s LoadedFon
 
 /// Whether what `run` shows is painted beside its text: the pictures of a
 /// colour face, the lines of a check box.
-fn beside_text(run: &VisualRun, fonts: &FontStack) -> bool {
+pub(crate) fn beside_text(run: &VisualRun, fonts: &FontStack) -> bool {
     color_face(run, fonts).is_some() || run.check_box_at(0.0, 0.0).is_some()
 }
 

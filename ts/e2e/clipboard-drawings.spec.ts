@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { copyKeys, count, editorPage, pasteKeys, putOnClipboard, savedXml } from './helpers/clipboard';
 import { documentText, settle } from './helpers/editor';
+import { openFile } from './helpers/files';
 import { clickRect, images, pixels, waitForImages, type Img } from './helpers/images';
 import { openDocx } from './helpers/tables';
 import { docxOfDocumentXml } from '../src/harness/stored-zip';
@@ -79,7 +80,7 @@ test('a shape and a group are pasted into another document', async ({ context })
 test('a chart is copied beside itself and into another document', async ({ context }) => {
     test.setTimeout(90_000);
     const a = await editorPage(context);
-    await a.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(a, {
         name: 'charts.docx',
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         buffer: readFileSync(fixture('charts.docx')),

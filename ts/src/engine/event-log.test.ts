@@ -447,6 +447,7 @@ describe('clean marker and archived session (#388)', () => {
         expect(entry(none)).not.toHaveProperty('documentName');
 
         await log.restoreArchive(report);
+        log.continueLog(await log.loadLogSession());
         expect(await inLog()).toBe('Report.docx');
         /* Another document took its place in the same session. */
         await log.writeDocumentName(undefined);

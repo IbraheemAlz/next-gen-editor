@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { boot, documentText } from './helpers/editor';
 import { documentXml, storedDocx } from './helpers/docx';
+import { pickFile } from './helpers/files';
 import { expectNoMessage, toast } from './helpers/messages';
 
 /* Issue #491 (item 2) - a package whose main part is beyond a faithful
@@ -35,8 +36,7 @@ test('a damaged .docx is refused with a visible typed message; the document stay
     const before = await documentText(page);
     expect(before).toContain('previous document');
 
-    /* The real File -> Open flow. */
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await pickFile(page, {
         name: 'damaged.docx',
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         buffer: Buffer.from(TWO_ROOT_DOCX),
@@ -136,7 +136,7 @@ test('a paragraph where no block may stand is refused as damaged; the document s
 
     const banner = page.locator('.nge-fm__error');
     for (const { name, xml, defect } of MISPLACED) {
-        await page.locator('.nge-fm input[type="file"]').setInputFiles({
+        await pickFile(page, {
             name,
             mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
             buffer: Buffer.from(storedDocx(xml)),

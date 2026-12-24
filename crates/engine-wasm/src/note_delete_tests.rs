@@ -191,6 +191,7 @@ fn a_deleted_note_takes_its_picture_out_of_the_file() {
             image,
             fit: bridge::ImageFit::FitWidth,
             more: Vec::new(),
+            pasted: false,
         };
         ok(&mut made, insert_picture);
         ok(&mut made, Command::ExitHeaderFooter);

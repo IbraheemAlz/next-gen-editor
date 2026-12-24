@@ -164,14 +164,14 @@ pub(crate) struct Cluster<'a> {
     note_marker: bool,
 }
 
-/// One code of a cluster that is not written glyph for glyph.
+/// One glyph of a cluster that is not written as it was laid out.
 pub(crate) struct Piece {
     /// Where it stands and what it takes.
     pub(crate) glyph: PositionedGlyph,
     /// Invisible, and so many times as wide as the glyph is.
     pub(crate) narrow: Option<f32>,
-    /// The code, where it is not the glyph's own.
-    pub(crate) code: Option<u16>,
+    /// The glyph of the embedded program, where it is not that one.
+    pub(crate) id: Option<u16>,
 }
 
 impl Piece {
@@ -179,7 +179,7 @@ impl Piece {
         Self {
             glyph,
             narrow: None,
-            code: None,
+            id: None,
         }
     }
 }

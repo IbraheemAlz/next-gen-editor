@@ -41,6 +41,7 @@ fn insert(value: u8, (w, h): (u16, u16), fit: ImageFit) -> Command {
         },
         fit,
         more: Vec::new(),
+        pasted: false,
     }
 }
 
