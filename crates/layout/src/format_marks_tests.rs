@@ -266,6 +266,26 @@ fn every_white_space_that_holds_words_together_is_a_ring() {
     }
 }
 
+/// An optional hyphen has no room of its own: its sign stands over the seam of
+/// the letters, above the small ones. Where the word is divided it is a hyphen.
+#[test]
+fn an_optional_hyphen_is_seen_above_its_seam() {
+    let para = left("hy\u{ad}phen");
+    let line = &para.lines[0];
+    let signs = parts(&paint(&para));
+    assert_eq!(signs.len(), 2 + PILCROW);
+    let sign = whole(&signs[..2]);
+    let seam = places(&para, line, 'p')[0].start;
+    assert!(sign[0] < seam && seam < sign[2], "{sign:?} over {seam}");
+    let baseline = AT.1 + line.origin.y + line.baseline;
+    assert!(sign[3] < baseline - 0.5 * PX, "{sign:?} above {baseline}");
+
+    let half = "o".repeat(20);
+    let para = left(&format!("{half}\u{ad}{half}"));
+    assert_eq!(para.lines.len(), 2);
+    assert_eq!(parts(&paint(&para)).len(), PILCROW);
+}
+
 #[test]
 fn a_tab_is_an_arrow_along_the_reading_direction() {
     for (text, dir) in [("ab\tcd", LTR), ("اب\tجد", RTL)] {

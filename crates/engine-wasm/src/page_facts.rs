@@ -52,7 +52,7 @@ impl Opening {
 }
 
 /// A name no page has.
-fn new_name() -> u64 {
+pub(super) fn new_name() -> u64 {
     static NAMES: AtomicU64 = AtomicU64::new(1);
     NAMES.fetch_add(1, Ordering::Relaxed)
 }

@@ -79,6 +79,8 @@ mod export_report;
 /// Issues #126 / #782 — field overlays on laid-out paragraphs, cells
 /// included: the one builder and the box ↔ model walks.
 mod field_layout;
+/// Issue #1261 — the formatting marks on the screen's pages.
+mod format_marks;
 /// Issue #922 — line geometry of the pages a question is about.
 mod geometry_window;
 /// Epic #555 row 2 — caret stops on grapheme cluster boundaries only.
@@ -1665,6 +1667,9 @@ pub struct Engine {
     /// stack and every `LogicalPos` on the wire stay in SOURCE
     /// coordinates. Pure display state: not snapshotted, not saved.
     field_code_view: bool,
+    /// Issue #1261 — the switch of the formatting marks. View state of the
+    /// screen, not of a document: another document keeps it.
+    format_marks: format_marks::FormatMarks,
     /// Last accessibility tree broadcast to the UI (Backlog #10).
     /// `build_a11y_delta` diffs the freshly built tree against this so a
     /// keystroke emits only the changed paragraph. `None` until the first
@@ -1901,6 +1906,7 @@ fn assemble_engine(
         render_clock: None,
         document_name: None,
         field_code_view: false,
+        format_marks: Default::default(),
         a11y_cache: None,
         image_cache: HashMap::new(),
         last_paint_dims: LastPaintDims::default(),
@@ -5550,6 +5556,8 @@ impl DropCapCarry {
     /// beside it.
     fn into_frame(mut self, anchor: &ParagraphBox, fonts: &FontStack) -> ParagraphBox {
         self.frame.set_borders(None);
+        /* Issue #1261 — its mark would stand in the text beside it. */
+        self.frame.source = None;
         let (x, reach) = (self.cap_x(), self.reach());
         let place = self.place(anchor, fonts);
         let top = anchor.lines.first().map(|l| l.origin.y);
@@ -6974,13 +6982,14 @@ impl<'t> TablePlan<'t> {
             in it, stands on. */
             let around = tl.sctx.ground;
             tl.sctx = tl.sctx.on(format.cell(ri, ci).and_then(|f| f.shading));
-            let inner_blocks = layout_cell_blocks(
+            let mut inner_blocks = layout_cell_blocks(
                 tl,
                 &cell.blocks,
                 content_width,
                 self.depth + 1,
                 format.layer(ri, ci),
             );
+            format_marks::end_the_cell(&mut inner_blocks);
             tl.sctx.ground = around;
             /* The rows make room for a merged cell below. */
             if cell.props.v_merge == engine::VMergeRole::None {
@@ -12584,6 +12593,9 @@ impl Engine {
             } => self.do_set_render_date(year, month, day, hour, minute, second),
             Command::UpdateFields => self.do_update_fields(),
             Command::SetFieldCodeView { enabled } => self.do_set_field_code_view(enabled),
+            Command::SetFormattingMarks { enabled, names } => {
+                self.do_set_formatting_marks(enabled, names)
+            }
             Command::SetFieldInstruction { at, instruction } => {
                 self.at_caret(at, |e, at| e.do_set_field_instruction(at, instruction))
             }
@@ -15999,6 +16011,7 @@ impl Engine {
             .expect("ensure_layout_snapshot populated the memo");
         let pages = &snap.pages;
         let info = snap.info.clone();
+        let marks = self.shown_marks();
 
         let line_count = snap.facts.iter().map(|f| f.lines).sum();
         let glyph_count = snap.facts.iter().map(|f| f.glyphs).sum();
@@ -16091,7 +16104,11 @@ impl Engine {
             vr.resize(page_width.round() as u32, page_height.round() as u32);
             /* Phase 6 — paginated scene: stack every `PageBox` with a small
             inter-page gap so a section / overflow break is visible. */
-            let scene = render::scene::build_document_scene(pages, gap);
+            let sheets: Vec<_> = marks.as_ref().map_or_else(Vec::new, |m| {
+                let paths = pages.iter().zip(&snap.page_paths);
+                paths.map(|(page, paths)| m.sheet(page, paths)).collect()
+            });
+            let scene = render::scene::build_marked_scene(pages, gap, &sheets);
             stats.layout_degraded.extend(drawn_without(&scene, 0));
             let fonts = &self.fonts;
             vr.render(&scene, |id| {
@@ -16143,14 +16160,16 @@ impl Engine {
             let Some(Some(slot)) = self.page_ctxs.get_mut(idx) else {
                 continue;
             };
-            if slot
-                .painted
-                .as_ref()
-                .is_some_and(|(s, _)| *s == facts.stamp)
-            {
+            /* Issue #1261 — the same page with other marks is another picture. */
+            let sheet = marks.as_ref().map(|m| m.sheet(page, &snap.page_paths[idx]));
+            let shown = marks.as_ref().zip(sheet.as_ref());
+            let stamp = shown.map_or(facts.stamp, |(m, sheet)| m.stamp(facts.stamp, sheet));
+            if slot.painted.as_ref().is_some_and(|(s, _)| *s == stamp) {
                 continue;
             }
-            let page_scene = render::scene::build_single_page_scene(page);
+            let page = std::slice::from_ref(page);
+            let page_scene = render::scene::build_marked_scene(page, 0.0, sheet.as_slice());
+            let page = &page[0];
             let canvas = slot.ctx.canvas();
             let want_w = page.size.width.max(1.0).ceil() as u32;
             let want_h = page.size.height.max(1.0).ceil() as u32;
@@ -16163,10 +16182,10 @@ impl Engine {
             when it changes (`forget_painted_pages`). */
             if canvas.width() == want_w
                 && canvas.height() == want_h
-                && let Some((stamp, painted)) = slot.painted.as_mut()
+                && let Some((name, painted)) = slot.painted.as_mut()
                 && *painted == page_scene
             {
-                *stamp = facts.stamp;
+                *name = stamp;
                 continue;
             }
             slot.painted = None;
@@ -16190,7 +16209,7 @@ impl Engine {
                     format!("paint page {idx}: {e:?}"),
                 )));
             }
-            slot.painted = Some((facts.stamp, page_scene));
+            slot.painted = Some((stamp, page_scene));
         }
         /* Issue #1020 — what the pages on show are drawn without, a page
         that kept its pixels included. */
@@ -18119,6 +18138,7 @@ impl Engine {
             Ok(hit) => hit,
             Err(e) => return *e,
         };
+        let (pos, hint) = self.in_front_of_page_break(pos, hint);
         /* Epic #555 — drawn on the line that was clicked. */
         self.caret_line_hint = hint;
         /* Issue #862 — a click on a check box or a placeholder takes it
@@ -18159,6 +18179,7 @@ impl Engine {
             Ok(hit) => hit,
             Err(e) => return *e,
         };
+        let (pos, hint) = self.dragged_to(pos, hint);
         self.caret_line_hint = hint;
         /* Issue #862 — a click on a check box selects it; the pointer moving
         a little before the button comes up leaves it so. */
@@ -18777,6 +18798,20 @@ impl Engine {
         pre-move `doc` snapshot would clamp the new cell's caret out of
         the table. */
         let new_caret = self.with_selection_doc(|d| clamp_pos(d, new_caret));
+        /* Issue #1261 — on the line of a page break in front of the break; End
+        leaves a caret that is behind it already. */
+        let on_a_line = match direction {
+            MoveDirection::LineEnd => new_caret != sel.caret,
+            MoveDirection::Up
+            | MoveDirection::Down
+            | MoveDirection::PageUp
+            | MoveDirection::PageDown => true,
+            _ => false,
+        };
+        let (new_caret, new_hint) = match on_a_line && !extend {
+            true => self.in_front_of_page_break(new_caret, new_hint),
+            false => (new_caret, new_hint),
+        };
         /* Issue #570 (clean-room cursor memo §3) — fields are atomic for
         selection, not for the caret: a plain step may land inside a
         field's result (Left / Right walk it one grapheme at a time). The
@@ -26211,6 +26246,7 @@ mod tests {
             render_clock: None,
             document_name: None,
             field_code_view: false,
+            format_marks: Default::default(),
             a11y_cache: None,
             image_cache: HashMap::new(),
             last_paint_dims: LastPaintDims::default(),
@@ -27097,6 +27133,7 @@ mod tests {
             render_clock: None,
             document_name: None,
             field_code_view: false,
+            format_marks: Default::default(),
             a11y_cache: None,
             image_cache: HashMap::new(),
             last_paint_dims: LastPaintDims::default(),
@@ -27173,6 +27210,7 @@ mod tests {
             render_clock: None,
             document_name: None,
             field_code_view: false,
+            format_marks: Default::default(),
             a11y_cache: None,
             image_cache: HashMap::new(),
             last_paint_dims: LastPaintDims::default(),
@@ -27240,6 +27278,7 @@ mod tests {
             render_clock: None,
             document_name: None,
             field_code_view: false,
+            format_marks: Default::default(),
             a11y_cache: None,
             image_cache: HashMap::new(),
             last_paint_dims: LastPaintDims::default(),
@@ -27389,6 +27428,7 @@ mod tests {
             render_clock: None,
             document_name: None,
             field_code_view: false,
+            format_marks: Default::default(),
             a11y_cache: None,
             image_cache: HashMap::new(),
             last_paint_dims: LastPaintDims::default(),
@@ -28119,6 +28159,7 @@ mod tests {
                 render_clock: None,
                 document_name: None,
                 field_code_view: false,
+                format_marks: Default::default(),
                 a11y_cache: None,
                 image_cache: HashMap::new(),
                 last_paint_dims: LastPaintDims::default(),
@@ -31954,6 +31995,7 @@ mod tests {
             render_clock: None,
             document_name: None,
             field_code_view: false,
+            format_marks: Default::default(),
             a11y_cache: None,
             image_cache: HashMap::new(),
             last_paint_dims: LastPaintDims::default(),
@@ -39165,6 +39207,10 @@ mod varied_documents;
 
 #[cfg(test)]
 mod geometry_window_tests;
+
+/// Issue #1261 — the switch of the formatting marks.
+#[cfg(test)]
+mod format_marks_tests;
 
 #[cfg(test)]
 mod incremental_layout_tests;

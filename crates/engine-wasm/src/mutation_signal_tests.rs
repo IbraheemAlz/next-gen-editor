@@ -691,6 +691,15 @@ fn query_cases() -> Vec<Case> {
             vec![],
             Command::SetFieldCodeView { enabled: true },
         ),
+        case(
+            "view: formatting marks",
+            text_doc,
+            vec![],
+            Command::SetFormattingMarks {
+                enabled: true,
+                names: Default::default(),
+            },
+        ),
         case("save: docx", text_doc, vec![], Command::SaveDocx),
         case(
             "snapshot",

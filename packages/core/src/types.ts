@@ -139,6 +139,7 @@ export type {
     RendererDowngradeReason,
     CommentHighlight,
     MarkupView,
+    FormattingMarkNames,
     ChangeTarget,
     ChangeBar,
     OutlineHeading,

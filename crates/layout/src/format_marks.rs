@@ -527,11 +527,12 @@ fn arrow(path: &mut VectorPath, tail: f32, tip: f32, y: f32, t: f32, px: f32) {
         .close();
 }
 
-/// Where a word may be divided, over the seam of its letters.
+/// Where a word may be divided: over the seam of its letters, above the small
+/// ones, whose ink would hide it.
 fn optional_hyphen(path: &mut VectorPath, cx: f32, baseline: f32, px: f32) {
     let (w, t) = ((0.26 * px).round().max(3.0), thin(px));
     let x0 = (cx - w / 2.0).round();
-    let y0 = (baseline - 0.34 * px).round();
+    let y0 = (baseline - 0.7 * px).round();
     bar(path, [x0, y0, x0 + w, y0 + t]);
     let foot = (0.13 * px).round().max(1.0);
     bar(path, [x0 + w - t, y0 + t, x0 + w, y0 + t + foot]);

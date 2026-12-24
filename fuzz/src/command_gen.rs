@@ -2517,6 +2517,7 @@ classify_variants! {
     GetThemeColors => false,
     SetTextThemeColor { .. } => false, // #938 - the blind draw reaches it
     EditComment { .. } => false,
+    SetFormattingMarks { .. } => false, // #1261 - the blind draw reaches it
 }
 
 thread_local! {
