@@ -18933,7 +18933,13 @@ impl Engine {
         let (new_caret, new_ideal) = match direction {
             MoveDirection::Left | MoveDirection::Right => {
                 let going_right = direction == MoveDirection::Right;
-                let (p, aff, hint) = self.visual_step_arrow(&sel.caret, going_right);
+                let step = self.visual_step_arrow(&sel.caret, going_right);
+                /* With Shift the end of the selection goes over a placeholder
+                in one press; without, the placeholder is selected. */
+                let over = extend
+                    .then(|| self.step_over_placeholder(&step.0, going_right))
+                    .flatten();
+                let (p, aff, hint) = over.unwrap_or(step);
                 (new_affinity, new_hint) = (aff, hint);
                 (p, None)
             }
@@ -19181,8 +19187,13 @@ impl Engine {
         ends sit in different fields grows to cover them whole: the focus
         in the direction of travel, the anchor away from it. */
         let (anchor, new_caret) = if extend {
-            let (anchor, to) = self
-                .with_selection_doc(|d| CaretWalk::of(d).trimmed(sel.anchor.clone(), new_caret));
+            let (anchor, to) = self.with_selection_doc(|d| {
+                let to = content_controls::over_placeholder(d, new_caret, forward);
+                CaretWalk::of(d).trimmed(sel.anchor.clone(), to)
+            });
+            /* The end was moved: where it was placed before says nothing any
+            more, also when the step led to where the selection showed it. */
+            self.placed_ends = None;
             self.widen_selection_over_fields(anchor, to, Some(forward))
         } else {
             (new_caret.clone(), new_caret)

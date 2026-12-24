@@ -61,11 +61,12 @@ struct Stretch {
 }
 
 /// One side of a stretch: the seam of the line's text it is (the first is
-/// where the line starts), and its byte there.
+/// where the line starts), and its byte there, `None` where the caret cannot
+/// stand.
 #[derive(Clone, Copy)]
 struct Edge {
     seam: usize,
-    byte: u32,
+    byte: Option<u32>,
 }
 
 /// Whether all of `line` is read the way of its paragraph.
@@ -94,7 +95,14 @@ fn left_to_right(run: &RunGeom) -> Vec<CaretSlot> {
 
 fn stretches(runs: &[RunGeom]) -> Vec<Stretch> {
     let mut in_text: Vec<usize> = (0..runs.len()).collect();
-    engine::sort::by_key(&mut in_text, |&i| runs[i].src_start);
+    /* The code of a field, shown in several runs, is one thing to the caret:
+    the first of them holds all of its text, the others stand at its end, and
+    only the last one has a place there. */
+    let holds_text = |r: &RunGeom| r.src_start < r.src_end;
+    engine::sort::by_key(&mut in_text, |&i| {
+        let r = &runs[i];
+        (r.src_start, holds_text(r), !r.slots.is_empty())
+    });
     let mut place = vec![0; runs.len()];
     for (at, &i) in in_text.iter().enumerate() {
         place[i] = at;
@@ -103,11 +111,11 @@ fn stretches(runs: &[RunGeom]) -> Vec<Stretch> {
     for (run, at) in runs.iter().zip(place) {
         let start = Edge {
             seam: at,
-            byte: run.src_start,
+            byte: holds_text(run).then_some(run.src_start),
         };
         let end = Edge {
             seam: at + 1,
-            byte: run.src_end,
+            byte: Some(run.src_end),
         };
         let (left, right) = if run.rtl { (end, start) } else { (start, end) };
         let slots = left_to_right(run);
@@ -141,7 +149,7 @@ impl Stretch {
     fn claims(&self) -> [Option<Claim>; 2] {
         let claim = |edge: Edge, slot: Option<&CaretSlot>| {
             /* A seam inside one character is no place of the caret. */
-            let slot = slot.copied().filter(|s| s.byte == edge.byte)?;
+            let slot = slot.copied().filter(|s| Some(s.byte) == edge.byte)?;
             Some(Claim {
                 seam: edge.seam,
                 rtl: self.rtl,
@@ -276,14 +284,16 @@ fn choose(places: &[[Option<Claim>; 2]], seams: usize, rtl: bool) -> Vec<Option<
     choice.chosen
 }
 
-/// The stops of the `i`-th of a paragraph's lines. Where the text goes on in
-/// the next line, the place it leaves this one at belongs to that line.
+/// The stops of the `i`-th of a paragraph's lines. Where the next one goes on
+/// with the very same place of the text (no break somebody typed stands
+/// between them), that place belongs to the next one.
 fn stops_of(lines: &[&LineGeom], i: usize) -> Vec<Stop> {
     let line = lines[i];
     let mut all = stops(line);
-    if i + 1 < lines.len() && all.len() > 1 {
+    let goes_on = |s: &Stop| s.closes && lines.get(i + 1).is_some_and(|n| n.start_byte == s.byte);
+    if all.len() > 1 {
         let last = if line.rtl { 0 } else { all.len() - 1 };
-        if all[last].closes {
+        if goes_on(&all[last]) {
             all.remove(last);
         }
     }

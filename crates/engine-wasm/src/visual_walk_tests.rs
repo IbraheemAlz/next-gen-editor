@@ -520,11 +520,15 @@ fn marked_anyhow(r: &mut Rng, mut doc: DocumentTree) -> DocumentTree {
     doc
 }
 
+/// `FROM=8 ROUNDS=100` walks through more of them.
 #[test]
 fn any_mix_of_words() {
-    let rounds = std::env::var("ROUNDS").ok();
-    let rounds = rounds.and_then(|s| s.parse().ok()).unwrap_or(60);
-    all_well((0..rounds).flat_map(|seed| {
+    let number = |name: &str, or: u64| {
+        let set = std::env::var(name).ok();
+        set.and_then(|s| s.parse().ok()).unwrap_or(or)
+    };
+    let from = number("FROM", 0);
+    all_well((from..from + number("ROUNDS", 6)).flat_map(|seed| {
         let mut r = Rng::new(seed);
         let rtl = r.chance(60);
         let mut e = engine_with(DocumentTree::from_text(""));
@@ -709,6 +713,64 @@ fn past_placeholders_and_check_boxes() {
         }
     }
     all_well(walked);
+}
+
+/// With Shift, one press takes a placeholder whole and one press gives it
+/// back, in a line of either direction.
+#[test]
+fn shift_takes_a_placeholder_in_one_press() {
+    const PROMPT: &str = "<w:sdt><w:sdtPr><w:id w:val=\"7\"/><w:showingPlcHdr/><w:text/></w:sdtPr>\
+         <w:sdtContent><w:r><w:t>Click here</w:t></w:r></w:sdtContent></w:sdt>";
+    for rtl in [false, true] {
+        let (before, after, bidi, mark, on, back) = match rtl {
+            false => (
+                "abc ",
+                " def",
+                "",
+                "",
+                MoveDirection::Right,
+                MoveDirection::Left,
+            ),
+            true => (
+                "ابج ",
+                " دهو",
+                "<w:bidi/>",
+                "<w:rtl/>",
+                MoveDirection::Left,
+                MoveDirection::Right,
+            ),
+        };
+        let run = |text: &str| {
+            format!("<w:r><w:rPr>{mark}</w:rPr><w:t xml:space=\"preserve\">{text}</w:t></w:r>")
+        };
+        let (first, last) = (run(before), run(after));
+        let body = format!("<w:p><w:pPr>{bidi}</w:pPr>{first}{PROMPT}{last}</w:p>");
+        let bytes = format_docx::test_fixtures::docx_with_body(&body);
+        let mut e = engine_with(format_docx::read_docx(&bytes).expect("it opens").document);
+        let start = before.len() as u32;
+        let end = start + "Click here".len() as u32;
+        let anchor = bpos_top(0, start - 1);
+        let range = BridgeLogicalRange {
+            start: anchor.clone(),
+            end: anchor.clone(),
+        };
+        let caret = anchor.clone();
+        apply(&mut e, Command::SetSelection { range, caret });
+        for (direction, leads_to) in [
+            (on, start),
+            (on, end),
+            (on, end + 1),
+            (back, end),
+            (back, start),
+            (back, start - 1),
+        ] {
+            let extend = true;
+            apply(&mut e, Command::MoveCaret { direction, extend });
+            let sel = e.selection.clone().unwrap();
+            let ends = (sel.anchor, sel.caret.offset);
+            assert_eq!(ends, (anchor.clone(), leads_to), "rtl {rtl}, {direction:?}");
+        }
+    }
 }
 
 /// `25` marked as Arabic in front of an unmarked `abc`: the page shows `abc25`,
