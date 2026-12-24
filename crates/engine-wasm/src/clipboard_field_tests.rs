@@ -105,6 +105,7 @@ fn a_copy_of_a_field_is_brought_up_to_date_with_it() {
             hour: Some(5),
             minute: Some(6),
             second: None,
+            utc_offset: None,
         },
     );
     ok(&mut e, Command::SelectAll);

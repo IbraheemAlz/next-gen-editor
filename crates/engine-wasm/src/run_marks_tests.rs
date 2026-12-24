@@ -471,6 +471,7 @@ fn set_clock(e: &mut Engine, day: u32) {
             hour,
             minute,
             second,
+            utc_offset: None,
         },
     );
 }

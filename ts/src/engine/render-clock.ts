@@ -20,7 +20,9 @@ import type { Command } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 
 export type RenderClock = Extract<Command, { type: 'SET_RENDER_DATE' }>;
 
-/** `now` as the engine takes it: local calendar date + clock, with seconds. */
+/** `now` as the engine takes it: local calendar date + clock, with seconds,
+ *  and how many minutes that clock is ahead of UTC (issue #127: a file says in
+ *  UTC when it was made and saved). */
 export function renderClock(now: Date): RenderClock {
     return {
         type: 'SET_RENDER_DATE',
@@ -30,6 +32,7 @@ export function renderClock(now: Date): RenderClock {
         hour: now.getHours(),
         minute: now.getMinutes(),
         second: now.getSeconds(),
+        utc_offset: 0 - now.getTimezoneOffset(),
     };
 }
 

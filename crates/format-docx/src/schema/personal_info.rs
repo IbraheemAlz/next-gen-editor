@@ -53,6 +53,11 @@ pub fn signature<'a>(author: &'a str, date: &'a str) -> (&'a str, &'a str) {
     )
 }
 
+/// The document names nobody who worked on it.
+pub fn names_withheld() -> bool {
+    WITHHELD.get().0
+}
+
 /// Who and when a change is written with. One with an id is the file's own.
 pub fn signature_of(change: &Revision) -> (&str, &str) {
     match change.id {

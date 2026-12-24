@@ -217,6 +217,7 @@ fn an_object_behind_a_field_is_not_part_of_it() {
             hour: None,
             minute: None,
             second: None,
+            utc_offset: None,
         };
         let _ = apply(&mut e, clock);
         let select = Command::SetSelection {
