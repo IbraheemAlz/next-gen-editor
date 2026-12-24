@@ -33,7 +33,8 @@ use crate::html_text::{
 };
 use crate::text_input::sanitize_input_text_lossy;
 use crate::{
-    Block, Field, FieldSource, FieldSpan, InlineKind, InlineObject, SpanStyle, TextDirection,
+    Block, Field, FieldSource, FieldSpan, InlineKind, InlineObject, NoteKind, SpanStyle,
+    TextDirection,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -197,6 +198,16 @@ impl Look {
             (s.color, s.underline) = (None, None);
         }
         s
+    }
+
+    /// The number of a note of `kind` that stands here: in Word's character
+    /// style for one, over the look of the text around it.
+    fn of_note_number(&self, kind: NoteKind, target: &mut HtmlTarget<'_>) -> Self {
+        let style = target.character_style(kind.mark_style());
+        Look {
+            character: style.map(|id| Rc::new(CharStyleSpan::over(id))),
+            ..self.clone()
+        }
     }
 
     /// An object that takes nothing from the text around it but whether it
@@ -537,7 +548,7 @@ impl<'h> Reader<'h, '_, '_> {
         let head = field.head.and_then(|at| self.scope().blocks.get_mut(at));
         if let Some(Block::Paragraph(p)) = head {
             let start = p.snap_offset(start as u32);
-            p.fields.push(Field {
+            p.add_outer_head(Field {
                 start,
                 end: p.text.len() as u32,
                 instruction: code,
@@ -631,7 +642,7 @@ impl<'h> Reader<'h, '_, '_> {
     /// on: behind the element, or in it when its text is all that is pasted.
     fn note_number(&mut self, tag: &Tag<'h>) -> Option<usize> {
         let note = html_note::number_of(tag)?;
-        let look = self.look();
+        let (of, look) = (note.0, self.look());
         if look.shows != Shows::All {
             return None;
         }
@@ -648,6 +659,7 @@ impl<'h> Reader<'h, '_, '_> {
                 source_xml: None,
                 drawing: None,
             };
+            let look = Rc::new(look.of_note_number(of, self.target));
             self.cur.push_object(number, &look);
         }
         Some(behind.unwrap_or(tag.after))

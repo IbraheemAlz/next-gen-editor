@@ -21,6 +21,7 @@
  * and its line can be taller than the margin.
  */
 import { Show } from 'solid-js';
+import { bandOf, t, type Band } from '@nge/core';
 import type { EngineStore } from '../state/engine-store';
 
 export function StoryModeOverlay(props: { store: EngineStore; pageIdx: number }) {
@@ -28,11 +29,10 @@ export function StoryModeOverlay(props: { store: EngineStore; pageIdx: number })
     const dpr = () => props.store.paintRatio();
     /* Issue #80 — note stories live in the body's own page flow (Word
        never dims the text around a footnote being edited); only the
-       margin-band stories get the dim + chip treatment. */
-    const story = () => {
-        const s = props.store.editingStory();
-        return s && (s.area === 'Header' || s.area === 'Footer') ? s : undefined;
-    };
+       margin-band stories get the dim + chip treatment, a text box in one
+       (issue #162) as the band it stands in. */
+    const story = () => props.store.editingStory();
+    const band = () => bandOf(story());
     const pageHeight = () => props.store.pageHeightCss(props.pageIdx);
     /* CSS-px page-local body top: the header band is above it. */
     const marginTopCss = () => {
@@ -51,7 +51,7 @@ export function StoryModeOverlay(props: { store: EngineStore; pageIdx: number })
     const isAnchor = () => story()?.page === props.pageIdx;
 
     return (
-        <Show when={story() && marginTopCss() !== undefined}>
+        <Show when={band() && marginTopCss() !== undefined}>
             {/* Dimmed body content area — every page. */}
             <div
                 class="story-dim"
@@ -66,9 +66,9 @@ export function StoryModeOverlay(props: { store: EngineStore; pageIdx: number })
             <Show when={isAnchor()}>
                 <div
                     class="story-band"
-                    classList={{ 'story-band--footer': story()?.area === 'Footer' }}
+                    classList={{ 'story-band--footer': band() === 'Footer' }}
                     style={
-                        story()?.area === 'Header'
+                        band() === 'Header'
                             ? { top: '2px', height: `${(marginTopCss() ?? 0) - 4}px` }
                             : {
                                   top: `${pageHeight() - (marginBottomCss() ?? 0) + 2}px`,
@@ -77,8 +77,9 @@ export function StoryModeOverlay(props: { store: EngineStore; pageIdx: number })
                     }
                 >
                     <span class="story-band__chip">
-                        {chipLabel(story())} — double-click the body or press Esc to
-                        finish
+                        {t('{band} — double-click the body or press Esc to finish', {
+                            band: chipLabel(band(), story()),
+                        })}
                     </span>
                 </div>
             </Show>
@@ -90,17 +91,23 @@ export function StoryModeOverlay(props: { store: EngineStore; pageIdx: number })
  * ("First Page Header", "Even Page Footer") and mirrors Word's
  * "Same as Previous" tag on linked bands. */
 function chipLabel(
-    story:
-        | { area: string; role?: string; linked?: boolean }
-        | undefined,
+    base: Band | undefined,
+    story: { role?: string; linked?: boolean } | undefined,
 ): string {
-    if (!story) return '';
-    const base = story.area === 'Header' ? 'Header' : 'Footer';
-    const role =
+    if (!base || !story) return '';
+    const header = base === 'Header';
+    const band = t(
         story.role === 'First'
-            ? `First Page ${base}`
+            ? header
+                ? 'First Page Header'
+                : 'First Page Footer'
             : story.role === 'Even'
-              ? `Even Page ${base}`
-              : base;
-    return story.linked ? `${role} (same as previous)` : role;
+              ? header
+                  ? 'Even Page Header'
+                  : 'Even Page Footer'
+              : header
+                ? 'Header'
+                : 'Footer',
+    );
+    return story.linked ? t('{band} (same as previous)', { band }) : band;
 }

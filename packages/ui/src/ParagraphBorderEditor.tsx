@@ -22,6 +22,7 @@ import {
     withEdges,
     type Edge,
 } from './borderDraft';
+import { interfaceLanguage, t } from './language';
 import { LinePen, createLinePen } from './LinePen';
 import { MeasureField } from './MeasureField';
 import './BorderEditor.css';
@@ -37,6 +38,14 @@ export interface ParagraphBorderEditorProps {
 }
 
 const MARKS: Record<Edge, string> = { top: 'T', right: 'R', bottom: 'B', left: 'L', between: '–' };
+/** One Arabic letter says nothing: there the button has its word. */
+const WORDS: Record<Edge, string> = {
+    top: 'Top',
+    right: 'Right',
+    bottom: 'Bottom',
+    left: 'Left',
+    between: '–',
+};
 /** As they stand in Word's box, two in a row. */
 const SPACES = [
     ['top', 'Top'],
@@ -59,8 +68,8 @@ export const ParagraphBorderEditor: Component<ParagraphBorderEditorProps> = (pro
         const now = () => props.value[own.edge];
         const title = (): string => {
             const line = now();
-            const name = EDGE_NAMES[own.edge];
-            if (mixed(own.edge)) return `${name}: the paragraphs differ`;
+            const name = t(EDGE_NAMES[own.edge]);
+            if (mixed(own.edge)) return t('{edge}: the paragraphs differ', { edge: name });
             return line ? `${name}: ${lineLabel(line)}` : name;
         };
         return (
@@ -71,13 +80,13 @@ export const ParagraphBorderEditor: Component<ParagraphBorderEditorProps> = (pro
                 }}
                 type="button"
                 aria-pressed={mixed(own.edge) ? 'mixed' : now() !== undefined}
-                aria-label={EDGE_NAMES[own.edge]}
+                aria-label={t(EDGE_NAMES[own.edge])}
                 title={title()}
                 onClick={() =>
                     set([own.edge], (edge) => clicked(now(), drawn(edge), mixed(edge)))
                 }
             >
-                {MARKS[own.edge]}
+                {interfaceLanguage() === 'en' ? MARKS[own.edge] : t(WORDS[own.edge])}
             </button>
         );
     };
@@ -116,21 +125,21 @@ export const ParagraphBorderEditor: Component<ParagraphBorderEditorProps> = (pro
         <div class="nge-borders">
             <LinePen pen={pen} idPrefix="nge-para" />
 
-            <div class="nge-borders__diagram" role="group" aria-label="Edges">
+            <div class="nge-borders__diagram" role="group" aria-label={t('Edges')}>
                 <div class="nge-borders__presets">
                     <button
                         class="nge-btn nge-btn--sm"
                         type="button"
                         onClick={() => set(SIDES, drawn)}
                     >
-                        All
+                        {t('All')}
                     </button>
                     <button
                         class="nge-btn nge-btn--sm"
                         type="button"
                         onClick={() => set(PARAGRAPH_EDGES, () => undefined)}
                     >
-                        None
+                        {t('None')}
                     </button>
                 </div>
                 <div class="nge-borders__grid">
@@ -139,9 +148,11 @@ export const ParagraphBorderEditor: Component<ParagraphBorderEditorProps> = (pro
             </div>
 
             <fieldset class="nge-borders__space">
-                <legend class="nge-form__label">From text (0 to {MAX_SPACE_PT} pt)</legend>
+                <legend class="nge-form__label">
+                    {t('From text (0 to {max} pt)', { max: MAX_SPACE_PT })}
+                </legend>
                 <For each={SPACES}>
-                    {([edge, label]) => <SpaceField edge={edge} label={label} />}
+                    {([edge, label]) => <SpaceField edge={edge} label={t(label)} />}
                 </For>
             </fieldset>
         </div>

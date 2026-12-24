@@ -14,6 +14,7 @@ import { createEditorCommands, createEditorState, type PageNumberPlace } from '@
 import { createMenu } from './createMenu';
 import { focusEditorInput } from './focus';
 import { Chevron, Icon, Tick } from './icons';
+import { t } from './language';
 import { PageNumberIcon } from './layoutIcons';
 import { PageNumberingDialog } from './PageNumberingDialog';
 import { NUMBERED_AREAS, NUMBER_PLACES, type NumberedArea } from './pageNumbersModel';
@@ -50,12 +51,12 @@ export const PageNumbersMenu: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                title={gate.title('Page Numbers: number the pages in the header or footer')}
+                title={gate.title(t('Page Numbers: number the pages in the header or footer'))}
                 disabled={state.selection() === undefined || gate.locked()}
                 {...menu.trigger}
             >
                 <Icon name="page-number" />
-                <span class="nge-btn__word">Page Numbers</span>
+                <span class="nge-btn__word">{t('Page Numbers')}</span>
                 <Chevron />
             </button>
             <Show when={menu.open()}>
@@ -64,26 +65,27 @@ export const PageNumbersMenu: Component = () => {
                         {(area) => (
                             <li role="none">
                                 <div class="nge-menu__heading" aria-hidden="true">
-                                    {area}
+                                    {t(area)}
                                 </div>
                                 {/* The places are the page's, in every host. */}
                                 <div
                                     class="nge-layout-menu__row"
                                     role="group"
-                                    aria-label={area}
+                                    aria-label={t(area)}
                                     dir="ltr"
                                 >
                                     <For each={NUMBER_PLACES}>
                                         {(place) => {
-                                            const name = `${area}, ${place.toLowerCase()}`;
+                                            const name = () =>
+                                                [t(area), t(place.toLowerCase())].join(t(', '));
                                             return (
                                                 <button
                                                     role="menuitem"
                                                     class="nge-layout-menu__tile"
                                                     type="button"
-                                                    aria-label={name}
+                                                    aria-label={name()}
                                                     disabled={untracked() !== undefined}
-                                                    title={untracked() ?? name}
+                                                    title={untracked() ?? name()}
                                                     onClick={() => void insert(area, place)}
                                                 >
                                                     <PageNumberIcon area={area} place={place} />
@@ -106,8 +108,8 @@ export const PageNumbersMenu: Component = () => {
                             onClick={() => setWithCount(!withCount())}
                         >
                             <Tick on={withCount()} />
-                            <span>Include Page Count</span>
-                            <span class="nge-menu__aside">1 of 9</span>
+                            <span>{t('Include Page Count')}</span>
+                            <span class="nge-menu__aside">{t('1 of 9')}</span>
                         </button>
                     </li>
                     <li role="separator" class="nge-menu__separator" />
@@ -122,7 +124,7 @@ export const PageNumbersMenu: Component = () => {
                             }}
                         >
                             <Tick on={false} />
-                            <span>Page Number Settings...</span>
+                            <span>{t('Page Number Settings...')}</span>
                         </button>
                     </li>
                     <li role="none">
@@ -133,14 +135,14 @@ export const PageNumbersMenu: Component = () => {
                             disabled={!numbered() || untracked() !== undefined}
                             title={
                                 !numbered()
-                                    ? 'The document has no page numbers'
+                                    ? t('The document has no page numbers')
                                     : (untracked() ??
-                                      'Take the page numbers out of every header and footer')
+                                      t('Take the page numbers out of every header and footer'))
                             }
                             onClick={() => void run(() => cmd.removePageNumbers())}
                         >
                             <Tick on={false} />
-                            <span>Remove Page Numbers</span>
+                            <span>{t('Remove Page Numbers')}</span>
                         </button>
                     </li>
                 </ul>

@@ -12,6 +12,7 @@ pub mod border_paint;
 pub mod boxes;
 mod break_rules;
 mod cell_diagonal;
+pub mod cell_turn;
 pub mod change_bars;
 mod char_fx;
 pub mod check_box;
@@ -39,6 +40,8 @@ mod line_width_tests;
 pub mod mark;
 pub mod marker;
 pub mod math;
+/// Issue #1082 — Windows metafiles, played into paths, words and bitmaps.
+pub mod metafile;
 mod missing_text;
 #[cfg(test)]
 mod nbsp_tests;
@@ -54,6 +57,7 @@ mod probe;
 #[cfg(test)]
 mod probe_tests;
 mod row_cells;
+pub mod shade;
 pub mod shape;
 pub mod shape_geometry;
 #[cfg(test)]
@@ -76,33 +80,35 @@ pub use border_paint::{
     BorderEdge, BorderPiece, BorderSide, BorderUnits, border_pieces, border_thickness,
 };
 pub use boxes::{
-    COLUMN_RULE_WIDTH, CellAnchorRef, CellGap, ColumnRegion, ComplexScriptAttrs, FloatAnchorRef,
-    FloatBox, FloatGlyph, FloatOffsetPx, FloatSpec, FloatWrap, FontId, FootnoteEntry, GapRule,
-    HeaderFooterBox, LayoutBlock, LayoutField, LineBox, LineHyphen, LineSegment, LiveText,
-    MarkerBox, NoteBand, PageBorderBox, PageBox, PageDecor, ParaFlow, ParagraphBox, PictureFrame,
-    Point, PositionedGlyph, ReadsAs, ReviewMarks, Size, SpanFace, SpanFx, StackCursor, StyleSpan,
-    TabLeaderKind, TableBox, TableCellBox, TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph,
-    VisualRun, WrapSide, stacked_height,
+    COLUMN_RULE_WIDTH, CellAnchorRef, CellGap, CellStep, ColumnRegion, ComplexScriptAttrs,
+    FloatAnchorRef, FloatBox, FloatGlyph, FloatLayer, FloatOffsetPx, FloatSpec, FloatWrap, FontId,
+    FootnoteEntry, GapRule, HeaderFooterBox, LayoutBlock, LayoutField, LineBox, LineHyphen,
+    LineSegment, LiveText, MAX_TABLE_LAYOUT_DEPTH, MarkerBox, NoteBand, PageBorderBox, PageBox,
+    PageDecor, ParaFlow, ParagraphBox, PictureFrame, Point, PositionedGlyph, ReadsAs, ReviewMarks,
+    Size, SpanFace, SpanFx, StackCursor, StyleSpan, TabLeaderKind, TableBox, TableCellBox,
+    TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph, VisualRun, WrapSide, stacked_height,
 };
 pub use break_rules::{BreakRules, INERT_BREAK};
 pub use cell_diagonal::CellDiagonal;
+pub use cell_turn::{CellTurn, fit_line};
 pub use check_box::{CheckBoxShape, CheckMark, check_mark, without_drawn_boxes};
 pub use column_flow::{ColumnReflow, refit_fragment};
 pub use drawing::{
     DrawingBox, DrawingImage, DrawingItem, DrawingText, FramedPicture, InlinePicture, LiveDrawing,
+    whole_picture,
 };
 pub use engine::{ColumnBand, ColumnLayout};
 pub use floats::{resolve_page_floats, story_frame_page};
 pub use line_runs::LineRuns;
 pub use mark::{empty_line_extents, empty_mark_pitch, mark_line_ratio};
 pub use marker::ListMarker;
-pub use missing_text::{MissingText, note_unseen_text, take_missing_text};
-pub use note_separator::{NOTE_RULE_RISE_PT, NoteSeparator, NoteSeparators};
+pub use missing_text::{MissingStyle, MissingText, note_unseen_text, take_missing_text, text_face};
+pub use note_separator::{NoteSeparator, NoteSeparators, note_rule_rise};
 pub use page::{A4Page, Margins};
 pub use paginate::{
     FOOTNOTE_SEPARATOR_HEIGHT_PT, FlowPoint, HeaderBands, HeaderRole, NoteBody,
-    PageGeometry as PaginatePageGeometry, Paginator, collect_note_anchors, page_note_ordinals,
-    renumber_paragraphs, split_paragraph_at_line, stamp_page_count,
+    PageGeometry as PaginatePageGeometry, Paginator, collect_note_anchors, page_note_order,
+    page_note_ordinals, renumber_paragraphs, split_paragraph_at_line, stamp_page_count,
 };
 pub use para_border::{
     BorderJoin, DecorEdge, ParagraphBorders, ParagraphDecor, ParagraphFill, join_stacked,
@@ -115,10 +121,11 @@ pub use paragraph::{
 };
 pub use pattern::{MAX_PATTERN_TILES, PatternBudget, pattern_tile_bound};
 pub use row_cells::{Reach, RowCells, RowFacts};
+pub use shade::{ShadeFill, shade_fill};
 pub use table_bidi::{mirror_bidi_visual, mirror_rows};
 pub use table_border::{border_room, cell_inset, close_last_row, table_border_pieces};
 pub use table_merge::{align_cells, fit_merged_cells, recompute_vmerge_spans};
-pub use table_place::{place_table, resolve_table_placement};
+pub use table_place::{place_row, place_table, resolve_table_placement};
 pub use table_split::restack_rows;
 pub use vector::{
     GradientStop, LineCap, LineJoin, PathItem, PathSeg, Transform, VectorPaint, VectorPath,

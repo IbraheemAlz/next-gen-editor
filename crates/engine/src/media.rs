@@ -150,16 +150,54 @@ pub fn sniff_image_type(data: &[u8]) -> Option<&'static str> {
         Some("image/gif")
     } else if data.len() >= 12 && data.starts_with(b"RIFF") && &data[8..12] == b"WEBP" {
         Some("image/webp")
-    } else if data.starts_with(b"BM") && data.len() > 26 {
+    } else if data.starts_with(b"BM") && data.len() >= 26 {
         Some("image/bmp")
     } else if data.starts_with(b"II*\0") || data.starts_with(b"MM\0*") {
         Some("image/tiff")
     } else if data.starts_with(&[1, 0, 0, 0]) && data.get(40..44) == Some(b" EMF") {
         Some("image/x-emf")
-    } else if data.starts_with(&[0xd7, 0xcd, 0xc6, 0x9a]) {
+    } else if data.starts_with(&[0xd7, 0xcd, 0xc6, 0x9a])
+        /* Without the placeable header: a file in memory or on disk, a
+        header of 9 words, version 1 or 3 ([MS-WMF] 2.3.2.2). */
+        || matches!(data, [1 | 2, 0, 9, 0, 0, 1 | 3, ..])
+    {
         Some("image/x-wmf")
     } else {
         None
+    }
+}
+
+/// What a picture's file is: its bytes say it, else the type it came with
+/// (SVG is text, a WMF needs no mark), spelled one way.
+pub fn image_type(data: &[u8], declared: &str) -> Option<&'static str> {
+    sniff_image_type(data).or_else(|| {
+        let declared = declared.trim().to_ascii_lowercase();
+        Some(match declared.as_str() {
+            "image/x-emf" | "image/emf" => "image/x-emf",
+            "image/x-wmf" | "image/wmf" => "image/x-wmf",
+            "image/x-pict" | "image/pict" => "image/x-pict",
+            "image/svg+xml" => "image/svg+xml",
+            "image/bmp" | "image/x-bmp" | "image/x-ms-bmp" => "image/bmp",
+            "image/tiff" | "image/tiff-fx" => "image/tiff",
+            other => return embeddable_image_type(other),
+        })
+    })
+}
+
+/// What a person calls the format [`image_type`] found.
+pub fn format_name(image_type: Option<&str>) -> &'static str {
+    match image_type {
+        Some("image/png") => "PNG",
+        Some("image/jpeg") => "JPEG",
+        Some("image/gif") => "GIF",
+        Some("image/webp") => "WebP",
+        Some("image/bmp") => "BMP",
+        Some("image/tiff") => "TIFF",
+        Some("image/x-emf") => "EMF",
+        Some("image/x-wmf") => "WMF",
+        Some("image/x-pict") => "PICT",
+        Some("image/svg+xml") => "SVG",
+        _ => "unknown",
     }
 }
 

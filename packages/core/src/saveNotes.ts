@@ -11,6 +11,7 @@
  * Headless and pure (no DOM, no engine): `@nge/ui`'s `RecoveryBanner`
  * renders the notice, a host with its own chrome can word it differently.
  */
+import { t, tn } from './i18n';
 import type { RecoveryNotice } from './recovery';
 import type { SaveNote, SaveNoteKind } from './types';
 
@@ -32,9 +33,6 @@ function noteCount(n: SaveNote): number {
     }
 }
 
-function plural(n: number, one: string, many: string): string {
-    return n === 1 ? one : many;
-}
 
 /** The PascalCase class of a note (the telemetry code). A `Record`, so a
  *  new bridge variant fails `tsc` until it is classified here. */
@@ -52,20 +50,24 @@ export function saveNoteKind(n: SaveNote): SaveNoteKind {
 export function describeSaveNote(n: SaveNote): string {
     switch (n.type) {
         case 'FORBIDDEN_CHARACTERS_REPLACED':
-            return (
-                `${n.count} ${plural(n.count, 'character', 'characters')} could not be saved ` +
-                `and ${plural(n.count, 'was', 'were')} replaced.`
+            return tn(
+                n.count,
+                '1 character could not be saved and was replaced.',
+                '{n} characters could not be saved and were replaced.',
             );
         case 'STALE_MARKUP_CLAMPED':
-            return (
-                `${n.markers} form-field or content-control ` +
-                `${plural(n.markers, 'marker', 'markers')} could not be placed exactly and ` +
-                `${plural(n.markers, 'was', 'were')} moved to the nearest valid position.`
+            return tn(
+                n.markers,
+                '1 form-field or content-control marker could not be placed exactly and was ' +
+                    'moved to the nearest valid position.',
+                '{n} form-field or content-control markers could not be placed exactly and were ' +
+                    'moved to the nearest valid position.',
             );
         case 'INLINE_WRAPPER_WIDENED':
-            return (
-                `${n.count} content ${plural(n.count, 'control', 'controls')} ` +
-                `${plural(n.count, 'was', 'were')} widened to keep the file valid.`
+            return tn(
+                n.count,
+                '1 content control was widened to keep the file valid.',
+                '{n} content controls were widened to keep the file valid.',
             );
     }
 }
@@ -79,10 +81,10 @@ export function saveNotices(notes: readonly SaveNote[]): RecoveryNotice[] {
     return [
         {
             kind: 'save-notes',
-            title: 'Your file was saved with repairs',
-            detail: 'The saved file differs from the document on screen:',
+            title: t('Your file was saved with repairs'),
+            detail: t('The saved file differs from the document on screen:'),
             lines: notes.map(describeSaveNote),
-            action: 'Review the affected text, then save again.',
+            action: t('Review the affected text, then save again.'),
         },
     ];
 }

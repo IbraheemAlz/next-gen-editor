@@ -30,22 +30,29 @@ export interface Place {
 
 const nothing = async (): Promise<void> => {};
 
+/** Two cells of `w` twips each, `content` in the second. */
+const table = (w: number, content: string): string => {
+    const cell = (inside: string): string =>
+        `<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="dxa"/></w:tcPr>${inside}</w:tc>`;
+    return (
+        '<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr>' +
+        `<w:tblGrid><w:gridCol w:w="${w}"/><w:gridCol w:w="${w}"/></w:tblGrid>` +
+        `<w:tr>${cell(text('left'))}${cell(content)}</w:tr></w:tbl>`
+    );
+};
+const inTable = (tables: string): Uint8Array =>
+    docxPackage({
+        body: `${text('Above')}${tables}${text('Below')}${sectPr(1440)}`,
+        docRels: [pictureRel],
+        media: [picture],
+    });
+const pictureLine = `<w:p>${pictureRun('rId5')}</w:p>`;
+
 export const PLACES: Place[] = [
     {
         name: 'a table cell',
         part: 'word/document.xml',
-        docx: () =>
-            docxPackage({
-                body:
-                    text('Above') +
-                    '<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr>' +
-                    '<w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid><w:tr>' +
-                    `<w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>${text('left')}</w:tc>` +
-                    `<w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr><w:p>${pictureRun('rId5')}</w:p></w:tc>` +
-                    `</w:tr></w:tbl>${text('Below')}${sectPr(1440)}`,
-                docRels: [pictureRel],
-                media: [picture],
-            }),
+        docx: () => inTable(table(4000, pictureLine)),
         enter: nothing,
     },
     {
@@ -112,6 +119,12 @@ export const PLACES: Place[] = [
             ),
         enter: nothing,
         story: '1@0',
+    },
+    {
+        name: 'a table in a table cell',
+        part: 'word/document.xml',
+        docx: () => inTable(table(4400, table(1900, pictureLine) + text('under it'))),
+        enter: nothing,
     },
 ];
 
