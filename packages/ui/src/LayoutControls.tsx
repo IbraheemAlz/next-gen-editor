@@ -2,10 +2,9 @@
  * LayoutControls — toolbar ribbon for section + paragraph layout.
  *
  * Controls:
- *   1. Columns dropdown (1 / 2 / 3) → `Command::SetColumns` against the
- *      section containing the caret. Gutter is a fixed 36 pt (½ inch,
- *      Word's stock value). Future revisions can split the gutter into
- *      a separate picker.
+ *   1. Columns menu (`ColumnsMenu`, issue #705) — One / Two / Three /
+ *      Left / Right and "More Columns" (`ColumnsDialog`) →
+ *      `Command::SetColumns` against the section containing the caret.
  *   2. Breaks menu (Phase 3, #40) — Page Break (`Ctrl+Enter`,
  *      `Command::InsertPageBreak`: a manual `<w:br w:type="page"/>`
  *      FORM FEED at the caret, issue #75) plus the REAL section breaks
@@ -17,6 +16,11 @@
  *   3. Paragraph Borders button → opens `ParagraphBordersDialog`, the
  *      full per-edge style/width/colour picker (issue #41). Its active
  *      state reflects the live `paragraph_borders` read-back.
+ *   4. Margins menu (`MarginsMenu`) — Word's margin presets →
+ *      `Command::SetPageMargins`; "Custom Margins" opens Page Setup on
+ *      its margins.
+ *   5. Page Setup… → `PageSetupDialog` (orientation, section direction,
+ *      margins).
  *
  * See `crates/bridge/src/command.rs` for the wire types and
  * `crates/engine/src/lib.rs::set_section_columns_at` /
@@ -36,26 +40,28 @@ import {
     createEditorState,
     type SectionBreakKind,
 } from '@nge/core';
+import { ColumnsMenu } from './ColumnsMenu';
 import { createMenu } from './createMenu';
+import { MarginsMenu } from './MarginsMenu';
 import { PageSetupDialog } from './PageSetupDialog';
 import { ParagraphBordersDialog } from './ParagraphBordersDialog';
 import { protectionGate } from './protectionGate';
 import './LayoutControls.css';
-
-const DEFAULT_GUTTER_PT = 36;
+import './LayoutMenu.css';
 
 export interface LayoutControlsProps {
     /** Whether to bind `Ctrl+Enter` to InsertPageBreak. Default true. */
     bindShortcuts?: boolean;
-    /** Gutter (pt) for SetColumns when count > 1. Default 36 pt. */
+    /** The space (pt) the Columns menu's presets put between columns.
+     *  Default 36 pt, Word's half inch. */
     gutterPt?: number;
 }
 
 export const LayoutControls: Component<LayoutControlsProps> = (props) => {
     const cmd = createEditorCommands();
     const state = createEditorState();
-    const [columnCount, setColumnCount] = createSignal(1);
-    const [pageSetupOpen, setPageSetupOpen] = createSignal(false);
+    /** Closed, or what Page Setup opens on. */
+    const [pageSetup, setPageSetup] = createSignal<'closed' | 'page' | 'margins'>('closed');
     const [bordersOpen, setBordersOpen] = createSignal(false);
 
     /* Active state reflects the live document (issue #41 read-back):
@@ -71,8 +77,6 @@ export const LayoutControls: Component<LayoutControlsProps> = (props) => {
         );
     });
 
-    const gutter = () => props.gutterPt ?? DEFAULT_GUTTER_PT;
-
     /* Caret-availability gate: every layout command needs a caret. The
      * SDK helpers throw when state.selection() is undefined, so disable
      * the controls until the first SELECTION_CHANGED arrives. Phase 3
@@ -83,22 +87,17 @@ export const LayoutControls: Component<LayoutControlsProps> = (props) => {
     const hasCaret = createMemo(() => state.selection() !== undefined);
     const inStory = createMemo(() => state.editingStory() !== undefined);
     const ready = createMemo(() => hasCaret() && !inStory());
-    /* Issue #449 - columns, breaks, borders and page setup are refused by
-     * every protection mode; grey them with the reason instead of a toast. */
-    const columnsGate = protectionGate(state, 'setColumnsAtCaret');
+    /* Issue #449 - breaks, borders and page setup are refused by every
+     * protection mode; grey them with the reason instead of a toast. (The
+     * Columns and Margins menus gate themselves.) */
     const breaksGate = protectionGate(state, 'insertPageBreak', 'insertSectionBreak');
     const bordersGate = protectionGate(state, 'setParagraphBorders', 'clearParagraphBorders');
     const pageSetupGate = protectionGate(
         state,
         'setPageMarginsAtCaret',
         'setPageOrientationAtCaret',
+        'setSectionDirectionAtCaret',
     );
-
-    const setColumns = async (n: number) => {
-        if (!ready()) return;
-        setColumnCount(n);
-        await cmd.setColumnsAtCaret(n, gutter());
-    };
 
     /* Issue #682 - the shared menu primitive owns the Breaks popup's
      * open state, focus, arrow-key model, Escape / Tab and dismissal. */
@@ -123,10 +122,12 @@ export const LayoutControls: Component<LayoutControlsProps> = (props) => {
         await cmd.insertSectionBreak(kind);
     };
 
-    /* Ctrl+Enter — Word's page-break shortcut. */
+    /* Ctrl+Enter — Word's page-break shortcut: the document's, not that of
+     * a dialog open over it. */
     createEffect(() => {
         if (props.bindShortcuts === false) return;
         const handler = (e: KeyboardEvent) => {
+            if (e.target instanceof Element && e.target.closest('[aria-modal="true"]')) return;
             const ctrl = e.ctrlKey || e.metaKey;
             if (ctrl && e.key === 'Enter') {
                 e.preventDefault();
@@ -139,25 +140,9 @@ export const LayoutControls: Component<LayoutControlsProps> = (props) => {
 
     return (
         <div class="nge-layout" role="group" aria-label="Layout">
-            <label class="nge-layout__field">
-                <span class="nge-layout__label">Columns</span>
-                <select
-                    class="nge-layout__select"
-                    aria-label="Section columns"
-                    title={columnsGate.title('Section columns')}
-                    disabled={!ready() || columnsGate.locked()}
-                    value={columnCount().toString()}
-                    onChange={(e) =>
-                        void setColumns(parseInt(e.currentTarget.value, 10))
-                    }
-                >
-                    <option value="1">1</option>
-                    <option value="2">2</option>
-                    <option value="3">3</option>
-                </select>
-            </label>
+            <ColumnsMenu gutterPt={props.gutterPt} />
 
-            <div class="nge-layout__breaks">
+            <div class="nge-layout-menu">
                 <button
                     class="nge-btn nge-layout__btn"
                     type="button"
@@ -171,11 +156,11 @@ export const LayoutControls: Component<LayoutControlsProps> = (props) => {
                     <span aria-hidden="true">▾</span>
                 </button>
                 <Show when={breaksMenu.open()}>
-                    <ul class="nge-layout__breaks-menu" {...breaksMenu.list}>
+                    <ul class="nge-layout-menu__list" {...breaksMenu.list}>
                         <li role="none">
                             <button
                                 role="menuitem"
-                                class="nge-layout__breaks-item"
+                                class="nge-layout-menu__item"
                                 type="button"
                                 disabled={inTable()}
                                 title={
@@ -186,14 +171,14 @@ export const LayoutControls: Component<LayoutControlsProps> = (props) => {
                                 onClick={() => void insertBreak()}
                             >
                                 <span>Page Break</span>
-                                <span class="nge-layout__breaks-kbd">Ctrl+Enter</span>
+                                <span class="nge-layout-menu__aside">Ctrl+Enter</span>
                             </button>
                         </li>
-                        <li role="separator" class="nge-layout__breaks-sep" />
+                        <li role="separator" class="nge-layout-menu__sep" />
                         <li role="none">
                             <button
                                 role="menuitem"
-                                class="nge-layout__breaks-item"
+                                class="nge-layout-menu__item"
                                 type="button"
                                 disabled={inTable()}
                                 title={
@@ -209,7 +194,7 @@ export const LayoutControls: Component<LayoutControlsProps> = (props) => {
                         <li role="none">
                             <button
                                 role="menuitem"
-                                class="nge-layout__breaks-item"
+                                class="nge-layout-menu__item"
                                 type="button"
                                 disabled={inTable()}
                                 title={
@@ -225,7 +210,7 @@ export const LayoutControls: Component<LayoutControlsProps> = (props) => {
                         <li role="none">
                             <button
                                 role="menuitem"
-                                class="nge-layout__breaks-item"
+                                class="nge-layout-menu__item"
                                 type="button"
                                 disabled={inTable()}
                                 title={
@@ -241,7 +226,7 @@ export const LayoutControls: Component<LayoutControlsProps> = (props) => {
                         <li role="none">
                             <button
                                 role="menuitem"
-                                class="nge-layout__breaks-item"
+                                class="nge-layout-menu__item"
                                 type="button"
                                 disabled={inTable()}
                                 title={
@@ -272,13 +257,17 @@ export const LayoutControls: Component<LayoutControlsProps> = (props) => {
                 <span>Borders…</span>
             </button>
 
+            <MarginsMenu onCustom={() => setPageSetup('margins')} />
+
             <button
                 class="nge-btn nge-layout__btn"
                 type="button"
                 aria-label="Page setup"
-                title={pageSetupGate.title('Page setup (margins + orientation)')}
+                title={pageSetupGate.title(
+                    'Page setup (orientation, section direction, margins)',
+                )}
                 disabled={!ready() || pageSetupGate.locked()}
-                onClick={() => setPageSetupOpen(true)}
+                onClick={() => setPageSetup('page')}
             >
                 <span class="nge-layout__icon" aria-hidden="true">▤</span>
                 <span>Page Setup…</span>
@@ -291,8 +280,9 @@ export const LayoutControls: Component<LayoutControlsProps> = (props) => {
             </Show>
 
             <PageSetupDialog
-                open={pageSetupOpen()}
-                onClose={() => setPageSetupOpen(false)}
+                open={pageSetup() !== 'closed'}
+                startAt={pageSetup() === 'margins' ? 'margins' : 'page'}
+                onClose={() => setPageSetup('closed')}
             />
 
             <ParagraphBordersDialog

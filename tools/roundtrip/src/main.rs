@@ -40,7 +40,9 @@ mod malformed;
 mod note_containers;
 mod package_families;
 mod package_rows;
+mod page_setup;
 mod paragraph_format;
+mod paragraph_spacing;
 mod picture_framing;
 mod ppr_splice;
 mod protection;
@@ -461,9 +463,20 @@ fn run_default() -> Result<()> {
     tracked_stories::run_tracked_stories_roundtrip()?;
     tracked_stories::run_tracked_rectangle_roundtrip()?;
     tracked_stories::run_tracked_picture_roundtrip()?;
+    /* Steps 90 - 92 — issues #818 / #819 / #815: contextual and automatic
+    spacing survive an edit beside them byte for byte, indents are written
+    part by part with their explicit zeros, the spacing command writes only
+    the gap it sets. */
+    paragraph_spacing::run_paragraph_spacing_roundtrip()?;
     /* Step 95 — issue #191: cropped / padded / turned / mirrored pictures;
     a resize or a drag changes its own numbers only. */
     picture_framing::run_picture_framing_roundtrip()?;
+    /* Steps 100 – 102 — issues #610 / #705 / #729: the binding gutter,
+    uneven columns and the section direction set from the editor, a column
+    count past Word's limit. */
+    page_setup::run_gutter_roundtrip()?;
+    page_setup::run_section_columns_roundtrip()?;
+    page_setup::run_column_bound_roundtrip()?;
     /* Issue #864 — the table tools (step 185). */
     table_tools::run_table_tools_roundtrip()?;
 
@@ -5576,6 +5589,21 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
                     .collect(),
             ),
         },
+        /* Issues #826 / #816 / #818 / #819 / #815 — paragraph spacing and
+        indents on Word's default template: contextual and automatic gaps, a
+        spaced header, explicit zeros (the e2e `paragraph-spacing.spec.ts`
+        opens it; steps 90 - 92 edit it). Zero-edit drift 0. */
+        PrebuiltFixture {
+            name: "paragraph_spacing.docx",
+            bytes: format_docx::test_fixtures::paragraph_spacing_docx(),
+            entry: page_decor_fixture_entry(
+                /* The last text sits in the table's cell. */
+                format_docx::test_fixtures::PARAGRAPH_SPACING_TEXTS[..12]
+                    .iter()
+                    .map(|t| t.to_string())
+                    .collect(),
+            ),
+        },
         /* Issues #758 / #628 — lists (nested, interrupted, restarted,
         right-to-left, in a cell / header / footnote / text box) and
         headings (localized, numbered): the e2e
@@ -5646,6 +5674,19 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
             bytes: format_docx::test_fixtures::default_tab_stop_docx(),
             entry: page_decor_fixture_entry(
                 format_docx::test_fixtures::TAB_GRID_TEXTS
+                    .iter()
+                    .map(|t| t.to_string())
+                    .collect(),
+            ),
+        },
+        /* Issue #610 — a half-inch binding gutter (`w:gutter`) under
+        mirrored margins on Letter pages (the e2e `page-setup-menus.spec.ts`
+        opens it; step 100 edits it). Zero-edit drift 0. */
+        PrebuiltFixture {
+            name: "gutter_mirrored.docx",
+            bytes: format_docx::test_fixtures::gutter_docx(true, false),
+            entry: page_decor_fixture_entry(
+                format_docx::test_fixtures::GUTTER_TEXTS
                     .iter()
                     .map(|t| t.to_string())
                     .collect(),

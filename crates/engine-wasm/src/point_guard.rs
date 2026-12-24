@@ -13,15 +13,19 @@
 //! | command | field | accepted |
 //! | --- | --- | --- |
 //! | `SetPageMargins` | `top_pt` / `right_pt` / `bottom_pt` / `left_pt` | `0 ..= 1584` |
-//! | `SetColumns` | `gutter_pt` | `0 ..= 1584` |
+//! | `SetColumns` | `count` | `1 ..= 45`, Word's column limit (issue #729) |
+//! | `SetColumns` | `gutter_pt` / `cols[i].space_pt` | `0 ..= 1584` |
+//! | `SetColumns` | `cols[i].width_pt` | above 0, at most 1584 (issue #705) |
+//! | `SetColumns` | `cols` (the list length) | at most 45 |
 //! | `SetParagraphIndent` | `start_pt` / `end_pt` / `first_line_pt` | `-1584 ..= 1584` |
 //! | `SetLineSpacing` | `multiplier` | `<= 0` (clear) or `0.06 ..= 132` |
+//! | `SetParagraphSpacing` | `before_pt`, `after_pt` | `0 ..= 1584` |
 //! | `SetTabStops` | `stops[i].position_pt` | `-1584 ..= 1584` |
 //! | `SetTabStops` | `stops` (the list length) | at most 64 (issue #503 residue) |
 //! | `SetTableProperties` | `patch.indent_pt` | `-1584 ..= 1584` |
 //! | `SetTableProperties` | `patch.width`, `patch.columns.width`, `patch.rows.height` in points | `0 ..= 1584` |
 //! | `SetTableProperties` | the same widths in percent | `0 ..= 600` |
-//! | `ModifyStyle` | `properties.para_props.{indent_start_pt, indent_end_pt, first_line_pt, line_spacing_multiplier}` | as the direct commands |
+//! | `ModifyStyle` | `properties.para_props.{indent_start_pt, indent_end_pt, first_line_pt, line_spacing_multiplier, space_before_pt, space_after_pt}` | as the direct commands |
 //!
 //! (1584 pt = 22 in, Word's largest margin / indent / spacing / tab
 //! position; see `engine::point_bounds`.) What a single field cannot show -
@@ -38,9 +42,10 @@
 
 use bridge::{BridgeParaPropertiesPatch, Command, ErrorKind, Event, TableRowHeight, TableWidth};
 use engine::{
-    MAX_LINE_SPACING_MULTIPLE, MAX_POINT_FIELD_PT, MAX_TAB_STOPS, MIN_LINE_SPACING_MULTIPLE,
-    column_gutter_in_bound, indent_in_bound, line_spacing_multiple_in_bound, margin_in_bound,
-    tab_position_in_bound,
+    MAX_COLUMNS, MAX_LINE_SPACING_MULTIPLE, MAX_POINT_FIELD_PT, MAX_TAB_STOPS,
+    MIN_LINE_SPACING_MULTIPLE, column_count_in_bound, column_gutter_in_bound,
+    column_width_in_bound, indent_in_bound, line_spacing_multiple_in_bound, margin_in_bound,
+    paragraph_spacing_in_bound, tab_position_in_bound,
 };
 
 /// A refused field: its name, value and the range it should have held.
@@ -63,6 +68,38 @@ fn gutter(field: &str, value: f32) -> Option<Refused> {
         field: field.to_string(),
         value,
         range: format!("0..={MAX_POINT_FIELD_PT}, Word's column spacing limits"),
+    })
+}
+
+/// Issue #729 — Word's column limit, for the count and for the list of
+/// explicit columns alike.
+fn column_count(field: &str, count: usize) -> Option<Refused> {
+    (!column_count_in_bound(count)).then(|| Refused {
+        field: field.to_string(),
+        value: count as f32,
+        range: format!("1..={MAX_COLUMNS} columns, Word's limit"),
+    })
+}
+
+fn column_width(field: &str, value: f32) -> Option<Refused> {
+    (!column_width_in_bound(value)).then(|| Refused {
+        field: field.to_string(),
+        value,
+        range: format!("above 0, at most {MAX_POINT_FIELD_PT}, Word's column width limits"),
+    })
+}
+
+/// Issue #705 — every column of an explicit list: its width and the space
+/// after it. An empty list is "no list" (`count` equal columns).
+fn columns(cols: &[bridge::BridgeColumn]) -> Option<Refused> {
+    if cols.is_empty() {
+        return None;
+    }
+    column_count("cols (column count)", cols.len()).or_else(|| {
+        cols.iter().enumerate().find_map(|(i, c)| {
+            column_width(&format!("cols[{i}].width_pt"), c.width_pt)
+                .or_else(|| gutter(&format!("cols[{i}].space_pt"), c.space_pt))
+        })
     })
 }
 
@@ -106,6 +143,16 @@ fn multiple(field: &str, value: f32) -> Option<Refused> {
     })
 }
 
+/// Issue #815 — a paragraph's space before / after.
+fn paragraph_gap(field: &str, value: Option<f32>) -> Option<Refused> {
+    let value = value.filter(|v| !paragraph_spacing_in_bound(*v))?;
+    Some(Refused {
+        field: field.to_string(),
+        value,
+        range: format!("0..={MAX_POINT_FIELD_PT}, Word's paragraph spacing limits (22 in)"),
+    })
+}
+
 fn para_patch(patch: &BridgeParaPropertiesPatch) -> Option<Refused> {
     let base = "properties.para_props";
     patch
@@ -126,6 +173,8 @@ fn para_patch(patch: &BridgeParaPropertiesPatch) -> Option<Refused> {
                 .line_spacing_multiplier
                 .and_then(|v| multiple(&format!("{base}.line_spacing_multiplier"), v))
         })
+        .or_else(|| paragraph_gap(&format!("{base}.space_before_pt"), patch.space_before_pt))
+        .or_else(|| paragraph_gap(&format!("{base}.space_after_pt"), patch.space_after_pt))
 }
 
 /// Issue #864 — a table width, column width or row height.
@@ -166,7 +215,14 @@ fn first_refused(cmd: &Command) -> Option<Refused> {
             .or_else(|| margin("right_pt", *right_pt))
             .or_else(|| margin("bottom_pt", *bottom_pt))
             .or_else(|| margin("left_pt", *left_pt)),
-        Command::SetColumns { gutter_pt, .. } => gutter("gutter_pt", *gutter_pt),
+        Command::SetColumns {
+            count,
+            gutter_pt,
+            cols,
+            ..
+        } => column_count("count", usize::from(*count))
+            .or_else(|| gutter("gutter_pt", *gutter_pt))
+            .or_else(|| columns(cols)),
         Command::SetParagraphIndent {
             start_pt,
             end_pt,
@@ -176,6 +232,13 @@ fn first_refused(cmd: &Command) -> Option<Refused> {
             .or_else(|| indent("end_pt", *end_pt))
             .or_else(|| indent("first_line_pt", *first_line_pt)),
         Command::SetLineSpacing { multiplier, .. } => multiple("multiplier", *multiplier),
+        Command::SetParagraphSpacing {
+            before_pt,
+            after_pt,
+            ..
+        } => {
+            paragraph_gap("before_pt", *before_pt).or_else(|| paragraph_gap("after_pt", *after_pt))
+        }
         Command::SetTabStops { stops, .. } => tab_count("stops (tab stop count)", stops.len())
             .or_else(|| {
                 stops

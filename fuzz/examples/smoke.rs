@@ -593,6 +593,7 @@ fn print_variant_coverage() {
         "SetCellBorders",
         "InsertSectionBreak",
         "SetColumns",
+        "SetSectionDirection",
         "SetPageMargins",
         "SetTabStops",
         "ModifyStyle",

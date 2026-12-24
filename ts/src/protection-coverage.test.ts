@@ -26,6 +26,7 @@ const read = (file: string): string => readFileSync(`${UI_DIR}${file}`, 'utf8');
  *  member the dialog calls. */
 const OPENED_BY: Record<string, string> = {
     'CellPropertiesDialog.tsx': 'TableContextMenu.tsx',
+    'ColumnsDialog.tsx': 'ColumnsMenu.tsx',
     'FontDialog.tsx': 'FontPickers.tsx',
     'PageSetupDialog.tsx': 'LayoutControls.tsx',
     'ParagraphBordersDialog.tsx': 'LayoutControls.tsx',

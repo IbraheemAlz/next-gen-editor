@@ -697,6 +697,7 @@ mod tests {
         pg.decor.columns = vec![crate::boxes::ColumnRegion {
             first_block: 0,
             layout,
+            last_column: 0,
             top: 0.0,
             bottom: 0.0,
         }];

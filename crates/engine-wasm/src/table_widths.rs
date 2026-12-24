@@ -309,9 +309,9 @@ fn content_widths(
             engine::Block::Paragraph(p) => {
                 let sctx = tl.sctx.in_cell(layer);
                 let p = sctx.cell_paragraph(p);
-                let (start, end, first, hanging) = effective_indent_twips(&p);
-                let indent = twips_to_layout_px(start.max(0) + end.max(0), tl.scale);
-                let first = twips_to_layout_px(first.max(0) - hanging.max(0), tl.scale);
+                let (start, end, first, hanging) = effective_layout_indents(&p, tl.scale);
+                let indent = start.max(0.0) + end.max(0.0);
+                let first = first.max(0.0) - hanging.max(0.0);
                 let laid = layout_paragraph_cached(
                     &p,
                     tl.fonts,
