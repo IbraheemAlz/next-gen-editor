@@ -43,7 +43,7 @@ const onRibbon = async (page: Page, tab?: 'Shape'): Promise<void> =>
 
 /** The names of the picture files in a package. */
 const files = (docx: Uint8Array): string[] => [
-    ...new Set(Buffer.from(docx).toString('latin1').match(/word\/media\/[\w.]+/g)),
+    ...new Set(Buffer.from(docx).toString('latin1').match(/word\/media\/\w+\.png/g)),
 ];
 
 test('another file takes the place of a picture, one step to undo', async ({ page }) => {
