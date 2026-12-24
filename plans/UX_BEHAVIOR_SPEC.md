@@ -448,8 +448,8 @@ Document them here so they aren't lost; pick them up when a user requests them.
 | Key | Command | Source |
 |---|---|---|
 | Ctrl+B / I / U | bold / italic / underline | web |
-| Alt+Shift+5 (Mac: Cmd+Shift+X) | strikethrough | Docs (macOS Word) |
-| Ctrl+= / Ctrl+Shift+= | subscript / superscript | Win (until 2024, see below) |
+| Ctrl+Shift+X (also Alt+Shift+5) | strikethrough | web (measured), macOS Word (Docs) |
+| Ctrl+= / Ctrl+Shift+= | subscript / superscript | Win (until 2024, see below) / web (measured) |
 | Ctrl+Shift+A / Ctrl+Shift+K | all caps / small caps | Win |
 | Ctrl+] / Ctrl+[ | font size + / - 1 pt | web, Win |
 | Ctrl+Shift+> / Ctrl+Shift+< | next / previous size of the size list | Win |
@@ -480,10 +480,10 @@ Document them here so they aren't lost; pick them up when a user requests them.
 - **The browser's own action is prevented for every row** while the document has the focus, also when the command does nothing (a protected document) - Ctrl+L, Ctrl+D, Ctrl+R, Ctrl+J, Ctrl+E and Ctrl+1 / 2 / 5 are all browser shortcuts. A text box of the page keeps its keys.
 - **The alignment keys toggle, the buttons do not** (Word for the web, read from its saved files, 2026-12-24). When every selected paragraph is aligned so already, the key takes it back: Ctrl+E on centred, Ctrl+J on justified and Ctrl+R on right-aligned text go to the paragraph's start side; Ctrl+L makes left-aligned text justified and justified text left-aligned. Ctrl+L / Ctrl+R are the sides of the PAGE, so a right-to-left paragraph is the mirror image: Ctrl+R is its start side. Measured in a right-to-left paragraph (2026-12-24): Ctrl+L goes to the left edge and back; the second Ctrl+E goes to the LEFT edge in Word for the web, stays centred in Google Docs, and goes back to the paragraph's own side here (#905). Ctrl+R itself is by analogy.
 - **Tab never takes the place of whole paragraphs** (#1109; Word for the web and Google Docs, 2026-12-24). Over a selection that reaches several paragraphs, or one whole one (a triple-click; Home, Shift+End), Tab and Shift+Tab move the paragraphs one indent step, the text and the selection stay. A PART of one paragraph gives way to a tab character; a list item changes its level, a cell goes to the next one.
-- **Which of these keys Word for the web has** (tried 2026-12-24): Ctrl+M, Ctrl+Shift+M, Ctrl+Q, Shift+F3 and Ctrl+Shift+> work there too; Ctrl+1 / 2 / 5 and Ctrl+Shift+Space do nothing.
+- **Which of these keys Word for the web has** (measured 2026-12-24, #905): Ctrl+M, Ctrl+Shift+M, Ctrl+Q, Shift+F3 and Ctrl+Shift+> work there too; Ctrl+1 / 2 / 5 and Ctrl+Shift+Space do nothing. Its menu Home > "..." names three keys: Ctrl+Shift+X for strikethrough and Ctrl+Shift+= for superscript are ours too; **Ctrl+Shift+- for subscript is not**: that key types the non-breaking hyphen here, as in Word on a computer, and subscript has Ctrl+=. Not measured: Ctrl+=, Ctrl+R, Ctrl+D, Ctrl+Alt+C / V.
 - **Ctrl+Shift+N opens a private window in Chrome** before the page sees the key (an installed app's window delivers it): Ctrl+Alt+0 is the key that always works, and the one the style menu shows.
 - **Ctrl+Alt+D is the system's on Ubuntu** (it shows the desktop), and Cmd+Option+D on a Mac (the Dock): the page never sees either. On a Mac the endnote has E, as in Word there.
-- **Zoom has no key of ours.** Word for the web leaves Ctrl+Plus / Ctrl+Minus / Ctrl+0 to the browser's own zoom; so do we (the zoom buttons and Fit width stay). Ctrl+= and Ctrl+Shift+= are the exception: Word's subscript and superscript. Windows Word moved subscript to Ctrl+Shift+- in 2024 only to free Ctrl+= for a zoom it does not have on the web. A layout with `+` / `-` on other physical keys (German) keeps them for the browser too.
+- **Zoom has no key of ours.** Word for the web leaves Ctrl+Plus / Ctrl+Minus / Ctrl+0 to the browser's own zoom; so do we (the zoom buttons and Fit width stay). Ctrl+= and Ctrl+Shift+= are the exception: Word's subscript and superscript. Word moved subscript to Ctrl+Shift+- in 2024 only to free Ctrl+= for a zoom it does not have on the web. A layout with `+` / `-` on other physical keys (German) keeps them for the browser too.
 - Not bound here: Ctrl+F / H / K / P (find, replace, link, print), Ctrl+Shift+D (the Dev HUD).
 
 ### IX.2 — Clear All Formatting, Ctrl+Space, Ctrl+Q
