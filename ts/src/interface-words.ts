@@ -25,7 +25,8 @@ export interface Word {
     readonly frozen?: true;
 }
 
-/** Attributes a person reads or hears, of elements and of our components. */
+/** Attributes a person reads or hears, of elements and of our components. What
+ *  `when` holds a `<Show>` hands on to what it draws. */
 const READ = new Set([
     'alt',
     'aria-description',
@@ -39,6 +40,7 @@ const READ = new Set([
     'legend',
     'placeholder',
     'title',
+    'when',
     'word',
 ]);
 
