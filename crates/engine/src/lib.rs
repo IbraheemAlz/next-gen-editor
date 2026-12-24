@@ -730,6 +730,10 @@ mod note_marks_tests;
 mod note_numbers;
 #[cfg(test)]
 mod note_numbers_tests;
+mod note_options;
+pub use note_options::{MAX_NOTE_START, NoteNumbering};
+#[cfg(test)]
+mod note_options_tests;
 mod note_orphans;
 #[cfg(test)]
 mod note_orphans_tests;
@@ -1801,8 +1805,8 @@ impl SectionProps {
             bidi: self.bidi,
             page_num: self.page_num,
             section_type: self.section_type,
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             page_borders: self.page_borders,
             line_numbering: self.line_numbering,
             v_align: self.v_align,
@@ -1835,8 +1839,8 @@ impl From<&Section> for SectionProps {
             bidi: s.bidi,
             page_num: s.page_num,
             section_type: s.section_type,
-            footnote_props: s.footnote_props,
-            endnote_props: s.endnote_props,
+            footnote_props: s.footnote_props.clone(),
+            endnote_props: s.endnote_props.clone(),
             page_borders: s.page_borders.clone(),
             line_numbering: s.line_numbering,
             v_align: s.v_align,
@@ -2194,12 +2198,17 @@ pub enum NoteNumRestart {
 /// single property and inherit the rest from the document level
 /// (`settings.xml`); [`DocumentTree::resolved_note_props`] folds the two
 /// with the schema defaults.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 #[serde(default)]
 pub struct NoteProps {
     pub position: Option<NotePosition>,
     /// `<w:numFmt w:val>` — how the marks are written, like page numbers.
     pub num_format: Option<PageNumFormat>,
+    /// Issue #1339 — the pattern of `<w:numFmt w:val="custom" w:format>`
+    /// ([`counter_format::spell_pattern`]): the marks are written by it, and
+    /// `num_format` is what a reader that knows no patterns falls back to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub num_pattern: Option<String>,
     /// `<w:numStart w:val>` — first number of the sequence.
     pub num_start: Option<u32>,
     pub num_restart: Option<NoteNumRestart>,
@@ -2210,15 +2219,20 @@ impl NoteProps {
     pub fn is_empty(&self) -> bool {
         self.position.is_none()
             && self.num_format.is_none()
+            && self.num_pattern.is_none()
             && self.num_start.is_none()
             && self.num_restart.is_none()
     }
 
-    /// `self` with every unset field taken from `base`.
-    pub fn inherit_from(self, base: &NoteProps) -> NoteProps {
+    /// `self` with every unset field taken from `base`. A format and its
+    /// pattern are one field.
+    pub fn inherit_from(&self, base: &NoteProps) -> NoteProps {
+        let says_format = self.num_format.is_some() || self.num_pattern.is_some();
+        let format = if says_format { self } else { base };
         NoteProps {
             position: self.position.or(base.position),
-            num_format: self.num_format.or(base.num_format),
+            num_format: format.num_format,
+            num_pattern: format.num_pattern.clone(),
             num_start: self.num_start.or(base.num_start),
             num_restart: self.num_restart.or(base.num_restart),
         }
@@ -2227,10 +2241,12 @@ impl NoteProps {
 
 /// Issue #80 — fully-resolved note properties for one kind in one
 /// section (schema defaults applied).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedNoteProps {
     pub position: NotePosition,
     pub num_format: PageNumFormat,
+    /// Wins over `num_format` ([`NoteProps::num_pattern`]).
+    pub num_pattern: Option<String>,
     pub num_start: u32,
     pub num_restart: NoteNumRestart,
 }
@@ -9562,26 +9578,13 @@ impl DocumentTree {
             NoteKind::Footnote => &self.footnote_props,
             NoteKind::Endnote => &self.endnote_props,
         };
-        let merged = match section {
+        match section {
             Some(s) => match kind {
                 NoteKind::Footnote => s.footnote_props.inherit_from(doc_level),
                 NoteKind::Endnote => s.endnote_props.inherit_from(doc_level),
-            },
-            None => *doc_level,
-        };
-        let (default_pos, default_format) = match kind {
-            NoteKind::Footnote => (NotePosition::PageBottom, PageNumFormat::Decimal),
-            NoteKind::Endnote => (NotePosition::DocEnd, PageNumFormat::LowerRoman),
-        };
-        let num_format = match merged.num_format.unwrap_or(default_format) {
-            PageNumFormat::Bullet => PageNumFormat::Decimal,
-            format => format,
-        };
-        ResolvedNoteProps {
-            position: merged.position.unwrap_or(default_pos),
-            num_format,
-            num_start: merged.num_start.unwrap_or(1).max(1),
-            num_restart: merged.num_restart.unwrap_or_default(),
+            }
+            .resolved(kind),
+            None => doc_level.resolved(kind),
         }
     }
 
@@ -9611,7 +9614,7 @@ impl DocumentTree {
     /// relabelling pass at all.
     pub fn each_page_note_numbering(
         &self,
-    ) -> std::collections::HashMap<NoteAnchor, (u32, PageNumFormat)> {
+    ) -> std::collections::HashMap<NoteAnchor, Arc<ResolvedNoteProps>> {
         self.each_page_note_numbering_under(self.hidden_text())
     }
 
@@ -9620,18 +9623,17 @@ impl DocumentTree {
     pub fn each_page_note_numbering_under(
         &self,
         hidden: HiddenText<'_>,
-    ) -> std::collections::HashMap<NoteAnchor, (u32, PageNumFormat)> {
+    ) -> std::collections::HashMap<NoteAnchor, Arc<ResolvedNoteProps>> {
         let mut out = std::collections::HashMap::new();
         if self.footnote_stories.is_empty() {
             return out;
         }
         let sections = self.effective_sections();
-        let each_page: Vec<Option<(u32, PageNumFormat)>> = sections
+        let each_page: Vec<Option<Arc<ResolvedNoteProps>>> = sections
             .iter()
             .map(|s| {
                 let props = self.resolved_note_props(NoteKind::Footnote, Some(s));
-                (props.num_restart == NoteNumRestart::EachPage)
-                    .then_some((props.num_start, props.num_format))
+                (props.num_restart == NoteNumRestart::EachPage).then(|| Arc::new(props))
             })
             .collect();
         if each_page.iter().all(Option::is_none) {
@@ -9646,7 +9648,7 @@ impl DocumentTree {
                 .position(|s| r.top_block >= s.start_block && r.top_block < s.end_block)
                 .unwrap_or(sections.len().saturating_sub(1));
             if let Some(Some(rule)) = each_page.get(si) {
-                out.entry(r.anchor).or_insert(*rule);
+                out.entry(r.anchor).or_insert_with(|| rule.clone());
             }
         }
         out
@@ -10276,8 +10278,8 @@ impl DocumentTree {
                 media: self.media.clone(),
                 footnote_stories: self.footnote_stories.clone(),
                 endnote_stories: self.endnote_stories.clone(),
-                footnote_props: self.footnote_props,
-                endnote_props: self.endnote_props,
+                footnote_props: self.footnote_props.clone(),
+                endnote_props: self.endnote_props.clone(),
                 notes_dirty: self.notes_dirty.clone(),
                 comment_defs: self.comment_defs.clone(),
                 comment_ranges: self.comment_ranges.clone(),
@@ -10329,8 +10331,8 @@ impl DocumentTree {
             media: self.media.clone(),
             footnote_stories: self.footnote_stories.clone(),
             endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             notes_dirty: self.notes_dirty.clone(),
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
@@ -11025,8 +11027,8 @@ impl DocumentTree {
             media: self.media.clone(),
             footnote_stories: self.footnote_stories.clone(),
             endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             notes_dirty: self.notes_dirty.clone(),
             comment_defs,
             comment_ranges,
@@ -11070,8 +11072,8 @@ impl DocumentTree {
             media: self.media.clone(),
             footnote_stories: self.footnote_stories.clone(),
             endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             notes_dirty: self.notes_dirty.clone(),
             comment_defs,
             comment_ranges: self.comment_ranges.clone(),
@@ -11663,8 +11665,8 @@ impl DocumentTree {
             media: self.media.clone(),
             footnote_stories: self.footnote_stories.clone(),
             endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             notes_dirty: self.notes_dirty.clone(),
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
@@ -11773,8 +11775,8 @@ impl DocumentTree {
             media: self.media.clone(),
             footnote_stories: self.footnote_stories.clone(),
             endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             notes_dirty: self.notes_dirty.clone(),
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
@@ -11847,8 +11849,8 @@ impl DocumentTree {
             media: self.media.clone(),
             footnote_stories: self.footnote_stories.clone(),
             endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             notes_dirty: self.notes_dirty.clone(),
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
@@ -12047,8 +12049,8 @@ impl DocumentTree {
             media,
             footnote_stories: self.footnote_stories.clone(),
             endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             notes_dirty: self.notes_dirty.clone(),
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
@@ -12503,8 +12505,8 @@ impl DocumentTree {
                 media: self.media.clone(),
                 footnote_stories: self.footnote_stories.clone(),
                 endnote_stories: self.endnote_stories.clone(),
-                footnote_props: self.footnote_props,
-                endnote_props: self.endnote_props,
+                footnote_props: self.footnote_props.clone(),
+                endnote_props: self.endnote_props.clone(),
                 notes_dirty: self.notes_dirty.clone(),
                 comment_defs: self.comment_defs.clone(),
                 comment_ranges: self.comment_ranges.clone(),
@@ -12670,8 +12672,8 @@ impl DocumentTree {
             media: self.media.clone(),
             footnote_stories: self.footnote_stories.clone(),
             endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             notes_dirty: self.notes_dirty.clone(),
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
@@ -12798,8 +12800,8 @@ impl DocumentTree {
                 media: self.media.clone(),
                 footnote_stories: self.footnote_stories.clone(),
                 endnote_stories: self.endnote_stories.clone(),
-                footnote_props: self.footnote_props,
-                endnote_props: self.endnote_props,
+                footnote_props: self.footnote_props.clone(),
+                endnote_props: self.endnote_props.clone(),
                 notes_dirty: self.notes_dirty.clone(),
                 comment_defs: self.comment_defs.clone(),
                 comment_ranges: self.comment_ranges.clone(),
@@ -12848,8 +12850,8 @@ impl DocumentTree {
             media: self.media.clone(),
             footnote_stories: self.footnote_stories.clone(),
             endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             notes_dirty: self.notes_dirty.clone(),
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
@@ -13355,8 +13357,8 @@ impl DocumentTree {
             media: self.media.clone(),
             footnote_stories: self.footnote_stories.clone(),
             endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             notes_dirty: self.notes_dirty.clone(),
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),

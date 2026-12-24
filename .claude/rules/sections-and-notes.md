@@ -1,13 +1,13 @@
 ---
 description: Page and column breaks, page setup of several sections, sections that share a page, balanced columns, the footnote area.
 paths:
-  - "crates/engine/src/{page_breaks,page_part,section_scope,page_setup,note_marks,note_orphans}*.rs"
+  - "crates/engine/src/{page_breaks,page_part,section_scope,page_setup,note_marks,note_options,note_orphans}*.rs"
   - "crates/engine-wasm/src/{break_commands,page_setup_commands,block_paths,note_}*.rs"
   - "crates/layout/src/{column_balance,column_refill_tests,note_separator,note_columns_tests,band_note_tests,shared_page}*.rs"
   - "crates/layout/src/paginate/**"
   - "crates/format-docx/src/schema/{breaks,ct_sectpr}.rs"
   - "crates/format-docx/src/{gone_parts,writer_note_tests}.rs"
-  - "packages/ui/src/{LayoutControls,OrientationMenu,SizeMenu,pageSizes}*"
+  - "packages/ui/src/{LayoutControls,NoteOptions,OrientationMenu,SizeMenu,noteOptions,pageSizes}*"
 ---
 
 # Breaks, sections, notes
@@ -96,7 +96,8 @@ paths:
   there, without the height of the text beside it. A mark whose run says nothing stands on the line. Never give marks a
   size of their own again.
 - **The number in front of a note is no text for a delete key (#1191, Word):** `Paragraph::step_beside_own_number`; only
-  a selection over it takes it, there too as in Word.
+  a selection over it takes it. Ctrl+A in a note is no such selection (`Engine::whole_story`, `note_text_start`): in
+  Word it is, and a note written anew there has lost its number. What is typed over the number looks like the text.
 - **A note goes with its last reference (#1117), and that is decided by the SAVE.** The story stays in the model, so
   that Undo is whole; `writer::written_notes` writes the notes something refers to
   (`DocumentTree::all_note_reference_anchors`: struck and hidden text and a header no page shows count), and what only
@@ -119,6 +120,12 @@ paths:
   (`engine-wasm/src/note_numbers.rs`): the layout is made with those of the last pages and checked, so typing costs one
   (#236). Notes on pages not laid out yet have the number the text says; laying these out is no edit, so the worker asks
   `note_numbers_moved` after a repaint and the screen reader's mirror follows (#237).
+- **How notes are numbered (#1339): `engine/src/note_options.rs`, one command, `SetNoteNumbering`.** A section's own
+  `NoteProps` stand before the document's, and what neither says is Word's; a choice writes only what differs from what
+  shows. The whole document says it in every section AND in `settings.xml`; in review mode in the sections alone, since
+  only they have a record to reject. Arabic digits are the pattern of a `custom` format (`num_pattern`) with 1, 2, 3 as
+  the fallback of a program that knows no patterns: format and pattern are ONE field. The dialog sends a first number
+  only for a count that goes on ([MS-DOC] 2.6.4), and offers endnotes no count by the page.
 - **Room for a footer's notes is kept from the top of its page** (`paginate/band_notes.rs`), they are placed when it is
   turned; one that finds a note going on in front of it waits for the next page.
 - **A page break in a band, a note or a text box ends its line (#930, measured in Word),** nothing more; in a table

@@ -16,7 +16,7 @@ export const NUMBER_PLACES: readonly PageNumberPlace[] = ['Left', 'Center', 'Rig
 export const START_AT = { min: 0, max: 32_767 } as const;
 
 /** `w:fmt` values: Word's list, then the two that count in Arabic letters. */
-const FORMATS: readonly { readonly id: string; readonly label: string }[] = [
+export const PAGE_FORMATS: readonly { readonly id: string; readonly label: string }[] = [
     { id: 'decimal', label: '1, 2, 3, …' },
     { id: 'numberInDash', label: '- 1 -, - 2 -, - 3 -, …' },
     { id: 'lowerLetter', label: 'a, b, c, …' },
@@ -29,10 +29,10 @@ const FORMATS: readonly { readonly id: string; readonly label: string }[] = [
 
 /** The formats to choose from. One the document came with that is not in the
  *  list stays choosable, or OK would change it unseen. */
-export function numberFormats(current: string): typeof FORMATS {
-    return FORMATS.some((f) => f.id === current)
-        ? FORMATS
-        : [...FORMATS, { id: current, label: t('As in this document ({current})', { current }) }];
+export function numberFormats(current: string, formats = PAGE_FORMATS): typeof PAGE_FORMATS {
+    return formats.some((f) => f.id === current)
+        ? formats
+        : [...formats, { id: current, label: t('As in this document ({current})', { current }) }];
 }
 
 export interface NumberingDraft {

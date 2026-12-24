@@ -924,6 +924,8 @@ command_meta! {
     // Issue #947.
     GetChart { .. } => M::QUERY.stored() ; (),
     SetChart { .. } => M::FORMAT.reach(R::Object) ; (data: T::Nested),
+    // Issue #1339 - from an open note too, like the other section commands.
+    SetNoteNumbering { .. } => M::FORMAT.protection(P::Recorded) ; (numbering: T::Nested),
 }
 
 impl CommandKind {
@@ -1250,7 +1252,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 201;
+    const EXPECTED_VARIANT_COUNT: usize = 202;
 
     #[test]
     fn command_meta_is_exhaustive() {
@@ -1494,6 +1496,7 @@ mod tests {
                 K::SetPictureWatermark,
                 K::SetHeadingNumbers,
                 K::ProtectDocument,
+                K::SetNoteNumbering,
             ],
             "`.reach(..)`, or a line here"
         );
