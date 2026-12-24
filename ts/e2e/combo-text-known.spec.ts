@@ -19,9 +19,12 @@ import {
     TEXT_BOX,
 } from './helpers/combo';
 import { readZipEntry } from './helpers/docx';
-import { boot, documentText } from './helpers/editor';
+import { boot, documentText, settle } from './helpers/editor';
 import { shownMarkers } from './helpers/lists';
 import { decideAll, setTracking } from './helpers/review';
+
+/* Several of them open their document more than once and save it in between. */
+test.describe.configure({ timeout: 120_000 });
 
 /* Combinations that are known to go wrong, each in the fewest steps that show
  * it, with what should come out. Whoever mends one turns its `test.fixme` into
@@ -67,6 +70,7 @@ test.fixme('an item cut from one list and pasted into another one counts on ther
     await expect.poll(() => documentText(page)).toBe('A\na two\nB\nb one\nb two');
     await keys('ArrowDown', 'ArrowDown', 'ArrowDown', 'Home', 'Control+v')(page);
     await expect.poll(() => documentText(page)).toBe('A\na two\nB\nb one\na one\nb two');
+    await settle(page);
     expect((await shownMarkers(page)).map(({ marker, text }) => `${marker ?? ''}${text}`)).toEqual([
         'A',
         '1.a two',
@@ -85,7 +89,10 @@ test.fixme('Tab in front of an item of a list with one level leaves its number (
     await openBody(page, item('one') + item('two'), (xml) =>
         xml.replace(/<w:lvl w:ilvl="[1-8]">.*?<\/w:lvl>/gs, ''),
     );
-    const markers = async () => (await shownMarkers(page)).map((line) => line.marker);
+    const markers = async (): Promise<Array<string | null>> => {
+        await settle(page);
+        return (await shownMarkers(page)).map((line) => line.marker);
+    };
     expect(await markers()).toEqual(['1.', '2.']);
     await keys('ArrowDown', 'Home', 'Tab')(page);
     expect((await markers())[1]).toBeTruthy();
