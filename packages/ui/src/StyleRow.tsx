@@ -11,9 +11,15 @@
  * The list opens under its row: beside it the scrolling menu would cut it off.
  */
 import { createEffect, Show, type ParentComponent } from 'solid-js';
-import { createEditorCommands, createEditorState, type StyleGalleryEntry } from '@nge/core';
+import {
+    createEditorCommands,
+    createEditorState,
+    tEngine,
+    type StyleGalleryEntry,
+} from '@nge/core';
 import { createMenu, type MenuController } from './createMenu';
 import { Icon } from './icons';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 import './StyleRow.css';
 
@@ -33,7 +39,8 @@ export const StyleRow: ParentComponent<StyleRowProps> = (props) => {
     const more = createMenu({ parent: props.menu });
     const updateGate = protectionGate(state, 'updateStyle');
     const editGate = protectionGate(state, 'modifyStyle');
-    const label = () => `More for ${props.entry.name}`;
+    const name = () => tEngine(props.entry.name);
+    const label = () => t('More for {name}', { name: name() });
     const changeable = () => props.character !== true || !props.entry.is_default;
 
     /* The whole list, where only its first item was scrolled to. */
@@ -87,11 +94,13 @@ export const StyleRow: ParentComponent<StyleRowProps> = (props) => {
                             data-nge-command="UPDATE_STYLE"
                             disabled={updateGate.locked()}
                             title={updateGate.title(
-                                'The style takes the look of the selected text, and all text in it follows',
+                                t(
+                                    'The style takes the look of the selected text, and all text in it follows',
+                                ),
                             )}
                             onClick={update}
                         >
-                            {`Update ${props.entry.name} to match selection`}
+                            {t('Update {name} to match selection', { name: name() })}
                         </button>
                     </li>
                     <Show when={!props.entry.latent}>
@@ -103,11 +112,11 @@ export const StyleRow: ParentComponent<StyleRowProps> = (props) => {
                                 data-nge-command="MODIFY_STYLE"
                                 disabled={editGate.locked()}
                                 title={editGate.title(
-                                    `Edit the "${props.entry.name}" style definition`,
+                                    t('Edit the "{name}" style definition', { name: name() }),
                                 )}
                                 onClick={edit}
                             >
-                                Edit style…
+                                {t('Edit style…')}
                             </button>
                         </li>
                     </Show>

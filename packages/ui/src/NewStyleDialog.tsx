@@ -20,12 +20,14 @@ import {
 import {
     createEditorCommands,
     createEditorState,
+    tEngine,
     type StyleGalleryEntry,
     type StyleKind,
 } from '@nge/core';
 import { Dialog } from './Dialog';
 import { refusalText } from './ErrorToast';
 import { focusEditorInput } from './focus';
+import { t } from './language';
 import { proposedName } from './newStyleModel';
 
 export interface NewStyleDialogProps {
@@ -112,7 +114,7 @@ export const NewStyleDialog: Component<NewStyleDialogProps> = (props) => {
             <For each={list.styles}>
                 {(style) => (
                     <option value={style.id} dir="auto">
-                        {style.name}
+                        {tEngine(style.name)}
                     </option>
                 )}
             </For>
@@ -122,13 +124,15 @@ export const NewStyleDialog: Component<NewStyleDialogProps> = (props) => {
     return (
         <Dialog
             open={props.open}
-            title="Create a style"
-            description="The new style has the look of the selected text, and the text is put into it."
+            title={t('Create a style')}
+            description={t(
+                'The new style has the look of the selected text, and the text is put into it.',
+            )}
             onClose={close}
             footer={
                 <>
                     <button class="nge-btn" type="button" onClick={close}>
-                        Cancel
+                        {t('Cancel')}
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
@@ -136,7 +140,7 @@ export const NewStyleDialog: Component<NewStyleDialogProps> = (props) => {
                         form={`${id}-form`}
                         disabled={name().trim() === ''}
                     >
-                        Create
+                        {t('Create')}
                     </button>
                 </>
             }
@@ -152,7 +156,7 @@ export const NewStyleDialog: Component<NewStyleDialogProps> = (props) => {
             >
                 <div class="nge-form__row">
                     <label class="nge-form__label" for={`${id}-name`}>
-                        Name
+                        {t('Name')}
                     </label>
                     <input
                         ref={(el) => (nameBox = el)}
@@ -173,7 +177,7 @@ export const NewStyleDialog: Component<NewStyleDialogProps> = (props) => {
                 </div>
                 <div class="nge-form__row">
                     <label class="nge-form__label" for={`${id}-kind`}>
-                        Style type
+                        {t('Style type')}
                     </label>
                     <select
                         id={`${id}-kind`}
@@ -184,13 +188,13 @@ export const NewStyleDialog: Component<NewStyleDialogProps> = (props) => {
                             choose(e.currentTarget.value as StyleKind);
                         }}
                     >
-                        <option value="Paragraph">Paragraph: whole paragraphs</option>
-                        <option value="Character">Character: the selected text</option>
+                        <option value="Paragraph">{t('Paragraph: whole paragraphs')}</option>
+                        <option value="Character">{t('Character: the selected text')}</option>
                     </select>
                 </div>
                 <div class="nge-form__row">
                     <label class="nge-form__label" for={`${id}-based-on`}>
-                        Based on
+                        {t('Based on')}
                     </label>
                     <select
                         id={`${id}-based-on`}
@@ -201,13 +205,16 @@ export const NewStyleDialog: Component<NewStyleDialogProps> = (props) => {
                             setBasedOn(e.currentTarget.value);
                         }}
                     >
-                        <Styles usual={`${own()} (the text's style)`} styles={parents()} />
+                        <Styles
+                            usual={t("{name} (the text's style)", { name: tEngine(own()) })}
+                            styles={parents()}
+                        />
                     </select>
                 </div>
                 <Show when={kind() === 'Paragraph'}>
                     <div class="nge-form__row">
                         <label class="nge-form__label" for={`${id}-next`}>
-                            Next paragraph
+                            {t('Next paragraph')}
                         </label>
                         <select
                             id={`${id}-next`}
@@ -215,7 +222,7 @@ export const NewStyleDialog: Component<NewStyleDialogProps> = (props) => {
                             value={next()}
                             onChange={(e) => setNext(e.currentTarget.value)}
                         >
-                            <Styles usual="The same style" styles={paragraphStyles()} />
+                            <Styles usual={t('The same style')} styles={paragraphStyles()} />
                         </select>
                     </div>
                 </Show>

@@ -52,7 +52,8 @@ impl Paragraph {
     /// picture, a tracked deletion); it stays.
     ///
     /// A link whose words change becomes text: the comment is edited as plain
-    /// text, where nobody sees that a word leads somewhere, and to where.
+    /// text, where nobody sees that a word leads somewhere, and to where. The
+    /// link a picture has itself (#894) stays with it.
     /// With no word of the old text left (`all_new`) the new ones say which
     /// way the paragraph runs, as in an empty one.
     pub fn reworded(
@@ -69,7 +70,8 @@ impl Paragraph {
         for change in changes.iter().rev() {
             let (lo, hi) = (change.start, change.end);
             let links = doc.paragraph_at_path(&path)?.links();
-            for link in links.into_iter().filter(|l| l.start < hi && lo < l.end) {
+            let of_words = |l: &ParagraphLink| !l.is_drawing() && l.start < hi && lo < l.end;
+            for link in links.into_iter().filter(of_words) {
                 doc = doc.without_link(&path, link)?;
             }
             if lo == hi {

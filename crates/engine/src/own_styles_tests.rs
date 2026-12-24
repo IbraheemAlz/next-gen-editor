@@ -391,6 +391,7 @@ fn ids_are_free_whatever_the_case_and_never_words_own() {
             data: br#"<w:style w:type="numbering" w:styleId="Outline">"#.to_vec(),
             media_ref: None,
         }],
+        ..SourcePackage::default()
     };
     d.source_package = Some(std::sync::Arc::new(package));
     assert_eq!(own(&d, "Outline"), "Outline1");

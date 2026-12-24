@@ -17,13 +17,10 @@ fn select(e: &mut Engine, start: BridgeLogicalPos, end: BridgeLogicalPos) {
     ok(e, Command::SetSelection { range, caret });
 }
 
-/// Select everything between two paragraphs around it.
+/// Ctrl+A: the last paragraph's mark too, and with it the shapes anchored there
+/// (issue #1105).
 fn select_all(e: &mut Engine) {
-    let blocks = &e.undo.current().blocks;
-    let last = blocks.len() as u32 - 1;
-    let end = blocks[last as usize].as_paragraph().expect("a paragraph");
-    let end = bpos_top(last, end.text.len() as u32);
-    select(e, bpos_top(0, 0), end);
+    ok(e, Command::SelectAll);
 }
 
 /// The document the copy of the selection is for another program.

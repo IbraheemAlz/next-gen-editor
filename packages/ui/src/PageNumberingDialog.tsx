@@ -8,6 +8,7 @@ import { createEditorCommands, createEditorState } from '@nge/core';
 import { Dialog } from './Dialog';
 import { refusalText } from './ErrorToast';
 import { focusEditorInput } from './focus';
+import { t } from './language';
 import {
     firstNumber,
     numberFormats,
@@ -64,13 +65,13 @@ export const PageNumberingDialog: Component<PageNumberingDialogProps> = (props) 
     return (
         <Dialog
             open={props.open}
-            title="Page Number Settings"
+            title={t('Page Number Settings')}
             onClose={close}
             size="sm"
             footer={
                 <>
                     <button class="nge-btn" type="button" onClick={close}>
-                        Cancel
+                        {t('Cancel')}
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
@@ -78,7 +79,7 @@ export const PageNumberingDialog: Component<PageNumberingDialogProps> = (props) 
                         form={`${id}-form`}
                         data-nge-command="SET_PAGE_NUMBERING"
                     >
-                        OK
+                        {t('OK')}
                     </button>
                 </>
             }
@@ -94,7 +95,7 @@ export const PageNumberingDialog: Component<PageNumberingDialogProps> = (props) 
             >
                 <div class="nge-options__grid nge-options__grid--names">
                     <label class="nge-form__label" for={`${id}-format`}>
-                        Number format
+                        {t('Number format')}
                     </label>
                     <select
                         id={`${id}-format`}
@@ -103,7 +104,7 @@ export const PageNumberingDialog: Component<PageNumberingDialogProps> = (props) 
                         onChange={(e) => edit({ format: e.currentTarget.value })}
                     >
                         <For each={numberFormats(draft().format)}>
-                            {(f) => <option value={f.id}>{f.label}</option>}
+                            {(f) => <option value={f.id}>{t(f.label)}</option>}
                         </For>
                     </select>
                     <div
@@ -112,7 +113,7 @@ export const PageNumberingDialog: Component<PageNumberingDialogProps> = (props) 
                         aria-labelledby={`${id}-numbering`}
                     >
                         <div class="nge-form__sublabel" id={`${id}-numbering`}>
-                            Page numbering
+                            {t('Page numbering')}
                         </div>
                         <label class="nge-options__check">
                             <input
@@ -121,7 +122,7 @@ export const PageNumberingDialog: Component<PageNumberingDialogProps> = (props) 
                                 checked={!draft().restarts}
                                 onChange={() => edit({ restarts: false })}
                             />
-                            <span>Continue from previous section</span>
+                            <span>{t('Continue from previous section')}</span>
                         </label>
                         <label class="nge-options__check">
                             <input
@@ -130,11 +131,11 @@ export const PageNumberingDialog: Component<PageNumberingDialogProps> = (props) 
                                 checked={draft().restarts}
                                 onChange={() => edit({ restarts: true })}
                             />
-                            <span>Start at</span>
+                            <span>{t('Start at')}</span>
                             <input
                                 class="nge-form__input"
                                 type="number"
-                                aria-label="First page number"
+                                aria-label={t('First page number')}
                                 min={START_AT.min}
                                 max={START_AT.max}
                                 step={1}

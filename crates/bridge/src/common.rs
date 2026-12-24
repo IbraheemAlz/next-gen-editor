@@ -469,14 +469,24 @@ pub enum ImageWrapMode {
 }
 
 /// Document container format.
-#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug)]
+///
+/// Issue #1193 — the four kinds of Word file are one format, so each opens
+/// whatever its name says; a save writes the kind it is asked for.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(rename_all = "snake_case")]
 pub enum DocFormat {
+    #[default]
     Docx,
     Pdf,
     PlainText,
     Html,
+    /// A template.
+    Dotx,
+    /// A document that may hold macros (kept, never run).
+    Docm,
+    /// A template that may hold macros.
+    Dotm,
 }
 
 /// 8-bit-per-channel RGBA color.
@@ -538,6 +548,20 @@ pub struct BridgeWatermark {
     pub semitransparent: bool,
     /// Bottom left to top right; `false` is horizontal.
     pub diagonal: bool,
+}
+
+/// Issue #1261 — what `Command::SetFormattingMarks` writes on the dotted line
+/// of a break; an empty name leaves the dots alone.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(default)]
+pub struct FormattingMarkNames {
+    pub page: String,
+    pub column: String,
+    pub section_next_page: String,
+    pub section_continuous: String,
+    pub section_even_page: String,
+    pub section_odd_page: String,
 }
 
 /// Issue #860 — what decorates every page (`SelectionChanged.page_marks`).
