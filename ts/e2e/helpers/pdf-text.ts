@@ -149,12 +149,21 @@ function textString(bytes: number[]): string {
     return String.fromCharCode(...bytes);
 }
 
-/** The text pieces one content stream shows, in content order: a `Tj`'s
- *  decoded codes, or an `/ActualText` replacing what it encloses; `'\n'`
- *  at each text object's end. Content order is VISUAL: an RTL line's
- *  pieces read right to left. */
-function pieces(content: Buffer, fonts: Map<string, Map<number, string>>): string[] {
-    const out: string[] = [];
+/** One text object: what it shows, and how high it stands (points from the
+ *  foot of the page). */
+interface Line {
+    y: number;
+    pieces: string[];
+}
+
+/** The text one content stream shows, in content order: a `Tj`'s decoded
+ *  codes, or an `/ActualText` replacing what it encloses; `'\n'` at each
+ *  text object's end. Content order is VISUAL: an RTL line's pieces read
+ *  right to left. */
+function linesOf(content: Buffer, fonts: Map<string, Map<number, string>>): Line[] {
+    const lines: Line[] = [];
+    let out: string[] = [];
+    let y: number | undefined;
     let operands: (Tok | { kind: 'dict'; actual?: string })[] = [];
     const marked: boolean[] = [];
     let font: Map<number, string> | undefined;
@@ -210,17 +219,41 @@ function pieces(content: Buffer, fonts: Map<string, Map<number, string>>): strin
             case 'EMC':
                 marked.pop();
                 break;
+            case 'Tm': {
+                const up = operands.at(-1);
+                if (up?.kind === 'word') y ??= Number(up.value);
+                break;
+            }
             case 'ET':
-                out.push('\n');
+                lines.push({ y: y ?? 0, pieces: [...out, '\n'] });
+                out = [];
+                y = undefined;
                 break;
         }
         operands = [];
     }
-    return out;
+    if (out.length > 0) lines.push({ y: y ?? 0, pieces: out });
+    return lines;
+}
+
+/** Issue #1009 — a page is painted header, footer, body: what it holds lies
+ *  over what the bands hold. A reader takes it from top to bottom, so the
+ *  footer goes behind the body: the lines at the foot of the page that come
+ *  before anything painted higher up, far below the header. */
+function footerLast(lines: Line[], pageHeight: number): Line[] {
+    const low = (l: Line): boolean => l.y < pageHeight / 6;
+    const from = lines.findIndex(
+        (l, i) => low(l) && (i === 0 || lines[i - 1]!.y - l.y > pageHeight / 3),
+    );
+    if (from < 0) return lines;
+    let to = from + 1;
+    while (to < lines.length && low(lines[to]!)) to++;
+    return [...lines.slice(0, from), ...lines.slice(to), ...lines.slice(from, to)];
 }
 
 /** The text a reader extracts from each page of an untagged export, as
- *  pieces in content (visual) order — see {@link pieces}. */
+ *  pieces from top to bottom, a line's in visual order — see {@link linesOf}
+ *  and {@link footerLast}. */
 export function pdfPagePieces(pdf: Buffer): string[][] {
     const objs = objects(pdf);
     const ref = (dict: string, key: string): number | undefined => {
@@ -239,6 +272,7 @@ export function pdfPagePieces(pdf: Buffer): string[][] {
         }
         const contentRef = ref(page.dict, 'Contents');
         const content = contentRef === undefined ? undefined : objs.get(contentRef)?.stream;
-        return content ? pieces(content, fonts) : [];
+        const height = Number(/\/MediaBox \[\S+ \S+ \S+ (\S+?)\]/.exec(page.dict)?.[1] ?? 842);
+        return content ? footerLast(linesOf(content, fonts), height).flatMap((l) => l.pieces) : [];
     });
 }
