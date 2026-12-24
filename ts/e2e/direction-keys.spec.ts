@@ -1,12 +1,18 @@
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { blank, keys, oneStep, open, spoken, type } from './helpers/arabic';
 import { documentXml, protectionSettingsXml, storedDocx } from './helpers/docx';
-import { openTab, settle } from './helpers/editor';
+import { ribbonTool, settle } from './helpers/editor';
 import { toast } from './helpers/messages';
 
 /* Issue #1267: Ctrl and a Shift key, pressed and let go, turn the paragraph. */
 
-const button = (page: Page, name: string): Locator => page.getByRole('button', { name, exact: true });
+/* What the two buttons say, wherever this width has them. */
+async function titles(page: Page): Promise<(string | null)[]> {
+    const says = async (name: string) => (await ribbonTool(page, 'Home', name)).getAttribute('title');
+    const both = [await says('Right to left'), await says('Left to right')];
+    await page.keyboard.press('Escape');
+    return both;
+}
 
 async function chord(page: Page, shift: 'ShiftLeft' | 'ShiftRight', between?: string): Promise<void> {
     await page.keyboard.down('ControlLeft');
@@ -27,15 +33,10 @@ test('Ctrl and the right Shift key: right to left, the left one: left to right, 
     expect(await spoken(page)).toEqual(['rtl: مرحبا', 'ltr: Word 25']);
     await oneStep(page, () => chord(page, 'ShiftRight'));
     expect(await spoken(page)).toEqual(['rtl: مرحبا', 'rtl: Word 25']);
-    await openTab(page, 'Home');
-    await expect(button(page, 'Right to left')).toHaveAttribute(
-        'title',
+    expect(await titles(page)).toEqual([
         'Right to left (Ctrl+Right Shift)',
-    );
-    await expect(button(page, 'Left to right')).toHaveAttribute(
-        'title',
         'Left to right (Ctrl+Left Shift)',
-    );
+    ]);
     await keys(page, 'F1');
     const row = page.getByRole('dialog').getByRole('row').filter({ hasText: 'Right to left' });
     await expect(row.locator('kbd')).toHaveText('Ctrl+Right Shift');
@@ -65,8 +66,7 @@ test('nothing for somebody who does not write from right to left, and no step fo
     await chord(page, 'ShiftLeft');
     await expect(undo).toBeDisabled();
     expect((await spoken(page))[0]).toMatch(/^ltr/);
-    await openTab(page, 'Home');
-    await expect(button(page, 'Right to left')).toHaveAttribute('title', 'Right to left');
+    expect(await titles(page)).toEqual(['Right to left', 'Left to right']);
 });
 
 test('a protected document is not turned, and says why', async ({ page }) => {

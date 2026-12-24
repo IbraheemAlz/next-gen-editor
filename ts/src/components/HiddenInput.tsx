@@ -274,7 +274,7 @@ export function HiddenInput(props: {
             writesFromTheRight() ||
             document.querySelector('.a11y-mirror [dir="rtl"]') !== null;
         if (bothWays) {
-            void post({ type: 'SET_PARAGRAPH_DIRECTION', range: undefined, direction });
+            void post({ type: 'SET_PARAGRAPH_DIRECTION', direction });
         }
     };
 
