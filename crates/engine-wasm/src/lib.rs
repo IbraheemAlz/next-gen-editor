@@ -11559,11 +11559,15 @@ impl Engine {
         if !self.story_active() {
             return None;
         }
-        use bridge::StoryPolicy as P;
+        use bridge::{PageSetupScope as Scope, StoryPolicy as P};
         let band = matches!(
             self.active_story,
             StoryTarget::Header { .. } | StoryTarget::Footer { .. }
         );
+        /* It has a section, but no place in the text: page setup from such a
+        place on (issue #1076) is for the body. */
+        let from_a_place = matches!(cmd, Command::SetPageSetup { apply_to, .. }
+            if !matches!(apply_to, Scope::Selection | Scope::WholeDocument));
         match cmd.meta().story {
             P::Allowed => None,
             /* Issue #341 — the command exits the story itself, at its
@@ -11571,7 +11575,7 @@ impl Engine {
             so a REFUSED load leaves the open story, selection and
             document name alone ("`Event::Error` => no mutation"). */
             P::ExitsStory => None,
-            P::BodyAndBands if band => None,
+            P::BodyAndBands if band && !from_a_place => None,
             P::BodyOnly | P::BodyAndBands => Some(Event::error_kind(
                 bridge::ErrorKind::InStory,
                 match &self.active_story {
