@@ -2430,6 +2430,24 @@ fn line_runs(
     runs
 }
 
+/// The characters `text` a note's mark or a symbol shows, in the look of `span`.
+/// Digits and letters are direction-neutral: shaped left to right, "12" never
+/// comes out as "21" inside an RTL run. Their pairs are kerned where those of
+/// the text are (issue #912: Word sets the 11 of a note at its plain width).
+fn shape_mark(
+    face: &text_pipeline::LoadedFont,
+    text: &str,
+    span: &StyleSpan,
+    px_size: f32,
+) -> text_pipeline::ShapedRun {
+    let unkerned = span.fx.unkerned.then_some(0..text.len() as u32);
+    let context = text_pipeline::ShapeContext {
+        no_kerning: unkerned.as_slice(),
+        ..Default::default()
+    };
+    text_pipeline::shape_text_in_context(face, text, ShapingDirection::Ltr, px_size, context)
+}
+
 /// Issue #80 — shape a note marker (`"1"`, `"iv"`, …) into one
 /// [`VisualRun`] standing in for its U+FFFC anchor. Its size and its height
 /// above the line are the run's, like any text's (issue #1115: Word raises it
@@ -2456,9 +2474,7 @@ fn shape_note_marker(
 ) -> VisualRun {
     let mut glyphs: Vec<PositionedGlyph> = Vec::new();
     if !drawn.is_empty() {
-        /* Digits and letters are direction-neutral; shape them LTR so
-        "12" never comes out as "21" inside an RTL run. */
-        let shaped = shape_text(face, drawn, ShapingDirection::Ltr, sf.px_size);
+        let shaped = shape_mark(face, drawn, span, sf.px_size);
         for g in &shaped.glyphs {
             glyphs.push(PositionedGlyph {
                 id: g.glyph_id as u16,
@@ -2849,7 +2865,7 @@ fn object_advance(
             | InlineObjectInfoKind::Symbol { text: sym },
         ) => {
             let (_, sym_face, sym_text) = symbol_face(fonts, sym, (resolved.id, resolved.face));
-            shape_text(sym_face, &sym_text, ShapingDirection::Ltr, sf.px_size).total_advance
+            shape_mark(sym_face, &sym_text, &piece.span, sf.px_size).total_advance
         }
         Some(InlineObjectInfoKind::Math(math)) => math.width,
         _ => 0.0,

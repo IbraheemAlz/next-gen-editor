@@ -9,6 +9,7 @@ use crate::paragraph::{
     InlineObjectInfo, InlineObjectInfoKind, ParagraphConfig, SUPERSCRIPT_RAISE, SUPERSCRIPT_SCALE,
     layout_paragraph, layout_paragraph_fragment,
 };
+use crate::probe::Probe;
 use crate::tabs::{DEFAULT_TAB_GRID_PT, TabKind};
 use crate::{BreakRules, WrapCutout, layout_paragraph_wrapped};
 use std::collections::HashMap;
@@ -354,6 +355,48 @@ fn lines_with_notes(text: &str, width: f32, mark: &str, alignment: Alignment) ->
     });
     let shown = lines(&p, text);
     shown.iter().map(|l| l.replace('\u{FFFC}', "#")).collect()
+}
+
+/// Issue #912 — the number of a note is kerned like its text: Word sets the 11
+/// of a note at 4.0 pt a digit in 8 pt, in a document that says nothing of
+/// kerning. The line is measured as it is painted.
+#[test]
+fn the_number_of_a_note_is_kerned_like_its_text() {
+    let text = "aaaa bbbb\u{FFFC} cc";
+    let notes = [InlineObjectInfo {
+        at: text.find('\u{FFFC}').expect("the note") as u32,
+        width_px: 0.0,
+        height_px: 0.0,
+        kind: InlineObjectInfoKind::NoteMarker {
+            text: "11".to_owned(),
+            anchor: None,
+        },
+    }];
+    let fonts = stack();
+    let number = |unkerned: bool| {
+        let mut spans = spans_with_marks(text);
+        for span in &mut spans {
+            span.fx.unkerned = unkerned;
+        }
+        let cfg = ParagraphConfig {
+            inline_objects: &notes,
+            alignment: Alignment::Start,
+            ..cfg(text, 10_000.0, &fonts, &spans, LTR)
+        };
+        let measured = Probe::new(&cfg).advance(0, 0..text.len());
+        let line = &layout_paragraph(cfg).lines[0];
+        assert!((line.width - measured).abs() < 0.01, "{measured}");
+        let mark = |r: &&crate::VisualRun| r.source_range.start == notes[0].at;
+        let run = line.runs.iter().find(mark).expect("the number");
+        run.glyphs.iter().map(|g| g.x_advance).sum::<f32>()
+    };
+    let digit = 12.0 * SUPERSCRIPT_SCALE * 0.5;
+    assert!(
+        (number(true) - 2.0 * digit).abs() < 0.01,
+        "{}",
+        number(true)
+    );
+    assert!(number(false) < 2.0 * digit - 0.1, "{}", number(false));
 }
 
 /// The number of a note is a character of the word in front of it: both stand
