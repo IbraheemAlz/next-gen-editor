@@ -17,7 +17,12 @@ const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 /** Sources nobody reads the words of: tools for developers, and what runs
  *  without a window. */
 const NO_INTERFACE =
-    /\.test\.|\.generated\.|^ts\/src\/(?:engine|harness)\/|dev-hooks|interface-words|facadeMap|\/DevHud\.tsx$|\/arabic(?:Shell)?\.ts$/;
+    /\.test\.|\.generated\.|^ts\/src\/harness\/|\/engine\.worker\.ts$|dev-hooks|interface-words|facadeMap|\/DevHud\.tsx$|\/arabic(?:Shell)?\.ts$/;
+
+/** What the client of the engine says is for the log, but for whole sentences:
+ *  a failure the user is told of. */
+const isForTheLog = (word: { file: string; text: string }): boolean =>
+    word.file.startsWith('ts/src/engine/') && !/^\p{Lu}.*\.$/su.test(word.text);
 
 /** Words that stay as they are, and why. */
 const AS_THEY_ARE: Readonly<Record<string, readonly string[]>> = {
@@ -74,9 +79,11 @@ const files = ['packages/ui/src', 'packages/core/src', 'ts/src']
     .filter((file) => /\.tsx?$/.test(file) && !NO_INTERFACE.test(file))
     .sort();
 
-const said = files.flatMap((file) =>
-    wordsOf(file, readFileSync(`${ROOT}${file}`, 'utf8')).map((word) => ({ file, ...word })),
-);
+const said = files
+    .flatMap((file) =>
+        wordsOf(file, readFileSync(`${ROOT}${file}`, 'utf8')).map((word) => ({ file, ...word })),
+    )
+    .filter((word) => !isForTheLog(word));
 
 const staysAsItIs = (word: { file: string; text: string }): boolean =>
     AS_THEY_ARE[word.file]?.includes(word.text) === true;
