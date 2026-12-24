@@ -4,7 +4,8 @@
 //! A file says far more of a shape than the typed model holds: its style, its
 //! effects, the theme colours it names. So a change writes only the elements
 //! it is about: the fill in `<wps:spPr>`, the paint, the width and the dashes
-//! of its `<a:ln>`, attributes of `<wps:bodyPr>`. In an
+//! of its `<a:ln>` with the room it needs (`<wp:effectExtent>`, issue #1447),
+//! attributes of `<wps:bodyPr>`. In an
 //! `<mc:AlternateContent>` every branch that can says the same (Word 2007
 //! reads the VML one), and what is VML alone is changed there. An object
 //! without source bytes (made here, or read from a `.doc`) gets its markup

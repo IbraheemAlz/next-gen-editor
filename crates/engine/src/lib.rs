@@ -165,6 +165,10 @@ pub use image_orientation::{browser_style, stored_pixels, upright_framing};
 /// Issue #853 — crop, turn, mirror, size and place of a picture, in one edit.
 mod picture_edit;
 mod picture_replace;
+/// Issue #299 — a picture that nothing shows any more leaves the document.
+mod unshown_pictures;
+#[cfg(test)]
+mod unshown_pictures_tests;
 /* Issue #896 — alternative text, the decorative mark: what an object's own
 markup says about it. */
 mod object_props;
@@ -16533,10 +16537,19 @@ pub struct UndoStack {
     /// disarms it. Transient, never persisted.
     #[serde(skip)]
     coalesce: bool,
+    /// Issue #1427 — the step that goes on with the one the FIRST entry was
+    /// left in: this history is the end of a longer one
+    /// ([`UndoStack::from_history`]), where both are one step.
+    #[serde(skip)]
+    rest_of_first: Option<u64>,
     /// Issue #47 — the document [`UndoStack::show`] put in front of the
     /// current one, and the tag of its [`UndoStack::revision`].
     #[serde(skip)]
     shown: Option<(Arc<DocumentTree>, u64)>,
+    /// Issue #299 — whether a step has left this stack since it began: the
+    /// first one asks for pictures that were in the tables before.
+    #[serde(skip)]
+    has_dropped: bool,
 }
 
 /// Epic #555 row 35 — a process-wide fresh [`UndoStack`] step id.
@@ -16555,7 +16568,9 @@ impl UndoStack {
             revision: 0,
             step_ids: vec![next_undo_step_id()],
             coalesce: false,
+            rest_of_first: None,
             shown: None,
+            has_dropped: false,
         }
     }
 
@@ -16679,7 +16694,8 @@ impl UndoStack {
         text_remap::debug_assert_tree_in_step(&doc);
         /* Issue #774 — a continued burst amends its step: the id (and the
         engine's caret-before keyed on it) stays, the redo branch goes. */
-        if std::mem::take(&mut self.coalesce) && self.cursor > 0 {
+        let goes_on = std::mem::take(&mut self.coalesce);
+        if goes_on && self.cursor > 0 {
             self.snapshots.truncate(self.cursor + 1);
             self.step_ids
                 .resize_with(self.snapshots.len(), next_undo_step_id);
@@ -16696,13 +16712,19 @@ impl UndoStack {
         self.step_ids
             .resize_with(self.snapshots.len(), next_undo_step_id);
         self.snapshots.push(doc);
-        self.step_ids.push(next_undo_step_id());
+        let step = next_undo_step_id();
+        self.step_ids.push(step);
+        if goes_on {
+            self.rest_of_first = Some(step);
+        }
         self.cursor = self.snapshots.len() - 1;
         /* Cap from the bottom. */
         while self.snapshots.len() > self.cap {
-            self.snapshots.remove(0);
+            let left = self.snapshots.remove(0);
             self.step_ids.remove(0);
             self.cursor = self.cursor.saturating_sub(1);
+            unshown_pictures::leave_with(&left, &mut self.snapshots, self.has_dropped);
+            self.has_dropped = true;
         }
         self.revision += 1;
     }
@@ -16727,6 +16749,7 @@ impl UndoStack {
         self.step_ids = vec![next_undo_step_id()];
         self.cursor = 0;
         self.coalesce = false;
+        self.has_dropped = false;
     }
 
     /// Issue #1239 — this stack is `before` again, a copy of it from before an
@@ -16760,6 +16783,14 @@ impl UndoStack {
 
     pub fn can_undo(&self) -> bool {
         self.cursor > 0
+    }
+
+    /// Issue #1427 — whether an Undo takes back less here than in the longer
+    /// history this one is the end of: nothing, or only the rest of a step
+    /// that began in front of the first entry (typing that went on).
+    pub fn undoes_less(&self) -> bool {
+        let rest = self.rest_of_first;
+        !self.can_undo() || rest.is_some() && rest == self.current_step()
     }
 
     pub fn can_redo(&self) -> bool {
@@ -16844,7 +16875,9 @@ impl UndoStack {
             revision: 0,
             step_ids,
             coalesce: false,
+            rest_of_first: None,
             shown: None,
+            has_dropped: false,
         }
     }
 }
@@ -21688,7 +21721,13 @@ mod undo_history_tests {
         b.coalesce_next_push();
         b.push(DocumentTree::from_text("x"));
         assert_eq!(b.depth(), 2, "the base state stays undoable-to");
+        /* Issue #1427 — and what went on with it is known as less than a step,
+        the step behind that is a whole one. */
+        assert!(b.undoes_less());
+        b.push(DocumentTree::from_text("y"));
+        assert!(!b.undoes_less());
         assert!(b.undo());
+        assert!(b.undoes_less() && b.undo() && b.undoes_less());
         assert_eq!(text(b.current()), "base");
         /* A window's step ids are aligned with its entries. */
         let (win, _) = s.history_window(2);
