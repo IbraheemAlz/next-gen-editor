@@ -567,6 +567,7 @@ fn synthetic_line(rtl: bool, slots: &[(f32, u32)]) -> LineGeom {
         band_top: 0.0,
         band_bottom: 20.0,
         cells: Vec::new(),
+        column: Default::default(),
         baseline: 16.0,
         start_byte: 0,
         end_byte: 9,

@@ -46,15 +46,7 @@ fn all_of(line: Option<&LineGeom>) -> String {
 #[test]
 fn a_caret_finds_the_same_line_in_its_pages_as_in_all() {
     for seed in more(0..2) {
-        /* [`reachable_at_x`] takes a table cell for as wide as its parts are
-        apart: with a row cut between two columns, or a header row repeated
-        in both, the lines of the other pages are in the way. */
-        let with = With {
-            columns: seed % 2 == 0,
-            tables: seed % 2 == 1,
-            ..With::EVERYTHING
-        };
-        let (mut e, mut rng) = laid_out(seed, with);
+        let (mut e, mut rng) = laid_out(seed, With::EVERYTHING);
         let all = e.document_geometry().expect("all lines");
         for _ in 0..10 {
             let caret = stop(&mut rng, &all);
@@ -74,8 +66,8 @@ fn a_caret_finds_the_same_line_in_its_pages_as_in_all() {
                     let near = e.geometry_beside_caret(&caret, None, up).expect("lines");
                     let from = caret_line(&near, &caret, hint).expect("the caret's line");
                     assert_eq!(
-                        all_of(vertical_target(&near, from, ideal, up)),
-                        all_of(vertical_target(&all, cur, ideal, up)),
+                        all_of(line_columns::vertical_target(&near, from, ideal, up)),
+                        all_of(line_columns::vertical_target(&all, cur, ideal, up)),
                         "seed {seed}: {caret:?} up {up}"
                     );
                     let step = 40.0 * (1 + rng.below(60)) as f32;

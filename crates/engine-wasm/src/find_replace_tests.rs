@@ -496,6 +496,7 @@ fn long() -> Engine {
         viewport_y: 0.0,
         viewport_h: 100.0,
         min_target_y: INITIAL_COLD_OPEN_BUDGET_PT,
+        page_run: None,
     };
     e.invalidate_layout_snapshot();
     e

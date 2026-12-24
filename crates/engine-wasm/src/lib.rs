@@ -710,6 +710,8 @@ struct LazyLayoutState {
     /// always lays out the visible band even if the TS shell hasn't
     /// posted a viewport yet.
     min_target_y: f32,
+    /// Issue #1032 — the run of `PageDown` / `PageUp` presses under way.
+    page_run: Option<lazy_nav::PageRun>,
 }
 
 impl Default for LazyLayoutState {
@@ -718,6 +720,7 @@ impl Default for LazyLayoutState {
             viewport_y: 0.0,
             viewport_h: INITIAL_COLD_OPEN_BUDGET_PT,
             min_target_y: INITIAL_COLD_OPEN_BUDGET_PT,
+            page_run: None,
         }
     }
 }
@@ -1444,6 +1447,8 @@ struct LineGeom {
     /// [`nearest_line`] resolves the innermost cell under the pointer
     /// first, and only then a line inside it. Empty outside tables.
     cells: Vec<HitRect>,
+    /// Epic #555 row 40 — the page column the line is in.
+    column: line_columns::LineColumn,
     /// Issue #557 — the line's baseline in absolute coords
     /// (`y_top + LineBox::baseline`). The caret hangs off it: its top is
     /// the baseline minus the caret run's ascent, never the line box's top
@@ -8341,6 +8346,7 @@ fn collect_paragraph_line_geom(
             band_top,
             band_bottom,
             cells: frame.cells.to_vec(),
+            column: line_columns::LineColumn::default(),
             baseline: line_y + line.baseline,
             start_byte,
             end_byte,
@@ -9008,8 +9014,11 @@ fn neighbor_slot_byte_by_x(slots: &[CaretSlot], current_x: f32, going_right: boo
 /// inside a table cell is reachable only when its cell is, among the
 /// cells of its row, the one nearest to `x` — at every nesting level;
 /// lines outside tables always are. A cell's extent is the union of its
-/// lines' hit rectangles (`hit_left .. hit_left + hit_width`).
-fn reachable_at_x(geom: &[LineGeom], x: f32) -> Vec<bool> {
+/// lines' hit rectangles (`hit_left .. hit_left + hit_width`), measured from
+/// the edge of the page column each line is in: a table goes on in the next
+/// one with its cells at the same places (`line_columns`). `x_in` is the x to
+/// probe a line at.
+fn reachable_at_x(geom: &[LineGeom], x_in: impl Fn(&LineGeom) -> f32) -> Vec<bool> {
     type Key = Vec<(u8, u32, u32)>;
     let key = |steps: &[BridgePathStep]| -> Key {
         steps
@@ -9024,15 +9033,7 @@ fn reachable_at_x(geom: &[LineGeom], x: f32) -> Vec<bool> {
     if !geom.iter().any(|l| l.path.steps.iter().any(is_cell)) {
         return vec![true; geom.len()];
     }
-    let dist = |(lo, hi): (f32, f32)| {
-        if x < lo {
-            lo - x
-        } else if x > hi {
-            x - hi
-        } else {
-            0.0
-        }
-    };
+    let dist = |x: f32, (lo, hi): (f32, f32)| (lo - x).max(x - hi).max(0.0);
     /* Every cell's x extent, keyed by its path through its Cell step. */
     let mut cells: HashMap<Key, (f32, f32)> = HashMap::new();
     for l in geom {
@@ -9041,98 +9042,37 @@ fn reachable_at_x(geom: &[LineGeom], x: f32) -> Vec<bool> {
                 let e = cells
                     .entry(key(&l.path.steps[..=i]))
                     .or_insert((f32::INFINITY, f32::NEG_INFINITY));
-                e.0 = e.0.min(l.hit_left);
-                e.1 = e.1.max(l.hit_left + l.hit_width);
+                e.0 = e.0.min(l.column.from_edge(l.hit_left));
+                e.1 = e.1.max(l.column.from_edge(l.hit_left + l.hit_width));
             }
         }
     }
-    /* Per row (the table's path + the row index): the nearest cell. */
-    let mut rows: HashMap<(Key, u32), f32> = HashMap::new();
+    /* Per row (the table's path + the row index): its cells. */
+    let mut rows: HashMap<(Key, u32), Vec<(f32, f32)>> = HashMap::new();
     for (cell, extent) in &cells {
-        let Some(&(_, row, _)) = cell.last() else {
-            continue;
-        };
-        let near = rows
-            .entry((cell[..cell.len() - 1].to_vec(), row))
-            .or_insert(f32::INFINITY);
-        *near = near.min(dist(*extent));
+        if let Some((&(_, row, _), table)) = cell.split_last() {
+            rows.entry((table.to_vec(), row)).or_default().push(*extent);
+        }
     }
     geom.iter()
         .map(|l| {
+            let x = l.column.from_edge(x_in(l));
             l.path.steps.iter().enumerate().all(|(i, step)| {
                 let BridgePathStep::Cell { row, .. } = *step else {
                     return true;
                 };
                 let d = cells
                     .get(&key(&l.path.steps[..=i]))
-                    .map_or(0.0, |e| dist(*e));
+                    .map_or(0.0, |e| dist(x, *e));
                 let near = rows
                     .get(&(key(&l.path.steps[..i]), row))
-                    .copied()
-                    .unwrap_or(d);
+                    .into_iter()
+                    .flatten()
+                    .fold(d, |near, e| near.min(dist(x, *e)));
                 d <= near + 0.5
             })
         })
         .collect()
-}
-
-/// Epic #555 (cursor memo §4) — the line an Up (`going_up`) / Down press
-/// lands on from `cur` at the sticky x `ideal`: the geometrically next
-/// line above / below (by `y`, NOT by `geom` order — a table interleaves
-/// its cells in document order, so cell(0,1) follows cell(0,0) although
-/// it sits beside it) among the lines the probe can reach at `ideal`
-/// ([`reachable_at_x`]); same-height candidates (a band cut by a float)
-/// by distance to `ideal`. Falls back to the unrestricted scan when the
-/// caret's own line is not reachable at `ideal` (the reachability model
-/// does not describe this layout), and to [`table_exit_line`] when
-/// nothing is found from inside a cell.
-fn vertical_target<'a>(
-    geom: &'a [LineGeom],
-    cur_line: &LineGeom,
-    ideal: f32,
-    going_up: bool,
-) -> Option<&'a LineGeom> {
-    let reachable = reachable_at_x(geom, ideal);
-    let cur_reachable = geom
-        .iter()
-        .zip(&reachable)
-        .any(|(l, r)| *r && std::ptr::eq(l, cur_line));
-    let mut best: Option<&LineGeom> = None;
-    for (line, ok) in geom.iter().zip(&reachable) {
-        if std::ptr::eq(line, cur_line) || (cur_reachable && !*ok) {
-            continue;
-        }
-        let on_other_side = if going_up {
-            line.y_top + 0.5 < cur_line.y_top
-        } else {
-            line.y_top > cur_line.y_top + 0.5
-        };
-        if !on_other_side {
-            continue;
-        }
-        best = match best {
-            None => Some(line),
-            Some(b) => {
-                /* Prefer the candidate CLOSER in Y to the current line;
-                tie-break by X-overlap with `ideal` (same-height lines at
-                different X spans). */
-                let cur_dy = (line.y_top - cur_line.y_top).abs();
-                let b_dy = (b.y_top - cur_line.y_top).abs();
-                if cur_dy < b_dy - 0.5 {
-                    Some(line)
-                } else if (cur_dy - b_dy).abs() < 0.5 {
-                    if x_distance_to_line(line, ideal) < x_distance_to_line(b, ideal) {
-                        Some(line)
-                    } else {
-                        Some(b)
-                    }
-                } else {
-                    Some(b)
-                }
-            }
-        };
-    }
-    best.or_else(|| table_exit_line(geom, cur_line, going_up))
 }
 
 /// Boundary escape — when the vertical scan finds nothing AND the caret
@@ -11578,6 +11518,9 @@ impl Engine {
         let hint_before = self.caret_line_hint;
         if cmd.meta().moves_selection && cmd_kind != bridge::CommandKind::MoveCaret {
             self.caret_line_hint = LineHint::default();
+        }
+        if cmd.meta().moves_selection && !lazy_nav::is_page_key(&cmd) {
+            self.lazy_layout.page_run = None;
         }
         /* Epic #555 row 35 — the caret before the command, for the undo
         step it may push. */
@@ -18453,11 +18396,16 @@ impl Engine {
                         .map_or(0.0, |line| slot_x_for_byte(line, sel.caret.offset))
                 });
                 let target: Option<&LineGeom> = match cur {
-                    Some(cur_line) => vertical_target(&geom, cur_line, ideal, going_up),
+                    Some(cur) => line_columns::vertical_target(&geom, cur, ideal, going_up),
                     /* Fallback to first line when current isn't found
                     (defensive — caret should always sit on a geom line). */
                     None if going_up => geom.last(),
                     None => geom.first(),
+                };
+                /* Row 40 — the next page column: as far into it. */
+                let ideal = match (cur, target) {
+                    (Some(from), Some(to)) => to.column.carry(ideal, &from.column),
+                    _ => ideal,
                 };
                 let new_caret = match target {
                     Some(line) => {
@@ -24258,6 +24206,7 @@ impl Engine {
             viewport_y: 0.0,
             viewport_h: self.lazy_layout.viewport_h,
             min_target_y: INITIAL_COLD_OPEN_BUDGET_PT.max(self.lazy_layout.viewport_h),
+            page_run: None,
         };
         self.composition = None;
         self.composition_flushed = false;
@@ -26224,6 +26173,7 @@ mod tests {
             band_top: 5.0,
             band_bottom: 25.0,
             cells: Vec::new(),
+            column: Default::default(),
             baseline: 21.0,
             start_byte: 0,
             end_byte: 8,
@@ -26270,6 +26220,7 @@ mod tests {
             band_top: 5.0,
             band_bottom: 25.0,
             cells: Vec::new(),
+            column: Default::default(),
             baseline: 21.0,
             start_byte: 0,
             end_byte: 4,
@@ -26310,6 +26261,7 @@ mod tests {
             band_top: 100.0,
             band_bottom: 124.0,
             cells: Vec::new(),
+            column: Default::default(),
             baseline: 119.2,
             start_byte: 0,
             end_byte: 0,
@@ -27168,6 +27120,7 @@ mod tests {
             band_top: 0.0,
             band_bottom: 20.0,
             cells: Vec::new(),
+            column: Default::default(),
             baseline: 16.0,
             start_byte: 0,
             end_byte: 8,
@@ -37624,6 +37577,8 @@ mod find_replace;
 /// band expand it synchronously (`Engine::do_move_caret_reaching`,
 /// `Engine::lazy_nav_reach_page`).
 mod lazy_nav;
+/// Epic #555 row 40 — Up and Down through the columns of a page.
+mod line_columns;
 
 /// Issue #850 — `Command::GoToPage` (the status bar's "Go to page").
 mod go_to_page;
@@ -38877,6 +38832,14 @@ mod floating_delete_tests;
 /* Issue #1195 - a paragraph selected as such goes with its mark. */
 #[cfg(test)]
 mod paragraph_delete_tests;
+
+/* Epic #555 row 40 - the vertical keys through the columns of a page. */
+#[cfg(test)]
+mod line_columns_tests;
+
+/* Issue #1032 - PageDown and PageUp cancel out. */
+#[cfg(test)]
+mod page_run_tests;
 
 #[cfg(test)]
 mod header_switch_undo_tests;
