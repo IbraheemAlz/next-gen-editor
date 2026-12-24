@@ -5,12 +5,14 @@ use super::*;
 use bridge::{CaptionNumber, CaptionSubject, ErrorKind};
 use engine::{Caption, PageNumFormat};
 
-const NUMBERS: [CaptionNumber; 5] = [
+const NUMBERS: [CaptionNumber; 7] = [
     CaptionNumber::Arabic,
     CaptionNumber::LowerLetter,
     CaptionNumber::UpperLetter,
     CaptionNumber::LowerRoman,
     CaptionNumber::UpperRoman,
+    CaptionNumber::ArabicAlpha,
+    CaptionNumber::ArabicAbjad,
 ];
 
 fn number_format(number: CaptionNumber) -> PageNumFormat {
@@ -20,6 +22,8 @@ fn number_format(number: CaptionNumber) -> PageNumFormat {
         CaptionNumber::UpperLetter => PageNumFormat::UpperLetter,
         CaptionNumber::LowerRoman => PageNumFormat::LowerRoman,
         CaptionNumber::UpperRoman => PageNumFormat::UpperRoman,
+        CaptionNumber::ArabicAlpha => PageNumFormat::ArabicAlpha,
+        CaptionNumber::ArabicAbjad => PageNumFormat::ArabicAbjad,
     }
 }
 

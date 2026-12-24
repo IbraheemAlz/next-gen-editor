@@ -6,7 +6,7 @@
 import type { CaptionLabel, CaptionNumber, CaptionSubject } from '@nge/core';
 
 /** The numbers a label starts with, in the order of [`NUMBERS`]. */
-const FIRST = ['1', 'a', 'A', 'i', 'I'];
+const FIRST = ['1', 'a', 'A', 'i', 'I', 'أ', 'أ'];
 
 export const NUMBERS: readonly { number: CaptionNumber; shown: string }[] = [
     { number: 'Arabic', shown: '1, 2, 3, …' },
@@ -14,6 +14,8 @@ export const NUMBERS: readonly { number: CaptionNumber; shown: string }[] = [
     { number: 'UpperLetter', shown: 'A, B, C, …' },
     { number: 'LowerRoman', shown: 'i, ii, iii, …' },
     { number: 'UpperRoman', shown: 'I, II, III, …' },
+    { number: 'ArabicAlpha', shown: 'أ، ب، ت، …' },
+    { number: 'ArabicAbjad', shown: 'أ، ب، ج، …' },
 ];
 
 const LABELS = {

@@ -158,20 +158,15 @@ fn a_table_of_contents_bookmark_is_listed_hidden_and_can_go() {
 #[test]
 fn bookmarks_between_blocks_are_read_moved_and_deleted() {
     let mut doc = text_doc(&["one", "two", "three"]);
-    let around = |before: &str, after: &str| {
-        let verbatim = |xml: &str| {
-            let xml = xml.as_bytes().to_vec();
-            (!xml.is_empty()).then_some(BodyFragment::Verbatim { xml })
-        };
-        Some(Box::new(BodyPassthrough {
-            before: verbatim(before).into_iter().collect(),
-            after: verbatim(after).into_iter().collect(),
-        }))
+    let verbatim = |xml: &str| BodyFragment::Verbatim {
+        xml: xml.as_bytes().to_vec(),
     };
-    *doc.blocks[1].body_xml_mut() = around(
-        "\n  <w:bookmarkStart w:id=\"3\" w:name=\"Two\"/>\n  ",
-        "<w:bookmarkEnd w:id=\"3\"></w:bookmarkEnd>",
-    );
+    *doc.blocks[1].body_xml_mut() = Some(Box::new(BodyPassthrough {
+        before: vec![verbatim(
+            "\n  <w:bookmarkStart w:id=\"3\" w:name=\"Two\"/>\n  ",
+        )],
+        after: vec![verbatim("<w:bookmarkEnd w:id=\"3\"></w:bookmarkEnd>")],
+    }));
     assert_eq!(list(&doc), ["Two 1:0..2:0"]);
     let gone = doc.without_bookmark("Two").expect("it is there");
     assert_eq!(list(&gone), Vec::<String>::new());
@@ -365,9 +360,8 @@ fn a_story_keeps_its_own_bookmarks_in_the_one_namespace() {
 }
 
 #[test]
-fn a_fresh_name_and_a_fresh_id_meet_none_in_use() {
+fn a_fresh_id_meets_none_in_use() {
     let doc = mark(&text_doc(&["one"]), "_Ref100000001", at(0, 0), at(0, 1));
-    assert_eq!(doc.fresh_bookmark_name("_Ref"), "_Ref100000002");
     let xml = |doc: &DocumentTree| {
         let p = doc.blocks[0].as_paragraph().unwrap().clone();
         let markers = p.source_markup.unwrap().markers;

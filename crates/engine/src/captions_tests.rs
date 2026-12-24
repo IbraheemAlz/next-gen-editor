@@ -401,3 +401,20 @@ fn fields_that_are_no_captions_are_left_alone() {
     assert!(caption_field(&with_field("7", 0..1, "SEQ my_label"), "My Label").is_some());
     assert!(caption_field(&with_field("7", 0..1, "SEQ Table"), "Figure").is_none());
 }
+
+#[test]
+fn arabic_letters_number_captions_and_keep_their_switch() {
+    let letters = Caption {
+        format: PageNumFormat::ArabicAbjad,
+        ..caption("شكل", "رسم")
+    };
+    let doc = below(&doc_of(&["a"]), 0, &letters);
+    let doc = below(&doc, 1, &letters);
+    let doc = below(&doc, 2, &letters);
+    assert_eq!(texts(&doc), ["a", "شكل أ رسم", "شكل ب رسم", "شكل ج رسم"]);
+    assert_eq!(
+        para(&doc, 1).fields[0].instruction,
+        "SEQ شكل \\* ArabicAbjad"
+    );
+    assert!(doc.renumber_sequences().is_none());
+}

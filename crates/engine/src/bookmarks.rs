@@ -595,7 +595,10 @@ impl DocumentTree {
         let kept: Vec<&Mark> = inside
             .iter()
             .copied()
-            .filter(|m| !whole.contains(m.tag.id()) && !(start_stays && m.at == *start))
+            .filter(|m| {
+                let stays = start_stays && m.at == *start;
+                !stays && !whole.contains(m.tag.id())
+            })
             .collect();
         if whole.is_empty() && kept.is_empty() {
             return None;

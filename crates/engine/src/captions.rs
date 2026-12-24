@@ -125,20 +125,37 @@ fn number_format(ins: &FieldInstruction) -> Option<PageNumFormat> {
             ("roman", false) => PageNumFormat::LowerRoman,
             ("roman", true) => PageNumFormat::UpperRoman,
             ("mergeformat" | "charformat", _) => format,
-            _ => return None,
+            (other, _) => {
+                SWITCHES
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(other))?
+                    .1
+            }
         };
     }
     Some(format)
 }
 
-/// The `\*` switch of `format`.
+/// The number formats whose `\*` name does not depend on its case
+/// (ECMA-376 §17.16.4.3.1) and that a list spells the same way.
+const SWITCHES: [(&str, PageNumFormat); 4] = [
+    ("ArabicAlpha", PageNumFormat::ArabicAlpha),
+    ("ArabicAbjad", PageNumFormat::ArabicAbjad),
+    ("Ordinal", PageNumFormat::Ordinal),
+    ("Hex", PageNumFormat::Hex),
+];
+
+/// The `\*` switch of `format`; a format without one counts in digits.
 fn format_switch(format: PageNumFormat) -> &'static str {
     match format {
-        PageNumFormat::Decimal => "ARABIC",
         PageNumFormat::LowerLetter => "alphabetic",
         PageNumFormat::UpperLetter => "ALPHABETIC",
         PageNumFormat::LowerRoman => "roman",
         PageNumFormat::UpperRoman => "ROMAN",
+        other => SWITCHES
+            .iter()
+            .find(|(_, f)| *f == other)
+            .map_or("ARABIC", |(name, _)| name),
     }
 }
 

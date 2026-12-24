@@ -348,6 +348,67 @@ Document them here so they aren't lost; pick them up when a user requests them.
 
 ---
 
+## IX. Formatting tools and shortcuts (issues #847 / #848)
+
+### IX.1 — The keys
+
+`[DONE]` ONE table, `@nge/core` `formatShortcuts.ts`: the key handler asks it (`ts/src/input/edit-shortcuts.ts`), the toolbar's tooltips are written from it. "Source": **web** = Word for the web's published list, **Win** = the Windows list of the same page (the web list has nothing for that command), **Docs** = Google Docs.
+
+| Key | Command | Source |
+|---|---|---|
+| Ctrl+B / I / U | bold / italic / underline | web |
+| Alt+Shift+5 (Mac: Cmd+Shift+X) | strikethrough | Docs (macOS Word) |
+| Ctrl+= / Ctrl+Shift+= | subscript / superscript | Win (until 2024, see below) |
+| Ctrl+Shift+A / Ctrl+Shift+K | all caps / small caps | Win |
+| Ctrl+] / Ctrl+[ | font size + / - 1 pt | web, Win |
+| Ctrl+Shift+> / Ctrl+Shift+< | next / previous size of the size list | Win |
+| Ctrl+D | Font dialog | Win |
+| Shift+F3 | next letter case | Win |
+| Ctrl+L / E / R / J | align left / centre / right / justify; again: back (see below) | web |
+| Ctrl+M / Ctrl+Shift+M | indent more / less (a list item: its level) | Win |
+| Ctrl+1 / 2 / 5 | line spacing 1 / 2 / 1.5 | Win |
+| Ctrl+. (also Ctrl+Shift+L) | bulleted list on / off | web (Win) |
+| Ctrl+/ | numbered list on / off | web |
+| Ctrl+Alt+0 (also Ctrl+Shift+N) | Normal | Docs (Win) |
+| Ctrl+Alt+1 / 2 / 3 | Heading 1 / 2 / 3 | web |
+| Ctrl+Space / Ctrl+Q | reset character / paragraph formatting | Win |
+| Ctrl+Alt+C / Ctrl+Alt+V | copy / paste formatting | Win |
+| Ctrl+Shift+Space | non-breaking space | Win |
+| Ctrl+Shift+- (also Alt+Shift+-) | non-breaking hyphen | Win |
+| Ctrl+Alt+- | optional hyphen | Win |
+
+- Keys are matched on the physical key, so they work on an Arabic layout; an AltGr character is always typed (#678).
+- **The browser's own action is prevented for every row** while the document has the focus, also when the command does nothing (a protected document) - Ctrl+L, Ctrl+D, Ctrl+R, Ctrl+J, Ctrl+E and Ctrl+1 / 2 / 5 are all browser shortcuts. A text box of the page keeps its keys.
+- **The alignment keys toggle, the buttons do not** (Word for the web, read from its saved files, 2026-12-24). When every selected paragraph is aligned so already, the key takes it back: Ctrl+E on centred, Ctrl+J on justified and Ctrl+R on right-aligned text go to the paragraph's start side; Ctrl+L makes left-aligned text justified and justified text left-aligned. Ctrl+L / Ctrl+R are the sides of the PAGE, so a right-to-left paragraph is the mirror image: Ctrl+R is its start side. Ctrl+R and the right-to-left half are by analogy, not observed yet (#905).
+- **Ctrl+Shift+N opens a private window in Chrome** before the page sees the key (an installed app's window delivers it): Ctrl+Alt+0 is the key that always works, and the one the style menu shows.
+- **Zoom has no key of ours.** Word for the web leaves Ctrl+Plus / Ctrl+Minus / Ctrl+0 to the browser's own zoom; so do we (the zoom buttons and Fit width stay). Ctrl+= and Ctrl+Shift+= are the exception: Word's subscript and superscript. Windows Word moved subscript to Ctrl+Shift+- in 2024 only to free Ctrl+= for a zoom it does not have on the web. A layout with `+` / `-` on other physical keys (German) keeps them for the browser too.
+- Not bound here: Ctrl+F / H / K / P (find, replace, link, print), Ctrl+Shift+D (the Dev HUD).
+
+### IX.2 — Clear All Formatting, Ctrl+Space, Ctrl+Q
+
+`[DONE]`
+- **Ctrl+Space**: the selected characters lose their formatting and character style. At a bare caret the text typed next is plain.
+- **Ctrl+Q**: every paragraph the selection touches loses its direct paragraph formatting; its style and its characters stay.
+- **The button**: both, and the paragraph goes back to Normal. **Which paragraphs**: Word keeps paragraph formatting in the paragraph MARK, so a paragraph is reset when the selection holds its mark or its whole text; a partly selected paragraph loses only the characters' formatting. A bare caret clears its whole paragraph.
+- Kept: links (without the blue underline), fields, comments, notes, pictures, bookmarks, the language, the highlight (Microsoft: "The Clear Formatting command will not remove highlighting"), the paragraph's direction, section breaks and drop-cap frames.
+
+### IX.3 — Format Painter
+
+`[DONE]`
+- **What is copied**: the formatting of the selection's first character; with a whole paragraph selected (its mark or all its text), also that paragraph's style, properties and list. A bare caret copies what typing there would produce.
+- **What painting does**: the target ends up looking like the source, whatever style either is in; the target's links, fields, language and direction stay. When a paragraph was copied, every paragraph the target touches takes it.
+- A plain click paints the word under it; between words only the paragraph, when one was copied. A drag paints the dragged range, a cell selection its cells.
+- **The button**: a click arms one paint, a double click keeps the brush until Escape or the next click on the button. The pointer shows a brush while it is armed. The double click that enters a header does not use it up.
+- Ctrl+Alt+C / Ctrl+Alt+V copy and paste the same formatting without the brush. A new document drops it.
+
+### IX.4 — Change Case
+
+`[DONE]` Word for the web has none; the Windows rules:
+- **Shift+F3** goes lowercase → capitalized → UPPERCASE. "Capitalized" is Sentence case when the selection holds the end of a sentence, else Capitalize Each Word. The "Aa" menu sets one of the five cases. A bare caret changes its word.
+- Unicode's full mapping: `ß` → `SS`, a word-final sigma is `ς`, Turkish and Azerbaijani text (by its language) pairs `i` / `İ` and `ı` / `I`; formatting, links and comments keep their extents when a letter changes length, and the selection stays on the same letters. Scripts without case (Arabic) are never touched. A field's result and text recorded as deleted stay.
+
+Every command of this section is one undo step (none when nothing changes), works on a range, a cell rectangle and in every story, is recorded in review mode, and is refused where the document's protection says so.
+
 ## XII. References (issue #866)
 
 The References menu inserts Word's own fields, so Word updates them too. Every

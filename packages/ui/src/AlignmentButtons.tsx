@@ -14,8 +14,10 @@ import { type Component } from 'solid-js';
 import {
     createEditorCommands,
     createEditorState,
+    withShortcut,
     type Alignment,
     type Direction,
+    type FormatShortcutId,
 } from '@nge/core';
 import { protectionGate } from './protectionGate';
 import './AlignmentButtons.css';
@@ -27,6 +29,14 @@ const ALIGN_BTNS: AlignBtn[] = [
     { value: 'End',     label: 'Align end',     glyph: '⯈' },
     { value: 'Justify', label: 'Justify',       glyph: '☷' },
 ];
+
+/** The key that aligns to that side: Ctrl+L / Ctrl+R are the sides of the
+ *  page, so Start and End swap keys in a right-to-left paragraph. */
+function alignKey(value: Alignment, rtl: boolean): FormatShortcutId {
+    if (value === 'Center') return 'align-center';
+    if (value === 'Justify') return 'align-justify';
+    return (value === 'Start') === rtl ? 'align-right' : 'align-left';
+}
 
 interface DirBtn { value: Direction; label: string; glyph: string }
 const DIR_BTNS: DirBtn[] = [
@@ -57,7 +67,9 @@ export const AlignmentButtons: Component = () => {
                         aria-label={b.label}
                         aria-pressed={currentAlign() === b.value}
                         data-active={currentAlign() === b.value}
-                        title={alignGate.title(b.label)}
+                        title={alignGate.title(
+                            withShortcut(b.label, alignKey(b.value, currentDir() === 'Rtl')),
+                        )}
                         disabled={!ready() || alignGate.locked()}
                         onClick={() => void cmd.setParagraphAlign(b.value)}
                     >

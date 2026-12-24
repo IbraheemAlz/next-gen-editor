@@ -12,6 +12,7 @@ import { createSignal, For, Show, type Component } from 'solid-js';
 import {
     createEditorCommands,
     createEditorState,
+    withShortcut,
     type UnderlineStyle,
 } from '@nge/core';
 import { createMenu } from './createMenu';
@@ -74,7 +75,7 @@ export const UnderlineStyleDropdown: Component<UnderlineStyleDropdownProps> = (p
                 aria-pressed={isActive()}
                 data-active={isActive()}
                 disabled={gate.locked()}
-                title={gate.title('Underline (Ctrl+U)')}
+                title={gate.title(withShortcut('Underline', 'underline'))}
                 onClick={() => void applyToggle()}
             >
                 <span class="nge-underline__glyph">U</span>

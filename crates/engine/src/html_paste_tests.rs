@@ -220,7 +220,8 @@ fn paste_into_empty(html: &str) -> (Vec<Paragraph>, crate::numbering::NumberingD
             Block::Table(_) => panic!("no table in this fixture"),
         })
         .collect();
-    (paras, adopted.numbering.unwrap_or_default())
+    let numbering = adopted.numbering.unwrap_or_default();
+    (paras, std::sync::Arc::unwrap_or_clone(numbering))
 }
 
 #[test]

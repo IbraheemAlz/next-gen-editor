@@ -312,6 +312,16 @@ fn mutating_cases() -> Vec<Case> {
             },
         ),
         case(
+            "paragraph: space before / after",
+            text_doc,
+            vec![],
+            Command::SetParagraphSpacing {
+                range: range(0, 0, 0),
+                before_pt: Some(12.0),
+                after_pt: None,
+            },
+        ),
+        case(
             "paragraph: shading",
             text_doc,
             vec![],
@@ -642,6 +652,20 @@ fn query_cases() -> Vec<Case> {
             text_doc,
             vec![],
             Command::GetStyleGallery,
+        ),
+        case(
+            "formatting: copy",
+            text_doc,
+            vec![],
+            Command::CopyFormatting,
+        ),
+        case(
+            "formatting: plain text has nothing to clear",
+            text_doc,
+            vec![],
+            Command::ClearFormatting {
+                scope: bridge::ClearFormattingScope::All,
+            },
         ),
         case(
             "captions: what one would caption",

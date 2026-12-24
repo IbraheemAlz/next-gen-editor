@@ -262,6 +262,7 @@ paths:
   REFUSES (`OutOfRange`, field named) `SetPageMargins` (0..=1584 each),
   `SetColumns.gutter_pt` (0..=1584), `SetParagraphIndent` (±1584),
   `SetLineSpacing.multiplier` (≤ 0 clears, else 0.06..=132),
+  `SetParagraphSpacing.{before_pt, after_pt}` (0..=1584 each, #815),
   `SetTabStops.stops[i].position_pt` (±1584) and `ModifyStyle`'s paragraph
   patch; `do_set_page_margins` also refuses margins that leave under 0.1 in
   of text area on THE SECTION'S page (`DocumentTree::section_geometry_at`).
@@ -401,8 +402,27 @@ paths:
   on its own, the writer spells a named zero, `without_inherited` leaves
   each inherited gap out on its own. "Table Grid", "No Spacing" and every
   Word heading rely on it. Set a gap through the setters, never by
-  assigning `spacing.after_twips = 0`. `<w:ind>` is still folded whole
-  (#819).
+  assigning `spacing.after_twips = 0`. The automatic gaps
+  (`w:beforeAutospacing` / `w:afterAutospacing`, `ParaProperties::
+  auto_spacing`, tri-state each) cascade the same way and win over the
+  number beside them (`gaps_twips`), except under
+  `<w:doNotUseHTMLParagraphAutoSpacing/>`; `<w:contextualSpacing>` is
+  `contextual_spacing`, read-only like `widowControl` (the direct element
+  rides the bag, a style emits it) — issue #818.
+- **Indents cascade per attribute, zeros included (issue #819).**
+  `engine::Indent` records its explicit zeros (`Indent::zero`; set through
+  `set_start` / `set_end` / `set_first_line` / `set_hanging`), `Indent::over`
+  is the ONE fold (`firstLine` / `hanging` are one part, §17.3.1.12),
+  `writer::ind_xml` the one writer (paragraphs, styles, numbering levels),
+  `Indent::without_inherited` leaves each inherited part out. A command's
+  zero (the ruler, Backspace out of a list, a list moved to the margin) is
+  spelled only where it holds an inherited indent off (`Indent::zeros_over`).
+- **A changed `<w:spacing>` / `<w:ind>` is spliced attribute by attribute
+  (issues #819 / #815, `ppr_splice::leave_to_cascade`).** What the source
+  did not spell and the edit did not change stays with the cascade: a line
+  spacing change no longer bakes the template's `w:after="160"` into the
+  paragraph. Harness: `tools/roundtrip` steps 90 - 92
+  (`paragraph_spacing.docx`).
 - **List bindings (issues #630 / #451).** The list a paragraph is in is
   ONE rule, `ParaProperties::list_binding` over the cascade: its own
   `<w:numPr>` (`direct_overrides.list_item`, which the reader fills;
@@ -422,13 +442,6 @@ paths:
   writes), `SourcePPr::list_item` records the direct one, and a changed
   `<w:numPr>` splices child by child (`ppr_splice`): `<w:ilvl>` /
   `<w:numId>` re-written, `<w:numberingChange>` / the tracked `<w:ins>`
-  kept. Issue #744 — `SetListNumbering { Restart }` mints a num over the
-  item's abstract with a `<w:startOverride>` on EVERY level (Word restarts a
-  num's level only through one; #803 tracks the shared-abstract counter
-  model), `Continue` rebinds to an existing numId; issue #768 — moving a
-  whole list (`ShiftListIndent`) first gives it an abstract of its own when
-  another num shares it. A restart and a list move make `numbering.xml`
-  dirty (regenerated, #765); a continue only rebinds paragraphs.
   kept. A style's binding is its `<w:numPr>` on every style writer
   (`styles_patch` splice, an appended style, `build_styles_xml`,
   docDefaults). Harness: `tools/roundtrip` step 70
@@ -442,6 +455,49 @@ paths:
   as `numId` 0, "no list", on a style), and every writer spells only the
   halves the level has; a level change of such a paragraph keeps it a level
   alone (`bind_list`). Harness: step 75 (`test_fixtures::list_level_docx`).
+- **How lists count (issue #803).** Word keeps ONE count per level of an
+  `<w:abstractNum>`, shared by every `<w:num>` over it: `engine::numbering::
+  ListCounter::count` + `render_marker` (`engine/src/list_count.rs`) is the
+  one rule, for the reader (`resolve_story_markers`, one counter per story,
+  each text box a story) and for every edit (`compute_markers`). In document
+  order: the levels above an item that have no number take their start; the
+  item's own level takes its num's `<w:startOverride>` when this is the num's
+  FIRST item on a level it overrides (once per num: a num that comes back goes
+  on with the shared count), else goes on, else — restarted by a shallower
+  item — starts at the num's override or the level's `<w:start>` (absent = 0,
+  §17.9.25); the deeper levels start anew unless their `<w:lvlRestart>` says
+  0 or a shallower level. `<w:isLgl>` quotes every level in decimal
+  (`decimalZero` stays), a `%k` below the item's own level voids the text, a
+  bullet's text is literal. `w:start` / `w:lvlRestart` inside a
+  `<w:lvlOverride><w:lvl>` are ignored, as Word does (MS-OI29500 §17.9.10,
+  §17.9.25). Measured on Word's page rendering of 2026-12-24: nums A, B, C
+  (start 1), D (start 7) over one definition, items A A B B C C A C D B, read
+  1 2 3 4 1 2 3 4 7 8. Never key a counter by numId. The e2e
+  `packageMarkers` (`ts/e2e/helpers/lists.ts`) is an INDEPENDENT reader of a
+  saved package by the same rule: compare what the editor shows with it, and
+  never make it call the engine.
+- **Lists the editor makes (issues #803 / #744 / #768 / #746).** A new
+  numbered list (`start_new_list`) gets an `<w:abstractNum>` of its OWN (stock
+  levels), as Word for the web writes one, never a start override over a
+  shared one: with an override the first list's later items would go on from
+  the second list. Bullets share one stock definition. `SetListNumbering
+  { Restart }` (`restart_list`) mints a num over the item's definition with a
+  `<w:startOverride>` on the item's level and the deeper ones (the outer list
+  keeps counting) and rebinds the item and every later item of its list;
+  `Continue` rebinds to an existing numId. `ShiftListIndent` moves a list whose
+  definition another num shares through the num's own `<w:lvlOverride><w:lvl>`
+  (a definition of its own would take it out of the shared count). A num the
+  session minted that no paragraph or style names is NOT saved
+  (`NumberingDefinitions::for_save`, against the source part), nor a definition
+  only such a num used; a source row is never dropped. `DocumentTree::
+  numbering` is behind an `Arc` (`numbering_mut`).
+- **One spelling of a counter (issue #825).** `engine::counter_format::spell`
+  writes a number in an `ST_NumberFormat` for list markers (`NumFmt::spell`),
+  page numbers and note marks (`PageNumFormat::render`): letters repeat past z
+  (`aa`, `bb`), Roman 0 is empty and 4000 is `MMMM`, as Word draws them; a
+  format with no table is decimal. `PageNumFormat` holds every token, so a
+  regenerated `<w:pgNumType>` / note `<w:numFmt>` keeps its own. Never a
+  second letter / Roman function.
 - **The default paragraph style (issue #556).** `<w:style w:type=
   "paragraph" w:default="1">` (`Normal`, `a`, `Standard`, … — the LAST
   claimant in the part, §17.7.4.17; a self-closing `<w:style/>` is a
@@ -732,9 +788,9 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   the source's ABSENCE: a value only the cascade supplies is never baked
   into direct formatting); a changed child is re-emitted from the live
   model, an empty one keeping the source twin's unowned attributes
-  (`w:theme*` dropped; `<w:spacing>` keeps `*Lines` / `*Autospacing`
+  (`w:theme*` dropped; `<w:spacing>` keeps `*Lines`
   only beside an unchanged before / after; `<w:ind>` keeps the `w:left`
-  spelling and an unchanged `*Chars`); `<w:pBdr>` splices edge by edge,
+  spelling, an unchanged `*Chars` and an explicit `"0"` that is still 0); `<w:pBdr>` splices edge by edge,
   `<w:tabs>` stop by stop (keyed by `w:pos`); a removed child goes, a new
   one is inserted at its rank; whitespace stays with the child it
   precedes. A section-mark paragraph's pPr is recorded too (never
@@ -1278,6 +1334,37 @@ read for every style type into `StyleDef::gallery` and mirrored onto
 style menu's list, orders and filters by). No command edits them: the
 patch keeps a source style's bytes, and `emit_paragraph_style` writes the
 model's flags (CT_Style order) for a style it builds from the table.
+
+## `numbering.xml` is patched, not regenerated (issue #765)
+
+A list edit (`NumberingDefinitions::dirty`) no longer rebuilds the part from
+the model, which holds a level's `start` / `numFmt` / `lvlRestart` / `isLgl` /
+`lvlText` / indents / marker face and nothing else: it dropped `w:lvlJc`,
+`w:suff`, `w:pStyle`, a marker's bold / colour / size, `w:nsid` / `w:tmpl` /
+durable ids, picture bullets. `writer_numbering.rs` `saved_part` re-reads the
+SOURCE part and compares: nothing differs → the source bytes; else
+`patched_part`:
+
+- a new `<w:abstractNum>` goes after the last one (before the first
+  `<w:num>`), a new `<w:num>` after the last one (before
+  `<w:numIdMacAtCleanup>`), in the root's own prefix scope;
+- a changed level is spliced child by child (`level_xml` →
+  `ppr_splice::splice_children`): an unchanged child keeps its bytes, an
+  unmodeled one stays, `<w:ind>` changes its own attributes;
+- a num minted from another one copies the LEVEL bytes of its source
+  (`LvlOverride::lvl_from`, else the abstract's `<w:lvl>`), so a moved or
+  restarted list keeps its bold red numbers; a level whose bytes use a prefix
+  bound below the root is written from the model instead.
+
+A part it cannot read is built whole (`built_part`); a package without one gets
+the part, its relationship and content type only when a paragraph uses a list.
+The clipboard's `.docx` fragment goes through the same function with the source
+package's part (`build_fragment_docx`). `writer_part_edit.rs` (`scan`,
+`insert_before` / `insert_after`, `open_up`) is the ONE splicer of a part's root
+children, `settings.xml` included. Harness: `tools/roundtrip` steps 105-109
+(`numbering_part.rs`; `shared_abstract_numbering.docx`, whose markers are Word's
+own, `rich_numbering.docx`, `web_numbering.docx`); e2e
+`list-numbering-word.spec.ts`.
 
 ## Table source markup (issue #248)
 

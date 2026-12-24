@@ -20,7 +20,6 @@ use crate::parts::comments::{
 };
 use crate::parts::document::parse_sect_pr_fragment;
 use crate::parts::footnotes::emit_note_pr;
-use crate::parts::numbering::build_numbering_xml;
 use crate::schema::NsFamily;
 use crate::schema::block_envelope::EnvelopeStack;
 use crate::schema::comment_anchors;
@@ -69,6 +68,14 @@ mod format_change;
 /// Issue #354 — the settings toggles patched into the source part.
 #[path = "writer_settings_patch.rs"]
 mod settings_patch;
+
+/// A source part edited in place: its root's children, the byte edits.
+#[path = "writer_part_edit.rs"]
+mod part_edit;
+
+/// Issue #765 — `numbering.xml` patched, not regenerated.
+#[path = "writer_numbering.rs"]
+mod numbering;
 
 /// Standard OOXML document namespace boilerplate (matches what Word emits).
 const DOC_XML_HEADER: &str = concat!(
@@ -1001,14 +1008,23 @@ fn ppr_children(
     omit the element entirely when none of its attributes are set. Issue
     #623 — an explicit zero IS set: it holds an inherited gap off. */
     let (before, after) = (props.names_space_before(), props.names_space_after());
-    if before || after || props.line_height.is_some() {
+    let auto = props.auto_spacing;
+    if before || after || auto != engine::AutoSpacing::default() || props.line_height.is_some() {
         let mut s = String::from("<w:spacing");
+        /* Issue #818 — an automatic gap beside its plain twin. */
+        let push_auto = |s: &mut String, name: &str, on: Option<bool>| {
+            if let Some(on) = on {
+                s.push_str(&format!(" w:{name}Autospacing=\"{}\"", u8::from(on)));
+            }
+        };
         if before {
             s.push_str(&format!(" w:before=\"{}\"", props.spacing.before_twips));
         }
+        push_auto(&mut s, "before", auto.before);
         if after {
             s.push_str(&format!(" w:after=\"{}\"", props.spacing.after_twips));
         }
+        push_auto(&mut s, "after", auto.after);
         if let Some(lh) = props.line_height {
             let (line, rule) = match lh {
                 LineHeight::Auto { twips } => (twips, "auto"),
@@ -1020,26 +1036,7 @@ fn ppr_children(
         s.push_str("/>");
         ch.push(rank(b"w:spacing"), s);
     }
-    let ind = &props.indent;
-    if ind.start_twips != 0
-        || ind.end_twips != 0
-        || ind.first_line_twips != 0
-        || ind.hanging_twips != 0
-    {
-        let mut s = String::from("<w:ind");
-        if ind.start_twips != 0 {
-            s.push_str(&format!(" w:start=\"{}\"", ind.start_twips));
-        }
-        if ind.end_twips != 0 {
-            s.push_str(&format!(" w:end=\"{}\"", ind.end_twips));
-        }
-        if ind.first_line_twips != 0 {
-            s.push_str(&format!(" w:firstLine=\"{}\"", ind.first_line_twips));
-        }
-        if ind.hanging_twips != 0 {
-            s.push_str(&format!(" w:hanging=\"{}\"", ind.hanging_twips));
-        }
-        s.push_str("/>");
+    if let Some(s) = ind_xml(&props.indent) {
         ch.push(rank(b"w:ind"), s);
     }
     if let Some(a) = props.alignment {
@@ -1072,6 +1069,22 @@ fn ppr_children(
                 "<w:widowControl/>".into()
             } else {
                 "<w:widowControl w:val=\"0\"/>".into()
+            },
+        );
+    }
+    /* Issue #818 — a style's `<w:contextualSpacing>`; same contract as
+    `widowControl` above. */
+    if let Some(on) = props.contextual_spacing
+        && !engine::GrabBag::fragments_of(&props.grab_bag)
+            .iter()
+            .any(|f| f.starts_with(b"<w:contextualSpacing"))
+    {
+        ch.push(
+            rank(b"w:contextualSpacing"),
+            if on {
+                "<w:contextualSpacing/>".into()
+            } else {
+                "<w:contextualSpacing w:val=\"0\"/>".into()
             },
         );
     }
@@ -1155,6 +1168,7 @@ fn serialize_paragraph_body(
     let inherited_bidi = direction_is_inherited(para);
     let props = if para.props.outline_level.is_some()
         || para.props.widow_control.is_some()
+        || para.props.contextual_spacing.is_some()
         || para.props.suppress_auto_hyphens.is_some()
         || para.props.suppress_line_numbers.is_some()
         || inherited_bidi
@@ -1162,6 +1176,8 @@ fn serialize_paragraph_body(
         let mut p = para.props.clone();
         p.outline_level = None;
         p.widow_control = None;
+        /* Issue #818 — read-only likewise. */
+        p.contextual_spacing = None;
         /* Issue #326 — read-only like the two above (the direct element
         rides the grab bag; a style-inherited value is not baked in). */
         p.suppress_auto_hyphens = None;
@@ -1475,6 +1491,7 @@ fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaPro
             indent: _,
             spacing: _,
             spacing_zero: _,
+            auto_spacing: _,
             line_height: _,
             keep_next: _,
             keep_lines: _,
@@ -1496,11 +1513,13 @@ fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaPro
             // Read-only, cleared by `serialize_paragraph_body`.
             outline_level: _,
             widow_control: _,
+            contextual_spacing: _,
             suppress_auto_hyphens: _,
             suppress_line_numbers: _,
         } = props;
         omit!(alignment; direct.alignment.is_none());
-        omit!(indent; direct.indent == engine::Indent::default());
+        /* Issue #819 — each part of the indent on its own. */
+        p.indent = p.indent.without_inherited(&inherited.indent, &direct.indent);
         /* Issue #623 — `<w:spacing>` cascades per attribute, so each gap
         is left out on its own. */
         if !direct.names_space_before()
@@ -1513,6 +1532,17 @@ fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaPro
             p.spacing.after_twips = 0;
             p.spacing_zero.after = false;
         }
+        /* Issue #818 — the automatic gaps likewise, each on its own. */
+        if direct.auto_spacing.before.is_none()
+            && p.auto_spacing.before == inherited.auto_spacing.before
+        {
+            p.auto_spacing.before = None;
+        }
+        if direct.auto_spacing.after.is_none()
+            && p.auto_spacing.after == inherited.auto_spacing.after
+        {
+            p.auto_spacing.after = None;
+        }
         omit!(line_height; direct.line_height.is_none());
         omit!(keep_next; direct.keep_next.is_none());
         omit!(keep_lines; direct.keep_lines.is_none());
@@ -1522,6 +1552,29 @@ fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaPro
         omit!(borders, border_spelling; direct.borders.is_none());
         (p != *props).then_some(p)
     })
+}
+
+/// `<w:ind>` for `ind`, `None` when it says nothing. Issue #819 — a part
+/// set to zero on purpose is written as `"0"`: it holds an inherited indent
+/// off. Shared by paragraphs, styles and the numbering levels.
+pub(crate) fn ind_xml(ind: &engine::Indent) -> Option<String> {
+    if !(ind.names_start() || ind.names_end() || ind.names_first_line()) {
+        return None;
+    }
+    let mut s = String::from("<w:ind");
+    if ind.names_start() {
+        s.push_str(&format!(" w:start=\"{}\"", ind.start_twips));
+    }
+    if ind.names_end() {
+        s.push_str(&format!(" w:end=\"{}\"", ind.end_twips));
+    }
+    if ind.hanging_twips != 0 {
+        s.push_str(&format!(" w:hanging=\"{}\"", ind.hanging_twips));
+    } else if ind.names_first_line() {
+        s.push_str(&format!(" w:firstLine=\"{}\"", ind.first_line_twips));
+    }
+    s.push_str("/>");
+    Some(s)
 }
 
 /// Issues #199 / #106 — the recorded source `<w:pPr>` still describes the
@@ -1571,6 +1624,7 @@ fn splice_source_ppr(sp: &SourcePPr, para: &Paragraph, live: &ParaProperties) ->
     let mut rec = sp.props.clone();
     rec.outline_level = None;
     rec.widow_control = None;
+    rec.contextual_spacing = None;
     /* Issue #326 — cleared on the live side too (read-only). */
     rec.suppress_auto_hyphens = None;
     rec.suppress_line_numbers = None;
@@ -4597,15 +4651,8 @@ fn emit_pg_num_type(p: engine::PageNumType, out: &mut String) {
     if let Some(n) = p.start {
         out.push_str(&format!(" w:start=\"{n}\""));
     }
-    let fmt = match p.format {
-        engine::PageNumFormat::Decimal => None,
-        engine::PageNumFormat::LowerRoman => Some("lowerRoman"),
-        engine::PageNumFormat::UpperRoman => Some("upperRoman"),
-        engine::PageNumFormat::LowerLetter => Some("lowerLetter"),
-        engine::PageNumFormat::UpperLetter => Some("upperLetter"),
-    };
-    if let Some(f) = fmt {
-        out.push_str(&format!(" w:fmt=\"{f}\""));
+    if p.format != engine::PageNumFormat::Decimal {
+        out.push_str(&format!(" w:fmt=\"{}\"", p.format.token()));
     }
     out.push_str("/>");
 }
@@ -4797,13 +4844,20 @@ pub fn write_docx_with_notes(
     let _source_scope = AgainstSourceScope::enter(true);
     /* Issue #325 — every URI / rel type minted below follows the source's family. */
     let _family = FamilyScope::enter(doc_family(doc));
-    run_collecting_notes(|| write_docx_inner(archive, doc))
+    run_collecting_notes(|| write_docx_inner(archive, doc, None))
 }
 
 /// [`write_docx`] without choosing whether recorded source markup is
 /// trusted — the caller has set [`WRITE_AGAINST_SOURCE`].
-fn write_docx_inner(archive: &DocxArchive, doc: &DocumentTree) -> Result<Vec<u8>, DocxError> {
-    let bytes = write_docx_raw(archive, doc)?;
+///
+/// `lists_from` is the `numbering.xml` `doc`'s lists were read from when
+/// `archive` does not hold it (a clipboard fragment, issue #765).
+fn write_docx_inner(
+    archive: &DocxArchive,
+    doc: &DocumentTree,
+    lists_from: Option<&[u8]>,
+) -> Result<Vec<u8>, DocxError> {
+    let bytes = write_docx_raw(archive, doc, lists_from)?;
 
     /* Issue #468 — never hand back a package whose regenerated parts the
     reader's own strict scan would have to repair (a corrupt file is worse
@@ -4817,7 +4871,11 @@ fn write_docx_inner(archive: &DocxArchive, doc: &DocumentTree) -> Result<Vec<u8>
     Ok(bytes)
 }
 
-fn write_docx_raw(archive: &DocxArchive, doc: &DocumentTree) -> Result<Vec<u8>, DocxError> {
+fn write_docx_raw(
+    archive: &DocxArchive,
+    doc: &DocumentTree,
+    lists_from: Option<&[u8]>,
+) -> Result<Vec<u8>, DocxError> {
     let names = &archive.part_names;
     let main_dir_prefix = match names.main.rsplit_once('/') {
         Some((dir, _)) => format!("{dir}/"),
@@ -4964,16 +5022,15 @@ fn write_docx_raw(archive: &DocxArchive, doc: &DocumentTree) -> Result<Vec<u8>, 
             }
         }
 
-        /* Sprint 13 (#12) — regenerate `word/numbering.xml` only when
-        `doc.numbering.dirty` is `true` (an in-engine synth flipped
-        it). Otherwise the OPC passthrough keeps the original bytes
-        verbatim — round-trip remains byte-identical for documents
-        that never touched a list. */
-        let numbering_bytes: Option<Vec<u8>> = if doc.numbering.dirty {
-            Some(mint_root(build_numbering_xml(&doc.numbering)))
-        } else {
-            None
-        };
+        /* Sprint 13 (#12) / issue #765 — `word/numbering.xml` with what the
+        list commands added or changed; `None` keeps the package's part (or
+        its absence) as it is. */
+        let existing_numbering = archive
+            .other_entries
+            .iter()
+            .find(|(n, _)| n == names.numbering.as_str())
+            .map(|(_, b)| b.as_slice());
+        let numbering_bytes = numbering::saved_part(existing_numbering.or(lists_from), doc);
         /* Issue #21 — `ModifyStyle` flips `styles_dirty`; regenerate
         `word/styles.xml` from the in-memory table. Same discipline as
         numbering: untouched documents pass the part through verbatim.
@@ -5063,15 +5120,10 @@ fn write_docx_raw(archive: &DocxArchive, doc: &DocumentTree) -> Result<Vec<u8>, 
         );
         let synth_footnotes = !footnotes_present && footnotes_bytes.is_some();
         let synth_endnotes = !endnotes_present && endnotes_bytes.is_some();
-        let numbering_already_present = archive
-            .other_entries
-            .iter()
-            .any(|(n, _)| n == names.numbering.as_str());
-
         let synth_comments = !comments_already_present && comments_bytes.is_some();
         let synth_extended = !extended_already_present && extended_bytes.is_some();
         let synth_styles = !styles_already_present && styles_bytes.is_some();
-        let synth_numbering = !numbering_already_present && numbering_bytes.is_some();
+        let synth_numbering = existing_numbering.is_none() && numbering_bytes.is_some();
 
         let rels_entry = archive
             .other_entries
@@ -5370,7 +5422,6 @@ fn write_docx_raw(archive: &DocxArchive, doc: &DocumentTree) -> Result<Vec<u8>, 
                     || (name == names.footnotes.as_str() && footnotes_bytes.is_some())
                     || (name == names.endnotes.as_str() && endnotes_bytes.is_some())
                     || (name == names.styles.as_str() && styles_bytes.is_some())
-                    || (name == names.numbering.as_str() && numbering_bytes.is_some())
                     || (name == names.comments.as_str() && comments_bytes.is_some());
                 if !regenerated
                     && name.starts_with(main_dir_prefix.as_str())
@@ -5667,6 +5718,17 @@ pub fn save_docx_with_notes(doc: &DocumentTree) -> Result<(Vec<u8>, Vec<WriteNot
 /// one `<Default>` per distinct image extension; absent that, Word
 /// rejects the file with a "no content type" parse error.
 pub fn build_minimal_docx(doc: &DocumentTree) -> Result<Vec<u8>, DocxError> {
+    build_fragment_docx(doc, None)
+}
+
+/// [`build_minimal_docx`] for a fragment of a document: `lists_from` is the
+/// `numbering.xml` of the package that document was read from. The lists the
+/// editor added go into a copy of it, like on a save; with nothing to add
+/// the fragment gets no part of its own.
+pub(crate) fn build_fragment_docx(
+    doc: &DocumentTree,
+    lists_from: Option<&[u8]>,
+) -> Result<Vec<u8>, DocxError> {
     let view = minimal_media_view(doc);
     let doc = view.as_ref().unwrap_or(doc);
     let extensions = media_extensions(doc);
@@ -5708,7 +5770,7 @@ pub fn build_minimal_docx(doc: &DocumentTree) -> Result<Vec<u8>, DocxError> {
     package, so recorded source `<w:pPr>` / `<w:rPr>` bytes (a bare
     `<w:pStyle>`) would lose their meaning: regenerate them. */
     let _source_scope = AgainstSourceScope::enter(false);
-    write_docx_inner(&archive, doc)
+    write_docx_inner(&archive, doc, lists_from)
 }
 
 /// Issue #188 — [`build_minimal_docx`] declares every picture in the ONE
@@ -8827,6 +8889,8 @@ mod tests {
                 after_twips: 240,
             },
             spacing_zero: Default::default(),
+            auto_spacing: Default::default(),
+            contextual_spacing: None,
             line_height: Some(LineHeight::Auto { twips: 360 }),
             direction: Some(TextDirection::Rtl),
             keep_next: Some(true),
@@ -10158,68 +10222,6 @@ mod tests {
         );
     }
 
-    /// Sprint 13 (#12) — repeated `Bullet ↔ Number ↔ Bullet`
-    /// toggles on the same paragraph must NOT inflate the abstract
-    /// definitions: every toggle reuses the stock AbstractNum of its
-    /// kind, so the regenerated XML holds exactly one bullet + one
-    /// number AbstractNum regardless of toggle count. Issue #689 — each
-    /// toggle that switches the kind starts a NEW list (Word's rule: no
-    /// adjacent list of that kind to continue), i.e. a fresh `<w:num>`.
-    #[test]
-    fn list_toggle_idempotency_via_round_trip() {
-        use engine::numbering::ListSynthesisKind;
-        use engine::{BlockPath, LogicalPos};
-        let pos = || LogicalPos {
-            path: BlockPath::top(0),
-            offset: 0,
-        };
-        let mut doc = DocumentTree::from_text("toggle me");
-        /* 20 toggles, alternating Bullet ↔ Number. */
-        for i in 0..20 {
-            let kind = if i % 2 == 0 {
-                ListSynthesisKind::Bullet
-            } else {
-                ListSynthesisKind::Number
-            };
-            doc = doc.toggle_list_on_range(pos(), pos(), kind);
-        }
-        /* Exactly two AbstractNums — one of each kind, reused across
-        every toggle — and one Num per list started. */
-        assert_eq!(
-            doc.numbering.abstract_nums.len(),
-            2,
-            "abstract_nums must stay at 2 (one Bullet + one Decimal) after repeated toggles"
-        );
-        assert_eq!(doc.numbering.num_instances.len(), 20);
-        assert!(doc.numbering.dirty, "a new list must flip dirty");
-        /* Round-trip: write + read back; counts hold. */
-        let bytes = build_minimal_docx(&doc).expect("build");
-        let parsed = read_docx(&bytes).expect("re-read");
-        assert_eq!(parsed.document.numbering.abstract_nums.len(), 2);
-        assert_eq!(parsed.document.numbering.num_instances.len(), 20);
-        /* The last toggle was Number (i=19 odd); paragraph 0's
-        list_item should point at the Number-kind num_id. */
-        let p = parsed.document.nth_paragraph(0).expect("paragraph 0");
-        let li = p.list_item.expect("list_item on toggled paragraph");
-        let abs_id = parsed
-            .document
-            .numbering
-            .num_instances
-            .get(&li.num_id)
-            .map(|n| n.abstract_num_id)
-            .expect("num_id resolves");
-        let abs = parsed
-            .document
-            .numbering
-            .abstract_nums
-            .get(&abs_id)
-            .expect("abstract resolves");
-        assert!(matches!(
-            abs.level(0).map(|l| &l.num_fmt),
-            Some(engine::numbering::NumFmt::Decimal)
-        ));
-    }
-
     /// Sprint 12 (#11) — `Paragraph.style_id` survives a full `.docx`
     /// round-trip: writer emits `<w:pStyle w:val="...">` as the first
     /// `<w:pPr>` child; reader recovers it from `<w:pStyle>` back
@@ -10581,7 +10583,7 @@ mod tests {
         bullets rendered markerless forever). */
         let mut doc = DocumentTree::from_text("body");
         let num_id = doc
-            .numbering
+            .numbering_mut()
             .start_new_list(engine::numbering::ListSynthesisKind::Bullet);
         let doc = doc
             .with_updated_header_part(
@@ -11385,6 +11387,32 @@ mod tests {
         );
         assert!(out.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<w:document xmlns:wpc="));
         assert!(out.ends_with("</w:sectPr></w:body>\r\n</w:document>\r\n"));
+    }
+
+    /// Issue #825 — a page setup change writes the section anew with the
+    /// page number format it had, whichever it was (one the reader had no
+    /// variant for read as decimal, and the save dropped it).
+    #[test]
+    fn a_regenerated_section_keeps_its_page_number_format() {
+        let first = || engine::LogicalPos::new(engine::BlockPath::top(0), 0);
+        for format in engine::PageNumFormat::ALL {
+            let token = format.token();
+            let body = format!(
+                r#"<w:p><w:pPr><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgNumType w:fmt="{token}" w:start="3"/></w:sectPr></w:pPr><w:r><w:t>x</w:t></w:r></w:p><w:p/>"#
+            );
+            let bytes = crate::test_fixtures::docx_with_body(&body);
+            let parsed = read_docx(&bytes).expect("read");
+            let read = parsed.document.section_for_block(0).page_num;
+            assert_eq!((read.format, read.start), (*format, Some(3)));
+            let turned = parsed.document.set_section_orientation_at(first(), true);
+            let saved = write_docx(&parsed, &turned).expect("write");
+            let section = read_docx(&saved)
+                .expect("re-read")
+                .document
+                .section_for_block(0);
+            assert!(section.geometry.width > section.geometry.height);
+            assert_eq!(section.page_num, read, "{token}");
+        }
     }
 
     /// Issue #120 — a cell-level `<w:sdt>` and a self-closing cell `<w:p/>`

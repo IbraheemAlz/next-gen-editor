@@ -9,7 +9,7 @@
  * the same run.
  */
 import { type Component } from 'solid-js';
-import { createEditorCommands, createEditorState } from '@nge/core';
+import { createEditorCommands, createEditorState, withShortcut } from '@nge/core';
 import { protectionGate } from './protectionGate';
 import './CapsButtons.css';
 
@@ -48,7 +48,7 @@ export const CapsButtons: Component = () => {
                 aria-pressed={isCaps()}
                 data-active={isCaps()}
                 disabled={!ready() || gate.locked()}
-                title={gate.title('All caps')}
+                title={gate.title(withShortcut('All caps', 'caps'))}
                 onClick={toggleCaps}
             >
                 AB
@@ -60,7 +60,7 @@ export const CapsButtons: Component = () => {
                 aria-pressed={isSmallCaps()}
                 data-active={isSmallCaps()}
                 disabled={!ready() || gate.locked()}
-                title={gate.title('Small caps')}
+                title={gate.title(withShortcut('Small caps', 'small-caps'))}
                 onClick={toggleSmallCaps}
             >
                 A<span class="nge-caps__small">B</span>
