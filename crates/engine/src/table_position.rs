@@ -2,8 +2,12 @@
 //! `<w:tblpPr>` and `<w:tblOverlap>` say about its place (ECMA-376 §17.4.57,
 //! §17.4.56).
 
-use crate::FloatAlign;
+use crate::table_change::{TrackedProps, cut_child};
+use crate::{FloatAlign, Table, TableProperties};
 use serde::{Deserialize, Serialize};
+
+/// The children of `<w:tblPr>` that say it.
+const CHILDREN: [&str; 2] = ["w:tblpPr", "w:tblOverlap"];
 
 /// What a distance is counted from (`w:horzAnchor` / `w:vertAnchor`).
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -64,3 +68,42 @@ impl Default for TablePosition {
         }
     }
 }
+
+impl Table {
+    /// Issue #1391 — this table in the flow of the text, the rest of its look
+    /// as it is: two parts of one table with one place would lie one over the
+    /// other. What a tracked change says it was before had no place either, so
+    /// a rejection does not bring it back.
+    pub(crate) fn into_flow(mut self) -> Self {
+        let source = self.source_markup.as_deref_mut();
+        let source = source.and_then(|m| m.tbl_pr.as_mut());
+        /* The bytes of the file stay the rest of what they were. */
+        let source = source.filter(|el| el.model == self.props);
+        let recorded = self.props.change.as_deref_mut();
+        let recorded = recorded.is_some_and(|c| c.before.leave_place());
+        if recorded {
+            self.props.take_record_xml();
+        }
+        let placed = self.props.leave_place();
+        if let Some(el) = source.filter(|_| placed && !recorded) {
+            for name in CHILDREN {
+                cut_child(&mut el.xml, name);
+            }
+            el.model = self.props.clone();
+        }
+        self
+    }
+}
+
+impl TableProperties {
+    /// Whether they had a place to leave.
+    fn leave_place(&mut self) -> bool {
+        let is = |name: &[u8]| CHILDREN.iter().any(|c| c.as_bytes() == name);
+        let said = self.leave_out(is).is_some();
+        self.position.take().is_some() || said
+    }
+}
+
+#[cfg(test)]
+#[path = "table_position_tests.rs"]
+mod tests;

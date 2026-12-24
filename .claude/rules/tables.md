@@ -71,6 +71,10 @@ file puts it, whole on one page, and the text runs around it as around a picture
   `floating_table.rs` (#1364). One the wrap loop cannot hold still goes there too (`WrapCutout::TABLES_IN_FLOW`).
 - One measured from its paragraph goes to the next page with it when it ends below the text; one measured from the page or
   its margins stays on the sheet. A table of the flow begins below it. `w:jc` and `w:tblInd` do not move it.
+- **One table made two (Split Table, rows made text): the first part keeps the place, the one behind stands in the flow
+  (`Table::into_flow`, #1391).** With one place they would lie one over the other; in the flow what is written between them
+  is between them on the page too. The place goes out of the bag, the bytes of the file and what a tracked change says of
+  before. Not measured in Word.
 - **Keys:** where the sticky x is over it, Up, Down and the page keys go into it past the lines at its side, and through it
   to its end; elsewhere they stay in the text (`line_columns.rs`: `BesideText`, `TablesBeside`). Left and Right follow the
   document.
