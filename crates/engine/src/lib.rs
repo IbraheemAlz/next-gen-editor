@@ -398,6 +398,8 @@ mod table_delete;
 pub(crate) use table_delete::RowGone;
 pub use table_delete::TableLines;
 #[cfg(test)]
+mod table_bookmark_tests;
+#[cfg(test)]
 mod table_delete_tests;
 mod table_insert;
 pub use table_insert::TableSeed;
@@ -13378,7 +13380,14 @@ impl DocumentTree {
     /// a no-op. Issue #741 — list items after it renumber at once
     /// ([`Self::with_list_markers_refreshed`]).
     pub fn delete_table(&self, at: BlockPath) -> Self {
-        self.remove_table(at).with_list_markers_refreshed()
+        if self.table_at_path(&at).is_none() {
+            return self.clone();
+        }
+        let gone = self.without_table(&at, |doc| Some(doc.remove_table(at.clone())));
+        gone.map_or_else(
+            || self.clone(),
+            |(doc, _)| doc.with_list_markers_refreshed(),
+        )
     }
 
     /// [`Self::delete_table`] without the marker re-stamp.
@@ -13538,34 +13547,37 @@ impl DocumentTree {
     /// goes ([`Self::delete_table`]; Word never leaves a table without rows).
     /// Rows past the table's end are ignored.
     pub fn delete_rows(&self, table_path: BlockPath, (from, to): (u32, u32)) -> Self {
-        let Some(rows) = self
+        let Some(t) = self
             .table_at_path(&table_path)
-            .map(|t| t.rows.len() as u32)
-            .filter(|&n| from.min(to) < n)
+            .filter(|t| (from.min(to) as usize) < t.rows.len())
         else {
             return self.clone();
         };
+        let rows = t.rows.len() as u32;
         let (from, to) = (from.min(to), from.max(to).min(rows - 1));
         if from == 0 && to + 1 == rows {
             return self.delete_table(table_path);
         }
-        /* From the last to the first, so what a row hands down lands in a
-        row that stays. The table is cloned once, whatever the count. */
-        let mut gone: Vec<RowGone> = Vec::new();
-        let mut out = self.mutate_table(table_path.clone(), |t| {
-            for r in (from..=to).rev() {
-                gone.push(RowGone::of(t, r));
-                t.remove_row_keeping_merges(r as usize);
+        let cells = table_delete::cells_of_rows(t, (from as usize, to as usize));
+        self.around_cells_left(&table_path, &cells, |doc| {
+            /* From the last to the first, so what a row hands down lands in a
+            row that stays. The table is cloned once, whatever the count. */
+            let mut gone: Vec<RowGone> = Vec::new();
+            let mut out = doc.mutate_table(table_path.clone(), |t| {
+                for r in (from..=to).rev() {
+                    gone.push(RowGone::of(t, r));
+                    t.remove_row_keeping_merges(r as usize);
+                }
+                true
+            });
+            /* Issue #253 — anchors follow, row by row. */
+            for row in &gone {
+                out.remap_table_cells(&table_path, |r, col| row.moves(r, col));
             }
-            true
-        });
-        /* Issue #253 — anchors follow, row by row. */
-        for row in &gone {
-            out.remap_table_cells(&table_path, |r, col| row.moves(r, col));
-        }
-        /* Issue #741 — list items in the rows (or after them, through cells)
-        renumber at once. */
-        out.with_list_markers_refreshed()
+            /* Issue #741 — list items in the rows (or after them, through
+            cells) renumber at once. */
+            out.with_list_markers_refreshed()
+        })
     }
 
     /// Issue #253 — the table `mutate_table` would restructure for
@@ -13710,6 +13722,11 @@ impl DocumentTree {
     /// every row (the table's only column) the whole table goes
     /// ([`Self::delete_table`]; Word never leaves a row or a table empty).
     pub fn delete_column(&self, table_path: BlockPath, col: u32) -> Self {
+        self.delete_columns(table_path, (col, col))
+    }
+
+    /// [`Self::delete_column`], the bookmarks in the column settled.
+    fn delete_one_column(&self, table_path: BlockPath, col: u32) -> Self {
         let Some(emptied) = self.table_at_path(&table_path).map(|t| {
             t.rows
                 .iter()
@@ -13759,19 +13776,17 @@ impl DocumentTree {
         if from >= width {
             return self.clone();
         }
-        let stays = t
-            .rows
-            .iter()
-            .flat_map(row_extents)
-            .any(|(_, start, span)| start < from || start + span > to + 1);
-        if !stays {
+        let goes = |_, start, span| start >= from && start + span <= to + 1;
+        let cells = table_delete::cells_that_go(t, goes);
+        if cells.iter().flatten().all(Option::is_some) {
             return self.delete_table(table_path);
         }
-        (from..=to.min(width - 1))
-            .rev()
-            .fold(self.clone(), |doc, col| {
-                doc.delete_column(table_path.clone(), col as u32)
+        self.around_cells_left(&table_path, &cells, |doc| {
+            let columns = (from..=to.min(width - 1)).rev();
+            columns.fold(doc.clone(), |doc, col| {
+                doc.delete_one_column(table_path.clone(), col as u32)
             })
+        })
     }
 
     /// [`Self::delete_column`]'s per-row cell removal, anchors following.

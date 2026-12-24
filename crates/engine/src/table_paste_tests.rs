@@ -1,5 +1,6 @@
 //! Issue #833 — cells pasted over a table's cells (`table_paste.rs`).
 
+use crate::offset_repair::check_text_offsets;
 use crate::{
     Block, BlockPath, CellWidth, CommentRange, DocumentTree, LogicalPos, Paragraph, PathStep,
     ReviewStamp, Table, TextDirection, VMergeRole, copied_cells,
@@ -227,6 +228,56 @@ fn review_mode_records_the_old_text_the_new_text_and_the_new_rows() {
     );
     let rejected = out.resolve_all_revisions(false);
     assert_eq!(texts(&rejected), texts(&source));
+}
+
+/// Issue #1134 — the reviewer's own new text really goes, and the comments
+/// in the cell move as with any deletion.
+#[test]
+fn comments_in_a_cell_with_own_new_text_stay_with_their_words() {
+    let pasted = |typed: &str, start: LogicalPos, end: LogicalPos| {
+        let (mut source, _) =
+            doc("t", 2, 2).tracked_insert_multiline(at(0, 0, 0), typed, REVIEW.author, REVIEW.date);
+        source
+            .comment_ranges
+            .push(CommentRange { id: 1, start, end });
+        let pasted = source.paste_cells(&path(), (0, 0), &cells("s", 1, 1), Some(REVIEW));
+        let (out, caret) = pasted.expect("recorded");
+        assert_eq!(texts(&out)[0], ["t00s00", "t01"]);
+        assert_eq!(caret, at(0, 0, 6));
+        check_text_offsets(&out).expect("every anchor on a text");
+        let range = &out.comment_ranges[0];
+        (range.start.clone(), range.end.clone())
+    };
+    let second = |offset| {
+        let mut pos = at(0, 0, offset);
+        pos.path.steps.pop();
+        pos.path.steps.push(PathStep::Block(1));
+        pos
+    };
+    /* The text is gone: where it was. */
+    assert_eq!(
+        pasted("one\ntwo", second(0), second(3)),
+        (at(0, 0, 0), at(0, 0, 0))
+    );
+    /* Own text in front of the commented text. */
+    assert_eq!(
+        pasted("own ", at(0, 0, 4), at(0, 0, 7)),
+        (at(0, 0, 0), at(0, 0, 3))
+    );
+    assert_eq!(
+        pasted("one\ntwo", second(4), second(6)),
+        (at(0, 0, 1), at(0, 0, 3))
+    );
+    /* One end of it in another cell, or outside the table. */
+    assert_eq!(
+        pasted("own ", at(0, 0, 5), at(1, 1, 2)),
+        (at(0, 0, 1), at(1, 1, 2))
+    );
+    let before = LogicalPos::new(BlockPath::top(0), 2);
+    assert_eq!(
+        pasted("own ", before.clone(), at(0, 0, 6)),
+        (before, at(0, 0, 2))
+    );
 }
 
 #[test]

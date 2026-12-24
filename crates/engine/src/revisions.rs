@@ -494,6 +494,31 @@ impl DocumentTree {
         if gone.is_empty() {
             return false;
         }
+        let mut left_container = false;
+        let mut take = |doc: &Self| {
+            let mut doc = doc.clone();
+            left_container = doc.take_table_rows(table, &gone);
+            doc
+        };
+        if gone.len() as u32 == before {
+            if let Some((doc, _)) = self.without_table(table, |doc| Some(take(doc))) {
+                *self = doc;
+            }
+        } else {
+            let is_gone = |r: usize, _, _| gone.binary_search(&(r as u32)).is_ok();
+            let cells = crate::table_delete::cells_that_go(t, is_gone);
+            *self = self.around_cells_left(table, &cells, take);
+        }
+        left_container
+    }
+
+    /// [`Self::remove_table_rows`], the bookmarks in the rows settled: `gone`
+    /// names some of the table's rows, in order.
+    fn take_table_rows(&mut self, table: &BlockPath, gone: &[u32]) -> bool {
+        let Some(t) = self.table_at_path(table) else {
+            return false;
+        };
+        let before = t.rows.len() as u32;
         let Some((PathStep::Block(idx), container)) = table.steps.split_last() else {
             return false;
         };
