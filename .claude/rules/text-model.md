@@ -61,6 +61,10 @@ paths:
   spelling of the substitution table, else as it stands). The family's id is the slug of its name, before and after a
   save; the shell is answered with the id the face is LOADED under (`Engine::shell_font_id`), so the font list shows the
   entry that was picked. Never store or compare the id a host sent, never build a name from an id beside these.
+- **A run names three languages, a letter speaks that of its script (#1154, `text_language.rs`).** A command names one:
+  it goes to the slot of its own script (English for all of a mixed line leaves the Arabic Arabic), and of text without
+  such a letter to the slot of the text. `SpanStyle::formatted_with` writes it into the typed copy AND the `<w:lang>`
+  of the grab bag; the writer spells no language of its own. The list (`LanguageList.tsx`) shows what the engine says.
 - **What a selection does not agree on is one walk, `mixed_look.rs`.** `attrs_mixed` compares what each run SHOWS (the
   toolbar), `slot_formats[*].mixed` each script's set over ALL runs, shown or not: a write to a slot reaches them all, so
   the Font dialog leaves such a value empty and sends it only when the user says one (`fontSlots.ts`).

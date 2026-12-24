@@ -116,10 +116,9 @@ The protocol (clean-room design notes: PRD_LIBREOFFICE §4C, the
   line / row boundary: at least one line of it stays with the
   reference, the remainder carries over and opens the next page's band
   as a continuation (the continuation-notice story, when the document
-  ships one, closes the cut). A continuation may take at most
-  `1 - NOTE_BODY_RESERVE_FRACTION` of a fresh page so every page keeps
-  some body text (Word never emits a notes-only page) and a body block
-  always finds room to make measurable progress.
+  ships one, closes the cut). As long as it goes on it has the page to
+  itself: the text begins again on the page where it ends (issue #1079,
+  measured in Word).
 - References travel with the fragment that holds their line (issue
   #92): the fitter decides the split index WITH the notes counted, so
   there is no commit-then-roll-back — a head keeps the notes of its own
@@ -137,10 +136,10 @@ The protocol (clean-room design notes: PRD_LIBREOFFICE §4C, the
   (`paginate/band_notes.rs`).
 
 Termination (issue #87): no negotiation loop re-pushes a block. The only
-loop is the carry-over drain — each page consumes at least one line of
-the carried note (the waiver clips a line that is taller than the
-allowance and reports `FootnoteOverflow`) — plus the page cap, which
-dumps the carry whole. Every escape hatch paints the note, clipped.
+loop is the carry-over drain (`Paginator::turn_page`) — each page consumes
+at least one line of the carried note (the waiver clips a line that is
+taller than the page and reports `FootnoteOverflow`) — plus the page cap,
+which dumps the carry whole. Every escape hatch paints the note, clipped.
 ============================================================ */
 
 /// Issue #80 — the laid-out blocks of one note story, stacked from
@@ -148,8 +147,8 @@ dumps the carry whole. Every escape hatch paints the note, clipped.
 /// story out once per paint; the paginator only splits and places.
 pub type NoteBody = Vec<LayoutBlock>;
 
-/// Issue #80 — share of a fresh page's body budget a note CONTINUATION
-/// leaves to the body (see the module protocol note).
+/// Issue #278 — the share of a page that the notes of its header and footer
+/// leave to its text.
 pub const NOTE_BODY_RESERVE_FRACTION: f32 = 0.2;
 
 /// Issue #80 — one note committed to the page being filled.
@@ -404,6 +403,9 @@ pub struct Paginator<'r> {
     column_spec: ColumnSpec,
     column_scale: f32,
     column_rtl: bool,
+    /// Issue #929 — how many columns the footnotes of the active section stand
+    /// in, where it says so itself; else they stand in those of its text.
+    note_spec: Option<note_columns::NoteSpec>,
     /// The active section's columns resolved against the current text
     /// area — THE column geometry every flow step reads (one column is
     /// the single-column historical path; more enable snake-flow where
@@ -592,6 +594,7 @@ impl<'r> Paginator<'r> {
             column_spec: ColumnSpec::single(),
             column_scale: 1.0,
             column_rtl: false,
+            note_spec: None,
             columns: ColumnLayout::single(content_width),
             cur_regions: Vec::new(),
             reflow: None,
@@ -875,6 +878,12 @@ impl<'r> Paginator<'r> {
     /// Nothing stands on the page being filled yet.
     fn page_is_empty(&self) -> bool {
         self.cur_blocks.is_empty() && self.cur_endnotes.is_empty()
+    }
+
+    /// The page has all the room a page can have. Issue #1079 — one that notes
+    /// already stand on has not: what finds no room there goes on to the next.
+    fn page_is_fresh(&self) -> bool {
+        self.page_is_empty() && self.cur_notes.is_empty()
     }
 
     /// The active section starts at the cursor, below what the page holds.
@@ -1401,6 +1410,7 @@ impl<'r> Paginator<'r> {
         column 0 of column-0 X offset. */
         self.column_spec = ColumnSpec::single();
         self.column_rtl = false;
+        self.note_spec = None;
         self.columns = self.resolve_columns();
         self.cur_regions.clear();
         self.cur_column_index = 0;
@@ -1409,6 +1419,7 @@ impl<'r> Paginator<'r> {
         /* The flush above seeded `cur_y` from the OLD section's bands;
         the new section's first page opens under its own (issue #71). */
         self.open_column();
+        self.refit_carried_notes();
     }
 
     /// Update the document-wide `even_and_odd_headers` toggle mid-flow.
@@ -1602,9 +1613,12 @@ impl<'r> Paginator<'r> {
         /* Issue #87 — churn accounting. A fingerprint the watchdog has
         seen before on a fresh page is a proof of non-progress; the
         ladder answers with stage (a) (constraints released, retried
-        below) and then stage (b): pin the block right here. */
-        let stage = if count {
-            let mut fp = BlockFingerprint::of(&block, self.cur_blocks.is_empty());
+        below) and then stage (b): pin the block right here. Issue #1079 —
+        a page that only notes stand on is progress of its own: at least
+        one line of them. */
+        let fresh = self.page_is_fresh();
+        let stage = if count && (fresh || !self.cur_blocks.is_empty()) {
+            let mut fp = BlockFingerprint::of(&block, fresh);
             fp.units = fp.units.saturating_add(self.fingerprint_base);
             fp.units = fp.units.saturating_add(self.rest.units());
             self.watchdog.observe(fp)
@@ -1646,16 +1660,11 @@ impl<'r> Paginator<'r> {
         };
         match block {
             LayoutBlock::Paragraph(p) => {
-                /* Issue #1192 — the letter of a drop cap takes no height of
-                the flow, and yet stands beside its lines: without room for
-                all of them it goes to the next page, and its paragraph with
-                it (`keep_next`), as in Word. */
-                let hangs = p.lines.last().filter(|_| p.size.height == 0.0);
-                let reach = hangs.map_or(block_height, |l| l.origin.y + l.needs());
                 /* The nominal note-free fast path is byte-identical to
                 the pre-#80 "fits whole" step; the fitter takes over as
                 soon as a line carries a reference. */
-                if !has_forced_break && reach <= remaining && !paragraph_has_note_anchors(&p) {
+                if !has_forced_break && block_height <= remaining && !paragraph_has_note_anchors(&p)
+                {
                     self.place_atomic(LayoutBlock::Paragraph(p), after);
                     return None;
                 }
@@ -1685,7 +1694,7 @@ impl<'r> Paginator<'r> {
                             anchors,
                         }],
                         remaining,
-                        self.cur_blocks.is_empty(),
+                        fresh,
                     );
                     let whole = !plan.cuts_a_note() && !plan.leaves_a_note_out();
                     if plan.count == 1 && whole {
@@ -1733,6 +1742,9 @@ impl<'r> Paginator<'r> {
     /// current column: the content height minus the cursor, the footnote
     /// band and the footer's intrusion.
     fn body_budget(&self) -> f32 {
+        if self.is_closed_by_a_note() {
+            return 0.0;
+        }
         self.geometry.content_height()
             - self.cur_y
             - self.cur_footnote_height
@@ -1745,6 +1757,16 @@ impl<'r> Paginator<'r> {
         self.geometry.content_height()
             - self.cur_footnote_height
             - self.footer_intrusion(self.page_role())
+    }
+
+    /// Issue #1079 — a note of the text goes on on the next page: this one
+    /// takes no more text, though a line may be free (`note_lines_above_cut`).
+    /// A note of the header leaves the text its share; beside a column with
+    /// such a note the next one is filled down to it (not measured in Word).
+    fn is_closed_by_a_note(&self) -> bool {
+        let goes_on = self.cur_notes.last().filter(|n| n.continues_on_next);
+        !self.columns.is_multi()
+            && goes_on.is_some_and(|n| !self.band_notes_placed.contains(&n.anchor))
     }
 
     /// Issue #80 — the deadline fitter. Walks `items` (lines or rows) in
@@ -1772,6 +1794,7 @@ impl<'r> Paginator<'r> {
         let mut reserve = 0.0_f32;
         let mut band_open = self.band_is_open();
         let notice_h = self.notice().map_or(0.0, blocks_height);
+        let columns = self.note_columns();
         for (i, item) in items.iter().enumerate() {
             if item.anchors.iter().any(|(a, _)| self.refused.contains(a)) {
                 break;
@@ -1822,13 +1845,13 @@ impl<'r> Paginator<'r> {
             } else {
                 0.0
             };
-            if self.columns.is_multi() && !bodies.is_empty() {
+            if columns.is_multi() && !bodies.is_empty() {
                 let waiver = fresh && i == 0 && plan.notes.is_empty();
                 let left = remaining - reserve - bottom;
                 if !(left >= 0.0 || waiver) {
                     break;
                 }
-                let mut text = self.column_notes(&self.columns, &plan.notes);
+                let mut text = self.column_notes(&columns, &plan.notes);
                 text.room += (left - sep).max(0.0);
                 let bodies = self.uncut_notes(bodies);
                 let notes = self.notes_in_columns(&text, bodies, waiver, NoRoom::Refuse);
@@ -1871,7 +1894,7 @@ impl<'r> Paginator<'r> {
                         first_block_index: 0,
                         continued_from_previous: false,
                         continues_on_next: false,
-                        columns: self.columns.clone(),
+                        columns: columns.clone(),
                     });
                 }
                 plan.count = i + 1;
@@ -1904,7 +1927,7 @@ impl<'r> Paginator<'r> {
                         blocks,
                         first_block_index: 0,
                         continued: false,
-                        columns: self.own_columns(),
+                        columns: self.own_note_columns(),
                     });
                     continue;
                 }
@@ -1917,7 +1940,7 @@ impl<'r> Paginator<'r> {
                         first_block_index: 0,
                         continued_from_previous: false,
                         continues_on_next: false,
-                        columns: self.columns.clone(),
+                        columns: columns.clone(),
                     });
                     used += height;
                     continue;
@@ -1946,7 +1969,7 @@ impl<'r> Paginator<'r> {
                             blocks,
                             first_block_index: 0,
                             continued: false,
-                            columns: self.own_columns(),
+                            columns: self.own_note_columns(),
                         });
                         split_done = true;
                         continue;
@@ -1966,7 +1989,7 @@ impl<'r> Paginator<'r> {
                         blocks: tail,
                         first_block_index: tail_first,
                         continued: true,
-                        columns: self.own_columns(),
+                        columns: self.own_note_columns(),
                     });
                 }
                 let hh = room.slice(&head, self.gap_rule);
@@ -1978,7 +2001,7 @@ impl<'r> Paginator<'r> {
                     first_block_index: 0,
                     continued_from_previous: false,
                     continues_on_next: continues,
-                    columns: self.columns.clone(),
+                    columns: columns.clone(),
                 });
                 used += hh;
                 split_done = true;
@@ -2407,7 +2430,7 @@ impl<'r> Paginator<'r> {
         {
             last.bottom += para.closing_room();
         }
-        let fresh = self.cur_blocks.is_empty();
+        let fresh = self.page_is_fresh();
         let mut plan = self.fit_items(&items, remaining, fresh);
         /* Issue #95 — keep-lines / widow / orphan control may place fewer
         items than fit. Re-fit the shorter prefix so only its notes are
@@ -2444,7 +2467,7 @@ impl<'r> Paginator<'r> {
         }
 
         match (head, tail) {
-            (None, Some(tail)) if self.cur_blocks.is_empty() => {
+            (None, Some(tail)) if fresh => {
                 /* Pathological case — even the first flow item (a line, or
                 a wrap band) of the paragraph is taller than a fresh
                 content area. Issue #665 — pin THAT item atomically
@@ -2560,7 +2583,7 @@ impl<'r> Paginator<'r> {
         copies: Vec<TableRowBox>,
         after: f32,
     ) -> Option<Repush> {
-        let fresh = self.cur_blocks.is_empty();
+        let fresh = self.page_is_fresh();
         if table.rows.is_empty() {
             self.place_atomic(LayoutBlock::Table(table), after);
             return None;
@@ -3080,7 +3103,22 @@ impl<'r> Paginator<'r> {
     /// Close the page being filled and open the next one: the active
     /// section's own, or (`front_goes_on`, issue #1003) one more page of the
     /// section in front, which the active one shares again further down.
+    ///
+    /// Issue #1079 (measured) — a page whose first notes go on again takes no
+    /// text, not even where a line is free: it is closed as it is. Each one
+    /// takes a line of them at least, past the page cap all there are.
     fn turn_page(&mut self, front_goes_on: bool) {
+        self.leave_page(front_goes_on);
+        self.pass_pages_of_notes(front_goes_on);
+    }
+
+    fn pass_pages_of_notes(&mut self, front_goes_on: bool) {
+        while !self.footnote_carry.is_empty() {
+            self.leave_page(front_goes_on);
+        }
+    }
+
+    fn leave_page(&mut self, front_goes_on: bool) {
         /* Issue #278 — a page flushed before any block reached it (a
         section's blank page, the note-drain pages of `finish`) still
         shows its bands, and so their notes. */
@@ -3351,10 +3389,8 @@ impl<'r> Paginator<'r> {
         {
             self.close_page();
         }
-        /* Issue #80 — drain a continuation that outlived the body: each
-        flush applies the carry to a fresh band and consumes at least
-        one line of it (or dumps it whole past the page cap), so the
-        loop is bounded by the note's own height. */
+        /* Issue #80 — drain a continuation that outlived the body
+        ([`Self::turn_page`]), and the page its end stands on. */
         while !self.cur_notes.is_empty() || !self.footnote_carry.is_empty() {
             self.flush_page();
         }
@@ -3489,7 +3525,9 @@ fn split_note_blocks(
         }
         let (hd, tl) = match &c {
             LayoutBlock::Paragraph(p) => {
-                let (hd, tl) = split_paragraph_at_line(p, budget - y);
+                let begun = head.iter().any(|b| !b.is_collapsed());
+                let lines = note_lines_above_cut(p, budget - y, begun);
+                let (hd, tl) = split_paragraph_owned(p.clone(), lines);
                 (
                     hd.map(LayoutBlock::Paragraph),
                     tl.map(LayoutBlock::Paragraph),
@@ -3527,6 +3565,22 @@ fn split_note_blocks(
         }
     }
     (head, tail, tail_first)
+}
+
+/// How many lines of a note's paragraph stay above a cut `budget` below its
+/// top. Issue #1079 (measured) — its last two lines go on together; where text
+/// of the note stands above it (`begun`), so do its first two.
+fn note_lines_above_cut(para: &ParagraphBox, budget: f32, begun: bool) -> usize {
+    let fit = lines_within(para, budget);
+    let behind = para.lines.len() - fit;
+    if !para.flow.widow_control || behind == 0 {
+        return fit;
+    }
+    match fit - usize::from(behind == 1 && fit > 0) {
+        kept @ 2.. => kept,
+        _ if begun => 0,
+        _ => fit,
+    }
 }
 
 /// Push `block`, joined and measured at `y` ([`StackCursor::join`]), onto a
@@ -3888,25 +3942,24 @@ pub fn split_paragraph_at_line(
     if para.lines.is_empty() {
         return (Some(para.clone()), None);
     }
+    /* Not even the first line fitting gives a `None` head (the caller
+    flushes and retries); everything fitting a `None` tail. */
+    split_paragraph_owned(para.clone(), lines_within(para, budget))
+}
+
+/// How many lines of `para` end within `budget` of its top.
+fn lines_within(para: &ParagraphBox, budget: f32) -> usize {
+    let n = para.lines.len();
     /* Issues #648 / #823 — the last line of a bordered paragraph also needs
     the room that closes the box; a cut before it leaves the box open. */
-    let last = para.lines.len() - 1;
-    let closing = |i: usize| match i == last {
-        true => para.closing_room(),
-        false => 0.0,
-    };
-    /* Find the split index — the first line whose bottom edge exceeds
-    `budget`. Lines stack top-to-bottom; what a line needs ends at
-    `origin.y + needs()`. Not even the first line fitting gives a `None`
-    head (the caller flushes and retries); everything fitting a `None`
-    tail. */
-    let split_idx = para
-        .lines
+    let closing = |i: usize| if i + 1 == n { para.closing_room() } else { 0.0 };
+    /* Lines stack top-to-bottom; what a line needs ends at `origin.y +
+    needs()`. */
+    para.lines
         .iter()
         .enumerate()
         .position(|(i, line)| line.origin.y + line.needs() + closing(i) > budget)
-        .unwrap_or(para.lines.len());
-    split_paragraph_owned(para.clone(), split_idx)
+        .unwrap_or(n)
 }
 
 /// Issue #94 — the `before` gap stored on a block (tables carry none:
@@ -4097,6 +4150,15 @@ mod note_room_tests;
 #[cfg(test)]
 #[path = "note_columns_tests.rs"]
 mod note_columns_tests;
+
+/// Issue #929 — columns of notes that are not those of the text.
+#[cfg(test)]
+#[path = "note_column_count_tests.rs"]
+mod note_column_count_tests;
+
+#[cfg(test)]
+#[path = "long_note_tests.rs"]
+mod long_note_tests;
 
 #[cfg(test)]
 #[path = "band_note_tests.rs"]
@@ -6727,15 +6789,14 @@ mod tests {
     }
 
     /// Issue #80 — a footnote taller than a page splits: the reference
-    /// line keeps the head of the note (as much as fits under it), every
-    /// following page opens its band with a continuation capped at
-    /// `1 - NOTE_BODY_RESERVE_FRACTION` of the body budget so body text
-    /// keeps flowing, and the drain terminates without a degradation.
+    /// line keeps the head of the note (as much as fits under it), the
+    /// following pages are the note's alone up to the one where it ends
+    /// (issue #1079), and the drain terminates without a degradation.
     #[test]
     fn footnote_taller_than_a_page_splits_with_continuations_and_paints() {
         let t0 = Instant::now();
         let geom = a4_geometry();
-        let bodies = fake_note_bodies(&[(1, 125, 16.0)]); // 2000 pt of note
+        let bodies = fake_note_bodies(&[(1, 130, 16.0)]); // 2080 pt of note
         let mut pag = Paginator::with_default_bands(geom, None, None).with_note_bodies(bodies);
         pag.push_block(
             LayoutBlock::Paragraph(fake_paragraph_with_footnote_ref(1, 3, 16.0)),
@@ -6761,10 +6822,10 @@ mod tests {
             "page 2 opens with the continuation"
         );
         assert!(pages[1].footnotes.entries[0].continued_from_previous);
-        assert!(
-            !pages[1].blocks.is_empty(),
-            "body text keeps flowing on a continuation page"
-        );
+        let ends = pages.iter().rposition(|p| p.footnotes.continuation);
+        let ends = ends.expect("the note goes on");
+        assert!(pages[1..ends].iter().all(|p| p.blocks.is_empty()));
+        assert!(!pages[ends].blocks.is_empty(), "the text begins again");
         let total_note_lines: usize = pages
             .iter()
             .flat_map(|p| p.footnotes.entries.iter())
@@ -6772,7 +6833,7 @@ mod tests {
             .map(|b| b.as_paragraph().map_or(0, |p| p.lines.len()))
             .sum();
         assert_eq!(
-            total_note_lines, 125,
+            total_note_lines, 130,
             "every note line painted exactly once"
         );
         let total_body_lines: usize = pages

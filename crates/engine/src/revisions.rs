@@ -929,7 +929,10 @@ fn is_blank_run(xml: &[u8]) -> bool {
 /// paragraph style — or, when the head's text was removed whole, the
 /// tail's paragraph properties (the surviving paragraph is the tail's).
 fn merge_pair(head: &Paragraph, tail: &Paragraph) -> Paragraph {
-    head.concat(tail)
+    let mut joined = head.concat(tail);
+    /* Issue #1133 — a field the mark went through is the one it was. */
+    joined.corrected_in_review(&head.fields);
+    joined
 }
 
 /// Resolve the text revisions of `para` whose index `pick` selects (see
@@ -948,6 +951,9 @@ pub(crate) fn resolve_text_revisions(
         } else {
             para.revisions.push(r);
         }
+    }
+    if accept {
+        para.note_accepted(&revs);
     }
     for r in revs.iter().filter(|r| r.kind == RevisionKind::FormatChange) {
         if !accept {

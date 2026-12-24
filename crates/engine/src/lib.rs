@@ -172,7 +172,7 @@ pub use counter_format::{MAX_LETTER_COUNTER, PageNumFormat};
 mod columns;
 pub use columns::{
     ColumnBand, ColumnDef, ColumnLayout, ColumnSpec, DEFAULT_COLUMN_SPACE_PT, MAX_COLUMNS,
-    clamp_column_count, column_count_in_bound,
+    NOTE_COLUMN_SPACE_PT, clamp_column_count, column_count_in_bound,
 };
 /* Issues #920 / #921 — paragraphs as records with fields. */
 mod paragraph_run;
@@ -229,11 +229,16 @@ mod direct_borders;
 /// #1199).
 mod direct_format;
 pub use direct_borders::{BorderEdges, BordersApart};
+/// Issue #1133 — a paragraph mark in the result of a field.
+mod cut_fields;
 #[cfg(test)]
 mod direct_borders_tests;
 #[cfg(test)]
 mod direct_format_tests;
+/// Issues #1131 / #1132 — a field's result somebody corrected.
+mod field_result;
 pub mod fields;
+pub use field_result::{ResultEdge, Struck, correcting_part};
 /// Issue #845 — THE text matcher and the search over a document.
 pub mod find;
 #[cfg(test)]
@@ -592,9 +597,11 @@ pub use table_style::{
 };
 /// Issue #1073 — how the tab stops of the styles and the paragraph add up.
 pub mod tab_stops;
+mod text_language;
 mod typography;
 pub use typography::Typography;
 mod text_remap;
+pub use text_language::{LangSlot, is_language_tag};
 mod tracked;
 mod tracked_fields;
 mod tracked_format;
@@ -732,6 +739,10 @@ mod note_marks_tests;
 mod note_numbers;
 #[cfg(test)]
 mod note_numbers_tests;
+mod note_options;
+pub use note_options::{MAX_NOTE_START, NoteNumbering};
+#[cfg(test)]
+mod note_options_tests;
 mod note_orphans;
 #[cfg(test)]
 mod note_orphans_tests;
@@ -1589,6 +1600,9 @@ pub struct Section {
     /// Issue #1080 — `<w:vAlign>`.
     #[serde(skip_serializing_if = "PageVAlign::is_top")]
     pub v_align: PageVAlign,
+    /// Issue #929 — see [`SectionProps::note_columns`].
+    #[serde(skip_serializing_if = "columns::is_none")]
+    pub note_columns: u8,
     /// Issue #967 — see [`SectionProps::change`].
     #[serde(
         skip_serializing_if = "Option::is_none",
@@ -1761,6 +1775,11 @@ pub struct SectionProps {
     /// the bottom margin of the section's pages.
     #[serde(skip_serializing_if = "PageVAlign::is_top")]
     pub v_align: PageVAlign,
+    /// Issue #929 — `<w15:footnoteColumns>` ([MS-DOCX]): how many columns the
+    /// footnotes of the section stand in, `0`: as many as its text
+    /// ([`Section::footnote_columns`]).
+    #[serde(skip_serializing_if = "columns::is_none")]
+    pub note_columns: u8,
     /// Issue #967 — `<w:sectPrChange>`: what these properties were before a
     /// reviewer changed them ([`section_change`]). One level deep, like
     /// [`ParaProperties::change`].
@@ -1795,11 +1814,12 @@ impl SectionProps {
             bidi: self.bidi,
             page_num: self.page_num,
             section_type: self.section_type,
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             page_borders: self.page_borders,
             line_numbering: self.line_numbering,
             v_align: self.v_align,
+            note_columns: self.note_columns,
             change: self.change,
             source_xml: self.source_xml,
             gutter_at_top: false,
@@ -1828,11 +1848,12 @@ impl From<&Section> for SectionProps {
             bidi: s.bidi,
             page_num: s.page_num,
             section_type: s.section_type,
-            footnote_props: s.footnote_props,
-            endnote_props: s.endnote_props,
+            footnote_props: s.footnote_props.clone(),
+            endnote_props: s.endnote_props.clone(),
             page_borders: s.page_borders.clone(),
             line_numbering: s.line_numbering,
             v_align: s.v_align,
+            note_columns: s.note_columns,
             change: s.change.clone(),
             source_xml: s.source_xml.clone(),
         }
@@ -2186,12 +2207,17 @@ pub enum NoteNumRestart {
 /// single property and inherit the rest from the document level
 /// (`settings.xml`); [`DocumentTree::resolved_note_props`] folds the two
 /// with the schema defaults.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 #[serde(default)]
 pub struct NoteProps {
     pub position: Option<NotePosition>,
     /// `<w:numFmt w:val>` — how the marks are written, like page numbers.
     pub num_format: Option<PageNumFormat>,
+    /// Issue #1339 — the pattern of `<w:numFmt w:val="custom" w:format>`
+    /// ([`counter_format::spell_pattern`]): the marks are written by it, and
+    /// `num_format` is what a reader that knows no patterns falls back to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub num_pattern: Option<String>,
     /// `<w:numStart w:val>` — first number of the sequence.
     pub num_start: Option<u32>,
     pub num_restart: Option<NoteNumRestart>,
@@ -2202,15 +2228,20 @@ impl NoteProps {
     pub fn is_empty(&self) -> bool {
         self.position.is_none()
             && self.num_format.is_none()
+            && self.num_pattern.is_none()
             && self.num_start.is_none()
             && self.num_restart.is_none()
     }
 
-    /// `self` with every unset field taken from `base`.
-    pub fn inherit_from(self, base: &NoteProps) -> NoteProps {
+    /// `self` with every unset field taken from `base`. A format and its
+    /// pattern are one field.
+    pub fn inherit_from(&self, base: &NoteProps) -> NoteProps {
+        let says_format = self.num_format.is_some() || self.num_pattern.is_some();
+        let format = if says_format { self } else { base };
         NoteProps {
             position: self.position.or(base.position),
-            num_format: self.num_format.or(base.num_format),
+            num_format: format.num_format,
+            num_pattern: format.num_pattern.clone(),
             num_start: self.num_start.or(base.num_start),
             num_restart: self.num_restart.or(base.num_restart),
         }
@@ -2219,10 +2250,12 @@ impl NoteProps {
 
 /// Issue #80 — fully-resolved note properties for one kind in one
 /// section (schema defaults applied).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedNoteProps {
     pub position: NotePosition,
     pub num_format: PageNumFormat,
+    /// Wins over `num_format` ([`NoteProps::num_pattern`]).
+    pub num_pattern: Option<String>,
     pub num_start: u32,
     pub num_restart: NoteNumRestart,
 }
@@ -4654,6 +4687,9 @@ pub struct FieldSource {
     /// Issue #1205 — `w:fldLock`: [`Field::is_locked`].
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub locked: bool,
+    /// Issue #1132 — [`Field::is_by_hand`]. No file says it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub by_hand: bool,
 }
 
 impl FieldSource {
@@ -6141,7 +6177,7 @@ impl Paragraph {
     /// merges the patch's set fields. Adjacent equal spans are coalesced and
     /// default-only spans dropped, so the representation stays minimal.
     pub fn apply_style(&self, start: u32, end: u32, patch: SpanStyle) -> Paragraph {
-        self.restyle_with(start, end, |style| style.merged_with(patch.clone()))
+        self.restyle_with(start, end, |style| style.formatted_with(patch.clone()))
     }
 
     /// Issue #276 — the style typing at byte `at` produces (before any
@@ -6318,8 +6354,7 @@ impl Paragraph {
         /* Issue #43 — FIELD anchors shift too (they render live now;
         a stale range would repaint the wrong bytes). Typing at a
         field's start boundary stays outside (shift); strictly inside
-        grows the field (the cached result was hand-edited — the next
-        resolution overwrites it wholesale). */
+        grows the field: its result is by hand from now on (#1132). */
         self.make_room_in_fields(off, len);
         /* Issue #242 — hyperlinks follow their text the same way
         (typing at either boundary stays outside the link); a stale
@@ -6632,11 +6667,12 @@ impl Paragraph {
                     ..f.clone()
                 });
             } else if f.start <= s && f.end >= e {
-                let nf = Field {
+                let mut nf = Field {
                     start: f.start,
                     end: f.end - gap,
                     ..f.clone()
                 };
+                nf.note_by_hand();
                 if nf.start < nf.end {
                     fields.push(nf);
                 }
@@ -6775,8 +6811,8 @@ impl Paragraph {
         (see its comment). Hyperlinks and revisions remap through the
         edit each half is (issue #292, below): a link or a tracked change
         straddling the split point continues on both halves. FIELDS remap
-        (issue #43): whole-side fields survive, a field straddling the
-        split point is dropped (the atom is broken). */
+        (issue #43): whole-side fields survive, one straddling the split
+        point has its beginning left and its end right (#1133). */
         let mut fields_left = Vec::new();
         let mut fields_right = Vec::new();
         for (i, f) in self.fields.iter().enumerate() {
@@ -6813,7 +6849,13 @@ impl Paragraph {
                     end: f.end - at,
                     ..f.clone()
                 }),
-                None => {}
+                /* Issue #1133 — the field goes on over the new mark. Of two
+                that end at one place the inner one ends first. */
+                None => {
+                    let (head, tail) = f.cut_at(at);
+                    fields_left.push(head);
+                    fields_right.insert(0, tail);
+                }
             }
         }
         /* Issue #80 — inline objects travel with the half that holds
@@ -7001,6 +7043,7 @@ impl Paragraph {
                 ..f.clone()
             });
         }
+        cut_fields::join_cut_fields(&mut fields, self.fields.len());
         let mut bookmarks = self.bookmarks.clone();
         bookmarks.extend(other.bookmarks.iter().cloned());
         /* Issue #80 — both sides' inline objects survive; the tail's
@@ -9554,26 +9597,13 @@ impl DocumentTree {
             NoteKind::Footnote => &self.footnote_props,
             NoteKind::Endnote => &self.endnote_props,
         };
-        let merged = match section {
+        match section {
             Some(s) => match kind {
                 NoteKind::Footnote => s.footnote_props.inherit_from(doc_level),
                 NoteKind::Endnote => s.endnote_props.inherit_from(doc_level),
-            },
-            None => *doc_level,
-        };
-        let (default_pos, default_format) = match kind {
-            NoteKind::Footnote => (NotePosition::PageBottom, PageNumFormat::Decimal),
-            NoteKind::Endnote => (NotePosition::DocEnd, PageNumFormat::LowerRoman),
-        };
-        let num_format = match merged.num_format.unwrap_or(default_format) {
-            PageNumFormat::Bullet => PageNumFormat::Decimal,
-            format => format,
-        };
-        ResolvedNoteProps {
-            position: merged.position.unwrap_or(default_pos),
-            num_format,
-            num_start: merged.num_start.unwrap_or(1).max(1),
-            num_restart: merged.num_restart.unwrap_or_default(),
+            }
+            .resolved(kind),
+            None => doc_level.resolved(kind),
         }
     }
 
@@ -9603,7 +9633,7 @@ impl DocumentTree {
     /// relabelling pass at all.
     pub fn each_page_note_numbering(
         &self,
-    ) -> std::collections::HashMap<NoteAnchor, (u32, PageNumFormat)> {
+    ) -> std::collections::HashMap<NoteAnchor, Arc<ResolvedNoteProps>> {
         self.each_page_note_numbering_under(self.hidden_text())
     }
 
@@ -9612,18 +9642,17 @@ impl DocumentTree {
     pub fn each_page_note_numbering_under(
         &self,
         hidden: HiddenText<'_>,
-    ) -> std::collections::HashMap<NoteAnchor, (u32, PageNumFormat)> {
+    ) -> std::collections::HashMap<NoteAnchor, Arc<ResolvedNoteProps>> {
         let mut out = std::collections::HashMap::new();
         if self.footnote_stories.is_empty() {
             return out;
         }
         let sections = self.effective_sections();
-        let each_page: Vec<Option<(u32, PageNumFormat)>> = sections
+        let each_page: Vec<Option<Arc<ResolvedNoteProps>>> = sections
             .iter()
             .map(|s| {
                 let props = self.resolved_note_props(NoteKind::Footnote, Some(s));
-                (props.num_restart == NoteNumRestart::EachPage)
-                    .then_some((props.num_start, props.num_format))
+                (props.num_restart == NoteNumRestart::EachPage).then(|| Arc::new(props))
             })
             .collect();
         if each_page.iter().all(Option::is_none) {
@@ -9638,7 +9667,7 @@ impl DocumentTree {
                 .position(|s| r.top_block >= s.start_block && r.top_block < s.end_block)
                 .unwrap_or(sections.len().saturating_sub(1));
             if let Some(Some(rule)) = each_page.get(si) {
-                out.entry(r.anchor).or_insert(*rule);
+                out.entry(r.anchor).or_insert_with(|| rule.clone());
             }
         }
         out
@@ -10184,9 +10213,8 @@ impl DocumentTree {
             doc.path_to_last_paragraph_deep()
                 .unwrap_or(BlockPath::top(0))
         };
-        let pre = self
-            .paragraph_at_path(&target_path)
-            .map_or(&[][..], |p| p.revisions.as_slice());
+        let pre = self.paragraph_at_path(&target_path);
+        let (pre, fields) = pre.map_or((&[][..], &[][..]), |p| (&p.revisions[..], &p.fields[..]));
         let mut blocks = doc.blocks.clone();
         let _ = mutate_paragraph_in_top(&mut blocks, &target_path, |para| {
             /* `insert_text` clamps `at.offset` to `para.text.len()`
@@ -10196,6 +10224,7 @@ impl DocumentTree {
             let pre_text_len = (para.text.len() as u32).saturating_sub(len);
             let off = off_input.min(pre_text_len);
             tracked::record_insertion(para, pre, off, len, &author, &date);
+            para.corrected_in_review(fields);
         });
         doc.blocks = blocks;
         doc
@@ -10268,8 +10297,8 @@ impl DocumentTree {
                 media: self.media.clone(),
                 footnote_stories: self.footnote_stories.clone(),
                 endnote_stories: self.endnote_stories.clone(),
-                footnote_props: self.footnote_props,
-                endnote_props: self.endnote_props,
+                footnote_props: self.footnote_props.clone(),
+                endnote_props: self.endnote_props.clone(),
                 notes_dirty: self.notes_dirty.clone(),
                 comment_defs: self.comment_defs.clone(),
                 comment_ranges: self.comment_ranges.clone(),
@@ -10321,8 +10350,8 @@ impl DocumentTree {
             media: self.media.clone(),
             footnote_stories: self.footnote_stories.clone(),
             endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             notes_dirty: self.notes_dirty.clone(),
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
@@ -11017,8 +11046,8 @@ impl DocumentTree {
             media: self.media.clone(),
             footnote_stories: self.footnote_stories.clone(),
             endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             notes_dirty: self.notes_dirty.clone(),
             comment_defs,
             comment_ranges,
@@ -11062,8 +11091,8 @@ impl DocumentTree {
             media: self.media.clone(),
             footnote_stories: self.footnote_stories.clone(),
             endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             notes_dirty: self.notes_dirty.clone(),
             comment_defs,
             comment_ranges: self.comment_ranges.clone(),
@@ -11655,8 +11684,8 @@ impl DocumentTree {
             media: self.media.clone(),
             footnote_stories: self.footnote_stories.clone(),
             endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             notes_dirty: self.notes_dirty.clone(),
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
@@ -11765,8 +11794,8 @@ impl DocumentTree {
             media: self.media.clone(),
             footnote_stories: self.footnote_stories.clone(),
             endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             notes_dirty: self.notes_dirty.clone(),
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
@@ -11839,8 +11868,8 @@ impl DocumentTree {
             media: self.media.clone(),
             footnote_stories: self.footnote_stories.clone(),
             endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             notes_dirty: self.notes_dirty.clone(),
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
@@ -12039,8 +12068,8 @@ impl DocumentTree {
             media,
             footnote_stories: self.footnote_stories.clone(),
             endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             notes_dirty: self.notes_dirty.clone(),
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
@@ -12495,8 +12524,8 @@ impl DocumentTree {
                 media: self.media.clone(),
                 footnote_stories: self.footnote_stories.clone(),
                 endnote_stories: self.endnote_stories.clone(),
-                footnote_props: self.footnote_props,
-                endnote_props: self.endnote_props,
+                footnote_props: self.footnote_props.clone(),
+                endnote_props: self.endnote_props.clone(),
                 notes_dirty: self.notes_dirty.clone(),
                 comment_defs: self.comment_defs.clone(),
                 comment_ranges: self.comment_ranges.clone(),
@@ -12662,8 +12691,8 @@ impl DocumentTree {
             media: self.media.clone(),
             footnote_stories: self.footnote_stories.clone(),
             endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             notes_dirty: self.notes_dirty.clone(),
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
@@ -12790,8 +12819,8 @@ impl DocumentTree {
                 media: self.media.clone(),
                 footnote_stories: self.footnote_stories.clone(),
                 endnote_stories: self.endnote_stories.clone(),
-                footnote_props: self.footnote_props,
-                endnote_props: self.endnote_props,
+                footnote_props: self.footnote_props.clone(),
+                endnote_props: self.endnote_props.clone(),
                 notes_dirty: self.notes_dirty.clone(),
                 comment_defs: self.comment_defs.clone(),
                 comment_ranges: self.comment_ranges.clone(),
@@ -12840,8 +12869,8 @@ impl DocumentTree {
             media: self.media.clone(),
             footnote_stories: self.footnote_stories.clone(),
             endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             notes_dirty: self.notes_dirty.clone(),
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
@@ -13347,8 +13376,8 @@ impl DocumentTree {
             media: self.media.clone(),
             footnote_stories: self.footnote_stories.clone(),
             endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             notes_dirty: self.notes_dirty.clone(),
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
@@ -21048,9 +21077,13 @@ mod tests {
         let (l2, r2) = p.split_at(5);
         assert_eq!((l2.fields[0].start, l2.fields[0].end), (2, 4));
         assert!(r2.fields.is_empty());
-        /* Split inside — straddler drops on both sides. */
+        /* Split inside — one field over both (issue #1133), and one again
+        in one paragraph. */
         let (l3, r3) = p.split_at(3);
-        assert!(l3.fields.is_empty() && r3.fields.is_empty());
+        let half = |p: &Paragraph| (p.fields[0].start, p.fields[0].end, p.fields[0].span);
+        assert_eq!(half(&l3), (2, 3, Some(FieldSpan::Head)));
+        assert_eq!(half(&r3), (0, 1, Some(FieldSpan::Tail)));
+        assert_eq!(half(&l3.concat(&r3)), (2, 4, None));
         /* Concat — tail's field shifts right by head len. */
         let head = Paragraph {
             text: "head ".into(),

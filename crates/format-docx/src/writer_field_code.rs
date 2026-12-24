@@ -24,7 +24,7 @@ use crate::schema::drawing_places::attr_range;
 const SIMPLE: &str = "<w:fldSimple";
 
 pub(super) fn is_simple(source: &FieldSource) -> bool {
-    source.open.starts_with(SIMPLE.as_bytes())
+    source.is_element()
 }
 
 /// The opening of a field whose code is `code` now, as a place inside or

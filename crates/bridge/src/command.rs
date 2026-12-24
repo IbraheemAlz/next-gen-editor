@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 use tsify_next::Tsify;
 
 use crate::common::{
-    Alignment, BlockPath, BridgeColumn, BridgePageMargins, BridgeWatermark, Color, ControlValue,
-    Direction, DocFormat, FontPriority, FormattingMarkNames, ImageWrapMode, LogicalPos,
-    LogicalRange, PaperSize, PictureFraming, PictureOffset, PictureSize, Point, Rect,
+    Alignment, BlockPath, BridgeColumn, BridgePageMargins, BridgeWatermark, ChartData, Color,
+    ControlValue, Direction, DocFormat, FontPriority, FormattingMarkNames, ImageWrapMode,
+    LogicalPos, LogicalRange, PaperSize, PictureFraming, PictureOffset, PictureSize, Point, Rect,
     RendererDowngrade, StyleKind, TextBoxHop, ThemeColor, UnderlineStyle, VerticalScript,
 };
 use crate::event::ProtectionMode;
@@ -2312,6 +2312,57 @@ pub enum Command {
         #[tsify(optional)]
         withheld: bool,
     },
+    /// Issue #947 — what the chart anchored at `(path, at)` shows: its kind,
+    /// title, legend, categories and numbers. A pure read; replies
+    /// [`crate::Event::ChartData`].
+    GetChart {
+        path: BlockPath,
+        at: u32,
+        #[serde(default)]
+        story: Vec<TextBoxHop>,
+    },
+    /// Issue #947 — that chart shows `data` now, and the workbook the document
+    /// holds for it says the same. What `data` does not name (colours, fonts,
+    /// axes) stays. One undo step, none when it says so already. Refused with
+    /// `UnsupportedHere` for a chart whose numbers cannot be changed
+    /// ([`crate::Event::ChartData`] says so before), with `OutOfRange` for
+    /// more than a chart holds.
+    SetChart {
+        path: BlockPath,
+        at: u32,
+        data: ChartData,
+        #[serde(default)]
+        story: Vec<TextBoxHop>,
+    },
+    /// Issue #1339 — number the footnotes, or the endnotes, of the sections
+    /// the live selection touches (the one an open note belongs to), or of the
+    /// whole document. One undo step, none when they are numbered so already.
+    /// Answers `SelectionChanged`. Refused with `InvalidArgument`: an unknown
+    /// number format, endnotes counted by the page; with `OutOfRange`: a first
+    /// number that is none of 1 to 16383.
+    SetNoteNumbering {
+        endnotes: bool,
+        numbering: NoteNumbering,
+        whole_document: bool,
+    },
+}
+
+/// Issue #1339 — how the footnotes or the endnotes are numbered: what
+/// [`Command::SetNoteNumbering`] gives them, and what
+/// [`crate::BridgeSectionGeometry`] says those of a section have.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct NoteNumbering {
+    /// A `w:numFmt` value (`decimal`, `arabicAlpha`), or `custom` for the one
+    /// `pattern` says.
+    pub format: String,
+    /// A `w:format` pattern, its first numbers: `١, ٢, ٣, ...`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub pattern: Option<String>,
+    /// The first number, also of a count that begins anew.
+    pub start_at: u32,
+    pub restart: LineNumberRestart,
 }
 
 /// Issue #1050 — where in a header or footer the page number stands.
@@ -2784,7 +2835,8 @@ pub enum PageVerticalAlignment {
     Bottom,
 }
 
-/// Issue #865 — `<w:lnNumType w:restart>`.
+/// Issue #865 — `<w:lnNumType w:restart>`; issue #1339 — `<w:numRestart>` of the
+/// notes.
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum LineNumberRestart {

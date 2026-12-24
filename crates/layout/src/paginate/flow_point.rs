@@ -45,6 +45,7 @@ impl<'r> Paginator<'r> {
             column_spec,
             column_scale,
             column_rtl,
+            note_spec,
             columns,
             cur_regions,
             reflow: _,
@@ -115,6 +116,7 @@ impl<'r> Paginator<'r> {
                 column_spec: column_spec.clone(),
                 column_scale: *column_scale,
                 column_rtl: *column_rtl,
+                note_spec: note_spec.clone(),
                 columns: columns.clone(),
                 cur_regions: cur_regions.clone(),
                 reflow: None,
@@ -261,6 +263,7 @@ impl FlowPoint {
             column_spec,
             column_scale,
             column_rtl,
+            note_spec,
             columns,
             cur_regions,
             reflow: _,
@@ -337,6 +340,7 @@ impl FlowPoint {
             && *column_spec == b.column_spec
             && *column_scale == b.column_scale
             && *column_rtl == b.column_rtl
+            && *note_spec == b.note_spec
             && *columns == b.columns
             && *cur_regions == b.cur_regions
             && *gap_rule == b.gap_rule

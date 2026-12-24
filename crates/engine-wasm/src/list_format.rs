@@ -66,7 +66,9 @@ fn read(format: bridge::ListFormat) -> Result<ListFormat, String> {
     }
 }
 
-fn number_format(token: &str, pattern: Option<String>) -> Result<NumFmt, String> {
+/// The number format an item's number or a note's mark is asked to have, or
+/// why it is none.
+pub(super) fn number_format(token: &str, pattern: Option<String>) -> Result<NumFmt, String> {
     match (token, pattern) {
         ("custom", Some(pattern))
             if !pattern.trim().is_empty() && pattern.chars().count() <= MAX_PATTERN =>

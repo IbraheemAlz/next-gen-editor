@@ -159,13 +159,13 @@ test('Cut, Copy and Paste work as buttons, with and without the look of the text
     await settle(page);
 
     const choose = async (name: RegExp) => {
-        await page.getByRole('button', { name: 'Clipboard options' }).click();
+        await (await ribbonTool(page, 'Home', 'Clipboard options')).click();
         await page.getByRole('menuitem', { name }).click();
         await settle(page);
     };
     await choose(/^Copy/);
     await page.keyboard.press('End');
-    await page.getByRole('button', { name: 'Paste', exact: true }).click();
+    await (await ribbonTool(page, 'Home', 'Paste')).click();
     await expect.poll(() => page.locator('.a11y-mirror p').innerText()).toBe('boldbold');
 
     await page.keyboard.press('ControlOrMeta+a');

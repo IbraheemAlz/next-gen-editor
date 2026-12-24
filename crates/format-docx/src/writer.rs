@@ -101,7 +101,7 @@ mod part_edit;
 
 /// Issue #765 — `numbering.xml` patched, not regenerated.
 #[path = "writer_numbering.rs"]
-mod numbering;
+pub(crate) mod numbering;
 
 /// Issues #578 / #581 — a drawing without source bytes, written from its model.
 #[path = "writer_drawing.rs"]
@@ -3289,10 +3289,13 @@ fn simple_field_nests(f: &Field, para: &Paragraph) -> bool {
 fn emit_span_event(f: &Field, out: &mut String) {
     let src = f.source.as_deref();
     match f.span {
-        Some(engine::FieldSpan::Head) => match field_opening(f) {
-            Some(open) => out.push_str(&open),
-            None => emit_field_prologue(f, false, out),
-        },
+        /* A `<w:fldSimple>` holds its result: over two paragraphs it is runs. */
+        Some(engine::FieldSpan::Head) => {
+            match field_opening(f).filter(|_| !src.is_some_and(engine::FieldSource::is_element)) {
+                Some(open) => out.push_str(&open),
+                None => emit_field_prologue(f, false, out),
+            }
+        }
         Some(engine::FieldSpan::Tail) => match src {
             Some(s) if !s.close.is_empty() => push_utf8(&s.close, out),
             _ => emit_field_epilogue(out),
@@ -4872,6 +4875,7 @@ fn emit_trailing_sect_pr(doc: &DocumentTree, captured: bool, out: &mut String) {
         || trailing.page_borders.is_some()
         || trailing.line_numbering.is_some()
         || !trailing.v_align.is_top()
+        || trailing.note_columns != 0
         || trailing.change.is_some()
         || !geometry_is_stock_a4(&trailing.geometry);
     /* Issue #865 — a section the file spelled out stays spelled out: taking
@@ -4954,6 +4958,7 @@ fn same_section_props(a: &engine::SectionProps, b: &engine::SectionProps) -> boo
         page_borders,
         line_numbering,
         v_align,
+        note_columns,
         change,
         source_xml: _,
     } = a;
@@ -5017,6 +5022,7 @@ fn same_section_props(a: &engine::SectionProps, b: &engine::SectionProps) -> boo
         && *page_borders == b.page_borders
         && same_line_numbering(line_numbering, &b.line_numbering)
         && *v_align == b.v_align
+        && *note_columns == b.note_columns
         && same_section_change(change.as_deref(), b.change.as_deref())
 }
 
@@ -5327,6 +5333,15 @@ fn sect_pr_children(props: &engine::SectionProps) -> Vec<(u16, String)> {
     if !props.columns.is_implicit() {
         push(emitted(&|out| emit_cols(&props.columns, out)));
     }
+    /* Issue #929 — where the root binds the prefix the file's own element
+    stays; one written anew brings the binding along. */
+    if props.note_columns != 0 {
+        push(format!(
+            "<w15:footnoteColumns xmlns:w15=\"{}\" w:val=\"{}\"/>",
+            comments::NS_W15,
+            props.note_columns
+        ));
+    }
     /* Issue #1080 — the default stays unsaid. */
     if !props.v_align.is_top() {
         push(format!("<w:vAlign w:val=\"{}\"/>", props.v_align.token()));
@@ -5517,13 +5532,11 @@ fn write_docx_raw(
             .iter()
             .find(|(n, _)| n == names.settings.as_str());
         let settings_already_present = existing_settings.is_some();
+        let notes = [&doc.footnote_props, &doc.endnote_props];
         let settings_bytes: Option<Vec<u8>> = match existing_settings {
-            Some((_, xml)) => settings_patch::patch_settings_xml(xml, &doc.settings),
-            None => settings_patch::build_settings_xml(
-                &doc.settings,
-                [&doc.footnote_props, &doc.endnote_props],
-            )
-            .map(|xml| fam(&xml).into_owned().into_bytes()),
+            Some((_, xml)) => settings_patch::patch_settings_xml(xml, &doc.settings, notes),
+            None => settings_patch::build_settings_xml(&doc.settings, notes)
+                .map(|xml| fam(&xml).into_owned().into_bytes()),
         };
         let synth_settings = !settings_already_present && settings_bytes.is_some();
         /* Issue #80 — regenerate a note part when the engine touched a
@@ -6018,6 +6031,9 @@ fn write_docx_raw(
             }
             zip.start_file(name, crate::opc::packing(name))?;
             if let Some(new_bytes) = comment_parts.replaced.get(name) {
+                zip.write_all(new_bytes)?;
+            } else if let Some(new_bytes) = crate::chart_edit::saved_file(doc, name) {
+                /* Issue #947 — a chart whose numbers were changed. */
                 zip.write_all(new_bytes)?;
             } else if name == names.numbering.as_str()
                 && let Some(new_bytes) = numbering_bytes.as_deref()
@@ -10441,7 +10457,8 @@ mod tests {
             ..engine::DocumentSettings::default()
         };
         let patch = |xml: &str, on: bool| {
-            settings_patch::patch_settings_xml(xml.as_bytes(), &even_odd(on))
+            let none = engine::NoteProps::default();
+            settings_patch::patch_settings_xml(xml.as_bytes(), &even_odd(on), [&none; 2])
                 .map(|b| String::from_utf8(b).unwrap())
         };
         /* Bare element removal. */
@@ -12303,6 +12320,15 @@ mod section_splice_tests;
 #[cfg(test)]
 #[path = "page_valign_tests.rs"]
 mod page_valign_tests;
+
+/// Issue #929 — `<w15:footnoteColumns>`.
+#[cfg(test)]
+#[path = "footnote_columns_tests.rs"]
+mod footnote_columns_tests;
+
+#[cfg(test)]
+#[path = "note_numbering_tests.rs"]
+mod note_numbering_tests;
 
 /// Issue #865 — `<w:sectPrChange>`: what a section was, not what it is.
 #[cfg(test)]

@@ -50,6 +50,23 @@ fn raise(p: &mut Paragraph, kind: NoteKind, name: &str) {
 }
 
 impl Paragraph {
+    /// Where the text of a note begins in its first paragraph: behind the
+    /// number and the space that follows it (issue #1191), at the start where
+    /// no number leads it.
+    pub fn note_text_start(&self) -> u32 {
+        let own = |o: &&InlineObject| matches!(o.kind, InlineKind::NoteSelfRef { .. });
+        let number = self.inline_objects.iter().find(own).map(|o| o.at as usize);
+        let halves = number.and_then(|at| self.text.split_at_checked(at));
+        let text = match halves {
+            Some((before, from)) if before.trim().is_empty() => from.strip_prefix('\u{FFFC}'),
+            _ => None,
+        };
+        text.map_or(0, |text| {
+            let text = text.strip_prefix([' ', '\u{A0}', '\t']).unwrap_or(text);
+            (self.text.len() - text.len()) as u32
+        })
+    }
+
     /// What of `from..to` a step with Backspace (`forward`: Delete) takes. The
     /// number in front of a note stays, whichever side the caret comes from
     /// (issue #1191, Word for the web): only a selection over it takes it.

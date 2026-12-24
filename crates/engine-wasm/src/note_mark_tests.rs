@@ -314,6 +314,76 @@ fn a_pdf_has_the_marks_in_the_same_size() {
 /// Issue #1191 — a key takes the text beside the number of a note, never the
 /// number: from behind, from in front, by words, in review mode. A selection
 /// over it does take it, as in Word.
+/// Issue #1191 — Ctrl+A is the text behind the number, and what is typed over
+/// a note looks like its text, never like the number.
+#[test]
+fn a_note_written_anew_keeps_its_number() {
+    let note = |e: &Engine, kind: NoteKind| {
+        let body = &e.undo.current().note_stories(kind)[&1].body;
+        body[0].as_paragraph().expect("text").clone()
+    };
+    for kind in KINDS {
+        for (whole, after) in [(true, "\u{FFFC} new"), (false, "new")] {
+            let mut e = at_scale_1(DocumentTree::from_text("text"));
+            caret_at(&mut e, &bpos_top(0, 4));
+            insert(&mut e, kind, "the note");
+            ok(&mut e, Command::GoToNote);
+            let before = note(&e, kind);
+            assert_eq!(before.text, "\u{FFFC} the note");
+            let steps = e.undo.current_step();
+            if whole {
+                ok(&mut e, Command::SelectAll);
+            } else {
+                /* Over the number: it goes, as in Word. */
+                let (start, end) = (bpos_top(0, 0), bpos_top(0, before.text.len() as u32));
+                let caret = end.clone();
+                let range = BridgeLogicalRange { start, end };
+                ok(&mut e, Command::SetSelection { range, caret });
+            }
+            typed(&mut e, "new");
+            let now = note(&e, kind);
+            assert_eq!(now.text, after);
+            assert_eq!(now.style_at(now.text.len() as u32 - 1), before.style_at(5));
+            assert_eq!(now.mark_style, before.mark_style);
+            ok(&mut e, Command::Undo);
+            assert_eq!(e.undo.current_step(), steps, "one step");
+            assert_eq!(note(&e, kind).text, before.text);
+        }
+    }
+}
+
+/// The text begins behind the number and one space; a note without a number is
+/// selected whole.
+#[test]
+fn the_text_of_a_note_begins_behind_its_number() {
+    let mut p = engine::Paragraph {
+        text: "the note".into(),
+        ..Default::default()
+    };
+    assert_eq!(p.note_text_start(), 0);
+    let number = |at| engine::InlineObject {
+        at,
+        kind: engine::InlineKind::NoteSelfRef {
+            kind: NoteKind::Footnote,
+        },
+        anchor: None,
+        source_xml: None,
+        drawing: None,
+    };
+    for (text, at, start) in [
+        ("\u{FFFC}the note", 0, 3),
+        ("\u{FFFC}\tthe note", 0, 4),
+        ("\u{FFFC}  the note", 0, 4),
+        (" \u{FFFC} the note", 1, 5),
+        ("\u{FFFC}", 0, 3),
+        ("see \u{FFFC} the note", 4, 0),
+    ] {
+        p.text = text.into();
+        p.inline_objects = vec![number(at)];
+        assert_eq!(p.note_text_start(), start, "{text:?}");
+    }
+}
+
 #[test]
 fn a_delete_key_leaves_the_number_of_a_note() {
     let note = |e: &Engine, kind: NoteKind| {

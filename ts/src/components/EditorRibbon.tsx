@@ -20,6 +20,7 @@ import {
     CellBordersButton,
     ChangeButtons,
     ChangeCaseMenu,
+    ChartDataButton,
     ClearFormattingButton,
     ClipboardButton,
     CloseHeaderFooterButton,
@@ -69,6 +70,7 @@ import {
     NewCommentButton,
     NewCommentKey,
     NoteButtons,
+    NoteOptionsButton,
     PageBordersMenu,
     PageBreakButton,
     PageColorMenu,
@@ -300,7 +302,12 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                 <RibbonGroup label="Table of contents" icon={<Icon name="contents" />} keep={2}>
                     <TocButton />
                 </RibbonGroup>
-                <RibbonGroup label="Notes" icon={<Icon name="footnote" />} keep={2}>
+                <RibbonGroup
+                    label="Notes"
+                    icon={<Icon name="footnote" />}
+                    keep={2}
+                    more={<NoteOptionsButton />}
+                >
                     <NoteButtons />
                 </RibbonGroup>
                 <RibbonGroup label="Captions" icon={<Icon name="caption" />} keep={1}>
@@ -403,6 +410,11 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
             </RibbonTab>
 
             <RibbonTab label="Shape" when={isShape()}>
+                <Show when={props.selectedObject()?.chart}>
+                    <RibbonGroup label="Data" icon={<Icon name="table-design" />} keep={4}>
+                        <ChartDataButton />
+                    </RibbonGroup>
+                </Show>
                 <Show when={isDrawing()}>
                     <RibbonGroup label="Shape styles" icon={<Icon name="shape-fill" />} keep={4}>
                         <ShapeFillMenu />

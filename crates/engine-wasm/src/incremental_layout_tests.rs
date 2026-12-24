@@ -443,6 +443,23 @@ fn aligned_pages_are_laid_out_as_in_full() {
     nothing_was_lost();
 }
 
+/// Issue #1079 — a note longer than a page has the pages between to itself.
+#[test]
+fn long_notes_are_laid_out_as_in_full() {
+    let with = With {
+        notes: true,
+        long_notes: true,
+        sections: true,
+        columns: true,
+        ..With::default()
+    };
+    for seed in more(&[5]) {
+        run(seed, 20, 8, with, 1.0e9);
+        run(seed + 1, 20, 8, with, 700.0);
+    }
+    nothing_was_lost();
+}
+
 /// Issue #1148 — the page of a review view is another document, made anew for
 /// every edit.
 #[test]

@@ -52,6 +52,7 @@ import type {
     PictureSize,
     ShapeLookPatch,
     ShapePreset,
+    ChartData,
     MoveDirection,
     ControlValue,
     LogicalPos,
@@ -95,6 +96,7 @@ import type {
     PageBordersPatch,
     PageBorderPages,
     LineNumberingPatch,
+    NoteNumbering,
     BridgeDropCap,
     CaptionNumber,
     ReferenceContent,
@@ -508,6 +510,13 @@ export interface EditorCommands {
         heightEmu?: number,
         at?: LogicalPos,
     ): Promise<Event>;
+    /** Issue #947 — what a chart shows: kind, title, legend, categories and
+     *  numbers (a `CHART_DATA` reply; no `data` for a chart whose numbers
+     *  cannot be changed, `locked` where only its looks can). A pure read. */
+    getChart(chart: PictureAddress): Promise<Event>;
+    /** Issue #947 — that chart shows `data` now (`SET_CHART`), and so does the
+     *  workbook in the document. One undo step, none when it does already. */
+    setChart(chart: PictureAddress, data: ChartData): Promise<Event>;
     /** Issue #898 — an equation at the caret, what `linear` (Unicode's plain
      *  form of mathematics, `⬚` an empty place) says built up in it; without
      *  it an empty one, or one of the selected words. With the caret in an
@@ -618,6 +627,13 @@ export interface EditorCommands {
      *  value and the first number; without one the count goes on from the
      *  section in front. */
     setPageNumbering(format: string, startAt?: number): Promise<Event>;
+    /** Issue #1339 — how the footnotes (or the endnotes) are numbered: in the
+     *  sections of the selection, or in the whole document. */
+    setNoteNumbering(
+        notes: 'Footnotes' | 'Endnotes',
+        numbering: NoteNumbering,
+        wholeDocument: boolean,
+    ): Promise<Event>;
     deleteTable(path: BlockPath): Promise<Event>;
     /** Insert a row at `row` on the named `side` (Before | After).
      *  Sprint 2 (UI Edition) hotfix: the previous `(tablePath,
@@ -1414,6 +1430,21 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 width_emu: widthEmu,
                 height_emu: heightEmu,
             }),
+        getChart: (chart) =>
+            dispatch({
+                type: 'GET_CHART',
+                path: chart.path,
+                at: chart.at,
+                story: chart.story ?? [],
+            }),
+        setChart: (chart, data) =>
+            dispatch({
+                type: 'SET_CHART',
+                path: chart.path,
+                at: chart.at,
+                data,
+                story: chart.story ?? [],
+            }),
         insertEquation: (linear = '', replace = false) =>
             dispatch({ type: 'INSERT_EQUATION', linear, replace }),
         setEquationLayout: (display, align = 'CenterGroup') =>
@@ -1468,6 +1499,13 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         removePageNumbers: () => dispatch({ type: 'REMOVE_PAGE_NUMBERS' }),
         setPageNumbering: (format, start_at) =>
             dispatch({ type: 'SET_PAGE_NUMBERING', format, start_at }),
+        setNoteNumbering: (notes, numbering, whole_document) =>
+            dispatch({
+                type: 'SET_NOTE_NUMBERING',
+                endnotes: notes === 'Endnotes',
+                numbering,
+                whole_document,
+            }),
         deleteTable: (path) => dispatch({ type: 'DELETE_TABLE', path }),
         insertRow: (table_path, row, side) =>
             dispatch({ type: 'INSERT_ROW', table_path, row, side }),

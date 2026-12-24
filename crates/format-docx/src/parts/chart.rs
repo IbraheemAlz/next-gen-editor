@@ -3,9 +3,9 @@
 //! chart is drawn from, every colour and font decided through the theme.
 //!
 //! Read-only: the part rides the package byte for byte. Reading never fails:
-//! a damaged part, a chart kind this reader does not draw (area, doughnut,
-//! scatter, `cx:` charts, …) and a chart with a secondary axis end in a spec
-//! without plots, which paints as a frame naming the chart.
+//! a damaged part and a chart kind this reader does not draw (radar, bubble,
+//! `cx:` charts, …) end in a spec without plots, which paints as a frame
+//! naming the chart.
 //!
 //! Matching is by LOCAL name, like the theme reader's: a chart part is not
 //! bound to the `c:` / `a:` prefixes. The part is untrusted input: the tree
@@ -13,10 +13,12 @@
 //! has its own cap (`engine::chart::MAX_CHART_*`).
 
 use engine::chart::{
-    BlanksAs, ChartAxis, ChartFont, ChartGrouping, ChartLabels, ChartLegend, ChartLine,
-    ChartMarker, ChartPaint, ChartPlot, ChartSeries, ChartShape, ChartSpec, ChartTable, ChartText,
-    DEFAULT_ACCENTS, LabelParts, LabelPosition, LegendPosition, MAX_CHART_POINTS, MAX_CHART_SERIES,
-    MAX_CHART_TEXT_CHARS, MAX_CHARTS, MarkerSymbol, PlotKind, TickLabels, TickMark, format_number,
+    AxisCrossing, AxisPair, BlanksAs, ChartAxis, ChartFont, ChartGrouping, ChartLabels,
+    ChartLegend, ChartLine, ChartMarker, ChartOffset, ChartPaint, ChartPlace, ChartPlot,
+    ChartSeries, ChartShape, ChartSpec, ChartTable, ChartText, DEFAULT_ACCENTS, DataTable,
+    LabelParts, LabelPiece, LabelPosition, LegendPosition, MAX_CHART_POINTS, MAX_CHART_SERIES,
+    MAX_CHART_TEXT_CHARS, MAX_CHARTS, MarkerSymbol, PlotKind, PointLabel, TickLabels, TickMark,
+    TrendKind, Trendline, format_number,
 };
 use engine::{Block, DocumentTheme, InlineKind, SchemeColor};
 use quick_xml::events::{BytesStart, Event};
@@ -29,6 +31,14 @@ use std::sync::Arc;
 const MAX_NODES: usize = 300_000;
 /// Element depth below which nothing of a chart is looked for.
 const MAX_DEPTH: usize = 40;
+/// Trend lines one series keeps.
+const MAX_TRENDLINES: usize = 8;
+/// The extensions of Office 2013 that say what labels show: a series' cells
+/// for "Value From Cells", and that labels show them. All others are skipped.
+const LABEL_EXTENSIONS: [&str; 2] = [
+    "{02D57815-91ED-43cb-92C2-25804820EDAC}",
+    "{CE6537A1-D6FC-4f65-9D91-7224C49458BB}",
+];
 
 /// One element, by local name.
 #[derive(Default)]
@@ -80,6 +90,12 @@ impl Node {
 
     fn index(&self, name: &str) -> Option<u32> {
         self.val(name)?.trim().parse().ok()
+    }
+
+    /// Below the extensions that are kept, the first element `name`.
+    fn extension(&self, name: &str) -> Option<&Node> {
+        let list = self.child("extLst")?;
+        list.children("ext").find_map(|e| e.child(name))
     }
 }
 
@@ -135,8 +151,14 @@ fn tree(xml: &[u8]) -> Option<Node> {
     loop {
         match reader.read_event_into(&mut buf).ok()? {
             Event::Start(e) => {
-                let skip =
-                    skipped > 0 || open.len() >= MAX_DEPTH || local(e.name().as_ref()) == b"extLst";
+                let skip = skipped > 0 || open.len() >= MAX_DEPTH || {
+                    local(e.name().as_ref()) == b"ext" && {
+                        let known = node_of(&e);
+                        !known
+                            .attr("uri")
+                            .is_some_and(|u| LABEL_EXTENSIONS.contains(&u))
+                    }
+                };
                 if skip {
                     skipped += 1;
                 } else {
@@ -165,7 +187,10 @@ fn tree(xml: &[u8]) -> Option<Node> {
             }
             Event::Text(t) if skipped == 0 => {
                 if let Some(n) = open.last_mut()
-                    && matches!(n.name.as_str(), "v" | "t" | "formatCode" | "separator")
+                    && matches!(
+                        n.name.as_str(),
+                        "v" | "t" | "formatCode" | "separator" | "name"
+                    )
                     && let Ok(s) = t.unescape()
                 {
                     let room = MAX_CHART_TEXT_CHARS.saturating_sub(n.text.len());
@@ -391,6 +416,7 @@ impl Env<'_> {
             text: clean(&text),
             font,
             overlay: t.flag("overlay", false),
+            place: place(t),
         }
     }
 
@@ -431,6 +457,12 @@ impl Env<'_> {
                 .filter(|r| r.abs() <= 90.0),
             label_skip: a.index("tickLblSkip").filter(|n| *n > 0),
             on_ticks: false,
+            crosses: match (a.number("crossesAt"), a.val("crosses")) {
+                (Some(v), _) => AxisCrossing::At(v),
+                (None, Some("min")) => AxisCrossing::Min,
+                (None, Some("max")) => AxisCrossing::Max,
+                _ => AxisCrossing::Zero,
+            },
         }
     }
 
@@ -457,38 +489,115 @@ impl Env<'_> {
     /// `c:dLbls`; the `show*` flags read as OFF when the file leaves them
     /// out, as Word reads them.
     fn labels(&self, l: &Node) -> ChartLabels {
-        let parts = |n: &Node| {
-            if n.flag("delete", false) {
-                return LabelParts::default();
-            }
-            LabelParts {
-                series: n.flag("showSerName", false),
-                category: n.flag("showCatName", false),
-                value: n.flag("showVal", false),
-                percent: n.flag("showPercent", false),
-            }
-        };
+        let own = l.children("dLbl").take(MAX_CHART_POINTS);
+        let mut points: Vec<PointLabel> = own.filter_map(|p| self.point_label(p)).collect();
+        engine::sort::by_key(&mut points, |p| p.at);
         ChartLabels {
-            parts: parts(l),
-            points: l
-                .children("dLbl")
-                .take(MAX_CHART_POINTS)
-                .filter_map(|p| Some((p.index("idx")?, parts(p))))
-                .collect(),
-            position: match l.val("dLblPos") {
-                Some("ctr") => LabelPosition::Centre,
-                Some("inEnd") => LabelPosition::InsideEnd,
-                Some("inBase") => LabelPosition::InsideBase,
-                Some("outEnd") => LabelPosition::OutsideEnd,
-                Some("t") => LabelPosition::Above,
-                Some("b") => LabelPosition::Below,
-                Some("l") => LabelPosition::Left,
-                Some("r") => LabelPosition::Right,
-                _ => LabelPosition::Auto,
-            },
+            parts: label_parts(l),
+            points,
+            leaders: l
+                .flag("showLeaderLines", false)
+                .then(|| self.line(l.at(&["leaderLines", "spPr"]))),
+            position: label_position(l).unwrap_or_default(),
             separator: l.child("separator").map(|s| bounded(&s.text)),
             format: own_format(l),
             font: self.text_props(l),
+        }
+    }
+
+    /// `c:dLbl`.
+    fn point_label(&self, p: &Node) -> Option<PointLabel> {
+        let mut own = PointLabel {
+            at: p.index("idx")?,
+            parts: label_parts(p),
+            position: label_position(p),
+            format: own_format(p),
+            font: self.text_props(p),
+            offset: place(p).map(|at| {
+                let by = |o: Option<ChartOffset>| match o {
+                    Some(ChartOffset::Edge(v) | ChartOffset::Moved(v)) => v,
+                    None => 0.0,
+                };
+                (by(at.x), by(at.y))
+            }),
+            ..PointLabel::default()
+        };
+        if p.flag("delete", false) {
+            return Some(own);
+        }
+        let rich = p.at(&["tx", "rich"]);
+        let paragraphs = rich.into_iter().flat_map(|r| r.children("p"));
+        for (i, par) in paragraphs.enumerate() {
+            if i > 0 {
+                own.text.push(LabelPiece::Text("\u{2028}".into()));
+            }
+            for r in &par.kids {
+                let said = r.child("t").map_or("", |t| t.text.as_str());
+                let piece = match (r.name.as_str(), r.attr("type")) {
+                    ("fld", Some("CELLRANGE")) => LabelPiece::Cell,
+                    ("fld", Some("SERIESNAME")) => LabelPiece::Series,
+                    ("fld", Some("CATEGORYNAME")) => LabelPiece::Category,
+                    ("fld", Some("VALUE" | "YVALUE")) => LabelPiece::Value,
+                    ("fld", Some("XVALUE")) => LabelPiece::X,
+                    ("fld", Some("PERCENTAGE")) => LabelPiece::Percent,
+                    ("r" | "fld", _) => LabelPiece::Text(bounded(said)),
+                    ("br", _) => LabelPiece::Text("\u{2028}".into()),
+                    _ => continue,
+                };
+                if own.text.is_empty()
+                    && let Some(rp) = r.child("rPr")
+                {
+                    own.font = self.font(rp).over(&own.font);
+                }
+                own.text.push(piece);
+                if own.text.len() >= 64 {
+                    return Some(own);
+                }
+            }
+        }
+        Some(own)
+    }
+
+    /// `c:trendline`.
+    fn trendline(&self, t: &Node) -> Option<Trendline> {
+        let label = t.child("trendlineLbl");
+        let far = |name: &str| t.number(name).map_or(0.0, |v| v.clamp(0.0, 1e9));
+        Some(Trendline {
+            name: t.child("name").map(|n| clean(&n.text)).unwrap_or_default(),
+            kind: match t.val("trendlineType") {
+                Some("linear") => TrendKind::Linear,
+                Some("exp") => TrendKind::Exponential,
+                Some("log") => TrendKind::Logarithmic,
+                Some("power") => TrendKind::Power,
+                Some("poly") => {
+                    TrendKind::Polynomial(t.index("order").unwrap_or(2).clamp(2, 6) as u8)
+                }
+                Some("movingAvg") => {
+                    TrendKind::MovingAverage(t.index("period").unwrap_or(2).clamp(2, 255) as u16)
+                }
+                _ => return None,
+            },
+            forward: far("forward"),
+            backward: far("backward"),
+            intercept: t.number("intercept"),
+            line: self.line(t.child("spPr")),
+            shows_equation: t.flag("dispEq", false),
+            shows_r_squared: t.flag("dispRSqr", false),
+            format: label.and_then(own_format),
+            font: label.map(|l| self.text_props(l)).unwrap_or_default(),
+            place: label.and_then(place),
+        })
+    }
+
+    /// `c:dTable`.
+    fn data_table(&self, t: &Node) -> DataTable {
+        DataTable {
+            rows: t.flag("showHorzBorder", false),
+            columns: t.flag("showVertBorder", false),
+            outline: t.flag("showOutline", false),
+            keys: t.flag("showKeys", false),
+            line: self.line(t.child("spPr")),
+            font: self.text_props(t),
         }
     }
 
@@ -523,6 +632,11 @@ impl Env<'_> {
             labels: s
                 .child("dLbls")
                 .map_or_else(|| group.clone(), |l| self.labels(l)),
+            cells: s
+                .extension("datalabelsRange")
+                .and_then(|r| r.child("dlblRangeCache"))
+                .map(|c| texts(c, None))
+                .unwrap_or_default(),
             format,
             shape: self.shape(s),
             points: s
@@ -537,8 +651,86 @@ impl Env<'_> {
             /* Word draws a line whose series does not say so smoothed (the
             element's schema default; the reference rendering agrees). */
             smooth: s.flag("smooth", true),
+            trendlines: s
+                .children("trendline")
+                .take(MAX_TRENDLINES)
+                .filter_map(|t| self.trendline(t))
+                .collect(),
+            exploded: explosion(s).unwrap_or(0.0),
+            exploded_points: s
+                .children("dPt")
+                .take(MAX_CHART_POINTS)
+                .filter_map(|p| Some((p.index("idx")?, explosion(p)?)))
+                .collect(),
         }
     }
+}
+
+/// `c:explosion`, in percent of the radius.
+fn explosion(holder: &Node) -> Option<f32> {
+    Some(holder.number("explosion")?.clamp(0.0, 400.0) as f32)
+}
+
+/// What a `c:dLbls` / `c:dLbl` shows.
+fn label_parts(n: &Node) -> LabelParts {
+    if n.flag("delete", false) {
+        return LabelParts::default();
+    }
+    let cells = n.extension("showDataLabelsRange");
+    LabelParts {
+        cell: cells.is_some_and(|c| !matches!(c.attr("val"), Some("0" | "false"))),
+        series: n.flag("showSerName", false),
+        category: n.flag("showCatName", false),
+        value: n.flag("showVal", false),
+        percent: n.flag("showPercent", false),
+    }
+}
+
+/// `c:dLblPos`.
+fn label_position(n: &Node) -> Option<LabelPosition> {
+    Some(match n.val("dLblPos")? {
+        "ctr" => LabelPosition::Centre,
+        "inEnd" => LabelPosition::InsideEnd,
+        "inBase" => LabelPosition::InsideBase,
+        "outEnd" => LabelPosition::OutsideEnd,
+        "t" => LabelPosition::Above,
+        "b" => LabelPosition::Below,
+        "l" => LabelPosition::Left,
+        "r" => LabelPosition::Right,
+        _ => return None,
+    })
+}
+
+/// `c:layout/c:manualLayout`; `None` when it says nothing.
+fn place(holder: &Node) -> Option<ChartPlace> {
+    let m = holder.at(&["layout", "manualLayout"])?;
+    let share = |name: &str| Some(m.number(name)?.clamp(-2.0, 2.0) as f32);
+    let offset = |name: &str, mode: &str| {
+        let v = share(name)?;
+        Some(match m.val(mode) {
+            Some("edge") => ChartOffset::Edge(v),
+            _ => ChartOffset::Moved(v),
+        })
+    };
+    let (x, y) = (offset("x", "xMode"), offset("y", "yMode"));
+    /* A size, or the right / lower edge. */
+    let size = |name: &str, mode: &str, from: Option<ChartOffset>| {
+        let v = share(name)?;
+        let v = match (m.val(mode), from) {
+            (Some("edge"), Some(ChartOffset::Edge(at))) => v - at,
+            _ => v,
+        };
+        (v > 0.0).then_some(v)
+    };
+    let found = ChartPlace {
+        x,
+        y,
+        w: size("w", "wMode", x),
+        h: size("h", "hMode", y),
+        inner: m.val("layoutTarget") == Some("inner"),
+    };
+    let says = x.is_some() || y.is_some() || found.w.is_some() || found.h.is_some();
+    says.then_some(found)
 }
 
 /// `c:numFmt` when the file formats the numbers itself.
@@ -650,6 +842,27 @@ fn texts(cache: &Node, format: Option<&str>) -> Vec<String> {
         .collect()
 }
 
+/// Issue #947 — every series of a part, in the order of the file; `None` for
+/// a chart whose points are more than one number per category, or of a kind
+/// this reader does not draw.
+pub(crate) fn file_series(xml: &[u8]) -> Option<Vec<ChartSeries>> {
+    let root = tree(xml)?;
+    let area = root.at(&["chart", "plotArea"])?;
+    let (env, labels) = (Env::new(None), ChartLabels::default());
+    let mut out = Vec::new();
+    for g in area.kids.iter().filter(|k| k.child("ser").is_some()) {
+        let kind = g.name.strip_suffix("Chart")?;
+        let kind = kind.strip_suffix("3D").unwrap_or(kind);
+        if !matches!(kind, "bar" | "line" | "area" | "pie" | "doughnut") {
+            return None;
+        }
+        for s in g.children("ser") {
+            out.push(env.series(s, out.len(), &labels));
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// The chart of one part. Never fails (see the module docs).
 pub fn parse_chart_xml(xml: &[u8], theme: Option<&DocumentTheme>) -> ChartSpec {
     let env = Env::new(theme);
@@ -706,17 +919,67 @@ pub fn parse_chart_xml(xml: &[u8], theme: Option<&DocumentTheme>) -> ChartSpec {
             .filter(|e| e.flag("delete", false))
             .filter_map(|e| e.index("idx"))
             .collect(),
+        place: place(l),
     });
     let Some(area) = chart.child("plotArea") else {
         return spec;
     };
     spec.plot_area = env.shape(area);
+    spec.plot_place = place(area);
+    spec.data_table = area.child("dTable").map(|t| env.data_table(t));
     read_plots(&env, area, &mut spec);
     spec
 }
 
+/// The axis `id` names in the plot area.
+fn axis_named<'a>(area: &'a Node, id: Option<&&str>) -> Option<&'a Node> {
+    let id = id?;
+    let is_axis = |k: &&Node| matches!(k.name.as_str(), "catAx" | "dateAx" | "valAx");
+    let mut axes = area.kids.iter().filter(is_axis);
+    axes.find(|a| a.val("axId") == Some(*id))
+}
+
+/// The pair of axes the groups naming `ids` are drawn over. `points`: a
+/// scatter chart's, whose first id is its x axis. Ids that lead nowhere mean
+/// the axes in the order of the file, for the `first` pair alone.
+fn axis_pair(env: &Env, area: &Node, ids: &[&str], points: bool, first: bool) -> AxisPair {
+    let (cat, val) = if points {
+        let all: Vec<&Node> = area.children("valAx").collect();
+        let x = axis_named(area, ids.first()).or_else(|| all.first().copied().filter(|_| first));
+        let other = |a: &&Node| !x.is_some_and(|x| std::ptr::eq(x, *a));
+        let y = axis_named(area, ids.get(1)).filter(other);
+        (
+            x,
+            y.or_else(|| all.into_iter().find(other).filter(|_| first)),
+        )
+    } else {
+        let of = |names: &[&str]| {
+            let named = |a: &&Node| names.contains(&a.name.as_str());
+            let mut said = ids.iter().filter_map(|id| axis_named(area, Some(id)));
+            said.find(named)
+                .or_else(|| area.kids.iter().find(named).filter(|_| first))
+        };
+        (of(&["catAx", "dateAx"]), of(&["valAx"]))
+    };
+    let read = |a: Option<&Node>| match a {
+        Some(a) => env.axis(a),
+        None => ChartAxis {
+            deleted: !first,
+            ..ChartAxis::default()
+        },
+    };
+    let mut pair = AxisPair {
+        category: read(cat),
+        value: read(val),
+    };
+    pair.category.on_ticks = points || val.is_some_and(|a| a.val("crossBetween") == Some("midCat"));
+    pair
+}
+
 fn read_plots(env: &Env, area: &Node, spec: &mut ChartSpec) {
-    let mut axes: Option<Vec<&str>> = None;
+    /* The ids of the axes the groups are drawn over, the first group's
+    first. */
+    let mut pairs: Vec<Vec<&str>> = Vec::new();
     let mut plots: Vec<ChartPlot> = Vec::new();
     let mut kept = 0usize;
     for p in &area.kids {
@@ -765,10 +1028,14 @@ fn read_plots(env: &Env, area: &Node, spec: &mut ChartSpec) {
                 }
             }
         }
-        /* Series on a second pair of axes have a scale of their own. */
         let ids: Vec<&str> = p.children("axId").filter_map(|a| a.attr("val")).collect();
-        let same = axes.get_or_insert_with(|| ids.clone());
-        if *same != ids {
+        let same =
+            |known: &Vec<&str>| known.len() == ids.len() && ids.iter().all(|i| known.contains(i));
+        let pair = pairs.iter().position(same).unwrap_or(pairs.len());
+        if pair == pairs.len() {
+            pairs.push(ids);
+        }
+        if pair > 1 {
             spec.unread_kind = "Combination chart".into();
             return;
         }
@@ -781,6 +1048,7 @@ fn read_plots(env: &Env, area: &Node, spec: &mut ChartSpec) {
             },
             vary_colors: p.flag("varyColors", kind.is_round()),
             series,
+            second: pair == 1,
         });
     }
     let scatter = |p: &ChartPlot| matches!(p.kind, PlotKind::Scatter { .. });
@@ -795,35 +1063,40 @@ fn read_plots(env: &Env, area: &Node, spec: &mut ChartSpec) {
     };
     let mixed =
         |kind: &dyn Fn(&ChartPlot) -> bool| plots.iter().any(kind) && !plots.iter().all(kind);
-    if mixed(&scatter) || mixed(&lying) || mixed(&|p: &ChartPlot| p.kind.is_round()) {
-        /* Groups that share no pair of axes. */
+    /* Points at x values and categories on one axis; bars that lie beside
+    columns that stand; a pie among them: groups that share no plane. */
+    let astray = [false, true].into_iter().any(|second| {
+        let mut own = plots.iter().filter(|p| p.second == second);
+        let first = own.next().map(scatter);
+        own.any(|p| Some(scatter(p)) != first)
+    });
+    if astray || mixed(&lying) || mixed(&|p: &ChartPlot| p.kind.is_round()) {
         spec.unread_kind = "Combination chart".into();
         return;
     }
-    let mut value_axes = area.children("valAx");
-    if plots.iter().any(scatter) {
-        /* The first id the group names is its x axis. */
-        let x = axes.as_ref().and_then(|ids| ids.first().copied());
-        let is_x = |a: &Node| x.is_some() && a.val("axId") == x;
-        let all: Vec<&Node> = value_axes.collect();
-        let at = all.iter().position(|a| is_x(a)).unwrap_or(0);
-        for (i, a) in all.into_iter().enumerate().take(2) {
-            if i == at {
-                spec.category_axis = env.axis(a);
-            } else {
-                spec.value_axis = env.axis(a);
-            }
-        }
-        spec.category_axis.on_ticks = true;
-    } else {
-        if let Some(a) = ["catAx", "dateAx"].iter().find_map(|n| area.child(n)) {
-            spec.category_axis = env.axis(a);
-        }
-        if let Some(a) = value_axes.next() {
-            spec.value_axis = env.axis(a);
-            spec.category_axis.on_ticks = a.val("crossBetween") == Some("midCat");
+    /* A colour per point is for the only series of a chart. */
+    if plots.iter().map(|p| p.series.len()).sum::<usize>() > 1 {
+        for p in plots.iter_mut().filter(|p| !p.kind.is_round()) {
+            p.vary_colors = false;
         }
     }
+    let points = |second: bool| plots.iter().any(|p| p.second == second && scatter(p));
+    if let Some(ids) = pairs.first() {
+        let pair = axis_pair(env, area, ids, points(false), true);
+        (spec.category_axis, spec.value_axis) = (pair.category, pair.value);
+    }
+    if let Some(ids) = pairs.get(1) {
+        let mut pair = axis_pair(env, area, ids, points(true), false);
+        /* Drawn once, with the first pair. */
+        let shared = |id: &&str| {
+            pairs[0].contains(id)
+                && axis_named(area, Some(id)).is_some_and(|a| a.name != "valAx" || points(true))
+        };
+        pair.category.deleted |= ids.iter().any(shared);
+        spec.second_axes = Some(Box::new(pair));
+    }
+    /* What lies over what, whatever the order in the file. */
+    engine::sort::by_key(&mut plots, |p| (p.second, p.kind.layer()));
     spec.plots = plots;
 }
 
@@ -1088,3 +1361,10 @@ fn modified(rgb: [u8; 3], c: &Node) -> [u8; 4] {
 #[cfg(test)]
 #[path = "chart_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "chart_axes_tests.rs"]
+mod axes_tests;
+#[cfg(test)]
+#[path = "chart_looks_tests.rs"]
+mod looks_tests;

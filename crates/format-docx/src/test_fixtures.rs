@@ -1699,6 +1699,10 @@ pub use page_marks::*;
 #[path = "test_fixtures_chart.rs"]
 mod chart;
 pub use chart::*;
+/* Issue #948 — the charts of reports. */
+#[path = "test_fixtures_chart_report.rs"]
+mod chart_report;
+pub use chart_report::*;
 
 /* Issues #928 / #722 — packages with footnotes and endnotes. */
 #[path = "test_fixtures_notes.rs"]

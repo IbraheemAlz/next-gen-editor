@@ -35,7 +35,7 @@ pub(crate) fn layout_fields(
     para: &engine::Paragraph,
     sctx: StyleContext,
 ) -> Vec<layout::LayoutField> {
-    para.live_fields()
+    para.self_updating_fields()
         .map(|(_, f)| layout::LayoutField {
             byte_range: f.start..f.end,
             instruction: f.instruction.clone(),
@@ -62,7 +62,7 @@ fn field_language(
 /// cached box carries the overlays.
 pub(crate) fn fields_key(para: &engine::Paragraph, sctx: StyleContext) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    for (_, f) in para.live_fields() {
+    for (_, f) in para.self_updating_fields() {
         (f.start, f.end).hash(&mut h);
         f.instruction.hash(&mut h);
         field_language(para, f, sctx).hash(&mut h);
@@ -75,7 +75,7 @@ pub(crate) fn fields_key(para: &engine::Paragraph, sctx: StyleContext) -> u64 {
 /// below: a pairing that is off by a block must not move a value into
 /// another paragraph).
 pub(crate) fn fields_match(pb: &ParagraphBox, para: &engine::Paragraph) -> bool {
-    let mut live = para.live_fields();
+    let mut live = para.self_updating_fields();
     pb.fields.iter().all(|lf| {
         live.next().is_some_and(|(_, f)| {
             f.start == lf.byte_range.start
@@ -97,7 +97,8 @@ fn needs_page_total_in<'a>(
     boxes: u32,
 ) -> bool {
     let total = |p: &engine::Paragraph| {
-        p.live_fields().any(|(_, f)| f.keyword() == "NUMPAGES")
+        p.self_updating_fields()
+            .any(|(_, f)| f.keyword() == "NUMPAGES")
             || boxes > 0
                 && (p.inline_objects.iter().flat_map(|io| io.stories()))
                     .any(|story| needs_page_total_in(&story.body, boxes - 1))
@@ -483,7 +484,7 @@ pub(crate) fn reshape_placed_paragraph(
 
 /// The splices that put `values` into `source`.
 fn splices_of<'a>(source: &engine::Paragraph, values: &'a FieldValues) -> Vec<Splice<'a>> {
-    let live: Vec<&engine::Field> = source.live_fields().map(|(_, f)| f).collect();
+    let live: Vec<&engine::Field> = source.self_updating_fields().map(|(_, f)| f).collect();
     let splice = |(&i, value): (&usize, &'a String)| {
         let field = live.get(i)?;
         let stored = source.text.get(field.start as usize..field.end as usize)?;
@@ -506,7 +507,7 @@ pub(crate) fn laid_with(
     if count(&live) != count(source) {
         return (source.clone(), FieldValues::new());
     }
-    let used = source.live_fields().map(|(_, f)| f).enumerate();
+    let used = source.self_updating_fields().map(|(_, f)| f).enumerate();
     let used = used.filter_map(|(i, field)| {
         let value = values.get(&i)?;
         /* The last one stands first. */
@@ -526,7 +527,7 @@ pub(crate) fn address_stored(
     let splices = splices_of(source, values);
     let live = spliced(source, &splices);
     to_source_offsets(&mut pb.lines, source, &live.text, &splices);
-    for (overlay, (_, field)) in pb.fields.iter_mut().zip(source.live_fields()) {
+    for (overlay, (_, field)) in pb.fields.iter_mut().zip(source.self_updating_fields()) {
         overlay.byte_range = field.start..field.end;
     }
 }

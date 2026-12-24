@@ -1,13 +1,13 @@
 ---
 description: Page and column breaks, page setup of several sections, sections that share a page, balanced columns, the footnote area.
 paths:
-  - "crates/engine/src/{page_breaks,page_part,section_scope,page_setup,note_marks,note_orphans}*.rs"
+  - "crates/engine/src/{page_breaks,page_part,section_scope,page_setup,note_marks,note_options,note_orphans}*.rs"
   - "crates/engine-wasm/src/{break_commands,page_setup_commands,block_paths,note_}*.rs"
   - "crates/layout/src/{column_balance,column_refill_tests,note_separator,note_columns_tests,band_note_tests,shared_page}*.rs"
   - "crates/layout/src/paginate/**"
   - "crates/format-docx/src/schema/{breaks,ct_sectpr}.rs"
   - "crates/format-docx/src/{gone_parts,writer_note_tests}.rs"
-  - "packages/ui/src/{LayoutControls,OrientationMenu,SizeMenu,pageSizes}*"
+  - "packages/ui/src/{LayoutControls,NoteOptions,OrientationMenu,SizeMenu,noteOptions,pageSizes}*"
 ---
 
 # Breaks, sections, notes
@@ -71,12 +71,21 @@ paths:
   sections share a page a band opens wherever text stands above the next note: one `NoteBand`, the later separators in
   `NoteBand::reopened`; painters read `separator_rules`. Footnotes "below the text" stand below the endnotes of the
   page (that order is not measured).
-- **Notes stand in the columns of the section they are referred to from (#722, `paginate/note_columns.rs`).**
+- **Notes stand in the columns of the section they are referred to from (#722, `paginate/note_columns.rs`),** or in as
+  many as it gives its footnotes itself (#929, `<w15:footnoteColumns>`): `Section::footnote_columns`, always 36 pt
+  apart. Endnotes stand in the columns of the text, evened out like it. One separator, over all the columns. Measured
+  for files of Word 2013 and later; older ones put a note under the column of its reference (#1074, open).
   The notes of a page with the same columns are ONE text, set by the balance's trial flow. `set_notes`
   depends on its arguments alone, so what the fitter reserved is what the finished page shows: never position
   a note anywhere else. Nothing stands below a note that goes on. One `FootnoteEntry` per note and column;
   whoever needs a note's place reads `origin.x` and `width`, never the page's text area. Notes of a section in
   one column take the older loops, bit for bit.
+- **How wide a note is says `Section::note_width`:** the layout asks it, and whoever puts a picture or a table into a
+  note (`story_page`, #1176).
+- **A note that goes on has the page to itself (#1079, measured):** `turn_page` closes a page whose first notes go on
+  again without a line of text, even where one is free; the text begins again on the page where the note ends. What finds
+  no room below that end goes on to the next page (`page_is_fresh`), it is never clipped there. The last two lines of a
+  note's paragraph stay together, as in text (`note_lines_above_cut`).
 - **Notes of table rows (#131, #160; not measured in Word).** A note stands on the page that shows the line of its
   reference. How deep a row is cut is SEARCHED (`table_split::CutNotes`, over `cut_depths`): the deepest cut whose
   notes still fit; a row that must not be cut moves on whole. Only a page of the row's own may cut a note. The notes of
@@ -87,7 +96,8 @@ paths:
   there, without the height of the text beside it. A mark whose run says nothing stands on the line. Never give marks a
   size of their own again.
 - **The number in front of a note is no text for a delete key (#1191, Word):** `Paragraph::step_beside_own_number`; only
-  a selection over it takes it, there too as in Word.
+  a selection over it takes it. Ctrl+A in a note is no such selection (`Engine::whole_story`, `note_text_start`): in
+  Word it is, and a note written anew there has lost its number. What is typed over the number looks like the text.
 - **A note goes with its last reference (#1117), and that is decided by the SAVE.** The story stays in the model, so
   that Undo is whole; `writer::written_notes` writes the notes something refers to
   (`DocumentTree::all_note_reference_anchors`: struck and hidden text and a header no page shows count), and what only
@@ -110,6 +120,12 @@ paths:
   (`engine-wasm/src/note_numbers.rs`): the layout is made with those of the last pages and checked, so typing costs one
   (#236). Notes on pages not laid out yet have the number the text says; laying these out is no edit, so the worker asks
   `note_numbers_moved` after a repaint and the screen reader's mirror follows (#237).
+- **How notes are numbered (#1339): `engine/src/note_options.rs`, one command, `SetNoteNumbering`.** A section's own
+  `NoteProps` stand before the document's, and what neither says is Word's; a choice writes only what differs from what
+  shows. The whole document says it in every section AND in `settings.xml`; in review mode in the sections alone, since
+  only they have a record to reject. Arabic digits are the pattern of a `custom` format (`num_pattern`) with 1, 2, 3 as
+  the fallback of a program that knows no patterns: format and pattern are ONE field. The dialog sends a first number
+  only for a count that goes on ([MS-DOC] 2.6.4), and offers endnotes no count by the page.
 - **Room for a footer's notes is kept from the top of its page** (`paginate/band_notes.rs`), they are placed when it is
   turned; one that finds a note going on in front of it waits for the next page.
 - **A page break in a band, a note or a text box ends its line (#930, measured in Word),** nothing more; in a table
