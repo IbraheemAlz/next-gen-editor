@@ -10,6 +10,9 @@
 //!   hangs past the margin (#702, [`segment_fits`]);
 //! * a U+00AD is a line end only when the hyphen it then draws fits too
 //!   (#335), and an overflowing word may hyphenate (#326);
+//! * a justified line squeezes its spaces to take one more word (#1241,
+//!   [`takes_by_squeezing`]), the paragraph's last line too: it ends where the
+//!   word does, at the column's edge;
 //! * a word longer than a whole line is cut inside, on a cluster boundary
 //!   (#703, [`char_break_fit_width`]);
 //! * a tab takes its REAL advance while the line is filled (#808), from the
@@ -32,6 +35,7 @@
 //! none is a paragraph's first, when it only has room for the item's number.
 
 use crate::boxes::{LineBox, LineHyphen};
+use crate::break_rules::takes_by_squeezing;
 use crate::hyphen::{
     append_break_hyphen, auto_hyphen_point, break_hyphen_advance, ends_at_soft_hyphen,
 };
@@ -64,6 +68,8 @@ pub(crate) struct ComposedLine {
     /// The last tab on the line: justification only stretches the text
     /// behind it.
     pub last_tab: Option<PlacedTab>,
+    /// The text is wider than the line: justification squeezes its spaces.
+    pub squeezed: bool,
     /// Issue #882 — the room the line leaves in front of its text, along the
     /// reading direction: the tab of its own it leads in with, and the number
     /// in front of that.
@@ -79,6 +85,7 @@ pub(crate) struct LineFit {
     tabs: Vec<PlacedTab>,
     width: f32,
     to_margin: bool,
+    squeezed: bool,
 }
 
 impl LineFit {
@@ -92,6 +99,7 @@ impl LineFit {
             tabs: Vec::new(),
             width: frame.width,
             to_margin: false,
+            squeezed: false,
         }
     }
 }
@@ -134,6 +142,7 @@ impl Filling {
             width: self.frame.width,
             to_margin: false,
             tabs: self.tabs,
+            squeezed: false,
         }
     }
 
@@ -146,6 +155,7 @@ impl Filling {
             width,
             to_margin: width > self.frame.width,
             tabs: self.tabs,
+            squeezed: false,
         }
     }
 }
@@ -259,6 +269,11 @@ impl<'c, 'a> LineFiller<'c, 'a> {
                 if f.placed < to {
                     let advance = self.probe.advance(start, f.placed..to);
                     if !segment_fits(&self.probe, start, width, f.advance, f.placed, to, advance) {
+                        if tab.is_none() && self.squeezes(&f, to, width) {
+                            let mut fit = f.end(to, LineHyphen::None);
+                            fit.squeezed = true;
+                            return Some(fit);
+                        }
                         return self.wrap(f, to, width, whole, previous);
                     }
                     f.advance += advance;
@@ -293,6 +308,30 @@ impl<'c, 'a> LineFiller<'c, 'a> {
             }
         }
         Some(f.end(hi, LineHyphen::None))
+    }
+
+    /// Issue #1241 — the text `[f.placed..to)` overflows `f`: does the line
+    /// squeeze its spaces and take it? Only those behind its last tab, which
+    /// justification moves; text a center, right or decimal tab placed stays.
+    fn squeezes(&self, f: &Filling, to: usize, width: f32) -> bool {
+        let text = self.cfg.text;
+        let tab = f.tabs.last();
+        if self.cfg.alignment != Alignment::Justify
+            || !self.cfg.breaks.squeeze_spaces
+            || tab.is_some_and(|tab| tab.is_aligned())
+            || ends_at_soft_hyphen(text, to)
+        {
+            return false;
+        }
+        let from = tab.map_or(f.start, |tab| tab.end);
+        let ink = ink_end(text, f.placed, to);
+        let over = f.advance + self.probe.advance(f.start, f.placed..ink) - width;
+        let with = self.probe.spaces(f.start, from..ink);
+        let ended = ink_end(text, from, f.placed);
+        let without = self.probe.spaces(f.start, from..ended);
+        /* The spaces the line ends with without the word hang. */
+        let short = width - (f.advance - self.probe.spaces(f.start, ended..f.placed));
+        takes_by_squeezing(over, with, short, without)
     }
 
     /// `f` is full: the text `[f.placed..to)` overflows it. Where does the
@@ -441,6 +480,7 @@ impl<'c, 'a> LineFiller<'c, 'a> {
             width: fit.width,
             to_margin: fit.to_margin,
             last_tab,
+            squeezed: fit.squeezed,
             lead,
         }
     }
@@ -455,6 +495,7 @@ impl<'c, 'a> LineFiller<'c, 'a> {
             width: frame.width,
             to_margin: false,
             last_tab: None,
+            squeezed: false,
             lead: blank_lead(&self.rules, frame),
         }
     }

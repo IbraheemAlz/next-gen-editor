@@ -1801,6 +1801,13 @@ impl DocumentSettings {
         self.compatibility_mode() < 15
     }
 
+    /// Issue #1241 — a justified line squeezes its spaces to take one more
+    /// word, as Word does since its 2013 mode (measured in the modes 15 and
+    /// 14).
+    pub fn squeezes_justified_lines(&self) -> bool {
+        self.compatibility_mode() >= 15
+    }
+
     /// Issue #610 — the document's gutters widen the TOP margin. A mirrored
     /// document is bound on its inside edge, so `<w:gutterAtTop/>` says
     /// nothing there (Word greys "Gutter position" out under "Mirror

@@ -496,6 +496,10 @@ fn layout_paragraph_in(
         for (i, line) in composed.iter_mut().enumerate() {
             /* Issue #460 — a fragment's last line is the paragraph's last
             only when the fragment ends the paragraph. */
+            if line.squeezed {
+                squeeze_line(&mut line.line, line.width - line.lead, &cfg, line.last_tab);
+                continue;
+            }
             if i == last && ends_paragraph {
                 continue;
             }
@@ -537,6 +541,7 @@ fn layout_paragraph_in(
             width: avail,
             to_margin,
             last_tab: _,
+            squeezed: _,
             lead,
         } = composed;
         if i == 0 {
@@ -1004,10 +1009,13 @@ fn compose_band(
             width,
             to_margin,
             last_tab,
+            squeezed,
             lead,
         } = composed;
         let paragraph_last = ended_paragraph && k == last_in_band;
-        if cfg.alignment == Alignment::Justify && !paragraph_last {
+        if squeezed {
+            squeeze_line(&mut line, width - lead, cfg, last_tab);
+        } else if cfg.alignment == Alignment::Justify && !paragraph_last {
             justify_ended_line(&mut line, broke, width - lead, cfg, last_tab);
         }
         room = room.beside(LineRoom::of(cfg, &line, number.filter(|_| k == 0)));
@@ -2804,6 +2812,40 @@ fn justify_ended_line(
     }
 }
 
+/// Issue #1241 — `line` took one word more than fits `width`: the spaces
+/// justification moves become narrower until the line's ink ends there.
+fn squeeze_line(
+    line: &mut LineBox,
+    width: f32,
+    cfg: &ParagraphConfig<'_>,
+    last_tab: Option<PlacedTab>,
+) {
+    let (slots, hang) = justify_slots(line, cfg.text, last_tab);
+    let over = (line.width - hang) - width;
+    if over > 0.0 {
+        distribute_to_spaces(line, &slots, -over);
+        line.width = line_advance(&line.runs);
+    }
+}
+
+/// The glyphs of `line` justification may move: those behind its last tab and
+/// in front of the white space it ends with, which hangs past the margin
+/// (issue #702) and whose advance comes second.
+fn justify_slots(
+    line: &LineBox,
+    source_text: &str,
+    last_tab: Option<PlacedTab>,
+) -> (Vec<JustifySlot>, f32) {
+    let (ink_end, hang) = trailing_white_space(line, source_text);
+    let from = last_tab.map_or(0, |tab| tab.end);
+    let mut slots = line_glyph_slots(line, source_text);
+    slots.retain(|s| {
+        let run = &line.runs[s.run];
+        (from..ink_end).contains(&((run.source_range.start + run.glyphs[s.glyph].cluster) as usize))
+    });
+    (slots, hang)
+}
+
 /// Pick a justify strategy for the line — Kashida for Arabic, spaces for Latin,
 /// a weighted split for mixed — and stretch the line to `target_width`. Without
 /// `kashida` (the faces its strokes are drawn from) only spaces stretch.
@@ -2819,15 +2861,8 @@ fn justify_line(
     kashida: Option<&FontStack>,
     last_tab: Option<PlacedTab>,
 ) {
-    /* Issue #702 — the white space the line ends with hangs past the
-    margin: it is neither part of the width to fill nor a stretch target. */
-    let (ink_end, hang) = trailing_white_space(line, source_text);
+    let (slots, hang) = justify_slots(line, source_text, last_tab);
     let from = last_tab.map_or(0, |tab| tab.end);
-    let mut slots = line_glyph_slots(line, source_text);
-    slots.retain(|s| {
-        let run = &line.runs[s.run];
-        (from..ink_end).contains(&((run.source_range.start + run.glyphs[s.glyph].cluster) as usize))
-    });
     if let Some(tab) = last_tab
         && tab.is_aligned()
         && slots.iter().any(|s| is_justify_space(s.ch))

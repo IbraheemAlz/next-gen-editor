@@ -11,14 +11,30 @@ pub struct BreakRules {
     /// `<w:cr/>`) ends is stretched to the full width, like a line that
     /// wrapped. Off under `<w:compat><w:doNotExpandShiftReturn/>`.
     pub expand_soft_break: bool,
+    /// Issue #1241 — a justified line may squeeze its spaces to take one
+    /// more word ([`takes_by_squeezing`]), as Word does since its
+    /// compatibility mode 15.
+    pub squeeze_spaces: bool,
 }
 
 impl Default for BreakRules {
     fn default() -> Self {
         BreakRules {
             expand_soft_break: true,
+            squeeze_spaces: true,
         }
     }
+}
+
+/// Issue #1241 — does a justified line take one more word that runs `over`
+/// its end? Its spaces, `with` wide together when the word is on the line,
+/// then give up `over`; without the word the line's spaces, `without` wide
+/// together, are stretched by `short`. Word squeezes a space by a quarter of
+/// its width at most, and by less than half of what it would be stretched by
+/// (measured on 2,800 line ends of Word's own PDF: `tools/layout-compare`,
+/// `make_probes.py`, `justify` and `justify-more`).
+pub(crate) fn takes_by_squeezing(over: f32, with: f32, short: f32, without: f32) -> bool {
+    over <= 0.25 * with && (without <= 0.0 || 2.0 * over * without < short * with)
 }
 
 impl BreakRules {

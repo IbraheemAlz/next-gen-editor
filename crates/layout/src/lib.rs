@@ -54,6 +54,8 @@ mod probe_tests;
 pub mod shape;
 pub mod shape_geometry;
 #[cfg(test)]
+mod squeeze_tests;
+#[cfg(test)]
 mod tab_tests;
 pub mod table_bidi;
 pub mod table_border;

@@ -4393,11 +4393,14 @@ impl<'a> StyleContext<'a> {
 
     /// Issue #603 — how this document's break characters shape the lines
     /// around them (`<w:compat>` switches; a layout outside a document
-    /// takes Word's defaults).
+    /// takes Word's defaults), and whether its justified lines squeeze
+    /// (issue #1241).
     fn break_rules(&self) -> layout::BreakRules {
         let as_typed = self.settings.is_some_and(|s| s.do_not_expand_shift_return);
+        let squeezes = self.settings.is_none_or(|s| s.squeezes_justified_lines());
         layout::BreakRules {
             expand_soft_break: !self.measuring && !as_typed,
+            squeeze_spaces: !self.measuring && squeezes,
         }
     }
 
