@@ -447,6 +447,9 @@ pub struct Paginator<'r> {
     /// Issue #823 — the cursor just moved to a new column or page and
     /// nothing is placed there yet.
     opens_column: bool,
+    /// Issue #1275 — text set into columns that stand below other text of
+    /// their page ([`Self::opens_lower`]).
+    stands_lower: bool,
     /// Accumulating page state.
     cur_blocks: Vec<LayoutBlock>,
     /// L2.3 (#8) — index in [`Self::cur_blocks`] where the current
@@ -627,6 +630,7 @@ impl<'r> Paginator<'r> {
             reflow: None,
             cur_column_index: 0,
             opens_column: false,
+            stands_lower: false,
             cur_blocks: Vec::new(),
             cur_section_start_idx: 0,
             cur_section_top: None,
@@ -1227,6 +1231,32 @@ impl<'r> Paginator<'r> {
     fn opens_lower(&self) -> bool {
         self.cur_section_top
             .is_some_and(|top| top > self.opening_cur_y())
+    }
+
+    /// The space above a paragraph with `before` that opens the column the
+    /// cursor has moved to, `above` the space below the one in front of it.
+    /// Issue #1275 (measured) — a column of its page below other text keeps
+    /// what stands between the two, on top of a page nothing is left.
+    fn opening_space(&self, above: f32, block: &LayoutBlock) -> f32 {
+        let lower = self.opens_lower() || self.stands_lower;
+        match block {
+            LayoutBlock::Paragraph(p)
+                if lower && self.cur_column_index > 0 && !p.flow.auto_before =>
+            {
+                self.gap_rule.added_before(above, p.flow.space_before)
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// Issue #1275 — a paragraph with `before` begins with a column break: what
+    /// stands above its text there. Asked in front of the break.
+    pub fn space_behind_column_break(&self, before: f32) -> f32 {
+        let another = usize::from(self.cur_column_index) + 1 < self.columns.count();
+        match another && (self.opens_lower() || self.stands_lower) {
+            true => self.gap_rule.added_before(self.cur_below, before),
+            false => 0.0,
+        }
     }
 
     /// Put the cursor at the top of the column / page being opened: no
@@ -2241,6 +2271,7 @@ impl<'r> Paginator<'r> {
         let in_front = self.cur_section_start_idx.saturating_sub(chain.start);
         let columns_in_front = (in_front > 0).then(|| self.columns_of(chain.start));
         let chain = self.detach_keep_chain(chain);
+        let above = self.cur_blocks.last().map_or(0.0, |b| b.flow_spacing().1);
         let moves_alone = chain.is_empty();
         let mut chain = chain.into_iter().peekable();
         let mut opens = true;
@@ -2248,7 +2279,7 @@ impl<'r> Paginator<'r> {
             self.columns = columns;
             self.turn_page(true);
             for b in chain.by_ref().take(in_front) {
-                self.push_moved(b, std::mem::take(&mut opens));
+                self.push_moved(b, std::mem::take(&mut opens).then_some(above));
             }
             self.start_section_here();
             self.open_column_region();
@@ -2262,12 +2293,12 @@ impl<'r> Paginator<'r> {
             opens = self.moved_on.is_empty();
         }
         let before = if moves_alone && opens {
-            0.0
+            self.opening_space(above, &block)
         } else {
             block_space_before(&block)
         };
         for b in chain {
-            self.push_moved(b, std::mem::take(&mut opens));
+            self.push_moved(b, std::mem::take(&mut opens).then_some(above));
         }
         Some(Repush {
             block,
@@ -2276,16 +2307,12 @@ impl<'r> Paginator<'r> {
         })
     }
 
-    /// Place a block of a moved keep-with-next chain; the one that `opens`
-    /// the column goes without its space-before.
-    fn push_moved(&mut self, block: LayoutBlock, opens: bool) {
-        let (before, after) = match &block {
-            LayoutBlock::Paragraph(p) => (
-                if opens { 0.0 } else { p.flow.space_before },
-                p.flow.space_after,
-            ),
-            LayoutBlock::Table(_) => (0.0, 0.0),
-        };
+    /// Place a block of a moved keep-with-next chain; the one that opens the
+    /// column, `opens` the space below what stood in front of it, has no more
+    /// above it than [`Self::opening_space`].
+    fn push_moved(&mut self, block: LayoutBlock, opens: Option<f32>) {
+        let (before, after) = block.flow_spacing();
+        let before = opens.map_or(before, |above| self.opening_space(above, &block));
         self.push_block_inner(block, before, after, false);
     }
 

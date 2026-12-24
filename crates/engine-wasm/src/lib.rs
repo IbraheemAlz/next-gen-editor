@@ -90,6 +90,8 @@ mod changed_stories;
 mod chart;
 mod chart_commands;
 mod column_breaks;
+#[cfg(test)]
+mod column_opening_tests;
 mod whole_results;
 use chart::{chart_description, chart_key, chart_picture, restore_charts};
 mod comment_edit;

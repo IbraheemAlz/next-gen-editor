@@ -51,6 +51,7 @@ impl<'r> Paginator<'r> {
             reflow: _,
             cur_column_index,
             opens_column,
+            stands_lower,
             cur_blocks,
             cur_section_start_idx,
             cur_section_top,
@@ -124,6 +125,7 @@ impl<'r> Paginator<'r> {
                 reflow: None,
                 cur_column_index: *cur_column_index,
                 opens_column: *opens_column,
+                stands_lower: *stands_lower,
                 cur_blocks: cur_blocks.clone(),
                 cur_section_start_idx: *cur_section_start_idx,
                 cur_section_top: *cur_section_top,
@@ -322,6 +324,7 @@ impl FlowPoint {
             reflow: _,
             cur_column_index,
             opens_column,
+            stands_lower,
             cur_blocks,
             cur_section_start_idx,
             cur_section_top,
@@ -378,6 +381,7 @@ impl FlowPoint {
             && *cur_section_start_idx == b.cur_section_start_idx
             && *cur_section_top == b.cur_section_top
             && *opens_column == b.opens_column
+            && *stands_lower == b.stands_lower
             && *cur_follows_break == b.cur_follows_break
             && *column_broken == b.column_broken
             && *cut_goes_on == b.cut_goes_on
