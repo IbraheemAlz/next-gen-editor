@@ -44,7 +44,8 @@ paths:
   way are kept by the `Arc` of the stored one, or every key would lay the
   document out in full.
 - **What a field stores after an update is the page it stands on**
-  (`field_layout::stands_in`), not the first page of its paragraph.
+  (`field_layout::stands_in`), not the first page of its paragraph. The caret
+  stays behind the text it stood behind (`pos_after_update`).
 - Behaviour: UX_BEHAVIOR_SPEC §X.4a. Specs: `page_numbers_tests.rs`,
   `page_number_commands_tests.rs`, `field_cell_tests.rs`,
   `live_field_tests.rs`, `box_field_tests.rs`, roundtrip step 317,
