@@ -754,11 +754,11 @@ impl PlacedControl {
 }
 
 /// An unparsed control on the walk.
-struct Found<'a> {
-    site: ControlSite,
-    start: LogicalPos,
-    end: LogicalPos,
-    xml: &'a [u8],
+pub(crate) struct Found<'a> {
+    pub(crate) site: ControlSite,
+    pub(crate) start: LogicalPos,
+    pub(crate) end: LogicalPos,
+    pub(crate) xml: &'a [u8],
     placeholder: Option<&'a str>,
 }
 
@@ -774,11 +774,11 @@ impl Found<'_> {
     }
 }
 
-fn first_pos(block: &Block, steps: &mut Vec<PathStep>) -> LogicalPos {
+pub(crate) fn first_pos(block: &Block, steps: &mut Vec<PathStep>) -> LogicalPos {
     edge_pos(block, steps, false)
 }
 
-fn last_pos(block: &Block, steps: &mut Vec<PathStep>) -> LogicalPos {
+pub(crate) fn last_pos(block: &Block, steps: &mut Vec<PathStep>) -> LogicalPos {
     edge_pos(block, steps, true)
 }
 
@@ -981,7 +981,7 @@ pub(crate) fn search_walls(p: &Paragraph) -> Vec<(u32, u32)> {
     out
 }
 
-fn walk<'a>(
+pub(crate) fn walk<'a>(
     blocks: impl Iterator<Item = &'a Block>,
     steps: &mut Vec<PathStep>,
     out: &mut Vec<Found<'a>>,
@@ -1102,7 +1102,7 @@ fn walk_table<'a>(t: &'a Table, steps: &mut Vec<PathStep>, out: &mut Vec<Found<'
 }
 
 /// `a <= b` in document order.
-fn at_or_before(a: &LogicalPos, b: &LogicalPos) -> bool {
+pub(crate) fn at_or_before(a: &LogicalPos, b: &LogicalPos) -> bool {
     match a.path.cmp_doc_order(&b.path) {
         std::cmp::Ordering::Less => true,
         std::cmp::Ordering::Equal => a.offset <= b.offset,

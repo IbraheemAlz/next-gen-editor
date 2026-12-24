@@ -71,7 +71,9 @@ mod block_remap;
 pub mod chart;
 pub mod content_control;
 pub mod control_date;
+mod control_locks;
 pub use block_remap::CellMove;
+pub use control_locks::{TableTouch, Touch};
 /// Issue #801 — character styles (`<w:rStyle>`): the table, the built-in
 /// ones, the toggle rule, linked halves.
 pub mod char_styles;
