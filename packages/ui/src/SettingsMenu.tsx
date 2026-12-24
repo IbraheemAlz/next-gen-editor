@@ -1,9 +1,10 @@
 /**
  * SettingsMenu — the gear at the end of the status bar.
  *
- * Every user finds the list of the keys (issue #1187, also on F1), the language
- * of the interface (issue #454), their name on comments and changes (issue
- * #1169) and the telemetry opt-in here (issue #86). What only somebody working
+ * Every user finds the list of the keys (issue #1187, also on F1), screen reader
+ * support (issue #1322), the language of the interface (issue #454), their name
+ * on comments and changes (issue #1169) and the telemetry opt-in here (issue
+ * #86). What only somebody working
  * on the editor needs is behind the host's `debugSurfaces` (issue #863): which
  * renderer is active and - issue #428 - the switch to the other one IN PLACE
  * when the engine offers `setRenderer` (`cmd.canSetRenderer`): the #270
@@ -35,6 +36,7 @@ import {
     useEngine,
     useTelemetryConfig,
 } from '@nge/core';
+import { CARET_READING_KEY, caretReading, switchCaretReading } from './caretReading';
 import { createMenu } from './createMenu';
 import { Icon, Tick } from './icons';
 import { KEY_LIST_KEY } from './keyList';
@@ -106,6 +108,26 @@ export const SettingsMenu: Component = () => {
                         <Tick on={false} />
                         {t('Keyboard shortcuts')}…
                         <kbd class="nge-menu__aside">{chordLabel(KEY_LIST_KEY)}</kbd>
+                    </button>
+                    <button
+                        class="nge-menu__item"
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={caretReading()}
+                        aria-labelledby={`${hint}-reading`}
+                        aria-describedby={`${hint}-reads`}
+                        onClick={switchCaretReading}
+                    >
+                        <Tick on={caretReading()} />
+                        <span>
+                            <span id={`${hint}-reading`}>{t('Screen reader support')}</span>
+                            <span class="nge-menu__hint" id={`${hint}-reads`}>
+                                {t(
+                                    'Says the letter, word or line the caret comes to, what was selected, and where a table, a list or a link begins.',
+                                )}
+                            </span>
+                        </span>
+                        <kbd class="nge-menu__aside">{chordLabel(CARET_READING_KEY)}</kbd>
                     </button>
                     <div class="nge-menu__separator" role="separator" />
                     <div role="group" aria-labelledby={`${hint}-language`}>

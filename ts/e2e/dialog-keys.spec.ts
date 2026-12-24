@@ -1,5 +1,13 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { boot, burst, documentText, openTab, ribbonTool, settle } from './helpers/editor';
+import {
+    boot,
+    burst,
+    documentText,
+    ENGINE_START,
+    openTab,
+    ribbonTool,
+    settle,
+} from './helpers/editor';
 import {
     documentState,
     expectBackInText,
@@ -57,6 +65,32 @@ test('a caption is still inserted when the editor restarts under its dialog', as
     await text.press('Enter');
     await expectBackInText(page);
     expect(await documentText(page)).toMatch(/^a line\nFigure 1.? ?after it$/);
+});
+
+test('a restart in the middle of "Create a style" is said, and the next Enter creates it', async ({
+    page,
+}) => {
+    test.setTimeout(240_000);
+    await openText(page, 'a line');
+    await openTab(page, 'Home');
+    await page.locator('.nge-styles__trigger').click();
+    await page.getByRole('menuitem', { name: 'Create a style…' }).click();
+    const name = modal(page).getByRole('textbox', { name: 'Name' });
+    await expect(name).not.toHaveValue('');
+    await name.fill('My quote');
+    await page.evaluate(() => (window as any).__engineClient.armTrap(1, { inside: true }));
+    await name.press('Enter');
+    await expect(modal(page).getByRole('alert')).toHaveText(
+        'Nothing was changed because the editor restarted. Try again.',
+        { timeout: ENGINE_START },
+    );
+    await expect(name).toHaveValue('My quote');
+    await page.waitForFunction(() => (window as any).__recovered === true, undefined, {
+        timeout: ENGINE_START,
+    });
+    await name.press('Enter');
+    await expectBackInText(page);
+    await expect(page.locator('.nge-styles__trigger')).toContainText('My quote');
 });
 
 test('a cross-reference goes to what the document has now, however fast Enter comes', async ({

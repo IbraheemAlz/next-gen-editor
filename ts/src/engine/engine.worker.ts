@@ -2268,9 +2268,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
         const pageSeq = engine.page_text_seq();
         if (pageSeq !== broadcastPageSeq) {
             broadcastPageSeq = pageSeq;
-            const delta = await dispatch({ type: 'REQUEST_ACCESSIBILITY_DELTA' } as Command);
-            self.postMessage({ evt: delta });
-            if (delta.type === 'ACCESSIBILITY_TREE_DELTA') noteFirstWords(delta.patches);
+            await broadcastMirror();
             /* Bug-fix sprint after Phase 8b — every mutating command rendered
                the document but never emitted `Painted`, so the TS shell's
                `documentHeight` signal stuck at 0 and a multi-page document
@@ -2308,11 +2306,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
                 /* Issue #237 — the text is what it was, but footnotes that
                    count anew on each page have their numbers from the pages,
                    and more of them may be laid out now. */
-                if (engine.note_numbers_moved()) {
-                    self.postMessage({
-                        evt: await dispatch({ type: 'REQUEST_ACCESSIBILITY_DELTA' }),
-                    });
-                }
+                if (engine.note_numbers_moved()) await broadcastMirror();
             }
         }
         /* Issue #557 — a command that replaced the document without
@@ -2340,6 +2334,19 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
     } catch (e: unknown) {
         replyError(msg.id, e);
     }
+}
+
+/**
+ * What reads differently since the last time, for the screen reader's copy of
+ * the document. Issue #204 - a change that reads the same (a shading, the size
+ * of a picture) sends nothing. The first words are looked at all the same: when
+ * a password goes, they are to be noted again (`notePassword`).
+ */
+async function broadcastMirror(): Promise<void> {
+    const delta = await dispatch({ type: 'REQUEST_ACCESSIBILITY_DELTA' });
+    const patches = delta.type === 'ACCESSIBILITY_TREE_DELTA' ? delta.patches : undefined;
+    if (patches?.length !== 0) self.postMessage({ evt: delta });
+    if (patches) noteFirstWords(patches);
 }
 
 /**

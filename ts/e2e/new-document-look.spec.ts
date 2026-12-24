@@ -74,8 +74,10 @@ test('a font can be taken back to the one the document came with', async ({ page
     await family(page).selectOption('arial');
     await settle(page);
     await expect(family(page).locator('option:checked')).toHaveText('Arial');
+    /* The text follows the document again: it names no font of its own. */
     const { document } = await styles(page);
-    expect(document).toContain('w:ascii="Arial"');
+    expect(document).toContain('text</w:t>');
+    expect(document).not.toContain('<w:rFonts');
 });
 
 test('a list uses Word’s list style and gives it back', async ({ page }) => {

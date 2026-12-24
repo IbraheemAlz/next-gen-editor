@@ -13,7 +13,7 @@ import {
     type PageSetupScope,
 } from '@nge/core';
 import { Dialog } from './Dialog';
-import { refusalText } from './ErrorToast';
+import { createAnswer } from './dialogAnswer';
 import { focusEditorInput } from './focus';
 import { t } from './language';
 import {
@@ -22,6 +22,7 @@ import {
     noteNumbering,
     noteOptionsDraft,
     noteRestarts,
+    sameNumbering,
     START_AT,
     withRestart,
     type NoteOptionsDraft,
@@ -44,7 +45,11 @@ export const NoteOptionsDialog: Component<NoteOptionsDialogProps> = (props) => {
         noteOptionsDraft(undefined, 'Footnotes'),
     );
     const [applyTo, setApplyTo] = createSignal<PageSetupScope>('Selection');
-    const [message, setMessage] = createSignal('');
+    const close = () => {
+        props.onClose();
+        focusEditorInput();
+    };
+    const answer = createAnswer(close);
 
     createEffect(
         on(
@@ -56,7 +61,7 @@ export const NoteOptionsDialog: Component<NoteOptionsDialogProps> = (props) => {
                 setSection(g);
                 setDraft(noteOptionsDraft(g, inEndnote ? 'Endnotes' : 'Footnotes'));
                 setApplyTo('Selection');
-                setMessage('');
+                answer.say('');
             },
         ),
     );
@@ -65,22 +70,19 @@ export const NoteOptionsDialog: Component<NoteOptionsDialogProps> = (props) => {
     const selected = () => section()?.selected_sections ?? 1;
     const show = (next: NoteOptionsDraft) => {
         setDraft(next);
-        setMessage('');
+        answer.say('');
     };
-    const close = () => {
-        props.onClose();
-        focusEditorInput();
-    };
-    const apply = async () => {
+    const apply = () => {
+        /* Sections that differ stay as they are until something is changed. */
+        const opened = noteOptionsDraft(section(), draft().notes);
+        if (applyTo() === 'Selection' && sameNumbering(draft(), opened)) return undefined;
         const wanted = noteNumbering(draft(), section());
         if ('refusal' in wanted) {
-            setMessage(wanted.refusal);
-            return;
+            answer.say(wanted.refusal);
+            return false;
         }
         const whole = sections() === 1 || applyTo() === 'WholeDocument';
-        const evt = await cmd.setNoteNumbering(draft().notes, wanted.numbering, whole);
-        if (evt.type === 'ERROR') setMessage(refusalText(evt));
-        else close();
+        return cmd.setNoteNumbering(draft().notes, wanted.numbering, whole);
     };
 
     return (
@@ -99,6 +101,7 @@ export const NoteOptionsDialog: Component<NoteOptionsDialogProps> = (props) => {
                         type="submit"
                         form={`${id}-form`}
                         data-nge-command="SET_NOTE_NUMBERING"
+                        disabled={answer.busy()}
                     >
                         {t('OK')}
                     </button>
@@ -111,7 +114,7 @@ export const NoteOptionsDialog: Component<NoteOptionsDialogProps> = (props) => {
                 noValidate
                 onSubmit={(e) => {
                     e.preventDefault();
-                    void apply();
+                    void answer.send(apply);
                 }}
             >
                 <div class="nge-options__grid nge-options__grid--names">
@@ -198,7 +201,7 @@ export const NoteOptionsDialog: Component<NoteOptionsDialogProps> = (props) => {
                             value={applyTo()}
                             onChange={(e) => {
                                 setApplyTo(e.currentTarget.value as PageSetupScope);
-                                setMessage('');
+                                answer.say('');
                             }}
                         >
                             <option value="Selection">
@@ -209,7 +212,7 @@ export const NoteOptionsDialog: Component<NoteOptionsDialogProps> = (props) => {
                     </Show>
                 </div>
                 <p class="nge-form__message" role="alert">
-                    <bdi>{message()}</bdi>
+                    <bdi>{answer.problem()}</bdi>
                 </p>
             </form>
         </Dialog>
