@@ -137,6 +137,26 @@ struct FieldBuilder {
     /// Issue #246 — `(start, end, markers_len)` of the verbatim prologue
     /// (begin run … separate run), once the separate run closed cleanly.
     prologue: Option<(usize, usize, usize)>,
+    /// Issue #1205 — [`is_locked`].
+    locked: bool,
+}
+
+/// Issue #1205 — whether the `<w:fldChar>` (its `begin`) or `<w:fldSimple>`
+/// `e` locks its field.
+fn is_locked(e: &BytesStart<'_>) -> bool {
+    attr_val(e, b"w:fldLock").is_some_and(|v| on_off_value(&v))
+}
+
+/// Issue #43 — a `<w:fldSimple>` whose end is not read yet.
+struct SimpleField {
+    instruction: String,
+    /// Where its result begins in the paragraph's text.
+    start: u32,
+    /// Where its start tag stands in the part.
+    from: usize,
+    /// Issue #246 — its start tag, when the paragraph may keep it.
+    tag: Option<Vec<u8>>,
+    locked: bool,
 }
 
 /// Issue #246 — the source form of the fields of the paragraph being
@@ -208,6 +228,7 @@ impl FieldSourceTracker {
             instruction: f.instruction.clone(),
             open: open.to_vec(),
             close: Vec::new(),
+            locked: b.locked,
         }));
         /* The markers captured inside the prologue (a form field's name
         bookmark, text-less runs) ride its bytes now. */
@@ -260,6 +281,7 @@ impl FieldSourceTracker {
                 instruction: f.instruction.clone(),
                 open: open.to_vec(),
                 close: Vec::new(),
+                locked: b.locked,
             }))
         };
         if n >= fields_before + 2 && is_span(&fields[n - 2], engine::FieldSpan::Head) {
@@ -355,13 +377,19 @@ fn is_toc(instruction: &str) -> bool {
 /// paragraphs, so every one is updated, however short its result is: the
 /// libraries that write one leave the entries to Word, many as a
 /// `<w:fldSimple>` or without a `separate`.
-fn push_toc(fields: &mut Vec<engine::Field>, start: u32, end: u32, instruction: String) {
+fn push_toc(
+    fields: &mut Vec<engine::Field>,
+    start: u32,
+    end: u32,
+    instruction: String,
+    locked: bool,
+) {
     fields.push(engine::Field {
         start,
         end,
         instruction,
         span: Some(engine::FieldSpan::Head),
-        source: None,
+        source: engine::FieldSource::of_lock(locked),
     });
     fields.push(engine::Field {
         start: 0,
@@ -546,7 +574,10 @@ fn handle_fld_char(
     let kind = attr_val(e, b"w:fldCharType").unwrap_or_default();
     let here = (cur.para_text.len() + cur.run_text.len()) as u32;
     match kind.trim() {
-        "begin" => stack.push(FieldBuilder::default()),
+        "begin" => stack.push(FieldBuilder {
+            locked: is_locked(e),
+            ..FieldBuilder::default()
+        }),
         "separate" => {
             if let Some(top) = stack.last_mut() {
                 top.cached_start = Some(here);
@@ -573,8 +604,11 @@ fn handle_fld_char(
                 return;
             }
             let instruction = top.instruction.trim().to_string();
+            /* A locked one shows what it has (#1205), also when that is
+            nothing. */
             if top.cached_start.is_none_or(|start| start == here)
                 && top.cached_block.is_none_or(|(b, _)| b == cur.block_idx)
+                && !top.locked
                 && needs_no_result(&instruction)
             {
                 cur.run_text.push_str(PAGE_NUMBER);
@@ -608,7 +642,7 @@ fn handle_fld_char(
                             end: len,
                             instruction,
                             span: Some(engine::FieldSpan::Head),
-                            source: None,
+                            source: engine::FieldSource::of_lock(top.locked),
                         });
                         out_fields.push(engine::Field {
                             start: 0,
@@ -621,7 +655,7 @@ fn handle_fld_char(
                     return;
                 }
                 if is_toc {
-                    push_toc(out_fields, start, end.max(start), instruction);
+                    push_toc(out_fields, start, end.max(start), instruction, top.locked);
                     return;
                 }
                 if end > start && !instruction.is_empty() {
@@ -630,7 +664,7 @@ fn handle_fld_char(
                         end,
                         instruction,
                         span: None,
-                        source: None,
+                        source: engine::FieldSource::of_lock(top.locked),
                     });
                 }
             }
@@ -1793,9 +1827,9 @@ pub(crate) fn parse_document_xml_with_events(
     let field_cap = FieldCap::default();
     /* Issue #43 — `<w:fldSimple w:instr="…">cached runs</w:fldSimple>`,
     the compact single-element field form Word emits for simple PAGE /
-    DATE fields. Stack of (instruction, cached-start); the close tag
-    seals the byte range exactly like fldChar's begin/separate/end. */
-    let mut fld_simple_stack: Vec<(String, u32, Option<Vec<u8>>)> = Vec::new();
+    DATE fields. The close tag seals the byte range exactly like
+    fldChar's begin/separate/end. */
+    let mut fld_simple_stack: Vec<SimpleField> = Vec::new();
     /* Issue #246 — complex-field source forms, and the byte offset of
     the open `<w:r>`. */
     let mut field_sources = FieldSourceTracker::default();
@@ -2675,14 +2709,17 @@ pub(crate) fn parse_document_xml_with_events(
                         }
                     }
                     b"w:fldSimple" => {
-                        let instr = attr_val(&e, b"w:instr").unwrap_or_default();
                         let start = (para_text.len() + run_text.len()) as u32;
-                        /* Issue #246 — the start tag, for the simple form. */
-                        let tag = xml
-                            .get(prev_pos..reader.buffer_position() as usize)
-                            .filter(|t| bound_by_root(t, &ns))
-                            .map(<[u8]>::to_vec);
-                        fld_simple_stack.push((instr, start, tag));
+                        fld_simple_stack.push(SimpleField {
+                            instruction: attr_val(&e, b"w:instr").unwrap_or_default(),
+                            start,
+                            from: prev_pos,
+                            tag: xml
+                                .get(prev_pos..reader.buffer_position() as usize)
+                                .filter(|t| bound_by_root(t, &ns))
+                                .map(<[u8]>::to_vec),
+                            locked: is_locked(&e),
+                        });
                         markup.wrapper_open(start);
                     }
                     b"w:ins" | b"w:del" | b"w:moveFrom" | b"w:moveTo" => {
@@ -2899,12 +2936,14 @@ pub(crate) fn parse_document_xml_with_events(
                         markup.wrapper_open(at);
                         markup.wrapper_close(true);
                         let instruction = attr_val(&e, b"w:instr").unwrap_or_default();
-                        push_toc(&mut para_fields, at, at, instruction.trim().to_string());
+                        let instruction = instruction.trim().to_string();
+                        push_toc(&mut para_fields, at, at, instruction, is_locked(&e));
                     }
                     b"w:fldSimple"
                         if p_start_byte.is_some()
                             && !in_run
                             && !in_ppr
+                            && !is_locked(&e)
                             && attr_val(&e, b"w:instr").is_some_and(|i| needs_no_result(&i)) =>
                     {
                         let instruction = attr_val(&e, b"w:instr").unwrap_or_default();
@@ -2922,6 +2961,7 @@ pub(crate) fn parse_document_xml_with_events(
                                     instruction: instruction.clone(),
                                     open: [t, b">"].concat(),
                                     close: b"</w:fldSimple>".to_vec(),
+                                    locked: false,
                                 })
                             });
                         para_fields.push(engine::Field {
@@ -3756,9 +3796,17 @@ pub(crate) fn parse_document_xml_with_events(
                         less or instruction-less fldSimple leaves no
                         anchor to re-evaluate; skip it (matches the
                         fldChar machine's guards). */
-                        if let Some((instr, start, tag)) = fld_simple_stack.pop() {
+                        if let Some(field) = fld_simple_stack.pop() {
+                            let SimpleField {
+                                instruction: instr,
+                                start,
+                                from,
+                                tag,
+                                locked,
+                            } = field;
                             let instr = instr.trim().to_string();
                             if (para_text.len() + run_text.len()) as u32 == start
+                                && !locked
                                 && needs_no_result(&instr)
                             {
                                 para_text.push_str(PAGE_NUMBER);
@@ -3767,7 +3815,7 @@ pub(crate) fn parse_document_xml_with_events(
                             let toc = in_tbl == 0 && is_toc(&instr);
                             markup.wrapper_close(toc || end > start && !instr.is_empty());
                             if toc {
-                                push_toc(&mut para_fields, start, end, instr);
+                                push_toc(&mut para_fields, start, end, instr, locked);
                             } else if end > start && !instr.is_empty() {
                                 /* Issue #246 — remember the simple form. */
                                 let close = xml
@@ -3778,8 +3826,11 @@ pub(crate) fn parse_document_xml_with_events(
                                         instruction: instr.clone(),
                                         open,
                                         close,
+                                        locked,
                                     })
                                 });
+                                let source =
+                                    source.or_else(|| engine::FieldSource::of_lock(locked));
                                 para_fields.push(engine::Field {
                                     start,
                                     end,
@@ -3787,6 +3838,12 @@ pub(crate) fn parse_document_xml_with_events(
                                     span: None,
                                     source,
                                 });
+                            } else if tag.is_some_and(|tag| from + tag.len() == prev_pos)
+                                && let Some(all) = xml.get(from..reader.buffer_position() as usize)
+                            {
+                                /* Nothing in it: kept like the one with a
+                                single tag. */
+                                markup.marker(start, all.to_vec(), &ns);
                             }
                         }
                     }

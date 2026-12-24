@@ -66,6 +66,8 @@ pub struct TocRegion {
     /// the engine cannot tell the stale result from the user's own text,
     /// and regeneration must never drop content.
     pub closed: bool,
+    /// Issue #1205 — its field is locked: it is never regenerated either.
+    pub locked: bool,
     /// Issue #696 — the field `end`'s byte offset in the `last`
     /// paragraph (`0` for an open region).
     pub tail_end: u32,
@@ -78,6 +80,13 @@ pub struct TocRegion {
     /// paragraph — text, style, overlays, mark — and it is collected as a
     /// heading like any body paragraph.
     pub tail_kept: bool,
+}
+
+impl TocRegion {
+    /// Whether an update builds it anew.
+    fn is_updated(&self) -> bool {
+        self.closed && !self.locked
+    }
 }
 
 /// Where an entry's page number is read: the byte `offset` of the
@@ -426,6 +435,7 @@ impl DocumentTree {
                 field_index: fi,
                 instruction: head.instruction.clone(),
                 closed: tail_end.is_some(),
+                locked: head.is_locked(),
                 tail_end: tail_end.unwrap_or(0),
                 tail_kept,
             });
@@ -603,7 +613,7 @@ impl DocumentTree {
     pub fn toc_places(&self) -> BTreeMap<TocPlace, LogicalPos> {
         self.toc_regions()
             .iter()
-            .filter(|r| r.closed)
+            .filter(|r| r.is_updated())
             .flat_map(|r| self.toc_headings(&Self::toc_switches_of(r)))
             .map(|h| (h.place, h.at))
             .collect()
@@ -642,7 +652,7 @@ impl DocumentTree {
         let mut changed = false;
         let mut taken = self.bookmark_names();
         let mut next_id: u64 = 1;
-        for r in regions.iter().filter(|r| r.closed) {
+        for r in regions.iter().filter(|r| r.is_updated()) {
             for h in doc.toc_headings(&Self::toc_switches_of(r)) {
                 let marked = |p: &Paragraph| p.bookmarks.iter().any(|b| is_toc_bookmark(&b.name));
                 if doc.paragraph_at_path(&h.at.path).is_none_or(marked) {
@@ -667,7 +677,7 @@ impl DocumentTree {
         }
         /* 2. Replace each region's result (last first, so earlier indices
         hold). */
-        for r in regions.iter().rev().filter(|r| r.closed) {
+        for r in regions.iter().rev().filter(|r| r.is_updated()) {
             let sw = Self::toc_switches_of(r);
             let entries: Vec<TocEntry> = doc
                 .toc_headings(&sw)

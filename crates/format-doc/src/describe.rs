@@ -322,7 +322,7 @@ fn paragraph(out: &mut String, depth: usize, p: &Paragraph) {
         }
     }
     for f in &p.fields {
-        let field = (f.start, f.end, &f.instruction, &f.span);
+        let field = (f.start, f.end, &f.instruction, &f.span, f.is_locked());
         line(out, depth, "field", &field);
     }
     for h in &p.hyperlinks {

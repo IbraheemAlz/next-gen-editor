@@ -1166,10 +1166,13 @@ struct ReadText<'a> {
 impl<'a> ReadText<'a> {
     fn of(doc: &DocumentTree, seen: &SeenParagraph<'a>, view: &FindView) -> Self {
         let (p, gone) = (seen.paragraph, seen.gone.as_slice());
-        let mut walls: Vec<(u32, u32)> = p
-            .fields
-            .iter()
-            .filter(|f| f.is_local() && f.start < f.end && is_wall(doc, p, f, view))
+        let local = p.fields.iter().filter(|f| f.is_local());
+        let coded = local.filter(|f| view.field_codes || is_blank_form(p, f));
+        let live = p.live_fields().map(|(_, f)| f);
+        let live = live.filter(|f| shows_another_text(doc, p, f, view));
+        let mut walls: Vec<(u32, u32)> = coded
+            .chain(live)
+            .filter(|f| f.start < f.end)
             .map(|f| (p.snap_offset(f.start), p.snap_offset(f.end)))
             .collect();
         walls.extend(crate::content_control::search_walls(p));
@@ -1240,13 +1243,16 @@ impl<'a> ReadText<'a> {
     }
 }
 
-/// Whether the reader sees something else than the stored text of `f`, a
-/// field of `p`: a page number, a clock that moved on, the field's code, the
-/// blanks of an empty form field.
-fn is_wall(doc: &DocumentTree, p: &Paragraph, f: &Field, view: &FindView) -> bool {
-    if view.field_codes {
-        return true;
-    }
+/// Whether `f`, a field of `p`, is a form field nobody has filled in: its
+/// text is blanks.
+fn is_blank_form(p: &Paragraph, f: &Field) -> bool {
+    let stored = p.text.get(f.start as usize..f.end as usize);
+    f.keyword() == "FORMTEXT" && stored.is_some_and(|s| s.chars().all(|c| c == '\u{2002}'))
+}
+
+/// Whether the reader sees something else than the stored text of `f`, a live
+/// field of `p`: a page number, a clock that moved on.
+fn shows_another_text(doc: &DocumentTree, p: &Paragraph, f: &Field, view: &FindView) -> bool {
     let stored = p.text.get(f.start as usize..f.end as usize);
     let differs = |shown: Option<String>| shown.is_some_and(|s| stored != Some(s.as_str()));
     match f.typed() {
@@ -1255,11 +1261,7 @@ fn is_wall(doc: &DocumentTree, p: &Paragraph, f: &Field, view: &FindView) -> boo
             let language = doc.field_language(p, f);
             differs(typed.evaluate_in(&view.env.with_language(language)))
         }
-        typed => {
-            differs(typed.evaluate_in(&view.env))
-                || (f.keyword() == "FORMTEXT"
-                    && stored.is_some_and(|s| s.chars().all(|c| c == '\u{2002}')))
-        }
+        typed => differs(typed.evaluate_in(&view.env)),
     }
 }
 

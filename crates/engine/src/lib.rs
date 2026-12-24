@@ -265,6 +265,9 @@ mod list_edit;
 /// Issue #689 — which list a list toggle continues or starts.
 #[cfg(test)]
 mod list_toggle_tests;
+/// Issue #1205 — fields that keep the result they have.
+#[cfg(test)]
+mod locked_field_tests;
 mod text_count;
 pub use list_edit::INDENT_STOP_TWIPS;
 #[cfg(test)]
@@ -4325,9 +4328,23 @@ pub struct FieldSource {
     /// `</w:fldSimple>`, or the complex field's end-`fldChar` run.
     #[serde(with = "serde_bytes")]
     pub close: Vec<u8>,
+    /// Issue #1205 — `w:fldLock`: [`Field::is_locked`].
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
 }
 
 impl FieldSource {
+    /// What a field without a source form keeps of its file: that it is
+    /// `locked`, if it is.
+    pub fn of_lock(locked: bool) -> Option<Box<Self>> {
+        locked.then(|| {
+            Box::new(Self {
+                locked,
+                ..Self::default()
+            })
+        })
+    }
+
     /// The source bytes still spell `instruction`.
     pub fn is_current(&self, instruction: &str) -> bool {
         self.instruction == instruction
@@ -4363,6 +4380,14 @@ impl Field {
     /// `true` for a paragraph-local field (the caret-atomic kind).
     pub fn is_local(&self) -> bool {
         self.span.is_none()
+    }
+
+    /// Issue #1205 — somebody locked it (Ctrl+F11 in Word): it goes on
+    /// showing the result it has, on the page, in the file and after F9
+    /// (ECMA-376 §17.16.18). Who works out a value asks
+    /// [`Paragraph::live_fields`].
+    pub fn is_locked(&self) -> bool {
+        self.source.as_deref().is_some_and(|s| s.locked)
     }
 
     /// Extract the leading keyword from `instruction` — the part Word

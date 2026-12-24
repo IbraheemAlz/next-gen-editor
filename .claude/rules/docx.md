@@ -1398,6 +1398,12 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   equals `FieldSource::instruction` and outside a `<w:del>`; a
   `<w:fldSimple>` only while its element nests with every regenerated
   wrapper (`simple_field_nests`), else the complex form.
+- **A locked field (`w:fldLock`, Ctrl+F11 in Word) shows what it has (#1205).**
+  Whoever works fields out (page, save, F9, Find) walks
+  `Paragraph::live_fields`, never `p.fields`: it leaves out a locked one and
+  what stands in its result (ECMA-376 §17.16.18). The lock is
+  `FieldSource::locked`; a changed code keeps it, a locked `SEQ` still counts. In
+  a `.doc` it is a bit of the part's `Plcfld` (`format-doc` `anchors.rs`).
 - **Field results are replaced, never their neighbours (issues #695 /
   #696 / #697).** DATE / TIME pictures render through ONE renderer,
   `fields::render_date_time_picture` (ECMA-376 §17.16.4.1: `d`…`dddd`,

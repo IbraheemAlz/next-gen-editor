@@ -3049,7 +3049,7 @@ fn open_field<'a>(
         /* No source form, a changed instruction, or a simple field that
         would cross a wrapper: the standard complex form. */
         _ => {
-            emit_field_prologue(&f.instruction, in_del, out);
+            emit_field_prologue(f, in_del, out);
             None
         }
     }
@@ -3099,7 +3099,7 @@ fn emit_span_event(f: &Field, out: &mut String) {
             Some(s) if s.is_current(&f.instruction) && !s.open.is_empty() => {
                 push_utf8(&s.open, out)
             }
-            _ => emit_field_prologue(&f.instruction, false, out),
+            _ => emit_field_prologue(f, false, out),
         },
         Some(engine::FieldSpan::Tail) => match src {
             Some(s) if !s.close.is_empty() => push_utf8(&s.close, out),
@@ -3116,15 +3116,19 @@ fn emit_span_event(f: &Field, out: &mut String) {
 /// field for deletion). Each component lives in its own `<w:r>` because
 /// Word emits it that way and round-tripping a file with the prologue
 /// fused into one run would visibly drift on byte-stable harnesses.
-fn emit_field_prologue(instruction: &str, delete_kind: bool, out: &mut String) {
-    out.push_str("<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>");
+fn emit_field_prologue(f: &Field, delete_kind: bool, out: &mut String) {
+    out.push_str("<w:r><w:fldChar w:fldCharType=\"begin\"");
+    if f.is_locked() {
+        out.push_str(" w:fldLock=\"1\"");
+    }
+    out.push_str("/></w:r>");
     let tag = if delete_kind {
         "w:delInstrText"
     } else {
         "w:instrText"
     };
     out.push_str(&format!("<w:r><{tag} xml:space=\"preserve\">"));
-    push_escaped(instruction, out);
+    push_escaped(&f.instruction, out);
     out.push_str(&format!("</{tag}></w:r>"));
     out.push_str("<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>");
 }
@@ -12125,6 +12129,10 @@ mod regen_tests;
 #[cfg(test)]
 #[path = "writer_toc_tests.rs"]
 mod toc_tests;
+
+#[cfg(test)]
+#[path = "writer_lock_tests.rs"]
+mod lock_tests;
 
 /// Issue #419 — per-child verified reuse inside a regenerated `<w:pPr>`.
 #[cfg(test)]
