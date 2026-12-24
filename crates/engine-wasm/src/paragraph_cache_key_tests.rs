@@ -29,6 +29,7 @@ fn sctx() -> StyleContext<'static> {
         ground: None,
         measuring: false,
         boxes: 0,
+        faces: None,
     }
 }
 

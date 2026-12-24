@@ -1911,8 +1911,14 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   run where its font changes: never ask one class for a whole run. A font from
   a tool claims `ascii` + `hAnsi` (+ `cs`), and `eastAsia` when it is loaded
   and has such letters (`Engine::picked_font`, `FontSlot::All`). A save spells
-  the slots the run names, no others. `w:hint` is kept and not read. Harness:
-  `tools/roundtrip` step 47f.
+  the slots the run names, no others. Harness: `tools/roundtrip` step 47f.
+- **`w:hint="eastAsia"` (#1235) sends what East Asian and Latin text share**
+  (quotes, Greek, Cyrillic, "×", with a Chinese `w:lang w:eastAsia` also "à")
+  into the East Asian font: `font_slots::FontHint`, the ranges of
+  [MS-OI29500]. On the page only once that font is loaded
+  (`StyleContext::hints_at_no_face`): Word always has one, here a stand-in
+  would draw the quotes of a Chinese file in a third font. Its other values
+  change nothing here and stay in the file.
 - Engine-authored formatting sets both (`SpanStyle::with_cs_twins`:
   `ApplyFormatting` and `ModifyStyle` with no `font_slot`, HTML paste);
   `font_slot` = `Latin` / `ComplexScript` narrows it
@@ -1930,7 +1936,8 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   source twin folds to the same model value keeps the source bytes
   (`<w:b w:val="false" />`); a
   changed `<w:rFonts>` / `<w:u>` keeps its unowned attributes
-  (`w:hint`, the name beside a `w:eastAsiaTheme` that stays, `w:color`); a
+  (a `w:hint` other than `eastAsia`, the name beside a `w:eastAsiaTheme` that
+  stays, `w:color`); a
   source child the model reads as nothing (`<w:rFonts w:hint="cs"/>`) is
   re-emitted (`w:color auto` is a value, #1070). `<w:rStyle>` is never
   resurrected.

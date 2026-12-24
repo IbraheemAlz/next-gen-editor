@@ -4556,6 +4556,8 @@ struct StyleContext<'a> {
     /// Issue #163 — how many text boxes the paragraphs stand in
     /// ([`Self::in_box`]).
     boxes: u32,
+    /// The faces the text is laid out in; none where a style is only read.
+    faces: Option<&'a FontStack>,
 }
 
 impl<'a> StyleContext<'a> {
@@ -4577,6 +4579,7 @@ impl<'a> StyleContext<'a> {
             note_self_mark: None,
             measuring: false,
             boxes: 0,
+            faces: None,
             theme,
             theme_key: theme.map_or(0, |t| {
                 use std::hash::{Hash, Hasher};
@@ -4585,6 +4588,20 @@ impl<'a> StyleContext<'a> {
                 h.finish()
             }),
         }
+    }
+
+    /// Issue #1235 — the East Asian font `text` in `style` hints at is not
+    /// there. Word has one for every such run; without it a quote or a Greek
+    /// letter stays in the font of the letters around it.
+    fn hints_at_no_face(&self, style: &engine::SpanStyle, text: &str) -> bool {
+        let faces = self.faces.filter(|_| style.hints_east_asia());
+        faces.is_some_and(|faces| {
+            let font = style.hinted_font(self.theme, text);
+            let family = font.as_ref().map(font_family_id);
+            let script = text_pipeline::Script::Common;
+            let face = faces.resolve_detailed(script, family, false, false);
+            face.and_then(|face| face.matched).is_none()
+        })
     }
 
     /// The table styles, and the theme their colours are in.
@@ -4958,6 +4975,14 @@ fn push_run_spans(
     out: &mut Vec<StyleSpan>,
 ) {
     let shown = text.get(run.start as usize..run.end as usize);
+    let unhinted;
+    let style = match sctx.hints_at_no_face(style, shown.unwrap_or("")) {
+        true => {
+            unhinted = style.clone().without_east_asian_hint();
+            &unhinted
+        }
+        false => style,
+    };
     style.font_stretches(sctx.theme, shown.unwrap_or(""), &mut |r, font| {
         let part = match shown {
             Some(_) => run.start + r.start as u32..run.start + r.end as u32,
@@ -8043,6 +8068,10 @@ fn with_paragraph_config<R>(
     sctx: StyleContext,
     lay_out: impl FnOnce(ParagraphConfig<'_>) -> R,
 ) -> R {
+    let sctx = StyleContext {
+        faces: Some(fonts),
+        ..sctx
+    };
     let base_direction = resolve_base_direction(para, cfg, sctx);
     let (ind_s, ind_e, ind_fl, ind_h) = effective_layout_indents(para, scale);
     let inline_infos = build_inline_object_infos(para, fonts, cfg, scale, max_width, sctx);
@@ -28024,6 +28053,7 @@ mod tests {
             ground: None,
             measuring: false,
             boxes: 0,
+            faces: None,
         }
     }
 
@@ -28074,6 +28104,7 @@ mod tests {
             ground: None,
             measuring: false,
             boxes: 0,
+            faces: None,
         };
         let mut para = engine::Paragraph {
             text: "hello world".into(),
@@ -28117,6 +28148,7 @@ mod tests {
         let bind = |v: &str| Some(engine::FontBinding::Theme(v.into()));
         let run_defaults = engine::SpanStyle {
             font_bindings: Some(Box::new(engine::RunFontBindings {
+                hints_east_asia: false,
                 ascii: bind("minorHAnsi"),
                 h_ansi: bind("minorHAnsi"),
                 east_asia: bind("minorEastAsia"),
@@ -28157,6 +28189,7 @@ mod tests {
             ground: None,
             measuring: false,
             boxes: 0,
+            faces: None,
         };
         let theme: &'static engine::DocumentTheme = Box::leak(Box::new(theme));
         let mut para = engine::Paragraph {
@@ -39857,6 +39890,10 @@ mod nav_cursor_tests;
 /// Issue #1227 — Left and Right along lines read both ways.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod visual_walk_tests;
+
+/// Issue #1235 — `w:hint="eastAsia"` on the page.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod font_hint_tests;
 
 /* Issue #255 - text a row of an exact height has no room for. */
 #[cfg(test)]

@@ -68,11 +68,12 @@ pub fn read_document_theme(
 /// is another than `own`, the family the reader takes for the element's Latin
 /// one (`w:ascii`, else `w:hAnsi`).
 ///
-/// `None` when the element binds no slot (a bare `w:hint`) and for the
-/// canonical shape: no theme attribute, one Latin name on both `ascii` and
-/// `hAnsi` (or on neither), a complex-script name on `cs` only when the model
-/// holds it (`cs_modeled` — the reader resolved it into `font_family_cs`,
-/// issue #249), and no `eastAsia`. A family without bindings says exactly that
+/// `None` when the element binds no slot (a bare `w:hint`, but for the one the
+/// slots hold, issue #1235) and for the canonical shape: no theme attribute,
+/// one Latin name on both `ascii` and `hAnsi` (or on neither), a complex-script
+/// name on `cs` only when the model holds it (`cs_modeled` — the reader
+/// resolved it into `font_family_cs`, issue #249), no `eastAsia` and no such
+/// hint. A family without bindings says exactly that
 /// in [`engine::SpanStyle::merged_with`], so an engine-authored family
 /// round-trips to an equal style, whichever script slots it set. A `w:cs` name
 /// the model cannot hold keeps the bindings explicit, so its `cs` claim
@@ -101,13 +102,16 @@ pub fn rfonts_bindings(
         h_ansi: beside(b"w:hAnsi", b"w:hAnsiTheme"),
         east_asia: beside(b"w:eastAsia", b"w:eastAsiaTheme"),
         cs: slot(b"w:cs", b"w:cstheme"),
+        hints_east_asia: w_attr(b"w:hint").as_deref() == Some("eastAsia"),
     };
     let named = Some(FontBinding::Name);
     let latin_pair = b.ascii == named && b.h_ansi == named;
     let latin_none = b.ascii.is_none() && b.h_ansi.is_none();
     let cs_implied = b.cs.is_none() || (b.cs == named && cs_modeled);
-    let canonical =
-        (latin_pair || (latin_none && b.cs == named)) && cs_implied && b.east_asia.is_none();
+    let canonical = (latin_pair || (latin_none && b.cs == named))
+        && cs_implied
+        && b.east_asia.is_none()
+        && !b.hints_east_asia;
     (!b.is_empty() && !canonical).then(|| Box::new(b))
 }
 

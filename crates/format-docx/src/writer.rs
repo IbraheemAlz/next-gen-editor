@@ -467,7 +467,8 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
     let cs_name = style.font_family_cs.as_ref().map(family_docx_name);
     let theme_attrs = rfonts_theme_attrs(style);
     let east_asia = rfonts_name_of(style, None, |b| b.east_asia.as_ref()).is_some();
-    if rfonts_name.is_some() || cs_name.is_some() || east_asia || !theme_attrs.is_empty() {
+    let hint = style.hints_east_asia();
+    if rfonts_name.is_some() || cs_name.is_some() || east_asia || hint || !theme_attrs.is_empty() {
         let mut s = String::from("<w:rFonts");
         let mut attr = |k: &str, v: &str| {
             s.push(' ');
@@ -488,6 +489,9 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
         }
         for (k, v) in theme_attrs {
             attr(k, v);
+        }
+        if hint {
+            attr("w:hint", "eastAsia");
         }
         s.push_str("/>");
         ch.push(rank(b"w:rFonts"), s);
@@ -12451,6 +12455,11 @@ mod comment_story_tests;
 #[cfg(test)]
 #[path = "writer_char_effects_tests.rs"]
 mod char_effects_tests;
+
+/// Issue #1235 — `<w:rFonts w:hint="eastAsia"/>`.
+#[cfg(test)]
+#[path = "writer_font_hint_tests.rs"]
+mod font_hint_tests;
 
 /// Issues #359 / #104 / #249 — complex-script run properties.
 #[cfg(test)]

@@ -123,7 +123,9 @@ impl StyleCascade<'_> {
     /// level's own.
     ///
     /// One property of the mark does not reach the number: its underline. A
-    /// level that says `<w:u>` itself underlines its numbers. And no symbol
+    /// level that says `<w:u>` itself underlines its numbers. Nor does what the
+    /// text hints about its fonts (issue #1235): Word writes a hint of its own
+    /// into every level, most often `default`. And no symbol
     /// face is left in it: the resolved marker already holds the characters
     /// its codes stand for (`marker_in_font`, issue #730), which a symbol
     /// face does not have.
@@ -135,10 +137,14 @@ impl StyleCascade<'_> {
     ) -> SpanStyle {
         let mut own = p.mark_style.as_deref().cloned().unwrap_or_default();
         own.underline = None;
-        if let Some(rpr) = level.and_then(|l| l.marker_style.as_deref()) {
+        let of_the_level = level.and_then(|l| l.marker_style.as_deref());
+        if let Some(rpr) = of_the_level {
             own = own.merged_with(rpr.clone());
         }
         let mut look = self.text_style(base, Some(&own));
+        if !of_the_level.is_some_and(SpanStyle::hints_east_asia) {
+            look = look.without_east_asian_hint();
+        }
         let symbol = |face: &mut FontFamily| SymbolFont::of_family(face.id()).is_some();
         look.font_family.take_if(symbol);
         look.font_family_cs.take_if(symbol);
