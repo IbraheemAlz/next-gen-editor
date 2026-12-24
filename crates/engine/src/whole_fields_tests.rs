@@ -146,6 +146,75 @@ fn a_list_with_both_ends_stays_one() {
     }
 }
 
+/// [`list`] with its end on a line of its own, in front of `below`.
+fn ends_on_a_line_of_its_own() -> [Vec<Block>; 2] {
+    let line = |mut blocks: Vec<Block>, line: Block| {
+        blocks[3] = paragraph("Figure 3", vec![]);
+        blocks.insert(4, line);
+        blocks
+    };
+    let mut marked = paragraph("", vec![]);
+    with_markup(&mut marked, 0, vec![mark("end")]);
+    let field = paragraph("", vec![end(FieldSpan::Tail, 0, 0)]);
+    [line(list(), field), line(marked_list(), marked)]
+}
+
+/// [`list`] with its end in the middle of its last line.
+fn ends_in_a_line() -> [Vec<Block>; 2] {
+    let (mut fields, mut marked) = (list(), marked_list());
+    fields[3] = paragraph("Figure 3", vec![end(FieldSpan::Tail, 0, 5)]);
+    with_markup(&mut marked[3], 5, vec![mark("end")]);
+    [fields, marked]
+}
+
+/// The texts and the fields of `doc`.
+fn said(doc: &DocumentTree) -> (Vec<&str>, String) {
+    (texts(&doc.blocks), parts(&doc.blocks))
+}
+
+/// Accepted, a deletion of review mode leaves what a plain one leaves, down to
+/// the ends of the fields; rejected, all.
+#[test]
+fn an_accepted_deletion_leaves_what_a_plain_one_leaves() {
+    let lists = LISTS.map(|list| list()).into_iter();
+    let lists = lists.chain(ends_on_a_line_of_its_own());
+    for blocks in lists.chain(ends_in_a_line()) {
+        let before = DocumentTree::from_blocks(blocks);
+        let mut places: Vec<(u32, u32)> = Vec::new();
+        for (block, text) in (0..).zip(texts(&before.blocks)) {
+            let len = text.len() as u32;
+            places.extend([0, 3, len].map(|offset| (block, offset.min(len))));
+        }
+        places.dedup();
+        for (n, from) in places.iter().enumerate() {
+            for to in &places[n + 1..] {
+                let (a, b) = (at(from.0, from.1), at(to.0, to.1));
+                let tracked = before.try_tracked_delete_range(a, b, "A", "d");
+                let tracked = tracked.expect("review mode records it").doc;
+                let accepted = tracked.resolve_all_revisions(true);
+                let plain = deleted(&before, *from, *to);
+                assert_eq!(said(&accepted), said(&plain), "{from:?} {to:?}");
+                let rejected = tracked.resolve_all_revisions(false);
+                assert_eq!(said(&rejected), said(&before), "{from:?} {to:?}");
+            }
+        }
+    }
+}
+
+/// Enter behind the end of a list, taken back: the line that goes is the new
+/// one, not the one that holds the end.
+#[test]
+fn a_rejected_line_leaves_the_end_in_front_of_it() {
+    for blocks in ends_on_a_line_of_its_own() {
+        let before = DocumentTree::from_blocks(blocks);
+        let split = before.tracked_split_paragraph(at(4, 0), "A", "d");
+        assert_eq!(split.blocks.len(), before.blocks.len() + 1);
+        let back = split.resolve_all_revisions(false);
+        assert_eq!(said(&back), said(&before));
+        assert_eq!(parts(&back.blocks), WHOLE);
+    }
+}
+
 #[test]
 fn only_the_paragraph_of_the_other_end_is_changed() {
     let before = DocumentTree::from_blocks(list());
