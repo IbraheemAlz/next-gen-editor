@@ -14,8 +14,6 @@ import { For, Show, createSignal, onCleanup, onMount, type Component } from 'sol
 import {
     createEditorCommands,
     createEditorState,
-    formatShortcutLabel,
-    onApple,
     openExternalLink,
     requestUi,
     useEngine,
@@ -35,7 +33,13 @@ import type { MenuEdge } from './menuNav';
 import { beside, placeList, under, type Anchor } from './menuPlace';
 import { MenuRowItem, type MenuRow } from './MenuRow';
 import { marksBesideCaret } from './marksBesideCaret';
-import { noteKind, pageMenu, type PageMenuRow, type PagePlace } from './pageMenuModel';
+import {
+    noteKind,
+    pageMenu,
+    rowKeys,
+    type PageMenuRow,
+    type PagePlace,
+} from './pageMenuModel';
 import { PictureSizeDialog } from './PictureSizeDialog';
 import { WrapChoices } from './PictureTabTools';
 import { pictureToolsFor } from './pictureToolsState';
@@ -65,8 +69,6 @@ const HIDDEN_INPUT = '#nge-hidden-input, textarea[data-nge-hidden-input]';
 const NEAR = 3;
 
 const at = (x: number, y: number): Anchor => ({ left: x, right: x, top: y, bottom: y });
-
-const key = (letter: string) => (onApple() ? `⌘${letter}` : `Ctrl+${letter}`);
 
 export const PageMenu: Component<PageMenuProps> = (props) => {
     const engine = useEngine();
@@ -336,28 +338,28 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
         cut: () => ({
             label: 'Cut',
             icon: 'cut',
-            keys: key('X'),
+            keys: rowKeys('cut'),
             why: () => cannotCut() ?? nothingSelected(),
             run: () => requestUi(engine, 'cut'),
         }),
         copy: () => ({
             label: 'Copy',
             icon: 'copy',
-            keys: key('C'),
+            keys: rowKeys('copy'),
             why: nothingSelected,
             run: () => requestUi(engine, 'copy'),
         }),
         paste: () => ({
             label: 'Paste',
             icon: 'paste',
-            keys: key('V'),
+            keys: rowKeys('paste'),
             why: cannotPaste,
             run: () => requestUi(engine, 'paste'),
         }),
         'paste-text': () => ({
             label: 'Paste as text only',
             icon: 'paste-text',
-            keys: key('Shift+V'),
+            keys: rowKeys('paste-text'),
             hint: 'The words alone; they take the look of the text around them',
             why: cannotPaste,
             run: () => requestUi(engine, 'paste-text'),
@@ -365,21 +367,21 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
         font: () => ({
             label: 'Font…',
             icon: 'font',
-            keys: key('D'),
+            keys: rowKeys('font'),
             why: cannotFormat,
             run: () => requestUi(engine, 'font-dialog'),
         }),
         link: () => ({
             label: 'Link…',
             icon: 'link',
-            keys: key('K'),
+            keys: rowKeys('link'),
             why: cannotLink,
             run: () => linkDialogFor(engine).show(),
         }),
         comment: () => ({
             label: 'New Comment',
             icon: 'comment-add',
-            keys: formatShortcutLabel('new-comment') ?? '',
+            keys: rowKeys('comment'),
             hint: comment.waiting()
                 ? 'Go on writing the comment you began'
                 : 'New comment on selected range',
@@ -389,14 +391,14 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
         'open-link': () => ({
             label: link()?.destination.type === 'URL' ? 'Open link' : 'Go to the linked place',
             icon: 'link',
-            keys: key('Enter'),
+            keys: rowKeys('open-link'),
             why: () => deadLink(link()!.destination),
             run: follow,
         }),
         'edit-link': () => ({
             label: 'Edit link…',
             icon: 'edit',
-            keys: key('K'),
+            keys: rowKeys('edit-link'),
             why: cannotLink,
             run: () => linkDialogFor(engine).show(),
         }),
@@ -471,21 +473,21 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
         'update-fields': () => ({
             label: 'Update fields',
             icon: 'refresh',
-            keys: 'F9',
+            keys: rowKeys('update-fields'),
             hint: 'Bring every field of the document up to date (F9)',
             why: cannotUpdate,
             run: () => cmd.updateFields(),
         }),
         'field-codes': () => ({
             label: 'Show field codes',
-            keys: 'Alt+F9',
+            keys: rowKeys('field-codes'),
             on: () => state.fieldCodeView(),
             run: () => cmd.setFieldCodeView(!state.fieldCodeView()),
         }),
         'update-contents': () => ({
             label: 'Update table of contents',
             icon: 'refresh',
-            keys: 'F9',
+            keys: rowKeys('update-contents'),
             hint: 'Rebuild the table of contents from the current headings and page numbers (F9)',
             why: cannotUpdate,
             run: () => cmd.updateFields(),
@@ -493,7 +495,7 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
         'go-to-note': () => ({
             label: 'Go to the note',
             icon: 'footnote',
-            keys: key('F8'),
+            keys: rowKeys('go-to-note'),
             run: () => cmd.goToNote(),
         }),
         'convert-note': () => ({

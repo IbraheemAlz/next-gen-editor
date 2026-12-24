@@ -4,7 +4,8 @@
  * row about something that is not there is left out; one that cannot do
  * anything here is grey and says why, which its component decides.
  */
-import type { HeaderFooterArea } from '@nge/core';
+import { onApple, type HeaderFooterArea } from '@nge/core';
+import { keyGroups, keyLabels } from './keyList';
 
 export type PageMenuRow =
     | 'cut'
@@ -64,6 +65,31 @@ const OBJECT: Record<NonNullable<PagePlace['object']>, readonly PageMenuRow[]> =
     drawing: ['wrap', 'alt-text', 'size'],
     line: ['size'],
 };
+
+/** What the list of the keys calls that what a row does. */
+const LISTED = {
+    cut: 'Cut',
+    copy: 'Copy',
+    paste: 'Paste',
+    'paste-text': 'Paste as text only',
+    font: 'Font…',
+    link: 'Link…',
+    comment: 'New comment',
+    'open-link': 'Open the link at the caret',
+    'edit-link': 'Link…',
+    'update-fields': 'Update the fields',
+    'field-codes': 'Show or hide the field codes',
+    'update-contents': 'Update the fields',
+    'go-to-note': 'To a note and back',
+} as const satisfies Partial<Record<PageMenuRow, string>>;
+
+/** The key beside a row: that of the list, never one written down here (issue
+ *  #1438: "Open link" named the key of the page break). */
+export function rowKeys(row: keyof typeof LISTED, apple = onApple()): string {
+    const listed = keyGroups(apple).flatMap((group) => group.rows);
+    const keys = listed.find(({ label }) => label === LISTED[row])?.keys ?? [];
+    return keyLabels(keys, apple)[0] ?? '';
+}
 
 /** The kind of the note at `at`: of the reference there, or the open one. */
 export const noteKind = (at: PagePlace): PagePlace['note'] =>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { noteKind, pageMenu, type PagePlace } from './pageMenuModel';
+import { noteKind, pageMenu, rowKeys, type PagePlace } from './pageMenuModel';
 
 const rows = (at: PagePlace) => pageMenu(at).map((group) => group.join(' '));
 const CLIPBOARD = 'cut copy paste paste-text';
@@ -72,5 +72,29 @@ describe('pageMenu', () => {
         expect(noteKind({ note: 'Endnote' })).toBe('Endnote');
         expect(noteKind({ story: 'Footnote' })).toBe('Footnote');
         expect(noteKind({ story: 'Header' })).toBeUndefined();
+    });
+});
+
+describe('rowKeys', () => {
+    it('is the key that does it (#1438: Ctrl+Enter is a page break)', () => {
+        expect(rowKeys('open-link', false)).toBe('Alt+Enter');
+        expect(rowKeys('open-link', true)).toBe('⌥Enter');
+        const all = [
+            rowKeys('cut', false),
+            rowKeys('copy', false),
+            rowKeys('paste', false),
+            rowKeys('paste-text', false),
+            rowKeys('font', false),
+            rowKeys('link', false),
+            rowKeys('edit-link', false),
+            rowKeys('comment', false),
+            rowKeys('update-fields', false),
+            rowKeys('update-contents', false),
+            rowKeys('field-codes', false),
+            rowKeys('go-to-note', false),
+        ];
+        expect(all.join(' ')).toBe(
+            'Ctrl+X Ctrl+C Ctrl+V Ctrl+Shift+V Ctrl+D Ctrl+K Ctrl+K Ctrl+Alt+M F9 F9 Alt+F9 Ctrl+F8',
+        );
     });
 });
