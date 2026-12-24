@@ -61,6 +61,9 @@ import CELL_DECOR_DOCX_URL from '../../../crates/format-docx/tests/fixtures/cell
 import BORDER_STYLES_DOCX_URL from '../../../crates/format-docx/tests/fixtures/border_styles.docx?url';
 /* Issue #191 — the `picture-framing` golden. */
 import FRAMED_PICTURES_DOCX_URL from '../../../crates/format-docx/tests/fixtures/framed_pictures.docx?url';
+/* Issue #858 — the `formulas` golden (its document part, as text). */
+import FORMULAS_XML from '../../../crates/format-docx/tests/fixtures/formulas_document.xml?raw';
+import { storedDocx } from '../harness/stored-docx';
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -582,6 +585,19 @@ async function handleInit(msg: InitMsg): Promise<void> {
             ['liberation', LATIN_URL],
             ['noto-naskh', ARABIC_URL],
             ['carlito', `${import.meta.env.BASE_URL}fonts/Carlito-Regular.ttf`],
+        ] as const) {
+            const e = await dispatch({
+                type: 'LOAD_FONT',
+                id,
+                bytes: await fetchBytes(url),
+            } as Command);
+            self.postMessage({ type: 'FONT_LOADED_RESULT', event: e });
+        }
+    } else if (testCase === 'formulas') {
+        for (const [id, url] of [
+            ['liberation', LATIN_URL],
+            ['noto-naskh', ARABIC_URL],
+            ['dejavu-math', `${import.meta.env.BASE_URL}fonts/DejaVuMathTeXGyre.ttf`],
         ] as const) {
             const e = await dispatch({
                 type: 'LOAD_FONT',
@@ -1253,6 +1269,26 @@ async function handleInit(msg: InitMsg): Promise<void> {
                 viewport: { x: 0, y: 0, w: 0, h: 0 },
                 dirty: undefined,
             });
+            break;
+        }
+
+        case 'formulas': {
+            /* Issue #858 — one line per kind of formula, inline and
+               displayed, Latin and Arabic. Zoom 2: a script is 7 pt. */
+            await dispatch({ type: 'SET_ZOOM', scale: 2 } as Command);
+            await dispatch({
+                type: 'RENDER_PAGE',
+                text: '',
+                font_id: 'liberation',
+                base_direction: 'LTR',
+                px_size: 15,
+                line_height: 22,
+                align: 'START',
+            } as Command);
+            paintEvt = await dispatch({
+                type: 'LOAD_DOCX',
+                bytes: storedDocx(FORMULAS_XML),
+            } as Command);
             break;
         }
 

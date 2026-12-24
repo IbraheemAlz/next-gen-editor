@@ -103,6 +103,7 @@ const VIEWPORTS = {
     'picture-framing': { width: 595, height: 842 },
     'theme-fonts': { width: 1190, height: 360 },
     'font-substitution': { width: 1190, height: 640 },
+    formulas: { width: 1190, height: 920 },
     'soft-hyphen': { width: 1190, height: 400 },
     'run-content': { width: 1190, height: 440 },
     hyphenation: { width: 1190, height: 1000 },

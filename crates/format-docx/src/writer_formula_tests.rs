@@ -370,3 +370,18 @@ fn a_pasted_formula_brings_its_namespace() {
         [(2, "x".to_owned())]
     );
 }
+
+/// The document part the `formulas` golden and the end-to-end test open, as
+/// text. `NGE_UPDATE_FIXTURES=1 cargo test -p format-docx formula` writes it.
+#[test]
+fn the_text_fixture_is_the_fixture() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/formulas_document.xml"
+    );
+    let xml = document_xml_of(&formulas_docx());
+    if std::env::var_os("NGE_UPDATE_FIXTURES").is_some() {
+        std::fs::write(path, &xml).expect("write the fixture");
+    }
+    assert_eq!(std::fs::read_to_string(path).expect("the fixture"), xml);
+}

@@ -185,6 +185,11 @@ impl<'a> Setter<'a> {
         }
     }
 
+    /// The white space the line leaves above the formula.
+    pub(super) fn leading(&self) -> f32 {
+        self.faces.constants.leading * self.base.px_size
+    }
+
     pub(super) fn line(&mut self, at: usize) -> Line {
         let style = Style {
             display: self.formula.is_display(),

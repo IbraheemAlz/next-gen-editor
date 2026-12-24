@@ -3,7 +3,7 @@
  * names and sent as ONE `SET_FONT_PRIORITY`; the engine's effective answer
  * comes back, and a refusal never rejects. A stubbed `fetch` serves the
  * manifest, a scripted engine answers - no DOM, no worker. */
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createFontRegistry, normalizeScriptDefaults, type FontManifest } from './createFontRegistry';
 import type { Command, Event } from './types';
 
@@ -37,7 +37,9 @@ afterEach(() => {
 });
 
 describe('FontRegistry.loadMathFont (#858)', () => {
-    const math = { id: 'math', label: 'Math', url: 'http://localhost/math.ttf' };
+    const math = { id: 'math', label: 'Math', url: 'math.ttf' };
+    /* What the manifest's URLs are relative to. */
+    beforeEach(() => vi.stubGlobal('document', { baseURI: 'http://localhost/' }));
     const serve = (fontStatus: number) =>
         vi.fn(async (url: string) =>
             url.endsWith('.json')
@@ -83,7 +85,7 @@ describe('FontRegistry.loadMathFont (#858)', () => {
         await registry.loadMathFont();
         await registry.loadMathFont();
         expect(sent).toEqual([]);
-        expect(fetching.mock.calls.filter(([url]) => url === math.url)).toHaveLength(1);
+        expect(fetching.mock.calls.filter(([url]) => url.endsWith(math.url))).toHaveLength(1);
         expect(warn).toHaveBeenCalledTimes(1);
     });
 

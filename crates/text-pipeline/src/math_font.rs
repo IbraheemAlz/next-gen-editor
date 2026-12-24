@@ -17,6 +17,8 @@ pub struct MathConstants {
     /// Content lower than this keeps brackets of the ordinary size.
     pub delimited_min_height: f32,
     pub display_operator_min_height: f32,
+    /// White space above a formula that is taller than the text.
+    pub leading: f32,
     pub axis_height: f32,
     pub accent_base_height: f32,
     pub sub_shift_down: f32,
@@ -136,6 +138,7 @@ impl LoadedFont {
             script_script_scale: percent(c.script_script_percent_scale_down(), 0.5041),
             delimited_min_height: self.em(c.delimited_sub_formula_min_height()),
             display_operator_min_height: self.em(c.display_operator_min_height()),
+            leading: v(c.math_leading()),
             axis_height: v(c.axis_height()),
             accent_base_height: v(c.accent_base_height()),
             sub_shift_down: v(c.subscript_shift_down()),
@@ -207,6 +210,7 @@ impl LoadedFont {
             script_script_scale: 0.5041,
             delimited_min_height: 1.3,
             display_operator_min_height: 1.3,
+            leading: 0.1,
             axis_height: x / 2.0,
             accent_base_height: x,
             sub_shift_down: 0.2,

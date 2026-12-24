@@ -33,7 +33,7 @@ use text_pipeline::{FontId, FontStack};
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MathBox {
     pub width: f32,
-    /// Above the baseline.
+    /// Above the baseline, the white space over the ink included.
     pub ascent: f32,
     /// Below it.
     pub descent: f32,
@@ -130,7 +130,7 @@ pub fn layout_formula(formula: &MathFormula, fonts: &FontStack, base: &MathBase<
     } else {
         natural
     };
-    let gap = 0.3 * base.px_size;
+    let (gap, leading) = (0.3 * base.px_size, set.leading());
     let mut out = setter::Piece::default();
     let mut previous: Option<(f32, f32)> = None;
     for line in lines {
@@ -146,6 +146,7 @@ pub fn layout_formula(formula: &MathFormula, fonts: &FontStack, base: &MathBase<
         out.place(line.piece, x + line.indent, y);
     }
     let mut set = out.into_box(width);
+    set.ascent += leading;
     set.slack = width - natural;
     set.text = formula.linear_text();
     set
