@@ -432,7 +432,8 @@ fn a_click_goes_into_the_formula_and_a_drag_selects_in_it() {
 }
 
 /// A double click takes the name or number under it; what is typed then takes
-/// its place.
+/// its place. The shell sends both commands: the press, and the click once the
+/// button is up.
 #[test]
 fn a_double_click_selects_a_word_of_the_formula() {
     let (mut e, [_, middle, _]) = a_fraction();
@@ -443,6 +444,7 @@ fn a_double_click_selects_a_word_of_the_formula() {
         unit: SelectionUnit::Word,
     };
     ok(&mut e, select);
+    ok(&mut e, Command::SelectWordAt { at: middle });
     type_keys(&mut e, "z");
     assert_eq!(says(&e), ["[z/c]"]);
 }
