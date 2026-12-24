@@ -27,8 +27,13 @@ discipline.
 ## `@nge/core` — the Locked Surface + Headless API
 
 - **Files** (current):
-  - `src/EditorSurface.tsx` — owns `<canvas>` + hidden `<textarea>`,
-    `transferControlToOffscreen` lifecycle, keyed-Show crash remount.
+  - `src/EditorSurface.tsx` — owns `<canvas>` + hidden `<textarea>` and the
+    `transferControlToOffscreen` lifecycle. `src/surfaceStart.ts` (#1272) says
+    which start is `init()` and which `recover()`, mounts a fresh canvas for
+    each (`<For>` over its number: a keyed `<Show>` over a comparison never
+    makes a new one) and tells the host `onStarted` / `onStartFailed`. The
+    shell has its own canvas (`EditorCanvas`); the page that runs this one is
+    `?test=editor-surface` (`ts/src/harness/surface-host.tsx`).
   - `src/EngineProvider.tsx` — Solid context + `useEngine()`.
   - `src/createEditorCommands.ts` — typed facade over `Engine.dispatch`.
     Every method maps 1:1 onto a `Command` variant in

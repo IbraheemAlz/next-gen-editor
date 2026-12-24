@@ -1259,6 +1259,132 @@ fn an_undo_of_a_step_the_base_cuts_in_two_is_counted() {
     }
 }
 
+/// `count` lines, and a step of its own in each of the first `steps`.
+fn long_session(count: usize, steps: u32) -> Session {
+    let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
+    s.run(open_text(&vec!["line"; count].join("\n")));
+    for line in 0..steps {
+        s.run(caret_at(line, 4));
+        s.run(type_text("!"));
+    }
+    assert_eq!(s.e.undo.depth(), steps + 1);
+    s
+}
+
+fn caret_at(line: u32, offset: u32) -> Command {
+    let at = || bpos_top(line, offset);
+    Command::SetSelection {
+        range: BridgeLogicalRange {
+            start: at(),
+            end: at(),
+        },
+        caret: at(),
+    }
+}
+
+/// [`state_parts`] but the depth of the history, which a base cuts.
+fn shown_state(e: &Engine) -> Vec<Vec<u8>> {
+    let mut parts = state_parts(e).to_vec();
+    assert_eq!(parts.pop(), Some(e.undo.depth().to_le_bytes().to_vec()));
+    parts
+}
+
+/// Issue #1428 — a run of Ctrl+Z leads out of the history the base holds, and
+/// Ctrl+Y as often leads back into it. Wherever the journal ends the replay
+/// stands where the live session did, or says that it does not.
+#[test]
+fn a_way_out_of_the_base_and_back_loses_nothing() {
+    let mut s = long_session(1_000, 6);
+    let base = s.e.snapshot_bytes().expect("a snapshot");
+    assert_eq!(s.e.snapshot_undo_window(), (1, 0));
+    let behind = s.journal.len();
+    let mut live = vec![shown_state(&s.e)];
+    for step in 0..10 {
+        s.run(if step < 5 {
+            Command::Undo
+        } else {
+            Command::Redo
+        });
+        live.push(shown_state(&s.e));
+    }
+    for (rows, live) in live.iter().enumerate() {
+        let (cold, evt) = recover_from(&base, &s.journal[behind..behind + rows]);
+        let outside = (2..=8).contains(&rows);
+        let lost = if outside { rows as u32 - 1 } else { 0 };
+        let applied = rows as u32 - lost;
+        assert_eq!(counts(&evt), (applied, 0, lost, 0), "{rows} rows");
+        assert_eq!(shown_state(&cold) == *live, !outside, "{rows} rows");
+    }
+}
+
+/// Issues #1428 / #1259 — the way back ends where undoing began, though the
+/// step was made in another story and the base holds no step at all.
+#[test]
+fn the_way_back_into_the_base_ends_where_undoing_began() {
+    let mut s = long_session(2_600, 1);
+    s.run(Command::EnterHeaderFooter {
+        page: 0,
+        area: HeaderFooterArea::Header,
+        slot: None,
+    });
+    s.run(type_text("head"));
+    s.run(Command::ExitHeaderFooter);
+    s.run(caret_at(3, 2));
+    let base = s.e.snapshot_bytes().expect("a snapshot");
+    assert_eq!(s.e.snapshot_undo_window(), (0, 0));
+    let behind = s.journal.len();
+    let live = shown_state(&s.e);
+    s.run(Command::Undo);
+    s.run(caret_at(5, 1));
+    s.run(Command::Redo);
+    assert!(shown_state(&s.e) == live);
+    let (cold, evt) = recover_from(&base, &s.journal[behind..]);
+    assert_eq!(counts(&evt), (3, 0, 0, 0), "{evt:?}");
+    assert!(shown_state(&cold) == live);
+}
+
+/// Issue #1428 — a base that was taken after a run of Ctrl+Z holds the next
+/// step or two that Ctrl+Y brings back. Those behind them are counted; the base
+/// in front of the steps has them all.
+#[test]
+fn a_redo_beyond_the_steps_of_the_base_is_counted() {
+    let mut s = long_session(1_000, 0);
+    let older = s.e.snapshot_bytes().expect("the older snapshot");
+    let behind_older = s.journal.len();
+    for line in 0..6 {
+        s.run(caret_at(line, 4));
+        s.run(type_text("!"));
+    }
+    (0..6).for_each(|_| drop(s.run(Command::Undo)));
+    let newest = s.e.snapshot_bytes().expect("the newest snapshot");
+    assert_eq!(s.e.snapshot_undo_window(), (0, 2));
+    let behind_newest = s.journal.len();
+    (0..4).for_each(|_| drop(s.run(Command::Redo)));
+
+    let (_, evt) = recover_from(&newest, &s.journal[behind_newest..]);
+    assert_eq!(counts(&evt), (2, 0, 2, 0), "{evt:?}");
+    let (cold, evt) = recover_from(&older, &s.journal[behind_older..]);
+    assert_eq!(counts(&evt), (22, 0, 0, 0), "{evt:?}");
+    assert!(shown_state(&cold) == shown_state(&s.e));
+}
+
+/// Issue #1428 — who came back from a base can take back no more than it
+/// holds. A Ctrl+Z that found nothing there is no step for the next replay.
+#[test]
+fn a_step_that_was_none_is_journalled_as_none() {
+    let base = long_session(1_000, 3).e.snapshot_bytes();
+    let base = base.expect("a snapshot");
+    let (cold, _) = recover_from(&base, &[]);
+    let mut s = Session::new(cold);
+    let undo = Command::Undo;
+    for cmd in [undo.clone(), undo.clone(), undo, Command::Redo] {
+        s.run(cmd);
+    }
+    let (again, evt) = recover_from(&base, &s.journal);
+    assert_eq!(counts(&evt), (4, 0, 0, 0), "{evt:?}");
+    assert!(shown_state(&again) == shown_state(&s.e));
+}
+
 /// Issue #1427 — Ctrl+Z with nothing to take back is journalled too. Where
 /// the base holds every step there was, it is no loss and nobody is told.
 #[test]

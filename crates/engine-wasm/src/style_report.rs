@@ -1,13 +1,18 @@
 //! What a style says, for the dialog that edits it (issue #1348): the look of
 //! its text and the settings of its paragraphs, with what it has from the
-//! styles it is based on and from the document (`engine::style_change`).
+//! styles it is based on and from the document (`engine::style_change`). One of
+//! Word's own that nothing is in yet says what it will look like (issue #1262).
 
 use super::*;
 
 impl Engine {
     /// `Command::GetStyleProperties`.
     pub(crate) fn do_get_style_properties(&self, style_id: &str) -> Event {
-        let doc = self.undo.current();
+        let defined = self.undo.current().with_style_defined(style_id);
+        let (doc, style_id) = match &defined {
+            Ok((doc, id)) => (doc, id.as_str()),
+            Err(_) => (self.undo.current(), style_id),
+        };
         let theme = doc.theme.as_deref();
         let paragraph = doc.styles.get(style_id).map(|s| (&s.name, &s.run));
         let own = paragraph.or_else(|| doc.char_styles.get(style_id).map(|s| (&s.name, &s.run)));
@@ -17,15 +22,16 @@ impl Engine {
                 format!("GetStyleProperties: unknown style id {style_id}"),
             );
         };
-        let beneath = paragraph.and_then(|_| {
-            let cascade = doc.style_cascade();
-            cascade.para(&doc.style_defaults, Some(style_id)).shading
-        });
+        let paragraphs = doc.style_paragraph_look(style_id);
+        let beneath = paragraphs.as_ref().and_then(|look| look.shading);
         let ground = full.fill(theme).or(beneath).or_else(|| page_ground(doc));
+        let speaks = |slot| {
+            let language = full.language(slot, theme.map(|t| &t.font_lang));
+            language.to_owned()
+        };
+        let language_cs = speaks(engine::LangSlot::ComplexScript);
         let look = CaretStyle {
-            language: full
-                .language(engine::LangSlot::Latin, theme.map(|t| &t.font_lang))
-                .to_owned(),
+            language: speaks(engine::LangSlot::Latin),
             direct: own.clone(),
             full,
             char_style: None,
@@ -37,6 +43,7 @@ impl Engine {
         let mut slot_formats = slots.formats;
         let silent = doc.character_style_says(style_id).map(|says| {
             let nameless = |class| says.resolve_font(theme, class, Some("Arab")).is_none();
+            let speechless = |slot| says.lang.as_deref().and_then(|l| l.of(slot)).is_none();
             slot_formats.latin.mixed = Some(bridge::BridgeSlotMixed {
                 font_family: nameless(engine::FontClass::Latin),
                 font_size: says.font_size.is_none(),
@@ -61,6 +68,8 @@ impl Engine {
                 small_caps: says.small_caps.is_none(),
                 script: says.vert_align.is_none(),
                 behind: says.highlight.is_none() && says.bg_color.is_none(),
+                language: speechless(engine::LangSlot::Latin),
+                language_cs: speechless(engine::LangSlot::ComplexScript),
             }
         });
         let named = |id: &str| {
@@ -82,9 +91,17 @@ impl Engine {
                 font_latin: slots.resolved_latin,
                 font_cs: slots.resolved_cs,
                 font_source: slots.sources,
+                language_cs,
                 paragraph: doc
                     .style_settings(style_id)
                     .map(paragraph_dialog::values_of),
+                tab_stops: paragraphs
+                    .as_ref()
+                    .map_or_else(Vec::new, |look| tab_wire::shown(&look.tab_stops)),
+                borders: paragraphs.and_then(|look| look.borders).map(|lines| {
+                    let apart = engine::BordersApart::default();
+                    border_wire::paragraph_borders_to_bridge(&lines.in_theme(theme), apart)
+                }),
                 based_on: doc.base_of_style(style_id).and_then(named),
                 next: doc.style_behind(style_id).and_then(named),
                 heirs: heirs.into_iter().map(str::to_owned).collect(),
@@ -108,6 +125,7 @@ impl Engine {
             caps: patch.caps,
             small_caps: patch.small_caps,
             vert_align: patch.script.map(vert_align_of),
+            lang: patch.language.as_deref().and_then(text_language::named),
             ..SpanStyle::default()
         };
         let run = text_effects::with_patch(run, patch.effects)

@@ -15,11 +15,11 @@ use std::collections::HashSet;
 
 use crate::fields::for_each_paragraph_deep;
 use crate::nesting::for_each_paragraph_nested;
-use crate::toc::{TocPlace, TocRegion, inserted_by, is_toc_bookmark};
+use crate::toc::{TocEntry, TocPlace, TocRegion, inserted_by, is_toc_bookmark};
 use crate::tracked::{mark_change, stamp_inserted, tracked_delete_span};
 use crate::{
     Block, BlockPath, DocumentTree, Field, FieldSpan, Paragraph, PathStep, ReviewStamp, Revision,
-    RevisionKind, RevisionPick, RevisionSlot,
+    RevisionKind, RevisionPick, RevisionSlot, TocSwitches,
 };
 
 impl TocRegion {
@@ -80,26 +80,17 @@ impl DocumentTree {
         page_of: &dyn Fn(TocPlace) -> Option<String>,
         review: ReviewStamp<'_>,
     ) -> (Self, bool) {
-        let regions = self.toc_regions();
-        if regions.is_empty() {
-            return (self.clone(), false);
-        }
-        let (mut doc, mut changed) = self.with_toc_bookmarks(&regions, None);
-        /* Last first: the ones in front keep their places. */
-        for i in (0..regions.len()).rev() {
-            if let Some(next) = doc.with_toc_recorded(i, page_of, review) {
-                doc = next;
-                changed = true;
-            }
-        }
-        (doc, changed)
+        self.with_updated_tocs(None, &|doc, tree, n| {
+            tree.with_toc_recorded(n, &|sw| doc.toc_entries(sw, page_of), review)
+        })
     }
 
-    /// The table of contents `i` of this tree up to date; `None` when it is.
+    /// The table of contents `i` of this tree with what `listed` says its
+    /// switches list; `None` when it shows that.
     fn with_toc_recorded(
         &self,
         i: usize,
-        page_of: &dyn Fn(TocPlace) -> Option<String>,
+        listed: &dyn Fn(&TocSwitches) -> Vec<TocEntry>,
         review: ReviewStamp<'_>,
     ) -> Option<Self> {
         let region = |doc: &Self| {
@@ -108,18 +99,17 @@ impl DocumentTree {
         };
         let r = region(self)?;
         let switches = Self::toc_switches_of(&r);
-        let entries = self.toc_entries(&switches, page_of);
+        let entries = listed(&switches);
         let (styled, styles) = self.with_toc_styles(&switches, &entries);
         let shows = |doc: &Self| doc.toc_shows(i, &switches, &entries, &styles);
         if shows(&styled.with_own_toc_changes(&r, review.author, true)) {
             return None;
         }
         /* One the reviewer put in stays an insertion. */
-        let old = self.paragraphs_between(r.first, r.last);
+        let old = self.toc_paragraphs(&r, r.last);
         if self.toc_is_inserted(&r) && inserted_by(&old).is_some_and(|(by, _)| by == review.author)
         {
-            let (doc, changed) = self.regenerate_tocs_at(Some(r.first), page_of);
-            return changed.then_some(doc);
+            return self.with_toc_rebuilt(i, &switches, &entries);
         }
         let first = styled.with_own_toc_changes(&r, review.author, false);
         if shows(&first) {
@@ -145,9 +135,11 @@ impl DocumentTree {
             .revision_entries()
             .into_iter()
             .filter(|e| e.at.story.is_body() && e.revision.author == author)
-            .filter(|e| match e.at.path.steps.as_slice() {
-                [PathStep::Block(b)] => {
-                    (r.first..=r.last).contains(b) && inside(*b, e.at.slot, e.revision)
+            .filter(|e| match e.at.path.steps.split_last() {
+                Some((PathStep::Block(b), home)) => {
+                    home == r.home
+                        && (r.first..=r.last).contains(b)
+                        && inside(*b, e.at.slot, e.revision)
                 }
                 _ => false,
             })
@@ -180,12 +172,12 @@ impl DocumentTree {
         let entry = new.first()?.clone();
         let owner = r.result_last();
         let shares = self.toc_shares_its_last_mark(r);
-        let paragraph = |b: u32| self.blocks.get(b as usize).and_then(Block::as_paragraph);
+        let paragraph = |b: u32| self.paragraph_at_path(&r.path(b));
         let (first, was) = (paragraph(r.first)?, paragraph(owner)?);
         let start = r.begin;
         let mut doc = self.clone();
         for b in r.first..=owner {
-            doc = doc.with_paragraph(&BlockPath::top(b), |p| {
+            doc = doc.with_paragraph(&r.path(b), |p| {
                 let from = if b == r.first { start } else { 0 };
                 let to = match b == r.last {
                     true => r.tail_end,
@@ -212,7 +204,7 @@ impl DocumentTree {
                 p.settle_props_change(first, Some(review));
             };
             if !shares || owner > r.first {
-                doc = doc.with_paragraph(&BlockPath::top(r.first), led)?;
+                doc = doc.with_paragraph(&r.path(r.first), led)?;
             } else if new.len() > 1 {
                 led(&mut new[0]);
             }
@@ -221,8 +213,8 @@ impl DocumentTree {
             return doc.with_shared_entry(r, new, mark(RevisionKind::Insert));
         }
         let count = new.len() as u32;
-        doc.insert_paragraphs(owner + 1, new);
-        doc.remap_block_splice(&[], owner + 1, 0, count);
+        doc.put_paragraphs(&r.home, owner + 1, 0, new)?;
+        doc.remap_block_splice(&r.home, owner + 1, 0, count);
         Some(doc)
     }
 
@@ -237,7 +229,7 @@ impl DocumentTree {
         inserted: Revision,
     ) -> Option<Self> {
         let owner = r.result_last();
-        let p = self.blocks.get(owner as usize)?.as_paragraph()?;
+        let p = self.paragraph_at_path(&r.path(owner))?;
         let one = owner == r.first;
         /* The end of the field stays behind the old entry, and in front of
         the text that gets a paragraph for itself. */
@@ -290,27 +282,20 @@ impl DocumentTree {
             crate::fields::sort_fields(&mut p.fields);
             p.dirty = true;
         }
-        self.blocks.remove(owner as usize);
-        self.insert_paragraphs(owner, new);
+        self.put_paragraphs(&r.home, owner, 1, new)?;
         /* The anchors go where their text went. */
         if one && !alone {
-            self.remap_paragraph_split(&BlockPath::top(owner), from);
-            self.remap_block_splice(&[], owner + 1, 0, others - 1);
+            self.remap_paragraph_split(&r.path(owner), from);
+            self.remap_block_splice(&r.home, owner + 1, 0, others - 1);
         } else {
-            self.remap_block_splice(&[], owner, 0, others);
+            self.remap_block_splice(&r.home, owner, 0, others);
         }
-        let shared = BlockPath::top(owner + others);
+        let shared = r.path(owner + others);
         self.remap_text_edit(&shared, if alone { from } else { 0 }, 0, joined);
         if parted {
             self.remap_paragraph_split(&shared, ends_at);
         }
         Some(self)
-    }
-
-    fn insert_paragraphs(&mut self, at: u32, new: Vec<Paragraph>) {
-        for (k, p) in new.into_iter().enumerate() {
-            self.blocks.insert(at as usize + k, Block::Paragraph(p));
-        }
     }
 
     /// A table of contents nothing is left of goes whole: a field nobody sees
@@ -335,7 +320,7 @@ impl DocumentTree {
         /* From behind: the indexes in front stay what they are. */
         for r in emptied.into_iter().rev() {
             for (b, i) in [(r.last, r.tail_index), (r.first, r.field_index)] {
-                let next = self.with_paragraph(&BlockPath::top(b), |p| {
+                let next = self.with_paragraph(&r.path(b), |p| {
                     p.fields.remove(i);
                 });
                 if let Some(next) = next {
@@ -346,12 +331,12 @@ impl DocumentTree {
     }
 
     fn is_empty_toc(&self, r: &TocRegion) -> bool {
-        (r.first..=r.last).all(|b| match self.blocks.get(b as usize) {
-            Some(Block::Paragraph(p)) => {
+        (r.first..=r.last).all(|b| {
+            let p = self.paragraph_at_path(&r.path(b));
+            p.is_some_and(|p| {
                 let (from, to) = r.reach(b, p);
                 to <= from
-            }
-            _ => false,
+            })
         })
     }
 
@@ -359,7 +344,7 @@ impl DocumentTree {
     /// empty line of a list is still a line of it.
     pub(crate) fn toc_marks_go(&self, r: &TocRegion, pick: &RevisionPick) -> bool {
         (r.first..r.last).all(|b| {
-            let path = BlockPath::top(b);
+            let path = r.path(b);
             self.paragraph_at_path(&path).is_some_and(|p| {
                 let mut marks = p.mark_revisions.iter().enumerate();
                 marks.any(|(j, m)| {
@@ -370,36 +355,34 @@ impl DocumentTree {
         })
     }
 
-    /// Whether the table of contents that field `i` of body block `b` begins
-    /// has no other text than the entries review mode recorded: an update
-    /// filled an empty one.
-    pub(crate) fn toc_came_empty(&self, b: u32, i: usize) -> bool {
+    /// Whether the table of contents that field `i` of the paragraph at `path`
+    /// begins has no other text than the entries review mode recorded: an
+    /// update filled an empty one.
+    pub(crate) fn toc_came_empty(&self, path: &BlockPath, i: usize) -> bool {
         let new = |r: &&Revision| r.kind == RevisionKind::Insert;
-        let holds_new = |r: &TocRegion, b: u32| match self.blocks.get(b as usize) {
-            Some(Block::Paragraph(p)) => {
+        let holds_new = |r: &TocRegion, b: u32| {
+            self.paragraph_at_path(&r.path(b)).is_some_and(|p| {
                 let came = p.revisions.iter().filter(new).map(|r| (r.start, r.end));
                 let came: Vec<(u32, u32)> = came.collect();
                 let text = r.reach(b, p);
                 (text.0 >= text.1 || crate::tracked::subtract(&[text], &came).is_empty())
                     && (b == r.last || p.mark_revisions.iter().any(|r| new(&r)))
-            }
-            _ => false,
+            })
         };
         self.toc_regions()
             .iter()
-            .filter(|r| r.first == b && r.field_index == i && !self.toc_is_inserted(r))
+            .filter(|r| r.path(r.first) == *path && r.field_index == i)
+            .filter(|r| !self.toc_is_inserted(r))
             .any(|r| (r.first..=r.last).all(|b| holds_new(r, b)))
     }
 
     /// Whether the table of contents of `r` was put in with review mode on:
     /// the mark at one of its ends is inserted too.
     pub(crate) fn toc_is_inserted(&self, r: &TocRegion) -> bool {
-        let inserted = |b: u32| match self.blocks.get(b as usize) {
-            Some(Block::Paragraph(p)) => {
-                let kinds = |m: &Revision| m.kind == RevisionKind::Insert;
-                p.mark_revisions.iter().any(kinds)
-            }
-            _ => false,
+        let inserted = |b: u32| {
+            let kinds = |m: &Revision| m.kind == RevisionKind::Insert;
+            let p = self.paragraph_at_path(&r.path(b));
+            p.is_some_and(|p| p.mark_revisions.iter().any(kinds))
         };
         inserted(r.last) || r.first.checked_sub(1).is_some_and(inserted)
     }

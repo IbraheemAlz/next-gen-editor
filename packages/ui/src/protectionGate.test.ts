@@ -24,7 +24,7 @@ describe('the title of a control', () => {
     it('names what to close first where the engine does not take the command', () => {
         const band = 'Close the header or footer first';
         const free = 'What it does';
-        for (const [area, pageBreak, margins] of [
+        for (const [area, sectionBreak, margins] of [
             [undefined, free, free],
             ['Header', band, free],
             ['Footer', band, free],
@@ -32,8 +32,10 @@ describe('the title of a control', () => {
             ['Endnote', 'Close the note first', 'Close the note first'],
             ['TextBox', 'Close the text box first', 'Close the text box first'],
         ] as const) {
-            expect(says('insertPageBreak', area), area ?? 'the body').toBe(pageBreak);
+            expect(says('insertSectionBreak', area), area ?? 'the body').toBe(sectionBreak);
             expect(says('setPageMarginsAtCaret', area), area ?? 'the body').toBe(margins);
+            /* Issue #1302 - it goes wherever paper and margins go. */
+            expect(says('insertPageBreak', area), area ?? 'the body').toBe(margins);
         }
     });
 
@@ -52,6 +54,6 @@ describe('the title of a control', () => {
 
     it('gives the reason of a protected document first', () => {
         const refusal = { title: 'Not available' } as ProtectionRefusal;
-        expect(says('insertPageBreak', 'Header', refusal)).toBe('Not available');
+        expect(says('insertSectionBreak', 'Header', refusal)).toBe('Not available');
     });
 });

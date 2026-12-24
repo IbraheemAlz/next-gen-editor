@@ -66,6 +66,7 @@ fn insert_png(e: &mut Engine, at: BridgeLogicalPos, bytes: Vec<u8>) {
             },
             fit: bridge::ImageFit::Original,
             more: Vec::new(),
+            pasted: false,
         },
     );
 }

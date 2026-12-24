@@ -190,6 +190,7 @@ use layout::{
     BorderUnits, DrawingBox, FloatLayer, LayoutBlock, PageBox, ParagraphBox, TabLeaderKind,
     TableBox, VisualRun,
 };
+use line_font::LineFont;
 use pdf_writer::types::{
     CidFontType, OutputIntentSubtype, PageMode, SystemInfo, TabOrder, TextRenderingMode,
     TrappingStatus, UnicodeCmap,
@@ -219,6 +220,9 @@ mod image_export_tests;
 mod letter_slots;
 #[cfg(test)]
 mod letter_slots_tests;
+mod line_font;
+#[cfg(test)]
+mod line_font_tests;
 mod moved_glyphs;
 #[cfg(test)]
 mod moved_glyphs_tests;
@@ -2636,8 +2640,9 @@ fn emit_paragraph_text(
         let line_x = para_x + line.origin.x;
         /* Layout-space baseline — distance down from the page top. */
         let baseline = para_y + line.origin.y + line.baseline;
+        let line_fonts = line_font::of(line, res);
         let mut pen = 0.0_f32;
-        for run in &line.runs {
+        for (i, run) in line.runs.iter().enumerate() {
             if let Some(math) = &run.math {
                 let at = [line_x + pen, baseline - run.attrs.baseline_shift_px];
                 let byte = run.source_range.start;
@@ -2646,7 +2651,16 @@ fn emit_paragraph_text(
                 continue;
             }
             let src = RunSource::body(text, line, run, res.stack);
-            pen += show_run(content, page_h, run, &src, line_x + pen, baseline, res);
+            let font = line_fonts.get(i).copied().flatten();
+            pen += show_run(
+                content,
+                page_h,
+                run,
+                &src,
+                [line_x + pen, baseline],
+                font,
+                res,
+            );
         }
     }
     if let Some(sem) = res.sem {
@@ -2810,7 +2824,7 @@ fn show_marker(
     let baseline = at[1] + line.origin.y + line.baseline;
     for run in &line.runs {
         let src = RunSource::marker(marker, run);
-        x += show_run(content, page_h, run, &src, x, baseline, res);
+        x += show_run(content, page_h, run, &src, [x, baseline], None, res);
     }
 }
 
@@ -2821,7 +2835,8 @@ fn run_advance(run: &VisualRun) -> f32 {
 
 /// Show one run's glyphs inside an open text object. `run_x` is the run's
 /// absolute pen start; `baseline` the layout-space line baseline; `src`
-/// where the run's clusters point (issue #680). Returns the run's total
+/// where the run's clusters point (issue #680); `line_font` the font to write
+/// with instead of the run's own (issue #1361). Returns the run's total
 /// advance so the caller's pen stays in sync even when the run's font is
 /// missing from `res`.
 ///
@@ -2836,8 +2851,8 @@ fn show_run(
     page_h: f32,
     run: &VisualRun,
     src: &RunSource<'_>,
-    run_x: f32,
-    baseline: f32,
+    [run_x, baseline]: [f32; 2],
+    line_font: Option<LineFont<'_>>,
     res: &Res<'_>,
 ) -> f32 {
     if let Some(advance) =
@@ -2866,7 +2881,9 @@ fn show_run(
         return run_advance(run);
     }
     let [r, g, b, _] = run.attrs.color;
-    content.set_font(Name(fo.resource.as_bytes()), run.attrs.px_size);
+    let own = (fo, run.attrs.px_size);
+    let mut font = line_font.map_or(own, |l| (l.fo, l.size));
+    content.set_font(Name(font.0.resource.as_bytes()), font.1);
     content.set_fill_rgb(
         f32::from(r) / 255.0,
         f32::from(g) / 255.0,
@@ -2894,6 +2911,13 @@ fn show_run(
     let decodes = res.to_unicode.get(&run.font);
     let face = res.stack.face(&run.font);
     let stand_in = face.and_then(|f| f.glyph_id(engine::run_content::UNKNOWN_SYMBOL));
+    let lender = face.map(|face| moved_glyphs::Lender {
+        font: &run.font,
+        face,
+        fo,
+        decodes,
+        slots: res.slots.get(&run.font),
+    });
     let mut pen = 0.0_f32;
     for cluster in text_map::run_clusters(run, src) {
         let cut_up = letter_slots::of(run, &cluster, res.slots.get(&run.font), decodes);
@@ -2905,14 +2929,14 @@ fn show_run(
             let face = face.filter(|_| actual.is_some())?;
             moved_glyphs::joined(run, &cluster, face, fo, decodes)
         });
-        let own = match pieces {
+        let laid_out = match pieces {
             Some(_) => &[][..],
             None => &run.glyphs[cluster.glyphs.clone()],
         };
         let actual = actual.filter(|_| pieces.is_none());
         let mut span_open = false;
         let pieces = pieces.iter().flatten();
-        let all = own
+        let all = laid_out
             .iter()
             .map(|g| (g, None))
             .chain(pieces.map(|p| (&p.glyph, Some(p))));
@@ -2962,20 +2986,28 @@ fn show_run(
             /* Issue #797 — a glyph drawn beside the pen is shown at the pen, as
             one that has the way there in it. */
             let whole = piece.is_none() || glyph.x_advance == 0.0;
-            let moved = piece.and_then(|p| p.code).or_else(|| {
+            let moved = piece.and_then(|p| p.id).or_else(|| {
                 let face = face.filter(|_| whole)?;
-                moved_glyphs::code(run, glyph, face, fo)
+                moved_glyphs::at_the_pen(run, glyph, face, fo)
             });
             if moved.is_some() {
                 gx = start;
                 gy = page_h - (baseline - run.attrs.baseline_shift_px);
             }
+            let id = moved.unwrap_or(glyph.id);
+            let of_line = line_font.zip(lender.as_ref());
+            let of_line = of_line.and_then(|(l, from)| Some((l.code(from, id)?, (l.fo, l.size))));
+            /* Issue #327 — the subset's renumbered id, not the shaped one. */
+            let (code, needed) = of_line.unwrap_or_else(|| (fo.show_code(id), own));
+            if !std::ptr::eq(needed.0, font.0) || needed.1 != font.1 {
+                content.set_font(Name(needed.0.resource.as_bytes()), needed.1);
+                font = needed;
+            }
             /* Issue #855 — `<w:w>` stretches the glyph horizontally. */
             let narrow = piece.and_then(|p| p.narrow);
-            let wide = run.attrs.fx.x_scale * narrow.unwrap_or(1.0);
-            content.set_text_matrix([wide, 0.0, shear * wide, 1.0, gx, gy]);
-            /* Issue #327 — the subset's renumbered id, not the shaped one. */
-            let code = moved.unwrap_or_else(|| fo.show_code(glyph.id));
+            let high = own.1 / font.1;
+            let wide = high * run.attrs.fx.x_scale * narrow.unwrap_or(1.0);
+            content.set_text_matrix([wide, 0.0, shear * wide, high, gx, gy]);
             if narrow.is_some() {
                 content.set_text_rendering_mode(TextRenderingMode::Invisible);
             }

@@ -4,6 +4,7 @@
 //! borders stay the cascade's answer ([`StyleCascade::set_direct_borders`]).
 
 use super::*;
+use crate::direct_borders::{is_drawn, removal};
 
 fn stroke(style: BorderStyle, size: u16) -> BorderStroke {
     BorderStroke {
@@ -231,4 +232,96 @@ fn undo_redo_and_a_snapshot_carry_the_direct_borders() {
     let b = para(&restyled, 1).props.borders.clone().expect("borders");
     assert_eq!(b.bottom, bottom(12).bottom);
     assert_eq!(b.top, Some(stroke(BorderStyle::Single, 4)), "Boxed's top");
+}
+
+/// Issue #1375 — "Edit style": the lines of a style follow the rule of a
+/// paragraph's own. One like that of the style beneath is left to it, one taken
+/// away is said to be none, an edge nobody spoke of stays.
+#[test]
+fn the_lines_of_a_style_change_like_those_of_a_paragraph() {
+    let mut d = doc();
+    let note = ParagraphStyle {
+        id: "Note".into(),
+        name: "Note".into(),
+        based_on: Some("Boxed".into()),
+        ..Default::default()
+    };
+    d.styles.insert("Note".into(), note);
+    let d = d.set_paragraph_style(at(0), at(0), Some("Note".into()));
+    let ask = |d: &DocumentTree, lines: &CellBorders, edges: BorderEdges| {
+        let patch = BordersPatch {
+            lines: lines.clone(),
+            edges,
+            ..Default::default()
+        };
+        let change = StyleChange {
+            borders: Some(patch),
+            ..Default::default()
+        };
+        d.try_change_style("Note", change).expect("no refusal")
+    };
+    let boxed = d.styles["Boxed"].para.borders.clone().expect("lines");
+    let all = BorderEdges {
+        between: true,
+        ..BorderEdges::SIDES
+    };
+    let shown_already = ask(&d, &boxed, all);
+    assert!(shown_already.is_none(), "nothing to write");
+
+    let next = ask(&d, &bottom(12), BorderEdges::SIDES).expect("a change");
+    let said = next.styles["Note"].para.borders.clone().expect("lines");
+    assert_eq!(said.top, Some(removal()));
+    assert_eq!(said.bottom, bottom(12).bottom);
+    assert_eq!(said.inside_h, None, "nobody spoke of it");
+    assert_eq!(next.styles["Boxed"], d.styles["Boxed"]);
+    let look = next.style_paragraph_look("Note").expect("a style");
+    assert_eq!(para(&next, 0).props.borders, look.borders);
+    let seen = look.borders.expect("lines");
+    assert!(!is_drawn(&seen.top) && is_drawn(&seen.bottom));
+    assert_eq!(seen.inside_h, boxed.inside_h);
+
+    let back = ask(&next, &boxed, BorderEdges::SIDES).expect("a change");
+    let own = &back.styles["Note"].para.borders;
+    assert_eq!(*own, None, "the lines beneath show again");
+}
+
+/// The sides are those of the page: a line at the start of the text stands at
+/// the right in a right-to-left style, and is taken away there.
+#[test]
+fn the_side_of_a_line_is_the_pages_in_a_right_to_left_style() {
+    let mut d = doc();
+    let start = stroke(BorderStyle::Single, 8);
+    let boxed = d.styles.get_mut("Boxed").expect("the style");
+    boxed.para.borders = Some(CellBorders {
+        left: Some(start.clone()),
+        ..Default::default()
+    });
+    boxed.para.border_spelling.start = true;
+    let mut note = ParagraphStyle {
+        id: "Note".into(),
+        name: "Note".into(),
+        based_on: Some("Boxed".into()),
+        ..Default::default()
+    };
+    note.para.direction = Some(TextDirection::Rtl);
+    d.styles.insert("Note".into(), note);
+    let lines = |d: &DocumentTree| {
+        let look = d.style_paragraph_look("Note").expect("a style");
+        look.borders.unwrap_or_default()
+    };
+    assert_eq!((lines(&d).left, lines(&d).right), (None, Some(start)));
+    let right = BorderEdges {
+        right: true,
+        ..Default::default()
+    };
+    let change = StyleChange {
+        borders: Some(BordersPatch {
+            edges: right,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let bare = d.try_change_style("Note", change).expect("no refusal");
+    let bare = lines(&bare.expect("a change"));
+    assert!(!is_drawn(&bare.left) && !is_drawn(&bare.right), "{bare:?}");
 }

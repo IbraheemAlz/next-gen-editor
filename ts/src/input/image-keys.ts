@@ -1,18 +1,16 @@
-/* Issues #554 / #506 / #789 / #1024 — the keyboard with a picture selected as
- * an object.
+/* Issues #554 / #506 / #789 / #1024 / #1388 — the keyboard with a picture
+ * selected as an object.
  *
  * The engine knows the picture (`SelectionKind` `OBJECT`), so most keys need
  * nothing here and go their ordinary way: a letter, Enter or an input method
  * puts its text behind the picture (Word for the web, issue #780), Delete and
  * Backspace remove it as one undo step, a formatting key is about its
- * paragraph, copy, cut and paste are about the picture. What is left are the
- * keys that MOVE, which with a picture mean something of their own (clean-room
- * memo `onlyoffice-cursor-memo.md` §9, and the "collapse" rule of §3):
+ * paragraph, copy, cut and paste are about the picture. The arrows, Home, End
+ * and Escape leave it from its own place in the text, with Shift they take
+ * more than it: that too the engine decides, because it may have selected the
+ * picture in a key this page has not heard the answer to (Shift+Right,
+ * Shift+Right). What is left are the keys that do something on the PAGE:
  *
- *   - Left / Right put a caret at the picture's visual left / right edge and
- *     stop; Up / Down put it before / after the picture and then apply the
- *     motion, so the walk starts in the picture's own line. Shift extends
- *     from there.
  *   - Issue #853 — the arrows move a FLOATING picture by a step, with Ctrl by
  *     one pixel; it stays selected. It has no place in a line to leave.
  *   - Issue #789 (Word for the web, measured 2026-12-24) — Tab / Shift+Tab
@@ -20,28 +18,11 @@
  *     order and insert nothing; with no further picture the selection
  *     stays (`adjacentPicture`). PageUp / PageDown keep the picture
  *     selected and scroll the view by a page.
- *   - Escape and Home / End leave the selection with the caret just BEFORE
- *     the anchor and go on (Escape stops there): the start / end of the
- *     picture's line, as in Word.
  *
  * Pure planning lives here (`planImageKey`, unit-tested without a DOM); the
- * dispatching is `runImageKey`. Positions: a picture is the 3-byte `U+FFFC`
- * sentinel at byte offset `at` of its paragraph; "before" is `at`, "after"
- * is `at + 3`. In an RTL paragraph the byte order is the reverse of the
- * visual one, so "visual left" is `after` there (`ImageRect.rtl`). */
+ * doing is `runImageKey`. */
 import { bandOf, shortcutChord } from '@nge/core';
-import type {
-    BlockPath,
-    Command,
-    Event,
-    HeaderFooterArea,
-    LogicalPos,
-    MoveDirection,
-    TextBoxHop,
-} from '../engine/types';
-
-/** UTF-8 length of the `U+FFFC` object-replacement sentinel. */
-export const SENTINEL_LEN = 3;
+import type { BlockPath, HeaderFooterArea, TextBoxHop } from '../engine/types';
 
 /** The slice of a key event the planner reads. */
 export interface KeyInfo {
@@ -71,8 +52,6 @@ export interface KeyedImage {
     /** Issue #162 — `ImageRect.band`: the header or footer it stands in, itself
      *  or in a text box there. */
     band?: HeaderFooterArea | undefined;
-    /** The picture's paragraph runs right-to-left (`ImageRect.rtl`). */
-    rtl: boolean;
     /** Text runs around it, or it lies over or under the text. */
     floating?: boolean;
 }
@@ -119,8 +98,6 @@ export function pictureHittable(img: ImageStoryFields, active?: ActiveStory): bo
     return partOf(storyOfImage(img)) === partOf(active);
 }
 
-export type ImageEdge = 'before' | 'after';
-
 export type ImageKeyPlan =
     /** The key means what it always means; the engine applies it to the
      *  picture. */
@@ -131,86 +108,29 @@ export type ImageKeyPlan =
     | { kind: 'scroll'; forward: boolean }
     /** Issue #853 — move a floating picture one step on the page, a `fine`
      *  one of a pixel. */
-    | { kind: 'nudge'; dx: -1 | 0 | 1; dy: -1 | 0 | 1; fine: boolean }
-    /** Put the caret at `edge` of the picture, optionally apply a motion,
-     *  and either consume the key (`consume`) or let it go on. */
-    | {
-          kind: 'caret';
-          edge: ImageEdge;
-          motion?: { direction: MoveDirection; extend: boolean };
-          consume: boolean;
-      };
+    | { kind: 'nudge'; dx: number; dy: number; fine: boolean };
+
+const PASS: ImageKeyPlan = { kind: 'pass' };
+
+const ARROWS: Partial<Record<string, readonly [dx: number, dy: number]>> = {
+    ArrowLeft: [-1, 0],
+    ArrowRight: [1, 0],
+    ArrowUp: [0, -1],
+    ArrowDown: [0, 1],
+};
 
 /** What a key does while `img` is object-selected. */
-export function planImageKey(k: KeyInfo, img: Pick<KeyedImage, 'rtl' | 'floating'>): ImageKeyPlan {
+export function planImageKey(k: KeyInfo, img: Pick<KeyedImage, 'floating'>): ImageKeyPlan {
     /* AltGr is Ctrl+Alt on Windows and types a character (issue #678). */
     const chord = shortcutChord(k) === 'ctrl';
-    const alt = k.altKey && !k.ctrlKey;
-
-    const horizontal = k.key === 'ArrowLeft' || k.key === 'ArrowRight';
-    const vertical = k.key === 'ArrowUp' || k.key === 'ArrowDown';
-    if (horizontal || vertical) {
-        if (alt) return { kind: 'pass' };
-        const extend = k.shiftKey;
-        if (img.floating && !extend) {
-            const step = k.key === 'ArrowLeft' || k.key === 'ArrowUp' ? -1 : 1;
-            return {
-                kind: 'nudge',
-                dx: horizontal ? step : 0,
-                dy: vertical ? step : 0,
-                fine: chord,
-            };
-        }
-        if (vertical) {
-            const up = k.key === 'ArrowUp';
-            return {
-                kind: 'caret',
-                edge: up ? 'before' : 'after',
-                motion: { direction: up ? 'Up' : 'Down', extend },
-                consume: true,
-            };
-        }
-        const left = k.key === 'ArrowLeft';
-        /* The picture's visual left / right edge as a byte side. */
-        const leftEdge: ImageEdge = img.rtl ? 'after' : 'before';
-        const rightEdge: ImageEdge = img.rtl ? 'before' : 'after';
-        const word = chord;
-        if (!extend && !word) {
-            /* Collapse to the edge in the direction of travel; no more. */
-            return { kind: 'caret', edge: left ? leftEdge : rightEdge, consume: true };
-        }
-        /* Extend (or jump a word) from the edge BEHIND the direction of
-           travel, so the motion crosses the picture / leaves it. */
-        const direction: MoveDirection = word
-            ? left
-                ? 'WordLeft'
-                : 'WordRight'
-            : left
-              ? 'Left'
-              : 'Right';
-        return {
-            kind: 'caret',
-            edge: word ? (left ? leftEdge : rightEdge) : left ? rightEdge : leftEdge,
-            motion: { direction, extend },
-            consume: true,
-        };
-    }
-
-    if (k.key === 'Escape') return { kind: 'caret', edge: 'before', consume: true };
-
-    /* Ctrl+Home / End go to the document's start / end from the picture; the
-       other chords are the browser's. */
-    const line = k.key === 'Home' || k.key === 'End';
-    if (alt || (chord && !line)) return { kind: 'pass' };
-
-    if (k.key === 'Tab') return { kind: 'step', forward: !k.shiftKey };
+    if (k.altKey && !k.ctrlKey) return PASS;
+    if (k.key === 'Tab') return chord ? PASS : { kind: 'step', forward: !k.shiftKey };
+    if (k.shiftKey) return PASS;
+    const arrow = ARROWS[k.key];
+    if (arrow && img.floating) return { kind: 'nudge', dx: arrow[0], dy: arrow[1], fine: chord };
     const page = k.key === 'PageUp' || k.key === 'PageDown';
-    if (page && !k.shiftKey) return { kind: 'scroll', forward: k.key === 'PageDown' };
-
-    /* Leave the picture with the caret before the anchor, and let the key do
-       its normal job from there. */
-    if (line || page) return { kind: 'caret', edge: 'before', consume: false };
-    return { kind: 'pass' };
+    if (page && !chord) return { kind: 'scroll', forward: k.key === 'PageDown' };
+    return PASS;
 }
 
 /** Document order of two positions in one story: by path step (a block's
@@ -249,19 +169,8 @@ export function adjacentPicture<T extends KeyedImage>(
     return best;
 }
 
-/** The `SET_SELECTION` that collapses the engine's selection to `edge` of
- *  the picture. */
-export function caretAtEdge(img: Pick<KeyedImage, 'path' | 'at'>, edge: ImageEdge): Command {
-    const pos: LogicalPos = {
-        path: img.path,
-        offset: img.at + (edge === 'after' ? SENTINEL_LEN : 0),
-    };
-    return { type: 'SET_SELECTION', range: { start: pos, end: pos }, caret: pos };
-}
-
 /** Whether the engine's active story is the one the picture's paths are
- *  rooted in — only then may a story-rooted `SET_SELECTION` address it (in
- *  the wrong story the position would resolve against another document). */
+ *  rooted in (in the wrong story they would name a place of another text). */
 export function storyMatches(img: ImageStoryFields, active?: ActiveStory): boolean {
     const own = storyOfImage(img);
     if (own === undefined) return active === undefined;
@@ -271,11 +180,6 @@ export function storyMatches(img: ImageStoryFields, active?: ActiveStory): boole
 /** What the caller does with the key event: `'consumed'` = `preventDefault`
  *  and stop, `'continue'` = the key goes on. */
 export type ImageKeyOutcome = 'consumed' | 'continue';
-
-/** The slice of `EngineClient` the runner needs. */
-export interface ImageKeyClient {
-    dispatch(cmd: Command): Promise<Event>;
-}
 
 /** Issue #789 — what a key does on the page, not in the text. */
 export interface PictureView {
@@ -287,22 +191,8 @@ export interface PictureView {
     nudge(dx: number, dy: number, fine: boolean): void;
 }
 
-const NO_VIEW: PictureView = { step: () => {}, scrollPage: () => {}, nudge: () => {} };
-
-/** Carry out `planImageKey`'s plan. Synchronous up to the commands it
- *  posts: they enter the worker queue in key order, ahead of any later
- *  `beforeinput`. */
-export function runImageKey(
-    plan: ImageKeyPlan,
-    img: KeyedImage,
-    client: ImageKeyClient,
-    active: ActiveStory | undefined,
-    onError: (what: string, e: unknown) => void = () => {},
-    view: PictureView = NO_VIEW,
-): ImageKeyOutcome {
-    const post = (cmd: Command, what: string): void => {
-        client.dispatch(cmd).catch((e: unknown) => onError(what, e));
-    };
+/** Carry out `planImageKey`'s plan. */
+export function runImageKey(plan: ImageKeyPlan, view: PictureView): ImageKeyOutcome {
     switch (plan.kind) {
         case 'pass':
             return 'continue';
@@ -315,23 +205,5 @@ export function runImageKey(
         case 'nudge':
             view.nudge(plan.dx, plan.dy, plan.fine);
             return 'consumed';
-        case 'caret': {
-            if (!storyMatches(img, active)) return 'continue';
-            post(caretAtEdge(img, plan.edge), 'place caret at image');
-            if (plan.motion) {
-                const { direction, extend } = plan.motion;
-                post({ type: 'MOVE_CARET', direction, extend }, 'move caret from image');
-            }
-            return plan.consume ? 'consumed' : 'continue';
-        }
     }
-}
-
-/** Issue #789 — the `SET_SELECTION` over exactly the picture's sentinel: a
- *  pasted picture REPLACES a selection like this, where `INSERT_IMAGE` goes
- *  behind a selected picture. */
-export function pictureSelection(img: Pick<KeyedImage, 'path' | 'at'>): Command {
-    const start: LogicalPos = { path: img.path, offset: img.at };
-    const end: LogicalPos = { path: img.path, offset: img.at + SENTINEL_LEN };
-    return { type: 'SET_SELECTION', range: { start, end }, caret: end };
 }

@@ -754,6 +754,7 @@ function viewStateFor(engine: EngineHandle): ViewState {
                 setLastPasteNotes([]);
             }
         });
+        engine.onMoreLost?.((report) => setLastRecovery(() => report));
         /* Issue #333 - checkpoint health, seeded then fed by the client. */
         const toHealth = (s: CheckpointStatus | undefined): CheckpointHealth => ({
             ok: s?.failing !== true,

@@ -236,7 +236,13 @@ impl Engine {
         revision: u64,
     ) {
         let typed = self.in_result.typed.take();
-        if self.undo.revision() == revision {
+        /* Issue #1446 — letters that are struck already: the key went over
+        them and changed nothing, and is a deletion there all the same. */
+        let went_over = erased.as_ref().is_some_and(|(_, was)| {
+            let now = self.selection.as_ref();
+            now.is_some_and(|s| (&s.anchor, &s.caret) != (&was.anchor, &was.caret))
+        });
+        if self.undo.revision() == revision && !went_over {
             /* A composition is typed where it began. */
             if moves && erased.is_none() && self.composition.is_none() {
                 self.in_result.caret = None;

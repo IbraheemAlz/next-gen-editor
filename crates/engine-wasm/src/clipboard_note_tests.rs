@@ -210,6 +210,7 @@ fn a_picture_in_a_note_comes_along() {
         },
         fit: bridge::ImageFit::Original,
         more: Vec::new(),
+        pasted: false,
     };
     ok(&mut e, picture);
     ok(&mut e, Command::ExitHeaderFooter);

@@ -133,9 +133,9 @@ pub(crate) enum ReplayOutcome {
     Refused,
     /// It may change the document or the selection and its effect needed
     /// the layout the replay does not have (`layout_dependent_commands`):
-    /// its replayed result may differ from the live one. An Undo that goes
-    /// behind the steps the base holds counts here too (issue #1427, decided
-    /// by the replay itself).
+    /// its replayed result may differ from the live one. An Undo or a Redo to
+    /// a document the base does not hold counts there too
+    /// (`steps_outside.rs`, issues #1427 / #1428).
     LayoutDependent,
     /// It answered an error and changed nothing (`skipped_commands`): the
     /// live session got the same refusal, or a view-only command found no
@@ -255,6 +255,8 @@ impl Engine {
     ///   reads no layout ([`replays_as_sent`]: a cell step, which may
     ///   append a row);
     /// * `Named` — `cmd` with the font it picks by name (issue #430);
+    /// * `Step` — `cmd` when there was a step to take, else the selection
+    ///   (issue #1428);
     /// * `Resolved` — what the command resolved against the layout: a
     ///   band entry that succeeded is journalled with the band it entered
     ///   (`EnterHeaderFooter.slot`: the replay must materialize a blank
@@ -272,7 +274,8 @@ impl Engine {
             bridge::JournalForm::AsSent => return cmd.clone(),
             bridge::JournalForm::Named => return self.with_named_font(cmd.clone()),
             bridge::JournalForm::Resolved if replays_as_sent(cmd) => return cmd.clone(),
-            bridge::JournalForm::Resolved => {}
+            bridge::JournalForm::Step if self.undo.stepped() => return cmd.clone(),
+            bridge::JournalForm::Resolved | bridge::JournalForm::Step => {}
         }
         if ok
             && let Command::EnterHeaderFooter { page, area, .. } = cmd

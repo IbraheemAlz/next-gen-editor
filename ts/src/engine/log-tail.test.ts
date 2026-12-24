@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import type { LoggedCommand, RecoveryLog } from './event-log';
 import { recordedAt } from './journal-safe';
-import { createRowLedger, LogTail, type SentCommand } from './log-tail';
+import { createRowLedger, LogTail, missingIn, type SentCommand } from './log-tail';
 import { renderClock } from './render-clock';
 import type { Command } from './types';
 
@@ -209,12 +209,11 @@ describe('the tail the page keeps', () => {
         expect(next.lost).toBe(0);
     });
 
-    it('stops at a click: what follows belongs where the click went', () => {
-        const tail = typed('a');
-        tail.died([sent('b'), { cmd: click }, sent('c'), sent('d')], undefined);
-        const next = tail.handOver(log(1, [type('a')]));
-        expect(texts(next.commands)).toBe('ab');
-        expect(next.lost).toBe(2);
+    it('nor at a step of the history (#1428)', () => {
+        const tail = typed();
+        const queue = [sent('a'), { cmd: { type: 'UNDO' } as Command }, sent('b')];
+        tail.died(queue, undefined);
+        expect(texts(tail.handOver(log(0)).commands)).toBe('a<UNDO>b');
     });
 
     it('tries what was waiting once: a replay that dies of it goes without', () => {
@@ -305,6 +304,8 @@ describe('the tail the page keeps', () => {
         const second = tail.handOver(stored);
         expect(texts(second.commands)).toBe('abde');
         expect(second.lost).toBe(1);
+        expect(tail.leave([]).tries, 'the first one has tried nothing').toBe(1);
+        expect(tail.leave([], [], false).tries, 'and this one, if it is not up').toBe(0);
         /* One that ran and died has had its try. */
         tail.died([], undefined);
         const third = tail.handOver(stored);
@@ -333,11 +334,14 @@ describe('the tail the page keeps', () => {
         expect(texts(again.commands)).toBe('ac');
         expect(again.lost).toBe(0);
 
+        /* The browser may still have them, for an engine that can ask (#1386). */
         const waiting = typed('a');
         waiting.died([sent('b'), { cmd: paste }, sent('c')], undefined);
         const resumed = waiting.handOver(log(0));
         expect(texts(resumed.commands)).toBe('ab');
-        expect(resumed.lost).toBe(2);
+        expect(resumed.lost).toBe(0);
+        waiting.handedOver(resumed);
+        expect(waiting.give()).toEqual([paste, type('c')]);
     });
 
     it('is the whole document where nothing can be stored', () => {
@@ -369,5 +373,162 @@ describe('the tail the page keeps', () => {
         } as unknown as Command;
         for (let row = 1; row <= 3; row++) light.answered({ cmd: picture }, row);
         expect(light.held.map((r) => r.seq)).toEqual([3]);
+    });
+});
+
+/* Issue #1386 - a replay has no pages, and what is typed behind a click belongs where
+ * the click went. */
+describe('what was typed behind a click', () => {
+    const as = (cmd: object): Command => cmd as Command;
+    const elsewhere = as({ ...click, y: 9 });
+    const arrow = as({ type: 'MOVE_CARET', direction: 'Left' });
+    const composition = [
+        as({ type: 'BEGIN_COMPOSITION' }),
+        as({ type: 'UPDATE_COMPOSITION', text: 'n' }),
+        as({ type: 'UPDATE_COMPOSITION', text: 'ni' }),
+        as({ type: 'END_COMPOSITION', commit: true }),
+    ];
+    /** A page in which "a" is stored, and what the next engine is given of `waiting`
+     *  when the last one died in `fatal`. */
+    const next = (fatal: SentCommand | 'first' | undefined, ...waiting: Command[]) => {
+        const tail = typed('a');
+        tail.died(waiting.map((cmd) => ({ cmd })), fatal);
+        const over = tail.handOver(log(1, [type('a')]));
+        tail.handedOver(over);
+        return { tail, over, first: texts(over.commands), then: tail.give(), lost: over.lost };
+    };
+
+    it('waits for the pages, and is done then in its order', () => {
+        const tail = typed('a');
+        tail.died([sent('b'), { cmd: click }, sent('c'), { cmd: query }, sent('d')], undefined);
+        const over = tail.handOver(log(1, [type('a')]));
+        expect(texts(over.commands)).toBe('ab');
+        expect(over).toMatchObject({ lost: 0, unsaved: true });
+        expect(tail.waits, 'the next engine is not up yet').toBe(false);
+        tail.handedOver(over);
+        expect(tail.waits).toBe(true);
+        expect(tail.give()).toEqual([click, type('c'), type('d')]);
+        expect(tail.waits, 'once').toBe(false);
+    });
+
+    it('is lost with the click the engine died in, up to the next one', () => {
+        const waiting = [type('b'), type('c'), elsewhere, type('d')];
+        for (const { first, then, lost } of [
+            next({ cmd: click }, ...waiting),
+            next('first', click, ...waiting),
+        ]) {
+            expect(first, 'not where the caret stood before').toBe('a');
+            expect(then).toEqual([elsewhere, type('d')]);
+            expect(lost).toBe(2);
+        }
+    });
+
+    it('is lost with an arrow key: who knows from where the next one went', () => {
+        expect(next({ cmd: arrow }, type('b'), arrow, type('c'), click, type('d'))).toMatchObject({
+            first: 'a',
+            then: [click, type('d')],
+            lost: 2,
+        });
+    });
+
+    it('takes a drag along, which would select from another place', () => {
+        const drag = as({ type: 'EXTEND_SELECTION_TO_POINT', page: 0, at: { x: 5, y: 2 } });
+        const zoom = as({ type: 'SET_ZOOM', scale: 2 });
+        expect(next({ cmd: click }, drag, zoom, type('b'), drag)).toMatchObject({
+            first: 'a<SET_ZOOM>',
+            then: [],
+            lost: 1,
+        });
+    });
+
+    it('takes a composition along, and nothing of it stays open', () => {
+        expect(next({ cmd: click }, ...composition, elsewhere, type('b'))).toMatchObject({
+            first: 'a',
+            then: [elsewhere, type('b')],
+            lost: 1,
+        });
+    });
+
+    it('is lost up to the end where a header may have been opened', () => {
+        const header = as({ type: 'ENTER_HEADER_FOOTER', page: 0, area: 'Header' });
+        for (const [gone, ...behind] of [
+            [header, type('b'), click, type('c')],
+            [click, type('b'), header, click, type('c')],
+        ]) {
+            expect(next({ cmd: gone! }, ...behind)).toMatchObject({ then: [], lost: 2 });
+        }
+    });
+
+    it('is not lost with a letter in front of the click, or a composed one', () => {
+        expect(next(sent('x'), click, type('b'))).toMatchObject({
+            then: [click, type('b')],
+            lost: 1,
+        });
+        const [, composing, ...rest] = composition;
+        expect(next({ cmd: composing! }, ...rest)).toMatchObject({
+            first: 'a<UPDATE_COMPOSITION><END_COMPOSITION>',
+            lost: 0,
+        });
+    });
+
+    it('never goes into another document than the one it was typed for', () => {
+        expect(next(undefined, click, type('b'), open, click, type('c'))).toMatchObject({
+            then: [click, type('b')],
+            lost: 2,
+        });
+        expect(next({ cmd: open }, type('b'), click, type('c'))).toMatchObject({
+            first: 'a',
+            then: [],
+            lost: 3,
+        });
+        expect(next({ cmd: click }, type('b'), open, click, type('c'))).toMatchObject({
+            first: 'a',
+            then: [],
+            lost: 3,
+        });
+    });
+
+    it('goes on to the next engine, or the next page, that comes before the pages', () => {
+        const tail = typed('a');
+        tail.died([{ cmd: click }, sent('b')], undefined);
+        tail.handedOver(tail.handOver(log(1, [type('a')])));
+        const left = tail.leave([sent('x')], [sent('c')]);
+        expect(left.unrun).toEqual([type('x'), click, type('b'), type('c')].map((cmd) => ({ cmd })));
+        expect(left.tries, 'nobody has tried it').toBe(0);
+        expect(missingIn(left)).toBe(0);
+        tail.died([sent('x')], undefined);
+        const over = tail.handOver(log(1, [type('a')]));
+        expect(texts(over.commands)).toBe('ax');
+        tail.handedOver(over);
+        expect(tail.give()).toEqual([click, type('b')]);
+    });
+
+    it('is given up where the pages are others', () => {
+        const tail = typed('a');
+        tail.died([{ cmd: click }, sent('b'), sent('c')], undefined);
+        tail.handedOver(tail.handOver(log(1, [type('a')])));
+        expect(tail.giveUp()).toBe(2);
+        expect([tail.waits, tail.give(), tail.giveUp()]).toEqual([false, [], 0]);
+    });
+
+    it('is tried twice when the engine hangs in the click, not for ever', () => {
+        const page = new LogTail();
+        let left = { newest: 1, rows: [], unrun: [{ cmd: click }, sent('b')], lost: 0, tries: 0 };
+        const given: Command[][] = [];
+        for (let round = 0; round < 3; round++) {
+            page.takeUp(left);
+            page.handedOver(page.handOver(log(1, [type('a')])));
+            given.push(page.give());
+            left = page.leave(given.at(-1)!.map((cmd) => ({ cmd }))) as typeof left;
+            expect(missingIn(left)).toBe(round === 1 ? 1 : 0);
+        }
+        expect(given).toEqual([[click, type('b')], [click, type('b')], []]);
+
+        /* One that answers the click has done nothing wrong. */
+        page.takeUp({ ...left, unrun: [{ cmd: click }, sent('b')], tries: 1 });
+        page.handedOver(page.handOver(log(1, [type('a')])));
+        const [first, second] = page.give();
+        page.answered({ cmd: first! }, 2);
+        expect(page.leave([{ cmd: second! }])).toMatchObject({ tries: 0, unrun: [sent('b')] });
     });
 });
