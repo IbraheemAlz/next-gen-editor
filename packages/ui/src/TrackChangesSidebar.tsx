@@ -72,6 +72,8 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
         await deciding.run(card, async () => {
             const ids = card.records.flatMap((r) => r.revision_id ?? []);
             await cmd.resolveSelectedChanges(accept, ids);
+            /* The last one: the next letter is the document's. */
+            if (!state.hasChanges()) goOn(false);
             await refresh();
         });
         goOn();
