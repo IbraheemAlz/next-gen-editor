@@ -354,9 +354,7 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   next one with its text (#1192, measured). A command makes the letter as large as reaches from the first line's
   capitals to the last baseline (`Engine::drop_cap_size`): the column's real
   lines, without the paragraph mark, which is in the taller Arabic face in a
-  right-to-left paragraph. A letter without room for ALL the lines it stands
-  beside begins the next page or column, and its paragraph with it (#1192,
-  measured; `place_step` asks the letter's line, its box has no height).
+  right-to-left paragraph.
 
 ## Font substitution and line pitch (issue #329)
 
