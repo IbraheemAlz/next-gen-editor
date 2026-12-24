@@ -17,13 +17,17 @@ fn pictures(e: &Engine) -> Vec<InlineObject> {
 }
 
 /// What is told of a picture: its place, its description, and which words of
-/// its markup are left.
+/// its markup are left. Not its number: each has one of its own.
 fn told(object: &InlineObject) -> String {
     let xml = String::from_utf8(object.source_xml.clone().unwrap_or_default()).expect("text");
     let words = ["C00000", "prstDash", "outerShdw"];
     let words: Vec<&str> = words.into_iter().filter(|w| xml.contains(w)).collect();
     let alt = object.alt_text().unwrap_or_default().text;
-    format!("{words:?} {alt:?} {:?}", object.anchor)
+    let mut anchor = object.anchor.clone();
+    if let Some(anchor) = &mut anchor {
+        anchor.doc_pr_xml = None;
+    }
+    format!("{words:?} {alt:?} {anchor:?}")
 }
 
 /// The parts of the file `docx` that say what is in the document, by name:
@@ -39,6 +43,17 @@ fn content(docx: &[u8]) -> std::collections::BTreeMap<String, Vec<u8>> {
     }
     out.retain(|name, _| !name.starts_with("docProps/"));
     out
+}
+
+/// The files `a` and `b` say the same.
+fn assert_same(a: &[u8], b: &[u8]) {
+    let (a, b) = (content(a), content(b));
+    assert!(a.keys().eq(b.keys()), "{:?} {:?}", a.keys(), b.keys());
+    for (name, part) in &a {
+        let text = |part: &[u8]| String::from_utf8_lossy(part).into_owned();
+        let other = &b[name];
+        assert!(part == other, "{name}:\n{}\n{}", text(part), text(other));
+    }
 }
 
 fn document_xml(docx: &[u8]) -> String {
@@ -83,9 +98,9 @@ fn a_picture_is_the_same_in_another_document() {
     /* The journal pastes it again, a snapshot has it. */
     let tail = vec![Command::PasteHtml { html: own }];
     let mut back = recovered(snapshot, tail);
-    assert!(content(&saved(&mut back)) == content(&bytes));
+    assert_same(&saved(&mut back), &bytes);
     let mut back = recovered(b.snapshot_bytes().expect("a snapshot"), Vec::new());
-    assert!(content(&saved(&mut back)) == content(&bytes));
+    assert_same(&saved(&mut back), &bytes);
 
     ok(&mut b, Command::Undo);
     assert!(pictures(&b).is_empty());
