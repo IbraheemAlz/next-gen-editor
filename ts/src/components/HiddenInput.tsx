@@ -8,6 +8,7 @@
 import { createEffect, onCleanup, onMount } from 'solid-js';
 import {
     DirectionKeys,
+    forMenu,
     formatPainterFor,
     headingShortcut,
     nextDocumentFor,
@@ -189,7 +190,7 @@ export function HiddenInput(props: {
         if ((began || ended) && inSink(document.activeElement)) return;
         /* A right click opens a menu while the button is still down (Linux,
            macOS): the keys are the menu's now. */
-        if (e.button === 2 && document.activeElement?.closest('[role="menu"]')) return;
+        if (forMenu(e) && document.activeElement?.closest('[role="menu"]')) return;
         focus();
     };
     /* On window re-focus the browser restores the pre-blur activeElement

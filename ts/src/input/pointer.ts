@@ -9,7 +9,7 @@
  * hit-test and move the selection inside ONE serialized dispatch; the engine
  * answers with SELECTION_CHANGED, which engine-store fans out to the
  * overlays. */
-import { bandOf, formatPainterFor } from '@nge/core';
+import { bandOf, forMenu, formatPainterFor } from '@nge/core';
 import type { EngineClient } from '../engine/engine-client';
 import type { Event as EngineEvent, Point, SelectionUnit } from '../engine/types';
 import {
@@ -362,9 +362,13 @@ export function attachPointer(
            the selection for the context menu; a press OUTSIDE a linear
            selection moves the caret, or selects the picture under it, so menu
            actions never target a stale far-away position. Middle clicks are
-           ignored entirely. A pen reports button 0, so it places the caret. */
-        if (e.button !== 0) {
-            if (e.button === 2 && !inSelection(e) && !pressPicture(e)) {
+           ignored entirely. A pen reports button 0, so it places the caret.
+           Control and a click on a Mac are the right button (issue #1239):
+           held, the selected text would lose its selection at the release,
+           under the open menu. */
+        const menu = forMenu(e);
+        if (menu || e.button !== 0) {
+            if (menu && !inSelection(e) && !pressPicture(e)) {
                 gesture += 1;
                 void placeCaret(toLocal(e));
             }
