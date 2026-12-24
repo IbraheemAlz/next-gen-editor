@@ -345,3 +345,22 @@ Don't implement these without an explicit user request:
 - **Bookmark / anchor jumps** (Word's `<w:bookmarkStart>` is read but not navigable).
 
 Document them here so they aren't lost; pick them up when a user requests them.
+
+---
+
+## XII. References (issue #866)
+
+The References menu inserts Word's own fields, so Word updates them too. Every
+action is one undo step; an action that changes nothing leaves none.
+
+| Action | Rule |
+|---|---|
+| Bookmark: name | Starts with a letter (any script), then letters, digits, `_`; at most 40 characters; names that start with `_` are hidden ones and listed on request |
+| Bookmark: add | Over the selection, or a point at the caret; a name that exists moves here |
+| Bookmark: edit around it | Typed at its start or inside it: part of it. Typed at its end: not. All its text deleted: gone |
+| Bookmark: go to | Selects what it covers, in any story |
+| Caption: subject | The selected picture, else the innermost table of the caret, else the caret's paragraph (an empty one becomes the caption). Suggested above a table, below everything else. Body only |
+| Caption: label | Figure, Table, Equation, the document's own labels; in right-to-left text شكل, جدول, معادلة come first |
+| Caption: number | Every `SEQ` of the document counts again with the insertion, and with F9 |
+| Table of figures | At the caret, outside tables; one label, with or without "label and number"; F9 updates it after the numbers |
+| Review mode | Captions and both kinds of table are recorded; a bookmark is no text change and is not |

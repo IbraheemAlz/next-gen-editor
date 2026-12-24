@@ -1481,6 +1481,35 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   the fuzz seeds, written by `fuzz/examples/regen-seeds` and pinned by a
   fuzz-crate test.
 
+## Bookmarks, captions and tables of figures (issue #866)
+
+- **Bookmarks have ONE reading, `engine/src/bookmarks.rs`** (`bookmarks`,
+  `all_bookmarks`, `bookmark(name)`): the model's own bookmarks and the source
+  markers of the ones only transported (`<w:bookmarkStart>` / `End`, across
+  paragraphs and at block level) paired by id, the first of a name wins, names
+  compare case-insensitively. Never scan `SourceMarker`s for a bookmark beside
+  it. `check_bookmark_name` is Word's rule for a name. Text typed at the start
+  of a bookmark or inside it joins it, at its end it stays outside; a bookmark
+  goes when all its text does. Adding or deleting one is never a tracked change.
+- **A caption is text and a `SEQ` field** (`engine/src/captions.rs`): `Figure `
+  + `SEQ Figure \* ARABIC` + the text, in the `caption` style. The sequence is
+  named after the label with `_` for the spaces (`sequence_name`). One counter
+  numbers them, `renumber_sequences` (`\c` `\n` `\r` `\s`, stories in order; a
+  number format it does not know keeps its text): `InsertCaption` and F9 ask it,
+  a save does not.
+- **A table of figures is a `TOC` with `\c`** (or `\a`: without label and
+  number): `TocSwitches::captions`. Same collector, builder and resolver as the
+  table of contents; entries in `table of figures` (`TableofFigures`). Captions
+  in table cells are listed with the page of their own row
+  (`field_layout::first_page_labels` over `toc_content_paths`), those in text
+  boxes are not. F9 order: `SEQ` first, then the tables.
+- Both tables inserted in review mode are recorded, and an update keeps the
+  record (`toc_recorded`, `inserted_by`).
+- `caption` and `table of figures` are Word's built-in definitions
+  (`builtin_paragraph_style`), minted when first used and in no style menu until
+  then (`BUILTIN_PARAGRAPH_STYLES` stays the menu's list).
+- roundtrip steps 235 (bookmarks), 236 (captions), 239 (table of figures).
+
 ## Don't add scope you can't preserve
 - Phase 1 doesn't preserve formatting runs. Adding partial run support without proper preservation will fail the round-trip diff bound on existing fixtures.
 - Phase 2+ will introduce `Run` model with bold/italic/font/size. Add corresponding XML emission only when the parser reads them too.

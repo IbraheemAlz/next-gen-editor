@@ -549,20 +549,6 @@ impl DocumentTree {
         id
     }
 
-    /// A name no bookmark of the document has: `prefix` and a number, the
-    /// shape of Word's own (`_Ref123456789`).
-    pub(crate) fn fresh_bookmark_name(&self, prefix: &str) -> String {
-        let taken: HashSet<String> = self
-            .all_bookmarks()
-            .into_iter()
-            .map(|(_, b)| b.name.to_lowercase())
-            .collect();
-        (100_000_001u64..)
-            .map(|n| format!("{prefix}{n}"))
-            .find(|name| !taken.contains(&name.to_lowercase()))
-            .unwrap_or_else(|| prefix.to_owned())
-    }
-
     /// Before `[start, end]` is deleted across paragraphs: the tree with
     /// every bookmark the range covers whole taken out, and the ends of the
     /// others that lie in the range, for the caller to put back where the
