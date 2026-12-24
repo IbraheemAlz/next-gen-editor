@@ -113,6 +113,7 @@ fn commands() -> Vec<Command> {
         style: bridge::BridgeBorderStyle::Single,
         size_eighth_pt: 8,
         color: None,
+        space_pt: None,
     };
     vec![
         Command::SetParagraphAlign {
@@ -161,6 +162,7 @@ fn commands() -> Vec<Command> {
                 top: Some(line),
                 ..Default::default()
             },
+            edges: None,
         },
         Command::ApplyStyle {
             range: range.clone(),

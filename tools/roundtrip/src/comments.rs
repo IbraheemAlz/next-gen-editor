@@ -68,7 +68,7 @@ fn covered(doc: &DocumentTree, id: u32) -> Option<String> {
 }
 
 /// Both save paths for `doc` (they must agree).
-fn save_both(archive: &format_docx::DocxArchive, doc: &DocumentTree) -> Result<Vec<u8>> {
+pub(super) fn save_both(archive: &format_docx::DocxArchive, doc: &DocumentTree) -> Result<Vec<u8>> {
     let bytes = write_docx(archive, doc).context("write_docx")?;
     let ui = format_docx::save_docx(doc).context("save_docx")?;
     if ui != bytes {

@@ -13,7 +13,8 @@
  *   - on close, focus returns to whatever held it before opening, with
  *     `focusEditorInput()` as the fallback when that element is gone or out of
  *     sight (a folded ribbon), or nothing held it (a menu that closed as it
- *     opened the dialog).
+ *     opened the dialog). It stays in a dialog that opens as this one closes
+ *     (issue #1058).
  *
  * Escape is NOT handled here: whether Escape dismisses is the owner's call
  * (`Dialog` closes on it; the crash overlay must never bind it).
@@ -81,6 +82,11 @@ export function createFocusTrap(options: FocusTrapOptions): void {
         window.addEventListener('keydown', onTab);
         onCleanup(() => {
             window.removeEventListener('keydown', onTab);
+            /* Another dialog took this one's place: the focus is in it. This
+               one may still stand there itself: a popup that is dropped whole
+               is taken off the page after its clean-up. */
+            const modal = document.activeElement?.closest('[aria-modal="true"]');
+            if (modal && modal !== root) return;
             const holder = prev === document.body ? null : prev;
             holder?.focus();
             if (holder === null || document.activeElement !== holder) focusEditorInput();

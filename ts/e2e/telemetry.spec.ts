@@ -84,9 +84,11 @@ test.describe('D5.7 telemetry transport (Issue #86)', () => {
         expect(Object.keys(recovered.recovery ?? {}).sort()).toEqual([
             'journal_gap',
             'log_truncated',
+            'lost_commands',
             'package_fallbacks',
             'package_lost',
             'pinned_base',
+            'replayed_commands',
             'snapshot_fallbacks',
             'snapshot_restored',
             'tail_dropped',

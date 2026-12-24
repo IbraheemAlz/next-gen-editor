@@ -317,18 +317,21 @@ fn a_list_pasted_back_into_its_document_continues_its_list() {
     let html = copy(&mut src, pos(top(0), 0), pos(top(1), 11));
     let own = para(&src, 0).list_item.expect("setup: a list item");
     let lists_before = src.undo.current().numbering.num_instances.len();
-    /* Paste at the start of the last paragraph. */
+    /* Paste into an empty paragraph behind the last one: text there would
+    keep its own look (issue #1114). */
+    let end = pos(top(5), para(&src, 5).text.len() as u32);
     ok(
         &mut src,
         Command::SetSelection {
-            range: range(pos(top(5), 0), pos(top(5), 0)),
-            caret: pos(top(5), 0),
+            range: range(end.clone(), end.clone()),
+            caret: end,
         },
     );
+    ok(&mut src, Command::SplitParagraph { at: None });
     paste(&mut src, &html);
-    assert_eq!(para(&src, 5).list_item, Some(own));
+    assert_eq!(para(&src, 6).list_item, Some(own));
     assert_eq!(
-        para(&src, 6).list_item,
+        para(&src, 7).list_item,
         Some(engine::ListItem {
             num_id: own.num_id,
             ilvl: 1

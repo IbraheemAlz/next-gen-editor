@@ -14,10 +14,11 @@ fn ok(e: &mut Engine, cmd: Command) -> Event {
     evt
 }
 
-const P_PR: &str = "<w:pBdr><w:left w:val=\"single\" w:sz=\"24\" w:space=\"4\" \
+const P_PR: &str = "<w:widowControl w:val=\"0\"/><w:pBdr><w:left w:val=\"single\" w:sz=\"24\" w:space=\"4\" \
     w:color=\"C00000\"/></w:pBdr><w:tabs><w:tab w:val=\"right\" w:leader=\"dot\" \
     w:pos=\"9000\"/></w:tabs><w:spacing w:before=\"240\" w:after=\"60\" w:line=\"300\" \
-    w:lineRule=\"exact\"/><w:ind w:left=\"1440\" w:right=\"284\" w:hanging=\"720\"/>";
+    w:lineRule=\"exact\"/><w:ind w:left=\"1440\" w:right=\"284\" w:hanging=\"720\"/>\
+    <w:contextualSpacing/><w:outlineLvl w:val=\"2\"/>";
 
 /// Three paragraphs: formatted, right-to-left and formatted, and in a style
 /// that no other document has.
@@ -30,7 +31,8 @@ fn source() -> DocumentTree {
     );
     let styles = "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\">\
         <w:name w:val=\"Normal\"/></w:style><w:style w:type=\"paragraph\" w:styleId=\"Warning\">\
-        <w:name w:val=\"Warning\"/><w:basedOn w:val=\"Normal\"/><w:pPr><w:spacing w:after=\"400\"/>\
+        <w:name w:val=\"Warning\"/><w:basedOn w:val=\"Normal\"/><w:pPr>\
+        <w:widowControl w:val=\"0\"/><w:spacing w:after=\"400\"/>\
         <w:ind w:left=\"700\"/><w:jc w:val=\"center\"/></w:pPr><w:rPr><w:i/></w:rPr></w:style>";
     let ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
     let styles = format!("<w:styles xmlns:w=\"{ns}\">{styles}</w:styles>");
@@ -57,7 +59,11 @@ fn copied() -> String {
 fn looks() -> Vec<(String, ParaProperties)> {
     let doc = source();
     let paras = doc.blocks.iter().filter_map(Block::as_paragraph);
-    paras.map(|p| (p.text.clone(), p.props.clone())).collect()
+    let look = |p: &Paragraph| ParaProperties {
+        grab_bag: None,
+        ..p.props.clone()
+    };
+    paras.map(|p| (p.text.clone(), look(p))).collect()
 }
 
 /// Those of [`looks`] that the story `name` gets: the first line of a note
@@ -134,6 +140,10 @@ fn every_story_gets_the_look_of_what_was_copied() {
     let html = copied();
     let (_, first) = &looks()[0];
     assert_eq!(first.line_height, Some(LineHeight::Exact { twips: 300 }));
+    /* Issue #1103. */
+    assert_eq!(first.contextual_spacing, Some(true));
+    assert_eq!(first.widow_control, Some(false));
+    assert_eq!(first.outline_level, Some(2));
     for name in STORIES {
         let mut e = opened(name);
         let depth = e.undo.depth();
