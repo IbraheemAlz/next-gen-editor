@@ -7,8 +7,8 @@
 //! value that one gives already is left to it, so it goes on following it.
 
 use crate::{
-    AutoSpacing, DocumentTree, ParaProperties, ParagraphPatch, ParagraphSettings, ParagraphStyle,
-    SpanStyle, StyleRefusal, TabStopPatch, char_styles,
+    AutoSpacing, DocumentTree, ParaProperties, Paragraph, ParagraphPatch, ParagraphSettings,
+    ParagraphStyle, SpanStyle, StyleCascade, StyleRefusal, TabStopPatch, char_styles,
 };
 
 /// A change of a style's definition; what is absent stays as it is.
@@ -35,6 +35,14 @@ impl DocumentTree {
     /// settings.
     pub fn style_settings(&self, style_id: &str) -> Option<ParagraphSettings> {
         Some(self.paragraphs_of(self.styles.get(style_id)?).0)
+    }
+
+    /// What a paragraph in the paragraph style `style_id` has from its styles
+    /// and the document's defaults: its tab stops, its lines.
+    pub fn style_paragraph_look(&self, style_id: &str) -> Option<ParaProperties> {
+        let cascade = self.style_cascade();
+        let look = || cascade.para(&self.style_defaults, Some(style_id));
+        self.styles.contains_key(style_id).then(look)
     }
 
     /// What text in the style `style_id`, of a paragraph or of characters,
@@ -83,6 +91,30 @@ impl DocumentTree {
         }
     }
 
+    /// The paragraph properties of `def` after `edit`, a command for paragraphs:
+    /// over what lies beneath a definition, it is what a paragraph says itself.
+    fn edited_as_paragraph(
+        &self,
+        def: &ParagraphStyle,
+        edit: impl FnOnce(&StyleCascade<'_>, &mut Paragraph),
+    ) -> ParaProperties {
+        let mut beneath = self.clone();
+        let bare = ParagraphStyle {
+            para: ParaProperties::default(),
+            ..def.clone()
+        };
+        beneath.styles.insert(def.id.clone(), bare);
+        let cascade = beneath.style_cascade();
+        let mut para = Paragraph {
+            style_id: Some(def.id.clone()),
+            props: cascade.resolve(&self.style_defaults, Some(&def.id), &def.para),
+            direct_overrides: def.para.clone(),
+            ..Paragraph::default()
+        };
+        edit(&cascade, &mut para);
+        para.direct_overrides
+    }
+
     /// The style `style_id`, of paragraphs or of characters, after `change`,
     /// wherever the document uses it. `None` when its definition says all of it
     /// already (issue #812).
@@ -117,7 +149,9 @@ impl DocumentTree {
             def.para = self.settled_in(&def, &change.settings);
         }
         if let Some(stops) = change.tab_stops {
-            def.para.tab_stops = self.own_stops_of_style(&def, &stops);
+            def.para = self.edited_as_paragraph(&def, |cascade, para| {
+                cascade.set_tab_stops(para, &self.style_defaults, &stops);
+            });
         }
         if let Some(run) = change.run.clone() {
             def.run = def.run.merged_with(run);

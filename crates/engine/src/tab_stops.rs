@@ -18,8 +18,8 @@
 //!   cleared stays clear. Whoever shows the stops leaves them out ([`shown`]).
 
 use crate::{
-    DocumentTree, LogicalPos, MAX_TAB_STOPS, ParaProperties, Paragraph, ParagraphStyle,
-    StyleCascade, TabKind, TabLeader, TabStop, TabStopPatch,
+    DocumentTree, LogicalPos, MAX_TAB_STOPS, ParaProperties, Paragraph, StyleCascade, TabKind,
+    TabLeader, TabStop, TabStopPatch,
 };
 
 /// Where a stop is, in twips, which is what a file holds.
@@ -138,18 +138,19 @@ fn with_leaders(patches: &[TabStopPatch], current: &[TabStop]) -> Vec<TabStop> {
 }
 
 impl StyleCascade<'_> {
-    /// Issue #1073 — make `para` show exactly `wanted` through its DIRECT
-    /// stops: what its style gives stays the style's.
-    fn set_tab_stops(
+    /// Issue #1073 — make `para` show exactly `stops` through its DIRECT
+    /// ones: what its style gives stays the style's.
+    pub(crate) fn set_tab_stops(
         &self,
         para: &mut Paragraph,
         style_defaults: &ParaProperties,
-        wanted: &[TabStop],
+        stops: &[TabStopPatch],
     ) {
+        let wanted = with_leaders(stops, &para.props.tab_stops);
         let inherited = self
             .para(style_defaults, para.style_id.as_deref())
             .tab_stops;
-        let own = own_for(wanted, &inherited, &para.direct_overrides.tab_stops);
+        let own = own_for(&wanted, &inherited, &para.direct_overrides.tab_stops);
         para.props.tab_stops = over(inherited, own.clone());
         para.direct_overrides.tab_stops = own;
     }
@@ -184,37 +185,8 @@ impl DocumentTree {
     ) -> Option<Self> {
         let cascade = self.style_cascade();
         self.try_format_range_paragraphs(start, end, |para| {
-            let wanted = with_leaders(&stops, &para.props.tab_stops);
-            cascade.set_tab_stops(para, &self.style_defaults, &wanted);
+            cascade.set_tab_stops(para, &self.style_defaults, &stops);
         })
-    }
-
-    /// Issue #1375 — the tab stops a paragraph in the paragraph style
-    /// `style_id` shows, those of the styles beneath it included.
-    pub fn tab_stops_of_style(&self, style_id: &str) -> Vec<TabStop> {
-        let cascade = self.style_cascade();
-        let level = cascade.para(&self.style_defaults, Some(style_id));
-        shown(&level.tab_stops).copied().collect()
-    }
-
-    /// The stops `def` has to say itself for its paragraphs to show exactly
-    /// `stops`, by the rule of a paragraph ([`own_for`]).
-    pub(crate) fn own_stops_of_style(
-        &self,
-        def: &ParagraphStyle,
-        stops: &[TabStopPatch],
-    ) -> Vec<TabStop> {
-        let mut beneath = self.clone();
-        let bare = ParagraphStyle {
-            para: ParaProperties::default(),
-            ..def.clone()
-        };
-        beneath.styles.insert(def.id.clone(), bare);
-        let cascade = beneath.style_cascade();
-        let inherited = cascade.para(&self.style_defaults, Some(&def.id)).tab_stops;
-        let had = &def.para.tab_stops;
-        let wanted = with_leaders(stops, &over(inherited.clone(), had.clone()));
-        own_for(&wanted, &inherited, had)
     }
 
     /// Give the document defaults (`None`) and every style that names no tab

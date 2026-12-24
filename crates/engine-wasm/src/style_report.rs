@@ -17,10 +17,8 @@ impl Engine {
                 format!("GetStyleProperties: unknown style id {style_id}"),
             );
         };
-        let beneath = paragraph.and_then(|_| {
-            let cascade = doc.style_cascade();
-            cascade.para(&doc.style_defaults, Some(style_id)).shading
-        });
+        let paragraphs = doc.style_paragraph_look(style_id);
+        let beneath = paragraphs.as_ref().and_then(|look| look.shading);
         let ground = full.fill(theme).or(beneath).or_else(|| page_ground(doc));
         let look = CaretStyle {
             language: full.language(engine::LangSlot::Latin, theme.map(|t| &t.font_lang)),
@@ -83,7 +81,9 @@ impl Engine {
                 paragraph: doc
                     .style_settings(style_id)
                     .map(paragraph_dialog::values_of),
-                tab_stops: tab_wire::shown(&doc.tab_stops_of_style(style_id)),
+                tab_stops: paragraphs
+                    .as_ref()
+                    .map_or_else(Vec::new, |look| tab_wire::shown(&look.tab_stops)),
                 based_on: doc.base_of_style(style_id).and_then(named),
                 next: doc.style_behind(style_id).and_then(named),
                 heirs: heirs.into_iter().map(str::to_owned).collect(),

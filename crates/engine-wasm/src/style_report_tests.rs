@@ -54,6 +54,14 @@ fn definitions(e: &mut Engine) -> String {
     parts(&save(e))["word/styles.xml"].clone()
 }
 
+/// The element of one style in the file.
+fn definition(e: &mut Engine, style_id: &str) -> String {
+    let xml = definitions(e);
+    let from = xml.split(&format!("w:styleId=\"{style_id}\"")).nth(1);
+    let element = from.expect("the style").split("</w:style>").next();
+    element.expect("its end").to_owned()
+}
+
 #[test]
 fn a_style_says_what_it_has_from_the_one_it_is_based_on() {
     let mut e = open(&styled());
@@ -335,10 +343,10 @@ fn tab_stops_are_told_and_changed() {
         kind,
         leader: Some(leader),
     };
+    let left = |position_pt| stop(position_pt, BridgeTabKind::Left, BridgeTabLeader::Hyphen);
     let center = stop(234.0, BridgeTabKind::Center, BridgeTabLeader::None);
     let right = stop(468.0, BridgeTabKind::Right, BridgeTabLeader::Dot);
     assert_eq!(report(&mut e, "Own").tab_stops, [center, right]);
-    assert!(report(&mut e, "Loud").tab_stops.is_empty());
 
     let asked = |stops: Vec<BridgeTabStop>| BridgeStyleProperties {
         tab_stops: Some(stops),
@@ -350,7 +358,7 @@ fn tab_stops_are_told_and_changed() {
     for (stops, field) in [
         (vec![center; 65], "properties.tab_stops (tab stop count)"),
         (
-            vec![center, stop(9e9, BridgeTabKind::Left, BridgeTabLeader::None)],
+            vec![center, left(9e9)],
             "properties.tab_stops[1].position_pt",
         ),
     ] {
@@ -361,20 +369,46 @@ fn tab_stops_are_told_and_changed() {
         let Event::Error { kind, message, .. } = said else {
             panic!("{said:?}");
         };
-        assert_eq!(kind, ErrorKind::OutOfRange);
+        assert_eq!(kind, Some(ErrorKind::OutOfRange));
         assert!(message.contains(field), "{message}");
     }
 
-    let left = stop(72.0, BridgeTabKind::Left, BridgeTabLeader::Hyphen);
-    change(&mut e, "Own", asked(vec![left, right]));
-    assert_eq!(report(&mut e, "Own").tab_stops, [left, right]);
-    let xml = definitions(&mut e);
-    let own = xml.split("w:styleId=\"Own\"").nth(1).expect("the style");
+    change(&mut e, "Own", asked(vec![left(72.0), right]));
+    assert_eq!(report(&mut e, "Own").tab_stops, [left(72.0), right]);
     let tabs = "<w:tabs><w:tab w:val=\"left\" w:leader=\"hyphen\" w:pos=\"1440\"/>\
          <w:tab w:val=\"clear\" w:pos=\"4680\"/></w:tabs>";
-    assert!(own.contains(tabs), "{own}");
+    let xml = definition(&mut e, "Own");
+    assert!(xml.contains(tabs), "{xml}");
+    /* Back to what the style beneath gives: nothing of its own is left. */
+    change(&mut e, "Own", asked(vec![center, right]));
+    let xml = definition(&mut e, "Own");
+    assert!(!xml.contains("w:tab"), "{xml}");
+    change(&mut e, "Base", asked(Vec::new()));
+    let xml = definition(&mut e, "Base");
+    assert!(!xml.contains("w:tab"), "{xml}");
+    assert!(report(&mut e, "Own").tab_stops.is_empty());
 
-    apply(&mut e, Command::Undo);
-    assert!(!e.undo.can_undo(), "one step");
+    for _ in 0..3 {
+        apply(&mut e, Command::Undo);
+    }
+    assert!(!e.undo.can_undo(), "one step each");
     assert_eq!(definitions(&mut e), before);
+}
+
+/// A character style has no paragraphs: what the document gives those is not
+/// its own.
+#[test]
+fn a_character_style_has_no_tab_stops() {
+    let styles = "<w:style w:type=\"character\" w:customStyle=\"1\" w:styleId=\"Loud\">\
+         <w:name w:val=\"Loud\"/></w:style>";
+    let source = format_docx::test_fixtures::package_with_styles(&p("plain"), "", styles);
+    let mut e = open(&source);
+    let mut doc = e.undo.current().clone();
+    doc.style_defaults.tab_stops = vec![engine::TabStop {
+        position_pt: 90.0,
+        ..Default::default()
+    }];
+    e.undo = UndoStack::new(doc, UNDO_CAP);
+    let loud = report(&mut e, "Loud");
+    assert!(loud.tab_stops.is_empty(), "{:?}", loud.tab_stops);
 }

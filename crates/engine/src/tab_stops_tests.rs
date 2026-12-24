@@ -381,16 +381,18 @@ fn a_style_is_given_exactly_the_stops_asked_for() {
         };
         doc.try_change_style(id, change).expect("no refusal")
     };
+    let of = |doc: &DocumentTree, id: &str| {
+        let look = doc.style_paragraph_look(id).expect("a paragraph style");
+        shown(&look.tab_stops).copied().collect::<Vec<_>>()
+    };
     let narrow = [stop(234.0, CENTER), dotted(400.0)];
-    assert_eq!(doc.tab_stops_of_style("Narrow"), narrow);
-    assert!(
-        ask(&doc, "Narrow", &narrow).is_none(),
-        "it shows them already"
-    );
+    assert_eq!(of(&doc, "Narrow"), narrow);
+    let shown_already = ask(&doc, "Narrow", &narrow);
+    assert!(shown_already.is_none(), "nothing to write");
 
     let wanted = [stop(72.0, LEFT), dotted(400.0), stop(468.0, RIGHT)];
     let next = ask(&doc, "Narrow", &wanted).expect("a change");
-    assert_eq!(next.tab_stops_of_style("Narrow"), wanted);
+    assert_eq!(of(&next, "Narrow"), wanted);
     assert_eq!(
         next.styles["Narrow"].para.tab_stops,
         [stop(72.0, LEFT), clear(234.0), dotted(400.0)],
@@ -400,9 +402,19 @@ fn a_style_is_given_exactly_the_stops_asked_for() {
 
     let bare = ask(&doc, "Header", &[]).expect("a change");
     assert!(bare.styles["Header"].para.tab_stops.is_empty());
-    assert!(
-        seen(&bare).is_empty(),
-        "its paragraphs have the automatic ones"
-    );
-    assert_eq!(bare.tab_stops_of_style("Narrow"), [dotted(400.0)]);
+    assert!(seen(&bare).is_empty(), "nor has a paragraph in it one");
+    assert_eq!(of(&bare, "Narrow"), [dotted(400.0)]);
+
+    /* Another base and other stops in one step: what was asked for is over what
+    the new base gives. */
+    let change = StyleChange {
+        based_on: Some(None),
+        tab_stops: Some(patches(&wanted)),
+        ..Default::default()
+    };
+    let alone = doc.try_change_style("Narrow", change).expect("no refusal");
+    let alone = alone.expect("a change");
+    assert_eq!(of(&alone, "Narrow"), wanted);
+    let own = &alone.styles["Narrow"].para.tab_stops;
+    assert!(own.contains(&stop(468.0, RIGHT)), "{own:?}");
 }
