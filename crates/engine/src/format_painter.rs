@@ -153,6 +153,13 @@ fn spelled(defaults: &SpanStyle, style: SpanStyle) -> SpanStyle {
     s
 }
 
+/// The properties in which text that looks like `look` differs from text that
+/// looks like `base`.
+pub(crate) fn beyond(look: SpanStyle, base: &SpanStyle) -> SpanStyle {
+    let own = SpanStyle::default();
+    direct_formatting(&CopiedText { own, look }, base)
+}
+
 /// The direct formatting that makes text over `base` (what its paragraph
 /// style and the source's character style give it) look like `source` (module
 /// docs): the properties whose look differs.

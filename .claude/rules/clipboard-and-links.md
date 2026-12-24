@@ -7,8 +7,10 @@ paths:
   - "crates/format-html/**"
   - "crates/engine-wasm/src/clipboard_*.rs"
   - "crates/engine-wasm/src/*link*.rs"
+  - "crates/engine-wasm/src/pdf_semantics.rs"
+  - "packages/ui/src/{Link*,linkPlace,linkModel}*"
   - "ts/src/input/{clipboard,clipboard-cache,own-copy,paste-plan,link-follow}.ts"
-  - "ts/e2e/{clipboard,paste,links,typed-links,a11y-links}*.spec.ts"
+  - "ts/e2e/{clipboard,paste,links,link-keys,typed-links,a11y-links}*.spec.ts"
 ---
 
 # Clipboard, HTML and links
@@ -28,6 +30,8 @@ paths:
   (`own-copy.ts`) and only the paste of that very copy, in that page, gets it. Deleted text is on none.
 - **A field** is `data-nge-field` (and Word's `mso-field-code`) around its result; one over several paragraphs is
   written as Word's `supportFields` comments; a `HYPERLINK` is a link. A text form field also has its settings.
+- **What a table's style makes of the text in a cell** (`html_cell_text`) stands on one `<span>` per paragraph;
+  `data-nge-given` lets our paste drop it where the table gets it from its style again.
 - **An object without HTML of its own** (shape, group, text box, chart, check box, form list) is a small `.docx`
   package in `data-nge-object`, beside the text other programs show. `format_docx::ObjectCopier` / `ObjectPaster`
   write and read it; `clipboard/filter.rs` says what markup may come in. Pasted markup names PART names, never
@@ -44,3 +48,6 @@ paths:
   reviewer's own insertion is linked. `openable_url` has the last word.
 - **The mirror's links** (`A11yRun.link`) say only what the paragraph itself knows, so one key stays one small
   patch. The browser never follows an `<a>` of the mirror: `AccessibilityTree` does, as Ctrl+click (`followLink`).
+- **A link is followed by one rule** (`link-follow.ts`: Ctrl+click, Alt+Enter, the card); card and tip stand where
+  `linkPlace.ts` puts them. The PDF's side table (`walk_story_semantics`) holds EVERY story, in the order of
+  `para_texts`, and `bookmarks_of` is the one reading of where a bookmark is.

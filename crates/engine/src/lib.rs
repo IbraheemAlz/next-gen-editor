@@ -444,6 +444,8 @@ mod drop_cap;
 mod drop_cap_tests;
 pub mod horizontal_line;
 pub mod html;
+/// Issue #836 — what a table's style makes of the text in its cells, in HTML.
+mod html_cell_text;
 /// Issue #801 — a run's character style across the HTML clipboard.
 mod html_char_style;
 /// Issue #1042 — the class rules of a page's style sheets.

@@ -16,6 +16,7 @@
 use crate::html::{
     COPIED_MARK, HtmlTarget, LINK_TARGET, extract_attr, find_ci, parse_img, safe_link_target,
 };
+use crate::html_cell_text;
 use crate::html_char_style::CharStyleSpan;
 use crate::html_css::Sheet;
 use crate::html_field::{FieldPart, OpenField, declared_code, field_parts};
@@ -713,6 +714,14 @@ impl<'h> Reader<'h, '_, '_> {
         body: &str,
         (look, para): (Rc<Look>, Rc<ParaLook>),
     ) -> (Rc<Look>, Rc<ParaLook>) {
+        /* Issue #836 — the style of the table says it again here. */
+        if name == "span"
+            && self.in_cell()
+            && self.tables.last().is_some_and(TableBuild::inherits)
+            && html_cell_text::is_given(body)
+        {
+            return (look, para);
+        }
         let css = self.sheet.declared(name, body);
         let says = !css.is_empty() || !matches!(name, "span" | "div" | "p" | "o:p");
         /* Most elements say nothing: they share what is around them. */
