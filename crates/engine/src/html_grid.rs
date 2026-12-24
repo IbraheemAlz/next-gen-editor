@@ -505,7 +505,7 @@ impl TableBuild {
         Some(Table {
             grid,
             props: self.props,
-            rows: self.rows,
+            rows: self.rows.into(),
             /* Pasted tables are engine-synthesised — no source bytes. */
             dirty: true,
             source_xml: None,

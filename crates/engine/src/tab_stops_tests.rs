@@ -288,7 +288,7 @@ fn an_edited_style_reaches_every_story() {
             ..Default::default()
         };
         Block::Table(crate::Table {
-            rows: vec![row],
+            rows: vec![row].into(),
             ..Default::default()
         })
     };

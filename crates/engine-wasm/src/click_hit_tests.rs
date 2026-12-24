@@ -162,7 +162,8 @@ fn uneven_row_table() -> engine::Table {
                 cell_of(vec![para("b1\u{2028}b2\u{2028}b3")]),
             ]),
             row_of(vec![cell_of(vec![para("c")]), cell_of(vec![para("d")])]),
-        ],
+        ]
+        .into(),
         dirty: true,
         ..Default::default()
     }
@@ -259,7 +260,8 @@ fn below_a_multi_paragraph_short_cell_lands_on_its_last_line() {
         rows: vec![row_of(vec![
             cell_of(vec![para("one"), para("two")]),
             cell_of((1..=6).map(|i| para(&format!("tall {i}"))).collect()),
-        ])],
+        ])]
+        .into(),
         dirty: true,
         ..Default::default()
     };
@@ -320,7 +322,8 @@ fn merged_cells_resolve_to_the_merge_start_and_cover_their_span() {
             row_of(vec![cont(), cell_of(vec![para("r2a"), para("r2b")])]),
             row_of(vec![wide]),
             row_of(vec![cell_of(vec![para("x")]), cell_of(vec![para("y")])]),
-        ],
+        ]
+        .into(),
         dirty: true,
         ..Default::default()
     };
@@ -374,7 +377,8 @@ fn an_rtl_tables_short_cell_keeps_its_clicks() {
         rows: vec![row_of(vec![
             cell_of(vec![rtl("a")]),
             cell_of((1..=4).map(|i| rtl(&format!("b{i}"))).collect()),
-        ])],
+        ])]
+        .into(),
         dirty: true,
         ..Default::default()
     };
@@ -417,7 +421,7 @@ fn beside_a_table_and_beside_a_nested_table_the_nearest_cell_of_the_row_wins() {
     let inner = engine::Table {
         grid: vec![900],
         props: fixed(),
-        rows: vec![row_of(vec![cell_of(vec![para("in")])])],
+        rows: vec![row_of(vec![cell_of(vec![para("in")])])].into(),
         dirty: true,
         ..Default::default()
     };
@@ -433,7 +437,8 @@ fn beside_a_table_and_beside_a_nested_table_the_nearest_cell_of_the_row_wins() {
         rows: vec![row_of(vec![
             host,
             cell_of((1..=8).map(|i| para(&format!("side {i}"))).collect()),
-        ])],
+        ])]
+        .into(),
         dirty: true,
         ..Default::default()
     };

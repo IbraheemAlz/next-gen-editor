@@ -348,7 +348,8 @@ mod tests {
             rows: vec![TableRow {
                 cells: vec![cell],
                 ..Default::default()
-            }],
+            }]
+            .into(),
             ..Default::default()
         };
         doc.blocks.push_back(Block::Table(table));

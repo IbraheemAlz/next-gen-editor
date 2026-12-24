@@ -96,7 +96,7 @@ pub(super) fn extend(
             above = placed.last().copied().or(above);
         }
         let tops = || placed.iter().filter_map(|(_, p)| lazy_nav::top_block_of(p));
-        let mut reach = Reach::default();
+        let mut reach = layout::Reach::default();
         for (block, _) in &placed {
             reach.take(block, page.margins.top);
         }
@@ -208,60 +208,6 @@ fn opening(last: Option<Placed<'_>>, page: &[Placed<'_>]) -> Opening {
         }
         None if whole_page => Opening::OnlyHeaders,
         _ => Opening::Fresh,
-    }
-}
-
-/// The depths between which the lines of some blocks, and the space they
-/// answer a click in, lie.
-struct Reach {
-    top: f32,
-    bottom: f32,
-}
-
-impl Default for Reach {
-    fn default() -> Self {
-        Self {
-            top: f32::INFINITY,
-            bottom: f32::NEG_INFINITY,
-        }
-    }
-}
-
-impl Reach {
-    fn add(&mut self, top: f32, bottom: f32) {
-        self.top = self.top.min(top);
-        self.bottom = self.bottom.max(bottom);
-    }
-
-    /// `block`, stacked from `y`: never less than what
-    /// [`collect_paragraph_line_geom`] and [`collect_table_line_geom_at`]
-    /// make of it.
-    fn take(&mut self, block: &LayoutBlock, y: f32) {
-        let y = y + block.origin().y;
-        match block {
-            LayoutBlock::Paragraph(p) => {
-                let space = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
-                self.add(
-                    y - space(p.flow.space_before),
-                    y + p.size.height + space(p.flow.space_after),
-                );
-                for line in &p.lines {
-                    let top = y + line.origin.y;
-                    self.add(top, top + line.height);
-                }
-            }
-            LayoutBlock::Table(t) => {
-                for row in &t.rows {
-                    for cell in &row.cells {
-                        let y = y + row.origin.y + cell.origin.y;
-                        self.add(y, y + cell.size.height);
-                        for inner in &cell.content {
-                            self.take(inner, y + cell.padding_top);
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 

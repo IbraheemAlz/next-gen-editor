@@ -58,6 +58,7 @@ import {
     type BridgeTabStop,
 } from '@nge/core';
 import { focusEditorInput } from './focus';
+import { isEvenPage, textLeftOn } from './pageSide';
 import { protectionGate } from './protectionGate';
 import './Ruler.css';
 
@@ -264,6 +265,16 @@ export const Ruler: Component<RulerProps> = (props) => {
     });
 
     const geom = () => state.sectionGeometry();
+    /* Issue #611 — the number of the document's first page. Only the caret's
+     * section is reported; a document opens with the caret in the first one. */
+    const firstNumber = createMemo<number>((known) => {
+        const g = geom();
+        return g?.section_index === 0 ? (g.page_number_start ?? 1) : known;
+    }, 1);
+    const onEvenSide = createMemo(
+        () =>
+            geom()?.mirror_margins === true && isEvenPage(state.caretPage() ?? 1, firstNumber()),
+    );
     const isRtl = () => state.paragraphDirection() === 'Rtl';
     /* Story editing v2 (#72) lifted the engine's story-mode gate for
      * `Command::SetParagraphIndent` / `Command::SetTabStops`. */
@@ -307,7 +318,8 @@ export const Ruler: Component<RulerProps> = (props) => {
      * asymmetric. */
     const physLeftMarginPt = () => {
         const g = geom();
-        return g?.text_left_pt ?? g?.margin_left_pt ?? A4_FALLBACK.margin_left_pt;
+        const left = g?.text_left_pt ?? g?.margin_left_pt ?? A4_FALLBACK.margin_left_pt;
+        return textLeftOn(onEvenSide(), totalWidthPt(), left, contentWidthPt());
     };
     const physRightMarginPt = () => totalWidthPt() - physLeftMarginPt() - contentWidthPt();
 

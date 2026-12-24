@@ -80,8 +80,14 @@ function payload(plain: string, html: string, media?: unknown[]): Event {
 
 function fakeClient(reply: Event) {
     const dispatched: Array<Record<string, unknown>> = [];
+    /** Issue #837 - the copies whose pictures this browser is to keep. */
+    const kept: Array<{ copy: string; html: string; after: number }> = [];
     return {
         dispatched,
+        kept,
+        keepPictures(copy: string, html: string): void {
+            kept.push({ copy, html, after: written.length });
+        },
         /* Issue #650 — nothing is posted between the copy and the delete
            here, so the cut deletes the live selection. */
         sentWrites: { selection: 0, document: 0, generation: 1 },
@@ -108,9 +114,69 @@ describe('writeSync (the trusted copy event, prefetch hit)', () => {
     it('puts the HTML and the plain text on the event clipboard', () => {
         const data = new Map<string, string>();
         const e = { clipboardData: { setData: (t: string, v: string) => void data.set(t, v) } };
-        expect(writeSync(e as never, { plain: 'ab', html: '<p>ab</p>' })).toBe(true);
+        const client = fakeClient(payload('', ''));
+        expect(writeSync(client, e as never, { plain: 'ab', html: '<p>ab</p>' })).toBe(true);
         expect(Object.fromEntries(data)).toEqual({ 'text/plain': 'ab', 'text/html': '<p>ab</p>' });
-        expect(writeSync({ clipboardData: null }, { plain: 'a', html: 'a' })).toBe(false);
+        expect(client.kept.map((k) => k.html)).toEqual(['<p>ab</p>']);
+        expect(writeSync(client, { clipboardData: null }, { plain: 'a', html: 'a' })).toBe(false);
+        expect(client.kept).toHaveLength(1);
+    });
+});
+
+/* Issue #837 - of a picture the clipboard has no room for the HTML has only the
+   name. This browser keeps the picture, under a name the copy gets. */
+describe('a picture that is too large for the clipboard', () => {
+    const LARGE =
+        '<p>ab<img src="" data-rel-id="nge_img_2" data-nge-media="too-large"' +
+        ' data-nge-media-fp="a2363e9fc3ce9450" width="160" height="100"></p>';
+    const nameIn = (html: string | undefined): string | undefined =>
+        /<img data-nge-media-copy="([0-9a-f-]{36})"/.exec(html ?? '')?.[1];
+
+    it('is kept by this browser once the copy is on the clipboard', async () => {
+        const client = fakeClient(payload('ab', LARGE));
+        await copy(client as never);
+        const html = written[0]!.text['text/html']!;
+        const [kept] = client.kept;
+        expect(nameIn(html)).toBe(kept!.copy);
+        expect(kept).toEqual({ copy: kept!.copy, html, after: 1 });
+    });
+
+    it('is kept in the trusted copy event too', () => {
+        const data = new Map<string, string>();
+        const e = { clipboardData: { setData: (t: string, v: string) => void data.set(t, v) } };
+        const client = fakeClient(payload('', ''));
+        writeSync(client, e as never, { plain: 'ab', html: LARGE });
+        expect(nameIn(data.get('text/html'))).toBe(client.kept[0]!.copy);
+    });
+
+    it('is kept before a cut deletes it', async () => {
+        const client = fakeClient(payload('ab', LARGE));
+        const order: string[] = [];
+        const keep = client.keepPictures;
+        client.keepPictures = (name, html) => {
+            order.push(...client.dispatched.map((c) => String(c.type)), 'keep');
+            keep(name, html);
+        };
+        await cut(client as never);
+        expect(order).toEqual(['GET_SELECTION_AS_CLIPBOARD', 'keep']);
+    });
+
+    it('is not kept when nothing reached the clipboard: the copy before is still there', async () => {
+        refuse = () => true;
+        const client = fakeClient(payload('', LARGE));
+        await expect(copy(client as never)).rejects.toThrow('clipboard write blocked');
+        expect(client.kept).toEqual([]);
+    });
+
+    it('is kept from the hidden text too, which only this page pastes', async () => {
+        const hidden = LARGE.replace('nge_img_2', 'nge_img_3');
+        const reply = payload('ab', LARGE) as unknown as Record<string, unknown>;
+        const client = fakeClient({ ...reply, own_html: LARGE + hidden } as unknown as Event);
+        await copy(client as never);
+        const html = written[0]!.text['text/html']!;
+        expect(html).not.toContain('nge_img_3');
+        expect(client.kept[0]!.html).toContain('nge_img_3');
+        expect(nameIn(client.kept[0]!.html)).toBe(nameIn(html));
     });
 });
 
@@ -208,7 +274,8 @@ describe('writeRich', () => {
                 },
             },
         });
-        await expect(writeRich({ plain: 'a', html: '<p>a</p>' })).rejects.toThrow(
+        const client = fakeClient(payload('', ''));
+        await expect(writeRich(client, { plain: 'a', html: '<p>a</p>' })).rejects.toThrow(
             'clipboard write blocked',
         );
     });
