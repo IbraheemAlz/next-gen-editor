@@ -82,7 +82,7 @@ fn an_explicit_zero_indent_survives_a_change_beside_it() {
     };
     assert_eq!(
         indented(0.0, 36.0, 0.0),
-        r#"w:right="720" w:left="0" w:firstLine="0""#
+        r#"w:left="0" w:right="720" w:firstLine="0""#
     );
     assert_eq!(
         indented(36.0, 0.0, 18.0),
@@ -389,6 +389,66 @@ fn a_twin_that_reads_the_same_is_still_adopted() {
     let out = save(&archive, &edited);
     assert!(out.contains(spacing), "{out}");
     assert!(out.contains(r#"<w:ind w:left="1440"/>"#), "{out}");
+}
+
+/// Issue #1214 — a value the paragraph gives back to its style leaves the
+/// source element with it, an explicit zero too; what was not touched keeps
+/// its bytes. Written as the style's, it would hold off the style's next
+/// change.
+#[test]
+fn a_value_given_back_to_the_style_leaves_the_source() {
+    use engine::Ask::Beneath;
+    let styles = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:styleId="Loud"><w:name w:val="Loud"/><w:pPr><w:keepNext/><w:pageBreakBefore/><w:bidi/><w:spacing w:before="240" w:after="120" w:line="400" w:lineRule="exact"/><w:ind w:left="720" w:hanging="360"/><w:jc w:val="center"/></w:pPr></w:style></w:styles>"#;
+    let paragraph = |ppr: &str| {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:pStyle w:val="Loud"/>{ppr}</w:pPr><w:r><w:t>a</w:t></w:r></w:p><w:sectPr/></w:body></w:document>"#
+        )
+    };
+    let own = concat!(
+        r#"<w:keepNext w:val="0"/><w:keepLines/><w:pageBreakBefore w:val="0"/><w:bidi/>"#,
+        r#"<w:spacing w:before="0" w:beforeLines="0" w:after="60" w:line="240"/>"#,
+        r#"<w:ind w:left="0" w:right="283" w:firstLine="0"/><w:jc w:val="right"/>"#,
+    );
+    let xml = paragraph(own);
+    let archive = read_docx(&super::tests::build_docx_with_styles(styles, &xml)).expect("read");
+    let given_back = |patch: engine::ParagraphPatch| {
+        let doc = archive
+            .document
+            .try_set_paragraph_settings(at(0, 0), at(0, 0), &patch)
+            .expect("a change");
+        save(&archive, &doc)
+    };
+    let patch = engine::ParagraphPatch {
+        align: Beneath,
+        direction: Beneath,
+        start: Beneath,
+        first_line: Beneath,
+        before: Beneath,
+        line: Beneath,
+        keep_next: Beneath,
+        page_break_before: Beneath,
+        ..Default::default()
+    };
+    assert_eq!(
+        given_back(patch),
+        paragraph(r#"<w:keepLines/><w:spacing w:after="60"/><w:ind w:right="283"/>"#)
+    );
+    let patch = engine::ParagraphPatch {
+        keep_next: Beneath,
+        ..Default::default()
+    };
+    assert_eq!(
+        given_back(patch),
+        paragraph(&own.replace(r#"<w:keepNext w:val="0"/>"#, ""))
+    );
+    /* The style says the same: nothing to see, and gone all the same. */
+    let patch = engine::ParagraphPatch {
+        direction: Beneath,
+        ..Default::default()
+    };
+    assert_eq!(given_back(patch), paragraph(&own.replace("<w:bidi/>", "")));
 }
 
 /// Issue #1203 — Word for the web reads `w:left` / `w:right` and `left` /

@@ -144,12 +144,17 @@ test('the alignment buttons never toggle, only the keys do', async ({ page }) =>
     await page.keyboard.type('alpha');
     for (const [name, jc] of [
         ['Align center', 'center'],
-        ['Align start', 'left'],
+        ['Align end', 'right'],
     ] as const) {
         for (let i = 0; i < 2; i++) {
             await page.getByRole('button', { name }).click();
             expect(await savedXml(page), name).toContain(`<w:jc w:val="${jc}"/>`);
         }
+    }
+    /* The side the text is on without a word: the file says none (#1199). */
+    for (let i = 0; i < 2; i++) {
+        await page.getByRole('button', { name: 'Align start' }).click();
+        expect(await savedXml(page), 'Align start').not.toContain('<w:jc ');
     }
 });
 

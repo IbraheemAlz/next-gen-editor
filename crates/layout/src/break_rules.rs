@@ -2,6 +2,7 @@
 //! container-dependent half of line composition ([`crate::paragraph`]).
 
 use crate::boxes::LineBox;
+use crate::paragraph::SENTINEL_LEN;
 
 /// How the composer treats the break characters of a paragraph's text. The
 /// default is Word's own behaviour for a body paragraph.
@@ -11,14 +12,30 @@ pub struct BreakRules {
     /// `<w:cr/>`) ends is stretched to the full width, like a line that
     /// wrapped. Off under `<w:compat><w:doNotExpandShiftReturn/>`.
     pub expand_soft_break: bool,
+    /// Issue #1241 — a justified line may squeeze its spaces to take one
+    /// more word ([`takes_by_squeezing`]), as Word does since its
+    /// compatibility mode 15.
+    pub squeeze_spaces: bool,
 }
 
 impl Default for BreakRules {
     fn default() -> Self {
         BreakRules {
             expand_soft_break: true,
+            squeeze_spaces: true,
         }
     }
+}
+
+/// Issue #1241 — does a justified line take one more word that runs `over`
+/// its end? Its spaces, `with` wide together when the word is on the line,
+/// then give up `over`; without the word the line's spaces, `without` wide
+/// together, are stretched by `short`. Word squeezes a space by a quarter of
+/// its width at most, and by less than half of what it would be stretched by
+/// (measured on 2,800 line ends of Word's own PDF: `tools/layout-compare`,
+/// `make_probes.py`, `justify` and `justify-more`).
+pub(crate) fn takes_by_squeezing(over: f32, with: f32, short: f32, without: f32) -> bool {
+    over <= 0.25 * with && (without <= 0.0 || 2.0 * over * without < short * with)
 }
 
 impl BreakRules {
@@ -43,6 +60,38 @@ fn ends_at_soft_break(line: &LineBox, text: &str) -> bool {
     text.get(end..)
         .and_then(|rest| rest.chars().next())
         .is_some_and(|c| c == '\u{2028}' || c == engine::run_content::CARRIAGE_RETURN)
+}
+
+/// The number of a note in a text, as far as line breaking goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoteMark {
+    /// Its character (U+FFFC) in the text.
+    pub at: usize,
+    /// It shows nothing itself: the author's own mark is the text behind it.
+    pub own_mark_follows: bool,
+}
+
+/// Where a line of `text` may end: UAX #14, but never between a word and the
+/// number of a note behind it. The number is a character of its word to Word,
+/// and goes on to the next line with it (measured in its PDF); UAX #14 sees an
+/// object there, beside which a line may always end. `notes` in the order they
+/// stand in.
+pub fn line_opportunities(text: &str, notes: impl IntoIterator<Item = NoteMark>) -> Vec<usize> {
+    let mut breaks = text_pipeline::break_opportunities(text);
+    let mut glued = Vec::new();
+    for note in notes {
+        let front = text.get(..note.at).and_then(|t| t.chars().next_back());
+        if front.is_some_and(|c| !c.is_whitespace() && c != '\u{200B}') {
+            glued.push(note.at);
+        }
+        if note.own_mark_follows {
+            glued.push(note.at + SENTINEL_LEN as usize);
+        }
+    }
+    if !glued.is_empty() {
+        breaks.retain(|b| *b == text.len() || glued.binary_search(b).is_err());
+    }
+    breaks
 }
 
 /// Issue #256 — the stand-in for a break character that does nothing where

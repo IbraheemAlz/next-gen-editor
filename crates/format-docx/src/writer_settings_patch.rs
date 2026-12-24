@@ -3,11 +3,12 @@
 //!
 //! The part rides the package passthrough byte-identical (zoom,
 //! proofState, compat, rsids, … are never modelled). The writer owns
-//! four on/off settings: `<w:evenAndOddHeaders/>` (issue #74, the
-//! `SetEvenOddHeaders` command), `<w:trackRevisions/>` (the engine's review
-//! mode, stamped onto the saved tree), `<w:mirrorMargins/>` (issue #610,
-//! the `SetPageSetup` command) and `<w:displayBackgroundShape/>` (issue
-//! #860, `SetPageColor`). Each is compared with what the ONE
+//! the on/off settings of [`TOGGLES`]: `<w:evenAndOddHeaders/>` (issue #74,
+//! the `SetEvenOddHeaders` command), `<w:trackRevisions/>` (the engine's
+//! review mode, stamped onto the saved tree), `<w:mirrorMargins/>` (issue
+//! #610, `SetPageSetup`), `<w:displayBackgroundShape/>` (issue #860,
+//! `SetPageColor`) and `<w:autoHyphenation/>` (issue #1215,
+//! `SetAutoHyphenation`). Each is compared with what the ONE
 //! settings parse ([`crate::parts::settings::parse_settings_xml`]) reads
 //! from the source part:
 //!
@@ -26,7 +27,7 @@
 //! a tab grid of its own (`<w:defaultTabStop>`, issue #639), the Word
 //! version it is laid out by (`compatibilityMode`, issue #1001: every
 //! document made in the editor names one), what an imported `.doc` sets
-//! (issue #873); the writer adds its content-type override and document
+//! (issues #873 / #1083); the writer adds its content-type override and document
 //! relationship the way it adds every other part it mints.
 
 use super::part_edit::{Edit, scan};
@@ -153,7 +154,7 @@ struct Toggle {
 }
 
 /// Every toggle the writer owns, in schema order.
-const TOGGLES: [Toggle; 4] = [
+const TOGGLES: [Toggle; 5] = [
     Toggle {
         qname: "w:displayBackgroundShape",
         live: |s| s.display_background,
@@ -168,6 +169,11 @@ const TOGGLES: [Toggle; 4] = [
         qname: "w:trackRevisions",
         live: |s| s.track_revisions,
         source: |s| s.track_revisions,
+    },
+    Toggle {
+        qname: "w:autoHyphenation",
+        live: |s| s.auto_hyphenation,
+        source: |s| s.auto_hyphenation,
     },
     Toggle {
         qname: "w:evenAndOddHeaders",
@@ -238,7 +244,6 @@ pub(super) fn build_settings_xml(
         .collect();
     for (qname, on) in [
         ("w:gutterAtTop", settings.gutter_at_top),
-        ("w:autoHyphenation", settings.auto_hyphenation),
         ("w:doNotHyphenateCaps", settings.do_not_hyphenate_caps),
     ] {
         if on {
@@ -256,6 +261,16 @@ pub(super) fn build_settings_xml(
         if let Some(val) = val {
             children.push((qname, format!("<{qname} w:val=\"{val}\"/>")));
         }
+    }
+    /* Issue #1083 — an imported `.doc` is protected as it was. How a password
+    was hashed is not in the model: the part of a file that has one says it. */
+    if let Some(protection) = &settings.protection {
+        let qname = "w:documentProtection";
+        let edit = protection.edit.map_or(String::new(), |edit| {
+            format!(" w:edit=\"{}\"", edit.as_ooxml())
+        });
+        let on = u8::from(protection.enforcement);
+        children.push((qname, format!("<{qname}{edit} w:enforcement=\"{on}\"/>")));
     }
     if let Some(sign) = settings.decimal_symbol {
         let qname = "w:decimalSymbol";

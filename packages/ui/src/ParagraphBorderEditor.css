@@ -5,6 +5,12 @@
     grid-row: 2;
 }
 
+.nge-borders__presets .nge-btn[aria-pressed='true'] {
+    border-color: var(--nge-color-pressed-edge);
+    background: var(--nge-color-pressed);
+    color: var(--nge-color-text);
+}
+
 /* The selected paragraphs differ there. */
 .nge-borders__edge[aria-pressed='mixed'] {
     border-style: dashed;

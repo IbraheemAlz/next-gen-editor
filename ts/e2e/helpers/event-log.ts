@@ -88,8 +88,9 @@ export async function logged(page: Page, rows: number, act: () => Promise<void>)
 export type Recovery = Record<string, any>;
 
 /** Crashes the engine for real, a wasm trap in its worker, and waits until the
- *  shell is back. Answers what the recovery reports. */
-export async function crash(page: Page): Promise<Recovery> {
+ *  shell is back (`timeout`: a long document takes longer). Answers what the
+ *  recovery reports. */
+export async function crash(page: Page, timeout = ENGINE_START): Promise<Recovery> {
     await page.evaluate(async () => {
         const w = window as any;
         w.__recovered = false;
@@ -97,7 +98,7 @@ export async function crash(page: Page): Promise<Recovery> {
         await w.__dispatch({ type: 'PING' }).catch(() => undefined);
     });
     await page.waitForFunction(() => (window as any).__recovered === true, undefined, {
-        timeout: ENGINE_START,
+        timeout,
     });
     return page.evaluate(() => (window as any).__engineClient.lastRecovery);
 }

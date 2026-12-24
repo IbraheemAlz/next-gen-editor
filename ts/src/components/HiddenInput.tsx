@@ -9,6 +9,7 @@ import { createEffect, onCleanup, onMount } from 'solid-js';
 import {
     formatPainterFor,
     headingShortcut,
+    nextDocumentFor,
     onApple,
     onUiRequest,
     requestUi,
@@ -83,6 +84,12 @@ export function HiddenInput(props: {
        overtakes a paste that is still reading its data. */
     const order = createPostOrder();
     const post = (cmd: Command): Promise<Event> => order.run(() => props.client.dispatch(cmd));
+    /* Issue #259 — another document is on its way: what is typed from now on is
+       for that one, however long its file takes to read. */
+    const next = nextDocumentFor(props.client);
+    createEffect(() => {
+        if (next.coming()) onCleanup(order.patientPlace().leave);
+    });
     /* Issue #98 — nobody stops typing because the engine crashed: the keys wait
        for the next one, and its caret stands where the last one's stood. */
     createEffect(() => (props.engineReady ? order.release() : order.hold()));
@@ -249,15 +256,13 @@ export function HiddenInput(props: {
     const onBeforeInput = (e: InputEvent): void => {
         if (e.isComposing) return; /* the composition handlers own this */
         e.preventDefault();
-        /* The mirror caret is only a readiness gate (no selection yet
-           ⇒ nothing to edit); every mapped command is caret-relative and
-           resolves against the engine's LIVE selection (#53/#64). */
-        if (props.store.caretLogical()) {
-            const { start, end } = props.store.selection().range;
-            const plan = planInput(e, JSON.stringify(start) !== JSON.stringify(end));
-            if (plan.kind === 'post') for (const cmd of plan.commands) void post(cmd);
-            else if (plan.kind === 'refuse') props.store.setUiError(plan.why);
-        }
+        /* Every mapped command is caret-relative and resolves against the
+           engine's LIVE selection (#53/#64). So none waits until this page has
+           heard of a caret: what is typed first counts too (#259). */
+        const { start, end } = props.store.selection().range;
+        const plan = planInput(e, JSON.stringify(start) !== JSON.stringify(end));
+        if (plan.kind === 'post') for (const cmd of plan.commands) void post(cmd);
+        else if (plan.kind === 'refuse') props.store.setUiError(plan.why);
         if (ref) ref.value = '';
     };
 
@@ -454,15 +459,12 @@ export function HiddenInput(props: {
             !e.altKey
         ) {
             e.preventDefault();
-            const caret = props.store.caretLogical();
-            if (caret) {
-                /* Issue #53 — engine-live caret, not the async mirror. */
-                void post({
-                    type: 'INSERT_TEXT',
-                    at: undefined,
-                    text: '\u2028',
-                });
-            }
+            /* Issue #53 — engine-live caret, not the async mirror. */
+            void post({
+                type: 'INSERT_TEXT',
+                at: undefined,
+                text: '\u2028',
+            });
             return;
         }
 

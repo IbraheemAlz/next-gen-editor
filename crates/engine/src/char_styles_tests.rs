@@ -558,7 +558,8 @@ fn a_paragraph_style_replaces_the_half_of_another() {
         let styled = doc.set_paragraph_style(pos(lo), pos(hi), Some(style.into()));
         assert_eq!(styles(&styled), expected, "{style} on {lo}..{hi}");
         let p = styled.nth_paragraph(0).expect("a paragraph");
-        assert_eq!(p.style_id.as_deref(), Some(style));
+        let named = Some(style).filter(|style| *style != "Normal");
+        assert_eq!(p.style_id.as_deref(), named);
     }
 
     /* Over two paragraphs: of each, what the range covers. */

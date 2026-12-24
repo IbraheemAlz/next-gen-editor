@@ -374,9 +374,8 @@ fn a_text_form_field_keeps_what_is_set_for_it_but_its_macros() {
         <w:r><w:fldChar w:fldCharType=\"end\"/></w:r>";
     let source = doc_of(field);
     let p = source.blocks[0].as_paragraph().unwrap();
-    let field = p.fields[0].source.as_deref().expect("its source");
     let copier = ObjectCopier::new(&source, &StoryPart::Body);
-    let bytes = copier.form(field).expect("it travels");
+    let bytes = copier.form(&p.fields[0]).expect("it travels");
     let target = DocumentTree::default();
     let pasted = ObjectPaster::new(&target).form(&bytes).expect("pasted");
     assert!(pasted.is_current(&p.fields[0].instruction));
@@ -476,6 +475,113 @@ fn nothing_that_reads_runs_or_fetches_is_pasted_with_a_shape() {
     ));
     assert!(xml.contains("kept") && xml.contains("link"), "{xml}");
     assert!(!xml.contains("rId9") && !xml.contains("altChunk"), "{xml}");
+}
+
+/// The control that `xml`, in the paragraph of a main part, is in a document.
+fn pasted_control(xml: &str) -> Option<String> {
+    let doc = said("x");
+    let open = ObjectPaster::new(&doc).control(document_xml(xml).as_bytes())?;
+    Some(String::from_utf8(open).expect("utf-8"))
+}
+
+/// Issue #1088 — the control `pr` with `content` in it.
+fn control(pr: &str, content: &str) -> String {
+    format!(
+        "<w:sdt xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\" \
+         xmlns:w15=\"http://schemas.microsoft.com/office/word/2012/wordml\"><w:sdtPr>{pr}\
+         </w:sdtPr><w:sdtContent>{content}</w:sdtContent></w:sdt>"
+    )
+}
+
+#[test]
+fn a_control_is_what_its_properties_say_and_nothing_else() {
+    let properties = "<w:rPr><w:b/></w:rPr><w:alias w:val=\"A &amp; B\"/><w:tag w:val=\"t\"/>\
+        <w:id w:val=\"7\"/><w:lock w:val=\"sdtLocked\"/><w:placeholder><w:docPart \
+        w:val=\"P\"/></w:placeholder><w:showingPlcHdr/><w:dataBinding w:xpath=\"/a\"/>\
+        <w15:color w:val=\"FF0000\"/><w15:appearance w15:val=\"tags\"/><w:date \
+        w:fullDate=\"2026-12-24T00:00:00Z\"><w:dateFormat w:val=\"d MMMM yyyy\"/>\
+        <w:lid w:val=\"ar-SA\"/><w:calendar w:val=\"hijri\"/></w:date>";
+    let bare = |open: &str| {
+        let from = open.find("<w:sdtPr>").expect("its properties");
+        open[from..].to_string()
+    };
+    let all = format!("<w:sdtPr>{properties}</w:sdtPr><w:sdtContent>");
+    let open = pasted_control(&control(properties, "")).expect("a control");
+    assert_eq!(bare(&open), all);
+    let list = "<w:dropDownList w:lastValue=\"1\"><w:listItem w:displayText=\"One\" \
+        w:value=\"1\"/></w:dropDownList>";
+    let box_ = "<w14:checkbox><w14:checked w14:val=\"1\"/><w14:checkedState w14:val=\"2612\" \
+        w14:font=\"MS Gothic\"/></w14:checkbox>";
+    for kind in [list, box_, "<w15:repeatingSection/>", "<w:group/>"] {
+        let open = pasted_control(&control(kind, "")).expect("a control");
+        assert_eq!(
+            bare(&open),
+            format!("<w:sdtPr>{kind}</w:sdtPr><w:sdtContent>")
+        );
+    }
+    /* What is no property of a control stays out. */
+    let evil = "<w:tag w:val=\"t\" onclick=\"x()\" r:id=\"rId1\"/><w:altChunk r:id=\"rId9\"/>\
+        <w:date><w:pict><v:rect href=\"http://evil.example\"/></w:pict></w:date>\
+        <a:blip r:embed=\"rId9\"/><w:object/><w:r><w:t>evil</w:t></w:r>";
+    let open = pasted_control(&control(evil, "")).expect("a control");
+    assert!(open.contains("<w:tag w:val=\"t\""), "{open}");
+    for what in ["evil", "rId", "altChunk", "pict", "object", "blip", "w:r>"] {
+        assert!(!open.contains(what), "{what}: {open}");
+    }
+    assert_eq!(pasted_control(&control("evil", "")), None);
+}
+
+#[test]
+fn a_payload_is_one_empty_control_or_none() {
+    let one = control("<w:id w:val=\"7\"/>", "");
+    assert!(pasted_control(&one).is_some());
+    let more = "<w:r><w:t>more</w:t></w:r>";
+    for bad in [
+        String::new(),
+        more.to_string(),
+        control("", more),
+        control("", &one),
+        [&one, more].concat(),
+        [one.as_str(), &one].concat(),
+        "<w:sdt/>".to_string(),
+        "<w:sdt><w:sdtPr/></w:sdt>".to_string(),
+        "<w:customXml w:element=\"e\"><w:sdtContent></w:sdtContent></w:customXml>".to_string(),
+    ] {
+        let there = pasted_control(&bad);
+        /* What is beside it or in it is left out, another control too. */
+        let harmless = there.as_deref().is_none_or(|open| {
+            open.starts_with("<w:sdt>")
+                && open.ends_with("<w:sdtContent>")
+                && open.matches("<w:sdt>").count() == 1
+                && !open.contains("more")
+        });
+        assert!(harmless, "{bad}: {there:?}");
+    }
+    assert_eq!(pasted_control(&[one.as_str(), &one].concat()), None);
+    let paster = said("x");
+    let read = |bytes: &[u8]| ObjectPaster::new(&paster).control(bytes);
+    let whole = document_xml(&one);
+    assert!(read(whole.as_bytes()).is_some());
+    for bytes in [
+        &whole.as_bytes()[..whole.len() / 2],
+        b"",
+        b"<w:sdt><w:sdtPr/><w:sdtContent>",
+        &[0xFF, 0xFE, 0],
+        &docx_of(&whole, &[], &[]),
+    ] {
+        assert_eq!(read(bytes), None);
+    }
+}
+
+#[test]
+fn a_control_is_copied_with_its_prompt_and_without_what_is_in_it() {
+    let open = "<w:sdt><w:sdtPr><w:id w:val=\"7\"/><w:text/></w:sdtPr><w:sdtContent>";
+    let doc = doc_of("<w:r><w:t>x</w:t></w:r>");
+    let copied = ObjectCopier::new(&doc, &StoryPart::Body).control(open.as_bytes());
+    let copied = copied.expect("it travels");
+    assert_eq!(copied.prompt, None);
+    let back = ObjectPaster::new(&doc).control(&copied.markup);
+    assert_eq!(back.as_deref(), Some(open.as_bytes()));
 }
 
 #[test]

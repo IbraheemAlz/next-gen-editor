@@ -448,6 +448,51 @@ where
     serializer.collect_map(sorted)
 }
 
+/// `#[serde(with)]` for a yes or no that could not be left unsaid before
+/// (issue #1143): an older snapshot has `false` where nothing was said, so a
+/// "no" somebody said is the number 0.
+pub(crate) mod late_toggle {
+    use std::fmt;
+
+    use serde::de::{Deserializer, Error, Visitor};
+    use serde::ser::Serializer;
+
+    pub(crate) fn serialize<S: Serializer>(said: &Option<bool>, to: S) -> Result<S::Ok, S::Error> {
+        match said {
+            Some(true) => to.serialize_bool(true),
+            Some(false) => to.serialize_u8(0),
+            None => to.serialize_none(),
+        }
+    }
+
+    pub(crate) fn deserialize<'de, D>(from: D) -> Result<Option<bool>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct Said;
+        impl Visitor<'_> for Said {
+            type Value = Option<bool>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a yes, a no or nothing")
+            }
+
+            fn visit_bool<E: Error>(self, on: bool) -> Result<Self::Value, E> {
+                Ok(on.then_some(true))
+            }
+
+            fn visit_u64<E: Error>(self, on: u64) -> Result<Self::Value, E> {
+                Ok(Some(on != 0))
+            }
+
+            fn visit_unit<E: Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+        }
+        from.deserialize_any(Said)
+    }
+}
+
 /// Issue #422 — the most bytes [`de_bounded_vector`] reserves up front
 /// (serde's own collections use the same 1 MiB "cautious" bound).
 pub const MAX_PREALLOC_BYTES: usize = 1024 * 1024;

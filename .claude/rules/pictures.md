@@ -85,6 +85,16 @@ paths:
   drawing); `ImageRect.can_turn` is that answer for every tool. A group's turn lies in the frames of its members
   (`Drawing::turns`), so nothing that paints asks for it; `ShapeFrame::carried` / `uncarried` are the one arithmetic.
   An importer that builds a `Drawing` for a group hands it to `into_group`.
+- **How a shape or a box is painted is ONE command (#1304): `SetShapeLook`** (`format-docx/src/shape_look.rs`): fill,
+  outline, weight, dashes, the space around the text, "Resize shape to fit text" (#1254). It splices the object's own
+  bytes, every branch of an `<mc:AlternateContent>`, and reads the view back from them; an object without bytes gets its
+  markup first (`drawing_xml`), so there is no second way to write a shape. `ImageRect.look` is what the Shape tab
+  checks; it is absent for what is not one shape (a group, a chart), and the tools say so.
+- **A new shape is its markup from the first moment (#1305, `format-docx/src/new_shape.rs`):** Word's `<wps:wsp>` with
+  its style, the view read back from it. `engine-wasm/src/shape_insert.rs` puts it in front of the text
+  (`DocumentTree::new_anchor_at`: a quarter of an inch beside one that stands there) in the body, a cell, a header or a
+  footer. Enter on a shape without words (`SplitParagraph` with no place), or a letter typed on it, makes it a text box
+  in the same bytes (`with_text`), a step of its own; not a line, a group, a turned one (#166).
 
 ## A text box is an object and a story (#167)
 

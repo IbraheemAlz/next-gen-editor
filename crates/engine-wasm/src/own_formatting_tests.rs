@@ -312,6 +312,7 @@ fn stroke(color: bridge::Color) -> Option<bridge::BridgeBorderStroke> {
         size_eighth_pt: 8,
         color: Some(color),
         space_pt: None,
+        shadow: None,
     })
 }
 
@@ -807,7 +808,7 @@ fn a_page_break_switched_off_stays_off() {
         Place::Body
             .paragraphs(e)
             .iter()
-            .map(|p| p.props.page_break_before)
+            .map(|p| p.props.page_break_before_on())
             .collect()
     };
     assert_eq!(breaks(&e), [true, false, true]);
