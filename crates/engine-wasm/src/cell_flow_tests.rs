@@ -24,8 +24,8 @@ pub(super) fn laid(tbl_pr: &str, grid: &[u32], rows: &str) -> TableBox {
     ));
     let (pages, _, _, info) = e.build_pages(1.0, false, None).expect("layout");
     assert!(info.degradations.is_empty(), "{:?}", info.degradations);
-    let tables = pages[0].blocks.iter().filter_map(LayoutBlock::as_table);
-    tables.last().expect("a table").clone()
+    let mut tables = pages[0].blocks.iter().filter_map(LayoutBlock::as_table);
+    tables.next_back().expect("a table").clone()
 }
 
 fn cell(tc_pr: &str, text: &str) -> String {
