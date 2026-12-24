@@ -9,6 +9,7 @@ import { createEffect, onCleanup, onMount } from 'solid-js';
 import {
     formatPainterFor,
     headingShortcut,
+    onApple,
     onUiRequest,
     requestUi,
     shortcutChord,
@@ -17,7 +18,7 @@ import {
 import { linkDialogFor, pictureToolsFor } from '@nge/ui';
 import { nudgedOffset } from '@nge/ui/picture-model';
 import type { EngineClient } from '../engine/engine-client';
-import type { Command, MoveDirection } from '../engine/types';
+import type { Command, Event, MoveDirection } from '../engine/types';
 import type { EngineStore } from '../state/engine-store';
 import {
     activeStoryForKeys,
@@ -30,6 +31,8 @@ import {
 } from '../state/engine-store';
 import { followLinkAtCaret } from '../input/link-follow';
 import { editShortcut } from '../input/edit-shortcuts';
+import { planInput } from '../input/input-types';
+import { createPostOrder, type Place } from '../input/post-order';
 import {
     pictureSelection,
     planImageKey,
@@ -37,6 +40,7 @@ import {
     type PictureView,
 } from '../input/image-keys';
 import {
+    ClipboardReadError,
     ClipboardWriteError,
     CutNotDeletedError,
     copy,
@@ -44,50 +48,27 @@ import {
     isEmptyPayload,
     paste,
     writeSync,
+    type PasteClient,
     type PasteOptions,
 } from '../input/clipboard';
 import { createClipboardPrefetch } from '../input/clipboard-cache';
 import { devHooksEnabled, installDevHook } from '../dev-hooks';
 
-/** Map a non-composition `InputEvent` to an engine command. */
-function mapInputEventToCommand(e: InputEvent): Command | null {
-    switch (e.inputType) {
-        case 'insertText':
-            /* Issue #53 — `at: undefined` = "at the engine's live
-               caret". The UI-side mirror only updates when
-               SELECTION_CHANGED lands, so a keystroke racing a click's
-               caret placement would otherwise carry the previous
-               position into the queue. */
-            return e.data ? { type: 'INSERT_TEXT', at: undefined, text: e.data } : null;
-        /* A <textarea> fires `insertLineBreak` for Enter; Shift+Enter is
-           intercepted earlier in `onKeyDown` (soft break) and never reaches
-           here. `insertParagraph` is contenteditable semantics. The document
-           model has only paragraphs, so a hard Enter splits the block. */
-        case 'insertParagraph':
-        case 'insertLineBreak':
-            /* Issue #64 — split at the engine's live caret, same
-               reasoning as INSERT_TEXT above. */
-            return { type: 'SPLIT_PARAGRAPH', at: undefined };
-        case 'deleteContentBackward':
-            return { type: 'DELETE_AT_CARET', forward: false, by_word: false };
-        case 'deleteContentForward':
-            return { type: 'DELETE_AT_CARET', forward: true, by_word: false };
-        case 'deleteWordBackward':
-            return { type: 'DELETE_AT_CARET', forward: false, by_word: true };
-        case 'deleteWordForward':
-            return { type: 'DELETE_AT_CARET', forward: true, by_word: true };
-        default:
-            /* insertFromPaste → clipboard handler (D4.9); others ignored. */
-            return null;
-    }
-}
-
 /** Issue #789 — a page of scrolling keeps this much of the old view, CSS px
  *  (about two lines). */
 const PAGE_SCROLL_OVERLAP_PX = 40;
 
+/** Issue #675 — how long Ctrl+Shift+V waits for the browser's `paste` event.
+ *  Chrome on a Mac sends it by way of its menu; Safari sends none. */
+const PASTE_EVENT_MS = 300;
+
 export function HiddenInput(props: { client: EngineClient; store: EngineStore }) {
     let ref: HTMLTextAreaElement | undefined;
+
+    /* Issue #675 — every command of a key goes through here, so that none
+       overtakes a paste that is still reading its data. */
+    const order = createPostOrder();
+    const post = (cmd: Command): Promise<Event> => order.run(() => props.client.dispatch(cmd));
 
     const linkDialog = linkDialogFor(props.client as unknown as EngineHandle);
     /* Issue #789 — Tab / Shift+Tab and PageUp / PageDown with a picture
@@ -184,14 +165,12 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
         composed = '';
         /* Issue #64 — anchor at the engine's live caret (`at:
            undefined`); the UI mirror may still hold the pre-click
-           position. The mirror is only a readiness gate here. */
-        if (props.store.caretLogical()) {
-            void props.client.dispatch({ type: 'BEGIN_COMPOSITION', at: undefined });
-        }
+           position. Always, as the update and the end are (issue #673). */
+        void post({ type: 'BEGIN_COMPOSITION', at: undefined });
     };
     const onCompositionUpdate = (e: CompositionEvent): void => {
         composed = e.data;
-        void props.client.dispatch({
+        void post({
             type: 'UPDATE_COMPOSITION',
             text: e.data,
             target_range: undefined,
@@ -207,13 +186,13 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
            selection as they were before the composition. */
         if (e.data !== composed) {
             composed = e.data;
-            void props.client.dispatch({
+            void post({
                 type: 'UPDATE_COMPOSITION',
                 text: e.data,
                 target_range: undefined,
             });
         }
-        void props.client.dispatch({ type: 'END_COMPOSITION', commit: true });
+        void post({ type: 'END_COMPOSITION', commit: true });
         if (ref) ref.value = '';
     };
 
@@ -224,8 +203,10 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
            ⇒ nothing to edit); every mapped command is caret-relative and
            resolves against the engine's LIVE selection (#53/#64). */
         if (props.store.caretLogical()) {
-            const cmd = mapInputEventToCommand(e);
-            if (cmd) void props.client.dispatch(cmd);
+            const { start, end } = props.store.selection().range;
+            const plan = planInput(e, JSON.stringify(start) !== JSON.stringify(end));
+            if (plan.kind === 'post') for (const cmd of plan.commands) void post(cmd);
+            else if (plan.kind === 'refuse') props.store.setUiError(plan.why);
         }
         if (ref) ref.value = '';
     };
@@ -267,7 +248,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
             const outcome = runImageKey(
                 planImageKey(e, picture),
                 picture,
-                props.client,
+                { dispatch: post },
                 activeStoryForKeys(),
                 (what, err) => console.error(`${what} failed`, err),
                 pictureView,
@@ -286,7 +267,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
            a story is active. */
         if (e.key === 'Escape' && editingStoryForPointer()) {
             e.preventDefault();
-            void props.client.dispatch({ type: 'EXIT_HEADER_FOOTER' });
+            void post({ type: 'EXIT_HEADER_FOOTER' });
             return;
         }
 
@@ -297,12 +278,12 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
         if (e.key === 'F9' && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
             e.preventDefault();
             if (e.altKey) {
-                void props.client.dispatch({
+                void post({
                     type: 'SET_FIELD_CODE_VIEW',
                     enabled: !fieldCodeViewForKeys(),
                 });
             } else {
-                void props.client.dispatch({ type: 'UPDATE_FIELDS' });
+                void post({ type: 'UPDATE_FIELDS' });
             }
             return;
         }
@@ -340,7 +321,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
                       : undefined;
         if (arrow) {
             e.preventDefault();
-            void props.client.dispatch({
+            void post({
                 type: 'MOVE_CARET',
                 direction: arrow,
                 extend: e.shiftKey,
@@ -370,7 +351,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
                       : undefined;
         if (lineMotion) {
             e.preventDefault();
-            void props.client.dispatch({
+            void post({
                 type: 'MOVE_CARET',
                 direction: lineMotion,
                 extend: e.shiftKey,
@@ -393,7 +374,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
            browser stealing Tab for focus navigation. */
         if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey) {
             e.preventDefault();
-            void props.client.dispatch({ type: 'TAB_KEY', shift: e.shiftKey });
+            void post({ type: 'TAB_KEY', shift: e.shiftKey });
             return;
         }
 
@@ -417,7 +398,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
             const caret = props.store.caretLogical();
             if (caret) {
                 /* Issue #53 — engine-live caret, not the async mirror. */
-                void props.client.dispatch({
+                void post({
                     type: 'INSERT_TEXT',
                     at: undefined,
                     text: '\u2028',
@@ -433,7 +414,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
         const heading = headingShortcut(e);
         if (heading) {
             e.preventDefault();
-            void props.client.dispatch({ type: 'APPLY_STYLE', range: undefined, style_id: heading });
+            void post({ type: 'APPLY_STYLE', range: undefined, style_id: heading });
             return;
         }
         /* The Ctrl / Cmd shortcuts (one table, `input/edit-shortcuts.ts`).
@@ -442,24 +423,23 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
            for every row, also when the command will do nothing (a protected
            document). A press that is none of them - an AltGr character above
            all (issue #678) - is left alone: the textarea types it and
-           `beforeinput` delivers it. The default Ctrl+V is handled by the
-           `onPaste` handler below via the native `paste` event. */
+           `beforeinput` delivers it. Ctrl+V and Ctrl+Shift+V stay the
+           browser's: it answers both with a `paste` event (`onPaste`). */
         if (!shortcut) return;
+        if (shortcut === 'paste-plain') {
+            onPlainPasteKey();
+            return;
+        }
         e.preventDefault();
         switch (shortcut) {
             case 'select-all':
-                void props.client.dispatch({ type: 'SELECT_ALL' });
+                void post({ type: 'SELECT_ALL' });
                 break;
             case 'undo':
-                void props.client.dispatch({ type: 'UNDO' });
+                void post({ type: 'UNDO' });
                 break;
             case 'redo':
-                void props.client.dispatch({ type: 'REDO' });
-                break;
-            case 'paste-plain':
-                /* Paste Special: Unformatted Text. Bypass the HTML path so
-                   the engine sees only plain text (UX_BEHAVIOR_SPEC §V.2). */
-                void pasteHere({ forcePlain: true });
+                void post({ type: 'REDO' });
                 break;
             case 'font-dialog':
                 requestUi(props.client, shortcut);
@@ -470,7 +450,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
                    selection and style; the mirror lags the reply at typing
                    speed, so toggling against it lost the second Ctrl+B of
                    "Ctrl+B, type, Ctrl+B, type". */
-                void props.client.dispatch(shortcut);
+                void post(shortcut);
         }
     };
 
@@ -504,9 +484,9 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
         /* Issue #57 — cache hit: setData synchronously, no await, no
            focus dependency. A miss falls through to the #48 async path
            unchanged. */
-        const hit = prefetch.take();
+        const hit = order.waiting ? undefined : prefetch.take();
         if (hit && (isEmptyPayload(hit) || (e && writeSync(e, hit)))) return;
-        copy(props.client).catch((err: unknown) => {
+        order.run(() => copy(props.client)).catch((err: unknown) => {
             /* Only a ClipboardWriteError means the BROWSER blocked the
                write — anything else is an engine/dispatch failure and
                must not be blamed on clipboard permissions. */
@@ -543,7 +523,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
            (write-before-delete holds). The cache is only trusted with no
            write in flight, so DELETE_AT_CARET removes exactly the range
            that was just written. */
-        const hit = prefetch.take();
+        const hit = order.waiting ? undefined : prefetch.take();
         if (hit && isEmptyPayload(hit)) return;
         if (hit && e && writeSync(e, hit)) {
             props.client
@@ -553,7 +533,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
                 });
             return;
         }
-        cut(props.client).catch(reportCutFailure);
+        order.run(() => cut(props.client)).catch(reportCutFailure);
     };
     /* Issue #789 — what is pasted REPLACES a picture the user has selected, as
        one undo step (Word for the web); one that was only just put in stays,
@@ -561,47 +541,84 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
        picture file is an `INSERT_IMAGE`, which goes behind any selected
        picture: for a replacement the picture's place is selected as text in
        the task of the insert, so nothing can come between the two. */
-    const pasteHere = async (opts: Omit<PasteOptions, 'beforePicture'>): Promise<void> => {
+    const pasteAt = async (
+        place: Place,
+        opts: Omit<PasteOptions, 'beforePicture'>,
+    ): Promise<void> => {
         const picture = selectedImageForKeys();
         const own = picture !== undefined && !props.store.selectedImage()?.inserted;
         let replaced: SelectedImageForKeys | undefined;
-        const reply = await paste(props.client, {
-            ...opts,
-            beforePicture: () => {
-                /* The user may have left the picture while its file was read. */
-                const now = selectedImageForKeys();
-                if (!own || !now || !sameImageAddr(now, picture)) return;
-                replaced = picture;
-                void props.client.dispatch(pictureSelection(picture));
+        const client: PasteClient = {
+            dispatch: (cmd, transfer) => {
+                const reply = place.run(() => props.client.dispatch(cmd, transfer));
+                place.leave();
+                return reply;
             },
+            reportPasteNotes: (notes) => props.client.reportPasteNotes(notes),
+        };
+        const reply = await paste(client, {
+            ...opts,
+            beforePicture: () =>
+                void place.run(async () => {
+                    /* The user may have left the picture while its file was read. */
+                    const now = selectedImageForKeys();
+                    if (!own || !now || !sameImageAddr(now, picture)) return;
+                    replaced = picture;
+                    await props.client.dispatch(pictureSelection(picture));
+                }),
         });
         /* Refused (a protected document), and nothing was done since. */
         if (replaced && reply?.type === 'ERROR' && props.client.writesInFlight === 0) {
             void selectImage(props.client, replaced);
         }
     };
+    /* Issue #675 — a paste has its place among the commands from the moment it
+       is asked for. The text of a `paste` event is posted in the event's own
+       task; a picture, or a clipboard the browser has to be asked for, once it
+       is read, and the keys pressed meanwhile come behind it. */
+    const pasteHere = (
+        opts: Omit<PasteOptions, 'beforePicture'>,
+        place: Place = order.place(),
+    ): void => {
+        pasteAt(place, opts)
+            .catch((err: unknown) => {
+                props.store.setUiError(
+                    err instanceof ClipboardReadError
+                        ? 'Paste failed — the browser did not let the page read the clipboard. ' +
+                              `Allow it, or press ${onApple() ? '⌘V' : 'Ctrl+V'} in the document.`
+                        : 'Paste failed — an editor error occurred.',
+                );
+            })
+            .finally(() => place.leave());
+    };
+    /* Ctrl+Shift+V is the browser's key too: its `paste` event brings the plain
+       text along, asks for no permission and comes before the next key. So the
+       key only says what the event that follows it is. Where none follows, the
+       clipboard is read by hand, in the place the key took. */
+    const plainPastes: Array<{ place: Place; byHand: ReturnType<typeof setTimeout> }> = [];
+    const onPlainPasteKey = (): void => {
+        const place = order.place();
+        const byHand = setTimeout(() => {
+            plainPastes.shift();
+            pasteHere({ forcePlain: true }, place);
+        }, PASTE_EVENT_MS);
+        plainPastes.push({ place, byHand });
+    };
+    onCleanup(() => plainPastes.forEach((key) => clearTimeout(key.byHand)));
     const onPaste = (e: ClipboardEvent): void => {
         e.preventDefault();
+        const plain = plainPastes.shift();
+        clearTimeout(plain?.byHand);
         /* Issue #613 — the event's own `clipboardData` carries every
            flavour (a screenshot's picture file, Word's raw HTML); it is
            readable only now, inside the event. */
-        void pasteHere({ data: e.clipboardData });
-    };
-    /* A button's paste reads the clipboard itself, which the browser may not
-       allow; a key's paste brings the data along. */
-    const pasteByButton = (forcePlain: boolean): void => {
-        pasteHere({ forcePlain }).catch(() => {
-            props.store.setUiError(
-                'Paste failed — the browser did not let the page read the clipboard. ' +
-                    'Allow it, or press Ctrl+V in the document.',
-            );
-        });
+        pasteHere({ data: e.clipboardData, forcePlain: plain !== undefined }, plain?.place);
     };
     const answers = {
         cut: () => cutHere(),
         copy: () => copyHere(),
-        paste: () => pasteByButton(false),
-        'paste-text': () => pasteByButton(true),
+        paste: () => pasteHere({}),
+        'paste-text': () => pasteHere({ forcePlain: true }),
     } as const;
     for (const request of ['cut', 'copy', 'paste', 'paste-text'] as const) {
         onCleanup(onUiRequest(props.client, request, answers[request]));
