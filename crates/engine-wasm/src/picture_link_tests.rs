@@ -89,7 +89,7 @@ fn is_object(evt: &Event) -> bool {
 fn under(e: &mut Engine, x: f32, y: f32) -> Option<LinkInfo> {
     let at = BridgePoint { x, y };
     match ok(e, Command::ResolveLinkAtPoint { page: 0, at }) {
-        Event::LinkTarget { link } => link,
+        Event::LinkTarget { link, .. } => link,
         other => panic!("{other:?}"),
     }
 }

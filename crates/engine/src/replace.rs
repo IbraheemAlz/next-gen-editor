@@ -113,7 +113,7 @@ impl DocumentTree {
         /* A text box is addressed by its anchor's place in the host's text:
         its story first, the host after it. */
         let mut order: Vec<u32> = stories.keys().copied().collect();
-        order.sort_by_key(|s| {
+        crate::sort::by_key(&mut order, |s| {
             let depth = results
                 .stories
                 .get(*s as usize)

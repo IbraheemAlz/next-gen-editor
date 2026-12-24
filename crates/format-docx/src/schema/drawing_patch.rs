@@ -59,7 +59,7 @@ impl Edits<'_> {
     /// The source with every edit made; `None` when two of them overlap.
     fn apply(mut self) -> Option<String> {
         /* Stable: two insertions at one place stay in the order made. */
-        self.list.sort_by_key(|(at, _)| (at.start, at.end));
+        engine::sort::by_key(&mut self.list, |(at, _)| (at.start, at.end));
         let mut out = String::with_capacity(self.text.len() + 64);
         let mut cursor = 0usize;
         for (at, new) in &self.list {

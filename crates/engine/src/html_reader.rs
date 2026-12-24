@@ -1148,7 +1148,9 @@ impl<'h> Reader<'h, '_, '_> {
             return;
         };
         self.open.truncate(cell.base);
-        if cell.blocks.is_empty() {
+        /* A cell ends with a paragraph (ECMA-376 §17.4.65), also behind a
+        table inside it: Word does not open the file otherwise. */
+        if !matches!(cell.blocks.last(), Some(Block::Paragraph(_))) {
             let mut blank = Para::default();
             blank.line.blank();
             blank.mark = Some(Rc::clone(&cell.look));

@@ -329,7 +329,7 @@ pub fn transplant(src: &str, r0: &str, r1: &str) -> Option<String> {
         placed.push((byte_at(map_gap(&align, gap)?), &r1[lo..hi]));
     }
     /* Insertion points are monotone in r0; keep r0 order at one point. */
-    placed.sort_by_key(|(at, _)| *at);
+    engine::sort::by_key(&mut placed, |(at, _)| *at);
     let mut out = String::with_capacity(r1.len().max(src.len()) + 64);
     let mut cursor = 0usize;
     for (at, piece) in placed {

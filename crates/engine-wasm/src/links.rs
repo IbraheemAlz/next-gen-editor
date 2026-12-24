@@ -5,6 +5,12 @@ use super::find_replace::{can_enter, story_area};
 use super::*;
 use engine::StoryRef;
 
+/// The link and the note whose reference are at a point.
+type Under = (
+    Option<bridge::LinkInfo>,
+    Option<(engine::NoteAnchor, Option<BridgeRect>)>,
+);
+
 impl Engine {
     /// `Command::GetDocumentOutline` — the body's headings and the bookmarks
     /// of every story, in document order. Asks the model, not the layout: the
@@ -419,14 +425,22 @@ impl Engine {
         let under = self.story_under(page, at);
         let story = under.part().unwrap_or_default();
         let active = std::mem::replace(&mut self.active_story, under);
-        let link = self.link_under(page, at);
+        let under = self.link_under(page, at);
         self.active_story = active;
-        match link {
-            Ok(mut link) => {
+        match under {
+            Ok(None) => Event::LinkTarget {
+                link: None,
+                note: None,
+            },
+            Ok(Some((mut link, note))) => {
                 if let Some(link) = &mut link {
                     self.link_out(&story, link);
                 }
-                Event::LinkTarget { link }
+                let note = note.map(|(anchor, rect)| bridge::NoteTip {
+                    text: self.note_tip(anchor),
+                    rect,
+                });
+                Event::LinkTarget { link, note }
             }
             Err(e) => *e,
         }
@@ -510,14 +524,10 @@ impl Engine {
         }))
     }
 
-    /// The link or cross-reference of the active story whose text or picture
-    /// is at `at` of `page`: that of a picture over the text in front of one in
-    /// the text there, that of a picture behind the text after it.
-    fn link_under(
-        &self,
-        page: u32,
-        at: BridgePoint,
-    ) -> Result<Option<bridge::LinkInfo>, Box<Event>> {
+    /// What of the active story is at `at` of `page`: the link of a picture over
+    /// the text in front of the link, cross-reference or note's reference in the
+    /// text there, that of a picture behind the text after them.
+    fn link_under(&self, page: u32, at: BridgePoint) -> Result<Option<Under>, Box<Event>> {
         let page_top = {
             let snap = self.layout_snapshot.borrow();
             let pages = snap.as_ref().map_or(&[][..], |s| &s.pages);
@@ -529,33 +539,32 @@ impl Engine {
             above.map(|p| p.size.height + gap).sum::<f32>()
         };
         let (x, y) = (at.x, at.y + page_top);
-        match self.link_of_float_under(page as usize, (x, y))? {
-            Some((link, false)) => Ok(Some(link)),
-            behind => {
-                let in_text = self.link_in_text_under((x, y))?;
-                Ok(in_text.or(behind.map(|(link, _)| link)))
-            }
-        }
+        let picture = match self.link_of_float_under(page as usize, (x, y))? {
+            Some((link, false)) => return Ok(Some((Some(link), None))),
+            behind => behind.map(|(link, _)| link),
+        };
+        let (link, note) = self.text_under((x, y))?;
+        Ok(Some((link.or(picture), note)))
     }
 
     /// The link or cross-reference of the active story over the character or
-    /// the in-line picture at `(x, y)`.
-    fn link_in_text_under(
-        &self,
-        (x, y): (f32, f32),
-    ) -> Result<Option<bridge::LinkInfo>, Box<Event>> {
+    /// the in-line picture at `(x, y)`, and the note whose reference that is.
+    fn text_under(&self, (x, y): (f32, f32)) -> Result<Under, Box<Event>> {
         let geom = self.geometry_at_point(BridgePoint { x, y })?;
         let Some(line) = nearest_line(&geom, x, y).filter(|l| on_line(l, y)) else {
-            return Ok(None);
+            return Ok((None, None));
         };
         let Some(byte) = char_start_under_x(line, x) else {
-            return Ok(None);
+            return Ok((None, None));
         };
         let path = bridge_to_engine_path(line.path.clone());
-        Ok(self.link_over(&path, byte).map(|l| {
-            let rect = rect_on_line(&geom, line, &line.path, (l.start, l.end));
-            self.link_info(&path, &l, rect)
-        }))
+        let rect = |start, end| rect_on_line(&geom, line, &line.path, (start, end));
+        let link = self.link_over(&path, byte);
+        let link = link.map(|l| self.link_info(&path, &l, rect(l.start, l.end)));
+        let note = self
+            .with_selection_doc(|d| note_nav::reference_at(d.paragraph_at_path(&path)?, byte))
+            .map(|anchor| (anchor, rect(byte, byte + note_nav::MARK)));
+        Ok((link, note))
     }
 
     /// The story `place` is in, and what it covers.
@@ -627,12 +636,19 @@ impl Engine {
             start: start.clone(),
         };
         let reply = self.do_set_selection(range, start.clone());
-        /* The rest of the way as an arrow key goes it
-        ([`Self::do_move_caret_reaching`]): the place may be on a page that
-        is not laid out yet. A hidden paragraph is on none (issue #857): the
-        caret rests in the next one that shows. */
-        match self.lazy_nav_reach_pos(&self.settled_pos(&start)) {
-            Ok(false) if !switched && self.lazy_layout.min_target_y == laid_out => reply,
+        /* Another story is on screen: painted anew. */
+        let laid_out = if switched { f32::NAN } else { laid_out };
+        self.arrived(&start, laid_out, reply)
+    }
+
+    /// The caret has jumped to `at` (`reply`). The rest of the way as an arrow
+    /// key goes it ([`Self::do_move_caret_reaching`]): the place may be on a
+    /// page that was not laid out (`laid_out`: how far the layout reached before
+    /// the jump). A hidden paragraph is on none (issue #857): the caret rests in
+    /// the next one that shows.
+    pub(crate) fn arrived(&mut self, at: &BridgeLogicalPos, laid_out: f32, reply: Event) -> Event {
+        match self.lazy_nav_reach_pos(&self.settled_pos(at)) {
+            Ok(false) if self.lazy_layout.min_target_y == laid_out => reply,
             Ok(_) => match self.maybe_repaint_result() {
                 Ok(_) => self.selection_changed(),
                 Err(e) => *e,

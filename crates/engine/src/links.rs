@@ -290,7 +290,7 @@ impl Paragraph {
         });
         let mut out: Vec<ParagraphLink> = elements.chain(fields).collect();
         out.retain(|l| l.start < l.end);
-        out.sort_by_key(|l| (l.start, l.is_drawing(), l.end));
+        crate::sort::by_key(&mut out, |l| (l.start, l.is_drawing(), l.end));
         /* An object in a link leads where the link does. */
         let mut reached = 0;
         out.retain(|l| {
@@ -345,7 +345,7 @@ impl Paragraph {
                     })
                 }),
         );
-        all.sort_by_key(|l| (l.start, std::cmp::Reverse(l.end)));
+        crate::sort::by_key(&mut all, |l| (l.start, std::cmp::Reverse(l.end)));
         let mut out: Vec<ParagraphLink> = Vec::with_capacity(all.len());
         let mut reached = 0;
         for link in all {
@@ -432,7 +432,7 @@ impl Paragraph {
             .retain(|f| !meets(f.start, f.end) || field_link(f).is_none());
         self.hyperlinks.retain(|h| !meets(h.start, h.end));
         self.hyperlinks.extend(kept);
-        self.hyperlinks.sort_by_key(|h| h.start);
+        crate::sort::by_key(&mut self.hyperlinks, |h| h.start);
     }
 
     /// The text of `[lo, hi)` restyled by `f`; a picture's and a text box's
@@ -898,7 +898,7 @@ impl DocumentTree {
                     end: hi,
                     ..link
                 });
-                p.hyperlinks.sort_by_key(|h| h.start);
+                crate::sort::by_key(&mut p.hyperlinks, |h| h.start);
             }
         });
         self.blocks = blocks;

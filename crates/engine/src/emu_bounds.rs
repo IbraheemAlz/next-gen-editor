@@ -75,7 +75,7 @@ pub fn first_image_beyond_bound(doc: &DocumentTree) -> Option<String> {
     }
     let mut stories: Vec<(&String, &Vec<Block>)> =
         doc.headers.iter().chain(doc.footers.iter()).collect();
-    stories.sort_by(|a, b| a.0.cmp(b.0));
+    crate::sort::by(&mut stories, |a, b| a.0.cmp(b.0));
     for (id, blocks) in stories {
         if let Some(why) = scan_blocks(blocks.iter(), 0) {
             return Some(format!("story {id}: {why}"));
@@ -86,7 +86,7 @@ pub fn first_image_beyond_bound(doc: &DocumentTree) -> Option<String> {
         .iter()
         .chain(doc.endnote_stories.iter())
         .collect();
-    notes.sort_by_key(|(id, _)| **id);
+    crate::sort::by_key(&mut notes, |(id, _)| **id);
     for (id, note) in notes {
         if let Some(why) = scan_blocks(note.body.iter(), 0) {
             return Some(format!("note {id}: {why}"));

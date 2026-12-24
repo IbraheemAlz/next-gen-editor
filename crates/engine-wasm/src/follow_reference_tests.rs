@@ -87,7 +87,7 @@ fn the_pointer_and_the_caret_find_a_reference() {
             y: r.y + r.h / 2.0,
         };
         let evt = apply(&mut e, Command::ResolveLinkAtPoint { page: 0, at });
-        let Event::LinkTarget { link } = evt else {
+        let Event::LinkTarget { link, .. } = evt else {
             panic!("a LinkTarget: {evt:?}");
         };
         link.map(|l| (l.reference, l.destination))
