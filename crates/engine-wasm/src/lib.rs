@@ -90,6 +90,7 @@ mod changed_stories;
 mod chart;
 mod chart_commands;
 mod column_breaks;
+mod whole_results;
 use chart::{chart_description, chart_key, chart_picture, restore_charts};
 mod comment_edit;
 /// Issue #1163 — what is drawn over commented text.
@@ -17470,8 +17471,13 @@ impl Engine {
     /// A document whose fields are all current is left untouched (no
     /// undo entry, nothing dirtied).
     fn do_update_fields(&mut self) -> Event {
+        /* Issue #1351 — a result Enter has cut is one again, in the same step. */
+        let joined = self.join_cut_results();
+        if joined {
+            self.undo.coalesce_next_push();
+        }
         let (new_doc, changed) = self.restamped_document(true);
-        if !changed {
+        if !changed && !joined {
             self.announce(AnnouncementPriority::Polite, "Fields are up to date");
             return self.selection_changed();
         }
