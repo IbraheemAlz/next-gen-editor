@@ -149,17 +149,12 @@ pub struct StyleSpan {
     /// (e.g. German `ß` → "SS") to keep glyph clusters aligned with the
     /// paragraph's source bytes.
     pub caps_transform: bool,
-    /// Audit gap A.M1 — `<w:vertAlign>` baseline shift in layout pt
-    /// (positive = up, the renderer subtracts from the glyph baseline).
-    /// Set by `build_style_spans` for `Superscript` (positive shift,
-    /// ~30 % of base px) / `Subscript` (negative). `0.0` for baseline
-    /// runs — paint takes the fast path with no per-glyph offset.
-    /// `px_size` already reflects the ~65 % shrink so the shaper
-    /// produces small glyphs directly; the shift only re-anchors the
-    /// pen Y. Keeping shift + shrink on the layout span (vs the
-    /// renderer) means line-height math sees the smaller cap-height
-    /// and the line doesn't grow visibly when a single superscript
-    /// gets inserted into a body run.
+    /// Audit gap A.M1 — `<w:vertAlign>`: the size of the text beside
+    /// which these letters are raised, or below zero that beside which they
+    /// are lowered; `0.0` on the baseline. How far they stand off it is
+    /// their font's (`crate::char_fx::script_shift`, issue #1288), so
+    /// [`TextAttrs::baseline_shift_px`] has it. `px_size` is the small size
+    /// already ([`crate::script_size`]).
     pub baseline_shift_px: f32,
     /// Another set for the pieces whose characters are complex script
     /// (`text_pipeline::is_complex_script`): what DrawingML text has, a
@@ -190,6 +185,10 @@ pub struct SpanFx {
     /// `<w:position>`: how far the run stands above the baseline; its line
     /// grows by it.
     pub raise_px: f32,
+    /// Issue #1288 — the size whose line the run has, where its letters are
+    /// smaller than that: raised and lowered ones and small capitals. 0: the
+    /// size of its letters.
+    pub line_px: f32,
     /// Issues #852 / #959 — how the run says its text is ordered (`<w:rtl/>`,
     /// [`text_pipeline::ParagraphBidi::of_runs`]). `None`: the span comes from
     /// no run (a chart's label), and UAX #9 orders its text.
@@ -207,10 +206,11 @@ pub struct SpanFx {
 
 impl SpanFx {
     /// What of it reaches a picture, a note marker or a symbol: they move
-    /// with their run, but are neither spaced nor scaled.
+    /// with their run and have its line, but are neither spaced nor scaled.
     pub(crate) fn only_raised(&self) -> Self {
         Self {
             raise_px: self.raise_px,
+            line_px: self.line_px,
             ..Self::default()
         }
     }
@@ -224,6 +224,7 @@ impl Default for SpanFx {
             spacing_px: 0.0,
             x_scale: 1.0,
             raise_px: 0.0,
+            line_px: 0.0,
             order: None,
             automatic: false,
             unkerned: false,
@@ -237,7 +238,7 @@ impl Default for SpanFx {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ComplexScriptAttrs {
     pub px_size: f32,
-    /// `<w:vertAlign>` shift recomputed against [`Self::px_size`].
+    /// See [`StyleSpan::baseline_shift_px`].
     pub baseline_shift_px: f32,
     pub bold: bool,
     pub italic: bool,

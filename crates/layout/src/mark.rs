@@ -38,7 +38,7 @@
 
 use crate::boxes::StyleSpan;
 use crate::missing_text::text_face;
-use text_pipeline::{FontStack, LoadedFont, Script};
+use text_pipeline::{FontStack, LoadedFont, RunOrder, Script};
 
 /// The face, size and font id one piece of `span` shapes with, exactly as the
 /// line builder resolves a run (`StyleSpan::face_for` + `FontStack::resolve`).
@@ -60,6 +60,23 @@ fn mark_face<'a>(
     };
     let r = text_face(fonts, script, sf.font_family, sf.bold, sf.italic)?;
     Some((r.id.as_str(), r.face, sf.px_size))
+}
+
+/// Ascent (the line gap in it) and descent of a line that holds nothing but
+/// the sign `span` formats: a break (issue #1288).
+pub(crate) fn sign_line(fonts: &FontStack, span: &StyleSpan) -> Option<(f32, f32)> {
+    let order = span.fx.order;
+    let complex = order.is_some_and(|order| order != RunOrder::LeftToRight);
+    let sf = span.face_for(complex);
+    let script = if complex {
+        Script::Arabic
+    } else {
+        Script::Latin
+    };
+    let r = text_face(fonts, script, sf.font_family, sf.bold, sf.italic)?;
+    let named = r.metrics_id.and_then(|id| fonts.line_metrics(id));
+    let metrics = named.or_else(|| fonts.line_metrics(r.id))?;
+    Some(metrics.scaled(sf.px_size.max(span.fx.line_px)))
 }
 
 /// Single-line height of `face` at `px`: ascent + descent + line gap.

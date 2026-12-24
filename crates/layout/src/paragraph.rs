@@ -15,6 +15,7 @@ use crate::boxes::{
     TextAttrs, VisualRun,
 };
 use crate::break_rules::{BreakRules, SpaceShares, is_justify_space};
+use crate::char_fx::script_shift;
 use crate::check_box;
 use crate::clear_break::Cleared;
 use crate::format_marks::ParagraphSource;
@@ -130,10 +131,6 @@ pub enum InlineObjectInfoKind {
     Math(std::sync::Arc<crate::math::MathBox>),
 }
 
-/// A superscript is this large, of the size of its run …
-pub const SUPERSCRIPT_SCALE: f32 = 0.65;
-/// … and raised by this much of it above the baseline.
-pub const SUPERSCRIPT_RAISE: f32 = 0.33;
 /// UTF-8 length of the U+FFFC anchor sentinel.
 pub(crate) const SENTINEL_LEN: u32 = 3;
 
@@ -2241,6 +2238,15 @@ fn line_runs(
                     symbol_font(cfg.fonts, font, sf, resolved)
                 }
                 _ => resolved,
+            };
+            let sf = SpanFace {
+                baseline_shift_px: script_shift(
+                    sf.baseline_shift_px,
+                    sf.px_size,
+                    cfg.fonts,
+                    &resolved,
+                ),
+                ..sf
             };
             let (font_id, face, synth) = (resolved.id, resolved.face, resolved.synthesis);
             /* Issue #329 — a substituted family's line metrics may come

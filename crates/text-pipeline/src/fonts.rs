@@ -7,9 +7,10 @@ use crate::named_face::{Letters, serves_its_name};
 use crate::owned_face::OwnedFace;
 use crate::script::{Script, script_of};
 use crate::shape::ShapePlans;
+use crate::stand_in::{FontTable, WITHOUT_ARABIC, stand_in};
 use crate::substitution::{
-    ScriptClass, Substitution, UNKNOWN_ARABIC, family_key, published_family,
-    published_line_metrics, substitution_for,
+    ScriptClass, Substitution, family_key, is_known, published_family, published_line_metrics,
+    published_script_offsets, substitution_for,
 };
 use rustybuzz::ttf_parser::Tag;
 use std::collections::HashMap;
@@ -152,6 +153,63 @@ impl LineMetrics {
     }
 }
 
+/// Issue #1288 — how a font asks for raised and lowered letters: how far off
+/// the baseline they stand and how large they are, in em of the text beside
+/// them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScriptOffsets {
+    pub up: f32,
+    pub down: f32,
+    pub size: f32,
+}
+
+impl ScriptOffsets {
+    /// What most fonts ask for, those of Office before Aptos among them.
+    pub const USUAL_SIZE: f32 = 0.65;
+    /// Word's own, instead of what a font asks for that would have its script
+    /// letters too large, too small or not raised enough to tell: MS Gothic,
+    /// Garamond, Gill Sans.
+    const INSTEAD: ScriptOffsets = ScriptOffsets {
+        up: 0.4,
+        down: 0.12,
+        size: 0.6,
+    };
+
+    /// `[up, down, size]` in font units, as the `OS/2` table has them. A font
+    /// that says nothing asks for a whole em: the line of the text beside them
+    /// is the limit then.
+    pub(crate) fn asked(units: [i16; 3], units_per_em: u16) -> Self {
+        let em = f32::from(units_per_em.max(1));
+        let [up, down, size] = units.map(|v| f32::from(v) / em);
+        if units[0] <= 0 && units[1] <= 0 {
+            return ScriptOffsets {
+                up: 1.0,
+                down: 1.0,
+                size: Self::USUAL_SIZE,
+            };
+        }
+        let usual = up > 0.24 && (0.58..0.7).contains(&size);
+        match usual {
+            true => ScriptOffsets {
+                up,
+                down: down.max(0.0),
+                size,
+            },
+            false => Self::INSTEAD,
+        }
+    }
+
+    /// As the `OS/2` table says.
+    fn of(face: &rustybuzz::Face<'_>) -> Self {
+        let tables = face.tables();
+        let asked = tables.os2.map_or([0; 3], |os2| {
+            let (up, down) = (os2.superscript_metrics(), os2.subscript_metrics());
+            [up.y_offset, down.y_offset, up.y_size]
+        });
+        Self::asked(asked, tables.head.units_per_em)
+    }
+}
+
 /// Issue #709 — the ascent, in thousandths of the em, of the em-square
 /// stand-in [`word_line_metrics`] gives a face whose every vertical-metrics
 /// source is degenerate (the rest of the em is the descent).
@@ -271,6 +329,7 @@ pub struct LoadedFont {
     family_name: Option<String>,
     /// Issue #329 — Word's line metrics for the face ([`LineMetrics`]).
     line_metrics: LineMetrics,
+    script_offsets: ScriptOffsets,
     /// Issue #707 — the face's own weight class and italic / oblique flag
     /// (`OS/2`), read once: [`FontStack`] ranks a family's faces by them on
     /// every shaped piece.
@@ -335,6 +394,7 @@ impl LoadedFont {
             family_names,
             family_name,
             line_metrics,
+            script_offsets: ScriptOffsets::of(rb_face),
             weight: attributes.weight().0,
             italic: !matches!(attributes.style(), swash::Style::Normal),
             color,
@@ -798,6 +858,8 @@ pub struct FontStack {
     families: HashMap<FontId, Vec<FontId>>,
     /// Issue #858 — the first (by id) face with a `MATH` table.
     math: Option<FontId>,
+    /// Issue #1288 — what the document's font table says of its fonts.
+    font_table: Arc<FontTable>,
 }
 
 impl FontStack {
@@ -897,6 +959,7 @@ impl FontStack {
             priority: HashMap::new(),
             families,
             math: math.into_iter().next(),
+            font_table: Arc::default(),
         }
     }
 
@@ -939,16 +1002,39 @@ impl FontStack {
                 face.serial().hash(&mut h);
             }
         }
-        for script in [
-            Script::Latin,
-            Script::Arabic,
-            Script::Common,
-            Script::EastAsian,
-            Script::Other,
-        ] {
+        for script in SCRIPTS {
             self.priority.get(&script).hash(&mut h);
         }
+        self.font_table.hash(&mut h);
         h.finish()
+    }
+
+    /// Issue #1288 — the stack of a document with this font table, which
+    /// decides what stands in for a font nobody has.
+    pub fn with_font_table(mut self, table: Arc<FontTable>) -> Self {
+        self.font_table = table;
+        self
+    }
+
+    /// The family Word sets text of `class` in, in `family`, which has no
+    /// loaded face for it: `family` itself when its measures are known, else
+    /// what [`stand_in`] says of it.
+    fn stand_in_for<'a>(&'a self, family: &'a str, class: ScriptClass) -> &'a str {
+        let here = |name: &&str| is_known(name) || self.by_family.contains_key(&family_key(name));
+        let facts = self.font_table.get(&family_key(family));
+        let other = || facts?.other_name.as_deref().filter(here);
+        let letters = |name: &str| {
+            class == ScriptClass::Latin
+                || substitution_for(name, class).is_some()
+                || self
+                    .resolve_family(name, Script::Arabic, false, false)
+                    .is_some()
+        };
+        match Some(family).filter(here).or_else(other) {
+            Some(name) if letters(name) => name,
+            Some(_) => WITHOUT_ARABIC,
+            None => stand_in(facts, class),
+        }
     }
 
     /// Issue #472 — [`Self::with_priority`] in place. An empty (or fully
@@ -1294,15 +1380,15 @@ impl FontStack {
                 Some(r) => (r.id, r.face, Some(r.matched), r.metrics_id),
                 None => {
                     let class = ScriptClass::of(script);
-                    let named = family.filter(|fam| !fam.trim().is_empty());
-                    let lines_of = named.and_then(|fam| published_family(fam, class));
-                    let nothing_known = named.is_some() && lines_of.is_none();
-                    let instead = (nothing_known && class == ScriptClass::ComplexScript)
-                        .then(|| self.resolve_family(UNKNOWN_ARABIC, script, bold, italic))
-                        .flatten();
-                    match instead {
+                    /* Whose East Asian text it would be is another slot's. */
+                    let instead = family
+                        .filter(|fam| script != Script::EastAsian && !fam.trim().is_empty())
+                        .map(|fam| self.stand_in_for(fam, class));
+                    match instead.and_then(|fam| self.resolve_family(fam, script, bold, italic)) {
                         Some(r) => (r.id, r.face, None, r.metrics_id),
                         None => {
+                            let lines_of = instead.or(family);
+                            let lines_of = lines_of.and_then(|fam| published_family(fam, class));
                             let (id, face) = self.default_face(script, bold, italic)?;
                             (id, face, None, lines_of)
                         }
@@ -1328,11 +1414,22 @@ impl FontStack {
         line_metrics_of(&self.faces, id)
     }
 
+    /// What the font `r` is measured by asks of raised and lowered letters:
+    /// the one whose lines it has, where that is another.
+    pub fn script_offsets(&self, r: &Resolved<'_>) -> ScriptOffsets {
+        let other = r.metrics_id.and_then(|id| match self.faces.get(id) {
+            Some(face) => Some(face.script_offsets),
+            None => published_script_offsets(id),
+        });
+        other.unwrap_or(r.face.script_offsets)
+    }
+
     /// Issues #472 / #490 — the ONE order in which the stack walks its
     /// faces for `script`: the script's explicit **priority** (declared
     /// via [`Self::with_priority`]), then the faces covering the script
-    /// sorted by id, then the fallback chain (the primary face, then every
-    /// face by id). [`Self::resolve_detailed`] takes the FAMILY of the
+    /// sorted by id, then the primary face, the declared defaults of the
+    /// other scripts (an Arabic comma is `Common` and in no Latin face) and
+    /// every face by id. [`Self::resolve_detailed`] takes the FAMILY of the
     /// first face of this walk whose family has a regular face, then that
     /// family's closest weight / slant (issue #707);
     /// [`Self::resolve_cluster`] does the same over the faces that have the
@@ -1341,9 +1438,13 @@ impl FontStack {
     /// "which face?" from the id-sorted chain while another honours the
     /// declared default.
     fn walk_order(&self, script: Script) -> impl Iterator<Item = &FontId> + '_ {
-        let explicit = self.priority.get(&script).into_iter().flatten();
+        let explicit = self.priority(script).iter();
         let preferred = self.by_script.get(&script).into_iter().flatten();
-        explicit.chain(preferred).chain(self.fallback_chain.iter())
+        let declared = SCRIPTS.into_iter().flat_map(|s| self.priority(s));
+        let primary = self.fallback_chain.first().into_iter();
+        let by_id = self.fallback_chain.iter();
+        let own = explicit.chain(preferred);
+        own.chain(primary).chain(declared).chain(by_id)
     }
 
     /// The first loaded face whose cmap covers `ch`, walking the stack in
@@ -1377,6 +1478,16 @@ impl FontStack {
             .map_or(id, |(id, _)| id)
     }
 }
+
+/// Every script a face can be the default of, in the order their defaults are
+/// asked for text of another one.
+const SCRIPTS: [Script; 5] = [
+    Script::Latin,
+    Script::Arabic,
+    Script::Common,
+    Script::EastAsian,
+    Script::Other,
+];
 
 /// Whether `face` counts as covering `script`, told by one letter: BEH for
 /// Arabic, `A` for Latin. The script-neutral `Common` and the unspecialised
@@ -1809,6 +1920,27 @@ mod tests {
         assert!(!covers("liberation", '\u{0661}'));
     }
 
+    /// The Arabic comma belongs to no script and is in no Latin face: it comes
+    /// from the declared Arabic default, not from the face whose id sorts
+    /// first.
+    #[test]
+    fn a_sign_the_common_default_lacks_comes_from_another_declared_one() {
+        let stack = |arabic: &[&str]| {
+            shipped_stack_with_primary("liberation")
+                .with_priority(Script::Common, &["liberation"])
+                .with_priority(Script::Arabic, arabic)
+        };
+        assert_eq!(script_of('\u{060C}'), Script::Common);
+        for (declared, drawn) in [
+            (&["noto-naskh", "amiri"][..], "noto-naskh"),
+            (&["amiri", "noto-naskh"][..], "amiri"),
+            (&[][..], "amiri"),
+        ] {
+            let found = resolve_covering_id(&stack(declared), '\u{060C}');
+            assert_eq!(found.as_deref(), Some(drawn), "{declared:?}");
+        }
+    }
+
     #[test]
     fn covering_follows_the_declared_common_default_for_a_bullet() {
         /* The seed face is Amiri (the stack's primary), Amiri covers the
@@ -2058,10 +2190,11 @@ mod tests {
         assert_eq!(id, "amiri");
         assert!(face.covers('\u{0628}'));
         assert!(synth.faux_bold && !synth.faux_italic);
-        /* Unknown family = no family. */
+        /* Arabic in a font nobody has is in Times New Roman (issue #1288),
+        and Noto Naskh stands in for that. */
         assert_eq!(
             styled(&stack, Script::Arabic, Some("not-loaded"), true, false),
-            ("amiri".to_string(), true, false)
+            ("noto-naskh".to_string(), true, false)
         );
     }
 
@@ -2273,7 +2406,7 @@ mod tests {
     answers, with the run's weight / slant. Script-neutral text has no
     probe and keeps the named face. */
     #[test]
-    fn a_named_family_without_the_script_falls_back_to_the_default_family() {
+    fn a_named_family_without_the_script_gives_it_to_another() {
         let stack = declared_stack(&[("amiri-bold", bold(AMIRI))]);
         for named in ["liberation", "Liberation Sans"] {
             assert!(
@@ -2282,16 +2415,14 @@ mod tests {
                     .is_none(),
                 "{named}"
             );
-            assert_eq!(
-                styled(&stack, Script::Arabic, Some(named), false, false),
-                ("amiri".to_string(), false, false),
-                "{named}"
-            );
-            assert_eq!(
-                styled(&stack, Script::Arabic, Some(named), true, true),
-                ("amiri-bold".to_string(), false, true),
-                "{named}"
-            );
+            /* Issue #1288 — as in a font nobody has. */
+            for (b, i) in [(false, false), (true, true)] {
+                assert_eq!(
+                    styled(&stack, Script::Arabic, Some(named), b, i),
+                    ("noto-naskh".to_string(), b, i),
+                    "{named}"
+                );
+            }
             assert_eq!(
                 styled(&stack, Script::Common, Some(named), false, false),
                 ("liberation".to_string(), false, false),

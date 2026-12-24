@@ -310,8 +310,9 @@ fn cell_and_text_box_notes_land_in_their_pages_band() {
 
 /// Issue #1276 — moved with the line of the text box, which is as high as the
 /// box (the line height did not count one before, and the box lay over what
-/// stood above it); was `0xfe01e691593acc15`.
-const PINNED_NOTE_CELL_AND_BOX: u64 = 0xe06f323c6e859747;
+/// stood above it); was `0xfe01e691593acc15`. Issue #1288 — and with the
+/// numbers of the notes; was `0xe06f323c6e859747`.
+const PINNED_NOTE_CELL_AND_BOX: u64 = 0x49571dcf22d49629;
 
 /// Acceptance (#278): a header footnote is placed once, in the band of
 /// the first page showing the header, ahead of that page's body note;
@@ -356,8 +357,9 @@ fn header_footnote_lands_once_on_the_first_page_showing_the_header() {
 }
 
 /// Issue #928 — moved with the separator, which is one line of the document's
-/// text high, not 12 pt; was `0xa9c8e63978ee734a`.
-const PINNED_NOTE_HEADER: u64 = 0xdbcff6082e7ee87c;
+/// text high, not 12 pt; was `0xa9c8e63978ee734a`. Issue #1288 — and with the
+/// number of the note; was `0xdbcff6082e7ee87c`.
+const PINNED_NOTE_HEADER: u64 = 0x1f3fead102adf999;
 
 /// Issue #317 — the committed `footnotes_endnotes.docx` (3 footnotes, 2
 /// endnotes, one page): each footnote paints once in the page's footnote
@@ -389,8 +391,9 @@ fn endnote_references_paint_only_in_the_trailing_band() {
 /// the separators being its own paragraphs; was `0xf2d2b78a29326154`. Issue
 /// #1115 — and by its marks looking as their runs say: raised once in the
 /// text, on the line in the notes, whose character style the file does not
-/// define; was `0x48375585d4ae44dc`.
-const PINNED_FOOTNOTES_ENDNOTES: u64 = 0xc8927561d8f625e;
+/// define; was `0x48375585d4ae44dc`. Issue #1288 — and by their size and
+/// place, which are Word's; was `0xc8927561d8f625e`.
+const PINNED_FOOTNOTES_ENDNOTES: u64 = 0x95210abca4a5eba0;
 
 /// A header note spans sections: a NextPage section break builds a fresh
 /// paginator, which must not place the note a second time.

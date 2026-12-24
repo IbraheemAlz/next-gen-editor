@@ -302,22 +302,35 @@ def raised_more(path):
     k.save(path, ''.join(out), section(), fonts=dict(minor='Arial', major='Arial'))
 
 
-def kinds(path):
-    """One line of 24 pt per question; every paragraph is shaded, so the PDF shows its box."""
-    k = Package(size=11, after=0, line=240, fonts='Arial')
-    out, tint = [], iter(TINTS * 90)
-    # `early` and `late`: what the schema has in front of the size and behind it.
-    face = lambda ascii, cs=None, size=24, early='': (f'<w:rFonts w:ascii="{ascii}" w:hAnsi="{ascii}" w:cs="{cs or ascii}"/>{early}'
-                                                      f'<w:sz w:val="{size * 2}"/><w:szCs w:val="{size * 2}"/>')
+class Cases:
+    """One line of 24 pt per question under its name; every paragraph is shaded, so the PDF shows its box."""
 
-    def run(text, ascii='Arial', cs=None, size=24, early='', late='', rtl=False):
+    def __init__(self):
+        self.package = Package(size=11, after=0, line=240, fonts='Arial')
+        self.out, self.tint = [], iter(TINTS * 90)
+
+    @staticmethod
+    def face(ascii, cs=None, size=24, early='', cs_size=None):
+        """`early`: what the schema has in front of the size; what comes behind it goes behind this."""
+        return (f'<w:rFonts w:ascii="{ascii}" w:hAnsi="{ascii}" w:cs="{cs or ascii}"/>{early}'
+                f'<w:sz w:val="{round(size * 2)}"/><w:szCs w:val="{round((cs_size or size) * 2)}"/>')
+
+    def run(self, text, ascii='Arial', cs=None, size=24, early='', late='', rtl=False, cs_size=None):
         body = text if text.startswith('<') else f'<w:t xml:space="preserve">{text}</w:t>'
-        return f'<w:r><w:rPr>{face(ascii, cs, size, early)}{late}{"<w:rtl/>" if rtl else ""}</w:rPr>{body}</w:r>'
+        return f'<w:r><w:rPr>{self.face(ascii, cs, size, early, cs_size)}{late}{"<w:rtl/>" if rtl else ""}</w:rPr>{body}</w:r>'
 
-    def case(name, *runs, twice=False, mark=None, **look):
-        out.append(p(r(name, size=7, font='Courier New'), mark=run_look(size=7, font='Courier New'), line=240, **FLAT))
+    def case(self, name, *runs, twice=False, mark=None, **look):
+        self.out.append(p(r(name, size=7, font='Courier New'), mark=run_look(size=7, font='Courier New'), line=240, **FLAT))
         for _ in range(1 + twice):
-            out.append(p(*runs, shade=next(tint), mark=mark or face('Arial'), **{**FLAT, 'line': 240, **look}))
+            self.out.append(p(*runs, shade=next(self.tint), mark=mark or self.face('Arial'), **{**FLAT, 'line': 240, **look}))
+
+    def save(self, path, **parts):
+        self.package.save(path, ''.join(self.out), section(), fonts=dict(minor='Arial', major='Arial'), **parts)
+
+
+def kinds(path):
+    c = Cases()
+    k, face, run, case = c.package, c.face, c.run, c.case
 
     def box(checked=False, size=24, font='MS Gothic', hint=' w:hint="eastAsia"'):
         look = f'<w:sz w:val="{size * 2}"/><w:szCs w:val="{size * 2}"/>'
@@ -378,7 +391,46 @@ def kinds(path):
     one = lambda text, **look: [level(0, 'bullet', text, 720, 360, **look)]
     lists = [one('\uf0b7', font='Symbol'), one('\uf0a7', font='Wingdings'), one('o', font='Courier New'), one('\uf052', font='Wingdings 2'), one('\uf07d', font='Wingdings 3'),
              one('\uf061', font='Webdings'), one('☐', font='MS Gothic'), one('\u2022', font='Arial'), [level(0, 'decimal', '%1.', 720, 360)]]
-    k.save(path, ''.join(out), section(), lists=lists, fonts=dict(minor='Arial', major='Arial'))
+    c.save(path, lists=lists)
+
+
+def kinds_more(path):
+    """What `kinds` left open: blanks beside smaller text, small capitals, digits in marked text, signs a font does not have."""
+    c = Cases()
+    face, run, case = c.face, c.run, c.case
+    small, word, blanks, stop = face('Arial', size=8), run('Hxg', size=8), run('   '), lambda size: run('<w:br/>', size=size)
+    case('text of 8, blanks of 24 behind it', word, blanks, twice=True, mark=small)
+    case('blanks of 24 between words of 8', word, blanks, word, twice=True, mark=small)
+    case('tab of 24 between words of 8', word, run('<w:tab/>'), word, twice=True, mark=small)
+    case('tab of 24 alone, mark of 8', run('<w:tab/>'), twice=True, mark=small)
+    case('hard blank of 24 alone, mark of 8', run('\u00a0'), twice=True, mark=small)
+    case('hard blank of 24 between words of 8', word, run('\u00a0'), word, twice=True, mark=small)
+    case('blanks of 8, mark of 24', run('   ', size=8), twice=True)
+    case('blanks of 24 and a break of 8, then a word of 8', blanks, stop(8), word, twice=True, mark=small)
+    case('word of 8 and a break of 24, then a word of 8', word, stop(24), word, twice=True, mark=small)
+    case('word of 8 and a break of 24, mark of 8', word, stop(24), twice=True, mark=small)
+    up, down = '<w:position w:val="12"/>', '<w:position w:val="-12"/>'
+    case('raised by 6, alone, x1.5', run('Hxg', early=up), twice=True, line=360)
+    case('lowered by 6, alone', run('Hxg', early=down), twice=True)
+    case('raised by 6 and lowered by 6', run('Hxg', early=up), run('Hxg', early=down), twice=True)
+    raised, caps = '<w:vertAlign w:val="superscript"/>', '<w:smallCaps/>'
+    case('superscript alone, x1.5', run('2', late=raised), twice=True, line=360)
+    case('small capitals of 8 9 10 10.5 11 12 13 14 15 16 18 20 22 28',
+         *(run('hxg ', size=size, early=caps) for size in (8, 9, 10, 10.5, 11, 12, 13, 14, 15, 16, 18, 20, 22, 28)), twice=True)
+    case('small capitals, superscript', run('Hxg', early=caps), run('hxg', early=caps, late=raised), twice=True)
+    arabic = lambda text, rtl=True, late='': run(text, 'Arial', 'Traditional Arabic', early='<w:bCs/>', cs_size=32, rtl=rtl, late=late)
+    for name, text in (('digits between Arabic words', 'نص 2026 نص'), ('digits behind an Arabic letter', 'ب2026'), ('digits in front of Arabic', '2026 نص'),
+                       ('signs of numbers', '3,500.75 12/25 50% 1-2 +5 $7 12:30 (9) #1'), ('Arabic digits', '٢٠٢٦ ٣٫٥'), ('Latin letters and digits', 'Hxg 2026')):
+        case(f'{name}, marked', arabic(text), twice=True)
+        case(f'{name}, marked, right to left', arabic(text), bidi=True, mark=face('Arial', 'Traditional Arabic') + '<w:rtl/>')
+        case(f'{name}, not marked', arabic(text, rtl=False))
+    case('digits and Latin letters marked w:cs', arabic('2026 Hxg', rtl=False, late='<w:cs/>'), twice=True)
+    c.out.append(p(r('signs a font does not have, one a line, in Calibri', size=7, font='Courier New'), mark=run_look(size=7, font='Courier New'), page_break_before=True))
+    for sign in '☐☑☒✓✔✗●○■□▪◆➢→⇒☎✉★♥中あ한😀אअ':
+        c.out.append(p(run(f'Hxg {sign}', 'Calibri'), shade=next(c.tint), mark=face('Calibri'), line=240, **FLAT))
+    for sign in '☐✓●ﷺ﷽':
+        c.out.append(p(run(f'نص {sign}', 'Calibri', 'Traditional Arabic', rtl=True), shade=next(c.tint), bidi=True, mark=face('Calibri', 'Traditional Arabic') + '<w:rtl/>', line=240, **FLAT))
+    c.save(path)
 
 
 def unknown(path):
@@ -413,7 +465,7 @@ def unknown(path):
 
 PROBES = {'lines': lines, 'page-end': page_end, 'justify': justify, 'justify-14': lambda path: justify(path, 14, 0.4), 'kern': kern, 'fonts': fonts,
           'justify-more': justify_more, 'justify-arabic': justify_arabic, 'page-end-more': page_end_more, 'raised': raised, 'raised-more': raised_more,
-          'kinds': kinds, 'unknown': unknown,
+          'kinds': kinds, 'kinds-more': kinds_more, 'unknown': unknown,
           'fonts-more': lambda path: fonts(path, FONTS_MORE + FONTS_ARABIC, FONTS_MORE)}
 
 if __name__ == '__main__':

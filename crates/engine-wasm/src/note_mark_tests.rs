@@ -46,9 +46,10 @@ fn near(got: Look, want: Look, what: &str) {
     assert!(close, "{what}: {got:?}, not {want:?}");
 }
 
-/// Superscript of text of `size` points.
+/// Superscript of text of `size` points: 0.65 of it to the half point, its
+/// top at the top of that text's line (Liberation Sans, issue #1288).
 fn raised(size: f32) -> Look {
-    (size * 0.65, size * 0.33)
+    (layout::script_size(size, 0.65), size * 0.349_56)
 }
 
 /// The `<w:rPr>` of a mark, and what it looks like there.
@@ -58,9 +59,9 @@ fn spellings() -> Vec<(String, Look)> {
     let baseline = "<w:vertAlign w:val=\"baseline\"/>";
     let sized = |half_points: u32, rest: &str| format!("<w:sz w:val=\"{half_points}\"/>{rest}");
     vec![
-        (sized(24, superscript), (7.8, 3.96)),
-        (sized(40, superscript), (13.0, 6.6)),
-        (sized(24, subscript), (7.8, -1.8)),
+        (sized(24, superscript), raised(12.0)),
+        (sized(40, superscript), raised(20.0)),
+        (sized(24, subscript), (8.0, -0.89)),
         (sized(24, baseline), (12.0, 0.0)),
         (sized(24, ""), (12.0, 0.0)),
     ]
@@ -308,7 +309,7 @@ fn a_pdf_has_the_marks_in_the_same_size() {
     ) else {
         panic!("a PDF");
     };
-    assert_eq!(sizes_in(&bytes), [65, 78, 100, 120]);
+    assert_eq!(sizes_in(&bytes), [65, 80, 100, 120]);
 }
 
 /// Issue #1191 — a key takes the text beside the number of a note, never the

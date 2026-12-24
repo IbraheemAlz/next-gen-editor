@@ -14,6 +14,7 @@ paths:
   the letters it uses) is another face's of that name, then the family's substitute's (`resolve_cluster_for`).
 - **The document's have one door, `Engine::take_document_fonts` in `install_undo_stack`:** opened, restored and closed
   alike, before the first layout and without a journal row (the package is in the snapshot). `DOCUMENT_FONTS` tells the shell.
+  What the font table says of a font nobody has comes the same way and chooses its stand-in (issue #1288, `render.md`).
 - **Foreign bytes:** the reader bounds number and size, the rows of the table and the names of a row (issue #1395),
   `LoadedFont::parse` says whether it is a font (one cut short lists tables it does not hold). A panic in a font ends the
   engine and the recovery repeats it: `named_face_tests` damages fonts at random (`NGE_FONT_ROUNDS`).

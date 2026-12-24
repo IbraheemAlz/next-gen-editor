@@ -1901,7 +1901,10 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
 - Layout picks the set per RUN, by its mark alone (issue #852, measured in
   Word): `<w:rtl/>` (`SpanStyle::rtl`) or a grab-bag `<w:cs/>` shows all its
   text in the twins, any other run in the Latin set, whatever script its
-  letters are in (`SpanStyle::forces_complex_script`; `text-model.md`).
+  letters are in (`SpanStyle::forces_complex_script`; `text-model.md`). One
+  exception, measured too (#1288): the numbers of an `<w:rtl/>` run (0 to 9,
+  with `,` `.` `:` between two digits, not behind Latin letters) are drawn in
+  the `ascii` FONT, at the twins' size and weight (`font_slots::numbers`).
 - **A run has four fonts, and Word picks one for every CHARACTER (issue
   #415, `engine/src/font_slots.rs`).** `font_family` is the name of `w:ascii`
   (of `w:hAnsi` where that has none); `font_bindings` says what each slot

@@ -6,7 +6,9 @@
 //! `eastAsia` for Chinese, Japanese and Korean, `hAnsi` for the rest (an
 //! accented letter, Greek, a typographic quote, a private-use symbol). The
 //! ranges are Word's own ([MS-OI29500], Part 1 Section 17.3.2.26). What
-//! `w:hint="eastAsia"` moves between them is not modeled.
+//! `w:hint="eastAsia"` moves between them is not modeled. A run marked as
+//! complex script shows its text in `cs`, but one marked right-to-left its
+//! numbers in `ascii` ([`numbers`], issue #1288).
 //!
 //! [MS-OI29500]: https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/aef3c9a6-5d6c-434b-90b7-85e761fd8e62
 
@@ -52,6 +54,33 @@ impl FontClass {
 fn takes_neighbours_font(c: char) -> bool {
     let blank = c.is_whitespace() && !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}');
     !blank && !text_pipeline::needs_glyph(c)
+}
+
+/// The numbers in `text`, a run marked right-to-left, that Word shows in the
+/// font of Latin text: digits (0 to 9) and the `,` `.` `:` between two of them.
+/// Those behind Latin letters belong to these, and are shown like them.
+fn numbers(text: &str, mut each: impl FnMut(Range<usize>)) {
+    let digit = |c: char| c.is_ascii_digit();
+    let (mut from, mut before, mut behind_latin) = (None, None, false);
+    for (at, c) in text.char_indices() {
+        let between = |c: char| {
+            matches!(c, ',' | '.' | ':')
+                && before.is_some_and(digit)
+                && text[at + c.len_utf8()..].starts_with(digit)
+        };
+        if !behind_latin && (digit(c) || between(c)) {
+            from.get_or_insert(at);
+        } else if let Some(start) = from.take() {
+            each(start..at);
+        }
+        if c.is_alphabetic() {
+            behind_latin = !text_pipeline::is_complex_script(c);
+        }
+        before = Some(c);
+    }
+    if let Some(start) = from {
+        each(start..text.len());
+    }
 }
 
 /// The theme entry (`<a:font script>`) for East Asian `text` that does not say
@@ -148,6 +177,33 @@ impl SpanStyle {
         self.resolve_font(theme, class, script).map(|f| f.family)
     }
 
+    /// [`Self::font_stretches`] of a run marked as complex script.
+    fn marked_stretches(
+        &self,
+        theme: Option<&DocumentTheme>,
+        text: &str,
+        each: &mut dyn FnMut(Range<usize>, Option<&FontFamily>),
+    ) {
+        let marked = self.font_of(theme, text);
+        let mut done = 0;
+        if self.rtl == Some(true) && text.contains(|c: char| c.is_ascii_digit()) {
+            let latin = self.resolve_font(theme, FontClass::Latin, None);
+            let latin = latin.map(|f| f.family);
+            if latin != marked {
+                numbers(text, |number| {
+                    if number.start > done {
+                        each(done..number.start, marked.as_ref());
+                    }
+                    done = number.end;
+                    each(number, latin.as_ref());
+                });
+            }
+        }
+        if done < text.len() || text.is_empty() {
+            each(done..text.len(), marked.as_ref());
+        }
+    }
+
     /// Where `text`, one run in this (cascade-merged) style, changes its
     /// font: `each` gets the stretches in order, with the font of each. One
     /// for a run that shows a single font, whatever it holds. A character and
@@ -159,7 +215,10 @@ impl SpanStyle {
         text: &str,
         each: &mut dyn FnMut(Range<usize>, Option<&FontFamily>),
     ) {
-        if self.forces_complex_script() || !self.may_change_font_in(text) {
+        if self.forces_complex_script() {
+            return self.marked_stretches(theme, text, each);
+        }
+        if !self.may_change_font_in(text) {
             return each(0..text.len(), self.font_of(theme, text).as_ref());
         }
         let script = self.east_asian_script(text);

@@ -7,8 +7,13 @@
 //!
 //! * a line is as high as the largest ascent plus the largest descent of the
 //!   faces its TEXT is set in ([`text_pipeline::LineMetrics`]). White space
-//!   counts only where there is nothing else, and the paragraph mark only in a
-//!   paragraph without text;
+//!   never counts. A line without anything else is as high as the sign that
+//!   ends it: the break, in the look of its run, or the paragraph mark, which
+//!   counts nowhere else (issue #1288);
+//! * raised and lowered letters and the small ones of small capitals count
+//!   with the size they are made from, on the baseline
+//!   ([`crate::boxes::SpanFx::line_px`]); letters `<w:position>` moves count
+//!   where they stand;
 //! * a multiple above 1 adds its extra space BELOW the line
 //!   ([`LineRoom::spare`]): the text stands where it stands in single spacing,
 //!   on the first line of a page too, and a page may end in that space;
@@ -26,7 +31,7 @@
 //! * a list item's number reaches up like a picture: its ascent makes the line
 //!   higher, its descent does not (issue #886).
 
-use crate::boxes::{LineBox, VisualRun};
+use crate::boxes::{LineBox, StyleSpan, VisualRun};
 use crate::paragraph::{FontLinePitch, ParagraphConfig};
 use text_pipeline::FontStack;
 
@@ -87,12 +92,23 @@ fn larger(x: (f32, f32), y: (f32, f32)) -> (f32, f32) {
     (x.0.max(y.0), x.1.max(y.1))
 }
 
-/// Ascent and descent of the font `run` is measured by, at its size.
+/// Ascent and descent of the font `run` is measured by, at the size whose
+/// line it has.
 fn face_of(fonts: &FontStack, run: &VisualRun) -> Option<(f32, f32)> {
     let named = run.metrics_font.as_deref();
     let named = named.and_then(|id| fonts.line_metrics(id));
     let metrics = named.or_else(|| fonts.line_metrics(&run.font))?;
-    Some(metrics.scaled(run.attrs.px_size))
+    Some(metrics.scaled(run.attrs.px_size.max(run.attrs.fx.line_px)))
+}
+
+/// The same of the break that ends `line`, a line without text. `None`: none
+/// does, it is the paragraph's last.
+fn break_of(cfg: &ParagraphConfig<'_>, line: &LineBox) -> Option<(f32, f32)> {
+    let ends = line.runs.iter().map(|run| run.source_range.end);
+    let end = ends.fold(line.source_start, u32::max);
+    cfg.text.get(end as usize..)?.chars().next()?;
+    let holds = |span: &&StyleSpan| span.start <= end && end < span.end;
+    crate::mark::sign_line(cfg.fonts, cfg.spans.iter().find(holds)?)
 }
 
 /// The room of a line whose height follows its faces (issue #329).
@@ -103,11 +119,12 @@ fn from_faces(
     number: Option<&LineBox>,
 ) -> LineRoom {
     let fonts = cfg.fonts;
-    let mut raised: Vec<(f32, f32, f32)> = Vec::new();
     let mut picture = 0.0_f32;
+    /* How far the text reaches from the baseline, moved as it is. */
+    let mut reach = (0.0_f32, 0.0_f32);
     /* The largest face of each kind of run the line holds. */
     type Largest = Option<(f32, f32)>;
-    let (mut text, mut blank, mut beside_pictures) = (Largest::None, Largest::None, Largest::None);
+    let (mut text, mut beside_pictures) = (Largest::None, Largest::None);
     for run in line.runs.iter().filter(|run| !run.glyphs.is_empty()) {
         for g in run.glyphs.iter().filter(|g| g.is_object_in_line()) {
             picture = picture.max(g.inline_object_height);
@@ -126,11 +143,10 @@ fn from_faces(
             /* A floating object is not on the line. */
             continue;
         } else if cfg.text.get(bytes).is_some_and(|t| t.chars().all(is_blank)) {
-            &mut blank
+            continue;
         } else {
-            if run.attrs.fx.raise_px != 0.0 {
-                raised.push((size.0, size.1, run.attrs.fx.raise_px));
-            }
+            let raise = run.attrs.fx.raise_px;
+            reach = larger(reach, (size.0 + raise, size.1 - raise));
             &mut text
         };
         *kind = Some(kind.map_or(size, |most| larger(most, size)));
@@ -139,7 +155,7 @@ fn from_faces(
         (Some(size), _) => (size, size.0 + size.1),
         (None, Some(size)) => ((size.0 + size.1, 0.0), size.0 + size.1),
         (None, None) => {
-            let size = blank.unwrap_or(pitch.empty);
+            let size = break_of(cfg, line).unwrap_or(pitch.empty);
             (size, size.0 + size.1)
         }
     };
@@ -147,8 +163,12 @@ fn from_faces(
         let ascents = number.runs.iter().filter_map(|run| face_of(fonts, run));
         ascents.fold(0.0_f32, |most, size| most.max(size.0))
     });
-    /* Issue #855 — a raised or lowered run makes room on top of that. */
-    let (above, below) = crate::char_fx::growth(&raised, (ascent, descent));
+    /* Issue #855 — text that is moved makes room where it goes, on top of the
+    line spacing, and leaves none where nothing else stays. */
+    let (above, below) = match text {
+        Some(size) => (reach.0 - size.0, reach.1 - size.1),
+        None => (0.0, 0.0),
+    };
     let cut = pitch.multiple.min(1.0);
     let mut room = LineRoom {
         ascent: (ascent * cut + above).max(number * cut).max(picture),
@@ -159,8 +179,7 @@ fn from_faces(
     room
 }
 
-/// White space makes no line higher that holds anything else. (The break
-/// characters are on no line.)
+/// White space makes no line higher. (The break characters are on no line.)
 fn is_blank(c: char) -> bool {
     matches!(c, ' ' | '\t' | crate::break_rules::INERT_BREAK)
 }

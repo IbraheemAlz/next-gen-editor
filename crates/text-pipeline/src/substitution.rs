@@ -27,7 +27,7 @@
 //! so `"Times New Roman"`, `times-new-roman` (the engine's slugged
 //! resolution id) and `'TIMES  NEW ROMAN'` are the same family.
 
-use crate::fonts::LineMetrics;
+use crate::fonts::{LineMetrics, ScriptOffsets};
 use crate::script::Script;
 
 /// The script class a substitution row applies to — which `<w:rFonts>`
@@ -88,66 +88,155 @@ pub struct Substitution {
     pub metrics_from: Option<&'static str>,
 }
 
-/// Issue #474 — `(family, ascent, descent)` in 2048ths of an em: what Word
-/// makes a line of a family from ([`LineMetrics`]: the `usWin` extent; none
-/// of these has external leading) that no face shipped here measures like.
+/// Issue #474 — `(family, ascent, descent, script letters)` in 2048ths of an
+/// em: what Word makes a line of a family from ([`LineMetrics`]: the `usWin`
+/// extent with the external leading) that no face shipped here measures like.
 /// Caladea and Gelasio have the widths of Cambria and Georgia, not their line
 /// height (1.150 for 1.172 em, 1.270 for 1.136 em); the Arabic families have
 /// no clone at all.
 ///
-/// Facts, each from two public listings of the files that agree (Georgia and
-/// Tahoma: Capsize's `systemFonts.json`, MIT, and Wine's own Tahoma among
-/// them).
-///
-/// Issue #1288 — the rows behind them are measured: read off the lines of
-/// Word's own PDF (24 December 2026, three lines of 24 pt in each family,
-/// `fonts` of `tools/layout-compare/make_probes.py`), which also has the six
-/// above as they stand here. Most of these families have no substitute: see
-/// [`published_family`].
-const PUBLISHED: &[(&str, i32, i32)] = &[
-    ("Cambria", 1946, 455),
-    ("Georgia", 1878, 449),
-    ("Tahoma", 2049, 423),
-    ("Simplified Arabic", 2416, 979),
-    ("Traditional Arabic", 2036, 1025),
-    ("Sakkal Majalla", 1810, 1050),
-    ("Aptos", 1923, 577),
-    ("Aptos Display", 1923, 577),
-    ("Verdana", 2059, 430),
-    ("Trebuchet MS", 1923, 455),
-    ("Garamond", 1765, 539),
-    ("Book Antiqua", 1967, 578),
-    ("Palatino Linotype", 2150, 613),
-    ("Century Gothic", 2059, 451),
-    ("Franklin Gothic Book", 1877, 445),
-    ("Gill Sans MT", 1903, 472),
-    ("Candara", 1950, 550),
-    ("Corbel", 1950, 550),
-    ("Constantia", 1950, 550),
-    ("Consolas", 1884, 514),
-    ("Symbol", 2059, 450),
-    ("Wingdings", 1841, 432),
-    ("Arabic Typesetting", 1435, 899),
-    ("Dubai", 2312, 1145),
-    ("MS Gothic", 2067, 595),
+/// Facts. The first six each from two public listings of the files that agree
+/// (Georgia and Tahoma: Capsize's `systemFonts.json`, MIT, and Wine's own
+/// Tahoma among them). The others are issue #1288's, read off the pages of
+/// Word's own PDF (24 and 25 December 2026, two or three lines of 24 pt in each
+/// family, `fonts` and `fonts-more` of `tools/layout-compare/make_probes.py`),
+/// which also has the six as they stand here. Most of these families have no
+/// substitute: see [`published_family`]. The last three numbers, as the files
+/// inside that PDF say: how far the font asks raised and lowered letters to
+/// stand off the baseline, and their size ([`ScriptOffsets`]).
+const PUBLISHED: &[(&str, i16, i16, [i16; 3])] = &[
+    ("Cambria", 1946, 455, [503, 156, 1331]),
+    ("Georgia", 1878, 449, [542, 155, 1331]),
+    ("Tahoma", 2049, 423, [928, 293, 1331]),
+    ("Simplified Arabic", 2416, 979, [928, 293, 1331]),
+    ("Traditional Arabic", 2036, 1025, [928, 293, 1331]),
+    ("Sakkal Majalla", 1810, 1050, [977, 283, 1331]),
+    ("Aptos", 1923, 577, [717, 154, 1229]),
+    ("Verdana", 2059, 430, [928, 293, 1331]),
+    ("Trebuchet MS", 1923, 455, [928, 293, 1331]),
+    ("Garamond", 1765, 539, [469, 189, 1331]),
+    ("Book Antiqua", 1967, 578, [496, 184, 1331]),
+    ("Palatino Linotype", 2150, 613, [560, 0, 1230]),
+    ("Century Gothic", 2059, 451, [530, 138, 1331]),
+    ("Franklin Gothic Book", 1877, 445, [502, 136, 1331]),
+    ("Gill Sans MT", 1903, 472, [424, 141, 1331]),
+    ("Candara", 1950, 550, [928, 293, 1331]),
+    ("Corbel", 1950, 550, [976, 286, 1331]),
+    ("Constantia", 1950, 550, [976, 286, 1331]),
+    ("Consolas", 1884, 514, [977, 287, 1331]),
+    ("Symbol", 2059, 450, [928, 293, 1331]),
+    ("Wingdings", 1841, 432, [790, 790, 1230]),
+    ("Wingdings 2", 1727, 432, [790, 790, 1230]),
+    ("Wingdings 3", 1900, 432, [790, 790, 1230]),
+    ("Webdings", 1638, 410, [790, 790, 1230]),
+    ("Arabic Typesetting", 1435, 899, [928, 293, 1331]),
+    ("Dubai", 2312, 1145, [717, 154, 1229]),
+    ("MS Gothic", 2067, 595, [1760, 736, 1024]),
+    ("Arial Narrow", 1888, 431, [523, 147, 1331]),
+    ("Arial Black", 2254, 634, [439, 130, 1331]),
+    ("Comic Sans MS", 2257, 597, [928, 293, 1331]),
+    ("Impact", 2066, 432, [800, 0, 1081]),
+    ("Lucida Console", 1616, 432, [469, 163, 1331]),
+    ("Lucida Sans Unicode", 2246, 901, [496, 163, 1331]),
+    ("Lucida Sans", 1984, 427, [790, 790, 1065]),
+    ("Lucida Bright", 1984, 427, [790, 790, 1065]),
+    ("Century", 2019, 442, [527, 135, 1331]),
+    ("Century Schoolbook", 2019, 442, [527, 135, 1331]),
+    ("Bookman Old Style", 1941, 469, [488, 163, 1331]),
+    ("Rockwell", 1937, 468, [840, 300, 1360]),
+    ("Tw Cen MT", 1753, 477, [495, 136, 1331]),
+    ("Franklin Gothic Medium", 1877, 445, [502, 136, 1331]),
+    ("Microsoft Sans Serif", 1888, 430, [977, 283, 1331]),
+    ("Calisto MT", 1894, 470, [870, 290, 1229]),
+    ("Goudy Old Style", 1963, 491, [840, 300, 1230]),
+    ("Perpetua", 1679, 668, [385, 186, 1331]),
+    ("Baskerville Old Face", 1805, 531, [910, 0, 852]),
+    ("Bell MT", 1646, 545, [715, 155, 1230]),
+    ("Bodoni MT", 1878, 578, [475, 186, 1331]),
+    ("Californian FB", 1803, 523, [928, 293, 1331]),
+    ("High Tower Text", 1840, 543, [928, 293, 1331]),
+    ("Monotype Corsiva", 1685, 619, [493, 183, 1331]),
+    ("Brush Script MT", 1820, 692, [368, 151, 1331]),
+    ("Papyrus", 2155, 1068, [977, 283, 1331]),
+    ("Bahnschrift", 2036, 422, [716, 153, 1229]),
+    ("Sylfaen", 2062, 635, [580, 0, 1229]),
+    ("Segoe UI Symbol", 2210, 514, [977, 283, 1331]),
+    ("Ebrima", 2261, 514, [977, 283, 1331]),
+    ("Nirmala UI", 2210, 514, [977, 283, 1331]),
+    ("Leelawadee UI", 2210, 514, [977, 283, 1331]),
+    ("Sitka Text", 2063, 498, [977, 287, 1331]),
+    ("Tenorite", 1952, 506, [716, 153, 1229]),
+    ("Grandview", 2036, 422, [716, 153, 1229]),
+    ("Seaford", 2152, 448, [716, 153, 1229]),
+    ("Skeena", 1993, 465, [1345, 289, 2314]),
+    ("Bierstadt", 1930, 532, [716, 153, 1229]),
+    ("Avenir Next LT Pro", 1972, 512, [716, 153, 1229]),
+    ("Amasis MT Pro", 1968, 489, [717, 154, 1229]),
+    ("Walbaum Text", 2103, 627, [716, 153, 1229]),
+    ("Posterama", 2134, 590, [977, 287, 1331]),
+    ("Gill Sans Nova", 2054, 612, [717, 154, 1229]),
+    ("Georgia Pro", 1549, 444, [542, 155, 1331]),
+    ("Rockwell Nova", 2099, 600, [717, 154, 1229]),
+    ("Open Sans", 2189, 600, [977, 287, 1331]),
+    ("Roboto", 1946, 512, [977, 287, 1331]),
+    ("Montserrat", 1982, 514, [717, 154, 1229]),
+    ("MS Mincho", 2067, 595, [1760, 736, 1024]),
+    ("SimSun", 2067, 595, [1024, 128, 1024]),
+    ("Microsoft YaHei", 2581, 939, [581, 182, 1331]),
+    ("Malgun Gothic", 2645, 896, [700, 285, 1331]),
+    ("Yu Gothic", 2411, 1026, [0, 307, 1579]),
+    ("Yu Mincho", 2432, 1004, [717, 154, 1229]),
+    ("Andalus", 2263, 863, [928, 293, 1331]),
+    ("Aldhabi", 2853, 731, [404, 0, 1489]),
+    ("Simplified Arabic Fixed", 1638, 598, [928, 293, 1331]),
+    ("Urdu Typesetting", 2806, 682, [928, 293, 1331]),
+    ("Microsoft Uighur", 1400, 648, [976, 286, 1331]),
+    ("Arial Unicode MS", 2602, 963, [523, 152, 1331]),
+    /* Its Arabic letters, without the room Word gives an East Asian font. */
+    ("Arial Unicode MS Arabic", 2189, 555, [523, 152, 1331]),
 ];
 
-/// Issue #1288 — the font Word sets Arabic text in whose own font it does not
-/// have (measured, as [`PUBLISHED`]): its letters and its lines, where the
-/// script's default face may stand half as high again.
-pub const UNKNOWN_ARABIC: &str = "Times New Roman";
+fn published(family: &str) -> Option<&'static (&'static str, i16, i16, [i16; 3])> {
+    PUBLISHED.iter().find(|row| row.0 == family)
+}
 
 /// The line metrics [`PUBLISHED`] has for `family`, spelled as there.
 pub fn published_line_metrics(family: &str) -> Option<LineMetrics> {
-    PUBLISHED
-        .iter()
-        .find(|&&(name, ..)| name == family)
-        .map(|&(_, ascent, descent)| LineMetrics {
-            units_per_em: 2048,
-            ascent,
-            descent,
-            line_gap: 0,
-        })
+    published(family).map(|&(_, ascent, descent, _)| LineMetrics {
+        units_per_em: 2048,
+        ascent: ascent.into(),
+        descent: descent.into(),
+        line_gap: 0,
+    })
+}
+
+/// What [`PUBLISHED`] has of the script letters of `family`, spelled as there.
+pub(crate) fn published_script_offsets(family: &str) -> Option<ScriptOffsets> {
+    published(family).map(|row| ScriptOffsets::asked(row.3, 2048))
+}
+
+/// Issue #1288 — how large letters raised or lowered in `family` are, of the
+/// text beside them.
+pub fn script_scale(family: Option<&str>) -> f32 {
+    let name = family.and_then(table_name);
+    name.and_then(published_script_offsets)
+        .map_or(ScriptOffsets::USUAL_SIZE, |asked| asked.size)
+}
+
+/// The name the tables of this module know `family` by: its own in their
+/// spelling, else that of the family it is a cut of, the longest one its name
+/// begins with. `Aptos Narrow` and `Segoe UI Light` have the lines of `Aptos`
+/// and `Segoe UI`; a cut that differs has a row (`Arial Black`).
+fn table_name(family: &str) -> Option<&'static str> {
+    let substituted = SUBSTITUTIONS.iter().map(|row| row.family);
+    let names = substituted.chain(PUBLISHED.iter().map(|row| row.0));
+    let known = names.filter(|name| begins_with(family, name));
+    known.max_by_key(|name| name.len())
+}
+
+/// Whether the tables of this module know a font of this name.
+pub(crate) fn is_known(family: &str) -> bool {
+    table_name(family).is_some()
 }
 
 /// Issue #1288 — the family of [`PUBLISHED`] whose lines text of `class` in
@@ -160,11 +249,10 @@ pub fn published_family(family: &str, class: ScriptClass) -> Option<&'static str
     let measured = match substitution_for(family, class) {
         Some(row) => row.metrics_from?,
         /* None of them has Arabic letters: those are another font's. */
-        None if class == ScriptClass::Latin => family,
+        None if class == ScriptClass::Latin => table_name(family)?,
         None => return None,
     };
-    let mut names = PUBLISHED.iter().map(|&(name, ..)| name);
-    names.find(|name| same_family(name, measured))
+    published(measured).map(|row| row.0)
 }
 
 const NASKH: &[&str] = &["Noto Naskh Arabic", "Amiri"];
@@ -219,6 +307,8 @@ pub static SUBSTITUTIONS: &[Substitution] = &[
     latin("Arial", &["Liberation Sans"]),
     latin("Helvetica", &["Liberation Sans"]),
     latin("Arimo", &["Liberation Sans"]),
+    latin("Arabic Transparent", &["Liberation Sans"]),
+    latin("PT Bold Heading", &["Liberation Sans"]),
     latin("Times New Roman", &["Liberation Serif"]),
     latin("Times", &["Liberation Serif"]),
     latin("Tinos", &["Liberation Serif"]),
@@ -244,6 +334,20 @@ pub static SUBSTITUTIONS: &[Substitution] = &[
         Some("Arabic Typesetting"),
     ),
     arabic("Dubai", NASKH, Some("Dubai")),
+    arabic("Andalus", TRADITIONAL, Some("Andalus")),
+    arabic("Aldhabi", TRADITIONAL, Some("Aldhabi")),
+    arabic("Urdu Typesetting", TRADITIONAL, Some("Urdu Typesetting")),
+    arabic(
+        "Simplified Arabic Fixed",
+        NASKH,
+        Some("Simplified Arabic Fixed"),
+    ),
+    arabic("Microsoft Uighur", NASKH, Some("Microsoft Uighur")),
+    arabic("Microsoft Sans Serif", NASKH, Some("Microsoft Sans Serif")),
+    arabic("Arial Unicode MS", NASKH, Some("Arial Unicode MS Arabic")),
+    /* Word sets both in Arial. */
+    arabic("Arabic Transparent", NASKH, Some("Liberation Sans")),
+    arabic("PT Bold Heading", NASKH, Some("Liberation Sans")),
     /* Latin-named faces in Arabic runs: Office's theme complex-script
     fonts (Arial body, Times New Roman headings) and the UI faces. The
     Latin clones above carry no Arabic glyphs; the line metrics come from
@@ -262,7 +366,6 @@ pub static SUBSTITUTIONS: &[Substitution] = &[
     Times New Roman or Courier New, and the line is as high as in that one
     (measured, as [`PUBLISHED`]). */
     arabic("Aptos", NASKH, Some("Liberation Sans")),
-    arabic("Aptos Display", NASKH, Some("Liberation Sans")),
     arabic("Verdana", NASKH, Some("Liberation Sans")),
     arabic("Trebuchet MS", NASKH, Some("Liberation Sans")),
     arabic("Century Gothic", NASKH, Some("Liberation Sans")),
@@ -301,10 +404,13 @@ fn family_words(name: &str) -> impl Iterator<Item = &str> {
 /// Issue #430 — whether `a` and `b` have one [`family_key`], without making
 /// either. A blank name is no family.
 pub fn same_family(a: &str, b: &str) -> bool {
-    let (mut a, mut b) = (family_words(a).peekable(), family_words(b));
-    a.peek().is_some()
-        && a.all(|w| b.next().is_some_and(|v| v.eq_ignore_ascii_case(w)))
-        && b.next().is_none()
+    begins_with(a, b) && begins_with(b, a)
+}
+
+/// Whether the words of `family` begin with those of `name`, which has one.
+fn begins_with(family: &str, name: &str) -> bool {
+    let (mut words, mut name) = (family_words(family), family_words(name).peekable());
+    name.peek().is_some() && name.all(|w| words.next().is_some_and(|v| v.eq_ignore_ascii_case(w)))
 }
 
 /// Issue #430 — `family` as the font itself spells it, when the table knows
@@ -317,15 +423,13 @@ pub fn known_spelling(family: &str) -> Option<&'static str> {
 }
 
 /// The [`SUBSTITUTIONS`] row for `family` (any spelling — see
-/// [`family_key`]) in `class`, if the table has one.
+/// [`family_key`]) in `class`, if the table has one: a cut without a row of its
+/// own has its family's ([`table_name`]).
 pub fn substitution_for(family: &str, class: ScriptClass) -> Option<&'static Substitution> {
-    let key = family_key(family);
-    if key.is_empty() {
-        return None;
-    }
+    let name = table_name(family)?;
     SUBSTITUTIONS
         .iter()
-        .find(|row| row.class == class && family_key(row.family) == key)
+        .find(|row| row.class == class && row.family == name)
 }
 
 #[cfg(test)]

@@ -113,6 +113,7 @@ pub use boxes::{
 pub use break_rules::{BreakRules, INERT_BREAK, NoteMark, line_opportunities};
 pub use cell_diagonal::CellDiagonal;
 pub use cell_turn::{CellTurn, fit_line};
+pub use char_fx::{script_size, small_caps_size};
 pub use check_box::{CheckBoxShape, CheckMark, check_mark, without_drawn_boxes};
 pub use column_flow::{ColumnReflow, refit_fragment};
 pub use drawing::{
@@ -140,9 +141,9 @@ pub use para_border::{
     paragraph_decor, text_inset,
 };
 pub use paragraph::{
-    FontLinePitch, InlineObjectInfo, ParagraphConfig, SUPERSCRIPT_RAISE, SUPERSCRIPT_SCALE,
-    WrappedParagraph, layout_paragraph, layout_paragraph_fragment, layout_paragraph_wrapped,
-    layout_paragraph_wrapped_with_cap, wrap_band_cap,
+    FontLinePitch, InlineObjectInfo, ParagraphConfig, WrappedParagraph, layout_paragraph,
+    layout_paragraph_fragment, layout_paragraph_wrapped, layout_paragraph_wrapped_with_cap,
+    wrap_band_cap,
 };
 pub use pattern::{MAX_PATTERN_TILES, PatternBudget, pattern_tile_bound};
 pub use row_cells::{Reach, RowCells, RowFacts};

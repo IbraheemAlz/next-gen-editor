@@ -4861,14 +4861,16 @@ fn materialize_span(
     let std::ops::Range { start, end } = range;
     let face = sctx.run_face(style, font);
     let size = face.size.unwrap_or(default_size);
-    let raw_base_px = size * scale;
-    let vert = style.vert_align.unwrap_or(engine::VertAlign::Baseline);
-    let (px_factor, shift_factor) = match vert {
-        engine::VertAlign::Baseline => (1.0_f32, 0.0_f32),
-        engine::VertAlign::Superscript => (layout::SUPERSCRIPT_SCALE, layout::SUPERSCRIPT_RAISE),
-        engine::VertAlign::Subscript => (layout::SUPERSCRIPT_SCALE, -0.15),
+    let script = || {
+        let scale = text_pipeline::script_scale(face.family.as_deref());
+        layout::script_size(size, scale)
     };
-    let base_px = (raw_base_px * px_factor).max(1.0);
+    let (base_pt, beside) = match style.vert_align.unwrap_or(engine::VertAlign::Baseline) {
+        engine::VertAlign::Baseline => (size, 0.0),
+        engine::VertAlign::Superscript => (script(), size),
+        engine::VertAlign::Subscript => (script(), -size),
+    };
+    let base_px = (base_pt * scale).max(1.0);
     /* Issue #355 — a theme colour supersedes the cached `w:val`. Issue #1019
     — text without a colour takes the one that shows on what it stands on. */
     let named = style.resolve_color(sctx.theme);
@@ -4885,13 +4887,14 @@ fn materialize_span(
         bg_color: style.shading(sctx.theme),
         font_family: face.family,
         caps_transform: false,
-        baseline_shift_px: raw_base_px * shift_factor,
+        baseline_shift_px: beside * scale,
         cs: None,
         fx: layout::SpanFx {
             hidden: sctx.hidden.hides(style),
             spacing_px: style.advanced.spacing_pt() * scale,
             x_scale: style.advanced.scale(),
             raise_px: style.advanced.raise_pt() * scale,
+            line_px: beside.abs() * scale,
             order: Some(style.run_order()),
             automatic: named.is_none(),
             unkerned: !style.typography.kerns(size),
@@ -4965,7 +4968,7 @@ fn push_run_spans(
             None => run.clone(),
         };
         let (template, base_px) = materialize_span(style, font, part, sctx, default_size, scale);
-        push_caps_spans(text, style, &template, base_px, out);
+        push_caps_spans(text, style, &template, base_px, scale, out);
     });
 }
 
@@ -4977,8 +4980,8 @@ fn push_run_spans(
 /// * `<w:smallCaps>` → walk the **original** source bytes and split at
 ///   case boundaries:
 ///     * originally-lowercase ASCII / Unicode letters → sub-span shrunk to
-///       ~80 % of the run's nominal px_size, `caps_transform` on (they
-///       upper-case at shape time);
+///       [`layout::small_caps_size`] of the run's, `caps_transform` on (they
+///       upper-case at shape time), its line as high as the large ones';
 ///     * everything else (originally-uppercase letters, digits, punctuation,
 ///       whitespace) → sub-span at full px_size, `caps_transform` on (a
 ///       no-op for non-letters and already-upper letters).
@@ -4994,6 +4997,7 @@ fn push_caps_spans(
     rstyle: &engine::SpanStyle,
     template: &StyleSpan,
     base_px: f32,
+    scale: f32,
     out: &mut Vec<StyleSpan>,
 ) {
     let caps = rstyle.caps == Some(true);
@@ -5021,12 +5025,16 @@ fn push_caps_spans(
         return;
     }
     let slice = &para_text[lo..hi];
-    let small_px = (base_px * 0.8).max(1.0);
+    let small_px = (layout::small_caps_size(base_px / scale) * scale).max(1.0);
     let piece = |start: u32, end: u32, lower: bool| StyleSpan {
         start,
         end,
         px_size: if lower { small_px } else { base_px },
         caps_transform: true,
+        fx: layout::SpanFx {
+            line_px: template.fx.line_px.max(if lower { base_px } else { 0.0 }),
+            ..template.fx
+        },
         ..template.clone()
     };
     let mut sub_start = lo as u32;
@@ -29861,8 +29869,9 @@ mod tests {
     /// Recorded on this change via `--nocapture` (issue #130). Issue #702
     /// — a word that fits only without its trailing space no longer wraps;
     /// was `0xfb3118be9b2a6c44`. Issue #1069 — a new note is in Footnote
-    /// Text, 10 pt; was `0xa3d1b562f5270883`.
-    const PINNED_NOTE_SECTION_WIDTHS: u64 = 0x6fc7f6cb1c2b6742;
+    /// Text, 10 pt; was `0xa3d1b562f5270883`. Issue #1288 — its number stands
+    /// where Word puts it; was `0x6fc7f6cb1c2b6742`.
+    const PINNED_NOTE_SECTION_WIDTHS: u64 = 0xf3f7add9cbf53134;
 
     /* ================================================================
     Issue #129 — `<w:numRestart w:val="eachPage"/>` footnote numbering.
@@ -29960,8 +29969,9 @@ mod tests {
     }
 
     /// Recorded on this change via `--nocapture` (issue #129). Issue #1069
-    /// — a new note is in Footnote Text, 10 pt; was `0xa21954d2c06ba3bc`.
-    const PINNED_NOTE_EACH_PAGE: u64 = 0xb4635dba41a370a8;
+    /// — a new note is in Footnote Text, 10 pt; was `0xa21954d2c06ba3bc`. Issue
+    /// #1288 — its number stands where Word puts it; was `0xb4635dba41a370a8`.
+    const PINNED_NOTE_EACH_PAGE: u64 = 0x5f1f391fe71a7119;
 
     /// Continuous stays the default: the same document numbers 1–4, and
     /// no relabelling pass runs (the rule table is empty).
