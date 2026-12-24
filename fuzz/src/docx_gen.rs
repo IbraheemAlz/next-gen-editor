@@ -701,6 +701,15 @@ fn gen_root_open(u: &mut Unstructured) -> String {
 /// Assemble the OPC zip exactly like `format_docx::writer`'s private
 /// `zip_minimal_docx` test helper.
 fn zip_opc(document_xml: &[u8], doc_rels: Option<&str>) -> Vec<u8> {
+    zip_opc_with(document_xml, doc_rels, None)
+}
+
+/// [`zip_opc`] with one more part.
+fn zip_opc_with(
+    document_xml: &[u8],
+    doc_rels: Option<&str>,
+    more: Option<(&str, &[u8])>,
+) -> Vec<u8> {
     let mut buf: Vec<u8> = Vec::new();
     {
         let mut zip = ZipWriter::new(Cursor::new(&mut buf));
@@ -714,6 +723,10 @@ fn zip_opc(document_xml: &[u8], doc_rels: Option<&str>) -> Vec<u8> {
         if let Some(rels) = doc_rels {
             let _ = zip.start_file("word/_rels/document.xml.rels", opts);
             let _ = zip.write_all(rels.as_bytes());
+        }
+        if let Some((name, bytes)) = more {
+            let _ = zip.start_file(name, opts);
+            let _ = zip.write_all(bytes);
         }
         let _ = zip.start_file("word/document.xml", opts);
         let _ = zip.write_all(document_xml);
@@ -985,6 +998,149 @@ pub fn build_picture_docx(u: &mut Unstructured) -> Option<Vec<u8>> {
     Some(zip_opc(document_xml.as_bytes(), rels.xml().as_deref()))
 }
 
+/// Issue #859 - a package whose body shows one generated chart part three
+/// times: in a line, floating, and through a relationship that is not there.
+/// A SEPARATE generator beside [`build_docx`] for the reason
+/// [`build_measure_docx`] is one.
+pub fn build_chart_docx(u: &mut Unstructured) -> Option<Vec<u8>> {
+    const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    const CHART: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+    if u.is_empty() {
+        return None;
+    }
+    let chart = gen_chart_part(u);
+    let extents = [0, 1, 914_400, 4_572_000, 5_486_400, 20_116_800];
+    let mut body = String::new();
+    for rid in ["rId1", "rId1", "rId9"] {
+        let (cx, cy) = (*pick(u, &extents), *pick(u, &extents));
+        let graphic = format!(
+            r#"<a:graphic><a:graphicData uri="{CHART}"><c:chart xmlns:c="{CHART}" r:id="{rid}"/></a:graphicData></a:graphic>"#
+        );
+        let object = if u.ratio(1, 3).unwrap_or(false) {
+            format!(
+                r#"<wp:anchor behindDoc="0"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="{cx}" cy="{cy}"/><wp:wrapSquare wrapText="bothSides"/><wp:docPr id="1" name="Chart"/>{graphic}</wp:anchor>"#
+            )
+        } else {
+            format!(
+                r#"<wp:inline><wp:extent cx="{cx}" cy="{cy}"/><wp:docPr id="1" name="Chart"/>{graphic}</wp:inline>"#
+            )
+        };
+        body.push_str(&format!(
+            "<w:p><w:r><w:t>x</w:t></w:r><w:r><w:drawing>{object}</w:drawing></w:r></w:p>"
+        ));
+    }
+    let document_xml = format!(
+        concat!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n",
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#,
+            r#" xmlns:r="{}" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main""#,
+            r#" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">"#,
+            "<w:body>{}<w:sectPr/></w:body></w:document>"
+        ),
+        REL, body
+    );
+    let rels = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
+         <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
+         <Relationship Id=\"rId1\" Type=\"{REL}/chart\" Target=\"charts/chart1.xml\"/></Relationships>"
+    );
+    Some(zip_opc_with(
+        document_xml.as_bytes(),
+        Some(&rels),
+        Some(("word/charts/chart1.xml", &chart)),
+    ))
+}
+
+/// Issue #859 — a chart part: any chart element with any grouping, series
+/// with hostile numbers, counts and indices, axes with hostile limits; one in
+/// eight is cut off somewhere.
+fn gen_chart_part(u: &mut Unstructured) -> Vec<u8> {
+    let kind = *pick(
+        u,
+        &[
+            "barChart",
+            "bar3DChart",
+            "lineChart",
+            "pieChart",
+            "areaChart",
+            "doughnutChart",
+            "scatterChart",
+            "radarChart",
+            "bogusChart",
+        ],
+    );
+    let grouping = *pick(
+        u,
+        &[
+            "clustered",
+            "standard",
+            "stacked",
+            "percentStacked",
+            "bogus",
+        ],
+    );
+    let mut series = String::new();
+    for i in 0..u.int_in_range(0u8..=5).unwrap_or(1) {
+        let mut points = |tag: &str, u: &mut Unstructured| {
+            let count = attr_num(u, 12);
+            let pts: String = (0..u.int_in_range(0u8..=8).unwrap_or(2))
+                .map(|_| {
+                    let (idx, v) = (attr_num(u, 12), attr_num(u, 1_000));
+                    format!("<c:pt idx=\"{idx}\"><c:v>{v}</c:v></c:pt>")
+                })
+                .collect();
+            format!(
+                "<c:{tag}><c:numRef><c:numCache><c:formatCode>#,##0.0;[Red](0)</c:formatCode>\
+                 <c:ptCount val=\"{count}\"/>{pts}</c:numCache></c:numRef></c:{tag}>"
+            )
+        };
+        let (cat, val) = if kind == "scatterChart" {
+            (points("xVal", u), points("yVal", u))
+        } else {
+            (points("cat", u), points("val", u))
+        };
+        let name = escape_xml(&gen_text_run_content(u));
+        let labels = if u.ratio(1, 3).unwrap_or(false) {
+            "<c:dLbls><c:showVal val=\"1\"/><c:showPercent val=\"1\"/></c:dLbls>"
+        } else {
+            ""
+        };
+        series.push_str(&format!(
+            "<c:ser><c:idx val=\"{i}\"/><c:tx><c:v>{name}</c:v></c:tx>{labels}{cat}{val}</c:ser>"
+        ));
+    }
+    let axes: String = ["catAx", "valAx"]
+        .iter()
+        .map(|ax| {
+            let (min, max, unit) = (attr_num(u, 100), attr_num(u, 1_000), attr_num(u, 50));
+            let orientation = *pick(u, &["minMax", "maxMin"]);
+            format!(
+                "<c:{ax}><c:axId val=\"1\"/><c:scaling><c:orientation val=\"{orientation}\"/>\
+                 <c:max val=\"{max}\"/><c:min val=\"{min}\"/></c:scaling><c:majorGridlines/>\
+                 <c:majorUnit val=\"{unit}\"/><c:tickLblSkip val=\"{unit}\"/></c:{ax}>"
+            )
+        })
+        .collect();
+    let title = escape_xml(&gen_text_run_content(u));
+    let legend = *pick(u, &["b", "t", "l", "r", "tr", "bogus"]);
+    let (gap, overlap) = (attr_num(u, 500), attr_num(u, 100));
+    let part = format!(
+        "<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" \
+         xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><c:chart><c:title><c:tx>\
+         <c:rich><a:p><a:r><a:t>{title}</a:t></a:r></a:p></c:rich></c:tx></c:title><c:plotArea>\
+         <c:{kind}><c:barDir val=\"bar\"/><c:grouping val=\"{grouping}\"/>{series}\
+         <c:gapWidth val=\"{gap}\"/><c:overlap val=\"{overlap}\"/><c:holeSize val=\"{gap}\"/>\
+         <c:firstSliceAng val=\"{overlap}\"/></c:{kind}>{axes}</c:plotArea><c:legend>\
+         <c:legendPos val=\"{legend}\"/></c:legend></c:chart></c:chartSpace>"
+    );
+    let mut bytes = part.into_bytes();
+    if u.ratio(1, 8).unwrap_or(false) {
+        let at = u.choose_index(bytes.len() + 1).unwrap_or(0);
+        bytes.truncate(at);
+    }
+    bytes
+}
+
 /// One crop edge or angle: a plausible value of size up to `max` in either
 /// direction most of the time, else any `i32`, a Strict percentage, garbage.
 fn framing_num(u: &mut Unstructured, max: i32) -> String {
@@ -1138,6 +1294,37 @@ mod tests {
         assert!(read > 500, "{read}");
         assert!(border_clamps > 50, "{border_clamps}");
         assert!(tab_clamps > 20, "{tab_clamps}");
+    }
+
+    /// Issue #859 - the chart generator reaches every kind (drawn, named, not
+    /// readable), and each one reads, lays out and saves back unchanged.
+    #[test]
+    fn chart_packages_reach_every_kind_and_lay_out() {
+        let mut state = 0xA076_1D64_78BD_642Fu64;
+        let mut seen = std::collections::BTreeMap::<String, usize>::new();
+        for _ in 0..240 {
+            let mut noise = Vec::new();
+            for _ in 0..768 {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                noise.push(state as u8);
+            }
+            let docx = build_chart_docx(&mut Unstructured::new(&noise)).expect("a package");
+            *seen.entry(crate::check_charts(&docx)).or_default() += 1;
+        }
+        for kind in [
+            "Bar chart",
+            "Line chart",
+            "Pie chart",
+            "Area chart",
+            "Doughnut chart",
+            "Scatter chart",
+            "Radar chart",
+            "Chart",
+        ] {
+            assert!(seen.contains_key(kind), "{kind}: {seen:?}");
+        }
     }
 
     /// Issue #191 - the picture generator is not vacuous: cropped, padded,
