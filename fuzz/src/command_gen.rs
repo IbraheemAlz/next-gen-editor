@@ -2464,6 +2464,8 @@ classify_variants! {
     SetImageFraming { .. } => true, // gen_image_command (#853)
     GetPictureDetails { .. } => false,
     SetImageAltText { .. } => true, // gen_image_command (#896)
+    StepOut => false, // #167 - the blind draw reaches both
+    StepIn => false,
 }
 
 thread_local! {
@@ -3266,7 +3268,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 170;
+        const EXPECTED_VARIANT_COUNT: usize = 172;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

@@ -104,10 +104,11 @@ impl Engine {
         self.commit_image_edit(&hops, |d| d.try_set_picture_frame_at(&path, at, change))
     }
 
-    /// `Command::SetImageWrap` (issues #82 / #137) - how the text goes with a
-    /// picture. One that leaves the line of text stays where it stands: the
-    /// place is measured in the page as it is now (`place`: by the engine that
-    /// made this journal entry), its anchor is its place in the text.
+    /// `Command::SetImageWrap` (issues #82 / #137 / #167) - how the text goes
+    /// with a picture, a drawing or a text box. One that leaves the line of
+    /// text stays where it stands: the place is measured in the page as it is
+    /// now (`place`: by the engine that made this journal entry), its anchor
+    /// is its place in the text.
     pub(crate) fn do_set_image_wrap(
         &mut self,
         path: BridgeBlockPath,
@@ -137,8 +138,8 @@ impl Engine {
             let message = format!("{NAME}: {why}");
             Event::error_kind(bridge::ErrorKind::UnsupportedHere, message)
         };
-        if !matches!(io.kind, InlineKind::Image { .. }) {
-            return here("only a picture or a drawing leaves the line of text");
+        if matches!(io.kind, InlineKind::HorizontalLine(_)) {
+            return here("a horizontal line stays in the line of text");
         }
         let lifted = !io.is_floating() && to != PictureWrap::InLine;
         let mut stood = None;

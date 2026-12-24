@@ -292,6 +292,11 @@ pub struct ImageRect {
     /// picture tool could change (no description, no wrap, no place).
     #[serde(default)]
     pub line: bool,
+    /// Issue #167 — a text box: a click inside it puts the caret into its
+    /// text, only its border takes hold of the object. It has no crop and,
+    /// until its text can turn (#166), no turn.
+    #[serde(default)]
+    pub text_box: bool,
 }
 
 /// Issue #853 — how a picture sits in its frame (`<a:srcRect>`, `<a:xfrm rot

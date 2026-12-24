@@ -142,18 +142,18 @@ fn lift(io: &mut InlineObject, (h, v): (i64, i64), layer: u32) {
     }));
 }
 
-/// Put a floating picture into the line of text, where its anchor stands.
+/// Put a floating object into the line of text, where its anchor stands.
 fn set_in_line(io: &mut InlineObject) -> bool {
     let Some(anchor) = io.anchor.take() else {
         return false;
     };
-    if io.source_xml.is_none() {
+    if io.markup().is_none() {
         io.source_xml = anchor.doc_pr_xml.map(String::into_bytes);
     }
     true
 }
 
-/// A `<wp:docPr>` alone: all a picture made in the editor has to say.
+/// A `<wp:docPr>` alone: all an object made in the editor has to say.
 fn is_doc_pr(xml: &[u8]) -> bool {
     xml.starts_with(b"<wp:docPr")
 }
@@ -174,8 +174,9 @@ fn held(framing: ImageFraming) -> ImageFraming {
 }
 
 impl DocumentTree {
-    /// Issue #137 - let the text go with the picture anchored at `(path, at)`
-    /// as `wrap` says. A picture that leaves the line of text gets the place
+    /// Issues #137 / #167 - let the text go with the picture, drawing or text
+    /// box anchored at `(path, at)` as `wrap` says (a horizontal line is a line
+    /// of the text itself). One that leaves the line of text gets the place
     /// `place_emu`: where it stood, measured from its column's left edge and
     /// its paragraph's top; for every other one that number means nothing.
     /// Of one that floats already only the wrap changes. `None` when it goes
@@ -188,7 +189,7 @@ impl DocumentTree {
         place_emu: (i64, i64),
     ) -> Option<Self> {
         self.try_edit_picture_at(path, at, |io| {
-            if !matches!(io.kind, InlineKind::Image { .. }) {
+            if matches!(io.kind, InlineKind::HorizontalLine(_)) {
                 return false;
             }
             let PictureWrap::Floating { wrap, behind_doc } = wrap else {

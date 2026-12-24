@@ -788,6 +788,8 @@ command_meta! {
     // Issue #896 - the description may have several lines; the engine writes
     // them as character references (`engine::object_props`).
     SetImageAltText { .. } => M::FORMAT ; (text: T::Body),
+    StepOut => M::SELECT.no_reveal().stored() ; (),
+    StepIn => M::SELECT.stored() ; (),
 }
 
 impl CommandKind {
@@ -1078,7 +1080,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 170;
+    const EXPECTED_VARIANT_COUNT: usize = 172;
 
     #[test]
     fn command_meta_is_exhaustive() {

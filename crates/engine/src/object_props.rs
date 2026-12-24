@@ -24,6 +24,8 @@ use crate::{BlockPath, DocumentTree, InlineKind, InlineObject, TextBoxStory};
 
 /// The `<wp:docPr>` of a picture that says nothing about itself.
 const STOCK_DOC_PR: &str = "<wp:docPr id=\"1\" name=\"Picture\"/>";
+/// The same of a text box.
+const STOCK_BOX_DOC_PR: &str = "<wp:docPr id=\"1\" name=\"Text Box\"/>";
 
 /// The namespace an `a:` element is written in where the object's own markup
 /// does not tell (a Strict document spells it differently).
@@ -442,11 +444,20 @@ impl InlineObject {
         matches!(self.kind, InlineKind::Image { .. }).then(|| self.label_in(self.markup()))
     }
 
-    /// The object's own markup; a text box keeps it beside its text.
-    fn markup(&self) -> Option<&[u8]> {
-        match &self.kind {
-            InlineKind::TextBox { story, .. } => story.source_xml.as_deref().map(str::as_bytes),
-            _ => self.source_xml.as_deref(),
+    /// The object's own markup; a text box keeps it beside its text, one made
+    /// in the editor has a `<wp:docPr>` at most, like a picture.
+    pub(crate) fn markup(&self) -> Option<&[u8]> {
+        let boxed = match &self.kind {
+            InlineKind::TextBox { story, .. } => story.source_xml.as_deref(),
+            _ => None,
+        };
+        boxed.map(str::as_bytes).or(self.source_xml.as_deref())
+    }
+
+    fn stock_doc_pr(&self) -> &'static str {
+        match self.kind {
+            InlineKind::TextBox { .. } => STOCK_BOX_DOC_PR,
+            _ => STOCK_DOC_PR,
         }
     }
 
@@ -535,26 +546,29 @@ impl InlineObject {
             decorative: next.decorative == Some(true),
             ns_a: ns.as_deref().unwrap_or(NS_A),
         };
-        if let InlineKind::TextBox { story, .. } = &mut self.kind {
-            says.write_box(story);
-            if self.anchor.is_none() {
-                return;
+        match &mut self.kind {
+            InlineKind::TextBox { story, .. } if story.source_xml.is_some() => {
+                says.write_box(story);
             }
-        } else if let Some(xml) = &mut self.source_xml {
-            *xml = says.write(xml);
+            _ => {
+                if let Some(xml) = &mut self.source_xml {
+                    *xml = says.write(xml);
+                }
+            }
         }
+        let stock = self.stock_doc_pr().as_bytes();
         let marked_up = self.markup().is_some();
         let source = self.markup().and_then(doc_pr).map(<[u8]>::to_vec);
         let Some(anchor) = self.anchor.as_deref_mut() else {
-            if self.source_xml.is_none() {
-                self.source_xml = Some(says.write(STOCK_DOC_PR.as_bytes()));
+            if !marked_up {
+                self.source_xml = Some(says.write(stock));
             }
             return;
         };
         let copy = match &anchor.doc_pr_xml {
             Some(xml) => Some(says.write(xml.as_bytes())),
             None if marked_up => source,
-            None => Some(says.write(STOCK_DOC_PR.as_bytes())),
+            None => Some(says.write(stock)),
         };
         anchor.doc_pr_xml = copy.map(|x| String::from_utf8_lossy(&x).into_owned());
     }
@@ -563,28 +577,28 @@ impl InlineObject {
     /// ([`FloatAnchor::doc_pr_xml`](crate::FloatAnchor::doc_pr_xml)); `None`
     /// when it says nothing about itself.
     pub(crate) fn doc_pr_for_anchor(&self) -> Option<String> {
-        let own = self.own_doc_pr(self.source_xml.as_deref()).is_some();
+        let own = self.own_doc_pr(self.markup()).is_some();
         let says = own || self.alt_text().is_some_and(|a| !a.text.is_empty());
         says.then(|| self.doc_pr_xml().into_owned())
     }
 
-    /// The `<wp:docPr>` of the drawing a writer makes for this picture: its
-    /// own one, else one that says what a VML picture said.
+    /// The `<wp:docPr>` of the drawing a writer makes for this object: its
+    /// own one, else one that says what a VML shape said.
     pub fn doc_pr_xml(&self) -> Cow<'_, str> {
-        let source = self.source_xml.as_deref();
-        if let Some(own) = self.own_doc_pr(source) {
+        if let Some(own) = self.own_doc_pr(self.markup()) {
             return String::from_utf8_lossy(own);
         }
+        let stock = self.stock_doc_pr();
         let text = self.alt_text().map(|a| a.text).unwrap_or_default();
         if text.is_empty() {
-            return Cow::Borrowed(STOCK_DOC_PR);
+            return Cow::Borrowed(stock);
         }
         let says = Describe {
             text: &text,
             decorative: false,
             ns_a: NS_A,
         };
-        Cow::Owned(String::from_utf8_lossy(&says.write(STOCK_DOC_PR.as_bytes())).into_owned())
+        Cow::Owned(String::from_utf8_lossy(&says.write(stock.as_bytes())).into_owned())
     }
 }
 

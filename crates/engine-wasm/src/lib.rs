@@ -125,6 +125,7 @@ mod run_marks;
 mod save_report;
 mod section_start;
 mod shape_layout;
+mod text_box_object;
 mod text_effects;
 pub(crate) use paragraph_cache_key::paragraph_layout_key;
 /// Issue #503 (residue) - the command-boundary border stroke width guard
@@ -3778,21 +3779,7 @@ fn nested_text_box_at(f: &layout::FloatBox, at: BridgePoint) -> Option<(EngineBl
         return None;
     }
     let (origin, _) = f.text_box_content_rect()?;
-    let (x, y) = (at.x - origin.x, at.y - origin.y);
-    let mut hits: Vec<&layout::FloatBox> = tb
-        .floats
-        .iter()
-        .filter(|nf| {
-            nf.text_box.is_some()
-                && !nf.hidden
-                && x >= nf.origin.x
-                && x <= nf.origin.x + nf.size.width
-                && y >= nf.origin.y
-                && y <= nf.origin.y + nf.size.height
-        })
-        .collect();
-    hits.sort_by_key(|nf| (!nf.behind_doc, nf.z_order));
-    let nf = hits.last()?;
+    let nf = picture_rects::text_box_under(&tb.floats, (at.x - origin.x, at.y - origin.y))?;
     /* The nested boxes resolved against the story's pseudo page, whose
     block `i` is story block `i`. */
     let story_paths: Vec<EngineBlockPath> = (0..tb.blocks.len() as u32)
@@ -8503,6 +8490,7 @@ fn collect_paragraph_image_rects(
                         rtl: false,
                         story_area: None,
                         line: false,
+                        text_box: false,
                     });
                 }
                 pen += g.x_advance;
@@ -8549,6 +8537,7 @@ fn float_image_rect(
         rtl: false,
         story_area: None,
         line: false,
+        text_box: false,
     }
 }
 
@@ -8558,9 +8547,8 @@ fn float_image_rect(
 /// table boxes (placed exactly as `story_geometry` places the band's
 /// lines), floating ones from the page floats anchored in the band.
 /// Paths are story-rooted (`Block(i)` = the part's i-th block); every rect
-/// is tagged with the band area and the part's `rid`. Text boxes in a
-/// band are not addressable stories, so neither they nor their pictures
-/// are listed.
+/// is tagged with the band area and the part's `rid`. In paint order, as
+/// `image_geometry` lists the page's.
 fn collect_band_image_rects(
     page: &layout::PageBox,
     header: bool,
@@ -8580,6 +8568,22 @@ fn collect_band_image_rects(
         } else {
             page.footer_band_top()
         };
+    let floats = picture_rects::from_below(&page.floats);
+    let list = |behind: bool, out: &mut Vec<bridge::ImageRect>| {
+        for f in floats.iter().filter(|f| f.behind_doc == behind) {
+            let here = match f.anchor {
+                layout::FloatAnchorRef::Header { .. } => header,
+                layout::FloatAnchorRef::Footer { .. } => !header,
+                layout::FloatAnchorRef::Body { .. } => false,
+            };
+            /* What stands in a text box of a band has no address (#162). */
+            if here && (f.text_box.is_none() || !f.hidden) {
+                let path = engine_to_bridge_path(band_host_path(f));
+                out.push(float_image_rect(f, path, (0.0, page_top)));
+            }
+        }
+    };
+    list(true, out);
     for (i, block) in band.blocks.iter().enumerate() {
         match block {
             LayoutBlock::Paragraph(p) => {
@@ -8602,18 +8606,7 @@ fn collect_band_image_rects(
             }
         }
     }
-    for f in &page.floats {
-        let here = match f.anchor {
-            layout::FloatAnchorRef::Header { .. } => header,
-            layout::FloatAnchorRef::Footer { .. } => !header,
-            layout::FloatAnchorRef::Body { .. } => false,
-        };
-        if !here || f.text_box.is_some() {
-            continue;
-        }
-        let path = engine_to_bridge_path(band_host_path(f));
-        out.push(float_image_rect(f, path, (0.0, page_top)));
-    }
+    list(false, out);
     let area = if header {
         bridge::HeaderFooterArea::Header
     } else {
@@ -8625,15 +8618,15 @@ fn collect_band_image_rects(
     }
 }
 
-/// Issue #206 — emit a rect for every picture inside the story of the
+/// Issue #206 — emit a rect for every object inside the story of the
 /// text-box float `f` (inline pictures through the story's paragraph
-/// boxes, floating ones from the frame's `floats`), then recurse into the
-/// boxes nested in that story. `base` is the absolute device-px origin of
-/// the space `f.origin` is relative to (the page top-left for a page
-/// float, the parent's content rect for a nested box); `chain` is the
+/// boxes, floating ones and nested boxes from the frame's `floats`, each
+/// box followed by what stands in it). `base` is the absolute device-px
+/// origin of the space `f.origin` is relative to (the page top-left for a
+/// page float, the parent's content rect for a nested box); `chain` is the
 /// `(host, at)` hop list down to and including `f`, host paths rooted in
-/// the enclosing story. Every rect it emits carries the chain as its
-/// `story` + the `outer/inner` rid and a path rooted in its story.
+/// the enclosing story. Every rect it emits carries the chain of its story
+/// + the `outer/inner` rid and a path rooted in that story.
 /// Bounded by the layout's nesting cap: a frame past it has no floats.
 fn collect_text_box_image_rects(
     f: &layout::FloatBox,
@@ -8645,29 +8638,6 @@ fn collect_text_box_image_rects(
         return;
     };
     let (cx, cy) = (base.0 + origin.x, base.1 + origin.y);
-    let start = out.len();
-    for (i, block) in tb.blocks.iter().enumerate() {
-        match block {
-            LayoutBlock::Paragraph(p) => {
-                let path = BridgeBlockPath::top(i as u32);
-                collect_paragraph_image_rects(p, (cx, cx), cy, &path, out);
-            }
-            LayoutBlock::Table(t) => {
-                collect_table_image_rects(t, i as u32, cx + t.origin.x, cy + t.origin.y, out);
-            }
-        }
-    }
-    /* The frame's floats resolved against the story's pseudo page, whose
-    block `i` is story block `i`. */
-    let story_paths: Vec<EngineBlockPath> = (0..tb.blocks.len() as u32)
-        .map(EngineBlockPath::top)
-        .collect();
-    for nf in tb.floats.iter().filter(|nf| nf.text_box.is_none()) {
-        let Some(host) = float_host_path(&story_paths, nf) else {
-            continue;
-        };
-        out.push(float_image_rect(nf, engine_to_bridge_path(host), (cx, cy)));
-    }
     let story: Vec<bridge::TextBoxHop> = chain
         .iter()
         .map(|(h, a)| bridge::TextBoxHop {
@@ -8680,23 +8650,45 @@ fn collect_text_box_image_rects(
         .map(|(h, a)| text_box_rid(h, *a))
         .collect::<Vec<_>>()
         .join("/");
-    for im in &mut out[start..] {
-        im.story = story.clone();
-        im.story_rid = rid.clone();
-        im.story_area = Some(bridge::HeaderFooterArea::TextBox);
+    let stamp = |rects: &mut [bridge::ImageRect]| {
+        for im in rects {
+            im.story = story.clone();
+            im.story_rid = rid.clone();
+            im.story_area = Some(bridge::HeaderFooterArea::TextBox);
+        }
+    };
+    /* The frame's floats resolved against the story's pseudo page, whose
+    block `i` is story block `i`. */
+    let story_paths: Vec<EngineBlockPath> = (0..tb.blocks.len() as u32)
+        .map(EngineBlockPath::top)
+        .collect();
+    let floats = picture_rects::from_below(&tb.floats);
+    let list = |behind: bool, out: &mut Vec<bridge::ImageRect>| {
+        for nf in floats.iter().filter(|nf| nf.behind_doc == behind) {
+            let Some(host) = float_host_path(&story_paths, nf) else {
+                continue;
+            };
+            let start = out.len();
+            picture_rects::list_float(nf, host, (cx, cy), chain, out);
+            /* What stands in a nested box says its own story. */
+            stamp(out.get_mut(start..start + 1).unwrap_or_default());
+        }
+    };
+    list(true, out);
+    let start = out.len();
+    for (i, block) in tb.blocks.iter().enumerate() {
+        match block {
+            LayoutBlock::Paragraph(p) => {
+                let path = BridgeBlockPath::top(i as u32);
+                collect_paragraph_image_rects(p, (cx, cx), cy, &path, out);
+            }
+            LayoutBlock::Table(t) => {
+                collect_table_image_rects(t, i as u32, cx + t.origin.x, cy + t.origin.y, out);
+            }
+        }
     }
-    for nf in tb
-        .floats
-        .iter()
-        .filter(|nf| nf.text_box.is_some() && !nf.hidden)
-    {
-        let Some(host) = float_host_path(&story_paths, nf) else {
-            continue;
-        };
-        let mut next = chain.to_vec();
-        next.push((host, nf.at));
-        collect_text_box_image_rects(nf, (cx, cy), &next, out);
-    }
+    stamp(&mut out[start..]);
+    list(false, out);
 }
 
 /// Issue #44 — every picture in the cells of a table, nested ones included
@@ -11480,6 +11472,7 @@ impl Engine {
         the gates, the line-hint reset, the caret reveal and the error
         attribution all see the resolved command. */
         let cmd = self.resolve_tab_key(cmd);
+        let cmd = self.resolve_enter_on_box(cmd);
         /* Issue #893 — a keystroke that ends an address makes it a link, in
         a step of its own. */
         let address = self.address_ended_by(&cmd);
@@ -12295,6 +12288,8 @@ impl Engine {
                 story_area,
                 story_rid,
             } => self.do_select_object(path, at, story_area.map(|a| (a, story_rid))),
+            Command::StepOut => self.do_step_out(),
+            Command::StepIn => self.do_step_in(),
             Command::InsertPageNumbers {
                 area,
                 place,
@@ -17418,6 +17413,23 @@ impl Engine {
             let content_x = page.margins.left;
             let content_y = page_top + page.margins.top;
             let paths = page_paths.get(pi).map(|v| v.as_slice()).unwrap_or(&[]);
+            /* Issue #69 — floating objects were positioned by the
+            paginator (`PageBox::floats`, page-relative px). Map each
+            anchor back to a body block path so the shell can select and
+            drag it. Header / footer floats are objects only while their
+            part is edited (issue #573, below). Issues #83 / #167 — a text
+            box is one too, with the objects in its text on top of it (issue
+            #206). The whole list is in paint order: of the objects under a
+            point the last one is seen. */
+            let floats = picture_rects::from_below(&page.floats);
+            let list = |behind: bool, out: &mut Vec<bridge::ImageRect>| {
+                for f in floats.iter().filter(|f| f.behind_doc == behind) {
+                    if let Some(host) = float_host_path(paths, f) {
+                        picture_rects::list_float(f, host, (0.0, page_top), &[], out);
+                    }
+                }
+            };
+            list(true, &mut out);
             for (i, layout_block) in page.blocks.iter().enumerate() {
                 let Some(path) = paths.get(i) else {
                     continue;
@@ -17445,40 +17457,7 @@ impl Engine {
                     }
                 }
             }
-            /* Issue #69 — floating images were positioned by the
-            paginator (`PageBox::floats`, page-relative px). Map each
-            anchor back to a body block path so the shell can select and
-            drag it. Header / footer floats are objects only while their
-            part is edited (issue #573, below). */
-            for f in &page.floats {
-                /* Issue #83 — text boxes are stories, not pictures: they
-                are entered by click (`route_text_box_click`), never
-                selected / resized as images. */
-                if f.text_box.is_some() {
-                    continue;
-                }
-                let Some(host) = float_host_path(paths, f) else {
-                    continue;
-                };
-                out.push(float_image_rect(
-                    f,
-                    engine_to_bridge_path(host),
-                    (0.0, page_top),
-                ));
-            }
-            /* Issue #206 — pictures inside text-box stories (and inside a
-            box nested in one): the box frames were laid out with the
-            page, so walk them. Header / footer boxes are not addressable
-            (no body path), like their pictures. */
-            for f in &page.floats {
-                if f.text_box.is_none() || f.hidden {
-                    continue;
-                }
-                let Some(host) = float_host_path(paths, f) else {
-                    continue;
-                };
-                collect_text_box_image_rects(f, (0.0, page_top), &[(host, f.at)], &mut out);
-            }
+            list(false, &mut out);
             if let Some((header, rid, anchor)) = band_story
                 && anchor == pi
             {
@@ -17537,13 +17516,21 @@ impl Engine {
             #356: a table cell's style layer included). */
             let layer = tree.and_then(|t| t.table_layer_at(&epath));
             let cell_styles = styles.in_table_cell(layer.as_ref());
+            let io = para.and_then(|p| p.inline_objects.iter().find(|io| io.at == im.at));
+            /* Issue #167 — the layout places a text box that stands in the
+            line of text like a floating one. */
+            im.floating = io.map_or(im.floating, engine::InlineObject::is_floating);
             im.rtl = !im.floating
                 && para.is_some_and(|p| {
                     paragraph_base_direction(p, &cell_styles, fallback_dir) == ShapingDirection::Rtl
                 });
-            let io = para.and_then(|p| p.inline_objects.iter().find(|io| io.at == im.at));
             if let Some(io) = io
                 && let engine::InlineKind::Image {
+                    width_emu,
+                    height_emu,
+                    ..
+                }
+                | engine::InlineKind::TextBox {
                     width_emu,
                     height_emu,
                     ..
@@ -17551,8 +17538,10 @@ impl Engine {
             {
                 im.width_emu = *width_emu;
                 im.height_emu = *height_emu;
-                /* Issue #856 — a shape carries its turn in its own frame. */
-                if let Some(d) = io.drawing.as_deref() {
+                im.text_box = matches!(io.kind, engine::InlineKind::TextBox { .. });
+                /* Issue #856 — a shape carries its turn in its own frame; one
+                with text is drawn upright (#166). */
+                if let Some(d) = io.drawing.as_deref().filter(|_| !im.text_box) {
                     im.rotation_deg = shape_layout::turn_degrees(d);
                 }
                 /* Issue #82 — the wrap picker's checked state. */
@@ -20482,20 +20471,7 @@ impl Engine {
             .get(page_idx as usize)
             .map(Vec::as_slice)
             .unwrap_or(&[]);
-        let mut hits: Vec<&layout::FloatBox> = page
-            .floats
-            .iter()
-            .filter(|f| {
-                f.text_box.is_some()
-                    && !f.hidden
-                    && at.x >= f.origin.x
-                    && at.x <= f.origin.x + f.size.width
-                    && at.y >= f.origin.y
-                    && at.y <= f.origin.y + f.size.height
-            })
-            .collect();
-        hits.sort_by_key(|f| (!f.behind_doc, f.z_order));
-        let f = hits.last()?;
+        let f = picture_rects::text_box_under(&page.floats, (at.x, at.y))?;
         let host = float_host_path(paths, f)?;
         Some((host, f.at, nested_text_box_at(f, at)))
     }
@@ -20570,22 +20546,9 @@ impl Engine {
         section_block: u32,
     ) {
         if !self.story_active() {
-            self.stashed_body_selection = self.selection.clone();
+            /* Issue #167 — who leaves the box again is behind it, not at it. */
+            self.stashed_body_selection = self.selection.clone().map(object_selection::behind);
         }
-        /* The label comes from the box being entered: the nested box's
-        `docPr` lives in the outer story. */
-        let label_source: Option<DocumentTree> = match &inner {
-            None => None,
-            Some(_) => self
-                .undo
-                .current()
-                .text_box_at(&host, at)
-                .map(|s| DocumentTree::from_blocks(s.body.clone())),
-        };
-        let (host_for_label, at_for_label) = match &inner {
-            None => (host.clone(), at),
-            Some((ih, ia)) => (ih.clone(), *ia),
-        };
         self.active_story = StoryTarget::TextBox {
             host,
             at,
@@ -20610,25 +20573,7 @@ impl Engine {
         });
         self.caret_affinity = CaretAffinity::default();
         self.pending_format = None;
-        /* Issue #165 — the live announcement names the region the a11y
-        mirror gives the box (its `docPr` name), so a screen-reader user
-        hears which group the caret entered. */
-        let label = label_source
-            .as_ref()
-            .unwrap_or_else(|| self.undo.current())
-            .paragraph_at_path(&host_for_label)
-            .and_then(|p| {
-                p.inline_objects
-                    .iter()
-                    .find(|io| io.at == at_for_label)
-                    .and_then(engine::InlineObject::text_box_label)
-                    .and_then(|(name, _)| name)
-            });
-        let message = match label {
-            Some(name) => format!("Editing text box: {name}"),
-            None => "Editing text box".to_string(),
-        };
-        self.announce(AnnouncementPriority::Polite, message);
+        self.announce_box("Editing text box");
     }
 
     /// `Command::InsertTextBox` (issue #83) — splice a floating text box
@@ -37378,6 +37323,11 @@ mod tab_key_tests;
 /// Issue #787 — and inside an open text box, the box.
 #[cfg(test)]
 mod text_box_history_tests;
+
+/// Issue #167 — a text box as an object: listed, selected, moved, sized,
+/// wrapped, and the way between the box and its text.
+#[cfg(test)]
+mod text_box_object_tests;
 /// Issue #804 — a picture inserted or deleted in review mode.
 #[cfg(test)]
 mod tracked_picture_tests;

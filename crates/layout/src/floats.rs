@@ -390,6 +390,17 @@ fn place_float(
         Some(p) => (p, Point { x: 0.0, y: 0.0 }),
         None => (Point { x, y }, Point { x: fx, y: fy }),
     };
+    /* Issue #167 — a text box in the line of text stands at its character;
+    what it is measured from once it floats is its column and its paragraph,
+    as for a picture. */
+    let in_line = f.text_box.as_ref().is_some_and(|tb| tb.inline);
+    let frame_origin = match in_line {
+        true => Point {
+            x: site.column_x,
+            y: site.para_top,
+        },
+        false => frame_origin,
+    };
     FloatBox {
         origin,
         size: Size {

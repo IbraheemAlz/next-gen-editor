@@ -1926,6 +1926,15 @@ pub enum Command {
         #[serde(default)]
         story: Vec<TextBoxHop>,
     },
+    /// Issue #167 — Escape: one step outwards. From the text of a text box to
+    /// the box as an object ([`crate::SelectionKind::Object`], in the story
+    /// it stands in); from a selected object to the caret in front of it; from
+    /// a header, footer or note to the body. In the body's text nothing
+    /// happens. The engine says which: its selection is the live one.
+    StepOut,
+    /// Issue #167 — the way back in: a selected text box gives its text the
+    /// caret, at the end. Nothing happens when none is selected.
+    StepIn,
 }
 
 /// Issue #1050 — where in a header or footer the page number stands.
