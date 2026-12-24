@@ -441,7 +441,7 @@ enum AfterText {
 /// [`SourceMarker::opens_before`]), so a regenerated paragraph re-emits
 /// a `<w:proofErr/>` that sat inside a link before its `</w:hyperlink>`
 /// rather than after it.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Boundaries {
     /// `markers.len()` at every wrapper start read since the last
     /// content, in order (a marker after `k` of them has
@@ -454,7 +454,16 @@ struct Boundaries {
     fields: Vec<CountedField>,
 }
 
+/// Where an element began, and what was read in front of it
+/// ([`MarkupCapture::whole_from`]).
+pub struct WholeElement {
+    start: usize,
+    markers: usize,
+    bounds: Boundaries,
+}
+
 /// Issue #384 — a complex field whose `separate` counted as a start.
+#[derive(Clone)]
 struct CountedField {
     depth: usize,
     /// Its start is one of [`Boundaries::opens`] still.
@@ -1448,6 +1457,52 @@ impl MarkupCapture {
         }
     }
 
+    /// An element that may turn out to show nothing starts at byte `start`,
+    /// text offset `at` ([`Self::keep_whole`]).
+    pub fn whole_from(&mut self, start: usize, at: u32) -> WholeElement {
+        if self.open && self.run.is_none() {
+            self.content(at);
+        }
+        WholeElement {
+            start,
+            markers: self.markers.len(),
+            bounds: self.bounds.clone(),
+        }
+    }
+
+    /// The element that began at `whole` ends at byte `end` and put no text
+    /// in the paragraph: ONE content marker at the text offset `at` holds
+    /// it, in place of what was read inside it.
+    pub fn keep_whole(
+        &mut self,
+        whole: WholeElement,
+        xml: &[u8],
+        end: usize,
+        at: u32,
+        ns: &NamespaceScope,
+    ) {
+        if !self.open
+            || self.run.is_some()
+            || self.sdts.last().is_some_and(SdtCapture::outside_content)
+        {
+            return;
+        }
+        if let Some(frag) = xml.get(whole.start..end)
+            && is_balanced_fragment(frag)
+            && bound_by_root(frag, ns)
+        {
+            self.markers.truncate(whole.markers);
+            self.bounds = whole.bounds;
+            self.push_marker(SourceMarker {
+                at,
+                xml: frag.to_vec(),
+                role: MarkerRole::Content,
+                comment: None,
+                ..SourceMarker::default()
+            });
+        }
+    }
+
     /// Issue #243 — a `<w:commentRangeStart/>` / `<w:commentRangeEnd/>`
     /// between runs: a comment-anchor marker the writer verifies against
     /// the tree-level `comment_ranges` before replaying it.
@@ -2063,11 +2118,12 @@ mod tests {
 
     /// Issue #249 — rPr adoption is semantic: equal values keep the source
     /// spelling, a changed character style is never reverted, a dropped
-    /// `<w:rStyle>` is never resurrected, and children the model reads as
+    /// `<w:rStyle>` is never resurrected, nor a colour taken off (the
+    /// automatic one is a value, #1070), and children the model reads as
     /// nothing survive.
     #[test]
     fn rpr_adoption_compares_what_the_model_reads() {
-        let src = br#"<w:rPr><w:rStyle w:val="A"/><w:b w:val="1"/><w:highlight w:val="Yellow"/><w:color w:val="auto"/></w:rPr>"#;
+        let src = br#"<w:rPr><w:rStyle w:val="A"/><w:b w:val="1"/><w:highlight w:val="Yellow"/><w:color w:val="auto"/><w:rFonts w:hint="cs"/></w:rPr>"#;
         let mut ch = children(&[
             r#"<w:rStyle w:val="B"/>"#,
             "<w:b/>",
@@ -2081,7 +2137,7 @@ mod tests {
                 r#"<w:rStyle w:val="B"/>"#,
                 r#"<w:b w:val="1"/>"#,
                 r#"<w:highlight w:val="Yellow"/>"#,
-                r#"<w:color w:val="auto"/>"#,
+                r#"<w:rFonts w:hint="cs"/>"#,
             ]
         );
         /* No regenerated rStyle: the source's is not brought back. */

@@ -218,6 +218,9 @@ pub struct DocSpec {
     pub header_text_boxes: Vec<Vec<Para>>,
     /// In the order of their starts.
     pub bookmarks: Vec<BookmarkSpec>,
+    /// The instructions of the locked fields. With any, every part says where
+    /// its field characters are (`Plcfld`).
+    pub locked_fields: Vec<String>,
     /// The document properties (2.7.1 `Dop`), raw; empty writes none.
     pub dop: Vec<u8>,
     pub lists: lists::ListsSpec,
@@ -254,6 +257,7 @@ impl DocSpec {
             text_boxes: Vec::new(),
             header_text_boxes: Vec::new(),
             bookmarks: Vec::new(),
+            locked_fields: Vec::new(),
             dop: Vec::new(),
             lists: lists::ListsSpec::default(),
             drawings: art::DrawingsSpec::default(),
@@ -1412,6 +1416,15 @@ pub fn streams(spec: &DocSpec) -> (Vec<u8>, Vec<u8>) {
     if !spec.reviewers.is_empty() {
         let names = spec.reviewers.iter().map(|n| (n.as_str(), Vec::new()));
         put(51, stories::sttb(&names.collect::<Vec<_>>(), 0));
+    }
+    if !spec.locked_fields.is_empty() {
+        let text: Vec<u16> = units.iter().map(|u| u.0).collect();
+        let mut from = 0;
+        for (list, ccp) in [16, 18, 17, 19, 48, 57, 59].into_iter().zip(laid.ccp) {
+            let part = &text[from..from + ccp as usize];
+            put(list, stories::field_places(part, &spec.locked_fields));
+            from += ccp as usize;
+        }
     }
     put(31, spec.dop.clone());
     if !spec.lists.lists.is_empty() {

@@ -82,9 +82,11 @@ export function createFocusTrap(options: FocusTrapOptions): void {
         window.addEventListener('keydown', onTab);
         onCleanup(() => {
             window.removeEventListener('keydown', onTab);
-            /* Another dialog took this one's place: the focus is in it. */
-            const next = document.activeElement?.closest('[aria-modal="true"]');
-            if (next && next !== root) return;
+            /* Another dialog took this one's place: the focus is in it. This
+               one may still stand there itself: a popup that is dropped whole
+               is taken off the page after its clean-up. */
+            const modal = document.activeElement?.closest('[aria-modal="true"]');
+            if (modal && modal !== root) return;
             const holder = prev === document.body ? null : prev;
             holder?.focus();
             if (holder === null || document.activeElement !== holder) focusEditorInput();

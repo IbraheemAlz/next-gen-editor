@@ -5,12 +5,11 @@
  * (`public/fonts.json`), not a hard-coded array — add a font to the
  * manifest and it shows up here with no code change.
  *
- * Selecting a font is just-in-time: `ensureFont(id)` fetches the `.ttf`
- * and pushes it to the engine if it is not already resident (the
- * registry dedups + caches, so a second pick of the same font is
- * instant and never re-fetches), then `cmd.setFontFamily` applies it.
- * While the bytes are in flight the control shows a pending state so
- * the async boundary is visible.
+ * Selecting a font applies it at once, to what is selected now, and the
+ * focus goes back to the document (`choiceList`, issue #1155): what one types
+ * next is in it too. A face that is not loaded comes after
+ * (`registry.bringFont`), and the page is painted with it then; until that a
+ * small sign turns beside the box and the default font draws the text.
  *
  * Both controls reflect the resolved value at the caret on selection
  * change so the indicator matches Word / Google Docs behaviour.
@@ -40,6 +39,7 @@ import {
     createEffect,
     For,
     onCleanup,
+    onMount,
     Show,
     type Component,
 } from 'solid-js';
@@ -53,6 +53,7 @@ import {
     useFontRegistry,
     withShortcut,
 } from '@nge/core';
+import { choiceList } from './choiceList';
 import { createDraftInput } from './createDraftInput';
 import { focusEditorInput } from './focus';
 import { slotFromTheme, substituteMarker, substituteMarkerTitle } from './fontSourceMarkers';
@@ -71,7 +72,6 @@ export const FontPickers: Component = () => {
     const cmd = createEditorCommands();
     const state = createEditorState();
     const registry = useFontRegistry();
-    const [pending, setPending] = createSignal(false);
     /* Issue #420 — the per-script-slot Font dialog. */
     const [dialogOpen, setDialogOpen] = createSignal(false);
 
@@ -128,7 +128,7 @@ export const FontPickers: Component = () => {
        (Arial → Times New Roman, both unshipped) and leave nothing
        selected. */
     let familyEl: HTMLSelectElement | undefined;
-    createEffect(() => {
+    const showFamily = () => {
         /* Issue #773 — mixed: no option selected (a blank box), so picking
            ANY family, the first run's included, is a change. */
         const id = familyMixed() ? '' : currentFamily();
@@ -137,23 +137,16 @@ export const FontPickers: Component = () => {
         if (!familyEl) return;
         if (id === '') familyEl.selectedIndex = -1;
         else if (familyEl.value !== id) familyEl.value = id;
-    });
+    };
+    createEffect(showFamily);
 
+    const pending = () => registry.stateOf(currentFamily()) === 'loading';
     const applyFamily = async (id: string) => {
         if (!ready() || !id) return;
-        setPending(true);
-        try {
-            /* JIT: load the bytes into the engine (no-op if already
-             * resident — the registry caches + dedups), then apply. */
-            await registry.ensureFont(id);
-            await cmd.setFontFamily(id);
-        } catch (e) {
-            /* Surface to the console; the dropdown reverts to the
-             * caret's resolved family on the next SELECTION_CHANGED. */
-            console.error('[FontPickers] load/apply failed', e);
-        } finally {
-            setPending(false);
-        }
+        void registry.bringFont(id);
+        await cmd.setFontFamily(id);
+        /* A refused one does not stay in the box. */
+        showFamily();
     };
     const applySize = async (pt: number) => {
         if (!ready() || !Number.isFinite(pt) || pt <= 0) return;
@@ -184,6 +177,17 @@ export const FontPickers: Component = () => {
         handingBack = false;
         focusEditorInput();
     };
+    /* A size picked from the list of the box is a choice like one of
+       `choiceList`: the one change that comes while no key or button is down.
+       A step of the arrows has one, and one goes on stepping. */
+    let held = false;
+    const release = () => {
+        held = false;
+    };
+    /* The arrows tell their last step after the button came up. */
+    const letGo = () => setTimeout(release);
+    onMount(() => window.addEventListener('pointerup', letGo, true));
+    onCleanup(() => window.removeEventListener('pointerup', letGo, true));
 
     /* Issues #423 / #329 — what the name alone does not say. */
     const Origin: Component<{ kind: 'theme' | 'substituted'; title: string; text: string }> = (
@@ -208,7 +212,7 @@ export const FontPickers: Component = () => {
                     class="nge-select nge-font__family"
                     aria-label="Font family"
                     aria-busy={pending()}
-                    disabled={!ready() || pending() || gate.locked()}
+                    disabled={!ready() || gate.locked()}
                     data-nge-mixed={familyMixed() ? '' : undefined}
                     title={
                         gate.refusal()?.title ??
@@ -221,7 +225,7 @@ export const FontPickers: Component = () => {
                                 : 'Font family')
                     }
                     data-nge-command="APPLY_FORMATTING"
-                    onChange={(e) => void applyFamily(e.currentTarget.value)}
+                    {...choiceList((id) => void applyFamily(id))}
                 >
                     {/* Issue #423 — a resolved family the registry does not
                         ship (a theme's Calibri) shows by name; it cannot be
@@ -278,10 +282,20 @@ export const FontPickers: Component = () => {
                 )}
                 onInput={() => sizeDraft.typed()}
                 onChange={(e) => {
-                    if (!handingBack) void sizeDraft.commit(e.currentTarget.value);
+                    if (handingBack) return;
+                    void sizeDraft.commit(e.currentTarget.value);
+                    if (!held && document.activeElement === e.currentTarget) {
+                        handBack(e.currentTarget);
+                    }
                 }}
-                onBlur={() => sizeDraft.left()}
+                onBlur={() => {
+                    held = false;
+                    sizeDraft.left();
+                }}
+                onPointerDown={() => (held = true)}
+                onKeyUp={release}
                 onKeyDown={(e) => {
+                    held = true;
                     /* Word: Enter applies the size and returns to the document,
                        also when the box already showed it (issue #609: the
                        selection may hold a paragraph mark of another size);

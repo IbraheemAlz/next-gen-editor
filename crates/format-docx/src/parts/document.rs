@@ -33,8 +33,9 @@ use crate::schema::measure::{
 };
 use crate::schema::ruby;
 use crate::schema::source_markup::{
-    MarkupCapture, forget_start, is_balanced_fragment, is_empty_inline_marker, is_inline_marker,
-    is_modeled_empty_run_child, is_modeled_textless_run_child, is_unread_run_child,
+    MarkupCapture, WholeElement, forget_start, is_balanced_fragment, is_empty_inline_marker,
+    is_inline_marker, is_modeled_empty_run_child, is_modeled_textless_run_child,
+    is_unread_run_child,
 };
 use crate::style_resolver::StyleResolver;
 use engine::{
@@ -144,6 +145,8 @@ struct FieldBuilder {
     /// when its run closed: the markers up to there are the field's code.
     counted_from: Option<usize>,
     code_end: Option<usize>,
+    /// Issue #1205 — [`is_locked`].
+    locked: bool,
 }
 
 impl FieldBuilder {
@@ -159,6 +162,23 @@ impl FieldBuilder {
             forget_start(&mut m.markers, from, at);
         }
     }
+}
+
+/// Issue #1205 — whether the `<w:fldChar>` (its `begin`) or `<w:fldSimple>`
+/// `e` locks its field.
+fn is_locked(e: &BytesStart<'_>) -> bool {
+    attr_val(e, b"w:fldLock").is_some_and(|v| on_off_value(&v))
+}
+
+/// Issue #43 — a `<w:fldSimple>` whose end is not read yet.
+struct SimpleField {
+    instruction: String,
+    /// Where its result begins in the paragraph's text.
+    start: u32,
+    /// Issue #246 — its start tag, when the paragraph may keep it.
+    tag: Option<Vec<u8>>,
+    locked: bool,
+    whole: WholeElement,
 }
 
 /// Issue #246 — the source form of the fields of the paragraph being
@@ -249,6 +269,7 @@ impl FieldSourceTracker {
             instruction: f.instruction.clone(),
             open: open.to_vec(),
             close: Vec::new(),
+            locked: b.locked,
         }));
         /* The markers captured inside the prologue (a form field's name
         bookmark, text-less runs) ride its bytes now. */
@@ -317,6 +338,7 @@ impl FieldSourceTracker {
                 instruction: f.instruction.clone(),
                 open: open.to_vec(),
                 close: Vec::new(),
+                locked: b.locked,
             }))
         };
         if one_paragraph {
@@ -416,6 +438,39 @@ const PAGE_NUMBER: &str = "1";
 fn needs_no_result(instruction: &str) -> bool {
     let code = engine::FieldInstruction::parse(instruction);
     matches!(code.keyword.as_str(), "PAGE" | "NUMPAGES")
+}
+
+/// Whether `instruction` is that of a table of contents.
+fn is_toc(instruction: &str) -> bool {
+    engine::FieldInstruction::parse(instruction).keyword == "TOC"
+}
+
+/// Issues #81 / #148 — a table of contents whose result is `start..end` of
+/// this paragraph. It ALWAYS has the shape of a field over several
+/// paragraphs, so every one is updated, however short its result is: the
+/// libraries that write one leave the entries to Word, many as a
+/// `<w:fldSimple>` or without a `separate`.
+fn push_toc(
+    fields: &mut Vec<engine::Field>,
+    start: u32,
+    end: u32,
+    instruction: String,
+    locked: bool,
+) {
+    fields.push(engine::Field {
+        start,
+        end,
+        instruction,
+        span: Some(engine::FieldSpan::Head),
+        source: engine::FieldSource::of_lock(locked),
+    });
+    fields.push(engine::Field {
+        start: 0,
+        end,
+        instruction: String::new(),
+        span: Some(engine::FieldSpan::Tail),
+        source: None,
+    });
 }
 
 /// Issue #81 — where the fldChar machine is in the block stream.
@@ -548,8 +603,9 @@ struct AltFrame {
 /// evaluate to nothing, e.g. `<w:fldSimple w:instr="BIBLIOGRAPHY"/>`
 /// that hasn't been refreshed) still get parsed: the `cached_start`
 /// stays `None`, and `end` discards the entry without emitting an
-/// overlay because there is no byte range to anchor. A page number is the
-/// exception ([`needs_no_result`]).
+/// overlay because there is no byte range to anchor. A page number
+/// ([`needs_no_result`]) and a table of contents ([`push_toc`]) are the
+/// exceptions.
 fn handle_fld_char(
     e: &BytesStart<'_>,
     stack: &mut Vec<FieldBuilder>,
@@ -560,7 +616,10 @@ fn handle_fld_char(
     let kind = attr_val(e, b"w:fldCharType").unwrap_or_default();
     let here = (cur.para_text.len() + cur.run_text.len()) as u32;
     match kind.trim() {
-        "begin" => stack.push(FieldBuilder::default()),
+        "begin" => stack.push(FieldBuilder {
+            locked: is_locked(e),
+            ..FieldBuilder::default()
+        }),
         "separate" => {
             if let Some(top) = stack.last_mut() {
                 top.cached_start = Some(here);
@@ -587,8 +646,11 @@ fn handle_fld_char(
                 return;
             }
             let instruction = top.instruction.trim().to_string();
+            /* A locked one shows what it has (#1205), also when that is
+            nothing. */
             if top.cached_start.is_none_or(|start| start == here)
                 && top.cached_block.is_none_or(|(b, _)| b == cur.block_idx)
+                && !top.locked
                 && needs_no_result(&instruction)
             {
                 cur.run_text.push_str(PAGE_NUMBER);
@@ -601,7 +663,8 @@ fn handle_fld_char(
                 });
                 return;
             }
-            if let Some(start) = top.cached_start {
+            let is_toc = !cur.in_table && is_toc(&instruction);
+            if let Some(start) = top.cached_start.or(is_toc.then_some(here)) {
                 let end = here;
                 /* Issue #81 — a result that crossed into a later top-level
                 paragraph: Head on the separate's paragraph (already
@@ -621,7 +684,7 @@ fn handle_fld_char(
                             end: len,
                             instruction,
                             span: Some(engine::FieldSpan::Head),
-                            source: None,
+                            source: engine::FieldSource::of_lock(top.locked),
                         });
                         out_fields.push(engine::Field {
                             start: 0,
@@ -633,28 +696,8 @@ fn handle_fld_char(
                     }
                     return;
                 }
-                /* Issue #81 — a TOC is ALWAYS the multi-paragraph shape,
-                even when its whole result fits one paragraph, so the
-                region / regeneration machinery sees every TOC. */
-                if !instruction.is_empty()
-                    && engine::FieldInstruction::parse(&instruction).keyword == "TOC"
-                    && !cur.in_table
-                {
-                    let len = end.max(start);
-                    out_fields.push(engine::Field {
-                        start,
-                        end: len,
-                        instruction,
-                        span: Some(engine::FieldSpan::Head),
-                        source: None,
-                    });
-                    out_fields.push(engine::Field {
-                        start: 0,
-                        end,
-                        instruction: String::new(),
-                        span: Some(engine::FieldSpan::Tail),
-                        source: None,
-                    });
+                if is_toc {
+                    push_toc(out_fields, start, end.max(start), instruction, top.locked);
                     return;
                 }
                 if end > start && !instruction.is_empty() {
@@ -663,7 +706,7 @@ fn handle_fld_char(
                         end,
                         instruction,
                         span: None,
-                        source: None,
+                        source: engine::FieldSource::of_lock(top.locked),
                     });
                 }
             }
@@ -1789,9 +1832,9 @@ pub(crate) fn parse_document_xml_with_events(
     let field_cap = FieldCap::default();
     /* Issue #43 — `<w:fldSimple w:instr="…">cached runs</w:fldSimple>`,
     the compact single-element field form Word emits for simple PAGE /
-    DATE fields. Stack of (instruction, cached-start); the close tag
-    seals the byte range exactly like fldChar's begin/separate/end. */
-    let mut fld_simple_stack: Vec<(String, u32, Option<Vec<u8>>)> = Vec::new();
+    DATE fields. The close tag seals the byte range exactly like
+    fldChar's begin/separate/end. */
+    let mut fld_simple_stack: Vec<SimpleField> = Vec::new();
     /* Issue #246 — complex-field source forms, and the byte offset of
     the open `<w:r>`. */
     let mut field_sources = FieldSourceTracker::default();
@@ -2769,14 +2812,17 @@ pub(crate) fn parse_document_xml_with_events(
                         }
                     }
                     b"w:fldSimple" => {
-                        let instr = attr_val(&e, b"w:instr").unwrap_or_default();
                         let start = (para_text.len() + run_text.len()) as u32;
-                        /* Issue #246 — the start tag, for the simple form. */
-                        let tag = xml
-                            .get(prev_pos..reader.buffer_position() as usize)
-                            .filter(|t| bound_by_root(t, &ns))
-                            .map(<[u8]>::to_vec);
-                        fld_simple_stack.push((instr, start, tag));
+                        fld_simple_stack.push(SimpleField {
+                            instruction: attr_val(&e, b"w:instr").unwrap_or_default(),
+                            start,
+                            tag: xml
+                                .get(prev_pos..reader.buffer_position() as usize)
+                                .filter(|t| bound_by_root(t, &ns))
+                                .map(<[u8]>::to_vec),
+                            locked: is_locked(&e),
+                            whole: markup.whole_from(prev_pos, start),
+                        });
                         markup.wrapper_open(start);
                     }
                     b"w:ins" | b"w:del" | b"w:moveFrom" | b"w:moveTo" => {
@@ -2997,6 +3043,21 @@ pub(crate) fn parse_document_xml_with_events(
                         if p_start_byte.is_some()
                             && !in_run
                             && !in_ppr
+                            && in_tbl == 0
+                            && attr_val(&e, b"w:instr").is_some_and(|i| is_toc(&i)) =>
+                    {
+                        let at = para_text.len() as u32;
+                        markup.wrapper_open(at);
+                        markup.wrapper_close(true);
+                        let instruction = attr_val(&e, b"w:instr").unwrap_or_default();
+                        let instruction = instruction.trim().to_string();
+                        push_toc(&mut para_fields, at, at, instruction, is_locked(&e));
+                    }
+                    b"w:fldSimple"
+                        if p_start_byte.is_some()
+                            && !in_run
+                            && !in_ppr
+                            && !is_locked(&e)
                             && attr_val(&e, b"w:instr").is_some_and(|i| needs_no_result(&i)) =>
                     {
                         let instruction = attr_val(&e, b"w:instr").unwrap_or_default();
@@ -3014,6 +3075,7 @@ pub(crate) fn parse_document_xml_with_events(
                                     instruction: instruction.clone(),
                                     open: [t, b">"].concat(),
                                     close: b"</w:fldSimple>".to_vec(),
+                                    locked: false,
                                 })
                             });
                         para_fields.push(engine::Field {
@@ -3894,18 +3956,35 @@ pub(crate) fn parse_document_xml_with_events(
                     b"w:fldSimple" => {
                         /* Issue #43 — seal the compact field. A result-
                         less or instruction-less fldSimple leaves no
-                        anchor to re-evaluate; skip it (matches the
+                        anchor to re-evaluate: no field (matches the
                         fldChar machine's guards). */
-                        if let Some((instr, start, tag)) = fld_simple_stack.pop() {
+                        if let Some(field) = fld_simple_stack.pop() {
+                            let SimpleField {
+                                instruction: instr,
+                                start,
+                                tag,
+                                locked,
+                                whole,
+                            } = field;
                             let instr = instr.trim().to_string();
                             if (para_text.len() + run_text.len()) as u32 == start
+                                && !locked
                                 && needs_no_result(&instr)
                             {
                                 para_text.push_str(PAGE_NUMBER);
                             }
                             let end = (para_text.len() + run_text.len()) as u32;
-                            markup.wrapper_close(end > start && !instr.is_empty());
-                            if end > start && !instr.is_empty() {
+                            let toc = in_tbl == 0 && is_toc(&instr);
+                            markup.wrapper_close(toc || end > start && !instr.is_empty());
+                            /* One that shows nothing keeps its element, as
+                            a field of the long form does (issue #244). */
+                            if end == start && !toc {
+                                let to = reader.buffer_position() as usize;
+                                markup.keep_whole(whole, xml, to, end, &ns);
+                            }
+                            if toc {
+                                push_toc(&mut para_fields, start, end, instr, locked);
+                            } else if end > start && !instr.is_empty() {
                                 /* Issue #246 — remember the simple form. */
                                 let close = xml
                                     .get(prev_pos..reader.buffer_position() as usize)
@@ -3915,8 +3994,11 @@ pub(crate) fn parse_document_xml_with_events(
                                         instruction: instr.clone(),
                                         open,
                                         close,
+                                        locked,
                                     })
                                 });
+                                let source =
+                                    source.or_else(|| engine::FieldSource::of_lock(locked));
                                 para_fields.push(engine::Field {
                                     start,
                                     end,
@@ -4257,7 +4339,8 @@ pub(crate) fn parse_document_xml_with_events(
         buf.clear();
     }
 
-    /* Issue #466 — fields that never ended. */
+    /* Issues #466 / #1177 — the fields whose `end` stands in another
+    paragraph of the table cell, beyond the edge of a table, or nowhere. */
     for field in &field_stack {
         field.stays_code(&mut out_blocks);
     }
@@ -4290,6 +4373,7 @@ pub(crate) fn parse_document_xml_with_events(
             engine::SectionProps::from(&acc.into_section(0, 0, default_page_geometry));
     }
     tree.comment_ranges = pair_comment_events(&comment_events).into();
+    tree.stand_comments_in_paragraphs();
     /* Issue #112 — only a complete envelope (root tag, `<w:body>` tag and
     a validated tail) is worth re-emitting; anything less means the
     writer synthesizes the stock header + footer as before. */

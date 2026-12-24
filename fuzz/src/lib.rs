@@ -689,13 +689,9 @@ fn touches_point_fields(cmd: &bridge::Command) -> bool {
     )
 }
 
-/// Faults of a saved package the tracker has: half a contents list (issue
-/// #1177), the picture of a deleted note (issue #1117).
-const STILL_OPEN: [&str; 3] = [
-    "a field without its end",
-    "a field end without its beginning",
-    "nothing refers to word/media/",
-];
+/// Faults of a saved package the tracker has: the picture of a deleted note
+/// (issue #1117).
+const STILL_OPEN: [&str; 1] = ["nothing refers to word/media/"];
 
 /// The commands that put another document in the place of the session's own.
 fn brings_a_document(cmd: &bridge::Command) -> bool {

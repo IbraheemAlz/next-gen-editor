@@ -15,7 +15,7 @@ use crate::opc::limits::{
 use crate::opc::part_names::{PartNames, rels_entry_name, target_candidates};
 use crate::opc::well_formed::repair_part;
 use crate::opc::{signature, word_file};
-use crate::parts::comments::{parse_comments_extended_xml, parse_comments_xml};
+use crate::parts::comments;
 use crate::parts::document::parse_document_xml_with_warnings;
 use crate::parts::endnotes::parse_endnotes_xml;
 use crate::parts::footer::parse_footer_xml;
@@ -43,6 +43,7 @@ pub const COMMENTS_EXTENDED_XML: &str = "word/commentsExtended.xml";
 /// Issue #282 — Word 2019+ comment side parts keyed by paraId / durable id.
 pub const COMMENTS_IDS_XML: &str = "word/commentsIds.xml";
 pub const COMMENTS_EXTENSIBLE_XML: &str = "word/commentsExtensible.xml";
+pub const PEOPLE_XML: &str = "word/people.xml";
 pub const SETTINGS_XML: &str = "word/settings.xml";
 /// Issue #355 — where Word puts the theme (`a:theme`); read-only (font +
 /// colour schemes), always passthrough.
@@ -805,51 +806,17 @@ fn read_docx_scoped(
         document.numbering_mut().undefined_nums.extend(undefined);
     }
     document.media = media.into();
-    // Phase 8a — parse comments.xml if present, attach to the document.
-    // The XML part still rides other_entries verbatim so the passthrough
-    // writer round-trips it byte-identical.
-    if let Some(bytes) = other_entries
-        .iter()
-        .find(|(n, _)| *n == part_names.comments)
-        .map(|(_, b)| b.as_slice())
-        && let Ok(defs) = parse_comments_xml(bytes)
-    {
-        document.comment_defs = defs.comments.into();
-    }
-
-    /* Sprint 9 — second pass: `word/commentsExtended.xml` carries the
-    `w15:done` resolved bit, keyed by `w15:paraId`. Map each entry's
-    paraId back to its owning `CommentDef` (via the `first_para_id`
-    we just captured) and flip `resolved`. Issue #27 — the same pass
-    resolves `w15:paraIdParent` (threaded replies) back to the parent
-    comment's `w:id` by inverting the first_para_id map. Failures are
-    silent — Word treats a malformed extended part as "no resolved
-    comments". */
-    if let Some(bytes) = other_entries
-        .iter()
-        .find(|(n, _)| *n == part_names.comments_extended)
-        .map(|(_, b)| b.as_slice())
-        && let Ok(entries) = parse_comments_extended_xml(bytes)
-    {
-        let lookup: std::collections::HashMap<String, (bool, Option<String>)> = entries
-            .into_iter()
-            .map(|e| (e.para_id, (e.done, e.parent_para_id)))
-            .collect();
-        let id_by_para: std::collections::HashMap<String, u32> = document
-            .comment_defs
-            .iter()
-            .filter_map(|(id, c)| c.first_para_id.clone().map(|p| (p, *id)))
-            .collect();
-        for c in document.comment_defs.values_mut() {
-            if let Some(pid) = c.first_para_id.as_deref()
-                && let Some((done, parent_pid)) = lookup.get(pid)
-            {
-                c.resolved = *done;
-                c.parent_id = parent_pid
-                    .as_deref()
-                    .and_then(|pp| id_by_para.get(pp).copied());
-            }
-        }
+    /* The comments, and what `commentsExtended.xml` says of them (issue
+    #1141: one reading for the reader and for a save). Both parts ride
+    `other_entries`; one that cannot be read says nothing. */
+    let part = |name: &String| {
+        let found = other_entries.iter().find(|(n, _)| n == name);
+        found.map(|(_, bytes)| bytes.as_slice())
+    };
+    if let Some(found) = part(&part_names.comments).and_then(|xml| comments::scan(xml).ok()) {
+        let rows = part(&part_names.comments_extended);
+        let rows = rows.and_then(|xml| comments::extended_rows(xml).ok());
+        document.comment_defs = comments::definitions(&found, &rows.unwrap_or_default()).into();
     }
 
     /* Phase 2 audit — `word/settings.xml` rides `other_entries`
@@ -903,6 +870,7 @@ fn read_docx_scoped(
         settings_part.as_ref(),
     )
     .map(std::sync::Arc::new);
+    crate::page_background::refer_to_theme(&mut document);
 
     /* Issue #859 — the charts the objects name, each part parsed once with
     the theme's colours and fonts decided. */
@@ -1058,7 +1026,7 @@ fn wordprocessing_siblings(entries: &[(String, Vec<u8>)], names: &PartNames) -> 
 
 /// Issues #439 / #434 — [`repair_part`] for every WordprocessingML sibling
 /// the reader walks ([`wordprocessing_siblings`], plus the comment side
-/// parts `parts::comments` parses and patches in place). A repaired part
+/// parts `parts::comments` reads and a save edits in place). A repaired part
 /// REPLACES its `entries` row — like a #394 normalised part, every
 /// consumer (the typed parsers, the verbatim passthrough, in-place
 /// patches, the tree's source package) then sees the one well-formed

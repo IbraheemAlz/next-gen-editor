@@ -96,8 +96,8 @@ pub enum ProtectionClass {
     /// recovery — a new document brings its own protection), or replays
     /// history the protection already admitted (undo / redo).
     Exempt,
-    /// Comment threads (insert / reply / resolve / delete): admitted by
-    /// `comments` and `trackedChanges`.
+    /// Comment threads (insert / edit / reply / resolve / delete): admitted
+    /// by `comments` and `trackedChanges`.
     Comment,
     /// Caret-relative text edits (typing, deletion, plain and rich paste,
     /// Enter, the IME commit): admitted by `trackedChanges` (recorded as
@@ -152,15 +152,17 @@ impl ProtectionClass {
     /// Issue #368 — whether an enforced `mode` admits this class while a
     /// header, footer, note or text box is being edited: `trackedChanges`
     /// admits what is recorded there as in the body (text edits, run
-    /// formatting, review mode itself). No other mode admits anything —
-    /// story content is never form content, and comments live in the body.
+    /// formatting, review mode itself). A comment is named by its id, so the
+    /// open story changes nothing for it (issue #1166); a new one has the
+    /// story gate to answer to. Nothing else is admitted: story content is
+    /// never form content.
     pub const fn admitted_in_story_by(self, mode: crate::ProtectionMode) -> bool {
         match self {
-            ProtectionClass::Exempt => true,
+            ProtectionClass::Exempt | ProtectionClass::Comment => self.admitted_by(mode),
             ProtectionClass::Text | ProtectionClass::Formatting | ProtectionClass::ReviewToggle => {
                 matches!(mode, crate::ProtectionMode::TrackedChanges)
             }
-            ProtectionClass::Comment | ProtectionClass::Other | ProtectionClass::Resolve => false,
+            ProtectionClass::Other | ProtectionClass::Resolve => false,
         }
     }
 
@@ -683,12 +685,14 @@ command_meta! {
     AcceptAllRevisions => M::EDIT.protection(P::Resolve) ; (),
     RejectAllRevisions => M::EDIT.protection(P::Resolve) ; (),
     InsertComment { .. } => M::FORMAT.body_only().protection(P::Comment) ; (text: T::Body, author: T::Line),
-    DeleteComment { .. } => M::FORMAT.body_only().protection(P::Comment) ; (),
+    // Issue #1166 - these name a comment by its id and touch no text, so an
+    // open header, note or text box does not stand in their way.
+    DeleteComment { .. } => M::FORMAT.protection(P::Comment) ; (),
     SetTabStops { .. } => M::FORMAT ; (),
     SetReviewIdentity { .. } => M::VIEW ; (author: T::Line, date: T::Line),
     ApplyStyle { .. } => M::FORMAT ; (style_id: T::Line),
-    ResolveComment { .. } => M::FORMAT.body_only().protection(P::Comment) ; (),
-    ReplyToComment { .. } => M::FORMAT.body_only().protection(P::Comment) ; (text: T::Body, author: T::Line),
+    ResolveComment { .. } => M::FORMAT.protection(P::Comment) ; (),
+    ReplyToComment { .. } => M::FORMAT.protection(P::Comment) ; (text: T::Body, author: T::Line),
     ModifyStyle { .. } => M::FORMAT ; (style_id: T::Line, properties: T::Nested),
     // Issue #472 - font setup, classified like LoadFont (replay needs it;
     // the shell also re-sends it after every boot / recovery).
@@ -795,6 +799,11 @@ command_meta! {
     GetTextFields { .. } => M::QUERY ; (),
     // Issue #133 - the page of the note is the layout's: as for `GoToMatch`.
     GoToNote => M::SELECT.journal_resolved() ; (),
+    // Issue #938 - the palettes, and run formatting like ApplyFormatting.
+    GetThemeColors => M::QUERY ; (),
+    SetTextThemeColor { .. } => M::FORMAT.protection(P::Formatting) ; (),
+    // Issue #1180 - the text of one comment, named by its id.
+    EditComment { .. } => M::FORMAT.protection(P::Comment) ; (text: T::Body),
     // Issue #445 - about the file, not the document: no undo step, and no
     // protection of the text keeps it from being set. The journal keeps it
     // without the password (`ts/src/engine/journal-safe.ts`).
@@ -1089,7 +1098,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 175;
+    const EXPECTED_VARIANT_COUNT: usize = 178;
 
     #[test]
     fn command_meta_is_exhaustive() {
@@ -1431,7 +1440,8 @@ mod tests {
                 "InsertComment",
                 "DeleteComment",
                 "ResolveComment",
-                "ReplyToComment"
+                "ReplyToComment",
+                "EditComment"
             ]
         );
         assert_eq!(CommandKind::InsertText.meta().protection, C::Text);

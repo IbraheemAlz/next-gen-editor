@@ -27,6 +27,7 @@
 
 use engine::numbering::NumberingDefinitions;
 use engine::tab_stops;
+use engine::text_ground::{AUTOMATIC, NO_COLOR};
 use engine::{
     Alignment, BorderStroke, CellBorders, GrabBag, LineHeight, MAX_POINT_FIELD_TWIPS,
     MAX_TAB_STOPS, NumPr, ParaProperties, SpanStyle, TabKind, TabLeader, TabStop, TextDirection,
@@ -325,17 +326,24 @@ impl CharProps {
                     _ => UnderlineStyle::Single,
                 });
             }
-            C_ICO => s.color = ico_rgb(p.operand.first().copied().unwrap_or(0)),
+            /* An Ico, 0 = automatic: over what a style gives (issue #1070). */
+            C_ICO => {
+                s.color = match p.operand.first().copied().unwrap_or(0) {
+                    0 => Some(AUTOMATIC),
+                    ico => ico_rgb(ico),
+                }
+            }
             /* COLORREF (2.9.43): red, green, blue, fAuto (0xFF = automatic). */
             C_CV => {
                 if let [r, g, b, auto, ..] = p.operand {
-                    s.color = (*auto != 0xFF).then_some([*r, *g, *b, 255]);
+                    let named = [*r, *g, *b, 255];
+                    s.color = Some(if *auto == 0xFF { AUTOMATIC } else { named });
                 }
             }
             /* sprmCHighlight: an Ico, 0 = no highlight. */
             C_HIGHLIGHT => {
                 s.highlight = match p.operand.first().copied().unwrap_or(0) {
-                    0 => Some(engine::text_ground::NO_COLOR),
+                    0 => Some(NO_COLOR),
                     ico => ico_rgb(ico),
                 }
             }
@@ -382,7 +390,7 @@ impl CharProps {
             (as `<w:shd>`, issue #1026). */
             C_SHD => {
                 let said = after_size(p).and_then(shd).flatten();
-                self.shading = said.map(|fill| fill.unwrap_or(engine::text_ground::NO_COLOR));
+                self.shading = said.map(|fill| fill.unwrap_or(NO_COLOR));
             }
             C_ISTD => {
                 self.reset();

@@ -117,7 +117,7 @@ pub(super) fn run_widow_control_roundtrip() -> Result<()> {
     Ok(())
 }
 
-/// Step 330 (#217 / #431 / #1073) — tab stops, borders and shading beside
+/// Step 338 (#217 / #431 / #1073) — tab stops, borders and shading beside
 /// those of the style: the paragraph gains the one thing that changed, or the
 /// mark that takes the style's away.
 pub(super) fn run_own_parts_roundtrip() -> Result<()> {
@@ -132,13 +132,13 @@ pub(super) fn run_own_parts_roundtrip() -> Result<()> {
         &format!("<w:p><w:pPr>{own}</w:pPr><w:r><w:t>Left</w:t></w:r></w:p>"),
         styles,
     );
-    let archive = read_docx(&fixture).context("step 330: read")?;
+    let archive = read_docx(&fixture).context("step 338: read")?;
     let doc = &archive.document;
     let Some(p) = doc.nth_paragraph(0) else {
-        bail!("step 330: no paragraph");
+        bail!("step 338: no paragraph");
     };
     if p.props.tab_stops.len() != 2 || !p.direct_overrides.tab_stops.is_empty() {
-        bail!("step 330: the style's stops: {:?}", p.props.tab_stops);
+        bail!("step 338: the style's stops: {:?}", p.props.tab_stops);
     }
     let stop = |position_pt, kind| TabStopPatch {
         position_pt,
@@ -172,8 +172,8 @@ pub(super) fn run_own_parts_roundtrip() -> Result<()> {
     let source = doc_xml(&fixture)?;
     for (what, edited, gained) in cases {
         let want = source.replace(own, &format!("{own}{gained}"));
-        check(&format!("step 330 ({what})"), &archive, &edited, &want)?;
+        check(&format!("step 338 ({what})"), &archive, &edited, &want)?;
     }
-    println!("[roundtrip] step 330 OK — a paragraph says only what its style does not");
+    println!("[roundtrip] step 338 OK — a paragraph says only what its style does not");
     Ok(())
 }
