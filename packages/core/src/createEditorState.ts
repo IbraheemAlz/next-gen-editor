@@ -52,6 +52,7 @@ import type {
     FontSlot,
     FontSubstitution,
     LayoutDegraded,
+    ListKind,
     PreviousSessionInfo,
     LogicalRange,
     ReadWarning,
@@ -150,6 +151,8 @@ export interface EditorState {
      *  paragraph, `undefined` when it is in no list (or before the first
      *  SELECTION_CHANGED): what the list numbering menu enables on. */
     listIlvl: Accessor<number | undefined>;
+    /** Issue #863 — the kind of list every selected paragraph is in. */
+    listKind: Accessor<ListKind | undefined>;
     /** Undo availability. */
     canUndo: Accessor<boolean>;
     /** Redo availability. */
@@ -921,6 +924,7 @@ export function createEditorState(): EditorState {
     const [paragraphStyleId, setParagraphStyleId] = createSignal<string | undefined>(undefined);
     const [characterStyleId, setCharacterStyleId] = createSignal<string | undefined>(undefined);
     const [listIlvl, setListIlvl] = createSignal<number | undefined>(undefined);
+    const [listKind, setListKind] = createSignal<ListKind | undefined>(undefined);
     const [canUndo, setCanUndo] = createSignal(false);
     const [canRedo, setCanRedo] = createSignal(false);
     const [stats, setStats] = createSignal<EngineStats | undefined>(undefined);
@@ -939,7 +943,13 @@ export function createEditorState(): EditorState {
     const [tabStops, setTabStops] = createSignal<BridgeTabStop[]>([]);
     const ZERO_INDENT: BridgeIndent = { start_pt: 0, end_pt: 0, first_line_pt: 0 };
     const [paragraphIndent, setParagraphIndent] = createSignal<BridgeIndent>(ZERO_INDENT);
-    const NO_SPACING: BridgeParagraphSpacing = { before_pt: undefined, after_pt: undefined };
+    const NO_SPACING: BridgeParagraphSpacing = {
+        before_pt: undefined,
+        after_pt: undefined,
+        line: undefined,
+        start_pt: undefined,
+        end_pt: undefined,
+    };
     const [paragraphSpacing, setParagraphSpacing] =
         createSignal<BridgeParagraphSpacing>(NO_SPACING);
     const [isTrackingChanges, setIsTrackingChanges] = createSignal(false);
@@ -980,6 +990,7 @@ export function createEditorState(): EditorState {
                 setParagraphStyleId(evt.paragraph_style_id);
                 setCharacterStyleId(evt.character_style_id);
                 setListIlvl(evt.list_ilvl);
+                setListKind(evt.list_kind);
                 setCanUndo(evt.can_undo);
                 setCanRedo(evt.can_redo);
                 setSectionGeometry(evt.section_geometry);
@@ -1067,6 +1078,7 @@ export function createEditorState(): EditorState {
         paragraphStyleId,
         characterStyleId,
         listIlvl,
+        listKind,
         canUndo,
         canRedo,
         stats,

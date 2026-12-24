@@ -346,9 +346,9 @@ fn mutating_cases() -> Vec<Case> {
             vec![],
             Command::SetParagraphIndent {
                 range: range(0, 0, 0),
-                start_pt: 18.0,
-                end_pt: 0.0,
-                first_line_pt: 0.0,
+                start_pt: Some(18.0),
+                end_pt: Some(0.0),
+                first_line_pt: Some(0.0),
             },
         ),
         case(
@@ -1204,9 +1204,9 @@ fn formatting_families(r: BridgeLogicalRange) -> Vec<(&'static str, Command)> {
             "paragraph: indent",
             Command::SetParagraphIndent {
                 range: r.clone(),
-                start_pt: 18.0,
-                end_pt: 0.0,
-                first_line_pt: -9.0,
+                start_pt: Some(18.0),
+                end_pt: Some(0.0),
+                first_line_pt: Some(-9.0),
             },
         ),
         (

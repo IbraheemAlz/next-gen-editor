@@ -80,6 +80,7 @@ mod missing_glyphs;
 mod open_error;
 /// Issue #860 — the drawings of a text watermark and a horizontal line.
 mod page_marks;
+mod page_numbers;
 /// Issue #379 — the content-keyed table layout cache that survives
 /// between paints.
 mod paragraph_cache;
@@ -12118,6 +12119,7 @@ impl Engine {
             Command::SetPageColor { color } => self.do_set_page_color(color),
             Command::SetWatermark { watermark } => self.do_set_watermark(watermark),
             Command::InsertHorizontalLine => self.do_insert_horizontal_line(),
+            Command::SetPageNumbers { numbers } => self.do_set_page_numbers(numbers),
             Command::InsertField { at, kind } => self.do_insert_field(at, kind),
             Command::InsertToc { at, switches } => self.do_insert_toc(at, switches),
             Command::InsertFootnote { at } => self.do_insert_note(at, engine::NoteKind::Footnote),
@@ -12186,11 +12188,16 @@ impl Engine {
                 direction,
                 margins,
                 mirror_margins,
+                paper,
             } => self.do_set_page_setup(
                 "SetPageSetup",
                 at,
                 engine::PageSetupChange {
                     landscape: orientation.map(|o| o == BridgePageOrientation::Landscape),
+                    paper: paper.map(|p| engine::Paper {
+                        width: p.width_pt,
+                        height: p.height_pt,
+                    }),
                     rtl: direction.map(|d| d == Direction::Rtl),
                     margins: margins.map(|m| engine::PageMargins {
                         top: m.top_pt,
@@ -12250,7 +12257,14 @@ impl Engine {
                 start_pt,
                 end_pt,
                 first_line_pt,
-            } => self.do_set_paragraph_indent(range, start_pt, end_pt, first_line_pt),
+            } => self.do_set_paragraph_indent(
+                range,
+                engine::IndentPatch {
+                    start_pt,
+                    end_pt,
+                    first_line_pt,
+                },
+            ),
             Command::SetTabStops { range, stops } => self.do_set_tab_stops(range, stops),
             Command::ApplyStyle { range, style_id } => self.do_apply_style(range, style_id),
             Command::ModifyStyle {
@@ -18341,6 +18355,7 @@ impl Engine {
             is_tracking_changes: self.tracking_changes,
             undo_depth: self.undo.depth(),
             list_ilvl: self.list_ilvl_for_caret(&sel.caret.path),
+            list_kind: self.list_kind_over(&start, &end),
             paragraph_borders: self.paragraph_borders_for_caret(&sel.caret.path),
             editing_story: self.bridge_story_ref(),
             field_code_view: self.field_code_view,
@@ -18940,9 +18955,27 @@ impl Engine {
         document_base_direction(self.undo.current(), self.layout_base_direction())
     }
 
+    /// Issue #863 — `SelectionChanged.list_kind`: what a list key would take
+    /// away.
+    fn list_kind_over(
+        &self,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+    ) -> Option<bridge::ListKind> {
+        use engine::numbering::ListSynthesisKind as Kind;
+        self.with_selection_doc(|d| {
+            d.shown_list_kind(&self.format_targets_in(d, start, end))
+                .map(|kind| match kind {
+                    Kind::Bullet => bridge::ListKind::Bullet,
+                    Kind::Number => bridge::ListKind::Number,
+                })
+        })
+    }
+
     /// Issue #815 — the space before / after the paragraphs the range
     /// reaches (the ones a paragraph command over it changes: a cell
-    /// rectangle's, any depth) — each `None` where they differ.
+    /// rectangle's, any depth), their line spacing and indents — each
+    /// `None` where they differ.
     fn paragraph_spacing_over(
         &self,
         start: &BridgeLogicalPos,
@@ -18957,22 +18990,21 @@ impl Engine {
                 .map(|t| t.path)
                 .collect()
         };
-        let mut gaps = paths.iter().filter_map(|p| doc.paragraph_gaps_at(p));
-        let Some(first) = gaps.next() else {
-            return bridge::BridgeParagraphSpacing::default();
-        };
-        let (mut before, mut after) = (Some(first.before_twips), Some(first.after_twips));
-        for g in gaps {
-            before = before.filter(|v| *v == g.before_twips);
-            after = after.filter(|v| *v == g.after_twips);
-            if before.is_none() && after.is_none() {
-                break;
-            }
+        /* The value every paragraph has. */
+        fn same<T: PartialEq>(mut of: impl Iterator<Item = Option<T>>) -> Option<T> {
+            let first = of.next()??;
+            of.all(|v| v.as_ref() == Some(&first)).then_some(first)
         }
+        let gaps = |p: &EngineBlockPath| doc.paragraph_gaps_at(p);
+        let indent = |p: &EngineBlockPath| Some(doc.paragraph_at_path(p)?.shown_indent());
         let pt = |twips: i32| twips as f32 / 20.0;
         bridge::BridgeParagraphSpacing {
-            before_pt: before.map(pt),
-            after_pt: after.map(pt),
+            before_pt: same(paths.iter().map(|p| Some(gaps(p)?.before_twips))).map(pt),
+            after_pt: same(paths.iter().map(|p| Some(gaps(p)?.after_twips))).map(pt),
+            line: same(paths.iter().map(|p| doc.paragraph_line_multiple_at(p)))
+                .map(|twips| twips as f32 / 240.0),
+            start_pt: same(paths.iter().map(|p| Some(indent(p)?.start_twips))).map(pt),
+            end_pt: same(paths.iter().map(|p| Some(indent(p)?.end_twips))).map(pt),
         }
     }
 
@@ -23130,22 +23162,14 @@ impl Engine {
     fn do_set_paragraph_indent(
         &mut self,
         range: BridgeLogicalRange,
-        start_pt: f32,
-        end_pt: f32,
-        first_line_pt: f32,
+        sides: engine::IndentPatch,
     ) -> Event {
         if self.story_active() {
             let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
             return self.story_mutate_changed(
                 move |d| {
-                    d.try_set_paragraph_indent(
-                        to_engine_pos(start),
-                        to_engine_pos(end),
-                        start_pt,
-                        end_pt,
-                        first_line_pt,
-                    )
+                    d.try_set_paragraph_indent(to_engine_pos(start), to_engine_pos(end), sides)
                 },
                 caret,
                 true,
@@ -23153,7 +23177,7 @@ impl Engine {
         }
         let (start, end) = ordered(range.start, range.end);
         let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
-            d.try_set_paragraph_indent(s, e, start_pt, end_pt, first_line_pt)
+            d.try_set_paragraph_indent(s, e, sides)
         });
         /* Issue #783 — a command that sets what every paragraph already
         has answers the selection: no undo step, no repaint. */
@@ -37050,6 +37074,11 @@ mod page_marks_tests;
 #[cfg(all(test, feature = "fuzz-native"))]
 mod page_marks_command_tests;
 
+/// Issue #863 — page numbers, one-sided indents and what the ribbon shows of
+/// the selection (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod ribbon_command_tests;
+
 /// Issues #860 / #1007 — the same commands over a real package or a layout.
 #[cfg(test)]
 mod page_marks_edit_tests;
@@ -37130,6 +37159,9 @@ mod paragraph_border_tests;
 /// read-back.
 #[cfg(test)]
 mod page_setup_layout_tests;
+/// Issue #863 — Layout > Size (`SetPageSetup.paper`), page and file.
+#[cfg(test)]
+mod paper_size_tests;
 /// Issue #360 — PDF outline / links / XMP / tagging, end to end.
 #[cfg(test)]
 mod pdf_semantics_tests;

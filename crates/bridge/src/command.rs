@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use tsify_next::Tsify;
 
 use crate::common::{
-    Alignment, BlockPath, BridgeColumn, BridgePageMargins, BridgeWatermark, Color, Direction,
-    DocFormat, FontPriority, ImageWrapMode, LogicalPos, LogicalRange, Point, Rect,
+    Alignment, BlockPath, BridgeColumn, BridgePageMargins, BridgePaper, BridgeWatermark, Color,
+    Direction, DocFormat, FontPriority, ImageWrapMode, LogicalPos, LogicalRange, Point, Rect,
     RendererDowngrade, TextBoxHop, UnderlineStyle, VerticalScript,
 };
 use crate::table::{
@@ -1001,9 +1001,9 @@ pub enum Command {
     /// Issues #874 / #610 — Word's Page Setup > OK: everything the user
     /// changed there as ONE change of the document, one undo step. A part
     /// left out (or already so) stays as it is; when every part is, there
-    /// is no step. `orientation`, `direction` and `margins` are those of
-    /// the section containing `at`, each as in the command that sets it
-    /// alone. Refused as a whole (`OutOfRange`) when the margins leave no
+    /// is no step. `orientation`, `paper`, `direction` and `margins` are
+    /// those of the section containing `at`, each as in the command that
+    /// sets it alone. Refused as a whole (`OutOfRange`) when the margins leave no
     /// text area on the page as it will lie.
     SetPageSetup {
         at: LogicalPos,
@@ -1022,6 +1022,12 @@ pub enum Command {
         #[serde(default)]
         #[tsify(optional)]
         mirror_margins: Option<bool>,
+        /// Issue #863 — Word's Layout > Size: the paper of the section
+        /// (`<w:pgSz>`). It lies the way `orientation` says, else the way
+        /// the page lies already; the margins stay as they are.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        paper: Option<BridgePaper>,
     },
     /// Sprint 5 (UI Edition) — toggle list membership on every
     /// paragraph the range spans. `Off` clears `list_item`;
@@ -1076,12 +1082,13 @@ pub enum Command {
     /// paragraph the range spans. All values in points. Negative
     /// `first_line_pt` populates `<w:hanging>`; non-negative
     /// populates `<w:firstLine>` (Word's mutually-exclusive
-    /// semantics — engine handles the swap).
+    /// semantics — engine handles the swap). Issue #863 — an absent side
+    /// stays what each paragraph has.
     SetParagraphIndent {
         range: LogicalRange,
-        start_pt: f32,
-        end_pt: f32,
-        first_line_pt: f32,
+        start_pt: Option<f32>,
+        end_pt: Option<f32>,
+        first_line_pt: Option<f32>,
     },
     /// Sprint 6 (UI Edition) — set line spacing as a multiplier of
     /// single-line height (1.0 = single, 1.5 = one-and-a-half,
@@ -1671,6 +1678,42 @@ pub enum Command {
     /// Issue #860 — Word's horizontal line (full width, 1.5 pt, grey) at
     /// the caret, in place of the selection. The caret stands after it.
     InsertHorizontalLine,
+    /// Issue #863 — page numbers in the header or footer of the caret's
+    /// section, in place of the ones that band has; absent takes them out of
+    /// both. Sections linked to it change with it, the page a title page has
+    /// for itself gets none. One undo step, none when nothing changes.
+    /// Refused in review mode (`ErrorKind::CannotTrackChange`).
+    SetPageNumbers {
+        numbers: Option<BridgePageNumbers>,
+    },
+}
+
+/// Issue #863 — where page numbers stand and what they say.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct BridgePageNumbers {
+    pub edge: PageEdge,
+    pub side: PageSide,
+    /// "Page 1 of 5" instead of "1".
+    pub total: bool,
+}
+
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum PageEdge {
+    /// The header.
+    Top,
+    /// The footer.
+    Bottom,
+}
+
+/// A side of the PAGE, whatever way its text reads.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum PageSide {
+    Left,
+    Center,
+    Right,
 }
 
 /// Issue #866 — what a cross-reference repeats of its target.

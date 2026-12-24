@@ -119,9 +119,9 @@ fn commands(block: u32) -> Vec<(&'static str, Command)> {
             "indent",
             Command::SetParagraphIndent {
                 range: range(block),
-                start_pt: 36.0,
-                end_pt: 0.0,
-                first_line_pt: 0.0,
+                start_pt: Some(36.0),
+                end_pt: Some(0.0),
+                first_line_pt: Some(0.0),
             },
         ),
         (
@@ -305,18 +305,18 @@ fn a_second_change_keeps_the_original_and_going_back_drops_it() {
         &mut e,
         Command::SetParagraphIndent {
             range: range(0),
-            start_pt: 18.0,
-            end_pt: 0.0,
-            first_line_pt: 0.0,
+            start_pt: Some(18.0),
+            end_pt: Some(0.0),
+            first_line_pt: Some(0.0),
         },
     );
     apply(
         &mut e,
         Command::SetParagraphIndent {
             range: range(0),
-            start_pt: 0.0,
-            end_pt: 0.0,
-            first_line_pt: 0.0,
+            start_pt: Some(0.0),
+            end_pt: Some(0.0),
+            first_line_pt: Some(0.0),
         },
     );
     assert_eq!(props_rows(&e), 1);

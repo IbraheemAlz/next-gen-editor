@@ -414,9 +414,9 @@ fn set_line_numbering_refuses_what_the_dialog_cannot_hold() {
 fn indent(start: f32, end: f32, first_line: f32) -> Command {
     Command::SetParagraphIndent {
         range: whole(),
-        start_pt: start,
-        end_pt: end,
-        first_line_pt: first_line,
+        start_pt: Some(start),
+        end_pt: Some(end),
+        first_line_pt: Some(first_line),
     }
 }
 

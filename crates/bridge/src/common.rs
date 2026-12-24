@@ -393,6 +393,16 @@ pub struct BridgePageMargins {
     pub left_pt: f32,
 }
 
+/// Issue #863 — a sheet of paper, in points (`Command::SetPageSetup`): its
+/// two sides, whichever is named first. How it lies is the page's
+/// orientation.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Default)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct BridgePaper {
+    pub width_pt: f32,
+    pub height_pt: f32,
+}
+
 /// Paragraph text alignment (Backlog #9). `Start` / `End` are
 /// writing-direction-relative — they resolve against the paragraph's base
 /// direction at layout time; `Center` and `Justify` are absolute. Serializes

@@ -5,7 +5,7 @@ use tsify_next::Tsify;
 
 use crate::command::{
     BridgeCellBorders, BridgeDropCap, BridgeTabStop, FontSlot, HeaderFooterArea, LineNumberRestart,
-    PageBorderPages, PageOrientation,
+    ListKind, PageBorderPages, PageOrientation,
 };
 use crate::common::{
     Alignment, BlockPath, BridgeColumn, BridgePageMarks, Color, Direction, DocFormat, FontPriority,
@@ -493,6 +493,11 @@ pub enum Event {
         /// read-back for the UI only: the Tab key is decided by the engine
         /// itself (`Command::TabKey`, issue #664), never from this mirror.
         list_ilvl: Option<u8>,
+        /// Issue #863 — the kind of list every selected paragraph is in:
+        /// what the list buttons show as pressed. Absent: none, or they
+        /// differ.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        list_kind: Option<ListKind>,
         /// Issue #41 — the caret paragraph's `<w:pPr><w:pBdr>` per-edge
         /// borders, or `None` when the paragraph has no border set. Lets
         /// the paragraph border picker prefill each edge's style / width /
@@ -1733,6 +1738,15 @@ pub struct BridgeIndent {
 pub struct BridgeParagraphSpacing {
     pub before_pt: Option<f32>,
     pub after_pt: Option<f32>,
+    /// Issue #863 — the line spacing, as a multiple of single: also `None`
+    /// for an exact or a least height.
+    #[serde(default)]
+    pub line: Option<f32>,
+    /// Issue #863 — the leading and the trailing indent.
+    #[serde(default)]
+    pub start_pt: Option<f32>,
+    #[serde(default)]
+    pub end_pt: Option<f32>,
 }
 
 /// Issue #70 — which band SLOT a story edits, mirroring the page role

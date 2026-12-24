@@ -6,8 +6,10 @@
 //! gap off). An automatic gap (issue #818) that would still win over the
 //! number is switched off beside it, as Word does.
 
+use std::borrow::Cow;
+
 use crate::{
-    BlockPath, DocumentTree, LogicalPos, ParaProperties, Paragraph, PathStep, Spacing,
+    BlockPath, DocumentTree, LineHeight, LogicalPos, ParaProperties, Paragraph, PathStep, Spacing,
     mutate_format_in_top, order_positions,
 };
 
@@ -72,9 +74,30 @@ impl DocumentTree {
         Some(self.gaps_of(path, self.paragraph_at_path(path)?))
     }
 
+    /// Issue #863 — the line spacing of the paragraph at `path` as it lays
+    /// out, in 240ths of a single line; `None` for an exact or a least
+    /// height.
+    pub fn paragraph_line_multiple_at(&self, path: &BlockPath) -> Option<i32> {
+        let para = self.paragraph_at_path(path)?;
+        match self.props_as_laid_out(path, para).line_height {
+            None => Some(240),
+            Some(LineHeight::Auto { twips }) => Some(twips),
+            Some(LineHeight::Exact { .. } | LineHeight::AtLeast { .. }) => None,
+        }
+    }
+
     /// [`Self::paragraph_gaps_at`] for `para`, the paragraph at `path`.
     fn gaps_of(&self, path: &BlockPath, para: &Paragraph) -> Spacing {
-        let no_html_auto = self.settings.no_html_auto_spacing;
+        self.props_as_laid_out(path, para)
+            .gaps_twips(self.settings.no_html_auto_spacing)
+    }
+
+    /// The properties of `para` with its table cell's style layer.
+    fn props_as_laid_out<'a>(
+        &self,
+        path: &BlockPath,
+        para: &'a Paragraph,
+    ) -> Cow<'a, ParaProperties> {
         let in_cell = path
             .steps
             .iter()
@@ -87,9 +110,9 @@ impl DocumentTree {
                 .in_table_cell(Some(&layer))
                 .cell_props(para, &self.style_defaults)
         {
-            return props.gaps_twips(no_html_auto);
+            return Cow::Owned(props);
         }
-        para.props.gaps_twips(no_html_auto)
+        Cow::Borrowed(&para.props)
     }
 }
 

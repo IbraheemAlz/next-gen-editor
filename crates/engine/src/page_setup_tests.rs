@@ -401,6 +401,7 @@ fn a_page_setup_makes_every_part_it_names() {
             &at(0),
             &PageSetupChange {
                 landscape: Some(true),
+                paper: None,
                 rtl: Some(true),
                 margins: Some(MARGINS),
                 mirror_margins: Some(true),
@@ -438,6 +439,7 @@ fn a_page_setup_of_what_is_there_is_no_change() {
     let doc = letter_doc();
     let same = PageSetupChange {
         landscape: Some(false),
+        paper: None,
         rtl: Some(false),
         margins: Some(PageMargins {
             top: 72.0,
@@ -529,6 +531,7 @@ fn a_page_setup_is_measured_on_the_page_it_makes() {
     };
     let change = |landscape: Option<bool>, mirror: Option<bool>| PageSetupChange {
         landscape,
+        paper: None,
         margins: Some(wide),
         mirror_margins: mirror,
         rtl: None,

@@ -717,6 +717,8 @@ command_meta! {
     SetPageColor { .. } => M::FORMAT ; (),
     SetWatermark { .. } => M::FORMAT ; (watermark: T::Nested),
     InsertHorizontalLine => M::EDIT ; (),
+    // Issue #863 - like the watermark: the caret stays where it is.
+    SetPageNumbers { .. } => M::FORMAT ; (),
 }
 
 impl CommandKind {
@@ -995,7 +997,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 158;
+    const EXPECTED_VARIANT_COUNT: usize = 159;
 
     #[test]
     fn command_meta_is_exhaustive() {

@@ -856,9 +856,9 @@ fn paragraph_formatting_reaches_cell_paragraphs_singly_and_over_a_rectangle() {
         &mut e,
         Command::SetParagraphIndent {
             range: range(at.clone(), at.clone()),
-            start_pt: 36.0,
-            end_pt: 0.0,
-            first_line_pt: 0.0,
+            start_pt: Some(36.0),
+            end_pt: Some(0.0),
+            first_line_pt: Some(0.0),
         },
     );
     ok(

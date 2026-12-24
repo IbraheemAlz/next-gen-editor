@@ -121,7 +121,7 @@ pub use point_bounds::{
     MIN_LINE_SPACING_MULTIPLE, MIN_PAGE_SIDE_PT, MIN_TEXT_AREA_PT, TextAreaAxis,
     column_gutter_in_bound, column_width_in_bound, first_point_field_beyond_bound,
     fit_margins_to_text_area, indent_in_bound, line_spacing_multiple_in_bound, margin_in_bound,
-    margins_leave_text_area, paragraph_spacing_in_bound, tab_position_in_bound,
+    margins_leave_text_area, page_side_in_bound, paragraph_spacing_in_bound, tab_position_in_bound,
 };
 /// Issue #503 (residue) - Word's 2..=48 eighth-point border stroke width.
 mod border_bounds;
@@ -231,7 +231,13 @@ mod page_decor_command_tests;
 mod page_setup;
 #[cfg(test)]
 mod page_setup_tests;
-pub use page_setup::{NoTextArea, PageMargins, PageSetupChange};
+pub use page_setup::{NoTextArea, PageMargins, PageSetupChange, Paper};
+#[cfg(test)]
+mod indent_sides_tests;
+mod page_numbers;
+pub use page_numbers::{PageNumbers, PageSide};
+#[cfg(test)]
+mod paper_size_tests;
 #[cfg(test)]
 mod para_border_cascade_tests;
 mod para_change;
@@ -4303,6 +4309,15 @@ impl IndentZero {
     fn is_default(&self) -> bool {
         *self == Self::default()
     }
+}
+
+/// The sides an indent command sets, in points; `None` leaves that side of
+/// every paragraph as it is. `first_line_pt < 0` is a hanging indent.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct IndentPatch {
+    pub start_pt: Option<f32>,
+    pub end_pt: Option<f32>,
+    pub first_line_pt: Option<f32>,
 }
 
 impl Indent {
@@ -10577,30 +10592,39 @@ impl DocumentTree {
         end_pt: f32,
         first_line_pt: f32,
     ) -> Self {
-        self.try_set_paragraph_indent(start, end, start_pt, end_pt, first_line_pt)
+        let sides = IndentPatch {
+            start_pt: Some(start_pt),
+            end_pt: Some(end_pt),
+            first_line_pt: Some(first_line_pt),
+        };
+        self.try_set_paragraph_indent(start, end, sides)
             .unwrap_or_else(|| self.clone())
     }
 
-    /// Issue #783 — [`Self::set_paragraph_indent`], `None` when every
-    /// paragraph of the range already has exactly this direct indent.
+    /// [`Self::set_paragraph_indent`] for the sides `patch` names: every
+    /// paragraph keeps its own of the others (issue #863). `None` when all of
+    /// them already have exactly this direct indent (issue #783).
     pub fn try_set_paragraph_indent(
         &self,
         start: LogicalPos,
         end: LogicalPos,
-        start_pt: f32,
-        end_pt: f32,
-        first_line_pt: f32,
+        patch: IndentPatch,
     ) -> Option<Self> {
         /* No `.max(0.0)` floor: negative start/end are first-class outdents
         (Bug B — "the grey area"). The Ruler clamps the drag to the page
         edge so the model never receives an outdent larger than the margin. */
+        let twips = |pt: f32| (pt * 20.0).round() as i32;
         let mut want = Indent::default();
-        want.set_start((start_pt * 20.0).round() as i32);
-        want.set_end((end_pt * 20.0).round() as i32);
-        if first_line_pt >= 0.0 {
-            want.set_first_line((first_line_pt * 20.0).round() as i32);
-        } else {
-            want.set_hanging((-first_line_pt * 20.0).round() as i32);
+        if let Some(pt) = patch.start_pt {
+            want.set_start(twips(pt));
+        }
+        if let Some(pt) = patch.end_pt {
+            want.set_end(twips(pt));
+        }
+        match patch.first_line_pt {
+            Some(pt) if pt >= 0.0 => want.set_first_line(twips(pt)),
+            Some(pt) => want.set_hanging(twips(-pt)),
+            None => {}
         }
         let cascade = self.style_cascade();
         self.try_format_range_paragraphs(start, end, |para| {
@@ -10609,10 +10633,12 @@ impl DocumentTree {
             let style = cascade
                 .para(&self.style_defaults, para.style_id.as_deref())
                 .indent;
-            let new_ind = want.zeros_over(&para.indent_beneath(style));
-            para.props.indent = new_ind;
+            let own = want
+                .over(para.direct_overrides.indent)
+                .zeros_over(&para.indent_beneath(style));
+            para.props.indent = own.over(style);
             /* Sprint 12 (#11) — shadow into direct_overrides. */
-            para.direct_overrides.indent = new_ind;
+            para.direct_overrides.indent = own;
         })
     }
 

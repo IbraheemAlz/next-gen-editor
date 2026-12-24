@@ -42,11 +42,12 @@
 use arbitrary::{Arbitrary, Unstructured};
 use bridge::{
     Alignment, BlockPath, BridgeBorderStroke, BridgeBorderStyle, BridgeCellBorders, BridgeColumn,
-    BridgeDropCap, BridgePageMargins, BridgeParaPropertiesPatch, BridgeStyleProperties,
-    BridgeTabKind, BridgeTabStop, Command, Direction, DocumentPlace, FieldKind, HeaderFooterArea,
-    ImageBlob, ImageFit, ImageWrapMode, InsertSide, LineNumberingPatch, ListKind, LogicalPos,
-    LogicalRange, MoveDirection, PageBordersPatch, PageOrientation, SectionBreakKind,
-    SelectionModifier, TablePropertiesPatch, TextAttrsPatch, TextBoxHop, UnderlineStyle,
+    BridgeDropCap, BridgePageMargins, BridgePaper, BridgeParaPropertiesPatch,
+    BridgeStyleProperties, BridgeTabKind, BridgeTabStop, Command, Direction, DocumentPlace,
+    FieldKind, HeaderFooterArea, ImageBlob, ImageFit, ImageWrapMode, InsertSide,
+    LineNumberingPatch, ListKind, LogicalPos, LogicalRange, MoveDirection, PageBordersPatch,
+    PageOrientation, SectionBreakKind, SelectionModifier, TablePropertiesPatch, TextAttrsPatch,
+    TextBoxHop, UnderlineStyle,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -1216,9 +1217,9 @@ fn gen_targeted_command(u: &mut Unstructured) -> Option<Command> {
         },
         10 => Command::SetParagraphIndent {
             range: range(u),
-            start_pt: points_or_hostile(u, 200),
-            end_pt: points_or_hostile(u, 200),
-            first_line_pt: points_or_hostile(u, 200),
+            start_pt: Some(points_or_hostile(u, 200)),
+            end_pt: Some(points_or_hostile(u, 200)),
+            first_line_pt: Some(points_or_hostile(u, 200)),
         },
         // ---- table --------------------------------------------------------------
         11 => Command::InsertTable {
@@ -1537,6 +1538,10 @@ fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
                 left_pt: unsigned_points_or_hostile(u, 120),
             }),
             mirror_margins: some(u).then(|| some(u)),
+            paper: some(u).then(|| BridgePaper {
+                width_pt: unsigned_points_or_hostile(u, 1584),
+                height_pt: unsigned_points_or_hostile(u, 1584),
+            }),
         },
         0 => Command::SetPageMargins {
             at: pos(u),
@@ -2343,6 +2348,7 @@ classify_variants! {
     SetPageColor { .. } => false,
     SetWatermark { .. } => false,
     InsertHorizontalLine => false,
+    SetPageNumbers { .. } => false, // no wire data but unit enums and a switch
 }
 
 thread_local! {

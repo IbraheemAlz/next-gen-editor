@@ -60,6 +60,12 @@ pub fn margin_in_bound(pt: f32) -> bool {
     (0.0..=MAX_POINT_FIELD_PT).contains(&pt)
 }
 
+/// Issue #863 — a side of the paper the command path accepts, the reader's
+/// own bound: `7.2 ..= 1584` pt.
+pub fn page_side_in_bound(pt: f32) -> bool {
+    (MIN_PAGE_SIDE_PT..=MAX_POINT_FIELD_PT).contains(&pt)
+}
+
 /// An indent (start / end / first line, hanging as a negative first line)
 /// the command path accepts: `|pt| <= 1584`. An outdent past the margin is
 /// legal (negative `w:start`), so the lower bound is symmetric.
@@ -254,7 +260,7 @@ fn scan_props(p: &ParaProperties) -> Option<String> {
 fn scan_section(s: &SectionProps) -> Option<String> {
     let g = &s.geometry;
     for (name, v) in [("width", g.width), ("height", g.height)] {
-        if !(MIN_PAGE_SIDE_PT..=MAX_POINT_FIELD_PT).contains(&v) {
+        if !page_side_in_bound(v) {
             return Some(format!(
                 "page {name} {v} is outside {MIN_PAGE_SIDE_PT}..={MAX_POINT_FIELD_PT}"
             ));

@@ -22,12 +22,23 @@ pub struct PageMargins {
     pub left: f32,
 }
 
+/// Issue #863 — a sheet of paper, in points: its two sides, whichever is
+/// named first.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Paper {
+    pub width: f32,
+    pub height: f32,
+}
+
 /// What a visit to Page Setup changes; `None` leaves that part as it is.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct PageSetupChange {
     /// The section's page lies on its long side. Its margins keep their
     /// edges: `<w:pgMar>` names edges, not sides of the paper.
     pub landscape: Option<bool>,
+    /// The section is printed on this sheet, which lies the way
+    /// `landscape` says, else the way the page lies already.
+    pub paper: Option<Paper>,
     /// `<w:sectPr><w:bidi/>`: the section's columns run right to left.
     pub rtl: Option<bool>,
     pub margins: Option<PageMargins>,
@@ -37,9 +48,11 @@ pub struct PageSetupChange {
 
 impl PageSetupChange {
     fn page(&self, g: &mut PageGeometry) {
-        if let Some(landscape) = self.landscape
-            && landscape != (g.width > g.height)
-        {
+        let landscape = self.landscape.unwrap_or(g.width > g.height);
+        if let Some(paper) = self.paper {
+            (g.width, g.height) = (paper.width, paper.height);
+        }
+        if landscape != (g.width > g.height) {
             std::mem::swap(&mut g.width, &mut g.height);
         }
         if let Some(m) = self.margins {
@@ -136,7 +149,10 @@ impl DocumentTree {
         let Some(next) = self.with_page_setup_at(pos, change) else {
             return Ok(None);
         };
-        if change.landscape.is_some() || change.margins.is_some() || change.mirror_margins.is_some()
+        if change.landscape.is_some()
+            || change.paper.is_some()
+            || change.margins.is_some()
+            || change.mirror_margins.is_some()
         {
             next.settings
                 .leaves_text_area(next.section_geometry_at(pos))?;
