@@ -26,8 +26,9 @@ export interface FormatKeyEvent extends ChordKeyEvent {
 }
 
 /** `ctrl` is Cmd on a Mac too (`shortcutChord`). `cmd-shift` is a Mac
- *  binding only; `alt-shift` is none there (Option types a character). */
-type Mods = 'ctrl' | 'ctrl-shift' | 'ctrl-alt' | 'cmd-shift' | 'alt-shift' | 'shift';
+ *  binding only; `alt` and `alt-shift` are none there (Option types a
+ *  character). */
+type Mods = 'ctrl' | 'ctrl-shift' | 'ctrl-alt' | 'cmd-shift' | 'alt' | 'alt-shift' | 'shift';
 
 interface Row {
     /** The first chord a platform has is the one the tooltip shows. */
@@ -114,6 +115,7 @@ const TABLE = {
         ],
         run: { type: 'INSERT_COLUMN_BREAK' },
     },
+    equation: { keys: [['alt', 'Equal']], run: { type: 'INSERT_EQUATION' } },
 } as const satisfies Readonly<Record<string, Row>>;
 
 export type FormatShortcutId = keyof typeof TABLE;
@@ -140,6 +142,9 @@ function holds(mods: Mods, e: FormatKeyEvent, apple: boolean): boolean {
             return chord === 'ctrl-alt' && !e.shiftKey;
         case 'cmd-shift':
             return chord === 'ctrl' && e.metaKey && e.shiftKey;
+        case 'alt':
+            if (e.ctrlKey || e.metaKey || apple || typesAltGrCharacter(e)) return false;
+            return e.altKey && (!e.shiftKey || e.key === '=');
         default: {
             if (e.ctrlKey || e.metaKey || !e.shiftKey || typesAltGrCharacter(e)) return false;
             return mods === 'shift' ? !e.altKey : e.altKey && !apple;
@@ -158,7 +163,8 @@ export function formatShortcut(
     apple = onApple(),
 ): FormatShortcutAction | undefined {
     if (isLayoutZoomKey(e)) return undefined;
-    const pressed = shortcutCode(e);
+    /* Alt+= is where the layout types `=` (German: Shift+0). */
+    const pressed = e.altKey && e.key === '=' ? 'Equal' : shortcutCode(e);
     for (const id of FORMAT_SHORTCUT_IDS) {
         const row = ROWS[id];
         if (row.keys.some(([mods, code]) => code === pressed && holds(mods, e, apple))) {
@@ -203,7 +209,9 @@ function chordLabel(mods: Mods, code: string, apple: boolean): string {
 /** The key as a tooltip or a menu row shows it (`Ctrl+Shift+>`, `⌥⌘C`), if
  *  this platform has one. */
 export function formatShortcutLabel(id: FormatShortcutId, apple = onApple()): string | undefined {
-    const chord = ROWS[id].keys.find(([mods]) => mods !== (apple ? 'alt-shift' : 'cmd-shift'));
+    const chord = ROWS[id].keys.find(([mods]) =>
+        apple ? !mods.startsWith('alt') : mods !== 'cmd-shift',
+    );
     return chord && chordLabel(chord[0], chord[1], apple);
 }
 

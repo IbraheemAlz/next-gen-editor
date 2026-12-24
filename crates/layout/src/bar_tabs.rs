@@ -21,6 +21,7 @@ const STROKE: BorderStroke = BorderStroke {
     style: BorderStyle::Single,
     size_eighth_pt: 4,
     color: None,
+    color_theme: None,
     space_pt: None,
     shadow: false,
     frame: false,

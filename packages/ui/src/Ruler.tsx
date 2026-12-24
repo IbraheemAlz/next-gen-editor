@@ -170,6 +170,19 @@ const A4_FALLBACK = {
     margin_right_pt: 72,
 };
 
+/** A mark: px from the page's left edge, and its number when it has one. */
+interface Tick {
+    x: number;
+    major: boolean;
+    label: string;
+}
+
+/** The engine tells the page's measures with every key: only a list that looks
+ *  different is a new one, or each key would build all marks anew. */
+const sameTicks = (a: Tick[], b: Tick[]): boolean =>
+    a.length === b.length &&
+    a.every((tick, i) => tick.x === b[i]!.x && tick.label === b[i]!.label);
+
 export const Ruler: Component<RulerProps> = (props) => {
     const cmd = createEditorCommands();
     const state = createEditorState();
@@ -591,9 +604,9 @@ export const Ruler: Component<RulerProps> = (props) => {
         return middle === null ? 0 : middle - totalPx() / 2;
     };
 
-    const ticks = createMemo(() => {
+    const drawnTicks = (): Tick[] => {
         const tot = totalWidthPt();
-        const out: { x: number; major: boolean; label: string }[] = [];
+        const out: Tick[] = [];
         const ticksPerPt = MINOR_PER_INCH / PT_PER_INCH;
         const totalTicks = Math.floor(tot * ticksPerPt);
         for (let i = 0; i <= totalTicks; i++) {
@@ -614,7 +627,8 @@ export const Ruler: Component<RulerProps> = (props) => {
             out.push({ x: ptToPx(pt), major, label });
         }
         return out;
-    });
+    };
+    const ticks = createMemo<Tick[]>(drawnTicks, undefined, { equals: sameTicks });
 
     /* ---- handle positions ------------------------------------------ */
 

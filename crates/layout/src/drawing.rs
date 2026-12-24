@@ -53,6 +53,11 @@ pub enum DrawingItem {
     Path(Arc<PathItem>),
     Image(DrawingImage),
     Text(DrawingText),
+    /// Issue #1082 — what follows shows only inside `[x0, y0, x1, y1]`, up to
+    /// the [`Self::Unclip`] that belongs to it. Whoever builds a drawing pairs
+    /// them.
+    Clip([f32; 4]),
+    Unclip,
 }
 
 /// A picture inside a drawing (`<pic:pic>` in a group).
@@ -65,6 +70,8 @@ pub struct DrawingImage {
     pub rect: [f32; 4],
     pub crop: engine::ImageCrop,
     pub transform: Transform,
+    /// Word's washout ([`engine::washed_out`]).
+    pub washout: bool,
 }
 
 /// Laid-out text inside a drawing: a label, the text of a grouped shape.
@@ -101,6 +108,21 @@ pub enum InlinePicture {
 pub struct FramedPicture {
     pub media_key: String,
     pub frame: PictureFrame,
+    /// Issue #1082 — what paints in place of the file's pixels where the file
+    /// is in a format nobody decodes: a metafile played, or a frame that names
+    /// the format. As large as the WHOLE picture is in this frame
+    /// ([`whole_picture`]); the painters place, cut and turn it as they do a
+    /// bitmap.
+    pub drawn: Option<Arc<DrawingBox>>,
+}
+
+/// Issue #1082 — where the whole picture lies in a frame of `size` that shows
+/// a crop of it, `[x, y, width, height]` from the frame's corner. `None` when
+/// the crop leaves nothing to paint.
+pub fn whole_picture(size: Size, crop: &engine::ImageCrop) -> Option<[f32; 4]> {
+    let [x, y, w, h] = crop.picture_rect()?;
+    let (across, down) = (f64::from(size.width), f64::from(size.height));
+    Some([x * across, y * down, w * across, h * down].map(|v| v as f32))
 }
 
 impl InlinePicture {
@@ -109,9 +131,29 @@ impl InlinePicture {
         if framing.is_identity() {
             return InlinePicture::Media(media_key);
         }
+        Self::framed(media_key, size, framing, None)
+    }
+
+    /// [`Self::new`] for a picture that paints as `drawn`.
+    pub fn drawn(
+        media_key: String,
+        size: Size,
+        framing: engine::ImageFraming,
+        drawn: Arc<DrawingBox>,
+    ) -> Self {
+        Self::framed(media_key, size, framing, Some(drawn))
+    }
+
+    fn framed(
+        media_key: String,
+        size: Size,
+        framing: engine::ImageFraming,
+        drawn: Option<Arc<DrawingBox>>,
+    ) -> Self {
         InlinePicture::Framed(Box::new(FramedPicture {
             media_key,
             frame: PictureFrame { size, framing },
+            drawn,
         }))
     }
 
@@ -132,21 +174,22 @@ impl InlinePicture {
         }
     }
 
-    /// The drawing, when it is one.
+    /// The drawing that paints, when no bitmap does.
     pub fn drawing(&self) -> Option<&Arc<DrawingBox>> {
         match self {
             InlinePicture::Drawing(d) => Some(d),
-            InlinePicture::Media(_) | InlinePicture::Framed(_) => None,
+            InlinePicture::Framed(p) => p.drawn.as_ref(),
+            InlinePicture::Media(_) => None,
         }
     }
 }
 
 impl DrawingBox {
-    /// Every media key the drawing paints.
-    pub fn media_keys(&self) -> impl Iterator<Item = &str> {
+    /// Every picture the drawing paints.
+    pub fn images(&self) -> impl Iterator<Item = &DrawingImage> {
         self.items.iter().filter_map(|i| match i {
-            DrawingItem::Image(im) => Some(im.media_key.as_str()),
-            DrawingItem::Path(_) | DrawingItem::Text(_) => None,
+            DrawingItem::Image(im) => Some(im),
+            _ => None,
         })
     }
 
@@ -154,7 +197,7 @@ impl DrawingBox {
     pub fn texts(&self) -> impl Iterator<Item = &DrawingText> {
         self.items.iter().filter_map(|i| match i {
             DrawingItem::Text(t) => Some(t),
-            DrawingItem::Path(_) | DrawingItem::Image(_) => None,
+            _ => None,
         })
     }
 }

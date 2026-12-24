@@ -9,9 +9,8 @@
 //!
 //! Twip values land in the engine model verbatim; layout converts to px.
 
-use crate::schema::ct_rpr::{
-    attr_val, on_off, parse_hex_color, schema_rank, shading_fill, toggle_on,
-};
+use crate::schema::ct_rpr::{attr_val, on_off, schema_rank, toggle_on};
+use crate::schema::ct_shd::read_shd;
 use crate::schema::measure::{SIGNED_TWIPS, TWIPS, attr_measure_twips};
 use engine::{Alignment, Indent, LineHeight, ParaProperties, TextDirection};
 use quick_xml::events::BytesStart;
@@ -223,21 +222,7 @@ pub fn apply_ppr(name: &[u8], e: &BytesStart, props: &mut ParaProperties) {
             });
         }
         b"w:shd" => {
-            props.shading = shading_fill(e);
-            /* Issue #419 — a pattern (`w:val` other than `clear`, or a
-            pattern colour) is modeled next to the fill. */
-            let val = attr_val(e, b"w:val").map(|v| v.trim().to_string());
-            let color = attr_val(e, b"w:color").and_then(|v| parse_hex_color(&v));
-            props.shading_pattern = match val {
-                Some(val) if val != "clear" || color.is_some() => {
-                    Some(engine::ShadingPattern { val, color })
-                }
-                None if color.is_some() => Some(engine::ShadingPattern {
-                    val: "clear".into(),
-                    color,
-                }),
-                _ => None,
-            };
+            (props.shading, props.shading_pattern) = read_shd(e);
         }
         /* Issue #178 — tri-state: an explicit `w:val="0"` must be able
         to override an inherited style's ON (see `ParaProperties::
@@ -416,9 +401,10 @@ mod tests {
     }
 
     #[test]
-    fn shd_fill_auto_clears_shading() {
+    fn shd_fill_auto_says_no_colour() {
         let p = parse_ppr(br#"<w:pPr><w:shd w:val="clear" w:fill="auto"/></w:pPr>"#);
-        assert_eq!(p.shading, None);
+        assert_eq!(p.shading, Some(engine::text_ground::NO_COLOR));
+        assert_eq!(p.shade(None), None);
     }
 
     #[test]

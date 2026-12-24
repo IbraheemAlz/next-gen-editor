@@ -312,6 +312,7 @@ fn stroke(color: bridge::Color) -> Option<bridge::BridgeBorderStroke> {
         size_eighth_pt: 8,
         color: Some(color),
         space_pt: None,
+        shadow: None,
     })
 }
 

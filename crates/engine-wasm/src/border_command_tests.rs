@@ -206,7 +206,7 @@ fn a_line_between_paragraphs_is_set_shown_and_saved() {
         left: side.clone(),
         bottom: side.clone(),
         right: side,
-        between: None,
+        ..BridgeCellBorders::default()
     };
     let (seen, _) = shown(apply(&mut e, borders(around, None)));
     assert!(seen.between.is_some() && seen.top.is_some());

@@ -10,14 +10,14 @@
 //! borders are the cascade's answer, like every other paragraph command.
 //!
 //! Issue #864 — a table cell's borders (`SetCellBorders`) follow the same
-//! rule over what the table and its style draw ([`cell_borders_showing`]).
+//! rule over what the table and its style draw (`cell_look`).
 //!
 //! Issues #657 / #824 — a command says which edges it is about
 //! ([`BorderEdges`]), the line between two paragraphs (`<w:between>`)
 //! included; every other edge stays exactly as it was.
 
 use crate::{
-    BlockPath, BorderSpelling, BorderStroke, BorderStyle, CellBorders, DocumentTree,
+    BlockPath, BorderSpelling, BorderStroke, BorderStyle, CellBorders, DocumentTheme, DocumentTree,
     ParaProperties, Paragraph, StyleCascade, TextDirection,
 };
 
@@ -105,7 +105,7 @@ fn space(edge: &Option<BorderStroke>) -> u16 {
 
 /// Two edges have the same line. Two edges that paint nothing are equal
 /// whatever they are.
-fn same_line(a: &Option<BorderStroke>, b: &Option<BorderStroke>) -> bool {
+pub(crate) fn same_line(a: &Option<BorderStroke>, b: &Option<BorderStroke>) -> bool {
     let key = |s: &BorderStroke| (s.style.token().to_owned(), s.size_eighth_pt, s.color);
     drawn(a).map(key) == drawn(b).map(key)
 }
@@ -123,7 +123,7 @@ fn same_look(a: &Option<BorderStroke>, b: &Option<BorderStroke>) -> bool {
 
 /// The explicit "no border" a paragraph or a cell writes to remove an edge
 /// its style draws (`<w:bottom w:val="none" w:sz="0"/>`).
-fn removal() -> BorderStroke {
+pub(crate) fn removal() -> BorderStroke {
     BorderStroke {
         style: BorderStyle::None,
         size_eighth_pt: 0,
@@ -136,18 +136,26 @@ fn removal() -> BorderStroke {
 /// direct edge. What `want` does not say (`w:space`, when it is `None`;
 /// `w:shadow` and `w:frame`, unless `says_shadow`) stays as shown, and an
 /// edge drawn where none was takes the inherited space, else `new_space`.
-fn direct_edge(
+/// `want` names its colour as it is seen in `theme`; a line whose colour stays
+/// keeps the colour of the theme it names (issue #1060).
+pub(crate) fn direct_edge(
     want: &Option<BorderStroke>,
     own: &Option<BorderStroke>,
     shown: &Option<BorderStroke>,
     inherited: &Option<BorderStroke>,
     new_space: Option<u16>,
     says_shadow: bool,
+    theme: Option<&DocumentTheme>,
 ) -> Option<BorderStroke> {
+    let seen = |edge: &Option<BorderStroke>| edge.clone().map(|s| s.in_theme(theme));
     let next = drawn(want).cloned().map(|want| {
         let now = drawn(shown);
         let before = now.or_else(|| drawn(inherited));
-        BorderStroke {
+        let names_it = |had: &&BorderStroke| {
+            had.color_theme.is_some() && (*had).clone().in_theme(theme).color == want.color
+        };
+        let named = own.iter().chain(shown).find(names_it);
+        let line = BorderStroke {
             space_pt: want
                 .space_pt
                 .or_else(|| before.map_or(new_space, |s| s.space_pt)),
@@ -158,52 +166,23 @@ fn direct_edge(
             },
             /* Neither Word's "Box" nor its "Shadow" is its "3-D". */
             frame: !says_shadow && now.is_some_and(|s| s.frame),
-            ..want
-        }
+            ..want.clone()
+        };
+        let stored = BorderStroke {
+            color: named.map_or(want.color, |had| had.color),
+            color_theme: named.and_then(|had| had.color_theme.clone()),
+            ..line.clone()
+        };
+        (line, stored)
     });
-    if same_look(&next, shown) {
+    let (next, stored) = next.unzip();
+    if same_look(&next, &seen(shown)) {
         own.clone()
-    } else if same_look(&next, inherited) {
+    } else if same_look(&next, &seen(inherited)) {
         None
     } else {
-        next.or_else(|| Some(removal()))
+        stored.or_else(|| Some(removal()))
     }
-}
-
-/// Issue #864 — the `<w:tcBorders>` with which a cell shows exactly `want`
-/// on its sides `edges`: `own` is what it has, `shown` / `inherited` its edges
-/// with and without that ([`crate::table_style::resolve_cell_borders`]). An
-/// edge cleared where the table or its style draws one is an explicit
-/// removal, an edge left as it looks keeps what the cell had.
-pub(crate) fn cell_borders_showing(
-    want: &CellBorders,
-    mut edges: BorderEdges,
-    own: Option<&CellBorders>,
-    shown: &CellBorders,
-    inherited: &CellBorders,
-) -> Option<CellBorders> {
-    let had = own.cloned().unwrap_or_default();
-    let mut next = had.clone();
-    edges.between = false;
-    for Edge {
-        get, set, named, ..
-    } in EDGES
-    {
-        if *named(&mut edges) {
-            *set(&mut next) = direct_edge(
-                get(want),
-                get(&had),
-                get(shown),
-                get(inherited),
-                None,
-                false,
-            );
-        }
-    }
-    if next == had {
-        return own.cloned();
-    }
-    (next != CellBorders::default()).then_some(next)
 }
 
 impl ParaProperties {
@@ -285,10 +264,12 @@ impl DocumentTree {
         let Some(first) = each.next() else {
             return apart;
         };
+        let theme = self.theme.as_deref();
+        let seen = |edge: &Option<BorderStroke>| edge.clone().map(|s| s.in_theme(theme));
         for next in each {
             for Edge { get, named, .. } in EDGES {
                 let (a, b) = (get(first), get(next));
-                *named(&mut apart.lines) |= !same_line(a, b);
+                *named(&mut apart.lines) |= !same_line(&seen(a), &seen(b));
                 *named(&mut apart.spaces) |= space(a) != space(b);
                 *named(&mut apart.effects) |= !same_effect(a, b);
             }
@@ -299,7 +280,6 @@ impl DocumentTree {
         apart
     }
 }
-
 impl StyleCascade<'_> {
     /// Issue #432 — make `para` show exactly `visible` on its edges `edges`
     /// (the physical sides of the paragraph as laid out), with or without a
@@ -329,6 +309,7 @@ impl StyleCascade<'_> {
         visible: &CellBorders,
         mut edges: BorderEdges,
         mut shadows: BorderEdges,
+        theme: Option<&DocumentTheme>,
     ) {
         let style_id = para.style_id.as_deref();
         /* Borders never move the direction: the final one is known. */
@@ -373,6 +354,7 @@ impl StyleCascade<'_> {
                     get(&inherited),
                     Some(space),
                     *named(&mut shadows),
+                    theme,
                 );
             }
         }

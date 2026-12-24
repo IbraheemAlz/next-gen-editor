@@ -1,4 +1,4 @@
-//! Issues #1094 / #309 / #1124 — plain text of several lines, pasted: every
+//! Issues #1094 / #309 / #1124 / #1139 — plain text of several lines, pasted: every
 //! line looks like text typed at that place, formatting armed for typing
 //! included, and is a paragraph like the one it goes into; in the body, in
 //! cells and in every story, with and without review mode.
@@ -152,6 +152,10 @@ fn every_line_looks_like_typed_text() {
                         text: "x".into(),
                     });
                     let look = typed[0].style_at(from);
+                    let (one, from, _) = make(Command::PastePlain { text: "one".into() });
+                    for off in from..from + 3 {
+                        assert_eq!(one[0].style_at(off), look, "{what}: one line");
+                    }
                     let (lines, from, mut e) = make(Command::PastePlain {
                         text: "one\n\nthree".into(),
                     });

@@ -273,10 +273,15 @@ paths:
     (`textbox::inside_a_story`), or no snapshot of the document restores.
   - The model is a READ-ONLY view: an object with a drawing is written from
     its source bytes, so a zero-edit save and an edit beside it change nothing
-    in it. A resize, a drag or a new wrap patches the extent, the object's own
-    `<a:ext>`, the positions and the wrap element (`schema::drawing_patch`, the
-    #191 patch; inside an `mc:AlternateContent` the selected branch only); VML
-    keeps the old bytes (#941). A NEW field of `engine::Drawing` needs its bound in
+    in it. A resize, a drag, a turn or a new wrap patches the extent, the
+    object's own `<a:xfrm>` (the group's, never a member's: #1099), the
+    positions and the wrap element (`schema::drawing_patch`, the #191 patch).
+    A group that names no `<a:chExt>` gets one before its size changes, or its
+    members would not grow with it. What is VML, and the VML twin in the `mc:Fallback` of an
+    `mc:AlternateContent`, says it in its `style`, its points and its
+    `<w10:wrap>` (`schema::vml_patch`, #941); a text box goes the same way
+    (#167). `drawing_patch::is_current` is the ONE question whether bytes still
+    describe their object. A NEW field of `engine::Drawing` needs its bound in
     `Drawing::repair_bounds` (exhaustive destructure).
   - An object with exactly ONE `<w:txbxContent>` stays a text box; one with
     several becomes an atomic object (`InlineKind::Image` with no picture),
@@ -823,10 +828,13 @@ The `tools/roundtrip/` harness asserts:
   grow a second, cell-only run parser. Issue #284 — the same parse reports
   the paragraph's comment anchor pieces (`parse_document_xml_with_events`),
   and the table walk roots them at the cell (`CommentSink`: a nested
-  table's pieces under its `Cell` + `Block` steps, a range marker between
-  cell blocks / cells / rows at offset 0 of what follows), so
+  table's pieces under its `Cell` + `Block` steps), so
   `comment_ranges` carries full cell paths; the body parser pairs every
-  piece in document order (`pair_comment_events`). The walk recurses once
+  piece in document order (`pair_comment_events`). A mark between two blocks,
+  cells or rows belongs to the nearest paragraph of what it encloses
+  (`DocumentTree::stand_comments_in_paragraphs`, issue #692): a comment never
+  stands on a table. A comment with a reference and no range marks
+  (LibreOffice's) stands at its reference. The walk recurses once
   per nesting level: keep new per-level work out of line (`#[inline(never)]`
   helpers) — a debug test thread's 2 MiB stack bounds
   `MAX_TABLE_NESTING_DEPTH`.
@@ -879,7 +887,7 @@ the writer replays:
   `<wp:effectExtent>`, a relative `<wp14:sizeRelH>` / `V` the new size
   replaces, and what was edited (position, wrap, crop, turn: `pictures.md`)
   change, so alternative text, outline and effects keep their bytes; the patch
-  is verified by the same re-scan, and what it cannot express (VML) regenerates
+  is verified by the same re-scan, and a picture it cannot express regenerates
   from the typed fields, `framing` included. Harness: `tools/roundtrip` step 95
   (`framed_pictures.docx`). An object with no picture (shape, chart, OLE) has
   no regeneration and is ALWAYS written from its bytes — never dropped. Text
@@ -956,8 +964,8 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   `ct_ppr::fold_ppr_child`, `parts::table::fold_property_child`): the
   emitters leave a default out (`w:before` / `w:after` only when non-zero,
   an indent only when set), so a value the user CLEARED is an extra
-  attribute of the twin — refused; `w:after="0"`, `w:afterLines`, a
-  `w:themeFill` still keep their spelling. This path runs when the #419
+  attribute of the twin — refused; `w:after="0"`, `w:afterLines` still keep
+  their spelling. This path runs when the #419
   splice cannot split the source (a comment / PI inside `<w:pPr>`) and in
   every `build_minimal_docx` write.
 - **Per-child `<w:pPr>` reuse (issue #419).** A recorded pPr that is not
@@ -979,8 +987,9 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   `<w:sectPr>`), the `<w:sectPr>` child always the live one — a split's
   left half drops it. Modeled for this: `BorderStroke::space_pt` /
   `shadow` / `frame` (`w:space` / `w:shadow` / `w:frame`, every border),
-  `ParaProperties::shading_pattern` (`<w:shd w:val w:color>` beside the
-  fill; clearing the shading clears it). Harness: `tools/roundtrip` step
+  `ParaProperties::shading_pattern` (the rest of a `<w:shd>`, its colours of
+  the theme included: `schema/ct_shd.rs` reads and writes every place that has
+  one, issue #1060; a colour picked replaces it). Harness: `tools/roundtrip` step
   57 (`ppr_attributes.docx`); `tools/corpus-native`'s `ppr_check` (an
   indent change on the first pPr paragraph respells only `<w:ind>`).
 - **The recorded side of that comparison follows the styles (issue #841).**
@@ -1028,8 +1037,9 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   re-applies exactly what `Patch` inserted to the source, aligned over
   XML tokens (a tag never matches part of another tag); the splice is
   verified by re-reading it and falls back to the regenerated paragraph
-  (anchors never lost, only respelled). A clean table splices its
-  patched cell paragraphs into its own bytes (`patch_clean_table`): each
+  (anchors never lost, only respelled). A clean table splices such
+  cell paragraphs, and those with a changed text box in them (#162), into its
+  own bytes (`patch_clean_table`): each
   is located by searching for its bytes — a prediction, verified by
   re-reading the table (issue #351: an unselected `mc:Choice` the reader
   skips can spell the same paragraph first); a mismatch regenerates the
@@ -1041,14 +1051,32 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   deleted_comments`; new ids are minted above every tombstone) and the
   writer strips exactly those ids from the whole written body
   (`comment_anchors::strip_deleted` — replayed paragraphs, block-level
-  fragments, always-kept spans; an empty reference run goes whole), so a
-  dangling anchor the SOURCE had still round-trips. `comments.xml` is
-  patched in place (`parts::comments::patch_comments_xml`: new comments
-  appended with minted paraIds, tombstoned ones removed, their
-  `commentsExtended` / `commentsIds` / `commentsExtensible` rows too), and
-  synthesized for ANY comment on a package without one.
+  fragments, always-kept spans; an empty reference run goes whole), and
+  from the headers, footers and notes (`without_deleted`, #264), so a
+  dangling anchor the SOURCE had still round-trips.
   `tools/corpus-native` reports the `comment_check` (pure insertion /
   re-read anchored / pure deletion).
+- **Comments outside the body have only their marks (issue #264).**
+  `comment_ranges` is the body's; in a header, footer, note or text box the
+  `SourceMarker::comment`s are the whole truth, moved by the edits of their
+  paragraph and written where they stand (no plan there).
+  `engine/src/comment_stories.rs` reads them (`story_comments`,
+  `comment_place`: ask this one where ANY comment is) and gives a reply marks of
+  its own.
+- **The comments parts are edited, never rebuilt (issues #1181 / #386 / #385 /
+  #1141 / #1180; `writer_comments.rs::plan`, `parts/comments.rs`).** The plan
+  reads the source parts as the reader does and changes only what differs from
+  the document: the paragraphs of a comment whose text changed
+  (`engine::comment_text`; its start tag, its other paragraphs and their bold or
+  linked words stay), the row of one that was resolved, reopened or answered, a
+  comment added or deleted. A row this editor cannot read is kept.
+  `w15:paraId` in `commentsExtended.xml` (and `commentsIds.xml`) names the LAST
+  paragraph of its comment, `paraIdParent` the last one of the parent's
+  ([MS-DOCX] `CT_CommentEx`), so an edited comment keeps the id on its last
+  paragraph. Our own `<w:comments>` declares every prefix it uses and
+  `mc:Ignorable="w14"`. An absent date, author or initial is an absent
+  attribute, never `""` (#1211). A new author gets a row in `people.xml` (the
+  name, nothing else). Harness: `tools/roundtrip` step 330.
 - `<w:hyperlink>` attributes ride the link itself (`Hyperlink::attrs`,
   issue #242) and re-emit in source order. The source `r:id` is kept only
   while the rels part still maps it to the link's target (*verified* —
@@ -1740,10 +1768,21 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   Word): `<w:rtl/>` (`SpanStyle::rtl`) or a grab-bag `<w:cs/>` shows all its
   text in the twins, any other run in the Latin set, whatever script its
   letters are in (`SpanStyle::forces_complex_script`; `text-model.md`).
+- **A run has four fonts, and Word picks one for every CHARACTER (issue
+  #415, `engine/src/font_slots.rs`).** `font_family` is the name of `w:ascii`
+  (of `w:hAnsi` where that has none); `font_bindings` says what each slot
+  holds: that `Name`, one of its own (`Named`), a `Theme` font, or nothing (the
+  slot keeps what the level below showed). No bindings = one name in both Latin
+  slots. `FontClass::of` has Word's ranges, `SpanStyle::font_stretches` cuts a
+  run where its font changes: never ask one class for a whole run. A font from
+  a tool claims `ascii` + `hAnsi` (+ `cs`), and `eastAsia` when it is loaded
+  and has such letters (`Engine::picked_font`, `FontSlot::All`). A save spells
+  the slots the run names, no others. `w:hint` is kept and not read. Harness:
+  `tools/roundtrip` step 47f.
 - Engine-authored formatting sets both (`SpanStyle::with_cs_twins`:
-  `ApplyFormatting` with no `font_slot`, ModifyStyle, HTML paste);
-  `TextAttrsPatch.font_slot` = `Latin` / `ComplexScript` (the `cs_only`
-  flag) narrows it.
+  `ApplyFormatting` and `ModifyStyle` with no `font_slot`, HTML paste);
+  `font_slot` = `Latin` / `ComplexScript` narrows it
+  (`picked_font::into_font_slot`, the one routing).
 - `SpanStyle::char_style` is the run's `<w:rStyle>` id (nothing else of the
   style is in the span, #801); the writer emits it first. A source
   `<w:rPrChange>`'s recorded `<w:rStyle>` rides `Revision::prev_attrs`
@@ -1755,12 +1794,12 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
 - A regenerated `<w:rPr>` adopts its source by MEANING
   (`schema::source_markup::adopt_source_rpr_children`): a child whose
   source twin folds to the same model value keeps the source bytes
-  (`<w:b w:val="false" />`, `<w:rFonts w:ascii="X" />` without the
-  regenerated `w:hAnsi`); a
+  (`<w:b w:val="false" />`); a
   changed `<w:rFonts>` / `<w:u>` keeps its unowned attributes
-  (`w:eastAsia`, `w:hint`, `w:color`); a source child the model reads as
-  nothing (`<w:rFonts w:hint="cs"/>`) is re-emitted (`w:color auto` is a
-  value, #1070). `<w:rStyle>` is never resurrected.
+  (`w:hint`, the name beside a `w:eastAsiaTheme` that stays, `w:color`); a
+  source child the model reads as nothing (`<w:rFonts w:hint="cs"/>`) is
+  re-emitted (`w:color auto` is a value, #1070). `<w:rStyle>` is never
+  resurrected.
 - `raw_font_family` (a family the registry does not ship) follows the
   chosen `font_slot` like `font_family` does (issue #424): a
   complex-script-only edit writes it to `w:cs` and leaves the Latin
@@ -1788,7 +1827,8 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   layout and reading, and the element's own bytes in
   `InlineObject::source_xml`. **A save writes the bytes, never the tree**, so
   what the reader does not model cannot be lost. `parts::omml` is the one
-  reader (body, cells, stories, paste); an unknown element shows its text.
+  reader (body, cells, stories, paste); an unknown element shows its text. An
+  edit makes new bytes out of the old ones (`omml_write.rs`, `equations.md`).
 - The bytes carry the namespace bindings they use (`self_bound`), so a formula
   can move to another part or document.
 - An element with nothing to see in it (`<m:oMath/>`) stays markup, as does
@@ -1804,13 +1844,14 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   is what the clipboard's plain text, the accessibility label and the PDF say.
   HTML carries the bytes too (`engine::html_math`), read back by
   `HtmlTarget::with_formula_reader`.
-- **Hidden text (#857) is the one thing a save changes in a formula's bytes**
-  (`parts/omml_vanish.rs`). In a file every run and every object of the
-  formula says `<w:vanish/>` for itself; in the model the span over the
-  sentinel does. The reader makes the span when all runs agree and leaves
-  hidden runs out of the tree when only some are hidden; the writer rewrites
-  the bytes only when they say something else than the span.
-- No command makes or changes a formula (#898).
+- **Hidden, size and colour (#857 / #1027) are what a save changes in the
+  bytes of a formula nobody edited** (`parts/omml_look.rs`). In a file every
+  run and every object of the formula says `<w:vanish/>`, `<w:sz>` and
+  `<w:color>` for itself; in the model the span over the sentinel does. The
+  reader makes the span of what all runs agree on and leaves hidden runs out
+  of the tree when only some are hidden; the writer rewrites the bytes only
+  when they say something else than the span. A size or colour the span does
+  not name stays each part's own.
 - Harness: `tools/roundtrip` step 155; fixture `test_fixtures::formulas` (its
   document part is committed as text, `formulas_document.xml`, for the golden
   and the e2e; `NGE_UPDATE_FIXTURES=1 cargo test -p format-docx formula`).
@@ -1899,6 +1940,13 @@ Moved to `.claude/rules/doc-import.md`.
   what a file brought half stays half. In a table cell such a field is runs of
   markup (its code, `FieldBuilder::stays_code`, and its `end`), which the same
   rule reads.
+- **Of two ends at one place the first in `Paragraph::fields` comes first**
+  (#1171): a list may begin where another one ends, and an empty field has both
+  its ends there. Read them with `field_ends`, sort with `sort_fields`, never by
+  `start`. Text and Enter go behind the ends and in front of the first beginning
+  (`slot_for_text`); `split_beside_end` parts a paragraph between two of them.
+- A new table builds only itself (`regenerate_tocs_at`); the others wait for F9,
+  as in Word (#1218).
 - **A table of figures is a `TOC` with `\c`** (or `\a`: without label and
   number): `TocSwitches::captions`. Same collector, builder and resolver as the
   table of contents; entries in `table of figures` (`TableofFigures`). Captions

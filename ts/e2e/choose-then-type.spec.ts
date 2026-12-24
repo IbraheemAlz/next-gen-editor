@@ -3,10 +3,10 @@
  *
  * The lists are the browser's own, opened and used as one does. */
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { boot, documentText, openTab, settle } from './helpers/editor';
+import { boot, documentText, openTab, ribbonTool, settle } from './helpers/editor';
 import { documentXml, storedDocx } from './helpers/docx';
 import { partXml, saveThroughFileMenu } from './helpers/review';
-import { block, caretRectAt, client, openDocx, p } from './helpers/tables';
+import { block, caretRectAt, client, inCell, openDocx, p, tbl } from './helpers/tables';
 
 const INPUT = 'textarea[data-nge-hidden-input]';
 const list = (page: Page, name: string): Locator => page.getByRole('combobox', { name });
@@ -17,11 +17,11 @@ async function open(page: Page): Promise<void> {
     const body = p('first line') + p('second line');
     await openDocx(page, 'lines.docx', storedDocx(documentXml(body)));
     await openTab(page, 'Home');
-    await click(page, 0, 5);
+    await click(page, block(0), 5);
 }
 
-async function click(page: Page, line: number, at: number): Promise<void> {
-    const r = await caretRectAt(page, block(line), at);
+async function click(page: Page, line: ReturnType<typeof block>, at: number): Promise<void> {
+    const r = await caretRectAt(page, line, at);
     const c = await client(page, r.x, r.y + r.h / 2);
     await page.mouse.click(c.x, c.y);
     await settle(page);
@@ -149,6 +149,42 @@ test('a menu opened with the mouse, however it closes', async ({ page }) => {
     expect(await documentText(page)).toBe(`first${typed} line\nsecond line`);
 });
 
+/* The button one stood on goes with the tab. */
+test('what ends its own tab, done with the keys, leaves one in the document', async ({ page }) => {
+    await boot(page);
+    const body = p('before') + tbl([3000], [[p('cell')]]) + p('after');
+    await openDocx(page, 'table.docx', storedDocx(documentXml(body)));
+    await click(page, inCell(block(1), 0, 0), 1);
+    await (await ribbonTool(page, 'Table', 'Delete')).press('ArrowUp');
+    await expect(page.getByRole('menuitem', { name: 'Delete table' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('tab', { name: 'Table' })).toHaveCount(0);
+    await expect(page.locator(INPUT)).toBeFocused();
+
+    await (await ribbonTool(page, 'Insert', 'Edit header')).click();
+    await settle(page);
+    /* A ticked box is a switch: one types on in the header. */
+    const first = page.getByRole('checkbox', { name: 'Different first page' });
+    await openTab(page, 'Header & Footer');
+    await page.getByText('Different first page').click();
+    await expect(first).toBeChecked();
+    await expect(page.locator(INPUT)).toBeFocused();
+    await first.click();
+    await expect(first).not.toBeChecked();
+    await expect(page.locator(INPUT)).toBeFocused();
+    await first.focus();
+    await page.keyboard.press('Space');
+    await expect(first).toBeChecked();
+    await expect(first).toBeFocused();
+
+    const close = await ribbonTool(page, 'Header & Footer', 'Close header/footer editing');
+    await close.press('Enter');
+    await expect(page.getByRole('tab', { name: 'Header & Footer' })).toHaveCount(0);
+    await expect(page.locator(INPUT)).toBeFocused();
+    await page.keyboard.type('x');
+    expect(await documentText(page)).toContain('x');
+});
+
 test('a font whose file is on its way: the text is in it, and only that text', async ({ page }) => {
     let send = (): void => undefined;
     const held = new Promise<void>((resolve) => (send = resolve));
@@ -166,7 +202,7 @@ test('a font whose file is on its way: the text is in it, and only that text', a
     send();
     await expect.poll(caretX, 'the line is laid out in the font').not.toBe(stoodIn);
 
-    await click(page, 1, 6);
+    await click(page, block(1), 6);
     await page.keyboard.type(' too');
     const xml = partXml(await saveThroughFileMenu(page), 'word/document.xml');
     const runs = [...xml.matchAll(/<w:r>(.*?)<\/w:r>/gs)].map(([, run]) => run!);
@@ -188,5 +224,18 @@ test('a chosen font that does not come is named, and comes when it can', async (
     there = true;
     await page.evaluate(() => window.dispatchEvent(new Event('online')));
     await expect(notice).toHaveCount(0);
+    expect(await documentText(page)).toBe('first typed line\nsecond line');
+});
+
+/* Its button is gone with it, and nobody has the keys. */
+test('a notice dismissed with the keys leaves the next letter to the document', async ({ page }) => {
+    await page.route('**/fonts/Cairo-Regular.ttf', (route) => route.abort());
+    await open(page);
+    await list(page, 'Font family').selectOption('cairo');
+    const notice = page.getByRole('alert').filter({ hasText: 'Cairo' });
+    await notice.getByRole('button', { name: /^Dismiss/ }).press('Enter');
+    await expect(notice).toHaveCount(0);
+    await expect(page.locator('body')).toBeFocused();
+    await page.keyboard.type(' typed');
     expect(await documentText(page)).toBe('first typed line\nsecond line');
 });

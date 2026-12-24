@@ -186,7 +186,7 @@ const LAP: f64 = 1.0 / 1024.0;
 
 impl BorderUnits<'_> {
     /// How much a line or a gap of `points` covers.
-    fn across(self, points: f64) -> f64 {
+    pub(crate) fn across(self, points: f64) -> f64 {
         let v = points * self.per_pt;
         if self.whole { v.round() } else { v }.max(self.min_line)
     }

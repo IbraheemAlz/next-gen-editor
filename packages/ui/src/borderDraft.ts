@@ -99,9 +99,15 @@ export function lineLabel(line: BridgeBorderStroke): string {
 /** The pen a dialog opens with: the line the first edge has, else Word's. A
  *  picture border cannot be drawn. */
 export function openingPen(borders: BridgeCellBorders): BridgeBorderStroke {
-    const line = PARAGRAPH_EDGES.map((edge) => borders[edge]).find(
-        (s) => s !== undefined && s.style !== 'Art',
+    return penLike(
+        PARAGRAPH_EDGES.map((edge) => borders[edge]).find(
+            (s) => s !== undefined && s.style !== 'Art',
+        ),
     );
+}
+
+/** The pen that draws `line`; without one Word's. */
+export function penLike(line: BridgeBorderStroke | undefined): BridgeBorderStroke {
     return {
         style: line?.style ?? 'Single',
         size_eighth_pt: line?.size_eighth_pt ?? DEFAULT_BORDER_EIGHTH_PT,

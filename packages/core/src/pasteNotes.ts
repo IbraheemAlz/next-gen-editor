@@ -89,9 +89,11 @@ const LINES: Record<LeftOutReason, (n: number) => string> = {
     NOT_KEPT: (n) =>
         tn(
             n,
-            '1 picture is too large for the clipboard, and this browser has no copy of it. ' +
+            '1 picture is too large for the clipboard, and this browser has no copy of it ' +
+                '(it keeps none from a document with a password). ' +
                 'Copy it again in this browser, then paste.',
-            '{n} pictures are too large for the clipboard, and this browser has no copy of them. ' +
+            '{n} pictures are too large for the clipboard, and this browser has no copy of them ' +
+                '(it keeps none from a document with a password). ' +
                 'Copy them again in this browser, then paste.',
         ),
     NO_ROOM: (n) =>

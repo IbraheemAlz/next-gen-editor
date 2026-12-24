@@ -20,8 +20,8 @@
  * caret: the band being edited is laid out even when its part is empty,
  * and its line can be taller than the margin.
  */
-import { t } from '@nge/core';
 import { Show } from 'solid-js';
+import { bandOf, t, type Band } from '@nge/core';
 import type { EngineStore } from '../state/engine-store';
 
 export function StoryModeOverlay(props: { store: EngineStore; pageIdx: number }) {
@@ -29,11 +29,10 @@ export function StoryModeOverlay(props: { store: EngineStore; pageIdx: number })
     const dpr = () => props.store.paintRatio();
     /* Issue #80 — note stories live in the body's own page flow (Word
        never dims the text around a footnote being edited); only the
-       margin-band stories get the dim + chip treatment. */
-    const story = () => {
-        const s = props.store.editingStory();
-        return s && (s.area === 'Header' || s.area === 'Footer') ? s : undefined;
-    };
+       margin-band stories get the dim + chip treatment, a text box in one
+       (issue #162) as the band it stands in. */
+    const story = () => props.store.editingStory();
+    const band = () => bandOf(story());
     const pageHeight = () => props.store.pageHeightCss(props.pageIdx);
     /* CSS-px page-local body top: the header band is above it. */
     const marginTopCss = () => {
@@ -52,7 +51,7 @@ export function StoryModeOverlay(props: { store: EngineStore; pageIdx: number })
     const isAnchor = () => story()?.page === props.pageIdx;
 
     return (
-        <Show when={story() && marginTopCss() !== undefined}>
+        <Show when={band() && marginTopCss() !== undefined}>
             {/* Dimmed body content area — every page. */}
             <div
                 class="story-dim"
@@ -67,9 +66,9 @@ export function StoryModeOverlay(props: { store: EngineStore; pageIdx: number })
             <Show when={isAnchor()}>
                 <div
                     class="story-band"
-                    classList={{ 'story-band--footer': story()?.area === 'Footer' }}
+                    classList={{ 'story-band--footer': band() === 'Footer' }}
                     style={
-                        story()?.area === 'Header'
+                        band() === 'Header'
                             ? { top: '2px', height: `${(marginTopCss() ?? 0) - 4}px` }
                             : {
                                   top: `${pageHeight() - (marginBottomCss() ?? 0) + 2}px`,
@@ -79,7 +78,7 @@ export function StoryModeOverlay(props: { store: EngineStore; pageIdx: number })
                 >
                     <span class="story-band__chip">
                         {t('{band} — double-click the body or press Esc to finish', {
-                            band: chipLabel(story()),
+                            band: chipLabel(band(), story()),
                         })}
                     </span>
                 </div>
@@ -92,12 +91,11 @@ export function StoryModeOverlay(props: { store: EngineStore; pageIdx: number })
  * ("First Page Header", "Even Page Footer") and mirrors Word's
  * "Same as Previous" tag on linked bands. */
 function chipLabel(
-    story:
-        | { area: string; role?: string; linked?: boolean }
-        | undefined,
+    base: Band | undefined,
+    story: { role?: string; linked?: boolean } | undefined,
 ): string {
-    if (!story) return '';
-    const header = story.area === 'Header';
+    if (!base || !story) return '';
+    const header = base === 'Header';
     const band = t(
         story.role === 'First'
             ? header

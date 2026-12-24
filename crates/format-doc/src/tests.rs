@@ -981,15 +981,6 @@ fn the_0table_stream_is_read_when_the_fib_names_it() {
 }
 
 #[test]
-fn an_encrypted_document_is_refused_as_encrypted() {
-    let spec = DocSpec {
-        encrypted: true,
-        ..DocSpec::new(vec![Para::plain("secret")])
-    };
-    assert_eq!(read_doc(&build(&spec)).unwrap_err(), DocError::Encrypted);
-}
-
-#[test]
 fn foreign_and_damaged_containers_get_typed_errors() {
     let not_cfb = read_doc(b"PK\x03\x04 not a compound file").unwrap_err();
     assert!(

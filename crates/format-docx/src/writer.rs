@@ -19,6 +19,7 @@ use crate::opc::splice::{
 use crate::parts::document::parse_sect_pr_fragment;
 use crate::parts::footnotes::emit_note_pr;
 use crate::parts::omml;
+use crate::parts::row_exceptions;
 use crate::schema::NsFamily;
 use crate::schema::block_envelope::EnvelopeStack;
 use crate::schema::breaks::BreakKind;
@@ -26,14 +27,16 @@ use crate::schema::change_tag;
 use crate::schema::comment_anchors;
 use crate::schema::ct_ppr::ppr_child_rank;
 use crate::schema::ct_rpr::{mark_rpr_style, rpr_child_rank, unmodeled_rpr_children};
+use crate::schema::ct_shd::{push_theme_ref, shd_xml};
 use crate::schema::ct_tbl::{tbl_pr_child_rank, tc_pr_child_rank, tr_pr_child_rank};
-use crate::schema::drawing::scan_drawing;
-use crate::schema::drawing_patch::{patch_drawing, source_rect, transform_attrs};
+use crate::schema::drawing_patch::{
+    is_current as drawing_is_current, patch_drawing, source_rect, transform_attrs,
+};
 use crate::schema::grab_bag::fragment_qname;
 use crate::schema::source_markup::{
     adopt_source_children, adopt_source_rpr_children, attrs_xml, text_needs_preserve, unread_twin,
 };
-use crate::schema::wp_anchor::{emit_anchor_open, emit_effect_extent, same_placement};
+use crate::schema::wp_anchor::{emit_anchor_open, emit_effect_extent};
 use engine::char_styles::{CharacterStyle, DEFAULT_CHARACTER_STYLE, builtin_character_style};
 use engine::tab_stops;
 use engine::text_ground::highlight_name;
@@ -338,6 +341,45 @@ fn rfonts_theme_attrs(style: &SpanStyle) -> Vec<(&'static str, &str)> {
     }
 }
 
+/// Issue #415 — the name one slot of `style` says ([`engine::FontBinding`]):
+/// the style's Latin family `own`, or one of its own.
+fn rfonts_name_of<'a>(
+    style: &'a SpanStyle,
+    own: Option<&'a str>,
+    slot: impl Fn(&'a engine::RunFontBindings) -> Option<&'a engine::FontBinding>,
+) -> Option<&'a str> {
+    match slot(style.font_bindings.as_deref()?)? {
+        engine::FontBinding::Name => own,
+        engine::FontBinding::Named(family) => Some(family_docx_name(family)),
+        engine::FontBinding::Theme(_) => None,
+    }
+}
+
+/// The `w:ascii` / `w:hAnsi` names of `style`, whose Latin family is `own`:
+/// the slots it names, both when it names a family alone. A name beside a
+/// theme reference is the producer's cache of it, unless it is the other
+/// slot's name.
+fn rfonts_latin_names<'a>(
+    style: &'a SpanStyle,
+    own: Option<&'a str>,
+) -> impl Iterator<Item = (&'static str, &'a str)> {
+    let slots = style.font_bindings.as_deref();
+    let (ascii, h_ansi) = slots.map_or((None, None), |b| (b.ascii.as_ref(), b.h_ansi.as_ref()));
+    let alone = ascii.is_none() && h_ansi.is_none();
+    let is_name = |slot: Option<&engine::FontBinding>| slot == Some(&engine::FontBinding::Name);
+    let cached = !is_name(ascii) && !is_name(h_ansi);
+    let says = |slot: Option<&engine::FontBinding>| {
+        own.filter(|_| alone || is_name(slot) || (cached && slot.is_some()))
+    };
+    let other = rfonts_name_of(style, own, |b| b.h_ansi.as_ref());
+    [
+        ("w:ascii", says(ascii)),
+        ("w:hAnsi", other.or(says(h_ansi))),
+    ]
+    .into_iter()
+    .filter_map(|(k, name)| Some((k, name?)))
+}
+
 /// [`emit_rpr`] for a run regenerated from a source `<w:rPr>` (`source`):
 /// regenerated children keep the source spelling of an unchanged element
 /// (issue #106, [`PrChildren::adopt`]).
@@ -393,7 +435,8 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
     ([`rfonts_theme_attrs`]; `w:cstheme` is the `cs` slot's). */
     let cs_name = style.font_family_cs.as_ref().map(family_docx_name);
     let theme_attrs = rfonts_theme_attrs(style);
-    if rfonts_name.is_some() || cs_name.is_some() || !theme_attrs.is_empty() {
+    let east_asia = rfonts_name_of(style, None, |b| b.east_asia.as_ref()).is_some();
+    if rfonts_name.is_some() || cs_name.is_some() || east_asia || !theme_attrs.is_empty() {
         let mut s = String::from("<w:rFonts");
         let mut attr = |k: &str, v: &str| {
             s.push(' ');
@@ -402,12 +445,15 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
             push_escaped_attr(v, &mut s);
             s.push('"');
         };
-        if let Some(n) = rfonts_name.as_deref() {
-            attr("w:ascii", n);
-            attr("w:hAnsi", n);
+        let own = rfonts_name.as_deref();
+        for (k, n) in rfonts_latin_names(style, own) {
+            attr(k, n);
         }
         if let Some(n) = cs_name {
             attr("w:cs", n);
+        }
+        if let Some(n) = rfonts_name_of(style, own, |b| b.east_asia.as_ref()) {
+            attr("w:eastAsia", n);
         }
         for (k, v) in theme_attrs {
             attr(k, v);
@@ -440,18 +486,7 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
         }
     }
     if style.says_color() {
-        /* Issue #355 — `w:val` stays the cached RGB (`auto` for the automatic
-        colour and when only the theme half is known); the theme attributes
-        follow as read. */
-        let mut s = match style.named_color() {
-            Some([r, g, b, _]) => format!("<w:color w:val=\"{r:02X}{g:02X}{b:02X}\""),
-            None => String::from("<w:color w:val=\"auto\""),
-        };
-        if let Some(t) = style.color_theme.as_deref() {
-            push_theme_color(t, &mut s);
-        }
-        s.push_str("/>");
-        ch.push(rank(b"w:color"), s);
+        ch.push(rank(b"w:color"), color_xml(style));
     }
     /* `<w:sz>` / `<w:szCs>` — Word's half-point encoding; round to nearest.
     Issue #359 — each slot writes its own element: a source run with only
@@ -502,15 +537,8 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
         };
         ch.push(rank(b"w:u"), format!("<w:u w:val=\"{v}\"/>"));
     }
-    if style.bg_color.is_some() {
-        /* "None" is `auto`: a file has no transparent black. */
-        let fill = style.fill().map_or("auto".to_owned(), |[r, g, b, _]| {
-            format!("{r:02X}{g:02X}{b:02X}")
-        });
-        ch.push(
-            rank(b"w:shd"),
-            format!("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{fill}\"/>"),
-        );
+    if let Some(shd) = shd_xml(style.bg_color, style.bg_pattern.as_deref()) {
+        ch.push(rank(b"w:shd"), shd);
     }
     /* Audit gap A.M1 — `<w:vertAlign>` after shading per OOXML §17.3.2.42
     ordering. Skip when the resolved value is the implicit baseline (the
@@ -530,6 +558,26 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
     }
     ch.push_bag(&style.grab_bag, rpr_child_rank);
     ch
+}
+
+/// `<w:color>` of `style`, nothing when it says none. Issue #355 — `w:val`
+/// stays the cached RGB (`auto` for the automatic colour and when only the
+/// theme half is known); the theme attributes follow as read.
+pub(crate) fn color_xml(style: &SpanStyle) -> String {
+    if !style.says_color() {
+        return String::new();
+    }
+    let mut s = match style.named_color() {
+        Some([r, g, b, _]) => format!("<w:color w:val=\"{r:02X}{g:02X}{b:02X}\""),
+        None => String::from("<w:color w:val=\"auto\""),
+    };
+    push_theme_ref(
+        style.color_theme.as_deref(),
+        ["Color", "Tint", "Shade"],
+        &mut s,
+    );
+    s.push_str("/>");
+    s
 }
 
 /// Serialize one run: `<w:r>[<w:rPr>…]<w:t xml:space="preserve">…</w:t></w:r>`.
@@ -660,24 +708,6 @@ fn push_text_element(
     out.push_str("</");
     out.push_str(tag);
     out.push('>');
-}
-
-/// The attributes that say a colour is the theme's, as read (issue #355) or as
-/// picked in a palette (issue #938).
-pub(crate) fn push_theme_color(theme: &engine::ThemeColorRef, out: &mut String) {
-    for (attr, value) in [
-        ("w:themeColor", Some(&theme.color)),
-        ("w:themeTint", theme.tint.as_ref()),
-        ("w:themeShade", theme.shade.as_ref()),
-    ] {
-        if let Some(v) = value {
-            out.push(' ');
-            out.push_str(attr);
-            out.push_str("=\"");
-            push_escaped_attr(v, out);
-            out.push('"');
-        }
-    }
 }
 
 /// Escape `&` `<` `>` `"` for an XML attribute value. Quotes matter here
@@ -1125,28 +1155,8 @@ fn ppr_children_in(
         s.push_str("</w:pBdr>");
         ch.push(rank(b"w:pBdr"), s);
     }
-    /* Paragraph shading mirrors the rPr / tcPr `<w:shd>` emitters: the
-    arbitrary RGB rides `w:fill` with a `clear` pattern; alpha has no
-    OOXML slot. Issue #419 — a modeled pattern (`w:val` + `w:color`)
-    is written instead of `clear` / `auto`. */
-    if props.shading.is_some() || props.shading_pattern.is_some() {
-        let hex = |c: Option<[u8; 4]>| match c {
-            /* No colour, or the one that says "none". */
-            None | Some([_, _, _, 0]) => "auto".to_string(),
-            Some([r, g, b, _]) => format!("{r:02X}{g:02X}{b:02X}"),
-        };
-        let (val, color) = props
-            .shading_pattern
-            .as_ref()
-            .map_or(("clear", None), |p| (p.val.as_str(), p.color));
-        let mut s = String::from("<w:shd w:val=\"");
-        push_escaped_attr(val, &mut s);
-        s.push_str(&format!(
-            "\" w:color=\"{}\" w:fill=\"{}\"/>",
-            hex(color),
-            hex(props.shading)
-        ));
-        ch.push(rank(b"w:shd"), s);
+    if let Some(shd) = shd_xml(props.shading, props.shading_pattern.as_ref()) {
+        ch.push(rank(b"w:shd"), shd);
     }
     /* Audit gap A.M3 — `<w:tabs>` custom stops, child order preserved.
     Empty list ⇒ no element. `Clear` kind round-trips so a user-defined
@@ -2223,18 +2233,12 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
     wrapper: a Head emits begin + instrText + separate at `start`, a
     Tail emits the end fldChar at `end`. They sit outside the hyperlink
     / revision wrappers (Word writes a TOC's begin before the first
-    entry's `<w:hyperlink>` and its end after the last one's close). At
-    one offset a Head precedes a Tail (a one-paragraph TOC). */
-    let mut span_events: Vec<(usize, u8, &Field)> = para
-        .fields
-        .iter()
-        .filter_map(|f| match f.span {
-            Some(engine::FieldSpan::Head) => Some(((f.start as usize).min(len), 0, f)),
-            Some(engine::FieldSpan::Tail) => Some(((f.end as usize).min(len), 1, f)),
-            None => None,
-        })
+    entry's `<w:hyperlink>` and its end after the last one's close). Of
+    two at one offset the order is the paragraph's (issue #1171). */
+    let ends = para.field_ends().into_iter();
+    let span_events: Vec<(usize, &Field)> = ends
+        .map(|(at, i)| ((at as usize).min(len), &para.fields[i]))
         .collect();
-    engine::sort::by_key(&mut span_events, |(at, order, _)| (*at, *order));
     let mut span_cursor = 0usize;
 
     /* Inline object lookup by anchor byte. */
@@ -2333,7 +2337,7 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
         let span_from = span_cursor;
         while span_events
             .get(span_cursor)
-            .is_some_and(|(at, _, _)| *at <= lo)
+            .is_some_and(|(at, _)| *at <= lo)
         {
             span_cursor += 1;
         }
@@ -2559,26 +2563,18 @@ impl Boundaries {
 
     /// Issue #81 — the multi-paragraph field events due here: tails are
     /// ends (after the hyperlink ends), heads are starts (before the
-    /// hyperlink starts). Both at one offset (a one-paragraph TOC with
-    /// no result) keep their pre-#384 order among the ends.
-    fn span_events(&mut self, due: &[(usize, u8, &Field)]) {
-        let is_head = |f: &Field| f.span == Some(engine::FieldSpan::Head);
-        if !due.is_empty() && due.iter().all(|(_, _, f)| is_head(f)) {
-            let mut heads: Vec<Piece> = Vec::with_capacity(due.len() + self.opens.len());
-            for (_, _, f) in due {
-                let mut piece = Piece::default();
-                emit_span_event(f, &mut piece.xml);
-                heads.push(piece);
-            }
-            heads.append(&mut self.opens);
-            self.opens = heads;
-        } else {
-            for (_, _, f) in due {
-                let mut piece = Piece::default();
-                emit_span_event(f, &mut piece.xml);
-                self.closes.push(piece);
-            }
-        }
+    /// hyperlink starts). A head in front of a tail (a one-paragraph TOC
+    /// with no result) stands among the ends with it.
+    fn span_events(&mut self, due: &[(usize, &Field)]) {
+        let is_tail = |(_, f): &(usize, &Field)| f.span == Some(engine::FieldSpan::Tail);
+        let (ends, starts) = due.split_at(due.iter().rposition(is_tail).map_or(0, |i| i + 1));
+        let piece = |(_, f): &(usize, &Field)| {
+            let mut piece = Piece::default();
+            emit_span_event(f, &mut piece.xml);
+            piece
+        };
+        self.closes.extend(ends.iter().map(piece));
+        self.opens.splice(0..0, starts.iter().map(piece));
     }
 }
 
@@ -3315,24 +3311,6 @@ fn run_leaf_element(ch: char) -> Option<&'static str> {
 /// anchor for `InlineObject` in a paragraph's `text`).
 const OBJECT_REPLACE_UTF8: &str = "\u{FFFC}";
 
-/// Issue #119 — `true` when the object's verbatim source element still
-/// describes it: the same picture, extent, framing (issue #191: crop,
-/// rotation, flips) and (typed) anchor come out of a re-scan of the bytes.
-/// An edit of any of them makes the model diverge: the writer then changes
-/// only that in the bytes (`schema::drawing_patch`, checked by this
-/// same re-scan) and regenerates from the typed fields when it cannot. Issue
-/// #856 — an object that is no picture is held to its size and place alone.
-fn preserved_drawing_is_current(obj: &InlineObject, src: &[u8]) -> bool {
-    let scan = scan_drawing(src);
-    let (rel_id, cx, cy) = scan.image_fields();
-    let same_image = matches!(
-        &obj.kind,
-        InlineKind::Image { rel_id: r, width_emu: w, height_emu: h, framing, .. }
-            if (r.is_empty() || *r == rel_id) && *w == cx && *h == cy && *framing == scan.framing
-    );
-    same_image && same_placement(scan.anchor.as_deref(), obj.anchor.as_deref())
-}
-
 fn emit_inline_object(
     obj: &InlineObject,
     style: &SpanStyle,
@@ -3367,15 +3345,11 @@ fn emit_inline_object(
                     let size = (*width_emu, *height_emu);
                     drawing::drawing_xml(d, size, obj.anchor.as_deref(), Some(story), &emit_story)
                 });
-            out.push_str(&drawn.unwrap_or_else(|| {
-                crate::parts::textbox::container_xml(
-                    *width_emu,
-                    *height_emu,
-                    obj.anchor.as_deref(),
-                    story,
-                    &emit_story,
-                )
-            }));
+            out.push_str(
+                &drawn.unwrap_or_else(|| {
+                    crate::parts::textbox::container_xml(obj, story, &emit_story)
+                }),
+            );
             out.push_str("</w:r>");
         }
         InlineKind::Image {
@@ -3394,7 +3368,7 @@ fn emit_inline_object(
             #856 / #137). Issue #358 — bytes that are not UTF-8 (junk the
             reader never decoded) are written lossily instead of dropping
             the object. */
-            let current = |bytes: &[u8]| preserved_drawing_is_current(obj, bytes);
+            let current = |bytes: &[u8]| drawing_is_current(obj, bytes);
             if let Some(bytes) = obj.source_xml.as_deref()
                 && current(bytes)
             {
@@ -3419,8 +3393,8 @@ fn emit_inline_object(
                 return;
             }
             if rel_id.is_empty() {
-                /* An object changed in a way the patch cannot express (VML:
-                issue #941) keeps its old bytes. One that never had any
+                /* An object changed in a way the patch cannot express keeps
+                its old bytes. One that never had any
                 (issue #581, an importer's) is written from its model. No
                 picture, no bytes and no drawing (a pre-#119 snapshot, or a
                 fragment the part root could not bind): nothing to write. */
@@ -3439,6 +3413,13 @@ fn emit_inline_object(
                     out.push_str(&xml);
                     out.push_str("</w:r>");
                 }
+                return;
+            }
+            /* Issue #934 — a picture watermark is the shape Word knows. */
+            if let Some(xml) = crate::parts::page_vml::picture_watermark(obj, next_vml_id) {
+                open_source_run(style, src, out);
+                out.push_str(&xml);
+                out.push_str("</w:r>");
                 return;
             }
             /* Issue #896 — a drawing made here says what the picture said
@@ -3503,7 +3484,7 @@ fn emit_inline_object(
         /* Issue #858 — a formula stands between the runs, and is always
         written from its own bytes. */
         InlineKind::Math { formula } => {
-            let xml = omml::formula_xml(obj.source_xml.as_deref(), formula, style.vanish);
+            let xml = omml::formula_xml(obj.source_xml.as_deref(), formula, style);
             /* Issue #325 — one from the clipboard declares its namespaces
             itself, in the spelling of no particular package. */
             push_utf8(&mint_root(xml.into_owned()), out);
@@ -3774,36 +3755,39 @@ fn emit_paragraph(para: &Paragraph, out: &mut String, hyperlink_rel_map: &LinkId
             regen_check::check_paragraph(para, s, hyperlink_rel_map);
         }
         match std::str::from_utf8(raw) {
-            /* Issue #83 — a text-box story edit leaves the host clean:
-            splice the regenerated container(s) into the passthrough
-            bytes; regenerate the paragraph if a splice is refused. */
-            Ok(s) if crate::parts::textbox::has_dirty_text_box(para) => {
-                let emit_blocks = |blocks: &[Block], o: &mut String| {
-                    for b in blocks {
-                        emit_block(b, o, hyperlink_rel_map);
-                    }
-                };
-                match crate::parts::textbox::splice_host(s, para, &emit_blocks) {
-                    /* Issue #282 — a comment endpoint lands in it too. */
-                    Some(spliced) if comment_anchors::needs_patch(para) => {
-                        out.push_str(&patch_clean_paragraph(para, &spliced, hyperlink_rel_map));
-                    }
-                    Some(spliced) => out.push_str(&spliced),
-                    None => serialize_paragraph(para, out, hyperlink_rel_map),
-                }
-            }
-            /* Issue #282 — a comment endpoint no source byte carries (a
-            comment added to this untouched paragraph, a reply): splice
-            it into the source bytes. */
-            Ok(s) if comment_anchors::needs_patch(para) => {
-                out.push_str(&patch_clean_paragraph(para, s, hyperlink_rel_map));
-            }
+            Ok(s) if needs_splice(para) => match spliced_paragraph(para, s, hyperlink_rel_map) {
+                Some(spliced) => out.push_str(&spliced),
+                None => serialize_paragraph(para, out, hyperlink_rel_map),
+            },
             Ok(s) => out.push_str(s),
             Err(_) => serialize_paragraph(para, out, hyperlink_rel_map),
         }
     } else {
         serialize_paragraph(para, out, hyperlink_rel_map);
     }
+}
+
+/// `true` when a clean paragraph is not written with its source bytes alone:
+/// a text box in it was changed (issue #83; the edit leaves the host clean),
+/// or a comment endpoint no source byte carries lands in it (issue #282: a
+/// comment added to an untouched paragraph, a reply).
+fn needs_splice(para: &Paragraph) -> bool {
+    comment_anchors::needs_patch(para) || crate::parts::textbox::has_dirty_text_box(para)
+}
+
+/// Source bytes `src` of clean paragraph `para` with both of these put into
+/// them. `None` when a box finds no place there: the paragraph is regenerated.
+fn spliced_paragraph(para: &Paragraph, src: &str, hyperlink_rel_map: &LinkIds) -> Option<String> {
+    let emit_blocks = |blocks: &[Block], o: &mut String| {
+        for b in blocks {
+            emit_block(b, o, hyperlink_rel_map);
+        }
+    };
+    let boxed = crate::parts::textbox::splice_host(src, para, &emit_blocks)?;
+    Some(match comment_anchors::needs_patch(para) {
+        true => patch_clean_paragraph(para, &boxed, hyperlink_rel_map),
+        false => boxed,
+    })
 }
 
 /// Issue #282 — clean paragraph `para` (written from `src`, its source
@@ -3965,10 +3949,11 @@ fn emit_table(t: &Table, out: &mut String, hyperlink_rel_map: &LinkIds) {
         /* Source bytes captured by the Phase 5 PR 1 parser — already
         valid UTF-8 from `quick_xml`. Same defensive fall-back as
         `emit_paragraph`. */
+        let cells = table_paragraphs(t);
         match std::str::from_utf8(raw) {
-            /* Issue #282 — a comment endpoint lands in one of its
-            paragraphs: splice that paragraph's patched bytes in. */
-            Ok(s) if comment_anchors::table_needs_patch(t) => {
+            /* One of its paragraphs is not written with its source bytes
+            alone: splice what it is written with in. */
+            Ok(s) if cells.iter().any(|(_, p)| needs_splice(p)) => {
                 match patch_clean_table(t, s, hyperlink_rel_map) {
                     Some(patched) => out.push_str(&patched),
                     None => regenerate_table(t, out, hyperlink_rel_map),
@@ -3979,10 +3964,9 @@ fn emit_table(t: &Table, out: &mut String, hyperlink_rel_map: &LinkIds) {
                 /* Issue #384 — the regeneration probe: every clean cell
                 paragraph, at any depth. */
                 if regen_check::active() {
-                    for (_, p) in table_paragraphs(t) {
+                    for (_, p) in cells {
                         if !p.dirty
                             && let Some(Ok(ps)) = p.source_xml.as_deref().map(std::str::from_utf8)
-                            && !crate::parts::textbox::has_dirty_text_box(p)
                         {
                             regen_check::check_paragraph(p, ps, hyperlink_rel_map);
                         }
@@ -3997,9 +3981,9 @@ fn emit_table(t: &Table, out: &mut String, hyperlink_rel_map: &LinkIds) {
     regenerate_table(t, out, hyperlink_rel_map);
 }
 
-/// Issue #282 — clean table `t` (source bytes `src`) with every paragraph
-/// that [`comment_anchors::needs_patch`] replaced by its patched bytes
-/// ([`patch_clean_paragraph`]). A cell paragraph's `source_xml` is the
+/// Issues #282 / #162 — clean table `t` (source bytes `src`) with every
+/// paragraph that [`needs_splice`] replaced by what it is written with
+/// ([`spliced_paragraph`]). A cell paragraph's `source_xml` is the
 /// verbatim slice of the table's bytes, and the paragraphs appear in
 /// those bytes in depth-first order, so each one is located as the first
 /// occurrence of its bytes after the previous one — a prediction, checked
@@ -4011,7 +3995,7 @@ fn emit_table(t: &Table, out: &mut String, hyperlink_rel_map: &LinkIds) {
 /// nothing is synthesized twice or lost.
 fn patch_clean_table(t: &Table, src: &str, hyperlink_rel_map: &LinkIds) -> Option<String> {
     let mut cursor = 0usize;
-    let mut hits: Vec<(usize, usize, &Paragraph)> = Vec::new();
+    let mut hits: Vec<(usize, &str, Vec<PathStep>, &Paragraph)> = Vec::new();
     let mut synth: Vec<(Vec<PathStep>, comment_anchors::TreeAnchor)> = Vec::new();
     for (path, p) in table_paragraphs(t) {
         if p.dirty {
@@ -4020,37 +4004,40 @@ fn patch_clean_table(t: &Table, src: &str, hyperlink_rel_map: &LinkIds) -> Optio
         let bytes = std::str::from_utf8(p.source_xml.as_deref()?).ok()?;
         let at = cursor + src.get(cursor..)?.find(bytes)?;
         cursor = at + bytes.len();
-        if comment_anchors::needs_patch(p) {
-            hits.push((at, bytes.len(), p));
+        if needs_splice(p) {
             synth.extend(
                 comment_anchors::paragraph_anchors(p)
                     .synthesize
                     .into_iter()
                     .map(|a| (path.clone(), a)),
             );
+            hits.push((at, bytes, path, p));
         }
     }
-    let checkpoint = comment_anchors::checkpoint();
-    let mut out = String::with_capacity(src.len() + 256 * hits.len());
-    let mut copied = 0usize;
-    for (at, len, p) in hits {
-        out.push_str(&src[copied..at]);
-        out.push_str(&patch_clean_paragraph(
-            p,
-            &src[at..at + len],
-            hyperlink_rel_map,
-        ));
-        copied = at + len;
-    }
-    out.push_str(&src[copied..]);
     let synth: Vec<(&[PathStep], comment_anchors::TreeAnchor)> =
         synth.iter().map(|(p, a)| (p.as_slice(), *a)).collect();
-    if table_splice_is_faithful(src, &out, &synth) {
-        Some(out)
-    } else {
+    let checkpoint = comment_anchors::checkpoint();
+    let splice = || {
+        let mut out = String::with_capacity(src.len() + 256 * hits.len());
+        let mut copied = 0usize;
+        let mut boxed: Vec<(&[PathStep], String)> = Vec::new();
+        for (at, bytes, path, p) in &hits {
+            let new = spliced_paragraph(p, bytes, hyperlink_rel_map)?;
+            out.push_str(&src[copied..*at]);
+            out.push_str(&new);
+            copied = at + bytes.len();
+            if crate::parts::textbox::has_dirty_text_box(p) {
+                boxed.push((path, revision_ids::detokenize(&new)));
+            }
+        }
+        out.push_str(&src[copied..]);
+        table_splice_is_faithful(src, &out, &synth, &boxed).then_some(out)
+    };
+    let out = splice();
+    if out.is_none() {
         comment_anchors::rollback(checkpoint);
-        None
     }
+    out
 }
 
 /// Every cell paragraph of `t`, depth first, with its path under a table
@@ -4086,7 +4073,9 @@ fn table_paragraphs(t: &Table) -> Vec<(Vec<PathStep>, &Paragraph)> {
 
 /// Issue #351 × #282 — re-read `src` and `patched` (one `<w:tbl>` each):
 /// the table splice is faithful when every cell paragraph's content is
-/// unchanged and the anchor pieces are `src`'s plus exactly `synth`.
+/// unchanged and the anchor pieces are `src`'s plus exactly `synth`. A
+/// paragraph with a changed box (`boxed`: its place, the bytes it was given)
+/// has to be those bytes.
 /// [`patch_clean_table`] locates a cell paragraph by searching for its
 /// bytes, and a branch the reader skips (an unselected `mc:Choice` of a
 /// row- or cell-level `mc:AlternateContent`, an opaque over-deep nested
@@ -4096,6 +4085,7 @@ fn table_splice_is_faithful(
     src: &str,
     patched: &str,
     synth: &[(&[PathStep], comment_anchors::TreeAnchor)],
+    boxed: &[(&[PathStep], String)],
 ) -> bool {
     let root = comment_anchors::root_attrs();
     let patched = revision_ids::detokenize(patched);
@@ -4105,13 +4095,23 @@ fn table_splice_is_faithful(
     ) else {
         return false;
     };
-    let contents = |t: &Table| -> Vec<(Vec<PathStep>, String)> {
-        table_paragraphs(t)
-            .into_iter()
-            .map(|(path, p)| (path, paragraph_content(p)))
-            .collect()
-    };
-    contents(&a) == contents(&b) && anchor_pieces_are_faithful(&a_events, &b_events, synth)
+    let given = |path: &[PathStep]| boxed.iter().find(|(at, _)| *at == path);
+    let wanted = table_paragraphs(&a)
+        .into_iter()
+        .map(|(path, p)| match given(&path) {
+            Some((_, bytes)) => (path, bytes.clone()),
+            None => (path, paragraph_content(p)),
+        });
+    let got = table_paragraphs(&b)
+        .into_iter()
+        .map(|(path, p)| match given(&path) {
+            Some(_) => {
+                let bytes = p.source_xml.as_deref().unwrap_or_default();
+                (path, String::from_utf8_lossy(bytes).into_owned())
+            }
+            None => (path, paragraph_content(p)),
+        });
+    wanted.eq(got) && anchor_pieces_are_faithful(&a_events, &b_events, synth)
 }
 
 /// Phase 5 PR 3 — full table regeneration. Emits `<w:tbl>` with
@@ -4316,11 +4316,20 @@ fn emit_table_row(row: &TableRow, out: &mut String, hyperlink_rel_map: &LinkIds)
         attrs_xml(&m.attrs, out);
     }
     out.push('>');
-    /* Issue #103 — `<w:tblPrEx>` (CT_Row: tblPrEx?, trPr?, cells) is
-    unmodeled: always its source bytes. */
-    if let Some(ex) = markup.and_then(|m| m.tbl_pr_ex.as_ref()) {
-        push_utf8(&ex.lead, out);
-        push_utf8(&ex.xml, out);
+    /* Issues #103 / #1062 — `<w:tblPrEx>` (CT_Row: tblPrEx?, trPr?, cells):
+    its source bytes, or what an edit left of it. */
+    let own = row.props.exceptions.as_deref();
+    let source = markup.and_then(|m| m.tbl_pr_ex.as_ref());
+    match source.filter(|ex| row_exceptions::still_says(&ex.xml, own)) {
+        Some(ex) => {
+            push_utf8(&ex.lead, out);
+            push_utf8(&ex.xml, out);
+        }
+        None => {
+            if let Some(own) = own {
+                row_exceptions::emit_row_exceptions(&own.children, out);
+            }
+        }
     }
     emit_source_element(
         markup.and_then(|m| m.tr_pr.as_ref()),
@@ -4483,7 +4492,9 @@ fn emit_tc_pr(props: &engine::CellProperties, source: Option<&[u8]>, out: &mut S
         || props.width.is_some()
         || props.borders.is_some()
         || props.shading.is_some()
+        || props.shading_pattern.is_some()
         || props.own_v_align().is_some()
+        || !props.text.is_silent()
         || props.cell_margins.is_some()
         || props.grab_bag.is_some();
     if !has {
@@ -4492,8 +4503,7 @@ fn emit_tc_pr(props: &engine::CellProperties, source: Option<&[u8]>, out: &mut S
     /* Issue #84 — CT_TcPrBase is a strict sequence; the sink orders the
     modeled children (tcW, gridSpan, vMerge, tcBorders, shd, tcMar,
     vAlign — `tcMar` precedes `vAlign` in the schema) and slots grab-bag
-    fragments (`<w:noWrap>`, `<w:textDirection>`, `<w:hideMark>`, …) at
-    their own rank. */
+    fragments (`<w:cnfStyle>`, `<w:hideMark>`, …) at their own rank. */
     let rank = tc_pr_child_rank;
     let mut ch = PrChildren::new();
     if let Some(w) = props.width {
@@ -4517,11 +4527,8 @@ fn emit_tc_pr(props: &engine::CellProperties, source: Option<&[u8]>, out: &mut S
         emit_cell_borders("w:tcBorders", b, &mut s);
         ch.push(rank(b"w:tcBorders"), s);
     }
-    if let Some([r, g, b, _]) = props.shading {
-        ch.push(
-            rank(b"w:shd"),
-            format!("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{r:02X}{g:02X}{b:02X}\"/>"),
-        );
+    if let Some(shd) = shd_xml(props.shading, props.shading_pattern.as_deref()) {
+        ch.push(rank(b"w:shd"), shd);
     }
     if let Some(place) = props.own_v_align() {
         let val = match place {
@@ -4535,6 +4542,22 @@ fn emit_tc_pr(props: &engine::CellProperties, source: Option<&[u8]>, out: &mut S
         let mut s = String::new();
         emit_cell_margins("w:tcMar", m, &mut s);
         ch.push(rank(b"w:tcMar"), s);
+    }
+    /* Issue #1061 — how the text runs. */
+    if let Some(way) = props.text.direction {
+        ch.push(
+            rank(b"w:textDirection"),
+            format!("<w:textDirection w:val=\"{}\"/>", way.token()),
+        );
+    }
+    for (name, said) in [
+        ("w:noWrap", props.text.no_wrap),
+        ("w:tcFitText", props.text.fit),
+    ] {
+        if let Some(on) = said {
+            let off = if on { "" } else { " w:val=\"0\"" };
+            ch.push(rank(name.as_bytes()), format!("<{name}{off}/>"));
+        }
     }
     ch.push_bag(&props.grab_bag, tc_pr_child_rank);
     ch.adopt(source, |xml| {
@@ -4605,6 +4628,11 @@ pub(crate) fn emit_border_edge(elem: &str, edge: &Option<BorderStroke>, out: &mu
     if let Some([r, g, b, _]) = s.color {
         attrs.push_str(&format!(" w:color=\"{r:02X}{g:02X}{b:02X}\""));
     }
+    push_theme_ref(
+        s.color_theme.as_deref(),
+        ["Color", "Tint", "Shade"],
+        &mut attrs,
+    );
     if s.shadow {
         attrs.push_str(" w:shadow=\"1\"");
     }
@@ -5783,6 +5811,38 @@ fn write_docx_raw(
             parts.extend(endnotes_bytes.as_mut());
             parts.extend(comment_parts.replaced.get_mut(&names.comments));
             revision_ids::finalize(&mut parts, &reserved);
+        }
+        /* Issue #264 — the marks of a deleted comment leave the headers,
+        footers and notes too: a part written anew, and one that would go
+        through as it came. */
+        let deleted = comment_anchors::deleted_ids(doc);
+        if !deleted.is_empty() {
+            let without = |xml: &[u8]| comment_anchors::without_deleted(xml, &deleted);
+            let anew = (hf_replacements.values_mut())
+                .chain(hf_new_parts.iter_mut().map(|(_, _, bytes, ..)| bytes))
+                .chain(footnotes_bytes.as_mut())
+                .chain(endnotes_bytes.as_mut());
+            for bytes in anew {
+                if let Some(stripped) = without(bytes) {
+                    *bytes = stripped;
+                }
+            }
+            let of_rid = |rid| {
+                let target = &existing_rels.by_id(rid)?.target;
+                let (parts, main) = (&archive.other_entries, names.main.as_str());
+                Some(crate::opc::archive::resolve_in_package(parts, main, target))
+            };
+            let rids = doc.headers.keys().chain(doc.footers.keys());
+            let mut stories: Vec<String> = rids.filter_map(|rid| of_rid(rid)).collect();
+            stories.extend([&names.footnotes, &names.endnotes].map(|name| name.to_string()));
+            for (name, bytes) in &archive.other_entries {
+                if stories.contains(name)
+                    && !hf_replacements.contains_key(name)
+                    && let Some(stripped) = without(bytes)
+                {
+                    hf_replacements.insert(name.clone(), stripped);
+                }
+            }
         }
 
         /* Issue #636 — the main part's new relationships and the package's
@@ -7176,8 +7236,10 @@ mod tests {
         );
         assert_eq!(
             engine::GrabBag::fragments_of(&table.rows[0].cells[0].props.grab_bag),
-            &[b"<w:hideMark/>".to_vec(), b"<w:noWrap/>".to_vec()]
+            &[b"<w:hideMark/>".to_vec()],
+            "issue #1061 — noWrap is modeled"
         );
+        assert_eq!(table.rows[0].cells[0].props.text.no_wrap, Some(true));
         assert!(
             xml.contains(
                 r#"<w:tblPr><w:bidiVisual/><w:tblW w:w="0" w:type="auto"/><w:jc w:val="center"/><w:tblLook w:val="04A0"/></w:tblPr>"#
@@ -10546,7 +10608,7 @@ mod tests {
 
     /* ---------------- Issue #83 — text boxes ---------------- */
 
-    const TB_DOC: &str = concat!(
+    pub(super) const TB_DOC: &str = concat!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
         r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" "#,
         r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" "#,
@@ -11806,7 +11868,8 @@ mod tests {
     #[test]
     fn edited_paragraph_keeps_comment_anchors() {
         let (xml, archive) = comment_archive();
-        assert_eq!(archive.document.comment_ranges.len(), 1);
+        /* The second comment is on the place of its reference (#264). */
+        assert_eq!(archive.document.comment_ranges.len(), 2);
         assert_eq!(archive.document.comment_defs.len(), 2);
         let zero = write_docx(&archive, &archive.document).expect("zero-edit");
         assert_eq!(document_xml_of(&zero), xml);
@@ -12016,6 +12079,11 @@ mod revision_id_tests;
 #[path = "writer_comment_patch_tests.rs"]
 mod comment_patch_tests;
 
+/// Issue #162 — text boxes in the cells of a table.
+#[cfg(test)]
+#[path = "writer_cell_box_tests.rs"]
+mod cell_box_tests;
+
 /// Issues #1181 / #386 / #1141 / #385 — the parts beside `comments.xml`.
 #[cfg(test)]
 #[path = "writer_comment_sides_tests.rs"]
@@ -12025,6 +12093,12 @@ mod comment_sides_tests;
 #[cfg(test)]
 #[path = "writer_comment_edit_tests.rs"]
 mod comment_edit_tests;
+
+/// Issue #264 — comments of a file in its headers, footers, notes and text
+/// boxes.
+#[cfg(test)]
+#[path = "writer_comment_story_tests.rs"]
+mod comment_story_tests;
 
 /// Issues #857 / #855 — hidden text, character spacing / scale / position.
 #[cfg(test)]
@@ -12040,6 +12114,11 @@ mod complex_script_tests;
 #[cfg(test)]
 #[path = "writer_theme_tests.rs"]
 mod theme_tests;
+
+/// Issue #415 — `<w:rFonts>` slot by slot.
+#[cfg(test)]
+#[path = "writer_font_slots_tests.rs"]
+mod font_slots_tests;
 
 /// Issue #460 — uneven `<w:cols>`, `w:sep` and the section's `<w:bidi/>`.
 #[cfg(test)]
@@ -12185,6 +12264,16 @@ mod spacing_zero_tests;
 #[cfg(test)]
 #[path = "writer_formula_tests.rs"]
 mod formula_tests;
+
+/// Issue #1027 — the size and colour of a formula.
+#[cfg(test)]
+#[path = "writer_formula_look_tests.rs"]
+mod formula_look_tests;
+
+/// Issue #899 — a formula put in or deleted in review mode.
+#[cfg(test)]
+#[path = "writer_formula_change_tests.rs"]
+mod formula_change_tests;
 
 /// Issues #285 / #164 — links and the relationships of the part they are in.
 #[cfg(test)]
