@@ -686,9 +686,10 @@ pub(crate) fn paragraph_layout_key(
             (*hy as *const text_pipeline::Hyphenator as usize).hash(&mut h);
         }
     }
-    /* Issue #603 — what the break characters do to the lines. Mixed in only
-    where it is not the default, so every other key is unchanged. */
-    let breaks = sctx.break_rules();
+    /* Issues #603 / #1077 — what the break characters do to the lines. Mixed
+    in only where it is not the default, so every other key is unchanged. */
+    let clearing = para.clearing_breaks();
+    let breaks = sctx.break_rules(&clearing);
     if breaks != layout::BreakRules::default() {
         0x603_u16.hash(&mut h);
         breaks.hash(&mut h);

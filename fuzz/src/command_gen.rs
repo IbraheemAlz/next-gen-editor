@@ -2728,6 +2728,7 @@ classify_variants! {
     GetNumbering => true, // gen_list_command (#1221)
     SetHeadingNumbers { .. } => true, // gen_list_command (#1224)
     SetFormattingMarks { .. } => false, // #1261 - the blind draw reaches it
+    InsertTextWrappingBreak => false, // #1077 - the blind draw reaches it
 }
 
 thread_local! {

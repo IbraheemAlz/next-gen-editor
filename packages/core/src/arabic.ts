@@ -1845,6 +1845,7 @@ export const ARABIC: Words = {
     'Remove Page Border': 'إزالة حد الصفحة',
     'Page Break': 'فاصل صفحات',
     'Column Break': 'فاصل أعمدة',
+    'Text Wrapping Break': 'فاصل التفاف النص',
     Breaks: 'فواصل',
     'Insert break': 'إدراج فاصل',
     'Insert a page, column or section break': 'إدراج فاصل صفحات أو أعمدة أو مقاطع',
@@ -1852,6 +1853,8 @@ export const ARABIC: Words = {
         'إدراج فاصل صفحات عند المؤشر — يبدأ النص الذي يليه في صفحة جديدة',
     'Insert a column break at the caret — the text after it goes on in the next column':
         'إدراج فاصل أعمدة عند المؤشر — يستمر النص الذي يليه في العمود التالي',
+    'Insert a text wrapping break at the caret — the text after it goes on below the pictures beside the line':
+        'إدراج فاصل التفاف النص عند المؤشر — يستمر النص الذي يليه أسفل الصور المجاورة للسطر',
     'Page breaks cannot be inserted inside a table': 'لا يمكن إدراج فواصل الصفحات داخل جدول',
     'Column breaks cannot be inserted inside a table': 'لا يمكن إدراج فواصل الأعمدة داخل جدول',
     'Section breaks cannot be inserted inside a table': 'لا يمكن إدراج فواصل المقاطع داخل جدول',
@@ -2547,6 +2550,7 @@ export const ENGINE_ARABIC: Words = {
     'Bookmark {name} deleted': 'تم حذف الإشارة المرجعية {name}',
     'Page break inserted': 'تم إدراج فاصل صفحات',
     'Column break inserted': 'تم إدراج فاصل أعمدة',
+    'Text wrapping break inserted': 'تم إدراج فاصل التفاف النص',
     'Section break (next page) inserted': 'تم إدراج فاصل مقطعي (الصفحة التالية)',
     'Section break (continuous) inserted': 'تم إدراج فاصل مقطعي (مستمر)',
     'Section break (even page) inserted': 'تم إدراج فاصل مقطعي (صفحة زوجية)',

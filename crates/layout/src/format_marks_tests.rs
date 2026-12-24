@@ -28,6 +28,15 @@ fn stack() -> FontStack {
 }
 
 fn lay(text: &str, base_direction: ShapingDirection, alignment: Alignment) -> ParagraphBox {
+    lay_with(text, base_direction, alignment, Default::default())
+}
+
+fn lay_with(
+    text: &str,
+    base_direction: ShapingDirection,
+    alignment: Alignment,
+    breaks: crate::BreakRules,
+) -> ParagraphBox {
     let span = StyleSpan {
         start: 0,
         end: text.len() as u32,
@@ -63,7 +72,7 @@ fn lay(text: &str, base_direction: ShapingDirection, alignment: Alignment) -> Pa
         tab_stops_px: &[],
         default_tab_px: DEFAULT_TAB_GRID_PT,
         hyphenation: None,
-        breaks: Default::default(),
+        breaks,
         font_line: None,
     })
 }
@@ -367,6 +376,34 @@ fn a_line_break_is_an_arrow_back_to_the_lines_start() {
                 "{sign:?} {ink:?}"
             );
         }
+    }
+}
+
+/// Issue #1077 — the one that leads below the pictures stands between two
+/// upright lines, on the side of the text the ordinary one stands on.
+#[test]
+fn a_text_wrapping_break_stands_between_two_upright_lines() {
+    for (text, dir) in [("ab", LTR), ("سلام", RTL)] {
+        let clearing = [(text.len() as u32, engine::BreakClear::All)];
+        let breaks = crate::BreakRules {
+            clearing: &clearing,
+            ..Default::default()
+        };
+        let text = format!("{text}\u{2028}{text}");
+        let para = lay_with(&text, dir, Alignment::Start, breaks);
+        let signs = parts(&paint(&para));
+        assert_eq!(signs.len(), 2 + 3 + PILCROW, "{dir:?}");
+        let (bars, arrow) = (&signs[..2], whole(&signs[2..5]));
+        assert!(bars[0][2] < arrow[0] && arrow[2] < bars[1][0], "{signs:?}");
+        for bar in bars {
+            assert!(bar[3] - bar[1] > 3.0 * (bar[2] - bar[0]), "upright");
+        }
+        let line = &para.lines[0];
+        let ink = AT.0 + line.origin.x..AT.0 + line.origin.x + line.width;
+        assert!(bars[0][0] >= ink.end || bars[1][2] <= ink.start, "{dir:?}");
+        /* The arrow is the ordinary one's. */
+        let plain = whole(&parts(&paint(&lay(&text, dir, Alignment::Start)))[..3]);
+        assert_eq!((arrow[2] - arrow[0]).round(), (plain[2] - plain[0]).round());
     }
 }
 

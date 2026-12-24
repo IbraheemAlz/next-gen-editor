@@ -87,6 +87,7 @@ function createBreaks() {
         state,
         'insertPageBreak',
         'insertColumnBreak',
+        'insertTextWrappingBreak',
         'insertSectionBreak',
     );
     const inBody = () => state.selection() !== undefined && state.editingStory() === undefined;
@@ -103,6 +104,10 @@ function createBreaks() {
             inTable() ? t(NOT_IN_TABLE[kind]) : what,
         page: () => insert(() => cmd.insertPageBreak()),
         column: () => insert(() => cmd.insertColumnBreak()),
+        /** A line break, so it goes into a table too. */
+        textWrapping: () => {
+            if (inBody()) void cmd.insertTextWrappingBreak();
+        },
         section: (kind: SectionBreakKind) => insert(() => cmd.insertSectionBreak(kind)),
     };
 }
@@ -117,6 +122,8 @@ const columnBreakTitle = () =>
         t('Insert a column break at the caret — the text after it goes on in the next column'),
         'column-break',
     );
+const TEXT_WRAPPING_BREAK =
+    'Insert a text wrapping break at the caret — the text after it goes on below the pictures beside the line';
 
 export const PageBreakButton: Component = () => {
     const breaks = createBreaks();
@@ -143,6 +150,8 @@ export const BreaksMenu: Component = () => {
         label: string;
         title: string;
         aside?: string | undefined;
+        /** Goes into a table as well. */
+        anywhere?: boolean;
         insert: () => void;
     }> = (entry) => (
         <li role="none">
@@ -150,7 +159,7 @@ export const BreaksMenu: Component = () => {
                 role="menuitem"
                 class="nge-menu__item"
                 type="button"
-                disabled={breaks.inTable()}
+                disabled={breaks.inTable() && entry.anywhere !== true}
                 title={entry.title}
                 onClick={() => {
                     menu.close();
@@ -191,6 +200,12 @@ export const BreaksMenu: Component = () => {
                         title={breaks.title('column', columnBreakTitle())}
                         aside={formatShortcutLabel('column-break')}
                         insert={breaks.column}
+                    />
+                    <Entry
+                        label={t('Text Wrapping Break')}
+                        title={t(TEXT_WRAPPING_BREAK)}
+                        anywhere
+                        insert={breaks.textWrapping}
                     />
                     <li role="separator" class="nge-menu__separator" />
                     <For each={SECTION_BREAKS}>

@@ -97,6 +97,9 @@ pub use bookmarks::{
 /// Issue #866 — captions and the `SEQ` fields that number them.
 mod captions;
 pub use captions::{Caption, CaptionLabel, NumberLook};
+/// Issue #1077 — the "Text Wrapping" break.
+mod clearing_break;
+pub use clearing_break::BreakClear;
 /// Issue #1220 — which section a new header is made in.
 mod band_home;
 /// Issue #692 — the number of a new comment, and where a comment goes
@@ -289,11 +292,11 @@ mod field_audit_tests;
 /// Issue #1171 — two fields over several paragraphs that meet in one paragraph.
 #[cfg(test)]
 mod field_meeting_tests;
-#[cfg(test)]
-mod html_direction_tests;
 /// Issue #1123 — `PAGE \* ROMAN`.
 #[cfg(test)]
 mod field_number_tests;
+#[cfg(test)]
+mod html_direction_tests;
 #[cfg(test)]
 mod html_field_tests;
 /// Issue #718 — each look of a run through a copy and a paste.

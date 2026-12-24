@@ -16,6 +16,7 @@ use crate::boxes::{
 };
 use crate::break_rules::{BreakRules, is_justify_space};
 use crate::check_box;
+use crate::clear_break::Cleared;
 use crate::format_marks::ParagraphSource;
 use crate::glyph_fallback::{GapContext, ShapedText, fill_gaps, needs_filling};
 use crate::line_fill::{ComposedLine, LineFiller, LineFit, blank_lead};
@@ -406,7 +407,7 @@ pub struct ParagraphConfig<'a> {
     /// pre-#326 composer.
     pub hyphenation: Option<&'a crate::hyphen::AutoHyphenation<'a>>,
     /// Issue #603 — what the text's break characters do to the lines.
-    pub breaks: BreakRules,
+    pub breaks: BreakRules<'a>,
 }
 
 /// Issue #329 — Word's line pitch for a paragraph of a `.docx` document
@@ -772,6 +773,8 @@ impl ParagraphBox {
 /// * a band with no usable segment (top-and-bottom wrap, a one-sided
 ///   wrap rule, only slivers) or in which nothing fit jumps `y` to the
 ///   next cutout bottom edge.
+/// * behind a "Text Wrapping" break (issue #1077) `y` goes below the objects
+///   beside its line ([`crate::clear_break`]).
 ///
 /// Termination by construction: every band either consumes text or
 /// moves `y` strictly past the bottom of a cutout it intersected, and
@@ -940,6 +943,9 @@ pub fn layout_paragraph_wrapped_with_cap(
         soft_idx = band.soft_idx;
         start = band.start;
         y += band.height;
+        if let Some(cleared) = band.cleared {
+            y = cleared.next_line(cuts, rtl, y, band_h);
+        }
         if opens {
             first_lead = band.lead;
         }
@@ -989,6 +995,8 @@ struct Band {
     height: f32,
     soft_idx: usize,
     start: usize,
+    /// Issue #1077 — the text goes on below the objects beside it.
+    cleared: Option<Cleared>,
     strokes_capped: bool,
 }
 
@@ -1029,8 +1037,9 @@ fn compose_band(
     }
     let mut band: Vec<(ComposedLine, usize, LineSegment)> = Vec::new();
     let mut ended_paragraph = false;
+    let mut cleared = None;
     let mut before = start;
-    for &(si, seg) in &usable {
+    for (k, &(si, seg)) in usable.iter().enumerate() {
         /* Issue #858 — nothing stands beside a display formula. */
         if !band.is_empty() && (filler.stands_alone(before) || filler.stands_alone(start)) {
             break;
@@ -1071,10 +1080,22 @@ fn compose_band(
             soft break) starts on a fresh band, like a line break in Word;
             the paragraph's last one ends the text. */
             soft_idx += 1;
-            match soft.get(soft_idx) {
-                Some(&(lo, _)) => start = lo,
-                None => ended_paragraph = true,
+            let clear = match soft.get(soft_idx) {
+                Some(&(lo, _)) => {
+                    start = lo;
+                    /* A page break ends in front of the next line itself. */
+                    cfg.breaks.clears_at(hi).filter(|_| lo > hi && !full)
+                }
+                None => {
+                    ended_paragraph = true;
+                    None
+                }
+            };
+            /* Issue #1077 — from the first part of the line to the next. */
+            if clear == Some(engine::BreakClear::Leading) && k == 0 && usable.len() > 1 {
+                continue;
             }
+            cleared = clear.map(|clear| Cleared { clear, part: seg });
             break;
         }
     }
@@ -1136,6 +1157,7 @@ fn compose_band(
         height: ascent + descent,
         soft_idx,
         start,
+        cleared,
         strokes_capped,
     })
 }

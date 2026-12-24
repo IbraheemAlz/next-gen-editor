@@ -658,7 +658,7 @@ fn main() {
     if timeout_secs != 0 {
         println!("smoke: per-input timeout = {timeout_secs} s (SMOKE_TIMEOUT_SECS)");
     }
-    let targets: [(&str, &str, TargetFn); 8] = [
+    let targets: [(&str, &str, TargetFn); 9] = [
         ("docx_reader", "docx_reader", engine_fuzz::run_docx_reader),
         (
             "docx_roundtrip",
