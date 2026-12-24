@@ -32,23 +32,38 @@ const parentOf = (pid) => {
     return stat === '' ? undefined : Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
 };
 
-/** The threads of the page below the browser process `root`: its main thread and
- *  the engine's worker. */
-export function findThreads(root) {
+/** The pages below the browser process `root` that run an engine, each with
+ *  the threads that do its work: its main thread and the engine's worker. */
+function enginePages(root) {
     const parents = new Map();
     for (const d of readdirSync('/proc')) if (/^\d+$/.test(d)) parents.set(Number(d), parentOf(d));
     const below = (pid) => {
         for (let p = pid, i = 0; p && i < 8; p = parents.get(p), i += 1) if (p === root) return true;
         return false;
     };
+    const found = [];
     for (const pid of parents.keys()) {
         if (!below(pid) || !read(`/proc/${pid}/cmdline`).includes('--type=renderer')) continue;
         const workers = readdirSync(`/proc/${pid}/task`).filter((tid) =>
             read(`/proc/${pid}/task/${tid}/comm`).startsWith('DedicatedWorker'),
         );
-        if (workers.length > 0) return { page: [`/proc/${pid}/task/${pid}`], engine: workers.map((t) => `/proc/${pid}/task/${t}`) };
+        if (workers.length > 0) found.push({ page: [`/proc/${pid}/task/${pid}`], engine: workers.map((t) => `/proc/${pid}/task/${t}`) });
     }
-    return undefined;
+    return found;
+}
+
+/** The threads of `page`: of the pages with an engine the one whose main thread
+ *  runs while this one is kept busy. */
+export async function threadsOf(root, page) {
+    const all = enginePages(root);
+    const before = all.map((t) => spent(t.page).ran);
+    await page.evaluate(() => {
+        for (const until = performance.now() + 60; performance.now() < until; );
+    });
+    const ran = all.map((t, i) => spent(t.page).ran - before[i]);
+    const most = ran.indexOf(Math.max(...ran));
+    if (most < 0) throw new Error('no page with an engine below the browser');
+    return all[most];
 }
 
 /** Milliseconds a set of threads ran, and waited for a processor. */
@@ -131,13 +146,8 @@ export class Editor {
         await page.addInitScript(watch);
         await page.goto(origin, { waitUntil: 'load', timeout: 120_000 });
         await page.waitForFunction(() => window.__paintIdle === true, undefined, { timeout: 120_000 });
-        editor.findThreads();
+        editor.threads = await threadsOf(server.process().pid, page);
         return editor;
-    }
-
-    findThreads() {
-        this.threads = findThreads(this.server.process().pid);
-        if (!this.threads) throw new Error('no page with an engine below the browser');
     }
 
     processor() {

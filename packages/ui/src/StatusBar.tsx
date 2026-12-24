@@ -23,11 +23,14 @@ import {
     createSignal,
     on,
     onCleanup,
+    onMount,
     Show,
+    untrack,
     type Accessor,
     type Component,
 } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
+import { afterChanges } from './afterChanges';
 import { choiceList } from './choiceList';
 import { PageCounter } from './PageCounter';
 import { ZoomControls } from './ZoomControls';
@@ -50,8 +53,12 @@ const LANGUAGES: { value: string; label: string }[] = [
     { value: 'he-IL', label: 'Hebrew' },
 ];
 
+/** The words are counted again when the typing has rested so long. */
+const COUNT_AT_REST_MS = 400;
+
 export interface StatusBarProps {
-    /** Stats polling cadence in ms. Default 1500. */
+    /** The words are counted again so long after a change at the latest, in
+     *  ms. Default 1500. */
     pollMs?: number;
     /** Issue #850 — the page the user is looking at, 1-based (the host owns
      *  the scrolling). Default: the caret's page. */
@@ -73,27 +80,21 @@ export const StatusBar: Component<StatusBarProps> = (props) => {
             /* worker may have trapped — recovery handles it */
         }
     };
-    /* Poll stats so the counts update as the user types. The DevHud
-     * polls separately when visible; the cadences cooperate. */
-    createEffect(() => {
-        const ms = props.pollMs ?? 1500;
-        let cancelled = false;
-        const tick = async () => {
-            if (!cancelled) await refresh();
-        };
-        void tick();
-        const id = window.setInterval(tick, ms);
-        onCleanup(() => {
-            cancelled = true;
-            window.clearInterval(id);
-        });
-    });
+    /* The engine reads the whole text for the counts, so only a change asks
+       for them (the Dev HUD has a clock of its own). */
+    const counts = afterChanges(
+        () => void refresh(),
+        COUNT_AT_REST_MS,
+        untrack(() => props.pollMs) ?? 1500,
+    );
+    onMount(() => void refresh());
+    createEffect(on(state.documentRevision, () => counts.changed(), { defer: true }));
+    onCleanup(() => counts.stop());
 
     /* Issue #788 — a selection made right after typing must not be compared
-       with the total of a poll ago ("5 of 3 words"): one refresh when a
-       selection appears, none while it grows. */
+       with the total from before it ("5 of 3 words"). */
     const selecting = createMemo(() => state.selectionWords() !== undefined);
-    createEffect(on(selecting, (yes) => void (yes && refresh()), { defer: true }));
+    createEffect(on(selecting, (yes) => void (yes && counts.now()), { defer: true }));
     /** `104 words`, or `3 of 104 words` while words are selected. */
     const words = (): string => {
         const total = state.stats()?.word_count ?? '–';
