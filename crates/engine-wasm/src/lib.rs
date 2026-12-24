@@ -922,8 +922,8 @@ struct LazyLayoutInfo {
     /// verify_prefix_open`). Issue #181 — likewise when the cull stopped
     /// while a footnote cut on that page still waits for its
     /// continuation (`Paginator::has_pending_note_continuation`): the
-    /// band drains it onto notes-only pages that a longer band shares
-    /// with body text. `None` — every page is final (up to the usual
+    /// band drains it onto notes-only pages, the last of which a longer
+    /// band shares with body text. `None` — every page is final (up to the usual
     /// partial last page).
     open_from_page: Option<usize>,
     /// The numbers of the notes, where only the pages say them (issue #319).
@@ -5288,13 +5288,16 @@ type NoteTable = (
     Option<layout::NoteBody>,
 );
 
-/// Issue #722 — how wide the footnotes of `section` are laid out: as its
-/// columns. Columns of different widths hold notes of the narrowest one.
+/// Issue #722 — how wide the footnotes of `section` are laid out: as the
+/// columns they stand in.
 fn footnote_width(section: &engine::Section, scale: f32) -> f32 {
-    let text = section.page_geometry().content_width() * scale;
-    let columns = engine::ColumnLayout::resolve(&section.columns, text, scale, section.bidi);
-    let widths = columns.bands().iter().map(|b| b.width);
-    widths.fold(text, f32::min)
+    section.note_width(engine::NoteKind::Footnote, scale)
+}
+
+/// Issue #929 — the footnotes of `section` in the columns it gives them.
+fn set_footnote_columns(pag: &mut Paginator, section: &engine::Section, scale: f32) {
+    let own = (section.note_columns > 0).then(|| section.footnote_columns().into_owned());
+    pag.set_footnote_columns(own, scale, section.bidi);
 }
 
 /// Issue #130 — the note table for `width` (layout px), laid out on
@@ -15092,6 +15095,7 @@ impl Engine {
                 #460 — explicit widths and the section's direction ride
                 the descriptor. */
                 pag.set_section_columns(&section.columns, scale, section.bidi);
+                set_footnote_columns(pag, section, scale);
                 pag.continue_page_numbering(section.page_num);
                 pag.set_footnote_position(
                     doc.resolved_note_props(engine::NoteKind::Footnote, Some(section))
@@ -15173,6 +15177,7 @@ impl Engine {
                 if section.columns.is_multi() {
                     pag.set_section_columns(&section.columns, scale, section.bidi);
                 }
+                set_footnote_columns(&mut pag, section, scale);
                 /* Audit gap A.M11 — install pgNumType + the number of the
                 page in front: a section without a restart goes on from it
                 (§17.6.12), whatever restarted before. */
@@ -15249,8 +15254,8 @@ impl Engine {
                         /* Issue #181 — stopping while a footnote cut on
                         the in-progress page still waits for its
                         continuation: `finish` drains it onto notes-only
-                        pages a longer band fills with body text, so the
-                        page is provisional too. (Document-end endnotes
+                        pages, and a longer band has body text on the last
+                        of them, so the page is provisional too. (Document-end endnotes
                         need no flag: they trail the last body block, so
                         a band that ends before them is a plain prefix.) */
                         let notes_pending = paginator
@@ -15527,7 +15532,7 @@ impl Engine {
                     section.end_block,
                     &note_table_at(
                         &mut note_tables,
-                        section.page_geometry().content_width() * scale,
+                        section.note_width(engine::NoteKind::Endnote, scale),
                         &doc,
                         &font_stack,
                         &cfg,
@@ -15556,11 +15561,10 @@ impl Engine {
             && !doc.endnote_stories.is_empty()
             && let Some(pag) = paginator.as_mut()
         {
-            let text_width = sections
-                .last()
-                .map_or(engine::PageGeometry::a4().content_width(), |s| {
-                    s.page_geometry().content_width()
-                });
+            let width = sections.last().map_or_else(
+                || engine::PageGeometry::a4().content_width() * scale,
+                |s| s.note_width(engine::NoteKind::Endnote, scale),
+            );
             let entries = endnote_entries_for(
                 &doc,
                 sctx.hidden,
@@ -15568,7 +15572,7 @@ impl Engine {
                 u32::MAX,
                 &note_table_at(
                     &mut note_tables,
-                    text_width * scale,
+                    width,
                     &doc,
                     &font_stack,
                     &cfg,
@@ -37558,6 +37562,13 @@ mod balanced_columns_tests;
 /// Issue #722 — the footnotes of a section in columns.
 #[cfg(test)]
 mod note_columns_tests;
+
+/// Issue #929 — columns of notes that are not those of the text.
+/// Issue #1079 — a note longer than a page.
+#[cfg(test)]
+mod long_note_tests;
+#[cfg(test)]
+mod note_column_count_tests;
 
 /// Issue #928 — the separator over a page's notes.
 #[cfg(test)]
