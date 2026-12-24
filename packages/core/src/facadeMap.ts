@@ -95,7 +95,7 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     REQUEST_STATS: 'requestStats',
     /* ---- Phase 4 §7 ----------------------------------------------------- */
     HIT_TEST: 'internal', // pointer pipeline
-    HIT_TEST_IN_PAGE: 'internal', // pointer pipeline
+    HIT_TEST_IN_PAGE: 'hitTestInPage',
     PLACE_CARET_AT_POINT: 'internal', // pointer pipeline
     EXTEND_SELECTION_TO_POINT: 'internal', // pointer pipeline
     GET_IMAGE_RECTS: 'getImageRects',
@@ -339,6 +339,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         removeLink: ['REMOVE_LINK'],
         getLinkContext: ['GET_LINK_CONTEXT'],
         resolveLinkAtPoint: ['RESOLVE_LINK_AT_POINT'],
+        hitTestInPage: ['HIT_TEST_IN_PAGE'],
         goToPlace: ['GO_TO_PLACE'],
         insertTable: ['INSERT_TABLE'],
         insertTableAtCaret: ['INSERT_TABLE_AT_CARET'],

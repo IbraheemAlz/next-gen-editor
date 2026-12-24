@@ -42,10 +42,10 @@ async function noted(page: Page, kinds: Kind[]): Promise<void> {
     }
 }
 
-async function pressBesideCaret(page: Page): Promise<void> {
+async function pressBesideCaret(page: Page, by = 2): Promise<void> {
     await settle(page);
     const caret = (await page.locator('.caret').boundingBox())!;
-    await page.mouse.click(caret.x - 2, caret.y + caret.height / 2, { button: 'right' });
+    await page.mouse.click(caret.x - by, caret.y + caret.height / 2, { button: 'right' });
 }
 
 const options = (page: Page): Locator =>
@@ -94,6 +94,46 @@ test('one note: from its reference, from inside it, and back in one step each', 
     await expect(closing(page, 'footnote')).toHaveCount(0);
     await page.keyboard.type('?');
     await expect(line(page)).toHaveText('word1?');
+});
+
+test('a thin mark is easy to press, and the keys see it from both sides', async ({ page }) => {
+    await noted(page, ['endnote']);
+    const menu = page.getByRole('menu', { name: 'Page menu' });
+    const close = async () => {
+        await page.keyboard.press('Escape');
+        await expect(menu).toHaveCount(0);
+    };
+    /* The "i" is two pixels wide and ends at the caret: a little too far to the
+       left, to the right, and much too far. */
+    const { x, y, height } = (await page.locator('.caret').boundingBox())!;
+    for (const [beside, rows] of [[-4, 1], [2, 1], [30, 0]] as const) {
+        await page.mouse.click(x + beside, y + height / 2, { button: 'right' });
+        await expect(menu).toBeVisible();
+        await expect(menuRow(page, 'Go to the note'), `${beside}`).toHaveCount(rows);
+        await expect(menuRow(page, 'Convert to footnote'), `${beside}`).toHaveCount(rows);
+        await close();
+    }
+    for (const key of ['End', 'ArrowLeft']) {
+        await page.keyboard.press(key);
+        await settle(page);
+        await page.keyboard.press('Shift+F10');
+        await expect(menuRow(page, 'Convert to footnote'), key).toBeVisible();
+        await close();
+    }
+});
+
+test('of two marks side by side the pressed one counts', async ({ page }) => {
+    await noted(page, ['endnote']);
+    await (await ribbonTool(page, 'References', 'Insert footnote')).click();
+    await page.keyboard.type('note 2');
+    await page.keyboard.press('Escape');
+    await expect(closing(page, 'footnote')).toHaveCount(0);
+    /* The left half of the "1": the caret goes between the two, where the
+       commands take the endnote. */
+    await pressBesideCaret(page, 4);
+    await menuRow(page, 'Convert to endnote').click();
+    await expect.poll(() => marks(page)).toEqual(['i', 'ii']);
+    await expect(footnotes(page)).toHaveCount(0);
 });
 
 test('all notes at once: the choices, one step, the saved file', async ({ page }) => {

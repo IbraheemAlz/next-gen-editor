@@ -211,7 +211,9 @@ discipline.
   are replayed into it, not into the document, and a press elsewhere takes it
   back. Outside a page and in every box one types into the browser's own menu
   stays. A new kind of place is a name in `PageMenuRow`, a row, and a case in
-  `ts/e2e/page-menu.spec.ts`.
+  `ts/e2e/page-menu.spec.ts`. The rows about a note ask for the marks beside the
+  caret (`marksBesideCaret.ts`), as their commands do; a press on the second of
+  two marks puts the caret behind it (#1340).
 - **Colour tokens that carry text are text-grade (issue #684).**
   `--nge-color-warning` / `-success` / `-accent-ins` are fill and border
   colours (about 3.2 : 1 on white). Text uses `--nge-color-warning-text` /

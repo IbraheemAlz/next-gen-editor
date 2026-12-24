@@ -14,7 +14,6 @@ import { For, Show, createSignal, onCleanup, onMount, type Component } from 'sol
 import {
     createEditorCommands,
     createEditorState,
-    deviceRatioFor,
     formatShortcutLabel,
     onApple,
     openExternalLink,
@@ -30,11 +29,12 @@ import { focusEditorInput } from './focus';
 import { Icon } from './icons';
 import { t } from './language';
 import { linkDialogFor } from './linkDialogState';
-import { deadLink, pageOf } from './linkPlace';
+import { deadLink, linkBox, onBox, pageOf } from './linkPlace';
 import { numberingHere, type NumberingHere } from './listNumbers';
 import type { MenuEdge } from './menuNav';
 import { beside, placeList, under, type Anchor } from './menuPlace';
 import { MenuRowItem, type MenuRow } from './MenuRow';
+import { marksBesideCaret } from './marksBesideCaret';
 import { noteKind, pageMenu, type PageMenuRow, type PagePlace } from './pageMenuModel';
 import { PictureSizeDialog } from './PictureSizeDialog';
 import { WrapChoices } from './PictureTabTools';
@@ -61,6 +61,8 @@ interface Here extends PagePlace {
 }
 
 const HIDDEN_INPUT = '#nge-hidden-input, textarea[data-nge-hidden-input]';
+/** How far beside the mark of a note a press still means it, in CSS px. */
+const NEAR = 3;
 
 const at = (x: number, y: number): Anchor => ({ left: x, right: x, top: y, bottom: y });
 
@@ -96,31 +98,28 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
             JSON.stringify(range?.start) === JSON.stringify(range?.end)
         );
     };
-    /** The note whose reference is at the pressed point, or beside the caret.
-     *  The engine is asked as for the tip of a resting pointer. */
-    const noteAt = async (at: Anchor): Promise<PagePlace['note']> => {
-        const cards = [...document.querySelectorAll<HTMLElement>('[data-page-index]')];
-        const ratio = deviceRatioFor(state.zoom(), window.devicePixelRatio || 1);
-        const y = (at.top + at.bottom) / 2;
-        /* The caret's bar stands beside the edge between two characters: to its
-           right, in Arabic text to its left (issue #1233). */
-        const bar = (state.caret()?.w ?? 0) / ratio;
-        for (const x of at.left === at.right ? [at.left] : [at.left - 1, at.left + bar + 1]) {
-            const card = cards.find((on) => {
-                const box = on.getBoundingClientRect();
-                return x >= box.left && x < box.right && y >= box.top && y < box.bottom;
-            });
-            if (!card) continue;
+    /** The kind of the note beside the caret; after a press of the one whose mark
+     *  it was on, or a hair beside: an "i" is two pixels wide. */
+    const noteHere = async (at: Anchor, page?: number): Promise<PagePlace['note']> => {
+        const marks = await marksBesideCaret(cmd, state);
+        let mark = marks[0];
+        if (page !== undefined) {
+            const card = document.querySelector<HTMLElement>(`[data-page-index="${page}"]`);
+            if (!card) return undefined;
             const { left, top } = card.getBoundingClientRect();
-            const evt = await cmd.resolveLinkAtPoint(Number(card.dataset['pageIndex']), {
-                x: (x - left) * ratio,
-                y: (y - top) * ratio,
-            });
-            if (evt.type === 'LINK_TARGET' && evt.note) {
-                return evt.note.endnote ? 'Endnote' : 'Footnote';
+            const pressed = (room: number) =>
+                marks.find(({ note }) => {
+                    const box = linkBox(state, card, note);
+                    const wide = box && { ...box, x: box.x - room, w: box.w + 2 * room };
+                    return wide && onBox(wide, at.left - left, at.top - top);
+                });
+            mark = pressed(0) ?? pressed(NEAR);
+            /* Of two side by side the commands take the one in front. */
+            if (mark && mark !== marks[0]) {
+                await cmd.setSelection({ start: mark.end, end: mark.end }, mark.end);
             }
         }
-        return undefined;
+        return mark && (mark.note.endnote ? 'Endnote' : 'Footnote');
     };
 
     /** What is selected, and what stands there. */
@@ -172,7 +171,7 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
         const evt = await cmd.getLinkContext();
         const changes = state.hasChanges() ? ((await engine.revisionsSnapshot?.()) ?? []) : [];
         const inText = justCaret() && state.editingStory() === undefined;
-        const note = inText ? await noteAt(anchor()) : undefined;
+        const note = inText ? await noteHere(anchor(), pressed?.page) : undefined;
         const range = state.selection();
         const kind = state.selectionKind();
         if (ask !== asked) return;
