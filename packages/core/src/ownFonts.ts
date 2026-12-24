@@ -130,7 +130,10 @@ export function createOwnFonts(
     return {
         faces,
         atStart: async () => {
-            await Promise.race([listed, new Promise((r) => setTimeout(r, LIST_PATIENCE_MS))]);
+            let patience: ReturnType<typeof setTimeout> | undefined;
+            const enough = new Promise((r) => (patience = setTimeout(r, LIST_PATIENCE_MS)));
+            await Promise.race([listed, enough]);
+            clearTimeout(patience);
             let room = OWN_AT_START_BYTES;
             const ids: string[] = [];
             for (const { id, size } of faces()) {
