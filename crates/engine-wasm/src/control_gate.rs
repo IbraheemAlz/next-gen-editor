@@ -279,25 +279,41 @@ impl Engine {
                 .or_else(|| self.shown_paragraph_start())
                 .map(|at| clamp_pos(&doc, at))
         };
+        /* Named or not, the command is about one paragraph: of that, what the
+        selection reaches. */
+        let of_paragraph = |at: &Option<BridgeLogicalPos>, place: &BridgeLogicalPos| {
+            let (from, to) = match at {
+                Some(_) => (place, place),
+                None => (&start, &end),
+            };
+            let mut targets = self.format_targets_in(&doc, from, to);
+            let path = bridge_to_engine_path(place.path.clone());
+            targets.retain(|t| t.path == path);
+            targets
+        };
         let targets = match cmd {
             Command::ChangeCase { .. } => self.case_targets(&doc)?,
             Command::PasteFormatting => self.painted_targets(&doc, self.copied_format.as_ref()?)?,
-            Command::ClearFormatting { .. } if paragraphs => self.cleared_targets(&doc)?,
+            Command::ClearFormatting {
+                scope: ClearFormattingScope::All,
+            } => self.cleared_targets(&doc)?,
             Command::ShiftListIndent { at, .. } | Command::SetListNumbering { at, .. } => {
-                let at = named(at)?;
-                self.format_targets_in(&doc, &at, &at)
+                of_paragraph(at, &named(at)?)
             }
             Command::SetDropCap { at, .. } => {
-                let site = doc.drop_cap_site(&bridge_to_engine_path(named(at)?.path))?;
+                let place = named(at)?;
+                let site = doc.drop_cap_site(&bridge_to_engine_path(place.path.clone()))?;
                 let part = |block: u32, hi: u32| RangeTarget {
                     path: EngineBlockPath::top(block),
                     lo: 0,
                     hi,
                     mark: false,
                 };
-                let mut parts = vec![part(site.block, site.letter)];
+                let mut parts = of_paragraph(at, &place);
+                parts.push(part(site.block, site.letter));
                 /* The letter has a paragraph of its own, in front of the text. */
                 parts.extend(site.current.is_some().then(|| part(site.block + 1, 0)));
+                parts.sort_by(|a, b| a.path.cmp_doc_order(&b.path));
                 parts
             }
             /* Nothing is selected: the look of what is typed next. */

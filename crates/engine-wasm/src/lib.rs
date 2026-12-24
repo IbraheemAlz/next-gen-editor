@@ -37468,6 +37468,9 @@ mod document_lifecycle_tests;
 /// Issue #862 — content controls: values, placeholders, locks.
 #[cfg(test)]
 mod content_controls_tests;
+/// Issue #1045 — the lock of a content control against every command.
+#[cfg(test)]
+mod control_lock_tests;
 /// Issue #906 — a document opened before the shell's fonts and layout
 /// config arrived.
 #[cfg(test)]
