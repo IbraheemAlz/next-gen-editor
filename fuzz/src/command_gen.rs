@@ -246,29 +246,26 @@ fn border_stroke(u: &mut Unstructured) -> Option<BridgeBorderStroke> {
     if u.ratio(1, 4).unwrap_or(false) {
         return None;
     }
-    let style = *u
-        .choose(&[
-            BridgeBorderStyle::Single,
-            BridgeBorderStyle::Double,
-            BridgeBorderStyle::Dotted,
-            BridgeBorderStyle::Dashed,
-            BridgeBorderStyle::None,
-        ])
-        .ok()?;
     Some(BridgeBorderStroke {
-        style,
+        style: BridgeBorderStyle::arbitrary(u).ok()?,
         size_eighth_pt: border_size_or_hostile(u),
         color: None,
+        /* Word's 0..=31, and one past it (issue #824). */
+        space_pt: u
+            .choose(&[None, Some(0), Some(1), Some(31), Some(32)])
+            .copied()
+            .unwrap_or_default(),
     })
 }
 
-/// Four edges, each absent or a stroke of [`border_size_or_hostile`] width.
+/// Five edges, each absent or a stroke of [`border_size_or_hostile`] width.
 fn hostile_borders(u: &mut Unstructured) -> BridgeCellBorders {
     BridgeCellBorders {
         top: border_stroke(u),
         left: border_stroke(u),
         bottom: border_stroke(u),
         right: border_stroke(u),
+        between: border_stroke(u),
     }
 }
 
@@ -1540,6 +1537,7 @@ fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
         3 => Command::SetParagraphBorders {
             range: Some(range(u)),
             borders: hostile_borders(u),
+            edges: some(u).then(|| u.arbitrary().unwrap_or_default()),
         },
         5 => Command::SetPageSetup {
             at: maybe_pos(u),

@@ -145,8 +145,8 @@ pub use point_bounds::{
 /// Issue #503 (residue) - Word's 2..=96 eighth-point border stroke width.
 mod border_bounds;
 pub use border_bounds::{
-    MAX_BORDER_EIGHTH_PT, MIN_BORDER_EIGHTH_PT, border_size_in_bound, border_size_range,
-    clamp_border_eighth_pt, first_border_beyond_bound,
+    MAX_BORDER_EIGHTH_PT, MAX_BORDER_SPACE_PT, MIN_BORDER_EIGHTH_PT, border_size_in_bound,
+    border_size_range, clamp_border_eighth_pt, first_border_beyond_bound,
 };
 /// Issue #503 (item 1) - the restore-side clamp of both bounds above
 /// (`DocumentTree::repair_bounds`).
@@ -164,6 +164,7 @@ mod change_case;
 mod change_case_tests;
 /// Issue #432 — `SetParagraphBorders` stores DIRECT borders.
 mod direct_borders;
+pub use direct_borders::BorderEdges;
 #[cfg(test)]
 mod direct_borders_tests;
 pub mod fields;
@@ -12150,9 +12151,23 @@ impl DocumentTree {
         end: LogicalPos,
         borders: Option<CellBorders>,
     ) -> Option<Self> {
+        let borders = borders.unwrap_or_default();
+        self.try_set_paragraph_border_edges(start, end, &borders, BorderEdges::SIDES)
+    }
+
+    /// Issue #657 — [`Self::try_set_paragraph_borders`] for some of the
+    /// edges, `<w:between>` (`inside_h`) included: `edges` look like
+    /// `borders` afterwards, the others stay every paragraph's own.
+    pub fn try_set_paragraph_border_edges(
+        &self,
+        start: LogicalPos,
+        end: LogicalPos,
+        borders: &CellBorders,
+        edges: BorderEdges,
+    ) -> Option<Self> {
         let cascade = self.style_cascade();
         self.try_format_range_paragraphs(start, end, |para| {
-            cascade.set_direct_borders(para, &self.style_defaults, borders.as_ref());
+            cascade.set_direct_borders(para, &self.style_defaults, borders, edges);
         })
     }
 
@@ -14171,6 +14186,19 @@ impl DocumentTree {
         col: u32,
         borders: CellBorders,
     ) -> Option<Self> {
+        self.try_set_cell_border_edges(table_path, row, col, borders, BorderEdges::SIDES)
+    }
+
+    /// Issue #657 — [`Self::try_set_cell_borders`] for the sides `edges`; the
+    /// others stay the cell's own.
+    pub fn try_set_cell_border_edges(
+        &self,
+        table_path: BlockPath,
+        row: u32,
+        col: u32,
+        borders: CellBorders,
+        edges: BorderEdges,
+    ) -> Option<Self> {
         let table = self.table_at_path(&table_path)?;
         let (r, i) = table.owner_at_grid(row, col)?;
         let (shown, inherited) =
@@ -14178,6 +14206,7 @@ impl DocumentTree {
         self.try_mutate_owner_cell(table_path, row, col, |cell| {
             cell.props.borders = direct_borders::cell_borders_showing(
                 &borders,
+                edges,
                 cell.props.borders.as_ref(),
                 &shown,
                 &inherited,

@@ -978,11 +978,19 @@ pub enum Command {
     /// paragraph the range spans. Mirrors `SetCellBorders` over the
     /// paragraph-border model that shipped in Sprint 5. Pass an
     /// all-edges-`None` `BridgeCellBorders` to clear the borders.
+    ///
+    /// Issue #657 — `edges`: what the command is about. An edge outside it
+    /// stays exactly as each paragraph has it, whatever `borders` says; an
+    /// edge inside it is what `borders` says (absent there: no line).
+    /// Absent: the four sides, and `between` when `borders` names one.
     SetParagraphBorders {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         range: Option<LogicalRange>,
         borders: BridgeCellBorders,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        edges: Option<BorderEdges>,
     },
     /// Sprint 4 (UI Edition) — set `<w:pgMar>` on the sections `at` says
     /// (issue #998, see [`Command::SetPageSetup`]). All four edges in points
@@ -2152,8 +2160,8 @@ pub struct TablePropertiesPatch {
 }
 
 /// Wire shape for `engine::CellBorders` — per-edge strokes for one
-/// cell. Phase 5 PR 3b: cell-level only; the `inside_*` edges apply
-/// only at table level and have no wire path yet.
+/// cell or paragraph. Phase 5 PR 3b: cell-level only; the `inside_*` edges
+/// apply only at table level and have no wire path yet.
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct BridgeCellBorders {
@@ -2161,17 +2169,40 @@ pub struct BridgeCellBorders {
     pub left: Option<BridgeBorderStroke>,
     pub bottom: Option<BridgeBorderStroke>,
     pub right: Option<BridgeBorderStroke>,
+    /// Issue #824 — the line between two paragraphs in one box
+    /// (`<w:between>`). Paragraphs only: a cell and a page have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub between: Option<BridgeBorderStroke>,
+}
+
+/// Issue #657 — some of the edges of a paragraph's borders.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(default)]
+pub struct BorderEdges {
+    pub top: bool,
+    pub left: bool,
+    pub bottom: bool,
+    pub right: bool,
+    pub between: bool,
 }
 
 /// Wire shape for `engine::BorderStroke` — one edge. `size_eighth_pt`
-/// is `<w:sz>` (eighths of a point, OOXML unit). `color: None` →
-/// inherit from style.
+/// is `<w:sz>` (eighths of a point, OOXML unit). `color: None` is the
+/// automatic colour.
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct BridgeBorderStroke {
     pub style: BridgeBorderStyle,
     pub size_eighth_pt: u16,
     pub color: Option<Color>,
+    /// Issue #824 — points between the line and the text of a paragraph
+    /// (`w:space`, 0 to 31). Absent in a command: the edge keeps its own, a
+    /// new one gets Word's (1 above and below the text, 4 beside it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub space_pt: Option<u16>,
 }
 
 /// Issue #998 — Word's "Apply to" in Page Setup
@@ -2528,9 +2559,11 @@ pub enum InsertSide {
     Before,
 }
 
-/// Wire shape for `engine::BorderStyle`. PR 3b ships the common
-/// subset; round-tripped exotic styles stay engine-side.
-#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default)]
+/// Wire shape for `engine::BorderStyle`: the line styles of `ST_Border`
+/// (ECMA-376 Part 1, §17.18.2). A variant's name IS the token of the file
+/// but for its first letter; engine-wasm `border_wire` reads it that way
+/// (issue #657).
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum BridgeBorderStyle {
     #[default]
@@ -2539,6 +2572,30 @@ pub enum BridgeBorderStyle {
     Dotted,
     Dashed,
     None,
+    Thick,
+    Triple,
+    DashSmallGap,
+    DotDash,
+    DotDotDash,
+    DashDotStroked,
+    ThinThickSmallGap,
+    ThickThinSmallGap,
+    ThinThickThinSmallGap,
+    ThinThickMediumGap,
+    ThickThinMediumGap,
+    ThinThickThinMediumGap,
+    ThinThickLargeGap,
+    ThickThinLargeGap,
+    ThinThickThinLargeGap,
+    Wave,
+    DoubleWave,
+    ThreeDEmboss,
+    ThreeDEngrave,
+    Outset,
+    Inset,
+    /// One of Word's picture borders (`apples`, ...). Only read back: an
+    /// edge sent with it stays as it is.
+    Art,
 }
 
 /// Browser/runtime capabilities advertised to the engine at `Init`.

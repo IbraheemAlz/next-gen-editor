@@ -9,7 +9,8 @@
 //!
 //! | command | field | accepted |
 //! | --- | --- | --- |
-//! | `SetCellBorders` / `SetParagraphBorders` | `borders.{top,left,bottom,right}.size_eighth_pt` | `2 ..= 96` for a drawn line, `0 ..= 96` for style `None` |
+//! | `SetCellBorders` / `SetParagraphBorders` | `borders.{top,left,bottom,right,between}.size_eighth_pt` | `2 ..= 96` for a drawn line, `0 ..= 96` for style `None` |
+//! | the same two (issue #824) | `borders.*.space_pt` | `0 ..= 31`, what Word's dialog takes |
 //! | `SetPageBorders` (issue #865) | `borders.size_eighth_pt` | the same, by `borders.style` |
 //!
 //! A value outside is refused with `Event::Error { kind: OutOfRange }`
@@ -20,13 +21,15 @@
 //! added to [`first_refused`].
 
 use bridge::{BridgeBorderStroke, BridgeBorderStyle, BridgeCellBorders, Command, ErrorKind, Event};
-use engine::{BorderStyle, border_size_in_bound, border_size_range};
+use engine::{BorderStyle, MAX_BORDER_SPACE_PT, border_size_in_bound, border_size_range};
 
 /// A refused field: its name, value and the range it should have held.
 struct Refused {
     field: String,
     value: u16,
     range: (u16, u16),
+    /// The unit of the range and whose limits they are.
+    limits: &'static str,
 }
 
 fn engine_style(style: &BridgeBorderStyle) -> BorderStyle {
@@ -38,7 +41,15 @@ fn engine_style(style: &BridgeBorderStyle) -> BorderStyle {
 
 fn stroke(field: &str, s: &Option<BridgeBorderStroke>) -> Option<Refused> {
     let s = s.as_ref()?;
-    width(field, &s.style, s.size_eighth_pt)
+    width(field, &s.style, s.size_eighth_pt).or_else(|| {
+        let value = s.space_pt.filter(|&pt| pt > MAX_BORDER_SPACE_PT)?;
+        Some(Refused {
+            field: format!("{field}.space_pt"),
+            value,
+            range: (0, MAX_BORDER_SPACE_PT),
+            limits: "points, Word's limits for the distance from the text",
+        })
+    })
 }
 
 fn width(field: &str, style: &BridgeBorderStyle, value: u16) -> Option<Refused> {
@@ -47,6 +58,7 @@ fn width(field: &str, style: &BridgeBorderStyle, value: u16) -> Option<Refused> 
         field: format!("{field}.size_eighth_pt"),
         value,
         range: border_size_range(&style),
+        limits: "eighths of a point, Word's border width limits",
     })
 }
 
@@ -55,6 +67,7 @@ fn borders(base: &str, b: &BridgeCellBorders) -> Option<Refused> {
         .or_else(|| stroke(&format!("{base}.left"), &b.left))
         .or_else(|| stroke(&format!("{base}.bottom"), &b.bottom))
         .or_else(|| stroke(&format!("{base}.right"), &b.right))
+        .or_else(|| stroke(&format!("{base}.between"), &b.between))
 }
 
 fn first_refused(cmd: &Command) -> Option<Refused> {
@@ -78,13 +91,13 @@ pub(crate) fn check_command(cmd: &Command) -> Result<(), Box<Event>> {
         Some(r) => Err(Box::new(Event::error_kind(
             ErrorKind::OutOfRange,
             format!(
-                "{}: {} {} is out of range ({}..={} eighths of a point, \
-                 Word's border width limits)",
+                "{}: {} {} is out of range ({}..={} {})",
                 cmd.kind().name(),
                 r.field,
                 r.value,
                 r.range.0,
-                r.range.1
+                r.range.1,
+                r.limits
             ),
         ))),
     }

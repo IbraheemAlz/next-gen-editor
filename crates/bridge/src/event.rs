@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use tsify_next::Tsify;
 
 use crate::command::{
-    BridgeCellBorders, BridgeDropCap, BridgeTabStop, FontSlot, HeaderFooterArea, LineNumberRestart,
-    ListKind, PageBorderPages, PageOrientation,
+    BorderEdges, BridgeCellBorders, BridgeDropCap, BridgeTabStop, FontSlot, HeaderFooterArea,
+    LineNumberRestart, ListKind, PageBorderPages, PageOrientation,
 };
 use crate::common::{
     Alignment, BlockPath, BridgeColumn, BridgePageMarks, Color, ControlState, Direction, DocFormat,
@@ -508,6 +508,11 @@ pub enum Event {
         /// colour from the live document (mirrors how `cell_properties`
         /// feeds the cell border editor) instead of always opening blank.
         paragraph_borders: Option<BridgeCellBorders>,
+        /// Issue #657 — the edges the selected paragraphs do not have alike.
+        /// Absent: they agree, or there is one paragraph.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        paragraph_borders_mixed: Option<BorderEdges>,
         /// Phase 3 (#39) — the active header/footer story, or `None` in
         /// body mode. While `Some`, `range`/`caret`/`rects` (and every
         /// caret-relative command) are expressed in STORY space — paths

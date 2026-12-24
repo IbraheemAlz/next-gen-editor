@@ -1,0 +1,159 @@
+//! Issues #657 / #824 — a border between the wire and the model, both ways.
+//!
+//! Every line style of `ST_Border` has a name on the wire, so an edge the
+//! document draws is never reported as "no line". What has none is a picture
+//! border ([`BridgeBorderStyle::Art`]): it can be read, not asked for, and a
+//! command that names it leaves that edge as it is.
+
+use bridge::{BridgeBorderStroke, BridgeBorderStyle, BridgeCellBorders};
+use engine::{
+    BorderEdges, BorderLine, BorderStroke, BorderStyle, CellBorders, MAX_BORDER_SPACE_PT,
+};
+use serde::Deserialize;
+use serde::de::{IntoDeserializer, value::Error};
+
+/// The model's style for one of the wire. A variant's name is the token of
+/// the file but for its first letter: there is no second table to keep.
+pub(crate) fn style_to_engine(style: BridgeBorderStyle) -> BorderStyle {
+    let mut token = format!("{style:?}");
+    if let Some(first) = token.get_mut(..1) {
+        first.make_ascii_lowercase();
+    }
+    BorderStyle::from_token(&token)
+}
+
+fn style_to_bridge(style: &BorderStyle) -> BridgeBorderStyle {
+    if style.line() == BorderLine::Art {
+        return BridgeBorderStyle::Art;
+    }
+    let mut name = style.token().to_owned();
+    if let Some(first) = name.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    let name = IntoDeserializer::<Error>::into_deserializer(name.as_str());
+    BridgeBorderStyle::deserialize(name).unwrap_or(BridgeBorderStyle::Art)
+}
+
+fn stroke_to_engine(s: BridgeBorderStroke) -> BorderStroke {
+    BorderStroke {
+        style: style_to_engine(s.style),
+        size_eighth_pt: s.size_eighth_pt,
+        color: s.color.map(|c| [c.r, c.g, c.b, c.a]),
+        space_pt: s.space_pt,
+        ..BorderStroke::default()
+    }
+}
+
+/// What a border command asks for and the edges it is about: the ones it
+/// names, else the four sides and the line between two paragraphs when there
+/// is one.
+pub(crate) fn borders_to_engine(
+    b: BridgeCellBorders,
+    edges: Option<bridge::BorderEdges>,
+) -> (CellBorders, BorderEdges) {
+    let named = edges.map_or(
+        BorderEdges {
+            between: b.between.is_some(),
+            ..BorderEdges::SIDES
+        },
+        |e| BorderEdges {
+            top: e.top,
+            left: e.left,
+            bottom: e.bottom,
+            right: e.right,
+            between: e.between,
+        },
+    );
+    let asked = |named: bool, s: &Option<BridgeBorderStroke>| {
+        named && s.as_ref().is_none_or(|s| s.style != BridgeBorderStyle::Art)
+    };
+    let edges = BorderEdges {
+        top: asked(named.top, &b.top),
+        left: asked(named.left, &b.left),
+        bottom: asked(named.bottom, &b.bottom),
+        right: asked(named.right, &b.right),
+        between: asked(named.between, &b.between),
+    };
+    let borders = CellBorders {
+        top: b.top.map(stroke_to_engine),
+        left: b.left.map(stroke_to_engine),
+        bottom: b.bottom.map(stroke_to_engine),
+        right: b.right.map(stroke_to_engine),
+        inside_h: b.between.map(stroke_to_engine),
+        ..CellBorders::default()
+    };
+    (borders, edges)
+}
+
+/// An edge as a border tool shows it: an explicit `none` (a removal) is no
+/// line.
+pub(crate) fn painted_stroke(edge: &Option<BorderStroke>) -> Option<BridgeBorderStroke> {
+    let s = edge.as_ref().filter(|s| s.style != BorderStyle::None)?;
+    Some(BridgeBorderStroke {
+        style: style_to_bridge(&s.style),
+        size_eighth_pt: s.size_eighth_pt,
+        color: s.color.map(crate::rgba_to_bridge_color),
+        space_pt: None,
+    })
+}
+
+/// The sides of a cell that have a line.
+pub(crate) fn cell_borders_to_bridge(b: &CellBorders) -> BridgeCellBorders {
+    BridgeCellBorders {
+        top: painted_stroke(&b.top),
+        left: painted_stroke(&b.left),
+        bottom: painted_stroke(&b.bottom),
+        right: painted_stroke(&b.right),
+        between: None,
+    }
+}
+
+/// The edges of a paragraph that have a line, each with its distance from
+/// the text as it is laid out.
+pub(crate) fn paragraph_borders_to_bridge(b: &CellBorders) -> BridgeCellBorders {
+    let edge = |e: &Option<BorderStroke>| {
+        let space = e.as_ref()?.space_pt.unwrap_or(0).min(MAX_BORDER_SPACE_PT);
+        painted_stroke(e).map(|s| BridgeBorderStroke {
+            space_pt: Some(space),
+            ..s
+        })
+    };
+    BridgeCellBorders {
+        top: edge(&b.top),
+        left: edge(&b.left),
+        bottom: edge(&b.bottom),
+        right: edge(&b.right),
+        between: edge(&b.inside_h),
+    }
+}
+
+pub(crate) fn edges_to_bridge(e: BorderEdges) -> bridge::BorderEdges {
+    bridge::BorderEdges {
+        top: e.top,
+        left: e.left,
+        bottom: e.bottom,
+        right: e.right,
+        between: e.between,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every line style of the standard goes over the wire and comes back;
+    /// a picture border is named as one.
+    #[test]
+    fn every_line_style_has_a_name_on_the_wire() {
+        for token in BorderLine::tokens() {
+            let style = BorderStyle::from_token(token);
+            let wire = style_to_bridge(&style);
+            assert_ne!(wire, BridgeBorderStyle::Art, "{token}");
+            assert_eq!(style_to_engine(wire), style, "{token}");
+        }
+        for art in ["apples", "", "é", "thin thick"] {
+            let wire = style_to_bridge(&BorderStyle::from_token(art));
+            assert_eq!(wire, BridgeBorderStyle::Art, "{art}");
+        }
+    }
+}

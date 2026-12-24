@@ -7,14 +7,14 @@
 use bridge::{
     A11yCell, A11yNode, A11yParagraph, A11yPatch, A11yRow, A11yRun, A11yTable, A11yTree,
     Alignment as BridgeAlignment, AnnouncementPriority, BlockPath as BridgeBlockPath,
-    BridgeBorderStroke, BridgeBorderStyle, BridgeCellBorders, BridgeCellProperties, BridgeColumn,
-    BridgeIndent, BridgeSectionGeometry, BridgeStyleProperties, Color, Command,
-    DefaultPageSize as BridgeDefaultPageSize, Direction, DocFormat, DocumentDefaults, EngineStats,
-    Event, FontMetrics as BridgeMetrics, ImageBlob as BridgeImageBlob, LayoutDegradeReason,
-    LayoutDegraded, LogicalPos as BridgeLogicalPos, LogicalRange as BridgeLogicalRange,
-    MoveDirection, PageOrientation as BridgePageOrientation, PageSetupScope,
-    PathStep as BridgePathStep, PdfConformance, Point as BridgePoint, Rect as BridgeRect,
-    SelectionKind, SelectionUnit, TextAttrs, TextAttrsPatch, UnderlineStyle, VerticalScript,
+    BridgeCellBorders, BridgeCellProperties, BridgeColumn, BridgeIndent, BridgeSectionGeometry,
+    BridgeStyleProperties, Color, Command, DefaultPageSize as BridgeDefaultPageSize, Direction,
+    DocFormat, DocumentDefaults, EngineStats, Event, FontMetrics as BridgeMetrics,
+    ImageBlob as BridgeImageBlob, LayoutDegradeReason, LayoutDegraded,
+    LogicalPos as BridgeLogicalPos, LogicalRange as BridgeLogicalRange, MoveDirection,
+    PageOrientation as BridgePageOrientation, PageSetupScope, PathStep as BridgePathStep,
+    PdfConformance, Point as BridgePoint, Rect as BridgeRect, SelectionKind, SelectionUnit,
+    TextAttrs, TextAttrsPatch, UnderlineStyle, VerticalScript,
 };
 use engine::snapshot::SnapshotError;
 /* Issue #598 — the ONE word model (Ctrl+arrows, Ctrl+Backspace / Delete;
@@ -58,6 +58,7 @@ mod a11y_memory;
 mod block_paths;
 /// Issue #866 — bookmarks: adding and deleting.
 mod bookmarks;
+mod border_wire;
 mod break_commands;
 mod captions;
 /// Issue #256 — a page break in a table cell does nothing.
@@ -12326,9 +12327,11 @@ impl Engine {
             Command::SetFieldInstruction { at, instruction } => {
                 self.at_caret(at, |e, at| e.do_set_field_instruction(at, instruction))
             }
-            Command::SetParagraphBorders { range, borders } => {
-                self.over_selection(range, |e, r| e.do_set_paragraph_borders(r, borders))
-            }
+            Command::SetParagraphBorders {
+                range,
+                borders,
+                edges,
+            } => self.over_selection(range, |e, r| e.do_set_paragraph_borders(r, borders, edges)),
 
             // Sprint 4 (UI Edition) — page setup commands.
             Command::SetPageMargins {
@@ -18650,6 +18653,7 @@ impl Engine {
             list_ilvl: self.list_ilvl_for_caret(&shown),
             list_kind: self.list_kind_over(&start, &end),
             paragraph_borders: self.paragraph_borders_for_caret(&shown),
+            paragraph_borders_mixed: self.paragraph_borders_mixed_over(&start, &end),
             editing_story: self.bridge_story_ref(),
             field_code_view: self.field_code_view,
             field_at_caret: self.field_ref_at_selection(&sel),
@@ -18958,7 +18962,7 @@ impl Engine {
                 engine::resolve_cell_borders(table, row as usize, col as usize, &d.table_styles)?;
             Some(BridgeCellProperties {
                 shading: cell.props.shading.map(rgba_to_bridge_color),
-                borders: engine_borders_to_bridge(Some(&painted_borders(&shown))),
+                borders: border_wire::cell_borders_to_bridge(&shown),
                 table_bidi_visual: d.table_is_bidi_visual(table),
                 address: Some(bridge::TableCellAddress {
                     table_path,
@@ -18985,7 +18989,7 @@ impl Engine {
             para.props
                 .borders
                 .as_ref()
-                .map(|b| engine_borders_to_bridge(Some(&painted_borders(b))))
+                .map(border_wire::paragraph_borders_to_bridge)
         })
     }
 
@@ -19315,6 +19319,21 @@ impl Engine {
             }
         }
         shared
+    }
+
+    /// Issue #657 — the edges a border dialog over the selection shows as
+    /// mixed: the paragraphs its Apply reaches do not have them alike.
+    fn paragraph_borders_mixed_over(
+        &self,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+    ) -> Option<bridge::BorderEdges> {
+        if start.path == end.path {
+            return None;
+        }
+        let doc = &self.selection_doc();
+        doc.border_edges_apart(&self.formatted_paragraphs_in(doc, start, end))
+            .map(border_wire::edges_to_bridge)
     }
 
     /// Tri-state paragraph direction across the selection: `Some(dir)`
@@ -24715,23 +24734,17 @@ impl Engine {
         })
     }
 
-    /// `Command::SetParagraphBorders` (Sprint 2 UI Edition) — set
-    /// `<w:pPr><w:pBdr>` on every paragraph the range spans. Reuses
-    /// [`bridge_to_engine_borders`] from the cell-border path; an
-    /// all-edges-`None` value clears the borders.
+    /// `Command::SetParagraphBorders` (Sprint 2 UI Edition) — set the edges
+    /// `edges` of `<w:pPr><w:pBdr>` on every paragraph the range spans.
     fn do_set_paragraph_borders(
         &mut self,
         range: BridgeLogicalRange,
         borders: bridge::BridgeCellBorders,
+        edges: Option<bridge::BorderEdges>,
     ) -> Event {
-        let engine_borders = bridge_to_engine_borders(borders);
-        let cleared = engine_borders.top.is_none()
-            && engine_borders.left.is_none()
-            && engine_borders.bottom.is_none()
-            && engine_borders.right.is_none();
-        let target = if cleared { None } else { Some(engine_borders) };
+        let (borders, edges) = border_wire::borders_to_engine(borders, edges);
         let (start, end) = ordered(range.start, range.end);
-        let edit = |d: &DocumentTree, s, e| d.try_set_paragraph_borders(s, e, target.clone());
+        let edit = |d: &DocumentTree, s, e| d.try_set_paragraph_border_edges(s, e, &borders, edges);
         if self.story_active() {
             return self.format_story_paragraphs(&start, &end, edit);
         }
@@ -25189,9 +25202,9 @@ impl Engine {
             return *e;
         }
         let epath = bridge_to_engine_path(path);
-        let engine_borders = bridge_to_engine_borders(borders);
+        let (borders, edges) = border_wire::borders_to_engine(borders, None);
         self.apply_table_edit(
-            |d| d.try_set_cell_borders(epath, row, col, engine_borders),
+            |d| d.try_set_cell_border_edges(epath, row, col, borders, edges),
             "Cell borders updated",
             true,
         )
@@ -25757,37 +25770,6 @@ fn block_on_ready<F: std::future::Future>(fut: F) -> F::Output {
     }
 }
 
-/// Bridge `BridgeCellBorders` → engine `CellBorders` (cell-level only;
-/// `inside_h` / `inside_v` are not exposed on the wire — they apply
-/// only at table level).
-fn bridge_to_engine_borders(b: bridge::BridgeCellBorders) -> engine::CellBorders {
-    engine::CellBorders {
-        top: b.top.map(bridge_to_engine_stroke),
-        left: b.left.map(bridge_to_engine_stroke),
-        bottom: b.bottom.map(bridge_to_engine_stroke),
-        right: b.right.map(bridge_to_engine_stroke),
-        inside_h: None,
-        inside_v: None,
-        ..engine::CellBorders::default()
-    }
-}
-
-fn bridge_to_engine_stroke(s: bridge::BridgeBorderStroke) -> engine::BorderStroke {
-    let style = match s.style {
-        bridge::BridgeBorderStyle::Single => engine::BorderStyle::Single,
-        bridge::BridgeBorderStyle::Double => engine::BorderStyle::Double,
-        bridge::BridgeBorderStyle::Dotted => engine::BorderStyle::Dotted,
-        bridge::BridgeBorderStyle::Dashed => engine::BorderStyle::Dashed,
-        bridge::BridgeBorderStyle::None => engine::BorderStyle::None,
-    };
-    engine::BorderStroke {
-        style,
-        size_eighth_pt: s.size_eighth_pt,
-        color: s.color.map(|c| [c.r, c.g, c.b, c.a]),
-        ..Default::default()
-    }
-}
-
 /// Bridge `BlockPath` → engine `BlockPath`. Trivial 1:1 mapping; the
 /// two crates carry parallel enums so neither has a build-time
 /// dependency on the other's serde derives.
@@ -25830,54 +25812,6 @@ fn rgba_to_bridge_color(c: [u8; 4]) -> bridge::Color {
         g: c[1],
         b: c[2],
         a: c[3],
-    }
-}
-
-/// Sprint 10 — engine `CellBorders` (option-of-strokes) → bridge wire
-/// shape. `None` collapses to an all-`None` `BridgeCellBorders` (a
-/// `Default` value) so the dialog sees "no overrides".
-/// The outer edges of `b` that paint: an explicit `none` edge (a removal)
-/// is no border to a border picker.
-fn painted_borders(b: &engine::CellBorders) -> engine::CellBorders {
-    let painted = |e: &Option<engine::BorderStroke>| {
-        e.clone().filter(|s| s.style != engine::BorderStyle::None)
-    };
-    engine::CellBorders {
-        top: painted(&b.top),
-        left: painted(&b.left),
-        bottom: painted(&b.bottom),
-        right: painted(&b.right),
-        ..b.clone()
-    }
-}
-
-fn engine_borders_to_bridge(b: Option<&engine::CellBorders>) -> bridge::BridgeCellBorders {
-    let Some(b) = b else {
-        return bridge::BridgeCellBorders::default();
-    };
-    bridge::BridgeCellBorders {
-        top: b.top.as_ref().map(engine_stroke_to_bridge),
-        left: b.left.as_ref().map(engine_stroke_to_bridge),
-        bottom: b.bottom.as_ref().map(engine_stroke_to_bridge),
-        right: b.right.as_ref().map(engine_stroke_to_bridge),
-    }
-}
-
-fn engine_stroke_to_bridge(s: &engine::BorderStroke) -> BridgeBorderStroke {
-    let style = match s.style {
-        engine::BorderStyle::Single => BridgeBorderStyle::Single,
-        engine::BorderStyle::Double => BridgeBorderStyle::Double,
-        engine::BorderStyle::Dotted => BridgeBorderStyle::Dotted,
-        engine::BorderStyle::Dashed => BridgeBorderStyle::Dashed,
-        /* `BorderStyle::None` + the round-trip-preserving `Other`
-        token collapse to wire `None` — Word treats unknown stroke
-        styles as a solid edge. */
-        engine::BorderStyle::None | engine::BorderStyle::Other(_) => BridgeBorderStyle::None,
-    };
-    BridgeBorderStroke {
-        style,
-        size_eighth_pt: s.size_eighth_pt,
-        color: s.color.map(rgba_to_bridge_color),
     }
 }
 
@@ -37544,6 +37478,10 @@ mod text_ground_tests;
 /// Issue #1070 — the text colour "Automatic".
 #[cfg(test)]
 mod text_color_tests;
+
+/// Issues #657 / #824 — paragraph borders as Word's dialog has them.
+#[cfg(test)]
+mod border_command_tests;
 
 /// Issue #913 — toggle properties set in several styles.
 #[cfg(test)]
