@@ -15,6 +15,7 @@
 
 pub mod bidi;
 pub mod color_glyph;
+mod composite;
 pub mod coverage;
 pub mod emoji;
 pub mod fonts;
