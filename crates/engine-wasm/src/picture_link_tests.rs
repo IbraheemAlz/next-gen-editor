@@ -573,3 +573,28 @@ fn the_mirror_names_the_link_of_a_picture() {
         assert!(text.contains(&link), "{link}: {text}");
     }
 }
+
+/// Where only recorded changes are allowed, the link of a picture stays: it is
+/// changed in place, and no record would say so.
+#[test]
+fn where_changes_must_be_recorded_the_link_of_a_picture_stays() {
+    let archive = format_docx::read_docx(&linked_pictures_docx()).expect("reads");
+    let mut doc = archive.document;
+    doc.settings.protection = Some(engine::DocumentProtection {
+        edit: Some(engine::ProtectionEdit::TrackedChanges),
+        enforcement: true,
+        ..Default::default()
+    });
+    let mut e = engine_with(doc);
+    let [(path, at, address), ..] = places();
+    for cmd in [url("https://example.com/"), Command::RemoveLink] {
+        select(&mut e, &path, at);
+        let evt = apply(&mut e, cmd);
+        let refused = Some(bridge::ErrorKind::Protected);
+        assert!(
+            matches!(&evt, Event::Error { kind, .. } if *kind == refused),
+            "{evt:?}"
+        );
+        assert_eq!(links(&e, &path), [(address.to_owned(), true)]);
+    }
+}

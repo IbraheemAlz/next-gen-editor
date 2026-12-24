@@ -221,6 +221,14 @@ impl Engine {
                         cmd,
                         "this change cannot be recorded as a tracked change.",
                     )),
+                    /* Issue #894 — so is the link of a picture. */
+                    Command::SetLink { .. } | Command::RemoveLink if self.object_is_selected() => {
+                        Some(self.protection_refusal(
+                            mode,
+                            cmd,
+                            "this change cannot be recorded as a tracked change.",
+                        ))
+                    }
                     Command::InsertText { at: None, .. } if self.selection.is_none() => {
                         Some(self.protection_refusal(
                             mode,
