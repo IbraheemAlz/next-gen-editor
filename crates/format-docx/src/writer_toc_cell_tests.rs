@@ -20,11 +20,19 @@ fn p(parts: &[&str]) -> String {
     format!("<w:p>{}</w:p>", parts.concat())
 }
 
-/// A table of one cell with `blocks` in it.
-fn in_a_cell(blocks: &str) -> String {
-    format!(
-        r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>{blocks}</w:tc></w:tr></w:tbl>"#
-    )
+/// A table of one row with a cell of each of `cells`.
+fn table(cells: &[&str]) -> String {
+    let column = r#"<w:gridCol w:w="4000"/>"#.repeat(cells.len());
+    let cell = |blocks: &&str| {
+        format!(r#"<w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>{blocks}</w:tc>"#)
+    };
+    let cells: String = cells.iter().map(cell).collect();
+    format!("<w:tbl><w:tblPr/><w:tblGrid>{column}</w:tblGrid><w:tr>{cells}</w:tr></w:tbl>")
+}
+
+/// The beginning of the field, up to its result.
+fn begin() -> String {
+    [mark("begin"), CODE.to_owned(), mark("separate")].concat()
 }
 
 /// The page number of an entry, as Word writes it.
@@ -34,58 +42,77 @@ fn page(number: &str) -> String {
     [&begin, code, &separate, &run(number), &end].concat()
 }
 
-fn cell_texts(doc: &DocumentTree) -> Vec<String> {
-    let Some(Block::Table(table)) = doc.blocks.front() else {
-        panic!("a table");
+/// An old entry, `front` before it.
+fn entry(front: &str, name: &str) -> String {
+    p(&[front, &run(name), TAB, &page("7")])
+}
+
+/// The same as Word writes it with `\h`: all of it one link.
+fn linked(front: &str, name: &str) -> String {
+    let hidden = "<w:r><w:rPr><w:webHidden/></w:rPr><w:tab/></w:r>";
+    let link = format!(
+        r#"<w:hyperlink w:anchor="_Toc1" w:history="1">{}{hidden}{}</w:hyperlink>"#,
+        run(name),
+        page("7")
+    );
+    p(&[front, &link])
+}
+
+/// `blocks` as Word's gallery puts a table of contents in.
+fn in_a_control(blocks: &str) -> String {
+    format!(
+        "<w:sdt><w:sdtPr><w:id w:val=\"77\"/><w:docPartObj><w:docPartGallery \
+         w:val=\"Table of Contents\"/><w:docPartUnique/></w:docPartObj></w:sdtPr>\
+         <w:sdtContent>{blocks}</w:sdtContent></w:sdt>"
+    )
+}
+
+/// The texts of the cell `home` leads to.
+fn texts_at(doc: &DocumentTree, home: &[PathStep]) -> Vec<String> {
+    let at = |b: u32| BlockPath {
+        steps: home.iter().copied().chain([PathStep::Block(b)]).collect(),
     };
-    let cell = &table.rows[0].cells[0].blocks;
-    let paragraphs = cell.iter().filter_map(Block::as_paragraph);
+    let there = (0..).map_while(|b| doc.block_at(&at(b)));
+    let paragraphs = there.filter_map(Block::as_paragraph);
     paragraphs.map(|p| p.text.to_string()).collect()
 }
 
-/// The cells of a file with a contents field, the texts in front of its
-/// entries and behind them.
-fn cells() -> Vec<(&'static str, String, &'static [&'static str], &'static str)> {
-    let begin = [mark("begin"), CODE.to_owned(), mark("separate")].concat();
-    let end = mark("end");
-    let first = p(&[&begin, &run("Old"), TAB, &page("7")]);
-    let second = p(&[&run("Older"), TAB, &page("8")]);
+/// What a cell of a file holds, and its texts after an update.
+fn cells() -> Vec<(&'static str, String, Vec<&'static str>)> {
+    let (begin, end) = (begin(), mark("end"));
+    let words = p(&[&run("Contents")]);
+    let old = entry(&begin, "Old") + &entry("", "Older");
+    let links = linked(&begin, "Old") + &linked("", "Older");
     vec![
         (
             "as Word",
-            [first.clone(), second.clone(), p(&[&end])].concat(),
-            &[],
-            "",
+            [&old, &p(&[&end])].map(String::as_str).concat(),
+            vec!["One\t1", "Two\t1", ""],
         ),
         (
             "a title in front, text behind",
-            [
-                p(&[&run("Contents")]),
-                first.clone(),
-                p(&[&end, &run("Mine")]),
-            ]
-            .concat(),
-            &["Contents"],
-            "Mine",
+            [&words, &old, &p(&[&end, &run("Mine")])]
+                .map(String::as_str)
+                .concat(),
+            vec!["Contents", "One\t1", "Two\t1", "Mine"],
         ),
         (
             "the field begins behind words",
-            [
-                p(&[&run("List: "), &begin, &run("Old")]),
-                second,
-                p(&[&end]),
-            ]
-            .concat(),
-            &["List: "],
-            "",
+            p(&[&run("List: "), &begin, &run("Old")]) + &entry("", "Older") + &p(&[&end]),
+            vec!["List: One\t1", "Two\t1", ""],
+        ),
+        (
+            "links in the control of the gallery",
+            in_a_control(&[&words, &links, &p(&[&end])].map(String::as_str).concat()) + "<w:p/>",
+            vec!["Contents", "One\t1", "Two\t1", "", ""],
         ),
     ]
 }
 
 #[test]
 fn update_fields_finds_the_contents_of_a_cell() {
-    for (what, cell, before, behind) in cells() {
-        let (xml, archive) = open(&in_a_cell(&cell));
+    for (what, cell, new) in cells() {
+        let (xml, archive) = open(&table(&[&cell]));
         let doc = &archive.document;
         let regions = doc.toc_regions();
         assert_eq!(regions.len(), 1, "{what}");
@@ -96,30 +123,29 @@ fn update_fields_finds_the_contents_of_a_cell() {
 
         let (updated, changed) = doc.regenerate_tocs(PAGE);
         assert!(changed, "{what}");
-        let mut expected: Vec<String> = before.iter().map(|t| (*t).to_owned()).collect();
-        expected.extend(["One\t1".to_owned(), "Two\t1".to_owned(), behind.to_owned()]);
-        if what == "the field begins behind words" {
-            expected[0] = "List: One\t1".to_owned();
-            expected.remove(1);
-        }
-        let mut found = cell_texts(&updated);
-        /* An empty paragraph closes the field, or the last entry does. */
-        if behind.is_empty() && found.len() < expected.len() {
-            found.push(String::new());
-        }
-        assert_eq!(found, expected, "{what}");
-        let (again, _, _) = saved(&archive, &updated);
-        assert_eq!(cell_texts(&again), cell_texts(&updated), "{what}");
+        assert_eq!(texts_at(&updated, &HOME), new, "{what}");
+        let (again, xml, _) = saved(&archive, &updated);
+        assert_eq!(texts_at(&again, &HOME), new, "{what}");
         assert_eq!(again.toc_regions().len(), 1, "{what}");
         assert!(!again.regenerate_tocs(PAGE).1, "{what}: up to date");
+        /* The control still holds the list, and nothing else. */
+        let held = xml.split_once("<w:sdtContent>");
+        let held = held.and_then(|(_, rest)| rest.split_once("</w:sdtContent>"));
+        assert_eq!(held.is_some(), cell.contains("<w:sdt>"), "{what}");
+        if let Some((held, rest)) = held {
+            for text in [">Contents<", ">One<", ">Two<", "\"end\""] {
+                assert!(held.contains(text), "{what}: {text} in {held}");
+            }
+            assert!(rest.starts_with("</w:sdt><w:p/></w:tc>"), "{rest}");
+        }
     }
 }
 
 /// An edit in an entry, or beside the field, is all that changes.
 #[test]
 fn a_letter_in_the_cell_is_all_that_changes() {
-    for (what, cell, _, _) in cells() {
-        let (xml, archive) = open(&in_a_cell(&cell));
+    for (what, cell, _) in cells() {
+        let (xml, archive) = open(&table(&[&cell]));
         let entry = archive.document.toc_regions()[0].first;
         let at = BlockPath::top(0)
             .push(PathStep::Cell { row: 0, col: 0 })
@@ -132,5 +158,82 @@ fn a_letter_in_the_cell_is_all_that_changes() {
         let (again, saved_xml, _) = saved(&archive, &typed);
         assert_eq!(saved_xml, xml.replacen("Old", "OXld", 1), "{what}");
         assert!(again.toc_regions()[0].closed, "{what}");
+    }
+}
+
+/// A list begins in the paragraph another one ends in, and one stands in a
+/// table in the cell.
+#[test]
+fn two_lists_in_a_cell_and_one_in_a_table_in_it() {
+    let end = mark("end");
+    let second = p(&[&end, &begin(), &run("Gone")]);
+    let inner = table(&[&(entry(&begin(), "Old") + &p(&[&end]))]);
+    let cell = [
+        &entry(&begin(), "Old"),
+        &second,
+        &p(&[&end]),
+        &inner,
+        "<w:p/>",
+    ]
+    .concat();
+    let (xml, archive) = open(&table(&[&cell]));
+    let doc = &archive.document;
+    let deep = [&HOME[..], &[PathStep::Block(3), HOME[1]]].concat();
+    let found = |doc: &DocumentTree| -> Vec<(Vec<PathStep>, u32, u32, bool)> {
+        let regions = doc.toc_regions().into_iter();
+        regions
+            .map(|r| (r.home, r.first, r.last, r.closed))
+            .collect()
+    };
+    let here = HOME.to_vec();
+    assert_eq!(
+        found(doc),
+        [
+            (here.clone(), 0, 1, true),
+            (here.clone(), 1, 2, true),
+            (deep.clone(), 0, 1, true)
+        ]
+    );
+    let bytes = write_docx(&archive, doc).expect("write");
+    assert_eq!(document_xml_of(&bytes), xml, "untouched");
+
+    let (updated, _) = doc.regenerate_tocs(PAGE);
+    let (again, _, _) = saved(&archive, &updated);
+    for doc in [&updated, &again] {
+        let texts = texts_at(doc, &HOME);
+        assert_eq!(texts[..4], ["One\t1", "Two\t1", "One\t1", "Two\t1"]);
+        let table = doc.toc_regions().pop().expect("the inner one").home;
+        assert_eq!(texts_at(doc, &table), ["One\t1", "Two\t1", ""]);
+    }
+    assert!(!again.regenerate_tocs(PAGE).1, "up to date");
+}
+
+/// What ends in another cell, or never, or behind a table is no list: it stays
+/// markup, and no edit loses it.
+#[test]
+fn a_field_that_leaves_its_cell_stays_as_the_file_has_it() {
+    let old = entry(&begin(), "Old") + &p(&[&run("More")]);
+    let end = p(&[&mark("end"), &run("Behind")]);
+    let between = table(&["<w:p/>"]);
+    for (what, table) in [
+        ("in another cell", table(&[&old, &end])),
+        ("never", table(&[&old, "<w:p/>"])),
+        (
+            "behind a table",
+            table(&[&[&old, &between, &end].map(String::as_str).concat()]),
+        ),
+    ] {
+        let (xml, archive) = open(&table);
+        assert!(archive.document.toc_regions().is_empty(), "{what}");
+        let at = BlockPath::top(0)
+            .push(PathStep::Cell { row: 0, col: 0 })
+            .push(PathStep::Block(0));
+        let typed = archive.document.insert_text(LogicalPos::new(at, 1), "X");
+        let bytes = write_docx(&archive, &typed).expect("write");
+        assert_eq!(
+            document_xml_of(&bytes),
+            xml.replacen("Old", "OXld", 1),
+            "{what}"
+        );
     }
 }
