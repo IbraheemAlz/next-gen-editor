@@ -731,7 +731,8 @@ hard failure so CI catches a new loop instead of a silent recovery.
   tagged export a `Formula` element with `/Alt`; its rules are artifacts
   (`format-pdf/src/formula.rs`).
 - The setter recurses at most `2 x MAX_MATH_DEPTH + 2` deep: the tree is
-  bounded where it is built (`docx.md`, "Formulas"). What Word does beyond
+  bounded where it is built (`docx.md`, "Formulas"), and the parts of grown
+  brackets where they are made (`MAX_FORMULA_PARTS`). What Word does beyond
   this (breaking a long formula, `m:mathPr`) is #899.
 - Golden `formulas`; `engine-wasm` `formula_tests.rs`; e2e `formulas.spec.ts`.
 

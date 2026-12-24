@@ -11,6 +11,10 @@ use engine::math::{
 use engine::math_letters::is_symbol_letter;
 use text_pipeline::{FontStack, KernCorner, is_complex_script};
 
+/// The most accents typed behind one letter that stand over it: each moves
+/// everything below it, so an endless pile would take for ever.
+const MAX_TYPED_ACCENTS: usize = 8;
+
 /// A box under construction: its left edge on `x = 0`, its baseline on
 /// `y = 0`, `y` growing down.
 #[derive(Debug, Clone, Default)]
@@ -326,6 +330,7 @@ impl<'a> Setter<'a> {
             false => is_complex_script(c) || c.is_alphabetic() && !run.italic,
         };
         let mut rest = run.text.as_str();
+        let mut accents = 0;
         while let Some(c) = rest.chars().next() {
             let word = rest.find(|c| !in_word(c)).unwrap_or(rest.len());
             if word > c.len_utf8() || (word > 0 && !is_symbol_letter(c)) {
@@ -373,7 +378,10 @@ impl<'a> Setter<'a> {
                 false => class_of(super::atoms::drawn(c)),
             };
             /* An accent typed behind its letter stands over it. */
-            if matches!(c, '\u{300}'..='\u{36F}' | '\u{20D0}'..='\u{20FF}')
+            let accent = matches!(c, '\u{300}'..='\u{36F}' | '\u{20D0}'..='\u{20FF}');
+            accents = if accent { accents + 1 } else { 0 };
+            if accent
+                && accents <= MAX_TYPED_ACCENTS
                 && let Some(last) = atoms.last_mut()
             {
                 let base = std::mem::take(&mut last.piece);
@@ -1169,7 +1177,9 @@ impl<'a> Setter<'a> {
         line((w - rule) / 2.0, -a, rule, height, lines.strike_vertical);
         /* A slanted line as steps no longer than it is thick. */
         let steps = (w.max(height) / rule.max(0.5)).ceil().clamp(1.0, 400.0);
-        for i in 0..steps as usize {
+        let slanted = usize::from(lines.strike_rising) + usize::from(lines.strike_falling);
+        let drawn = slanted > 0 && self.faces.spend(slanted * steps as usize);
+        for i in 0..if drawn { steps as usize } else { 0 } {
             let t = i as f32 / steps;
             let (sw, sh) = (w / steps + rule * 0.3, height / steps + rule * 0.3);
             line(t * w, d - t * height - sh, sw, sh, lines.strike_rising);

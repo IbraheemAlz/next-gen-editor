@@ -308,7 +308,22 @@ fn every_element_is_drawn_inside_its_box() {
     }
 }
 
-/// A hostile formula: 200 levels, or ten thousand objects in a row.
+/// Brackets around something far too tall are put together from dozens of
+/// parts each; a small file must not become millions of glyphs.
+#[test]
+fn grown_brackets_do_not_multiply_without_end() {
+    let tall = r#"<m:r><w:rPr><w:sz w:val="3276"/></w:rPr><m:t>x</m:t></m:r>"#;
+    let one = omml::delimited("(", ")", &[tall.to_string()]);
+    let glyphs = |b: &MathBox| b.runs.iter().map(|r| r.glyphs.len()).sum::<usize>();
+    let set = |n: usize| set_in(&stacks()[0], &omml::display("", &one.repeat(n)), 1000.0);
+    let (few, many) = (set(1), set(5_000));
+    assert!(glyphs(&few) > 60, "built from parts: {}", glyphs(&few));
+    assert!(glyphs(&many) < 32_000, "{}", glyphs(&many));
+    assert!(many.width > 5_000.0 * PX);
+}
+
+/// A hostile formula: 200 levels, ten thousand objects in a row, a pile of
+/// accents on one letter.
 #[test]
 fn a_huge_formula_is_set_quickly_on_a_small_stack() {
     let mut deep = omml::run("x");
@@ -321,11 +336,12 @@ fn a_huge_formula_is_set_quickly_on_a_small_stack() {
         };
     }
     let wide = omml::sub_sup(&omml::run("x"), &omml::run("i"), &omml::run("2")).repeat(10_000);
+    let accents = omml::run(&format!("x{}", "\u{301}".repeat(30_000)));
     let started = std::time::Instant::now();
     std::thread::Builder::new()
         .stack_size(1024 * 1024)
         .spawn(move || {
-            for content in [&deep, &wide] {
+            for content in [&deep, &wide, &accents] {
                 let b = set_in(&stacks()[0], &omml::display("", content), 1000.0);
                 assert!(b.width.is_finite() && b.ascent.is_finite());
                 assert!(!b.runs.is_empty());

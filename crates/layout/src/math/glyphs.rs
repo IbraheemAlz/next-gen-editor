@@ -7,6 +7,7 @@ use super::setter::Piece;
 use super::{MathBase, MathGlyph, MathGlyphRun};
 use engine::math::MathAlphabet;
 use engine::math_letters::{is_symbol_letter, styled_letter};
+use std::cell::Cell;
 use text_pipeline::{
     FontId, FontStack, LoadedFont, MathConstants, Script, ShapingDirection, Stretch, analyze_bidi,
     first_strong_direction, segment_by_script_class, shape_text,
@@ -14,6 +15,11 @@ use text_pipeline::{
 
 /// The most pieces one grown glyph is put together from.
 const MAX_PARTS: usize = 512;
+
+/// The most pieces of all the grown glyphs and slanted lines of one formula.
+/// Past it a bracket is the largest glyph the face has: a file must not make
+/// thousands of glyphs out of every few bytes.
+const MAX_FORMULA_PARTS: usize = 16 * 1024;
 
 /// The visible stand-in for a character no face draws.
 const STAND_IN: char = '□';
@@ -52,6 +58,8 @@ pub(super) struct Faces<'a> {
     pub constants: MathConstants,
     family: Option<&'a str>,
     family_cs: Option<&'a str>,
+    /// What is left of [`MAX_FORMULA_PARTS`].
+    parts_left: Cell<usize>,
 }
 
 impl<'a> Faces<'a> {
@@ -69,7 +77,15 @@ impl<'a> Faces<'a> {
             constants: math.map_or_else(MathConstants::default, |f| f.font.math_constants()),
             family: base.family,
             family_cs: base.family_cs,
+            parts_left: Cell::new(MAX_FORMULA_PARTS),
         }
+    }
+
+    /// Take `parts` out of the formula's budget; `false` when it is spent.
+    pub(super) fn spend(&self, parts: usize) -> bool {
+        let left = self.parts_left.get().checked_sub(parts);
+        self.parts_left.set(left.unwrap_or(0));
+        left.is_some()
     }
 
     fn covering(&self, c: char) -> Option<Face<'a>> {
@@ -345,6 +361,9 @@ impl<'a> Faces<'a> {
         let repeats = ((goal - fixed + overlap * (once - 1.0)) / per_repeat)
             .ceil()
             .clamp(1.0, (MAX_PARTS / extenders).max(1) as f32) as usize;
+        if !self.spend(parts.len() - extenders + extenders * repeats) {
+            return None;
+        }
         let row: Vec<_> = parts
             .iter()
             .flat_map(|p| std::iter::repeat_n(p, if p.extender { repeats } else { 1 }))
