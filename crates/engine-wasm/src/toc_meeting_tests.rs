@@ -1,7 +1,7 @@
 //! Issue #1171 — F9, typing and the caret in a document whose list of figures
 //! begins in the paragraph the table of contents ends in.
 
-use super::shared_page_tests::{INCH, LETTER, apply, at_scale_1, block_on, sect};
+use super::shared_page_tests::{INCH, LETTER, apply, at_scale_1, sect};
 use super::*;
 use format_docx::test_fixtures::settings_docx;
 
