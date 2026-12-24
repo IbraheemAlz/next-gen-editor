@@ -28,9 +28,11 @@ use engine::{
 };
 use hidden_view::{CaretWalk, OBJECT_LEN};
 use kurbo::Rect;
+#[cfg(test)]
+use layout::layout_paragraph;
 use layout::{
     A4Page, LayoutBlock, LineBox, PageBox, ParagraphBox, ParagraphConfig, Point, Size, StyleSpan,
-    TableBox, TableCellBox, TableRowBox, layout_paragraph,
+    TableBox, TableCellBox, TableRowBox,
     paginate::{PageGeometry as PaginatorGeometry, Paginator},
 };
 use lru::LruCache;
@@ -1004,8 +1006,9 @@ impl Drop for ForcedWrapBandCap {
 /// (`layout::layout_paragraph_wrapped`): a capped composition painted the
 /// rest of the paragraph with its cutouts ignored, and that escape hatch
 /// is reported as a `FloatWrapCapped` note like every other
-/// (`.claude/rules/render.md`, "Layout self-defense"). Never call the
-/// layout function directly from the engine.
+/// (`.claude/rules/render.md`, "Layout self-defense"). So is a line with too
+/// many Kashida strokes, wherever it is (issue #1159: no `cuts`). Never call
+/// the layout function directly from the engine.
 fn lay_out_wrapped(cfg: ParagraphConfig<'_>, cuts: &[layout::WrapCutout]) -> ParagraphBox {
     let band_cap = layout::wrap_band_cap(cfg.text.len(), cuts.len());
     #[cfg(test)]
@@ -1067,6 +1070,7 @@ fn bridge_reason(reason: layout::DegradeReason) -> LayoutDegradeReason {
         R::FloatWrapCapped => LayoutDegradeReason::FloatWrapCapped,
         R::ColumnBalanceFallback => LayoutDegradeReason::ColumnBalanceFallback,
         R::BorderPatternCapped => LayoutDegradeReason::BorderPatternCapped,
+        R::KashidaCapped => LayoutDegradeReason::KashidaCapped,
     }
 }
 
@@ -5235,7 +5239,7 @@ fn layout_note_paragraph_with_composition(
     paragraph it lands in (the replaced selection taken out). */
     let base_direction = composition_base_direction(&preview.base, &c.text, cfg, sctx);
     let (lh_px, lh_exact, font_line) = paragraph_line_rule(&preview.base, cfg, scale, sctx, fonts);
-    layout_paragraph(ParagraphConfig {
+    let line_cfg = ParagraphConfig {
         text: &text,
         fonts,
         spans: &spans,
@@ -5256,7 +5260,8 @@ fn layout_note_paragraph_with_composition(
         font_line,
         hyphenation: None,
         breaks: sctx.break_rules(),
-    })
+    };
+    lay_out_wrapped(line_cfg, &[])
 }
 
 /// Issue #80 — the per-paint note tables the paginator consumes: every
@@ -6000,7 +6005,7 @@ fn lay_out_header_footer_box(
                         }
                     }
                 }
-                let mut p = layout_paragraph(ParagraphConfig {
+                let line_cfg = ParagraphConfig {
                     text: &text,
                     fonts,
                     spans: &spans,
@@ -6021,7 +6026,8 @@ fn lay_out_header_footer_box(
                     font_line,
                     hyphenation: None,
                     breaks: sctx.break_rules(),
-                });
+                };
+                let mut p = lay_out_wrapped(line_cfg, &[]);
                 /* Phase 2 audit (gap D.1) — propagate field overlays so
                 the paginator can re-evaluate PAGE / NUMPAGES per page.
                 Identical plumbing to the body-paragraph path. Skipped
@@ -7544,13 +7550,16 @@ fn layout_paragraph_cached(
     cache: &mut paragraph_cache::ParagraphCache,
 ) -> ParagraphBox {
     let key = paragraph_layout_key(para, cfg, scale, max_width, sctx);
-    if let Some(cached) = cache.get(&key) {
+    if let Some((cached, note)) = cache.get(&key) {
         /* Issue #87 — verified fast path at the paragraph tier. A cache
         hit predicts "this paragraph's layout is what it was"; check the
         cheap post-conditions before trusting it. A key collision or an
         input the key forgot to mix in would otherwise paint a stale
         box forever. */
         if cached_paragraph_is_consistent(cached, para, max_width) {
+            if let Some(reason) = note {
+                note_layout_degradation(reason);
+            }
             return cached.clone();
         }
     }
@@ -7558,8 +7567,10 @@ fn layout_paragraph_cached(
         cache.pop(&key);
         note_layout_degradation(LayoutDegradeReason::CacheMismatch);
     }
-    let laid = layout_paragraph_wrapped_uncached(para, fonts, cfg, scale, max_width, sctx, &[]);
-    cache.put(key, laid.clone());
+    let (laid, notes) = table_cache::with_captured_notes(|| {
+        layout_paragraph_wrapped_uncached(para, fonts, cfg, scale, max_width, sctx, &[])
+    });
+    cache.put_noted(key, laid.clone(), notes.first().copied());
     laid
 }
 
@@ -38831,6 +38842,10 @@ mod paragraph_cache_key_tests;
 /// (`FloatWrapCapped`) and a hard failure under the strict note sink.
 #[cfg(test)]
 mod float_wrap_cap_tests;
+
+/// Issue #1159 — so is a line with too many Kashida strokes.
+#[cfg(test)]
+mod kashida_cap_tests;
 
 /// Issue #457 — the paragraph layout cache is weighted in bytes.
 #[cfg(test)]

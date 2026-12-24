@@ -25,6 +25,9 @@
 //! so a paragraph costs O(breaks) measurements, not the O(breaks²) of
 //! measuring every growing prefix. The widths add up because an opportunity
 //! falls on a space, where no ligature, kerning or cursive join crosses it.
+//! Of a segment longer than a line only the line's share is shaped (#1160,
+//! [`crate::probe::Probe::opening`]): whatever a line asks of the text is
+//! bounded by what it holds, never by what is left.
 //!
 //! Termination: every line takes at least one byte. It ends behind text it
 //! holds, behind a tab it holds, in front of a tab that is not its first
@@ -39,7 +42,7 @@ use crate::marker::MarkerLead;
 use crate::paragraph::{
     InlineObjectInfoKind, ParagraphConfig, build_line, char_break_fit_width, ink_end, segment_fits,
 };
-use crate::probe::Probe;
+use crate::probe::{LONG_PIECE, Probe};
 use crate::tabs::{
     LineFrame, PlacedTab, Reach, TabAt, TabRules, apply_placed_tabs, pen_at, tabs_of,
 };
@@ -257,6 +260,9 @@ impl<'c, 'a> LineFiller<'c, 'a> {
                 let tab = tabs.next_if(|t| t.at < b);
                 let to = tab.map_or(b, |t| t.at);
                 if f.placed < to {
+                    if self.overflows(start, f.placed, to, width - f.advance) {
+                        return self.wrap(f, to, width, whole, previous);
+                    }
                     let advance = self.probe.advance(start, f.placed..to);
                     if !segment_fits(&self.probe, start, width, f.advance, f.placed, to, advance) {
                         return self.wrap(f, to, width, whole, previous);
@@ -293,6 +299,18 @@ impl<'c, 'a> LineFiller<'c, 'a> {
             }
         }
         Some(f.end(hi, LineHyphen::None))
+    }
+
+    /// Issue #1160 — whether the ink of the text `[from..to)` is wider than
+    /// `room` without a doubt, asked of a long text only: a word of 100,000
+    /// letters goes over a thousand lines, and none of them has to shape all
+    /// that is left of it to learn that it does not fit. `false`: measure it.
+    fn overflows(&self, line: usize, from: usize, to: usize, room: f32) -> bool {
+        if to - from <= LONG_PIECE {
+            return false;
+        }
+        let ink = self.probe.ink_end(from, to);
+        ink - from > LONG_PIECE && self.probe.opening(line, from..ink, room).overflows(room)
     }
 
     /// `f` is full: the text `[f.placed..to)` overflows it. Where does the

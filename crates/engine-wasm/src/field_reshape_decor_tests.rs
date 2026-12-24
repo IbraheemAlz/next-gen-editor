@@ -236,7 +236,7 @@ fn a_page_paragraph_keeps_its_decorations_through_the_reshape() {
 }
 
 /// `first<FF>` / `second`: two pages, each with the header part `rid`.
-fn two_page_doc_with_header(blocks: Vec<engine::Block>) -> DocumentTree {
+pub(crate) fn two_page_doc_with_header(blocks: Vec<engine::Block>) -> DocumentTree {
     let mut doc = DocumentTree::from_text("first\u{000C}");
     doc.blocks
         .push_back(engine::Block::Paragraph(engine::Paragraph {

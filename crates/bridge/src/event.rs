@@ -2308,6 +2308,10 @@ pub enum LayoutDegradeReason {
     /// more pieces than a page may have (a crafted table with thousands of
     /// rows); the rest of them were drawn as solid lines.
     BorderPatternCapped,
+    /// Issue #1159 — a justified line asks for more Kashida strokes than a
+    /// line may hold (Arabic text at a character scale of a few percent); the
+    /// room they were to fill stays white.
+    KashidaCapped,
 }
 
 /// Issue #87 — one degradation note on `Event::Painted`. `page` is the

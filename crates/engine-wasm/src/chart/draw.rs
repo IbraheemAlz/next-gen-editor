@@ -1340,7 +1340,7 @@ impl Painter<'_> {
             italic,
             font_family: font.complex.clone(),
         });
-        let mut block = layout_paragraph(ParagraphConfig {
+        let mut block = layout::layout_paragraph(ParagraphConfig {
             text,
             fonts: self.fonts,
             inline_objects: &[],
