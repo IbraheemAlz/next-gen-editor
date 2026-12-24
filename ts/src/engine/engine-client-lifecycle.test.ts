@@ -856,7 +856,7 @@ describe('Recover previous document (#649)', () => {
         });
         const p = client.recoverPreviousSession(oldId);
         await posted('RETIRE');
-        await vi.advanceTimersByTimeAsync(3000);
+        await vi.advanceTimersByTimeAsync(3000 + 2500);
         vi.useRealTimers();
         await retireAndRecover({ answerRetire: false });
         await p;

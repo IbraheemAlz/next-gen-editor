@@ -161,8 +161,22 @@ test('what ends its own tab, done with the keys, leaves one in the document', as
     await expect(page.getByRole('tab', { name: 'Table' })).toHaveCount(0);
     await expect(page.locator(INPUT)).toBeFocused();
 
-    await (await ribbonTool(page, 'Insert', 'Header')).click();
+    await (await ribbonTool(page, 'Insert', 'Edit header')).click();
     await settle(page);
+    /* A ticked box is a switch: one types on in the header. */
+    const first = page.getByRole('checkbox', { name: 'Different first page' });
+    await openTab(page, 'Header & Footer');
+    await page.getByText('Different first page').click();
+    await expect(first).toBeChecked();
+    await expect(page.locator(INPUT)).toBeFocused();
+    await first.click();
+    await expect(first).not.toBeChecked();
+    await expect(page.locator(INPUT)).toBeFocused();
+    await first.focus();
+    await page.keyboard.press('Space');
+    await expect(first).toBeChecked();
+    await expect(first).toBeFocused();
+
     const close = await ribbonTool(page, 'Header & Footer', 'Close header/footer editing');
     await close.press('Enter');
     await expect(page.getByRole('tab', { name: 'Header & Footer' })).toHaveCount(0);

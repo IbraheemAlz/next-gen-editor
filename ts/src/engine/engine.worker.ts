@@ -12,6 +12,7 @@ import { commandMeta } from '@nge/core/command-meta';
 import type { OnDemandFont } from '@nge/core';
 import { MediaDecoder, mediaDecodePlan, runMediaPass, type MediaEntry } from './media-decode';
 import {
+    continueLog,
     startLog,
     setActiveLogDb,
     appendCommand,
@@ -157,6 +158,8 @@ type ClientRecoverMsg = {
     /** Issue #1128 - the log is still to be opened. Absent: it is the one this
      *  recovery reads, and goes on. */
     log?: LogStart;
+    /** The session of the log this recovery reads. */
+    session?: string;
     /** Issue #241 — bases to try, newest snapshot first, ending with the
      *  snapshot-less log base (see `event-log.ts` `loadRecoveryLog`). */
     candidates: RecoveryCandidate[];
@@ -342,7 +345,7 @@ const snapshotRetry = createSnapshotRetry({
 });
 const journal = createJournalRetry<LoggedCommand>({
     timers: realTimers,
-    open: () => within(ANSWER_MS, 'the event log', logIsOurs()),
+    open: () => logAnswers(),
     write: (_seq, row) => storeRow(row),
     recordGap: inLog(writeJournalGap),
     clearGap: inLog(clearJournalGap),
@@ -354,6 +357,11 @@ const journal = createJournalRetry<LoggedCommand>({
 /* Issue #1128 - nothing goes into the log before it is this session's: it may
    still hold another one, whose rows count from 1 as well. */
 let logIsOurs: () => Promise<void> = () => Promise.resolve();
+let logIsOpen = false;
+
+/** `logIsOurs`, for what does not wait for ever. */
+const logAnswers = (): Promise<void> =>
+    logIsOpen ? Promise.resolve() : within(ANSWER_MS, 'the event log', logIsOurs());
 
 function inLog<A extends unknown[]>(
     write: (...args: A) => Promise<void>,
@@ -364,12 +372,14 @@ function inLog<A extends unknown[]>(
 /** Opens the log. When that fails the journal tries again in its own time, and
  *  tells the shell; so does whatever is written meanwhile. */
 async function openLog(documentId: string, start: LogStart): Promise<boolean> {
+    logIsOpen = false;
     logIsOurs = openedOnce(async () => {
         await startLog(documentId, start);
+        logIsOpen = true;
         writeMarks();
     });
     try {
-        await within(ANSWER_MS, 'the event log', logIsOurs());
+        await logAnswers();
         return true;
     } catch (e: unknown) {
         console.warn('[worker] the event log could not be opened', e);
@@ -1845,6 +1855,7 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
         logSequence = msg.lastSeq;
         ledger.start(msg.lastSeq);
         trapAfterCommands = null;
+        if (msg.log === undefined) continueLog(msg.session);
         const logOpen = msg.log === undefined || (await openLog(msg.documentId, msg.log));
         /* Issue #388 - the recovered log keeps its own marker. */
         cleanMark = {
@@ -2908,7 +2919,7 @@ self.onmessage = (ev: MessageEvent<Msg>): void => {
     if (msg.type === 'SET_ASIDE') {
         void enqueue(async () => {
             try {
-                await within(ANSWER_MS, 'the event log', logIsOurs());
+                await logAnswers();
                 /* As for a retirement: what is still on its way to the log. */
                 await within(SESSION_MS, 'the event log', pendingLogWrites);
                 if (journal.size > 0) await journal.drain();

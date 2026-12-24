@@ -321,6 +321,10 @@ const CARRY_OVER_MAX_AGE_MS = 2 * 60 * 1000;
 /** Issue #330 — how long a planned retirement may take before the
  *  worker is declared unresponsive and terminated anyway. */
 const RETIRE_TIMEOUT_MS = 3000;
+
+/** Chrome lets a worker that is stopped in the middle of its work go on with it
+ *  for two seconds: until then it may write into the event log. */
+const STOPPED_MS = 2500;
 /** Issue #1135 - how long "Reload engine" goes along with a recovery whose
  *  files have not come before it begins again. */
 const RECOVERY_PATIENCE_MS = 5000;
@@ -1014,6 +1018,8 @@ export class EngineClient {
         }
         this.haltWorker(retired.ok);
         const done = this.recoveryPending!.promise;
+        /* What it still writes must not get into the session brought back. */
+        if (!retired.ok) await new Promise((stopped) => setTimeout(stopped, STOPPED_MS));
         /* Issue #98 - this session is set aside from what is stored of it. */
         const stored = await this.storeTail();
         let setAside: string | undefined;
@@ -1723,6 +1729,7 @@ export class EngineClient {
                 logDb: this.logDb,
                 ...(this.rowKey ? { rowKey: this.rowKey } : {}),
                 ...(stored ? {} : { log: this.newLog() }),
+                ...(stored?.session ? { session: stored.session } : {}),
                 candidates: recoveryLog.candidates,
                 commands: tail.commands,
                 lastSeq: tail.lastSeq,

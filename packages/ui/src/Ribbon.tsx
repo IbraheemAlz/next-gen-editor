@@ -376,7 +376,16 @@ export const Ribbon: ParentComponent<RibbonProps> = (props) => {
             if (composing || !(e.target instanceof Element)) return;
             if (!e.target.closest(TAKES_FOCUS)) e.preventDefault();
         };
+        /* Issue #1155 - a check box is a switch as well. Pressed, or its words,
+         * it takes the focus, which goes back; whoever came with the keys stays. */
+        const onTicked = (e: Event) => {
+            const box = e.target;
+            if (!(box instanceof HTMLInputElement) || box.type !== 'checkbox') return;
+            if (box.closest('[role="dialog"]') || box.matches(':focus-visible')) return;
+            focusEditorInput();
+        };
         root.addEventListener('mousedown', onMouseDown);
+        root.addEventListener('change', onTicked);
         document.addEventListener('compositionstart', onComposition, true);
         document.addEventListener('compositionend', onComposition, true);
         document.addEventListener('keydown', onKey, true);
