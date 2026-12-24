@@ -141,8 +141,8 @@ paths:
 - "Try again" begins the recovery again in this page (`restartInPlace`). Until the engine has once been up
   (`!client.restartable`) it loads the page anew: the log on disk is still the last session's, and only a new page sets
   that aside. A recovery whose files hang is given up for a new one after 5 s, one that works is joined.
-- An engine that never came up has tried nothing: what it was handed goes to the next one (`LogTail.died`, `leave`: `ran`). The page
-  stores its own rows meanwhile (`storeTail`), since the next one may be in another page.
+- An engine that never came up has tried nothing: what it was handed goes to the next one, in this page (`LogTail.died`)
+  or in another (`leave`; `ran` in both). The page stores its own rows meanwhile (`storeTail`).
 - **One loaded font is enough to start** (`packages/core/src/bootFaces.ts`). The rest is waited for while it comes, asked for
   again as long as the editor is open, and named in the bar. The pages are laid out anew when the better seed face arrives.
 - `start-blocked.spec.ts` refuses, and leaves unanswered, every request of the start and of the restart after a crash: a new
