@@ -249,6 +249,9 @@ function UiErrorBanner(props: { store: EngineStore }) {
     );
 }
 
+/** Issue #1386 - how long what was typed behind a click waits for the fonts of its
+ *  page, and with it the keys pressed since. */
+const FONTS_MS = 5_000;
 /** Issue #1135 - when the loading screen says that it takes long. */
 const SLOW_START_MS = 20_000;
 /** More than the three traps that switch the renderer (`VELLO_TRAP_LIMIT`). */
@@ -456,12 +459,11 @@ export function App() {
         window.__renderer = client.renderer;
         /* Issue #906 — a crash while the fonts were loading started the next
            generation, which finishes the boot. */
+        let newFace: string | undefined;
         for (let ready = false; !ready; ) {
             try {
-                laidOutWith =
-                    (await setupEngine(client, fontRegistry)) ??
-                    laidOutWith ??
-                    fontRegistry.seedFace();
+                newFace = await setupEngine(client, fontRegistry);
+                laidOutWith = newFace ?? laidOutWith ?? fontRegistry.seedFace();
                 ready = true;
             } catch (e: unknown) {
                 if (generation !== canvasGen()) return false;
@@ -472,6 +474,18 @@ export function App() {
                 setFailure(undefined);
             }
             if (generation !== canvasGen()) return false;
+        }
+        /* Issue #1386 — a click finds its place in the lines it was made in: the pages
+           need the fonts they had. The keys that wait come behind it. */
+        if (client.waitsForPages) {
+            const there = await Promise.race([
+                fontRegistry
+                    .settled()
+                    .then(() => newFace === undefined && fontRegistry.awaited().length === 0),
+                new Promise<false>((tooLate) => setTimeout(tooLate, FONTS_MS, false)),
+            ]);
+            if (generation !== canvasGen()) return false;
+            client.pagesStand(there ? window.devicePixelRatio * SCREEN_DPI_SCALE : undefined);
         }
         setBooting(false);
         /* The hidden input could not take the focus while the shell was

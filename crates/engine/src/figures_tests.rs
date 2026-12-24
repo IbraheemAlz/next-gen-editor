@@ -64,7 +64,7 @@ fn document() -> DocumentTree {
 fn inserted(doc: &DocumentTree, sw: &TocSwitches) -> DocumentTree {
     let at = LogicalPos::new(BlockPath::top(1), 0);
     let (doc, first) = doc.insert_toc_at(&at, sw).expect("a place for it");
-    assert_eq!(first, 2);
+    assert_eq!(first, BlockPath::top(2));
     let pages = |at: TocPlace| Some((at.paragraph + 1).to_string());
     let (doc, changed) = doc.regenerate_tocs(&pages);
     assert!(changed);
@@ -181,7 +181,7 @@ fn recorded_it_can_be_rejected_wherever_it_was_put() {
         let page = |_: TocPlace| Some("1".to_string());
         let (plain, _) = stub.regenerate_tocs(&page);
         let split = 0 < offset && offset < len;
-        let recorded = plain.toc_recorded(first, split, review);
+        let recorded = plain.toc_recorded(&first, split, review);
         assert!(recorded.has_revisions());
 
         /* Updated, it is still recorded. */

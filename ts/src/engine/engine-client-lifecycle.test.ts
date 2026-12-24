@@ -359,6 +359,18 @@ describe('recover', () => {
         await p;
     });
 
+    it('names the base of the engine that dies, when that one was brought back too (#1427)', async () => {
+        await seedLog();
+        const first = await trapAndRecover();
+        expect(first.recover).not.toHaveProperty('recoveredFrom');
+        worker().reply(first.recover.id, { restored: true, baseSeq: 1 }, recoveredEvt());
+        await first.p;
+        const second = await trapAndRecover();
+        expect(second.recover).toMatchObject({ recoveredFrom: 1 });
+        worker().reply(second.recover.id, { restored: true, baseSeq: 1 }, recoveredEvt());
+        await second.p;
+    });
+
     it('folds the worker reply into RecoveryInfo (restored, applied, zoom, degradations, journal gap)', async () => {
         await seedLog();
         const { p, recover } = await trapAndRecover();
@@ -960,6 +972,8 @@ describe('a log that is not this session’s (#1128)', () => {
         expect(client.hasUnsavedChanges, 'the page may go').toBe(false);
         client.typedAhead = () => [undefined];
         expect(client.hasUnsavedChanges, 'not with keys that wait: no log has them').toBe(true);
+        client.typedForNext = () => 1;
+        expect(client.hasUnsavedChanges, 'but for the document that comes (#1436)').toBe(false);
     });
 
     it('an engine whose files do not come: the newest changes are stored without it', async () => {

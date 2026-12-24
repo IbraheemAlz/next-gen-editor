@@ -100,7 +100,8 @@ fn commands() -> Vec<(u32, Build)> {
         InsertImage {
             image: picture(),
             fit: bridge::ImageFit::Original,
-            more: Vec::new()
+            more: Vec::new(),
+            pasted: false
         }
     );
     at!(TEXT, InsertPageBreak {});

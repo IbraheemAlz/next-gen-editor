@@ -228,7 +228,7 @@ impl Engine {
             .unwrap_or_else(|| {
                 refuse(
                     ErrorKind::UnsupportedHere,
-                    "place the caret in a paragraph outside tables and tables of contents",
+                    "place the caret in a paragraph outside tables of contents",
                 )
             })
     }

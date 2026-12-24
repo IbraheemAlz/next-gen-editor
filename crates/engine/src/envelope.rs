@@ -15,7 +15,8 @@ use crate::Vector;
 
 use crate::{
     Block, BlockPath, BodyFragment, BodyPassthrough, DocumentTree, LogicalPos, Paragraph, PathStep,
-    SourceMarkup, TableRow, TextEdit, content_control::is_control, mutate_paragraph_in_top,
+    SourceMarkup, TableCell, TableRow, TextEdit, content_control::is_control,
+    mutate_paragraph_in_top,
 };
 
 type Slot = Option<Box<BodyPassthrough>>;
@@ -36,6 +37,15 @@ impl Enveloped for Block {
 }
 
 impl Enveloped for TableRow {
+    fn envelope(&self) -> Option<&BodyPassthrough> {
+        self.source_markup.as_deref()?.body_xml.as_deref()
+    }
+    fn slot(&mut self) -> &mut Slot {
+        &mut self.source_markup.get_or_insert_default().body_xml
+    }
+}
+
+impl Enveloped for TableCell {
     fn envelope(&self) -> Option<&BodyPassthrough> {
         self.source_markup.as_deref()?.body_xml.as_deref()
     }

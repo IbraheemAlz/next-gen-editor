@@ -200,12 +200,162 @@ fn a_page_break_shows_the_heading_again_and_cuts_a_row() {
         rows.map(|r| (r.row, r.repeated, r.cut)).collect()
     };
     assert_eq!(said(first), [(0, false, false), (1, false, true)]);
+    /* The row ends with its last part. */
     let second = &frames(&mut e, 1)[0];
     assert_eq!(
         said(second),
-        [(0, true, false), (1, false, true), (2, false, false)]
+        [(0, true, false), (1, false, false), (2, false, false)]
     );
     assert_eq!(second.table_path, first.table_path);
+}
+
+/// A row of `lines` lines beside a cell of one.
+fn tall_row(tr_pr: &str, lines: usize) -> String {
+    let text: String = (0..lines).map(|i| look_para(&format!("l{i}"))).collect();
+    let tall = format!("<w:tc><w:tcPr/>{text}</w:tc>");
+    look_row(tr_pr, &[tall, look_cell("", "b")])
+}
+
+/// Issue #1357 — the line under the last part of a row that a page cuts is the
+/// one under the row. It goes as far as it is dragged, though every part has
+/// margins and spacing of its own, and not into the text.
+#[test]
+fn the_last_part_of_a_cut_row_is_dragged_like_a_row() {
+    let margins = "<w:tblCellMar><w:top w:w=\"100\" w:type=\"dxa\"/>\
+                   <w:bottom w:w=\"60\" w:type=\"dxa\"/></w:tblCellMar>";
+    let apart = "<w:tblCellSpacing w:w=\"60\" w:type=\"dxa\"/>";
+    let framed = "<w:tblBorders><w:top w:val=\"single\" w:sz=\"24\"/>\
+                  <w:bottom w:val=\"single\" w:sz=\"24\"/></w:tblBorders>";
+    /* Where the rest ends, the next row under it. */
+    let rest = |e: &mut Engine| {
+        let [t] = &frames(e, 1)[..] else {
+            panic!("one table")
+        };
+        assert_eq!((t.rows[0].row, t.rows[0].cut), (0, false));
+        assert!(close(t.rows[0].bottom, t.rows[1].top));
+        t.rows[0].bottom
+    };
+    for look in ["", margins, apart, framed] {
+        let rows = [tall_row("", 70), row(["c", "d"])];
+        let mut e = open(&look_table(&format!("{FIXED}{look}"), &[2000, 3000], &rows));
+        let above = frames(&mut e, 0);
+        let (was, depth) = (rest(&mut e), e.undo.depth());
+        drag(&mut e, under(0), -200);
+        assert_eq!((rest(&mut e), e.undo.depth()), (was, depth), "{look}");
+        for (by, now) in [(600, 30.0), (-200, 20.0), (240, 32.0), (-9000, 0.0)] {
+            drag(&mut e, under(0), by);
+            let to = rest(&mut e);
+            assert!(close(to, was + now), "{look}: {by}: {was} to {to}");
+            assert_eq!(frames(&mut e, 0), above, "{look}: {by}");
+        }
+        assert_eq!(e.undo.depth(), depth + 4, "{look}");
+    }
+    /* From a height the file states: 900 pt, its text needs 840. */
+    let rows = [
+        tall_row("<w:trHeight w:val=\"18000\"/>", 70),
+        row(["c", "d"]),
+    ];
+    let mut e = open(&look_table(FIXED, &[2000, 3000], &rows));
+    let was = rest(&mut e);
+    for (by, now) in [(-200, -10.0), (-9000, -60.0), (100, -55.0)] {
+        drag(&mut e, under(0), by);
+        let to = rest(&mut e);
+        assert!(close(to, was + now), "{by}: {was} to {to}");
+    }
+}
+
+/// The space a page's end cuts off is on no page: in one piece this row is
+/// higher than on its two pages. Dragged up, its line does not go down.
+#[test]
+fn a_line_dragged_up_never_goes_down() {
+    let filling = "<w:p><w:pPr><w:spacing w:after=\"2000\" w:line=\"13600\" \
+                   w:lineRule=\"exact\"/></w:pPr><w:r><w:t>x</w:t></w:r></w:p>";
+    let cell = format!("<w:tc><w:tcPr/>{filling}{}</w:tc>", look_para("y"));
+    let rows = [look_row("<w:trHeight w:val=\"15000\"/>", &[cell])];
+    let mut e = open(&look_table(FIXED, &[3000], &rows));
+    assert!(frames(&mut e, 0)[0].rows[0].cut);
+    let (was, depth) = (frames(&mut e, 1), e.undo.depth());
+    drag(&mut e, under(0), -400);
+    assert_eq!((frames(&mut e, 1), e.undo.depth()), (was, depth));
+}
+
+/// The same for a table in a cell: its row is cut with the one it stands in.
+#[test]
+fn a_cut_row_of_a_table_in_a_cell_is_dragged_at_its_end() {
+    let inner = look_table(FIXED, &[900, 900], &[tall_row("", 70)]);
+    let host = look_row(
+        "",
+        &[format!("<w:tc><w:tcPr/>{inner}</w:tc>"), look_cell("", "b")],
+    );
+    let mut e = open(&look_table(FIXED, &[3000, 3000], &[host]));
+    let ends = |e: &mut Engine| {
+        let [host, inner] = &frames(e, 1)[..] else {
+            panic!("a table in a cell")
+        };
+        assert!(!host.rows[0].cut && !inner.rows[0].cut);
+        (
+            host.rows[0].bottom,
+            inner.rows[0].bottom,
+            inner.table_path.clone(),
+        )
+    };
+    let (host, was, table_path) = ends(&mut e);
+    run(
+        &mut e,
+        Command::MoveTableLine {
+            table_path,
+            line: under(0),
+            by: 600,
+            measured: Vec::new(),
+        },
+    );
+    let (host_now, now, _) = ends(&mut e);
+    assert!(
+        close(now, was + 30.0) && close(host_now, host + 30.0),
+        "{now} {host_now}"
+    );
+}
+
+/// A review view may show less of a table than there is: a line goes as far
+/// there as it is dragged on the page.
+#[test]
+fn a_drag_starts_from_what_a_review_view_shows() {
+    let by = "w:author=\"a\" w:date=\"2026-01-01T00:00:00Z\"";
+    let struck = |text: &str| {
+        format!(
+            "<w:p><w:pPr><w:rPr><w:del w:id=\"1\" {by}/></w:rPr></w:pPr><w:del w:id=\"2\" {by}>\
+             <w:r><w:delText>{text}</w:delText></w:r></w:del></w:p>"
+        )
+    };
+    let gone = look_row(
+        &format!("<w:del w:id=\"3\" {by}/>"),
+        &[look_cell("", "gone"), look_cell("", "gone")],
+    );
+    let texts = ["internationalization", "x", "y"].map(struck).concat();
+    let less = format!("<w:tc><w:tcPr/>{texts}{}</w:tc>", look_para("a"));
+    let rows = [
+        gone,
+        look_row("", &[less, look_cell("", "b")]),
+        row(["c", "d"]),
+    ];
+    let mut e = open(&look_table("", &[800, 4000], &rows));
+    let view = bridge::MarkupView::NoMarkup;
+    run(&mut e, Command::SetMarkupView { view });
+    /* The row under the one that went, and the line behind its first cell. */
+    let seen = |e: &mut Engine| {
+        let shown = &frames(e, 0)[0].rows[0];
+        assert_eq!(shown.row, 1);
+        (shown.bottom, shown.cells[0].right)
+    };
+    let (bottom, right) = seen(&mut e);
+    drag(&mut e, under(1), 200);
+    let (now, _) = seen(&mut e);
+    assert!(close(now, bottom + 10.0), "{bottom} to {now}");
+    drag(&mut e, under(1), -9000);
+    assert!(close(seen(&mut e).0, bottom));
+    drag(&mut e, behind(0), 200);
+    let (_, now) = seen(&mut e);
+    assert!(close(now, right + 10.0), "{right} to {now}");
 }
 
 #[test]

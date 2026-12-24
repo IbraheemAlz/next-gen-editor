@@ -276,7 +276,11 @@ fn a_new_list_goes_behind_another_one_never_into_it() {
         block("Old\t3", "", vec![head(0, CONTENTS)]),
         block("Behind", "Heading1", vec![tail(0)]),
     ]);
-    let into = |block, offset| doc.insert_toc_at(&at(block, offset), &sw);
+    let put = |doc: &DocumentTree, block, offset| {
+        let (doc, first) = doc.insert_toc_at(&at(block, offset), &sw)?;
+        Some((doc, first.top_block_index()))
+    };
+    let into = |block, offset| put(&doc, block, offset);
     assert!(into(0, 0).is_none(), "at the start of its first entry");
     assert!(into(0, 3).is_none(), "in it");
     let (new, first) = into(1, 0).expect("behind its end");
@@ -294,13 +298,13 @@ fn a_new_list_goes_behind_another_one_never_into_it() {
     );
 
     let two = meeting();
-    assert!(two.insert_toc_at(&at(1, 0), &sw).is_none(), "in the second");
-    let (new, first) = two.insert_toc_at(&at(2, 0), &sw).expect("behind both");
+    assert!(put(&two, 1, 0).is_none(), "in the second");
+    let (new, first) = put(&two, 2, 0).expect("behind both");
     let three = [(0, 1, true), (1, 2, true), (3, 3, true)];
     assert_eq!((first, &regions(&new)[..]), (3, &three[..]));
 
     let last = doc_of(vec![block("Old\t3", "", vec![head(0, CONTENTS), tail(5)])]);
-    let (new, first) = last.insert_toc_at(&at(0, 5), &sw).expect("behind it");
+    let (new, first) = put(&last, 0, 5).expect("behind it");
     assert_eq!(
         (first, regions(&new)),
         (1, vec![(0, 0, true), (1, 1, true)])

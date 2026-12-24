@@ -154,6 +154,11 @@ pub(crate) fn widths_em1000(face: &LoadedFont, slots: Option<&FaceSlots>) -> Vec
     widths
 }
 
+/// The advance glyph `gid` has as it is embedded, where it is cut up.
+pub(crate) fn share(slots: Option<&FaceSlots>, gid: u16) -> Option<u16> {
+    slots?.get(&gid).map(|s| s.share)
+}
+
 /// Cluster `c` of `run`, cut up: its codes from left to right, each letter
 /// behind its vowel signs. The first letter shows the glyph; every other is
 /// invisible, and so many times narrower than its own glyph. `None` for a

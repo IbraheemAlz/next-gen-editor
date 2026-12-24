@@ -70,8 +70,8 @@ function columnLine(frame: TableFrame, { x, y }: Point, reach: number): LineHit 
     return best;
 }
 
-/** The line under a row at `(x, y)`: not inside merged cells, and not under a
- *  part of one that a page cuts. */
+/** The line under a row at `(x, y)`: not inside merged cells, and not where a
+ *  page cuts the row, which ends with its last part. */
 function rowLine(frame: TableFrame, { x, y }: Point, reach: number): LineHit | undefined {
     const row = frame.rows.find(
         (r) =>

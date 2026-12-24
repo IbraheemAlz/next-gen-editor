@@ -17,7 +17,8 @@ use format_docx::test_fixtures::{STYLES_PATCH_XML, styles_patch_docx};
 ///    `<w:docDefaults>` are byte-identical, and so are Heading 1's own
 ///    `<w:link>` / `<w:uiPriority>` / `<w:rsid>` / `<w:kern>` / theme
 ///    attributes; the re-read cascade has the new size.
-/// c. A display-name change rewrites only `<w:name>`.
+/// c. Another name for a style of one's own rewrites only its `<w:name>`; one
+///    of Word's keeps its name (issue #1400).
 pub fn run_styles_patch_roundtrip() -> Result<()> {
     let fixture = styles_patch_docx();
     let archive = read_docx(&fixture).context("read styles_patch.docx")?;
@@ -71,11 +72,15 @@ pub fn run_styles_patch_roundtrip() -> Result<()> {
         "[roundtrip] step 58b OK — ModifyStyle on Heading 1 rewrites only its <w:sz> and its linked character style's; every other style element, latentStyles and docDefaults byte-identical"
     );
 
-    let renamed = doc.modify_style("Heading1", None, None, None, Some("Chapter".into()));
-    let out = styles_of(&write_docx(&archive, &renamed).context("write rename")?)?;
+    let named = |id: &str| doc.modify_style(id, None, None, None, Some("Chapter".into()));
+    let kept = styles_of(&write_docx(&archive, &named("Heading1")).context("write heading")?)?;
+    if kept != STYLES_PATCH_XML {
+        bail!("Heading 1 took another name:\n{kept}");
+    }
+    let out = styles_of(&write_docx(&archive, &named("Quote2")).context("write rename")?)?;
     if out
         != STYLES_PATCH_XML.replacen(
-            r#"<w:name w:val="heading 1"/>"#,
+            r#"<w:name w:val="Zitat &amp; Quelle"/>"#,
             r#"<w:name w:val="Chapter"/>"#,
             1,
         )

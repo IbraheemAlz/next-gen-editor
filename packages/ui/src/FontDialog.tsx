@@ -45,6 +45,7 @@ import {
     Show,
     untrack,
     type Component,
+    type ParentComponent,
 } from 'solid-js';
 import { createStore } from 'solid-js/store';
 import {
@@ -285,7 +286,8 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
     );
 };
 
-export const SlotSection: Component<{
+/** The values of one set of a run; its children stand behind them. */
+export const SlotSection: ParentComponent<{
     legend: string;
     style: string;
     hint: string;
@@ -411,6 +413,7 @@ export const SlotSection: Component<{
                     </span>
                 </label>
             </div>
+            {props.children}
         </fieldset>
     );
 };

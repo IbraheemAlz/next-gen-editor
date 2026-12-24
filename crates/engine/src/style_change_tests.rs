@@ -202,3 +202,77 @@ fn the_indent_of_the_list_a_style_is_in_is_shown() {
     let moved = settings(&d, start(720)).expect("a change");
     assert_eq!(moved.style_settings("Own").unwrap().indent.start_twips, 720);
 }
+
+fn speaking(slot: LangSlot, tag: &str) -> StyleChange {
+    StyleChange {
+        run: Some(SpanStyle {
+            lang: Some(Box::new(Lang::named(slot, tag))),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+/// Issue #1375 — a language goes to the text of its script; the other half of a
+/// linked style has it too, and what the style said of its other text stays.
+#[test]
+fn a_language_is_said_for_the_text_of_its_script_in_both_halves() {
+    let three = Lang {
+        val: Some("fr-FR".into()),
+        bidi: Some("he-IL".into()),
+        east_asia: Some("ja-JP".into()),
+    };
+    let egypt = Lang {
+        bidi: Some("ar-EG".into()),
+        ..three.clone()
+    };
+    let mut d = doc();
+    let own = d.styles.get_mut("Own").expect("the style");
+    own.link = Some("Loud".into());
+    own.run.lang = Some(Box::new(three.clone()));
+    let loud = d.char_styles.get_mut("Loud").expect("the style");
+    loud.link = Some("Own".into());
+    loud.run.lang = Some(Box::new(three));
+    for id in ["Own", "Loud"] {
+        let change = || speaking(LangSlot::ComplexScript, "ar-EG");
+        let next = d.try_change_style(id, change()).expect("no refusal");
+        let next = next.expect("a change");
+        for run in [&next.styles["Own"].run, &next.char_styles["Loud"].run] {
+            assert_eq!(run.lang.as_deref(), Some(&egypt), "{id}");
+            assert!(run.grab_bag.is_none(), "{id}: a definition keeps no bytes");
+        }
+        let again = next.try_change_style(id, change()).expect("no refusal");
+        assert!(again.is_none(), "{id}: nothing to write");
+    }
+}
+
+/// Issues #1375 / #1399 — a character half over a style that has none holds
+/// what both say, the languages too, and goes on following either of them.
+#[test]
+fn a_half_that_was_given_a_language_still_follows_the_style_beneath() {
+    let change = |d: &DocumentTree, id: &str, change: StyleChange| {
+        d.try_change_style(id, change).unwrap().expect("a change")
+    };
+    let half = |d: &DocumentTree| d.character_half("Own").expect("a half").run.clone();
+    let both = |latin: &str| Lang {
+        val: Some(latin.into()),
+        bidi: Some("ar-EG".into()),
+        ..Default::default()
+    };
+    let mut d = change(&doc(), "Base", speaking(LangSlot::Latin, "de-DE"));
+    d.add_character_half("Own");
+    let d = change(&d, "Own", speaking(LangSlot::ComplexScript, "ar-EG"));
+    assert_eq!(half(&d).lang.as_deref(), Some(&both("de-DE")));
+
+    let larger = StyleChange {
+        run: Some(SpanStyle {
+            font_size: Some(30.0),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let d = change(&d, "Base", larger);
+    assert_eq!(half(&d).font_size, Some(30.0));
+    let d = change(&d, "Base", speaking(LangSlot::Latin, "fr-FR"));
+    assert_eq!(half(&d).lang.as_deref(), Some(&both("fr-FR")));
+}

@@ -348,6 +348,11 @@ pub struct TocSwitches {
     /// `\p "x"` — stands between an entry and its page number instead of
     /// the tab.
     pub separator: Option<String>,
+    /// `\s Name` — the number this sequence has at an entry stands in front
+    /// of its page number: a chapter's, "2-14" (issue #1147).
+    pub sequence: Option<String>,
+    /// `\d "x"` — between those two; a hyphen without it.
+    pub sequence_separator: Option<String>,
     /// `\w` / `\x` — tabs, and line breaks, stay in the entries.
     pub keep_tabs: bool,
     pub keep_breaks: bool,
@@ -367,13 +372,15 @@ impl Default for TocSwitches {
             marked: None,
             bookmark: None,
             separator: None,
+            sequence: None,
+            sequence_separator: None,
             keep_tabs: false,
             keep_breaks: false,
         }
     }
 }
 
-/// The longest text `\p` puts in front of a page number, in characters.
+/// The longest text `\p` and `\d` put in front of a page number, in characters.
 const MAX_TOC_SEPARATOR_CHARS: usize = 5;
 
 fn parse_level_range(arg: Option<&str>) -> Option<(u8, u8)> {
@@ -435,6 +442,10 @@ impl TocSwitches {
                 with_number: switch == "c",
             })
         };
+        let separator = |switch: &str| {
+            let sign = ins.switch_arg(switch)?.chars();
+            Some(sign.take(MAX_TOC_SEPARATOR_CHARS).collect())
+        };
         let marked = (ins.has_switch("f") || ins.has_switch("l")).then(|| TocMarked {
             list: ins.switch_arg("f").unwrap_or(CONTENTS_LIST).to_owned(),
             levels: parse_level_range(ins.switch_arg("l")).unwrap_or((1, 9)),
@@ -449,9 +460,9 @@ impl TocSwitches {
             custom_styles,
             marked,
             bookmark: ins.switch_arg("b").map(str::to_owned),
-            separator: ins
-                .switch_arg("p")
-                .map(|p| p.chars().take(MAX_TOC_SEPARATOR_CHARS).collect()),
+            separator: separator("p"),
+            sequence: ins.switch_arg("s").map(str::to_owned),
+            sequence_separator: separator("d"),
             keep_tabs: ins.has_switch("w"),
             keep_breaks: ins.has_switch("x"),
         }
@@ -496,6 +507,12 @@ impl TocSwitches {
         }
         if let Some(separator) = &self.separator {
             out.push_str(&format!(" \\p \"{separator}\""));
+        }
+        if let Some(name) = &self.sequence {
+            out.push_str(&format!(" \\s {}", sequence_name(name)));
+        }
+        if let Some(sign) = &self.sequence_separator {
+            out.push_str(&format!(" \\d \"{sign}\""));
         }
         for (on, switch) in [(self.keep_tabs, 'w'), (self.keep_breaks, 'x')] {
             if on {
@@ -967,6 +984,29 @@ impl FieldEnv {
             second: Some(second),
             ..self.clone()
         }))
+    }
+
+    /// Whether both tell the fields the same, but for the times of the file:
+    /// every save moves one of them (issue #1068), and few documents show any
+    /// ([`DocumentTree::shows_file_times`]).
+    pub fn same_but_for_the_file(&self, other: &Self) -> bool {
+        let Self {
+            page,
+            date,
+            clock,
+            second,
+            document_name,
+            author,
+            file: _,
+            language,
+        } = self;
+        *page == other.page
+            && *date == other.date
+            && *clock == other.clock
+            && *second == other.second
+            && *document_name == other.document_name
+            && *author == other.author
+            && *language == other.language
     }
 
     /// Copy of `self` with the page context replaced.
@@ -1447,14 +1487,24 @@ impl DocumentTree {
     /// cells, referenced or unreferenced parts, notes, text boxes) carries a
     /// field overlay.
     pub fn has_any_fields(&self) -> bool {
+        self.has_field(&|_| true)
+    }
+
+    /// Issue #1068 — whether one of them shows when the file was made, saved or
+    /// printed: a save moves that, and nothing else the pages show.
+    pub fn shows_file_times(&self) -> bool {
+        self.has_field(&|f| matches!(f.typed(), TypedField::Date { of, .. } if of != DateOf::Now))
+    }
+
+    fn has_field(&self, asked: &dyn Fn(&Field) -> bool) -> bool {
         let mut found = false;
-        for_each_paragraph_deep(&self.blocks, &mut |_, p| found |= holds_fields(p));
+        for_each_paragraph_deep(&self.blocks, &mut |_, p| found |= holds_field(p, asked));
         let notes = self.footnote_stories.values();
         let notes = notes.chain(self.endnote_stories.values());
         let notes = notes.map(|story| &story.body);
         let parts = self.headers.values().chain(self.footers.values());
         for blocks in parts.chain(notes) {
-            for_each_paragraph_deep_slice(blocks, &mut |_, p| found |= holds_fields(p));
+            for_each_paragraph_deep_slice(blocks, &mut |_, p| found |= holds_field(p, asked));
         }
         found
     }
@@ -2060,18 +2110,18 @@ impl Paragraph {
     }
 }
 
-/// Whether `p` has a field, or a text box anchored in it does. A box stands
-/// in a box as deep as the readers let it.
-fn holds_fields(p: &Paragraph) -> bool {
+/// Whether `p` has a field that is `asked` for, or a text box anchored in it
+/// does. A box stands in a box as deep as the readers let it.
+fn holds_field(p: &Paragraph, asked: &dyn Fn(&Field) -> bool) -> bool {
     let in_box = |io: &InlineObject| match &io.kind {
         InlineKind::TextBox { story, .. } => {
             let mut found = false;
-            for_each_paragraph_deep_slice(&story.body, &mut |_, p| found |= holds_fields(p));
+            for_each_paragraph_deep_slice(&story.body, &mut |_, p| found |= holds_field(p, asked));
             found
         }
         _ => false,
     };
-    !p.fields.is_empty() || p.inline_objects.iter().any(in_box)
+    p.fields.iter().any(asked) || p.inline_objects.iter().any(in_box)
 }
 
 fn map_paragraphs_deep(
@@ -2199,6 +2249,27 @@ mod tests {
         assert_eq!(shown("DATE \\@ \"yyyy\""), some("2027"), "the clock's");
         let two = field(0, 1, "CREATEDATE \\h \\u").typed();
         assert!(matches!(two, TypedField::Other { .. }), "{two:?}");
+    }
+
+    /// Issue #1068 — DATE asks the clock, the other three the file, wherever
+    /// they stand.
+    #[test]
+    fn a_document_shows_a_time_of_the_file_when_a_field_asks_for_one() {
+        let holding = |code: &str| {
+            Block::Paragraph(Paragraph {
+                text: "x".into(),
+                fields: vec![field(0, 1, code)],
+                ..Default::default()
+            })
+        };
+        let mut doc = DocumentTree::from_text("x");
+        assert!(!doc.shows_file_times());
+        doc.blocks[0] = holding("DATE \\@ \"yyyy\"");
+        assert!(doc.has_any_fields() && !doc.shows_file_times());
+        for code in ["CREATEDATE", "savedate \\@ \"yyyy\"", "PRINTDATE"] {
+            let doc = doc.with_updated_header_part("rH", vec![holding(code)]);
+            assert!(doc.shows_file_times(), "{code}");
+        }
     }
 
     #[test]

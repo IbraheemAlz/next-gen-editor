@@ -81,8 +81,8 @@ fn bars(paragraphs: Vec<ParagraphBox>) -> Vec<(f32, f32)> {
     let blocks = paragraphs.into_iter().map(LayoutBlock::Paragraph);
     let mut page = page(blocks.collect());
     mark_changed_lines(&mut page, STYLE);
-    let bars = page.decor.change_bars.bars.iter();
-    bars.map(|&(_, y, _, h)| (y - 50.0, y + h - 50.0)).collect()
+    let bars = page.change_bars().bars.into_iter();
+    bars.map(|(_, y, _, h)| (y - 50.0, y + h - 50.0)).collect()
 }
 
 #[test]
@@ -98,6 +98,38 @@ fn a_bar_stands_beside_each_line_a_change_touches() {
     assert_eq!(bars(vec![para(0.0, 2, &[])]), []);
 }
 
+/// Issue #1389 — two pages are not compared by how their bars look: the first
+/// change of a document says it to all pages, also to those that have no bar to
+/// show. Whether the bars are the same is a question of its own.
+#[test]
+fn how_the_bars_look_makes_no_other_page() {
+    let wide = ChangeBarStyle {
+        width: 3.0,
+        ..STYLE
+    };
+    let red = ChangeBarStyle {
+        color: [200, 0, 0, 255],
+        ..STYLE
+    };
+    for (changed, no_bars) in [(&[][..], true), (&[(12, 15)][..], false)] {
+        let pages = [None, Some(STYLE), Some(wide), Some(red)].map(|style| {
+            let mut page = page(vec![LayoutBlock::Paragraph(para(0.0, 3, changed))]);
+            if let Some(style) = style {
+                mark_changed_lines(&mut page, style);
+            }
+            page
+        });
+        for (i, a) in pages.iter().enumerate() {
+            assert_eq!(a.change_bars().bars.is_empty(), no_bars || i == 0);
+            for (j, b) in pages.iter().enumerate() {
+                assert!(a == b, "{changed:?}: {i} and {j}");
+                let same = no_bars || i == j;
+                assert_eq!(a.same_change_bars(b), same, "{changed:?}: {i} and {j}");
+            }
+        }
+    }
+}
+
 #[test]
 fn what_ends_with_the_text_marks_its_last_line() {
     let paragraphs = [para(0.0, 3, &[(1, 2)]), para(30.0, 3, &[])];
@@ -105,12 +137,8 @@ fn what_ends_with_the_text_marks_its_last_line() {
     mark_end(&mut page);
     mark_end(&mut page);
     mark_changed_lines(&mut page, STYLE);
-    let tops = page
-        .decor
-        .change_bars
-        .bars
-        .iter()
-        .map(|&(_, y, _, h)| (y, h));
+    let bars = page.change_bars().bars.into_iter();
+    let tops = bars.map(|(_, y, _, h)| (y, h));
     assert_eq!(tops.collect::<Vec<_>>(), [(50.0, 10.0), (100.0, 10.0)]);
 }
 
@@ -179,7 +207,7 @@ fn table_bars(rows: Vec<TableRowBox>) -> Vec<(f32, f32, f32, f32)> {
     };
     let mut page = page(vec![LayoutBlock::Table(table)]);
     mark_changed_lines(&mut page, STYLE);
-    page.decor.change_bars.bars
+    page.change_bars().bars
 }
 
 #[test]
@@ -231,8 +259,8 @@ fn a_bar_stands_beside_its_column_and_on_the_side_asked_for() {
     }];
     let at = |page: &mut PageBox, right| {
         mark_changed_lines(page, ChangeBarStyle { right, ..STYLE });
-        let bars = page.decor.change_bars.bars.iter();
-        bars.map(|&(x, ..)| x + 1.0).collect::<Vec<f32>>()
+        let bars = page.change_bars().bars.into_iter();
+        bars.map(|(x, ..)| x + 1.0).collect::<Vec<f32>>()
     };
     /* 24 from the text, or in the middle of a gap of 20 (290..310). */
     assert_eq!(at(&mut page, false), [26.0, 300.0]);
@@ -256,7 +284,7 @@ fn a_bar_stands_outside_of_line_numbers() {
             text: "10".into(),
         }];
         mark_changed_lines(&mut page, ChangeBarStyle { right, ..STYLE });
-        page.decor.change_bars.bars[0].0 + 1.0
+        page.change_bars().bars[0].0 + 1.0
     };
     assert_eq!(bar_at(16.0, false), 26.0, "nothing in its way");
     assert_eq!(bar_at(30.0, false), 14.0);
@@ -295,13 +323,8 @@ fn a_note_in_a_column_has_its_bar_there() {
         layout: layout.clone(),
     }];
     mark_changed_lines(&mut page, STYLE);
-    let at: Vec<(f32, f32)> = page
-        .decor
-        .change_bars
-        .bars
-        .iter()
-        .map(|b| (b.0, b.1))
-        .collect();
+    let bars = page.change_bars().bars.into_iter();
+    let at: Vec<(f32, f32)> = bars.map(|b| (b.0, b.1)).collect();
     /* 24 from the text; in the middle of the gap of 20. */
     assert_eq!(at, [(25.0, 50.0), (25.0, 700.0), (299.0, 700.0)]);
 }

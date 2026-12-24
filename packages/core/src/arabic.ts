@@ -1660,8 +1660,8 @@ export const ARABIC: Words = {
     'Accent {n}': 'تمييز {n}',
 
     /* The ribbon: References */
-    'A table of contents goes in the document body — not in a table, header, footer or note':
-        'يوضع جدول المحتويات في نص المستند، لا في جدول أو رأس صفحة أو تذييل أو حاشية',
+    'A table of contents goes in the document body — not in a header, footer or note':
+        'يوضع جدول المحتويات في نص المستند، لا في رأس صفحة أو تذييل أو حاشية',
     'Insert a table of contents built from the document’s headings (levels 1–3, linked, with page numbers)':
         'إدراج جدول محتويات من عناوين المستند (المستويات من 1 إلى 3، بارتباطات وأرقام صفحات)',
     'Table of Contents': 'جدول المحتويات',
@@ -1675,7 +1675,6 @@ export const ARABIC: Words = {
     'Table of Figures': 'جدول الأشكال',
     'List the captions with their pages': 'سرد التسميات التوضيحية مع أرقام صفحاتها',
     'A table of figures belongs in the body of the document': 'يوضع جدول الأشكال في نص المستند',
-    'A table of figures stands outside other tables': 'يوضع جدول الأشكال خارج الجداول الأخرى',
     'Repeat a heading, a figure, a note or a bookmark, or its page':
         'الإشارة إلى عنوان أو شكل أو حاشية أو إشارة مرجعية، أو إلى صفحتها',
     'Name the selection, or go to a named place': 'تسمية التحديد أو الانتقال إلى موضع مسمّى',
@@ -2108,8 +2107,12 @@ export const ARABIC: Words = {
     'Insert a page, column or section break': 'إدراج فاصل صفحات أو أعمدة أو مقاطع',
     'Insert a page break at the caret — the text after it starts a new page':
         'إدراج فاصل صفحات عند المؤشر — يبدأ النص الذي يليه في صفحة جديدة',
+    'Insert a page break at the caret — in a header or footer it starts a new line':
+        'إدراج فاصل صفحات عند المؤشر — يبدأ سطرًا جديدًا في رأس الصفحة أو تذييلها',
     'Insert a column break at the caret — the text after it goes on in the next column':
         'إدراج فاصل أعمدة عند المؤشر — يستمر النص الذي يليه في العمود التالي',
+    'Insert a column break at the caret — in a header or footer it starts a new line':
+        'إدراج فاصل أعمدة عند المؤشر — يبدأ سطرًا جديدًا في رأس الصفحة أو تذييلها',
     'Insert a text wrapping break at the caret — the text after it goes on below the pictures beside the line':
         'إدراج فاصل التفاف النص عند المؤشر — يستمر النص الذي يليه أسفل الصور المجاورة للسطر',
     'Page breaks cannot be inserted inside a table': 'لا يمكن إدراج فواصل الصفحات داخل جدول',
@@ -2355,6 +2358,20 @@ export const ARABIC: Words = {
         'تظهر التغييرات حيثما استُخدم هذا النمط في المستند. ويعني المربع الفارغ أن النص يأخذ هذه القيمة من فقرته.',
     'As in the paragraph': 'كما في الفقرة',
     'Type a name for the style.': 'اكتب اسمًا للنمط.',
+    'Tab stops': 'علامات الجدولة',
+    'None: the Tab key goes to the next automatic stop.':
+        'لا توجد علامات: ينقل مفتاح Tab النص إلى العلامة التلقائية التالية.',
+    Leader: 'الأحرف السابقة',
+    'Position of tab stop {n}': 'موضع علامة الجدولة {n}',
+    'Alignment of tab stop {n}': 'محاذاة علامة الجدولة {n}',
+    'Leader of tab stop {n}': 'الأحرف السابقة لعلامة الجدولة {n}',
+    'Remove tab stop {n}': 'إزالة علامة الجدولة {n}',
+    'Add tab stop': 'إضافة علامة جدولة',
+    'Enter a position up to {max}.': 'أدخل موضعًا لا يتجاوز {max}.',
+    'Two tab stops are at the same position.': 'توجد علامتا جدولة في الموضع نفسه.',
+    Dots: 'نقاط',
+    'Thick line': 'خط سميك',
+    'Dots at mid-height': 'نقاط في منتصف السطر',
     'Modify the "{name}" definition': 'تعديل تعريف «{name}»',
     'Display name': 'الاسم المعروض',
     'Word knows its built-in styles by their names, so this one keeps its name.':
