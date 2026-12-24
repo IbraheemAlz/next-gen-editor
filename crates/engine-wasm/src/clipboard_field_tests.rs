@@ -14,7 +14,11 @@ fn ok(e: &mut Engine, cmd: Command) -> Event {
 
 fn paragraphs(e: &Engine) -> Vec<Paragraph> {
     let blocks = &e.undo.current().blocks;
-    blocks.iter().filter_map(Block::as_paragraph).cloned().collect()
+    blocks
+        .iter()
+        .filter_map(Block::as_paragraph)
+        .cloned()
+        .collect()
 }
 
 fn select(e: &mut Engine, from: (u32, u32), to: (u32, u32)) {
@@ -27,7 +31,12 @@ fn select(e: &mut Engine, from: (u32, u32), to: (u32, u32)) {
 }
 
 fn copied(e: &mut Engine) -> String {
-    match ok(e, Command::GetSelectionAsClipboard { include_docx: Some(false) }) {
+    match ok(
+        e,
+        Command::GetSelectionAsClipboard {
+            include_docx: Some(false),
+        },
+    ) {
         Event::ClipboardPayload { html, .. } => html,
         other => panic!("{other:?}"),
     }
@@ -101,8 +110,16 @@ fn a_copy_of_a_field_is_brought_up_to_date_with_it() {
     ok(&mut e, Command::SelectAll);
     ok(&mut e, Command::UpdateFields);
     let p = paragraphs(&e);
-    assert!(p[0].text.starts_with("Figure 1 on 1, 2027"), "{}", p[0].text);
-    assert!(p[2].text.starts_with("Figure 2 on 1, 2027"), "{}", p[2].text);
+    assert!(
+        p[0].text.starts_with("Figure 1 on 1, 2027"),
+        "{}",
+        p[0].text
+    );
+    assert!(
+        p[2].text.starts_with("Figure 2 on 1, 2027"),
+        "{}",
+        p[2].text
+    );
 
     let again = reopened(&mut e);
     let after = paragraphs(&again);

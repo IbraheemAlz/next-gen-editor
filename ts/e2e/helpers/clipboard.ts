@@ -23,15 +23,21 @@ export async function editorPage(context: BrowserContext, text = ''): Promise<Pa
     return page;
 }
 
-/** The flavours on the clipboard, each as text (a picture as its size). */
+/** The flavours on the clipboard, each as text (a picture as its size);
+ *  nothing when it is written while it is read. */
 export function flavours(page: Page): Promise<Record<string, string>> {
     return page.evaluate(async () => {
         const out: Record<string, string> = {};
-        for (const item of await navigator.clipboard.read()) {
-            for (const type of item.types) {
-                const blob = await item.getType(type);
-                out[type] = type.startsWith('text/') ? await blob.text() : `${blob.size}`;
+        try {
+            for (const item of await navigator.clipboard.read()) {
+                for (const type of item.types) {
+                    const blob = await item.getType(type);
+                    out[type] = type.startsWith('text/') ? await blob.text() : `${blob.size}`;
+                }
             }
+        } catch (e) {
+            if ((e as DOMException).name !== 'InvalidStateError') throw e;
+            return {};
         }
         return out;
     });

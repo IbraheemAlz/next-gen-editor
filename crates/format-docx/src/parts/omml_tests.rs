@@ -758,7 +758,10 @@ fn a_pasted_formula_keeps_a_whole_field() {
         ("", end),
     ] {
         let left = pasted(&formula(code, end));
-        assert!(!left.contains("w:fldChar") && !left.contains("instrText"), "{left}");
+        assert!(
+            !left.contains("w:fldChar") && !left.contains("instrText"),
+            "{left}"
+        );
         assert!(left.contains("<w:t>4</w:t>"), "{left}");
     }
 }

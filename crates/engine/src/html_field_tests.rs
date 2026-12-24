@@ -125,7 +125,11 @@ fn a_whole_table_of_contents_is_one_again() {
     let got = fields(&all);
     let texts: Vec<&str> = got.iter().map(|(text, _)| *text).collect();
     assert_eq!(texts, ["xOne 1", "Two 2", "Six 6yz"]);
-    let head = got[0].1.iter().find(|f| f.span.is_some()).expect("its head");
+    let head = got[0]
+        .1
+        .iter()
+        .find(|f| f.span.is_some())
+        .expect("its head");
     assert_eq!((head.start, head.end), (1, 6));
     assert_eq!((got[2].1[0].start, got[2].1[0].end), (0, 5));
     assert_eq!(out.toc_regions().len(), 1);
@@ -134,11 +138,17 @@ fn a_whole_table_of_contents_is_one_again() {
 #[test]
 fn a_part_of_a_table_of_contents_is_text() {
     let d = contents();
-    for (from, to) in [(at(1, 0), at(2, 5)), (at(2, 0), at(4, 1)), (at(1, 2), at(3, 5))] {
+    for (from, to) in [
+        (at(1, 0), at(2, 5)),
+        (at(2, 0), at(4, 1)),
+        (at(1, 2), at(3, 5)),
+    ] {
         let blocks = copied(&d, from, to);
         let spans = fields(&blocks);
         assert!(
-            spans.iter().all(|(_, f)| f.iter().all(|f| f.span.is_none())),
+            spans
+                .iter()
+                .all(|(_, f)| f.iter().all(|f| f.span.is_none())),
             "{spans:?}"
         );
     }
@@ -229,7 +239,9 @@ fn a_field_that_reaches_out_is_its_text() {
         let blocks = paste(&html);
         let spans = fields(&blocks);
         assert!(
-            spans.iter().all(|(_, f)| f.iter().all(|f| f.span.is_none())),
+            spans
+                .iter()
+                .all(|(_, f)| f.iter().all(|f| f.span.is_none())),
             "{html}: {spans:?}"
         );
     }

@@ -211,11 +211,11 @@ mod count_tests;
 /// results, field-code kinds, the instruction tokenizer, `_Toc` names).
 #[cfg(test)]
 mod field_audit_tests;
+#[cfg(test)]
+mod html_field_tests;
 /// Issues #781 / #749 — other word processors' clipboard HTML.
 #[cfg(test)]
 mod html_paste_tests;
-#[cfg(test)]
-mod html_field_tests;
 #[cfg(test)]
 mod html_sources_tests;
 #[cfg(test)]
@@ -6097,7 +6097,11 @@ impl Paragraph {
         come back with the next update. */
         let point = |fields: &[Field], span| {
             let f = fields.iter().find(|f| f.span == Some(span))?;
-            Some(if span == FieldSpan::Head { f.start } else { f.end })
+            Some(if span == FieldSpan::Head {
+                f.start
+            } else {
+                f.end
+            })
         };
         let room = |fields: &[Field]| {
             let head = point(fields, FieldSpan::Head)?;

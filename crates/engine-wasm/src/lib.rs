@@ -22676,6 +22676,7 @@ impl Engine {
             docx_fragment: Vec::new(),
             media: Vec::new(),
             range: None,
+            own_html: None,
         };
         let Some(sel) = self.selection.clone() else {
             return empty;
@@ -22719,6 +22720,10 @@ impl Engine {
         let block_slice = doc.slice_targets(&targets);
         let engine::html::ClipboardHtml { html, media } =
             engine::html::to_clipboard_html(&block_slice, self.undo.current());
+        /* Issue #914 — what the copy leaves out, for the paste of a cut. */
+        let own_html = doc
+            .slice_with_hidden(&targets, &block_slice)
+            .map(|whole| engine::html::to_clipboard_html(&whole, self.undo.current()).html);
         let media = media
             .into_iter()
             .map(|(key, blob)| bridge::ClipboardMedia {
@@ -22755,6 +22760,7 @@ impl Engine {
             docx_fragment,
             media,
             range,
+            own_html,
         }
     }
 
@@ -37183,6 +37189,10 @@ mod paste_html_tests;
 /// headless engine, pasted into another (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod clipboard_fidelity_tests;
+
+/// Issue #914 — hidden text through a cut and a paste (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod clipboard_hidden_tests;
 
 /// Issue #1002 — a copied or moved field stays one (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
