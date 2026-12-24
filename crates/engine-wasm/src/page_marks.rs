@@ -350,7 +350,7 @@ impl Engine {
         if self.story_active() {
             return self.commit_story_edit(&doc, caret);
         }
-        self.push_table_edit(doc, Some(caret))
+        self.commit_edit(doc, caret)
     }
 }
 

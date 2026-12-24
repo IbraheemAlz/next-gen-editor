@@ -158,6 +158,7 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SUPPRESS_LINE_NUMBERS: 'suppressLineNumbers',
     SET_DROP_CAP: 'setDropCap',
     SET_PAGE_SETUP: 'setPageSetup',
+    SET_CONTROL_VALUE: 'setControlValue',
     TOGGLE_LIST: 'toggleList',
     CHANGE_LIST_LEVEL: 'internal', // API; the Tab key reaches it engine-side through TAB_KEY (#664)
     SHIFT_LIST_INDENT: 'internal', // Tab on a list's first item, resolved engine-side from TAB_KEY (#768)
@@ -359,6 +360,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         setDropCap: ['SET_DROP_CAP'],
         setPageSetup: ['SET_PAGE_SETUP'],
         setPageSetupAtCaret: ['SET_PAGE_SETUP'],
+        setControlValue: ['SET_CONTROL_VALUE'],
         openDocument: ['SET_ZOOM', 'OPEN_DOCUMENT'],
         saveDocument: ['SAVE_DOCUMENT'],
         saveDocx: ['SAVE_DOCX'],

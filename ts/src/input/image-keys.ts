@@ -480,6 +480,9 @@ export function leavesPicture(
         case 'INSERT_CAPTION':
         case 'INSERT_TABLE_OF_FIGURES':
         case 'INSERT_REFERENCE':
+        /* Issue #862 - a value chosen in a control's popup: the control is
+           selected. */
+        case 'SET_CONTROL_VALUE':
             return true;
         case 'SET_SELECTION': {
             const { start, end } = cmd.range;

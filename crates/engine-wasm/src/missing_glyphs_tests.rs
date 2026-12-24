@@ -63,7 +63,9 @@ fn formula_after(paragraphs: usize) -> Vec<u8> {
 }
 
 /// A formula is set in the math face: a symbol only that face has is not
-/// missing from the document, but it is from ordinary text.
+/// missing from the document. In ordinary text the same face draws it too
+/// (issue #1029), as the last one asked: the shell hears of it, because a
+/// text face it has not fetched may be the one to draw it.
 #[test]
 fn a_formulas_symbols_are_not_reported_as_missing() {
     let mut e = blank();
