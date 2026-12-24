@@ -645,7 +645,14 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
                                                 data-level={h.level}
                                                 aria-current={isHere(h) ? 'location' : undefined}
                                                 tabIndex={i() === 0 ? 0 : -1}
-                                                onClick={() => void goToHeading(h)}
+                                                onClick={(e) => {
+                                                    void goToHeading(h);
+                                                    /* Issue #1291: one types
+                                                       at the heading clicked.
+                                                       A key (detail 0) goes on
+                                                       walking the list. */
+                                                    if (e.detail > 0) focusEditorInput();
+                                                }}
                                             >
                                                 <span dir="auto">
                                                     <Show when={h.number}>{(n) => <>{n()} </>}</Show>
