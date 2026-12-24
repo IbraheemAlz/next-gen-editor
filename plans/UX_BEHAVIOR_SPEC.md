@@ -342,3 +342,40 @@ Don't implement these without an explicit user request:
 - **Bookmark / anchor jumps** (Word's `<w:bookmarkStart>` is read but not navigable).
 
 Document them here so they aren't lost; pick them up when a user requests them.
+
+---
+
+## IX. File menu, printing, Go to page, symbols
+
+### IX.1 — New, Close, Open: unsaved changes (issue #399)
+
+- File > New gives a blank document on the host's page (A4 or Letter). File > Close closes the document; the window then shows a blank one, there is no empty state. Neither can be undone: one Ctrl+Z does not bring the old document back. `[DONE]`
+- With unsaved changes New, Close and Open ask **Save your changes?** with **Save**, **Don't save**, **Cancel**. Escape is Cancel. Without changes they do not ask. `[INVARIANT]`
+- Save writes the `.docx` first and goes on only when it was written. A failed save says why in the box and stays; a save that had to repair the document stays too, so the repair notice can be read.
+- After New or Close a reload does not offer the old document and the browser does not warn: the blank document is a new, clean session.
+- Ctrl+N opens a browser window and stays the browser's.
+
+### IX.2 — Print (issue #849)
+
+- File > Print and Ctrl+P (Cmd+P) open the browser's print dialog on a PDF of the WHOLE document as it was at that moment, as Word for the web does. The web page itself is never printed. `[INVARIANT]`
+- The document stays editable meanwhile; what is typed after Ctrl+P is not in the print.
+- A print that takes longer than a moment says "Preparing the document for printing…". A second Ctrl+P while one is under way does nothing.
+- When the browser blocks the print window, one click opens it; when it shows no PDFs, the file is downloaded and a message says so. A failed print says why.
+
+### IX.3 — What an export left out (issue #190)
+
+- A PDF (exported or printed) that lacks something the page shows says so in a notice, one line per kind ("1 picture could not be included …"), until it is dismissed or the next export replaces it. A complete export says nothing. `[INVARIANT]`
+
+### IX.4 — Page counter and Go to page (issue #850)
+
+- The status bar shows the page in view: "Page 3 of 12", or "Page 3 of 14+" while the rest of a long document is not laid out yet.
+- A click opens a small box with that number selected. Enter puts the caret on the first line of the page typed and shows it from its top; focus goes back to the document. Arabic and Persian digits are read too.
+- Pages are counted from the start of the document, whatever number a section prints.
+- What is no page number, or a page the document does not have, is refused in the box and moves nothing. `[INVARIANT]`
+
+### IX.5 — Insert > Symbol (issue #851)
+
+- The symbols used last (one row, kept across sessions) come first, then the groups; the row does not change while the picker is open.
+- A click, or Enter on the focused symbol, inserts it as if it had been typed: at the caret, in the caret's formatting, over a selection. The picker stays open. Escape closes it and typing goes on in the document.
+- The search takes the start of any word of the name, a code point (`20C1`, `U+20C1`), the character itself, or the Arabic words of an honorific; Enter inserts the first match.
+- Only characters the editor draws are offered. `[INVARIANT]`
