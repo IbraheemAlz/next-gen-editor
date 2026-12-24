@@ -333,7 +333,8 @@ pub enum Command {
     /// live selection says the same (journals of before hold it); any other
     /// `at` inserts there and leaves the selection where it is. `more` are
     /// further pictures, each behind the one before (several files dropped
-    /// at once).
+    /// at once). `pasted`: they come off the clipboard, so they take the place
+    /// of a selected picture like every paste, where an insert goes behind it.
     InsertImage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
@@ -343,6 +344,9 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[tsify(optional)]
         more: Vec<ImageBlob>,
+        #[serde(default)]
+        #[tsify(optional)]
+        pasted: bool,
     },
     /// Issue #44 — overwrite the display extent (`<wp:extent>`) of the
     /// inline image anchored at `(path, at)`. `at` is the `U+FFFC`

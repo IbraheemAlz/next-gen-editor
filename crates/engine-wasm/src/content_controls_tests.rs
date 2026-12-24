@@ -1170,6 +1170,7 @@ fn picture(i: usize, at: usize) -> Command {
         },
         fit: bridge::ImageFit::Original,
         more: Vec::new(),
+        pasted: false,
     }
 }
 

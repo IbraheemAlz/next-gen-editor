@@ -863,7 +863,7 @@ impl Engine {
         let (anchor, now) = (stored(&sel.anchor), stored(&sel.caret));
         let grown_from = before
             .filter(|b| b.anchor == sel.anchor && b.caret != sel.caret)
-            .filter(|b| matches!(b.kind, SelectionKind::Linear))
+            .filter(|b| matches!(b.kind, SelectionKind::Linear | SelectionKind::Object { .. }))
             .map(|b| stored(&b.caret));
         let Some(was) = grown_from else {
             return say(&anchor, &now, "selected");

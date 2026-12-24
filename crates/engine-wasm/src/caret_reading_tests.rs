@@ -387,6 +387,7 @@ fn a_picture_and_a_note_are_said_as_what_they_are() {
             image,
             fit,
             more,
+            pasted: false,
         },
     );
     let alt = Command::SetImageAltText {

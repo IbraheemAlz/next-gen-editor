@@ -250,6 +250,7 @@ export {
 /* Issue #897 - picture files: which are, reading them, inserting them. */
 export {
     insertPictures,
+    pastePictures,
     looksLikePicture,
     PICTURE_FIT,
     readPicture,

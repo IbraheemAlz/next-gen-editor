@@ -227,8 +227,8 @@ describe('paste() answers the reply to its command', () => {
         }
     });
 
-    /* The file is read and decoded first: whoever has something to say about
-       the picture it takes the place of says it right before the command. */
+    /* The file is read and decoded first, and the command says that it is a
+       paste: the engine puts it in place of a selected picture. */
     it('a picture file, which names no place', async () => {
         /* The bytes say what it is, not the label (issue #897). */
         const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -242,16 +242,10 @@ describe('paste() answers the reply to its command', () => {
         };
         const item = { kind: 'file', type: 'image/png', getAsFile: () => png };
         const data = { types: ['Files'], items: [item], getData: () => '' };
-        const reply = await paste(
-            { dispatch },
-            {
-                data: data as unknown as DataTransfer,
-                beforePicture: () => void sent.push('before'),
-            },
-        );
+        const reply = await paste({ dispatch }, { data: data as unknown as DataTransfer });
         vi.unstubAllGlobals();
         const image = { bytes, mime: 'image/png', width: 4, height: 3 };
-        expect(sent).toEqual(['before', { type: 'INSERT_IMAGE', image, fit: 'FitPage' }]);
+        expect(sent).toEqual([{ type: 'INSERT_IMAGE', image, fit: 'FitPage', pasted: true }]);
         expect(reply).toEqual({ type: 'SELECTION_CHANGED' });
     });
 
