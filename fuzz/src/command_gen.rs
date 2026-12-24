@@ -2859,6 +2859,7 @@ classify_variants! {
     InsertShape { .. } => true, // gen_image_command (#1305)
     NewStyle { .. } => true, // gen_style_command (#1298)
     UpdateStyle { .. } => true, // gen_style_command (#1299)
+    InsertTextWrappingBreak => false, // #1077 - the blind draw reaches it
 }
 
 thread_local! {
@@ -3661,7 +3662,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 196;
+        const EXPECTED_VARIANT_COUNT: usize = 197;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

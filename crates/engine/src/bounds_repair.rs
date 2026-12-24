@@ -94,7 +94,7 @@ fn clamp_f32(v: &mut f32, lo: f32, hi: f32, nan_to: f32) -> u32 {
 
 fn repair_size(size: &mut Option<f32>) -> u32 {
     let Some(pt) = *size else { return 0 };
-    if font_size_bounds::font_size_in_bound(pt) {
+    if font_size_bounds::stored_size_in_bound(pt) {
         return 0;
     }
     *size = pt
@@ -103,7 +103,7 @@ fn repair_size(size: &mut Option<f32>) -> u32 {
     1
 }
 
-/// A run / mark / style size pair pulled into Word's `1..=1638` pt; the
+/// A run / mark / style size pair pulled into Word's `0.5..=1638` pt; the
 /// number of values moved.
 pub fn repair_span_style_sizes(style: &mut SpanStyle) -> u32 {
     /* Issue #852 — no repair, so not counted: an older snapshot holds the
@@ -1059,7 +1059,7 @@ mod tests {
         assert_eq!(crate::first_point_field_beyond_bound(&doc), None);
         let p = doc.blocks[0].as_paragraph().expect("paragraph");
         assert_eq!(p.spans[0].style.font_size, Some(1638.0));
-        assert_eq!(p.mark_style.as_ref().and_then(|m| m.font_size), Some(1.0));
+        assert_eq!(p.mark_style.as_ref().and_then(|m| m.font_size), Some(0.5));
         assert_eq!(p.props.tab_stops[1].position_pt, 0.0, "NaN resets to 0");
         assert_eq!(doc.repair_bounds(), 0, "idempotent");
     }

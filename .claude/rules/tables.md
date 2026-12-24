@@ -117,7 +117,8 @@ paths:
   of the row (`engine/src/row_exceptions.rs`) < regions of the style < cell.
 - **A row nothing of which shows (#915)** is left out of the layout
   (`HiddenText::shown_table`): find a row by `TableRowBox::source_row`, never by
-  the place of its box.
+  the place of its box. A head (or last) row that its table style hides takes
+  that part of the look along, or the next row would be hidden in turn (#1039).
 - **Sort of paragraphs and of rows share `table_sort.rs` (#921);**
   `paragraph_run.rs` says which paragraphs a selection reaches and what their
   fields are. Whether a table has a heading row is asked of what its style draws

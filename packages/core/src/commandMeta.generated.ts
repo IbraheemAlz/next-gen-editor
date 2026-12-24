@@ -275,6 +275,7 @@ export const COMMAND_META: { readonly [K in CommandType]: CommandMeta } = {
     INSERT_SHAPE: { variant: 'InsertShape', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'recorded', reach: 'insertion', reads_clock: false },
     NEW_STYLE: { variant: 'NewStyle', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'paragraphs', reads_clock: false },
     UPDATE_STYLE: { variant: 'UpdateStyle', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'paragraphs', reads_clock: false },
+    INSERT_TEXT_WRAPPING_BREAK: { variant: 'InsertTextWrappingBreak', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'insertion', reads_clock: false },
 };
 
 /** Issue #345 — the protection classes each enforced mode admits

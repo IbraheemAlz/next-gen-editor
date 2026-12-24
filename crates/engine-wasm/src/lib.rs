@@ -4604,13 +4604,15 @@ impl<'a> StyleContext<'a> {
     /// Issue #603 — how this document's break characters shape the lines
     /// around them (`<w:compat>` switches; a layout outside a document
     /// takes Word's defaults), and whether its justified lines squeeze
-    /// (issue #1241).
-    fn break_rules(&self) -> layout::BreakRules {
+    /// (issue #1241). `clearing`: the paragraph's own breaks that lead below
+    /// the floating objects (issue #1077).
+    fn break_rules<'c>(&self, clearing: &'c [(u32, engine::BreakClear)]) -> layout::BreakRules<'c> {
         let as_typed = self.settings.is_some_and(|s| s.do_not_expand_shift_return);
         let squeezes = self.settings.is_none_or(|s| s.squeezes_justified_lines());
         layout::BreakRules {
             expand_soft_break: !self.measuring && !as_typed,
             squeeze_spaces: !self.measuring && squeezes,
+            clearing,
         }
     }
 
@@ -5913,6 +5915,7 @@ fn lay_out_band_blocks(
                 let inline_infos =
                     build_inline_object_infos(para, fonts, cfg, scale, content_width, sctx);
                 let cuts = plan.get(&(block_idx as u32)).map_or(&[][..], Vec::as_slice);
+                let clearing = para.clearing_breaks();
                 let line_cfg = ParagraphConfig {
                     text: &para.text,
                     fonts,
@@ -5933,7 +5936,7 @@ fn lay_out_band_blocks(
                     default_tab_px: sctx.default_tab_px(scale),
                     font_line,
                     hyphenation: None,
-                    breaks: sctx.break_rules(),
+                    breaks: sctx.break_rules(&clearing),
                 };
                 let mut p = lay_out_wrapped(line_cfg, cuts);
                 /* Phase 2 audit (gap D.1) — propagate field overlays so
@@ -7862,6 +7865,7 @@ fn with_paragraph_config<R>(
                 consecutive_limit: s.consecutive_hyphen_limit.unwrap_or(0),
                 no_caps: s.do_not_hyphenate_caps,
             });
+    let clearing = para.clearing_breaks();
     let para_cfg = ParagraphConfig {
         text: &para.text,
         fonts,
@@ -7882,7 +7886,7 @@ fn with_paragraph_config<R>(
         default_tab_px: sctx.default_tab_px(scale),
         font_line,
         hyphenation: hyphenation.as_ref(),
-        breaks: sctx.break_rules(),
+        breaks: sctx.break_rules(&clearing),
     };
     lay_out(para_cfg)
 }
@@ -12600,6 +12604,7 @@ impl Engine {
                 self.do_set_page_numbering(&format, start_at)
             }
             Command::InsertColumnBreak => self.do_insert_column_break(),
+            Command::InsertTextWrappingBreak => self.do_insert_text_wrapping_break(),
             Command::SetMarkupView { view } => self.do_set_markup_view(view),
             Command::GoToChange { to } => self.do_go_to_change(to),
             Command::GoToNote => self.do_go_to_note(),
@@ -14078,7 +14083,8 @@ impl Engine {
             && cfg.px_size > 0.0
             && !engine::font_size_in_bound(cfg.px_size)
         {
-            cfg.px_size = engine::clamp_font_size_pt(cfg.px_size);
+            let (least, most) = (engine::MIN_FONT_SIZE_PT, engine::MAX_FONT_SIZE_PT);
+            cfg.px_size = cfg.px_size.clamp(least, most);
             bounds_repaired = bounds_repaired.saturating_add(1);
         }
         if let Some(pkg) = &package {
@@ -37507,6 +37513,8 @@ mod typed_direction_tests;
 /// runs, whatever command brings it (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod run_marks_tests;
+#[cfg(test)]
+mod text_wrapping_break_tests;
 /// Issue #603 — layout facts measured in Word's page rendering, end to end
 /// from a `.docx`.
 #[cfg(test)]

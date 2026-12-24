@@ -310,10 +310,11 @@ paths:
     labelled frame (#944).
   - Fixture `tests/fixtures/shapes_document.xml` (Word for the web's rendering
     of its rows was the reference). Harness: `tools/roundtrip` step 165.
-- **Font sizes (issue #501).** Word holds a character at 1 pt .. 1638 pt
-  (`<w:sz w:val>` 2..=3276 half-points): `engine::MIN_FONT_SIZE_PT` /
-  `MAX_FONT_SIZE_PT` are the ONE pair. The reader's `<w:sz>` / `<w:szCs>`
-  (`ct_rpr::half_points` - also a digit string past `u32`) CLAMP into it with
+- **Font sizes (issue #501).** A person sets a character at 1 pt .. 1638 pt
+  (`engine::MIN_FONT_SIZE_PT` / `MAX_FONT_SIZE_PT`), a document holds one from
+  half a point (`MIN_STORED_FONT_SIZE_PT`, `<w:sz w:val>` 1..=3276; 0 is shown
+  like 1: measured, #1039). The reader's `<w:sz>` / `<w:szCs>`
+  (`ct_rpr::half_points` - also a digit string past `u32`) CLAMP into that with
   `DocxWarning::MeasureClamped` (`attr` `w:sz/@w:val` / `w:szCs/@w:val`, the
   value in twips; source bytes kept, so the verified `<w:rPr>` passthrough
   still holds), the HTML paste door clamps (a non-finite `font-size` is
@@ -384,7 +385,7 @@ paths:
   `Engine::restore_snapshot` runs `DocumentTree::repair_bounds`
   (`engine::bounds_repair`, beside `repair_text_offsets` #686, which
   superseded #283's `repair_revision_ranges`) over EVERY undo-window entry: every run / mark / tracked-format / style / document-
-  default font size into 1..=1638 pt (a NaN size becomes unset), every margin
+  default font size into 0.5..=1638 pt (a NaN size becomes unset), every margin
   / page side / header offset / gutter / indent / spacing / line height / tab
   stop into the `point_bounds` limits (a NaN resets to the A4 value; margins
   that swallow the page go through `fit_margins_to_text_area`), plus the
@@ -1968,7 +1969,9 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   toggles the paragraph level, #801, and that one a table style's, #913); `<w:spacing>` (twips), `<w:w>`
   (percent, read with or without `%`) and `<w:position>` (half-points) of a
   run are `SpanStyle::advanced` (`engine::CharAdvanced`, clamped to Word's
-  ranges on read; an explicit `0` / `100` is kept, it overrides a style). A
+  ranges on read; an explicit spacing of `0` or width of `100` is kept, it
+  overrides a style). A width out of range, 0 or over 600 %, says nothing and
+  stays in the file (`engine::said_char_scale`, measured, #1039). A
   mark's (`mark_style`) and a style's go the same way.
 - `<w:webHidden/>`, `<w:specVanish/>`, `<w:kern>` and `<w:em>` ride the
   grab bag untouched. `<w:trPr><w:hidden/>` hides nothing (Word for the

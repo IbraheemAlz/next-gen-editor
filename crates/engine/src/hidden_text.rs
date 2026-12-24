@@ -507,8 +507,36 @@ impl<'a> HiddenText<'a> {
             for row in rows.iter().filter_map(|&r| table.rows.shared(r as usize)) {
                 seen.rows.push_shared(std::sync::Arc::clone(row));
             }
+            self.without_the_look_that_hid(table, &rows, &mut seen);
             (seen, rows)
         })
+    }
+
+    /// Issue #1039 — what a table style gives the first or the last row goes
+    /// with the row it hides: the next one, first (last) in `seen`, would be
+    /// hidden by it in its turn. `rows`: which row of `table` each row of
+    /// `seen` is.
+    fn without_the_look_that_hid(&self, table: &Table, rows: &[u32], seen: &mut Table) {
+        let (Some(was), Some(now)) = (self.table_layers(table), self.table_layers(seen)) else {
+            return;
+        };
+        let hides = |format: &TableFormat, row: usize, cells: usize| {
+            let hidden = |l: &TableCellLayer| l.run.vanish == Some(true);
+            (0..cells).any(|c| format.layer(row, c).is_some_and(hidden))
+        };
+        let newly = |at: usize| {
+            let (Some(row), Some(&source)) = (seen.rows.get(at), rows.get(at)) else {
+                return false;
+            };
+            let cells = row.cells.len();
+            hides(&now, at, cells) && !hides(&was, source as usize, cells)
+        };
+        let mut look = seen.props.effective_look();
+        look.first_row &= !newly(0);
+        look.last_row &= !newly(rows.len().saturating_sub(1));
+        if look != seen.props.effective_look() {
+            seen.props.look = Some(look);
+        }
     }
 
     /// Whether row `row` of `table` is one of its [`Self::collapsed_rows`].

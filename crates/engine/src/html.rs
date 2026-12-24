@@ -2626,8 +2626,9 @@ mod tests {
         assert_eq!(st.font_family, Some(FontFamily::LiberationSans));
     }
 
-    /// Issue #501 - a pasted `font-size` lands inside Word's 1..=1638 pt;
-    /// a non-finite one is no size at all.
+    /// Issue #501 - a pasted `font-size` lands inside what a document holds,
+    /// 0.5..=1638 pt (issue #1039: a copy of half a point stays half a
+    /// point); a non-finite one is no size at all.
     #[test]
     fn from_html_font_size_is_clamped_into_words_bound() {
         let size = |css: &str| {
@@ -2638,9 +2639,9 @@ mod tests {
         assert_eq!(size("1638pt"), Some(1638.0));
         assert_eq!(size("1638.5pt"), Some(1638.0));
         assert_eq!(size("1e33px"), Some(1638.0));
-        assert_eq!(size("0px"), Some(1.0));
-        assert_eq!(size("0.5pt"), Some(1.0));
-        assert_eq!(size("-4px"), Some(1.0));
+        assert_eq!(size("0px"), Some(0.5));
+        assert_eq!(size("0.5pt"), Some(0.5));
+        assert_eq!(size("-4px"), Some(0.5));
         assert_eq!(size("NaNpx"), None);
         assert_eq!(size("infpt"), None);
         assert_eq!(size("-infpx"), None);

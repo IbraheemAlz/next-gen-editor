@@ -961,7 +961,13 @@ impl Paragraph {
     /// Put `xml` among the paragraph's markup at byte `at`, after whatever
     /// already stands there.
     fn push_marker(&mut self, at: u32, xml: Vec<u8>) {
-        let at = self.snap_offset(at);
+        self.add_marker(SourceMarker::verbatim(at, xml));
+    }
+
+    /// The same for a `marker` of any role.
+    pub(crate) fn add_marker(&mut self, mut marker: SourceMarker) {
+        let at = self.snap_offset(marker.at);
+        marker.at = at;
         let len = self.text.len() as u32;
         let markup = self.source_markup.get_or_insert_with(|| {
             Box::new(SourceMarkup {
@@ -981,7 +987,7 @@ impl Paragraph {
         }
         let i = markup.markers.iter().rposition(|m| m.at <= at);
         let i = i.map_or(0, |i| i + 1);
-        markup.markers.insert(i, SourceMarker::verbatim(at, xml));
+        markup.markers.insert(i, marker);
     }
 }
 

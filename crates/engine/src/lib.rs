@@ -101,6 +101,9 @@ pub use bookmarks::{
 /// Issue #866 — captions and the `SEQ` fields that number them.
 mod captions;
 pub use captions::{Caption, CaptionLabel, NumberLook};
+/// Issue #1077 — the "Text Wrapping" break.
+mod clearing_break;
+pub use clearing_break::BreakClear;
 /// Issue #1220 — which section a new header is made in.
 mod band_home;
 /// Issue #692 — the number of a new comment, and where a comment goes
@@ -637,7 +640,7 @@ pub mod border_line;
 pub use border_line::{BorderGap, BorderLine};
 /// Issue #855 — character spacing, scale and position.
 mod char_advanced;
-pub use char_advanced::{CharAdvanced, MAX_CHAR_OFFSET_PT, MAX_CHAR_SCALE_PCT};
+pub use char_advanced::{CharAdvanced, MAX_CHAR_OFFSET_PT, MAX_CHAR_SCALE_PCT, said_char_scale};
 /// Issue #857 — which text is hidden, and the text a reader sees.
 mod hidden_text;
 pub use hidden_text::{Gaps, HiddenText, SeamSide, VisibleText, visible_pieces};

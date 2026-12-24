@@ -2266,6 +2266,12 @@ pub enum Command {
     UpdateStyle {
         style_id: String,
     },
+    /// Issue #1077 — Word's Breaks > Text Wrapping: the line break of
+    /// Shift+Enter, saved as `<w:br w:type="textWrapping" w:clear="all"/>`.
+    /// The text behind it goes on below the pictures and shapes beside the
+    /// line, or on the next line where nothing stands beside it. Goes wherever
+    /// text does, table cells and headers too, and replaces what is selected.
+    InsertTextWrappingBreak,
 }
 
 /// Issue #1050 — where in a header or footer the page number stands.

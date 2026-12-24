@@ -731,6 +731,11 @@ export interface EditorCommands {
      *  on in the next column (`<w:br w:type="column"/>`). Rejected like
      *  `insertPageBreak`. */
     insertColumnBreak(): Promise<Event>;
+    /** Issue #1077 — Word's Breaks > Text Wrapping: the text behind the caret
+     *  goes on below the pictures and shapes beside its line
+     *  (`<w:br w:type="textWrapping" w:clear="all"/>`). Goes wherever
+     *  Shift+Enter goes, table cells and headers too. */
+    insertTextWrappingBreak(): Promise<Event>;
     /** Phase 3 (#40) — insert a REAL section break (splits the caret
      *  paragraph into two sections; the following section begins per
      *  `kind`). Distinct from `insertPageBreak`, which inserts a manual
@@ -1536,6 +1541,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         insertPageBreak: (at) =>
             dispatch({ type: 'INSERT_PAGE_BREAK', ...placed(at) }),
         insertColumnBreak: () => dispatch({ type: 'INSERT_COLUMN_BREAK' }),
+        insertTextWrappingBreak: () => dispatch({ type: 'INSERT_TEXT_WRAPPING_BREAK' }),
         insertSectionBreak: (kind, at) =>
             dispatch({
                 type: 'INSERT_SECTION_BREAK',
