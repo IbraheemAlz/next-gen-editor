@@ -15,10 +15,10 @@
 //! still be made from the last one (`incremental_layout`). Beyond the layout
 //! nobody sees them: the finished boxes address the stored text again.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use engine::{BlockPath, DocumentTree};
+use engine::{Block, BlockPath, DocumentTree, PathStep};
 use layout::PageBox;
 
 use crate::{field_layout, float_host_path};
@@ -31,24 +31,28 @@ pub(crate) const MAX_ROUNDS: u32 = 3;
 pub(crate) struct Wanted {
     /// The paragraph.
     pub(crate) path: BlockPath,
-    /// Which of its overlays ([`field_layout::layout_fields`]).
+    /// Which of its overlays (`ParagraphBox::fields`).
     pub(crate) field: usize,
     pub(crate) value: String,
 }
 
+/// The values of one paragraph, by overlay.
+pub(crate) type FieldValues = BTreeMap<usize, String>;
+
+/// Those of a block, by the place of the paragraph inside it.
+type BlockValues = HashMap<Vec<PathStep>, FieldValues>;
+
 /// A block of the body that is laid out with other text than it holds.
-#[derive(Clone)]
 struct LiveBlock {
-    stored: Arc<engine::Block>,
-    laid: Arc<engine::Block>,
-    /// The paths are the block's place when it was made; only what follows
-    /// the first step counts.
-    values: Vec<Wanted>,
+    stored: Arc<Block>,
+    laid: Arc<Block>,
+    values: BlockValues,
 }
 
-/// The blocks that were laid out with live values.
+/// The blocks that were laid out with live values, by [`address`]: an entry
+/// holds its stored block, so no other block can come to stand there.
 #[derive(Default)]
-pub(crate) struct LiveFields(Vec<LiveBlock>);
+pub(crate) struct LiveFields(HashMap<usize, Arc<LiveBlock>>);
 
 /// A document, and the one that is laid out for it.
 #[derive(Clone)]
@@ -56,12 +60,19 @@ pub(crate) struct LiveDoc {
     pub(crate) stored: DocumentTree,
     pub(crate) laid: DocumentTree,
     /// The blocks in which they differ.
-    blocks: BTreeMap<u32, LiveBlock>,
+    blocks: BTreeMap<u32, Arc<LiveBlock>>,
 }
 
-/// A paragraph's place inside its top-level block.
-fn inner(path: &BlockPath) -> &[engine::PathStep] {
-    path.steps.get(1..).unwrap_or_default()
+fn address(block: &Arc<Block>) -> usize {
+    Arc::as_ptr(block) as usize
+}
+
+/// A paragraph's top-level block, and its place inside that.
+fn place(path: &BlockPath) -> Option<(u32, &[PathStep])> {
+    match path.steps.split_first()? {
+        (PathStep::Block(b), inner) => Some((*b, inner)),
+        (PathStep::Cell { .. }, _) => None,
+    }
 }
 
 impl LiveDoc {
@@ -73,15 +84,10 @@ impl LiveDoc {
         }
     }
 
-    /// The values the paragraph at `path` was laid out with.
-    pub(crate) fn values(&self, path: &BlockPath) -> Vec<(usize, &str)> {
-        let block = path.steps.first().and_then(|step| match step {
-            engine::PathStep::Block(b) => self.blocks.get(b),
-            engine::PathStep::Cell { .. } => None,
-        });
-        let values = block.map_or(&[][..], |b| &b.values);
-        let mine = values.iter().filter(|v| inner(&v.path) == inner(path));
-        mine.map(|v| (v.field, v.value.as_str())).collect()
+    /// The values the paragraph at `path` was laid out with, if any.
+    pub(crate) fn values(&self, path: &BlockPath) -> Option<&FieldValues> {
+        let (b, inner) = place(path)?;
+        self.blocks.get(&b)?.values.get(inner)
     }
 
     /// Let the boxes and the floats of `page` address the stored text.
@@ -91,24 +97,20 @@ impl LiveDoc {
         }
         for float in &mut page.floats {
             if let Some(path) = float_host_path(paths, float)
-                && let values = self.values(&path)
-                && !values.is_empty()
+                && let Some(values) = self.values(&path)
                 && let Some(stored) = self.stored.paragraph_at_path(&path)
             {
-                float.at = field_layout::stored_offset(stored, &values, float.at);
+                float.at = field_layout::stored_offset(stored, values, float.at);
             }
         }
         for (block, path) in page.blocks.iter_mut().zip(paths) {
-            let Some(engine::PathStep::Block(b)) = path.steps.first() else {
-                continue;
-            };
-            let Some(source) = self.blocks.get(b).map(|live| &*live.stored) else {
+            let live = place(path).and_then(|(b, _)| self.blocks.get(&b));
+            let Some(source) = live.map(|live| &*live.stored) else {
                 continue;
             };
             field_layout::for_each_placed_paragraph_mut(block, source, path, &mut |at, sp, pb| {
-                let values = self.values(at);
-                if !values.is_empty() {
-                    field_layout::address_stored(pb, sp, &values);
+                if let Some(values) = self.values(at) {
+                    field_layout::address_stored(pb, sp, values);
                 }
             });
         }
@@ -124,10 +126,10 @@ impl LiveFields {
             return out;
         }
         for (b, block) in (0u32..).zip(out.stored.blocks.iter_shared()) {
-            let live = self.0.iter().find(|live| Arc::ptr_eq(&live.stored, block));
+            let live = self.0.get(&address(block));
             if let Some(live) = live.filter(|_| composed != Some(b)) {
                 out.laid.blocks.share(b as usize, Arc::clone(&live.laid));
-                out.blocks.insert(b, live.clone());
+                out.blocks.insert(b, Arc::clone(live));
             }
         }
         out
@@ -136,72 +138,72 @@ impl LiveFields {
     /// Lay the paragraphs `wanted` names out with these values from now on.
     /// Whether that is something else than what `live` was.
     pub(crate) fn take(&mut self, live: &LiveDoc, wanted: Vec<Wanted>) -> bool {
-        let mut by_block: BTreeMap<u32, Vec<Wanted>> = BTreeMap::new();
-        for w in wanted {
-            if let Some(&engine::PathStep::Block(b)) = w.path.steps.first() {
-                by_block.entry(b).or_default().push(w);
+        let mut by_block: BTreeMap<u32, BlockValues> = BTreeMap::new();
+        for Wanted { path, field, value } in wanted {
+            if let Some((b, inner)) = place(&path) {
+                let before = || live.blocks.get(&b).map(|block| block.values.clone());
+                let values = by_block
+                    .entry(b)
+                    .or_insert_with(|| before().unwrap_or_default());
+                let paragraph = values.entry(inner.to_vec()).or_default();
+                paragraph.insert(field, value);
             }
         }
         let mut changed = false;
-        for (b, wanted) in by_block {
+        for (b, asked) in by_block {
             let Some(stored) = live.stored.blocks.shared(b as usize) else {
                 continue;
             };
-            let before = live.blocks.get(&b).map_or(&[][..], |block| &block.values);
-            let mut values = before.to_vec();
-            for w in wanted {
-                values.retain(|v| (inner(&v.path), v.field) != (inner(&w.path), w.field));
-                values.push(w);
-            }
-            let Some(laid) = laid_out_with(live, b, &mut values) else {
+            let Some((laid, values)) = laid_out_with(&live.stored, b, &asked) else {
                 continue;
             };
-            changed |= values != before;
-            self.0.retain(|block| !Arc::ptr_eq(&block.stored, stored));
-            if !values.is_empty() {
-                self.0.push(LiveBlock {
-                    stored: Arc::clone(stored),
-                    laid,
-                    values,
-                });
+            changed |= match live.blocks.get(&b) {
+                Some(before) => before.values != values,
+                None => !values.is_empty(),
+            };
+            if values.is_empty() {
+                self.0.remove(&address(stored));
+                continue;
             }
+            let block = LiveBlock {
+                stored: Arc::clone(stored),
+                laid,
+                values,
+            };
+            self.0.insert(address(stored), Arc::new(block));
         }
         changed
     }
 
     /// Forget the blocks that `live`, what is on the screen, does not have.
     pub(crate) fn keep(&mut self, live: &LiveDoc) {
-        self.0.retain(|block| {
-            let mut kept = live.blocks.values();
-            kept.any(|b| Arc::ptr_eq(&b.stored, &block.stored))
-        });
+        let on_screen = live.blocks.values().map(|block| address(&block.stored));
+        let on_screen: HashSet<usize> = on_screen.collect();
+        self.0.retain(|address, _| on_screen.contains(address));
     }
 }
 
-/// Block `b` of `live` with `values` in its text; those the text holds
-/// already are taken out of the list.
-fn laid_out_with(live: &LiveDoc, b: u32, values: &mut Vec<Wanted>) -> Option<Arc<engine::Block>> {
-    let mut doc = live.stored.clone();
-    let mut kept: Vec<Wanted> = Vec::new();
-    let mut paths: Vec<BlockPath> = values.iter().map(|v| v.path.clone()).collect();
-    paths.sort_by(BlockPath::cmp_doc_order);
-    paths.dedup();
-    for path in paths {
-        let of: Vec<(usize, &str)> = values
-            .iter()
-            .filter(|v| v.path == path)
-            .map(|v| (v.field, v.value.as_str()))
-            .collect();
-        let stored = doc.paragraph_at_path(&path)?;
-        let (text, used) = field_layout::laid_with(stored, &of);
-        let used = used.into_iter().map(|(field, value)| Wanted {
-            path: path.clone(),
-            field,
-            value: value.to_owned(),
-        });
-        kept.extend(used);
-        doc = doc.with_paragraph(&path, |p| *p = text)?;
-    }
-    *values = kept;
-    doc.blocks.shared(b as usize).cloned()
+/// Block `b` of `doc` with the values `asked` in its text, and those of them
+/// the text does not hold already.
+fn laid_out_with(
+    doc: &DocumentTree,
+    b: u32,
+    asked: &BlockValues,
+) -> Option<(Arc<Block>, BlockValues)> {
+    let path = |inner: &Vec<PathStep>| BlockPath {
+        steps: [&[PathStep::Block(b)], inner.as_slice()].concat(),
+    };
+    let paths: Vec<BlockPath> = asked.keys().map(path).collect();
+    let mut values = BlockValues::new();
+    let laid = doc.with_paragraphs(&paths, |path, paragraph| {
+        let inner = path.steps.get(1..).unwrap_or_default();
+        if let Some(asked) = asked.get(inner) {
+            let (laid, used) = field_layout::laid_with(paragraph, asked);
+            *paragraph = laid;
+            if !used.is_empty() {
+                values.insert(inner.to_vec(), used);
+            }
+        }
+    })?;
+    Some((laid.blocks.shared(b as usize).cloned()?, values))
 }

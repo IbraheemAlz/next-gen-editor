@@ -368,3 +368,34 @@ fn a_number_that_settles_nowhere_ends_with_a_note() {
     }
     assert!(unsettled > 0, "one of them has no page to stay on");
 }
+
+/// A table with a live value in every row, some of which need a line more:
+/// an update stores the page each row stands on.
+#[test]
+fn every_row_of_a_table_shows_the_page_it_stands_on() {
+    let front = "<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>".repeat(9);
+    let words = "a number that stands at the end ".repeat(3);
+    let row = |n: usize| {
+        let text = paragraph(&[run(&"i".repeat(n % 30)), run(&words), page_field("1")]);
+        format!("<w:tr><w:tc><w:tcPr/>{text}</w:tc></w:tr>")
+    };
+    let rows: String = (0..60).map(row).collect();
+    let table =
+        format!("<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"2400\"/></w:tblGrid>{rows}</w:tbl>");
+    let mut e = open(&[front, table, paragraph(&[run("after")])].concat());
+    let (_, _, _, info) = e.build_pages(1.0, false, None).expect("layout");
+    assert!(info.degradations.is_empty(), "{:?}", info.degradations);
+    apply(&mut e, Command::UpdateFields);
+    let doc = e.undo.current();
+    let engine::Block::Table(t) = &doc.blocks[doc.blocks.len() - 2] else {
+        panic!("a table");
+    };
+    let number = |row: &engine::TableRow| -> u32 {
+        let text = &row.cells[0].blocks[0].as_paragraph().expect("text").text;
+        let from = text.rfind('[').expect("a number") + 1;
+        text[from..text.len() - 1].parse().expect("a number")
+    };
+    let numbers: Vec<u32> = t.rows.iter().map(number).collect();
+    assert_eq!(numbers[0], 10);
+    assert!(numbers.is_sorted() && numbers[59] > 10, "{numbers:?}");
+}

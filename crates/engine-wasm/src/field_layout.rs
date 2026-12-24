@@ -25,7 +25,7 @@
 //! (issue #784).
 
 use super::*;
-use crate::live_fields::{LiveDoc, Wanted};
+use crate::live_fields::{FieldValues, LiveDoc, Wanted};
 use std::hash::{Hash, Hasher};
 
 /// The overlays the paginator evaluates for `para`: every paragraph-local
@@ -423,8 +423,8 @@ pub(crate) fn reshape_placed_paragraph(
         return;
     }
     let laid = relay.live.values(path);
-    let shown = |i: usize| match laid.iter().find(|(field, _)| *field == i) {
-        Some((_, value)) => Some(*value),
+    let shown = |i: usize| match laid.and_then(|values| values.get(&i)) {
+        Some(value) => Some(value.as_str()),
         None => {
             let range = &pb.fields[i].byte_range;
             source.text.get(range.start as usize..range.end as usize)
@@ -445,7 +445,11 @@ pub(crate) fn reshape_placed_paragraph(
         layout_paragraph_cached(p, fonts, cfg, relay.scale, width, sctx, relay.cache)
     };
     let beside_a_float = pb.lines.iter().any(|l| !l.segments.is_empty());
-    let whole = lay_out(&laid_with(source, &laid).0).lines.len() == pb.lines.len();
+    let in_full = match laid {
+        Some(values) => lay_out(&laid_with(source, values).0),
+        None => lay_out(source),
+    };
+    let whole = in_full.lines.len() == pb.lines.len();
     if whole && !beside_a_float {
         let splices = resolved_splices(source, &pb.fields);
         let live = spliced(source, &splices);
@@ -465,37 +469,37 @@ pub(crate) fn reshape_placed_paragraph(
     relay.wanted.extend(wanted);
 }
 
-/// The splices that put `values` (`(overlay, value)`) into `source`.
-fn splices_of<'a>(source: &engine::Paragraph, values: &[(usize, &'a str)]) -> Vec<Splice<'a>> {
+/// The splices that put `values` into `source`.
+fn splices_of<'a>(source: &engine::Paragraph, values: &'a FieldValues) -> Vec<Splice<'a>> {
     let local: Vec<&engine::Field> = source.fields.iter().filter(|f| f.is_local()).collect();
-    let splice = |&(i, value): &(usize, &'a str)| {
+    let splice = |(&i, value): (&usize, &'a String)| {
         let field = local.get(i)?;
         let stored = source.text.get(field.start as usize..field.end as usize)?;
-        (!value.is_empty() && stored != value).then_some((field.start, field.end, value))
+        let differs = !value.is_empty() && stored != value;
+        differs.then_some((field.start, field.end, value.as_str()))
     };
     engine::fields::field_splice_order(values.iter().filter_map(splice).collect())
 }
 
 /// The paragraph that is laid out for `source` so that its fields show
-/// `values`, and those it holds. It has the fields of `source`, one for one,
-/// or it is `source`.
-pub(crate) fn laid_with<'a>(
+/// `values`, and those of them it had not. It has the fields of `source`, one
+/// for one, or it is `source`.
+pub(crate) fn laid_with(
     source: &engine::Paragraph,
-    values: &[(usize, &'a str)],
-) -> (engine::Paragraph, Vec<(usize, &'a str)>) {
+    values: &FieldValues,
+) -> (engine::Paragraph, FieldValues) {
     let splices = splices_of(source, values);
     let live = spliced(source, &splices);
     let count = |p: &engine::Paragraph| p.fields.iter().filter(|f| f.is_local()).count();
     if count(&live) != count(source) {
-        return (source.clone(), Vec::new());
+        return (source.clone(), FieldValues::new());
     }
-    let starts: Vec<u32> = {
-        let local = source.fields.iter().filter(|f| f.is_local());
-        local.map(|f| f.start).collect()
-    };
-    let used = values.iter().copied().filter(|&(i, value)| {
-        let start = starts.get(i);
-        splices.iter().any(|s| Some(&s.0) == start && s.2 == value)
+    let local = source.fields.iter().filter(|f| f.is_local());
+    let used = local.enumerate().filter_map(|(i, field)| {
+        let value = values.get(&i)?;
+        /* The last one stands first. */
+        let splice = splices.binary_search_by(|s| field.start.cmp(&s.0)).ok()?;
+        (splices[splice].2 == value).then(|| (i, value.clone()))
     });
     let used = used.collect();
     (live, used)
@@ -505,7 +509,7 @@ pub(crate) fn laid_with<'a>(
 pub(crate) fn address_stored(
     pb: &mut ParagraphBox,
     source: &engine::Paragraph,
-    values: &[(usize, &str)],
+    values: &FieldValues,
 ) {
     let splices = splices_of(source, values);
     let live = spliced(source, &splices);
@@ -517,11 +521,7 @@ pub(crate) fn address_stored(
 }
 
 /// Where the byte `laid` of [`laid_with`]`(source, values)` is in `source`.
-pub(crate) fn stored_offset(
-    source: &engine::Paragraph,
-    values: &[(usize, &str)],
-    laid: u32,
-) -> u32 {
+pub(crate) fn stored_offset(source: &engine::Paragraph, values: &FieldValues, laid: u32) -> u32 {
     to_source_offset(source, &splices_of(source, values), laid)
 }
 

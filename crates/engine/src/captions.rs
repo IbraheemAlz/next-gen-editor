@@ -500,9 +500,27 @@ impl DocumentTree {
     }
 
     /// `self` with `f` applied to the paragraph at `path`.
-    pub fn with_paragraph(&self, path: &BlockPath, f: impl FnOnce(&mut Paragraph)) -> Option<Self> {
+    pub(crate) fn with_paragraph(
+        &self,
+        path: &BlockPath,
+        f: impl FnOnce(&mut Paragraph),
+    ) -> Option<Self> {
         let mut blocks = self.blocks.clone();
         mutate_paragraph_in_top(&mut blocks, path, f)?;
+        Some(self.with_blocks(blocks))
+    }
+
+    /// `self` with `f` applied to the paragraphs at `paths`. A table that
+    /// holds many of them is copied once.
+    pub fn with_paragraphs(
+        &self,
+        paths: &[BlockPath],
+        mut f: impl FnMut(&BlockPath, &mut Paragraph),
+    ) -> Option<Self> {
+        let mut blocks = self.blocks.clone();
+        for path in paths {
+            mutate_paragraph_in_top(&mut blocks, path, |p| f(path, p))?;
+        }
         Some(self.with_blocks(blocks))
     }
 }
