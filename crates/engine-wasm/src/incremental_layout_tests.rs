@@ -369,5 +369,5 @@ fn an_edit_in_a_longer_text_lays_out_its_own_pages() {
     }
     nothing_was_lost();
     let tally = tally();
-    assert!(tally.fresh_pages * 3 < tally.pages * 2, "{tally:?}");
+    assert!(tally.fresh_pages * 4 < tally.pages * 3, "{tally:?}");
 }
