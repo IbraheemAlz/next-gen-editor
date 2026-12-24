@@ -43,7 +43,9 @@ pub(super) struct LayoutMemory {
 
 /// Everything a layout is made of besides the wrap plan and its depth.
 struct Inputs {
+    /// What is laid out ([`live_fields::LiveDoc::laid`]).
     doc: DocumentTree,
+    live: live_fields::LiveDoc,
     sections: Vec<engine::Section>,
     bands: Vec<(engine::HeaderFooterRefs, engine::HeaderFooterRefs)>,
     markers: HashMap<engine::NoteAnchor, String>,
@@ -407,6 +409,8 @@ impl Inputs {
     fn same_beside_blocks(&self, other: &Self) -> bool {
         let Self {
             doc,
+            /* Its blocks are compared as those of `doc`. */
+            live: _,
             sections: _,
             bands: _,
             markers,
@@ -1152,10 +1156,11 @@ impl Engine {
         let last = last.filter(|_| !FULL_LAYOUTS.with(std::cell::Cell::get));
         let mut reuse = Reuse::new(inputs, last);
         let (mut target_y, mut lost) = (target_y, None);
+        let mut round = 0;
         loop {
-            let doc = reuse.inputs.doc.clone();
+            let live = reuse.inputs.live.clone();
             let built = self.build_pages_with(
-                doc,
+                &live,
                 scale,
                 with_composition,
                 target_y,
@@ -1165,7 +1170,24 @@ impl Engine {
             )?;
             if !reuse.is_lost() {
                 match reuse.finish(built) {
-                    Ok((mut laid, memory)) => {
+                    Ok((mut laid, mut memory)) => {
+                        /* Issue #1055 — once more, with the values these
+                        pages ask for; only their paragraphs changed. */
+                        let settled =
+                            self.settle_live_fields(&live, &mut laid.info, with_composition, round);
+                        if settled.is_some()
+                            && let Some(inputs) = self.layout_inputs(scale, with_composition)
+                        {
+                            if let Some(pass) = memory.as_mut().and_then(|m| m.passes.last_mut()) {
+                                pass.pages = laid.pages;
+                                pass.paths = laid.paths;
+                                pass.facts = laid.facts;
+                            }
+                            reuse = Reuse::new(inputs, memory);
+                            round += 1;
+                            continue;
+                        }
+                        self.live_fields.borrow_mut().keep(&live);
                         laid.info.degradations.extend(lost);
                         *self.layout_memory.borrow_mut() = memory;
                         return Ok(Some(laid));
@@ -1203,17 +1225,16 @@ impl Engine {
         if !self.fonts.contains_key(&cfg.font_id) {
             return None;
         }
-        let doc = self.layout_doc(with_composition);
+        let composed = self.composed_block(with_composition);
+        let live = self.layout_doc(with_composition);
+        let live = self.live_fields.borrow().over(live, composed);
+        let doc = live.laid.clone();
         let sections = doc.effective_sections();
         if sections.iter().any(|s| s.line_numbering.is_some())
             || !doc.each_page_note_numbering().is_empty()
         {
             return None;
         }
-        let composed = composition.and_then(|c| match c.at.path.steps.first() {
-            Some(&BridgePathStep::Block { idx }) => Some(idx),
-            _ => None,
-        });
         let mut counts_pages = field_layout::needs_page_total(&doc.blocks);
         for part in [&doc.headers, &doc.footers] {
             counts_pages |= part.values().any(field_layout::needs_page_total);
@@ -1236,6 +1257,7 @@ impl Engine {
             story_band: self.story_band_skip(),
             active_empty_part: self.active_empty_part(),
             doc,
+            live,
             sections,
             cfg,
             composed,

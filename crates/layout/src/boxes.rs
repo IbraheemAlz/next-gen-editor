@@ -844,6 +844,22 @@ pub struct LayoutField {
     pub evaluated_text: Option<String>,
 }
 
+impl LayoutField {
+    /// What the field says under `env`, names in its own language (issue
+    /// #782). `None`: nothing `env` knows, the stored result stands.
+    pub fn value(&self, env: &engine::FieldEnv) -> Option<String> {
+        /* The field codes are the model's to read. */
+        let field = engine::Field {
+            start: self.byte_range.start,
+            end: self.byte_range.end,
+            instruction: self.instruction.clone(),
+            span: None,
+            source: None,
+        };
+        field.evaluate_in(&env.with_language(self.language))
+    }
+}
+
 /// One laid-out paragraph. `origin` is relative to the [`PageBox`] content area.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParagraphBox {
@@ -1631,6 +1647,10 @@ pub struct PageDecor {
     pub exact_margins: engine::ExactMargins,
     /// Issue #47 — the bars beside the page's changed lines.
     pub change_bars: crate::change_bars::ChangeBars,
+    /// Issue #1006 — the page's number as a `PAGE` field shows it, stamped by
+    /// the paginator for what is laid out behind it (text boxes). `None`
+    /// where fields do not show their values (the field-code view).
+    pub number: Option<String>,
 }
 
 impl PageDecor {

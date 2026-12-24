@@ -201,7 +201,7 @@ fn a_list_of_ours_keeps_its_look_in_another_document() {
         num_fmt,
         ..stock_level(ListSynthesisKind::Number, 0)
     };
-    let blocks = vec![
+    let blocks = [
         marked(number("%1)", NumFmt::LowerLetter)),
         marked(number("\u{00AB}%1\u{00BB}", NumFmt::Decimal)),
         marked(LvlDef {

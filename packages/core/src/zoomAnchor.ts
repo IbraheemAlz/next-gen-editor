@@ -22,6 +22,10 @@
  * same space `caretReveal.ts` works in: `offsetInViewport`).
  */
 
+/** Zooms closer than this are the same zoom (`createEditorState` rounds the
+ *  zoom to four decimals). */
+export const sameZoom = (a: number, b: number): boolean => Math.abs(a - b) < 1e-4;
+
 /** A page card's extent in scroll-content CSS px. */
 export interface PageSpan {
     /** The page's index in the document (`data-page-index`). */
