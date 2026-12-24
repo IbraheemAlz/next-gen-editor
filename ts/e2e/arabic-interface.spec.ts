@@ -206,10 +206,11 @@ for (const width of [1280, 1475]) {
         await walk.look('table');
         await walk.doors(ribbon, 'table');
         const inCell = (await page.locator('.caret').boundingBox())!;
-        await walk.door(
-            () => page.mouse.click(inCell.x + 4, inCell.y + 4, { button: 'right' }),
-            'right click in a table',
-        );
+        await walk.door(async () => {
+            await page.mouse.click(inCell.x + 4, inCell.y + 4, { button: 'right' });
+            /* It asks the engine what is there, and opens with the answer. */
+            await expect(page.getByRole('menu')).toBeVisible();
+        }, 'right click in a table');
         await page.keyboard.press('ControlOrMeta+End');
         await insertPng(page, '#2060c0', { width: 60, height: 40 });
         await clickRect(page, (await waitForImages(page, 1))[0]!.rect);
