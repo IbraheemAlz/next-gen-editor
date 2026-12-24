@@ -2864,7 +2864,7 @@ pub enum ImageFit {
     /// width - keeping the aspect ratio.
     FitWidth,
     /// As `FitWidth`, and also no taller than the page's text area. The UI
-    /// default, as in Word (issue #1198).
+    /// default.
     FitPage,
 }
 
