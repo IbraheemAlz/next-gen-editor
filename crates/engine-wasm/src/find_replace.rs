@@ -721,6 +721,7 @@ impl Engine {
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
         }
+        self.refresh_text_box_page();
         with_replaced(self.selection_changed(), report)
     }
 

@@ -511,13 +511,46 @@ struct UndoCarets {
     /// After it (or after the last command that amended it): what Redo
     /// restores.
     after: SelectionState,
-    /// The story both were expressed in.
+    /// The story `before` was expressed in, by its address then.
     story: StoryTarget,
+    /// Issue #1037 — `after`'s, where that is not the same: the step moved
+    /// the address (a Replace All in front of the open text box), or took the
+    /// caret into another story (a new footnote).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    story_after: Option<StoryTarget>,
+    /// Issue #1037 — the body selection waiting behind the story, before and
+    /// after the step, where the step changed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stash: Option<Box<StashMove>>,
     /// Issue #774 — the typing / deleting burst the step still collects
     /// (`undo_burst`): the next keystroke of the same kind at `after`
     /// amends this step instead of pushing one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     burst: Option<OpenBurst>,
+}
+
+/// See [`UndoCarets::stash`].
+#[derive(Clone, ::serde::Serialize, ::serde::Deserialize)]
+struct StashMove {
+    before: Option<SelectionState>,
+    after: Option<SelectionState>,
+}
+
+impl UndoCarets {
+    /// The story `after` is expressed in.
+    fn story_after(&self) -> &StoryTarget {
+        self.story_after.as_ref().unwrap_or(&self.story)
+    }
+}
+
+/// The session as a command found it: what [`Engine::record_undo_carets`]
+/// records for the undo step the command may push.
+struct BeforeStep {
+    step: Option<u64>,
+    revision: u64,
+    selection: Option<SelectionState>,
+    story: StoryTarget,
+    stash: Option<SelectionState>,
 }
 
 /// An in-progress IME composition (PHASE_4_HEADLESS_UI.md §6). Tracked
@@ -1167,7 +1200,8 @@ enum StoryTarget {
     /// `InsertTextBox`; left by a click outside every box or
     /// `ExitHeaderFooter`. Body edits are gated while it is active, so
     /// only an Undo / Redo of one made before moves `(host, at)`, and that
-    /// re-addresses it ([`Engine::follow_text_box`], issue #787).
+    /// re-addresses it ([`Engine::follow_text_box`], issue #787), and a
+    /// Replace All (issues #845 / #1037).
     TextBox {
         host: EngineBlockPath,
         at: u32,
@@ -11397,8 +11431,7 @@ impl Engine {
         /* Epic #555 row 35 — the caret before the command, for the undo
         step it may push. */
         let step_before = self.undo.current_step();
-        let selection_before = self.step_selection_before(&cmd);
-        let story_before = self.active_story.clone();
+        let was = self.before_step(&cmd);
         /* Issue #774 — a keystroke that continues the burst the current
         step collects amends that step instead of pushing one. */
         let meta = cmd.meta();
@@ -11427,7 +11460,7 @@ impl Engine {
                 bridge::CommandKind::Undo | bridge::CommandKind::Redo
             )
         {
-            self.record_undo_carets(step_before, selection_before, story_before, revision_before);
+            self.record_undo_carets(was);
         }
         self.settle_burst(
             burst,
@@ -11463,55 +11496,61 @@ impl Engine {
         evt
     }
 
-    /// Epic #555 row 35 — the selection before `cmd`, for the undo step it
+    /// Epic #555 row 35 — the session before `cmd`, for the undo step it
     /// may push. Issue #663 — an IME commit's step starts where the
     /// composition started (memo §10), even when the selection moved while
     /// composing.
-    fn step_selection_before(&self, cmd: &Command) -> Option<SelectionState> {
-        match (cmd, &self.composition) {
+    fn before_step(&self, cmd: &Command) -> BeforeStep {
+        let selection = match (cmd, &self.composition) {
             (Command::EndComposition { commit: true }, Some(c)) => self
                 .composition_commit_selection(c)
                 .or_else(|| self.selection.clone()),
             _ => self.selection.clone(),
+        };
+        BeforeStep {
+            step: self.undo.current_step(),
+            revision: self.undo.revision(),
+            selection,
+            story: self.active_story.clone(),
+            stash: self.stashed_body_selection.clone(),
         }
     }
 
     /// Epic #555 row 35 (cursor memo §10) — after a command: when it
     /// pushed a new undo step, remember the selection before it (what
-    /// Undo restores) and after it (what Redo restores); when it amended
-    /// the current step in place (`replace_current`), refresh the step's
-    /// `after`. A step pushed in another story than the one the command
-    /// started in, or by a command that had no selection, records nothing
-    /// (Undo then clamps the live selection, the pre-#555 behaviour).
-    fn record_undo_carets(
-        &mut self,
-        step_before: Option<u64>,
-        selection_before: Option<SelectionState>,
-        story_before: StoryTarget,
-        revision_before: u64,
-    ) {
+    /// Undo restores) and after it (what Redo restores), each with the story
+    /// it is in and the body selection behind that; when it amended the
+    /// current step in place (`replace_current`), refresh the step's `after`.
+    /// A command that had no selection records nothing (Undo then clamps the
+    /// live selection, the pre-#555 behaviour), and a step that has its entry
+    /// keeps it: a composition committed on the way out of its story
+    /// ([`Self::flush_composition_for_story_switch`]).
+    fn record_undo_carets(&mut self, was: BeforeStep) {
         let Some(step) = self.undo.current_step() else {
             return;
         };
-        if Some(step) != step_before {
-            if let (Some(before), Some(after)) = (selection_before, self.selection.clone())
-                && story_before == self.active_story
-            {
-                self.undo_carets.insert(
-                    step,
-                    UndoCarets {
-                        before,
-                        after,
-                        story: story_before,
-                        burst: None,
-                    },
-                );
+        if Some(step) != was.step {
+            if let (Some(before), Some(after)) = (was.selection, self.selection.clone()) {
+                let (story, stash) = (&self.active_story, &self.stashed_body_selection);
+                self.undo_carets.entry(step).or_insert_with(|| UndoCarets {
+                    before,
+                    after,
+                    story_after: (*story != was.story).then(|| story.clone()),
+                    stash: (*stash != was.stash).then(|| {
+                        Box::new(StashMove {
+                            before: was.stash,
+                            after: stash.clone(),
+                        })
+                    }),
+                    story: was.story,
+                    burst: None,
+                });
             }
             let undo = &self.undo;
             self.undo_carets.retain(|id, _| undo.has_step(*id));
-        } else if self.undo.revision() != revision_before
+        } else if self.undo.revision() != was.revision
             && let Some(entry) = self.undo_carets.get_mut(&step)
-            && entry.story == self.active_story
+            && *entry.story_after() == self.active_story
             && let Some(after) = self.selection.clone()
         {
             entry.after = after;
@@ -11519,21 +11558,43 @@ impl Engine {
     }
 
     /// Epic #555 row 35 — put back the selection an undo step recorded
-    /// (`before` for Undo, `after` for Redo) when the step was taken in
-    /// the story that is active now; `false` when there is none to put
-    /// back (the caller's clamp keeps the live selection).
+    /// (`before` for Undo, `after` for Redo) when the edited story is the one
+    /// the step left (for Redo: started in); otherwise the caller's clamp
+    /// keeps the live selection. Issue #1037 — the story and the body
+    /// selection waiting behind it go back too, by the address they had in
+    /// the very tree the step goes to: `true` when they did, and there is
+    /// nothing left to map ([`Self::story_validity_guard`]).
     fn restore_undo_caret(&mut self, step: Option<u64>, redo: bool) -> bool {
         let Some(entry) = step.and_then(|id| self.undo_carets.get(&id)) else {
             return false;
         };
-        if entry.story != self.active_story {
+        let (from, to, sel) = if redo {
+            (&entry.story, entry.story_after(), &entry.after)
+        } else {
+            (entry.story_after(), &entry.story, &entry.before)
+        };
+        if *from != self.active_story {
             return false;
         }
-        let sel = if redo { &entry.after } else { &entry.before };
+        if let Some(stash) = entry.stash.as_deref() {
+            let (from, to) = if redo {
+                (&stash.before, &stash.after)
+            } else {
+                (&stash.after, &stash.before)
+            };
+            /* Another one was left there since: it stays, clamped. */
+            if *from == self.stashed_body_selection {
+                self.stashed_body_selection = to.clone();
+            }
+        }
         self.selection = Some(SelectionState {
             ideal_x: None,
             ..sel.clone()
         });
+        self.active_story = to.clone();
+        if !self.story_active() {
+            self.stashed_body_selection = None;
+        }
         self.pending_format = None;
         self.caret_affinity = CaretAffinity::default();
         true
@@ -12734,12 +12795,12 @@ impl Engine {
     fn do_undo(&mut self) -> Event {
         /* Issues #715 / #787 — where the open story is, read off the tree
         the step is taken from. */
-        let history = self.story_history();
+        let mut history = self.story_history();
         /* Epic #555 row 35 — Undo restores the caret from before the
         step it takes back. */
         let step = self.undo.current_step();
-        if self.undo.undo() {
-            self.restore_undo_caret(step, false);
+        if self.undo.undo() && self.restore_undo_caret(step, false) {
+            history = None;
         }
         /* Issue #346 — no `layout_cache.clear()` here, on purpose: the
         paragraph / table caches are keyed by CONTENT (every layout input,
@@ -12790,20 +12851,30 @@ impl Engine {
         let Some((new_host, new_at)) = hops.next() else {
             return false;
         };
-        let new_page = self.text_box_page(&new_host, new_at);
         if let StoryTarget::TextBox {
             host,
             at,
-            page,
             section_block,
             inner,
+            ..
         } = &mut self.active_story
         {
-            *page = new_page.unwrap_or(*page);
             *section_block = lazy_nav::top_block_of(&new_host).unwrap_or(0);
             (*host, *at, *inner) = (new_host, new_at, hops.next());
         }
         true
+    }
+
+    /// The open text box may be on another page after an edit or a history
+    /// step: re-read it.
+    pub(crate) fn refresh_text_box_page(&mut self) {
+        let now = match &self.active_story {
+            StoryTarget::TextBox { host, at, .. } => self.text_box_page(host, *at),
+            _ => None,
+        };
+        if let (Some(now), StoryTarget::TextBox { page, .. }) = (now, &mut self.active_story) {
+            *page = now;
+        }
     }
 
     /// The page the body text box at `(host, at)` is laid out on; `None`
@@ -12849,8 +12920,9 @@ impl Engine {
     /// page could name another section's page or none at all). A text box is
     /// followed to where its anchor went ([`Self::follow_text_box`], issue
     /// #787), and a note story's reference block is re-read from the note
-    /// itself. `None` (a restored snapshot: story and tree were stored
-    /// together) only re-validates.
+    /// itself. `None` (a restored snapshot, or an undo step that recorded the
+    /// address, issue #1037: story and tree were stored together) only
+    /// re-validates.
     fn story_validity_guard(&mut self, history: Option<&StoryHistory>) {
         if !self.story_active() {
             return;
@@ -12869,6 +12941,7 @@ impl Engine {
                     self.exit_story_to_body();
                     return;
                 }
+                self.refresh_text_box_page();
                 /* Issue #715 — the reference paragraph may have moved
                 under an undone body edit: re-read it from the note. */
                 if let StoryTarget::Note { kind, id, .. } = &self.active_story
@@ -13684,10 +13757,10 @@ impl Engine {
 
     fn do_redo(&mut self) -> Event {
         /* Issues #715 / #787 — see `do_undo`. */
-        let history = self.story_history();
+        let mut history = self.story_history();
         /* Epic #555 row 35 — Redo restores the caret the step left. */
-        if self.undo.redo() {
-            self.restore_undo_caret(self.undo.current_step(), true);
+        if self.undo.redo() && self.restore_undo_caret(self.undo.current_step(), true) {
+            history = None;
         }
         /* Issue #346 — no cache clear: see `do_undo`. */
         self.story_validity_guard(history.as_ref());
@@ -22169,15 +22242,12 @@ impl Engine {
             return;
         }
         let cmd = Command::EndComposition { commit: true };
-        let step_before = self.undo.current_step();
-        let revision_before = self.undo.revision();
-        let selection_before = self.step_selection_before(&cmd);
-        let story_before = self.active_story.clone();
+        let was = self.before_step(&cmd);
         let _ = match self.protection_gate(&cmd) {
             Some(handled) => handled,
             None => self.do_end_composition(true),
         };
-        self.record_undo_carets(step_before, selection_before, story_before, revision_before);
+        self.record_undo_carets(was);
         /* Whatever the commit answered, the composition is over. */
         if self.take_composition().is_some() {
             let _ = self.render_document(None);
@@ -38490,3 +38560,8 @@ mod range_end_tests;
 /// formatting.
 #[cfg(test)]
 mod plain_typing_tests;
+
+/// Issue #1037 — Undo / Redo put back the story of a step and the body
+/// selection behind it.
+#[cfg(test)]
+mod undo_story_tests;
