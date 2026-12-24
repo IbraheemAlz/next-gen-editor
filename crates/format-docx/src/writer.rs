@@ -6023,55 +6023,42 @@ fn write_docx_parts(
             }
         }
 
-        /* Issue #1117 — what a deleted note showed goes with it. */
+        /* Issues #1117 / #299 — what a deleted note showed goes with it, and
+        what was deleted from a header or a footer. */
         let source_of = |part: &str| {
             let mut entries = archive.other_entries.iter();
             entries.find(|(n, _)| n == part).map(|(_, b)| b.as_slice())
         };
-        let mut rewritten: Vec<Rewritten<'_>> = [
+        let notes = [
             (&names.footnotes, &footnotes_bytes),
             (&names.endnotes, &endnotes_bytes),
-        ]
-        .into_iter()
-        .filter_map(|(part, written)| {
-            Some(Rewritten {
-                part,
-                before: Before::In(source_of(part)?),
-                written: written.as_deref()?,
-            })
-        })
-        .collect();
-        /* Issue #1237 — and so does the file another picture took the place
-        of. */
-        let replaced = crate::media_plan::replaced_files(doc);
-        let replaced: Vec<_> = replaced
-            .iter()
-            .filter_map(|(part, files)| {
-                use crate::media_plan::StoryPart;
-                Some(match part {
-                    StoryPart::Body => (names.main.clone(), files),
-                    StoryPart::Header(rid) | StoryPart::Footer(rid) => {
-                        let target = &existing_rels.by_id(rid)?.target;
-                        let (parts, main) = (&archive.other_entries, names.main.as_str());
-                        let part = crate::opc::archive::resolve_in_package(parts, main, target);
-                        (part, files)
-                    }
-                    /* All that their parts name no more goes already. */
-                    StoryPart::Footnotes | StoryPart::Endnotes => return None,
+        ];
+        let notes = notes
+            .into_iter()
+            .filter_map(|(n, b)| Some((n, b.as_ref()?)));
+        let mut rewritten: Vec<Rewritten<'_>> = notes
+            .chain(&hf_replacements)
+            .filter_map(|(part, written)| {
+                Some(Rewritten {
+                    part,
+                    before: Before::In(source_of(part)?),
+                    written,
                 })
             })
             .collect();
-        rewritten.extend(replaced.iter().filter_map(|(part, files)| {
-            let written = match *part == names.main {
-                true => &doc_xml,
-                false => hf_replacements.get(part)?,
-            };
-            Some(Rewritten {
-                part,
-                before: Before::Only(files),
-                written,
-            })
-        }));
+        /* The source of the main part is not kept. Its pictures that were
+        deleted (issue #299), and the file another picture took the place of
+        (issue #1237), are known by their relationships. */
+        let mut pictures = crate::media_plan::replaced_files(doc);
+        let named = doc.source_package.iter().flat_map(|p| &p.pictures_named);
+        pictures.extend(named.cloned());
+        if !pictures.is_empty() {
+            rewritten.push(Rewritten {
+                part: &names.main,
+                before: Before::Only(&pictures),
+                written: &doc_xml,
+            });
+        }
         let gone = GoneParts::plan(
             &archive.other_entries,
             names,

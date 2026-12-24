@@ -2,7 +2,8 @@
 //! when the notes part is written anew; its picture, its chart with the
 //! workbook behind it and the addresses of its links are rows of that part's
 //! relationships and parts of their own. So is the file of a picture that
-//! another one took the place of (issue #1237).
+//! another one took the place of (issue #1237), and what was deleted from a
+//! header or a footer, and a picture deleted from the text (issue #299).
 //!
 //! A row goes when the part named it and names it no more. A part goes when
 //! only such rows led to it, and with it its own relationships and its
@@ -10,10 +11,11 @@
 //! when the file was read are not this note's.
 
 use crate::error::DocxError;
-use crate::media_plan::Package;
+use crate::media_plan::{IMAGE_REL_TYPE, Package};
 use crate::opc::part_names::{PartNames, rels_entry_name};
 use crate::opc::relationships::parse_relationships;
 use crate::opc::rows::{CONTENT_TYPES_PART, cut_content_types, cut_relationships};
+use crate::schema::family::same_uri;
 use quick_xml::events::Event;
 use quick_xml::reader::Reader;
 use std::borrow::Cow;
@@ -65,7 +67,15 @@ impl GoneParts {
                 Before::In(source) => named_in(source, &ids),
                 Before::Only(these) => Some(ids.intersection(these).cloned().collect()),
             };
-            let (Some(before), Some(now)) = (before, named_in(change.written, &ids)) else {
+            let Some(before) = before.filter(|ids| !ids.is_empty()) else {
+                continue;
+            };
+            /* In most saves all of them are still there, and a long text is
+            soon looked through for that. */
+            if quoted_in(change.written, &before).len() == before.len() {
+                continue;
+            }
+            let Some(now) = named_in(change.written, &ids) else {
                 continue;
             };
             let gone: HashSet<String> = before.difference(&now).cloned().collect();
@@ -125,6 +135,31 @@ impl GoneParts {
         }
         cut_content_types(xml, &self.entries, &self.extensions)
     }
+}
+
+/// Issue #299 — the relationships of pictures that the main part `main`, `xml`,
+/// names, in order. The package keeps them, and not the part.
+pub(crate) fn pictures_named(entries: &[(String, Vec<u8>)], main: &str, xml: &[u8]) -> Vec<String> {
+    let rows = Package::of_entries(entries).rows_of(main).into_iter();
+    let pictures = rows.filter(|(row, _)| same_uri(&row.rel_type, IMAGE_REL_TYPE));
+    let ids: HashSet<String> = pictures.map(|(row, _)| row.id).collect();
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let mut named: Vec<String> = quoted_in(xml, &ids).into_iter().map(String::from).collect();
+    named.sort_unstable();
+    named
+}
+
+/// Those of `ids` that stand between quotes in `xml`: every one that an
+/// attribute says, and any that the text itself quotes.
+fn quoted_in<'a>(xml: &[u8], ids: &'a HashSet<String>) -> HashSet<&'a str> {
+    let longest = ids.iter().map(String::len).max().unwrap_or(0);
+    xml.split(|byte| matches!(byte, b'"' | b'\''))
+        .filter(|said| said.len() <= longest)
+        .filter_map(|said| ids.get(std::str::from_utf8(said).ok()?))
+        .map(String::as_str)
+        .collect()
 }
 
 /// Those of `ids` that an attribute in `xml` says; `None` when it cannot be
