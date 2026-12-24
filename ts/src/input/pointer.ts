@@ -20,6 +20,7 @@ import {
     paintScale,
     editingStoryForPointer,
     enginePageTopDevice,
+    equationForKeys,
     headerFooterZoneAt,
     imageAtPoint,
     noteStoryEntry,
@@ -31,6 +32,8 @@ import { grabSelected } from '../state/object-grab';
 import { storyMatches, storyOfImage } from './image-keys';
 import { attachLinkFollow } from './link-follow';
 import { createTablePointer } from './table-pointer';
+import { holdsText } from './text-drag';
+import { createTextDragPointer } from './text-drag-pointer';
 
 /** Pointer travel (CSS px) past which a press and its release are a drag, not
  *  a click. */
@@ -127,15 +130,14 @@ export function attachPointer(
        The page-top offset is the shared uniform-A4 approximation from
        engine-store — exact for portrait-A4 documents; per-section page
        heights are tracked separately. */
-    const toGlobal = (e: PointerEvent | MouseEvent): Point => {
-        const local = toLocal(e);
+    const inDocument = (page: number, at: Point): Point => {
         /* Engine-reported page top (device px, exact under mixed
            orientations — issue #26); uniform-A4 fallback pre-paint. */
         const pageOffsetY =
-            enginePageTopDevice(pageIdx) ??
-            pageIdx * (PAGE_H_PT + PAGE_GAP_PT) * paintScale();
-        return { x: local.x, y: local.y + pageOffsetY };
+            enginePageTopDevice(page) ?? page * (PAGE_H_PT + PAGE_GAP_PT) * paintScale();
+        return { x: at.x, y: at.y + pageOffsetY };
     };
+    const toGlobal = (e: PointerEvent | MouseEvent): Point => inDocument(pageIdx, toLocal(e));
 
     /* Issue #53 — single-hop caret placement, posted SYNCHRONOUSLY (no
        await between the pointer event and the dispatch). The engine
@@ -264,11 +266,34 @@ export function attachPointer(
        columns. */
     const places = { toLocal, dragPlace };
     const tables = createTablePointer(canvas, client, pageIdx, places, CLICK_SLOP_PX);
+    /* Whether a place is on what is selected. */
+    const selectedAt = ({ page, at }: { page: number; at: Point }): boolean => {
+        const dpr = deviceRatio();
+        const g = inDocument(page, at);
+        const [x, y] = [g.x / dpr, g.y / dpr];
+        return selectionViewForPointer().rects.some(
+            (r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h,
+        );
+    };
+    /* Issue #1239 — the selected text goes along with the mouse. */
+    const textDrag = createTextDragPointer(canvas, client, dragPlace, selectedAt, CLICK_SLOP_PX);
+    const takesText = (e: PointerEvent): boolean =>
+        holdsText({
+            pointerType: e.pointerType,
+            button: Math.max(e.button, 0),
+            shiftKey: e.shiftKey,
+            text:
+                selectionViewForPointer().kind.kind === 'LINEAR' && equationForKeys() === false,
+            inside: selectedAt({ page: pageIdx, at: toLocal(e) }),
+            painting: painter.mode() !== 'off',
+        });
     /* The pointer says what a press takes hold of instead of going into the
-       text: a text box by its border (issue #167), a line of a table. */
+       text: a text box by its border (issue #167), a line of a table, the
+       selected text. */
     const showHold = (e: PointerEvent): void => {
         const on = objectUnder(e);
         canvas.classList.toggle('editor-canvas--border', on?.textBox === true);
+        canvas.classList.toggle('editor-canvas--selected', !on && takesText(e));
         /* The brush of the Format Painter marks text, whatever is there. */
         if (on || painter.mode() !== 'off') tables.leave();
         else tables.hover(e);
@@ -276,15 +301,8 @@ export function attachPointer(
 
     /* Whether a press for a menu leaves the selection as it is. */
     const inSelection = (e: MouseEvent): boolean => {
-        const sel = selectionViewForPointer();
-        if (sel.kind.kind === 'TABLE_CELLS') return true;
-        const dpr = deviceRatio();
-        const g = toGlobal(e);
-        const cx = g.x / dpr;
-        const cy = g.y / dpr;
-        return sel.rects.some(
-            (r) => cx >= r.x && cx <= r.x + r.w && cy >= r.y && cy <= r.y + r.h,
-        );
+        if (selectionViewForPointer().kind.kind === 'TABLE_CELLS') return true;
+        return selectedAt({ page: pageIdx, at: toLocal(e) });
     };
 
     /* Issue #1137 - the last press was a finger's: the mouse events and the
@@ -328,6 +346,7 @@ export function attachPointer(
         press = undefined;
         pressedPicture = false;
         tables.begin();
+        textDrag.cancel();
         byFinger = e.pointerType === 'touch';
         if (byFinger) {
             finger.down(e);
@@ -356,14 +375,15 @@ export function attachPointer(
             canvas.setPointerCapture(e.pointerId);
             return;
         }
-        if (!pressPage(e)) return;
+        if (!pressPage(e, takesText(e) ? e : undefined)) return;
         canvas.setPointerCapture(e.pointerId);
-        dragging = e.pointerId;
+        if (!textDrag.holds(e)) dragging = e.pointerId;
     };
 
     /** The press of the first button, or a tap: whether it is in the text, so
-     *  that a drag from it marks text. */
-    const pressPage = (e: MouseEvent): boolean => {
+     *  that a drag from it marks text, or takes the selected text along
+     *  (`holding`, issue #1239). */
+    const pressPage = (e: MouseEvent, holding?: PointerEvent): boolean => {
         /* Issue #573 — while a header / footer is edited its pictures are
            objects (clean-room memo §2: only the active story's drawing
            layer is hit-tested; "a point inside a header or footer drawing
@@ -438,12 +458,17 @@ export function attachPointer(
             extendTo(e);
             return true;
         }
-        press = { reply: placeCaret(toLocal(e)), x: e.clientX, y: e.clientY };
+        if (holding) textDrag.press(holding);
+        else pressText(e);
         return true;
+    };
+    const pressText = (e: MouseEvent): void => {
+        press = { reply: placeCaret(toLocal(e)), x: e.clientX, y: e.clientY };
     };
 
     const onPointerMove = (e: PointerEvent): void => {
         finger.move(e);
+        if (textDrag.holds(e)) return textDrag.move(e);
         if (tables.holds(e)) {
             if ((e.buttons & 1) === 0) return tables.cancel();
             const onLine = tables.move(e);
@@ -506,6 +531,13 @@ export function attachPointer(
     const onMouseDown = (e: MouseEvent): void => {
         /* The keys went to the text when the finger was lifted, just before. */
         if (byFinger) e.preventDefault();
+        /* Issue #1239 — the second press in quick succession is no hold on the
+           selected text. */
+        const held = e.detail > 1 ? textDrag.giveBack() : undefined;
+        if (held) {
+            pressText(held);
+            dragging = held.pointerId;
+        }
         if (e.button !== 0 || e.shiftKey || dragging === undefined) return;
         const unit: SelectionUnit | undefined =
             e.detail === 2 ? 'Word' : e.detail === 3 ? 'Paragraph' : undefined;
@@ -522,6 +554,9 @@ export function attachPointer(
            other. */
         const onLine = tables.holds(e) ? tables.up(e) : undefined;
         if (onLine && pressPage(onLine)) dragging = e.pointerId;
+        /* Issue #1239 — nor is one on the selected text: the caret goes there. */
+        const onText = textDrag.holds(e) ? textDrag.up(e) : undefined;
+        if (onText) pressText(onText);
         const selectedText = dragging === e.pointerId;
         if (selectedText) dragging = undefined;
         if (canvas.hasPointerCapture(e.pointerId)) {
@@ -534,6 +569,7 @@ export function attachPointer(
     const onPointerLost = (e: PointerEvent): void => {
         finger.end(e);
         if (tables.holds(e)) tables.cancel();
+        if (textDrag.holds(e)) textDrag.cancel();
         if (dragging === e.pointerId) dragging = undefined;
     };
 
@@ -648,6 +684,7 @@ export function attachPointer(
         canvas.removeEventListener('pointercancel', onPointerLost);
         canvas.removeEventListener('pointerleave', tables.leave);
         tables.detach();
+        textDrag.cancel();
         canvas.removeEventListener('lostpointercapture', onPointerLost);
         canvas.removeEventListener('touchend', onTouchEnd);
         canvas.removeEventListener('contextmenu', onContextMenu);

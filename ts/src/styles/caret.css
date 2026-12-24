@@ -12,6 +12,14 @@
     visibility: hidden;
 }
 
+/* Issue #1239 — where dragged text would go in. */
+.drop-caret {
+    position: absolute;
+    background: var(--nge-color-primary);
+    pointer-events: none;
+    z-index: 3;
+}
+
 @keyframes caret-blink {
     50% {
         opacity: 0;

@@ -10,6 +10,7 @@ import { batch, createEffect, createSignal, For, onCleanup, onMount, Show, untra
 import { EditorCanvas } from './components/EditorCanvas';
 import { ExtraPageCanvas } from './components/ExtraPageCanvas';
 import { CaretOverlay } from './components/CaretOverlay';
+import { DropCaretOverlay } from './components/DropCaretOverlay';
 import { PageSelectionOverlay } from './components/PageSelectionOverlay';
 import { ImageHandlesOverlay } from './components/ImageHandlesOverlay';
 import { StoryModeOverlay } from './components/StoryModeOverlay';
@@ -623,6 +624,7 @@ export function App() {
                             <EquationFrame pageIdx={0} />
                             <PageSelectionOverlay store={store} pageIdx={0} />
                             <CaretOverlay store={store} pageIdx={0} />
+                            <DropCaretOverlay store={store} pageIdx={0} />
                             <ImageHandlesOverlay
                                 store={store}
                                 client={client}

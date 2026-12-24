@@ -159,6 +159,13 @@ paths:
 - **A floating object is stepped over like hidden text (issue #987).** `CaretWalk::steps` is the text of a paragraph without the places of its floating objects; the arrows, Backspace / Delete (`collapsed_delete_plan`), whole words and the ends of a selection inside one paragraph read it. The caret rests in FRONT of such an object (`before_floats`), so Home and an arrow leave it at one place. Native: `floating_steps_tests.rs`; e2e: `floating-object-keys.spec.ts`.
 - **Deleted letters leave the floating object between them (issue #1105, measured in Word for the web).** It goes when it is selected itself, or with its WHOLE paragraph, start to mark. `floating_delete::pieces` cuts a selection around the objects that stay, and every deletion of one asks it (`delete_range_in`, `tracked_delete_rows`, text typed over the edge of a control): Delete, Backspace, Cut, typing, a paste, Enter, body and stories, review mode. The copy is made of the same letters (`without_staying`), or a cut word pasted back would bring the object a second time. Native: `floating_delete_tests.rs`; e2e: `floating-object-delete.spec.ts`.
 
+# Selected text dragged with the mouse (issue #1239)
+
+- **A drop IS a cut and a paste** (`engine-wasm/src/drop_selection.rs`): the copy's HTML, the delete rule of a cut and the paste handler, one undo step. A new rule of any of them holds here by itself; never write one of its own. The locks are asked at the place FIRST, then at the source, and a paste that puts nothing in gives the source back (`UndoStack::go_back_to`): text is never lost.
+- `DropSelection` names a point of a page; the engine finds the place in its turn and the journal says it (`to`), for a replay without a page. What the shell asks on the way is `HitTestInPage`, whose answer says where a caret would stand (`HitResult.caret`), one question at a time.
+- **A press on the selection decides nothing** (`ts/src/input/text-drag.ts`, pure; `text-drag-pointer.ts`): whatever acts on a press in `pointer.ts` waits behind it, for the release (a click) or for the `mousedown` that says it was a double press (`giveBack`: the commands are those of an ordinary press then). While the text is on its way no key means anything to it but Escape and Ctrl / Option.
+- Native: `drop_selection_tests.rs`; e2e: `drag-text.spec.ts`.
+
 # A finger on the page (issue #1137)
 
 - **A touch means nothing yet when it comes down:** the browser may take it for scrolling (`pointercancel`, never a `pointerup`). `pointer.ts` acts on the browser's `click` (a tap, the code of a mouse press) and `input/finger.ts` on a finger that rests half a second: it takes the word and sends the `contextmenu` event itself, because iOS and Linux have none and Windows sends it on release. A pen is a mouse.
