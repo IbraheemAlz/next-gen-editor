@@ -37,8 +37,6 @@ export interface LargePasteIo {
     run(cmd: Command): Promise<Event>;
     /** The pictures of the document. */
     media(): readonly MediaEntry[];
-    /** Those nobody has decoded yet, the newest among them. */
-    freshMedia(): readonly MediaEntry[];
     selection(): Event;
     /** The command that selects again what is selected now. */
     selectionAgain(): Command;
@@ -188,7 +186,7 @@ async function putIn(pictures: Pictures, io: LargePasteIo): Promise<Map<string, 
         const full = inserted.type === 'ERROR' && inserted.kind === 'PicturesTooLarge';
         return all(full ? 'NO_ROOM' : 'TOO_LARGE');
     }
-    const keys = new Map(io.freshMedia().map((m) => [mediaFingerprint(m.bytes), m.rel_id]));
+    const keys = new Map(io.media().map((m) => [mediaFingerprint(m.bytes), m.rel_id]));
     const { end } = inserted.range;
     const first = { ...end, offset: end.offset - OBJECT_BYTES * pictures.size };
     await io.run({ type: 'SET_SELECTION', range: { start: first, end }, caret: end });

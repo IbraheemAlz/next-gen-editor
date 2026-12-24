@@ -40,6 +40,7 @@ function harness(opts: { reply?: (seq: number, known: string | undefined) => Sna
             if (r instanceof Error) throw r;
             return r;
         },
+        partToStore: () => undefined,
         persist: (seq, b, pkg, o) => {
             persisted.push({ seq, bytes: b, pkg, ...o });
             if (autoFail !== undefined) return Promise.reject(autoFail);

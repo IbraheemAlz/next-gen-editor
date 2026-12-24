@@ -5970,7 +5970,7 @@ fn write_docx_raw(
             if gone.holds(name) {
                 continue;
             }
-            zip.start_file(name, opts)?;
+            zip.start_file(name, crate::opc::packing(name))?;
             if let Some(new_bytes) = comment_parts.replaced.get(name) {
                 zip.write_all(new_bytes)?;
             } else if name == names.numbering.as_str()
@@ -6084,7 +6084,7 @@ fn write_docx_raw(
         }
         /* Issue #135 — the new media parts themselves. */
         for part in &media_plan.parts {
-            zip.start_file(&part.entry_name, opts)?;
+            zip.start_file(&part.entry_name, crate::opc::packing(&part.entry_name))?;
             zip.write_all(&part.data)?;
         }
         /* Issue #74 — synthesized settings.xml on a document that never
@@ -6180,7 +6180,7 @@ fn save_package(
     let mut other_entries: Vec<(String, Vec<u8>)> = package
         .entries
         .iter()
-        .map(|e| (e.name.clone(), e.data.clone()))
+        .map(|e| (e.name.clone(), e.data.to_vec()))
         .collect();
     /* Issue #353 — the package carries every entry but the main part, so
     its name is re-derived from `_rels/.rels` (the main part is trusted to

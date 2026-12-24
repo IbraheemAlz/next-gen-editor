@@ -106,8 +106,7 @@ impl Engine {
     /// from the byte `from`, and the place behind the last one.
     ///
     /// A picture has the size [`natural_frame`] gives it and paints once the
-    /// worker has decoded it (issue #506, `Engine::pending_media_entries`,
-    /// asked after every command).
+    /// browser has decoded it (`page_pictures`).
     fn with_pictures(
         &self,
         mut tree: DocumentTree,

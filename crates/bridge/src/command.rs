@@ -172,6 +172,15 @@ pub enum Command {
         #[serde(default)]
         #[tsify(optional)]
         known_package_hash: Option<String>,
+        /// Issue #1150 — leave the pictures and the package's larger parts
+        /// OUT of `bytes` (and out of the detached package) too: the reply
+        /// names them (`Event::Snapshot.parts`), and the caller stores each
+        /// once, by its name (`Engine::part_to_store`), and hands them back
+        /// before `Command::Recover` (`Engine::hand_over_part`).
+        /// `false`/absent: they are in `bytes`, each once.
+        #[serde(default)]
+        #[tsify(optional)]
+        detach_parts: Option<bool>,
     },
     /// Tear down the engine and release resources.
     Dispose,
