@@ -22,7 +22,6 @@ import { Chevron } from './icons';
 import { ColumnsIcon } from './layoutIcons';
 import { differ, sectionWords } from './pageSetupModel';
 import { protectionGate } from './protectionGate';
-import { storyReason } from './storyGate';
 import './LayoutMenu.css';
 
 export interface ColumnsMenuProps {
@@ -67,10 +66,7 @@ export const ColumnsMenu: Component<ColumnsMenuProps> = (props) => {
             <button
                 class="nge-btn"
                 type="button"
-                title={gate.title(
-                    storyReason(state) ??
-                        `Lay ${sectionWords(state.sectionGeometry())} out in columns`,
-                )}
+                title={gate.title(`Lay ${sectionWords(state.sectionGeometry())} out in columns`)}
                 disabled={columns() === undefined || gate.locked()}
                 {...menu.trigger}
             >

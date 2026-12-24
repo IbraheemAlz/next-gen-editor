@@ -16,7 +16,6 @@ import { LineNumbersDialog } from './LineNumbersDialog';
 import { LINE_NUMBER_RESTARTS } from './lineNumbersModel';
 import { differ } from './pageSetupModel';
 import { protectionGate } from './protectionGate';
-import { storyReason } from './storyGate';
 import './LayoutMenu.css';
 
 export const LineNumbersMenu: Component = () => {
@@ -50,9 +49,7 @@ export const LineNumbersMenu: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                title={gate.title(
-                    storyReason(state) ?? 'Line Numbers: number the lines in the margin',
-                )}
+                title={gate.title('Line Numbers: number the lines in the margin')}
                 disabled={section() === undefined || gate.locked()}
                 {...menu.trigger}
             >
