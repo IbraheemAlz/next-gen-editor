@@ -11,7 +11,7 @@
 //! 3 of 12"), and a line with nothing else goes with them. And Word's "Remove
 //! Page Numbers" takes the footer's alone; here it takes the header's too.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 
 use crate::Vector;
 
@@ -383,7 +383,7 @@ impl DocumentTree {
     ) -> impl Iterator<Item = (bool, &'a str, &'a Vec<Block>)> {
         sections.iter().flat_map(move |s| {
             let slots = |r: &'a HeaderFooterRefs| [&r.default, &r.first, &r.even];
-            let of = move |header: bool, refs, parts: &'a HashMap<String, Vec<Block>>| {
+            let of = move |header: bool, refs, parts: &'a crate::Parts<String, Vec<Block>>| {
                 slots(refs).into_iter().flatten().filter_map(move |rid| {
                     let (rid, blocks) = parts.get_key_value(rid)?;
                     Some((header, rid.as_str(), blocks))

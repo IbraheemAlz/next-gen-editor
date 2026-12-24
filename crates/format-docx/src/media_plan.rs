@@ -883,6 +883,7 @@ mod tests {
                     anchor: None,
                     source_xml: None,
                     drawing: None,
+                    look: None,
                 })
                 .collect(),
             ..Default::default()

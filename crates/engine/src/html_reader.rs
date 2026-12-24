@@ -672,6 +672,7 @@ impl<'h> Reader<'h, '_, '_> {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             };
             let look = Rc::new(look.of_note_number(of, self.target));
             self.cur.push_object(number, &look);
@@ -763,6 +764,7 @@ impl<'h> Reader<'h, '_, '_> {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             },
             &Rc::new(look.bare()),
         );
@@ -871,12 +873,12 @@ impl<'h> Reader<'h, '_, '_> {
         if self.look().shows != Shows::All {
             return;
         }
+        if let Some(end) = html_bookmark::declared(body) {
+            self.cur.push_bookmark_end(end);
+        }
         if let Some(comment) = self.target.named_comment(body) {
             self.cur.push_comment(comment);
             return;
-        }
-        if let Some(end) = html_bookmark::declared(body) {
-            self.cur.push_bookmark_end(end);
         }
         if let Some(control) = self.target.carried_control(body) {
             self.cur.controls.begin(self.cur.text.len(), &control);

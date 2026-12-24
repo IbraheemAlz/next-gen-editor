@@ -152,6 +152,12 @@ fn scan_paragraph(para: &Paragraph, depth: u32) -> Option<String> {
         if let Some(why) = io.anchor.as_deref().and_then(|a| scan_anchor(kind, a)) {
             return Some(why);
         }
+        /* Issue #1338 — the border of a picture. */
+        if let Some(look) = &io.look
+            && crate::drawing::Shape::clone(look).repair_bounds() > 0
+        {
+            return Some("the look of a picture is outside the bound".to_string());
+        }
         /* Issue #856 — the shapes the object is drawn from. */
         if let Some(d) = &io.drawing {
             if let Some(why) = d.first_beyond_bound() {
@@ -263,6 +269,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             });
             let mut doc = DocumentTree::from_blocks([Block::Paragraph(Paragraph::default())]);
             doc.headers.insert("rId7".into(), vec![Block::Paragraph(p)]);

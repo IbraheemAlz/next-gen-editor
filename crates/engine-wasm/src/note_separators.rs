@@ -4,7 +4,8 @@
 //! pipeline as the notes themselves: a separator in the older template's
 //! "Normal" takes its 10 pt after and its 1.15 lines, one in a right-to-left
 //! style has its line on the right, an indented one is indented. A document
-//! that has none gets the one the writer saves with it.
+//! that has none, or whose settings name none (issue #1263), shows the one the
+//! writer saves with it ([`DocumentTree::own_separator`]).
 
 use super::*;
 use engine::{NoteKind, NoteType};
@@ -30,7 +31,7 @@ pub(super) fn of_document(
     let mut pair = |kind| {
         [NoteType::Separator, NoteType::ContinuationSeparator].map(|note_type| {
             let story = doc.special_note(kind, note_type);
-            separator(doc, story, fonts, cfg, scale, sctx, cache)
+            separator(doc, kind, story, fonts, cfg, scale, sctx, cache)
         })
     };
     Some(NoteSeparators {
@@ -39,8 +40,10 @@ pub(super) fn of_document(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn separator(
     doc: &DocumentTree,
+    kind: NoteKind,
     story: Option<&engine::NoteStory>,
     fonts: &FontStack,
     cfg: &RenderConfig,
@@ -52,7 +55,7 @@ fn separator(
     let body: &[engine::Block] = match story {
         Some(s) => &s.body,
         None => {
-            own = [engine::Block::Paragraph(written_separator(doc))];
+            own = [engine::Block::Paragraph(doc.own_separator(kind))];
             &own
         }
     };
@@ -79,16 +82,6 @@ fn separator(
         insets,
         left_share,
     }
-}
-
-/// The separator a document without one is saved with (`format_docx`,
-/// `notes_part_xml`): it looks the same before and after.
-fn written_separator(doc: &DocumentTree) -> engine::Paragraph {
-    let mut p = doc.new_paragraph();
-    p.direct_overrides.spacing_zero.after = true;
-    p.direct_overrides.line_height = Some(engine::LineHeight::Auto { twips: 240 });
-    doc.style_cascade().recompute(&mut p, &doc.style_defaults);
-    p
 }
 
 /// Where the paragraph puts its line: the indents on the page's left and

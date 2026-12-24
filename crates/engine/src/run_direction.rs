@@ -44,9 +44,9 @@ use text_pipeline::{ShapingDirection, TypedKind, TypedMark, first_strong_directi
 use crate::text_language::LangSlot;
 use crate::tracked_format::Look;
 use crate::{
-    Block, DocumentTree, GrabBag, InlineKind, Lang, NoteKind, NoteStory, Paragraph, ReviewStamp,
-    RevisionKind, Shared, SpanStyle, StyleCascade, Table, TableCellLayer, TableRow, TableStyle,
-    TextBoxStory, TextDirection, Vector, resolve_row_layers,
+    Block, DocumentTree, GrabBag, InlineKind, Lang, NoteKind, NoteStory, Paragraph, Parts,
+    ReviewStamp, RevisionKind, Shared, SpanStyle, StyleCascade, Table, TableCellLayer, TableRow,
+    TableStyle, TextBoxStory, TextDirection, Vector, resolve_row_layers,
 };
 
 #[cfg(test)]
@@ -85,27 +85,24 @@ impl DocumentTree {
             held: &|_| false,
         };
         let blocks = edit.body(&before.blocks, &self.blocks);
-        /* A part or a note with a new id is a copy of another one, or new. A
-        table of them the edit shares is not read (issue #922). */
-        type Bands = Shared<HashMap<String, Vec<Block>>>;
+        /* A part or a note with a new id is a copy of another one, or new.
+        What the edit did not write is not read (issue #922). */
+        type Bands = Shared<Parts<String, Vec<Block>>>;
         let bands = || before.headers.values().chain(before.footers.values());
         let bands = LazyCell::new(|| Held::of(bands().flatten()));
         let parts = |was: &Bands, now: &Bands| {
-            if was.same(now) {
-                return Vec::new();
-            }
-            let part = |(rid, now): (&String, &Vec<Block>)| {
-                let changed = match was.get(rid) {
+            let part = |(rid, was, now): (&String, Option<&Vec<Block>>, &Vec<Block>)| {
+                let changed = match was {
                     Some(was) => edit.story(was, now),
                     None => edit.within(&|p| bands.has(p)).story(&[], now),
                 };
                 Some((rid.clone(), changed?))
             };
-            now.iter().filter_map(part).collect::<Vec<_>>()
+            now.written_since(was).filter_map(part).collect::<Vec<_>>()
         };
         let headers = parts(&before.headers, &self.headers);
         let footers = parts(&before.footers, &self.footers);
-        type Notes = Shared<HashMap<i32, NoteStory>>;
+        type Notes = Shared<Parts<i32, NoteStory>>;
         let stories = || {
             before
                 .footnote_stories
@@ -114,17 +111,14 @@ impl DocumentTree {
         };
         let stories = LazyCell::new(|| Held::of(stories().flat_map(|n| &n.body)));
         let notes = |was: &Notes, now: &Notes| {
-            if was.same(now) {
-                return Vec::new();
-            }
-            let note = |(id, now): (&i32, &NoteStory)| {
-                let changed = match was.get(id) {
+            let note = |(id, was, now): (&i32, Option<&NoteStory>, &NoteStory)| {
+                let changed = match was {
                     Some(was) => edit.story(&was.body, &now.body),
                     None => edit.within(&|p| stories.has(p)).story(&[], &now.body),
                 };
                 Some((*id, changed?))
             };
-            now.iter().filter_map(note).collect::<Vec<_>>()
+            now.written_since(was).filter_map(note).collect::<Vec<_>>()
         };
         let footnotes = notes(&before.footnote_stories, &self.footnote_stories);
         let endnotes = notes(&before.endnote_stories, &self.endnote_stories);

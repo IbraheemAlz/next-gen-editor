@@ -5,8 +5,8 @@
 //! of a selection, recorded in review mode, one step of the history.
 
 use crate::{
-    BridgeImageBlob, BridgeLogicalPos, CaretAffinity, Engine, EngineBlockPath, SelectionKind,
-    SelectionState, bridge_to_engine_path, engine_to_bridge_path, full_page_rect,
+    BridgeImageBlob, BridgeLogicalPos, CaretAffinity, Engine, EngineBlockPath, EnginePos,
+    SelectionKind, SelectionState, bridge_to_engine_path, engine_to_bridge_path, full_page_rect,
     hidden_view::{OBJECT_LEN, shown_insertion},
     ordered, to_engine_pos, write_story,
 };
@@ -47,20 +47,7 @@ impl Engine {
             Ok(base) => base,
             Err(e) => return *e,
         };
-        if tree.path_to_first_paragraph_deep().is_none() {
-            let minted = tree.new_paragraph();
-            tree.blocks.push_back(engine::Block::Paragraph(minted));
-        }
-
-        /* Issues #117 / #115 - where the first one really lands. */
-        let path = Some(bridge_to_engine_path(at.path))
-            .filter(|p| tree.paragraph_at_path(p).is_some())
-            .or_else(|| tree.path_to_last_top_paragraph())
-            .or_else(|| tree.path_to_first_paragraph_deep())
-            .unwrap_or(EngineBlockPath::top(0));
-        let from = tree
-            .paragraph_at_path(&path)
-            .map_or(0, |p| p.snap_offset(at.offset));
+        let EnginePos { path, offset: from } = landing_place(&mut tree, at);
         let count = images.len() as u32;
         let (tree, behind) = self.with_pictures(tree, &path, from, images, fit);
 
@@ -141,6 +128,23 @@ impl Engine {
         }
         (tree, next)
     }
+}
+
+/// Issues #117 / #115 - where an object put in at `at` really lands: in a
+/// paragraph of `tree`, a new one where it has none.
+pub(crate) fn landing_place(tree: &mut DocumentTree, at: BridgeLogicalPos) -> EnginePos {
+    if tree.path_to_first_paragraph_deep().is_none() {
+        let minted = tree.new_paragraph();
+        tree.blocks.push_back(engine::Block::Paragraph(minted));
+    }
+    let path = Some(bridge_to_engine_path(at.path))
+        .filter(|p| tree.paragraph_at_path(p).is_some())
+        .or_else(|| tree.path_to_last_top_paragraph())
+        .or_else(|| tree.path_to_first_paragraph_deep())
+        .unwrap_or(EngineBlockPath::top(0));
+    let paragraph = tree.paragraph_at_path(&path);
+    let from = paragraph.map_or(0, |p| p.snap_offset(at.offset));
+    EnginePos::new(path, from)
 }
 
 /// The frame, in EMU, of the picture `bytes` of `pixels` put in where there is

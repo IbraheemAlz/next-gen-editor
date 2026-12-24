@@ -9,7 +9,8 @@
 //!
 //! Issue #1177 — nor about a field over several paragraphs that lost one of
 //! its ends ([`DocumentTree::with_whole_fields`]); resolved revisions come
-//! without one.
+//! without one. Issue #1269 — nor about the line over the notes, which the
+//! first of them takes to its side ([`DocumentTree::with_side_of_first_notes`]).
 
 use super::*;
 
@@ -26,6 +27,7 @@ impl Engine {
         let doc = doc.map(|doc| {
             let doc = self.follow_bound_data(before, doc.with_whole_fields(before));
             self.with_run_marks(before, doc)
+                .with_side_of_first_notes(before)
         });
         let changed = self.undo.push_if_changed(doc);
         self.reclamp_stashed_selection();
@@ -47,5 +49,7 @@ impl Engine {
 /// `doc`, text that is all new here and said nothing about its runs (the page
 /// a session starts with, a `.txt` or an `.html` file).
 pub(crate) fn as_typed(doc: DocumentTree) -> DocumentTree {
-    doc.with_run_marks(&DocumentTree::default(), None)
+    let nothing = DocumentTree::default();
+    doc.with_run_marks(&nothing, None)
+        .with_side_of_first_notes(&nothing)
 }

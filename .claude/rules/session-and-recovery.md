@@ -29,7 +29,7 @@ paths:
 
 ## A document with a password (issue #446)
 
-- **Nothing readable of it stands in the browser's storage.** The event log is a copy of the document. While the document has a password (`FilePasswordState` is not `None`) its commands, snapshots, source package and first words are written encrypted (`ts/src/engine/sealed-rows.ts`, AES-GCM, 256 bits), the copies in the archive with them. What can still be seen: that there is a log, its times and sizes, the package's content hash. Any other document is stored readable.
+- **Nothing readable of it stands in the browser's storage.** The event log is a copy of the document. While the document has a password (`FilePasswordState` is not `None`) its commands, snapshots, source package, name and first words are written encrypted (`ts/src/engine/sealed-rows.ts`, AES-GCM, 256 bits), the copies in the archive with them. What can still be seen: that there is a log, its times and sizes, the package's content hash. Any other document is stored readable.
 - **The key belongs to the tab.** It is random and stands in `sessionStorage`; page and worker name it with `setRowKey` before they touch the log. So a crash and a reload bring the document back, and nobody reads it, or is offered it (`isReadable`), once the tab is closed. That is the price: unsaved work in such a document ends with its tab, as the browser's own question at closing says. If the browser opens the closed tab again, the key is back and so is the offer; until then the browser may keep it on the disk, and deleted rows too until it tidies its files up.
 - **The password is never stored, not even encrypted.** The page keeps it in its memory, a row names it by an id (`file-passwords.ts`). After a reload the document has its password `Forgotten` and the first save asks for it.
 - **A log holds rows of one kind.** `sealedFor` says how a row is written: as secret as the document was then, or is by now (a row that had to wait). Everybody who writes one asks it: `sealing()` in the worker, `storeTail` in the page. When a command gives the document a password or takes it away, a snapshot follows at once that is `alone`: its transaction takes every older row out. A recovery that finds both kinds takes one as well. Where the browser cannot store it (a document too large for it, #1071) `sealStored` encrypts the older rows where they are.
@@ -40,7 +40,8 @@ paths:
 
 ## Kept documents (issues #443, #1156, #1128)
 
-- **The recovery bar names a kept document by its first words (#1156).** The worker folds them out of the
+- **The recovery bar names a kept document by its name (#1258) and its first words (#1156).** The name is the page's
+  (`nameDocument`); the words the worker folds out of the
   accessibility patches it sends anyway (`first-words.ts`) into the log's `meta` row `first-words`. What a kept
   session needs of `meta` is listed in `ARCHIVED_META_IDS` and cleared by `openEventLog`.
 - **The browser may refuse the log (#1128): blocked, full, damaged.** The editor starts without it. Every write of the

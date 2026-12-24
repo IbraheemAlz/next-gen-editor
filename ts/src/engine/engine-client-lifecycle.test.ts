@@ -721,6 +721,7 @@ describe('Recover previous document (#649)', () => {
     beforeEach(async () => {
         await clearArchive();
         await unsavedSession('old words');
+        await eventLog.writeDocumentName('Old.docx');
         oldId = await eventLog.archiveLog();
         await eventLog.openEventLog('doc');
         const p = client.init(canvas());
@@ -780,6 +781,20 @@ describe('Recover previous document (#649)', () => {
         expect(await activeTexts()).toEqual(['current words']);
         /* The restored "old" session was unsaved by construction: set aside. */
         expect(client.previousSessions).toHaveLength(1);
+    });
+
+    it('#1258: what comes back has its name, and the engine is told', async () => {
+        const told = () => worker().sent.filter((m) => m.type === 'DOCUMENT_NAMED');
+        client.nameDocument('Current.docx');
+        client.nameDocument('Current.docx');
+        expect(told()).toMatchObject([{ name: 'Current.docx' }]);
+
+        expect(client.previousSessions[0]?.documentName).toBe('Old.docx');
+        const p = client.recoverPreviousSession(oldId);
+        await retireAndRecover();
+        await p;
+        expect(client.lastRecovery?.documentName).toBe('Old.docx');
+        expect(told()).toMatchObject([{ name: 'Old.docx' }]);
     });
 
     it('a clean current session is replaced without an offer of its own', async () => {

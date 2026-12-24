@@ -277,6 +277,20 @@ fn inserts() -> Vec<Command> {
             height_emu: 914_400,
         },
         Command::InsertTextWrappingBreak,
+        Command::InsertChart {
+            data: bridge::ChartData {
+                kind: Some(bridge::ChartKind::Column),
+                title: None,
+                legend: None,
+                labels: false,
+                categories: vec!["One".into()],
+                series: vec![bridge::ChartSeriesData {
+                    name: "Sales".into(),
+                    values: vec![Some(1.0)],
+                    source: None,
+                }],
+            },
+        },
     ]
 }
 
@@ -310,7 +324,7 @@ fn what_is_put_in_goes_behind_the_selected_picture() {
         }
     }
     /* What goes into a cell or a story at all. */
-    let everywhere = [0, 1, 2, 5, 10, 12, 13, 15, 17].map(|i| inserts()[i].kind().name());
+    let everywhere = [0, 1, 2, 5, 10, 12, 13, 15, 17, 18].map(|i| inserts()[i].kind().name());
     for (name, insert) in refused {
         assert!(name != "body" && !everywhere.contains(&insert), "{insert}");
     }

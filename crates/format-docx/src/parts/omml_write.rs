@@ -82,6 +82,7 @@ pub fn formula_from(at: u32, xml: Vec<u8>) -> InlineObject {
         anchor: None,
         source_xml: Some(xml),
         drawing: None,
+        look: None,
     }
 }
 

@@ -37,7 +37,7 @@ use crate::html_object::{self, ObjectReader, ObjectWriter, Objects};
 pub use crate::html_page::{PageLook, PagePlace, WrittenText, list_room};
 use crate::html_para::{Dir, MsoList, PStyle, STYLE_NAME, declared_direction, implied_mark};
 use crate::html_para_look::{Standing, push_look};
-pub use crate::html_picture::{PicturePlace, picture_place};
+pub use crate::html_picture::{PicturePlace, corners_of, picture_place};
 use crate::html_reader::{MAX_READ_AGAIN, Source, read_html};
 use crate::html_run::push_mark;
 pub use crate::html_run::{WrittenRun, push_run};
@@ -601,7 +601,9 @@ fn emit_inline_object(obj: &InlineObject, w: &mut Writer<'_>, out: &mut String) 
             /* Issue #191 — a cropped / turned picture: the frame is markup
             around an `<img>` of the WHOLE picture, whose size it then
             carries; the exact values ride `data-nge-*`. */
-            let framed = crate::FramedImg::new(framing, *width_emu, *height_emu);
+            let corners = corners_of(obj, false);
+            let framed =
+                crate::FramedImg::new(framing, *width_emu, *height_emu, corners.as_deref());
             let (w_px, h_px) = match &framed {
                 Some(f) => (f.width_px, f.height_px),
                 None => (emu_to_css_px(*width_emu), emu_to_css_px(*height_emu)),
@@ -1902,6 +1904,7 @@ pub(crate) fn parse_img(
         anchor: None,
         source_xml: None,
         drawing: None,
+        look: None,
     };
     picture.set_alt_text(
         &extract_attr(body, "alt").unwrap_or_default(),
@@ -2133,6 +2136,7 @@ mod tests {
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         };
         let p = Paragraph {
             text: "aéb".into(),
@@ -2805,6 +2809,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             }],
             hyperlinks: Vec::new(),
             revisions: Vec::new(),
@@ -2925,6 +2930,7 @@ mod tests {
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         });
         p
     }
@@ -3091,6 +3097,7 @@ mod tests {
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         });
         let doc = crate::DocumentTree::from_rich_paragraphs([p, para_with_picture("k")]);
         let at = |b: u32, o: u32| crate::LogicalPos {
@@ -3278,6 +3285,7 @@ mod tests {
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         });
         p.style_id = Some(hostile.into());
         let link = format!("https://example.com/?q={hostile}");

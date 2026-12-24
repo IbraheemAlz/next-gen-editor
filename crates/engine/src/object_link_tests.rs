@@ -53,6 +53,7 @@ fn picture(at: u32, xml: &str, anchor: Option<&str>) -> InlineObject {
         }),
         source_xml: Some(xml.as_bytes().to_vec()),
         drawing: None,
+        look: None,
     }
 }
 

@@ -32,7 +32,7 @@ pub(crate) struct ShapeContext<'a> {
 
 impl ShapeContext<'_> {
     /// Layout px to the EMU.
-    fn px(&self) -> f64 {
+    pub fn px(&self) -> f64 {
         f64::from(self.scale) / engine::EMU_PER_PT as f64
     }
 

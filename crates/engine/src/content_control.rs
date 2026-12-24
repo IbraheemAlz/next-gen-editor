@@ -1838,6 +1838,7 @@ fn fill_range(
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         });
         crate::sort::by_key(&mut out.inline_objects, |o| o.at);
     }

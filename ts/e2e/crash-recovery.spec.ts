@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { appendStoredEntry, pseudoRandomBytes } from './zip-append';
-import { boot, settle } from './helpers/editor';
+import { boot, ENGINE_START, settle } from './helpers/editor';
 import {
     bootWithoutSnapshots,
     engineWorker,
@@ -13,10 +13,8 @@ import {
    shell handles the crash callback — swaps in a fresh <canvas>, respawns the
    worker via recover() — and that the respawned engine answers RPC again. */
 test('UI recovers from a worker crash', async ({ page }) => {
-    await page.goto('/');
-    await page.waitForFunction(() => (window as any).__paintIdle === true, undefined, {
-        timeout: 15_000,
-    });
+    test.setTimeout(2.5 * ENGINE_START);
+    await boot(page);
 
     /* Trigger the crash: forceTrap() terminates the worker and runs onTrap. */
     await page.evaluate(() => (window as any).__engineClient.forceTrap());
@@ -24,7 +22,7 @@ test('UI recovers from a worker crash', async ({ page }) => {
     /* The UI shell's onCrash callback swaps the canvas and calls recover();
        `index.ts` sets __recovered once the respawned engine is set up. */
     await page.waitForFunction(() => (window as any).__recovered === true, undefined, {
-        timeout: 15_000,
+        timeout: ENGINE_START,
     });
 
     /* The respawned worker answers a Ping. */

@@ -83,6 +83,8 @@ mod caret_reading;
 /// Issue #256 — a page break in a table cell does nothing.
 mod cell_breaks;
 mod change_bars;
+/// Issue #1206 — the page a tracked change is on.
+mod change_pages;
 /// Issue #1337 — which notes, headers and footers an edit changed.
 mod changed_stories;
 mod chart;
@@ -110,6 +112,8 @@ mod field_layout;
 mod file_password;
 /// Issue #1105 — floating objects between letters that are deleted.
 mod floating_delete;
+/* Issue #185 — tables beside which text runs. */
+mod floating_table;
 /// Issue #1261 — the formatting marks on the screen's pages.
 mod format_marks;
 /// Issue #898 — the caret in a formula, and what the keys do there.
@@ -232,6 +236,7 @@ mod page_decor_commands;
 mod page_number_commands;
 /// Issue #998 — page setup by command, and the sections it is for.
 mod page_setup_commands;
+mod picture_look;
 mod played_metafile;
 /// Issue #503 - the command-boundary range guard for the page / paragraph
 /// point fields (margins, indents, column gutter, tab stops, line-spacing
@@ -246,6 +251,8 @@ mod shown_rows_tests;
 mod table_cache;
 /// Issue #864 — table styles, Table Properties, distribute, AutoFit, sort.
 mod table_commands;
+/// Issue #1175 — the lines of a table under the pointer.
+mod table_frames;
 mod table_rooms;
 /// Issue #1249 — what is selected after cells moved, merged or went.
 mod table_selection;
@@ -1872,6 +1879,10 @@ pub struct Engine {
     /// for every selection-moving command except the ones that set it
     /// from geometry.
     caret_line_hint: LineHint,
+    /// Issue #1175 — how far the last `MoveTableLine` moved its line, and the
+    /// sizes it started from: what the journal needs of it. `None` when the
+    /// line stayed.
+    dragged_line: Option<(i32, Vec<i32>)>,
     /// Issue #1050 — the kind of page the last `InsertPageNumbers` went to,
     /// for the journal.
     numbered_role: engine::HeaderFooterRole,
@@ -2080,6 +2091,7 @@ fn assemble_engine(
         lazy_layout: LazyLayoutState::default(),
         caret_affinity: CaretAffinity::default(),
         caret_line_hint: LineHint::default(),
+        dragged_line: None,
         numbered_role: Default::default(),
         undo_carets: HashMap::new(),
         pending_announcements: Vec::new(),
@@ -2406,9 +2418,10 @@ impl Engine {
     /// end_offset)` byte range with the revision's kind (`Insert` /
     /// `Delete`), author, and date. The TS shell uses this to render
     /// hover tooltips over revision-marked text in the canvas.
-    pub fn revisions_snapshot(&self) -> Result<JsValue, JsValue> {
+    pub fn revisions_snapshot(&mut self) -> Result<JsValue, JsValue> {
         let doc = self.undo.current();
-        let rows = revision_rows_as(doc, &|| self.painted_note_markers(doc));
+        let mut rows = revision_rows_as(doc, &|| self.painted_note_markers(doc));
+        self.say_pages(&mut rows);
         serde_wasm_bindgen::to_value(&rows)
             .map_err(|e| JsValue::from_str(&format!("encode revisions: {e}")))
     }
@@ -2592,6 +2605,9 @@ struct RevisionOut {
     /// Which formatting it changed (`engine::LOOKS`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     look: Vec<&'static str>,
+    /// Issue #1206 — the page it begins on ([`Engine::say_pages`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page: Option<u32>,
 }
 
 fn is_zero_u32(v: &u32) -> bool {
@@ -2691,6 +2707,7 @@ fn revision_rows_as(doc: &DocumentTree, notes: engine::NoteLabels) -> Vec<Revisi
                 text: words.text,
                 holds: words.holds,
                 look: words.look,
+                page: None,
             })
         })
         .collect()
@@ -3885,13 +3902,7 @@ fn build_inline_object_infos(
                     .or_else(|| drawing.map(layout::InlinePicture::Drawing))
                     .unwrap_or_else(|| {
                         let key = kind.image_media_key().unwrap_or_default();
-                        /* Issue #1082 — a format no browser decodes. */
-                        match shapes.picture(key, size, &framing) {
-                            Some(d) => {
-                                layout::InlinePicture::drawn(key.to_string(), size, framing, d)
-                            }
-                            None => layout::InlinePicture::new(key.to_string(), size, framing),
-                        }
+                        shapes.shown_picture(key, size, framing, obj.look.as_deref())
                     });
                 let (reserved, kind) = match obj.anchor.as_deref() {
                     Some(anchor) => (
@@ -5707,82 +5718,78 @@ fn apply_page_decor(
     changed
 }
 
-/// Phase 2 audit (gap D.1 follow-up) — lay out one section's header
-/// (or footer) paragraphs into a [`layout::HeaderFooterBox`]. The
-/// input is the full `engine::Paragraph` model now, not plain text:
-/// style spans, hyperlinks, revisions and `Field` overlays all
-/// propagate into the laid-out `ParagraphBox` so the paginator's
-/// per-page field evaluator can stamp PAGE / NUMPAGES.
-///
-/// Each paragraph runs through the same `build_style_spans` →
-/// `apply_hyperlink_overlay` → `apply_revision_overlay` →
-/// `layout_paragraph` pipeline as a body paragraph. Indents,
-/// alignment, base direction and line-height inherit from the
-/// paragraph's `props` exactly as in the body path. Returns `None`
-/// when every paragraph is empty.
 /// Issue #43 — post-pagination field-resolution reshape. Bands re-lay
 /// from their SOURCE part blocks (via `HeaderFooterBox::source_rid`)
 /// with each page's resolved PAGE/NUMPAGES/DATE text spliced in, the band
-/// being edited too (issue #1106). `composed` is a live composition with the
-/// part it is in. The body: [`reshape_body_fields`].
+/// being edited too (issue #1106). The body: [`reshape_body_fields`].
 fn reshape_band_fields(
     page: &mut PageBox,
     sctx: StyleContext,
     relay: &mut field_layout::Relay<'_>,
 ) {
-    let doc = &relay.live.stored;
     for is_header in [true, false] {
-        let band = if is_header {
-            page.header.as_ref()
-        } else {
-            page.footer.as_ref()
-        };
-        let Some(band) = band else { continue };
-        let mut has_resolved = false;
-        band.for_each_paragraph(&mut |p| {
-            if p.fields.iter().any(|f| f.evaluated_text.is_some()) {
-                has_resolved = true;
-            }
-        });
-        if !has_resolved {
-            continue;
+        reshape_band(page, is_header, sctx, relay);
+    }
+}
+
+/// [`reshape_band_fields`] of the header or of the footer.
+fn reshape_band(
+    page: &mut PageBox,
+    is_header: bool,
+    sctx: StyleContext,
+    relay: &mut field_layout::Relay<'_>,
+) {
+    let doc = &relay.live.stored;
+    let band = if is_header {
+        page.header.as_ref()
+    } else {
+        page.footer.as_ref()
+    };
+    let Some(band) = band else { return };
+    let mut has_resolved = false;
+    band.for_each_paragraph(&mut |p| {
+        if p.fields.iter().any(|f| f.evaluated_text.is_some()) {
+            has_resolved = true;
         }
-        let Some(rid) = band.source_rid.clone() else {
-            continue;
-        };
-        let table = if is_header {
-            &doc.headers
-        } else {
-            &doc.footers
-        };
-        let Some(source) = table.get(&rid) else {
-            continue;
-        };
-        /* Pair source block j with band block j (the builder
-        preserves order) and splice each resolved field, table cells
-        included (issue #126). */
-        let mut spliced: Vec<engine::Block> = source.clone();
-        for (sb, bb) in spliced.iter_mut().zip(&band.blocks) {
-            field_layout::splice_block_fields(sb, bb);
+    });
+    if !has_resolved {
+        return;
+    }
+    let Some(rid) = band.source_rid.clone() else {
+        return;
+    };
+    let table = if is_header {
+        &doc.headers
+    } else {
+        &doc.footers
+    };
+    let Some(source) = table.get(&rid) else {
+        return;
+    };
+    /* Pair source block j with band block j (the builder
+    preserves order) and splice each resolved field, table cells
+    included (issue #126). */
+    let mut spliced: Vec<engine::Block> = source.clone();
+    for (sb, bb) in spliced.iter_mut().zip(&band.blocks) {
+        field_layout::splice_block_fields(sb, bb);
+    }
+    if let Some(mut new_band) = build_header_footer_box(
+        &spliced,
+        &layout::BandPlace::on(page, is_header),
+        relay.fonts,
+        relay.cfg,
+        relay.scale,
+        sctx,
+        relay.cache,
+        Some(&rid),
+    ) {
+        for ((fresh, placed), sb) in new_band.blocks.iter_mut().zip(&band.blocks).zip(source) {
+            field_layout::band_block_to_source(fresh, placed, sb);
         }
-        if let Some(mut new_band) = build_header_footer_box(
-            &spliced,
-            &layout::BandPlace::on(page, is_header),
-            relay.fonts,
-            relay.cfg,
-            relay.scale,
-            sctx,
-            relay.cache,
-            Some(&rid),
-        ) {
-            for ((fresh, placed), sb) in new_band.blocks.iter_mut().zip(&band.blocks).zip(source) {
-                field_layout::band_block_to_source(fresh, placed, sb);
-            }
-            if is_header {
-                page.header = Some(new_band);
-            } else {
-                page.footer = Some(new_band);
-            }
+        if is_header {
+            page.header = Some(new_band);
+        } else {
+            page.footer = Some(new_band);
         }
     }
 }
@@ -5866,6 +5873,19 @@ fn transplant_reshaped_paragraph(
     paragraph_decor::stamp_fill_and_marks(placed, source, theme, scale);
 }
 
+/// Phase 2 audit (gap D.1 follow-up) — lay out one section's header
+/// (or footer) paragraphs into a [`layout::HeaderFooterBox`]. The
+/// input is the full `engine::Paragraph` model now, not plain text:
+/// style spans, hyperlinks, revisions and `Field` overlays all
+/// propagate into the laid-out `ParagraphBox` so the paginator's
+/// per-page field evaluator can stamp PAGE / NUMPAGES.
+///
+/// Each paragraph runs through the same `build_style_spans` →
+/// `apply_hyperlink_overlay` → `apply_revision_overlay` →
+/// `layout_paragraph` pipeline as a body paragraph. Indents,
+/// alignment, base direction and line-height inherit from the
+/// paragraph's `props` exactly as in the body path. Returns `None`
+/// when every paragraph is empty.
 #[allow(clippy::too_many_arguments)]
 fn build_header_footer_box(
     blocks: &[engine::Block],
@@ -5887,6 +5907,53 @@ fn build_header_footer_box(
     Some(lay_out_header_footer_box(
         blocks, place, fonts, cfg, scale, sctx, cache, source_rid,
     ))
+}
+
+/// Where the header or the footer stands on the pages of `geom`.
+fn band_place(geom: &PaginatorGeometry, is_header: bool, scale: f32) -> layout::BandPlace {
+    layout::BandPlace {
+        is_header,
+        page: Size {
+            width: geom.width,
+            height: geom.height,
+        },
+        margins: geom.margins,
+        offset: match is_header {
+            true => geom.header_offset,
+            false => geom.footer_offset,
+        },
+        page_number: 1,
+        scale,
+    }
+}
+
+/// The header or footer `rid` of `doc` as it stands on the pages of `geom`,
+/// `None` when it has nothing to show there. The part being `edited` has.
+#[allow(clippy::too_many_arguments)]
+fn band_of(
+    doc: &DocumentTree,
+    (is_header, rid): (bool, &str),
+    geom: &PaginatorGeometry,
+    edited: bool,
+    fonts: &FontStack,
+    cfg: &RenderConfig,
+    scale: f32,
+    sctx: StyleContext,
+    cache: &mut LayoutCache,
+) -> Option<layout::HeaderFooterBox> {
+    let table = if is_header {
+        &doc.headers
+    } else {
+        &doc.footers
+    };
+    let blocks = table.get(rid)?;
+    let place = band_place(geom, is_header, scale);
+    let rid = Some(rid);
+    if edited {
+        let band = lay_out_header_footer_box(blocks, &place, fonts, cfg, scale, sctx, cache, rid);
+        return Some(band);
+    }
+    build_header_footer_box(blocks, &place, fonts, cfg, scale, sctx, cache, rid)
 }
 
 /// [`build_header_footer_box`] without its "nothing to paint" gate: lays
@@ -7984,6 +8051,27 @@ impl layout::ColumnReflow for BodyColumnReflow<'_> {
             para, self.fonts, self.cfg, self.scale, width, self.sctx, range,
         ))
     }
+
+    fn relayout_note(
+        &self,
+        note: engine::NoteAnchor,
+        block: u32,
+        range: std::ops::Range<usize>,
+        width: f32,
+    ) -> Option<ParagraphBox> {
+        let story = self.doc.note_story(note)?;
+        let para = story.body.get(block as usize)?.as_paragraph()?;
+        let mark = self.sctx.note_marker_text(note);
+        Some(layout_paragraph_fragment_uncached(
+            &cell_breaks::in_story(para),
+            self.fonts,
+            self.cfg,
+            self.scale,
+            width,
+            self.sctx.with_self_mark(&mark),
+            range,
+        ))
+    }
 }
 
 /// Issue #326 — the byte ranges of `para` automatic hyphenation may break
@@ -8478,6 +8566,25 @@ const NO_CLAIM: (f32, f32) = (0.0, 0.0);
 /// it), and of the gap between two neighbours the upper block's
 /// space-after is served first.
 fn block_hit_claims(blocks: &[LayoutBlock], container: Option<(f32, f32)>) -> Vec<(f32, f32)> {
+    hit_claims_of(&blocks.iter().collect::<Vec<_>>(), container)
+}
+
+/// [`block_hit_claims`] of a page. Issue #185 — a table beside the text is
+/// nobody's neighbour in the flow.
+fn page_hit_claims(page: &PageBox) -> Vec<(f32, f32)> {
+    let beside = &page.decor.beside;
+    let in_flow: Vec<usize> = (0..page.blocks.len())
+        .filter(|i| !beside.iter().any(|t| t.block == *i))
+        .collect();
+    let blocks: Vec<&LayoutBlock> = in_flow.iter().map(|&i| &page.blocks[i]).collect();
+    let mut out = vec![NO_CLAIM; page.blocks.len()];
+    for (i, claim) in in_flow.into_iter().zip(hit_claims_of(&blocks, None)) {
+        out[i] = claim;
+    }
+    out
+}
+
+fn hit_claims_of(blocks: &[&LayoutBlock], container: Option<(f32, f32)>) -> Vec<(f32, f32)> {
     /* `[x0, x1)` x `[top, bottom]` of each box. */
     let extent = |b: &LayoutBlock| {
         let (o, s) = (b.origin(), b.size());
@@ -8490,7 +8597,7 @@ fn block_hit_claims(blocks: &[LayoutBlock], container: Option<(f32, f32)>) -> Ve
             LayoutBlock::Table(_) => NO_CLAIM,
         }
     };
-    let boxes: Vec<(f32, f32, f32, f32)> = blocks.iter().map(extent).collect();
+    let boxes: Vec<(f32, f32, f32, f32)> = blocks.iter().map(|b| extent(b)).collect();
     /* Issue #857 — a paragraph that takes no room is beside nothing. */
     let beside = |a: usize, b: usize| {
         !blocks[b].is_collapsed() && boxes[a].0 < boxes[b].1 && boxes[b].0 < boxes[a].1
@@ -8498,7 +8605,7 @@ fn block_hit_claims(blocks: &[LayoutBlock], container: Option<(f32, f32)>) -> Ve
     let n = boxes.len();
     let mut below = vec![0.0_f32; n];
     for i in 0..n {
-        let after = spacing(&blocks[i]).1;
+        let after = spacing(blocks[i]).1;
         let bottom = boxes[i].3;
         below[i] = match (i + 1..n).find(|&k| beside(i, k)) {
             Some(k) => (boxes[k].2 - bottom).max(0.0).min(after),
@@ -8510,7 +8617,7 @@ fn block_hit_claims(blocks: &[LayoutBlock], container: Option<(f32, f32)>) -> Ve
     }
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
-        let before = spacing(&blocks[i]).0;
+        let before = spacing(blocks[i]).0;
         let top = boxes[i].2;
         let above = match (0..i).rev().find(|&j| beside(i, j)) {
             Some(j) => (top - boxes[j].3 - below[j]).max(0.0).min(before),
@@ -12530,7 +12637,7 @@ impl Engine {
                 look,
                 story,
             } => self.do_set_shape_look(path, at, look, &story),
-            Command::SetSelection { range, caret } => self.do_set_selection(range, caret),
+            Command::SetSelection { range, caret } => self.go_to_selection(range, caret),
             Command::ExtendSelection { to, .. } => self.do_extend_selection(to),
             Command::SelectAll => self.do_select_all(),
             Command::MoveCaret {
@@ -12645,6 +12752,19 @@ impl Engine {
                 keys,
                 header,
             } => self.do_sort_table(table_path, (from, to), keys, header),
+            Command::GetTableFrames { page } => self.do_get_table_frames(page),
+            Command::MoveTableLine {
+                table_path,
+                line,
+                by,
+                measured,
+            } => self.do_move_table_line(table_path, line, by, measured),
+            Command::SelectTableLines {
+                table_path,
+                axis,
+                from,
+                to,
+            } => self.do_select_table_lines(table_path, axis, from, to),
             Command::SelectWordAt { at } => self.do_select_word_at(at),
             Command::SelectParagraphAt { at } => self.do_select_paragraph_at(at),
             Command::SelectUnitsInPage {
@@ -12828,6 +12948,7 @@ impl Engine {
                 data,
                 story,
             } => self.do_set_chart(path, at, data, &story),
+            Command::InsertChart { data } => self.do_insert_chart(data),
             Command::InsertHorizontalLine => self.do_insert_horizontal_line(),
             Command::SelectObject {
                 path,
@@ -13266,6 +13387,8 @@ impl Engine {
             cfg.zoom = current.zoom;
         }
         self.install_layout_config(cfg);
+        /* The keys hold the config; what was laid out under the old one is
+        not asked for again and would only take up the caches' room. */
         self.layout_cache.get_mut().clear();
         self.invalidate_layout_snapshot();
         self.dirty.invalidate(full_page_rect(self.scale()));
@@ -15049,11 +15172,6 @@ impl Engine {
         let notes_once = Arc::new(doc.notes_asked_for_again(sctx.hidden));
         let separators =
             note_separators::of_document(&doc, &font_stack, &cfg, scale, sctx, &mut cache);
-        /* The width of the table the live paginator draws from. */
-        let mut note_width = sections.first().map_or_else(
-            || engine::PageGeometry::a4().content_width() * scale,
-            |s| footnote_width(s, scale),
-        );
         let mut endnotes_placed: std::collections::HashSet<engine::NoteAnchor> =
             std::collections::HashSet::new();
         /* Each top-level block is covered by at most one effective section. The
@@ -15137,6 +15255,8 @@ impl Engine {
         /* Issue #328 — a laid-out drop-cap frame paragraph waiting for
         the paragraph it is anchored to (pushed right before it). */
         let mut drop_carry: Option<DropCapCarry> = None;
+        /* Issue #185 — the tables beside the text of the paragraph to come. */
+        let mut side_tables = floating_table::SideTables::default();
         /* Issue #87 — degradation notes for this build: paginator
         watchdog notes join here as each paginator finishes; the
         sub-paginator sink is drained at the end. Clear leftovers from
@@ -15160,12 +15280,7 @@ impl Engine {
         slot inherits the nearest earlier section's, per role. Bands
         are built from the RESOLVED refs; storage stays absence-based. */
         let resolved_refs = engine::resolve_hf_inheritance(&sections);
-        /* The part being edited. */
-        let edited_part: Option<(&str, bool)> = match &self.active_story {
-            StoryTarget::Header { rid, .. } => Some((rid.as_str(), true)),
-            StoryTarget::Footer { rid, .. } => Some((rid.as_str(), false)),
-            StoryTarget::Body | StoryTarget::Note { .. } | StoryTarget::TextBox { .. } => None,
-        };
+        let edited_part = self.edited_part();
         /* Issue #922 — where the flow stands, for whoever starts from here
         the next time. */
         macro_rules! flow {
@@ -15178,7 +15293,6 @@ impl Engine {
                     number_in_front: &mut number_in_front,
                     blank_sheets: &mut blank_sheets,
                     next_para_id: &mut next_para_id,
-                    note_width: &mut note_width,
                     endnotes_placed: &mut endnotes_placed,
                     processed_blocks: &mut processed_blocks,
                     after_keep_next: &mut after_keep_next,
@@ -15268,59 +15382,31 @@ impl Engine {
             /* Phase 6b — resolve header / footer text the parser stashed
             on `doc.headers` / `doc.footers` (keyed by `r:id`) into laid-
             out paragraphs the renderer paints into the margin bands. */
-            let place = |is_header: bool| layout::BandPlace {
-                is_header,
-                page: Size {
-                    width: geom.width,
-                    height: geom.height,
-                },
-                margins: geom.margins,
-                offset: match is_header {
-                    true => geom.header_offset,
-                    false => geom.footer_offset,
-                },
-                page_number: 1,
-                scale,
-            };
             let sect_resolved = &resolved_refs[sect_idx];
-            let mut lay_band = |slot: Option<&str>,
-                                table: &std::collections::HashMap<String, Vec<engine::Block>>,
-                                is_header: bool|
-             -> Option<layout::HeaderFooterBox> {
-                let rid = slot?;
-                let blocks = table.get(rid)?;
-                if bands == BandScope::Editing && edited_part == Some((rid, is_header)) {
-                    return Some(lay_out_header_footer_box(
-                        blocks,
-                        &place(is_header),
-                        &font_stack,
-                        &cfg,
-                        scale,
-                        sctx,
-                        &mut cache,
-                        Some(rid),
-                    ));
-                }
-                build_header_footer_box(
-                    blocks,
-                    &place(is_header),
+            let mut lay_band = |slot: Option<&str>, is_header: bool| {
+                let part = (is_header, slot?);
+                let edited = bands == BandScope::Editing && edited_part == Some(part);
+                band_of(
+                    &doc,
+                    part,
+                    &geom,
+                    edited,
                     &font_stack,
                     &cfg,
                     scale,
                     sctx,
                     &mut cache,
-                    Some(rid),
                 )
             };
             let headers = layout::HeaderBands {
-                default: lay_band(sect_resolved.0.default.as_deref(), &doc.headers, true),
-                first: lay_band(sect_resolved.0.first.as_deref(), &doc.headers, true),
-                even: lay_band(sect_resolved.0.even.as_deref(), &doc.headers, true),
+                default: lay_band(sect_resolved.0.default.as_deref(), true),
+                first: lay_band(sect_resolved.0.first.as_deref(), true),
+                even: lay_band(sect_resolved.0.even.as_deref(), true),
             };
             let footers = layout::HeaderBands {
-                default: lay_band(sect_resolved.1.default.as_deref(), &doc.footers, false),
-                first: lay_band(sect_resolved.1.first.as_deref(), &doc.footers, false),
-                even: lay_band(sect_resolved.1.even.as_deref(), &doc.footers, false),
+                default: lay_band(sect_resolved.1.default.as_deref(), false),
+                first: lay_band(sect_resolved.1.first.as_deref(), false),
+                even: lay_band(sect_resolved.1.even.as_deref(), false),
             };
             if is_continuous {
                 /* Audit gap A.M12 — in-place section swap. Keep the
@@ -15353,15 +15439,12 @@ impl Engine {
                     doc.resolved_note_props(engine::NoteKind::Footnote, Some(section))
                         .position,
                 );
-                /* Issue #130 — the page now flushes with this section's
-                geometry: notes committed from here on lay out at its
-                width (a same-width swap keeps the installed table). */
-                let w = footnote_width(section, scale);
-                if w.to_bits() != note_width.to_bits() {
-                    note_width = w;
-                    let (bodies, notice) = note_table_at(
+                /* Issue #235 — a note on this page is as wide as the section
+                the page begins with; from the next one on, as this one. */
+                let mut notes_at = |width| {
+                    note_table_at(
                         &mut note_tables,
-                        note_width,
+                        width,
                         &doc,
                         &font_stack,
                         &cfg,
@@ -15369,15 +15452,23 @@ impl Engine {
                         sctx,
                         &mut cache,
                     )
-                    .clone();
-                    pag.set_note_bodies(bodies, notice);
-                }
+                    .clone()
+                };
+                let own = footnote_width(section, scale);
+                let here = section.note_width_over(
+                    pag.page_text_width(),
+                    engine::NoteKind::Footnote,
+                    scale,
+                );
+                let differs = (here - own).abs() > 0.01;
+                let (bodies, notice) = notes_at(if differs { here } else { own });
+                pag.set_note_bodies(bodies, notice);
+                pag.set_own_note_bodies(differs.then(|| notes_at(own)));
             } else {
                 /* Issue #130 — this section's note table. */
-                note_width = footnote_width(section, scale);
                 let (note_bodies, continuation_notice) = note_table_at(
                     &mut note_tables,
-                    note_width,
+                    footnote_width(section, scale),
                     &doc,
                     &font_stack,
                     &cfg,
@@ -15456,7 +15547,7 @@ impl Engine {
                 .and_then(|r| r.restore(sect_idx, flow!(&mut placed)));
             for block_idx in resumed.unwrap_or(section.start_block)..section.end_block {
                 if let Some(r) = reuse.as_mut() {
-                    let waits = drop_carry.is_some();
+                    let waits = drop_carry.is_some() || !side_tables.is_empty();
                     let flow = flow!(&mut placed);
                     match r.at_block(sect_idx, block_idx, waits, flow, finished_height) {
                         incremental_layout::Step::On => {}
@@ -15576,10 +15667,25 @@ impl Engine {
                             }
                             tb
                         };
+                        processed_blocks += 1;
+                        let behind = (block_idx + 1..section.end_block)
+                            .filter(|&i| !is_collapsed(i))
+                            .filter_map(|i| doc.blocks.get(i as usize));
+                        let around = floating_table::Around {
+                            above: placed.and_then(|i| doc.blocks.get(i as usize)),
+                            behind,
+                        };
+                        let Some(tb) = side_tables.take_in(t, tb, around, pag, (scale, &sctx))
+                        else {
+                            /* The cull never stops between the table and its
+                            paragraph. */
+                            after_keep_next = true;
+                            continue;
+                        };
+                        side_tables.flow(pag);
                         placed = Some(block_idx);
                         pag.push_block(LayoutBlock::Table(tb), 0.0, 0.0);
                         after_keep_next = false;
-                        processed_blocks += 1;
                     }
                     engine::Block::Paragraph(para) => {
                         if is_collapsed(block_idx) {
@@ -15592,6 +15698,9 @@ impl Engine {
                         (the id `next_para_id` is about to be stamped). */
                         let mut owned_cuts: Vec<layout::WrapCutout> =
                             plan.get(&next_para_id).cloned().unwrap_or_default();
+                        if !side_tables.is_empty() {
+                            side_tables.hand_out(pag, next_para_id, &owned_cuts);
+                        }
                         if owned_cuts.contains(&layout::WrapCutout::MOVES_ON) {
                             pag.leave_letters();
                         }
@@ -17747,6 +17856,15 @@ impl Engine {
         geom
     }
 
+    /// The header (`true`) or footer being edited, by relationship id.
+    fn edited_part(&self) -> Option<(bool, &str)> {
+        match &self.active_story {
+            StoryTarget::Header { rid, .. } => Some((true, rid)),
+            StoryTarget::Footer { rid, .. } => Some((false, rid)),
+            StoryTarget::Body | StoryTarget::Note { .. } | StoryTarget::TextBox { .. } => None,
+        }
+    }
+
     /// Issue #505 — `(rid, is_header)` of the active header / footer
     /// story when its part is EMPTY (no table, every paragraph without
     /// text: [`build_header_footer_box`]'s "nothing to paint" gate).
@@ -17756,13 +17874,7 @@ impl Engine {
     /// with content lays out the same in or out of the story.
     fn active_empty_part(&self) -> Option<(String, bool)> {
         let doc = self.undo.current();
-        let (rid, is_header) = match &self.active_story {
-            StoryTarget::Header { rid, .. } => (rid, true),
-            StoryTarget::Footer { rid, .. } => (rid, false),
-            StoryTarget::Body | StoryTarget::Note { .. } | StoryTarget::TextBox { .. } => {
-                return None;
-            }
-        };
+        let (is_header, rid) = self.edited_part()?;
         let table = if is_header {
             &doc.headers
         } else {
@@ -17772,7 +17884,7 @@ impl Engine {
             engine::Block::Paragraph(p) => p.text.is_empty(),
             engine::Block::Table(_) => false,
         });
-        empty.then(|| (rid.clone(), is_header))
+        empty.then(|| (rid.to_string(), is_header))
     }
 
     /// Issue #44 — flatten the current document into absolute-device-px
@@ -18309,6 +18421,17 @@ impl Engine {
         self.caret_affinity = CaretAffinity::default();
         self.store_selection(anchor, caret, None);
         self.selection_changed()
+    }
+
+    /// `Command::SetSelection`. The caret may be on a page nobody has laid out
+    /// yet: its line is there when the reply says where it is (issue #1282).
+    fn go_to_selection(&mut self, range: BridgeLogicalRange, caret: BridgeLogicalPos) -> Event {
+        let laid_out = self.lazy_layout.min_target_y;
+        let reply = self.do_set_selection(range, caret);
+        match self.selection.as_ref().map(|s| s.caret.clone()) {
+            Some(caret) => self.arrived(&caret, laid_out, reply),
+            None => reply,
+        }
     }
 
     /// `Command::ExtendSelection` — keep the anchor, move the caret to `to`.
@@ -22270,7 +22393,6 @@ impl Engine {
         let collapsed = self.selection.as_ref().is_none_or(|s| s.anchor == s.caret);
         let exited = |d: &DocumentTree| self.with_review(|r| empty_list_item_exit(d, &at, r));
         if collapsed && let Some(exited) = self.with_selection_doc(exited) {
-            self.layout_cache.get_mut().clear();
             if self.story_active() {
                 return self.commit_story_edit(&exited, at);
             }
@@ -22386,13 +22508,7 @@ impl Engine {
                 }
             }
             CollapsedDelete::Outdent(para) => match self.outdented(self.undo.current(), &para) {
-                Some(new_doc) => {
-                    /* The marker / indent moved: the layout caches key
-                    paragraphs by content, but a renumbered tail is
-                    cheaper to re-lay out whole (as the list commands do). */
-                    self.layout_cache.get_mut().clear();
-                    self.commit_edit(new_doc, sel.caret)
-                }
+                Some(new_doc) => self.commit_edit(new_doc, sel.caret),
                 None => self.selection_changed(),
             },
             CollapsedDelete::PutLetterBack(_) => {
@@ -23913,7 +24029,6 @@ impl Engine {
         self.undo.push(shown);
         self.settle_story_after_resolution(&before, history.as_ref());
         self.reclamp_selection();
-        self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -23970,7 +24085,6 @@ impl Engine {
             date,
         );
         self.push_edit(new_doc);
-        self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -23993,7 +24107,6 @@ impl Engine {
         }
         let new_doc = self.undo.current().delete_comment(id);
         self.push_edit(new_doc);
-        self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -24049,7 +24162,6 @@ impl Engine {
             );
         };
         self.push_edit(new_doc);
-        self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -24075,7 +24187,6 @@ impl Engine {
         if !self.push_edit_if_changed(new_doc) {
             return self.selection_changed();
         }
-        self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -24132,7 +24243,6 @@ impl Engine {
         if !self.push_edit_if_changed(new_doc) {
             return self.selection_changed();
         }
-        self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -24166,7 +24276,6 @@ impl Engine {
         if !self.push_edit_if_changed(new_doc) {
             return self.selection_changed();
         }
-        self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -24300,7 +24409,6 @@ impl Engine {
         if !self.push_edit_if_changed(new_doc) {
             return self.selection_changed();
         }
-        self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -24325,7 +24433,6 @@ impl Engine {
         if !self.push_edit_if_changed(new_doc) {
             return self.selection_changed();
         }
-        self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -24376,7 +24483,6 @@ impl Engine {
         if !self.push_edit_if_changed(new_doc) {
             return self.selection_changed();
         }
-        self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -24418,7 +24524,6 @@ impl Engine {
         if !self.push_edit_if_changed(new_doc) {
             return self.selection_changed();
         }
-        self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -24450,7 +24555,6 @@ impl Engine {
         if !self.push_edit_if_changed(new_doc) {
             return self.selection_changed();
         }
-        self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -24491,7 +24595,6 @@ impl Engine {
         if !self.push_edit_if_changed(new_doc) {
             return self.selection_changed();
         }
-        self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -24997,6 +25100,8 @@ impl Engine {
         };
         cfg.zoom = zoom;
         cfg.scale = compose_paint_scale(cfg.base_scale, zoom);
+        /* For their room: the keys hold the scale, nothing laid out at the
+        old one is asked for again. */
         self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -25031,6 +25136,7 @@ impl Engine {
         };
         cfg.base_scale = base;
         cfg.scale = compose_paint_scale(base, cfg.zoom);
+        /* For their room, as in `do_set_zoom`. */
         self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -25133,9 +25239,9 @@ impl Engine {
     }
 
     /// Issue #206 — push `edit` (run inside the story the hops address,
-    /// the body for none) as ONE undo step and re-lay-out: the paragraph
-    /// layout LRU is cleared (the image spec rides the sentinel glyph; a
-    /// story edit re-keys its box) and the pages re-paginate + repaint.
+    /// the body for none) as ONE undo step and re-lay-out: the paragraph of
+    /// the picture has another key (`hash_inline_object`), and so has the host
+    /// of an edited story; the pages re-paginate + repaint.
     /// Issues #573 / #162 — while a header, footer or note is edited the hops
     /// start in that part; for an object of the story being edited itself the
     /// selection is kept.
@@ -25151,7 +25257,6 @@ impl Engine {
             boxes: hops.to_vec(),
         };
         if hops.is_empty() && self.active_story.part().as_ref() == Some(&part) {
-            self.layout_cache.get_mut().clear();
             self.invalidate_layout_snapshot();
             let caret = self
                 .selection
@@ -25174,7 +25279,6 @@ impl Engine {
         if !self.push_edit_if_changed(changed) {
             return self.selection_changed();
         }
-        self.layout_cache.get_mut().clear();
         self.invalidate_layout_snapshot();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -26379,6 +26483,7 @@ mod tests {
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
             caret_line_hint: LineHint::default(),
+            dragged_line: None,
             numbered_role: Default::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
@@ -27252,6 +27357,7 @@ mod tests {
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
             caret_line_hint: LineHint::default(),
+            dragged_line: None,
             numbered_role: Default::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
@@ -27336,6 +27442,7 @@ mod tests {
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
             caret_line_hint: LineHint::default(),
+            dragged_line: None,
             numbered_role: Default::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
@@ -27411,6 +27518,7 @@ mod tests {
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
             caret_line_hint: LineHint::default(),
+            dragged_line: None,
             numbered_role: Default::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
@@ -27574,6 +27682,7 @@ mod tests {
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
             caret_line_hint: LineHint::default(),
+            dragged_line: None,
             numbered_role: Default::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
@@ -28318,6 +28427,7 @@ mod tests {
                 lazy_layout: LazyLayoutState::default(),
                 caret_affinity: CaretAffinity::default(),
                 caret_line_hint: LineHint::default(),
+                dragged_line: None,
                 numbered_role: Default::default(),
                 undo_carets: HashMap::new(),
                 pending_announcements: Vec::new(),
@@ -29618,12 +29728,11 @@ mod tests {
         assert_eq!(refs, s(&["1", "2", "1", "2"]));
     }
 
-    /// Issue #130 — a CONTINUOUS break into a section with wider margins
-    /// swaps the note table in place: the page flushes with the second
-    /// section's geometry, so its note lays out at that (narrower)
-    /// measure rather than the first section's.
+    /// Issue #235 — a CONTINUOUS break into a section with wider margins
+    /// changes nothing for the notes of the page: the page is the first
+    /// section's, and a note of the second one lays out at its measure.
     #[test]
-    fn continuous_section_swaps_the_note_width_in_place() {
+    fn a_continuous_section_takes_the_note_width_of_the_page() {
         let mut d = DocumentTree::from_text("First section body text.");
         let first = d.body_section.clone();
         if let Some(engine::Block::Paragraph(p)) = d.blocks.get_mut(0) {
@@ -29636,7 +29745,7 @@ mod tests {
         d.body_section.section_type = engine::SectionType::Continuous;
         d.body_section.geometry.margin_left += 72.0;
         d.body_section.geometry.margin_right += 72.0;
-        let narrow = d.body_section.geometry.content_width();
+        let wide = d.body_section.geometry.content_width() + 144.0;
         let mut engine = test_engine_with_doc(d);
         let evt = engine.do_insert_note(bpos_top(1, 6), engine::NoteKind::Footnote);
         assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
@@ -29648,8 +29757,8 @@ mod tests {
         let entry = pages[0].footnotes.entries.first().expect("the note");
         let para = entry.blocks[0].as_paragraph().expect("note paragraph");
         assert!(
-            (para.size.width - narrow).abs() < 0.01,
-            "note box {} != the second section's measure {narrow}",
+            (para.size.width - wide).abs() < 0.01,
+            "note box {} != the first section's measure {wide}",
             para.size.width
         );
     }
@@ -29997,6 +30106,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             });
         }
         let engine = test_engine_with_doc(doc);
@@ -30047,6 +30157,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             });
         }
         let mut engine = test_engine_with_doc(doc);
@@ -30080,6 +30191,7 @@ mod tests {
                 anchor: Some(Box::new(anchor)),
                 source_xml: None,
                 drawing: None,
+                look: None,
             });
         }
         doc
@@ -30100,6 +30212,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             });
         }
         doc
@@ -30129,6 +30242,7 @@ mod tests {
                 anchor,
                 source_xml: None,
                 drawing: None,
+                look: None,
             };
         let behind = engine::FloatAnchor {
             behind_doc: true,
@@ -30296,6 +30410,7 @@ mod tests {
                 })),
                 source_xml: None,
                 drawing: None,
+                look: None,
             });
         }
         doc
@@ -30742,6 +30857,7 @@ mod tests {
             })),
             source_xml: None,
             drawing: None,
+            look: None,
         }
     }
 
@@ -31224,6 +31340,7 @@ mod tests {
                     anchor: None,
                     source_xml: None,
                     drawing: None,
+                    look: None,
                 });
             }
             let mut blocks: Vec<engine::Block> = story.blocks.iter().cloned().collect();
@@ -31743,6 +31860,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             });
         }
         let inline = test_engine_with_doc(inline_doc);
@@ -32155,6 +32273,7 @@ mod tests {
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
             caret_line_hint: LineHint::default(),
+            dragged_line: None,
             numbered_role: Default::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
@@ -37960,6 +38079,9 @@ mod table_commands_tests;
 /// Issue #1064 — Delete Rows / Delete Columns over the selection.
 #[cfg(test)]
 mod table_delete_command_tests;
+/// Issue #1175 — what the pointer learns of a page's tables, and the drag.
+#[cfg(test)]
+mod table_frames_tests;
 /// Issue #1249 — the selection after cells moved, merged or went.
 #[cfg(all(test, feature = "fuzz-native"))]
 mod table_selection_tests;
@@ -38061,6 +38183,10 @@ mod word_layout_tests;
 #[cfg(test)]
 mod shared_page_tests;
 
+/// Issue #235 — the notes on such a page.
+#[cfg(test)]
+mod page_note_width_tests;
+
 /// Issue #1056 — the columns of a section that ends on its page.
 #[cfg(test)]
 mod balanced_columns_tests;
@@ -38079,6 +38205,10 @@ mod note_column_count_tests;
 /// Issue #928 — the separator over a page's notes.
 #[cfg(test)]
 mod note_separator_tests;
+
+/// Issues #1263 / #1269 — which separators show, and on which side.
+#[cfg(test)]
+mod separator_side_tests;
 
 /// Issue #455 — decorations on paragraphs inside table cells.
 #[cfg(test)]
@@ -38360,6 +38490,10 @@ mod theme_colors_tests;
 /// document, laid out and read back.
 #[cfg(test)]
 mod word_look_tests;
+
+/// Issues #1241 / #912 — justified paragraphs beside Word's own line ends.
+#[cfg(test)]
+mod word_line_ends_tests;
 
 /// Issues #1019 / #1026 — automatic text colour, and highlights beside
 /// shading.
@@ -39568,6 +39702,8 @@ mod shape_turn_tests;
 /* Issue #987 - the keys step over a floating object. */
 #[cfg(test)]
 mod floating_steps_tests;
+#[cfg(test)]
+mod floating_table_tests;
 
 /* Issue #1105 - one between selected letters stays. */
 #[cfg(test)]
@@ -39602,6 +39738,8 @@ mod photo_upright_tests;
 mod alt_text_tests;
 #[cfg(test)]
 mod chart_commands_tests;
+#[cfg(test)]
+mod insert_chart_tests;
 
 /// Issue #901 — a selection that ends at the very start of a paragraph
 /// formats the one above it only.
@@ -39740,6 +39878,10 @@ mod format_marks_tests;
 
 #[cfg(test)]
 mod incremental_layout_tests;
+
+/// Issue #1319 — what the layout caches hand out behind any command.
+#[cfg(test)]
+mod cache_after_commands_tests;
 
 #[cfg(test)]
 mod float_cache_tests;

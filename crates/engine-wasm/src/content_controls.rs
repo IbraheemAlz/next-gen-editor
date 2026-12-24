@@ -731,6 +731,7 @@ impl Engine {
         let selected = || selection.map(|s| ordered(s.anchor.clone(), s.caret.clone()));
         let at = match cmd {
             Command::InsertHorizontalLine
+            | Command::InsertChart { .. }
             | Command::InsertReference { .. }
             | Command::InsertColumnBreak
             | Command::InsertTextWrappingBreak
