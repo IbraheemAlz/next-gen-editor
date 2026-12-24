@@ -22,15 +22,17 @@
 //!   Word drops the element).
 //!
 //! A package without a settings part gets one ([`build_settings_xml`])
-//! only when a toggle is on, the document has a tab grid of its own
-//! (`<w:defaultTabStop>`, issue #639) or it names the Word version it is
-//! laid out by (`compatibilityMode`, issue #1001: every document made in
-//! the editor does); the writer adds its content-type override and document
+//! only when the document has something to say in it: a toggle that is on,
+//! a tab grid of its own (`<w:defaultTabStop>`, issue #639), the Word
+//! version it is laid out by (`compatibilityMode`, issue #1001: every
+//! document made in the editor names one), what an imported `.doc` sets
+//! (issue #873); the writer adds its content-type override and document
 //! relationship the way it adds every other part it mints.
 
 use super::part_edit::{Edit, scan};
+use crate::parts::footnotes::emit_note_pr;
 use crate::parts::settings::{SettingsPart, parse_settings_xml};
-use engine::DocumentSettings;
+use engine::{DocumentSettings, NoteProps};
 
 /// CT_Settings' child sequence (ECMA-376 Part 1 §17.15.1.78), qualified
 /// with the prefixes the reader canonicalises to (issue #394). A child not
@@ -215,22 +217,45 @@ pub(super) fn patch_settings_xml(xml: &[u8], settings: &DocumentSettings) -> Opt
 }
 
 /// Issue #354 — a minimal `settings.xml` for a package that has none,
-/// carrying every owned toggle that is on, what the document's tab stops go
-/// by (its own `<w:defaultTabStop>` and `<w:decimalSymbol>`, issues #639 /
-/// #881) and its compatibility mode (issue #1001): a document whose package
-/// was lost in a crash recovery still lays out by them, and one that names no
-/// mode opens in Word as a Word 2007 document. In schema order; `None` when
-/// there is nothing to say (no part is minted). Transitional spelling: the
-/// caller maps it to the write's namespace family.
-pub(super) fn build_settings_xml(settings: &DocumentSettings) -> Option<String> {
+/// carrying every owned toggle that is on and every other setting the tree
+/// holds: what the document's tab stops go by (its own `<w:defaultTabStop>`
+/// and `<w:decimalSymbol>`, issues #639 / #881), its hyphenation, how it
+/// numbers its notes (`notes`: the footnotes', then the endnotes') and what
+/// it is laid out by (issue #1001: one that names no mode opens in Word as a
+/// Word 2007 document). So a document whose package was lost in a crash
+/// recovery, or that never had one (an imported `.doc`, issue #873), is saved
+/// as it lays out. In schema order; `None` when there is nothing to say (no
+/// part is minted). Transitional spelling: the caller maps it to the write's
+/// namespace family.
+pub(super) fn build_settings_xml(
+    settings: &DocumentSettings,
+    notes: [&NoteProps; 2],
+) -> Option<String> {
     let mut children: Vec<(&str, String)> = TOGGLES
         .iter()
         .filter(|t| (t.live)(settings))
         .map(|t| (t.qname, format!("<{}/>", t.qname)))
         .collect();
-    if let Some(grid) = settings.default_tab_stop {
-        let qname = "w:defaultTabStop";
-        children.push((qname, format!("<{qname} w:val=\"{grid}\"/>")));
+    for (qname, on) in [
+        ("w:gutterAtTop", settings.gutter_at_top),
+        ("w:autoHyphenation", settings.auto_hyphenation),
+        ("w:doNotHyphenateCaps", settings.do_not_hyphenate_caps),
+    ] {
+        if on {
+            children.push((qname, format!("<{qname}/>")));
+        }
+    }
+    for (qname, val) in [
+        ("w:defaultTabStop", settings.default_tab_stop),
+        ("w:hyphenationZone", settings.hyphenation_zone),
+        (
+            "w:consecutiveHyphenLimit",
+            settings.consecutive_hyphen_limit,
+        ),
+    ] {
+        if let Some(val) = val {
+            children.push((qname, format!("<{qname} w:val=\"{val}\"/>")));
+        }
     }
     if let Some(sign) = settings.decimal_symbol {
         let qname = "w:decimalSymbol";
@@ -238,12 +263,16 @@ pub(super) fn build_settings_xml(settings: &DocumentSettings) -> Option<String> 
         super::push_escaped_attr(&sign.to_string(), &mut val);
         children.push((qname, format!("<{qname} w:val=\"{val}\"/>")));
     }
-    if let Some(mode) = settings.compatibility_mode {
-        let compat = format!(
-            "<w:compat><w:compatSetting w:name=\"compatibilityMode\" \
-             w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"{mode}\"/></w:compat>"
-        );
-        children.push(("w:compat", compat));
+    for (qname, props) in ["w:footnotePr", "w:endnotePr"].into_iter().zip(notes) {
+        if !props.is_empty() {
+            let mut xml = String::new();
+            emit_note_pr(qname, props, &mut xml);
+            children.push((qname, xml));
+        }
+    }
+    let compat = compat_children(settings);
+    if !compat.is_empty() {
+        children.push(("w:compat", format!("<w:compat>{compat}</w:compat>")));
     }
     children.sort_by_key(|(qname, _)| rank(qname.as_bytes()));
     (!children.is_empty()).then(|| {
@@ -254,6 +283,25 @@ pub(super) fn build_settings_xml(settings: &DocumentSettings) -> Option<String> 
              {children}</w:settings>"
         )
     })
+}
+
+/// The children of `<w:compat>`, in the order CT_Compat (ECMA-376 Part 1
+/// §17.15.3) has them.
+fn compat_children(settings: &DocumentSettings) -> String {
+    let mut out = String::new();
+    if settings.do_not_expand_shift_return {
+        out.push_str("<w:doNotExpandShiftReturn/>");
+    }
+    if settings.no_html_auto_spacing {
+        out.push_str("<w:doNotUseHTMLParagraphAutoSpacing/>");
+    }
+    if let Some(mode) = settings.compatibility_mode {
+        out.push_str(&format!(
+            "<w:compatSetting w:name=\"compatibilityMode\" \
+             w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"{mode}\"/>"
+        ));
+    }
+    out
 }
 
 #[cfg(test)]

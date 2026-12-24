@@ -498,10 +498,7 @@ fn a_field_keeps_its_result_and_hides_its_instruction() {
         texts(&out.document),
         vec!["See the site and .", "broken ", "still visible"]
     );
-    assert!(out.not_imported.contains(&NotImported {
-        content: LegacyContent::Fields,
-        count: 3
-    }));
+    assert_eq!(out.not_imported, vec![]);
 }
 
 /* ---- Tables (issue #576, [MS-DOC] 2.4.3 / 2.6.3) ---- */
@@ -1360,36 +1357,16 @@ fn a_physical_justification_reads_against_the_style_direction() {
     assert_eq!(ps[1].props.alignment, Some(Alignment::End));
 }
 
-/// A paragraph whose style is a list style is a list paragraph for the
-/// import report; an `istd` naming no style formats it with Normal.
+/// An `istd` naming no style formats the paragraph with Normal.
 #[test]
-fn style_lists_are_reported_and_an_unknown_istd_is_normal() {
+fn an_unknown_istd_is_normal() {
     let mut spec = styled_sample();
-    let sheet = spec.styles.as_mut().expect("sheet");
-    sheet.styles[2] = Some(StyleSpec::paragraph(
-        48,
-        "List Bullet",
-        0,
-        sprm::list(1),
-        Vec::new(),
-    ));
     spec.paragraphs = vec![
-        Para::plain("bullet").styled(2),
-        Para::new(vec![run("not a bullet", Vec::new())], sprm::list(0)).styled(2),
         Para::plain("unknown").styled(9),
         Para::plain("far").styled(700),
     ];
     let out = import(&spec);
-    assert_eq!(
-        out.not_imported,
-        vec![NotImported {
-            content: LegacyContent::Lists,
-            count: 1
-        }]
-    );
-    let ps = paragraphs(&out.document);
-    assert_eq!(ps[0].style_id.as_deref(), Some("ListBullet"));
-    for p in &ps[2..] {
+    for p in paragraphs(&out.document) {
         assert_eq!(p.style_id, None);
         assert_eq!(p.props.direction, Some(TextDirection::Rtl), "Normal");
     }
@@ -1478,7 +1455,7 @@ fn a_hostile_style_sheet_terminates_and_keeps_what_it_can() {
 fn a_damaged_style_sheet_or_font_table_is_reported_not_fatal() {
     let (mut word, mut table) = streams(&styled_sample());
     let fib = crate::fib::Fib::parse(&word).expect("fib");
-    let (stsh_fc, stsh_lcb) = fib.pair(crate::fib::pair::STSHF).expect("stsh");
+    let (stsh_fc, stsh_lcb) = fib.pair(crate::fib::pair::STSHF);
     /* Shrink the STSH's declared size: the sheet ends inside a style. */
     let lcb_at = 0x9A + 8 * crate::fib::pair::STSHF + 4;
     word[lcb_at..lcb_at + 4].copy_from_slice(&(stsh_lcb - 7).to_le_bytes());
@@ -1506,14 +1483,16 @@ fn a_damaged_style_sheet_or_font_table_is_reported_not_fatal() {
             .any(|n| n.content == LegacyContent::Styles)
     );
     assert!(out.document.styles.is_empty());
-    assert_eq!(out.document.style_run_defaults, SpanStyle::default());
+    let mut unsaid = SpanStyle::default();
+    engine::word_defaults::complete_run_defaults(&mut unsaid);
+    assert_eq!(out.document.style_run_defaults, unsaid);
 }
 
 #[test]
 fn the_builder_font_table_reads_back() {
     let names = ["Arial".to_string(), "Traditional Arabic".to_string()];
     let t = font_table(&names);
-    let (fonts, damaged) = crate::ffn::FontTable::parse(&t, 0, t.len() as u32);
+    let (fonts, damaged) = crate::ffn::FontTable::parse(&t, (0, t.len() as u32));
     assert!(!damaged);
     assert_eq!(fonts.name(1), Some("Traditional Arabic"));
 }
@@ -1527,8 +1506,8 @@ fn the_builder_font_table_reads_back() {
 fn mutated_style_sheets_and_font_tables_import_and_save_clean() {
     let (word, table) = streams(&styled_sample());
     let fib = crate::fib::Fib::parse(&word).expect("fib");
-    let (stsh_fc, _) = fib.pair(crate::fib::pair::STSHF).expect("stsh");
-    let (ffn_fc, ffn_lcb) = fib.pair(crate::fib::pair::STTBF_FFN).expect("ffn");
+    let (stsh_fc, _) = fib.pair(crate::fib::pair::STSHF);
+    let (ffn_fc, ffn_lcb) = fib.pair(crate::fib::pair::STTBF_FFN);
     let region = stsh_fc as usize..(ffn_fc + ffn_lcb) as usize;
     let mut state = 0x2545_F491_4F6C_DD1Du64;
     let mut next = || {

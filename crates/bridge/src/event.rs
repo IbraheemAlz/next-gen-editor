@@ -1536,11 +1536,10 @@ pub enum ReadWarningKind {
     MalformedPart,
     /// Issue #567 — the document was imported from the legacy Word
     /// 97-2003 binary format (`.doc`, `format-doc`) and a class of its
-    /// content is not imported yet (tables read as plain paragraphs, list
-    /// markers, pictures, fields kept as their last result, headers /
-    /// footers, notes, comments, text boxes, a style sheet or font table
-    /// too damaged to read — issue #575); the detail names the class, the
-    /// count how many. A save writes a `.docx`.
+    /// content is not in it (drawn shapes, tables nested deeper than the
+    /// model nests) or was too damaged to read whole (its lists, notes,
+    /// style sheet, …); the detail names the class, the count how many. A
+    /// save writes a `.docx`.
     LegacyContentNotImported,
     /// Issue #805 — a `.html` file has pictures the document does not: one
     /// entry per reason (the detail), the count how many.

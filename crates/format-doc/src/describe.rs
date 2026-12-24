@@ -1,0 +1,271 @@
+//! Test support: a document as lines of text, one per fact, so that two trees
+//! can be compared and a difference read. What only says where something came
+//! from (source bytes, relationship ids) is left out.
+
+use std::fmt::{Debug, Write};
+
+use engine::{Block, DocumentTree, InlineKind, NoteType, Paragraph, SectionProps, Table};
+
+/// A document imported, saved as a `.docx` and read again says the same.
+#[track_caller]
+pub(crate) fn assert_survives_a_save(document: &DocumentTree) -> DocumentTree {
+    let saved = format_docx::save_docx(document).expect("it saves");
+    let again = format_docx::read_docx(&saved).expect("it opens");
+    assert!(again.warnings.is_empty(), "{:?}", again.warnings);
+    let mut after = again.document;
+    /* The writer defines the styles that its own runs name. */
+    after
+        .char_styles
+        .retain(|id, _| document.char_styles.contains_key(id));
+    assert_same(document, &after);
+    after
+}
+
+#[track_caller]
+pub(crate) fn assert_same(before: &DocumentTree, after: &DocumentTree) {
+    let (a, b) = (describe(before), describe(after));
+    if a == b {
+        return;
+    }
+    let only = |one: &str, other: &str| -> Vec<String> {
+        let mut left: Vec<&str> = other.lines().collect();
+        let gone = one.lines().filter(|line| {
+            let found = left.iter().position(|l| l == line);
+            found.map(|i| left.remove(i)).is_none()
+        });
+        gone.map(str::to_owned).collect()
+    };
+    panic!(
+        "only before the save:\n{}\nonly after it:\n{}",
+        only(&a, &b).join("\n"),
+        only(&b, &a).join("\n")
+    );
+}
+
+pub(crate) fn describe(d: &DocumentTree) -> String {
+    let mut out = String::new();
+    line(&mut out, 0, "settings", &d.settings);
+    line(&mut out, 0, "footnotes", &d.footnote_props);
+    line(&mut out, 0, "endnotes", &d.endnote_props);
+    let body: Vec<Block> = d.blocks.iter().cloned().collect();
+    blocks(&mut out, 0, &body);
+    section(&mut out, 0, &d.body_section);
+    for (what, stories) in [("header", &d.headers), ("footer", &d.footers)] {
+        let mut rids: Vec<_> = stories.keys().collect();
+        rids.sort();
+        for (i, rid) in rids.into_iter().enumerate() {
+            line(&mut out, 0, what, &i);
+            blocks(&mut out, 1, &stories[rid]);
+        }
+    }
+    for stories in [&d.footnote_stories, &d.endnote_stories] {
+        let of_text = |n: &&engine::NoteStory| n.note_type == NoteType::Normal;
+        let mut notes: Vec<_> = stories.values().filter(of_text).collect();
+        notes.sort_by_key(|n| n.id);
+        for n in notes {
+            line(&mut out, 0, "note", &(n.kind, n.id));
+            blocks(&mut out, 1, &n.body);
+        }
+    }
+    let mut comments: Vec<_> = d.comment_defs.iter().collect();
+    comments.sort_by_key(|(id, _)| **id);
+    for (id, c) in comments {
+        let said = (id, &c.author, &c.date, &c.paragraphs, c.parent_id);
+        line(&mut out, 0, "comment", &said);
+    }
+    for r in &d.comment_ranges {
+        line(&mut out, 0, "commented", r);
+    }
+    let mut styles: Vec<_> = d.styles.values().collect();
+    styles.sort_by_key(|s| s.id.clone());
+    for s in styles {
+        let links = (&s.id, &s.name, &s.based_on, &s.next, &s.link, s.is_default);
+        line(&mut out, 0, "style", &links);
+        line(&mut out, 1, "gallery", &s.gallery);
+        line(&mut out, 1, "para", &bare(&s.para));
+        line(&mut out, 1, "run", &s.run);
+    }
+    let mut styles: Vec<_> = d.char_styles.values().collect();
+    styles.sort_by_key(|s| s.id.clone());
+    for s in styles {
+        line(&mut out, 0, "character style", s);
+    }
+    line(&mut out, 0, "paragraph defaults", &bare(&d.style_defaults));
+    line(&mut out, 0, "run defaults", &d.style_run_defaults);
+    let mut lists: Vec<_> = d.numbering.abstract_nums.values().collect();
+    lists.sort_by_key(|a| a.id);
+    for list in lists {
+        for level in &list.levels {
+            line(&mut out, 0, "level", &(list.id, level));
+        }
+    }
+    let mut nums: Vec<_> = d.numbering.num_instances.values().collect();
+    nums.sort_by_key(|n| n.num_id);
+    for n in nums {
+        line(&mut out, 0, "list", n);
+    }
+    let blob = |b: &engine::ImageBlob| {
+        let sum = b
+            .data
+            .iter()
+            .fold(0u32, |s, &v| s.wrapping_mul(31).wrapping_add(u32::from(v)));
+        format!("{} of {} bytes, {sum:x}", b.content_type, b.data.len())
+    };
+    let mut media: Vec<_> = d.media.values().map(blob).collect();
+    media.sort();
+    for picture in media {
+        line(&mut out, 0, "media", &picture);
+    }
+    out
+}
+
+/// One line: `what` and those fields of `value` that say something.
+fn line(out: &mut String, depth: usize, what: &str, value: &impl Debug) {
+    let mut said = format!("{value:?}");
+    for nothing in [": None", ": false", ": 0", ": {}", ": []", ": NoRevisions"] {
+        let mut from = 0;
+        while let Some(i) = said[from..].find(nothing).map(|i| i + from) {
+            let end = i + nothing.len();
+            let name = said[..i].rfind([' ', '{', '(']).map_or(0, |x| x + 1);
+            match said.as_bytes().get(end) {
+                Some(b',') => said.replace_range(name..(end + 2).min(said.len()), ""),
+                Some(b' ' | b'}') => said.replace_range(name..end, ""),
+                _ => {
+                    from = end;
+                    continue;
+                }
+            }
+            from = name;
+        }
+    }
+    let _ = writeln!(out, "{}{what} {said}", "  ".repeat(depth));
+}
+
+/// `p` without the XML it carries along.
+fn bare(p: &engine::ParaProperties) -> engine::ParaProperties {
+    let mut p = p.clone();
+    p.grab_bag = None;
+    p
+}
+
+fn section(out: &mut String, depth: usize, s: &SectionProps) {
+    let mut s = s.clone();
+    s.source_xml = None;
+    /* Which story each slot names is a matter of order, not of ids. */
+    for refs in [&mut s.header_refs, &mut s.footer_refs] {
+        for slot in [&mut refs.default, &mut refs.first, &mut refs.even] {
+            *slot = slot.take().map(|_| "a story of its own".into());
+        }
+    }
+    line(out, depth, "section", &s);
+}
+
+fn blocks(out: &mut String, depth: usize, blocks: &[Block]) {
+    for block in blocks {
+        match block {
+            Block::Paragraph(p) => paragraph(out, depth, p),
+            Block::Table(t) => table(out, depth, t),
+        }
+    }
+}
+
+fn table(out: &mut String, depth: usize, t: &Table) {
+    let mut props = t.props.clone();
+    props.grab_bag = None;
+    line(out, depth, "table", &(&t.grid, props));
+    for row in &t.rows {
+        let mut props = row.props.clone();
+        props.grab_bag = None;
+        line(out, depth + 1, "row", &props);
+        for cell in &row.cells {
+            let mut props = cell.props.clone();
+            props.grab_bag = None;
+            props.grid_span = props.grid_span.max(1);
+            line(out, depth + 2, "cell", &props);
+            self::blocks(out, depth + 3, &cell.blocks);
+        }
+    }
+}
+
+fn paragraph(out: &mut String, depth: usize, p: &Paragraph) {
+    line(out, depth, "paragraph", &(&p.text, &p.style_id));
+    let depth = depth + 1;
+    line(out, depth, "own", &bare(&p.direct_overrides));
+    line(out, depth, "shown", &bare(&p.props));
+    if p.list_item.is_some() {
+        line(out, depth, "item", &(&p.list_item, &p.resolved_marker));
+        line(out, depth, "item indent", &p.resolved_list_indent);
+    }
+    for s in &p.spans {
+        line(out, depth, "run", s);
+    }
+    if let Some(mark) = &p.mark_style {
+        line(out, depth, "mark", mark);
+    }
+    for o in &p.inline_objects {
+        match &o.kind {
+            InlineKind::TextBox {
+                width_emu,
+                height_emu,
+                story,
+            } => {
+                let insets = [
+                    story.inset_left_emu,
+                    story.inset_top_emu,
+                    story.inset_right_emu,
+                    story.inset_bottom_emu,
+                ];
+                let shape = (width_emu, height_emu, story.fill, &story.outline, insets);
+                line(out, depth, "box", &(o.at, shape));
+                blocks(out, depth + 1, &story.body);
+            }
+            InlineKind::Image {
+                width_emu,
+                height_emu,
+                framing,
+                ..
+            } => line(
+                out,
+                depth,
+                "picture",
+                &(o.at, width_emu, height_emu, framing),
+            ),
+            kind => line(out, depth, "object", &(o.at, kind)),
+        }
+        if let Some(anchor) = &o.anchor {
+            /* The name and the wrap as the file spells them. */
+            let mut anchor = anchor.clone();
+            (anchor.wrap_xml, anchor.doc_pr_xml) = (None, None);
+            line(out, depth + 1, "anchor", &anchor);
+        }
+        if let Some(drawing) = &o.drawing {
+            line(out, depth + 1, "drawing", drawing);
+        }
+    }
+    for f in &p.fields {
+        let field = (f.start, f.end, &f.instruction, &f.span);
+        line(out, depth, "field", &field);
+    }
+    for h in &p.hyperlinks {
+        let tip = h.attrs.iter().find(|a| a.name == "w:tooltip");
+        let link = (h.start, h.end, &h.target, tip.map(|a| &a.value));
+        line(out, depth, "link", &link);
+    }
+    for b in &p.bookmarks {
+        line(out, depth, "bookmark", &b.name);
+    }
+    let markers = p.source_markup.iter().flat_map(|m| &m.markers);
+    for m in markers.filter(|m| m.comment.is_none() && m.toc_bookmark.is_none()) {
+        let xml = String::from_utf8_lossy(&m.xml);
+        /* The writer's own: the mark a comment stands at, and the run it
+        spells an empty paragraph with. */
+        if !xml.contains("<w:commentReference")
+            && !xml.contains("<w:t xml:space=\"preserve\"></w:t>")
+        {
+            line(out, depth, "marker", &(m.at, xml));
+        }
+    }
+    if let Some(s) = &p.section_end {
+        section(out, depth, s);
+    }
+}

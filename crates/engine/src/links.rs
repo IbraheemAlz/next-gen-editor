@@ -179,6 +179,20 @@ fn code_link(code: &str) -> Option<(String, Option<String>)> {
     Some((address, code.switch_arg("o").map(str::to_owned)))
 }
 
+impl Field {
+    /// The link a `HYPERLINK` field with an address is, over the field's
+    /// result: what Word saves for one, and what the `.doc` importer reads
+    /// (a `.doc` has no other spelling of a link).
+    pub fn as_hyperlink(&self) -> Option<Hyperlink> {
+        let (address, tooltip) = field_link(self)?;
+        Some(Hyperlink {
+            start: self.start,
+            end: self.end,
+            ..Hyperlink::with_tip(&address, tooltip.as_deref())
+        })
+    }
+}
+
 impl Paragraph {
     /// Every link of the paragraph, in text order.
     pub fn links(&self) -> Vec<ParagraphLink> {

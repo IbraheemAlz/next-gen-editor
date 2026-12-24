@@ -601,7 +601,7 @@ impl VmlStyle {
 pub(crate) type EmitBlocks<'a> = &'a dyn Fn(&[Block], &mut String);
 
 /// A regenerated `<w:txbxContent>` element.
-fn story_element(blocks: &[Block], emit: EmitBlocks<'_>) -> String {
+pub(crate) fn story_element(blocks: &[Block], emit: EmitBlocks<'_>) -> String {
     let mut s = String::from("<w:txbxContent>");
     if blocks.is_empty() {
         s.push_str("<w:p/>");
@@ -720,9 +720,14 @@ pub(crate) fn splice_host(raw: &str, para: &Paragraph, emit: EmitBlocks<'_>) -> 
     Some(out)
 }
 
-/// `RRGGBB` for a DrawingML `srgbClr`.
-fn rgb_hex(c: [u8; 4]) -> String {
-    format!("{:02X}{:02X}{:02X}", c[0], c[1], c[2])
+/// `<a:srgbClr>` of a colour, its transparency included.
+pub(crate) fn color_xml([r, g, b, a]: [u8; 4]) -> String {
+    let rgb = format!("<a:srgbClr val=\"{r:02X}{g:02X}{b:02X}\"");
+    if a == u8::MAX {
+        return rgb + "/>";
+    }
+    let alpha = (f64::from(a) / 255.0 * 100_000.0).round() as i64;
+    format!("{rgb}><a:alpha val=\"{alpha}\"/></a:srgbClr>")
 }
 
 /// Synthesize a `<w:drawing>` text box (`<wps:wsp>` inside a
@@ -757,30 +762,46 @@ fn synthesize(
          <a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>"
     ));
     match story.fill {
-        Some(c) => out.push_str(&format!(
-            "<a:solidFill><a:srgbClr val=\"{}\"/></a:solidFill>",
-            rgb_hex(c)
-        )),
+        Some(c) => out.push_str(&format!("<a:solidFill>{}</a:solidFill>", color_xml(c))),
         None => out.push_str("<a:noFill/>"),
     }
     match story.outline {
         Some(o) => out.push_str(&format!(
-            "<a:ln w=\"{}\"><a:solidFill><a:srgbClr val=\"{}\"/></a:solidFill></a:ln>",
+            "<a:ln w=\"{}\"><a:solidFill>{}</a:solidFill></a:ln>",
             o.width_emu.max(0),
-            rgb_hex(o.color)
+            color_xml(o.color)
         )),
         None => out.push_str("<a:ln><a:noFill/></a:ln>"),
     }
     out.push_str("</wps:spPr><wps:txbx>");
     out.push_str(&story_element(&story.body, emit));
-    let anchor_attr = match story.v_align {
+    out.push_str("</wps:txbx>");
+    out.push_str(&body_pr_xml(story, 0));
+    out.push_str("</wps:wsp></a:graphicData></a:graphic>");
+    out.push_str(if anchor.is_some() {
+        "</wp:anchor></w:drawing>"
+    } else {
+        "</wp:inline></w:drawing>"
+    });
+    out
+}
+
+/// The `<wps:bodyPr>` of a text: its insets, its place in the box and the
+/// quarter turn of its lines (60 000ths of a degree).
+pub(crate) fn body_pr_xml(story: &TextBoxStory, turn: i32) -> String {
+    let anchor = match story.v_align {
         TextBoxVAlign::Top => "t",
         TextBoxVAlign::Center => "ctr",
         TextBoxVAlign::Bottom => "b",
     };
-    out.push_str(&format!(
-        "</wps:txbx><wps:bodyPr rot=\"0\" vert=\"horz\" wrap=\"square\" \
-         lIns=\"{}\" tIns=\"{}\" rIns=\"{}\" bIns=\"{}\" anchor=\"{anchor_attr}\" anchorCtr=\"0\">{}</wps:bodyPr>",
+    let vert = match turn {
+        5_400_000 => "vert",
+        16_200_000 => "vert270",
+        _ => "horz",
+    };
+    format!(
+        "<wps:bodyPr rot=\"0\" vert=\"{vert}\" wrap=\"square\" \
+         lIns=\"{}\" tIns=\"{}\" rIns=\"{}\" bIns=\"{}\" anchor=\"{anchor}\" anchorCtr=\"0\">{}</wps:bodyPr>",
         story.inset_left_emu,
         story.inset_top_emu,
         story.inset_right_emu,
@@ -790,14 +811,7 @@ fn synthesize(
         } else {
             "<a:noAutofit/>"
         }
-    ));
-    out.push_str("</wps:wsp></a:graphicData></a:graphic>");
-    out.push_str(if anchor.is_some() {
-        "</wp:anchor></w:drawing>"
-    } else {
-        "</wp:inline></w:drawing>"
-    });
-    out
+    )
 }
 
 /// `xmlns:wps` — bound on the synthesized document root whenever an

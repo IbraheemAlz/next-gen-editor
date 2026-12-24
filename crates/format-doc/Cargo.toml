@@ -13,3 +13,6 @@ description = "Read-only importer for legacy Word 97-2003 binary documents (.doc
 [dependencies]
 engine = { path = "../engine" }
 format-docx = { path = "../format-docx" }
+# The metafiles of the drawing layer are stored deflated ([MS-ODRAW] 2.2.31);
+# format-pdf and `zip` use it already.
+flate2 = { workspace = true }

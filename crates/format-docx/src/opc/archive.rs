@@ -1227,6 +1227,7 @@ fn lower_shapes(
                 theme: &theme,
                 numbering,
                 media: &keys,
+                rels,
                 diagram: &diagram,
                 again: &again,
             },
@@ -1379,7 +1380,7 @@ pub(crate) fn resolve_in_package(
 /// the part they are anchored in. A link whose id has no row is dropped
 /// (defensive — a link without an address is not useful); one to a place in
 /// the document (issue #81, `#name`) has none.
-fn resolve_hyperlinks(
+pub(crate) fn resolve_hyperlinks(
     blocks: &mut [engine::Block],
     rels: &std::collections::HashMap<String, String>,
 ) {

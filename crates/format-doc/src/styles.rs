@@ -34,15 +34,19 @@
 use std::collections::{HashMap, HashSet};
 
 use engine::char_styles::CharacterStyles;
+use engine::numbering::NumberingDefinitions;
 use engine::{
     Block, CharacterStyle, MAX_STYLE_CHAIN, ParaProperties, ParagraphStyle, SpanStyle,
-    StyleCascade, TextDirection,
+    StyleCascade, StyleGallery,
 };
 
 use crate::ffn::FontTable;
 use crate::props::{CharProps, ParaProps};
 use crate::sprm::{SGC_CHARACTER, SGC_PARAGRAPH, prls};
-use crate::stsh::{ISTD_NIL, Std, Stk, Stsh};
+use crate::stsh::{
+    GRFSTD_HIDDEN, GRFSTD_Q_FORMAT, GRFSTD_SEMI_HIDDEN, GRFSTD_UNHIDE_WHEN_USED, ISTD_NIL, Std,
+    Stk, Stsh,
+};
 
 /// `sti` of Normal (`stiNormal`).
 const STI_NORMAL: u16 = 0;
@@ -117,8 +121,6 @@ enum Slot {
     None,
     Paragraph {
         id: String,
-        /// The chain's list membership (`sprmPIlfo`), for the report.
-        list: Option<bool>,
     },
     Character {
         id: String,
@@ -143,12 +145,12 @@ pub(crate) struct StyleSheet {
 }
 
 /// One level's own paragraph properties (`grpprl` of paragraph sprms).
-fn own_para(grpprl: &[u8], inherited_rtl: bool) -> ParaProps {
+fn own_para(grpprl: &[u8], under: &ParaProperties, lists: &NumberingDefinitions) -> ParaProps {
     let mut pp = ParaProps::default();
     for p in prls(grpprl).filter(|p| p.sgc() == SGC_PARAGRAPH) {
         pp.apply(&p);
     }
-    pp.finish(inherited_rtl)
+    pp.finish(under, lists)
 }
 
 /// One style's own character properties over the chain under it, as a
@@ -166,8 +168,12 @@ fn own_run(grpprl: &[u8], under: &SpanStyle, fonts: &FontTable) -> SpanStyle {
 
 impl StyleSheet {
     /// Resolve `stsh` (absent when the file has no style sheet: then no
-    /// styles and the engine's own defaults) with `fonts`.
-    pub(crate) fn new(stsh: Option<&Stsh>, fonts: FontTable) -> StyleSheet {
+    /// styles and the engine's own defaults) with `fonts` and `lists`.
+    pub(crate) fn new(
+        stsh: Option<&Stsh>,
+        fonts: FontTable,
+        lists: &NumberingDefinitions,
+    ) -> StyleSheet {
         let Some(stsh) = stsh else {
             return StyleSheet {
                 fonts,
@@ -190,6 +196,17 @@ impl StyleSheet {
                 .get(usize::from(istd))
                 .and_then(Option::as_ref)
                 .map(|s| s.stk)
+        };
+
+        /* Word 2007 was the first to rank the styles; before it, every
+        priority is 0. */
+        let ranked = styles.iter().flatten().any(|s| s.priority > 0);
+        let gallery = |s: &Std| StyleGallery {
+            ui_priority: ranked.then_some(i32::from(s.priority)),
+            q_format: s.flags & GRFSTD_Q_FORMAT != 0,
+            semi_hidden: s.flags & GRFSTD_SEMI_HIDDEN != 0,
+            unhide_when_used: s.flags & GRFSTD_UNHIDE_WHEN_USED != 0,
+            hidden: s.flags & GRFSTD_HIDDEN != 0,
         };
 
         let ids = assign_ids(styles);
@@ -246,12 +263,9 @@ impl StyleSheet {
                     read against what the levels under it give. */
                     let mut under_para = para_defaults.clone();
                     let mut under_run = run_defaults.clone();
-                    let mut list = None;
                     let mut own = (ParaProperties::default(), SpanStyle::default());
                     for s in chain(istd, Stk::Paragraph).iter().rev() {
-                        let rtl = under_para.direction == Some(TextDirection::Rtl);
-                        let pp = own_para(&s.papx, rtl);
-                        list = pp.list.or(list);
+                        let pp = own_para(&s.papx, &under_para, lists);
                         let run = own_run(&s.chpx, &under_run, &fonts);
                         under_para = ParaProperties::cascade([&under_para, &pp.props]);
                         under_run = under_run.merged_with(run.clone());
@@ -268,19 +282,12 @@ impl StyleSheet {
                             para: own.0,
                             run: own.1,
                             next,
-                            link: None,
+                            link: id_of(std.istd_link, Stk::Character),
                             is_default: default_istd == Some(istd),
-                            /* Issue #658 — the STD's hidden / semi-hidden /
-                            quick-style flags and uiPriority are not read
-                            yet (#802): the gallery falls back to Word's
-                            built-in names. */
-                            gallery: engine::StyleGallery::default(),
+                            gallery: gallery(std),
                         },
                     );
-                    slots[istd] = Slot::Paragraph {
-                        id: id.clone(),
-                        list,
-                    };
+                    slots[istd] = Slot::Paragraph { id: id.clone() };
                 }
                 Stk::Character => {
                     let mut under = SpanStyle::default();
@@ -297,8 +304,9 @@ impl StyleSheet {
                             name: style_name(std),
                             based_on: id_of(std.istd_base, Stk::Character).filter(|b| b != id),
                             run,
+                            link: id_of(std.istd_link, Stk::Paragraph),
                             is_default,
-                            ..CharacterStyle::default()
+                            gallery: gallery(std),
                         },
                     );
                     if !is_default {
@@ -358,21 +366,9 @@ impl StyleSheet {
     /// with Normal through the engine's cascade.
     pub(crate) fn paragraph_style_id(&self, istd: Option<u16>) -> Option<String> {
         match self.slot(istd) {
-            Slot::Paragraph { id, .. } if istd.map(usize::from) != self.default_istd => {
+            Slot::Paragraph { id } if istd.map(usize::from) != self.default_istd => {
                 Some(id.clone())
             }
-            _ => None,
-        }
-    }
-
-    /// The list membership a paragraph's style chain gives it.
-    pub(crate) fn paragraph_list(&self, istd: Option<u16>) -> Option<bool> {
-        let slot = match self.slot(istd) {
-            Slot::Paragraph { .. } => self.slot(istd),
-            _ => self.slot(self.default_istd.map(|i| i as u16)),
-        };
-        match slot {
-            Slot::Paragraph { list, .. } => *list,
             _ => None,
         }
     }
@@ -460,6 +456,9 @@ mod tests {
             istd_next: ISTD_NIL,
             name: (!name.is_empty()).then(|| name.to_string()),
             papx: Vec::new(),
+            flags: 0,
+            istd_link: 0,
+            priority: 0,
             chpx: Vec::new(),
         })
     }

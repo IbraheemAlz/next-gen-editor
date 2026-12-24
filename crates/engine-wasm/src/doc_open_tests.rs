@@ -26,8 +26,8 @@ fn paragraph(doc: &DocumentTree, i: usize) -> engine::Paragraph {
 }
 
 /// "Hello bold world" (a bold run), an Arabic right-to-left paragraph, a
-/// 2x2 table with single borders (issue #576), a list paragraph (its
-/// marker is not imported: reported), on a landscape Letter page.
+/// 2x2 table with single borders (issue #576), a paragraph in a list the
+/// file does not define (reported), on a landscape Letter page.
 fn sample() -> Vec<u8> {
     let cat = |v: &[Vec<u8>]| v.concat();
     let row_end = || {
@@ -84,15 +84,15 @@ fn a_doc_opens_with_its_text_bold_run_rtl_paragraph_and_page_setup() {
         panic!("expected DocumentLoaded, got {evt:?}");
     };
     assert_eq!(paragraph_count, 4, "the table is one block, not paragraphs");
-    /* Honest UX: the list marker that was not imported is reported; the
-    table was imported, so it is not (issue #576). */
+    /* Honest UX: the list that could not be read is reported; the table was
+    imported, so it is not (issue #576). */
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert_eq!(
         warnings[0].kind,
         bridge::ReadWarningKind::LegacyContentNotImported
     );
     assert!(
-        warnings[0].detail.starts_with("list numbering"),
+        warnings[0].detail.starts_with("lists, which are damaged"),
         "{}",
         warnings[0].detail
     );

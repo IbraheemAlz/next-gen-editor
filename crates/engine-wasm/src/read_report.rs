@@ -125,7 +125,7 @@ mod tests {
         );
         assert_eq!(out[0].count, 4);
         assert!(out[0].detail.starts_with("tables"), "{}", out[0].detail);
-        assert_eq!(out[1].detail, "headers and footers");
+        assert_eq!(out[1].detail, "headers and footers, which are damaged");
     }
 
     #[test]

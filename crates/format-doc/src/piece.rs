@@ -78,7 +78,7 @@ pub(crate) struct PieceTable {
 
 impl PieceTable {
     /// Parse the `Clx` at `table[fc .. fc + lcb]`.
-    pub(crate) fn parse(table: &[u8], fc: u32, lcb: u32) -> Result<PieceTable, DocError> {
+    pub(crate) fn parse(table: &[u8], (fc, lcb): (u32, u32)) -> Result<PieceTable, DocError> {
         if lcb == 0 {
             return Err(malformed(PART, "the FIB names no piece table"));
         }

@@ -1,8 +1,8 @@
 //! Issue #354 — the settings toggles patched into the SOURCE part.
 
-use super::{build_settings_xml, patch_settings_xml};
+use super::patch_settings_xml;
 use crate::parts::settings::parse_settings_xml;
-use engine::DocumentSettings;
+use engine::{DocumentSettings, NoteNumRestart, NotePosition, NoteProps, PageNumFormat};
 
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
@@ -28,6 +28,11 @@ fn settings(track: bool, even_odd: bool, mirror: bool) -> DocumentSettings {
         mirror_margins: mirror,
         ..DocumentSettings::default()
     }
+}
+
+/// The minted part of a document whose notes are numbered as usual.
+fn build_settings_xml(s: &DocumentSettings) -> Option<String> {
+    super::build_settings_xml(s, [&NoteProps::default(), &NoteProps::default()])
 }
 
 fn patch(xml: &str, s: &DocumentSettings) -> Option<String> {
@@ -254,4 +259,54 @@ fn a_minted_part_names_the_compatibility_mode() {
     assert_eq!(build_settings_xml(&alone), None);
     alone.compatibility_mode = Some(15);
     assert!(build_settings_xml(&alone).is_some());
+}
+
+/// Issue #873 - a document that never had a package (an imported `.doc`) says
+/// everything its layout goes by: read back, nothing is missing.
+#[test]
+fn a_minted_part_carries_every_setting_of_the_tree() {
+    let s = DocumentSettings {
+        gutter_at_top: true,
+        auto_hyphenation: true,
+        do_not_hyphenate_caps: true,
+        hyphenation_zone: Some(425),
+        consecutive_hyphen_limit: Some(3),
+        do_not_expand_shift_return: true,
+        no_html_auto_spacing: true,
+        compatibility_mode: Some(11),
+        ..settings(false, true, true)
+    };
+    let footnotes = NoteProps {
+        position: Some(NotePosition::BeneathText),
+        num_start: Some(4),
+        ..NoteProps::default()
+    };
+    let endnotes = NoteProps {
+        num_format: Some(PageNumFormat::LowerRoman),
+        num_restart: Some(NoteNumRestart::EachSect),
+        ..NoteProps::default()
+    };
+    let xml = super::build_settings_xml(&s, [&footnotes, &endnotes]).expect("minted");
+    let children = xml.split_once("main\">").expect("root").1;
+    assert_eq!(
+        children,
+        "<w:mirrorMargins/><w:gutterAtTop/><w:autoHyphenation/>\
+         <w:consecutiveHyphenLimit w:val=\"3\"/><w:hyphenationZone w:val=\"425\"/>\
+         <w:doNotHyphenateCaps/><w:evenAndOddHeaders/>\
+         <w:footnotePr><w:pos w:val=\"beneathText\"/><w:numStart w:val=\"4\"/></w:footnotePr>\
+         <w:endnotePr><w:numFmt w:val=\"lowerRoman\"/><w:numRestart w:val=\"eachSect\"/>\
+         </w:endnotePr><w:compat><w:doNotExpandShiftReturn/>\
+         <w:doNotUseHTMLParagraphAutoSpacing/><w:compatSetting w:name=\"compatibilityMode\" \
+         w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"11\"/></w:compat>\
+         </w:settings>"
+    );
+    let back = parse_settings_xml(xml.as_bytes()).unwrap();
+    assert!(back.gutter_at_top && back.mirror_margins && back.even_and_odd_headers);
+    assert!(back.auto_hyphenation && back.do_not_hyphenate_caps);
+    assert_eq!(back.hyphenation_zone, Some(425));
+    assert_eq!(back.consecutive_hyphen_limit, Some(3));
+    assert!(back.do_not_expand_shift_return && back.no_html_auto_spacing);
+    assert_eq!(back.compatibility_mode, Some(11));
+    assert_eq!(back.footnote_props, footnotes);
+    assert_eq!(back.endnote_props, endnotes);
 }
