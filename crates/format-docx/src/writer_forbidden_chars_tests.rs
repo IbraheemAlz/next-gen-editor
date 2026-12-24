@@ -113,5 +113,6 @@ fn comment_text_and_author_are_repaired() {
     assert!(comments.contains("note\u{FFFD}!"), "{comments}");
     assert!(comments.contains("w:author=\"Ann\u{FFFD}\""), "{comments}");
     assert!(!has_raw_forbidden(&comments));
-    assert_eq!(forbidden_count(&notes), 2, "{notes:?}");
+    /* The author stands in `people.xml` too. */
+    assert_eq!(forbidden_count(&notes), 3, "{notes:?}");
 }

@@ -1069,13 +1069,13 @@ pub fn hostile_offsets_document() -> engine::DocumentTree {
     });
     let table = Table {
         grid: vec![1_000_000_000],
-        rows: vec![TableRow {
+        rows: engine::Vector::from(vec![TableRow {
             cells: vec![TableCell {
                 blocks: vec![Block::Paragraph(host)],
                 ..Default::default()
             }],
             ..Default::default()
-        }],
+        }]),
         ..Default::default()
     };
     let plain = |t: &str| {

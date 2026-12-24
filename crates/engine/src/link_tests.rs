@@ -1019,7 +1019,7 @@ fn the_mark_of_a_paragraph_is_never_dressed_as_a_link() {
         ..Default::default()
     }]);
     let (out, _) = set(&doc, &caret(&doc, 0), address(A));
-    let out = out.mark_follows_text(&BlockPath::top(0));
+    let out = out.mark_follows_text(&BlockPath::top(0), None);
     assert_eq!(show(first(&out)), format!("[{A}|b L {A}]"));
     assert_eq!(first(&out).mark_style.as_deref(), Some(&bold()));
 }

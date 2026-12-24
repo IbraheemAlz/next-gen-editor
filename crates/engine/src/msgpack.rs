@@ -542,7 +542,22 @@ impl<'de> de::VariantAccess<'de> for Variant<'_, 'de> {
 
 /// Appends `value` to `out`, a struct as a map of its named fields.
 pub fn encode_named<T: Serialize + ?Sized>(value: &T, out: &mut Vec<u8>) -> Result<(), Error> {
-    value.serialize(&mut Encoder { out, named: true })
+    value.serialize(&mut Encoder {
+        out,
+        named: true,
+        counted: None,
+    })
+}
+
+/// How many bytes [`encode_named`] appends for `value`.
+pub fn encoded_len<T: Serialize + ?Sized>(value: &T) -> Result<usize, Error> {
+    let mut count = Encoder {
+        out: &mut Vec::new(),
+        named: true,
+        counted: Some(0),
+    };
+    value.serialize(&mut count)?;
+    Ok(count.counted.unwrap_or_default())
 }
 
 /// `value` with every struct as the array of its fields: shorter, and only
@@ -552,15 +567,18 @@ pub fn positional<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, Error> {
     value.serialize(&mut Encoder {
         out: &mut out,
         named: false,
+        counted: None,
     })?;
     Ok(out)
 }
 
 /// Writes one value. The two spellings of a struct are a flag, not a type: a
-/// type would compile every `Serialize` of the model twice.
+/// type would compile every `Serialize` of the model twice. So is counting.
 struct Encoder<'o> {
     out: &'o mut Vec<u8>,
     named: bool,
+    /// The bytes counted so far, where nothing is written: `out` stays empty.
+    counted: Option<usize>,
 }
 
 /// The markers a length is written with: the short form, which holds it
@@ -574,11 +592,23 @@ enum Header {
 }
 
 impl Encoder<'_> {
+    #[inline(never)]
+    fn bytes(&mut self, bytes: &[u8]) {
+        match &mut self.counted {
+            Some(counted) => *counted += bytes.len(),
+            None => self.out.extend_from_slice(bytes),
+        }
+    }
+
+    fn byte(&mut self, byte: u8) {
+        self.bytes(&[byte]);
+    }
+
     /// `marker` and the last `n` bytes of `value`.
     #[inline(never)]
     fn put(&mut self, marker: u8, value: u64, n: usize) {
-        self.out.push(marker);
-        self.out.extend_from_slice(&value.to_be_bytes()[8 - n..]);
+        self.byte(marker);
+        self.bytes(&value.to_be_bytes()[8 - n..]);
     }
 
     #[inline(never)]
@@ -593,7 +623,7 @@ impl Encoder<'_> {
         };
         let value = len as u64;
         match wide8 {
-            _ if len < bound => self.out.push(short | len as u8),
+            _ if len < bound => self.byte(short | len as u8),
             Some(marker) if len < 0x100 => self.put(marker, value, 1),
             _ if len < 0x1_0000 => self.put(wide16, value, 2),
             _ => self.put(wide16 + 1, value, 4),
@@ -603,7 +633,7 @@ impl Encoder<'_> {
     #[inline(never)]
     fn unsigned(&mut self, n: u64) {
         match n {
-            0..=0x7f => self.out.push(n as u8),
+            0..=0x7f => self.byte(n as u8),
             0x80..=0xff => self.put(0xcc, n, 1),
             0x100..=0xffff => self.put(0xcd, n, 2),
             0x1_0000..=0xffff_ffff => self.put(0xce, n, 4),
@@ -615,7 +645,7 @@ impl Encoder<'_> {
     fn signed(&mut self, n: i64) {
         match n {
             0.. => self.unsigned(n as u64),
-            -0x20..=-1 => self.out.push(n as u8),
+            -0x20..=-1 => self.byte(n as u8),
             -0x80..=-0x21 => self.put(0xd0, n as u64, 1),
             -0x8000..=-0x81 => self.put(0xd1, n as u64, 2),
             -0x8000_0000..=-0x8001 => self.put(0xd2, n as u64, 4),
@@ -626,13 +656,13 @@ impl Encoder<'_> {
     #[inline(never)]
     fn str(&mut self, s: &str) {
         self.header(Header::Str, s.len());
-        self.out.extend_from_slice(s.as_bytes());
+        self.bytes(s.as_bytes());
     }
 
     /// The header of a variant that holds something: a map of one entry.
     #[inline(never)]
     fn variant(&mut self, name: &str) {
-        self.out.push(0x81);
+        self.byte(0x81);
         self.str(name);
     }
 
@@ -690,7 +720,7 @@ impl<'a, 'o> Open<'a, 'o> {
         if let Some(from) = self.counted_from {
             let entries = self.se.out.split_off(from);
             self.se.header(header, len);
-            self.se.out.extend_from_slice(&entries);
+            self.se.bytes(&entries);
         }
     }
 }
@@ -815,7 +845,7 @@ impl<'a, 'o> ser::Serializer for &'a mut Encoder<'o> {
     );
 
     fn serialize_bool(self, v: bool) -> Result<(), Error> {
-        self.out.push(0xc2 | u8::from(v));
+        self.byte(0xc2 | u8::from(v));
         Ok(())
     }
 
@@ -841,7 +871,7 @@ impl<'a, 'o> ser::Serializer for &'a mut Encoder<'o> {
 
     fn serialize_bytes(self, v: &[u8]) -> Result<(), Error> {
         self.header(Header::Bytes, v.len());
-        self.out.extend_from_slice(v);
+        self.bytes(v);
         Ok(())
     }
 
@@ -854,7 +884,7 @@ impl<'a, 'o> ser::Serializer for &'a mut Encoder<'o> {
     }
 
     fn serialize_unit(self) -> Result<(), Error> {
-        self.out.push(0xc0);
+        self.byte(0xc0);
         Ok(())
     }
 

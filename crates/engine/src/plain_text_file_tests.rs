@@ -196,7 +196,7 @@ fn the_notes_of_a_table_stand_among_the_others() {
     };
     let mut d = doc(vec![refers("before\u{fffc}", 1)]);
     d.blocks.push_back(Block::Table(Table {
-        rows: vec![row],
+        rows: vec![row].into(),
         ..Table::default()
     }));
     d.blocks

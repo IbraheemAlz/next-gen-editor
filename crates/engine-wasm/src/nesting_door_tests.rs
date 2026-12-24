@@ -55,7 +55,8 @@ fn wrap(blocks: Vec<engine::Block>) -> engine::Block {
                 ..Default::default()
             }],
             ..Default::default()
-        }],
+        }]
+        .into(),
         dirty: true,
         ..Default::default()
     })

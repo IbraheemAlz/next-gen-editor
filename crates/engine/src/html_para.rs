@@ -200,7 +200,7 @@ fn declared_alignment(body: &str, css: &str) -> Option<CssAlign> {
 /// "Save as Web Page" HTML: `mso-list: l<list> level<level> lfo<lfo>`.
 /// Word writes no `<ul>` / `<ol>`: every item is a `<p class=MsoListParagraph…>`,
 /// its kind is declared per level in the `<style>` sheet (`@list l0:level1
-/// { mso-level-number-format: bullet; … }`, [`crate::html::mso_list_kinds`])
+/// { mso-level-number-format: bullet; … }`, [`crate::html_list_level`])
 /// and `lfo` names the list instance (a restarted list is another `lfo`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MsoList {

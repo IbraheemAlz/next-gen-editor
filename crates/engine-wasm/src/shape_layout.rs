@@ -7,6 +7,7 @@
 //! paragraph cache; the paragraph's key hashes the drawing
 //! (`paragraph_cache_key::hash_inline_object`) and what its text depends on.
 
+use crate::field_layout::LiveStory;
 use crate::{
     FontStack, LayoutCache, RenderConfig, StyleContext, layout_story_blocks_cut, stamp_block_texts,
     walk_block_texts,
@@ -16,6 +17,7 @@ use layout::shape::{ShapePaint, TextPlace, fitted, paint_shape};
 use layout::{DrawingBox, DrawingItem, DrawingText, Size};
 use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 /// What a drawing is laid out with.
 pub(crate) struct ShapeContext<'a> {
@@ -23,6 +25,9 @@ pub(crate) struct ShapeContext<'a> {
     pub cfg: &'a RenderConfig,
     pub scale: f32,
     pub sctx: StyleContext<'a>,
+    /// Issue #1006 — what the fields in its texts say on a page; `None`
+    /// shows the stored results.
+    pub fields: Option<&'a engine::FieldEnv>,
 }
 
 impl ShapeContext<'_> {
@@ -40,10 +45,14 @@ impl ShapeContext<'_> {
         };
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (drawing, width_emu, height_emu, self.scale.to_bits()).hash(&mut h);
+        if let Some(fields) = self.fields {
+            format!("{fields:?}").hash(&mut h);
+        }
         let mut out = DrawingBox {
             size: size(width_emu, height_emu),
             items: Vec::new(),
             key: 0,
+            live: None,
         };
         if let Some(what) = drawing.unsupported {
             let labels = [drawing.label().unwrap_or_default(), what.label().into()];
@@ -83,8 +92,9 @@ impl ShapeContext<'_> {
             run_defaults: defaults.as_ref().unwrap_or(self.sctx.run_defaults),
             ..self.sctx.on(shape.ground())
         };
+        let live = LiveStory::of(&story.body, sctx, self.fields);
         let mut blocks = layout_story_blocks_cut(
-            &story.body,
+            live.blocks(),
             width.max(1.0),
             self.fonts,
             self.cfg,
@@ -94,6 +104,7 @@ impl ShapeContext<'_> {
             None,
             &layout::WrapPlan::new(),
         );
+        live.address_stored(&mut blocks, &mut []);
         let used = blocks
             .iter()
             .map(|b| b.origin().y + b.size().height)
@@ -188,6 +199,65 @@ fn placeholder_text(label: &str) -> ShapeText {
         },
         ..Default::default()
     }
+}
+
+/// What `drawing` is laid out from, where a text in it has fields.
+pub(crate) fn live(
+    drawing: &Arc<Drawing>,
+    width_emu: i64,
+    height_emu: i64,
+) -> Option<layout::LiveDrawing> {
+    let mut fields = false;
+    for story in drawing.stories() {
+        engine::for_each_paragraph_nested(&story.body, &mut |_, p| fields |= !p.fields.is_empty());
+    }
+    fields.then(|| layout::LiveDrawing {
+        drawing: Arc::clone(drawing),
+        width_emu,
+        height_emu,
+    })
+}
+
+/// Issue #1006 — let the drawings of `page` say the values `shapes` knows of
+/// it: in the text and beside it, in the bands and in text boxes.
+pub(crate) fn show_values(page: &mut layout::PageBox, shapes: &ShapeContext<'_>) {
+    fn again(drawing: &mut Arc<DrawingBox>, shapes: &ShapeContext<'_>) {
+        if let Some(live) = drawing.live.clone() {
+            let (width, height) = (live.width_emu, live.height_emu);
+            let mut drawn = shapes.drawing(&live.drawing, width, height);
+            drawn.live = Some(live);
+            *drawing = Arc::new(drawn);
+        }
+    }
+    fn in_text(p: &mut layout::ParagraphBox, shapes: &ShapeContext<'_>) {
+        let runs = p.lines.iter_mut().flat_map(|line| &mut line.runs);
+        for glyph in runs.flat_map(|run| &mut run.glyphs) {
+            if let Some(layout::InlinePicture::Drawing(drawing)) = &mut glyph.inline_picture {
+                again(drawing, shapes);
+            }
+        }
+    }
+    fn beside(floats: &mut [layout::FloatBox], shapes: &ShapeContext<'_>) {
+        for float in floats {
+            if let Some(drawing) = &mut float.drawing {
+                again(drawing, shapes);
+            }
+            if let Some(frame) = float.text_box.as_deref_mut() {
+                let mut text = |p: &mut layout::ParagraphBox| in_text(p, shapes);
+                layout::boxes::for_each_paragraph_in_blocks_mut(&mut frame.blocks, &mut text);
+                beside(&mut frame.floats, shapes);
+            }
+        }
+    }
+    let mut text = |p: &mut layout::ParagraphBox| in_text(p, shapes);
+    layout::boxes::for_each_paragraph_in_blocks_mut(&mut page.blocks, &mut text);
+    for band in [&mut page.header, &mut page.footer].into_iter().flatten() {
+        band.for_each_paragraph_mut(&mut text);
+    }
+    for notes in [&mut page.footnotes, &mut page.endnotes] {
+        notes.for_each_paragraph_mut(&mut text);
+    }
+    beside(&mut page.floats, shapes);
 }
 
 /// The drawing of an object as it is shown. The story of a text box is laid
