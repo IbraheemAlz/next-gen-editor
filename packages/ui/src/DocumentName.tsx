@@ -48,13 +48,15 @@ export const DocumentName: Component = () => {
     const shown = createMemo(() => {
         measured();
         const text = name();
-        const width = room();
+        const width = room() - SPACE;
         const rest = word();
+        /* Hardly any room, or none measured yet: then there is no sample either. */
+        if (width < LEAST) return undefined;
         const widthOf = (of: string): number => {
             sample.textContent = of;
             return sample.getBoundingClientRect().width;
         };
-        const left = width - SPACE - (rest === undefined ? 0 : widthOf(rest));
+        const left = width - (rest === undefined ? 0 : widthOf(rest));
         const cut = left < LEAST ? undefined : middleCut(text, (part) => widthOf(part) <= left);
         sample.textContent = '';
         return cut;
