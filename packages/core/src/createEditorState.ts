@@ -587,6 +587,8 @@ interface ViewState {
     documentRevision: Accessor<number>;
     tableProperties: Accessor<TablePropertiesReport | undefined>;
     tableStyleGallery: Accessor<TableStyleGallery | undefined>;
+    /** The newest `SELECTION_CHANGED` (not a signal). */
+    lastSelectionChanged: () => Event | undefined;
 }
 
 const viewStates = new WeakMap<EngineHandle, ViewState>();
@@ -734,8 +736,10 @@ function viewStateFor(engine: EngineHandle): ViewState {
         const [tableStyleGallery, setTableStyleGallery] = createSignal<
             TableStyleGallery | undefined
         >(undefined);
+        let lastSelectionChanged: Event | undefined;
         engine.subscribe((evt: Event) => {
             if (evt.type === 'SELECTION_CHANGED') {
+                lastSelectionChanged = evt;
                 if (evt.document_revision !== engineRevision) setDocumentRevision((n) => n + 1);
                 engineRevision = evt.document_revision;
             } else if (
@@ -894,6 +898,7 @@ function viewStateFor(engine: EngineHandle): ViewState {
             documentRevision,
             tableProperties,
             tableStyleGallery,
+            lastSelectionChanged: () => lastSelectionChanged,
         };
     });
     viewStates.set(engine, state);
@@ -957,7 +962,7 @@ export function createEditorState(): EditorState {
 
     /** Issue #557 — the caret the previous `SELECTION_CHANGED` left. */
     let lastPlacement: CaretPlacement | undefined;
-    const unsubscribe = engine.subscribe((evt: Event) => {
+    const follow = (evt: Event): void => {
         switch (evt.type) {
             case 'SELECTION_CHANGED': {
                 setSelection(evt.range);
@@ -1045,9 +1050,14 @@ export function createEditorState(): EditorState {
             default:
                 break;
         }
-    });
-
-    onCleanup(unsubscribe);
+    };
+    /* A control that appears later (a menu, the bar of a selected picture)
+       starts from what the engine said last: a protected document locks it at
+       once, not from the next keystroke on. No caret moved, nothing to
+       reveal. */
+    const known = view.lastSelectionChanged();
+    if (known?.type === 'SELECTION_CHANGED') follow({ ...known, reveal_caret: false });
+    onCleanup(engine.subscribe(follow));
 
     return {
         selection,

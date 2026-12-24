@@ -323,4 +323,28 @@ describe('createEditorState().protectionRefusal (#449)', () => {
         });
         dispose();
     });
+
+    it('is known at once to a control that appears after the last SELECTION_CHANGED', async () => {
+        const { createEditorState } = await import('./createEditorState');
+        emit(
+            selectionChanged({
+                protection: 'readOnly',
+                reveal_caret: true,
+                caret: { x: 40, y: 80, w: 1, h: 10 },
+            }),
+        );
+        const dispose = createRoot((d) => {
+            const late = createEditorState();
+            expect(late.protection()).toBe('readOnly');
+            expect(late.protectionRefusal('toggleFormatting')?.kind).toBe('mode');
+            expect(late.caret()?.y).toBe(80);
+            /* It appeared; the caret did not move. */
+            expect(late.caretRevealSeq()).toBe(0);
+
+            emit(selectionChanged({ protection: undefined }));
+            expect(late.protectionRefusal('toggleFormatting')).toBeUndefined();
+            return d;
+        });
+        dispose();
+    });
 });
