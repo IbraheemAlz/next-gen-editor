@@ -170,11 +170,15 @@ fn moved_story(story: &StoryTarget, part: StoryRef, block: impl Fn(u32) -> u32) 
             at,
             section_block,
             inner,
+            band,
             ..
         } => {
             let mut hops = part.boxes.into_iter();
             if let Some(outer) = hops.next() {
-                *section_block = lazy_nav::top_block_of(&outer.0).unwrap_or(0);
+                *section_block = match band {
+                    Some(_) => block(*section_block),
+                    None => lazy_nav::top_block_of(&outer.0).unwrap_or(0),
+                };
                 (*host, *at) = outer;
             }
             *inner = hops.next();
@@ -900,19 +904,20 @@ impl Engine {
         let found = {
             let snap = self.layout_snapshot.borrow();
             let Some(snap) = snap.as_ref() else { return };
+            let band = self.active_story.band();
             let shows = |n: &usize| {
                 let (page, paths) = (&snap.pages[*n], &snap.page_paths[*n]);
-                let band = |b: &Option<layout::HeaderFooterBox>, rid: &str| {
-                    b.as_ref().and_then(|b| b.source_rid.as_deref()) == Some(rid)
-                };
                 let note = |b: &layout::NoteBand, of: engine::NoteKind, no: i32| {
                     let mut entries = b.entries.iter();
                     entries.any(|e| e.kind == of && i32::try_from(e.id) == Ok(no))
                 };
+                if let Some(band) = &band {
+                    return band.part.is_on(page);
+                }
                 match &self.active_story {
-                    StoryTarget::Body => true,
-                    StoryTarget::Header { rid, .. } => band(&page.header, rid),
-                    StoryTarget::Footer { rid, .. } => band(&page.footer, rid),
+                    StoryTarget::Body | StoryTarget::Header { .. } | StoryTarget::Footer { .. } => {
+                        true
+                    }
                     StoryTarget::Note { kind, id, .. } => {
                         note(&page.footnotes, *kind, *id) || note(&page.endnotes, *kind, *id)
                     }

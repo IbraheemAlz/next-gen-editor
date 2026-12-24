@@ -85,8 +85,15 @@ Nothing here is measured in Word for the web; it is Word's documented behaviour.
   cache keys ask that module, only a save and a copied piece write it down (`with_fitted_boxes`). So it is no undo step
   and no matter of the journal. The hand sets the width alone. None for text that runs up or down or stands in one of
   several shapes.
-- Specs list boxes with `textBoxes(page)`; `images(page)` are the pictures and shapes. e2e: `text-box-{object,fit}.spec.ts`;
-  native: `text_box_{object,fit}_tests.rs`.
+- **A box of a header or footer belongs to it (#162, `engine-wasm/src/band_boxes.rs`).** It is listed, hit and entered only
+  while that part is edited, on the page it is edited on; a press beside it and the second Escape lead back into the part.
+  `StoryTarget::TextBox::band` says where the box stands: whoever asks "which header?" (its tools, link to previous, page
+  numbers, history) asks `StoryTarget::band()`, never the variant. For the shell `BridgeStoryRef.band` and `ImageRect.band`:
+  ask `bandOf` (`@nge/core`), never compare an area; `headerFooterZoneAt` gives a box to the part it is anchored in,
+  however far it reaches. A box is put into the text and into a cell of a table on the page, nowhere else; the text of one
+  in a note (#1252), or in a table inside a table (#1100), cannot be entered (`find_replace::can_enter`).
+- Specs list boxes with `textBoxes(page)`; `images(page)` are the pictures and shapes. e2e:
+  `text-box-{object,fit,places}.spec.ts`; native: `text_box_{object,fit,places}_tests.rs`, `band_boxes_tests.rs`.
 
 ## Rules that stood in CLAUDE.md until 2026-12-24
 

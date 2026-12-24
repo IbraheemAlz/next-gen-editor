@@ -8,8 +8,8 @@
 
 use crate::{
     BridgeBlockPath, BridgePathStep, Engine, EngineBlockPath, LayoutBlock, MAX_TABLE_LAYOUT_DEPTH,
-    StoryTarget, TableBox, collect_paragraph_image_rects, collect_text_box_image_rects,
-    engine_to_bridge_path, float_image_rect,
+    TableBox, collect_paragraph_image_rects, collect_text_box_image_rects, engine_to_bridge_path,
+    float_image_rect,
 };
 use layout::FloatBox;
 
@@ -20,12 +20,12 @@ impl Engine {
     /// picture of its document is listed while its header is open.
     pub(crate) fn picture_count(&self) -> u32 {
         let body = self.shown_image_count();
-        match &self.active_story {
-            StoryTarget::Body | StoryTarget::TextBox { .. } => body,
-            StoryTarget::Header { .. } | StoryTarget::Footer { .. } | StoryTarget::Note { .. } => {
-                body.saturating_add(self.with_selection_doc(|d| d.count_framed_objects()))
-            }
+        let part = engine::StoryRef::of(self.picture_root());
+        if part.is_body() {
+            return body;
         }
+        let tree = self.undo.current().story_tree(&part);
+        body.saturating_add(tree.map_or(0, |tree| tree.count_framed_objects()))
     }
 }
 
@@ -38,14 +38,20 @@ pub(crate) fn from_below(floats: &[FloatBox]) -> Vec<&FloatBox> {
     out
 }
 
-/// The text box seen at `(x, y)`, in the space the floats stand in.
-pub(crate) fn text_box_under(floats: &[FloatBox], (x, y): (f32, f32)) -> Option<&FloatBox> {
+/// Of the text boxes `of_story` the one seen at `(x, y)`, in the space the
+/// floats stand in.
+pub(crate) fn text_box_under(
+    floats: &[FloatBox],
+    (x, y): (f32, f32),
+    of_story: impl Fn(&FloatBox) -> bool,
+) -> Option<&FloatBox> {
     let within = |at: f32, from: f32, size: f32| at >= from && at <= from + size;
     from_below(floats).into_iter().rev().find(|f| {
         f.text_box.is_some()
             && !f.hidden
             && within(x, f.origin.x, f.size.width)
             && within(y, f.origin.y, f.size.height)
+            && of_story(f)
     })
 }
 

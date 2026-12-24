@@ -25,6 +25,7 @@ import type {
     TextAttrs,
 } from '../engine/types';
 import { topPos } from '../engine/types';
+import { bandOf, type Band } from '@nge/core';
 import { isShownByItsControl } from '@nge/ui/error-owners';
 import { framingOf, type Framing } from '@nge/ui/picture-model';
 import {
@@ -192,15 +193,30 @@ export function fieldCodeViewForKeys(): boolean {
 }
 
 /**
- * Which margin band a PAGE-LOCAL device-px Y lands in on page `idx`,
+ * Which margin band a PAGE-LOCAL device-px point is in on page `idx`,
  * or `null` for the content area / before the first paginated paint
  * (no gate — pre-paint clicks keep the legacy caret behaviour, the
  * same fallback-then-exact duality the selection overlays use).
+ * Issue #162 — a text box is where it is anchored, however far it reaches: a
+ * point in one of the edited header is the header's, below its band too, and
+ * one in a box of the text is the text's, also in the margin.
  */
 export function headerFooterZoneAt(
     pageIdx: number,
-    localDeviceY: number,
-): 'Header' | 'Footer' | null {
+    { x, y: localDeviceY }: { x: number; y: number },
+): Band | null {
+    const pageTop = latestPageTops?.[pageIdx];
+    if (pageTop !== undefined) {
+        const dpr = deviceRatio();
+        const active = activeStoryForKeys();
+        const inBox = imageRectsSig().some(
+            (im) =>
+                im.textBox &&
+                pictureHittable(im, active) &&
+                boxPart(im.rect, x / dpr, (pageTop + localDeviceY) / dpr) !== undefined,
+        );
+        if (inBox) return bandOf(active) ?? null;
+    }
     /* Issue #71 — prefer the effective content extents (band-intrusion
      * aware); fall back to raw margins for pre-extents paints. */
     const top =
@@ -293,6 +309,9 @@ export interface ImageRectCss {
      *  or endnote being edited (issue #853), `'TextBox'` for a text-box
      *  picture, `undefined` for a body picture. */
     storyArea: HeaderFooterArea | undefined;
+    /** Issue #162 — `ImageRect.band`: the header or footer it stands in, itself
+     *  or in a text box there. */
+    band: HeaderFooterArea | undefined;
     /** Issue #554 — the picture's paragraph runs right-to-left, so its
      *  visual left edge is the byte offset AFTER the sentinel. */
     rtl: boolean;
@@ -437,7 +456,7 @@ function imageAddr(object: SelectedObject, listed: boolean): ImageAddr | null {
  *  `KeyedImage`). */
 export type SelectedImageForKeys = Pick<
     ImageRectCss,
-    'path' | 'at' | 'story' | 'storyRid' | 'storyArea' | 'rtl' | 'floating'
+    'path' | 'at' | 'story' | 'storyRid' | 'storyArea' | 'band' | 'rtl' | 'floating'
 >;
 
 /** Issue #863 — the selected picture or shape as the page shows it, for the
@@ -463,6 +482,7 @@ export function selectedImageForKeys(): SelectedImageForKeys | undefined {
             story: sel.story,
             storyRid: sel.storyRid ?? '',
             storyArea: sel.storyArea,
+            band: undefined,
             rtl: sel.unlisted.rtl,
             floating: false,
         };
@@ -502,7 +522,7 @@ export function noteStoryEntry(target: ActiveStory | undefined, settled: Promise
 /** The last broadcast editing story as `ActiveStory`. */
 function editingStoryForKeys(): ActiveStory | undefined {
     const s = editingStorySig();
-    return s && { area: s.area, rid: s.rid };
+    return s && { area: s.area, rid: s.rid, band: s.band };
 }
 
 /** Issue #506 — the story the engine's caret is in for the next command
@@ -688,6 +708,7 @@ export function createEngineStore(client: EngineClient) {
                 story: im.story ?? [],
                 storyRid: im.story_rid ?? '',
                 storyArea: im.story_area,
+                band: im.band,
                 rtl: im.rtl ?? false,
                 line: im.line ?? false,
                 textBox: im.text_box ?? false,

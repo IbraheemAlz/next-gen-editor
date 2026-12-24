@@ -374,7 +374,7 @@ A line break inside a paragraph equals a space. A picture, a page break and a li
 6. Arabic text that is all a paragraph holds after the replacement makes it right-to-left, as when it is typed there.
 7. Hidden text is never replaced. Hidden words inside a match stay in the document, behind the new text.
 
-A match in a text box inside a header, a footer, a note or a nested table is listed, highlighted and replaced by Replace All, but cannot be gone to: its row is off and says so, and next / previous pass over it. `[TODO]` #162.
+A match in a text box inside a note or a table in a table is listed, highlighted and replaced by Replace All, but cannot be gone to: its row is off and says so, and next / previous pass over it. `[TODO]` #1252, #1100.
 
 ### VI.4 — Headings
 

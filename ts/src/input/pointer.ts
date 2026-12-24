@@ -9,7 +9,7 @@
  * hit-test and move the selection inside ONE serialized dispatch; the engine
  * answers with SELECTION_CHANGED, which engine-store fans out to the
  * overlays. */
-import { formatPainterFor } from '@nge/core';
+import { bandOf, formatPainterFor } from '@nge/core';
 import type { EngineClient } from '../engine/engine-client';
 import type { Event as EngineEvent, Point, SelectionUnit } from '../engine/types';
 import {
@@ -33,14 +33,6 @@ import { attachLinkFollow } from './link-follow';
 /** Pointer travel (CSS px) past which a press and its release are a drag, not
  *  a click. */
 const CLICK_SLOP_PX = 4;
-
-/** Issue #80 — footnote / endnote stories ride the header/footer story
- *  protocol (`editing_story`) but live in the body's page flow. Issue
- *  #83 — text-box stories too: the engine routes every press itself
- *  (inside a box → that box, elsewhere → back to the body). */
-function isNoteArea(area: string): boolean {
-    return area === 'Footnote' || area === 'Endnote' || area === 'TextBox';
-}
 
 /**
  * Wire pointer listeners on `canvas` for one page in the multi-canvas DOM
@@ -284,10 +276,7 @@ export function attachPointer(
            Only the active part's pictures are candidates (`imageAtPoint`
            filters by the active story); a press that misses them goes on
            to the gate below. */
-        {
-            const story = editingStoryForPointer();
-            if (story && !isNoteArea(story.area) && pressPicture(e)) return;
-        }
+        if (bandOf(editingStoryForPointer()) && pressPicture(e)) return;
         /* Phase 3 (#39) — header/footer zone gate, BEFORE any caret
            placement (mirrors the image-hit early-return below). Rules:
            - body mode + press in a band → an ordinary body press
@@ -299,7 +288,9 @@ export function attachPointer(
              press without any visible effect;
            - story mode + press in the ACTIVE story's own band on its
              anchor page → fall through (caret placement inside the
-             band; the engine clamps to the story);
+             band; the engine clamps to the story; issue #162 — in a text
+             box of the band the engine goes into its text, beside it back
+             into the band);
            - story mode + press in ANY OTHER band → RE-ANCHOR there
              (issue #70 / design review M6: linked parts span many
              pages; the anchor-page-only identity test silently ate
@@ -308,24 +299,23 @@ export function attachPointer(
              pressed page/area instead);
            - story mode + press on the dimmed body → swallow (dblclick
              exits — Word semantics);
-           - issue #80 NOTE story mode (footnote / endnote) → a press in
-             a margin band is swallowed (dblclick enters the band); any
-             other press falls through to
-             PLACE_CARET_AT_POINT, which the engine routes itself
-             (inside a note band → that note, elsewhere → back to the
-             body at the point). */
+           - issue #80 a story in the page's own flow (a footnote, an
+             endnote, a text box of the body) → a press in a margin band is
+             swallowed (dblclick enters the band); any other press falls
+             through to PLACE_CARET_AT_POINT, which the engine routes itself
+             (inside a note band → that note, inside a box → that box,
+             elsewhere → back to the body at the point). */
         {
-            const local = toLocal(e);
-            const zone = headerFooterZoneAt(pageIdx, local.y);
+            const zone = headerFooterZoneAt(pageIdx, toLocal(e));
             const story = editingStoryForPointer();
-            if (story && isNoteArea(story.area)) {
+            const band = bandOf(story);
+            if (story && !band) {
                 if (zone !== null) {
                     gesture += 1;
                     return;
                 }
             } else if (story) {
-                const inOwnBand =
-                    zone === story.area && pageIdx === story.page;
+                const inOwnBand = zone === band && pageIdx === story.page;
                 if (!inOwnBand) {
                     gesture += 1;
                     if (zone !== null) {
@@ -344,7 +334,7 @@ export function attachPointer(
         dragging = true;
         entersBand =
             editingStoryForPointer() === undefined &&
-            headerFooterZoneAt(pageIdx, toLocal(e).y) !== null;
+            headerFooterZoneAt(pageIdx, toLocal(e)) !== null;
         gesture += 1;
         /* Shift+Click extends the existing selection (anchor stays
            put, caret jumps to the hit position) instead of resetting
@@ -389,12 +379,12 @@ export function attachPointer(
         | { kind: 'exit-story' }
         | { kind: 'word' };
     const doubleClickRoute = (e: MouseEvent): DoubleClickRoute => {
-        const zone = headerFooterZoneAt(pageIdx, toLocal(e).y);
+        const zone = headerFooterZoneAt(pageIdx, toLocal(e));
         const story = editingStoryForPointer();
-        const inOwnBand =
-            story !== undefined && zone === story.area && pageIdx === story.page;
+        const band = bandOf(story);
+        const inOwnBand = band !== undefined && zone === band && pageIdx === story?.page;
         if (zone !== null && !inOwnBand) return { kind: 'enter-band', zone };
-        if (story && zone === null && !isNoteArea(story.area)) return { kind: 'exit-story' };
+        if (band && zone === null) return { kind: 'exit-story' };
         return { kind: 'word' };
     };
 

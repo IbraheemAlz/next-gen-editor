@@ -264,11 +264,6 @@ fn it_grows_wherever_it_stands() {
         let im = go(&mut e, place);
         let one = im.height_emu;
         assert!(one < 914_400, "{place}: as high as one line, {one}");
-        if place == "header" {
-            /* Its text cannot be entered yet (#162). */
-            reopens_the_same(&mut e, place);
-            continue;
-        }
         ok(&mut e, select(&im));
         ok(&mut e, Command::StepIn);
         type_in(&mut e, "\u{2028}\u{2028}");

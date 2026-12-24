@@ -299,7 +299,12 @@ impl Engine {
         without a layout. */
         let header = matches!(self.active_story, StoryTarget::Header { .. });
         let before = header.then(|| self.story_doc()).flatten();
+        let boxed = self.band_box_history();
         self.push_edit(doc);
+        if boxed.is_some() {
+            self.settle_band_box(boxed.as_ref());
+            return self.page_marks_changed();
+        }
         if let (Some(before), Some(after)) = (before, self.story_doc())
             && let Some(sel) = self.selection.as_mut()
         {

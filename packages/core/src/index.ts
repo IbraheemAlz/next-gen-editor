@@ -96,6 +96,10 @@ export type { TypedLinkAddress } from './linkAddress';
 export { shortcutChord, shortcutCode, typesAltGrCharacter } from './keyChord';
 export type { ChordKeyEvent, ShortcutChord } from './keyChord';
 
+/* Issue #162 - the header or footer a story is in, also from its text boxes. */
+export { bandOf } from './storyBand';
+export type { Band, StoryPlace } from './storyBand';
+
 /* Issue #850 - the pages the document has (`pageCount()`), and which page a
  * point is on. */
 export { pageIndexAt } from './pageStack';

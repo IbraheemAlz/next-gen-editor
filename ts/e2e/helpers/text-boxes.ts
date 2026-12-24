@@ -64,9 +64,13 @@ export const STAYS = { x: 0, y: 0, w: 0, h: 0 };
 const words = (xml: string): string =>
     [...xml.matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map((m) => m[1]).join('');
 
-/** What the document says around its boxes, and in each of them. */
-export async function saved(page: Page): Promise<{ body: string; boxes: string[]; xml: string }> {
-    const xml = readZipEntry(await saveFile(page), 'word/document.xml');
+/** What the document (or its `part`) says around its boxes, and in each of
+ *  them. */
+export async function saved(
+    page: Page,
+    part = 'word/document.xml',
+): Promise<{ body: string; boxes: string[]; xml: string }> {
+    const xml = readZipEntry(await saveFile(page), part);
     /* Each box is there twice, the second time for a reader of VML. */
     const once = xml.replace(/<mc:Fallback>.*?<\/mc:Fallback>/gs, '');
     const inside = /<w:txbxContent>(.*?)<\/w:txbxContent>/gs;

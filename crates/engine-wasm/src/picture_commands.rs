@@ -50,6 +50,17 @@ pub(crate) fn aligned_axes(a: &FloatAnchor) -> (bool, bool) {
     (aligned(&a.position_h.offset), aligned(&a.position_v.offset))
 }
 
+/// Whether `im` is listed for the part `root`, the one being edited: a place
+/// in it may be a place of the body too.
+fn stands_in(im: &bridge::ImageRect, root: &StoryRoot) -> bool {
+    use bridge::HeaderFooterArea as A;
+    match root {
+        StoryRoot::Body => true,
+        StoryRoot::Header(_) | StoryRoot::Footer(_) => im.band.is_some(),
+        StoryRoot::Note(..) => matches!(im.story_area, Some(A::Footnote | A::Endnote)),
+    }
+}
+
 fn no_picture(command: &str, why: &str) -> Event {
     Event::error_kind(bridge::ErrorKind::NoSuchTarget, format!("{command}: {why}"))
 }
@@ -228,8 +239,9 @@ impl Engine {
         y: f32,
     ) -> Result<Option<(bridge::ImageRect, bool)>, Box<Event>> {
         let body = story.first().map_or(path, |hop| &hop.path);
+        let root = self.picture_root();
         let block = match body.steps.first() {
-            Some(bridge::PathStep::Block { idx }) if !self.editing_picture_part() => Some(*idx),
+            Some(bridge::PathStep::Block { idx }) if root == StoryRoot::Body => Some(*idx),
             _ => None,
         };
         let mut same_sheet = Vec::new();
@@ -256,10 +268,10 @@ impl Engine {
         let Event::ImageRects { images } = evt else {
             return Err(Box::new(evt));
         };
-        Ok(images
-            .into_iter()
-            .zip(same_sheet)
-            .find(|(im, _)| im.at == at && im.path == *path && im.story == story))
+        Ok(images.into_iter().zip(same_sheet).find(|(im, _)| {
+            let there = im.at == at && im.path == *path && im.story == story;
+            there && stands_in(im, &root)
+        }))
     }
 
     /// The recovery journal's form of a `SetImageWrap` that has just been
@@ -375,13 +387,9 @@ impl Engine {
         let doc = self.undo.current();
         let blob = doc.media.get(key)?;
         let (w, h) = engine::natural_extent_emu(&blob.data, bitmap.width(), bitmap.height());
-        let part = if self.editing_picture_part() {
-            self.active_story.part()?
-        } else {
-            StoryRef {
-                root: StoryRoot::Body,
-                boxes: hops,
-            }
+        let part = StoryRef {
+            root: self.picture_root(),
+            boxes: hops,
         };
         let room = if part.is_body() {
             doc.text_area_at(path)

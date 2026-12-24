@@ -9,14 +9,15 @@
  *     story (text boxes cannot nest).
  *   - Text-box mode (`state.editingStory()?.area === 'TextBox'`): a
  *     "Close Text Box" button returns to the body right after the box's
- *     anchor (`Command::ExitHeaderFooter`); a click outside every box
+ *     anchor (`Command::ExitHeaderFooter`), from a box in a header or
+ *     footer into that part (issue #162); a click outside every box
  *     does the same, and a click inside any box enters it. Escape selects
  *     the box first, then leaves it (`Command::StepOut`, issue #167).
  *
  * Every path here is real engine behaviour — no "Engine pending" gate.
  */
 import { Show, createMemo, type Component } from 'solid-js';
-import { createEditorCommands, createEditorState } from '@nge/core';
+import { bandOf, createEditorCommands, createEditorState } from '@nge/core';
 import { focusEditorInput } from './focus';
 import { Icon } from './icons';
 import { protectionGate } from './protectionGate';
@@ -32,6 +33,7 @@ export const TextBoxButton: Component = () => {
     );
     const story = () => state.editingStory();
     const inTextBox = createMemo(() => story()?.area === 'TextBox');
+    const band = () => bandOf(story());
     /* Issue #449 - INSERT_TEXT_BOX is refused by every protection mode. */
     const gate = protectionGate(state, 'insertTextBox');
     const canInsert = createMemo(
@@ -53,7 +55,10 @@ export const TextBoxButton: Component = () => {
     };
 
     const close = async () => {
-        await cmd.exitHeaderFooter();
+        const from = story();
+        const into = bandOf(from);
+        if (from && into) await cmd.enterHeaderFooter(from.page, into);
+        else await cmd.exitHeaderFooter();
         focusEditorInput();
     };
 
@@ -78,7 +83,7 @@ export const TextBoxButton: Component = () => {
                 class="nge-btn"
                 type="button"
                 aria-label="Close text box editing"
-                title="Return to the document body"
+                title={band() ? `Return to the ${band()?.toLowerCase()}` : 'Return to the document body'}
                 onClick={() => void close()}
             >
                 <Icon name="close" />

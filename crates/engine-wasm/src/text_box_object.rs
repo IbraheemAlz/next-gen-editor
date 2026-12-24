@@ -20,43 +20,31 @@ pub(super) struct Outside {
 
 /// The story around the text box whose text `story` is, and the box in it.
 fn around(story: &StoryTarget) -> Option<(StoryTarget, EngineBlockPath, u32)> {
+    let mut outer = story.clone();
     let StoryTarget::TextBox {
-        host,
-        at,
-        page,
-        section_block,
-        inner,
-    } = story
+        host, at, inner, ..
+    } = &mut outer
     else {
         return None;
     };
-    Some(match inner {
-        Some((inner_host, inner_at)) => {
-            let outer = StoryTarget::TextBox {
-                host: host.clone(),
-                at: *at,
-                page: *page,
-                section_block: *section_block,
-                inner: None,
+    let (path, at) = match inner.take() {
+        Some(nested) => nested,
+        None => {
+            let place = (host.clone(), *at);
+            outer = match story.band() {
+                Some(band) => band.story(),
+                None => StoryTarget::Body,
             };
-            (outer, inner_host.clone(), *inner_at)
+            place
         }
-        None => (StoryTarget::Body, host.clone(), *at),
-    })
+    };
+    Some((outer, path, at))
 }
 
 /// Whether the wire names `story` that way ([`Command::SelectObject`]).
 fn is_named(story: &StoryTarget, name: Option<&(HeaderFooterArea, String)>) -> bool {
-    match story {
-        StoryTarget::Body => name.is_none(),
-        StoryTarget::TextBox {
-            host, at, inner, ..
-        } => name.is_some_and(|(area, rid)| {
-            *area == HeaderFooterArea::TextBox
-                && *rid == text_box_story_rid(host, *at, inner.as_ref())
-        }),
-        _ => false,
-    }
+    story.wire_area() == name.map(|(area, _)| *area)
+        && name.is_none_or(|(_, rid)| story.wire_rid() == *rid)
 }
 
 impl Engine {
@@ -145,26 +133,31 @@ impl Engine {
 
     /// The caret behind the text of the selected text box; what was edited
     /// before. `None`, and nothing happens, where none is selected or its text
-    /// cannot be edited: in a header, a footer (#162) and a note.
+    /// cannot be edited: in a note.
     pub(super) fn go_into_box(&mut self) -> Option<Outside> {
         let (path, at) = self.selected_text_box()?;
         let outside = Outside {
             story: self.active_story.clone(),
             stash: self.stashed_body_selection.clone(),
         };
-        let (host, at, inner) = match &self.active_story {
-            StoryTarget::Body => (path, at, None),
+        let addr = match &self.active_story {
+            StoryTarget::Body | StoryTarget::Header { .. } | StoryTarget::Footer { .. } => {
+                (path, at, None)
+            }
             StoryTarget::TextBox {
                 host,
                 at: outer,
                 inner: None,
                 ..
             } => (host.clone(), *outer, Some((path, at))),
-            _ => return None,
+            StoryTarget::TextBox { .. } | StoryTarget::Note { .. } => return None,
         };
-        let page = self.text_box_page(&host, at).unwrap_or(0);
-        let section_block = lazy_nav::top_block_of(&host).unwrap_or(0);
-        self.enter_text_box_story(host, at, inner, page, section_block);
+        let page = match self.active_story.band() {
+            Some(band) => band.page,
+            None => self.text_box_page(&addr.0, addr.1).unwrap_or(0),
+        };
+        let story = self.box_story(addr, page);
+        self.enter_box(story);
         let end = self.with_selection_doc(|d| {
             let path = d.path_to_last_paragraph_deep()?;
             let offset = d.paragraph_at_path(&path)?.text.len() as u32;

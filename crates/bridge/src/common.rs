@@ -293,6 +293,10 @@ pub struct ImageRect {
     /// empty `story` (positions resolve in the active part).
     #[serde(default)]
     pub story_area: Option<crate::HeaderFooterArea>,
+    /// Issue #162 — the header or footer the object stands in, also when it
+    /// stands in a text box there: [`Self::story`] then starts in that part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub band: Option<crate::HeaderFooterArea>,
     /// Issue #896 — Word's horizontal line: it has a size, and nothing else a
     /// picture tool could change (no description, no wrap, no place).
     #[serde(default)]

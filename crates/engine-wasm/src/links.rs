@@ -377,23 +377,11 @@ impl Engine {
     /// The story a click at `at` of `page` would reach
     /// ([`Self::do_place_caret_at_point`]).
     fn story_under(&self, page: u32, at: BridgePoint) -> StoryTarget {
-        if matches!(
-            self.active_story,
-            StoryTarget::Header { .. } | StoryTarget::Footer { .. }
-        ) {
-            return self.active_story.clone();
+        if let Some(addr) = self.text_box_at_point(page, at) {
+            return self.box_story(addr, page);
         }
-        if let Some((host, box_at, inner)) = self.text_box_at_point(page, at) {
-            return StoryTarget::TextBox {
-                section_block: match host.steps.first() {
-                    Some(EnginePathStep::Block(i)) => *i,
-                    _ => 0,
-                },
-                host,
-                at: box_at,
-                page,
-                inner,
-            };
+        if let Some(band) = self.active_story.band() {
+            return band.story();
         }
         match self.note_entry_at(page, at) {
             Some(anchor) => StoryTarget::Note {
