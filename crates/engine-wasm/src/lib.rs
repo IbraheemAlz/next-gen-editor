@@ -77,6 +77,8 @@ mod captions;
 /// Issue #256 — a page break in a table cell does nothing.
 mod cell_breaks;
 mod change_bars;
+/// Issue #1337 — which notes, headers and footers an edit changed.
+mod changed_stories;
 mod chart;
 mod column_breaks;
 use chart::{chart_description, chart_key, chart_picture, restore_charts};
@@ -5193,6 +5195,35 @@ fn layout_story_blocks_cut(
     out
 }
 
+/// The note `anchor` laid out at `content_width`; `None` when it is gone, or
+/// one of the separators.
+#[allow(clippy::too_many_arguments)]
+fn note_body_of(
+    doc: &DocumentTree,
+    anchor: engine::NoteAnchor,
+    content_width: f32,
+    fonts: &FontStack,
+    cfg: &RenderConfig,
+    scale: f32,
+    sctx: StyleContext,
+    cache: &mut LayoutCache,
+) -> Option<layout::NoteBody> {
+    let story = doc.note_story(anchor)?;
+    if story.note_type != engine::NoteType::Normal {
+        return None;
+    }
+    let mark = sctx.note_marker_text(anchor);
+    Some(layout_note_blocks(
+        &story.body,
+        content_width,
+        fonts,
+        cfg,
+        scale,
+        sctx.with_self_mark(&mark),
+        cache,
+    ))
+}
+
 /// Issue #80 — the per-paint note tables the paginator consumes: every
 /// REFERENCED note story laid out at `content_width` keyed by its anchor,
 /// plus the document's `continuationNotice` story (if any). Special
@@ -5216,23 +5247,8 @@ fn build_note_bodies(
         if bodies.contains_key(&r.anchor) {
             continue;
         }
-        let Some(story) = doc.note_story(r.anchor) else {
-            continue;
-        };
-        if story.note_type != engine::NoteType::Normal {
-            continue;
-        }
-        let mark = sctx.note_marker_text(r.anchor);
-        let blocks = layout_note_blocks(
-            &story.body,
-            content_width,
-            fonts,
-            cfg,
-            scale,
-            sctx.with_self_mark(&mark),
-            cache,
-        );
-        bodies.insert(r.anchor, blocks);
+        let body = note_body_of(doc, r.anchor, content_width, fonts, cfg, scale, sctx, cache);
+        bodies.extend(body.map(|body| (r.anchor, body)));
     }
     let notice = doc
         .special_note(
@@ -5810,14 +5826,7 @@ fn build_header_footer_box(
         return None;
     }
     Some(lay_out_header_footer_box(
-        blocks,
-        place,
-        fonts,
-        cfg,
-        scale,
-        sctx,
-        cache,
-        source_rid,
+        blocks, place, fonts, cfg, scale, sctx, cache, source_rid,
     ))
 }
 
@@ -5842,16 +5851,7 @@ fn lay_out_header_footer_box(
 ) -> layout::HeaderFooterBox {
     let width = place.text_width();
     let mut lay = |plan: &layout::WrapPlan| {
-        lay_out_band_blocks(
-            blocks,
-            width,
-            fonts,
-            cfg,
-            scale,
-            sctx,
-            cache,
-            plan,
-        )
+        lay_out_band_blocks(blocks, width, fonts, cfg, scale, sctx, cache, plan)
     };
     let mut out = lay(&layout::WrapPlan::new());
     if story_wrap::holds_objects(blocks, true) {
@@ -14838,6 +14838,18 @@ impl Engine {
         /* Issue #922 — made from the last layout: it hands over the notes it
         has laid out, and knows where to start. */
         if let Some(r) = reuse.as_mut() {
+            r.renew_notes(|anchor, width| {
+                note_body_of(
+                    &doc,
+                    anchor,
+                    width,
+                    &font_stack,
+                    &cfg,
+                    scale,
+                    sctx,
+                    &mut cache,
+                )
+            });
             note_tables = r.begin(plan, cull_budget);
         }
         let mut culled = false;
