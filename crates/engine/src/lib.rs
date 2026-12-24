@@ -90,6 +90,8 @@ pub use bookmarks::{
 };
 /// Issue #866 — captions and the `SEQ` fields that number them.
 mod captions;
+/// Issue #1249 — where places stand after an edit that moved blocks or cells.
+mod carried_places;
 pub use captions::{Caption, CaptionLabel};
 /// Issue #692 — the number of a new comment, and where a comment goes
 /// whose paragraph is gone.

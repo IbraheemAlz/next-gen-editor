@@ -35,14 +35,14 @@ fn block_on<F: std::future::Future>(fut: F) -> F::Output {
     }
 }
 
-fn apply(e: &mut Engine, cmd: Command) -> Event {
+pub(super) fn apply(e: &mut Engine, cmd: Command) -> Event {
     let evt = block_on(e.apply(cmd));
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
     evt
 }
 
 /// `doc` in an engine with a Latin AND an Arabic face loaded.
-fn engine_with(doc: DocumentTree) -> Engine {
+pub(super) fn engine_with(doc: DocumentTree) -> Engine {
     let mut e = tests::test_engine_with_doc(doc);
     let bytes = include_bytes!("../../../ts/fonts/NotoNaskhArabic-Regular.ttf").to_vec();
     let font = LoadedFont::parse("test-arabic".to_string(), bytes).expect("arabic font");

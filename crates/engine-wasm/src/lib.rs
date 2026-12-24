@@ -48,6 +48,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use table_cache::LayoutCache;
 use table_rooms::StyledTable;
+use table_selection::{ALL_CELLS, Reshape};
 use text_pipeline::{
     Alignment, FontStack, LoadedFont, ShapingDirection, first_strong_direction, shape_text,
 };
@@ -192,6 +193,8 @@ mod table_cache;
 /// Issue #864 — table styles, Table Properties, distribute, AutoFit, sort.
 mod table_commands;
 mod table_rooms;
+/// Issue #1249 — what is selected after cells moved, merged or went.
+mod table_selection;
 /// Issue #864 — an autofit table laid out from the widths it states.
 mod table_widths;
 /// Issue #467 — the command-boundary text guard (control characters,
@@ -25444,21 +25447,13 @@ impl Engine {
             }
             return self.push_table_edit(gone.doc, Some(caret));
         }
-        if self.story_active() {
-            let epath = bridge_to_engine_path(path);
-            let caret = self
-                .selection
-                .as_ref()
-                .map(|s| s.caret.clone())
-                .unwrap_or_else(|| bpos_top(0, 0));
-            return self.story_mutate(move |d| d.delete_table(epath), caret, false);
-        }
-        let new_doc = self
-            .undo
-            .current()
-            .delete_table(bridge_to_engine_path(path));
-        self.announce(AnnouncementPriority::Polite, "Table deleted");
-        self.push_table_edit(new_doc, None)
+        let epath = bridge_to_engine_path(path.clone());
+        self.reshape_table(
+            &path,
+            Reshape::Removes(ALL_CELLS),
+            |d| Some(d.delete_table(epath)),
+            "Table deleted",
+        )
     }
     /// Issue #442 — who and when a new row is recorded as inserted by, for
     /// [`row_inserted`]; `None` with review mode off.
@@ -25493,23 +25488,13 @@ impl Engine {
             return *e;
         }
         let stamp = self.row_insert_stamp();
-        if self.story_active() {
-            let epath = bridge_to_engine_path(path);
-            let caret = self
-                .selection
-                .as_ref()
-                .map(|s| s.caret.clone())
-                .unwrap_or_else(|| bpos_top(0, 0));
-            return self.story_mutate(
-                move |d| row_inserted(d, epath, at, stamp.as_ref()),
-                caret,
-                false,
-            );
-        }
-        let epath = bridge_to_engine_path(path);
-        let new_doc = row_inserted(self.undo.current(), epath, at, stamp.as_ref());
-        self.announce(AnnouncementPriority::Polite, "Row inserted");
-        self.push_table_edit(new_doc, None)
+        let epath = bridge_to_engine_path(path.clone());
+        self.reshape_table(
+            &path,
+            Reshape::Moves,
+            |d| Some(row_inserted(d, epath, at, stamp.as_ref())),
+            "Row inserted",
+        )
     }
     fn do_delete_row(&mut self, path: bridge::BlockPath, row: u32) -> Event {
         if let Err(e) = self.validate_table_cmd("DeleteRow", &path, Some(row), None, |_| Ok(())) {
@@ -25520,46 +25505,35 @@ impl Engine {
         let tracked = self
             .tracking_changes
             .then(|| (self.review_author.clone(), self.current_review_date()));
-        if self.story_active() {
-            let epath = bridge_to_engine_path(path);
-            let caret = self
-                .selection
-                .as_ref()
-                .map(|s| s.caret.clone())
-                .unwrap_or_else(|| bpos_top(0, 0));
-            return self.story_mutate(
-                move |d| match &tracked {
-                    Some((author, date)) => d.tracked_delete_row(epath, row, author, date),
-                    None => d.delete_row(epath, row),
-                },
-                caret,
-                false,
-            );
-        }
-        let epath = bridge_to_engine_path(path);
+        let epath = bridge_to_engine_path(path.clone());
         /* Issue #635 — the only row takes the table with it (untracked). */
         let table_goes = tracked.is_none()
             && self
-                .undo
-                .current()
-                .table_at_path(&epath)
-                .is_some_and(|t| t.rows.len() == 1);
-        let new_doc = match &tracked {
-            Some((author, date)) => self
-                .undo
-                .current()
-                .tracked_delete_row(epath, row, author, date),
-            None => self.undo.current().delete_row(epath, row),
+                .with_selection_doc(|d| d.table_at_path(&epath).is_some_and(|t| t.rows.len() == 1));
+        /* A row marked as deleted stays, and what is selected with it. */
+        let reshape = match tracked {
+            Some(_) => Reshape::Moves,
+            None => Reshape::Removes(engine::GridRect {
+                top: row,
+                bottom: row,
+                ..ALL_CELLS
+            }),
         };
-        self.announce(
-            AnnouncementPriority::Polite,
+        self.reshape_table(
+            &path,
+            reshape,
+            |d| {
+                Some(match &tracked {
+                    Some((author, date)) => d.tracked_delete_row(epath, row, author, date),
+                    None => d.delete_row(epath, row),
+                })
+            },
             if table_goes {
                 "Table deleted"
             } else {
                 "Row deleted"
             },
-        );
-        self.push_table_edit(new_doc, None)
+        )
     }
     fn do_insert_column(
         &mut self,
@@ -25576,58 +25550,37 @@ impl Engine {
         }
         /* Issue #641 — the new column's width comes out of `col`'s. */
         let after = matches!(side, bridge::InsertSide::After);
-        if self.story_active() {
-            let epath = bridge_to_engine_path(path);
-            let caret = self
-                .selection
-                .as_ref()
-                .map(|s| s.caret.clone())
-                .unwrap_or_else(|| bpos_top(0, 0));
-            return self.story_mutate(
-                move |d| d.insert_column_beside(epath, col as usize, after),
-                caret,
-                false,
-            );
-        }
-        let new_doc = self.undo.current().insert_column_beside(
-            bridge_to_engine_path(path),
-            col as usize,
-            after,
-        );
-        self.announce(AnnouncementPriority::Polite, "Column inserted");
-        self.push_table_edit(new_doc, None)
+        let epath = bridge_to_engine_path(path.clone());
+        self.reshape_table(
+            &path,
+            Reshape::Moves,
+            |d| Some(d.insert_column_beside(epath, col as usize, after)),
+            "Column inserted",
+        )
     }
     fn do_delete_column(&mut self, path: bridge::BlockPath, col: u32) -> Event {
         if let Err(e) = self.validate_table_cmd("DeleteColumn", &path, None, Some(col), |_| Ok(()))
         {
             return *e;
         }
-        if self.story_active() {
-            let epath = bridge_to_engine_path(path);
-            let caret = self
-                .selection
-                .as_ref()
-                .map(|s| s.caret.clone())
-                .unwrap_or_else(|| bpos_top(0, 0));
-            return self.story_mutate(move |d| d.delete_column(epath, col), caret, false);
-        }
-        let epath = bridge_to_engine_path(path);
+        let epath = bridge_to_engine_path(path.clone());
         /* Issue #635 — the only column takes the table with it. */
         let table_goes = self
-            .undo
-            .current()
-            .table_at_path(&epath)
-            .is_some_and(|t| t.grid_width() == 1);
-        let new_doc = self.undo.current().delete_column(epath, col);
-        self.announce(
-            AnnouncementPriority::Polite,
+            .with_selection_doc(|d| d.table_at_path(&epath).is_some_and(|t| t.grid_width() == 1));
+        self.reshape_table(
+            &path,
+            Reshape::Removes(engine::GridRect {
+                left: col,
+                right: col,
+                ..ALL_CELLS
+            }),
+            |d| Some(d.delete_column(epath, col)),
             if table_goes {
                 "Table deleted"
             } else {
                 "Column deleted"
             },
-        );
-        self.push_table_edit(new_doc, None)
+        )
     }
     fn do_merge_cells(
         &mut self,
@@ -25648,11 +25601,17 @@ impl Engine {
         }) {
             return *e;
         }
-        let epath = bridge_to_engine_path(path);
-        self.apply_table_edit(
+        let epath = bridge_to_engine_path(path.clone());
+        self.reshape_table(
+            &path,
+            Reshape::Merges(engine::GridRect {
+                top: from_row.min(to_row),
+                left: from_col.min(to_col),
+                bottom: r1,
+                right: from_col.max(to_col),
+            }),
             |d| d.try_merge_cells(epath, from_row, from_col, to_row, to_col),
             "Cells merged",
-            true,
         )
     }
     fn do_split_cell(&mut self, path: bridge::BlockPath, row: u32, col: u32) -> Event {
@@ -25661,8 +25620,13 @@ impl Engine {
         {
             return *e;
         }
-        let epath = bridge_to_engine_path(path);
-        self.apply_table_edit(|d| d.try_split_cell(epath, row, col), "Cell split", false)
+        let epath = bridge_to_engine_path(path.clone());
+        self.reshape_table(
+            &path,
+            Reshape::Moves,
+            |d| d.try_split_cell(epath, row, col),
+            "Cell split",
+        )
     }
     fn do_set_cell_shading(
         &mut self,
@@ -25709,11 +25673,11 @@ impl Engine {
         )
     }
 
-    /// Issue #642 — the tail of a table command that may change nothing
-    /// (`SplitCell` of an unmerged cell, the shading / borders / direction
-    /// a cell or table already has, a merge of one whole cell). `edit` is
-    /// the command's `try_*` engine call, run once against the tree the
-    /// selection addresses (the synthetic story tree in a story); `None`
+    /// Issue #642 — the tail of a table command that leaves every cell where
+    /// it is ([`Self::reshape_table`] for the others) and may change nothing
+    /// (the shading / borders / direction a cell or table already has).
+    /// `edit` is the command's `try_*` engine call, run once against the tree
+    /// the selection addresses (the synthetic story tree in a story); `None`
     /// answers the unchanged selection — no undo step (the redo branch
     /// survives), no dirtied table (its source bytes keep the verbatim
     /// passthrough), no announcement, no repaint.
@@ -37847,6 +37811,9 @@ mod table_commands_tests;
 /// Issue #1064 — Delete Rows / Delete Columns over the selection.
 #[cfg(test)]
 mod table_delete_command_tests;
+/// Issue #1249 — the selection after cells moved, merged or went.
+#[cfg(test)]
+mod table_selection_tests;
 /// Issue #921 — paragraphs sorted, and their fields counted.
 #[cfg(test)]
 mod text_table_command_tests;
