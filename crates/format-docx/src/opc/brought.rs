@@ -13,6 +13,8 @@ use crate::opc::content_types::{ContentTypes, DefaultType, OverrideType, parse_c
 use crate::opc::part_names::{PartNames, rels_entry_name};
 use crate::opc::relationships::Relationship;
 use crate::opc::rows::{CONTENT_TYPES_PART, NewRel, NewType, add_content_types, add_relationships};
+use crate::parts::textbox::markup_kept;
+use crate::schema::picture_swap::markup_to_write;
 use engine::{Block, DocumentTree, InlineKind, NoteAnchor, NoteKind, SourcePackage};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -112,8 +114,7 @@ impl<'a> Source<'a> {
             let row = self.row(rel_id);
             row.is_some_and(|(_, entry)| entry == Some(part))
         };
-        let ids = named_ids(blocks, &own);
-        let mut ids: Vec<String> = ids.into_iter().map(str::to_owned).collect();
+        let mut ids: Vec<String> = named_ids(blocks, &own).into_iter().collect();
         while let Some(id) = ids.pop() {
             let Some((row, entry)) = self.row(&id) else {
                 continue;
@@ -215,12 +216,13 @@ fn prefixed_values(xml: &[u8]) -> impl Iterator<Item = &str> {
     })
 }
 
-/// Every id the objects of `blocks` may name; that of a picture (its id and
-/// its part) when `own` says it is one of the part it is in.
+/// Every id the objects of `blocks` name in the markup a save writes for them;
+/// those of a picture (its id and its part) when `own` says it is one of the
+/// part it is in.
 fn named_ids<'a>(
     blocks: impl IntoIterator<Item = &'a Block>,
     own: &dyn Fn(&str, &str) -> bool,
-) -> BTreeSet<&'a str> {
+) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     let mut open: Vec<&Block> = blocks.into_iter().collect();
     while let Some(b) = open.pop() {
@@ -231,22 +233,22 @@ fn named_ids<'a>(
                         InlineKind::Image {
                             rel_id, media_key, ..
                         } if !rel_id.is_empty() => {
-                            if media_key.as_ref().is_some_and(|part| own(rel_id, part)) {
-                                found.insert(rel_id.as_str());
+                            if !media_key.as_ref().is_some_and(|part| own(rel_id, part)) {
+                                continue;
                             }
-                            continue;
+                            /* And what stands behind it: the drawing a bitmap
+                            was made of, an effect's file. */
+                            found.insert(rel_id.clone());
                         }
                         InlineKind::TextBox { story, .. } => {
-                            if let Some(xml) = &story.source_xml {
-                                found.extend(prefixed_values(xml.as_bytes()));
+                            for xml in markup_kept(story) {
+                                found.extend(prefixed_values(xml.as_bytes()).map(str::to_owned));
                             }
                             open.extend(&story.body);
                         }
                         _ => {}
                     }
-                    if let Some(xml) = &io.source_xml {
-                        found.extend(prefixed_values(xml));
-                    }
+                    found.extend(prefixed_values(&markup_to_write(io)).map(str::to_owned));
                 }
             }
             Block::Table(t) => {
@@ -346,7 +348,7 @@ impl Brought {
 pub(crate) fn parts_shown(doc: &DocumentTree) -> HashSet<String> {
     let package = doc.source_package.as_deref();
     let mut found = HashSet::new();
-    let mut story = |from: StoryPart, named: BTreeSet<&str>| {
+    let mut story = |from: StoryPart, named: BTreeSet<String>| {
         if named.is_empty() {
             return;
         }
@@ -354,7 +356,7 @@ pub(crate) fn parts_shown(doc: &DocumentTree) -> HashSet<String> {
         for id in named {
             let entry = match id.strip_prefix('/') {
                 Some(name) => Some(name),
-                None => source.row(id).and_then(|(_, entry)| entry),
+                None => source.row(&id).and_then(|(_, entry)| entry),
             };
             found.extend(entry.map(str::to_owned));
         }
