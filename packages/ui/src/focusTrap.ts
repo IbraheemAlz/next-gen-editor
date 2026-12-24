@@ -10,6 +10,7 @@
  *     first focusable;
  *   - Tab / Shift+Tab cycle inside the container (and pull a focus that
  *     strayed outside back in);
+ *   - a group of choices is one stop for both, its chosen one (issue #1371);
  *   - on close, focus returns to whatever held it before opening, with
  *     `focusEditorInput()` as the fallback when that element is gone or out of
  *     sight (a folded ribbon), or nothing held it (a menu that closed as it
@@ -38,10 +39,34 @@ export interface FocusTrapOptions {
     preferWithin?: string;
 }
 
+/** What makes radio buttons one group, and which of them is chosen. */
+export interface Choice {
+    readonly name: string;
+    readonly form: unknown;
+    readonly checked: boolean;
+}
+
+/** Where the keys come into the group of `choice`: at its chosen one, as with
+ *  Tab in the browser, else at its first. `choices` in the order of the page;
+ *  one without a name stands alone. */
+export function entrance<T extends Choice>(choice: T, choices: readonly T[]): T {
+    if (choice.name === '') return choice;
+    const group = choices.filter((c) => c.name === choice.name && c.form === choice.form);
+    return group.find((c) => c.checked) ?? group[0] ?? choice;
+}
+
+/** The stop `control` belongs to: itself, or the entrance of its group. */
+function stopOf(control: HTMLElement, container: HTMLElement): HTMLElement {
+    if (!(control instanceof HTMLInputElement) || control.type !== 'radio') return control;
+    const open = 'input[type="radio"]:not([disabled])';
+    return entrance(control, [...container.querySelectorAll<HTMLInputElement>(open)]);
+}
+
 /** Put focus on the container's starting control (see the module doc). */
 export function seedFocus(container: HTMLElement, preferWithin?: string): void {
     const wanted = ['[autofocus]', `${preferWithin ?? ''} :is(${FOCUSABLE})`, FOCUSABLE];
-    for (const control of wanted.flatMap((w) => [...container.querySelectorAll<HTMLElement>(w)])) {
+    for (const found of wanted.flatMap((w) => [...container.querySelectorAll<HTMLElement>(w)])) {
+        const control = stopOf(found, container);
         control.focus();
         /* One that is closed or out of sight takes no focus: the keys would go
            on into the document under the dialog. */
@@ -59,22 +84,29 @@ export function createFocusTrap(options: FocusTrapOptions): void {
         /* The effect runs post-render, so a Portal's DOM exists. */
         const root = options.container();
         if (root) seedFocus(root, options.preferWithin);
+        /* A dialog that reads the document as it opens shows what is chosen
+           only behind this round of effects. */
+        queueMicrotask(() => {
+            const at = document.activeElement;
+            if (at instanceof HTMLElement && root?.contains(at)) stopOf(at, root).focus();
+        });
 
         const onTab = (e: KeyboardEvent) => {
             const el = options.container();
             if (e.key !== 'Tab' || !el) return;
-            const items = Array.from(el.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
-                (item) => item.offsetParent !== null,
-            );
-            const first = items[0];
-            const last = items[items.length - 1];
+            const stops = Array.from(el.querySelectorAll<HTMLElement>(FOCUSABLE))
+                .filter((item) => item.offsetParent !== null)
+                .map((item) => stopOf(item, el));
+            const first = stops[0];
+            const last = stops[stops.length - 1];
             if (!first || !last) return;
             const active = document.activeElement;
             const inside = active instanceof Node && el.contains(active);
-            if (e.shiftKey && (active === first || !inside)) {
+            const at = active instanceof HTMLElement ? stopOf(active, el) : active;
+            if (e.shiftKey && (at === first || !inside)) {
                 e.preventDefault();
                 last.focus();
-            } else if (!e.shiftKey && (active === last || !inside)) {
+            } else if (!e.shiftKey && (at === last || !inside)) {
                 e.preventDefault();
                 first.focus();
             }

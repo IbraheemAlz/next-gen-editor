@@ -398,7 +398,7 @@ impl Engine {
             let (start, end) = selection_or(at);
             /* A double-clicked word keeps the space behind it (#598): the
             edit may stop inside a control the selection leaves. */
-            let end = self.with_selection_doc(|d| typing_replace_end(d, &start, end, text));
+            let end = self.with_selection_doc(|d| self.typing_replace_end(d, &start, end, text));
             TextIntent::Edit(TextTarget {
                 start,
                 end,

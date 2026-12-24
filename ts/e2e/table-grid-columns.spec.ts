@@ -412,20 +412,11 @@ test('#641: Insert column keeps every width and takes its own from the clicked c
     expect(sum(after), 'the table is as wide as before').toBe(sum(before));
 });
 
-test('#642: Split cell needs a merged cell, and an unchanged Cell Properties Apply is no undo step', async ({
+test('#642: a merged cell is split into what it was, and an unchanged Cell Properties Apply is no undo step', async ({
     page,
 }) => {
     test.setTimeout(120_000);
     await labelledTable(page);
-
-    /* An unmerged cell has nothing to split: the item says so. */
-    const c1 = await pointOf(page, [B(1), C(0, 2), B(0)], 1);
-    await click(page, c1);
-    await page.mouse.click(c1.x, c1.y, { button: 'right' });
-    const split = page.getByRole('menuitem', { name: 'Split cell' });
-    await expect(split).toBeDisabled();
-    await expect(split).toHaveAttribute('title', 'Only a merged cell can be split');
-    await page.keyboard.press('Escape');
 
     await mergeA1B1(page);
     /* Cell Properties on the merged cell, Apply without changing anything. */
@@ -439,13 +430,15 @@ test('#642: Split cell needs a merged cell, and an unchanged Cell Properties App
     await page.keyboard.press('Control+z');
     expect(await mirrorGrid(page)).toEqual(LABELLED);
 
-    /* On a merged cell Split cell is offered, and splits it. */
+    /* Split Cells starts with what the merged cell covers. */
     await mergeA1B1(page);
     const merged = await pointOf(page, [B(1), C(0, 0), B(0)], 1);
     await click(page, merged);
-    await page.mouse.click(merged.x, merged.y, { button: 'right' });
-    await expect(split).toBeEnabled();
-    await split.click();
+    await menu(page, merged, 'Split Cells…');
+    await expect(page.getByLabel('Number of columns')).toHaveValue('2');
+    await expect(page.getByLabel('Number of rows')).toHaveValue('1');
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
     await settle(page);
     expect(await mirrorGrid(page)).toEqual({ ...LABELLED, '0,0': 'a1|b1', '0,1': '' });
 });

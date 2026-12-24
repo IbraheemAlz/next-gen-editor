@@ -81,6 +81,15 @@ file puts it, whole on one page, and the text runs around it as around a picture
 ## Rules that stood in CLAUDE.md until 2026-12-24
 
 - **Insert Table goes where the ENGINE's caret is (issues #600 / #754 / #771 / #779 / #759, oracle epic #733).** The toolbar sends `Command::InsertTableAtCaret { rows, cols }` (no position: the shell's mirror lagged a click); `InsertTable { at }` stays the explicit block-position form. `DocumentTree::insert_table_at_caret` (`engine/src/table_insert.rs`): a caret inside a paragraph's text splits it around the table, at a paragraph's start the table goes above it, at its end (an empty paragraph included — Google Docs keeps it, owner rule) below it; a section-ending paragraph keeps the table in its section. Every new table's grid divides `text_area_at` (the section column, or the cell a nested table lands in — never the old 6 765-twip constant), its paragraphs take a `TableSeed` (the insertion point's typing formatting on their marks; a right-to-left insertion paragraph by the layout's resolved direction → `<w:bidiVisual/>` + `<w:bidi/>` cells), and a cell minted into an existing table (Tab row, Insert Row / Column, split) takes the seed of its donor cell's end (`TableSeed::like_cell_end`, inside `cell_formatted_like`). Enter at the very start of the first cell of a table with no paragraph in front of it in its container inserts an empty paragraph above the table (`paragraph_above_leading_table`, hooked in `do_split_paragraph`). Native: `table_insert_tests.rs`, `insert_table_at_caret_tests.rs`; e2e: `insert-table-at-caret.spec.ts` (`burst` `{ click }` pins the click-then-toolbar race).
+- **Cells are split by ONE module, `engine/src/table_split_cells.rs` (#1355):** `SplitCells`, any cell or every cell of a
+  selection, joined first when asked. It works out a plan on the table as it is (which cells, which rows come in, which lines
+  the grid lacks), so `check_split` and the split never differ. Columns share the width evenly on lines that are there or new
+  ones, the cells across a new line span it and keep their widths; a merged cell in as many columns as it covers gets its own
+  lines back. New rows stand below the cell's own, its neighbours are merged over them; a cell over several rows shares these
+  (a divisor of them, as Word asks). `SplitCell` stays as the plain undo of a merge for hosts; the interface sends `SplitCells`.
+  Which cells change with it, the locks ask `Table::touched_by_split`; joined first, the caret goes where a merge sends it.
+  Not measured in Word: where several paragraphs of a cell go (here: all stay in the first part), heights, what the dialog
+  starts with for a merged cell.
 - **Table commands and the `TABLE_CELLS` rectangle address GRID columns (issues
   #484 / #175).** `InsertColumn`, `DeleteColumn`, `MergeCells`, `SplitCell`,
   `SetCellShading`, `SetCellBorders` and the selection rectangle take the
@@ -179,9 +188,17 @@ file puts it, whole on one page, and the text runs around it as around a picture
   with both ends of the selection in one table its rows go, else the blocks of
   the selection. `pass` says for both what goes past what: a table, the blocks
   inside a content control the selection is not in, a field over several
-  paragraphs, rows with a cell merged over them are ONE neighbour; the edge of
-  a control the selection is in is a wall; at the ends nothing happens. The
-  new order goes through what Sort uses (`blocks_in_order`, `rows_in_order`,
-  `tracked_rows_in_order`): comments, bookmarks, envelopes and numbers follow
-  there and nowhere else. A story that would end in a table gets a paragraph.
-  Review mode records rows; paragraphs are refused (#1367).
+  paragraphs, a drop cap and its text, rows with a cell merged over them are
+  ONE neighbour; the edge of a control the selection is in is a wall; at the
+  ends nothing happens. The new order goes through what Sort uses
+  (`blocks_in_order`, `rows_in_order`, `tracked_rows_in_order`): comments,
+  bookmarks, envelopes and numbers follow there and nowhere else. A story that
+  would end in a table gets a paragraph.
+  Review mode records the rows one takes (`took`), never their neighbour, so a
+  second press leaves no second trace; paragraphs are refused (#1367).
+- **Split Table (issue #1356, `table_split.rs`)** cuts above the first
+  selected row; an empty paragraph stands between, at the first row above the
+  table. `Table::with_rows` makes the parts, for Convert to Text too. The
+  key is Word's column break: `resolve_break_in_table` makes the one command
+  the other before any gate reads it (a header has no column break, but
+  tables). Heading rows stay with the first part; refused in review mode.

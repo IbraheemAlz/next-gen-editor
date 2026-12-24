@@ -207,6 +207,11 @@ pub(crate) fn move_item(item: &mut DrawingItem, t: Transform) {
         }
         DrawingItem::Image(im) => im.transform = im.transform.then(t),
         DrawingItem::Text(text) => text.transform = text.transform.then(t),
+        DrawingItem::Rule(rect, color) => {
+            let mut path = layout::rule_path(*rect, *color);
+            path.transform = t;
+            *item = DrawingItem::Path(std::sync::Arc::new(path));
+        }
         /* The box around a turned one. */
         DrawingItem::Clip(rect) => *rect = t.map_rect(*rect),
         DrawingItem::Unclip => {}

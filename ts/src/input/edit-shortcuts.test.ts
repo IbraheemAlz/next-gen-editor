@@ -36,6 +36,12 @@ const TABLE = [
     ['KeyA', 'A', true, { type: 'TOGGLE_FORMATTING', attr: 'Caps' }],
 ] as const;
 
+/** The keys above that mean something with Ctrl+Alt too (#1322, #1380). */
+const WITH_ALT: Readonly<Record<string, unknown>> = {
+    KeyZ: 'screen-reader',
+    KeyD: { type: 'INSERT_ENDNOTE' },
+};
+
 describe('editShortcut', () => {
     it('Alt+Enter follows a link, no other Enter does (#891)', () => {
         expect(editShortcut(press('Enter', 'Enter', { altKey: true }))).toBe('follow-link');
@@ -68,11 +74,10 @@ describe('editShortcut', () => {
                 expect(editShortcut(press(code, 'ż', { ...mods, shiftKey }))).toBeUndefined();
             }
             /* A layout with nothing on AltGr there: still not the Ctrl
-               shortcut (Word has other commands on Ctrl+Alt+letter; Z has
-               one here, #1322). */
-            expect(editShortcut(press(code, key, { ctrlKey: true, altKey: true, shiftKey }))).toBe(
-                code === 'KeyZ' && !shiftKey ? 'screen-reader' : undefined,
-            );
+               shortcut, but what Ctrl+Alt+letter is, if it is one. */
+            expect(
+                editShortcut(press(code, key, { ctrlKey: true, altKey: true, shiftKey })),
+            ).toEqual(shiftKey ? undefined : WITH_ALT[code]);
         });
     }
 
