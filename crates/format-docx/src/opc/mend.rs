@@ -9,6 +9,11 @@
 //! reader takes ([`mended`]), or, when it still does not, the words alone
 //! ([`words_only`]).
 //!
+//! A picture, a shape, a chart or a formula has children it cannot be without
+//! (ECMA-376 Part 1 §20.2.2.5, §20.4.2.8), and a save writes its bytes as they
+//! are. So one that lost a part of itself goes as a whole (issue #1422), and
+//! [`Mended::lost_object`] says so.
+//!
 //! Bounds: the reading starts again behind a tag that cannot be read at most
 //! [`MAX_STARTS`] times, and stops where elements stand deeper than the
 //! package limits allow.
@@ -83,6 +88,12 @@ struct Open {
     at: usize,
     /// The last block, row or cell in it.
     last: Option<Kind>,
+    /// Where its content begins.
+    content: usize,
+    /// A picture, a shape, a chart, a formula: whole or not there.
+    object: bool,
+    /// An object that lost a part of itself.
+    broken: bool,
 }
 
 struct Mender {
@@ -91,6 +102,8 @@ struct Mender {
     max_depth: usize,
     /// The first element was written: there is something to close.
     rooted: bool,
+    /// See [`Mended::lost_object`].
+    lost_object: bool,
 }
 
 impl Mender {
@@ -119,11 +132,29 @@ impl Mender {
         }
     }
 
+    /// A part of what is open here is missing. The text of a box is mended by
+    /// itself: what is missing in it is not missing in the box.
+    fn breaks_objects(&mut self) {
+        let around = self.open.iter_mut().rev();
+        for open in around.take_while(|o| o.kind != Kind::Story) {
+            open.broken |= open.object;
+        }
+    }
+
     /// Closes the innermost element, with its own end tag or a new one. A cell
     /// and a story end with a paragraph; a row without a cell and a table
-    /// without a row say nothing and go.
+    /// without a row say nothing and go, and so does half an object.
     fn close(&mut self, tag: Option<&[u8]>) {
         let Some(top) = self.open.pop() else { return };
+        if tag.is_none() {
+            self.breaks_objects();
+        }
+        let nothing_in_it = tag.is_none() && self.out.len() == top.content;
+        if top.object && (top.broken || nothing_in_it) {
+            self.out.truncate(top.at);
+            self.lost_object = true;
+            return;
+        }
         match top.kind {
             Kind::Row if top.last != Some(Kind::Cell) => {
                 self.out.truncate(top.at);
@@ -172,12 +203,25 @@ impl Mender {
         self.push(name, at);
     }
 
+    /// The element `name` is open; its start tag, at `at`, is written.
     fn push(&mut self, name: &[u8], at: usize) {
+        let object = match name {
+            b"w:drawing" | b"w:pict" | b"w:object" | b"m:oMath" | b"m:oMathPara" => true,
+            /* Around paragraphs, rows or runs it holds text. */
+            b"mc:AlternateContent" => {
+                let around = self.nearest(STRUCTURE, &[]);
+                around.is_some_and(|at| self.open[at].kind == Kind::Run)
+            }
+            _ => false,
+        };
         self.open.push(Open {
             name: name.to_vec(),
             kind: kind(name),
             at,
             last: None,
+            content: self.out.len(),
+            object,
+            broken: false,
         });
     }
 
@@ -275,6 +319,7 @@ impl Mender {
         let name = e.name();
         let name = name.as_ref();
         let Some(tag) = usable_tag(e, raw, empty) else {
+            self.breaks_objects();
             return true;
         };
         let is_open = |name: &[u8]| self.open.iter().any(|o| o.name == name);
@@ -447,15 +492,23 @@ pub(crate) fn walk(body: &[u8], mut each: impl FnMut(&Event<'_>, &[u8], bool) ->
     }
 }
 
+/// A part whose markup is closed.
+pub(crate) struct Mended {
+    pub(crate) xml: Vec<u8>,
+    /// A picture, a shape, a chart or a formula was not whole and went.
+    pub(crate) lost_object: bool,
+}
+
 /// The part `xml` as markup the readers take; `None` when no element of it can
 /// be read.
-pub(crate) fn mended(xml: &[u8], max_depth: usize) -> Option<Vec<u8>> {
+pub(crate) fn mended(xml: &[u8], max_depth: usize) -> Option<Mended> {
     let body = readable_text(xml);
     let mut mender = Mender {
         out: Vec::with_capacity(body.len() + 64),
         open: Vec::new(),
         max_depth,
         rooted: false,
+        lost_object: false,
     };
     walk(&body, |event, raw, last| {
         match event {
@@ -467,7 +520,10 @@ pub(crate) fn mended(xml: &[u8], max_depth: usize) -> Option<Vec<u8>> {
         true
     });
     mender.close_down_to(0);
-    mender.rooted.then_some(mender.out)
+    mender.rooted.then_some(Mended {
+        xml: mender.out,
+        lost_object: mender.lost_object,
+    })
 }
 
 /// A main part that holds the words of `xml` and nothing else, a paragraph for
@@ -521,15 +577,97 @@ pub(crate) fn words_only(xml: &[u8]) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
 
-    const HEAD: &str = "<w:document xmlns:w=\"urn:w\"><w:body>";
+    const HEAD: &str = "<w:document xmlns:w=\"urn:w\" xmlns:mc=\"urn:mc\" xmlns:wp=\"urn:wp\" xmlns:a=\"urn:a\" \
+                        xmlns:pic=\"urn:pic\" xmlns:wps=\"urn:wps\" xmlns:v=\"urn:v\" xmlns:o=\"urn:o\" \
+                        xmlns:r=\"urn:r\" xmlns:m=\"urn:m\"><w:body>";
     const TAIL: &str = "</w:body></w:document>";
 
     fn mend(inner: &str) -> String {
+        mend_and_say(inner).0
+    }
+
+    /// The body, and whether an object went.
+    fn mend_and_say(inner: &str) -> (String, bool) {
         let out = mended(format!("{HEAD}{inner}").as_bytes(), 256).expect("a root");
-        let out = String::from_utf8(out).expect("utf-8");
+        let lost = out.lost_object;
+        let out = String::from_utf8(out.xml).expect("utf-8");
         assert_eq!(crate::opc::well_formed::defects(out.as_bytes()), None);
         let body = out.strip_prefix(HEAD).and_then(|s| s.strip_suffix(TAIL));
-        body.unwrap_or_else(|| panic!("{out}")).to_string()
+        (body.unwrap_or_else(|| panic!("{out}")).to_string(), lost)
+    }
+
+    /// Issue #1422: a drawing lacks a child it cannot be without wherever it
+    /// breaks off, and a save writes its bytes as they are.
+    #[test]
+    fn half_an_object_goes_as_a_whole() {
+        const IN_FRONT: &str = "<w:p><w:r><w:t>a</w:t></w:r>";
+        let picture = "<wp:inline><wp:extent cx=\"1\" cy=\"1\"/><wp:docPr id=\"1\"/><a:graphic>\
+                       <pic:pic><pic:spPr/></pic:pic></a:graphic></wp:inline>";
+        let shape = "<mc:Choice Requires=\"wps\"><w:drawing><wps:txbx><w:txbxContent><w:p><w:r>\
+                     <w:t>b</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></w:drawing>\
+                     </mc:Choice><mc:Fallback><w:pict><v:rect/></w:pict></mc:Fallback>";
+        let part = "<m:f><m:num><m:r><m:t>1</m:t></m:r></m:num><m:den/></m:f>";
+        for (name, inside, run) in [
+            ("w:drawing", picture, true),
+            ("w:pict", "<v:shape><v:textbox/></v:shape>", true),
+            ("w:object", "<v:shape/><o:OLEObject r:id=\"r\"/>", true),
+            ("mc:AlternateContent", shape, true),
+            ("m:oMath", part, false),
+        ] {
+            let (open, close) = if run { ("<w:r>", "</w:r>") } else { ("", "") };
+            let whole = format!("{IN_FRONT}{open}<{name}>{inside}</{name}>{close}</w:p>");
+            let (kept, lost) = mend_and_say(&format!("{whole}{TAIL}"));
+            assert_eq!((kept.as_str(), lost), (&*whole, false), "{name}");
+
+            /* Wherever it breaks off: all of it, or nothing of it. */
+            let from = IN_FRONT.len() + open.len();
+            let to = from + format!("<{name}>{inside}").len();
+            let gone = format!("{IN_FRONT}{open}{close}</w:p>");
+            for cut in from + 1..to {
+                let (left, lost) = mend_and_say(&whole[..cut]);
+                if left == whole || !left.contains(&format!("<{name}>")) {
+                    assert_eq!(left == whole, !lost && left != gone, "{cut}: {left}");
+                    continue;
+                }
+                /* What broke off between two of its children is whole. */
+                let end = left.find(&format!("</{name}>")).expect("an end");
+                assert_eq!(left[..end], whole[..end], "{name} at {cut}");
+                assert!(inside.contains(&whole[from..end][name.len() + 2..]) && !lost);
+            }
+        }
+        /* One tag of it is damaged: the text behind it stays. */
+        let line = format!(
+            "{IN_FRONT}<w:r><w:drawing>{picture}</w:drawing></w:r><w:r><w:t>c</w:t></w:r></w:p>"
+        );
+        let hit = line.replacen("<wp:docPr", "<wp;docPr", 1);
+        assert_eq!(
+            mend_and_say(&format!("{hit}{TAIL}")),
+            (
+                format!("{IN_FRONT}<w:r></w:r><w:r><w:t>c</w:t></w:r></w:p>"),
+                true
+            )
+        );
+    }
+
+    /// The text of a box is mended as any other; around paragraphs a choice
+    /// between two readings holds text and stays.
+    #[test]
+    fn a_box_whose_text_is_mended_stays() {
+        let boxed = |text: &str| {
+            format!("<w:p><w:r><w:pict><w:txbxContent>{text}</w:txbxContent></w:pict></w:r></w:p>")
+        };
+        let broken = boxed("<w:p><w:r><w:t>a</w:p>");
+        let whole = boxed("<w:p><w:r><w:t>a</w:t></w:r></w:p>");
+        assert_eq!(mend_and_say(&format!("{broken}{TAIL}")), (whole, false));
+        assert_eq!(
+            mend_and_say("<mc:AlternateContent><mc:Choice><w:p><w:r><w:t>a"),
+            (
+                "<mc:AlternateContent><mc:Choice><w:p><w:r><w:t>a</w:t></w:r></w:p></mc:Choice>\
+                 </mc:AlternateContent>"
+                    .to_string(),
+                false
+            )
+        );
     }
 
     #[test]
@@ -564,7 +702,7 @@ mod tests {
         }
         /* Half a letter: ب is two bytes. */
         let cut = [HEAD.as_bytes(), b"<w:p><w:r><w:t>\xD8\xA8\xD8"].concat();
-        let out = String::from_utf8(mended(&cut, 256).unwrap()).expect("utf-8");
+        let out = String::from_utf8(mended(&cut, 256).unwrap().xml).expect("utf-8");
         assert!(out.contains("<w:t>\u{628}</w:t>"), "{out}");
     }
 
@@ -624,8 +762,8 @@ mod tests {
 
     #[test]
     fn no_element_is_no_part() {
-        assert_eq!(mended(b"", 256), None);
-        assert_eq!(mended(b"\x00\x01 nothing", 256), None);
+        assert!(mended(b"", 256).is_none());
+        assert!(mended(b"\x00\x01 nothing", 256).is_none());
         assert_eq!(words_only(b"<w:document><w:body><w:p/>"), None);
     }
 

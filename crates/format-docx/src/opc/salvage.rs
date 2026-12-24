@@ -661,9 +661,17 @@ impl Salvaged {
             parts.into_iter().map(|p| (p.name, p.data)).collect();
         (0..3).filter_map(move |reading| {
             let source = &entries.get(at)?.1;
+            let mut damaged = damaged.clone();
             let xml = match reading {
                 0 => source.clone(),
-                1 => mended(source, max_depth)?,
+                1 => {
+                    let mended = mended(source, max_depth)?;
+                    let lost = (DamagedPart::Picture, main.clone());
+                    if mended.lost_object && !damaged.contains(&lost) {
+                        damaged.push(lost);
+                    }
+                    mended.xml
+                }
                 _ => words_only(source)?,
             };
             let mut warnings = Vec::new();
@@ -673,14 +681,16 @@ impl Salvaged {
                     parts: vec![main.clone()],
                 });
             }
-            for (what, part) in &damaged {
-                match warnings.last_mut() {
-                    Some(DocxWarning::Damaged { what: w, parts }) if w == what => {
-                        parts.push(part.clone());
-                    }
-                    _ => warnings.push(DocxWarning::Damaged {
-                        what: *what,
-                        parts: vec![part.clone()],
+            for (what, part) in damaged {
+                let same = warnings.iter_mut().find_map(|w| match w {
+                    DocxWarning::Damaged { what: w, parts } if *w == what => Some(parts),
+                    _ => None,
+                });
+                match same {
+                    Some(parts) => parts.push(part),
+                    None => warnings.push(DocxWarning::Damaged {
+                        what,
+                        parts: vec![part],
                     }),
                 }
             }
@@ -762,7 +772,14 @@ impl Salvaged {
                     self.report(&part.name, what);
                     self.main_is_damaged |= is_main;
                     match mended(&part.data, self.max_depth) {
-                        Some(xml) => part.data = xml,
+                        Some(mended) => {
+                            part.data = mended.xml;
+                            /* Beside what else the part lost (issue #1422). */
+                            if mended.lost_object {
+                                let lost = (DamagedPart::Picture, part.name.clone());
+                                self.damaged.push(lost);
+                            }
+                        }
                         /* Its words may still be there. */
                         None if is_main => {}
                         None => continue,

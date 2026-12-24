@@ -238,8 +238,42 @@ fn assert_saves_sound(archive: &DocxArchive) -> Vec<(String, Vec<u8>)> {
             let id = xml[at..].split('"').nth(1).expect("a value");
             assert!(rows.by_id(id).is_some(), "{name} names {id}");
         }
+        /* Issue #1422 — a drawing is whole (ECMA-376 Part 1 §20.4.2.8). */
+        for drawing in xml.split("<w:drawing>").skip(1) {
+            let drawing = drawing.split("</w:drawing>").next().unwrap_or_default();
+            for part in ["<wp:extent ", "<wp:docPr ", "<pic:spPr", "</a:graphic>"] {
+                assert!(drawing.contains(part), "{name}: {drawing}");
+            }
+        }
     }
     entries
+}
+
+/// Issue #1422 — the picture a text breaks off in is no picture of the saved
+/// file, and the report says that one is missing.
+#[test]
+fn a_picture_the_text_breaks_off_in_goes_as_a_whole() {
+    let docx = report();
+    let mut lost = 0;
+    for cut in data_of(&docx, "word/document.xml") {
+        let Ok(archive) = repaired(&docx[..cut]) else {
+            continue;
+        };
+        let read = text(&archive);
+        if read.len() > 2 {
+            break;
+        }
+        let said = damage(&archive);
+        let of_the_text = |(what, parts): &(DamagedPart, String)| {
+            *what == DamagedPart::Picture && parts.contains("word/document.xml")
+        };
+        if said.iter().any(of_the_text) {
+            lost += 1;
+            assert_eq!(read, ["Report", "Seen"], "{cut}: {said:?}");
+            assert_saves_sound(&archive);
+        }
+    }
+    assert!(lost > 10, "{lost}");
 }
 
 #[test]

@@ -126,7 +126,9 @@ paths:
   damaged bytes and hands it to the SAME reader; `opc::mend` closes a part's
   markup. The main part is tried as it is, mended, then as its words alone.
   What a lost part leaves behind is made good, or Word refuses the saved file: a
-  grey picture, an empty header or note, no relationship that leads nowhere.
+  grey picture, an empty header or note, no relationship that leads nowhere. A
+  picture, shape, chart or formula the text breaks off in goes as a whole
+  (`mend.rs`, #1422) and is reported as a missing picture.
   The limits hold as in any open. Each kind of loss is ONE warning
   (`DocxWarning::Damaged`, `DamagedPart`) that names the parts; a file without
   any text left is refused. The shell opens the result under a new name
