@@ -19,7 +19,7 @@
 //!   order, unless its own part spells `n` literally;
 //! - every other token gets the next id above every id the package uses
 //!   (the parts the save does not regenerate included), so a minted id
-//!   collides with nothing.
+//!   collides with nothing; behind [`LARGEST_ID`] the lowest free one.
 //!
 //! Fidelity first: only duplicates the save itself would create are
 //! resolved — two parts the SOURCE already gave one id keep it.
@@ -78,6 +78,9 @@ const ANNOTATIONS: &[&[u8]] = &[
     b"w:cellDel",
     b"w:cellMerge",
 ];
+
+/// The largest id Word reads: a signed number of 32 bits.
+const LARGEST_ID: u32 = i32::MAX as u32;
 
 const RANGE_MARKERS: &[&[u8]] = &[
     b"w:moveFromRangeStart",
@@ -159,7 +162,8 @@ pub(super) fn tokenize_annotations(xml: &mut String, from: usize) {
 /// untouched. A KEEP `n` keeps `n` unless the same part spells `n`
 /// literally or an earlier KEEP already claimed it (a duplicate this save
 /// would introduce); every other token gets an id above every id of the
-/// package — so a fresh id never collides with anything. An id two parts
+/// package, or behind the last one Word reads the lowest free one — so a
+/// fresh id never collides with anything. An id two parts
 /// of the SOURCE already shared is left as the source had it (fidelity
 /// first: only duplicates the save would create are resolved). A no-op —
 /// not a byte changed — when no part carries a token.
@@ -167,7 +171,7 @@ pub(super) fn finalize(parts: &mut [&mut Vec<u8>], reserved: &HashSet<u32>) {
     if !parts.iter().any(|p| may_hold_tokens(p)) {
         return;
     }
-    let mut max = reserved.iter().copied().max().unwrap_or(0);
+    let mut used = reserved.clone();
     let mut literals: Vec<HashSet<u32>> = Vec::with_capacity(parts.len());
     for p in parts.iter() {
         let mut own = HashSet::new();
@@ -177,15 +181,31 @@ pub(super) fn finalize(parts: &mut [&mut Vec<u8>], reserved: &HashSet<u32>) {
             match tag.id {
                 Some((_, _, IdValue::Literal(n))) if known => {
                     own.insert(n);
-                    max = max.max(n);
+                    used.insert(n);
                 }
-                Some((_, _, IdValue::Keep(n))) if annotation => max = max.max(n),
+                Some((_, _, IdValue::Keep(n))) if annotation => {
+                    used.insert(n);
+                }
                 _ => {}
             }
         }
         literals.push(own);
     }
-    let mut next = max.saturating_add(1);
+    let largest = used.iter().copied().max().unwrap_or(0);
+    let mut next = largest.saturating_add(1);
+    let mut fresh = || -> u32 {
+        loop {
+            /* A file may name an id at the end of what Word reads. */
+            if next > LARGEST_ID {
+                next = 1;
+            }
+            let id = next;
+            next += 1;
+            if used.insert(id) {
+                return id;
+            }
+        }
+    };
     let mut assigned: HashSet<u32> = HashSet::new();
     for (p, own) in parts.iter_mut().zip(&literals) {
         let spans = token_spans(p);
@@ -198,10 +218,9 @@ pub(super) fn finalize(parts: &mut [&mut Vec<u8>], reserved: &HashSet<u32>) {
             out.extend_from_slice(&p[cursor..s]);
             let id = match keep {
                 Some(n) if !own.contains(&n) && assigned.insert(n) => n,
-                /* Above every id of the package: collides with nothing. */
+                /* No id of the package: collides with nothing. */
                 _ => {
-                    let c = next;
-                    next = next.saturating_add(1);
+                    let c = fresh();
                     assigned.insert(c);
                     c
                 }
@@ -411,4 +430,30 @@ fn digits(value: &[u8]) -> Option<u32> {
         return None;
     }
     std::str::from_utf8(value).ok()?.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file may name an id at the very end of what Word reads: the new ones
+    /// are still numbers Word reads, and nobody else's.
+    #[test]
+    fn a_new_id_is_free_and_one_that_word_reads() {
+        for taken in [LARGEST_ID - 1, LARGEST_ID, u32::MAX] {
+            let fresh = with_token("<w:ins", None) + ">x</w:ins>";
+            let xml = format!("<w:del w:id=\"{taken}\"/>{fresh}{fresh}<w:ins w:id=\"1\"/>");
+            let out = finalize_one(xml);
+            let ids: Vec<u32> = start_tags(out.as_bytes())
+                .filter_map(|tag| match tag.id {
+                    Some((_, _, IdValue::Literal(n))) => Some(n),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(ids.len(), 4, "{out}");
+            assert_eq!((ids[0], ids[3]), (taken, 1), "{out}");
+            assert_eq!(ids.iter().collect::<HashSet<_>>().len(), 4, "{out}");
+            assert!(ids[1].max(ids[2]) <= LARGEST_ID, "{out}");
+        }
+    }
 }
