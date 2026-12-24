@@ -41,6 +41,10 @@ fn px(v: f64) -> String {
     format!("{}px", if s == "-0" { "0" } else { s })
 }
 
+/// Word's washout ([`crate::washed_out`]) as a CSS filter: over the inverted
+/// picture, so that what its second step cuts off is white.
+const WASHOUT_STYLE: &str = ";filter:invert(1) brightness(.24838) contrast(1.20784) invert(1)";
+
 impl FramedImg {
     /// The markup of a picture `width_emu x height_emu` framed by `framing`;
     /// `None` for an upright, whole picture (a plain `<img>`).
@@ -68,10 +72,7 @@ impl FramedImg {
             style.push_str(";visibility:hidden");
         }
         if framing.washout {
-            style.push_str(&format!(
-                ";opacity:{}",
-                crate::image_framing::WASHOUT_STRENGTH
-            ));
+            style.push_str(WASHOUT_STYLE);
         }
         let (width_px, height_px) = crate::fit_extent_within_bound(
             (pw * EMU_PER_CSS_PX).round() as i64,
@@ -203,6 +204,25 @@ mod tests {
             flip_h,
             flip_v: false,
             washout: false,
+        }
+    }
+
+    /// Issue #1033 — a browser shows the colours of Word: what the steps of the
+    /// filter do to a channel (Filter Effects, 5: each one cut to 0..1).
+    #[test]
+    fn the_filter_of_a_washed_out_picture_is_the_washout() {
+        let step = |name: &str| -> f32 {
+            let from = WASHOUT_STYLE.find(name).expect("the step") + name.len() + 1;
+            let number = WASHOUT_STYLE[from..].split(')').next();
+            number.and_then(|n| n.parse().ok()).expect("a number")
+        };
+        let (darker, contrast) = (step("brightness"), step("contrast"));
+        for v in 0..=255u8 {
+            let ink = (1.0 - f32::from(v) / 255.0) * darker;
+            let ink = (ink * contrast + 0.5 - 0.5 * contrast).clamp(0.0, 1.0);
+            let shown = (1.0 - ink) * 255.0;
+            let want = f32::from(crate::washed_out(v));
+            assert!((shown - want).abs() < 1.05, "{v}: {shown} for {want}");
         }
     }
 

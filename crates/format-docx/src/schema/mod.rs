@@ -8,11 +8,13 @@
 pub mod anchor_patch;
 pub mod block_envelope;
 pub(crate) mod breaks;
+pub mod change_tag;
 pub mod comment_anchors;
 pub(crate) mod ct_pbdr;
 pub mod ct_ppr;
 pub mod ct_rpr;
 pub(crate) mod ct_sectpr;
+pub(crate) mod ct_shd;
 pub(crate) mod ct_tabs;
 pub mod ct_tbl;
 pub mod drawing;
@@ -25,7 +27,13 @@ pub mod grab_bag;
 pub(crate) mod mce;
 pub(crate) mod measure;
 pub mod ns_normalize;
+pub mod ruby;
+#[cfg(test)]
+mod shape_turn_tests;
 pub mod source_markup;
+pub(crate) mod vml_patch;
+#[cfg(test)]
+mod vml_patch_tests;
 pub mod wp_anchor;
 
 /// WordprocessingML namespace.

@@ -36,6 +36,12 @@
  *     have them (`onDemandFonts.ts`) and repaints with each; never at boot.
  *     `settled()` waits for those loads (a PDF export must not run ahead of
  *     them). Characters no face has collect in `unavailable()`.
+ *   - styles (issue #474): the same report names the bold and italic text whose
+ *     family has no such file loaded. The registry fetches the ones the
+ *     family's row declares (`styles`, `styleFaces.ts`), all of a report
+ *     together, and repaints once; never at boot either.
+ *   - named fonts (issue #1196): so does a font of `fonts` that a document, a
+ *     paste or a watermark names and nobody has loaded (`namedFaces.ts`).
  *   - `loadMathFont()` (JIT, issue #858) loads the manifest's `math` face, the
  *     one formulas are set in, and repaints. The registry calls it itself when
  *     the engine has a formula and no such face (`MATH_FONT_WANTED`), and
@@ -70,6 +76,8 @@ import {
     type OnDemandFont,
     type OnDemandPlan,
 } from './onDemandFonts';
+import { namedFaces } from './namedFaces';
+import { planStyles, styleFaces, type FontStyles, type StyleFace } from './styleFaces';
 import type { Command, Event, FontPriority } from './types';
 
 /** One declared font in the manifest. */
@@ -82,6 +90,9 @@ export interface FontDescriptor {
     url: string;
     /** Optional script-coverage hint (purely informational for the UI). */
     scripts?: string[];
+    /** Issue #474 — the family's bold and italic files, fetched for a document
+     *  that has such text. What is not declared is thickened or slanted. */
+    styles?: FontStyles;
 }
 
 /** Issue #932 — a font a document names and a face of the same widths draws:
@@ -263,6 +274,7 @@ export function createFontRegistry(
      * populate before the user opens it. */
     let manifestPromise: Promise<FontManifest> | null = null;
     let onDemand: OnDemandFont[] = [];
+    let styled: StyleFace[] = [];
     let mathFace: string | undefined;
     const loadManifest = (): Promise<FontManifest> => {
         if (!manifestPromise) {
@@ -287,6 +299,7 @@ export function createFontRegistry(
                     setSubstitutes(m.substitutes ?? []);
                     setScriptDefaults(normalizeScriptDefaults(m.defaults_by_script));
                     onDemand = m.on_demand ?? [];
+                    styled = styleFaces(m.fonts ?? []);
                     mathFace = m.math?.id;
                     setManifestReady(true);
                     return m;
@@ -322,6 +335,7 @@ export function createFontRegistry(
             const desc = [
                 ...manifest.fonts,
                 ...(manifest.on_demand ?? []),
+                ...styled,
                 ...(manifest.math ? [manifest.math] : []),
             ].find((f) => f.id === id);
             if (!desc) {
@@ -484,31 +498,37 @@ export function createFontRegistry(
         loads = mine;
         return mine;
     };
-    /* Load a face and paint with it at once: the symbols are not to wait for
-     * the emoji, a file ten times as large. */
-    const bring = async (id: string): Promise<boolean> => {
+    /* Load faces that belong together and paint with them, once. The ones that
+     * did not come are the answer. */
+    const bring = async (...ids: string[]): Promise<string[]> => {
         const mine = epoch;
-        try {
-            await ensureFont(id);
-        } catch (e) {
-            console.warn(`[@nge/core] on-demand font '${id}' not loaded:`, e);
-            return false;
-        }
-        if (mine === epoch) {
+        const missed = await Promise.all(
+            ids.map(async (id) => {
+                try {
+                    await ensureFont(id);
+                    return [];
+                } catch (e) {
+                    console.warn(`[@nge/core] on-demand font '${id}' not loaded:`, e);
+                    return [id];
+                }
+            }),
+        );
+        const failed = missed.flat();
+        if (mine === epoch && failed.length < ids.length) {
             await engine.dispatch({
                 type: 'REQUEST_PAINT',
                 viewport: { x: 0, y: 0, w: 0, h: 0 },
                 dirty: undefined,
             });
         }
-        return true;
+        return failed;
     };
     const loadMathFont = async (): Promise<void> => {
         const load = async (): Promise<boolean> => {
             const { math } = await loadManifest();
             if (!math || asked.has(math.id)) return false;
             asked.add(math.id);
-            return bring(math.id);
+            return (await bring(math.id)).length === 0;
         };
         await track(load());
     };
@@ -533,12 +553,23 @@ export function createFontRegistry(
         for (let closed = new Set(asked); mine === epoch; ) {
             report.closed = closed;
             publishUnavailable();
-            const load = planFor(report.missing, closed).load.filter((id) => !asked.has(id));
-            for (const id of load) asked.add(id);
-            const loaded = await Promise.all(load.map(bring));
-            brought ||= loaded.includes(true);
-            if (!loaded.includes(false)) break;
-            const arrived = load.filter((_, i) => loaded[i]);
+            const fresh = (id: string): boolean => !asked.has(id);
+            const load = planFor(report.missing, closed).load.filter(fresh);
+            const failed = (id: string): boolean => states[id] === 'error';
+            const styles = planStyles(report.missing.styles ?? [], styled, failed);
+            const named = namedFaces(report.missing.families ?? [], manifest.fonts);
+            const text = [...named, ...styles].filter((id) => fresh(id) && states[id] !== 'loaded');
+            for (const id of [...load, ...text]) asked.add(id);
+            /* The symbols are painted at once: they are not to wait for the
+             * emoji, larger files, nor one of those for the others. The faces
+             * text is set in are of one size, and each of them moves the lines:
+             * one paint. */
+            const missed = (
+                await Promise.all([...load.map((id) => bring(id)), bring(...text)])
+            ).flat();
+            brought ||= missed.length < load.length + text.length;
+            if (missed.length === 0) break;
+            const arrived = load.filter((id) => !missed.includes(id));
             closed = new Set([...asked].filter((id) => !arrived.includes(id)));
         }
         return brought && mine === epoch;

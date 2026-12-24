@@ -57,7 +57,7 @@ pub fn searchable_text(pdf: &[u8]) -> String {
 }
 
 /// Every `/FlateDecode` stream in `pdf` that inflates cleanly, in file order.
-pub(crate) fn inflated_streams(pdf: &[u8]) -> Vec<Vec<u8>> {
+pub fn inflated_streams(pdf: &[u8]) -> Vec<Vec<u8>> {
     const MARKER: &[u8] = b">>\nstream\n";
     let mut out = Vec::new();
     let mut cursor = 0usize;

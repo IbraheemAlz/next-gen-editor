@@ -5,7 +5,7 @@
 use super::page_decor_tests::decor_engine;
 use super::*;
 
-fn block_on<F: std::future::Future>(fut: F) -> F::Output {
+pub(crate) fn block_on<F: std::future::Future>(fut: F) -> F::Output {
     use std::task::{Context, Poll, Waker};
     let mut cx = Context::from_waker(Waker::noop());
     let mut fut = Box::pin(fut);
@@ -15,7 +15,7 @@ fn block_on<F: std::future::Future>(fut: F) -> F::Output {
     }
 }
 
-fn run(e: &mut Engine, cmd: Command) -> Event {
+pub(crate) fn run(e: &mut Engine, cmd: Command) -> Event {
     let name = format!("{cmd:?}");
     let evt = block_on(e.apply(cmd));
     /* A never-painted headless engine answers `NotReady` for the reply's
@@ -30,13 +30,13 @@ fn run(e: &mut Engine, cmd: Command) -> Event {
     evt
 }
 
-fn path() -> BridgeBlockPath {
+pub(crate) fn path() -> BridgeBlockPath {
     BridgeBlockPath {
         steps: vec![BridgePathStep::Block { idx: 0 }],
     }
 }
 
-fn in_cell(row: u32, col: u32, offset: u32) -> BridgeLogicalPos {
+pub(crate) fn in_cell(row: u32, col: u32, offset: u32) -> BridgeLogicalPos {
     BridgeLogicalPos {
         path: BridgeBlockPath {
             steps: vec![
@@ -49,7 +49,7 @@ fn in_cell(row: u32, col: u32, offset: u32) -> BridgeLogicalPos {
     }
 }
 
-fn select(e: &mut Engine, start: BridgeLogicalPos, end: BridgeLogicalPos) {
+pub(crate) fn select(e: &mut Engine, start: BridgeLogicalPos, end: BridgeLogicalPos) {
     run(
         e,
         Command::SetSelection {
@@ -63,7 +63,7 @@ fn select(e: &mut Engine, start: BridgeLogicalPos, end: BridgeLogicalPos) {
 }
 
 /// A 3 x 3 table with `texts` in its first column, the caret in it.
-fn engine(texts: [&str; 3]) -> Engine {
+pub(crate) fn engine(texts: [&str; 3]) -> Engine {
     let mut doc = in_word_2013_mode(DocumentTree::from_text("after"));
     doc = doc.insert_table(EngineBlockPath::top(0), 3, 3);
     for (row, text) in texts.iter().enumerate() {
@@ -75,11 +75,11 @@ fn engine(texts: [&str; 3]) -> Engine {
     e
 }
 
-fn table(e: &Engine) -> engine::Table {
+pub(crate) fn table(e: &Engine) -> engine::Table {
     e.undo.current().blocks[0].as_table().unwrap().clone()
 }
 
-fn report(e: &mut Engine) -> bridge::TablePropertiesReport {
+pub(crate) fn report(e: &mut Engine) -> bridge::TablePropertiesReport {
     match run(e, Command::GetTableProperties) {
         Event::TableProperties { table: Some(t) } => t,
         other => panic!("{other:?}"),

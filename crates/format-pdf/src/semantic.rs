@@ -317,20 +317,29 @@ impl<'s> SemCtx<'s> {
     /// bookmarked paragraph, and every line's share of each hyperlink:
     /// the union of the glyph boxes (pen position × `x_advance`, the line
     /// box's full height) whose source byte falls in the link — BiDi runs
-    /// are visual, so this is a per-glyph test, not a range clip.
-    pub fn paragraph_placed(&self, para: &layout::ParagraphBox, x: f32, top: f32) {
+    /// are visual, so this is a per-glyph test, not a range clip. `outer` is
+    /// what the text it stands in is turned by (issue #1061).
+    pub fn paragraph_placed(
+        &self,
+        para: &layout::ParagraphBox,
+        x: f32,
+        top: f32,
+        outer: layout::Transform,
+    ) {
         let id = para.source_paragraph_id;
         let Some(meta) = self.sem.paragraph(id) else {
             return;
         };
         let mut st = self.st.borrow_mut();
         let (page, page_h) = (st.page, st.page_h);
+        let on_page = |rect: [f32; 4]| match outer == layout::Transform::IDENTITY {
+            true => rect,
+            false => outer.map_rect(rect),
+        };
         if meta.heading.is_some() || !meta.bookmarks.is_empty() {
-            let placement = Placement {
-                page,
-                x,
-                top: page_h - top,
-            };
+            let y = page_h - top;
+            let [x, _, _, top] = on_page([x, y - para.size.height, x + para.size.width, y]);
+            let placement = Placement { page, x, top };
             st.placements.entry(id).or_insert(placement);
         }
         if !self.links || meta.links.is_empty() {
@@ -361,7 +370,7 @@ impl<'s> SemCtx<'s> {
                     para: id,
                     link,
                     page,
-                    rect: [x0, page_h - (line_top + line.height), x1, page_h - line_top],
+                    rect: on_page([x0, page_h - (line_top + line.height), x1, page_h - line_top]),
                 });
             }
         }

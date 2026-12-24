@@ -495,6 +495,38 @@ describe('closed tabs, seen by one that runs (#443)', () => {
         expect(await tabs.waitingSessions(self)).toBe(0);
     });
 
+    it('nobody goes, or waits, for a session that only its closed tab can read (#446)', async () => {
+        const rows = await import('./sealed-rows');
+        /** A tab with a protected document is closed; its key goes with it. */
+        const protectedTab = async () => {
+            const [db] = await closedTabs('protected');
+            const key = await rows.tabRowKey();
+            rows.setRowKey(key);
+            log.setActiveLogDb(db!);
+            await log.appendCommand(1, insert('protected'), { sealed: true });
+            vi.stubGlobal('sessionStorage', new MemStorage());
+            rows.setRowKey(await rows.tabRowKey());
+            vi.setSystemTime(Date.now() + tabs.TAB_LEAVE_GRACE_MS);
+            return { db, key };
+        };
+        const self = await claim(newPage());
+        const first = await protectedTab();
+        expect(await look(self), 'no offer').toBe(0);
+        expect(await log.listArchive()).toEqual([]);
+        const own = await rows.tabRowKey();
+        rows.setRowKey(first.key);
+        expect(await log.listArchive(), 'but in its own tab, if that is back').toHaveLength(1);
+        rows.setRowKey(own);
+
+        await closedTabs('old 1', 'old 2', 'old 3');
+        const { db } = await protectedTab();
+        await look(self);
+        expect(await offered()).toEqual(['old 3', 'old 2', 'old 1']);
+        expect(await tabs.waitingSessions(self)).toBe(0);
+        expect(await dbNames()).not.toContain(db);
+        expect((await log.listArchive()).every((a) => a.gaveWay === undefined)).toBe(true);
+    });
+
     it('makeRoom: the session of this very tab pushes nobody out either', async () => {
         const self = await claim(newPage());
         for (const text of ['old 1', 'old 2', 'old 3', 'mine']) {

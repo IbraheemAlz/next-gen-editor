@@ -64,7 +64,7 @@ impl Hyperlink {
             attrs: vec![SourceAttr {
                 name: "w:history".into(),
                 value: "1".into(),
-                ws: None,
+                ..Default::default()
             }],
             ..Default::default()
         }
@@ -79,7 +79,7 @@ impl Hyperlink {
             link.attrs.push(SourceAttr {
                 name: "w:tooltip".into(),
                 value,
-                ws: None,
+                ..Default::default()
             });
         }
         link

@@ -339,10 +339,7 @@ fn accept_keeps_and_reject_restores_every_paragraph_command() {
     let stroke = crate::BorderStroke {
         style: crate::BorderStyle::Single,
         size_eighth_pt: 8,
-        color: None,
-        space_pt: None,
-        shadow: false,
-        frame: false,
+        ..Default::default()
     };
     type Cmd =
         Box<dyn Fn(&DocumentTree, crate::LogicalPos, crate::LogicalPos) -> Option<DocumentTree>>;

@@ -265,7 +265,7 @@ fn the_sides_of_a_row_have_the_table_s_outer_lines() {
         inside_v: Some(inner.clone()),
         ..CellBorders::default()
     });
-    let format = resolve_table_format(&t, &Default::default());
+    let format = resolve_table_format(&t, &std::collections::HashMap::new());
     let sides = |r: usize, c: usize| {
         let b = &format.cell(r, c).unwrap().borders;
         (b.left.clone().unwrap(), b.right.clone().unwrap())

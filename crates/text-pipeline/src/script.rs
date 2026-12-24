@@ -4,8 +4,9 @@
 //! Splits text into runs of a single script so the layout engine can resolve a
 //! covering font per run. Script comes from the Unicode `Script` property via
 //! `icu_properties`; font resolution only needs a coarse projection, so
-//! `Common`/`Inherited` collapse to [`Script::Common`] and everything outside
-//! Arabic/Latin to [`Script::Other`].
+//! `Common`/`Inherited` collapse to [`Script::Common`], the scripts of
+//! Chinese, Japanese and Korean to [`Script::EastAsian`], and everything
+//! outside these and Arabic/Latin to [`Script::Other`].
 
 use icu_properties::CodePointMapData;
 use icu_properties::props::Script as UnicodeScript;
@@ -19,6 +20,8 @@ pub enum Script {
     /// Script-neutral — spaces, punctuation, digits, combining marks. Absorbed
     /// into an adjacent real-script run during segmentation.
     Common,
+    /// Issue #415 — Han, Hiragana, Katakana, Hangul and Bopomofo.
+    EastAsian,
     /// Any script the font stack is not specialized for.
     Other,
 }
@@ -32,6 +35,15 @@ pub fn script_of(c: char) -> Script {
         Script::Latin
     } else if s == UnicodeScript::Common || s == UnicodeScript::Inherited {
         Script::Common
+    } else if matches!(
+        s,
+        UnicodeScript::Han
+            | UnicodeScript::Hiragana
+            | UnicodeScript::Katakana
+            | UnicodeScript::Hangul
+            | UnicodeScript::Bopomofo
+    ) {
+        Script::EastAsian
     } else {
         Script::Other
     }
@@ -106,10 +118,12 @@ pub fn complex_script_tag(c: char) -> Option<&'static str> {
 /// Issues #359 / #104 / #249 — [`segment_by_script`] refined by the
 /// complex-script class: maximal runs of one coarse [`Script`] AND one
 /// [`is_complex_script`] class, in logical order, each tagged with its
-/// class. `Script::Other` covers both classes (Hebrew and Han are both
+/// class. `Script::Other` covers both classes (Hebrew and Greek are both
 /// "other" to the font stack), so a Hebrew word next to a Greek one is
-/// cut here. Script-neutral characters absorb exactly as in
-/// [`segment_by_script`]; an all-neutral text is one non-complex run.
+/// cut here. Script-neutral characters absorb as in [`segment_by_script`], but
+/// plain ASCII beside East Asian text is Latin (issue #415): Word never sets a
+/// space or a digit in the font of that text. An all-neutral text is one
+/// non-complex run.
 pub fn segment_by_script_class(text: &str) -> Vec<(Range<usize>, Script, bool)> {
     segment_by_script_class_in(text, None)
 }
@@ -124,12 +138,20 @@ pub fn segment_by_script_class_in(
     let mut run_start = 0_usize;
     let mut run_key = lead;
     for (i, c) in text.char_indices() {
-        let s = script_of(c);
-        if s == Script::Common {
-            continue;
-        }
+        let behind_east_asian = matches!(run_key, Some((Script::EastAsian, _)));
+        let s = match script_of(c) {
+            Script::Common if c.is_ascii() && behind_east_asian => Script::Latin,
+            Script::Common => continue,
+            s => s,
+        };
         let key = (s, is_complex_script(c));
+        let in_front = || text.as_bytes()[..i].iter().any(u8::is_ascii);
         match run_key {
+            None if s == Script::EastAsian && in_front() => {
+                runs.push((0..i, Script::Latin, false));
+                run_start = i;
+                run_key = Some(key);
+            }
             None => run_key = Some(key),
             Some(cur) if cur != key => {
                 if run_start < i {
@@ -189,6 +211,10 @@ mod tests {
         assert_eq!(script_of('\u{0627}'), Script::Arabic); // alef
         assert_eq!(script_of(' '), Script::Common);
         assert_eq!(script_of('.'), Script::Common);
+        for c in ['漢', 'か', 'カ', '한', 'ㄅ'] {
+            assert_eq!(script_of(c), Script::EastAsian, "{c}");
+        }
+        assert_eq!(script_of('α'), Script::Other);
     }
 
     #[test]
@@ -267,6 +293,39 @@ mod tests {
             assert_eq!((r1, s1), (r2, s2));
             assert_eq!(*cs, *s1 == Script::Arabic);
         }
+    }
+
+    /// Issue #415 — a space and a number beside East Asian text are Latin,
+    /// its own signs and spaces are not.
+    #[test]
+    fn plain_ascii_beside_east_asian_text_is_latin() {
+        let cut = |text: &'static str| -> Vec<(&str, Script)> {
+            let runs = segment_by_script_class(text);
+            runs.into_iter().map(|(r, s, _)| (&text[r], s)).collect()
+        };
+        assert_eq!(
+            cut("Tokyo 東京 2020年 ok"),
+            [
+                ("Tokyo ", Script::Latin),
+                ("東京", Script::EastAsian),
+                (" 2020", Script::Latin),
+                ("年", Script::EastAsian),
+                (" ok", Script::Latin),
+            ]
+        );
+        assert_eq!(
+            cut("3月、\u{3000}東京。"),
+            [
+                ("3", Script::Latin),
+                ("月、\u{3000}東京。", Script::EastAsian)
+            ]
+        );
+        assert_eq!(cut("「東京」"), [("「東京」", Script::EastAsian)]);
+        let behind = Some((Script::EastAsian, false));
+        assert_eq!(
+            segment_by_script_class_in(" ok", behind),
+            [(0..3, Script::Latin, false)]
+        );
     }
 
     #[test]

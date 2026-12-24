@@ -10,7 +10,7 @@ use std::borrow::Cow;
 
 use crate::{
     BlockPath, DocumentTree, Indent, LineHeight, LogicalPos, ParaProperties, Paragraph, PathStep,
-    Spacing, mutate_format_in_top, order_positions,
+    Spacing, order_positions,
 };
 
 /// Issue #863 — what Word's paragraph boxes show of one paragraph, as it lays
@@ -43,10 +43,9 @@ impl DocumentTree {
     ) -> Option<Self> {
         let (start, end) = order_positions(start, end);
         let (before, after) = (before_pt.map(twips), after_pt.map(twips));
-        let mut blocks = self.blocks.clone();
         let paths = self.range_paragraph_paths(&start, &end);
         let cascade = self.style_cascade();
-        let changed = mutate_format_in_top(&mut blocks, &paths, |i, para| {
+        self.try_format_paragraphs(&paths, |i, para| {
             let shown = self.gaps_of(&paths[i], para);
             if before.is_none_or(|v| v == shown.before_twips)
                 && after.is_none_or(|v| v == shown.after_twips)
@@ -73,8 +72,7 @@ impl DocumentTree {
             para.props.spacing = resolved.spacing;
             para.props.spacing_zero = resolved.spacing_zero;
             para.props.auto_spacing = resolved.auto_spacing;
-        });
-        changed.then(|| self.with_blocks(blocks))
+        })
     }
 
     /// The space before / after the paragraph at `path` as it lays out, in
