@@ -65,6 +65,7 @@ use web_sys::OffscreenCanvasRenderingContext2d;
 /// its deltas.
 mod a11y_delta;
 mod a11y_memory;
+mod a11y_review;
 /// Issue #162 - the text boxes of headers and footers.
 mod band_boxes;
 mod block_paths;
@@ -77,6 +78,8 @@ mod break_commands;
 mod captions;
 /// Issue #1132 — a caret at an end of a field's result that belongs to it.
 mod caret_in_result;
+/// Issue #1322 — what the caret meets, said aloud.
+mod caret_reading;
 /// Issue #256 — a page break in a table cell does nothing.
 mod cell_breaks;
 mod change_bars;
@@ -1990,6 +1993,9 @@ pub struct Engine {
     /// Issue #447 — a recovery replays the journal ([`Self::do_recover`]):
     /// what a command says it was, is believed ([`protection_commands`]).
     replaying: bool,
+    /// Issue #1322 — what the caret meets is said aloud ([`caret_reading`]),
+    /// while somebody has it on.
+    caret_reading: Option<caret_reading::Reading>,
 }
 
 /// Issue #615 — see [`Engine::placed_ends`].
@@ -2077,6 +2083,7 @@ fn assemble_engine(
         equation_builds: None,
         file_password: Default::default(),
         replaying: false,
+        caret_reading: None,
     }
 }
 
@@ -2347,12 +2354,7 @@ impl Engine {
     /// actions in dispatch order. Returns an array of events; empty
     /// when no announcement was queued.
     pub fn drain_announcements(&mut self) -> Result<JsValue, JsValue> {
-        let drained: Vec<Event> = self
-            .pending_announcements
-            .drain(..)
-            .map(|(priority, message)| Event::Announcement { priority, message })
-            .collect();
-        serde_wasm_bindgen::to_value(&drained)
+        serde_wasm_bindgen::to_value(&self.announcements())
             .map_err(|e| JsValue::from_str(&format!("encode announcements: {e}")))
     }
 
@@ -10806,7 +10808,7 @@ fn push_run(
     text: &str,
     (s, e): (u32, u32),
     style: &SpanStyle,
-    link: Option<&bridge::A11yLink>,
+    facts: &a11y_review::RunFacts,
 ) {
     if s >= e {
         return;
@@ -10825,11 +10827,12 @@ fn push_run(
             .is_visible(),
         note_ref: None,
         object: None,
-        link: link.cloned(),
+        link: facts.link.clone(),
+        change: facts.change.clone(),
+        comments: facts.comments.clone(),
     };
     let reads_like = |r: &A11yRun| {
-        (r.bold, r.italic, r.underline) == (run.bold, run.italic, run.underline)
-            && r.link == run.link
+        (r.bold, r.italic, r.underline) == (run.bold, run.italic, run.underline) && facts.of(r)
     };
     match runs.last_mut() {
         Some(last) if *text_end == s && reads_like(last) => last.text.push_str(&run.text),
@@ -10855,10 +10858,14 @@ fn push_run(
 /// layer, the paragraph style chain — then `StyleContext::text_style`,
 /// #558): a header-row cell a table style bolds reads bold, like a
 /// Heading 1. Without one, direct formatting.
+///
+/// Issue #1323 — `comments` are the threads on the text; a run ends where they
+/// do, and where a tracked change does.
 fn a11y_runs(
     para: &engine::Paragraph,
     subs: &[A11ySentinelMark],
     sctx: Option<StyleContext>,
+    comments: &[a11y_review::Commented],
 ) -> Vec<A11yRun> {
     let run_base = sctx.map(|s| s.run_base(para.style_id.as_deref()));
     let effective = |own: Option<&SpanStyle>| match (sctx, run_base.as_ref()) {
@@ -10877,16 +10884,12 @@ fn a11y_runs(
         /* Issue #892 — the pieces end where links do. */
         let mut edges = vec![s, e];
         let inside = |at: &u32| s < *at && *at < e;
-        edges.extend(links.iter().flat_map(|l| [l.start, l.end]).filter(inside));
+        edges.extend(a11y_review::edges(para, &links, comments).filter(inside));
         edges.sort_unstable();
         edges.dedup();
         for piece in edges.windows(2) {
             let (s, e) = (piece[0], piece[1]);
-            let link = links
-                .iter()
-                .find(|l| l.start <= s && s < l.end)
-                .map(a11y_delta::a11y_link);
-            let link = link.as_ref();
+            let facts = a11y_review::RunFacts::at(para, &links, comments, s);
             let mut cursor = s;
             for m in subs.iter().filter(|m| m.at >= s && m.at < e) {
                 push_run(
@@ -10895,7 +10898,7 @@ fn a11y_runs(
                     &para.text,
                     (cursor, m.at),
                     style,
-                    link,
+                    &facts,
                 );
                 runs.push(A11yRun {
                     text: m.text.clone(),
@@ -10907,7 +10910,9 @@ fn a11y_runs(
                         .is_visible(),
                     note_ref: m.note_ref.clone(),
                     object: m.object.clone(),
-                    link: link.cloned(),
+                    link: facts.link.clone(),
+                    change: facts.change.clone(),
+                    comments: facts.comments.clone(),
                 });
                 let stood_for = para.text[m.at as usize..].chars().next();
                 cursor = (m.at + stood_for.map_or(0, char::len_utf8) as u32).min(e);
@@ -10918,7 +10923,7 @@ fn a11y_runs(
                 &para.text,
                 (cursor, e),
                 style,
-                link,
+                &facts,
             );
         }
     };
@@ -11157,6 +11162,8 @@ struct A11yDirs<'a> {
     styles: engine::StyleCascade<'a>,
     base: ShapingDirection,
     headings: &'a engine::toc::HeadingLevels<'a>,
+    /// Issue #1323 — the document's comments.
+    threads: &'a a11y_review::Threads<'a>,
     /// Issue #859 — the document's charts: what a chart object is called.
     charts: Option<&'a engine::chart::ChartTable>,
 }
@@ -11181,6 +11188,8 @@ struct A11yScope<'a> {
     /// through (the cascade the renderer folds, a table cell's style
     /// layer included); `None` reads direct span formatting only.
     sctx: Option<StyleContext<'a>>,
+    /// Issue #1323 — the comments met in the story so far; `None` in the body.
+    story: Option<&'a RefCell<a11y_review::StoryThreads>>,
 }
 
 impl A11yScope<'static> {
@@ -11191,6 +11200,7 @@ impl A11yScope<'static> {
         notes: None,
         self_marker: None,
         sctx: None,
+        story: None,
     };
 }
 
@@ -11242,6 +11252,11 @@ fn build_a11y_nodes_of<'b>(
     scope: A11yScope<'_>,
 ) -> Vec<A11yNode> {
     let mut out = Vec::new();
+    let story = RefCell::default();
+    let scope = A11yScope {
+        story: Some(&story),
+        ..scope
+    };
     for (i, b) in blocks.into_iter().enumerate() {
         push_a11y_block(&mut out, i, b, dirs, scope);
     }
@@ -11275,6 +11290,7 @@ fn push_a11y_paragraph(
     scope: A11yScope<'_>,
     path: &str,
 ) {
+    let comments = dirs.threads.on(p, path, scope.story);
     /* Issue #857 — a hidden paragraph is not there, nor is what is
     anchored in hidden text. */
     let hidden = scope.sctx.map(|s| s.hidden);
@@ -11300,6 +11316,7 @@ fn push_a11y_paragraph(
             p,
             &a11y_inline_marks(p, scope, path, dirs.charts),
             scope.sctx,
+            &comments,
         ),
     }));
     push_a11y_text_boxes(out, p, &gone, dirs, scope, path);
@@ -11326,6 +11343,7 @@ fn push_a11y_paragraph(
             out.extend(build_a11y_note(notes.doc, anchor, marker, dirs));
         }
     }
+    out.extend(dirs.threads.regions(&comments));
 }
 
 /// Whether byte `at` lies in one of the half-open `ranges`.
@@ -11375,6 +11393,7 @@ fn push_a11y_text_boxes(
                 notes: scope.notes,
                 self_marker: None,
                 sctx: scope.sctx,
+                story: None,
             },
         );
         out.push(A11yNode::TextBox(bridge::A11yTextBox {
@@ -11424,6 +11443,9 @@ fn a11y_rows(
         .map(|s| s.hidden.collapsed_rows(t))
         .unwrap_or_default();
     let shows = |r: u32| gone.get(r as usize) != Some(&true);
+    /* Where every row is a heading none is. */
+    let heads = t.rows.iter().take_while(|r| r.props.header).count() % t.rows.len().max(1);
+    let goes_deeper = path.matches('x').count() + 1 < MAX_TABLE_LAYOUT_DEPTH as usize;
     for (r, row) in range.clone().zip(t.rows.range(range)) {
         if !shows(r as u32) {
             continue;
@@ -11444,25 +11466,33 @@ fn a11y_rows(
                 }
                 _ => 1,
             };
-            /* PR 3b: cell paragraphs become paragraphs; nested tables
-            stay flat (recursive descent is PR 4). Issue #165 — a cell
-            paragraph's text boxes follow it inside the cell. */
+            /* Issue #165 — a cell paragraph's text boxes follow it inside the
+            cell. */
             let mut nodes: Vec<A11yNode> = Vec::with_capacity(cell.blocks.len());
+            let layer = styled.as_ref().and_then(|f| f.layer(r, c));
             for (j, b) in cell.blocks.iter().enumerate() {
-                if let engine::Block::Paragraph(p) = b {
-                    let cell_path = format!("{path}.{r}x{c}.{j}");
-                    let layer = styled.as_ref().and_then(|f| f.layer(r, c));
-                    let cell_scope = A11yScope {
-                        sctx: scope.sctx.map(|s| s.in_cell(layer)),
-                        ..scope
-                    };
-                    /* Issue #356 × #731 — the cell paragraph's direction
-                    reads its table-style layer too. */
-                    let cell_dirs = A11yDirs {
-                        styles: dirs.styles.in_table_cell(layer),
-                        ..dirs
-                    };
-                    push_a11y_paragraph(&mut nodes, p, cell_dirs, cell_scope, &cell_path);
+                let path = format!("{path}.{r}x{c}.{j}");
+                match b {
+                    engine::Block::Paragraph(p) => {
+                        let cell_scope = A11yScope {
+                            sctx: scope.sctx.map(|s| s.in_cell(layer)),
+                            ..scope
+                        };
+                        /* Issue #356 × #731 — the cell paragraph's direction
+                        reads its table-style layer too. */
+                        let cell_dirs = A11yDirs {
+                            styles: dirs.styles.in_table_cell(layer),
+                            ..dirs
+                        };
+                        push_a11y_paragraph(&mut nodes, p, cell_dirs, cell_scope, &path);
+                    }
+                    /* Issue #198 — a table in the cell has a style and rows of
+                    its own; as deep as tables are laid out. */
+                    engine::Block::Table(t) if goes_deeper => {
+                        let inner = build_a11y_table(t, j as u32, dirs, scope, &path);
+                        nodes.push(A11yNode::Table(inner));
+                    }
+                    engine::Block::Table(_) => {}
                 }
             }
             cell_breaks::read_nodes(&mut nodes, cell_breaks::Place::Cell);
@@ -11474,7 +11504,10 @@ fn a11y_rows(
                 nodes,
             });
         }
-        rows.push(A11yRow { cells: out_cells });
+        rows.push(A11yRow {
+            cells: out_cells,
+            header: r < heads,
+        });
     }
     rows
 }
@@ -11785,6 +11818,16 @@ impl Engine {
     /// installed ([`Engine::install_undo_stack`] bumps the seq itself).
     async fn apply(&mut self, cmd: Command) -> Event {
         self.review.clock.begin();
+        /* Issue #1322 — what the command leaves the caret at is said. */
+        let heard = self.listen(&cmd);
+        let evt = self.apply_whole(cmd).await;
+        if let Some(heard) = heard {
+            self.say(heard, &evt);
+        }
+        evt
+    }
+
+    async fn apply_whole(&mut self, cmd: Command) -> Event {
         /* Issue #664 — the Tab key becomes the command it means HERE,
         against the live selection, before anything reads its metadata:
         the gates, the line-hint reset, the caret reveal and the error
@@ -12697,6 +12740,7 @@ impl Engine {
             }
             Command::SetPageColor { color, theme } => self.do_set_page_color(color, theme),
             Command::SetWatermark { watermark } => self.do_set_watermark(watermark),
+            Command::SetCaretReading { on, passed } => self.do_set_caret_reading(on, passed),
             Command::SetPictureWatermark {
                 image,
                 scale,
@@ -13766,6 +13810,7 @@ impl Engine {
         self.caret_line_hint = LineHint::default();
         self.mark_selection = None;
         self.pending_announcements.clear();
+        self.caret_reading = None;
         self.forget_reported_glyphs();
         self.tracking_changes = false;
         self.review_author = "You".to_string();
@@ -18851,6 +18896,19 @@ impl Engine {
     /// to compute ARIA semantics from event payloads.
     fn announce(&mut self, priority: AnnouncementPriority, message: impl Into<String>) {
         self.pending_announcements.push((priority, message.into()));
+    }
+
+    /// Everything that waits to be said, in order.
+    fn announcements(&mut self) -> Vec<Event> {
+        let told = self.pending_announcements.drain(..);
+        let told = told.map(|(priority, message)| Event::Announcement {
+            priority,
+            message,
+            spoken: Vec::new(),
+        });
+        let mut told: Vec<Event> = told.collect();
+        told.extend(self.drain_caret_reading());
+        told
     }
 
     /// Assemble a `SelectionChanged` event from the current selection.
@@ -26217,6 +26275,7 @@ mod tests {
             equation_builds: None,
             file_password: Default::default(),
             replaying: false,
+            caret_reading: None,
         };
         let cmd_js = serde_wasm_bindgen::to_value(&Command::Ping).expect("encode ping");
         let evt_js = engine
@@ -26774,6 +26833,8 @@ mod tests {
                 note_ref: None,
                 object: None,
                 link: None,
+                change: None,
+                comments: Vec::new(),
             }],
         })
     }
@@ -27087,6 +27148,7 @@ mod tests {
             equation_builds: None,
             file_password: Default::default(),
             replaying: false,
+            caret_reading: None,
         };
         e.do_move_caret(MoveDirection::DocHome, false);
         assert_eq!(e.selection.as_ref().unwrap().caret.offset, 0);
@@ -27170,6 +27232,7 @@ mod tests {
             equation_builds: None,
             file_password: Default::default(),
             replaying: false,
+            caret_reading: None,
         };
         e.do_move_caret(MoveDirection::Right, false);
         /* RTL flip: visual-Right is logical-backward, so 4 → 2. */
@@ -27244,6 +27307,7 @@ mod tests {
             equation_builds: None,
             file_password: Default::default(),
             replaying: false,
+            caret_reading: None,
         };
         e.do_move_caret(MoveDirection::Left, false);
         /* RTL flip: visual-Left is logical-forward, so 4 → 6. */
@@ -27406,6 +27470,7 @@ mod tests {
             equation_builds: None,
             file_password: Default::default(),
             replaying: false,
+            caret_reading: None,
         };
         e.do_delete_at_caret(false, true);
         /* "done" deleted → "isn't " remains. The whitespace-classifier
@@ -28149,6 +28214,7 @@ mod tests {
                 equation_builds: None,
                 file_password: Default::default(),
                 replaying: false,
+                caret_reading: None,
             }
         }
 
@@ -31302,6 +31368,7 @@ mod tests {
                 A11yNode::Table(_) => "[table]".to_string(),
                 A11yNode::Story(_) => "[story]".to_string(),
                 A11yNode::Note(n) => format!("[note {}]", n.id),
+                A11yNode::Comment(c) => format!("[comment {}]", c.id),
             })
             .collect()
     }
@@ -31986,6 +32053,7 @@ mod tests {
             equation_builds: None,
             file_password: Default::default(),
             replaying: false,
+            caret_reading: None,
         }
     }
 
@@ -39187,6 +39255,13 @@ mod long_document_perf_tests;
 /// mixed-direction paragraphs.
 #[cfg(test)]
 mod word_select_tests;
+
+#[cfg(test)]
+mod a11y_nested_table_tests;
+#[cfg(test)]
+mod a11y_review_tests;
+#[cfg(test)]
+mod caret_reading_tests;
 
 /// Epic #555 — the navigation rows of the cursor matrix: selection
 /// collapse, the wrap-point line hint, the column-true vertical probe,

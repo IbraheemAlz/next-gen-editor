@@ -254,6 +254,8 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     /* ---- Restrict editing (#447 / #1343) -------------------------------- */
     STOP_PROTECTION: 'stopProtection',
     PROTECT_DOCUMENT: 'protectDocument',
+    /* ---- Screen reader support (#1322) ---------------------------------- */
+    SET_CARET_READING: 'setCaretReading',
 };
 
 /** What a facade member dispatches: live command types, `'host'` (a host
@@ -398,6 +400,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         setTabStops: ['SET_TAB_STOPS'],
         toggleTrackChanges: ['TOGGLE_TRACK_CHANGES'],
         setReviewIdentity: ['SET_REVIEW_IDENTITY'],
+        setCaretReading: ['SET_CARET_READING'],
         snapshot: ['SNAPSHOT'],
         acceptRevision: ['ACCEPT_REVISION'],
         rejectRevision: ['REJECT_REVISION'],

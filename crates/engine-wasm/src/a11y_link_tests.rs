@@ -27,7 +27,7 @@ fn paragraph() -> engine::Paragraph {
 }
 
 fn runs(p: &engine::Paragraph) -> Vec<(String, bool, Option<A11yLink>)> {
-    let runs = a11y_runs(p, &[], None).into_iter();
+    let runs = a11y_runs(p, &[], None, &[]).into_iter();
     runs.map(|r| (r.text, r.bold, r.link)).collect()
 }
 
@@ -84,7 +84,7 @@ fn typing_beside_a_link_is_one_update() {
             resolved_direction: Direction::Ltr,
             heading: None,
             list: None,
-            runs: a11y_runs(p, &[], None),
+            runs: a11y_runs(p, &[], None, &[]),
         })
     };
     let plain = node(&engine::Paragraph::default());
