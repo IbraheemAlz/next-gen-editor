@@ -67,6 +67,7 @@ const WHY: Record<LeftOutReason, (n: number) => string> = {
         '(SmartArt, an embedded object); only the text was pasted.',
     TEXT_BOX: () =>
         'cannot stand in a footnote, an endnote or another text box; only the text was pasted.',
+    TEXT_ONLY: () => 'cannot stand in a form field that holds only text.',
 };
 
 /** The same for files. The last two cannot be said of a file. */
