@@ -75,6 +75,7 @@ fn lines(n: usize, width: f32, y: f32) -> LayoutBlock {
         },
         baseline: 15.0,
         height: 20.0,
+        spare: 0.0,
         width,
         runs: Default::default(),
         alignment: text_pipeline::Alignment::Start,

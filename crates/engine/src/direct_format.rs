@@ -114,7 +114,8 @@ impl Look<'_> {
     pub(crate) fn set_by_hand(&self, mut own: SpanStyle, patch: &SpanStyle) -> SpanStyle {
         /* Every property is asked about below, but for what no hand sets as a
         value of its own: the name of a style, the mark of the direction
-        (`run_direction`), the language, what the reader keeps as it was. */
+        (`run_direction`), the language, the font's own features (`typography`),
+        what the reader keeps as it was. */
         let SpanStyle {
             font_size: _,
             font_size_cs: _,
@@ -142,6 +143,7 @@ impl Look<'_> {
             char_style: _,
             rtl: _,
             lang: _,
+            typography: _,
             grab_bag: _,
         } = patch;
         let mut out = own.clone().merged_with(patch.clone());

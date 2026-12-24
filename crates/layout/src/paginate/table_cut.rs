@@ -205,6 +205,7 @@ impl Paginator<'_> {
             };
             let item = FlowItem {
                 bottom: used + split.head.size.height,
+                spare: 0.0,
                 anchors: anchors_in_row(&split.head),
             };
             self.plan_with_part(fit, k, item).of_cut(k + 1, split)
@@ -262,6 +263,7 @@ impl Paginator<'_> {
             };
             let mut item = FlowItem {
                 bottom: used + rows[cut - 1].closing_room(),
+                spare: 0.0,
                 anchors: Vec::new(),
             };
             for row in &rows[..cut] {
