@@ -409,6 +409,15 @@ paths:
   `<w:doNotUseHTMLParagraphAutoSpacing/>`; `<w:contextualSpacing>` is
   `contextual_spacing`, read-only like `widowControl` (the direct element
   rides the bag, a style emits it) — issue #818.
+- **The `<w:pPr>` children the model reads and never writes have ONE list
+  (issue #840): `ct_ppr::ppr_child_is_read_only`** (`outlineLvl`,
+  `suppressAutoHyphens`, `suppressLineNumbers`, `contextualSpacing`,
+  `widowControl`). Their bytes ride the paragraph's grab bag, their value
+  joins its direct properties, and the writer clears the field before it
+  spells the pPr. A read-only arm of `apply_ppr` missing from the list is
+  read from a STYLE and skipped in the paragraph: an own
+  `<w:widowControl w:val="0"/>` kept Word's default "on". Harness:
+  `tools/roundtrip` step 241.
 - **Indents cascade per attribute, zeros included (issue #819).**
   `engine::Indent` records its explicit zeros (`Indent::zero`; set through
   `set_start` / `set_end` / `set_first_line` / `set_hanging`), `Indent::over`

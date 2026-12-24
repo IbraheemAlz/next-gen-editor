@@ -38,6 +38,7 @@ mod inline_spans;
 mod list_style;
 mod malformed;
 mod note_containers;
+mod own_format;
 mod package_families;
 mod package_rows;
 mod page_setup;
@@ -476,6 +477,9 @@ fn run_default() -> Result<()> {
     page_setup::run_gutter_roundtrip()?;
     page_setup::run_section_columns_roundtrip()?;
     page_setup::run_column_bound_roundtrip()?;
+    /* Step 241 — issue #840: a paragraph's own widowControl is read and
+    kept. */
+    own_format::run_widow_control_roundtrip()?;
 
     println!("\nPASS");
     Ok(())

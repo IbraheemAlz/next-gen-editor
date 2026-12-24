@@ -37391,3 +37391,7 @@ mod tab_layout_tests;
 is cut behind it, against Word's print rendering. */
 #[cfg(test)]
 mod tab_detail_tests;
+
+/* Issue #840 - a paragraph's own widow control, from the file to the page. */
+#[cfg(test)]
+mod page_margin_tests;

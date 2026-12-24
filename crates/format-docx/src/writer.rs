@@ -12127,6 +12127,11 @@ mod regen_tests;
 #[path = "writer_ppr_splice_tests.rs"]
 mod ppr_splice_tests;
 
+/// Issue #840 — a paragraph's own `<w:widowControl>`.
+#[cfg(test)]
+#[path = "writer_style_edit_tests.rs"]
+mod style_edit_tests;
+
 /// Issue #371 — `styles.xml` patched, not regenerated.
 #[cfg(test)]
 #[path = "writer_styles_patch_tests.rs"]
