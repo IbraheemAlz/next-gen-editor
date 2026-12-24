@@ -56,14 +56,19 @@ impl GoneParts {
         let package = Package::of_entries(entries);
         let mut cut: BTreeMap<&str, HashSet<String>> = BTreeMap::new();
         for change in rewritten {
-            let rows = package.rows_of(change.part).into_iter();
-            let ids: HashSet<String> = rows.map(|(row, _)| row.id).collect();
+            let rows = package.rows_of(change.part);
+            let ids: HashSet<String> = rows.iter().map(|(row, _)| row.id.clone()).collect();
             if ids.is_empty() {
                 continue;
             }
             let before = match change.before {
                 Before::In(source) => named_in(source, &ids),
-                Before::Only(these) => Some(ids.intersection(these).cloned().collect()),
+                Before::Only(these) => Some(
+                    rows.iter()
+                        .filter(|(row, entry)| names_row(these, &row.id, entry.as_deref()))
+                        .map(|(row, _)| row.id.clone())
+                        .collect(),
+                ),
             };
             let (Some(before), Some(now)) = (before, named_in(change.written, &ids)) else {
                 continue;
@@ -125,6 +130,12 @@ impl GoneParts {
         }
         cut_content_types(xml, &self.entries, &self.extensions)
     }
+}
+
+/// Whether the names in `these` name a row: by its id, or by the part it leads
+/// to, which a picture's markup spells with a leading `/` (issue #1237).
+fn names_row(these: &HashSet<String>, id: &str, entry: Option<&str>) -> bool {
+    these.contains(id) || entry.is_some_and(|e| these.contains(&format!("/{e}")))
 }
 
 /// Those of `ids` that an attribute in `xml` says; `None` when it cannot be

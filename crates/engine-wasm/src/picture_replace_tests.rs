@@ -294,3 +294,28 @@ fn review_mode_records_nothing_and_other_objects_refuse() {
     }
     assert_eq!(undo_depth(&e), depth);
 }
+
+/// Issue #1237 — a picture whose markup names its file by the part's name
+/// (`r:embed="/word/media/image1.png"`), with a border, leaves no old file
+/// and no unused relationship behind when another file takes its place.
+#[test]
+fn pasted_picture_with_border_leaves_no_old_file() {
+    let blip = "<a:blip r:embed=\"/word/media/image1.png\"/>";
+    let body = format!("<w:p>{}</w:p>", dressed(blip));
+    let rows: [PictureRow<'_>; 2] = [
+        ("rId5", IMAGE, "media/image1.png", false),
+        ("rId8", LINK, "https://pictures.example/flag", true),
+    ];
+    let mut e = open(fixtures::pictures_package(&body, "<w:p/>", &rows, &[]));
+    let was = the_picture(&mut e);
+    apply(&mut e, replace(&was));
+
+    let package = Package::of(save(&mut e));
+    assert_eq!(package.pictures().len(), 1, "{:?}", package.pictures());
+    assert!(!package.pictures().contains(&OLD), "{:?}", package.pictures());
+    let rels = package.text("word/_rels/document.xml.rels");
+    assert_eq!(rels.matches(IMAGE).count(), 1, "{rels}");
+    assert!(!rels.contains("media/image1.png"), "{rels}");
+    let xml = package.text("word/document.xml");
+    assert!(!xml.contains("/word/media/image1.png"), "{xml}");
+}
