@@ -2094,7 +2094,23 @@ Moved to `.claude/rules/doc-import.md`.
 - **What is listed is one walk over body and cells, `toc_headings`, for every
   switch** (#147 / #148): `\o` = the built-in heading styles and nothing else,
   `\u` = outline levels, `\t`, `\b`, and `\f` / `\l` = `TC` fields, which show
-  nothing and stay source markup (`tc_fields.rs`). Not built: #1147.
+  nothing and stay source markup (`tc_fields.rs`).
+- **A table of contents stands in any list of blocks, and lists the document**
+  (#1147): `TocRegion::home` leads to its table cell (none = the body's own
+  blocks), `path(b)` to one of its paragraphs; one in a text box, a header or a
+  note is a region of that story's tree (`stories_with_tocs`). ONE driver
+  updates them all, `with_updated_tocs`, the last one first so that no path
+  ahead of it moves, plain and under review. A cell merged over is not walked.
+  The reader reads the paragraphs of a cell one by one, so a list that ends in
+  a later one (`tocs_in_markup`) is read once more with them; any other field
+  over the paragraphs of a cell stays runs of markup. The page number stands at
+  the edge of the section's column also in a cell, as in Word for the web.
+- **`\s Name` puts the number of the `SEQ Name` in front of the page, with the
+  sign of `\d`** (a hyphen without it), as the counting machinery gives it: a
+  hidden `SEQ \h` counts. A heading has its own, a `TC` field the one in front
+  of it, an entry behind none the page alone. Not measured in Word.
+- An entry is plain text, also of a heading with a word formatted by hand
+  (Word for the web, measured).
 - **The page of an entry is asked for by its `TocPlace`** (paragraph outside
   every TOC + byte): an update moves blocks, never places. `PageLabels` answers
   for the part of the paragraph that byte is in; a `PAGEREF` asks the same.

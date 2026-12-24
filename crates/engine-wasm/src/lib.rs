@@ -1027,40 +1027,49 @@ fn toc_switches_from_bridge(s: &bridge::TocSwitches) -> engine::TocSwitches {
     }
 }
 
-/// Issue #81 — carry a top-level body position across a TOC
-/// regeneration (`old` → `new` differ only inside TOC regions, region
-/// for region): a position behind a region stays on its text, one inside
-/// a region's result lands on the start of the new result. Issue #696 —
-/// what stands behind the field `end` in its paragraph is no result; a
-/// second region may begin there (issue #1171).
+/// Issue #81 — carry a position across a TOC regeneration (`old` → `new`
+/// differ only inside TOC regions, region for region): a position behind a
+/// region stays on its text, one inside a region's result lands on the start
+/// of the new result. Issue #696 — what stands behind the field `end` in its
+/// paragraph is no result; a second region may begin there (issue #1171).
+/// Issue #1147 — a region moves what stands behind it in its own list of
+/// blocks, the body's or a table cell's.
 fn shift_pos_across_tocs(
     old: &DocumentTree,
     new: &DocumentTree,
     pos: BridgeLogicalPos,
 ) -> BridgeLogicalPos {
-    let Some(bridge::PathStep::Block { idx: b }) = pos.path.steps.first().cloned() else {
-        return pos;
-    };
     let (ro, rn) = (old.toc_regions(), new.toc_regions());
     if ro.len() != rn.len() {
         return pos;
     }
-    let mut moved = pos.clone();
+    let was = to_engine_pos(pos.clone());
+    let mut moved = pos;
     for (o, n) in ro.iter().zip(&rn) {
-        if o.holds(b, pos.offset) {
-            return BridgeLogicalPos {
-                path: BridgeBlockPath::top(n.first),
-                offset: n.begin,
-            };
+        let depth = o.home.len();
+        let Some((home, [engine::PathStep::Block(b), inner @ ..])) =
+            was.path.steps.split_at_checked(depth)
+        else {
+            continue;
+        };
+        if home != o.home {
+            continue;
         }
-        if (b, pos.offset) < (o.last, o.tail_end) {
-            break;
+        /* What stands in a table is behind the region or in front of it. */
+        let offset = if inner.is_empty() { was.offset } else { 0 };
+        if o.holds(*b, offset) {
+            moved.path.steps[depth] = bridge::PathStep::Block { idx: n.first };
+            moved.offset = n.begin;
+            return moved;
         }
-        moved.path.steps[0] = bridge::PathStep::Block {
+        if (*b, offset) < (o.last, o.tail_end) {
+            continue;
+        }
+        moved.path.steps[depth] = bridge::PathStep::Block {
             idx: b - o.last + n.last,
         };
-        if b == o.last {
-            moved.offset = pos.offset - o.tail_end + n.tail_end;
+        if *b == o.last {
+            moved.offset = offset - o.tail_end + n.tail_end;
         }
     }
     moved
@@ -21973,22 +21982,22 @@ impl Engine {
     /// hitting the cap stamps the last observation and records a
     /// `PageRefCap` degradation note for the next paint. Without a
     /// layout (no fonts yet) entries carry no numbers. `only`: just the
-    /// TOC that starts in this block.
+    /// TOC that starts in this paragraph.
     fn regenerate_tocs_converged(
         &self,
         doc: &DocumentTree,
-        only: Option<u32>,
+        only: Option<&EngineBlockPath>,
     ) -> (DocumentTree, bool) {
         let pages = self.heading_pages(doc, only);
         doc.regenerate_tocs_at(only, &|at| pages.as_ref()?.get(&at).cloned())
     }
 
     /// The page of everything the tables of contents of `doc` list (`only`: the
-    /// one that starts in this block), once they are up to date.
+    /// one that starts in this paragraph), once they are up to date.
     pub(crate) fn heading_pages(
         &self,
         doc: &DocumentTree,
-        only: Option<u32>,
+        only: Option<&EngineBlockPath>,
     ) -> Option<references::TocPages> {
         if !doc.has_toc() {
             return None;
@@ -22032,8 +22041,7 @@ impl Engine {
             .unwrap_or_else(|| {
                 Event::error_kind(
                     bridge::ErrorKind::UnsupportedHere,
-                    "InsertToc: place the caret in a body paragraph outside tables and \
-                              other tables of contents",
+                    "InsertToc: place the caret in a paragraph outside other tables of contents",
                 )
             })
     }
@@ -22046,39 +22054,32 @@ impl Engine {
         sw: &engine::TocSwitches,
         said: &str,
     ) -> Option<Event> {
-        let (stub_doc, first) = self.undo.current().insert_toc_at(at, sw)?;
-        let (mut new_doc, _) = self.regenerate_tocs_converged(&stub_doc, Some(first));
+        let before = self.undo.current();
+        let (stub_doc, first) = before.insert_toc_at(at, sw)?;
+        let (mut new_doc, _) = self.regenerate_tocs_converged(&stub_doc, Some(&first));
         if self.tracking_changes {
-            let split = stub_doc.blocks.len() > self.undo.current().blocks.len() + 1;
+            let blocks = |doc| engine::parent_container_len(doc, &first).unwrap_or_default();
+            let split = blocks(&stub_doc) > blocks(before) + 1;
             let date = self.current_review_date();
             let review = engine::ReviewStamp {
                 author: &self.review_author,
                 date: &date,
             };
-            new_doc = new_doc.toc_recorded(first, split, review);
+            new_doc = new_doc.toc_recorded(&first, split, review);
         }
-        let after = new_doc
-            .toc_regions()
-            .into_iter()
-            .find(|r| r.first == first)
-            .map(|r| r.last + 1)
-            .unwrap_or(first + 1);
-        let caret = if (after as usize) < new_doc.blocks.len() {
-            BridgeLogicalPos {
-                path: BridgeBlockPath::top(after),
-                offset: 0,
-            }
-        } else {
-            let last = after.saturating_sub(1);
-            let len = new_doc
-                .paragraph_at_path(&EngineBlockPath::top(last))
-                .map(|p| p.text.len() as u32)
-                .unwrap_or(0);
-            BridgeLogicalPos {
-                path: BridgeBlockPath::top(last),
-                offset: len,
-            }
+        let last = match new_doc.toc_at(&first) {
+            Some(r) => r.path(r.last),
+            None => first,
         };
+        let behind = engine::bump_last_block_index(&last);
+        let caret = to_bridge_pos(match new_doc.block_at(&behind) {
+            Some(_) => EnginePos::new(behind, 0),
+            None => {
+                let p = new_doc.paragraph_at_path(&last);
+                let len = p.map_or(0, |p| p.text.len() as u32);
+                EnginePos::new(last, len)
+            }
+        });
         self.invalidate_layout_snapshot();
         self.announce(AnnouncementPriority::Polite, said);
         Some(self.commit_edit(new_doc, caret))
@@ -36155,7 +36156,7 @@ mod tests {
             offset: 0,
         };
         let evt = engine.do_insert_toc(cell, bridge::TocSwitches::default());
-        assert!(matches!(evt, Event::Error { .. }), "table-cell TOC refused");
+        assert!(matches!(evt, Event::Error { .. }), "there is no such cell");
     }
 
     /// Issue #427 - the refusals carry a closed `ErrorKind` the shell can
@@ -38110,6 +38111,10 @@ mod note_field_tests;
 /// Issues #154 / #147 — the page a table of contents names for a heading.
 #[cfg(test)]
 mod toc_page_tests;
+
+/// Issue #1147 — a table of contents in a table cell.
+#[cfg(test)]
+mod toc_home_tests;
 
 /// Issues #1171 / #1218 — a second list, behind or right at the first one.
 #[cfg(test)]

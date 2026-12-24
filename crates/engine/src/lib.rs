@@ -854,6 +854,7 @@ pub use theme::{
     ThemeFonts,
 };
 pub use toc::{TocEntry, TocHeading, TocPlace};
+pub use whole_fields::tocs_in_markup;
 
 /// Top-level document block (Phase 5 PR 1). Tables sit alongside
 /// paragraphs in the body; future block variants (Phase 7 floating

@@ -932,6 +932,7 @@ fn parse_table_bytes_at(
                             && let Some(row) = cur_row.as_mut()
                         {
                             cell_env.finish(&mut cell.blocks);
+                            read_tocs_whole(&mut cell.blocks, resolver, ns);
                             if let Some(m) = cell.source_markup.as_mut()
                                 && let Some(tc_pr) = m.tc_pr.as_mut()
                             {
@@ -1288,6 +1289,65 @@ fn parse_cell_paragraph(
             ..Default::default()
         },
     })
+}
+
+/// Issue #1147 — the tables of contents among the blocks of a cell. Each of
+/// its paragraphs is read by itself, so one whose result runs over several of
+/// them has left its ends among their markup. Those paragraphs are read once
+/// more, together, as the body reads its own.
+#[inline(never)]
+fn read_tocs_whole(
+    blocks: &mut [Block],
+    resolver: &crate::style_resolver::StyleResolver<'_>,
+    ns: &NamespaceScope,
+) {
+    for (first, last) in engine::tocs_in_markup(blocks) {
+        read_together(&mut blocks[first..=last], resolver, ns);
+    }
+}
+
+/// The paragraphs `blocks` of a cell as the body would have read them. They
+/// stay as they are when that makes no table of contents of them.
+fn read_together(
+    blocks: &mut [Block],
+    resolver: &crate::style_resolver::StyleResolver<'_>,
+    ns: &NamespaceScope,
+) {
+    let source = |block: &Block| block.as_paragraph()?.source_xml.clone();
+    let Some(sources) = blocks.iter().map(source).collect::<Option<Vec<_>>>() else {
+        return;
+    };
+    let parsed = crate::parts::document::parse_document_xml_with_events(
+        &reroot_in_body(&sources.concat(), ns),
+        resolver,
+        &mut Vec::new(),
+        engine::PageGeometry::default(),
+    );
+    let Ok((tree, _)) = parsed else {
+        return;
+    };
+    let read: Vec<&engine::Paragraph> = tree.blocks.iter().map_while(Block::as_paragraph).collect();
+    let is_toc =
+        |f: &engine::Field| f.span == Some(engine::FieldSpan::Head) && f.keyword() == "TOC";
+    let same = |(old, new): (&Block, &&engine::Paragraph)| {
+        old.as_paragraph().is_some_and(|old| old.text == new.text)
+    };
+    let whole = read.len() == blocks.len()
+        && read.len() == tree.blocks.len()
+        && read[0].fields.iter().any(is_toc)
+        && blocks.iter().zip(&read).all(same);
+    if !whole {
+        return;
+    }
+    for (old, new) in blocks.iter_mut().zip(read) {
+        if let Block::Paragraph(old) = old {
+            *old = engine::Paragraph {
+                body_xml: old.body_xml.take(),
+                section_end: None,
+                ..new.clone()
+            };
+        }
+    }
 }
 
 /// Push a nested table onto `cell` (out of line, issue #284: the
