@@ -51,7 +51,9 @@ paths:
 - **"Edit style" opens with what the style shows, the styles it is based on included (#1348):** `GetStyleProperties`
   (`style_report.rs`), nothing of its own beside the caret's and the Paragraph dialog's read-back. `styleForm.ts` sends what
   differs from that, both sets of a run, the effects and the paragraph in one `ModifyStyle`; `engine/src/style_change.rs`
-  leaves a paragraph setting to the style beneath where that says the same. OK without a change writes nothing.
+  leaves a paragraph setting to the style beneath where that says the same. OK without a change writes nothing. The lines, the
+  capitals, the height and the colour behind the text are there too (#1375; borders, tab stops, language and lists not yet): a
+  character style that says nothing of one leaves it to the paragraph (`StyleSilence`), and the form shows that as no choice.
 - **Which style a built-in id names has ONE answer, `DocumentTree::style_answering_to` (#844):** the id itself, else the
   style with Word's English name (`heading 1` under `berschrift1`), for `Normal` the default style. A gallery row says it
   (`builtin_id`): a label or a key asks for that, never for the row's id.

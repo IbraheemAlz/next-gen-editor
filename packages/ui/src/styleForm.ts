@@ -12,10 +12,14 @@ import {
     tEngine,
     type BridgeSpanStylePatch,
     type BridgeStyleProperties,
+    type Color,
     type FontSlot,
     type SlotFormatPatch,
     type StyleGalleryEntry,
     type StyleReport,
+    type StyleSilence,
+    type UnderlineStyle,
+    type VerticalScript,
 } from '@nge/core';
 import {
     effectsPatch,
@@ -31,6 +35,8 @@ import { openForm, patchFrom, type NumberField, type ParagraphForm } from './par
 
 /** The colour that goes by what is behind the text (issue #1070). */
 export const AUTOMATIC = 'automatic';
+/** Nothing behind the text, though the style beneath may have a colour there. */
+export const NO_COLOR = 'none';
 
 export interface StyleForm {
     name: string;
@@ -38,6 +44,14 @@ export interface StyleForm {
     complex_script: SlotDraft;
     /** `#rrggbb` or `AUTOMATIC`; `undefined`: the paragraph's. */
     color: string | undefined;
+    /** What lies behind the text, `#rrggbb` or `NO_COLOR`; `undefined` here and
+     *  below: the paragraph's (issue #1375). */
+    behind: string | undefined;
+    underline: UnderlineStyle | undefined;
+    strike: boolean | undefined;
+    caps: boolean | undefined;
+    small_caps: boolean | undefined;
+    script: VerticalScript | undefined;
     effects: EffectsDraft;
     /** Absent for a character style. */
     paragraph: ParagraphForm | undefined;
@@ -50,11 +64,19 @@ export interface StyleForm {
 export function openStyle(style: StyleReport): StyleForm {
     const { attrs, silent, slot_formats } = style;
     const effects = effectsSeed(attrs, undefined);
+    const said = <V>(of: keyof StyleSilence, value: V): V | undefined =>
+        silent?.[of] ? undefined : value;
     return {
         name: tEngine(style.name),
         latin: slotSeed(slot_formats.latin),
         complex_script: slotSeed(slot_formats.complex_script),
-        color: silent?.color ? undefined : attrs.color_automatic ? AUTOMATIC : toHex(attrs.color),
+        color: said('color', attrs.color_automatic ? AUTOMATIC : toHex(attrs.color)),
+        behind: said('behind', attrs.bg_color ? toHex(attrs.bg_color) : NO_COLOR),
+        underline: said('underline', attrs.underline),
+        strike: said('strike', attrs.strike),
+        caps: said('caps', attrs.caps),
+        small_caps: said('small_caps', attrs.small_caps),
+        script: said('script', attrs.script),
         effects: {
             hidden: silent?.hidden ? 'mixed' : effects.hidden,
             scale: silent?.scale ? undefined : effects.scale,
@@ -65,6 +87,39 @@ export function openStyle(style: StyleReport): StyleForm {
         based_on: style.based_on?.id ?? '',
         next: style.next?.id,
     };
+}
+
+/** The check boxes for the letters, in the order of Word's. */
+export const LETTER_BOXES = [
+    { box: 'strike', label: 'Strikethrough' },
+    { box: 'Superscript', label: 'Superscript' },
+    { box: 'Subscript', label: 'Subscript' },
+    { box: 'small_caps', label: 'Small caps' },
+    { box: 'caps', label: 'All caps' },
+] as const;
+export type LetterBox = (typeof LETTER_BOXES)[number]['box'];
+
+type Letters = Pick<StyleForm, 'strike' | 'caps' | 'small_caps' | 'script'>;
+
+export const isTicked = (form: Letters, box: LetterBox): boolean | undefined =>
+    box === 'Superscript' || box === 'Subscript'
+        ? form.script && form.script === box
+        : form[box];
+
+/** What a click on `box` says: raised and lowered are one value, and capitals
+ *  are either all large or small ones too. */
+export function tick(form: Letters, box: LetterBox, on: boolean): Partial<Letters> {
+    switch (box) {
+        case 'Superscript':
+        case 'Subscript':
+            return { script: on ? box : 'Normal' };
+        case 'caps':
+            return { caps: on, ...(on && form.small_caps ? { small_caps: false } : {}) };
+        case 'small_caps':
+            return { small_caps: on, ...(on && form.caps ? { caps: false } : {}) };
+        case 'strike':
+            return { strike: on };
+    }
 }
 
 /** A style to choose. */
@@ -164,23 +219,31 @@ export function styleChange(
         return { error: paragraph.error, box: `paragraph-${paragraph.field}` };
     }
 
-    /* The colour and the effects are for all text: they stand with the first
-       set. */
+    /* What is said once for all text stands with the first set. */
     const latin = slotPatch(opened.latin, form.latin);
     const complex = slotPatch(opened.complex_script, form.complex_script);
     const alike = slotFormats(latin, complex).every(([slot]) => slot === 'Both');
     const first = inSlot(alike ? 'Both' : 'Latin', latin, nameOf);
     const second = alike ? undefined : inSlot('ComplexScript', complex, nameOf);
     const changed = effectsPatch(opened.effects, effects);
-    const { color } = form;
+    const newly = <K extends 'underline' | 'strike' | 'caps' | 'small_caps' | 'script'>(
+        key: K,
+    ): StyleForm[K] => (form[key] === opened[key] ? undefined : form[key]);
+    const picked = (key: 'color' | 'behind'): Color | undefined => {
+        const color = form[key];
+        if (color === undefined || color === opened[key]) return undefined;
+        return color === AUTOMATIC || color === NO_COLOR ? AUTOMATIC_COLOR : fromHex(color);
+    };
+    const script = newly('script');
     const run_props = said({
         ...first,
-        color:
-            color === undefined || color === opened.color
-                ? undefined
-                : color === AUTOMATIC
-                  ? AUTOMATIC_COLOR
-                  : fromHex(color),
+        color: picked('color'),
+        bg_color: picked('behind'),
+        underline: newly('underline'),
+        strike: newly('strike'),
+        caps: newly('caps'),
+        small_caps: newly('small_caps'),
+        ...(script === undefined ? {} : { script }),
         ...(changed ? { effects: changed } : {}),
     });
     const complex_script = said(second);
