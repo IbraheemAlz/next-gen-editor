@@ -90,6 +90,8 @@ async function expectTheDocument(page: Page): Promise<void> {
     /* The same file opened in the running editor ends its line at the same
        place: the early one got the same fonts and layout settings. */
     await dropFile(page, '.editor-viewport');
+    /* The typed "Yes. " is not saved, so the editor asks first (#399). */
+    await page.getByRole('button', { name: 'Don’t save' }).click();
     await expect(mirror(page)).toHaveText([TEXT]);
     await settle(page);
     await page.keyboard.press('Control+Home');
