@@ -79,8 +79,6 @@ export const ARABIC: Words = {
     '{name} (footnote)': '{name} (حاشية سفلية)',
     '{name} (endnote)': '{name} (تعليق ختامي)',
     '{name} (text box)': '{name} (مربع نص)',
-    'The link was not made because the editor restarted. Try again.':
-        'لم يُنشأ الارتباط لأن المحرر أُعيد تشغيله. حاول مرة أخرى.',
     'This address cannot be used for a link.': 'لا يمكن استخدام هذا العنوان لارتباط.',
     'This place is no longer in the document.': 'لم يعد هذا الموضع موجودًا في المستند.',
     Link: 'ارتباط',
@@ -1359,6 +1357,7 @@ export const ARABIC: Words = {
     'Spacing before the paragraph, in points': 'التباعد قبل الفقرة بالنقاط',
     'Spacing after the paragraph, in points': 'التباعد بعد الفقرة بالنقاط',
     'Page color': 'لون الصفحة',
+    'Enter a colour such as #1F4E79.': 'أدخل لونًا مثل \u2066#1F4E79\u2069.',
     'Page Color': 'لون الصفحة',
     'Theme Colors': 'ألوان النسق',
     'Standard Colors': 'الألوان القياسية',
@@ -1699,7 +1698,6 @@ export const ARABIC: Words = {
         few: 'تم تحميل المستند: {n} كتل.',
         other: 'تم تحميل المستند: {n} كتلة.',
     },
-    'Error: {message}': 'خطأ: {message}',
     '{band} — double-click the body or press Esc to finish':
         '{band}: انقر نقرًا مزدوجًا فوق نص المستند أو اضغط Esc للإنهاء',
     '{band} (same as previous)': '{band} (كما في السابق)',
@@ -2020,7 +2018,7 @@ export const ARABIC: Words = {
     hidden: 'المخفي',
     'font size': 'حجم الخط',
     'text colour': 'لون الخط',
-    'Font size must be a number ≥ 1 pt.': 'يجب أن يكون حجم الخط رقمًا لا يقل عن 1 نقطة.',
+    'Font size must be between {min} and {max} pt.': 'يجب أن يكون حجم الخط بين {min} و{max} نقطة.',
     'Edit style — {name}': 'تعديل النمط: {name}',
     'Blank fields are left unchanged. Applied changes show wherever the document uses this style.':
         'تُترك الحقول الفارغة دون تغيير. وتظهر التغييرات المطبّقة حيثما استُخدم هذا النمط في المستند.',

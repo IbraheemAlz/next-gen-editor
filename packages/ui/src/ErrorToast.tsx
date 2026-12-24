@@ -28,7 +28,7 @@
  */
 import { createEffect, createSignal, onCleanup, Show, type Component } from 'solid-js';
 import { createEditorState, tEngine, type ErrorEventLike, type ErrorKind } from '@nge/core';
-import { isShownByItsControl } from './errorOwners';
+import { isShownByItsControl, saysItself, unlessSaid } from './errorOwners';
 import './ErrorToast.css';
 
 /** `ErrorKind` -> the user-facing sentence (what happened + what to do).
@@ -135,8 +135,9 @@ const ownWords = (error: { message: string }): string =>
     error.message.replace(/^[A-Za-z][A-Za-z0-9]*: /, '');
 
 /** What a surface that stays open on a refusal (a dialog) says about it: the
- *  toast's sentence, else the engine's own. */
+ *  toast's sentence, else the engine's own. Nobody else says it then. */
 export function refusalText(error: { kind?: ErrorKind | undefined; message: string }): string {
+    saysItself(error);
     const copy = error.kind === undefined ? undefined : ERROR_TOAST_COPY[error.kind];
     return tEngine(copy ?? ownWords(error));
 }
@@ -167,15 +168,18 @@ export const ErrorToast: Component<ErrorToastProps> = (props) => {
     const [message, setMessage] = createSignal<string | undefined>(undefined);
     let timer: ReturnType<typeof setTimeout> | undefined;
 
-    createEffect(() => {
-        const text = toastMessageFor(state.lastError(), { ...ERROR_TOAST_COPY, ...props.copy });
-        if (text === undefined) return;
+    const say = (text: string) => {
         setMessage(text);
         if (timer !== undefined) clearTimeout(timer);
         timer = setTimeout(() => {
             timer = undefined;
             setMessage(undefined);
         }, props.durationMs ?? 4000);
+    };
+    createEffect(() => {
+        const error = state.lastError();
+        const text = toastMessageFor(error, { ...ERROR_TOAST_COPY, ...props.copy });
+        if (error !== undefined && text !== undefined) unlessSaid(error, () => say(text));
     });
     onCleanup(() => {
         if (timer !== undefined) clearTimeout(timer);

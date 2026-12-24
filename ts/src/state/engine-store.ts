@@ -25,9 +25,8 @@ import type {
     TextAttrs,
 } from '../engine/types';
 import { topPos } from '../engine/types';
-import { bandOf, t, tEngine, tError, tn, type Band } from '@nge/core';
+import { bandOf, tEngine, tn, type Band } from '@nge/core';
 import { commandMeta } from '@nge/core/command-meta';
-import { isShownByItsControl } from '@nge/ui/error-owners';
 import { framingOf, type Framing } from '@nge/ui/picture-model';
 import {
     adjacentPicture,
@@ -944,17 +943,10 @@ export function createEngineStore(client: EngineClient) {
                 setAnnouncement('');
                 queueMicrotask(() => setAnnouncement(tEngine(ev.message)));
             }
-        } else if (ev.type === 'ERROR' && !isShownByItsControl(ev)) {
-            /* Sprint 10 — errors interrupt; the engine doesn't emit an
-               explicit Assertive announcement for these (Event::Error
-               is the primary reply, not a broadcast), so we synthesise
-               one client-side. A control that shows the refusal itself (the
-               page box, a print) announces it in its own words. */
-            setAssertiveAnnouncement('');
-            queueMicrotask(() =>
-                setAssertiveAnnouncement(t('Error: {message}', { message: tError(ev.message) })),
-            );
         }
+        /* An `ERROR` is not repeated here: whoever shows a refusal (the
+           toast, the File menu's banner, the dialog that asked) is a live
+           region of its own, and in the user's words. */
     };
     /* What one event says is drawn in one go. */
     client.subscribe((ev) => batch(() => onEvent(ev)));
