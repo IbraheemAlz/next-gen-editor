@@ -98,7 +98,7 @@ export type {
 } from './createEditorState';
 
 /* Issue #387 — keep the caret visible after keyboard navigation / typing. */
-export { createCaretReveal } from './createCaretReveal';
+export { createCaretReveal, goToPlace } from './createCaretReveal';
 export type { CaretRevealOptions } from './createCaretReveal';
 export {
     CARET_REVEAL_MARGIN_PX,

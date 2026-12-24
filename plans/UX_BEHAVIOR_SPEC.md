@@ -394,7 +394,7 @@ A match in a text box inside a note or a table in a table is listed, highlighted
 
 ### VI.4 — Headings
 
-The document's headings by the one outline rule (the TOC's), one step further in per level, the one the caret is under marked. A click puts the caret at the heading's start, shows it and gives the document the keyboard, so one types there at once; Enter or Space on a heading leave the keyboard in the list (#1291). The search box filters the list while this tab is open. Headings inside tables are not listed (Word). "Go to page" is `[TODO]` (#850).
+The document's headings by the one outline rule (the TOC's), one step further in per level, the one the caret is under marked. A click puts the caret at the heading's start, shows it near the top of the view (§X.4) and gives the document the keyboard, so one types there at once; Enter or Space on a heading leave the keyboard in the list (#1291). The search box filters the list while this tab is open. Headings inside tables are not listed (Word).
 
 ---
 
@@ -548,6 +548,7 @@ Every command of this section is one undo step (none when nothing changes), work
 - A click opens a small box with that number selected. Enter puts the caret on the first line of the page typed and shows it from its top; focus goes back to the document. Arabic and Persian digits are read too.
 - Pages are counted from the start of the document, whatever number a section prints.
 - What is no page number, or a page the document does not have, is refused in the box and moves nothing. `[INVARIANT]`
+- **A jump to a place shows it near the top** (issue #1092): a link to a bookmark or heading, a cross-reference, a line of the table of contents, a heading in the navigation pane, a bookmark chosen in its dialog. The caret goes to the start of the place and its line stands 112 px under the upper edge of the view, going down and going up, so that one reads what comes behind it; the view moves there also when the place was in it already. Only where the document ends sooner does it stand lower. Measured in Word for the web, 2026-12-24 (110 to 115 px of 735); Google Docs has about 55 px. Typing, the arrow keys, Find and a click on a comment or a note scroll only as far as it takes to show the caret. `[INVARIANT]`
 
 ### X.4a — Insert > Page Numbers (issue #1050)
 

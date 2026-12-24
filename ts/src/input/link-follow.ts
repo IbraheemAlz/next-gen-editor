@@ -10,7 +10,7 @@
  * Issue #894 — a selected floating picture is moved by a layer over the
  * canvas, which can come up between the press and the release of the click
  * that selects it. So the page card listens, for the canvas and that layer. */
-import { openExternalLink, type LinkDestination } from '@nge/core';
+import { goToPlace, openExternalLink, type EngineHandle, type LinkDestination } from '@nge/core';
 import type { EngineClient } from '../engine/engine-client';
 import type { Point } from '../engine/types';
 
@@ -27,7 +27,8 @@ const pageUnder = (e: Event): HTMLElement | undefined =>
         ? e.target
         : undefined;
 
-/** Open an address beside the editor, or take the caret to a bookmark. */
+/** Open an address beside the editor, or take the caret to a bookmark and show
+ *  it near the top of the view (issue #1092). */
 export async function followLink(
     client: EngineClient,
     to: { url: string } | { place: string },
@@ -36,11 +37,8 @@ export async function followLink(
         openExternalLink(to.url);
         return;
     }
-    await client.dispatch({
-        type: 'GO_TO_PLACE',
-        place: { type: 'BOOKMARK', name: to.place },
-        select: false,
-    });
+    /* The same cast as in `sdk-bridge.tsx`: the client is the engine. */
+    await goToPlace(client as unknown as EngineHandle, { type: 'BOOKMARK', name: to.place });
 }
 
 /** Issue #891 — follow the link the caret is in (Alt+Enter). `explain` is
