@@ -801,10 +801,13 @@ The `tools/roundtrip/` harness asserts:
   grow a second, cell-only run parser. Issue #284 — the same parse reports
   the paragraph's comment anchor pieces (`parse_document_xml_with_events`),
   and the table walk roots them at the cell (`CommentSink`: a nested
-  table's pieces under its `Cell` + `Block` steps, a range marker between
-  cell blocks / cells / rows at offset 0 of what follows), so
+  table's pieces under its `Cell` + `Block` steps), so
   `comment_ranges` carries full cell paths; the body parser pairs every
-  piece in document order (`pair_comment_events`). The walk recurses once
+  piece in document order (`pair_comment_events`). A mark between two blocks,
+  cells or rows belongs to the nearest paragraph of what it encloses
+  (`DocumentTree::stand_comments_in_paragraphs`, issue #692): a comment never
+  stands on a table. A comment with a reference and no range marks
+  (LibreOffice's) stands at its reference. The walk recurses once
   per nesting level: keep new per-level work out of line (`#[inline(never)]`
   helpers) — a debug test thread's 2 MiB stack bounds
   `MAX_TABLE_NESTING_DEPTH`.
@@ -1009,14 +1012,32 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   deleted_comments`; new ids are minted above every tombstone) and the
   writer strips exactly those ids from the whole written body
   (`comment_anchors::strip_deleted` — replayed paragraphs, block-level
-  fragments, always-kept spans; an empty reference run goes whole), so a
-  dangling anchor the SOURCE had still round-trips. `comments.xml` is
-  patched in place (`parts::comments::patch_comments_xml`: new comments
-  appended with minted paraIds, tombstoned ones removed, their
-  `commentsExtended` / `commentsIds` / `commentsExtensible` rows too), and
-  synthesized for ANY comment on a package without one.
+  fragments, always-kept spans; an empty reference run goes whole), and
+  from the headers, footers and notes (`without_deleted`, #264), so a
+  dangling anchor the SOURCE had still round-trips.
   `tools/corpus-native` reports the `comment_check` (pure insertion /
   re-read anchored / pure deletion).
+- **Comments outside the body have only their marks (issue #264).**
+  `comment_ranges` is the body's; in a header, footer, note or text box the
+  `SourceMarker::comment`s are the whole truth, moved by the edits of their
+  paragraph and written where they stand (no plan there).
+  `engine/src/comment_stories.rs` reads them (`story_comments`,
+  `comment_place`: ask this one where ANY comment is) and gives a reply marks of
+  its own.
+- **The comments parts are edited, never rebuilt (issues #1181 / #386 / #385 /
+  #1141 / #1180; `writer_comments.rs::plan`, `parts/comments.rs`).** The plan
+  reads the source parts as the reader does and changes only what differs from
+  the document: the paragraphs of a comment whose text changed
+  (`engine::comment_text`; its start tag, its other paragraphs and their bold or
+  linked words stay), the row of one that was resolved, reopened or answered, a
+  comment added or deleted. A row this editor cannot read is kept.
+  `w15:paraId` in `commentsExtended.xml` (and `commentsIds.xml`) names the LAST
+  paragraph of its comment, `paraIdParent` the last one of the parent's
+  ([MS-DOCX] `CT_CommentEx`), so an edited comment keeps the id on its last
+  paragraph. Our own `<w:comments>` declares every prefix it uses and
+  `mc:Ignorable="w14"`. An absent date, author or initial is an absent
+  attribute, never `""` (#1211). A new author gets a row in `people.xml` where
+  the file has that part. Harness: `tools/roundtrip` step 330.
 - `<w:hyperlink>` attributes ride the link itself (`Hyperlink::attrs`,
   issue #242) and re-emit in source order. The source `r:id` is kept only
   while the rels part still maps it to the link's target (*verified* —
