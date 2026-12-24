@@ -673,6 +673,39 @@ fn merged_cells_span_grid_columns_both_ways() {
     assert_eq!(out.document.ragged_table_rows(), 0);
 }
 
+/// Issue #624 — a row that starts further in, or ends earlier, than the
+/// table leaves the columns there free.
+#[test]
+fn a_row_that_starts_further_in_skips_the_columns_in_front() {
+    let row = |texts: &[&str], edges: &[i16]| {
+        let mut paras: Vec<Para> = texts.iter().map(|t| Para::cell(t, Vec::new())).collect();
+        paras.push(Para::row_end(sprm::def_table(edges, &[])));
+        paras
+    };
+    let out = import(&DocSpec::new(
+        [
+            row(&["a", "b", "c"], &[0, 1000, 2500, 4500]),
+            row(&["further in", "c"], &[1000, 2500, 4500]),
+            row(&["a", "ends early"], &[0, 1000, 2500]),
+        ]
+        .concat(),
+    ));
+    let t = table_at(&out.document, 0);
+    assert_eq!(t.grid, vec![1000, 1500, 2000]);
+    let shape = |r: usize| {
+        let row = &t.rows[r];
+        let spans: Vec<u8> = row.cells.iter().map(|c| c.props.grid_span).collect();
+        (row.props.grid_before, spans, row.props.grid_after)
+    };
+    assert_eq!(shape(0), (0, vec![1, 1, 1], 0));
+    assert_eq!(shape(1), (1, vec![1, 1], 0));
+    assert_eq!(shape(2), (0, vec![1, 1], 1));
+    assert_eq!(t.rows[1].props.width_before, Some(CellWidth::Dxa(1000)));
+    assert_eq!(t.rows[2].props.width_after, Some(CellWidth::Dxa(2000)));
+    assert_eq!(t.rows[1].cells[0].props.width, Some(CellWidth::Dxa(1500)));
+    assert_eq!(out.document.ragged_table_rows(), 0);
+}
+
 #[test]
 fn a_nested_table_lives_in_its_cell() {
     let inner = |text: &str, row_end: bool| {

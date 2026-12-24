@@ -849,7 +849,7 @@ fn parse_table_bytes_at(
                     }
                     b"w:tr" if nested_tbl_depth == 0 => {
                         if let Some(mut row) = cur_row.take() {
-                            bound_row_columns(&mut row);
+                            bound_row_columns(&mut row, grid.len());
                             /* Whatever follows the last cell (whitespace
                             before `</w:tr>`) rides it. */
                             tc_env.finish(&mut row.cells);
@@ -999,8 +999,20 @@ fn parse_table_bytes_at(
 /// `<w:gridSpan>` says (up to 255: a few kilobytes of cells would lay out as
 /// a million columns). The bytes stay: the source model takes the same value,
 /// so nothing counts as edited.
-fn bound_row_columns(row: &mut TableRow) {
+///
+/// Issue #986 - the columns the row skips count too, and a count the table
+/// has no room for (`grid`: the columns its `<w:tblGrid>` lists, 0 = none
+/// listed) is ignored: ECMA-376 §17.4.14 / §17.4.15.
+fn bound_row_columns(row: &mut TableRow, grid: usize) {
     let mut room = engine::MAX_TABLE_COLS as usize;
+    let grid = if grid == 0 { room } else { grid };
+    if usize::from(row.props.grid_before) >= grid {
+        (row.props.grid_before, row.props.width_before) = (0, None);
+    }
+    if row.cells_end() + usize::from(row.props.grid_after) > grid {
+        (row.props.grid_after, row.props.width_after) = (0, None);
+    }
+    room -= usize::from(row.props.grid_before);
     for cell in &mut row.cells {
         let span = usize::from(cell.props.grid_span.max(1));
         if span > 1 && span > room {
@@ -1341,6 +1353,15 @@ fn handle_property_empty(
     }
 }
 
+/// `<w:gridBefore w:val>` / `<w:gridAfter w:val>`, held to Word's column
+/// limit.
+fn skipped_columns(e: &BytesStart) -> u8 {
+    attr_val(e, b"w:val")
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .unwrap_or(0)
+        .min(engine::MAX_TABLE_COLS) as u8
+}
+
 /// Issue #668 — what ONE `<w:tblPr>` / `<w:trPr>` / `<w:tcPr>` child
 /// (`parent`) says to the model: `xml` (a single empty element) read by
 /// the walk's own handler into default table / row / cell properties.
@@ -1506,6 +1527,12 @@ fn handle_property_inner(
             use, like `<w:bidiVisual>` below. */
             b"w:cantSplit" => row.props.cant_split = toggle_on(e),
             b"w:tblHeader" => row.props.header = toggle_on(e),
+            /* Issue #986 — the grid columns the row skips in front of its
+            first cell and behind its last one, and how wide they are. */
+            b"w:gridBefore" => row.props.grid_before = skipped_columns(e),
+            b"w:gridAfter" => row.props.grid_after = skipped_columns(e),
+            b"w:wBefore" => row.props.width_before = parse_cell_width(e),
+            b"w:wAfter" => row.props.width_after = parse_cell_width(e),
             /* Issue #365 — a tracked row insertion / deletion. */
             b"w:ins" | b"w:del" => {
                 let kind = if name == b"w:ins" {

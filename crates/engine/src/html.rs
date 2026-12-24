@@ -19,6 +19,7 @@ use crate::html_char_style::{self, CharStyleSpan};
 use crate::html_hidden::{Hiding, displayed, tag_hides};
 pub use crate::html_list::{OpenLists, list_tag, number_attributes};
 use crate::html_table;
+pub use crate::html_table::push_skipped_columns;
 use crate::media::{
     DataUriRefusal, MAX_CLIPBOARD_MEDIA_BYTES, check_image_data_uri, embeddable_image_type,
     media_fingerprint, mint_media_key,
@@ -920,6 +921,7 @@ fn emit_table(t: &Table, w: &mut Writer<'_>, out: &mut String) {
         out.push_str("<tr");
         html_table::push_row_attrs(&row.props, out);
         out.push('>');
+        push_skipped_columns(row.props.grid_before, out);
         for (c, (cell, &rowspan)) in row.cells.iter().zip(row_spans).enumerate() {
             if rowspan == 0 {
                 /* Covered by the merge's first cell above. */
@@ -941,6 +943,7 @@ fn emit_table(t: &Table, w: &mut Writer<'_>, out: &mut String) {
             emit_blocks_into(&cell.blocks, w, out);
             out.push_str("</td>");
         }
+        push_skipped_columns(row.props.grid_after, out);
         out.push_str("</tr>");
     }
     out.push_str("</table>");
@@ -2605,6 +2608,16 @@ fn parse_table_html(table_str: &str, cells: u32, target: &mut HtmlTarget<'_>) ->
         blocks: vec![Block::Paragraph(Paragraph::default())],
         source_markup: None,
     };
+    /* Columns marked as skipped with a cell behind them: an empty cell. */
+    let fill_gap = |gap: &mut usize, cells: &mut Vec<TableCell>| {
+        if *gap > 0 {
+            cells.push(empty_cell(CellProperties {
+                grid_span: *gap as u8,
+                ..CellProperties::default()
+            }));
+            *gap = 0;
+        }
+    };
     let mut rows: Vec<TableRow> = Vec::new();
     let mut open: Vec<Option<OpenRowSpan>> = Vec::new();
     let mut max_cols: usize = 0;
@@ -2626,6 +2639,9 @@ fn parse_table_html(table_str: &str, cells: u32, target: &mut HtmlTarget<'_>) ->
     for (row_attrs, row_inner) in split_rows(inner) {
         let mut cells_out: Vec<TableCell> = Vec::new();
         let mut g = 0usize;
+        /* Issue #986 — the columns the row skips in front of its first cell,
+        and those behind the last one so far. */
+        let (mut before, mut after) = (0usize, 0usize);
         /* Cover the grid columns a merge from above still holds, from
         `g` on: a `Continue` cell as wide as its merge. */
         let cover =
@@ -2644,6 +2660,21 @@ fn parse_table_html(table_str: &str, cells: u32, target: &mut HtmlTarget<'_>) ->
             };
         for (tag_body, cell_inner) in split_cells(row_inner) {
             cover(&mut g, &mut cells_out, &mut open);
+            let colspan = extract_attr(tag_body, "colspan")
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .unwrap_or(1)
+                .clamp(1, MAX_COLS.saturating_sub(g).max(1));
+            if g < MAX_COLS && html_table::is_skipped_columns(tag_body) {
+                if cells_out.is_empty() {
+                    before += colspan;
+                } else {
+                    after += colspan;
+                }
+                g += colspan;
+                continue;
+            }
+            /* Skipped columns stand at the ends of a row only. */
+            fill_gap(&mut after, &mut cells_out);
             /* Cell contents — recursive descent: parse nested
             paragraphs (and tables) into Block via `blocks_at`, one cell
             deeper (bounded by the nesting cap, issue #378). */
@@ -2664,10 +2695,6 @@ fn parse_table_html(table_str: &str, cells: u32, target: &mut HtmlTarget<'_>) ->
             {
                 props.v_align = a;
             }
-            let colspan = extract_attr(tag_body, "colspan")
-                .and_then(|v| v.trim().parse::<usize>().ok())
-                .unwrap_or(1)
-                .clamp(1, MAX_COLS - g);
             let rowspan = extract_attr(tag_body, "rowspan")
                 .and_then(|v| v.trim().parse::<usize>().ok())
                 .unwrap_or(1);
@@ -2704,6 +2731,7 @@ fn parse_table_html(table_str: &str, cells: u32, target: &mut HtmlTarget<'_>) ->
         /* Merges reaching past the row's last cell: fill the gap with
         plain cells, then cover them. */
         while let Some(next) = (g..open.len()).find(|&c| open[c].is_some()) {
+            fill_gap(&mut after, &mut cells_out);
             while g < next {
                 cells_out.push(empty_cell(CellProperties::default()));
                 g += 1;
@@ -2714,8 +2742,11 @@ fn parse_table_html(table_str: &str, cells: u32, target: &mut HtmlTarget<'_>) ->
             continue;
         }
         max_cols = max_cols.max(g);
+        let mut props =
+            html_table::read_row_attrs(extract_attr(row_attrs, "data-nge-row").as_deref());
+        (props.grid_before, props.grid_after) = (before as u8, after as u8);
         rows.push(TableRow {
-            props: html_table::read_row_attrs(extract_attr(row_attrs, "data-nge-row").as_deref()),
+            props,
             cells: cells_out,
             source_markup: None,
         });
@@ -2732,6 +2763,9 @@ fn parse_table_html(table_str: &str, cells: u32, target: &mut HtmlTarget<'_>) ->
             let per_col = (crate::DEFAULT_A4_CONTENT_TWIPS / max_cols.max(1) as i32).max(720);
             vec![per_col; max_cols]
         });
+    for row in &mut rows {
+        row.restate_gap_widths(&grid);
+    }
     Some(Table {
         grid,
         props,

@@ -41,6 +41,7 @@ fn grid(
                     y: 0.0,
                 },
                 size: Size { width: W, height },
+                grid_col: c as u32,
                 grid_span: 1,
                 v_merge: VMergeRole::None,
                 borders: CellBorders {
@@ -56,7 +57,7 @@ fn grid(
                 padding_top: above,
                 padding_right: 0.0,
                 padding_bottom: 0.0,
-                content_offset: 0,
+                ..Default::default()
             })
             .collect();
         out.push(TableRowBox {
@@ -72,7 +73,7 @@ fn grid(
             exact_height: false,
             border_above: above,
             border_below: border_room(&edge(r + 1 == rows), 1.0),
-            closed: false,
+            ..Default::default()
         });
         y += height;
     }

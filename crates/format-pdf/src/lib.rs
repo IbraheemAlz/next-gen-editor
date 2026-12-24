@@ -3633,7 +3633,7 @@ mod tests {
             padding_top: 0.0,
             padding_right: 0.0,
             padding_bottom: 0.0,
-            content_offset: 0,
+            ..Default::default()
         };
         let row = layout::TableRowBox {
             origin: layout::Point { x: 0.0, y: 0.0 },
@@ -3648,7 +3648,7 @@ mod tests {
             exact_height: false,
             border_above: 0.0,
             border_below: 0.0,
-            closed: false,
+            ..Default::default()
         };
         let table = TableBox {
             origin: layout::Point { x: 0.0, y: 100.0 },
@@ -3752,7 +3752,7 @@ mod tests {
                 padding_top: pad_top,
                 padding_right: 0.0,
                 padding_bottom: 0.0,
-                content_offset: 0,
+                ..Default::default()
             };
             let row = layout::TableRowBox {
                 origin: layout::Point { x: 0.0, y: 0.0 },
@@ -3767,7 +3767,7 @@ mod tests {
                 exact_height: false,
                 border_above: 0.0,
                 border_below: 0.0,
-                closed: false,
+                ..Default::default()
             };
             let table = TableBox {
                 origin: layout::Point { x: 0.0, y: 100.0 },
@@ -3860,7 +3860,7 @@ mod tests {
                 padding_top: 0.0,
                 padding_right: 0.0,
                 padding_bottom: 0.0,
-                content_offset: 0,
+                ..Default::default()
             };
             let row = layout::TableRowBox {
                 origin: layout::Point { x: 0.0, y: 0.0 },
@@ -3875,7 +3875,7 @@ mod tests {
                 exact_height: exact,
                 border_above: 0.0,
                 border_below: 0.0,
-                closed: false,
+                ..Default::default()
             };
             let table = TableBox {
                 origin: layout::Point { x: 0.0, y: 100.0 },
@@ -3983,7 +3983,7 @@ mod tests {
                     padding_top: 0.0,
                     padding_right: 6.0,
                     padding_bottom: 0.0,
-                    content_offset: 0,
+                    ..Default::default()
                 }
             };
             let row = layout::TableRowBox {
@@ -3999,7 +3999,7 @@ mod tests {
                 exact_height: false,
                 border_above: 0.0,
                 border_below: 0.0,
-                closed: false,
+                ..Default::default()
             };
             let mut table = TableBox {
                 origin: layout::Point { x: 0.0, y: 100.0 },
@@ -5588,7 +5588,7 @@ mod tests {
                     padding_top: 0.0,
                     padding_right: 0.0,
                     padding_bottom: 0.0,
-                    content_offset: 0,
+                    ..Default::default()
                 }],
                 header: i == 0,
                 cant_split: false,
@@ -5596,7 +5596,7 @@ mod tests {
                 exact_height: false,
                 border_above: 0.0,
                 border_below: 0.0,
-                closed: false,
+                ..Default::default()
             })
             .collect();
         let table = TableBox {
@@ -5715,7 +5715,7 @@ mod tests {
                     padding_top: 0.0,
                     padding_right: 0.0,
                     padding_bottom: 0.0,
-                    content_offset: 0,
+                    ..Default::default()
                 }],
                 header: false,
                 cant_split: false,
@@ -5723,7 +5723,7 @@ mod tests {
                 exact_height: false,
                 border_above: 0.0,
                 border_below: 0.0,
-                closed: false,
+                ..Default::default()
             }
         };
         /* 698 pt body: a 650 pt first row leaves 48 pt — two of the

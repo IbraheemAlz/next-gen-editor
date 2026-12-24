@@ -4133,16 +4133,42 @@ fn emit_tr_pr(props: &engine::RowProperties, source: Option<&[u8]>, out: &mut St
         || cant_split_off.is_some()
         || header_off.is_some()
         || props.grab_bag.is_some()
-        || !props.revisions.is_empty();
+        || !props.revisions.is_empty()
+        || props.grid_before > 0
+        || props.grid_after > 0
+        || props.width_before.is_some()
+        || props.width_after.is_some();
     if !has {
         return;
     }
     /* Issue #84 — EG_TrPrBase is a choice (any order validates); the
     sink still emits the listed order — cantSplit, trHeight, tblHeader —
     which is what Word writes, with grab-bag fragments (`<w:cnfStyle>`,
-    `<w:jc>`, `<w:gridBefore>`, …) at their own rank. */
+    `<w:jc>`, …) at their own rank. */
     let rank = tr_pr_child_rank;
     let mut ch = PrChildren::new();
+    /* Issue #986 — the columns the row skips at its ends. */
+    for (tag, columns) in [
+        ("w:gridBefore", props.grid_before),
+        ("w:gridAfter", props.grid_after),
+    ] {
+        if columns > 0 {
+            ch.push(
+                rank(tag.as_bytes()),
+                format!("<{tag} w:val=\"{columns}\"/>"),
+            );
+        }
+    }
+    for (tag, width) in [
+        ("w:wBefore", props.width_before),
+        ("w:wAfter", props.width_after),
+    ] {
+        if let Some(width) = width {
+            let mut child = String::new();
+            emit_w_width(tag, width, &mut child);
+            ch.push(rank(tag.as_bytes()), child);
+        }
+    }
     if let Some(h) = props.height {
         let (twips, rule) = match h {
             RowHeight::Auto => (0, "auto"),
@@ -12061,6 +12087,11 @@ mod gutter_tests;
 #[cfg(test)]
 #[path = "writer_row_revision_tests.rs"]
 mod row_revision_tests;
+
+/// How a table looks (`.claude/rules/tables.md`).
+#[cfg(test)]
+#[path = "writer_table_look_tests.rs"]
+mod table_look_tests;
 
 /// Issues #735 / #736 — `<w:cantSplit>` / `<w:tblHeader>` on-off values and
 /// escaping of regenerated table property attributes.

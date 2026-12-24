@@ -33,42 +33,30 @@ use crate::boxes::{
 };
 use crate::para_border;
 
-/// Index of the cell in `row` that starts at grid column `col`, if any
-/// (a cell spanning over `col` from the left does not start there).
-fn cell_at_grid_col(row: &TableRowBox, col: u32) -> Option<usize> {
-    let mut c = 0u32;
-    for (i, cell) in row.cells.iter().enumerate() {
-        if c == col {
-            return Some(i);
-        }
-        c += u32::from(cell.grid_span.max(1));
-        if c > col {
-            return None;
-        }
-    }
-    None
+/// Whether `row` continues the vertical merge that starts at grid column
+/// `col` (a cell spanning over `col` from the left does not start there).
+fn continues_merge(row: &TableRowBox, col: u32) -> bool {
+    row.cells
+        .binary_search_by_key(&col, |c| c.grid_col)
+        .is_ok_and(|i| matches!(row.cells[i].v_merge, engine::VMergeRole::Continue))
+}
+
+/// The rows below row `r` that continue the merge its cell at grid column
+/// `col` starts, as an exclusive end.
+fn merge_end(rows: &[TableRowBox], r: usize, col: u32) -> usize {
+    let below = rows[r + 1..].iter();
+    r + 1 + below.take_while(|row| continues_merge(row, col)).count()
 }
 
 /// Exclusive end row of every vertical merge that starts in row `r`
 /// (`r + 1` when none does).
 fn vmerge_span_end(rows: &[TableRowBox], r: usize) -> usize {
-    let mut end = r + 1;
-    let mut col = 0u32;
-    for cell in &rows[r].cells {
-        if matches!(cell.v_merge, engine::VMergeRole::Restart) {
-            let mut k = r + 1;
-            while k < rows.len()
-                && cell_at_grid_col(&rows[k], col).is_some_and(|i| {
-                    matches!(rows[k].cells[i].v_merge, engine::VMergeRole::Continue)
-                })
-            {
-                k += 1;
-            }
-            end = end.max(k);
-        }
-        col += u32::from(cell.grid_span.max(1));
-    }
-    end
+    rows[r]
+        .cells
+        .iter()
+        .filter(|c| matches!(c.v_merge, engine::VMergeRole::Restart))
+        .map(|c| merge_end(rows, r, c.grid_col))
+        .fold(r + 1, usize::max)
 }
 
 /// The table's indivisible row groups as `[start, end)` ranges, in
@@ -413,33 +401,20 @@ pub(crate) fn restub_continuation(row: &mut TableRowBox) {
     }
 }
 
-/// Re-derive every `Restart` cell's height from the rows it spans inside
-/// this (fragment's) row list: its own row plus the consecutive
-/// `Continue` cells below it at the same grid column. On an uncut table
-/// this reproduces the layout pass's accumulation exactly.
-pub(crate) fn recompute_vmerge_spans(rows: &mut [TableRowBox]) {
-    let mut patches: Vec<(usize, usize, f32)> = Vec::new();
+/// Derive every `Restart` cell's height from the rows it spans inside this
+/// row list, a laid-out table's or a page fragment's: its own row plus the
+/// consecutive `Continue` cells below it at the same grid column. The merged
+/// cell owns the whole region: its content, its fill and its borders.
+pub fn recompute_vmerge_spans(rows: &mut [TableRowBox]) {
     for r in 0..rows.len() {
-        let mut col = 0u32;
-        for (i, cell) in rows[r].cells.iter().enumerate() {
-            if matches!(cell.v_merge, engine::VMergeRole::Restart) {
-                let mut h = rows[r].size.height;
-                let mut k = r + 1;
-                while k < rows.len()
-                    && cell_at_grid_col(&rows[k], col).is_some_and(|j| {
-                        matches!(rows[k].cells[j].v_merge, engine::VMergeRole::Continue)
-                    })
-                {
-                    h += rows[k].size.height;
-                    k += 1;
-                }
-                patches.push((r, i, h));
+        for i in 0..rows[r].cells.len() {
+            let cell = &rows[r].cells[i];
+            if !matches!(cell.v_merge, engine::VMergeRole::Restart) {
+                continue;
             }
-            col += u32::from(cell.grid_span.max(1));
+            let end = merge_end(rows, r, cell.grid_col);
+            rows[r].cells[i].size.height = rows[r..end].iter().map(|row| row.size.height).sum();
         }
-    }
-    for (r, i, h) in patches {
-        rows[r].cells[i].size.height = h;
     }
 }
 

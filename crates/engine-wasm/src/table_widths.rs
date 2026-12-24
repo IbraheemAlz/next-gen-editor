@@ -182,12 +182,18 @@ fn asked_widths(
     let mut asked = vec![Asked::Nothing; n];
     let mut spanning: Vec<(usize, usize, f32)> = Vec::new();
     for row in &table.rows {
-        let mut at = 0usize;
-        for cell in &row.cells {
-            let span = cell.props.grid_span.max(1) as usize;
-            let start = at;
-            at += span;
-            let width = match cell.props.width {
+        /* Issue #986 — the columns a row skips are asked for like a cell's. */
+        let skipped = [
+            (row.props.width_before, 0, row.props.grid_before),
+            (row.props.width_after, row.cells_end(), row.props.grid_after),
+        ];
+        let cells = row
+            .grid_extents()
+            .map(|(i, start, span)| (row.cells[i].props.width, start, span))
+            .chain(skipped.map(|(width, start, n)| (width, start, usize::from(n))))
+            .filter(|&(.., span)| span > 0);
+        for (width, start, span) in cells {
+            let width = match width {
                 Some(engine::CellWidth::Dxa(w)) if w > 0 => twips_to_layout_px(w, scale),
                 Some(engine::CellWidth::Pct(p)) if p > 0 => percent_of * f32::from(p) / 5000.0,
                 Some(engine::CellWidth::Auto) => {
@@ -252,11 +258,8 @@ fn content_columns(
     let styled = tl.styled(table);
     let mut spanning: Vec<(usize, usize, f32, f32)> = Vec::new();
     for (ri, row) in table.rows.iter().enumerate() {
-        let mut at = 0usize;
-        for (ci, cell) in row.cells.iter().enumerate() {
-            let span = cell.props.grid_span.max(1) as usize;
-            let start = at;
-            at += span;
+        for (ci, start, span) in row.grid_extents() {
+            let cell = &row.cells[ci];
             if matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
                 continue;
             }

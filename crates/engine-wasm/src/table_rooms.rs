@@ -69,12 +69,14 @@ impl TableRooms {
         let none = CellBorders::default();
         let room = |edge| layout::border_room(edge, scale);
         let mut out = TableRooms::default();
+        let last_col = table.rows.iter().map(|r| r.cells_end()).max();
         /* The row above, per grid column: the borders of the cell there (a
         vertical merge has those of the cell that starts it). */
         let mut above: Vec<&CellBorders> = Vec::new();
         for (ri, row) in table.rows.iter().enumerate() {
             let mut rooms = RowRooms::default();
-            let mut here: Vec<&CellBorders> = Vec::new();
+            /* Issue #986 — nothing stands on the columns a row skips. */
+            let mut here: Vec<&CellBorders> = vec![&none; usize::from(row.props.grid_before)];
             let mut owners: Vec<&CellBorders> = Vec::with_capacity(row.cells.len());
             for (ci, cell) in row.cells.iter().enumerate() {
                 let col = here.len();
@@ -101,8 +103,12 @@ impl TableRooms {
                     .sides
                     .push([room(&own.left).max(before), room(&own.right).max(after)]);
             }
-            if let (Some(first), Some(last)) = (rooms.sides.first(), rooms.sides.last()) {
+            /* Only a row that begins with the table has its first line at
+            the table's side. */
+            if let Some(first) = rooms.sides.first().filter(|_| row.props.grid_before == 0) {
                 out.outside[0] = out.outside[0].max(first[0] / 2.0);
+            }
+            if let Some(last) = rooms.sides.last().filter(|_| last_col == Some(here.len())) {
                 out.outside[1] = out.outside[1].max(last[1] / 2.0);
             }
             out.rows.push(rooms);

@@ -21,7 +21,7 @@
 //! The lists are clipboard text, so untrusted: every measure is held to
 //! the model's bounds, a value that does not parse is ignored.
 
-use crate::html::{border_css, parse_border_shorthand, push_attr, twips_to_css_pt};
+use crate::html::{border_css, extract_attr, parse_border_shorthand, push_attr, twips_to_css_pt};
 use crate::point_bounds::MAX_POINT_FIELD_TWIPS;
 use crate::table_style::{CellFormat, TableFormat, resolve_table_format};
 use crate::{
@@ -251,6 +251,40 @@ pub(crate) fn push_row_attrs(p: &RowProperties, out: &mut String) {
         list.push("cant-split", "1");
     }
     list.write("data-nge-row", out);
+}
+
+/// Issue #986 — the columns a row skips. HTML has no such thing: a reader
+/// that counts cells needs one there, so it is an empty cell without lines,
+/// marked as Word's own HTML marks it. The paste reads the mark back
+/// ([`is_skipped_columns`]).
+pub fn push_skipped_columns(columns: u8, out: &mut String) {
+    if columns == 0 {
+        return;
+    }
+    out.push_str("<td");
+    if columns > 1 {
+        push_attr(out, "colspan", &columns.to_string());
+    }
+    push_attr(
+        out,
+        "style",
+        &format!("border:none;{PLACEHOLDER}:placeholder"),
+    );
+    out.push_str("></td>");
+}
+
+const PLACEHOLDER: &str = "mso-cell-special";
+
+/// Whether a `<td>` with these attributes only stands for skipped columns.
+pub(crate) fn is_skipped_columns(tag_body: &str) -> bool {
+    extract_attr(tag_body, "style").is_some_and(|css| {
+        css.split(';')
+            .filter_map(|d| d.split_once(':'))
+            .any(|(k, v)| {
+                k.trim().eq_ignore_ascii_case(PLACEHOLDER)
+                    && v.trim().eq_ignore_ascii_case("placeholder")
+            })
+    })
 }
 
 /// What `t`'s cells paint in the document they are copied from.

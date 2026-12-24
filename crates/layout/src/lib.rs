@@ -94,6 +94,7 @@ pub use pattern::{MAX_PATTERN_TILES, pattern_tile_bound};
 pub use table_bidi::mirror_bidi_visual;
 pub use table_border::{border_room, cell_inset, close_last_row, table_border_pieces};
 pub use table_place::{place_table, resolve_table_placement};
+pub use table_split::recompute_vmerge_spans;
 pub use vector::{
     GradientStop, LineCap, LineJoin, PathItem, PathSeg, Transform, VectorPaint, VectorPath,
     VectorStroke,

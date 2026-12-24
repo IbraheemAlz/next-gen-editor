@@ -425,11 +425,18 @@ pub(crate) fn table_content_key(
                     header,
                     grab_bag: _,
                     revisions,
+                    grid_before,
+                    grid_after,
+                    width_before,
+                    width_after,
                 },
             cells,
             source_markup: _,
         } = row;
         hash_debug(height, &mut h);
+        (grid_before, grid_after).hash(&mut h);
+        hash_debug(width_before, &mut h);
+        hash_debug(width_after, &mut h);
         /* Tracked row insertions / deletions (#365) draw nothing today;
         hashed anyway (almost always empty) so a future tracked-row
         rendering cannot be served a stale box. */

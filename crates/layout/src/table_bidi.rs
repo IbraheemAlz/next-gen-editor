@@ -133,7 +133,7 @@ mod tests {
                     padding_top: 0.0,
                     padding_right: 7.0,
                     padding_bottom: 0.0,
-                    content_offset: 0,
+                    ..Default::default()
                 })
                 .collect(),
             header: false,
@@ -142,7 +142,7 @@ mod tests {
             exact_height: false,
             border_above: 0.0,
             border_below: 0.0,
-            closed: false,
+            ..Default::default()
         }
     }
 

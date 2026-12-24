@@ -699,11 +699,24 @@ fn repair_table<'a>(t: &'a mut Table, children: &mut Vec<&'a mut Block>) -> u32 
                 grab_bag: _,
                 /* `start` / `end` unused on a row (issue #365). */
                 revisions: _,
+                grid_before,
+                grid_after,
+                width_before,
+                width_after,
             },
         cells,
         source_markup: _,
     } in rows.iter_mut()
     {
+        for skipped in [grid_before, grid_after] {
+            /* Issue #986 — no table has more columns to skip. */
+            if u32::from(*skipped) > crate::MAX_TABLE_COLS {
+                *skipped = crate::MAX_TABLE_COLS as u8;
+                n += 1;
+            }
+        }
+        n += repair_width(width_before);
+        n += repair_width(width_after);
         if let Some(RowHeight::AtLeast { twips } | RowHeight::Exact { twips }) = height.as_mut() {
             n += clamp_i32(twips, 0, MAX_TWIPS);
         }

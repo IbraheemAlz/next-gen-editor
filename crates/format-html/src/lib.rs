@@ -698,12 +698,15 @@ fn emit_table(t: &Table, media: &Media<'_>, out: &mut String) {
     let spans = t.row_spans();
     for (row, row_spans) in t.rows.iter().zip(&spans) {
         out.push_str("<tr>");
+        /* Issue #986 — an empty cell for the columns the row skips. */
+        engine::html::push_skipped_columns(row.props.grid_before, out);
         for (cell, &rowspan) in row.cells.iter().zip(row_spans) {
             if rowspan == 0 {
                 continue;
             }
             emit_table_cell(cell, media, rowspan, out);
         }
+        engine::html::push_skipped_columns(row.props.grid_after, out);
         out.push_str("</tr>");
     }
     out.push_str("</table>");

@@ -1181,7 +1181,7 @@ pub fn stacked_height(blocks: &[LayoutBlock]) -> f32 {
 /// A laid-out table block (Phase 5 PR 2). `origin` is relative to the
 /// parent `PageBox` content area (or, for a nested table, to its
 /// containing `TableCellBox` origin).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct TableBox {
     pub origin: Point,
     pub size: Size,
@@ -1204,7 +1204,7 @@ pub struct TableBox {
     pub placement_dx: f32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct TableRowBox {
     /// Relative to parent [`TableBox`] origin.
     pub origin: Point,
@@ -1254,11 +1254,15 @@ pub struct TableRowBox {
     pub closed: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct TableCellBox {
     /// Relative to parent [`TableRowBox`] origin.
     pub origin: Point,
     pub size: Size,
+    /// The first grid column the cell stands on
+    /// (`engine::TableRow::grid_extents`): a row may skip columns in front
+    /// of its first cell (issue #986), so no sum over the cells says it.
+    pub grid_col: u32,
     pub grid_span: u8,
     pub v_merge: engine::VMergeRole,
     pub borders: engine::CellBorders,

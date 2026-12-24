@@ -65,11 +65,7 @@ fn cell_texts(t: &Table, row: usize, cell: usize) -> Vec<String> {
 fn assert_square(label: &str, t: &Table) -> Result<()> {
     let width = t.grid.len();
     for (r, row) in t.rows.iter().enumerate() {
-        let sum: usize = row
-            .cells
-            .iter()
-            .map(|c| c.props.grid_span.max(1) as usize)
-            .sum();
+        let sum = row.grid_columns();
         if sum != width {
             bail!("{label}: row {r} spans sum to {sum}, the grid is {width} wide");
         }

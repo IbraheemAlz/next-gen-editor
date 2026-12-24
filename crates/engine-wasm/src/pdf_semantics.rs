@@ -60,10 +60,17 @@ fn walk_in_cells(
             let row_spans = t.row_spans();
             let layers = hidden.table_layers(t);
             for (r, row) in t.rows.iter().enumerate() {
+                let own = |c: &engine::TableCell| c.props.v_merge != engine::VMergeRole::Continue;
+                let (first, last) = (
+                    row.cells.iter().position(own),
+                    row.cells.iter().rposition(own),
+                );
                 for (c, cell) in row.cells.iter().enumerate() {
-                    if cell.props.v_merge == engine::VMergeRole::Continue {
+                    if !own(cell) {
                         continue;
                     }
+                    let skipped =
+                        |at: Option<usize>, n: u8| if at == Some(c) { n.into() } else { 0 };
                     cells.push(CellSemantics {
                         table,
                         row: r as u32,
@@ -71,6 +78,8 @@ fn walk_in_cells(
                         header: row.props.header,
                         col_span: u32::from(cell.props.grid_span.max(1)),
                         row_span: row_spans[r][c],
+                        skipped_before: skipped(first, row.props.grid_before),
+                        skipped_after: skipped(last, row.props.grid_after),
                     });
                     let layer = layers.as_ref().and_then(|f| f.layer(r, c));
                     let hidden = (*hidden).in_table_cell(layer);

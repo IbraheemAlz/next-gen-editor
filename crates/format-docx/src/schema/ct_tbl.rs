@@ -56,7 +56,15 @@ pub fn tbl_pr_child_rank(name: &[u8]) -> u16 {
 pub fn tr_pr_child_is_modeled(name: &[u8]) -> bool {
     matches!(
         name,
-        b"w:trHeight" | b"w:cantSplit" | b"w:tblHeader" | b"w:ins" | b"w:del"
+        b"w:trHeight"
+            | b"w:cantSplit"
+            | b"w:tblHeader"
+            | b"w:gridBefore"
+            | b"w:gridAfter"
+            | b"w:wBefore"
+            | b"w:wAfter"
+            | b"w:ins"
+            | b"w:del"
     )
 }
 
@@ -219,6 +227,7 @@ mod tests {
         /* Issue #79 — modeled (`TableProperties::bidi_visual`), no longer bagged. */
         assert!(tbl_pr_child_is_modeled(b"w:bidiVisual"));
         assert!(tr_pr_child_is_modeled(b"w:trHeight"));
+        assert!(tr_pr_child_is_modeled(b"w:gridBefore"));
         assert!(!tr_pr_child_is_modeled(b"w:jc"));
         assert!(tc_pr_child_is_modeled(b"w:tcMar"));
         assert!(!tc_pr_child_is_modeled(b"w:noWrap"));

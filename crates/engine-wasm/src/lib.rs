@@ -6389,14 +6389,13 @@ fn cached_table_is_consistent(cached: &TableBox, table: &engine::Table) -> bool 
             .all(|(i, (row_box, row))| {
                 row_box.source_row == i as u32
                     && row_box.cells.len() == row.cells.len()
-                    && row_box
-                        .cells
-                        .iter()
-                        .zip(&row.cells)
-                        .all(|(cell_box, cell)| {
-                            cell_box.grid_span == cell.props.grid_span.max(1)
-                                && cell_box.v_merge == cell.props.v_merge
-                        })
+                    && row_box.cells.iter().zip(row.grid_extents()).all(
+                        |(cell_box, (ci, start, span))| {
+                            cell_box.grid_col as usize == start
+                                && usize::from(cell_box.grid_span) == span
+                                && cell_box.v_merge == row.cells[ci].props.v_merge
+                        },
+                    )
             })
 }
 
@@ -6515,12 +6514,13 @@ fn layout_table_box_uncached(
     let table_width = table_width_of(&columns, rooms.inside(available_width_px));
     for (ri, row) in table.rows.iter().enumerate() {
         let mut cells_out: Vec<TableCellBox> = Vec::with_capacity(row.cells.len());
-        let mut x = 0.0_f32;
+        /* Issue #986 — the columns the row skips stay empty. */
+        let skipped = usize::from(row.props.grid_before).min(columns.len());
+        let mut x = columns[..skipped].iter().fold(0.0_f32, |x, w| x + w);
         let mut row_height = 0.0_f32;
-        let mut col_cursor: usize = 0;
-        for (ci, cell) in row.cells.iter().enumerate() {
+        for (ci, col_cursor, span) in row.grid_extents() {
+            let cell = &row.cells[ci];
             let styled = format.cell(ri, ci);
-            let span = cell.props.grid_span.max(1) as usize;
             let cell_width: f32 = if columns.is_empty() {
                 /* No grid info — give every cell an equal share. */
                 table_width / row.cells.len().max(1) as f32
@@ -6558,6 +6558,7 @@ fn layout_table_box_uncached(
                     /* Filled below once the row height is final. */
                     height: 0.0,
                 },
+                grid_col: col_cursor as u32,
                 grid_span: cell.props.grid_span.max(1),
                 v_merge: cell.props.v_merge,
                 borders: styled.map(|f| f.borders.clone()).unwrap_or_default(),
@@ -6570,7 +6571,6 @@ fn layout_table_box_uncached(
                 content_offset: 0,
             });
             x += cell_width;
-            col_cursor += span;
         }
         /* `<w:trHeight>`: `atLeast` is a floor under the measured
         content height; `exact` (issue #169) IS the row height — the
@@ -6648,15 +6648,10 @@ fn layout_table_box_uncached(
         y += row_height;
     }
 
-    /* Audit gap C.M1 — vMerge height accumulation. Walk each Restart
-    cell and grow its `size.height` to span the consecutive Continue
-    cells beneath it in the same column. Done after every row is
-    finalized (so row heights are stable) and before the box leaves
-    `layout_table_box`. Without this, a vertically-merged cell whose
-    Restart row is short renders the Restart cell's content shrunk
-    to that single row's height, and the Continue rows below show
-    blank — the visual bug A.M8 / C.M1 covers. */
-    accumulate_vmerge_heights(&mut rows_out);
+    /* Audit gap C.M1 — a merged cell is as tall as the rows it covers.
+    Done after every row is finalized (so row heights are stable) and
+    before the box leaves `layout_table_box`. */
+    layout::recompute_vmerge_spans(&mut rows_out);
     /* Issue #875 — nothing follows the last row: its bottom border gets
     its room there. */
     layout::close_last_row(&mut rows_out);
@@ -6773,11 +6768,9 @@ fn autofit_distribute_uncached(
     bold header row is wider), as it will be laid out. */
     let styled = tl.styled(table);
     for (ri, row) in table.rows.iter().enumerate() {
-        let mut col_cursor: usize = 0;
-        for (ci, cell) in row.cells.iter().enumerate() {
-            let span = cell.props.grid_span.max(1) as usize;
+        for (ci, col_cursor, span) in row.grid_extents() {
+            let cell = &row.cells[ci];
             if matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
-                col_cursor += span;
                 continue;
             }
             /* Effective padding eats into the natural-width measurement
@@ -6817,7 +6810,6 @@ fn autofit_distribute_uncached(
                     col_min_content[ci] = min_share;
                 }
             }
-            col_cursor += span;
         }
     }
     /* L2.2 (#7) — column floor: max(grid_hint, min_content). The
@@ -6931,18 +6923,8 @@ fn autofit_distribute_uncached(
 /// (`grid_len` columns) might be empty; cells might over-/under-shoot it;
 /// take the union.
 fn autofit_column_count(table: &engine::Table, grid_len: usize) -> usize {
-    let max_cols_in_rows = table
-        .rows
-        .iter()
-        .map(|r| {
-            r.cells
-                .iter()
-                .map(|c| c.props.grid_span.max(1) as usize)
-                .sum::<usize>()
-        })
-        .max()
-        .unwrap_or(0);
-    grid_len.max(max_cols_in_rows)
+    let rows = table.rows.iter().map(engine::TableRow::grid_columns);
+    grid_len.max(rows.max().unwrap_or(0))
 }
 
 /// Issue #318 — [`autofit_distribute_uncached`] once per (table, width,
@@ -7250,9 +7232,8 @@ fn table_asked_width(tl: &mut TableLayout<'_, '_>, table: &engine::Table, depth:
     }
     asked.resize(autofit_column_count(table, asked.len()), 0.0);
     for (ri, row) in table.rows.iter().enumerate() {
-        let mut col = 0usize;
-        for (ci, cell) in row.cells.iter().enumerate() {
-            let span = cell.props.grid_span.max(1) as usize;
+        for (ci, col, span) in row.grid_extents() {
+            let cell = &row.cells[ci];
             if !matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
                 let pad = styled.rooms.padding(table, (ri, ci), scale);
                 let pad = pad.start + pad.end;
@@ -7264,7 +7245,6 @@ fn table_asked_width(tl: &mut TableLayout<'_, '_>, table: &engine::Table, depth:
                     *w = w.max(share);
                 }
             }
-            col += span;
         }
     }
     asked.iter().sum::<f32>() + outside
@@ -7312,78 +7292,6 @@ fn flattened_intrinsic_width(tl: &mut TableLayout<'_, '_>, table: &engine::Table
     }
     tl.flat_intrinsic.insert(key, (lo, hi));
     (lo, hi)
-}
-
-/// Audit gap C.M1 — vertical-merge height pass. For every Restart cell
-/// at column index `C`, walk subsequent rows scanning column `C`; while
-/// the cell at `C` is `Continue`, add its row's height to the Restart's
-/// `size.height`. The Restart cell visually owns the merged span; its
-/// inner-content `v_align` shift (computed earlier off the now-final
-/// `size.height`) is re-applied so Bottom-aligned content inside a
-/// 4-row vMerge actually sits at the bottom of all 4 rows.
-fn accumulate_vmerge_heights(rows: &mut [TableRowBox]) {
-    /* Identify (row_idx, col_idx) of every Restart cell and how many
-    Continue rows follow at the same `col_idx`. Build a list first
-    then mutate, so the loop borrows immutably for scanning and
-    mutably for the patch. */
-    let mut extensions: Vec<(usize, usize, f32)> = Vec::new();
-    for (r, row) in rows.iter().enumerate() {
-        let mut col_cursor: u32 = 0;
-        for cell in &row.cells {
-            let span = cell.grid_span.max(1) as u32;
-            if matches!(cell.v_merge, engine::VMergeRole::Restart) {
-                let mut extra = 0.0_f32;
-                for next_row in rows.iter().skip(r + 1) {
-                    /* Does `next_row` carry a Continue cell at the same
-                    column? Re-walk grid_spans because cells before col_cursor
-                    may consume different widths. */
-                    let mut nc: u32 = 0;
-                    let mut hit_continue = false;
-                    for next_cell in &next_row.cells {
-                        if nc == col_cursor {
-                            if matches!(next_cell.v_merge, engine::VMergeRole::Continue) {
-                                hit_continue = true;
-                            }
-                            break;
-                        }
-                        nc += next_cell.grid_span.max(1) as u32;
-                        if nc > col_cursor {
-                            break;
-                        }
-                    }
-                    if hit_continue {
-                        extra += next_row.size.height;
-                    } else {
-                        break;
-                    }
-                }
-                if extra > 0.0 {
-                    /* Find this cell's index inside its row to record
-                    the patch. `col_cursor` tracks the column; we need
-                    the actual `cells[i]` index. */
-                    let cell_idx = row
-                        .cells
-                        .iter()
-                        .scan(0_u32, |acc, c| {
-                            let start = *acc;
-                            *acc += c.grid_span.max(1) as u32;
-                            Some(start)
-                        })
-                        .position(|s| s == col_cursor)
-                        .unwrap_or(0);
-                    extensions.push((r, cell_idx, extra));
-                }
-            }
-            col_cursor += span;
-        }
-    }
-    for (r, c, extra) in extensions {
-        if let Some(row) = rows.get_mut(r)
-            && let Some(cell) = row.cells.get_mut(c)
-        {
-            cell.size.height += extra;
-        }
-    }
 }
 
 /// Issue #51/#34 — the one shared, LRU-backed paragraph layout used by
@@ -37179,6 +37087,10 @@ mod table_cache_tests;
 
 #[cfg(test)]
 mod table_rooms_tests;
+
+/// Where tables, columns and cells stand (`.claude/rules/tables.md`).
+#[cfg(test)]
+mod table_geometry_tests;
 
 /// Issue #558 — the default character style formats runs naming none
 /// (spans, the paragraph mark, the caret read-back, layout).

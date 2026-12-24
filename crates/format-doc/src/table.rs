@@ -443,10 +443,9 @@ fn cell(
 ///
 /// The grid is the union of every row's cell edges (a row without edges
 /// is spread over the first laid-out row's extent); each cell spans the
-/// grid columns between its edges, the first cell of a row from the
-/// table's leading edge (the model has no "grid before", issue #624: a
-/// row that starts further in widens its first cell instead of shifting
-/// its columns out of line). The indent is that leading edge. A table whose
+/// grid columns between its edges; a row that starts further in or ends
+/// earlier than the table skips the columns there (issue #624). The indent
+/// is the table's leading edge. A table whose
 /// rows define no edges at all, or whose edges would need more than
 /// [`MAX_GRID_COLUMNS`] grid columns, gets one even column per cell and
 /// is laid out automatically.
@@ -479,16 +478,29 @@ fn build_table(rows: Vec<RowIn>) -> Table {
         let tap = row.tap.as_deref();
         let defs = tap.map_or(&[][..], |t| &t.cells[..]);
         let row_edges = edges.as_ref().and_then(|e| e.get(ri));
+        /* The columns in front of the row's first edge and behind its last
+        one, and how wide they are. */
+        let skipped = |from: usize, to: usize| {
+            let width = grid_edges[to] - grid_edges[from];
+            let width = CellWidth::Dxa(width.min(MAX_POINT_FIELD_TWIPS));
+            ((to - from) as u8, (to > from).then_some(width))
+        };
+        let (before, after) = match row_edges.filter(|_| gridded).map(Vec::as_slice) {
+            Some([first, .., last]) => (
+                skipped(0, col_of(*first)),
+                skipped(col_of(*last), grid_edges.len() - 1),
+            ),
+            _ => ((0, None), (0, None)),
+        };
         let merged = merged_cells(row.cells, defs);
         max_cells = max_cells.max(merged.len());
         let cells = merged
             .into_iter()
-            .enumerate()
-            .map(|(k, m)| {
+            .map(|m| {
                 let edge = |i: usize| row_edges.and_then(|e| e.get(i).copied());
                 let (span, geometric) = match (edge(m.first), edge(m.end)) {
                     (Some(l), Some(r)) if gridded => {
-                        let left = if k == 0 { 0 } else { col_of(l) };
+                        let left = col_of(l);
                         let right = col_of(r).max(left + 1);
                         let width = grid_edges[right.min(grid_edges.len() - 1)] - grid_edges[left];
                         ((right - left) as u8, Some(width))
@@ -510,6 +522,10 @@ fn build_table(rows: Vec<RowIn>) -> Table {
                 height: tap.and_then(|t| t.height),
                 cant_split: tap.is_some_and(Tap::cant_split),
                 header,
+                grid_before: before.0,
+                width_before: before.1,
+                grid_after: after.0,
+                width_after: after.1,
                 ..RowProperties::default()
             },
             cells,

@@ -62,15 +62,25 @@ pub(super) fn word_settings(before_proof: &str, after_proof: &str, tab_grid: u32
 /// `<w:sectPr>`), carrying `settings` as `word/settings.xml` — related and
 /// declared the way Word writes it.
 pub(super) fn package_with_settings(body: &str, sect_pr: &str, settings: &str) -> Vec<u8> {
-    let document = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
-         <w:document xmlns:w=\"{W_NS}\"><w:body>{body}{sect_pr}</w:body></w:document>"
-    );
     let styles = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
          <w:styles xmlns:w=\"{W_NS}\"><w:docDefaults><w:rPrDefault><w:rPr>\
          <w:sz w:val=\"22\"/><w:szCs w:val=\"22\"/></w:rPr></w:rPrDefault>\
          </w:docDefaults></w:styles>"
+    );
+    package_with_settings_and_styles(body, sect_pr, settings, &styles)
+}
+
+/// [`package_with_settings`] with `styles` as `word/styles.xml`.
+pub(super) fn package_with_settings_and_styles(
+    body: &str,
+    sect_pr: &str,
+    settings: &str,
+    styles: &str,
+) -> Vec<u8> {
+    let document = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
+         <w:document xmlns:w=\"{W_NS}\"><w:body>{body}{sect_pr}</w:body></w:document>"
     );
     let content_types = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
 <Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\

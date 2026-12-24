@@ -1,0 +1,81 @@
+//! Steps 280 – 284 — how a table looks (`.claude/rules/tables.md`): what the
+//! file says about it survives a zero-edit save byte for byte and an edit
+//! beside it, and a table command keeps it in step.
+
+use super::{extract_doc_xml, read_docx};
+use anyhow::{Context, Result, ensure};
+use engine::{BlockPath, DocumentTree, LogicalPos, PathStep, Table};
+use format_docx::DocxArchive;
+use format_docx::test_fixtures::*;
+
+/// `body` (its first block is the table) read, with its `document.xml`.
+fn open(body: &str, styles: &str) -> Result<(String, DocxArchive)> {
+    let bytes = table_look_docx(body, styles, 15);
+    let source = String::from_utf8(extract_doc_xml(&bytes)?)?;
+    Ok((source, read_docx(&bytes).context("read")?))
+}
+
+/// `document.xml` of `doc` saved over `archive`, and the document read back.
+fn save(archive: &DocxArchive, doc: &DocumentTree) -> Result<(String, DocumentTree)> {
+    let bytes = format_docx::write_docx(archive, doc).context("write")?;
+    Ok((
+        String::from_utf8(extract_doc_xml(&bytes)?)?,
+        read_docx(&bytes).context("re-read")?.document,
+    ))
+}
+
+fn table(doc: &DocumentTree) -> Result<&Table> {
+    doc.table_at_path(&BlockPath::top(0)).context("a table")
+}
+
+/// The start of the first paragraph of the cell at `(row, cell)`.
+fn in_cell(row: u32, col: u32) -> LogicalPos {
+    let cell = BlockPath::top(0).push(PathStep::Cell { row, col });
+    LogicalPos::new(cell.push(PathStep::Block(0)), 0)
+}
+
+/// A zero-edit save gives `source` back, and a letter typed into the cell
+/// `(row, cell)` is all that changes otherwise.
+fn untouched_and_typed_in(
+    source: &str,
+    archive: &DocxArchive,
+    (row, cell): (u32, u32),
+    text: &str,
+) -> Result<()> {
+    ensure!(
+        save(archive, &archive.document)?.0 == source,
+        "a zero-edit save changed the table"
+    );
+    let typed = archive.document.insert_text(in_cell(row, cell), "X");
+    let want = source.replacen(&format!(">{text}<"), &format!(">X{text}<"), 1);
+    ensure!(
+        want != source && save(archive, &typed)?.0 == want,
+        "typing in the table changed more than its text"
+    );
+    Ok(())
+}
+
+/// Step 280, issue #986: rows that begin further in (`<w:gridBefore>`) or
+/// end earlier (`<w:gridAfter>`) than the table.
+pub(crate) fn run_skipped_columns_roundtrip() -> Result<()> {
+    let (source, archive) = open(&skipped_columns_body(""), "")?;
+    untouched_and_typed_in(&source, &archive, (1, 0), "b2").context("step 280a")?;
+    /* A column deleted in front of the row's first cell takes the gap with
+    it, in the count and in the width. */
+    let doc = archive.document.delete_column(BlockPath::top(0), 0);
+    let (xml, back) = save(&archive, &doc)?;
+    ensure!(
+        !xml.contains("w:gridBefore") && !xml.contains("w:wBefore"),
+        "step 280b: {xml}"
+    );
+    ensure!(
+        xml.contains(r#"<w:gridAfter w:val="1"/><w:wAfter w:w="4000" w:type="dxa"/>"#),
+        "step 280b: {xml}"
+    );
+    ensure!(
+        back.ragged_table_rows() == 0 && table(&back)?.grid == [3000, 4000],
+        "step 280b: a row lost its place"
+    );
+    println!("[roundtrip] step 280 OK — skipped columns are kept, and follow a deleted column");
+    Ok(())
+}

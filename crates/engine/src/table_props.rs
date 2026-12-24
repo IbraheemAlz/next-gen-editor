@@ -21,8 +21,8 @@
 //! edit on, so the columns nobody touched stay where they are.
 
 use crate::{
-    Alignment, BlockPath, CellWidth, DocumentTree, GrabBag, GridRect, MAX_POINT_FIELD_TWIPS,
-    RowHeight, Table, TableLook, TableRow, VMergeRole, VerticalAlign, row_extents,
+    Alignment, BlockPath, CellWidth, DocumentTree, GridRect, MAX_POINT_FIELD_TWIPS, RowHeight,
+    Table, TableLook, TableRow, VMergeRole, VerticalAlign, row_extents,
 };
 
 /// One change of a table's properties; `None` leaves a property alone.
@@ -131,7 +131,12 @@ pub(crate) fn grid_sum(grid: &[i32], start: usize, span: usize) -> i32 {
 /// The preferred width a cell over grid columns `start .. start + span`
 /// states: their sum. A percentage or an explicit "auto" is the author's
 /// own and stays.
-fn states_grid_width(width: Option<CellWidth>, grid: &[i32], start: usize, span: usize) -> bool {
+pub(crate) fn states_grid_width(
+    width: Option<CellWidth>,
+    grid: &[i32],
+    start: usize,
+    span: usize,
+) -> bool {
     matches!(width, None | Some(CellWidth::Dxa(_) | CellWidth::Nil))
         && grid_sum(grid, start, span) > 0
 }
@@ -159,12 +164,12 @@ pub(crate) fn row_states_widths(row: &TableRow) -> bool {
         .any(|c| matches!(c.props.width, Some(CellWidth::Dxa(_))))
 }
 
-/// Issue #986 — whether `row` begins further in (`<w:gridBefore>`, not in
-/// the model): it stands on other columns than its cells are counted on, so
-/// a width edit leaves the widths it states.
-fn begins_further_in(row: &TableRow) -> bool {
-    let kept = GrabBag::fragments_of(&row.props.grab_bag);
-    kept.iter().any(|f| f.starts_with(b"<w:gridBefore"))
+/// Issue #986 — the widths `row` states for the columns it skips follow the
+/// grid ([`TableRow::restate_gap_widths`]); `true` when one of them moved.
+fn restate_gaps(grid: &[i32], row: &mut TableRow) -> bool {
+    let was = (row.props.width_before, row.props.width_after);
+    row.restate_gap_widths(grid);
+    was != (row.props.width_before, row.props.width_after)
 }
 
 fn set<T: PartialEq>(slot: &mut T, value: T, changed: &mut bool) {
@@ -175,18 +180,17 @@ fn set<T: PartialEq>(slot: &mut T, value: T, changed: &mut bool) {
 }
 
 impl Table {
-    /// Every cell that states points or nothing states its grid columns.
+    /// Every cell that states points or nothing states its grid columns,
+    /// and so do the columns a row skips.
     fn state_grid_widths(&mut self, changed: &mut bool) {
         let grid = &self.grid;
         for row in &mut self.rows {
-            if begins_further_in(row) {
-                continue;
-            }
             for i in 0..row.cells.len() {
                 let was = row.cells[i].props.width;
                 restate_cell_width(grid, row, i);
                 *changed |= row.cells[i].props.width != was;
             }
+            *changed |= restate_gaps(grid, row);
         }
     }
 
@@ -291,12 +295,9 @@ impl Table {
         let grid = &self.grid;
         for row in &mut self.rows {
             let extents: Vec<(usize, usize, usize)> = row_extents(row).collect();
-            let further_in = begins_further_in(row);
+            *changed |= restate_gaps(grid, row);
             for (i, start, span) in extents {
                 if start > to || start + span <= from {
-                    if further_in {
-                        continue;
-                    }
                     let was = row.cells[i].props.width;
                     restate_cell_width(grid, row, i);
                     *changed |= row.cells[i].props.width != was;
@@ -560,7 +561,8 @@ impl DocumentTree {
             let even = even_columns(total, to + 1 - from);
             t.grid[from..=to].copy_from_slice(&even);
             let grid = &t.grid;
-            for row in t.rows.iter_mut().filter(|r| !begins_further_in(r)) {
+            for row in &mut t.rows {
+                restate_gaps(grid, row);
                 let extents: Vec<(usize, usize, usize)> = row_extents(row).collect();
                 for (i, start, span) in extents {
                     if start <= to && start + span > from {
@@ -577,10 +579,11 @@ impl DocumentTree {
             measured width is no change of its own. */
             t.grid != was.0
                 || t.rows.iter().zip(&was.1).any(|(a, b)| {
-                    a.cells
-                        .iter()
-                        .zip(&b.cells)
-                        .any(|(a, b)| a.props != b.props)
+                    a.props != b.props
+                        || a.cells
+                            .iter()
+                            .zip(&b.cells)
+                            .any(|(a, b)| a.props != b.props)
                 })
         })
     }
@@ -647,6 +650,10 @@ impl DocumentTree {
                     let was = t.grid.clone();
                     t.adopt_measured(measured, room, &mut changed);
                     changed |= t.grid != was;
+                    let grid = &t.grid;
+                    for row in &mut t.rows {
+                        changed |= restate_gaps(grid, row);
+                    }
                 }
                 AutoFit::Window => {
                     set(
@@ -662,6 +669,7 @@ impl DocumentTree {
                     width again. */
                     let grid = &t.grid;
                     for row in &mut t.rows {
+                        changed |= restate_gaps(grid, row);
                         let extents: Vec<(usize, usize, usize)> = row_extents(row).collect();
                         for (i, start, span) in extents {
                             let slot = &mut row.cells[i].props.width;
@@ -678,6 +686,7 @@ impl DocumentTree {
                         t.props.layout = crate::TableLayout::Fixed;
                         let grid = &t.grid;
                         for row in &mut t.rows {
+                            restate_gaps(grid, row);
                             let extents: Vec<(usize, usize, usize)> = row_extents(row).collect();
                             for (i, start, span) in extents {
                                 row.cells[i].props.width =

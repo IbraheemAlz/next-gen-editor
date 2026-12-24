@@ -510,12 +510,7 @@ fn compute_col_count(t: &Table) -> usize {
     }
     t.rows
         .iter()
-        .map(|r| {
-            r.cells
-                .iter()
-                .map(|c| c.props.grid_span.max(1) as usize)
-                .sum::<usize>()
-        })
+        .map(engine::TableRow::grid_columns)
         .max()
         .unwrap_or(1)
 }
@@ -564,16 +559,12 @@ fn build_table_box(
     let mut rows_out: Vec<TableRowBox> = Vec::with_capacity(t.rows.len());
     let mut y = 0.0f32;
     for row in &t.rows {
-        let mut col_idx: usize = 0;
         let mut cells_out: Vec<TableCellBox> = Vec::with_capacity(row.cells.len());
         let mut row_height = 0.0f32;
 
-        for cell in &row.cells {
-            let span = (cell.props.grid_span.max(1) as usize)
-                .min(col_widths.len().saturating_sub(col_idx).max(1));
-            let width_pt: f32 = col_widths[col_idx..(col_idx + span).min(col_widths.len())]
-                .iter()
-                .sum();
+        for (i, col_idx, span) in row.grid_extents() {
+            let cell = &row.cells[i];
+            let width_pt: f32 = col_widths.iter().skip(col_idx).take(span).sum();
             let margins =
                 CellMargins::resolve_edges(cell.props.cell_margins.as_ref(), &t.props.cell_margins);
             let pad_l = twips_to_pt(margins.left_twips);
@@ -616,7 +607,8 @@ fn build_table_box(
                     width: width_pt,
                     height: 0.0, // patched below once `row_height` is final
                 },
-                grid_span: span as u8,
+                grid_col: col_idx as u32,
+                grid_span: cell.props.grid_span.max(1),
                 v_merge: cell.props.v_merge,
                 borders: cell.props.borders.clone().unwrap_or_default(),
                 shading: cell.props.shading,
@@ -627,7 +619,6 @@ fn build_table_box(
                 padding_bottom: pad_b,
                 content_offset: 0,
             });
-            col_idx += span;
         }
 
         /* Mirrors engine-wasm's `<w:trHeight>`: `atLeast` floors the

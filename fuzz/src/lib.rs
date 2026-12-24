@@ -172,6 +172,10 @@ fn assert_doc_table_shapes<'a>(blocks: impl Iterator<Item = &'a engine::Block>, 
         );
         for row in &t.rows {
             assert!(!row.cells.is_empty(), "doc_reader: a row without cells");
+            assert!(
+                row.grid_columns() <= t.grid.len(),
+                "doc_reader: a row reaches past the grid"
+            );
             for cell in &row.cells {
                 assert!(
                     cell.props.grid_span >= 1 && usize::from(cell.props.grid_span) <= t.grid.len(),

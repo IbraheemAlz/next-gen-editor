@@ -5910,7 +5910,7 @@ mod tests {
                     padding_top: 0.0,
                     padding_right: 0.0,
                     padding_bottom: 0.0,
-                    content_offset: 0,
+                    ..Default::default()
                 }],
                 header,
                 cant_split: false,
@@ -5918,7 +5918,7 @@ mod tests {
                 exact_height: false,
                 border_above: 0.0,
                 border_below: 0.0,
-                closed: false,
+                ..Default::default()
             });
             y += h;
         }
@@ -7504,7 +7504,7 @@ mod tests {
             exact_height: false,
             border_above: 0.0,
             border_below: 0.0,
-            closed: false,
+            ..Default::default()
         }
     }
 
@@ -7521,6 +7521,7 @@ mod tests {
                 width: 100.0,
                 height: h,
             },
+            grid_col: (x / 100.0) as u32,
             grid_span: 1,
             v_merge,
             borders: engine::CellBorders::default(),
@@ -7530,7 +7531,7 @@ mod tests {
             padding_top: 0.0,
             padding_right: 0.0,
             padding_bottom: 0.0,
-            content_offset: 0,
+            ..Default::default()
         }
     }
 
@@ -7841,7 +7842,7 @@ mod tests {
             exact_height: false,
             border_above: 0.0,
             border_below: 0.0,
-            closed: false,
+            ..Default::default()
         }
     }
 
@@ -8034,7 +8035,7 @@ mod tests {
             exact_height: false,
             border_above: 0.0,
             border_below: 0.0,
-            closed: false,
+            ..Default::default()
         }
     }
 

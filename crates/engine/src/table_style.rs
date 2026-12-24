@@ -55,7 +55,8 @@
 
 use crate::{
     BlockPath, BorderStroke, BorderStyle, CellBorders, DocumentTree, MAX_STYLE_CHAIN,
-    ParaProperties, PathStep, SpanStyle, Table, TableProperties, VMergeRole, merged_borders,
+    ParaProperties, PathStep, SpanStyle, Table, TableProperties, TableRow, VMergeRole,
+    merged_borders,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -538,6 +539,9 @@ struct CellPos {
     /// First grid column and the grid columns it spans.
     col: usize,
     span: usize,
+    /// The first and the last grid column its row has a cell on
+    /// ([`row_sides`]).
+    sides: (usize, usize),
 }
 
 impl CellPos {
@@ -574,12 +578,7 @@ impl TableStyleScope {
         let span_cols = table
             .rows
             .iter()
-            .map(|r| {
-                r.cells
-                    .iter()
-                    .map(|c| usize::from(c.props.grid_span.max(1)))
-                    .sum::<usize>()
-            })
+            .map(TableRow::grid_columns)
             .max()
             .unwrap_or(0);
         let header_rows = if look.first_row && nrows > 0 {
@@ -635,16 +634,19 @@ impl TableStyleScope {
 }
 
 /// The grid column each cell of `row` starts at.
-fn cell_starts(row: &crate::TableRow) -> Vec<usize> {
-    let mut at = 0;
-    row.cells
-        .iter()
-        .map(|c| {
-            let col = at;
-            at += usize::from(c.props.grid_span.max(1));
-            col
-        })
-        .collect()
+fn cell_starts(row: &TableRow) -> Vec<usize> {
+    row.grid_extents().map(|(_, start, _)| start).collect()
+}
+
+/// Issue #986 — the first and the last grid column `row` has a cell on. A
+/// row that begins further in or ends earlier than its table has its own
+/// outline there: the lines at the sides of the table stand at the sides of
+/// its rows (Word stores them per row).
+fn row_sides(row: &TableRow) -> (usize, usize) {
+    (
+        usize::from(row.props.grid_before),
+        row.cells_end().saturating_sub(1),
+    )
 }
 
 /// Issue #356 — the paragraph / run layer of ONE cell, `table.rows[row]
@@ -666,6 +668,7 @@ pub fn resolve_cell_layer(
         last_row: row,
         col: *cell_starts(model).get(cell)?,
         span: usize::from(c.props.grid_span.max(1)),
+        sides: row_sides(model),
     };
     let layer = scope.layer(cell_regions(&scope.grid, &scope.look, pos));
     (!layer.is_empty()).then_some(layer)
@@ -681,13 +684,15 @@ pub fn resolve_cell_borders(
     cell: usize,
     styles: &HashMap<String, TableStyle>,
 ) -> Option<(CellBorders, CellBorders)> {
-    let own = table.rows.get(row)?.cells.get(cell)?.props.borders.as_ref();
+    let model = table.rows.get(row)?;
+    let own = model.cells.get(cell)?.props.borders.as_ref();
     let region = table.cell_region(row as u32, cell as u32)?;
     let pos = CellPos {
         row: region.top as usize,
         last_row: region.bottom as usize,
         col: region.left as usize,
         span: (region.right - region.left) as usize + 1,
+        sides: row_sides(model),
     };
     let scope = TableStyleScope::new(table, styles);
     let regions = cell_regions(&scope.grid, &scope.look, pos);
@@ -721,12 +726,14 @@ pub fn resolve_table_layers(table: &Table, styles: &HashMap<String, TableStyle>)
     let mut rows: Vec<Vec<CellFormat>> = Vec::with_capacity(table.rows.len());
     for (ri, row) in table.rows.iter().enumerate() {
         let mut out = Vec::with_capacity(row.cells.len());
-        for (cell, col) in row.cells.iter().zip(cell_starts(row)) {
+        let sides = row_sides(row);
+        for (_, col, span) in row.grid_extents() {
             let pos = CellPos {
                 row: ri,
                 last_row: ri,
                 col,
-                span: usize::from(cell.props.grid_span.max(1)),
+                span,
+                sides,
             };
             let regions = cell_regions(&scope.grid, &scope.look, pos);
             let layer = *layer_of.entry(regions).or_insert_with(|| {
@@ -753,23 +760,21 @@ pub fn resolve_table_format(table: &Table, styles: &HashMap<String, TableStyle>)
     let scope = TableStyleScope::new(table, styles);
     let (grid, look) = (&scope.grid, &scope.look);
     let nrows = table.rows.len();
-    let ncols = grid.cols;
 
     /* Each cell's position: grid column by the running span sum, the
     rows a vertical-merge Restart covers by the Continue cells below it
     at the same grid column. */
     let starts: Vec<Vec<usize>> = table.rows.iter().map(cell_starts).collect();
     let continues_at = |row: usize, col: usize| {
-        table.rows.get(row).is_some_and(|r| {
-            r.cells
-                .iter()
-                .zip(&starts[row])
-                .any(|(c, &s)| s == col && c.props.v_merge == VMergeRole::Continue)
-        })
+        starts
+            .get(row)
+            .and_then(|s| s.binary_search(&col).ok())
+            .is_some_and(|i| table.rows[row].cells[i].props.v_merge == VMergeRole::Continue)
     };
     let mut positions: Vec<Vec<CellPos>> = Vec::with_capacity(nrows);
     for (ri, row) in table.rows.iter().enumerate() {
         let mut out = Vec::with_capacity(row.cells.len());
+        let sides = row_sides(row);
         for (ci, cell) in row.cells.iter().enumerate() {
             let col = starts[ri][ci];
             let mut last_row = ri;
@@ -783,6 +788,7 @@ pub fn resolve_table_format(table: &Table, styles: &HashMap<String, TableStyle>)
                 last_row,
                 col,
                 span: usize::from(cell.props.grid_span.max(1)),
+                sides,
             });
         }
         positions.push(out);
@@ -830,8 +836,9 @@ pub fn resolve_table_format(table: &Table, styles: &HashMap<String, TableStyle>)
         rows.push(out);
         edges.push(row_edges);
     }
-    let skip = |r: usize, c: usize| table.rows[r].cells[c].props.v_merge == VMergeRole::Continue;
-    cell_border_beats_table_border(&positions, &mut edges, &skip, ncols);
+    let continues =
+        |r: usize, c: usize| table.rows[r].cells[c].props.v_merge == VMergeRole::Continue;
+    cell_border_beats_table_border(&CellMap::new(&positions, &continues), &mut edges);
     for (ri, row) in rows.iter_mut().enumerate() {
         for (ci, format) in row.iter_mut().enumerate() {
             let [top, left, bottom, right] = std::mem::take(&mut edges[ri][ci]);
@@ -854,8 +861,10 @@ fn cell_regions(grid: &Grid, look: &TableLook, pos: CellPos) -> RegionSet {
     set.insert(TableRegion::WholeTable);
     let first_row = pos.row < grid.header_rows;
     let last_row = look.last_row && grid.rows > 1 && pos.row + 1 == grid.rows;
-    let first_col = look.first_column && pos.col == 0;
-    let last_col = look.last_column && grid.cols > 1 && pos.last_col() + 1 >= grid.cols;
+    /* Issue #986 — the first and the last cell of a row are in the first
+    and the last column, wherever the row begins and ends. */
+    let first_col = look.first_column && pos.col <= pos.sides.0;
+    let last_col = look.last_column && grid.cols > 1 && pos.last_col() >= pos.sides.1;
     if !look.no_v_band && grid.col_band > 0 && pos.col >= grid.col_band_from {
         let band = (pos.col - grid.col_band_from) / grid.col_band;
         set.insert(if band % 2 == 0 {
@@ -936,8 +945,7 @@ fn region_extent(
             band_of(pos.row, grid.header_rows, grid.row_band, all_rows.1),
             all_cols,
         ),
-        TableRegion::FirstCol => (all_rows, (0, 0)),
-        TableRegion::LastCol => (all_rows, (pos.last_col(), pos.last_col())),
+        TableRegion::FirstCol | TableRegion::LastCol => (all_rows, (pos.col, pos.last_col())),
         TableRegion::Band1Vert | TableRegion::Band2Vert => (
             all_rows,
             band_of(pos.col, grid.col_band_from, grid.col_band, all_cols.1),
@@ -951,7 +959,8 @@ fn region_extent(
 /// A region's (or the table's) border set mapped onto the four edges of
 /// a cell at `pos` inside the extent `(rows, cols)`: an edge on the
 /// extent's boundary takes the matching outer edge, an edge inside it
-/// `insideH` / `insideV`.
+/// `insideH` / `insideV`. The side of a row that begins further in or ends
+/// earlier (issue #986) is on the boundary of what reaches over it.
 fn mapped_edges(
     b: &CellBorders,
     pos: CellPos,
@@ -967,12 +976,12 @@ fn mapped_edges(
     } else {
         &b.inside_h
     };
-    let left = if pos.col <= cols.0 {
+    let left = if pos.col <= cols.0.max(pos.sides.0) {
         &b.left
     } else {
         &b.inside_v
     };
-    let right = if pos.last_col() >= cols.1 {
+    let right = if pos.last_col() >= cols.1.min(pos.sides.1) {
         &b.right
     } else {
         &b.inside_v
@@ -1028,88 +1037,113 @@ fn cell_edges(
     edges
 }
 
+/// Which cell stands where, read off the cells alone: a file can claim
+/// thousands of grid columns for every row, so nothing here is as large as
+/// the grid (issue #1020).
+struct CellMap<'a> {
+    positions: &'a [Vec<CellPos>],
+    /// Per cell the one that shows there: itself, or the first cell of the
+    /// vertical merge it continues; `None` for a continuation of nothing.
+    owners: Vec<Vec<Option<(usize, usize)>>>,
+}
+
+impl<'a> CellMap<'a> {
+    fn new(positions: &'a [Vec<CellPos>], continues: &dyn Fn(usize, usize) -> bool) -> Self {
+        let mut owners: Vec<Vec<Option<(usize, usize)>>> = Vec::with_capacity(positions.len());
+        for (ri, row) in positions.iter().enumerate() {
+            let here = (0..row.len())
+                .map(|ci| {
+                    if !continues(ri, ci) {
+                        return Some((ri, ci));
+                    }
+                    let above = ri.checked_sub(1)?;
+                    let i = positions[above]
+                        .binary_search_by_key(&row[ci].col, |p| p.col)
+                        .ok()?;
+                    let (r, c) = owners[above][i]?;
+                    /* An ordinary cell above starts no merge. */
+                    (positions[r][c].last_row >= ri).then_some((r, c))
+                })
+                .collect();
+            owners.push(here);
+        }
+        Self { positions, owners }
+    }
+
+    /// The cells that show in row `row` over grid columns `from ..= to`, one
+    /// after the other; `false` when some of it has no cell at all.
+    fn along_row(&self, row: usize, from: usize, to: usize, out: &mut Vec<(usize, usize)>) -> bool {
+        let cells = &self.positions[row];
+        let mut covered = from;
+        let first = cells.partition_point(|p| p.last_col() < from);
+        for (i, p) in cells.iter().enumerate().skip(first) {
+            if p.col > to {
+                break;
+            }
+            let Some(owner) = self.owners[row][i].filter(|_| p.col <= covered) else {
+                return false;
+            };
+            if out.last() != Some(&owner) {
+                out.push(owner);
+            }
+            covered = p.last_col() + 1;
+        }
+        covered > to
+    }
+
+    /// The cells across edge `side` of the cell at `pos`; `None` where the
+    /// edge, or a part of it, has no cell on its other side.
+    fn across(&self, pos: CellPos, side: usize) -> Option<Vec<(usize, usize)>> {
+        let mut out = Vec::new();
+        let last = pos.last_row.min(self.positions.len().saturating_sub(1));
+        let whole = match side {
+            TOP => self.along_row(pos.row.checked_sub(1)?, pos.col, pos.last_col(), &mut out),
+            BOTTOM if last + 1 < self.positions.len() => {
+                self.along_row(last + 1, pos.col, pos.last_col(), &mut out)
+            }
+            LEFT => {
+                let col = pos.col.checked_sub(1)?;
+                (pos.row..=last).all(|r| self.along_row(r, col, col, &mut out))
+            }
+            RIGHT => {
+                let col = pos.last_col() + 1;
+                (pos.row..=last).all(|r| self.along_row(r, col, col, &mut out))
+            }
+            _ => false,
+        };
+        whole.then_some(out)
+    }
+}
+
+/// The edges of a cell, as [`cell_edges`] orders them.
+const TOP: usize = 0;
+const LEFT: usize = 1;
+const BOTTOM: usize = 2;
+const RIGHT: usize = 3;
+
 /// On an edge two cells share, an explicitly painted CELL border beats a
 /// TABLE border: the table-sourced side is cleared so only the cell
 /// border paints. Applied only when every cell across the edge agrees (a
 /// partial overlap keeps both and the paint order decides). Vertical-
 /// merge continuations own nothing and are skipped.
-fn cell_border_beats_table_border(
-    positions: &[Vec<CellPos>],
-    edges: &mut [Vec<[Edge; 4]>],
-    skip: &dyn Fn(usize, usize) -> bool,
-    ncols: usize,
-) {
-    const TOP: usize = 0;
-    const LEFT: usize = 1;
-    const BOTTOM: usize = 2;
-    const RIGHT: usize = 3;
-    let nrows = positions.len();
-    /* The grid rows / columns a cell covers, clamped to the grid. */
-    let rows_of = |pos: &CellPos| pos.row.min(nrows)..(pos.last_row + 1).min(nrows);
-    let cols_of = |pos: &CellPos| pos.col.min(ncols)..(pos.col + pos.span).min(ncols);
-    /* Owner of each grid slot: (row, cell index). */
-    let mut owner: Vec<Vec<Option<(usize, usize)>>> = vec![vec![None; ncols]; nrows];
-    for (ri, row) in positions.iter().enumerate() {
-        for (ci, pos) in row.iter().enumerate() {
-            if skip(ri, ci) {
-                continue;
-            }
-            for slots in &mut owner[rows_of(pos)] {
-                for slot in &mut slots[cols_of(pos)] {
-                    *slot = Some((ri, ci));
-                }
-            }
-        }
-    }
-    let neighbours = |ri: usize, ci: usize, side: usize| -> Vec<(usize, usize)> {
-        let pos = positions[ri][ci];
-        let mut out: Vec<(usize, usize)> = Vec::new();
-        let mut push = |slot: Option<(usize, usize)>| {
-            if let Some(o) = slot
-                && !out.contains(&o)
-            {
-                out.push(o);
-            }
-        };
-        match side {
-            TOP if pos.row > 0 => owner[pos.row - 1][cols_of(&pos)]
-                .iter()
-                .for_each(|&s| push(s)),
-            BOTTOM if pos.last_row + 1 < nrows => owner[pos.last_row + 1][cols_of(&pos)]
-                .iter()
-                .for_each(|&s| push(s)),
-            LEFT if pos.col > 0 => owner[rows_of(&pos)]
-                .iter()
-                .for_each(|slots| push(slots[pos.col - 1])),
-            RIGHT if pos.last_col() + 1 < ncols => owner[rows_of(&pos)]
-                .iter()
-                .for_each(|slots| push(slots[pos.last_col() + 1])),
-            _ => {}
-        }
-        out
-    };
-    let opposite = |side: usize| match side {
-        TOP => BOTTOM,
-        BOTTOM => TOP,
-        LEFT => RIGHT,
-        _ => LEFT,
-    };
+fn cell_border_beats_table_border(cells: &CellMap<'_>, edges: &mut [Vec<[Edge; 4]>]) {
     let mut cleared: Vec<(usize, usize, usize)> = Vec::new();
-    for (ri, row) in positions.iter().enumerate() {
-        for ci in 0..row.len() {
-            if skip(ri, ci) {
+    for (ri, row) in cells.positions.iter().enumerate() {
+        for (ci, &pos) in row.iter().enumerate() {
+            if cells.owners[ri][ci] != Some((ri, ci)) {
                 continue;
             }
             for side in [TOP, LEFT, BOTTOM, RIGHT] {
                 if edges[ri][ci][side].source != EdgeSource::Table {
                     continue;
                 }
-                let across = neighbours(ri, ci, side);
-                if !across.is_empty()
-                    && across
+                /* TOP and BOTTOM, LEFT and RIGHT face each other. */
+                let facing = (side + 2) % 4;
+                if cells.across(pos, side).is_some_and(|across| {
+                    across
                         .iter()
-                        .all(|&(r, c)| edges[r][c][opposite(side)].painted_cell_border())
-                {
+                        .all(|&(r, c)| edges[r][c][facing].painted_cell_border())
+                }) {
                     cleared.push((ri, ci, side));
                 }
             }

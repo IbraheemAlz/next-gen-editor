@@ -267,7 +267,7 @@ mod tests {
                 padding_top: 0.0,
                 padding_right: 0.0,
                 padding_bottom: 0.0,
-                content_offset: 0,
+                ..Default::default()
             }],
             header,
             cant_split: false,
@@ -275,7 +275,7 @@ mod tests {
             exact_height: false,
             border_above: 0.0,
             border_below: 0.0,
-            closed: false,
+            ..Default::default()
         }
     }
 
