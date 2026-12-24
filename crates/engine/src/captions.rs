@@ -284,8 +284,9 @@ impl DocumentTree {
         out
     }
 
-    /// Every `SEQ` field shows the number it has now; `None` when all do.
-    pub fn renumber_sequences(&self) -> Option<Self> {
+    /// Every `SEQ` field shows the number it has now, recorded with
+    /// `review`; `None` when all do.
+    pub fn renumber_sequences(&self, review: Option<ReviewStamp<'_>>) -> Option<Self> {
         let mut numbers: HashMap<StoryRef, HashMap<(BlockPath, usize), String>> = HashMap::new();
         let language = self.text_language();
         for c in self.counted_sequences() {
@@ -299,7 +300,7 @@ impl DocumentTree {
         if numbers.is_empty() {
             return None;
         }
-        self.with_field_results(|site| {
+        self.with_field_results(review, |site| {
             numbers
                 .get(site.story)?
                 .get(&(site.path.clone(), site.index))
@@ -454,7 +455,7 @@ impl DocumentTree {
         }
         let mut out = doc.with_blocks(blocks);
         out.remap_block_splice(container, slot, 0, 1);
-        Some(out.captions_settled(caret))
+        Some(out.captions_settled(caret, review))
     }
 
     /// The empty paragraph at `at` becomes the caption `line`.
@@ -486,13 +487,17 @@ impl DocumentTree {
         };
         let caret = LogicalPos::new(at.clone(), line.text.len() as u32);
         let out = filled.with_paragraph(at, |p| p.fields.push(field))?;
-        Some(out.captions_settled(caret))
+        Some(out.captions_settled(caret, review))
     }
 
     /// `self` with its captions renumbered; `caret`, the end of one of them,
     /// follows the length of its number.
-    fn captions_settled(self, caret: LogicalPos) -> (Self, LogicalPos) {
-        let out = self.renumber_sequences().unwrap_or(self);
+    fn captions_settled(
+        self,
+        caret: LogicalPos,
+        review: Option<ReviewStamp<'_>>,
+    ) -> (Self, LogicalPos) {
+        let out = self.renumber_sequences(review).unwrap_or(self);
         let len = out
             .paragraph_at_path(&caret.path)
             .map_or(0, |p| p.text.len() as u32);

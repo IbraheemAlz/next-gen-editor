@@ -60,7 +60,7 @@ fn renumbered(instructions: &[&str]) -> Vec<String> {
             .map(|i| with_field("?", 0..1, i))
             .collect::<Vec<_>>(),
     );
-    texts(&doc.renumber_sequences().unwrap_or(doc))
+    texts(&doc.renumber_sequences(None).unwrap_or(doc))
 }
 
 #[test]
@@ -143,7 +143,7 @@ fn a_new_caption_renumbers_only_the_ones_behind_it() {
         .map(|b| b.as_paragraph().is_some_and(|p| p.dirty))
         .collect();
     assert_eq!(dirty, [false, false, false, false, true, false, true]);
-    assert!(doc.renumber_sequences().is_none(), "nothing left to number");
+    assert!(doc.renumber_sequences(None).is_none(), "nothing left to number");
 }
 
 #[test]
@@ -189,7 +189,7 @@ fn a_heading_of_the_named_level_starts_the_numbers_over() {
         heading(1),
         figure(),
     ]);
-    let numbers: Vec<String> = texts(&doc.renumber_sequences().expect("numbers"))
+    let numbers: Vec<String> = texts(&doc.renumber_sequences(None).expect("numbers"))
         .into_iter()
         .filter(|t| t != "heading")
         .collect();
@@ -327,7 +327,7 @@ fn a_text_box_counts_where_it_is_anchored() {
         host,
         with_field("Figure 9", 7..8, "SEQ Figure"),
     ]);
-    let doc = doc.renumber_sequences().expect("numbers");
+    let doc = doc.renumber_sequences(None).expect("numbers");
     assert_eq!(texts(&doc), ["Figure 1", "Figure 3\u{FFFC}", "Figure 4"]);
     let in_box = StoryRef {
         boxes: vec![(BlockPath::top(1), 8)],
@@ -398,7 +398,7 @@ fn fields_that_are_no_captions_are_left_alone() {
     };
     assert!(Sequence::of(&head).is_none(), "not a local field");
     let doc = DocumentTree::from_rich_paragraphs(vec![with_field("7", 0..1, "PAGE")]);
-    assert!(doc.renumber_sequences().is_none());
+    assert!(doc.renumber_sequences(None).is_none());
     assert!(doc.caption_labels(&BlockPath::top(0)).is_empty());
     assert!(caption_field(&with_field("7", 0..1, "SEQ my_label"), "My Label").is_some());
     assert!(caption_field(&with_field("7", 0..1, "SEQ Table"), "Figure").is_none());
@@ -418,5 +418,5 @@ fn arabic_letters_number_captions_and_keep_their_switch() {
         para(&doc, 1).fields[0].instruction,
         "SEQ شكل \\* ArabicAbjad"
     );
-    assert!(doc.renumber_sequences().is_none());
+    assert!(doc.renumber_sequences(None).is_none());
 }

@@ -21293,8 +21293,15 @@ impl Engine {
     /// `PageRefCap` degradation note for the next paint. Without a
     /// layout (no fonts yet) entries carry no numbers.
     fn regenerate_tocs_converged(&self, doc: &DocumentTree) -> (DocumentTree, bool) {
+        let pages = self.heading_pages(doc);
+        doc.regenerate_tocs(&|ord| pages.as_ref()?.get(ord)?.clone())
+    }
+
+    /// The page of everything the tables of contents of `doc` can list, by
+    /// content ordinal, once they are up to date.
+    pub(crate) fn heading_pages(&self, doc: &DocumentTree) -> Option<Vec<Option<String>>> {
         if !doc.has_toc() {
-            return (doc.clone(), false);
+            return None;
         }
         type Refs = Option<Vec<Option<String>>>;
         let stamp = |refs: Option<&Refs>| -> DocumentTree {
@@ -21319,11 +21326,7 @@ impl Engine {
         if result.degraded.is_some() {
             note_layout_degradation(LayoutDegradeReason::PageRefCap);
         }
-        let final_refs = result.refs;
-        match final_refs {
-            Some(v) => doc.regenerate_tocs(&|ord| v.get(ord).cloned().flatten()),
-            None => doc.regenerate_tocs(&|_| None),
-        }
+        result.refs
     }
 
     /// `Command::InsertToc` (issue #81) — insert a TOC stub at `at` and
@@ -38780,6 +38783,8 @@ mod review_section_tests;
 mod review_sort_tests;
 
 /// ... of many commands after one another, chosen at random.
+#[cfg(test)]
+mod review_field_tests;
 #[cfg(test)]
 mod review_random_tests;
 

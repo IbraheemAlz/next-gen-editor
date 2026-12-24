@@ -193,7 +193,7 @@ fn what_cannot_be_told_stays_and_what_is_gone_is_said_as_word_does() {
         "REF _Ref100000001 \\d -",
     ] {
         let doc = with_code(code);
-        let next = doc.updated_references(&ReferenceEnv::default());
+        let next = doc.updated_references(&ReferenceEnv::default(), None);
         let told = code.starts_with("PAGEREF");
         assert_eq!(next.is_some(), told, "{code}");
     }

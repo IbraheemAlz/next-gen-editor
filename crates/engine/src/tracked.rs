@@ -172,13 +172,28 @@ pub(crate) fn record_insertion(
 
 /// Issue #847 — record that `stamp`'s author replaced bytes `[a, b)` of
 /// `para` by `text` (Change Case): the old text is marked deleted and the
-/// new one inserted behind it, formatted per `parts` (the offset in `text`
-/// each part starts at, and its formatting). The new text belongs to what
-/// the replaced text's last character belongs to — its source run, its
-/// link, its comment — but to no other tracked change. Nothing in `[a, b)`
-/// may be deleted already or the author's own insertion (that is edited,
-/// not recorded). Returns the edit for the caller's comment-anchor remap.
+/// new one inserted behind it ([`insert_behind`]). Nothing in `[a, b)` may be
+/// deleted already or the author's own insertion (that is edited, not
+/// recorded).
 pub(crate) fn record_replacement(
+    para: &mut Paragraph,
+    (a, b): (u32, u32),
+    text: &str,
+    parts: &[(u32, SpanStyle)],
+    stamp: ReviewStamp<'_>,
+) -> TextEdit {
+    let edit = insert_behind(para, (a, b), text, parts, stamp);
+    mark_deleted(para, a, b, stamp.author, stamp.date);
+    edit
+}
+
+/// Record `text` as `stamp`'s insertion behind the text `[a, b)` of `para` it
+/// replaces, formatted per `parts` (the offset in `text` each part starts at,
+/// and its formatting). It belongs to what the replaced text's last character
+/// belongs to (its source run, its link, its field, its comment) but to no
+/// older tracked change. Returns the edit for the caller's comment-anchor
+/// remap.
+pub(crate) fn insert_behind(
     para: &mut Paragraph,
     (a, b): (u32, u32),
     text: &str,
@@ -215,7 +230,6 @@ pub(crate) fn record_replacement(
         ..r
     }));
     para.revisions = revisions;
-    mark_deleted(para, a, b, stamp.author, stamp.date);
     para.revisions.push(Revision {
         start: b,
         end,

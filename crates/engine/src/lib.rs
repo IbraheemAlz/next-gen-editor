@@ -409,6 +409,8 @@ pub use table_style::{
 };
 mod text_remap;
 mod tracked;
+mod tracked_fields;
+mod tracked_toc;
 mod tracked_format;
 #[cfg(test)]
 mod tracked_format_tests;

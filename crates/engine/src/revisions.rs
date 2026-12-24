@@ -202,6 +202,7 @@ impl DocumentTree {
                 out.remap_text_edit_record(&path, e);
             }
         }
+        out.drop_emptied_tocs(self, |r| accept || self.toc_is_inserted(r));
         out.resolve_props_changes(accept, pick);
         out.resolve_section_changes(accept, pick);
         out.resolve_marks_in(&[], accept, pick, &mut map);
@@ -739,6 +740,7 @@ fn vanishes_whole(p: &Paragraph) -> bool {
     p.text.is_empty()
         && p.inline_objects.is_empty()
         && p.bookmarks.is_empty()
+        && p.fields.is_empty()
         && p.body_xml.is_none()
         && p.source_markup
             .as_deref()
@@ -861,7 +863,9 @@ pub(crate) fn shift_overlays_after_removal(para: &mut Paragraph, from: u32, remo
         shift(&mut f.start);
         shift(&mut f.end);
     }
-    para.fields.retain(|f| f.start < f.end);
+    /* The ends of a field over many paragraphs are points, as in
+    `Paragraph::delete_text`. */
+    para.fields.retain(|f| f.start < f.end || !f.is_local());
 }
 
 /// Issue #295 — an accepted formatting change keeps the new formatting
