@@ -7,11 +7,11 @@
 //! and lowers it to a linear [`DisplayList`] any backend interprets. `kurbo`
 //! is the geometry vocabulary, `peniko` the paint vocabulary.
 
-use crate::ground::Ground;
+use crate::text_lines::{THROUGH_EM, TextLines, UNDER_EM};
 use kurbo::{Affine, Point, Rect};
 use layout::{
-    BorderUnits, DrawingBox, DrawingItem, FloatLayer, InlinePicture, LayoutBlock, NoteBand,
-    PageBox, ParagraphBox, PathItem, PatternBudget, TableBox,
+    BorderUnits, CheckBoxShape, DrawingBox, DrawingItem, FloatLayer, InlinePicture, LayoutBlock,
+    NoteBand, PageBox, ParagraphBox, PathItem, PatternBudget, TableBox,
 };
 use peniko::{Brush, Color};
 use std::sync::Arc;
@@ -48,7 +48,8 @@ impl Paint {
 }
 
 /// One positioned glyph in a run. `x`/`y` is the baseline pen position; the
-/// backend adds the rasterized glyph's bearing.
+/// backend adds the rasterized glyph's bearing. On a screen `y` is a whole
+/// pixel row (issue #1213), but for turned text and inside a formula.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RunGlyph {
     pub glyph_id: u16,
@@ -70,15 +71,6 @@ pub struct GlyphRun {
     /// Issue #855 — `<w:w>`: the glyphs' horizontal scale about their pen
     /// positions, 1 for their own width.
     pub x_scale: f32,
-    /// The colour painted behind the run: its highlight, else the shading of
-    /// its paragraph or cell, else the fill of its text box. The glyph blit
-    /// composites over it, since `put_image_data` would otherwise punch
-    /// holes through a background rect (Backlog #1).
-    pub bg_color: Option<[u8; 4]>,
-    /// Issue #936 — the run stands on no single colour the scene can name
-    /// (`crate::ground`): text over another box, a word that leaves its
-    /// cell. The Canvas2D back end draws it with the canvas's own blending.
-    pub composite: bool,
     /// Issue #858 — the glyphs stand inside each other's boxes, as in a
     /// formula (a root's degree, a limit, an accent): the outlines are
     /// filled. `put_image_data` replaces every pixel of a glyph's box, so a
@@ -252,32 +244,20 @@ pub fn build_document_scene(pages: &[PageBox], gap: f32) -> DisplayList {
         from `PageBox::header_band_top()` — the document's real
         `<w:pgMar w:header>` offset, shared with engine-wasm's story
         hit-testing so paint and caret geometry cannot diverge. */
-        let boxes = boxes_under(&page.floats, FloatLayer::BandBehind, 0.0, top);
-        let host = Host {
-            ground: Ground::paper(&boxes),
-            ..Host::default()
-        };
+        let host = Host::default();
         let bands = [
             (page.header.as_ref(), page.header_band_top()),
             (page.footer.as_ref(), page.footer_band_top()),
         ];
-        let mut under_body = boxes_under(&page.floats, FloatLayer::BodyBehind, 0.0, top);
         for (band, band_top) in bands {
             let Some(hf) = band else { continue };
             let y = top + band_top;
             /* Issue #72 — bands are block lists now; `paint_blocks`
             dispatches tables through the same painter the body uses. */
             paint_blocks(&hf.blocks, content_x, y, host, units, &mut cmds);
-            /* Where a band reaches into the text (issue #872), the text lies
-            over the band's own letters. */
-            under_body.push(rect_of([0.0, y, page.size.width, y + hf.content_height()]));
         }
         paint_floats(FloatLayer::BandFront, &mut cmds);
 
-        let host = Host {
-            ground: Ground::paper(&under_body),
-            ..Host::default()
-        };
         paint_floats(FloatLayer::BodyBehind, &mut cmds);
         paint_blocks(&page.blocks, content_x, content_y, host, units, &mut cmds);
         /* Issue #460 — `<w:cols w:sep>`: a line down the middle of every
@@ -286,30 +266,19 @@ pub fn build_document_scene(pages: &[PageBox], gap: f32) -> DisplayList {
         let rule_w = layout::COLUMN_RULE_WIDTH * page.scale;
         for region in &page.decor.columns {
             for (x, y0, y1) in region.separator_rules() {
-                let x0 = content_x + x - rule_w / 2.0;
-                cmds.push(DisplayCmd::FillRect {
-                    rect: Rect::new(
-                        x0 as f64,
-                        (content_y + y0) as f64,
-                        (x0 + rule_w) as f64,
-                        (content_y + y1) as f64,
-                    ),
-                    paint: Paint::solid(Color::from_rgba8(0, 0, 0, 0xff)),
-                });
+                let at = [content_x + x - rule_w / 2.0, content_y + y0];
+                let line = [at[0], at[1], rule_w, y1 - y0];
+                push_line(line, [0, 0, 0, 0xff], units, &mut cmds);
             }
         }
         /* Issue #328 — line numbers (page-relative gutter runs). */
         for n in &page.decor.line_numbers {
-            paint_line(&n.line, (0.0, top), host.ground, units, &mut cmds);
+            paint_line(&n.line, (0.0, top), units, &mut cmds);
         }
         /* Issue #47 — the bars beside changed lines. */
-        let [r, g, b, a] = page.decor.change_bars.color;
+        let color = page.decor.change_bars.color;
         for &(x, y, w, h) in &page.decor.change_bars.bars {
-            let (x, y) = (x as f64, (top + y) as f64);
-            cmds.push(DisplayCmd::FillRect {
-                rect: Rect::new(x, y, x + w as f64, y + h as f64),
-                paint: Paint::solid(Color::from_rgba8(r, g, b, a)),
-            });
+            push_line([x, top + y, w, h], color, units, &mut cmds);
         }
 
         /* Issue #80 — note bands. The paginator owns placement
@@ -350,35 +319,39 @@ fn paint_note_band(
     page: &PageBox,
     page_top: f32,
     content_x: f32,
-    host: Host<'_>,
+    host: Host,
     units: BorderUnits,
     cmds: &mut Vec<DisplayCmd>,
 ) {
     let band_top = page_top + band.y;
     for (x, y, w, h) in band.separator_rules(page) {
-        cmds.push(DisplayCmd::FillRect {
-            rect: Rect::new(
-                x as f64,
-                (page_top + y) as f64,
-                (x + w) as f64,
-                (page_top + y + h) as f64,
-            ),
-            paint: Paint::solid(Color::from_rgba8(0x55, 0x55, 0x55, 0xff)),
-        });
+        let color = [0x55, 0x55, 0x55, 0xff];
+        push_line([x, page_top + y, w, h], color, units, cmds);
     }
     /* Issue #722 — the lines between columns of notes. */
     for (x, y, w, h) in band.column_rules(page) {
-        let (x, y) = (f64::from(x), f64::from(page_top + y));
-        cmds.push(DisplayCmd::FillRect {
-            rect: Rect::new(x, y, x + f64::from(w), y + f64::from(h)),
-            paint: Paint::solid(Color::from_rgba8(0, 0, 0, 0xff)),
-        });
+        push_line([x, page_top + y, w, h], [0, 0, 0, 0xff], units, cmds);
     }
     for entry in &band.entries {
         let entry_top = band_top + entry.origin.y;
         let entry_x = content_x + entry.origin.x;
         paint_blocks(&entry.blocks, entry_x, entry_top, host, units, cmds);
     }
+}
+
+/// A line of the page itself, beside or between its text: it fills
+/// `[x, y, width, height]` ([`BorderUnits::line`]).
+fn push_line(
+    line: [f32; 4],
+    [r, g, b, a]: [u8; 4],
+    units: BorderUnits,
+    cmds: &mut Vec<DisplayCmd>,
+) {
+    let [x0, y0, x1, y1] = units.line(line.map(f64::from));
+    cmds.push(DisplayCmd::FillRect {
+        rect: Rect::new(x0, y0, x1, y1),
+        paint: Paint::solid(Color::from_rgba8(r, g, b, a)),
+    });
 }
 
 /// Issue #69 / #165 / #197 — one layer of the floating objects of a page or of
@@ -441,6 +414,11 @@ fn paint_framed_drawing(
     let Some([dx, dy, _, _]) = layout::whole_picture(size, &framing.crop) else {
         return;
     };
+    let units = if framing.is_upright() {
+        units
+    } else {
+        units.turned()
+    };
     in_frame(cmds, rect, framing, |cmds| {
         let cut = !framing.crop.is_none();
         if cut {
@@ -488,12 +466,9 @@ fn paint_drawing(
                 });
             }
             DrawingItem::Text(t) => {
-                let host = Host {
-                    ground: Ground::unknown(),
-                    ..Host::default()
-                };
+                let units = units_under(t.transform, units);
                 under_transform(t.transform, x, y, cmds, |dx, dy, cmds| {
-                    paint_blocks(&t.blocks, dx, dy, host, units, cmds);
+                    paint_blocks(&t.blocks, dx, dy, Host::default(), units, cmds);
                 });
             }
             DrawingItem::Clip([x0, y0, x1, y1]) => cmds.push(DisplayCmd::PushClip {
@@ -531,6 +506,16 @@ fn under_transform(
     )));
     draw(0.0, 0.0, cmds);
     cmds.push(DisplayCmd::PopTransform);
+}
+
+/// The units of what `t` maps into the page: only what it just moves has whole
+/// pixels to stand on (issue #1213).
+fn units_under(t: layout::Transform, units: BorderUnits<'_>) -> BorderUnits<'_> {
+    if t.as_translation().is_some() {
+        units
+    } else {
+        units.turned()
+    }
 }
 
 /// Issue #191 — what `draw` paints in the UNROTATED frame `rect`, as
@@ -576,8 +561,23 @@ fn push_picture(
 
 /// Issues #862 / #275 — the lines of a drawn check box: filled rectangles,
 /// the slanted ones turned about their middle.
-fn push_check_box(cmds: &mut Vec<DisplayCmd>, shape: &layout::CheckBoxShape, color: Color) {
-    let half = f64::from(shape.stroke).max(1.0) / 2.0;
+fn push_check_box(
+    cmds: &mut Vec<DisplayCmd>,
+    mut shape: CheckBoxShape,
+    color: Color,
+    units: BorderUnits,
+) {
+    let stroke = units.thick(f64::from(shape.stroke));
+    if units.whole {
+        let at = |v: f32| units.at(f64::from(v)) as f32;
+        shape.at = layout::Point {
+            x: at(shape.at.x),
+            y: at(shape.at.y),
+        };
+        shape.side = units.length(f64::from(shape.side)) as f32;
+        shape.stroke = stroke as f32;
+    }
+    let half = stroke / 2.0;
     for [a, b] in shape.strokes() {
         let (dx, dy) = (f64::from(b.x - a.x), f64::from(b.y - a.y));
         let centre = kurbo::Vec2::new(f64::from(a.x + b.x) / 2.0, f64::from(a.y + b.y) / 2.0);
@@ -654,15 +654,9 @@ fn paint_text_box(
         cmds.push(DisplayCmd::PushClip { rect });
         let at = (content_x, content_y);
         paint_layer(&tb.floats, FloatLayer::BodyBehind, at, units, cmds);
-        let boxes = boxes_under(&tb.floats, FloatLayer::BodyBehind, content_x, content_y);
-        let ground = match tb.source.fill {
-            Some(rgba) => Ground::filled(rect, rgba),
-            None => Ground::unknown(),
-        };
         let host = Host {
             limit: Some(limit),
-            decor_clip: None,
-            ground: ground.with_boxes(&boxes),
+            ..Host::default()
         };
         paint_blocks(&tb.blocks, content_x, content_y, host, units, cmds);
         paint_layer(&tb.floats, FloatLayer::BodyFront, at, units, cmds);
@@ -679,29 +673,6 @@ fn paint_text_box(
     }
 }
 
-/// Where the text boxes among `floats` up to the layer `top` stand, their
-/// origins relative to `(base_x, base_y)`. Text over one of them is over its
-/// fill, its outline or its own letters.
-fn boxes_under(
-    floats: &[layout::FloatBox],
-    top: FloatLayer,
-    base_x: f32,
-    base_y: f32,
-) -> Vec<Rect> {
-    floats
-        .iter()
-        .filter(|f| f.layer() <= top && f.text_box.is_some() && f.paints())
-        .map(|f| {
-            let (x, y) = (base_x + f.origin.x, base_y + f.origin.y);
-            rect_of([x, y, x + f.size.width, y + f.size.height])
-        })
-        .collect()
-}
-
-fn rect_of([x0, y0, x1, y1]: [f32; 4]) -> Rect {
-    Rect::new(f64::from(x0), f64::from(y0), f64::from(x1), f64::from(y1))
-}
-
 /// The pixels a background in `area` covers (`BorderUnits::fill`: the ones
 /// its border lines are drawn on).
 fn filled(area: [f32; 4], units: BorderUnits) -> Rect {
@@ -711,15 +682,16 @@ fn filled(area: [f32; 4], units: BorderUnits) -> Rect {
 
 /// What a container tells the painter of its blocks.
 #[derive(Clone, Copy, Default)]
-struct Host<'a> {
+struct Host {
     /// Lines of a clipped container that start past this y are dropped
     /// ([`LayoutBlock::clip_lines_at`]).
     limit: Option<f32>,
     /// The horizontal extent paragraph borders and shading may paint in (a
     /// table cell's box).
     decor_clip: Option<(f32, f32)>,
-    /// What lies under the text (issue #936).
-    ground: Ground<'a>,
+    /// Between which heights the box of a paragraph is seen: the lines of a
+    /// table cell go over it ([`layout::seen_in_cell`]).
+    seen: Option<[f64; 2]>,
 }
 
 /// Recursive dispatcher — the blocks of one container: a page's body, a
@@ -742,7 +714,7 @@ fn paint_blocks(
     let Host {
         limit,
         decor_clip,
-        ground,
+        seen,
     } = host;
     for (i, block) in blocks.iter().enumerate() {
         let clipped = limit.and_then(|y| block.clip_lines_at(y));
@@ -751,24 +723,14 @@ fn paint_blocks(
         }
         match clipped.as_ref().unwrap_or(block) {
             LayoutBlock::Paragraph(p) => {
-                let decor = layout::paragraph_decor(blocks, i, units, decor_clip);
+                let mut decor = layout::paragraph_decor(blocks, i, units, decor_clip);
+                if let Some(seen) = seen {
+                    decor.seen_between(seen.map(|y| y as f32 - base_y), units);
+                }
                 paint_paragraph_decor(&decor, base_x, base_y, units, cmds);
-                let ground = p.shading.map_or(ground, |f| {
-                    if f.shade.lines.is_some() {
-                        return Ground::unknown();
-                    }
-                    /* The text area: `paragraph_decor` fills that at least,
-                    cut to the same clip. */
-                    let (lo, hi) = decor_clip.unwrap_or((f32::NEG_INFINITY, f32::INFINITY));
-                    let x0 = (p.origin.x + f.inset[0]).max(lo);
-                    let x1 = (p.origin.x + p.size.width - f.inset[1]).min(hi);
-                    let y = base_y + p.origin.y;
-                    let area = [base_x + x0, y, base_x + x1, y + p.size.height];
-                    Ground::filled(filled(area, units), f.shade.rgba)
-                });
-                paint_paragraph(p, base_x, base_y, ground, units, cmds);
+                paint_paragraph(p, base_x, base_y, units, cmds);
             }
-            LayoutBlock::Table(t) => paint_table(t, base_x, base_y, ground, units, cmds),
+            LayoutBlock::Table(t) => paint_table(t, base_x, base_y, units, cmds),
         }
     }
 }
@@ -796,7 +758,6 @@ fn paint_table(
     t: &TableBox,
     base_x: f32,
     base_y: f32,
-    ground: Ground<'_>,
     units: BorderUnits,
     cmds: &mut Vec<DisplayCmd>,
 ) {
@@ -806,7 +767,7 @@ fn paint_table(
     on top so border strokes are not hidden behind shading. Skip every
     `VMergeRole::Continue` cell — the matching `Restart` cell visually
     owns the merged region. */
-    for row in &t.rows {
+    for (r, row) in t.rows.iter().enumerate() {
         let row_x = tx + row.origin.x;
         let row_y = ty + row.origin.y;
         for cell in &row.cells {
@@ -821,22 +782,17 @@ fn paint_table(
                 paint_shade(rect, shade, units, cmds);
             }
             /* Recurse — paragraphs + nested tables, where the cell says its
-            content lies (issue #1061: turned text in a space of its own,
-            whose ground the areas on the page do not tell). */
+            content lies (issue #1061: turned text in a space of its own). */
             let mut host = Host {
                 limit: None,
                 decor_clip: cell.decor_clip(),
-                ground: match cell.shade() {
-                    _ if cell.turn.is_some() => Ground::unknown(),
-                    None => ground,
-                    Some(shade) if shade.lines.is_some() => Ground::unknown(),
-                    Some(shade) => Ground::filled(rect, shade.rgba),
-                },
+                seen: Some(layout::seen_in_cell(t, r, cell, ty, units)),
             };
             let inside = cell.content_transform();
-            let content = |host: Host<'_>, cmds: &mut Vec<DisplayCmd>| {
+            let inner = units_under(inside, units);
+            let content = |host: Host, cmds: &mut Vec<DisplayCmd>| {
                 under_transform(inside, row_x, row_y, cmds, |dx, dy, cmds| {
-                    paint_blocks(&cell.content, dx, dy, host, units, cmds);
+                    paint_blocks(&cell.content, dx, dy, host, inner, cmds);
                 });
             };
             if row.clips(cell) {
@@ -905,22 +861,6 @@ fn push_border_piece(piece: layout::BorderPiece, cmds: &mut Vec<DisplayCmd>) {
     });
 }
 
-/// The box letters of `px_size` need between `x0` and `x1` on `baseline`:
-/// the height of a capital above it, of a descender below it.
-fn letters(x0: f64, x1: f64, baseline: f64, px_size: f32) -> Rect {
-    let px = f64::from(px_size);
-    Rect::new(x0, baseline - 0.75 * px, x1, baseline + 0.2 * px)
-}
-
-/// The background of a run that covers `rect` on `ground`: its own highlight,
-/// or what the ground says ([`Ground::under`]).
-fn lands_on(ground: Ground<'_>, attrs: &layout::TextAttrs, rect: Rect) -> (Option<[u8; 4]>, bool) {
-    match attrs.bg_color {
-        Some(highlight) => (Some(highlight), false),
-        None => ground.under(rect),
-    }
-}
-
 /// Issue #328 — the `<w:pgBorders>` box.
 fn paint_page_borders(
     b: &layout::PageBorderBox,
@@ -934,10 +874,13 @@ fn paint_page_borders(
 /// One line of letters, wherever it stands: a paragraph's, the number of a
 /// list item or of a line ([`layout::MarkerBox`]). Its origin is relative to
 /// `base`.
+///
+/// Issue #1213 — on a screen its letters stand on a pixel row, and everything
+/// that belongs to them ([`TextLines`], the highlight) covers whole pixels, as
+/// far from that row as in every other line.
 fn paint_line(
     line: &layout::LineBox,
     (base_x, base_y): (f32, f32),
-    ground: Ground<'_>,
     units: BorderUnits,
     cmds: &mut Vec<DisplayCmd>,
 ) {
@@ -950,9 +893,16 @@ fn paint_line(
     let mut pen = 0.0_f32;
     /* Where the line's next highlight goes: under all of the line. */
     let mut behind = cmds.len();
+    /* The underline that ends at the pen: its look, its end, its beginning. */
+    let mut underlined = None;
     for run in &line.runs {
         let [r, g, b, a] = run.attrs.color;
         let text_color = Color::from_rgba8(r, g, b, a);
+        let lines = TextLines {
+            units,
+            foot: units.row(baseline),
+            color: text_color,
+        };
         let run_x0 = (line_x as f64) + (pen as f64);
         /* Audit gap A.M1 — `<w:vertAlign>` baseline shift. The
         run's glyphs draw at `baseline - shift`: positive shift
@@ -960,6 +910,7 @@ fn paint_line(
         (subscript). Applied per-run, not per-line, because a
         line typically mixes baseline + shifted runs. */
         let run_baseline = baseline - (run.attrs.baseline_shift_px as f64);
+        let foot = units.row(run_baseline);
         let mut glyphs: Vec<RunGlyph> = Vec::with_capacity(run.glyphs.len());
         /* Phase 7 — in-line pictures and drawings are emitted in
         line with the run loop so the pen stays in sync, ahead of
@@ -1017,15 +968,8 @@ fn paint_line(
             itself draws nothing. */
             if let Some(kind) = glyph.leader {
                 let x0 = (line_x as f64) + (pen as f64);
-                push_tab_leader(
-                    cmds,
-                    kind,
-                    x0,
-                    x0 + glyph.x_advance as f64,
-                    baseline,
-                    run.attrs.px_size as f64,
-                    text_color,
-                );
+                let x1 = x0 + glyph.x_advance as f64;
+                lines.leader(cmds, kind, (x0, x1), run.attrs.px_size as f64);
                 pen += glyph.x_advance;
                 continue;
             }
@@ -1034,7 +978,7 @@ fn paint_line(
                 glyphs.push(RunGlyph {
                     glyph_id: glyph.id,
                     x: (line_x as f64) + (pen as f64) + (glyph.x_offset as f64),
-                    y: run_baseline - (glyph.y_offset as f64),
+                    y: units.row(run_baseline - (glyph.y_offset as f64)),
                 });
             }
             pen += glyph.x_advance;
@@ -1047,28 +991,25 @@ fn paint_line(
         if let Some([br, bgc, bb, ba]) = run.attrs.bg_color
             && run_x1 > run_x0
         {
+            let (x0, x1) = units.span(run_x0, run_x1);
+            let (y0, y1) = units.span(line_top, line_bottom);
             cmds.insert(
                 behind,
                 DisplayCmd::FillRect {
-                    rect: Rect::new(run_x0, line_top, run_x1, line_bottom),
+                    rect: Rect::new(x0, y0, x1, y1),
                     paint: Paint::solid(Color::from_rgba8(br, bgc, bb, ba)),
                 },
             );
             behind += 1;
         }
         if let Some(math) = &run.math {
-            push_formula(cmds, math, run_x0, run_baseline);
+            push_formula(cmds, math, run_x0, foot, units);
         }
         /* Issues #862 / #275 — a check box no face draws. */
-        if let Some(shape) = run.check_box_at(run_x0 as f32, run_baseline as f32) {
-            push_check_box(cmds, &shape, text_color);
+        if let Some(shape) = run.check_box_at(run_x0 as f32, foot as f32) {
+            push_check_box(cmds, shape, text_color, units);
         }
         if !glyphs.is_empty() {
-            let (bg_color, composite) = lands_on(
-                ground,
-                &run.attrs,
-                letters(run_x0, run_x1, run_baseline, run.attrs.px_size),
-            );
             cmds.push(DisplayCmd::DrawGlyphRun(GlyphRun {
                 font: run.font.clone(),
                 px_size: run.attrs.px_size,
@@ -1077,8 +1018,6 @@ fn paint_line(
                 faux_bold: run.attrs.faux_bold,
                 faux_italic: run.attrs.faux_italic,
                 x_scale: run.attrs.fx.x_scale,
-                bg_color,
-                composite,
                 overlaps: false,
             }));
         }
@@ -1087,38 +1026,37 @@ fn paint_line(
         the underline sits just below the baseline, the strikethrough
         is centred ~one quarter em above the run's own (≈ x-height / 2),
         so it goes through raised letters too (issue #1208). */
-        let underline_visible = run.attrs.underline.is_visible();
-        if (underline_visible || run.attrs.strike) && run_x1 > run_x0 {
-            let thickness = |px: f64| (px * 0.06).max(1.0);
-            let under = |cmds: &mut Vec<DisplayCmd>, x0, x1, top, px| {
-                let style = run.attrs.underline;
-                push_underline_pattern(cmds, style, x0, x1, top, thickness(px), text_color);
-            };
-            let through = |cmds: &mut Vec<DisplayCmd>, x0, x1, mid, px| {
-                let half = thickness(px) / 2.0;
-                cmds.push(DisplayCmd::FillRect {
-                    rect: Rect::new(x0, mid - half, x1, mid + half),
-                    paint: Paint::solid(text_color),
-                });
-            };
+        let underline = run.attrs.underline;
+        let under = underline.is_visible();
+        if (under || run.attrs.strike) && run_x1 > run_x0 {
+            let own = TextLines { foot, ..lines };
             /* Issue #899 — those of a formula follow its lines and parts. */
             if let Some(math) = &run.math {
-                let at = |x: f32| run_x0 + f64::from(x);
-                let y = |s: &layout::math::MathStroke| run_baseline + f64::from(s.y);
-                for s in math.underlines().filter(|_| underline_visible) {
-                    under(cmds, at(s.x0), at(s.x1), y(&s), f64::from(s.px_size));
+                let at = |s: &layout::math::MathStroke| {
+                    (run_x0 + f64::from(s.x0), run_x0 + f64::from(s.x1))
+                };
+                for s in math.underlines().filter(|_| under) {
+                    let (x, px) = (at(&s), f64::from(s.px_size));
+                    own.under(cmds, underline, x, x.0, f64::from(s.y), px);
                 }
                 for s in math.strikes().filter(|_| run.attrs.strike) {
-                    through(cmds, at(s.x0), at(s.x1), y(&s), f64::from(s.px_size));
+                    own.through(cmds, at(&s), f64::from(s.y), f64::from(s.px_size));
                 }
                 continue;
             }
+            let x = (run_x0, run_x1);
             let px = run.attrs.px_size as f64;
-            if underline_visible {
-                under(cmds, run_x0, run_x1, baseline + px * 0.10, px);
+            if under {
+                let look = (underline, px, run_x0);
+                let from = match underlined {
+                    Some((before, from)) if before == look => from,
+                    _ => run_x0,
+                };
+                underlined = Some(((underline, px, run_x1), from));
+                lines.under(cmds, underline, x, from, px * UNDER_EM, px);
             }
             if run.attrs.strike {
-                through(cmds, run_x0, run_x1, run_baseline - px * 0.25, px);
+                own.through(cmds, x, px * -THROUGH_EM, px);
             }
         }
     }
@@ -1130,14 +1068,13 @@ fn paint_paragraph(
     para: &ParagraphBox,
     base_x: f32,
     base_y: f32,
-    ground: Ground<'_>,
     units: BorderUnits,
     cmds: &mut Vec<DisplayCmd>,
 ) {
     let para_x = base_x + para.origin.x;
     let para_y = base_y + para.origin.y;
     for line in para.painted_lines() {
-        paint_line(line, (para_x, para_y), ground, units, cmds);
+        paint_line(line, (para_x, para_y), units, cmds);
     }
     /* Issue #262 — a tracked change on the paragraph mark: a pilcrow
     just past the logical end of the last line. */
@@ -1151,20 +1088,19 @@ fn paint_paragraph(
         let line_x = (para_x + line.origin.x) as f64;
         let baseline = (para_y + line.origin.y + line.baseline) as f64;
         let rtl = matches!(para.direction, text_pipeline::ShapingDirection::Rtl);
-        push_pilcrow(
-            cmds,
-            line_x,
-            width as f64,
-            baseline,
-            line.height as f64,
-            rtl,
-            color,
-        );
+        let ends = (line_x, line_x + width as f64);
+        push_pilcrow(cmds, ends, baseline, line.height as f64, rtl, color, units);
     }
 }
 
 /// Issue #858 — a formula: its glyph runs and its rules, around the baseline.
-fn push_formula(cmds: &mut Vec<DisplayCmd>, math: &layout::math::MathBox, x: f64, baseline: f64) {
+fn push_formula(
+    cmds: &mut Vec<DisplayCmd>,
+    math: &layout::math::MathBox,
+    x: f64,
+    baseline: f64,
+    units: BorderUnits,
+) {
     let solid = |[r, g, b, a]: [u8; 4]| Paint::solid(Color::from_rgba8(r, g, b, a));
     for run in &math.runs {
         cmds.push(DisplayCmd::DrawGlyphRun(GlyphRun {
@@ -1184,15 +1120,14 @@ fn push_formula(cmds: &mut Vec<DisplayCmd>, math: &layout::math::MathBox, x: f64
             faux_bold: run.faux_bold,
             faux_italic: run.faux_italic,
             x_scale: 1.0,
-            bg_color: None,
-            composite: false,
             overlaps: true,
         }));
     }
     for rule in &math.rules {
-        let (x, y) = (x + f64::from(rule.x), baseline + f64::from(rule.y));
+        let [rx, ry, w, h] = [rule.x, rule.y, rule.width, rule.height].map(f64::from);
+        let [x0, y0, x1, y1] = units.line([x + rx, baseline + ry, w, h]);
         cmds.push(DisplayCmd::FillRect {
-            rect: Rect::new(x, y, x + f64::from(rule.width), y + f64::from(rule.height)),
+            rect: Rect::new(x0, y0, x1, y1),
             paint: solid(rule.color),
         });
     }
@@ -1200,359 +1135,37 @@ fn push_formula(cmds: &mut Vec<DisplayCmd>, math: &layout::math::MathBox, x: f64
 
 /// Issue #262 — a pilcrow (`¶`) drawn from rectangles (no font needed):
 /// top bar, a filled bowl hanging off it and two stems, `height`-scaled,
-/// placed just past the end of a line whose content starts at `line_x`
-/// and is `width` wide (left of `line_x` for an RTL paragraph).
+/// placed just past the end of a line whose content runs from `start` to
+/// `end` (left of `start` for an RTL paragraph).
 fn push_pilcrow(
     cmds: &mut Vec<DisplayCmd>,
-    line_x: f64,
-    width: f64,
+    (start, end): (f64, f64),
     baseline: f64,
     line_height: f64,
     rtl: bool,
     [r, g, b, a]: [u8; 4],
+    units: BorderUnits,
 ) {
     let h = (line_height * 0.7).max(4.0);
     let w = h * 0.6;
     let gap = h * 0.2;
-    let x0 = if rtl {
-        line_x - gap - w
-    } else {
-        line_x + width + gap
-    };
-    let top = baseline - h * 0.85;
-    let bottom = baseline;
-    let t = (h * 0.1).max(1.0);
+    let x0 = if rtl { start - gap - w } else { end + gap };
+    let t = units.thick(h * 0.1);
+    let (x0, x1) = units.span(x0, x0 + w);
+    let bottom = units.row(baseline);
+    let top = units.at(bottom - h * 0.85);
+    let (bowl_end, bowl_foot) = (units.at(x0 + w * 0.55), units.at(top + h * 0.45));
+    let stem = units.at(x0 + w * 0.45);
     let paint = Paint::solid(Color::from_rgba8(r, g, b, a));
     for (ax, ay, bx, by) in [
-        (x0, top, x0 + w, top + t),
-        (x0, top, x0 + w * 0.55, top + h * 0.45),
-        (x0 + w * 0.45, top, x0 + w * 0.45 + t, bottom),
-        (x0 + w - t, top, x0 + w, bottom),
+        (x0, top, x1, top + t),
+        (x0, top, bowl_end, bowl_foot),
+        (stem, top, stem + t, bottom),
+        (x1 - t, top, x1, bottom),
     ] {
         cmds.push(DisplayCmd::FillRect {
             rect: Rect::new(ax, ay, bx, by),
             paint: paint.clone(),
         });
-    }
-}
-
-/// Issue #81 — fill a leadered tab's advance `x0..x1` with its leader
-/// pattern. Dots / hyphens tile on a grid anchored at x = 0 of the page
-/// so the leaders of consecutive TOC entries line up (Word does the
-/// same); a small pad keeps them off the neighbouring glyphs.
-fn push_tab_leader(
-    cmds: &mut Vec<DisplayCmd>,
-    kind: layout::TabLeaderKind,
-    x0: f64,
-    x1: f64,
-    baseline: f64,
-    px: f64,
-    color: Color,
-) {
-    use layout::TabLeaderKind as K;
-    let px = px.max(1.0);
-    let pad = px * 0.15;
-    let (lo, hi) = (x0 + pad, x1 - pad);
-    if hi <= lo {
-        return;
-    }
-    let dot = (px * 0.08).max(1.0);
-    let rect = |cmds: &mut Vec<DisplayCmd>, a: f64, top: f64, b: f64, bottom: f64| {
-        cmds.push(DisplayCmd::FillRect {
-            rect: Rect::new(a, top, b, bottom),
-            paint: Paint::solid(color),
-        });
-    };
-    match kind {
-        K::Dot | K::MiddleDot => {
-            let step = px * 0.33;
-            let y = if matches!(kind, K::Dot) {
-                baseline - dot
-            } else {
-                baseline - px * 0.3
-            };
-            let mut x = (lo / step).ceil() * step;
-            /* Issue #422 — bounded tiling; an untileable advance (huge or
-            non-finite) paints as a rule instead. */
-            let Some(bound) = layout::pattern_tile_bound(x, hi, step) else {
-                if lo.is_finite() && hi.is_finite() {
-                    rect(cmds, lo, y, hi, y + dot);
-                }
-                return;
-            };
-            for _ in 0..bound {
-                if x + dot > hi {
-                    break;
-                }
-                rect(cmds, x, y, x + dot, y + dot);
-                x += step;
-            }
-        }
-        K::Hyphen => {
-            let step = px * 0.4;
-            let dash = px * 0.25;
-            let y = baseline - px * 0.28;
-            let mut x = (lo / step).ceil() * step;
-            let Some(bound) = layout::pattern_tile_bound(x, hi, step) else {
-                if lo.is_finite() && hi.is_finite() {
-                    rect(cmds, lo, y, hi, y + dot);
-                }
-                return;
-            };
-            for _ in 0..bound {
-                if x + dash > hi {
-                    break;
-                }
-                rect(cmds, x, y, x + dash, y + dot);
-                x += step;
-            }
-        }
-        K::Underscore | K::Heavy => {
-            let t = if matches!(kind, K::Heavy) {
-                dot * 2.0
-            } else {
-                dot
-            };
-            let y = baseline + px * 0.1;
-            rect(cmds, lo, y, hi, y + t);
-        }
-    }
-}
-
-/// Emit the underline rectangles for a single `(x0..x1, top)` span,
-/// patterning the strokes to approximate the OOXML variant. Canvas2D
-/// has no native dash array on our `FillRect` path, so dotted / dashed
-/// / wavy are tiled as small fills.
-///
-/// Pattern math (all multiples of `thickness` so the visual weight
-/// scales with the font px size, matching Word's screen rendering):
-/// - `Single`: one rect across the run.
-/// - `Double`: two parallel rects, separated by `2 * thickness`.
-/// - `Dotted`: square dots `thickness × thickness`, pitch `2 * thickness`.
-/// - `Dashed`: dashes `4 * thickness` wide, pitch `8 * thickness`.
-/// - `Wavy`: two-pixel sawtooth — small rects alternating between two Y
-///   bands `2 * thickness` apart. Cheap visual approximation of the
-///   sinusoidal stroke Word draws; round-trips faithfully because the
-///   variant is preserved on the model side.
-///
-/// Issue #422 — the patterned variants tile at most
-/// [`layout::MAX_PATTERN_TILES`] fills; a span that needs more (a run
-/// stretched by a giant inline image) or has a non-finite edge paints as
-/// one solid stroke. A non-finite span paints nothing.
-fn push_underline_pattern(
-    cmds: &mut Vec<DisplayCmd>,
-    style: engine::UnderlineStyle,
-    x0: f64,
-    x1: f64,
-    top: f64,
-    thickness: f64,
-    paint_color: peniko::Color,
-) {
-    use engine::UnderlineStyle::*;
-    if !(x0.is_finite() && x1.is_finite() && top.is_finite() && thickness.is_finite()) {
-        return;
-    }
-    let solid = |cmds: &mut Vec<DisplayCmd>, lo: f64, hi: f64, t: f64| {
-        if hi > lo {
-            cmds.push(DisplayCmd::FillRect {
-                rect: Rect::new(lo, t, hi, t + thickness),
-                paint: Paint::solid(paint_color),
-            });
-        }
-    };
-    match style {
-        None => {}
-        Single => solid(cmds, x0, x1, top),
-        Double => {
-            solid(cmds, x0, x1, top);
-            solid(cmds, x0, x1, top + thickness * 2.0);
-        }
-        Dotted => {
-            let pitch = (thickness * 2.0).max(2.0);
-            let Some(bound) = layout::pattern_tile_bound(x0, x1, pitch) else {
-                return solid(cmds, x0, x1, top);
-            };
-            let mut x = x0;
-            for _ in 0..bound {
-                if x >= x1 {
-                    break;
-                }
-                let end = (x + thickness).min(x1);
-                solid(cmds, x, end, top);
-                x += pitch;
-            }
-        }
-        Dashed => {
-            let dash = (thickness * 4.0).max(3.0);
-            let gap = dash;
-            let Some(bound) = layout::pattern_tile_bound(x0, x1, dash + gap) else {
-                return solid(cmds, x0, x1, top);
-            };
-            let mut x = x0;
-            for _ in 0..bound {
-                if x >= x1 {
-                    break;
-                }
-                let end = (x + dash).min(x1);
-                solid(cmds, x, end, top);
-                x += dash + gap;
-            }
-        }
-        Wavy => {
-            /* Sawtooth: tile pairs of short rects on alternating rows.
-            Period = `4 * thickness`; each half-period is one short rect. */
-            let half = (thickness * 2.0).max(2.0);
-            let Some(bound) = layout::pattern_tile_bound(x0, x1, half) else {
-                return solid(cmds, x0, x1, top);
-            };
-            let top_band = top - thickness;
-            let bottom_band = top + thickness;
-            let mut x = x0;
-            let mut up = true;
-            for _ in 0..bound {
-                if x >= x1 {
-                    break;
-                }
-                let end = (x + half).min(x1);
-                let band_top = if up { top_band } else { bottom_band };
-                solid(cmds, x, end, band_top);
-                up = !up;
-                x += half;
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod leader_tests {
-    use super::*;
-
-    #[test]
-    fn dot_leader_tiles_small_squares_inside_the_tab_advance() {
-        let mut cmds = Vec::new();
-        let black = Color::from_rgba8(0, 0, 0, 255);
-        push_tab_leader(
-            &mut cmds,
-            layout::TabLeaderKind::Dot,
-            10.0,
-            110.0,
-            50.0,
-            12.0,
-            black,
-        );
-        /* step = 3.96 px over ~96 px of padded span → ~24 dots. */
-        assert!(cmds.len() >= 20, "got {} dots", cmds.len());
-        for c in &cmds {
-            let DisplayCmd::FillRect { rect, .. } = c else {
-                panic!("leader paints fills only");
-            };
-            assert!(rect.x0 >= 10.0 && rect.x1 <= 110.0);
-            assert!(rect.y1 <= 50.0 + 0.001, "dots sit on the baseline");
-        }
-        /* A tab narrower than the padding paints nothing. */
-        let mut none = Vec::new();
-        push_tab_leader(
-            &mut none,
-            layout::TabLeaderKind::Dot,
-            0.0,
-            2.0,
-            50.0,
-            12.0,
-            black,
-        );
-        assert!(none.is_empty());
-        let mut line = Vec::new();
-        push_tab_leader(
-            &mut line,
-            layout::TabLeaderKind::Underscore,
-            0.0,
-            100.0,
-            50.0,
-            12.0,
-            black,
-        );
-        assert_eq!(line.len(), 1);
-    }
-
-    fn fills(cmds: &[DisplayCmd]) -> Vec<Rect> {
-        cmds.iter()
-            .map(|c| match c {
-                DisplayCmd::FillRect { rect, .. } => *rect,
-                other => panic!("decorations paint fills only, got {other:?}"),
-            })
-            .collect()
-    }
-
-    /// Issue #422 — the OOM reproducer's shape: a wavy (dotted, dashed)
-    /// underline under a run stretched to 640 730 085 px by an inline image
-    /// used to tile ~320 million fills. It now paints ONE solid stroke over
-    /// the whole span; non-finite spans paint nothing and terminate.
-    #[test]
-    fn patterned_underline_over_a_giant_span_is_one_stroke() {
-        let black = Color::from_rgba8(0, 0, 0, 255);
-        for style in [
-            engine::UnderlineStyle::Wavy,
-            engine::UnderlineStyle::Dotted,
-            engine::UnderlineStyle::Dashed,
-        ] {
-            let mut cmds = Vec::new();
-            push_underline_pattern(&mut cmds, style, 10.0, 640_730_085.0, 50.0, 1.0, black);
-            let rects = fills(&cmds);
-            assert_eq!(rects.len(), 1, "{style:?}");
-            assert_eq!((rects[0].x0, rects[0].x1), (10.0, 640_730_085.0));
-            for (x0, x1) in [
-                (0.0, f64::INFINITY),
-                (f64::NEG_INFINITY, 5.0),
-                (f64::NAN, 5.0),
-                (1e17, 1e17 + 64.0),
-            ] {
-                let mut cmds = Vec::new();
-                push_underline_pattern(&mut cmds, style, x0, x1, 50.0, 1.0, black);
-                assert!(cmds.len() <= 64, "{style:?} {x0}..{x1}: {}", cmds.len());
-            }
-        }
-    }
-
-    /// Issue #422 — under the cap the tiling is exactly the pre-bound loop
-    /// (same accumulation, same stop), so goldens cannot move.
-    #[test]
-    fn patterned_underline_under_the_cap_matches_the_unbounded_loop() {
-        let black = Color::from_rgba8(0, 0, 0, 255);
-        let (x0, x1, t) = (12.3, 912.7, 1.37);
-        let mut cmds = Vec::new();
-        push_underline_pattern(
-            &mut cmds,
-            engine::UnderlineStyle::Wavy,
-            x0,
-            x1,
-            40.0,
-            t,
-            black,
-        );
-        let mut expect = Vec::new();
-        let half = (t * 2.0f64).max(2.0);
-        let mut x = x0;
-        let mut up = true;
-        while x < x1 {
-            let y = if up { 40.0 - t } else { 40.0 + t };
-            expect.push(Rect::new(x, y, (x + half).min(x1), y + t));
-            up = !up;
-            x += half;
-        }
-        assert_eq!(fills(&cmds), expect);
-    }
-
-    /// Issue #422 — the same bound on dot / hyphen tab leaders.
-    #[test]
-    fn tab_leader_over_a_giant_advance_is_one_rule() {
-        let black = Color::from_rgba8(0, 0, 0, 255);
-        for kind in [layout::TabLeaderKind::Dot, layout::TabLeaderKind::Hyphen] {
-            let mut cmds = Vec::new();
-            push_tab_leader(&mut cmds, kind, 0.0, 1e12, 50.0, 12.0, black);
-            assert_eq!(fills(&cmds).len(), 1, "{kind:?}");
-            let mut cmds = Vec::new();
-            push_tab_leader(&mut cmds, kind, 0.0, f64::INFINITY, 50.0, 12.0, black);
-            assert!(cmds.is_empty(), "{kind:?}");
-        }
     }
 }

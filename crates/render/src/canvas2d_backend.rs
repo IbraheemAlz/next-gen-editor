@@ -41,8 +41,6 @@ pub fn paint_glyphs(
         faux_bold: false,
         faux_italic: false,
         x_scale: 1.0,
-        bg_color: None,
-        composite: false,
         overlaps: false,
     };
     match merge_run(&run, [0; 3], font, atlas, page) {

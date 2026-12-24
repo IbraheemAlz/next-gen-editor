@@ -110,8 +110,8 @@ impl BorderSide {
 }
 
 /// A painter's units: layout units per point, the thinnest line (and gap)
-/// it draws, whether lines cover whole units only, and what the page it
-/// paints has left for patterns.
+/// it draws, whether lines (of borders, and of a text: #1213) cover whole
+/// units only, and what the page it paints has left for patterns.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BorderUnits<'a> {
     pub per_pt: f64,
@@ -175,12 +175,32 @@ const LAP: f64 = 1.0 / 1024.0;
 impl BorderUnits<'_> {
     /// How much a line or a gap of `points` covers.
     pub(crate) fn across(self, points: f64) -> f64 {
-        let v = points * self.per_pt;
-        if self.whole { v.round() } else { v }.max(self.min_line)
+        self.thick(points * self.per_pt)
+    }
+
+    /// How thick a line of `v` units is drawn.
+    pub fn thick(self, v: f64) -> f64 {
+        self.length(v).max(self.min_line)
+    }
+
+    /// `v`, or the nearest number of whole units, at least one.
+    pub fn length(self, v: f64) -> f64 {
+        if self.whole { v.round().max(1.0) } else { v }
+    }
+
+    /// Issue #1213: where letters on `baseline` stand: there, or on the whole
+    /// row the canvas cuts their place to. What belongs to them counts from
+    /// here, so it is as far from them in every line.
+    pub fn row(self, baseline: f64) -> f64 {
+        if self.whole {
+            baseline.floor()
+        } else {
+            baseline
+        }
     }
 
     /// Where something at `v` begins: there, or at the next whole unit.
-    pub(crate) fn at(self, v: f64) -> f64 {
+    pub fn at(self, v: f64) -> f64 {
         if self.whole {
             (v + 0.5 + TURN).floor()
         } else {
@@ -205,8 +225,42 @@ impl BorderUnits<'_> {
         ]
     }
 
+    /// From where to where a part of a line or of a background from `from` to
+    /// `to` goes. Two that touch still do.
+    pub fn span(self, from: f64, to: f64) -> (f64, f64) {
+        if self.whole {
+            (self.at(from), self.at(to + LAP))
+        } else {
+            (from, to)
+        }
+    }
+
+    /// What a line on `[x, y, width, height]` covers, as `[x0, y0, x1, y1]`.
+    /// Its shorter side is how thick it is: on whole units that does not
+    /// depend on the place.
+    pub fn line(self, [x, y, w, h]: [f64; 4]) -> [f64; 4] {
+        if !self.whole {
+            return [x, y, x + w, y + h];
+        }
+        let along = |from: f64, length: f64| {
+            let (from, to) = self.span(from, from + length);
+            (from, to.max(from + 1.0))
+        };
+        let across = |from: f64, width: f64| {
+            let thick = self.thick(width);
+            let from = self.start(from + width / 2.0, thick);
+            (from, from + thick)
+        };
+        let ((x0, x1), (y0, y1)) = if w < h {
+            (across(x, w), along(y, h))
+        } else {
+            (along(x, w), across(y, h))
+        };
+        [x0, y0, x1, y1]
+    }
+
     /// The same for lines that do not run along the units.
-    pub(crate) fn turned(self) -> Self {
+    pub fn turned(self) -> Self {
         BorderUnits {
             whole: false,
             ..self

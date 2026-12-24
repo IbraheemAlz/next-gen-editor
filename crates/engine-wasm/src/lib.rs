@@ -37680,6 +37680,9 @@ mod section_endnote_tests;
 /// Issue #1208 — the line through text goes through its letters.
 #[cfg(test)]
 mod strike_line_tests;
+/// Issue #1213 — lines and backgrounds stand on whole device pixels.
+#[cfg(test)]
+mod whole_pixel_tests;
 
 /// Issue #133 — between a reference and its note.
 #[cfg(test)]
