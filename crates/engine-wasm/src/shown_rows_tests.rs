@@ -221,3 +221,47 @@ fn the_mirror_follows_a_key_beside_a_hidden_row() {
         }
     }
 }
+
+/// The height the dialog shows and the one "Distribute Rows" shares out are
+/// those of the rows that show, wherever others hide.
+#[test]
+fn heights_are_told_and_shared_by_the_rows_that_show() {
+    let row = |name: &str, height: u32, hidden: bool| {
+        let cell = cell("", name, hidden);
+        format!(r#"<w:tr><w:trPr><w:trHeight w:val="{height}"/></w:trPr>{cell}</w:tr>"#)
+    };
+    let rows = row("a", 400, true) + &row("b", 600, false) + &row("c", 800, false);
+    let mut e = open(&format!(
+        r#"<w:p><w:r><w:t>before</w:t></w:r></w:p><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>{rows}</w:tbl><w:p><w:r><w:t>behind</w:t></w:r></w:p>"#
+    ));
+    let shown = |e: &mut Engine| {
+        [1, 2].map(|row| {
+            let caret = at(row, 0, 0);
+            let range = BridgeLogicalRange {
+                start: caret.clone(),
+                end: caret.clone(),
+            };
+            apply(e, Command::SetSelection { range, caret });
+            let Event::TableProperties { table: Some(told) } =
+                apply(e, Command::GetTableProperties)
+            else {
+                panic!("no table")
+            };
+            told.row_height_shown_pt
+        })
+    };
+    assert_eq!(shown(&mut e), [Some(30.0), Some(40.0)]);
+    let mut table_path = at(1, 0, 0).path;
+    table_path.steps.truncate(1);
+    apply(
+        &mut e,
+        Command::DistributeTable {
+            table_path,
+            axis: bridge::TableAxis::Rows,
+            from: 0,
+            to: 2,
+            measured: Vec::new(),
+        },
+    );
+    assert_eq!(shown(&mut e), [Some(35.0), Some(35.0)]);
+}

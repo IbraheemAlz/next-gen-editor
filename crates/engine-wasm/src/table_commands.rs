@@ -488,18 +488,22 @@ impl Engine {
         self.measure(doc, path, doc.table_at_path(path)?)
     }
 
-    /// [`Self::measure_table`] for `table` standing at `path`.
+    /// [`Self::measure_table`] for `table` standing at `path`. A row nothing
+    /// of which shows (issue #915) is 0 high.
     fn measure(
         &self,
         doc: &DocumentTree,
         path: &EngineBlockPath,
         table: &engine::Table,
     ) -> Option<(Twips, Twips)> {
-        let (rows, columns) = self.measure_lines(doc, path, table)?;
-        Some((
-            rows.into_iter().map(|(_, height)| height).collect(),
-            columns,
-        ))
+        let (lines, columns) = self.measure_lines(doc, path, table)?;
+        let mut rows = vec![0; table.rows.len()];
+        for (row, height) in lines {
+            if let Some(of_row) = rows.get_mut(row as usize) {
+                *of_row = height;
+            }
+        }
+        Some((rows, columns))
     }
 
     /// The same, each height with its row: one of which nothing shows (issue
@@ -519,9 +523,13 @@ impl Engine {
         let depth = (path.steps.len() / 2) as u32;
         let fonts = self.font_stack(&cfg.font_id);
         let mut cache = self.layout_cache.borrow_mut();
-        let mut tl = TableLayout::new(&fonts, cfg, scale, StyleContext::of(doc), &mut cache);
+        let sctx = StyleContext::of(doc);
+        let mut tl = TableLayout::new(&fonts, cfg, scale, sctx, &mut cache);
         let laid = layout_table_box_at(&mut tl, table, room, depth);
-        let styled = tl.styled(table, depth);
+        /* The rows of `laid` are those that show. */
+        let shown = sctx.hidden.shown_table(table);
+        let shown = shown.as_ref().map_or(table, |(shown, _)| shown);
+        let styled = tl.styled(shown, depth);
         let twips = |px: f32| (px / scale * 20.0).round() as i32;
         let height = |(ri, r): (usize, &TableRowBox)| {
             let beside = styled.rooms.beside_height(ri, r.exact_height);
@@ -548,8 +556,9 @@ impl Engine {
             row.props.height = Some(engine::RowHeight::Auto);
         }
         let needed = self.measure(doc, path, &bare)?.0;
-        let rows = laid.get(from..=to)?;
-        let average = rows.iter().map(|&h| i64::from(h)).sum::<i64>() / rows.len() as i64;
+        let rows = laid.get(from..=to)?.iter().filter(|&&h| h > 0);
+        let sum: i64 = rows.clone().map(|&h| i64::from(h)).sum();
+        let average = sum.checked_div(rows.count() as i64)?;
         let fullest = needed.get(from..=to)?.iter().copied().max()?;
         Some(vec![(average as i32).max(fullest); laid.len()])
     }
@@ -573,7 +582,7 @@ impl Engine {
         let measured = self.measure_table(&doc, &path);
         let shown = |sizes: Option<&Twips>, from: u32, to: u32| {
             let sizes = sizes?.get(from as usize..=to as usize)?;
-            shared(sizes.iter().copied()).map(to_pt)
+            shared(sizes.iter().copied().filter(|&s| s > 0)).map(to_pt)
         };
         let (rows, columns) = match &measured {
             Some((rows, columns)) => (Some(rows), Some(columns)),
