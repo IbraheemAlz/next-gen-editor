@@ -1628,6 +1628,10 @@ pub use columns::*;
 mod list_style;
 use list_style::list_package;
 pub use list_style::*;
+/* Issue #1250 — "List Bullet", "List Bullet 2" …: a list of one level each. */
+#[path = "test_fixtures_list_family.rs"]
+mod list_family;
+pub use list_family::*;
 
 /* Issues #803 / #765 / #746 — lists that count together, rich levels. */
 #[path = "test_fixtures_numbering.rs"]

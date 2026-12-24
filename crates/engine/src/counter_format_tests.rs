@@ -166,7 +166,7 @@ fn a_custom_format_goes_on_as_its_pattern_starts() {
         ("a, b, c, ç, ...", 4, "ç"),
         ("A, B, C, Ç, ...", 30, "AA"),
         ("α, β, γ, ...", 3, "γ"),
-        ("Α, Β, Γ, ...", 24, "Ω"),
+        ("Α, Β, Γ, ...", 24, "ΚΔ"),
         ("а, б, в, ...", 3, "в"),
         ("i, ii, iii, ...", 4, "iv"),
         ("①, ②, ③, ...", 5, "⑤"),
@@ -186,4 +186,43 @@ fn a_custom_format_goes_on_as_its_pattern_starts() {
     /* The width comes from the file. */
     let wide = format!("{}1", "0".repeat(60_000));
     assert_eq!(spell_pattern(&wide, 5, ENGLISH).len(), 20);
+}
+
+/// Issue #1228 — Word's Greek patterns are the Greek numerals, its Bulgarian
+/// ones an alphabet of 29 letters ([MS-DOCX] 2.4).
+#[test]
+fn greek_and_bulgarian_patterns_count_as_word_does() {
+    for (n, small, capital) in [
+        (0, "", ""),
+        (1, "α", "Α"),
+        (6, "στ", "ΣΤ"),
+        (9, "θ", "Θ"),
+        (10, "ι", "Ι"),
+        (11, "ια", "ΙΑ"),
+        (16, "ιστ", "ΙΣΤ"),
+        (90, "ϟ", "Ϟ"),
+        (99, "ϟθ", "ϞΘ"),
+        (105, "ρε", "ΡΕ"),
+        (999, "ϡϟθ", "ϠϞΘ"),
+        (1000, ",α", ",Α"),
+        (2026, ",βκστ", ",ΒΚΣΤ"),
+        (9999, ",θϡϟθ", ",ΘϠϞΘ"),
+        (10_000, "α", "Α"),
+    ] {
+        assert_eq!(spell_pattern("α, β, γ, ...", n, ENGLISH), small, "{n}");
+        assert_eq!(spell_pattern("Α, Β, Γ, ...", n, ENGLISH), capital, "{n}");
+    }
+    assert_eq!(spell_pattern("α, β, γ, ...", -6, ENGLISH), "-6");
+    for (n, small, capital) in [
+        (1, "а", "А"),
+        (10, "й", "Й"),
+        (11, "к", "К"),
+        (27, "ъ", "Ъ"),
+        (28, "ю", "Ю"),
+        (29, "я", "Я"),
+        (30, "аа", "АА"),
+    ] {
+        assert_eq!(spell_pattern("а, й, к, ...", n, ENGLISH), small, "{n}");
+        assert_eq!(spell_pattern("А, Й, К, ...", n, ENGLISH), capital, "{n}");
+    }
 }

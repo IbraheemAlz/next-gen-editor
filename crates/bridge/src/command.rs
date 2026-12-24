@@ -1488,8 +1488,8 @@ pub enum Command {
     ///   { delta: 1 }` over the selection, or, for a caret on the FIRST
     ///   item of its list, `ShiftListIndent { delta: 1 }` (the whole list
     ///   moves); Shift+Tab → `ChangeListLevel { delta: -1 }`. Inside a
-    ///   table cell too (a level-0 item's Shift+Tab, which moves no level,
-    ///   goes to the previous cell);
+    ///   table cell too (an item with no level and no step to give back,
+    ///   issue #1250, leaves Shift+Tab to the table: the previous cell);
     /// - otherwise, caret in a table cell → `MoveCaret { NextCell |
     ///   PrevCell }` (Tab past the last cell appends a row);
     /// - otherwise, caret in a list item: Tab → `InsertText "\t"` (Word
