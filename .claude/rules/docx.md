@@ -1234,8 +1234,14 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   it as `RevisionSlot::Props` (row `para_props`, "Paragraph formatted");
   `resolve_revisions` accepts (drop record + element) or rejects (restore
   style / direct properties / list binding, keep the mark `<w:rPr>`,
-  re-cascade). Table-level `*PrChange` / `tblGridChange` stay verbatim
-  and unresolved (#660). Harness: `tools/roundtrip` step 69.
+  re-cascade). Harness: `tools/roundtrip` step 69.
+- **How a table is set (issue #660).** `<w:tblPrChange>`, `<w:trPrChange>`,
+  `<w:tcPrChange>` are `PropsChange` inside the properties they are about
+  (`engine/src/table_change.rs`), read by the live readers and still riding the
+  grab bag; `<w:tblGridChange>` belongs to the `<w:tblPrChange>` beside it
+  (alone it stays verbatim, as `<w:tblPrExChange>` does). A rejection leaves the
+  marks of rows and cells and vertical merges alone. Harness: `tools/roundtrip`
+  steps 325 / 326.
 - **Paragraph commands made in review mode (issue #662).** Every
   paragraph-level command (alignment, indents, line spacing, direction,
   style, borders, shading, tab stops, list on / off / level) goes through
@@ -1321,8 +1327,8 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   envelopes and source markup are the story's own. While a story is edited
   Accept / Reject keep it open unless the decision removed it or moved the
   text box (`Engine::settle_story_after_resolution`, `review_story.rs`).
-  `trackedChanges` protection admits text edits and run formatting there
-  (`ProtectionClass::admitted_in_story_by`). Harness: `tools/roundtrip`
+  `trackedChanges` protection admits there what it admits in the body, but
+  for comments (`ProtectionClass::admitted_in_story_by`). Harness: `tools/roundtrip`
   step 85. Paragraph formatting there records its `<w:pPrChange>` like the
   body's (issue #867).
 - **A story edit carries what the stories share, both ways.** The ONE list is
@@ -1358,8 +1364,7 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   via `remap_table_cells`; a table left without rows goes via
   `remap_block_splice`). `revision_entries` lists row changes of
   top-level tables as `RevisionSlot::Row { row, index }` (path = the
-  table), `revisions_snapshot` rows carry `row`. `<w:tblPrChange>` /
-  `<w:trPrChange>` stay verbatim grab-bag bytes (not resolved).
+  table), `revisions_snapshot` rows carry `row`.
 - **Structural edits by command (issue #442).** With review mode on,
   `InsertRow` / `DeleteRow` / `InsertTable` / `InsertSectionBreak` go
   through `engine::tracked` recorders (`tracked_insert_row` /

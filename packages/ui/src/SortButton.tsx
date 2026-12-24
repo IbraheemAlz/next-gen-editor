@@ -28,7 +28,7 @@ export const SortButton: Component = () => {
         );
     };
     /** Why it is closed. A change of rows is recorded under review, one of
-     *  paragraphs is not yet (issue #1095). */
+     *  paragraphs is not yet (issue #1264). */
     const why = () => {
         if (state.selection() === undefined) return undefined;
         const rows = state.selectionKind()?.kind === 'TABLE_CELLS' || !overSeveral();
