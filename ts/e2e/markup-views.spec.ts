@@ -140,6 +140,8 @@ test('a click on a bar shows the changes, another one puts them away', async ({ 
     const bars = page.locator('.nge-change-bar');
     /* Both paragraphs changed and are next to each other: one bar. */
     await expect(bars).toHaveCount(1);
+    /* The caret of this view, not the one All Markup left there. */
+    await settle(page);
     const caret = await page.locator('.caret').boundingBox();
     await bars.first().click();
     await expect(viewButton(page, 'All Markup')).toBeVisible();
