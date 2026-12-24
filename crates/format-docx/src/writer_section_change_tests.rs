@@ -103,7 +103,10 @@ fn a_change_made_here_is_written_and_read_back() {
     let made = changed.settle_section_changes(doc, Some(review));
     assert_eq!(changes(&made).len(), 2);
     let written = saved(&archive, &made);
-    let narrow = plain.replace("1440", "720");
+    /* What is written anew has the gutter the schema asks for. */
+    let narrow = plain
+        .replace("1440", "720")
+        .replace(r#"w:footer="708"/>"#, r#"w:footer="708" w:gutter="0"/>"#);
     let narrow = narrow.strip_suffix("</w:sectPr>").expect("closed");
     let record = |id| {
         format!(
