@@ -86,6 +86,11 @@ pub use bookmarks::{
 /// Issue #866 — captions and the `SEQ` fields that number them.
 mod captions;
 pub use captions::{Caption, CaptionLabel};
+/// Issue #1180 — the text of a comment.
+mod comment_text;
+#[cfg(test)]
+mod comment_text_tests;
+pub use comment_text::comment_paragraphs;
 mod references;
 pub use references::{ReferenceContent, ReferenceEnv, ReferenceKind, ReferenceTarget};
 /// Issue #459 - the 22-inch bound on drawing extents and offsets.
@@ -977,9 +982,9 @@ pub struct ParagraphStyle {
     pub link: Option<String>,
 }
 
-/// Phase 8a — author + date + body for one entry of `word/comments.xml`.
-/// Body is currently the joined plain text of every `<w:p>` inside the
-/// comment (rich formatting + reply threading deferred to Phase 8c).
+/// Phase 8a — author, date and text of one entry of `word/comments.xml`.
+/// The text is plain, one string per `<w:p>` (`comment_text`); the
+/// formatting a file's comment has stays in the part it came with.
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 #[serde(default)]
 pub struct CommentDef {
@@ -1006,6 +1011,11 @@ pub struct CommentDef {
     /// (the reader maps the parent paraId back to its comment id via
     /// `first_para_id`).
     pub parent_id: Option<u32>,
+    /// Issue #1180 — the text was changed here, so a save writes it into
+    /// the comment the file has. Unset, the file's comment stays as it is,
+    /// byte for byte.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub edited: bool,
 }
 
 /// Phase 8a — one `<w:commentRangeStart>` / `<w:commentRangeEnd>` overlay
@@ -10586,7 +10596,7 @@ impl DocumentTree {
 
     /// Sprint 7 (UI Edition) — append a new comment anchored to a
     /// logical range. Picks a fresh `id` ([`Self::next_comment_id`]) and
-    /// installs both a `CommentDef` (with `paragraphs = [text]`)
+    /// installs both a `CommentDef` (a paragraph per line of `text`)
     /// and a matching `CommentRange`. Returns `(new_doc, id)`.
     pub fn insert_comment(
         &self,
@@ -10604,13 +10614,14 @@ impl DocumentTree {
             CommentDef {
                 author,
                 date,
-                paragraphs: vec![text],
+                paragraphs: comment_text::comment_paragraphs(&text),
                 resolved: false,
                 /* Engine-minted comments have no paraId yet — their
                 resolved state survives only in-memory until the
                 comments.xml writer learns to mint paraIds. */
                 first_para_id: None,
                 parent_id: None,
+                edited: false,
             },
         );
         let mut comment_ranges = self.comment_ranges.clone();
@@ -10686,12 +10697,13 @@ impl DocumentTree {
             CommentDef {
                 author,
                 date,
-                paragraphs: vec![text],
+                paragraphs: comment_text::comment_paragraphs(&text),
                 resolved: false,
                 /* Engine-minted replies have no paraId yet — the
                 comments.xml writer mints one at save time. */
                 first_para_id: None,
                 parent_id: Some(parent_id),
+                edited: false,
             },
         );
         let mut comment_ranges = self.comment_ranges.clone();

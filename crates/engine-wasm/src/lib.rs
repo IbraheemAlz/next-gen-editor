@@ -66,6 +66,7 @@ mod change_bars;
 mod chart;
 mod column_breaks;
 use chart::{chart_description, chart_key, chart_picture, restore_charts};
+mod comment_edit;
 mod content_controls;
 mod error_reply;
 /// Issue #190 — what a PDF export left out, on the wire.
@@ -2258,9 +2259,9 @@ fn comment_rows(doc: &engine::DocumentTree) -> Vec<CommentOut> {
             let def = doc.comment_defs.get(&r.id).cloned().unwrap_or_default();
             CommentOut {
                 id: r.id,
+                text: def.text(),
                 author: def.author,
                 date: def.date,
-                text: def.paragraphs.join("\n"),
                 resolved: def.resolved,
                 parent_id: def.parent_id,
                 start_block: r.start.path.last_block_index().unwrap_or(0),
@@ -11345,7 +11346,7 @@ impl Engine {
     /// - `ExitsStory` — document loads / close tear the story's ground
     ///   away: the command exits to the body itself, at its commit point
     ///   (issue #341 — a refused load must leave the story open).
-    /// - `BodyOnly` — everything else (comments, sections, page setup,
+    /// - `BodyOnly` — everything else (a new comment, sections, page setup,
     ///   notes, rich paste, …) is rejected loudly.
     ///   The UI disables these controls in story mode (Honest UX); this
     ///   is the engine-side backstop, never the primary affordance.
@@ -12282,6 +12283,7 @@ impl Engine {
                 header,
             } => self.do_sort_paragraphs(keys, separator, header),
             Command::GetTextFields { other } => self.do_get_text_fields(other),
+            Command::EditComment { id, text } => self.do_edit_comment(id, &text),
             Command::MergeCells {
                 table_path,
                 from_row,
@@ -37467,6 +37469,10 @@ mod revision_address_tests;
 
 #[cfg(test)]
 mod list_comment_noop_tests;
+
+#[cfg(test)]
+mod comment_edit_tests;
+
 /// Issues #752 / #744 / #778 — Backspace at an item's start, Restart /
 /// Continue numbering, RTL list geometry.
 #[cfg(test)]

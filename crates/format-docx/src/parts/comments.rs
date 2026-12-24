@@ -86,13 +86,12 @@ pub fn parse_comments_xml(xml: &[u8]) -> Result<CommentDefinitions, DocxError> {
                                 author: std::mem::take(&mut cur_author),
                                 date: std::mem::take(&mut cur_date),
                                 paragraphs: std::mem::take(&mut cur_paras),
+                                first_para_id: first_para_id.take(),
                                 /* `resolved` + `parent_id` are filled in
                                  * from a second pass over
                                  * `word/commentsExtended.xml`
                                  * (see `parse_comments_extended_xml`). */
-                                resolved: false,
-                                first_para_id: first_para_id.take(),
-                                parent_id: None,
+                                ..CommentDef::default()
                             },
                         );
                     }
