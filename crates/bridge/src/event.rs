@@ -282,6 +282,18 @@ pub enum Event {
         #[tsify(type = "Uint8Array")]
         bytes: Vec<u8>,
         pages: u32,
+        /// Issue #190 - what the exporter left out of the PDF
+        /// (`format_pdf::PdfWarning`, coalesced to one entry per kind):
+        /// pictures whose place stays blank, characters no font draws,
+        /// pictures a PDF/UA reader learns nothing about. Non-empty means
+        /// the PDF does NOT show the whole document and the shell must say
+        /// so (`@nge/core` `lastExportNotes()`), for an export and a print
+        /// alike. Additive: skipped on the wire when empty (every complete
+        /// export keeps the pre-#190 `{ type, bytes, pages }` shape), and a
+        /// pre-#190 payload decodes with no notes.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        notes: Vec<ExportNote>,
     },
 
     /* Rendering */
@@ -1232,6 +1244,66 @@ impl SaveNote {
             SaveNote::StaleMarkupClamped { markers } => *markers,
         }
     }
+}
+
+/// Issue #190 - what one [`ExportNote`] is about: the bridge mirror of
+/// `format_pdf::PdfWarning` (a picture's `ImageSkipReason` is a kind of its
+/// own: each asks something else of the user). A stable code, PascalCase on
+/// the wire like [`SaveNoteKind`]; the telemetry `DOC_EXPORT` sample counts
+/// by it. Never rename a variant, only add.
+#[derive(
+    Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
+pub enum ExportNoteKind {
+    /// A picture whose data the document does not hold.
+    PictureDataMissing,
+    /// A picture in a format a PDF cannot carry and the exporter does not
+    /// convert (EMF, WMF, SVG, unrecognised bytes):
+    /// [`ExportNote::formats`] names them.
+    PictureFormatUnsupported,
+    /// A picture in a known format, stored in a way this kind of PDF cannot
+    /// carry: CMYK colours under PDF/A, PDF/X or PDF/UA (their output
+    /// intent is sRGB), a lossless / arithmetic / 12-bit JPEG, a 16-bit
+    /// BMP, a palette TIFF.
+    PictureEncodingUnsupported,
+    /// A picture whose data is truncated or corrupt.
+    PictureDamaged,
+    /// A picture with more pixels than one picture of a PDF may have.
+    PictureTooLarge,
+    /// A picture past what all pictures of one export may take together
+    /// (issue #710).
+    PictureBudgetSpent,
+    /// Characters set in a font the export could not embed (issue #681).
+    TextFontMissing,
+    /// Characters no loaded font draws (issue #681).
+    TextNotDrawable,
+    /// Glyphs without a usable position or size (issue #681).
+    TextNotPlaceable,
+    /// PDF/UA: a picture without alternative text in the document - the
+    /// file says only "Image" there (issue #711).
+    PictureWithoutAltText,
+    /// The tagged file is written without object streams (issue #711): it
+    /// shows everything and is only larger. Telemetry-grade: `@nge/core`
+    /// words no notice for it.
+    WrittenUnpacked,
+}
+
+/// Issue #190 - one coalesced thing a PDF export (or a print, which is a PDF
+/// export) left out of the file: [`Event::PdfExported::notes`], one entry
+/// per kind, the engine sums the repeats.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct ExportNote {
+    pub kind: ExportNoteKind,
+    /// How many pictures (a picture the document shows in several places
+    /// counts once) or characters it stands for.
+    pub count: u32,
+    /// The names of the formats a [`ExportNoteKind::PictureFormatUnsupported`]
+    /// entry covers (`"EMF"`, `"SVG"`, ...), each once, in the order the
+    /// document shows them; an unrecognised one is not named. Skipped when
+    /// empty (every other kind).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[tsify(optional)]
+    pub formats: Vec<String>,
 }
 
 impl Event {
@@ -2289,6 +2361,51 @@ mod a11y_note_wire_tests {
         assert_eq!(notes.len(), 3);
         assert_eq!(notes[0].kind(), SaveNoteKind::ForbiddenCharactersReplaced);
         assert_eq!(notes[1].count(), 1);
+    }
+
+    /// Issue #190 - an export that left something out says so on the reply;
+    /// a complete one keeps the pre-#190 shape, and an old payload decodes
+    /// with no notes.
+    #[test]
+    fn pdf_exported_notes_are_additive_on_the_wire() {
+        let complete = serde_json::to_value(Event::PdfExported {
+            bytes: vec![1, 2],
+            pages: 3,
+            notes: vec![],
+        })
+        .unwrap();
+        assert_eq!(
+            complete,
+            serde_json::json!({ "type": "PDF_EXPORTED", "bytes": [1, 2], "pages": 3 })
+        );
+        let old: Event = serde_json::from_value(complete).unwrap();
+        assert!(matches!(old, Event::PdfExported { notes, pages: 3, .. } if notes.is_empty()));
+        let partial = serde_json::to_value(Event::PdfExported {
+            bytes: vec![],
+            pages: 1,
+            notes: vec![
+                ExportNote {
+                    kind: ExportNoteKind::PictureFormatUnsupported,
+                    count: 2,
+                    formats: vec!["EMF".into(), "SVG".into()],
+                },
+                ExportNote {
+                    kind: ExportNoteKind::TextNotDrawable,
+                    count: 7,
+                    formats: vec![],
+                },
+            ],
+        })
+        .unwrap();
+        assert_eq!(
+            partial["notes"],
+            serde_json::json!([
+                { "kind": "PictureFormatUnsupported", "count": 2, "formats": ["EMF", "SVG"] },
+                { "kind": "TextNotDrawable", "count": 7 },
+            ])
+        );
+        let back: Event = serde_json::from_value(partial).unwrap();
+        assert!(matches!(back, Event::PdfExported { notes, .. } if notes.len() == 2));
     }
 
     /// Issue #579 - `ClipboardPayload.media` is additive: a text-only copy

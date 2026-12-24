@@ -498,7 +498,7 @@ command_meta! {
     SaveDocument { .. } => M::QUERY.reads_clock() ; (),
     ExportPdf { .. } => M::QUERY.reads_clock() ; (),
     // Issue #338 — back to the seeded empty document.
-    CloseDocument => M::EDIT.new_document().exits_story() ; (),
+    CloseDocument { .. } => M::EDIT.new_document().exits_story() ; (),
     DeleteRange { .. } => M::EDIT.body_only().protection(P::Text) ; (),
     ReplaceRange { .. } => M::EDIT.body_only().protection(P::Text) ; (text: T::Body),
     ApplyFormatting { .. } => M::FORMAT.protection(P::Formatting) ; (attrs: T::Nested),
@@ -660,6 +660,10 @@ command_meta! {
     ChangeCase { .. } => M::FORMAT.protection(P::Text) ; (),
     // Issue #848 - a font-size step is `Formatting`, refined like the above.
     FormatSelection { .. } => M::FORMAT ; (),
+    // Issue #850 - Go to page. Which position starts page N is a fact of the
+    // laid-out document, so the journal keeps the resolved selection; a
+    // refused page leaves the story open (the command exits it, not the gate).
+    GoToPage { .. } => M::SELECT.exits_story().journal_resolved() ; (),
 }
 
 impl CommandKind {
@@ -938,7 +942,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 122;
+    const EXPECTED_VARIANT_COUNT: usize = 123;
 
     #[test]
     fn command_meta_is_exhaustive() {
@@ -977,6 +981,7 @@ mod tests {
             K::EndComposition,
             K::SetSelection,
             K::EnterHeaderFooter,
+            K::GoToPage,
         ] {
             assert!(k.meta().reveals_caret, "{k:?} reveals the caret");
         }
@@ -1141,6 +1146,7 @@ mod tests {
                 K::SelectCellAt,
                 K::EnterHeaderFooter,
                 K::SelectUnitsInPage,
+                K::GoToPage,
             ],
             "a new layout-dependent command is journalled resolved (and the engine's \
              `journal_entry` knows its resolved form)"

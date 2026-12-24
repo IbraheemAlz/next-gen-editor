@@ -21,11 +21,12 @@ import { SdkShelf } from './sdk-bridge';
 import { AccessibilityTree } from './components/AccessibilityTree';
 import { Announcements } from './components/Announcements';
 import { EngineClient } from './engine/engine-client';
+import { onDocumentSwap } from './state/document-swap';
 import { createEngineStore, SCREEN_DPI_SCALE, type EngineStore } from './state/engine-store';
+import { createPageInView } from './state/page-in-view';
 import { startTelemetry } from './state/telemetry';
 import { attachUnloadGuard } from './state/unload-guard';
 import { devHooksEnabled, installDevHook, resolveTelemetryEndpoint } from './dev-hooks';
-import { attachDragDrop } from './input/dnd';
 import {
     createFontRegistry,
     createTelemetryConfig,
@@ -215,15 +216,13 @@ export function App() {
     /* Issue #51 — the engine restarts its lazy-layout band at the top on
        a document swap; mirror it DOM-side, or the first SET_VIEWPORT
        after open would re-bump the band straight back to the OLD
-       document's scroll depth and lay all of that out again. */
-    createEffect(() => {
-        const unsub = client.subscribe((evt) => {
-            if (evt.type === 'DOCUMENT_LOADED' && viewportEl) {
-                viewportEl.scrollTop = 0;
-            }
-        });
-        onCleanup(unsub);
-    });
+       document's scroll depth and lay all of that out again. (Issue #399 —
+       File > New / Close swap it too.) */
+    onCleanup(
+        onDocumentSwap(client, () => {
+            if (viewportEl) viewportEl.scrollTop = 0;
+        }),
+    );
 
     /* Data-driven font registry — single instance shared by the boot
        sequence (loadDefaults) and the toolbar (JIT ensureFont) so a font
@@ -253,6 +252,9 @@ export function App() {
        caret + selection overlays render from. */
     const store = createEngineStore(client);
 
+    /* Issue #850 — the status bar's page counter follows the view. */
+    const pageInView = createPageInView(store, () => viewportEl);
+
     /* Issue #254 — the comments rail selected a comment's text: bring the
        caret into view. The caret overlay is mounted on the page holding
        it; before the next frame it may still be moving. */
@@ -269,9 +271,6 @@ export function App() {
             }
         });
     };
-
-    /* §10 D4.10 — drop a .docx anywhere on the page to load it. */
-    onMount(() => onCleanup(attachDragDrop(client)));
 
     /* Issue #388 - a reload / tab close with unsaved edits raises the
        browser's prompt (off via VITE_NGE_UNLOAD_GUARD=0 for hosts that
@@ -387,6 +386,7 @@ export function App() {
                 telemetryEndpoint={telemetryEndpoint}
                 engineReady={() => !booting()}
                 onRevealCaret={revealCaret}
+                pageInView={pageInView}
             >
                 <div
                     class="editor-viewport"

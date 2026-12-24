@@ -249,6 +249,21 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   face of the id-sorted tail (primary face first); a glyph only one face
   has comes from that face whatever the order. Never reintroduce a second
   hand-rolled walk over `fallback_chain` / `by_script`.
+- **A character the run's face lacks is drawn by another face (issue
+  #790).** `layout::shape_stretch` shapes as resolved, then looks at the
+  glyph ids: a `.notdef` whose character some loaded face has
+  (`FontStack::draws`, memoized; `needs_glyph` leaves out white space,
+  controls, default-ignorables and U+FFFC) moves with its whole
+  user-perceived character to `FontStack::resolve_fallback`'s face — the
+  `walk_order` of the CHARACTER's script, then the closest weight / slant of
+  that family, faux synthesis for the rest — as a piece of its own
+  (`cover_missing`), shaped with its neighbours as context, so an Arabic
+  letter from another face still joins. Neighbours that fall back to one face
+  stay one run; one round, only for a stretch that has a missing glyph; text
+  its face covers is untouched, and a character no loaded face has stays
+  `.notdef` in its run. Because it lives in `shape_stretch`, the width probe
+  and the painted line agree. Never resolve per character before shaping:
+  a ligature or a mark positioned by the run's own face would be lost.
 - **A bold / italic run resolves its FAMILY first (issue #707).** Word's
   order, for every branch of `FontStack::resolve_detailed`: the family (the
   run's own when it resolves — an exact id names its face's family, a name

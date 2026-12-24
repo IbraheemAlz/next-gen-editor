@@ -64,6 +64,10 @@ export type { MarginsMenuProps } from './MarginsMenu';
 
 export { FileMenu } from './FileMenu';
 export type { FileMenuProps } from './FileMenu';
+export { UnsavedChangesDialog } from './UnsavedChangesDialog';
+export type { UnsavedChangesDialogProps } from './UnsavedChangesDialog';
+export { mustAskBeforeLeaving } from './leaveDocument';
+export type { LeaveReason, UnsavedClient } from './leaveDocument';
 
 export { Dialog } from './Dialog';
 export type { DialogProps } from './Dialog';
@@ -88,6 +92,8 @@ export type { ReviewControlsProps } from './ReviewControls';
 
 export { StatusBar } from './StatusBar';
 export type { StatusBarProps } from './StatusBar';
+export { PageCounter } from './PageCounter';
+export type { PageCounterProps } from './PageCounter';
 
 export { ProtectionBadge, PROTECTION_LABELS } from './ProtectionBadge';
 
@@ -116,6 +122,7 @@ export { ColorPickers } from './ColorPickers';
 export { AlignmentButtons } from './AlignmentButtons';
 export { InsertTableButton } from './InsertTableButton';
 export type { InsertTableButtonProps } from './InsertTableButton';
+export { SymbolPicker } from './SymbolPicker';
 export { HeaderFooterButtons } from './HeaderFooterButtons';
 export { FieldButtons } from './FieldButtons';
 export { NoteButtons } from './NoteButtons';

@@ -51,6 +51,7 @@ import {
     ColorPickers,
     AlignmentButtons,
     InsertTableButton,
+    SymbolPicker,
     HeaderFooterButtons,
     FieldButtons,
     NoteButtons,
@@ -85,6 +86,9 @@ export interface SdkShelfProps {
      *  just moved the selection onto a comment's text). The host owns the
      *  scrolling viewport. */
     onRevealCaret?: () => void;
+    /** Issue #850 — the page the user is looking at, 1-based, for the
+     *  status bar's page counter (the host owns the scrolling viewport). */
+    pageInView?: () => number | undefined;
 }
 
 export const SdkShelf: Component<SdkShelfProps> = (props) => {
@@ -105,7 +109,7 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
             <div class="nge-root nge-shell">
                 <header class="nge-shell__topbar">
                     <div class="nge-shell__toolbar-row">
-                        <FileMenu />
+                        <FileMenu acceptDrops />
                         <StylesDropdown />
                         <HistoryButtons />
                     </div>
@@ -123,6 +127,7 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
                         <ParagraphControls />
                         <InsertImageButton />
                         <InsertTableButton />
+                        <SymbolPicker />
                         <HeaderFooterButtons />
                         <FieldButtons />
                         <NoteButtons />
@@ -148,7 +153,7 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
                     <CommentConnectors />
                 </Show>
                 <footer class="nge-shell__statusbar">
-                    <StatusBar />
+                    <StatusBar pageInView={props.pageInView} />
                     <ZoomControls />
                 </footer>
                 <TableContextMenu />

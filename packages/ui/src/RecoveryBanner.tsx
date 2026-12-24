@@ -29,18 +29,24 @@
  * Issue #861 - and text in a script no font here has (`data-kind=
  * "missing-font"`): it is drawn as boxes, the notice says it is safe. Until
  * dismissed, another script appears, or another document opens.
+ *
+ * Issue #190 - and a PDF export or a print that left something out (pictures
+ * a PDF cannot carry, characters no font draws): one line per kind
+ * (`data-kind="export-notes"`), until dismissed or the next export.
  */
 import { createEffect, createMemo, createSignal, For, Show, type Component } from 'solid-js';
 import {
     checkpointNotices,
     createEditorState,
     missingFontNotice,
+    exportNotices,
     pasteNotices,
     previousSessionNotice,
     recoveryNotices,
     saveNotices,
     useEngine,
     useFontRegistry,
+    type ExportNote,
     type PictureNotPasted,
     type RecoveryNotice,
     type RecoveryNoticeOptions,
@@ -117,6 +123,11 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
     createEffect(() => {
         if (missingFont() === undefined) setMissingFontDismissed(undefined);
     });
+    /* Issue #190 - dismissed per export: the next incomplete one shows
+       again. */
+    const [exportDismissed, setExportDismissed] = createSignal<ExportNote[] | undefined>(
+        undefined,
+    );
     const notices = createMemo(() => {
         const options: RecoveryNoticeOptions = {};
         if (props.formatTime) options.formatTime = props.formatTime;
@@ -139,7 +150,19 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
             pasteDismissed() === state.lastPasteNotes() ? [] : pasteNotices(state.lastPasteNotes());
         const font = missingFont();
         const missing = font && font.title !== missingFontDismissed() ? [font] : [];
-        return [...previous, ...recovery, ...checkpoint, ...saved, ...pasted, ...missing];
+        const exported =
+            exportDismissed() === state.lastExportNotes()
+                ? []
+                : exportNotices(state.lastExportNotes());
+        return [
+            ...previous,
+            ...recovery,
+            ...checkpoint,
+            ...saved,
+            ...exported,
+            ...pasted,
+            ...missing,
+        ];
     });
     const visible = createMemo(() => notices().length > 0);
 
@@ -229,6 +252,7 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                         setSaveDismissed(() => state.lastSaveNotes());
                         setPasteDismissed(() => state.lastPasteNotes());
                         setMissingFontDismissed(missingFont()?.title);
+                        setExportDismissed(() => state.lastExportNotes());
                         setPreviousDismissed(true);
                         void engine.dismissPreviousSessions?.();
                     }}

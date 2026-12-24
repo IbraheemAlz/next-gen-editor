@@ -53,6 +53,8 @@ use web_sys::OffscreenCanvasRenderingContext2d;
 /// its deltas.
 mod a11y_delta;
 mod error_reply;
+/// Issue #190 — what a PDF export left out, on the wire.
+mod export_report;
 /// Issues #126 / #782 — field overlays on laid-out paragraphs, cells
 /// included: the one builder and the box ↔ model walks.
 mod field_layout;
@@ -9966,6 +9968,37 @@ fn stamp_auto_directions(doc: &mut DocumentTree) {
     }
 }
 
+/// Issues #221 / #399 — the ONE reading of the host's [`DocumentDefaults`]
+/// (an opened document, a new one): its page-size preset and widow
+/// control, A4 and on where it says nothing (what `format_docx::
+/// read_docx` uses).
+fn host_defaults(defaults: Option<DocumentDefaults>) -> (engine::DefaultPageSize, bool) {
+    let page_size = match defaults.and_then(|d| d.page_size) {
+        Some(BridgeDefaultPageSize::A4) => engine::DefaultPageSize::A4,
+        Some(BridgeDefaultPageSize::Letter) => engine::DefaultPageSize::Letter,
+        None => engine::DefaultPageSize::default(),
+    };
+    let widow_control = defaults.and_then(|d| d.widow_control).unwrap_or(true);
+    (page_size, widow_control)
+}
+
+/// Issues #339 / #399 — [`host_defaults`] on a document the engine built
+/// itself (a blank one, a `.txt` / `.html` / `.doc` import). `page_setup`:
+/// the preset also shapes the document's page (`false` keeps the geometry
+/// an importer read).
+fn apply_host_defaults(
+    doc: &mut DocumentTree,
+    defaults: Option<DocumentDefaults>,
+    page_setup: bool,
+) {
+    let (page_size, widow_control) = host_defaults(defaults);
+    if page_setup {
+        doc.body_section.geometry = page_size.geometry();
+    }
+    doc.settings.default_page_size = page_size;
+    doc.settings.widow_control_default = widow_control;
+}
+
 /// Issue #348 — the reader's resource limits under the host's
 /// `OpenDocument.limits` overrides; every unset bound keeps
 /// `format_docx::PackageLimits::DEFAULT`.
@@ -11239,7 +11272,7 @@ impl Engine {
                         "OpenDocument",
                         defaults,
                         limits,
-                        Some(new_name),
+                        new_name,
                         password.as_deref(),
                     )
                 }
@@ -11298,12 +11331,13 @@ impl Engine {
                 DocFormat::PlainText => self.save_plain_text_bytes(),
             },
             Command::ExportPdf { conformance } => self.do_export_pdf(match conformance {
+                PdfConformance::Plain => format_pdf::PdfProfile::Plain,
                 PdfConformance::A1b => format_pdf::PdfProfile::A1b,
                 PdfConformance::A2u => format_pdf::PdfProfile::A2u,
                 PdfConformance::X3 => format_pdf::PdfProfile::X3,
                 PdfConformance::Ua1 => format_pdf::PdfProfile::Ua1,
             }),
-            Command::CloseDocument => self.do_close_document(),
+            Command::CloseDocument { defaults } => self.do_close_document(defaults),
             Command::DeleteRange { range } => self.do_delete_range(range),
             Command::ReplaceRange { range, text } => self.do_replace_range(range, text),
             Command::ApplyFormatting { range, attrs } => self.apply_formatting(range, attrs),
@@ -11415,6 +11449,7 @@ impl Engine {
             Command::PasteFormatting => self.do_paste_formatting(),
             Command::ChangeCase { to } => self.do_change_case(to),
             Command::FormatSelection { op } => self.do_format_selection(op),
+            Command::GoToPage { page } => self.do_go_to_page(page),
             Command::DeleteTable { path } => self.do_delete_table(path),
             Command::InsertRow {
                 table_path,
@@ -14623,11 +14658,12 @@ impl Engine {
     ///
     /// `profile` selects the output (D5.4 / issue #28 / issue #210): the
     /// `Command::ExportPdf` dispatch maps its wire-level `PdfConformance`
-    /// 1:1 onto `format_pdf::PdfProfile` before calling this; taking the
-    /// `format_pdf` type directly (rather than `PdfConformance`) also lets
-    /// a native test drive the plain (non-archival) profile, which has no
-    /// `PdfConformance` variant of its own — `Plain` is reachable only by
-    /// calling this method directly, never over the wire.
+    /// 1:1 onto `format_pdf::PdfProfile` before calling this. `Plain` is
+    /// what File > Print asks for (issue #849): no conformance rule drops a
+    /// CMYK picture from the paper.
+    ///
+    /// Issue #190 — what the exporter left out rides the reply
+    /// (`PdfExported::notes`, [`export_report::bridge_export_notes`]).
     fn do_export_pdf(&self, profile: format_pdf::PdfProfile) -> Event {
         /* `false` — a PDF export is the committed document, never the
         in-progress IME composition. */
@@ -14831,8 +14867,8 @@ impl Engine {
         para_texts.extend(tb_texts.iter().map(String::as_str));
         let mut bytes: Vec<u8> = Vec::new();
         /* Issue #121 — images embed from the document's media parts. A
-        skipped image (missing / Tier-3 format / corrupt) is a console
-        warning, never a failed export. */
+        skipped image (missing / Tier-3 format / corrupt) is a note on the
+        reply (issue #190), never a failed export. */
         match format_pdf::export_pdf_document(
             &pages,
             &font_stack,
@@ -14846,15 +14882,13 @@ impl Engine {
                 for w in &report.warnings {
                     warn_console(&format!("ExportPdf: {w:?}"));
                 }
+                Event::PdfExported {
+                    bytes,
+                    pages: pages.len() as u32,
+                    notes: export_report::bridge_export_notes(&report.warnings),
+                }
             }
-            Err(e) => {
-                return Event::error_kind(bridge::ErrorKind::Internal, format!("ExportPdf: {e}"));
-            }
-        }
-        let pages_count = pages.len() as u32;
-        Event::PdfExported {
-            bytes,
-            pages: pages_count,
+            Err(e) => Event::error_kind(bridge::ErrorKind::Internal, format!("ExportPdf: {e}")),
         }
     }
 
@@ -22716,7 +22750,8 @@ impl Engine {
     /// start, and every piece of per-document state reset, then repaint.
     /// Shared by `.docx` loads, `CloseDocument` and the plain-text / HTML
     /// `OpenDocument` paths, so a reset can never forget a field one of
-    /// them remembers.
+    /// them remembers. (The document's NAME is the caller's: only it knows
+    /// the file.)
     ///
     /// Issue #51 — leaving `lazy_layout` alone carried the previous doc's
     /// scroll high-water mark into the new doc, so the first paint laid
@@ -22737,6 +22772,14 @@ impl Engine {
         changes opens with it on too (and `protection_gate` keeps it on). */
         self.tracking_changes = doc.settings.track_revisions
             || doc.protection_mode() == Some(engine::ProtectionEdit::TrackedChanges);
+        /* Issue #399 — nothing of the previous document outlives it: its
+        source package (megabytes with embedded fonts, kept alive by the
+        detached-snapshot cache) and the body caret stashed behind an open
+        story. (The undo carets, the mark selection and the placed ends are
+        dropped by `apply` as soon as they no longer describe the live
+        state.) */
+        *self.detached_package.borrow_mut() = None;
+        self.stashed_body_selection = None;
         self.install_undo_stack(UndoStack::new(doc, UNDO_CAP));
         self.selection = Some(SelectionState {
             anchor: bpos_top(0, 0),
@@ -22800,22 +22843,11 @@ impl Engine {
         auto_directions: bool,
         warnings: Vec<bridge::ReadWarning>,
     ) -> Event {
-        let page_size = match defaults.as_ref().and_then(|d| d.page_size) {
-            Some(BridgeDefaultPageSize::A4) => engine::DefaultPageSize::A4,
-            Some(BridgeDefaultPageSize::Letter) => engine::DefaultPageSize::Letter,
-            None => engine::DefaultPageSize::default(),
-        };
-        if host_page_setup {
-            doc.body_section.geometry = page_size.geometry();
-        }
-        doc.settings.default_page_size = page_size;
-        doc.settings.widow_control_default = defaults.and_then(|d| d.widow_control).unwrap_or(true);
+        apply_host_defaults(&mut doc, defaults, host_page_setup);
         if auto_directions {
             stamp_auto_directions(&mut doc);
         }
         let paragraph_count = doc.paragraph_count();
-        self.tracking_changes = false;
-        *self.detached_package.borrow_mut() = None;
         if let Err(e) = self.install_new_document(doc) {
             return *e;
         }
@@ -22839,7 +22871,7 @@ impl Engine {
         origin: &'static str,
         defaults: Option<DocumentDefaults>,
         limits: Option<bridge::PackageLimitsOverride>,
-        new_name: Option<Option<String>>,
+        new_name: Option<String>,
     ) -> Event {
         /* A compound file is read in place (nothing inflates): the file
         itself is bounded like one package part. */
@@ -22852,9 +22884,7 @@ impl Engine {
         };
         /* Issue #341 — past the only refusals: commit. */
         self.exit_story_to_body();
-        if let Some(n) = new_name {
-            self.document_name = n.map(|n| docx_name_for_legacy(&n));
-        }
+        self.document_name = new_name.map(|n| docx_name_for_legacy(&n));
         let warnings = read_report::legacy_not_imported_warnings(&import.not_imported);
         self.open_built_document(
             import.document,
@@ -22865,27 +22895,28 @@ impl Engine {
         )
     }
 
-    /// Issue #338 — `Command::CloseDocument`: back to the seeded empty
-    /// document (the interactive boot's `RenderPage { text: "" }` tree —
-    /// one empty paragraph, default section), keeping the session (fonts,
-    /// layout config, zoom, review identity, render clock). Selection,
-    /// undo history, comments, revisions, media, the retained source
-    /// package (#134 — the next save goes through the minimal-package
-    /// writer) and the document name all go; track-changes recording
-    /// turns off, as in a new Word document. An active story is exited
-    /// first (`StoryPolicy::ExitsStory`). Answers
+    /// Issue #338 — `Command::CloseDocument` (File > New and File >
+    /// Close, issue #399): back to the seeded empty document (the
+    /// interactive boot's `RenderPage { text: "" }` tree — one empty
+    /// paragraph, one section), keeping the session (fonts, layout config,
+    /// zoom, review identity, render clock). The page is the host's
+    /// (`defaults`, the shape `OpenDocument` takes: `None` = A4).
+    /// Selection, undo history, comments, revisions, media, the retained
+    /// source package (#134 — the next save goes through the
+    /// minimal-package writer) and the document name all go; track-changes
+    /// recording turns off, as in a new Word document. An active story is
+    /// exited first (`StoryPolicy::ExitsStory`). Answers
     /// `SelectionChanged`; the worker sees `mutation_seq` move and
     /// broadcasts the accessibility delta + `Painted`, and pins the next
     /// snapshot as the new document's base (`CommandMeta.new_document`).
-    fn do_close_document(&mut self) -> Event {
+    fn do_close_document(&mut self, defaults: Option<DocumentDefaults>) -> Event {
         /* Issue #341 — `StoryPolicy::ExitsStory`: the story is left here,
         at the commit point (the gate no longer exits for us). */
         self.exit_story_to_body();
         self.document_name = None;
-        self.tracking_changes = false;
-        self.stashed_body_selection = None;
-        *self.detached_package.borrow_mut() = None;
-        if let Err(e) = self.install_new_document(DocumentTree::from_text("")) {
+        let mut doc = DocumentTree::from_text("");
+        apply_host_defaults(&mut doc, defaults, true);
+        if let Err(e) = self.install_new_document(doc) {
             return *e;
         }
         self.announce(AnnouncementPriority::Polite, "Document closed");
@@ -22925,7 +22956,7 @@ impl Engine {
         origin: &'static str,
         defaults: Option<DocumentDefaults>,
         limits: Option<bridge::PackageLimitsOverride>,
-        new_name: Option<Option<String>>,
+        new_name: Option<String>,
         password: Option<&str>,
     ) -> Event {
         /* Issue #567 — dispatch by magic bytes: an OLE compound file
@@ -22938,12 +22969,7 @@ impl Engine {
         if format_doc::is_legacy_compound_file(bytes) {
             return self.load_doc_bytes(bytes, origin, defaults, limits, new_name);
         }
-        let default_page_size = match defaults.as_ref().and_then(|d| d.page_size) {
-            Some(BridgeDefaultPageSize::A4) => engine::DefaultPageSize::A4,
-            Some(BridgeDefaultPageSize::Letter) => engine::DefaultPageSize::Letter,
-            None => engine::DefaultPageSize::default(),
-        };
-        let widow_control_default = defaults.and_then(|d| d.widow_control).unwrap_or(true);
+        let (default_page_size, widow_control_default) = host_defaults(defaults);
         let limits = package_limits(limits);
         match format_docx::read_docx_with_password(
             bytes,
@@ -22959,11 +22985,10 @@ impl Engine {
                 closed the open header/footer / note / text-box story,
                 moved the selection or renamed the document. FILENAME
                 resolves to the opened file's base name (issue #77);
-                `LoadDocx` passes `None` and keeps the name. */
+                `LoadDocx` carries none, so the document has none (issue
+                #399: it kept the PREVIOUS document's). */
                 self.exit_story_to_body();
-                if let Some(n) = new_name {
-                    self.document_name = n;
-                }
+                self.document_name = new_name;
                 /* Issue #51/#54 — a failed post-load paint (missing font,
                 backend error) previously returned `DocumentLoaded` anyway,
                 leaving every canvas showing the previous document while
@@ -36307,6 +36332,10 @@ mod font_readback_tests;
 #[cfg(test)]
 mod document_lifecycle_tests;
 
+/// Issues #190 / #849 — `EXPORT_PDF`'s notes, and the plain PDF a print is.
+#[cfg(test)]
+mod export_report_tests;
+
 /// Issue #345 — encrypted packages + document protection enforcement.
 #[cfg(test)]
 mod document_protection_tests;
@@ -36330,6 +36359,11 @@ mod review_story;
 /// band expand it synchronously (`Engine::do_move_caret_reaching`,
 /// `Engine::lazy_nav_reach_page`).
 mod lazy_nav;
+
+/// Issue #850 — `Command::GoToPage` (the status bar's "Go to page").
+mod go_to_page;
+#[cfg(test)]
+mod go_to_page_tests;
 
 /// Issue #329 — the font substitutions the open document's layout makes.
 mod font_substitution;

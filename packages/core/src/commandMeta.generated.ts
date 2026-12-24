@@ -183,6 +183,7 @@ export const COMMAND_META: { readonly [K in CommandType]: CommandMeta } = {
     PASTE_FORMATTING: { variant: 'PasteFormatting', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reads_clock: false },
     CHANGE_CASE: { variant: 'ChangeCase', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'text', reads_clock: false },
     FORMAT_SELECTION: { variant: 'FormatSelection', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reads_clock: false },
+    GO_TO_PAGE: { variant: 'GoToPage', mutates_doc: false, moves_selection: true, logged: true, journal: 'resolved', read_only: false, new_document: false, story: 'exits_story', status: { kind: 'implemented' }, protection: 'exempt', reads_clock: false },
 };
 
 /** Issue #345 — the protection classes each enforced mode admits

@@ -22,6 +22,7 @@
  * Pass an explicit `range` to override.
  */
 import { useEngine, useDocumentDefaults, type EngineHandle } from './EngineProvider';
+import { revealCaretPage } from './createCaretReveal';
 import { clearOpenWarnings, createEditorState, type EditorState } from './createEditorState';
 import { beginZoomAnchor } from './createZoomAnchor';
 import type {
@@ -673,7 +674,11 @@ export interface EditorCommands {
     saveDocx(): Promise<Event>;
     /** `A1b` / `A2u` / `X3`, or `Ua1` — issue #360: the tagged,
      *  accessible PDF/UA-1 export (on a PDF/A-2u base; `A2u` itself stays
-     *  untagged). */
+     *  untagged). Issue #849 — `Plain` promises no conformance: what a print
+     *  uses, because it leaves the least out (an archival or a print-shop
+     *  profile cannot carry a CMYK picture, a printed page must). What an
+     *  export did leave out is `createEditorState().lastExportNotes()`
+     *  (issue #190). */
     exportPdf(conformance: PdfConformance): Promise<Event>;
     /** `SaveDocument { format: 'html' }` — `crates/format-html` (Sprint 9). */
     exportHtml(): Promise<Event>;
@@ -684,8 +689,24 @@ export interface EditorCommands {
      *  package and the document name are cleared (fonts, zoom and the
      *  review identity survive). Answers `SELECTION_CHANGED`; the worker
      *  then broadcasts the accessibility delta + `PAINTED` and pins the
-     *  next event-log snapshot as the new document's base. */
-    closeDocument(): Promise<Event>;
+     *  next event-log snapshot as the new document's base.
+     *  Issue #399 — File > New is this call: `opts.defaults` (else the
+     *  host's `<EngineProvider documentDefaults={...}>`) sets the new
+     *  document's page size and widow control, as it does for a file that
+     *  names neither; without both it is A4, as always. It asks nothing:
+     *  the caller decides about unsaved changes first
+     *  (`EngineClientLike.hasUnsavedChanges`). */
+    closeDocument(opts?: { defaults?: DocumentDefaults }): Promise<Event>;
+
+    /* Go to page */
+    /** Issue #850 — the caret to the first line of page `page` (1-based, the
+     *  page's position in the document, whatever number is printed on it),
+     *  and that page scrolled into view from its top. A page not laid out
+     *  yet is laid out first. A page the document does not have answers
+     *  `ERROR { kind: 'OutOfRange' }` and moves nothing; the document is laid
+     *  out completely then, so `createEditorState().pageCount()` says how many
+     *  pages there are. */
+    goToPage(page: number): Promise<Event>;
 
     /* Clipboard */
     /** Issue #57 — `{ includeDocx: false }` skips the engine's `.docx`
@@ -1191,10 +1212,22 @@ function build(
         exportHtml: () => dispatch({ type: 'SAVE_DOCUMENT', format: 'html' }),
         exportPlainText: () =>
             dispatch({ type: 'SAVE_DOCUMENT', format: 'plain_text' }),
-        closeDocument: async () => {
-            const evt = await dispatch({ type: 'CLOSE_DOCUMENT' });
+        closeDocument: async (opts) => {
+            /* Issue #399 — the same precedence, and the same omitted key, as
+               `openDocument`'s `defaults`. */
+            const defaults = opts?.defaults ?? documentDefaults;
+            const evt = await dispatch({
+                type: 'CLOSE_DOCUMENT',
+                ...(defaults !== undefined ? { defaults } : {}),
+            });
             /* Issue #406 - the closed document's reader warnings go with it. */
             if (evt.type !== 'ERROR') clearOpenWarnings(engine);
+            return evt;
+        },
+        goToPage: async (page) => {
+            const sentAt = performance.now();
+            const evt = await dispatch({ type: 'GO_TO_PAGE', page });
+            if (evt.type !== 'ERROR') revealCaretPage(engine, sentAt);
             return evt;
         },
 

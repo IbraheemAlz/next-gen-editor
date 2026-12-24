@@ -1,0 +1,88 @@
+.nge-page-counter {
+    position: relative;
+    display: inline-flex;
+}
+
+.nge-page-counter__button {
+    padding: 3px var(--nge-space-1);
+    border: 1px solid transparent;
+    border-radius: var(--nge-radius-sm);
+    background: transparent;
+    color: var(--nge-color-text);
+    font: inherit;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.nge-page-counter__button:hover,
+.nge-page-counter__button[aria-expanded="true"] {
+    background: var(--nge-color-bg);
+    border-color: var(--nge-color-border-strong);
+}
+
+.nge-page-counter__button:focus-visible {
+    outline: 2px solid var(--nge-color-primary);
+    outline-offset: 1px;
+}
+
+/* Opens upwards: the counter is at the bottom of the window. */
+.nge-page-box {
+    position: absolute;
+    bottom: calc(100% + var(--nge-space-2));
+    inset-inline-start: 0;
+    z-index: var(--nge-z-popover);
+    padding: var(--nge-space-3);
+    background: var(--nge-color-bg);
+    border: 1px solid var(--nge-color-border);
+    border-radius: var(--nge-radius-md);
+    box-shadow: var(--nge-shadow-md);
+    color: var(--nge-color-text);
+    font: 500 var(--nge-font-size-sm)/1.4 var(--nge-font-ui);
+}
+
+.nge-page-box__row {
+    display: flex;
+    align-items: center;
+    gap: var(--nge-space-2);
+}
+
+.nge-page-box__input {
+    width: 64px;
+    height: 28px;
+    padding: 0 var(--nge-space-2);
+    border: 1px solid var(--nge-color-border-strong);
+    border-radius: var(--nge-radius-sm);
+    background: var(--nge-color-bg);
+    color: var(--nge-color-text);
+    font: 500 var(--nge-font-size-sm)/1 var(--nge-font-ui);
+    font-variant-numeric: tabular-nums;
+    text-align: end;
+}
+
+.nge-page-box__input:focus-visible {
+    outline: 2px solid var(--nge-color-primary);
+    outline-offset: 1px;
+}
+
+.nge-page-box__input[aria-invalid="true"] {
+    border-color: var(--nge-color-danger);
+}
+
+.nge-page-box__total {
+    color: var(--nge-color-text-muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.nge-page-box__message {
+    max-width: 240px;
+    margin: var(--nge-space-2) 0 0;
+    font-weight: 400;
+}
+
+/* The region stays in the page (so that its text is announced), without
+   taking room while it is empty. */
+.nge-page-box__message[data-empty="true"] {
+    margin: 0;
+}

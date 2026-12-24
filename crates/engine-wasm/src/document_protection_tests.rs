@@ -236,7 +236,7 @@ fn selection_changed_reports_the_enforced_mode() {
         selection_protection(&mut e),
         Some(bridge::ProtectionMode::Forms)
     );
-    let evt = apply(&mut e, Command::CloseDocument);
+    let evt = apply(&mut e, Command::CloseDocument { defaults: None });
     assert!(
         matches!(
             evt,
@@ -610,7 +610,7 @@ fn tracked_changes_protection_forces_review_mode() {
     );
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
     /* Leaving the document releases the forced review mode. */
-    apply(&mut e, Command::CloseDocument);
+    apply(&mut e, Command::CloseDocument { defaults: None });
     assert!(!e.tracking_changes);
 }
 

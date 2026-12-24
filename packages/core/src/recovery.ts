@@ -36,7 +36,10 @@ export type RecoveryNoticeKind =
     /* Issue #616 - a paste that left pictures behind
        (`SELECTION_CHANGED.pictures_not_pasted`). */
     | 'paste-notes'
-    | 'missing-font';
+    | 'missing-font'
+    /* Issue #190 - a PDF export or a print that left something out
+       (`PDF_EXPORTED.notes`). */
+    | 'export-notes';
 
 export interface RecoveryNotice {
     kind: RecoveryNoticeKind;

@@ -1523,7 +1523,7 @@ fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
 /// against the category list above since they interact with every
 /// category (undo after a table edit, caret motion through a story, …).
 fn gen_selection_command(u: &mut Unstructured) -> Option<Command> {
-    Some(match small(u, 5) {
+    Some(match small(u, 6) {
         0 => Command::SetSelection {
             range: range(u),
             caret: pos(u),
@@ -1562,6 +1562,9 @@ fn gen_selection_command(u: &mut Unstructured) -> Option<Command> {
             extend: u.ratio(1, 2).unwrap_or(false),
         },
         4 => Command::Undo,
+        // Issue #850 — a page the short fuzz documents may really have (0
+        // and the first pages past the end included).
+        5 => Command::GoToPage { page: small(u, 6) },
         _ => Command::Redo,
     })
 }
@@ -1919,7 +1922,7 @@ classify_variants! {
     OpenDocument { .. } => false,
     SaveDocument { .. } => false,
     ExportPdf { .. } => false,
-    CloseDocument => false,
+    CloseDocument { .. } => false,
     DeleteRange { .. } => true, // gen_targeted_command
     ReplaceRange { .. } => true, // gen_targeted_command
     ApplyFormatting { .. } => true, // gen_targeted_command
@@ -2031,6 +2034,7 @@ classify_variants! {
     PasteFormatting => false,
     ChangeCase { .. } => false,
     FormatSelection { .. } => false,
+    GoToPage { .. } => true, // gen_selection_command (#850)
 }
 
 thread_local! {
@@ -2831,7 +2835,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 122;
+        const EXPECTED_VARIANT_COUNT: usize = 123;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,
