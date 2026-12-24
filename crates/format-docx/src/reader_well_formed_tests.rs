@@ -592,6 +592,24 @@ fn a_junk_root_with_no_document_or_two_is_refused_typed() {
     assert_eq!(a.warnings, vec![DocxWarning::NotWordprocessingMl]);
 }
 
+/// Issue #1209 — prefixes that cannot be made the usual ones, because `w` is
+/// somebody else's: the text read as an empty document, and a save wrote that
+/// over it. It is refused, and "Open what can be read" has the words.
+#[test]
+fn a_part_that_would_read_empty_is_refused_and_its_words_are_kept() {
+    let xml: &[u8] = br#"<x:document xmlns:x="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w="urn:somebody"><x:body><x:p><x:r><x:t>The contract</x:t></x:r><w:note/></x:p></x:body></x:document>"#;
+    let docx = package_with_document_xml_bytes(xml, &[]);
+    let err = read_docx(&docx).expect_err("nothing of it would be seen");
+    assert!(
+        matches!(&err, crate::DocxError::MalformedXml(d) if d.starts_with("word/document.xml: ")),
+        "{err:?}"
+    );
+    let page = engine::DefaultPageSize::A4;
+    let limits = crate::PackageLimits::DEFAULT;
+    let read = crate::read_docx_repaired(&docx, None, page, true, &limits).expect("its words");
+    assert_eq!(read.document.to_plain_text(), "The contract");
+}
+
 /// Issue #435 — the same in a sibling part: an undeclared `w14:` attribute
 /// in `styles.xml` is bound on the part's root, in place.
 #[test]

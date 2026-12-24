@@ -77,6 +77,21 @@ describe('documentNameFor', () => {
         expect(named).toEqual(['Report.docx', 'Plan.docx', undefined]);
     });
 
+    it('of a file that holds more is another one where it comes back (#1209)', () => {
+        const named: unknown[] = [];
+        const nameDocument = (name: unknown): unknown => named.push(name);
+        const doc = documentNameFor(Object.assign(engine(), { nameDocument }));
+        doc.settle('Book.docx', 'Book (2).docx');
+        expect([doc.name(), doc.unsaved()], 'on the page it is the file').toEqual(['Book.docx', false]);
+        expect(named.at(-1)).toBe('Book (2).docx');
+        doc.rename('Mine');
+        expect(named.at(-1), 'the user’s word counts').toBe('Mine.docx');
+        doc.choose('Mine.docx');
+        doc.settle('Mine.docx');
+        doc.settle('Next.docx');
+        expect(named.at(-1)).toBe('Next.docx');
+    });
+
     it('takes no empty name, and its old one back', () => {
         const doc = documentNameFor(engine());
         doc.settle('Report.docx');

@@ -15,8 +15,10 @@ export interface DocumentNameState {
     /** Something of it is in no file: its text, or its name. */
     readonly unsaved: Accessor<boolean>;
     /** It is in this file from now on; none: another document is in the
-     *  window. A name given while the file was being written stays. */
-    settle(file: string | undefined): void;
+     *  window. A name given while the file was being written stays. `another`:
+     *  what it is called when it comes back in another page, which does not
+     *  know that this file holds more than the document (issue #1209). */
+    settle(file: string | undefined, another?: string): void;
     /** The user has chosen this file for it; it is not written yet. */
     choose(file: string): void;
     /** The user's name for it, without an extension. */
@@ -36,8 +38,10 @@ export function documentNameFor(engine: EngineHandle): DocumentNameState {
         const changes = unsavedChangesOf(engine);
         const [name, setName] = createSignal<string>();
         const [file, setFile] = createSignal<string>();
+        const [another, setAnother] = createSignal<string>();
         /* Issue #1258 - whoever brings the document back finds it there. */
-        createEffect(on(name, (next) => engine.nameDocument?.(next), { defer: true }));
+        const kept = () => another() ?? name();
+        createEffect(on(kept, (next) => engine.nameDocument?.(next), { defer: true }));
         const renamed = () => name() !== file();
         let chosen: string | undefined;
         let finish: (() => void) | undefined;
@@ -45,10 +49,11 @@ export function documentNameFor(engine: EngineHandle): DocumentNameState {
             name,
             renamed,
             unsaved: () => renamed() || changes.unsaved(),
-            settle(next) {
+            settle(next, asAnother) {
                 batch(() => {
                     if (next === undefined || !renamed() || chosen === next) setName(next);
                     setFile(next);
+                    setAnother(asAnother);
                 });
                 chosen = undefined;
                 changes.recheck();
@@ -58,7 +63,10 @@ export function documentNameFor(engine: EngineHandle): DocumentNameState {
                 const next = fileNameOf(stem);
                 if (next === undefined) return;
                 chosen = undefined;
-                setName(next);
+                batch(() => {
+                    setName(next);
+                    setAnother(undefined);
+                });
             },
             commit: () => finish?.(),
             onCommit: (next) => (finish = next),

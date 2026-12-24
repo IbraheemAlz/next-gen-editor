@@ -80,14 +80,19 @@ export function openIssues(warnings: readonly ReadWarning[]): ReadWarning[] {
     return warnings.filter(({ kind }) => FACTS[kind] === undefined);
 }
 
-/** Whether the document that `evt` opened holds all its file does. A part that
- *  was no Word document, or was damaged, is in the file only: a save there
- *  would be the end of it. */
-export function readAsWritten(evt: Event): boolean {
-    const lost: readonly ReadWarningKind[] = ['NotWordprocessingMl', 'MalformedPart'];
-    const warnings = evt.type === 'DOCUMENT_LOADED' ? (evt.warnings ?? []) : [];
-    return !warnings.some(({ kind }) => lost.includes(kind) || DAMAGED_KINDS.has(kind));
-}
+/** How much of its file a document holds (issue #1209). What could not be read
+ *  is in the file only: a save there would be the end of it. */
+export type FileRead = 'whole' | 'in-part' | 'nothing';
+
+const readOf = (warnings: readonly ReadWarning[]): FileRead => {
+    if (warnings.some(({ kind }) => kind === 'NotWordprocessingMl')) return 'nothing';
+    const lost = ({ kind }: ReadWarning) => kind === 'MalformedPart' || DAMAGED_KINDS.has(kind);
+    return warnings.some(lost) ? 'in-part' : 'whole';
+};
+
+/** How much of the file is in the document that `evt` opened. */
+export const fileRead = (evt: Event): FileRead =>
+    readOf(evt.type === 'DOCUMENT_LOADED' ? (evt.warnings ?? []) : []);
 
 /** Issue #567 — a class of `.doc` content the importer does not model:
  *  one issue per class (its `count` is how many occurrences, shown in the
@@ -105,13 +110,26 @@ export function openWarningCount(warnings: readonly ReadWarning[]): number {
 
 /** The banner's one-sentence summary: a document imported from the legacy
  *  `.doc` format says so (and that a save writes `.docx`, issue #567);
- *  a damaged file says that it is one (issue #496); any other degraded open
- *  keeps the #406 wording. */
+ *  a damaged file says that it is one (issue #496); one that is not all in the
+ *  document says so, and what that means for a save (issue #1209); any other
+ *  degraded open keeps the #406 wording. */
 export function openWarningSummary(warnings: readonly ReadWarning[]): string {
     if (warnings.some((w) => DAMAGED_KINDS.has(w.kind))) {
         return t(
             'This file is damaged. What could be read is open as a new document, and the ' +
                 'file itself was not changed. What is missing is listed below.',
+        );
+    }
+    if (readOf(warnings) === 'nothing') {
+        return t(
+            'Nothing in this file could be read: it is not a Word document, whatever its name ' +
+                'says. The document here is empty, and the file itself was not changed.',
+        );
+    }
+    if (readOf(warnings) === 'in-part') {
+        return t(
+            'Some of this file could not be read as it was written, and was corrected or left ' +
+                'out. The file itself was not changed: a save makes a new one.',
         );
     }
     if (warnings.some((w) => w.kind === 'LegacyContentNotImported')) {

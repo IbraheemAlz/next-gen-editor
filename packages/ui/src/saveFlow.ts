@@ -22,6 +22,10 @@
  * asked about once. A change that comes while the engine is still at work is
  * noticed before the file is replaced.
  *
+ * Issue #1209 - no save goes into a file that could not be read as it is: what
+ * is missing in the document would be gone. The first save says so and makes a
+ * new file, under a name of its own.
+ *
  * Every other browser makes a download. Nobody can say how that ended: it
  * counts as saved, and the client remembers the doubt
  * (`EngineClientLike.savedAsDownload`).
@@ -84,8 +88,9 @@ export interface SaveFlowDeps {
     /** The browser's own "save as" box, in the folder of `beside`; absent
      *  where there is none. */
     askPlace?: ((suggestedName: string, beside?: DiskFile) => Promise<DiskFile>) | undefined;
-    /** Save as a download: the engine's answer, downloaded on its way. */
-    download(): Promise<Event>;
+    /** Save as a download: the engine's answer, downloaded on its way. `name`:
+     *  what the document is called from then on, when it needs another one. */
+    download(name?: string): Promise<Event>;
     /** What a document without a file would be called. */
     suggestedName(): string;
     /** The document in the window is in this file from now on. */
@@ -99,6 +104,13 @@ export interface SaveFlowDeps {
     onConflict(conflict: FileConflict | undefined): void;
 }
 
+/** Issue #1209 - a file that could not be read as it is. */
+export interface PartlyRead extends FileConflict {
+    readonly now: 'in-part' | 'nothing';
+    /** Its handle: the new file goes beside it. */
+    readonly beside?: DiskFile | undefined;
+}
+
 export interface SaveFlow {
     /** Ctrl+S, File > Save. */
     save(): Promise<SaveOutcome>;
@@ -107,6 +119,11 @@ export interface SaveFlow {
     /** Another document is in the window. `file`: the one it came from, when
      *  a save may write back into it, and how it was when it was read. */
     replaced(file?: DiskFile, known?: FileVersion): void;
+    /** Another document is in the window, and it does not hold all of the file
+     *  it came from. */
+    replacedInPart(source: PartlyRead): void;
+    /** A crash left less of the document than its file holds. */
+    forgetFile(): void;
     /** What the user says to the open question about the file. */
     answer(answer: ConflictAnswer): void;
 }
@@ -139,16 +156,25 @@ const NO_PLACE: SaveOutcome = {
 const errorName = (e: unknown): string =>
     typeof e === 'object' && e !== null && 'name' in e ? String(e.name) : '';
 
-const leftAlone = ({ name, now }: FileConflict): SaveOutcome => ({
+const whyLeftAlone = ({ name, now }: FileConflict): string => {
+    switch (now) {
+        case 'in-part':
+        case 'nothing':
+            return t('The document is not saved, and “{file}” is as it was.', { file: name });
+        case 'gone':
+            return t('The document is not saved: “{file}” is gone, and you chose no other place.', {
+                file: name,
+            });
+        default:
+            return t('The document is not saved: “{file}” stays as it was changed elsewhere.', {
+                file: name,
+            });
+    }
+};
+
+const leftAlone = (conflict: FileConflict): SaveOutcome => ({
     kind: 'not-saved',
-    why:
-        now === 'gone'
-            ? t('The document is not saved: “{file}” is gone, and you chose no other place.', {
-                  file: name,
-              })
-            : t('The document is not saved: “{file}” stays as it was changed elsewhere.', {
-                  file: name,
-              }),
+    why: whyLeftAlone(conflict),
     elsewhere: true,
 });
 
@@ -259,12 +285,15 @@ export function createSaveFlow(deps: SaveFlowDeps): SaveFlow {
         /** That file as this window last read or wrote it, or as the user said
          *  it may be replaced. None: nothing to compare it with. */
         known?: OnDisk | undefined;
+        /** The file it came from, which holds more than it does. None: there
+         *  is no such file, or the document has one of its own since. */
+        source?: PartlyRead | undefined;
     }
     let doc: Doc = {};
 
     type Choice =
         | { readonly to: 'file'; readonly file: DiskFile }
-        | { readonly to: 'download' }
+        | { readonly to: 'download'; readonly as?: string }
         | { readonly to: 'nowhere'; readonly outcome: SaveOutcome };
 
     /** The question that is open: a second Ctrl+S is about the same one. */
@@ -306,12 +335,27 @@ export function createSaveFlow(deps: SaveFlowDeps): SaveFlow {
         }
     };
 
+    /** A name for a new file: not the one of the file that holds more. */
+    const newName = (source: PartlyRead | undefined): string => {
+        const name = deps.suggestedName();
+        const taken = name.toLowerCase() === source?.name.toLowerCase();
+        return taken ? copyName(name) : name;
+    };
+
     const choose = async (as: boolean): Promise<Choice> => {
-        if (deps.askPlace === undefined) return { to: 'download' };
         const forDoc = doc;
-        const { file } = forDoc;
-        if (file === undefined || as) return choosePlace(deps.suggestedName(), file);
+        const { file, source } = forDoc;
         const nowhere = (outcome: SaveOutcome): Choice => ({ to: 'nowhere', outcome });
+        /* The browser's box cannot say why it is there. */
+        if (source !== undefined && !as) {
+            const given = await ask(source);
+            if (doc !== forDoc) return nowhere(REPLACED);
+            if (given !== 'copy') return nowhere(leftAlone(source));
+        }
+        if (deps.askPlace === undefined) {
+            return source === undefined ? { to: 'download' } : { to: 'download', as: newName(source) };
+        }
+        if (file === undefined || as) return choosePlace(newName(source), source?.beside ?? file);
         if (!(await mayWrite(file))) return nowhere(refused(file.name));
         /* A write of our own that is under way changes the file too. */
         await last;
@@ -342,14 +386,17 @@ export function createSaveFlow(deps: SaveFlowDeps): SaveFlow {
         if (doc === forDoc) deps.onHold(file);
     };
 
-    const download = async (): Promise<SaveOutcome> => {
+    const download = async (forDoc: Doc, name: string | undefined): Promise<SaveOutcome> => {
         let evt: Event;
         try {
-            evt = await deps.download();
+            evt = await deps.download(name);
         } catch {
             return RESTARTED;
         }
-        return answered(evt) ?? { kind: 'saved', repaired: repaired(evt) };
+        const failure = answered(evt);
+        if (failure !== undefined) return failure;
+        forDoc.source = undefined;
+        return { kind: 'saved', repaired: repaired(evt) };
     };
 
     const write = async (forDoc: Doc, file: DiskFile): Promise<SaveOutcome> => {
@@ -384,6 +431,7 @@ export function createSaveFlow(deps: SaveFlowDeps): SaveFlow {
             }
             save.written();
             hold(forDoc, file);
+            forDoc.source = undefined;
             const written = await file.getFile?.().catch(() => undefined);
             forDoc.known = versionOfBytes(evt.bytes, written?.lastModified);
             if (doc === forDoc) deps.onFile(file.name);
@@ -426,20 +474,24 @@ export function createSaveFlow(deps: SaveFlowDeps): SaveFlow {
             case 'nowhere':
                 return choice.outcome;
             case 'download':
-                return doc === forDoc ? download() : REPLACED;
+                return doc === forDoc ? download(forDoc, choice.as) : REPLACED;
             case 'file':
                 return enqueue(forDoc, choice.file);
         }
     };
 
+    const another = (next: Doc) => {
+        doc = next;
+        hold(doc, next.file);
+        answer?.('cancel');
+    };
+
     return {
         save: () => request(false),
         saveAs: () => request(true),
-        replaced: (file, known) => {
-            doc = { known };
-            hold(doc, file);
-            answer?.('cancel');
-        },
+        replaced: (file, known) => another({ file, known }),
+        replacedInPart: (source) => another({ source }),
+        forgetFile: () => another({ source: doc.source }),
         answer: (given) => answer?.(given),
     };
 }

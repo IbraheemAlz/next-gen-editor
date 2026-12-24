@@ -544,7 +544,7 @@ fn read_entries_scoped(
     let xml = crate::opc::well_formed::unwrap_main_root(&part_names.main, xml, &mut warnings)?;
     /* Issue #325 — validate the root's namespace bindings; a non-canonical
     spelling is normalised (regenerate-only) instead of reading empty. */
-    let xml = canonical_main_part(&part_names.main, xml, &mut warnings);
+    let xml = canonical_main_part(&part_names.main, xml, &mut warnings)?;
     /* Issues #394 / #434 — the same for every WordprocessingML sibling the
     reader walks, before any of them is parsed. */
     repair_sibling_parts(&mut other_entries, &part_names, limits, &mut warnings)?;
@@ -1029,19 +1029,33 @@ fn read_entries_scoped(
 /// roots (either family) are returned untouched — the byte-identical fast
 /// path. A non-canonical root is re-prefixed
 /// ([`crate::schema::ns_normalize::canonicalize_prefixes`]) and reported;
-/// when even that fails, or the root is no WordprocessingML at all, the
-/// part is returned as-is with a typed warning — never a silent empty
-/// document.
-fn canonical_main_part(name: &str, xml: Vec<u8>, warnings: &mut Vec<DocxWarning>) -> Vec<u8> {
+/// when even that fails the part is refused (issue #1209: read as it is, it
+/// would be an empty document, and the next save the end of the text). A root
+/// that is no WordprocessingML at all is returned as-is with a typed warning —
+/// never a silent empty document.
+fn canonical_main_part(
+    name: &str,
+    xml: Vec<u8>,
+    warnings: &mut Vec<DocxWarning>,
+) -> Result<Vec<u8>, DocxError> {
     use crate::schema::family::RootBinding;
     use crate::schema::ns_normalize::inspect_root;
-    match inspect_root(&xml) {
-        RootBinding::Canonical(_) => xml,
+    let detail = match inspect_root(&xml) {
+        RootBinding::Canonical(_) => return Ok(xml),
         RootBinding::NotWordprocessingMl => {
             warnings.push(DocxWarning::NotWordprocessingMl);
-            xml
+            return Ok(xml);
         }
-        RootBinding::NonCanonical { detail } => normalise_part(name, xml, detail, warnings),
+        RootBinding::NonCanonical { detail } => detail,
+    };
+    let xml = normalise_part(name, xml, detail, warnings);
+    match warnings.last() {
+        Some(DocxWarning::NonCanonicalNamespaces {
+            detail,
+            normalized: false,
+            ..
+        }) => Err(DocxError::MalformedXml(format!("{name}: {detail}"))),
+        _ => Ok(xml),
     }
 }
 
