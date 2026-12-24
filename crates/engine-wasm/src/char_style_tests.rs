@@ -619,14 +619,8 @@ fn clearing_and_painting_know_the_style() {
             (" two", None)
         ])
     );
-    /* Out of the style by name: only the text's own colour is taken back. */
-    assert_eq!(
-        paragraph(&e, 0).style_at(2),
-        SpanStyle {
-            color: Some([0, 0, 0, 255]),
-            ..SpanStyle::default()
-        }
-    );
+    /* From nothing (issue #902): no colour spelled to take the red back. */
+    assert_eq!(paragraph(&e, 0).style_at(2), SpanStyle::default());
 
     /* Over a selection: every run of it, one step; the definition stays. */
     for scope in [Clear::Character, Clear::All] {

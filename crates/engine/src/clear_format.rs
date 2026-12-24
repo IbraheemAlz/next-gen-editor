@@ -156,7 +156,7 @@ fn with_look(
 }
 
 /// The run formatting `style` once cleared (module docs).
-fn cleared_run(style: &SpanStyle) -> SpanStyle {
+pub(crate) fn cleared_run(style: &SpanStyle) -> SpanStyle {
     SpanStyle {
         bg_color: style.bg_color,
         lang: style.lang.clone(),
@@ -473,13 +473,5 @@ impl DocumentTree {
                 .settle_format_changes(self, targets, review)
                 .with_list_markers_refreshed()
         })
-    }
-
-    /// Issue #847 — `style` (text formatting at a caret) as Ctrl+Space
-    /// leaves it for the text typed next: the paragraph style's look, the
-    /// highlight and the language kept, like [`Self::try_clear_formatting`]
-    /// leaves selected text.
-    pub fn cleared_typing_style(style: &SpanStyle) -> SpanStyle {
-        cleared_run(style)
     }
 }

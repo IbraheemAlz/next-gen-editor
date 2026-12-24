@@ -299,7 +299,7 @@ fn an_undo_step_does_not_bring_a_hostile_value_back() {
 #[test]
 fn a_pending_format_and_the_layout_size_are_clamped_too() {
     let mut a = Engine::new_headless(DocumentTree::from_text("hello world"));
-    a.pending_format = Some(sized(1.0e30));
+    a.pending_format = Some(sized(1.0e30).into());
     a.layout_cfg = a.layout_cfg.take().map(|mut c| {
         c.px_size = 9.0e9;
         c
@@ -309,7 +309,7 @@ fn a_pending_format_and_the_layout_size_are_clamped_too() {
     let evt = recover(&mut b, bytes, Vec::new());
     assert!(counts(&evt).1 >= 1);
     assert_eq!(
-        b.pending_format.as_ref().and_then(|s| s.font_size),
+        b.pending_format.as_ref().and_then(|s| s.patch.font_size),
         Some(engine::MAX_FONT_SIZE_PT)
     );
     if let Some(cfg) = b.layout_cfg.as_ref() {

@@ -24,7 +24,7 @@ use engine::words::{word_stop_backward, word_stop_forward};
 use engine::{
     Alignment as EngineAlignment, BlockPath as EngineBlockPath, DocumentTree,
     FontFamily as EngineFontFamily, LogicalPos as EnginePos, PathStep as EnginePathStep, RowDelete,
-    SeamSide, SpanStyle, UndoStack,
+    SeamSide, SpanStyle, TypingFormat, UndoStack,
 };
 use hidden_view::{CaretWalk, OBJECT_LEN};
 use kurbo::Rect;
@@ -376,7 +376,7 @@ struct EngineSnapshotV1 {
     selection: Option<SelectionState>,
     stashed_body_selection: Option<SelectionState>,
     active_story: StoryTarget,
-    pending_format: Option<SpanStyle>,
+    pending_format: Option<TypingFormat>,
     /// Issue #847 — the Format Painter's copied formatting. Absent while
     /// nothing was copied (and in older snapshots).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -554,7 +554,7 @@ struct CompositionOrigin {
     /// The story it addresses (its paths are rooted there).
     story: StoryTarget,
     /// The sticky formatting armed at the caret (moving away drops it).
-    pending: Option<SpanStyle>,
+    pending: Option<TypingFormat>,
 }
 
 impl CompositionState {
@@ -1424,7 +1424,7 @@ pub struct Engine {
     /// dispatches `ApplyFormatting` over a collapsed caret; the next
     /// interactive `InsertText` overlays it onto the typed text. It persists
     /// across keystrokes and is cleared only when the caret moves.
-    pending_format: Option<SpanStyle>,
+    pending_format: Option<TypingFormat>,
     /// Issue #847 — the formatting the Format Painter carries
     /// (`Command::CopyFormatting`), until the next copy or a new document.
     copied_format: Option<engine::CopiedFormat>,
@@ -4521,7 +4521,7 @@ fn composition_style(
         style
     };
     match &c.origin.pending {
-        Some(armed) => shown.merged_with(armed.clone()),
+        Some(armed) => armed.over(shown, base, &sctx.hidden),
         None => shown,
     }
 }
@@ -10175,13 +10175,11 @@ fn paragraph_is_empty(doc: &DocumentTree, at: &BridgeLogicalPos) -> bool {
 /// `Paragraph::split_at` does from the new paragraph's mark, and the rest
 /// of the armed formatting keeps riding into the new paragraph (as before
 /// #777). `None` when nothing else stays armed.
-fn pending_after_enter(pending: Option<SpanStyle>) -> Option<SpanStyle> {
-    pending
-        .map(|p| SpanStyle {
-            vert_align: None,
-            ..p
-        })
-        .filter(|p| *p != SpanStyle::default())
+fn pending_after_enter(mut pending: Option<TypingFormat>) -> Option<TypingFormat> {
+    if let Some(p) = &mut pending {
+        p.patch.vert_align = None;
+    }
+    pending.filter(|p| *p != TypingFormat::default())
 }
 
 /// Issue #276 — apply [`replaced_text_style`]'s result to the `len` bytes
@@ -13581,7 +13579,7 @@ impl Engine {
         paste of it names no size) and the layout config's base size. */
         if let Some(pending) = s.pending_format.as_mut() {
             bounds_repaired =
-                bounds_repaired.saturating_add(engine::repair_span_style_sizes(pending));
+                bounds_repaired.saturating_add(engine::repair_span_style_sizes(&mut pending.patch));
         }
         if let Some(copied) = s.copied_format.as_mut() {
             bounds_repaired = bounds_repaired.saturating_add(copied.repair_bounds());
@@ -19090,24 +19088,26 @@ impl Engine {
         let pending = self.pending_format.clone().filter(|_| collapsed);
         let (full, direct, char_style, complex, script_hint) = self.with_selection_doc(|doc| {
             let Some(p) = doc.paragraph_at_path(&engine_path) else {
-                let armed = pending.unwrap_or_default();
+                let armed = pending.unwrap_or_default().patch;
                 return (armed.clone(), armed, None, false, "Arab");
-            };
-            let mut direct = if collapsed {
-                let layer = doc.table_layer_at(&engine_path);
-                doc.hidden_text()
-                    .in_table_cell(layer.as_ref())
-                    .typing_style(p, pos.offset, &doc.char_styles)
-            } else {
-                p.style_at(pos.offset)
             };
             /* Backlog #11 — formatting armed for typing is the next text's
             own; issue #801 — the character style among it brings its look. */
             let mut styles = std::borrow::Cow::Borrowed(doc);
-            if let Some(mut patch) = pending {
-                styles = char_style::defined_for(doc, &mut patch);
-                direct = direct.merged_with(patch);
-            }
+            let direct = if collapsed {
+                let layer = doc.table_layer_at(&engine_path);
+                let hidden = doc.hidden_text().in_table_cell(layer.as_ref());
+                let own = hidden.typing_style(p, pos.offset, &doc.char_styles);
+                match pending {
+                    Some(mut armed) => {
+                        styles = char_style::defined_for(doc, &mut armed.patch);
+                        armed.over(own, p, &hidden)
+                    }
+                    None => own,
+                }
+            } else {
+                p.style_at(pos.offset)
+            };
             (
                 /* Issue #558 — with the default character style;
                 issue #356 — and a table cell's style layer. */
@@ -21201,7 +21201,7 @@ impl Engine {
         start: &BridgeLogicalPos,
         end: BridgeLogicalPos,
         text: &str,
-        armed: Option<SpanStyle>,
+        armed: Option<TypingFormat>,
     ) -> Result<(DocumentTree, BridgeLogicalPos), Box<Event>> {
         let end = typing_replace_end(doc, start, end, text);
         let replaced = replaced_text_style(doc, start, &end);
@@ -35338,7 +35338,7 @@ mod snapshot_tests {
             ideal_x: None,
             kind: SelectionKind::Linear,
         });
-        e.pending_format = Some(SpanStyle {
+        e.arm_typing_format(SpanStyle {
             bold: Some(true),
             ..Default::default()
         });
@@ -35374,7 +35374,7 @@ mod snapshot_tests {
         let sel = b.selection.as_ref().expect("selection restored");
         assert_eq!(sel.anchor.offset, 5);
         assert_eq!(sel.caret.offset, 5);
-        assert_eq!(b.pending_format.as_ref().unwrap().bold, Some(true));
+        assert_eq!(b.pending_format.as_ref().unwrap().patch.bold, Some(true));
         assert!(b.tracking_changes);
         assert_eq!(b.review_author, "Reviewer");
         assert_eq!(b.review_date, "2026-09-01T12:00:00Z");
@@ -38485,3 +38485,8 @@ mod page_margin_tests;
 /// formats the one above it only.
 #[cfg(test)]
 mod range_end_tests;
+
+/// Issue #902 — Ctrl+Space at a caret: what is typed next holds no
+/// formatting.
+#[cfg(test)]
+mod plain_typing_tests;

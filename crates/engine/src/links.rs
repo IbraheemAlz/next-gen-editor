@@ -34,7 +34,7 @@ use crate::toc::{entry_text_at, is_toc_bookmark};
 use crate::tracked::{subtract, union};
 use crate::{
     Block, BlockPath, Bookmark, DocumentTree, Field, Hyperlink, InlineKind, LogicalPos, Paragraph,
-    RangeTarget, ReviewStamp, RevisionKind, SourceAttr, SpanStyle, TextEdit,
+    RangeTarget, ReviewStamp, RevisionKind, SourceAttr, SpanStyle, TextEdit, TypingFormat,
     for_each_paragraph_nested, html, mutate_paragraph_in_top, tracked_format,
     visit_rendered_paragraphs, xml_unescape,
 };
@@ -322,7 +322,7 @@ pub struct LinkEdit<'a> {
     pub text: Option<&'a str>,
     /// Sticky formatting armed at the caret: a new link at the caret takes it
     /// like typed text does.
-    pub typing: Option<&'a SpanStyle>,
+    pub typing: Option<&'a TypingFormat>,
 }
 
 /// What happens to the formatting of the text whose link changes.
@@ -524,7 +524,7 @@ impl DocumentTree {
             doc.edit_paragraph(path, |p| *p = p.set_style(at, end, style));
         }
         if let Some(typing) = edit.typing {
-            doc.edit_paragraph(path, |p| *p = p.apply_style(at, end, typing.clone()));
+            doc = doc.with_typing_format(&LogicalPos::new(path.clone(), at), end, typing);
         }
         /* New text: the insertion itself is what review mode records. */
         doc.relink(
