@@ -339,6 +339,22 @@ describe('a reload that carries the document', () => {
         );
     });
 
+    it('out of an engine that was only slow leaves out nothing', async () => {
+        const page = await busyPage();
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const prepared = page.client.prepareCarryOver();
+        await vi.advanceTimersByTimeAsync(3000);
+        vi.useRealTimers();
+        await prepared;
+        await page.works(1); // It comes to "i" before the page is gone.
+        page.goes();
+
+        const { page: next, recover } = await carriedOver();
+        expect(texts(recover)).toBe('Min');
+        await next.recovered(recover);
+        await soon(() => expect(next.client.lastRecovery).toMatchObject({ lostCommands: 0 }));
+    });
+
     it('out of a crash brings what was typed behind it, too (#1273)', async () => {
         const page = await busyPage();
         /* It died between two commands: none of them is to blame. */

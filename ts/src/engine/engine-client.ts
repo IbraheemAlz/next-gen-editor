@@ -585,8 +585,9 @@ export class EngineClient {
     /** Issue #388 - a reload that carries the document was prepared: the
      *  document is not at risk, so the unload guard stays quiet. */
     private carryOverPrepared = false;
-    /** Issue #1370 - and the worker did not come to an end for it. */
-    private carriedFromHang = false;
+    /** Issue #1370 - and the worker did not come to an end for it: the command it
+     *  hangs in. */
+    private hangsIn: SentCommand | undefined;
     /** Issue #388 - the previous session waiting for a decision. */
     private previous: PreviousSession[] = [];
     /** Issue #443 - this tab, and what looks for closed ones while it runs. */
@@ -707,7 +708,9 @@ export class EngineClient {
             !this.mark.clean ||
             mine.some(changesDocument) ||
             (unknown >= 0 && this.recoveryPending !== undefined);
-        if (this.carriedFromHang) left.firstIsFatal = true;
+        /* Unless it was only slow, and has answered by now. */
+        const [first] = this.inflightCommands.values();
+        if (first !== undefined && first === this.hangsIn) left.firstIsFatal = true;
         if (!unsaved || !hasChanges(left)) {
             this.staysOpen();
             return false;
@@ -1522,7 +1525,7 @@ export class EngineClient {
     async prepareCarryOver(): Promise<void> {
         let restart: (() => void) | undefined;
         let whole = true;
-        let hangs = false;
+        let hangsIn: SentCommand | undefined;
         if (!this.recoveryPending && !this.recovering && !this.retiring) {
             this.retiring = true;
             const generation = this.generations;
@@ -1535,7 +1538,7 @@ export class EngineClient {
             /* A worker that says so goes on: there is none to start again. */
             if (retired.unlogged) whole = false;
             else {
-                hangs = !retired.ok;
+                if (!retired.ok && this.firstWaiting) [hangsIn] = this.inflightCommands.values();
                 restart = () => {
                     if (this.recovering || this.generations !== generation) return;
                     this.respawnAfterRetire('engine-reload', retired.ok);
@@ -1547,7 +1550,7 @@ export class EngineClient {
         if (whole) whole = await this.storeTail();
         writeCarryOver(this.documentId, this.logSession);
         this.carryOverPrepared = whole;
-        this.carriedFromHang = hangs;
+        this.hangsIn = hangsIn;
         this.watchCarryOver(restart);
     }
 
@@ -1579,7 +1582,8 @@ export class EngineClient {
         };
         const abandon = (): void => {
             stop();
-            this.carryOverPrepared = this.carriedFromHang = false;
+            this.carryOverPrepared = false;
+            this.hangsIn = undefined;
             try {
                 g.sessionStorage?.removeItem(CARRY_OVER_KEY);
             } catch {
