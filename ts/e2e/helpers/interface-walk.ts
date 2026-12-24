@@ -11,6 +11,13 @@ export const ar = (english: string, values: Record<string, string | number> = {}
     return found.replace(/\{(\w+)\}/g, (_, place: string) => String(values[place]));
 };
 
+/** The engine has answered, and what the shell asks when it has an answer: a
+ *  box that shows what the document has comes only then. */
+export async function told(page: Page): Promise<void> {
+    await settle(page);
+    await settle(page);
+}
+
 /** What is wrong with what is on the screen now: words in Latin letters that
  *  are no names, text that does not fit its box, controls outside the window
  *  or on top of each other. */
@@ -180,7 +187,7 @@ export class Walk {
                     async () => {
                         await inside();
                         await door.click();
-                        await settle(this.page);
+                        await told(this.page);
                     },
                     `${where} > ${name.trim()}`,
                 );
@@ -207,7 +214,7 @@ export class Walk {
             await open();
             if (!(await more.nth(i).isEnabled())) continue;
             await more.nth(i).click();
-            await settle(this.page);
+            await told(this.page);
             if (await dialog.count()) this.dialogs++;
             await this.look(`${where} > ${name.trim()}`);
             await this.closeAll();

@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { boot, settle } from './helpers/editor';
 import { openFile, type PickedFile } from './helpers/files';
 import { clickRect, insertPng, pixels, waitForImages } from './helpers/images';
-import { ar, Walk } from './helpers/interface-walk';
+import { ar, told, Walk } from './helpers/interface-walk';
 import { replyTo } from './helpers/replies';
 import { DOCX_MIME } from './helpers/tables';
 
@@ -22,12 +22,6 @@ const tabs = (page: Page) => page.locator('.nge-ribbon').getByRole('tab');
 const tab = (page: Page, name: string) => tabs(page).and(page.getByRole('tab', { name, exact: true }));
 const button = (page: Page, name: string) =>
     page.getByRole('button', { name, exact: true }).filter({ visible: true }).first();
-
-/** The engine has answered, and what the shell asks when it has an answer. */
-async function told(page: Page): Promise<void> {
-    await settle(page);
-    await settle(page);
-}
 
 /** Settings > Language of the interface. */
 async function speak(page: Page, settings: string, language: 'العربية' | 'English'): Promise<void> {
