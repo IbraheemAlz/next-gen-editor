@@ -576,6 +576,8 @@ fn repair_object<'a>(io: &'a mut InlineObject, children: &mut Vec<&'a mut Block>
         }
         | InlineKind::NoteSelfRef { kind: _ }
         | InlineKind::Symbol { font: _, char: _ }
+        /* Read from its bytes, the size already held to Word's range. */
+        | InlineKind::FormField { field: _ }
         | InlineKind::PositionalTab {
             alignment: _,
             relative_to: _,

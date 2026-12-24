@@ -154,6 +154,29 @@ test('emoji are painted in colour; a family is one arrow press and one Backspace
     expect(await documentText(page)).toBe('ok \u{1F600}!\u2714');
 });
 
+test('a mathematical symbol in ordinary text is drawn, by one more face', async ({ page }) => {
+    const fonts = watchFonts(page);
+    await boot(page);
+    expect(fonts.filter((f) => f.includes('Math')), 'never at boot').toEqual([]);
+    await emptyPage(page);
+    await page.keyboard.insertText('x ');
+    const from = (await caretBox(page))!;
+    await page.keyboard.insertText('\u2208');
+    await expect.poll(() => fonts.includes('DejaVuMathTeXGyre.ttf')).toBe(true);
+    await fontsSettled(page);
+    const glyph = await glyphFrom(page, from.x);
+    expect(glyph.ink).toBeGreaterThan(20);
+    expect(glyph.filled, 'the bar of the sign, not a box').toBe(true);
+    expect((await caretBox(page))!.h, 'the line stays as it is').toBe(from.h);
+
+    await page.keyboard.insertText(' \u211d \u21d2 y');
+    await settle(page);
+    await fontsSettled(page);
+    expect(fonts.filter((f) => /Math|Symbols|Emoji/.test(f))).toEqual(['DejaVuMathTeXGyre.ttf']);
+    await expect(page.locator('[data-kind="missing-font"]')).toHaveCount(0);
+    expect(await documentText(page)).toBe('x \u2208 \u211d \u21d2 y');
+});
+
 test('text in a script no font here has is named, and kept', async ({ page }) => {
     await boot(page);
     await emptyPage(page);

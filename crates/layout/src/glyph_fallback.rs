@@ -228,6 +228,12 @@ fn fill<'f>(
 }
 
 impl<'f> GapContext<'f, '_> {
+    /// `face` serves this text only while no other does. The face for
+    /// formulas is at home in one.
+    fn stands_in(&self, face: &Resolved) -> bool {
+        face.face.is_last_resort() && self.formula.is_none_or(|own| own.id != face.id)
+    }
+
     /// Another face with all of `cluster`.
     fn resolve(&self, cluster: &str) -> Option<Resolved<'f>> {
         let has = |f: &Resolved| cluster.chars().all(|c| !needs_glyph(c) || f.face.covers(c));
@@ -417,9 +423,9 @@ fn plan<'f>(
             }
         }
         let face = ctx.resolve(&whole);
-        if ctx.name_missing && !gap.emoji && face.is_none_or(|f| f.face.is_color()) {
+        if ctx.name_missing && !gap.emoji && face.is_none_or(|f| ctx.stands_in(&f)) {
             /* The shell may have a text face for what is missing (issue
-            #763); a colour face shows it as a picture until then. */
+            #763); until then this one shows it. */
             note_text(&whole, |c| own.covers(c));
         }
         if let Some(face) = face {

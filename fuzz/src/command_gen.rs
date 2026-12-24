@@ -2267,6 +2267,7 @@ classify_variants! {
     UpdateFields => true,          // gen_field_command
     SetFieldCodeView { .. } => false,
     SetFieldInstruction { .. } => false,
+    SetControlValue { .. } => false, // #862 - the blind draw reaches it
     InsertToc { .. } => true, // gen_field_command
     SetParagraphBorders { .. } => true, // gen_measure_command (#503 residue)
     SetPageMargins { .. } => true, // gen_measure_command (#503)
@@ -3143,7 +3144,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 158;
+        const EXPECTED_VARIANT_COUNT: usize = 159;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,
