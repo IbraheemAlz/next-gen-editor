@@ -40,6 +40,7 @@ mod malformed;
 mod note_containers;
 mod package_families;
 mod package_rows;
+mod page_marks;
 mod paragraph_format;
 mod picture_framing;
 mod ppr_splice;
@@ -463,6 +464,8 @@ fn run_default() -> Result<()> {
     /* Step 95 — issue #191: cropped / padded / turned / mirrored pictures;
     a resize or a drag changes its own numbers only. */
     picture_framing::run_picture_framing_roundtrip()?;
+    /* Steps 210-213 — issue #860: page colour, watermarks, horizontal lines. */
+    page_marks::run_page_marks_roundtrip()?;
 
     println!("\nPASS");
     Ok(())

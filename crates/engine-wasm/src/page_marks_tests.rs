@@ -202,3 +202,38 @@ fn the_pdf_shows_what_the_page_shows() {
     );
     assert_eq!(count(&bare, fill), 0);
 }
+
+/// The watermark and the lines are paths: no word of theirs is text, and a
+/// tagged export has no figure to describe.
+#[test]
+fn the_pdf_reads_only_the_documents_text() {
+    use format_pdf::{PdfProfile, test_support};
+    let e = open();
+    let export = |profile| match e.do_export_pdf(profile) {
+        Event::PdfExported { bytes, .. } => bytes,
+        other => panic!("{other:?}"),
+    };
+    let bytes = export(PdfProfile::Plain);
+    let text = test_support::extracted_text(&bytes).concat();
+    assert!(text.contains("Text after line 5."), "{text}");
+    for mark in format_docx::test_fixtures::WATERMARK_TEXTS {
+        assert!(!text.contains(mark), "{mark} in {text}");
+    }
+    let page: String = test_support::content_streams(&bytes)
+        .iter()
+        .map(|c| String::from_utf8_lossy(c).into_owned())
+        .find(|c| c.contains("0.7529412 0.7529412 0.7529412 rg"))
+        .expect("the silver watermark");
+    /* Paper, watermark, text, then the lines. */
+    let at = |what: &str| {
+        page.find(what)
+            .unwrap_or_else(|| panic!("{what} in {page}"))
+    };
+    assert!(at("0.9490196 0.8 rg") < at("0.7529412 0.7529412 0.7529412 rg"));
+    assert!(at("0.7529412 0.7529412 0.7529412 rg") < at("Tj"));
+    assert_eq!(page.matches("0.627451 0.627451 0.627451 rg").count(), 1);
+
+    for c in test_support::content_streams(&export(PdfProfile::Ua1)) {
+        assert!(!String::from_utf8_lossy(&c).contains("/Figure"));
+    }
+}
