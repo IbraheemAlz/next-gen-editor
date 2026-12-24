@@ -29,6 +29,7 @@ fn a4() -> PageGeometry {
         margins: page.margin,
         header_offset: 36.0,
         footer_offset: 36.0,
+        exact: Default::default(),
     }
 }
 
@@ -114,6 +115,7 @@ fn word_paragraph(id: u32, range: Range<usize>, width: f32) -> ParagraphBox {
         page_break_after_line: Vec::new(),
         borders: None,
         shading: None,
+        bars: Vec::new(),
         keep_next: false,
         flow: ParaFlow::default(),
         review_mark: None,

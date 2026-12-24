@@ -538,12 +538,15 @@ impl SectionGeometry {
         let side = |p: &Prl| {
             u16_of(p).map(|v| f32::from(v.clamp(144, MAX_POINT_FIELD_TWIPS as u16)) / 20.0)
         };
-        /* Margins are held to 0..=22 in: a negative top / bottom margin
-        (legal in the format: the body does not move for the header) is
-        read by its magnitude, as Word lays it out. */
-        let margin = |p: &Prl| {
-            i16_of(p).map(|v| (i32::from(v).abs().min(MAX_POINT_FIELD_TWIPS)) as f32 / 20.0)
+        /* Margins are held to 0..=22 in. A negative top / bottom one is
+        exact (the body does not move for the header) and keeps its sign, as
+        in a `.docx` (issue #872). */
+        let signed = |p: &Prl| {
+            i16_of(p).map(|v| {
+                i32::from(v).clamp(-MAX_POINT_FIELD_TWIPS, MAX_POINT_FIELD_TWIPS) as f32 / 20.0
+            })
         };
+        let margin = |p: &Prl| signed(p).map(f32::abs);
         /* An unsigned measure (XAS_nonNeg, the gutter): 0..=22 in. */
         let extent = |twips: u16| f32::from(twips.min(MAX_POINT_FIELD_TWIPS as u16)) / 20.0;
         match p.op {
@@ -551,8 +554,8 @@ impl SectionGeometry {
             S_YA_PAGE => g.height = side(p).unwrap_or(g.height),
             S_DXA_LEFT => g.margin_left = margin(p).unwrap_or(g.margin_left),
             S_DXA_RIGHT => g.margin_right = margin(p).unwrap_or(g.margin_right),
-            S_DYA_TOP => g.margin_top = margin(p).unwrap_or(g.margin_top),
-            S_DYA_BOTTOM => g.margin_bottom = margin(p).unwrap_or(g.margin_bottom),
+            S_DYA_TOP => g.margin_top = signed(p).unwrap_or(g.margin_top),
+            S_DYA_BOTTOM => g.margin_bottom = signed(p).unwrap_or(g.margin_bottom),
             S_DYA_HDR_TOP => g.header_offset = margin(p).unwrap_or(g.header_offset),
             S_DYA_HDR_BOTTOM => g.footer_offset = margin(p).unwrap_or(g.footer_offset),
             S_DZA_GUTTER => g.gutter = u16_of(p).map_or(g.gutter, extent),

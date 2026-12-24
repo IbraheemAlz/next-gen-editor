@@ -43,9 +43,20 @@ impl PageSetupChange {
             std::mem::swap(&mut g.width, &mut g.height);
         }
         if let Some(m) = self.margins {
-            g.margin_top = m.top.max(0.0);
+            /* Issue #872 — page setup shows an exact margin (below zero) as
+            the distance it is and sends all four back: the same distance
+            leaves it exact, another one is an ordinary margin. */
+            let edge = |from: f32, to: f32| {
+                let to = to.max(0.0);
+                if from < 0.0 && (from + to).abs() < 0.05 {
+                    from
+                } else {
+                    to
+                }
+            };
+            g.margin_top = edge(g.margin_top, m.top);
             g.margin_right = m.right.max(0.0);
-            g.margin_bottom = m.bottom.max(0.0);
+            g.margin_bottom = edge(g.margin_bottom, m.bottom);
             g.margin_left = m.left.max(0.0);
         }
     }
@@ -101,9 +112,9 @@ impl DocumentSettings {
         margins_leave_text_area(
             page.width,
             page.height,
-            page.margin_top + gutter(GutterSide::Top),
+            page.margin_top.abs() + gutter(GutterSide::Top),
             page.margin_right + gutter(GutterSide::Right),
-            page.margin_bottom,
+            page.margin_bottom.abs(),
             page.margin_left + gutter(GutterSide::Left),
         )
         .map_err(|axis| NoTextArea { axis, page })

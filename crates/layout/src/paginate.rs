@@ -234,6 +234,9 @@ pub struct PageGeometry {
     pub header_offset: f32,
     /// Distance from the bottom of the page to the bottom of the footer band.
     pub footer_offset: f32,
+    /// Issue #872 — the edges at which the body keeps its margin whatever
+    /// the band there needs (`margins` holds the distance).
+    pub exact: engine::ExactMargins,
 }
 
 impl PageGeometry {
@@ -1118,8 +1121,11 @@ impl<'r> Paginator<'r> {
     /// Issue #71 — how far the given role's HEADER band spills past
     /// the top margin. Body content on such a page starts below the
     /// band instead of overlapping it (Word treats the header offset
-    /// as a soft minimum).
+    /// as a soft minimum) — unless the margin is exact (issue #872).
     fn header_intrusion(&self, role: HeaderRole) -> f32 {
+        if self.geometry.exact.top {
+            return 0.0;
+        }
         let h = self
             .headers
             .resolve(role)
@@ -1130,6 +1136,9 @@ impl<'r> Paginator<'r> {
     /// Footer twin of [`Self::header_intrusion`] — the band grows
     /// UPWARD past the bottom margin, shrinking the body budget.
     fn footer_intrusion(&self, role: HeaderRole) -> f32 {
+        if self.geometry.exact.bottom {
+            return 0.0;
+        }
         let h = self
             .footers
             .resolve(role)
@@ -3337,6 +3346,7 @@ impl<'r> Paginator<'r> {
             floats: Vec::new(),
             decor: PageDecor {
                 columns: column_regions,
+                exact_margins: self.geometry.exact,
                 ..Default::default()
             },
         };
@@ -4062,6 +4072,7 @@ pub fn split_paragraph_owned(
         page_break_after_line: tail_pb,
         borders: None,
         shading: para.shading,
+        bars: para.bars.clone(),
         keep_next: para.keep_next,
         /* A continuation has no gap above it, and never re-breaks. */
         flow: ParaFlow {
@@ -4143,6 +4154,7 @@ mod tests {
             margins: page.margin,
             header_offset: 36.0,
             footer_offset: 36.0,
+            exact: Default::default(),
         }
     }
 
@@ -4182,6 +4194,7 @@ mod tests {
             page_break_after_line: Vec::new(),
             borders: None,
             shading: None,
+            bars: Vec::new(),
             keep_next: false,
             flow: ParaFlow::default(),
             review_mark: None,
@@ -4450,6 +4463,7 @@ mod tests {
                 page_break_after_line: Vec::new(),
                 borders: None,
                 shading: None,
+                bars: Vec::new(),
                 keep_next: false,
                 flow: ParaFlow::default(),
                 review_mark: None,
@@ -4506,6 +4520,7 @@ mod tests {
             page_break_after_line: Vec::new(),
             borders: None,
             shading: None,
+            bars: Vec::new(),
             keep_next: false,
             flow: ParaFlow::default(),
             review_mark: None,

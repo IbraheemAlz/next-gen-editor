@@ -66,6 +66,7 @@ fn bare(lines: usize, id: u32) -> ParagraphBox {
         page_break_after_line: Vec::new(),
         borders: None,
         shading: None,
+        bars: Vec::new(),
         keep_next: false,
         flow: ParaFlow::default(),
         review_mark: None,
@@ -380,6 +381,7 @@ fn paginator() -> Paginator<'static> {
         },
         header_offset: 10.0,
         footer_offset: 10.0,
+        exact: Default::default(),
     };
     Paginator::new(
         geometry,
@@ -811,4 +813,95 @@ fn a_box_beside_a_float_follows_the_wrapped_lines() {
         edges(&[block(p)], 0),
         edges(&[block(para(1, 1, &boxed()))], 0)
     );
+}
+
+/* ------------------------------------------------------------------ */
+/* The lines of bar tab stops (issue #880)                              */
+
+fn bars(blocks: &[LayoutBlock], i: usize, clip: Option<(f32, f32)>) -> Vec<[f32; 4]> {
+    let decor = paragraph_decor(blocks, i, BorderUnits::PDF, clip);
+    decor.bars.iter().flat_map(rects).collect()
+}
+
+/// `lines` lines at `(x, y)` with a bar at 100 and the spacing `(before,
+/// after)`.
+fn barred(lines: usize, id: u32, (x, y): (f32, f32), (before, after): (f32, f32)) -> LayoutBlock {
+    let mut p = bare(lines, id);
+    p.bars = vec![100.0];
+    p.flow.space_before = before;
+    p.flow.space_after = after;
+    p.origin = Point { x, y };
+    block(p)
+}
+
+/// The line covers the paragraph and its own spacing, so two paragraphs with
+/// the same bar show one: whichever of them asks for the larger gap covers
+/// it.
+#[test]
+fn a_bar_covers_the_paragraph_and_its_own_spacing() {
+    let blocks = [
+        barred(2, 0, (0.0, 10.0), (10.0, 6.0)),
+        barred(1, 1, (0.0, 58.0), (8.0, 0.0)),
+    ];
+    assert_eq!(bars(&blocks, 0, None), [[100.0, 0.0, 100.5, 56.0]]);
+    assert_eq!(bars(&blocks, 1, None), [[100.0, 50.0, 100.5, 78.0]]);
+}
+
+/// A paragraph that opens a column or a page does so without its
+/// space-before: the line starts with it, not in what is above.
+#[test]
+fn a_bar_at_the_top_of_a_column_does_not_reach_up() {
+    let narrow = |mut b: LayoutBlock| {
+        if let LayoutBlock::Paragraph(p) = &mut b {
+            p.size.width = 190.0;
+        }
+        b
+    };
+    let blocks = [
+        barred(1, 0, (0.0, 0.0), (10.0, 0.0)),
+        narrow(barred(3, 1, (0.0, 20.0), (0.0, 0.0))),
+        narrow(barred(3, 2, (210.0, 20.0), (10.0, 0.0))),
+    ];
+    assert_eq!(bars(&blocks, 0, None), [[100.0, 0.0, 100.5, 20.0]]);
+    assert_eq!(bars(&blocks, 2, None), [[310.0, 20.0, 310.5, 80.0]]);
+}
+
+/// Mirrored in a right-to-left paragraph; not drawn past the cell's edge.
+#[test]
+fn a_bar_is_measured_from_the_leading_side_and_stays_in_its_cell() {
+    let mut rtl = [barred(1, 0, (0.0, 0.0), (0.0, 0.0))];
+    if let LayoutBlock::Paragraph(p) = &mut rtl[0] {
+        p.direction = ShapingDirection::Rtl;
+    }
+    let x = WIDTH - 100.0;
+    assert_eq!(bars(&rtl, 0, None), [[x - 0.5, 0.0, x, 20.0]]);
+
+    let ltr = [barred(1, 0, (0.0, 0.0), (0.0, 0.0))];
+    assert_eq!(bars(&ltr, 0, Some((-5.0, 100.5))).len(), 1);
+    assert_eq!(bars(&ltr, 0, Some((-5.0, 100.2))).len(), 0);
+}
+
+/// Every member of a run of identically bordered paragraphs draws its own
+/// bar, the border room included; both halves of a cut paragraph do.
+#[test]
+fn a_bar_is_drawn_by_every_member_of_a_border_group_and_by_both_halves() {
+    let with_bar = |id: u32| {
+        let mut p = para(1, id, &boxed());
+        p.bars = vec![100.0];
+        p
+    };
+    let blocks = stack(vec![with_bar(0), with_bar(1)], 0.0);
+    assert!(
+        edges(&blocks, 1).is_empty(),
+        "the first one painted the box"
+    );
+    let (upper, lower) = (bars(&blocks, 0, None), bars(&blocks, 1, None));
+    assert_eq!(upper, [[100.0, 0.0, 100.5, 26.0]]);
+    assert_eq!(lower, [[100.0, 26.0, 100.5, 52.0]]);
+
+    let mut whole = bare(3, 0);
+    whole.bars = vec![100.0];
+    let (head, tail) = split_paragraph_at_line(&whole, LINE);
+    assert_eq!(head.expect("a head").bars, [100.0]);
+    assert_eq!(tail.expect("a tail").bars, [100.0]);
 }

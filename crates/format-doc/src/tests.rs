@@ -410,6 +410,17 @@ fn a_column_count_past_words_limit_is_held() {
     assert_eq!(s.geometry.gutter, 1584.0);
 }
 
+/// Issue #872 — an exact top / bottom margin (below zero) stays one.
+#[test]
+fn an_exact_margin_keeps_its_sign() {
+    let s = section_of(sprm::margins(1440, 1080, -1440, -720));
+    let g = s.geometry;
+    assert_eq!(
+        (g.margin_left, g.margin_right, g.margin_top, g.margin_bottom),
+        (72.0, 54.0, -72.0, -36.0)
+    );
+}
+
 #[test]
 fn out_of_range_measures_are_held_to_word_bounds() {
     let spec = DocSpec {

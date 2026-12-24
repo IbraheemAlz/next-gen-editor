@@ -44,6 +44,7 @@ fn paragraph(n: usize) -> LayoutBlock {
         page_break_after_line: Vec::new(),
         borders: None,
         shading: None,
+        bars: Vec::new(),
         keep_next: false,
         flow: ParaFlow::default(),
         review_mark: None,

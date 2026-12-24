@@ -10,7 +10,9 @@ use anyhow::{Context, Result, anyhow, bail};
 use engine::{
     BlockPath, ColumnDef, ColumnSpec, DocumentTree, LogicalPos, PageMargins, PageSetupChange,
 };
-use format_docx::test_fixtures::{GUTTER_TEXTS, gutter_docx, package_with_sect_extra};
+use format_docx::test_fixtures::{
+    GUTTER_TEXTS, gutter_docx, package_with_sect_extra, page_margins_docx,
+};
 use format_docx::{save_docx, write_docx};
 
 fn start() -> LogicalPos {
@@ -242,5 +244,40 @@ pub(super) fn run_page_setup_roundtrip() -> Result<()> {
         bail!("the saved page setup is not the one that was made");
     }
     println!("[roundtrip] step 251 OK — one page setup: one <w:sectPr> and one setting");
+    Ok(())
+}
+
+/// Issue #872 — `<w:pgMar>` margins below zero (Word's "Exactly") are read with
+/// their sign and lay the page out at their distance; a side margin set in
+/// page setup, which sends the distances back, leaves them exact.
+pub(super) fn run_exact_margins_roundtrip() -> Result<()> {
+    let fixture = page_margins_docx(-1440, -720, 3, 0);
+    let archive = read_docx(&fixture).context("step 242: read")?;
+    let doc = &archive.document;
+    let section = &doc.effective_sections()[0];
+    let (page, exact) = (section.page_geometry(), section.exact_margins());
+    if (page.margin_top, page.margin_bottom) != (72.0, 36.0) || !(exact.top && exact.bottom) {
+        bail!("step 242: exact margins not read: {page:?} / {exact:?}");
+    }
+    let source = doc_xml(&fixture)?;
+    if doc_xml(&write_docx(&archive, doc)?)? != source {
+        bail!("step 242: an untouched save drifted");
+    }
+    let edited = doc.set_section_margins_at(start(), 72.0, 54.0, 36.0, 54.0);
+    let saved = write_docx(&archive, &edited).context("step 242: save")?;
+    only_the_section_changed(
+        &source,
+        &saved,
+        "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"rId7\"/>\
+         <w:pgSz w:w=\"12240\" w:h=\"15840\"/>\
+         <w:pgMar w:top=\"-1440\" w:right=\"1080\" w:bottom=\"-720\" w:left=\"1080\" \
+         w:header=\"720\" w:footer=\"720\"/></w:sectPr>",
+        "step 242",
+    )?;
+    let back = read_docx(&saved).context("step 242: re-read")?;
+    if back.document.body_section.geometry != edited.body_section.geometry {
+        bail!("step 242: the page changed on the way");
+    }
+    println!("[roundtrip] step 242 OK — exact margins keep their sign beside a new side margin");
     Ok(())
 }

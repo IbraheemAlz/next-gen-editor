@@ -43,6 +43,7 @@ mod list_style;
 mod malformed;
 mod note_containers;
 mod numbering_part;
+mod own_format;
 mod package_families;
 mod package_rows;
 mod page_marks;
@@ -514,6 +515,14 @@ fn run_default() -> Result<()> {
     Page Setup; everything it can change, in one visit. */
     settings_toggles::run_mirror_margins_roundtrip()?;
     page_setup::run_page_setup_roundtrip()?;
+    /* Steps 240 / 241 — issues #841 / #840: a style edit or another style
+    writes nothing into a paragraph's own formatting; its own widowControl
+    is read and kept. */
+    own_format::run_style_edit_roundtrip()?;
+    own_format::run_widow_control_roundtrip()?;
+    /* Step 242 — issue #872: exact margins keep their sign beside another
+    page-setup change. */
+    page_setup::run_exact_margins_roundtrip()?;
 
     println!("\nPASS");
     Ok(())

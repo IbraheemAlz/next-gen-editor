@@ -3956,6 +3956,9 @@ struct StyleContext<'a> {
     hidden: engine::HiddenText<'a>,
     /// Issue #859 — the document's charts, by part name.
     charts: Option<&'a engine::chart::ChartTable>,
+    /// Issue #882 — the paragraphs are those of a table cell
+    /// ([`Self::in_cell`]).
+    table_cell: bool,
 }
 
 impl<'a> StyleContext<'a> {
@@ -3967,6 +3970,7 @@ impl<'a> StyleContext<'a> {
             table_styles: &doc.table_styles,
             para_defaults: &doc.style_defaults,
             charts: doc.charts.as_deref(),
+            table_cell: false,
             cascade: doc.style_cascade(),
             hidden: doc.hidden_text(),
             run_defaults: &doc.style_run_defaults,
@@ -4020,6 +4024,20 @@ impl<'a> StyleContext<'a> {
     /// measure.
     fn default_tab_px(&self, scale: f32) -> f32 {
         twips_to_layout_px(self.default_tab_twips() as i32, scale)
+    }
+
+    /// Issue #881 — the document's decimal sign, which its decimal tab stops
+    /// align ([`engine::DocumentSettings::decimal_sign`]): its own setting,
+    /// else that of the language its text is in by default.
+    fn decimal_sign(&self) -> char {
+        let text = self.run_defaults.lang.as_deref();
+        let language = text
+            .and_then(|l| l.val.as_deref())
+            .or_else(|| self.theme?.font_lang.latin.as_deref());
+        match self.settings {
+            Some(settings) => settings.decimal_sign(language),
+            None => engine::decimal_sign::decimal_sign_of_language(language),
+        }
     }
 
     /// Issue #355 — the layout font ids for a cascade-merged run style:
@@ -4095,7 +4113,9 @@ impl<'a> StyleContext<'a> {
     /// Issue #356 — this context for the paragraphs of a table cell whose
     /// table style gives them `layer` (`engine::TableFormat::layer`): the
     /// cascade carries it, so `run_base` (span materialization, the
-    /// paragraph mark, hyphenation, the layout key) folds it in.
+    /// paragraph mark, hyphenation, the layout key) folds it in. Every
+    /// cell's paragraphs are laid out through it, layer or none: a decimal
+    /// tab stop does more in a cell (issue #882).
     fn in_cell<'b>(self, layer: Option<&'b engine::TableCellLayer>) -> StyleContext<'b>
     where
         'a: 'b,
@@ -4104,6 +4124,7 @@ impl<'a> StyleContext<'a> {
         StyleContext {
             cascade: base.cascade.in_table_cell(layer),
             hidden: base.hidden.in_table_cell(layer),
+            table_cell: true,
             ..base
         }
     }
@@ -4923,7 +4944,7 @@ fn layout_note_paragraph_with_composition(
         marker_text: para.resolved_marker.clone(),
         px_size_for_marker: cfg.px_size * scale,
         inline_objects: &infos,
-        tab_stops_px: &tab_stops_to_layout_px(&para.props.tab_stops, scale),
+        tab_stops_px: &tab_stops_to_layout_px(&para.props.tab_stops, scale, sctx),
         default_tab_px: sctx.default_tab_px(scale),
         font_line,
         hyphenation: None,
@@ -5452,8 +5473,10 @@ fn transplant_reshaped_paragraph(
         keep_next: _,
         flow: _,
         /* The bare box has none; the placed one keeps its own, with the
-        room and the join the paginator gave them (issue #648). */
+        room and the join the paginator gave them (issue #648), and its bar
+        tab stops (issue #880). */
         borders: _,
+        bars: _,
         /* Paint-only decorations: stamped from the model below. */
         shading: _,
         review_mark: _,
@@ -5626,7 +5649,7 @@ fn lay_out_header_footer_box(
                     marker_text: para.resolved_marker.clone(),
                     px_size_for_marker: cfg.px_size * scale,
                     inline_objects: &inline_infos,
-                    tab_stops_px: &tab_stops_to_layout_px(&para.props.tab_stops, scale),
+                    tab_stops_px: &tab_stops_to_layout_px(&para.props.tab_stops, scale, sctx),
                     default_tab_px: sctx.default_tab_px(scale),
                     font_line,
                     hyphenation: None,
@@ -5707,9 +5730,11 @@ fn assign_source_ids_blocks(blocks: &mut [LayoutBlock], next_id: &mut u32) {
 /// type. `engine::PageGeometry` carries pt values directly (the OOXML twips
 /// → pt conversion happened at parse time); the paginator operates in
 /// layout pixels, so every coordinate multiplies by `scale`. Issue #610 —
-/// `geom` is a section's [`engine::Section::page_geometry`] (the gutter
-/// already spent), never its raw `geometry`.
-fn scaled_paginator_geometry(geom: engine::PageGeometry, scale: f32) -> PaginatorGeometry {
+/// it is the section's [`engine::Section::page_geometry`] (the gutter
+/// already spent, an exact margin as its distance, issue #872), never its raw
+/// `geometry`.
+fn scaled_paginator_geometry(section: &engine::Section, scale: f32) -> PaginatorGeometry {
+    let geom = section.page_geometry();
     PaginatorGeometry {
         width: geom.width * scale,
         height: geom.height * scale,
@@ -5721,6 +5746,7 @@ fn scaled_paginator_geometry(geom: engine::PageGeometry, scale: f32) -> Paginato
         },
         header_offset: geom.header_offset * scale,
         footer_offset: geom.footer_offset * scale,
+        exact: section.exact_margins(),
     }
 }
 
@@ -6009,24 +6035,35 @@ fn effective_layout_indents(para: &engine::Paragraph, scale: f32) -> (f32, f32, 
 /// (pt at scale=1) into `(device-px, layout::paragraph::TabKind)`
 /// pairs the layout pass consumes. `Clear` and `Bar` kinds drop here:
 /// neither is a stop (clear-of-inherited only matters for the cascade
-/// resolver; a bar is a rule a tab passes, issue #808). Sorted ascending
-/// by position.
+/// resolver; a bar is a rule a tab passes, issue #808). A decimal stop
+/// takes the document's sign along (issue #881), and one that is the only
+/// stop of a table cell's paragraph leads its lines (issue #882). Sorted
+/// ascending by position. The paragraph cache key hashes the answer.
 fn tab_stops_to_layout_px(
     stops: &[engine::TabStop],
     scale: f32,
+    sctx: StyleContext,
 ) -> Vec<layout::paragraph::TabStopPx> {
     let mut out: Vec<layout::paragraph::TabStopPx> = stops
         .iter()
         .filter_map(|s| {
-            let kind = match s.kind {
+            let engine::TabStop {
+                position_pt,
+                kind,
+                leader,
+            } = s;
+            let kind = match kind {
                 engine::TabKind::Left => layout::paragraph::TabKind::Left,
                 engine::TabKind::Center => layout::paragraph::TabKind::Center,
                 engine::TabKind::Right => layout::paragraph::TabKind::Right,
-                engine::TabKind::Decimal => layout::paragraph::TabKind::Decimal,
+                engine::TabKind::Decimal => layout::paragraph::TabKind::Decimal {
+                    sign: sctx.decimal_sign(),
+                    leads: false,
+                },
                 engine::TabKind::Clear | engine::TabKind::Bar => return None,
             };
             /* Issue #81 — the stop's leader rides to the renderer. */
-            let leader = match s.leader {
+            let leader = match leader {
                 engine::TabLeader::None => None,
                 engine::TabLeader::Dot => Some(layout::TabLeaderKind::Dot),
                 engine::TabLeader::Hyphen => Some(layout::TabLeaderKind::Hyphen),
@@ -6034,9 +6071,14 @@ fn tab_stops_to_layout_px(
                 engine::TabLeader::Heavy => Some(layout::TabLeaderKind::Heavy),
                 engine::TabLeader::MiddleDot => Some(layout::TabLeaderKind::MiddleDot),
             };
-            Some((s.position_pt * scale, kind, leader))
+            Some((position_pt * scale, kind, leader))
         })
         .collect();
+    if sctx.table_cell
+        && let [(_, layout::paragraph::TabKind::Decimal { leads, .. }, _)] = out.as_mut_slice()
+    {
+        *leads = true;
+    }
     out.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     out
 }
@@ -7484,7 +7526,7 @@ fn with_paragraph_config<R>(
         marker_text: para.resolved_marker.clone(),
         px_size_for_marker: cfg.px_size * scale,
         inline_objects: &inline_infos,
-        tab_stops_px: &tab_stops_to_layout_px(&para.props.tab_stops, scale),
+        tab_stops_px: &tab_stops_to_layout_px(&para.props.tab_stops, scale, sctx),
         default_tab_px: sctx.default_tab_px(scale),
         font_line,
         hyphenation: hyphenation.as_ref(),
@@ -14219,7 +14261,7 @@ impl Engine {
         'outer: for (sect_idx, section) in sections.iter().enumerate() {
             /* Issue #610 — the section's page as it lays out: its binding
             gutter folded into the margin it widens. */
-            let geom = scaled_paginator_geometry(section.page_geometry(), scale);
+            let geom = scaled_paginator_geometry(section, scale);
             /* Audit gap A.M12 — `Continuous` section break swaps
             geometry / columns / page-numbering in place on the SAME
             paginator without flushing the page. The new section's
@@ -14269,7 +14311,7 @@ impl Engine {
                     through the one per-page helper (the last page's
                     margins are mirrored for that page's parity). */
                     let nominal = sections.get(sect_idx - 1).map_or(geom.margins, |s| {
-                        scaled_paginator_geometry(s.page_geometry(), scale).margins
+                        scaled_paginator_geometry(s, scale).margins
                     });
                     emitted_pages.push(PageBox {
                         size: filler_geom.0,
@@ -14652,7 +14694,8 @@ impl Engine {
                                 composition_base_direction(&preview_base, &c.text, &cfg, sctx);
                             let (ind_s, ind_e, ind_fl, ind_h) =
                                 effective_layout_indents(para, scale);
-                            let tab_stops_px = tab_stops_to_layout_px(&para.props.tab_stops, scale);
+                            let tab_stops_px =
+                                tab_stops_to_layout_px(&para.props.tab_stops, scale, sctx);
                             let (lh_px, lh_exact, font_line) = paragraph_line_rule(
                                 para,
                                 &cfg,
@@ -14936,7 +14979,7 @@ impl Engine {
         );
         /* Always at least one page so downstream consumers can index `[0]`. */
         if emitted_pages.is_empty() {
-            let default_geom = scaled_paginator_geometry(engine::PageGeometry::a4(), scale);
+            let default_geom = scaled_paginator_geometry(&engine::Section::default(), scale);
             emitted_pages.push(PageBox {
                 size: Size {
                     width: default_geom.width,
@@ -15101,22 +15144,11 @@ impl Engine {
             page_margin_tops.push(page.margins.top);
             page_margin_bottoms.push(page.margins.bottom);
             /* Issue #71 — EFFECTIVE body extents: a band spilling past
-            its margin pushes the body edge (the paginator opened
-            cur_y at the intrusion); the zone gate must cover the
-            whole painted band, so mirror the same max() here. */
-            let header_h = page
-                .header
-                .as_ref()
-                .map_or(0.0, layout::HeaderFooterBox::content_height);
-            let footer_h = page
-                .footer
-                .as_ref()
-                .map_or(0.0, layout::HeaderFooterBox::content_height);
-            page_content_tops.push(page.margins.top.max(page.header_offset + header_h));
-            page_content_bottoms.push(
-                (page.size.height - page.margins.bottom)
-                    .min(page.size.height - page.footer_offset - footer_h),
-            );
+            its margin pushes the body edge, so the zone gate covers the
+            whole painted band; issue #872 — under an exact margin the
+            text the band prints over stays the body's. */
+            page_content_tops.push(page.body_top());
+            page_content_bottoms.push(page.body_bottom());
             top_acc += page.size.height + gap;
         }
         let stats = RenderStats {
@@ -18261,9 +18293,10 @@ impl Engine {
                 sections.len() as u32,
             )
         });
-        let geo = section.geometry;
         /* Issue #610 — the margins are the document's; the text area is
-        what the gutter leaves of them. */
+        what the gutter leaves of them. Issue #872 — an exact margin shows
+        as the distance it is. */
+        let geo = section.geometry.with_margin_distances();
         let page = section.page_geometry();
         let orientation = if geo.width > geo.height {
             BridgePageOrientation::Landscape
@@ -26901,6 +26934,7 @@ mod tests {
             para_defaults: Box::leak(Box::default()),
             link_styles: &[],
             charts: None,
+            table_cell: false,
         }
     }
 
@@ -26945,6 +26979,7 @@ mod tests {
             para_defaults: Box::leak(Box::default()),
             link_styles: &[],
             charts: None,
+            table_cell: false,
         };
         let mut para = engine::Paragraph {
             text: "hello world".into(),
@@ -27020,6 +27055,7 @@ mod tests {
             para_defaults: Box::leak(Box::default()),
             link_styles: &[],
             charts: None,
+            table_cell: false,
         };
         let theme: &'static engine::DocumentTheme = Box::leak(Box::new(theme));
         let mut para = engine::Paragraph {
@@ -38264,3 +38300,13 @@ grid, where a tab starts, and the breaker that knows its advance, against
 Word's print rendering of the same page. */
 #[cfg(test)]
 mod tab_layout_tests;
+
+/* Issue #884 — what a tab takes along to the next line and where a long word
+is cut behind it, against Word's print rendering. */
+#[cfg(test)]
+mod tab_detail_tests;
+
+/* Issues #840 / #872 - a paragraph's own widow control and a section's exact
+top / bottom margins, from the file to the page. */
+#[cfg(test)]
+mod page_margin_tests;

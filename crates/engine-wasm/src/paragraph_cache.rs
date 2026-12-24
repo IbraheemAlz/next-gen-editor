@@ -312,5 +312,6 @@ pub(crate) fn paragraph_box_bytes(p: &ParagraphBox) -> usize {
     }
     /* Issue #648 — a stamped box (the table cache holds those). */
     bytes += alloc_bytes::<layout::ParagraphBorders>(usize::from(p.borders.is_some()));
+    bytes += alloc_bytes::<f32>(p.bars.len());
     bytes + alloc_bytes::<usize>(p.page_break_after_line.len())
 }

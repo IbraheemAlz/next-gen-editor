@@ -2157,9 +2157,8 @@ fn emit_block_shading(
     }
     /* `<w:pPr><w:shd>` — the rects `render/scene.rs` fills, borders and
     glyphs drawn on top in the later passes. */
-    for ([x0, y0, x1, y1], [r, g, b, _]) in
-        layout::paragraph_decor(blocks, i, layout::BorderUnits::PDF, clip).fills
-    {
+    let decor = layout::paragraph_decor(blocks, i, layout::BorderUnits::PDF, clip);
+    for ([x0, y0, x1, y1], [r, g, b, _]) in decor.fills {
         content.set_fill_rgb(
             f32::from(r) / 255.0,
             f32::from(g) / 255.0,
@@ -2168,6 +2167,13 @@ fn emit_block_shading(
         content.rect(origin_x + x0, page_h - (origin_y + y1), x1 - x0, y1 - y0);
         content.fill_nonzero();
     }
+    /* Issue #880 — the lines of bar tab stops belong to this pass: the text
+    runs over them. */
+    stroke_borders(content, page_h, |emit| {
+        for e in &decor.bars {
+            e.pieces([origin_x, origin_y], layout::BorderUnits::PDF, emit);
+        }
+    });
 }
 
 /// Pass 3 dispatcher — border strokes for `blocks[i]` (recurses into
@@ -5194,6 +5200,7 @@ mod tests {
             page_break_after_line: vec![],
             borders: None,
             shading: None,
+            bars: Vec::new(),
             keep_next: false,
             flow: layout::ParaFlow::default(),
             review_mark: None,
@@ -5578,6 +5585,7 @@ mod tests {
             margins: Margins::uniform(72.0),
             header_offset: 36.0,
             footer_offset: 36.0,
+            exact: Default::default(),
         };
         let mut pag = layout::Paginator::with_default_bands(geom, None, None);
         pag.push_block(LayoutBlock::Table(table), 0.0, 0.0);
@@ -5707,6 +5715,7 @@ mod tests {
             margins: Margins::uniform(72.0),
             header_offset: 36.0,
             footer_offset: 36.0,
+            exact: Default::default(),
         };
         let mut pag = layout::Paginator::with_default_bands(geom, None, None);
         pag.push_block(LayoutBlock::Table(table), 0.0, 0.0);

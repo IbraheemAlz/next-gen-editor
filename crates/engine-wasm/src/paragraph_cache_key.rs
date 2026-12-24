@@ -371,18 +371,16 @@ pub(crate) fn paragraph_layout_key(
         }
     }
     suppress_auto_hyphens.hash(&mut h);
-    /* Audit gap A.M3 / issue #346 — tab stops steer glyph advances in the
-    line builder's post-pass: position AND kind AND leader (a left → right
-    change at the same position must not collide). */
-    (tab_stops.len() as u64).hash(&mut h);
-    for stop in tab_stops {
-        let engine::TabStop {
-            position_pt,
-            kind,
-            leader,
-        } = stop;
-        position_pt.to_bits().hash(&mut h);
-        hash_disc(kind, &mut h);
+    /* Audit gap A.M3 / issue #346 — tab stops steer glyph advances while a
+    line is filled: position AND kind AND leader (a left → right change at
+    the same position must not collide). Hashed as the layout gets them: a
+    decimal stop with the document's sign (#881) and whether it leads the
+    lines of a cell (#882); a bar is a decoration (#880). */
+    let stops = tab_stops_to_layout_px(tab_stops, scale, sctx);
+    (stops.len() as u64).hash(&mut h);
+    for (position, kind, leader) in stops {
+        position.to_bits().hash(&mut h);
+        kind.hash(&mut h);
         leader.hash(&mut h);
     }
 
@@ -423,9 +421,13 @@ pub(crate) fn paragraph_layout_key(
         theme: _,
         theme_key,
         note_self_mark,
-        // The two settings a paragraph lays out with, hashed below: the
-        // automatic tab grid (#639) and automatic hyphenation (#326).
+        // The settings a paragraph lays out with: the automatic tab grid
+        // (#639) and automatic hyphenation (#326), hashed below, and the
+        // decimal sign (#881), hashed with the stops that align by it.
         settings: _,
+        // Issue #882 — only a decimal tab stop knows a table cell: hashed
+        // with the stops.
+        table_cell: _,
         // Issue #356 — read only by the table layout, which lays out a
         // cell paragraph with its layered properties
         // (`StyleContext::cell_paragraph`): hashed above as the

@@ -126,7 +126,8 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   does to the lines around it is `ParagraphConfig::breaks`
   (`layout::BreakRules`), built by `StyleContext::break_rules` and part of
   the paragraph key.
-- **Tab stops have ONE model, `layout::tabs` (issues #639 / #807 / #808).**
+- **Tab stops have ONE model, `layout::tabs` (issues #639 / #807 / #808 /
+  #881 / #882 / #884).**
   The filler resolves each tab WHILE it fills the line (`TabRules::reach`,
   from the line's own frame `LineWidths::frame(i)`) and records it
   (`PlacedTab`); the tab pass (`apply_placed_tabs`) only turns the records
@@ -139,16 +140,35 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   (2) Automatic stops reach up to the trailing indent, custom ones up to the
   trailing margin; an aligned stop past the margin is a right stop at the
   indent. (3) With no stop in reach the tab starts the next line; already
-  first there, it takes the whole line. (4) A word that does not fit behind a
-  tab takes the tab along, unless the tab is first on its line. (5) An
-  aligned tab gives way to its text; only text behind the last tab is
-  justified. ECMA-376 defines (1); the rest is Word's print rendering, pinned
-  by `word_tabs.docx` in `tab_layout_tests` (two cases Word was not measured
-  for: #884). The grid is `DocumentSettings::default_tab_stop_twips`
-  (720 when absent, 1..=31 680), scaled by `StyleContext::default_tab_px`
-  into `ParagraphConfig::default_tab_px` at every place that builds one, and
-  hashed by `paragraph_layout_key` (the table key reaches it through that).
-  `bar` and `clear` are no stops; the bar's line is not drawn yet (#880).
+  first there, it takes the whole line. (4) A line never ends between a tab
+  and the word behind it (#884): a word that does not fit takes the tab
+  along, however long it is, and is cut behind a tab that opens its line;
+  the text in front of the tab stays. (5) An aligned tab gives way to its
+  text; only text behind the last tab is justified. (6) A decimal stop
+  aligns the first number's decimal sign, `1,234.50` at the point (#881,
+  `integer_end`): the sign is `DocumentSettings::decimal_sign`
+  (`<w:decimalSymbol>`, else the default text language's), asked through
+  `StyleContext::decimal_sign` and carried by `TabKind::Decimal`; never
+  compare with a literal `.` or `,`. (7) In a table cell a decimal stop that
+  is the paragraph's ONLY custom stop takes its lines without a tab
+  character, wrapped and empty ones too (#882): `StyleContext::in_cell` says
+  "cell", `tab_stops_to_layout_px` marks the stop (`leads`), and
+  `TabRules::leading` opens each line with it; the line carries that room
+  itself (`ComposedLine::lead`, no glyph has it), so alignment, justification
+  and the caret of an empty line go through `text_origin_x` / `blank_lead`.
+  ECMA-376 defines (1); the rest is Word's print rendering, pinned by
+  `word_tabs_docx` in `tab_layout_tests` and by `word_tab_wraps_docx` /
+  `word_number_cells_docx` in `tab_detail_tests`. The grid is
+  `DocumentSettings::default_tab_stop_twips` (720 when absent, 1..=31 680),
+  scaled by `StyleContext::default_tab_px` into
+  `ParagraphConfig::default_tab_px` at every place that builds one, and
+  hashed by `paragraph_layout_key` (the table key reaches it through that),
+  which hashes the stops as LOWERED (`tab_stops_to_layout_px`), not as stored.
+  `bar` and `clear` are no stops. A bar is a black half-point line over the
+  whole height of its paragraph, its own spacing included, under the text
+  (#880, measured): `ParagraphBox::bars`, stamped with the other decorations
+  and lowered by `layout::paragraph_decor` (`bar_tabs::bar_lines`) for the
+  display list and the PDF alike.
 - **Paragraph direction has ONE resolution (issues #195 / #552 / #731).**
   `paragraph_base_direction(p, styles, base)`: the paragraph's own
   `props.direction` (the reader folds style chain + `<w:docDefaults>`
@@ -228,6 +248,14 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   (`layout::stamp_page_count`), not per section. A section without a
   restart goes on from the NUMBER of the page in front, never from the
   sheet count.
+- **An exact margin does not move (issue #872).** `<w:pgMar w:top>` /
+  `w:bottom` below zero is Word's "Exactly": `Section::page_geometry()` gives
+  the distance, `Section::exact_margins()` says which edges are exact, and
+  the paginator's `header_intrusion` / `footer_intrusion` are 0 there, so a
+  taller band prints over the text instead of moving it. Where a page's body
+  starts and ends is `PageBox::body_top()` / `body_bottom()` (the edges are
+  stamped on `PageDecor::exact_margins`): the header / footer click zones
+  read it too. Never add a band's height to `margins` on a call site.
 - **A section's columns have ONE resolution (issue #460).**
   `engine::ColumnLayout::resolve(spec, text_width, scale, rtl)` turns the
   `<w:cols>` model (`ColumnSpec`: `count` / `gutter_pt`, and with
@@ -744,7 +772,8 @@ hard failure so CI catches a new loop instead of a silent recovery.
   nothing first. A table that states nothing keeps the older solve. Both
   properties are layout inputs of the #379 table key.
 - **Paragraph decorations are stamped by ONE helper (issue #455).**
-  `pBdr` borders, `shd` shading and the tracked-mark pilcrow colour are
+  `pBdr` borders, `shd` shading, the lines of bar tab stops (#880) and the
+  tracked-mark pilcrow colour are
   not inputs of the TEXT layout, so `paragraph_layout_key` leaves them out
   and the paragraph LRU holds an undecorated box (a border's room, #648, is
   added by the stamp, and its joins by the stacking loop: both above the

@@ -827,6 +827,11 @@ pub struct ParagraphBox {
     /// border box of a bordered paragraph, else from indent to indent.
     /// `None` ⇒ no shading.
     pub shading: Option<crate::ParagraphFill>,
+    /// Issue #880 — the paragraph's `bar` tab stops, in layout units from
+    /// its leading margin: a vertical line each over the paragraph's whole
+    /// height, painted by [`crate::paragraph_decor`]. Paint-only (not part
+    /// of any fingerprint); both halves of a split keep them.
+    pub bars: Vec<f32>,
     /// Issue #87 — `<w:keepNext/>`: keep this paragraph's last line on
     /// the same page as the next block's first line. The paginator
     /// honours it as an *optional* constraint: a chain of keep-next
@@ -911,6 +916,7 @@ impl ParagraphBox {
             page_break_after_line: Vec::new(),
             borders: None,
             shading: None,
+            bars: Vec::new(),
             keep_next: false,
             flow: ParaFlow::default(),
             review_mark: None,
@@ -1376,6 +1382,11 @@ pub struct PageDecor {
     /// joins the fingerprint only through a separator line
     /// ([`ColumnRegion::separator_rules`]).
     pub columns: Vec<ColumnRegion>,
+    /// Issue #872 — the edges whose margin is exact, stamped by the
+    /// paginator like the column regions (the body's place is already in
+    /// the blocks' origins). [`PageBox::body_top`] and
+    /// [`PageBox::body_bottom`] read it.
+    pub exact_margins: engine::ExactMargins,
 }
 
 impl PageDecor {
@@ -1483,6 +1494,32 @@ impl PageBox {
             .as_ref()
             .map_or(0.0, HeaderFooterBox::content_height);
         self.size.height - self.footer_offset - content_h
+    }
+
+    /// Page-relative Y where the page's body begins: at the top margin, or
+    /// below a header that needs more room than the margin leaves (issue
+    /// #71: the paginator opens the page at that depth) — unless the margin
+    /// is exact (issue #872: the header prints over the text).
+    pub fn body_top(&self) -> f32 {
+        let margin = self.margins.top;
+        if self.decor.exact_margins.top {
+            return margin;
+        }
+        let header = self
+            .header
+            .as_ref()
+            .map_or(0.0, HeaderFooterBox::content_height);
+        margin.max(self.header_band_top() + header)
+    }
+
+    /// Page-relative Y where the page's body ends: the twin of
+    /// [`Self::body_top`] for the bottom margin and the footer.
+    pub fn body_bottom(&self) -> f32 {
+        let margin = self.size.height - self.margins.bottom;
+        if self.decor.exact_margins.bottom {
+            return margin;
+        }
+        margin.min(self.footer_band_top())
     }
 }
 

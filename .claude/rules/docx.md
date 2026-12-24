@@ -298,6 +298,12 @@ paths:
   (`fit_margins_to_text_area`, `DocxWarning::MeasureClamped` naming
   `w:pgMar/@w:…` with a "margins leave" note; the source bytes stay, so the
   verified `<w:sectPr>` passthrough re-derives the same repaired model).
+  A top / bottom margin below zero is an EXACT one (issue #872, `render.md`):
+  `PageGeometry` keeps the sign (`.docx` and `.doc`, reader and writer), the
+  bounds count its magnitude, everything outside the model gets the distance
+  (`Section::page_geometry`, the section-geometry reply), and
+  `SetPageMargins` with that same distance leaves it exact (harness:
+  `tools/roundtrip` step 242).
   HTML paste imports none of these properties. `engine-wasm` `point_guard`
   REFUSES (`OutOfRange`, field named) `SetPageMargins` and
   `SetPageSetup.margins` (0..=1584 each),
@@ -451,6 +457,15 @@ paths:
   `<w:doNotUseHTMLParagraphAutoSpacing/>`; `<w:contextualSpacing>` is
   `contextual_spacing`, read-only like `widowControl` (the direct element
   rides the bag, a style emits it) — issue #818.
+- **The `<w:pPr>` children the model reads and never writes have ONE list
+  (issue #840): `ct_ppr::ppr_child_is_read_only`** (`outlineLvl`,
+  `suppressAutoHyphens`, `suppressLineNumbers`, `contextualSpacing`,
+  `widowControl`). Their bytes ride the paragraph's grab bag, their value
+  joins its direct properties, and the writer clears the field before it
+  spells the pPr. A read-only arm of `apply_ppr` missing from the list is
+  read from a STYLE and skipped in the paragraph: an own
+  `<w:widowControl w:val="0"/>` kept Word's default "on". Harness:
+  `tools/roundtrip` step 241.
 - **Indents cascade per attribute, zeros included (issue #819).**
   `engine::Indent` records its explicit zeros (`Indent::zero`; set through
   `set_start` / `set_end` / `set_first_line` / `set_hanging`), `Indent::over`
@@ -857,6 +872,15 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   fill; clearing the shading clears it). Harness: `tools/roundtrip` step
   57 (`ppr_attributes.docx`); `tools/corpus-native`'s `ppr_check` (an
   indent change on the first pPr paragraph respells only `<w:ind>`).
+- **The recorded side of that comparison follows the styles (issue #841).**
+  `SourcePPr::direct` is what the source `<w:pPr>` says itself, and
+  `StyleCascade::recompute` cascades it again together with the paragraph
+  (ApplyStyle, ModifyStyle, the `w:next` split), so `SourcePPr::props` is
+  always "the source under today's styles": a style's new values are no
+  change of the paragraph and are never written into it. Change a
+  paragraph's cascaded `props` through `recompute` only. A snapshot from
+  before it holds `direct: None` and keeps the comparison it had. Harness:
+  `tools/roundtrip` step 240.
 - Positioned verbatim markers (`<w:proofErr/>`, non-TOC bookmarks,
   permission / move ranges, an empty `<w:fldSimple/>`, text-less runs with
   only unmodeled content, pretty-print whitespace) re-emit at their
@@ -1362,7 +1386,8 @@ Setup, `Command::SetPageSetup`, #610).
 `<w:defaultTabStop>` (#639) is no toggle: it is read into
 `DocumentSettings::default_tab_stop` and passes through with the part
 (`default_tab_stop.docx`); only a part minted for a package that has none
-writes it. A `<w:tab w:val="bar">` is `TabKind::Bar`: read, written back,
+writes it. So does `<w:decimalSymbol>` (#881,
+`DocumentSettings::decimal_symbol`: one mark, else unset). A `<w:tab w:val="bar">` is `TabKind::Bar`: read, written back,
 never a stop.
 
 ## `styles.xml` is patched, not regenerated (issue #371)

@@ -386,6 +386,7 @@ fn empty_sctx() -> StyleContext<'static> {
         para_defaults: Box::leak(Box::default()),
         link_styles: &[],
         charts: None,
+        table_cell: false,
     }
 }
 

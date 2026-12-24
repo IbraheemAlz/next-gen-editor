@@ -17,7 +17,7 @@ use crate::parts::table::parse_table_bytes_with_events;
 use crate::parts::textbox;
 use crate::schema::block_envelope::BlockEnvelopes;
 use crate::schema::ct_pbdr::{PbdrLogical, apply_pbdr_edge};
-use crate::schema::ct_ppr::{apply_ppr, ppr_child_is_modeled};
+use crate::schema::ct_ppr::{apply_ppr, ppr_child_is_modeled, ppr_child_is_read_only};
 use crate::schema::ct_rpr::{apply_rpr, attr_val, mark_rpr_style, rpr_child_is_modeled};
 use crate::schema::drawing::scan_drawing;
 use crate::schema::grab_bag::{
@@ -2783,7 +2783,8 @@ pub(crate) fn parse_document_xml_with_events(
                         nothing direct. */
                         let list_item = props.list_binding();
                         markup.open_paragraph(&e, &ns, end);
-                        let source_markup = markup.finish(0, &props, &None, None);
+                        let source_markup =
+                            markup.finish(0, &props, &ParaProperties::default(), &None, None);
                         out_blocks.push(Block::Paragraph(Paragraph {
                             props,
                             list_item,
@@ -3292,16 +3293,9 @@ pub(crate) fn parse_document_xml_with_events(
                         /* Issue #84 — unmodeled `<w:pPr>` leaf child
                         (`<w:framePr>`, `<w:cnfStyle>`, `<w:widowControl>`,
                         `<w:outlineLvl>`, …) → the paragraph's grab bag. */
-                        if n == b"w:outlineLvl"
-                            || n == b"w:suppressAutoHyphens"
-                            || n == b"w:suppressLineNumbers"
-                            || n == b"w:contextualSpacing"
-                        {
-                            /* Issue #81 — also read it (TOC `\u`); the
-                            grab bag stays the writer's source. Issue #326
-                            — likewise the hyphenation switch; issue #487
-                            — and the line-numbering switch; issue #818 —
-                            and contextual spacing. */
+                        /* The writer's source stays the bag; a switch the
+                        model reads joins the direct properties too. */
+                        if ppr_child_is_read_only(n) {
                             apply_ppr(n, &e, &mut direct_ppr);
                         }
                         let end = reader.buffer_position() as usize;
@@ -3837,6 +3831,7 @@ pub(crate) fn parse_document_xml_with_events(
                         let mut source_markup = markup.finish(
                             para_text.len() as u32,
                             &props,
+                            &direct_overrides_for_paragraph,
                             &style_id_for_paragraph,
                             direct_list_item,
                         );

@@ -120,12 +120,9 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
             props.onClose();
             return;
         }
-        /* A Word file can hold a negative top or bottom margin, which the
-           command does not take. */
-        if (patch.margins && SIDES.some(({ side }) => margins()[side] < 0)) {
-            setError(`Enter margins ${marginRange()}.`);
-            return;
-        }
+        /* An exact margin of a Word file (below zero there) arrives as the
+           distance it is and stays exact while that distance goes back
+           (issue #872). */
         const g = state.sectionGeometry();
         const turned = patch.orientation !== undefined;
         if (g && (turned || patch.margins) && !marginsFit(g, margins(), turned)) {

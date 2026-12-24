@@ -344,6 +344,8 @@ pub use hidden_text::{HiddenText, SeamSide, VisibleText, visible_pieces};
 pub mod date_language;
 /// Issue #856 — shapes, groups, lines and SmartArt as they are painted.
 pub mod drawing;
+/* Issue #881 — which character a document writes in front of its decimals. */
+pub mod decimal_sign;
 pub use date_language::{ArabicMonths, DateLanguage};
 pub mod horizontal_line;
 pub mod html;
@@ -851,6 +853,17 @@ fn is_zero_pt(v: &f32) -> bool {
     v.to_bits() == 0.0_f32.to_bits()
 }
 
+/// Issue #872 — the page edges whose margin is EXACT: `<w:pgMar w:top>` /
+/// `w:bottom` below zero, what Word's Page Setup writes for "Exactly". The
+/// margin is the magnitude, and the body keeps that distance from the edge
+/// of the page whatever the header or the footer needs: a taller band prints
+/// over the text instead of moving it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ExactMargins {
+    pub top: bool,
+    pub bottom: bool,
+}
+
 /// Issue #610 — the margin a section's binding gutter widens, on an ODD
 /// page. Under `<w:mirrorMargins/>` an even page swaps its left and right
 /// margins (`layout::Margins::for_page`) and the gutter with them: a left
@@ -918,6 +931,23 @@ impl PageGeometry {
             gutter: 0.0,
             rtl_gutter: false,
         }
+    }
+
+    /// Issue #872 — the exact margins among these.
+    pub fn exact_margins(&self) -> ExactMargins {
+        ExactMargins {
+            top: self.margin_top < 0.0,
+            bottom: self.margin_bottom < 0.0,
+        }
+    }
+
+    /// Issue #872 — this geometry with an exact margin as the distance it
+    /// is ([`Self::exact_margins`] says which are): what page setup shows
+    /// and the page lays out with. The sign stays in the document.
+    pub fn with_margin_distances(mut self) -> Self {
+        self.margin_top = self.margin_top.abs();
+        self.margin_bottom = self.margin_bottom.abs();
+        self
     }
 
     /// Width between the left and right margins. Of a section's text area
@@ -1211,9 +1241,18 @@ impl Section {
     /// [`Self::geometry`] is what the document says and what page setup
     /// shows. An even page of a mirrored document swaps the left and right
     /// margins of this (`layout::Margins::for_page`), so the gutter follows
-    /// the binding edge without a second rule.
+    /// the binding edge without a second rule. An exact top / bottom margin
+    /// is its distance here; [`Self::exact_margins`] is the other half of it.
     pub fn page_geometry(&self) -> PageGeometry {
-        self.geometry.with_gutter_on(self.gutter_side())
+        self.geometry
+            .with_margin_distances()
+            .with_gutter_on(self.gutter_side())
+    }
+
+    /// Issue #872 — the edges at which the body does not make room for a
+    /// header or footer taller than the margin.
+    pub fn exact_margins(&self) -> ExactMargins {
+        self.geometry.exact_margins()
     }
 
     /// Issue #460 — this section's columns resolved against its own text
@@ -1480,6 +1519,13 @@ pub struct DocumentSettings {
     /// part passes through); absent from snapshots while unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_tab_stop: Option<u32>,
+    /// Issue #881 — `<w:decimalSymbol w:val>` (§17.15.1.23): the character
+    /// in front of the document's decimals, which a decimal tab stop aligns.
+    /// `None` = the element is absent (or names no single mark). Read it
+    /// through [`Self::decimal_sign`], never raw. Read-only ingest (the part
+    /// passes through); absent from snapshots while unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decimal_symbol: Option<char>,
     /// Issue #610 — `<w:gutterAtTop/>` (§17.15.1.49): the sections' gutter
     /// is at the top of the page. Read-only ingest;
     /// [`Self::gutter_on_top`] is the rule.
@@ -1579,6 +1625,7 @@ impl Default for DocumentSettings {
             do_not_expand_shift_return: false,
             no_html_auto_spacing: false,
             default_tab_stop: None,
+            decimal_symbol: None,
             gutter_at_top: false,
             display_background: false,
             page_color: None,
@@ -2152,7 +2199,16 @@ pub struct SourceAttr {
 pub struct SourcePPr {
     #[serde(with = "serde_bytes")]
     pub xml: Vec<u8>,
+    /// What `xml` gives under the styles the paragraph has NOW: the reader's
+    /// `props`, cascaded again whenever the paragraph's own are
+    /// ([`StyleCascade::recompute`], issue #841), so the two differ only by
+    /// what the PARAGRAPH changed, never by an edit of its style.
     pub props: ParaProperties,
+    /// Issue #841 — what `xml` says itself (`Paragraph::direct_overrides` as
+    /// read). `None` in a snapshot from before it was recorded: `props` then
+    /// stays as read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direct: Option<Box<ParaProperties>>,
     pub style_id: Option<String>,
     pub list_item: Option<NumPr>,
     /// Issues #262 / #303 — the paragraph-mark revisions `xml` spells
@@ -14167,6 +14223,17 @@ impl<'a> StyleCascade<'a> {
             &para.direct_overrides,
         );
         para.list_item = para.props.list_binding();
+        /* Issue #841 — the recorded `<w:pPr>` goes through the same styles:
+        the writer compares the two, and an edited or another style is no
+        change of what the paragraph says itself. */
+        if let Some(source) = para
+            .source_markup
+            .as_deref_mut()
+            .and_then(|m| m.ppr.as_mut())
+            && let Some(own) = source.direct.as_deref()
+        {
+            source.props = self.resolve(style_defaults, para.style_id.as_deref(), own);
+        }
     }
 
     /// Issue #630 — put `para` in the list `want` (`None`: in no list)

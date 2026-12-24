@@ -1564,6 +1564,16 @@ pub use default_char_style::*;
 mod settings;
 pub use settings::*;
 
+/* Issue #884 — the finer points of tab stops, as Word prints them. */
+#[path = "test_fixtures_tab_details.rs"]
+mod tab_details;
+pub use tab_details::*;
+
+/// Issue #872 — exact top and bottom margins under tall bands.
+#[path = "test_fixtures_page_margins.rs"]
+mod page_margins;
+pub use page_margins::*;
+
 /* Issue #356 — a table formatted by a banded table style. */
 #[path = "test_fixtures_table_style.rs"]
 mod table_style;

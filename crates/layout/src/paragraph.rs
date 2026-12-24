@@ -16,7 +16,7 @@ use crate::boxes::{
 };
 use crate::break_rules::{BreakRules, is_justify_space};
 use crate::glyph_fallback::{GapContext, ShapedText, fill_gaps, needs_filling};
-use crate::line_fill::{ComposedLine, LineFiller, LineFit};
+use crate::line_fill::{ComposedLine, LineFiller, LineFit, blank_lead};
 use crate::tabs::{LineFrame, PlacedTab};
 use crate::watchdog::DegradeReason;
 use std::borrow::Cow;
@@ -431,7 +431,13 @@ fn layout_paragraph_in(
             if i == last && ends_paragraph {
                 continue;
             }
-            justify_ended_line(&mut line.line, line.broke, line.width, &cfg, line.last_tab);
+            justify_ended_line(
+                &mut line.line,
+                line.broke,
+                line.width - line.lead,
+                &cfg,
+                line.last_tab,
+            );
         }
     }
 
@@ -462,6 +468,7 @@ fn layout_paragraph_in(
             width: avail,
             to_margin,
             last_tab: _,
+            lead,
         } = composed;
         let (ascent, descent) = line_extents(
             &line,
@@ -482,8 +489,7 @@ fn layout_paragraph_in(
         /* Issue #702 — the white space a wrapped line ends with hangs past
         the trailing margin: only the ink is aligned. */
         let hang = hanging_advance(&line, cfg.text, broke, avail);
-        let inner_origin =
-            alignment_origin_x(line.width, hang, avail, line.alignment, cfg.base_direction);
+        let inner_origin = text_origin_x(&line, lead, hang, avail, cfg.base_direction);
         /* The first-line indent insets the LEADING edge. For LTR that edge is
         the physical LEFT, so the line origin shifts right by `first_line_extra`.
         For RTL the leading edge is the physical RIGHT: the shrunken width above
@@ -523,13 +529,6 @@ fn layout_paragraph_in(
         /* Issue #760 — the placeholder is the paragraph's first line: it sits
         where typed text would start, at the first-line (hanging) indent,
         exactly like a text line (`first_line_origin_shift` above). */
-        let inner_origin = alignment_origin_x(
-            0.0,
-            0.0,
-            widths.avail(first_line_index),
-            cfg.alignment,
-            cfg.base_direction,
-        );
         let first_line_origin_shift = if rtl {
             0.0
         } else {
@@ -543,10 +542,7 @@ fn layout_paragraph_in(
             cfg.line_height_exact,
         );
         let mut line = LineBox {
-            origin: Point {
-                x: leading_off + first_line_origin_shift + inner_origin,
-                y: 0.0,
-            },
+            origin: Point::default(),
             baseline,
             height,
             width: 0.0,
@@ -568,6 +564,11 @@ fn layout_paragraph_in(
             line.baseline = a;
             line.height = a + d;
         }
+        let frame = widths.frame(first_line_index);
+        let lead = blank_lead(&cfg, frame);
+        line.origin.x = leading_off
+            + first_line_origin_shift
+            + text_origin_x(&line, lead, 0.0, frame.width, cfg.base_direction);
         y = line.height;
         lines.push(line);
     }
@@ -600,6 +601,7 @@ fn layout_paragraph_in(
         page_break_after_line: Vec::new(),
         borders: None,
         shading: None,
+        bars: Vec::new(),
         keep_next: false,
         flow: crate::boxes::ParaFlow::default(),
         review_mark: None,
@@ -717,7 +719,7 @@ pub fn layout_paragraph_wrapped_with_cap(
         12.0
     };
     let min_seg = MIN_SEGMENT_LINE_HEIGHTS * band_h;
-    let filler = LineFiller::new(&cfg, content_width);
+    let filler = LineFiller::new(&cfg);
     let soft = soft_break_segments(cfg.text);
 
     let mut lines: Vec<LineBox> = Vec::new();
@@ -810,6 +812,7 @@ pub fn layout_paragraph_wrapped_with_cap(
         page_break_after_line: Vec::new(),
         borders: None,
         shading: None,
+        bars: Vec::new(),
         keep_next: false,
         flow: crate::boxes::ParaFlow::default(),
         review_mark: None,
@@ -921,10 +924,11 @@ fn compose_band(
             width,
             to_margin,
             last_tab,
+            lead,
         } = composed;
         let paragraph_last = ended_paragraph && k == last_in_band;
         if cfg.alignment == Alignment::Justify && !paragraph_last {
-            justify_ended_line(&mut line, broke, width, cfg, last_tab);
+            justify_ended_line(&mut line, broke, width - lead, cfg, last_tab);
         }
         let (a, d) = line_extents(
             &line,
@@ -938,7 +942,7 @@ fn compose_band(
         descent = descent.max(d);
         /* Issue #702 / #808 — see `layout_paragraph`. */
         let hang = hanging_advance(&line, cfg.text, broke, width);
-        let inner = alignment_origin_x(line.width, hang, width, line.alignment, cfg.base_direction);
+        let inner = text_origin_x(&line, lead, hang, width, cfg.base_direction);
         let left = if rtl && to_margin { 0.0 } else { seg.x0 };
         line.origin = Point { x: left + inner, y };
         /* A band no cutout touched keeps the pre-#82 shape (no segment
@@ -1169,7 +1173,7 @@ fn compose_fragment(
     let segments = soft_break_segments(cfg.text);
     /* Issue #706 — the filler holds the WHOLE paragraph's levels; the
     fragment's lines are reordered from them. */
-    let filler = LineFiller::new(cfg, widths.content);
+    let filler = LineFiller::new(cfg);
     let first_line_index = usize::from(range.start != 0);
     let mut lines: Vec<ComposedLine> = vec![];
     for (lo, hi) in segments {
@@ -1464,7 +1468,7 @@ fn compose_lines(cfg: &ParagraphConfig<'_>, widths: LineWidths) -> Vec<ComposedL
         return vec![];
     }
     let segments = soft_break_segments(cfg.text);
-    let filler = LineFiller::new(cfg, widths.content);
+    let filler = LineFiller::new(cfg);
 
     /* Each U+2028 LINE SEPARATOR (inserted by Shift+Enter) forces a line
     break WITHOUT splitting the paragraph block. Width-break every hard
@@ -2814,6 +2818,23 @@ fn alignment_origin_x(
     }
 }
 
+/// Issue #882 — where the text of a line that leads in by `lead` starts: the
+/// line is aligned lead and text together, the lead on the leading side.
+fn text_origin_x(
+    line: &LineBox,
+    lead: f32,
+    hang: f32,
+    content_width: f32,
+    base: ShapingDirection,
+) -> f32 {
+    let width = line.width + lead;
+    let origin = alignment_origin_x(width, hang, content_width, line.alignment, base);
+    match base {
+        ShapingDirection::Ltr => origin + lead,
+        ShapingDirection::Rtl => origin,
+    }
+}
+
 /// A glyph located within a line's run tree, tagged with the source character
 /// it maps to — the working unit for justification.
 struct JustifySlot {
@@ -3556,7 +3577,7 @@ mod tests {
                 (5, 10.0),
             ],
         );
-        let stops = [(100.0_f32, TabKind::Decimal, None)];
+        let stops = [(100.0_f32, TabKind::DECIMAL_POINT, None)];
         apply_tabs_unbounded(&mut line, "X\t12.5", &stops, 0.0, ShapingDirection::Ltr);
 
         let tab_adv = line.runs[0].glyphs[1].x_advance;
@@ -3568,7 +3589,7 @@ mod tests {
 
     #[test]
     fn tab_kind_decimal_falls_back_to_right_when_no_separator() {
-        /* text = "X\thello"; no '.' / ',' so Decimal falls back to
+        /* text = "X\thello"; no number, so Decimal falls back to
         Right. tab.x_advance = 100 - 10 - 50 = 40. */
         let mut line = line_with_glyphs(
             "X\thello",
@@ -3582,7 +3603,7 @@ mod tests {
                 (6, 10.0),
             ],
         );
-        let stops = [(100.0_f32, TabKind::Decimal, None)];
+        let stops = [(100.0_f32, TabKind::DECIMAL_POINT, None)];
         apply_tabs_unbounded(&mut line, "X\thello", &stops, 0.0, ShapingDirection::Ltr);
 
         let tab_adv = line.runs[0].glyphs[1].x_advance;
@@ -3689,7 +3710,7 @@ mod tests {
         apply_tabs_unbounded(
             &mut line,
             "س\t3.5",
-            &[(stop, TabKind::Decimal, None)],
+            &[(stop, TabKind::DECIMAL_POINT, None)],
             0.0,
             ShapingDirection::Rtl,
         );
