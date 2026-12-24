@@ -261,20 +261,22 @@ impl StyleIds {
         if parts.is_empty() {
             return;
         }
-        let shown = hidden.visible_at(doc, path, p);
-        for part in parts {
-            let (from, to) = part.unwrap_or((0, p.text.len() as u32));
-            let (from, to) = (shown.to_visible(from), shown.to_visible(to));
-            let text = entry_text_between(p, &shown, from, to);
-            if !text.is_empty() {
-                out.push(StyledText {
-                    path: path.clone(),
-                    part,
-                    text,
-                    item: numbered(doc, path, p),
-                });
+        hidden.reading_at(doc, path, |here| {
+            let shown = here.visible(p);
+            for part in parts {
+                let (from, to) = part.unwrap_or((0, p.text.len() as u32));
+                let (from, to) = (shown.to_visible(from), shown.to_visible(to));
+                let text = entry_text_between(p, (here, &shown), from, to);
+                if !text.is_empty() {
+                    out.push(StyledText {
+                        path: path.clone(),
+                        part,
+                        text,
+                        item: numbered(doc, path, p),
+                    });
+                }
             }
-        }
+        });
     }
 
     /// Those of the blocks `blocks` of the body, in its order.

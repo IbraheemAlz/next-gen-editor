@@ -98,7 +98,7 @@ pub(crate) fn visit_document_faces(
 /// Every paragraph of `doc` a page can show: the body (table cells included),
 /// the header / footer stories, the note stories, and the stories of the text
 /// boxes and shapes anchored in them.
-fn visit_document(
+pub(crate) fn visit_document(
     doc: &DocumentTree,
     visit: &mut impl FnMut(&engine::Paragraph, Option<&engine::TableCellLayer>),
 ) {

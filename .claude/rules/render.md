@@ -478,9 +478,12 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   time as a `shape_symbol` piece of its own (`unloaded_symbol_font` /
   `symbol_piece`, in `build_line` AND the `measure_text` probe — keep them in
   step; the stored bytes stay the run's `source_range`, so carets and hit
-  tests address the text), the a11y mirror / clipboard plain text read
-  through `Paragraph::displayed_slice` /
-  `run_content::displayed_run_text`, and PDF text extraction reads
+  tests address the text), the a11y mirror, the caret's reading, the
+  clipboard's plain text, a `.txt` file and the entries of a contents table read
+  through `HiddenText::displayed` / `run_content::displayed_run_text`, which
+  take the font of the WHOLE cascade with the page's own `font_stretches`
+  (issue #766, `engine/src/symbol_text.rs`; never a run's own formatting, and
+  in a cell through `reading_at` / `reading_layers`), and PDF text extraction reads
   `VisualRun::reads_as` (set by `shape_symbol` for a `<w:sym>` and for a
   symbol piece; `format-pdf` `text_map::run_clusters` makes it the cluster's
   exact text, issue #764). A mapped character no loaded face draws

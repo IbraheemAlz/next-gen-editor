@@ -253,7 +253,7 @@ impl<'d> HeadingLevels<'d> {
 /// Issue #857 — the text a reader sees: a table of contents never prints
 /// what its heading hides.
 pub fn entry_text(p: &Paragraph, hidden: &HiddenText<'_>) -> String {
-    entry_text_of(p, &hidden.visible(p), 0, Kept::default())
+    entry_text_of(p, (hidden, &hidden.visible(p)), 0, Kept::default())
 }
 
 /// [`entry_text`] of the paragraph `p` at `path` of `doc`, the tree `hidden`
@@ -264,14 +264,14 @@ pub(crate) fn entry_text_at(
     p: &Paragraph,
     hidden: &HiddenText<'_>,
 ) -> String {
-    entry_text_of(p, &hidden.visible_at(doc, path, p), 0, Kept::default())
+    hidden.reading_at(doc, path, |here| entry_text(p, here))
 }
 
-/// [`entry_text`] of a part of `p` as `shown` shows it: the visible bytes
-/// `from` up to `to`.
+/// [`entry_text`] of a part of `p` as `shown` shows it under the rules of its
+/// place: the visible bytes `from` up to `to`.
 pub(crate) fn entry_text_between(
     p: &Paragraph,
-    shown: &VisibleText<'_>,
+    shown: (&HiddenText<'_>, &VisibleText<'_>),
     from: u32,
     to: u32,
 ) -> String {
@@ -287,19 +287,24 @@ struct Kept {
 }
 
 /// [`entry_text`] of `p` as `shown` shows it, from the visible byte `from`.
-fn entry_text_of(p: &Paragraph, shown: &VisibleText<'_>, from: u32, kept: Kept) -> String {
+fn entry_text_of(
+    p: &Paragraph,
+    shown: (&HiddenText<'_>, &VisibleText<'_>),
+    from: u32,
+    kept: Kept,
+) -> String {
     entry_text_within(p, shown, (from, u32::MAX), kept)
 }
 
 fn entry_text_within(
     p: &Paragraph,
-    shown: &VisibleText<'_>,
+    (here, shown): (&HiddenText<'_>, &VisibleText<'_>),
     (from, to): (u32, u32),
     kept: Kept,
 ) -> String {
     let p = shown.paragraph(p);
     let to = p.text.len().min(to as usize);
-    let text = p.displayed_slice_with_symbols(from as usize, to, ObjectText::Left);
+    let text = here.displayed_with_objects(&p, from as usize, to, ObjectText::Left);
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {
@@ -619,9 +624,11 @@ impl DocumentTree {
             if let Some((level, from)) = listed
                 && in_scope(&path, start, p.text.len() as u32)
             {
-                let shown = hidden.visible_at(self, &path, p).without_deleted(p);
-                let from = shown.to_visible(p.snap_offset(from));
-                let text = entry_text_of(p, &shown, from, kept);
+                let text = hidden.reading_at(self, &path, |here| {
+                    let shown = here.visible(p).without_deleted(p);
+                    let from = shown.to_visible(p.snap_offset(from));
+                    entry_text_of(p, (here, &shown), from, kept)
+                });
                 if !text.is_empty() {
                     out.push(TocHeading {
                         number: self.heading_number(p, &hidden),

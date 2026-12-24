@@ -11049,14 +11049,14 @@ fn clamp_pos(doc: &DocumentTree, pos: BridgeLogicalPos) -> BridgeLogicalPos {
     near.map_or_else(|| bpos_top(0, 0), to_bridge_pos)
 }
 
-/// Append a non-empty `[s, e)` slice of `text` as an accessibility run.
-/// `text_end` is where the last one ends: text that goes on there and reads
-/// the same joins it (issue #852 — a change of direction, or of colour, is
-/// nothing to read out).
+/// Append a non-empty `[s, e)` slice of `text`, of a document with `theme`, as
+/// an accessibility run. `text_end` is where the last one ends: text that goes
+/// on there and reads the same joins it (issue #852 — a change of direction, or
+/// of colour, is nothing to read out).
 fn push_run(
     runs: &mut Vec<A11yRun>,
     text_end: &mut u32,
-    text: &str,
+    (text, theme): (&str, Option<&engine::DocumentTheme>),
     (s, e): (u32, u32),
     style: &SpanStyle,
     facts: &a11y_review::RunFacts,
@@ -11068,7 +11068,7 @@ fn push_run(
         /* Issue #730 — a run in a symbol font reads as the characters
         its codes stand for (U+F0B7 in Symbol: `•`); the stored text
         is untouched. */
-        text: engine::run_content::displayed_run_text(Some(style), &text[s as usize..e as usize])
+        text: engine::run_content::displayed_run_text(style, theme, &text[s as usize..e as usize])
             .into_owned(),
         bold: style.bold.unwrap_or(false),
         italic: style.italic.unwrap_or(false),
@@ -11124,6 +11124,7 @@ fn a11y_runs(
         _ => own.cloned().unwrap_or_default(),
     };
     let len = para.text.len() as u32;
+    let text = (para.text.as_str(), sctx.and_then(|s| s.theme));
     let mut runs: Vec<A11yRun> = Vec::new();
     let links = para.followed_links();
     let mut text_end = 0;
@@ -11146,7 +11147,7 @@ fn a11y_runs(
                 push_run(
                     &mut runs,
                     &mut text_end,
-                    &para.text,
+                    text,
                     (cursor, m.at),
                     style,
                     &facts,
@@ -11168,14 +11169,7 @@ fn a11y_runs(
                 let stood_for = para.text[m.at as usize..].chars().next();
                 cursor = (m.at + stood_for.map_or(0, char::len_utf8) as u32).min(e);
             }
-            push_run(
-                &mut runs,
-                &mut text_end,
-                &para.text,
-                (cursor, e),
-                style,
-                &facts,
-            );
+            push_run(&mut runs, &mut text_end, text, (cursor, e), style, &facts);
         }
     };
     let gap = effective(None);
@@ -38023,6 +38017,10 @@ mod run_content_tests;
 /// `<w:sym>`: painted, mirrored, copied; the stored text untouched.
 #[cfg(test)]
 mod symbol_font_tests;
+
+/// Issue #766 — ... in a font only a style names, in every place.
+#[cfg(test)]
+mod symbol_cascade_tests;
 
 /// Issues #861 / #790 / #763 — no typed or opened character is blank.
 #[cfg(test)]

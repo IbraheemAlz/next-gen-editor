@@ -511,8 +511,10 @@ impl<'d> Page<'d> {
                     None => out.text(&m.text),
                 }
             } else {
-                let shown = p.displayed_slice(a as usize, b as usize);
-                let shown = shown.replace(engine::text_input::OBJECT_SENTINEL, "");
+                let shown = self.walk.hidden.reading_at(self.doc, s.path, |here| {
+                    here.displayed(p, a as usize, b as usize)
+                        .replace(engine::text_input::OBJECT_SENTINEL, "")
+                });
                 match single {
                     true => out.letter(&shown),
                     false => out.text(&shown),
