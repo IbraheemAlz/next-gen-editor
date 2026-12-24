@@ -97,7 +97,7 @@ const STATE_PARTS: [&str; 5] = [
     "undo depth",
 ];
 
-fn state_parts(e: &Engine) -> StateParts {
+pub(super) fn state_parts(e: &Engine) -> StateParts {
     fn enc<T: ::serde::Serialize>(v: &T) -> Vec<u8> {
         engine::snapshot::encode(v).expect("plain data encodes")
     }

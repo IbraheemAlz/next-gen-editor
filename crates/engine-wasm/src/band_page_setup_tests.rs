@@ -2,6 +2,7 @@
 //! section whose page the band is on, and the band stays open, as in Word.
 
 use super::page_number_commands_tests::two_page_sections;
+use super::replay_journal_tests::state_parts;
 use super::shared_page_tests::{apply, block_on};
 use super::*;
 use bridge::HeaderFooterArea::{self, Footer, Header};
@@ -178,7 +179,7 @@ fn a_note_and_a_text_box_take_none_of_it() {
     for open in insert {
         let mut e = tests::test_engine_with_doc(two_page_sections(2));
         apply(&mut e, open);
-        let before = e.undo.current().clone();
+        let before = state_parts(&e);
         for (cmd, _) in setups() {
             let evt = block_on(e.apply(cmd.clone()));
             let refused = matches!(
@@ -186,7 +187,7 @@ fn a_note_and_a_text_box_take_none_of_it() {
                 Event::Error { kind: Some(kind), .. } if *kind == bridge::ErrorKind::InStory
             );
             assert!(refused, "{cmd:?}: {evt:?}");
-            assert_eq!(*e.undo.current(), before, "{cmd:?}");
+            assert!(state_parts(&e) == before, "{cmd:?}");
         }
     }
 }
