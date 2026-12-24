@@ -23608,7 +23608,9 @@ impl Engine {
             engine::html::to_clipboard_html_with(&block_slice, source, &objects, &notes, &labels);
         let all = whole.as_deref().unwrap_or(&block_slice);
         let all_notes = source.copied_notes(all, true);
-        let hides = whole.is_some() || engine::html::CopiedNote::say_more(&all_notes, &notes);
+        let hides = whole.is_some()
+            || engine::html::CopiedNote::say_more(&all_notes, &notes)
+            || objects.withheld_an_address();
         let objects = objects.with_hidden_text();
         let kept = |blocks: &[engine::Block]| {
             engine::html::to_clipboard_html_with(blocks, source, &objects, &all_notes, &labels).html
@@ -38329,6 +38331,10 @@ mod comment_edit_tests;
 
 #[cfg(test)]
 mod comment_move_tests;
+
+/// Issue #1236 — a linked picture that is cut and pasted keeps its link.
+#[cfg(all(test, feature = "fuzz-native"))]
+mod linked_picture_move_tests;
 
 #[cfg(test)]
 mod comment_story_tests;
