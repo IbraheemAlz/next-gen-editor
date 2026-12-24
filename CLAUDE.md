@@ -275,7 +275,7 @@ Engine backlog" references a real issue.
   (`fuzz_native_surface_drives_engine_end_to_end`, the two `OpenDocument.defaults`
   bridge tests) are `cfg`-gated on that off-by-default
   feature, so `--workspace` alone collects 0 of them. CI's `rust-native`
-  job runs it and fails if the named tests did not execute.
+  job runs it and fails when one of the gated tests did not run (`tools/lib/gated-tests.mjs`).
 - `wasm-pack test --headless --chrome crates/engine-wasm` (browser unit tests).
 - `wasm-pack build --release` then assert artifact `< 15728640` bytes.
 - `cargo run -p shape-regression --release` — 0 failed on the corpus.
@@ -319,7 +319,8 @@ Engine backlog" references a real issue.
   with `CI=true`; `ts/test-results/` uploads on failure. `playwright.config.ts`
   sets `retries: process.env.CI ? 1 : 0` — a rare cold-Vite-dep-cache flake
   observed once locally ("Execution context was destroyed" mid-`evaluate`),
-  not a mask for a repeatable failure; local runs stay retry-free.
+  not a mask for a repeatable failure (what passed only on the retry is named
+  in a warning and in the job summary); local runs stay retry-free.
 - `cargo run -p parity --release -- --verify-issues` (issue #342) — the
   Command parity matrix (`bridge::meta` × facade map × UI badges × e2e ×
   fuzz) into the `rust-native` job summary; its floor also runs as
