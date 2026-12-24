@@ -38,7 +38,7 @@ fn note(id: u32) -> NoteAnchor {
 fn band(ids: &[u32]) -> Option<HeaderFooterBox> {
     let line = |id: &u32| LayoutBlock::Paragraph(fake_paragraph_with_footnote_ref(*id, 1, 4.0));
     (!ids.is_empty()).then(|| HeaderFooterBox {
-        blocks: ids.iter().map(line).collect(),
+        blocks: ids.iter().map(line).collect::<Vec<_>>().into(),
         source_rid: None,
     })
 }

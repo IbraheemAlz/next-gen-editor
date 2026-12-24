@@ -59,7 +59,7 @@ pub fn band_frame_page(blocks: Vec<LayoutBlock>, place: &BandPlace) -> PageBox {
     page.scale = place.scale;
     page.margins = place.margins;
     let band = Some(HeaderFooterBox {
-        blocks,
+        blocks: blocks.into(),
         source_rid: None,
     });
     let top = if place.is_header {
@@ -79,7 +79,7 @@ pub fn band_frame_page(blocks: Vec<LayoutBlock>, place: &BandPlace) -> PageBox {
         }
     }
     let band = page.header.take().or_else(|| page.footer.take());
-    page.blocks = band.map(|b| b.blocks).unwrap_or_default();
+    page.blocks = band.map(|b| b.blocks.into_vec()).unwrap_or_default();
     page.margins = Margins::uniform(0.0);
     page.floats = floats;
     page

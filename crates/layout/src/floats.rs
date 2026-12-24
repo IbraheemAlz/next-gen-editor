@@ -747,7 +747,7 @@ mod tests {
             let p = || LayoutBlock::Paragraph(para_with_float(Point { x: 0.0, y: down }, s));
             let mut pg = page(vec![p()], 1);
             pg.header = Some(crate::boxes::HeaderFooterBox {
-                blocks: vec![p()],
+                blocks: vec![p()].into(),
                 source_rid: None,
             });
             pg.decor.text_down = down;

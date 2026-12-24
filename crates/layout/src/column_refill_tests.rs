@@ -40,7 +40,7 @@ fn columns_between<'r>(bands: [Option<u32>; 2], count: u8, notes: &[usize]) -> P
     let [header, footer] = bands.map(|id| {
         let line = fake_paragraph_with_footnote_ref(id?, 1, 4.0);
         Some(HeaderFooterBox {
-            blocks: vec![LayoutBlock::Paragraph(line)],
+            blocks: vec![LayoutBlock::Paragraph(line)].into(),
             source_rid: None,
         })
     });

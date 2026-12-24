@@ -241,24 +241,53 @@ fn a_group_of_shapes_says_the_number_of_its_page() {
         });
         engine::Block::Paragraph(p)
     };
-    let mut doc = DocumentTree::from_text(&"\u{000C}".repeat(10));
-    let floating = engine::FloatAnchor::default();
-    doc.blocks
-        .push_back(group("p. {PAGE|9}", Some(floating.clone())));
     let header = group("{PAGE|9} / {NUMPAGES|9}.", None);
-    let doc = doc
-        .with_updated_header_part("ngeHdr1006", vec![header])
-        .set_section_hf_ref_at(
-            engine::LogicalPos::new(engine::BlockPath::top(0), 0),
-            true,
-            engine::HeaderFooterRole::Default,
-            Some("ngeHdr1006"),
-        );
-    let pages = screen(&tests::test_engine_with_doc(doc));
+    let with_header = |doc: &DocumentTree| {
+        doc.with_updated_header_part("ngeHdr1006", vec![header.clone()])
+            .set_section_hf_ref_at(
+                engine::LogicalPos::new(engine::BlockPath::top(0), 0),
+                true,
+                engine::HeaderFooterRole::Default,
+                Some("ngeHdr1006"),
+            )
+    };
+    let mut doc = DocumentTree::from_text(&"\u{000C}".repeat(10));
+    let without = with_header(&doc);
+    let floating = engine::FloatAnchor::default();
+    doc.blocks.push_back(group("p. {PAGE|9}", Some(floating)));
+    let pages = screen(&tests::test_engine_with_doc(with_header(&doc)));
     for (n, page) in (1..).zip(&pages) {
         let mut expected = vec![format!("{n} / 11.")];
         expected.extend((n == 11).then(|| "p. 11".to_string()));
         assert_eq!(drawn(page), expected);
+    }
+
+    /* A letter in that header is put on the pages there are (issue #1337). */
+    let mut e = tests::test_engine_with_doc(without);
+    e.lazy_layout.min_target_y = 1.0e9;
+    let enter = Command::EnterHeaderFooter {
+        page: 0,
+        area: bridge::HeaderFooterArea::Header,
+        slot: None,
+    };
+    let letter = Command::InsertText {
+        at: None,
+        text: "a".into(),
+    };
+    let before = incremental_layout::tally();
+    for cmd in [enter, letter] {
+        shared_page_tests::apply(&mut e, cmd);
+        let target = e.band_target();
+        e.ensure_layout_snapshot(e.scale(), true, target)
+            .expect("layout");
+    }
+    let after = incremental_layout::tally();
+    assert_eq!((after.lost, after.bands), (before.lost, before.bands + 1));
+    let snapshot = e.layout_snapshot.borrow();
+    let pages = &snapshot.as_ref().expect("a snapshot").pages;
+    assert_eq!(pages.len(), 10);
+    for (n, page) in (1..).zip(pages) {
+        assert_eq!(drawn(page), [format!("{n} / 10.")]);
     }
 }
 
