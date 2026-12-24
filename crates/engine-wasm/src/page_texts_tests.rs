@@ -285,7 +285,10 @@ fn a_letter_costs_its_own_page() {
         let titled = was.0.iter().zip(&now.0).filter(|(a, b)| a != b).count();
         assert!(painted <= titled + 3, "{painted} painted, {titled} titled");
         if texts[at].0.is_empty() {
-            assert!(titled <= laid_out, "{titled} titled for a letter of the text");
+            assert!(
+                titled <= laid_out,
+                "{titled} titled for a letter of the text"
+            );
         } else {
             assert!(titled > 0, "block {at}");
         }
