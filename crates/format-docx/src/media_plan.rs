@@ -15,6 +15,9 @@
 //!   relationship id otherwise: `r:embed="/word/media/image2.png"`. An
 //!   `r:id` never looks like that. The part is the package's, or one the
 //!   paste brought (`DocumentTree::media`, under that name without the `/`).
+//!   A picture that is only linked has no part: what names it is a row of
+//!   the package, `r:link="/word/document.xml#rId7"`
+//!   ([`Package::linked_pictures`], issue #1236).
 //!
 //! A reference the package already declares where it stands is left as it is,
 //! so imported pictures keep their ids and their parts byte-identical. The
@@ -206,6 +209,8 @@ pub(crate) struct PlannedRow {
     pub rel_type: String,
     /// Archive entry name of the part it leads to.
     pub entry: String,
+    /// It leads out of the package, and `entry` is the address.
+    pub external: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -383,6 +388,12 @@ pub fn saved_media_bytes(doc: &DocumentTree) -> u64 {
     blobs.map(|(_, blob)| blob.data.len() as u64).sum()
 }
 
+/// Issue #225 — whether `row` is that of a picture whose file is not in the
+/// package.
+pub(crate) fn is_linked_picture(row: &Relationship) -> bool {
+    row.target_mode == TargetMode::External && same_uri(&row.rel_type, IMAGE_REL_TYPE)
+}
+
 /// The parts of a package by name, and what leads where.
 pub(crate) struct Package<'a> {
     parts: HashMap<&'a str, &'a [u8]>,
@@ -428,6 +439,19 @@ impl<'a> Package<'a> {
                     out.entry(entry).or_insert(row.rel_type);
                 }
             }
+        }
+        out
+    }
+
+    /// Issue #1236 — the row of every picture a part only links to, by the
+    /// name pasted markup has for it: that of the part, `#`, its id.
+    pub(crate) fn linked_pictures(&self) -> BTreeMap<String, Relationship> {
+        let mut out = BTreeMap::new();
+        for rels in self.parts.keys().filter(|n| n.ends_with(".rels")) {
+            let part = rels.replacen("_rels/", "", 1).replace(".rels", "");
+            let rows = self.rows_of(&part).into_iter().map(|(row, _)| row);
+            let rows = rows.filter(is_linked_picture);
+            out.extend(rows.map(|row| (format!("{part}#{}", row.id), row)));
         }
         out
     }
@@ -581,6 +605,13 @@ pub(crate) fn plan_new_media(
         same.then(|| entry.clone())
     };
 
+    /* Issue #1236 — the pictures that are only linked. */
+    let mut found = referring.iter().flat_map(|(_, found)| found);
+    let linked = match found.any(|r| matches!(r, Reference::Named(name) if name.contains('#'))) {
+        true => package.linked_pictures(),
+        false => BTreeMap::new(),
+    };
+
     /* The entry a part or a key is, with the type of its relationship; `None`
     for one neither the package nor the document holds. */
     let mut entry_of: HashMap<String, Option<(String, String)>> = HashMap::new();
@@ -621,7 +652,11 @@ pub(crate) fn plan_new_media(
                 _ => None,
             };
             let part_or_key = declared.as_ref().unwrap_or(reference.part_or_key());
+            let address = linked.get(part_or_key);
             let place = entry_of.entry(part_or_key.clone()).or_insert_with(|| {
+                if let Some(row) = address {
+                    return Some((row.target.clone(), row.rel_type.clone()));
+                }
                 if package.holds(part_or_key) {
                     let rel_type = match leads_to.get(part_or_key) {
                         /* Issue #223 — no other relationship shows one. */
@@ -667,9 +702,14 @@ pub(crate) fn plan_new_media(
             let own = reference
                 .own_id()
                 .filter(|id| RelIds::is_word_shaped(id) && !used.contains(*id));
-            let there = rows.iter().find(|(_, e)| e.as_ref() == Some(entry));
+            let external = address.is_some();
+            let there = rows.iter().find(|(row, e)| match external {
+                true => is_linked_picture(row) && row.target == *entry,
+                false => e.as_ref() == Some(entry),
+            });
             let there = there.map(|(row, _)| &row.id);
-            let there = there.or(planned.iter().find(|r| r.entry == *entry).map(|r| &r.id));
+            let same = |r: &&PlannedRow| r.external == external && r.entry == *entry;
+            let there = there.or(planned.iter().find(same).map(|r| &r.id));
             let id = match (own, there) {
                 (None, Some(id)) => id.clone(),
                 (own, _) => {
@@ -683,6 +723,7 @@ pub(crate) fn plan_new_media(
                         id: id.clone(),
                         rel_type: rel_type.clone(),
                         entry: entry.clone(),
+                        external,
                     });
                     id
                 }
@@ -774,7 +815,8 @@ impl MediaPlan {
     /// The parts the plan leads to: by its rows, and by the relationships of
     /// a chart that was copied.
     pub(crate) fn entries(&self) -> impl Iterator<Item = String> + '_ {
-        let rows = self.rows.values().flatten().map(|r| r.entry.clone());
+        let rows = self.rows.values().flatten().filter(|r| !r.external);
+        let rows = rows.map(|r| r.entry.clone());
         let rels = self.parts.iter().filter(|p| p.kind == PartKind::Rels);
         let targets = rels.filter_map(|p| parse_relationships(&p.data).ok());
         let targets = targets.flat_map(|rels| rels.items).map(|r| r.target);

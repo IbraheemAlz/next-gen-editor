@@ -25,8 +25,9 @@ pub(crate) const OBJECT: &str = "data-nge-object";
 /// Why the element holds no object; the reader knows [`LINKED`].
 const LEFT_OUT: &str = "data-nge-media";
 
-/// Issue #225 — a picture that is only linked never travels: the address would
-/// be one that whoever wrote the pasted page chose, for Word to fetch.
+/// Issue #225 — a picture that is only linked goes to no other document: the
+/// address would be one that whoever wrote the pasted page chose, for Word to
+/// fetch. In its own document it is moved and copied (issue #1236).
 const LINKED: &str = "linked";
 
 /// What is set for the text form field whose text an element holds.
@@ -147,7 +148,7 @@ impl<'a> Objects<'a> {
         });
         out.push_str("<span");
         push_attr(out, OBJECT, value.as_deref().unwrap_or(""));
-        if value.is_none() && object.external_picture().is_some() {
+        if object.external_picture().is_some() {
             push_attr(out, LEFT_OUT, LINKED);
         }
         out.push('>');
@@ -291,16 +292,17 @@ impl HtmlTarget<'_> {
     pub(crate) fn carried_object(&mut self, body: &str) -> Option<InlineObject> {
         let payload = attr(body, OBJECT)?;
         let read = self.objects?;
+        let linked = attr(body, LEFT_OUT).as_deref() == Some(LINKED);
         let pasted = self
             .payload(&payload, crate::media::MAX_CLIPBOARD_MEDIA_BYTES)
             .and_then(|bytes| read.object(&bytes, &|name| self.media.holds(name)));
+        /* Issue #1236 — nothing is left of it where its link means nothing. */
+        let pasted = pasted.filter(|p| !linked || p.object.external_picture().is_some());
         let Some(mut pasted) = pasted else {
-            self.media
-                .skipped
-                .push(match attr(body, LEFT_OUT).as_deref() {
-                    Some(LINKED) => PictureSkip::LinkedFile,
-                    _ => PictureSkip::Drawing,
-                });
+            self.media.skipped.push(match linked {
+                true => PictureSkip::LinkedFile,
+                false => PictureSkip::Drawing,
+            });
             return None;
         };
         if let Some(why) = self.place.refuses(&pasted.object) {
