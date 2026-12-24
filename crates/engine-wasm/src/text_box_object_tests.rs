@@ -4,6 +4,7 @@
 //! reopened and replayed the same.
 
 use super::picture_command_tests::send;
+use super::picture_wrap_tests::{open_docx, same_place, saved};
 use super::story_tab_tests::{apply, engine_with};
 use super::*;
 use bridge::{ErrorKind, HeaderFooterArea as Area, ImageRect, ImageWrapMode as Mode, TextBoxHop};
@@ -128,38 +129,42 @@ fn ok(e: &mut Engine, cmd: Command) -> Event {
     evt
 }
 
-/// Every box a user can take hold of: in the body, inside another box, in a
-/// table cell, in the header being edited.
-fn places() -> Vec<(&'static str, Engine, ImageRect)> {
-    let mut out = Vec::new();
-    for (place, host, hops) in [
-        ("body", EngineBlockPath::top(0), 0),
-        ("nested", EngineBlockPath::top(1), 1),
-        ("cell", cell(), 0),
-    ] {
-        let mut e = engine_with(document());
-        if hops > 0 {
-            let outer = boxed(&mut e, &EngineBlockPath::top(0), 0);
-            ok(&mut e, select(&outer));
-            ok(&mut e, Command::StepIn);
+/// The box of `place`, with the story it stands in open: in the body, inside
+/// another box, in a table cell, in the header.
+fn go(e: &mut Engine, place: &str) -> ImageRect {
+    match place {
+        "nested" => {
+            let outer = boxed(e, &EngineBlockPath::top(0), 0);
+            ok(e, select(&outer));
+            ok(e, Command::StepIn);
+            boxed(e, &EngineBlockPath::top(1), 1)
         }
-        let im = boxed(&mut e, &host, hops);
-        out.push((place, e, im));
+        "header" => {
+            let enter = Command::EnterHeaderFooter {
+                page: 0,
+                area: Area::Header,
+                slot: None,
+            };
+            ok(e, enter);
+            let mut all = objects(e).into_iter();
+            let im = all.find(|im| im.story_area == Some(Area::Header));
+            im.expect("the header's box")
+        }
+        "cell" => boxed(e, &cell(), 0),
+        _ => boxed(e, &EngineBlockPath::top(0), 0),
     }
-    let mut e = engine_with(document());
-    let enter = Command::EnterHeaderFooter {
-        page: 0,
-        area: Area::Header,
-        slot: None,
-    };
-    ok(&mut e, enter);
-    let im = objects(&mut e)
-        .into_iter()
-        .find(|im| im.story_area == Some(Area::Header))
-        .expect("the header's box");
-    assert!(im.text_box, "{im:?}");
-    out.push(("header", e, im));
-    out
+}
+
+/// Every box a user can take hold of.
+fn places() -> Vec<(&'static str, Engine, ImageRect)> {
+    let all = ["body", "nested", "cell", "header"].into_iter();
+    all.map(|place| {
+        let mut e = engine_with(document());
+        let im = go(&mut e, place);
+        assert!(im.text_box, "{im:?}");
+        (place, e, im)
+    })
+    .collect()
 }
 
 #[test]
@@ -244,6 +249,65 @@ fn it_is_moved_sized_and_wrapped_in_one_step_each() {
             ok(&mut e, Command::Undo);
         }
         assert!(content(&e) == doc, "{place}: undo is exact");
+    }
+}
+
+fn opened(bytes: Vec<u8>) -> Engine {
+    let mut e = engine_with(DocumentTree::new());
+    ok(&mut e, open_docx(bytes));
+    e
+}
+
+/// What was done to a box is in the file, wherever the box stands: the file
+/// opened again shows the same.
+#[test]
+fn it_is_saved_and_opens_the_same() {
+    for (place, mut e, im) in places() {
+        let resize = Command::ResizeImage {
+            path: im.path.clone(),
+            at: im.at,
+            width_emu: 1_371_600,
+            height_emu: 685_800,
+            story: im.story.clone(),
+        };
+        let moved = Command::MoveImage {
+            path: im.path.clone(),
+            at: im.at,
+            offset_h_emu: 200_000,
+            offset_v_emu: 300_000,
+            story: im.story.clone(),
+        };
+        let edits = [
+            resize,
+            moved,
+            wrap(&im, Mode::BehindText),
+            wrap(&im, Mode::TopAndBottom),
+            wrap(&im, Mode::Inline),
+        ];
+        for edit in edits {
+            let what = format!("{place}, {edit:?}");
+            ok(&mut e, edit);
+            let mut all = objects(&mut e).into_iter();
+            let here =
+                all.find(|now| (&now.path, now.at, &now.story) == (&im.path, im.at, &im.story));
+            let here = here.expect("it is still listed");
+            let mut back = opened(saved(&mut e));
+            let there = go(&mut back, place);
+            assert_eq!(
+                (there.width_emu, there.height_emu),
+                (here.width_emu, here.height_emu),
+                "{what}"
+            );
+            assert_eq!(
+                (there.wrap, there.floating),
+                (here.wrap, here.floating),
+                "{what}"
+            );
+            same_place(&there, &here, &what);
+            /* And the file it is saved to once more is the same file. */
+            let again = saved(&mut back);
+            assert!(saved(&mut opened(again.clone())) == again, "{what}");
+        }
     }
 }
 

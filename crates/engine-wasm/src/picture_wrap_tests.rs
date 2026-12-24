@@ -29,7 +29,7 @@ fn wrap(im: &ImageRect, wrap: Mode) -> Command {
     }
 }
 
-fn open_docx(bytes: Vec<u8>) -> Command {
+pub(super) fn open_docx(bytes: Vec<u8>) -> Command {
     Command::OpenDocument {
         bytes,
         format: DocFormat::Docx,
@@ -46,7 +46,7 @@ fn opened(bytes: Vec<u8>) -> Engine {
     e
 }
 
-fn saved(e: &mut Engine) -> Vec<u8> {
+pub(super) fn saved(e: &mut Engine) -> Vec<u8> {
     let save = Command::SaveDocument {
         format: DocFormat::Docx,
     };
@@ -69,7 +69,7 @@ fn content(e: &Engine) -> Vec<u8> {
 }
 
 #[track_caller]
-fn same_place(a: &ImageRect, b: &ImageRect, what: &str) {
+pub(super) fn same_place(a: &ImageRect, b: &ImageRect, what: &str) {
     let pairs = [
         (a.rect.x, b.rect.x),
         (a.rect.y, b.rect.y),

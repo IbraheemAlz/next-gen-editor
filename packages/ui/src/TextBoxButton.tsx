@@ -10,7 +10,8 @@
  *   - Text-box mode (`state.editingStory()?.area === 'TextBox'`): a
  *     "Close Text Box" button returns to the body right after the box's
  *     anchor (`Command::ExitHeaderFooter`); a click outside every box
- *     does the same, and a click inside any box enters it.
+ *     does the same, and a click inside any box enters it. Escape selects
+ *     the box first, then leaves it (`Command::StepOut`, issue #167).
  *
  * Every path here is real engine behaviour — no "Engine pending" gate.
  */
@@ -74,7 +75,7 @@ export const TextBoxButton: Component = () => {
                 class="nge-btn"
                 type="button"
                 aria-label="Close text box editing"
-                title="Return to the document body (Esc)"
+                title="Return to the document body"
                 onClick={() => void close()}
             >
                 <Icon name="close" />

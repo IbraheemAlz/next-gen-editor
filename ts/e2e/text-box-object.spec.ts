@@ -5,7 +5,7 @@ import { boot, burst, openTab, ribbonTool, settle } from './helpers/editor';
 import { protectionSettingsXml, readZipEntry, storedDocx } from './helpers/docx';
 import { newDocument, saveFile } from './helpers/files';
 import type { Framed } from './helpers/framed-pictures';
-import { clientPoint, images } from './helpers/images';
+import { clientPoint, textBoxes } from './helpers/images';
 import { open } from './helpers/picture-places';
 import { layoutOptions, undoButton, wrapNow, wrapRow, wrapText } from './helpers/picture-tools';
 
@@ -24,7 +24,7 @@ const handles = (page: Page) => page.locator('.image-handles');
 /** The boxes the engine lists, an outer one in front of those in it. */
 async function boxes(page: Page): Promise<Framed[]> {
     await settle(page);
-    return (await images(page)).filter((i) => i.text_box) as Framed[];
+    return (await textBoxes(page)) as Framed[];
 }
 
 const theBox = async (page: Page): Promise<Framed> => (await boxes(page))[0]!;
