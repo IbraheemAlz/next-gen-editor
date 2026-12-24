@@ -254,8 +254,17 @@ mod range_slice;
 mod range_slice_tests;
 #[cfg(test)]
 mod range_target_tests;
+mod resolve_map;
 #[cfg(test)]
 mod revision_tests;
+pub use resolve_map::{PlacedAt, Reach, ResolveMap};
+#[cfg(test)]
+mod resolve_map_tests;
+/// Issues #47 / #67 — what the four views of the Review tab show.
+mod review_view;
+pub use review_view::{ReviewLens, ReviewView};
+#[cfg(test)]
+mod review_view_tests;
 mod revisions;
 /// Issue #715 — a section re-addressed across one Undo / Redo.
 mod section_history;
@@ -357,7 +366,7 @@ mod char_advanced;
 pub use char_advanced::{CharAdvanced, MAX_CHAR_OFFSET_PT, MAX_CHAR_SCALE_PCT};
 /// Issue #857 — which text is hidden, and the text a reader sees.
 mod hidden_text;
-pub use hidden_text::{HiddenText, SeamSide, VisibleText, visible_pieces};
+pub use hidden_text::{Gaps, HiddenText, SeamSide, VisibleText, visible_pieces};
 /// Issue #782 — the language of DATE / TIME names (tables + resolution).
 pub mod date_language;
 /// Issue #856 — shapes, groups, lines and SmartArt as they are painted.
@@ -16116,6 +16125,10 @@ pub struct UndoStack {
     /// disarms it. Transient, never persisted.
     #[serde(skip)]
     coalesce: bool,
+    /// Issue #47 — the document [`UndoStack::show`] put in front of the
+    /// current one, and the tag of its [`UndoStack::revision`].
+    #[serde(skip)]
+    shown: Option<(Arc<DocumentTree>, u64)>,
 }
 
 /// Epic #555 row 35 — a process-wide fresh [`UndoStack`] step id.
@@ -16134,6 +16147,7 @@ impl UndoStack {
             revision: 0,
             step_ids: vec![next_undo_step_id()],
             coalesce: false,
+            shown: None,
         }
     }
 
@@ -16150,17 +16164,57 @@ impl UndoStack {
         self.step_ids.contains(&id)
     }
 
+    /// The document: the shown one while there is one ([`Self::show`]).
     pub fn current(&self) -> &DocumentTree {
+        match &self.shown {
+            Some((doc, _)) => doc,
+            None => self.stored(),
+        }
+    }
+
+    /// The document as it is stored, whatever a view shows.
+    pub fn stored(&self) -> &DocumentTree {
         &self.snapshots[self.cursor]
     }
 
     /// See the `revision` field: bumped on every mutation of the
-    /// current document; stable across read-only access.
+    /// current document; stable across read-only access. A shown document
+    /// has a revision of its own.
     pub fn revision(&self) -> u64 {
-        self.revision
+        match self.shown {
+            Some((_, tag)) => self.revision | (tag << Self::TAG_SHIFT),
+            None => self.revision,
+        }
+    }
+
+    /// Where a shown document's tag stands in its revision (a counter no
+    /// session brings that far).
+    const TAG_SHIFT: u32 = 56;
+
+    /// Issue #47 — until [`Self::hide`], everybody who asks for the document
+    /// reads `doc`: what a review view shows of it. Nothing edits it; `tag`
+    /// (1..=255) tells the documents shown of one revision apart.
+    pub fn show(&mut self, doc: Arc<DocumentTree>, tag: u8) {
+        self.shown = Some((doc, u64::from(tag)));
+    }
+
+    /// The end of [`Self::show`].
+    pub fn hide(&mut self) {
+        self.shown = None;
+    }
+
+    /// Whether a document is shown in place of the stored one. An edit
+    /// meanwhile would be made on what is shown and lose the rest: it is
+    /// refused, and a mistake of the caller.
+    fn refuses_edits(&self) -> bool {
+        debug_assert!(self.shown.is_none(), "an edit of a document on show");
+        self.shown.is_some()
     }
 
     pub fn replace_current(&mut self, doc: DocumentTree) {
+        if self.refuses_edits() {
+            return;
+        }
         text_remap::debug_assert_tree_in_step(&doc);
         self.snapshots[self.cursor] = doc;
         self.revision += 1;
@@ -16198,6 +16252,9 @@ impl UndoStack {
     }
 
     pub fn push(&mut self, doc: DocumentTree) {
+        if self.refuses_edits() {
+            return;
+        }
         /* Issue #250 — test builds: no committed mutation may leave a
         paragraph's source markup out of step with its text. */
         text_remap::debug_assert_tree_in_step(&doc);
@@ -16232,7 +16289,7 @@ impl UndoStack {
     }
 
     pub fn undo(&mut self) -> bool {
-        if self.cursor == 0 {
+        if self.cursor == 0 || self.refuses_edits() {
             return false;
         }
         self.cursor -= 1;
@@ -16241,7 +16298,7 @@ impl UndoStack {
     }
 
     pub fn redo(&mut self) -> bool {
-        if self.cursor + 1 >= self.snapshots.len() {
+        if self.cursor + 1 >= self.snapshots.len() || self.refuses_edits() {
             return false;
         }
         self.cursor += 1;
@@ -16335,6 +16392,7 @@ impl UndoStack {
             revision: 0,
             step_ids,
             coalesce: false,
+            shown: None,
         }
     }
 }

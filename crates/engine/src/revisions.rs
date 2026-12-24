@@ -21,12 +21,13 @@
 use std::collections::HashSet;
 
 use crate::nesting::{MAX_TABLE_NESTING, for_each_paragraph_nested};
+use crate::resolve_map::{BlockFate, ResolveMap, StoryMap};
 use crate::revision_refs::RevisionPick;
 use crate::stories::StoryRef;
 use crate::text_remap::TextEdit;
 use crate::{
     Block, BlockPath, CellMove, DocumentTree, Paragraph, PathStep, Revision, RevisionKind,
-    SpanStyle, StyleRun, delete_block_at_path, mutate_paragraph_in_top, parent_container_snapshot,
+    SpanStyle, StyleRun, delete_block_at_path, mutate_paragraph_in_top, parent_container_len,
     replace_block_in_top,
 };
 
@@ -92,6 +93,16 @@ impl DocumentTree {
     /// anchor), the body last. A story the pick does not reach is not
     /// touched, so its part keeps its source bytes.
     pub fn resolve_revisions(&self, accept: bool, pick: &RevisionPick) -> Self {
+        self.resolve_revisions_mapped(accept, pick).0
+    }
+
+    /// Issue #47 — [`Self::resolve_revisions`], and where every position of
+    /// this document went.
+    pub fn resolve_revisions_mapped(
+        &self,
+        accept: bool,
+        pick: &RevisionPick,
+    ) -> (Self, ResolveMap) {
         let touched: Vec<StoryRef> = self
             .stories()
             .into_iter()
@@ -106,22 +117,28 @@ impl DocumentTree {
             .map(|(at, _)| at)
             .collect();
         let mut out = self.clone();
+        let mut map = ResolveMap::default();
         for at in touched {
             let resolved = out.story_tree(&at).and_then(|tree| {
-                let done = tree.resolve_own_revisions(accept, &pick.within(&at));
-                out.with_story_blocks(&at, done.blocks.into_iter().collect())
+                let (done, moved) = tree.resolve_own_revisions(accept, &pick.within(&at));
+                let next = out.with_story_blocks(&at, done.blocks.into_iter().collect())?;
+                Some((next, moved))
             });
-            if let Some(next) = resolved {
+            if let Some((next, moved)) = resolved {
                 out = next;
+                map.insert(at, moved);
             }
         }
-        out.resolve_own_revisions(accept, &pick.within(&StoryRef::body()))
+        let (out, moved) = out.resolve_own_revisions(accept, &pick.within(&StoryRef::body()));
+        map.insert(StoryRef::body(), moved);
+        (out, map)
     }
 
-    /// [`Self::resolve_revisions`] over this tree's own blocks — the body,
-    /// or the story the tree is rooted in.
-    fn resolve_own_revisions(&self, accept: bool, pick: &RevisionPick) -> Self {
+    /// [`Self::resolve_revisions_mapped`] over this tree's own blocks — the
+    /// body, or the story the tree is rooted in.
+    fn resolve_own_revisions(&self, accept: bool, pick: &RevisionPick) -> (Self, StoryMap) {
         let mut out = self.clone();
+        let mut map = StoryMap::default();
         let mut moves = ResolvedMoves::default();
         let mut paths = Vec::new();
         for_each_paragraph_nested(&out.blocks, &mut |path, p| {
@@ -143,19 +160,18 @@ impl DocumentTree {
         });
         for path in paths {
             let mut edits = Vec::new();
-            let mut blocks = out.blocks.clone();
-            let _ = mutate_paragraph_in_top(&mut blocks, &path, |para| {
+            let _ = mutate_paragraph_in_top(&mut out.blocks, &path, |para| {
                 edits = resolve_text_revisions(para, accept, |i| pick.text(&path, i));
             });
-            out.blocks = blocks;
+            map.text_went(&path, &edits);
             for e in edits {
                 out.remap_text_edit_record(&path, e);
             }
         }
         out.resolve_props_changes(accept, pick);
-        out.resolve_marks_in(&[], accept, pick);
+        out.resolve_marks_in(&[], accept, pick, &mut map);
         out.drop_move_range_markers(&moves, pick);
-        out.with_list_markers_refreshed()
+        (out.with_list_markers_refreshed(), map)
     }
 
     /// Issue #382 — step 1b: the paragraph-property changes `pick`
@@ -173,20 +189,16 @@ impl DocumentTree {
         if paths.is_empty() {
             return;
         }
-        let mut blocks = self.blocks.clone();
-        {
-            let cascade = crate::StyleCascade::new(&self.styles);
-            for path in &paths {
-                let _ = mutate_paragraph_in_top(&mut blocks, path, |para| {
-                    if accept {
-                        crate::para_change::accept(para);
-                    } else {
-                        crate::para_change::reject(para, &cascade, &self.style_defaults);
-                    }
-                });
-            }
+        let cascade = crate::StyleCascade::new(&self.styles);
+        for path in &paths {
+            let _ = mutate_paragraph_in_top(&mut self.blocks, path, |para| {
+                if accept {
+                    crate::para_change::accept(para);
+                } else {
+                    crate::para_change::reject(para, &cascade, &self.style_defaults);
+                }
+            });
         }
-        self.blocks = blocks;
     }
 
     /// Step 3: drop the in-paragraph range markers of the moves this pass
@@ -234,15 +246,13 @@ impl DocumentTree {
                 marked.push(path);
             }
         });
-        let mut blocks = self.blocks.clone();
         for path in marked {
-            let _ = mutate_paragraph_in_top(&mut blocks, &path, |para| {
+            let _ = mutate_paragraph_in_top(&mut self.blocks, &path, |para| {
                 if let Some(m) = para.source_markup.as_deref_mut() {
                     m.markers.retain(|mk| !drops(&mk.xml));
                 }
             });
         }
-        self.blocks = blocks;
     }
 
     /// Resolve every paragraph-mark revision `pick` selects in the
@@ -252,14 +262,24 @@ impl DocumentTree {
     ///
     /// Issue #440 — nested tables recurse like the body's, down to
     /// [`MAX_TABLE_NESTING`] levels (the walkers' shared bound).
-    fn resolve_marks_in(&mut self, container: &[PathStep], accept: bool, pick: &RevisionPick) {
-        let Some(blocks) = container_blocks(self, container) else {
+    ///
+    /// Issue #47 — nothing in front of the block at hand has moved yet, so
+    /// every path this walk sees is the STORED one: what it notes in `map`.
+    fn resolve_marks_in(
+        &mut self,
+        container: &[PathStep],
+        accept: bool,
+        pick: &RevisionPick,
+        map: &mut StoryMap,
+    ) {
+        let Some(len) = parent_container_len(self, &child(container, 0)) else {
             return;
         };
         let depth = table_depth(container);
-        for i in (0..blocks.len() as u32).rev() {
+        let mut fates = Vec::new();
+        for i in (0..len as u32).rev() {
             let path = child(container, i);
-            match self.block_at(&path) {
+            let fate = match self.block_at(&path) {
                 Some(Block::Table(t)) if depth < MAX_TABLE_NESTING => {
                     let cells: Vec<(u32, u32)> = t
                         .rows
@@ -272,19 +292,21 @@ impl DocumentTree {
                     for (row, col) in cells {
                         let mut inner = path.steps.clone();
                         inner.push(PathStep::Cell { row, col });
-                        self.resolve_marks_in(&inner, accept, pick);
+                        self.resolve_marks_in(&inner, accept, pick, map);
                     }
                     /* Issue #365 — then the rows themselves. */
-                    self.resolve_rows(&path, accept, pick);
+                    self.resolve_rows(&path, accept, pick, map)
                 }
                 Some(Block::Paragraph(p))
                     if (0..p.mark_revisions.len()).any(|j| pick.mark(&path, j)) =>
                 {
-                    self.resolve_mark(container, i, accept, pick);
+                    self.resolve_mark(container, i, accept, pick)
                 }
-                _ => {}
-            }
+                _ => BlockFate::Stays,
+            };
+            fates.push(fate);
         }
+        map.blocks_moved(container, fates);
     }
 
     /// Resolve the mark revisions `pick` selects of paragraph `i` of
@@ -297,52 +319,60 @@ impl DocumentTree {
     /// the rest stay pending — issue #372: a rejected mark formatting
     /// change (`FormatChange`, the mark `<w:rPrChange>`) gives the mark
     /// its recorded formatting back first.
-    fn resolve_mark(&mut self, container: &[PathStep], i: u32, accept: bool, pick: &RevisionPick) {
-        let Some(blocks) = container_blocks(self, container) else {
-            return;
-        };
-        let Some(Block::Paragraph(head)) = blocks.get(i as usize) else {
-            return;
-        };
+    fn resolve_mark(
+        &mut self,
+        container: &[PathStep],
+        i: u32,
+        accept: bool,
+        pick: &RevisionPick,
+    ) -> BlockFate {
         let path = child(container, i);
+        let Some(Block::Paragraph(head)) = self.block_at(&path) else {
+            return BlockFate::Stays;
+        };
         let decided: Vec<bool> = (0..head.mark_revisions.len())
             .map(|j| pick.mark(&path, j))
             .collect();
         if !decided.contains(&true) {
-            return;
+            return BlockFate::Stays;
         }
         let removes = head
             .mark_revisions
             .iter()
             .zip(&decided)
             .any(|(r, &d)| d && r.kind.removes_text(accept));
-        let gone = removes
-            && (self.merge_paragraph_with_next(container, i)
-                || self.remove_emptied_before_table(container, i));
-        if !gone {
-            let mut top = self.blocks.clone();
-            let _ = mutate_paragraph_in_top(&mut top, &path, |p| {
-                if !accept {
-                    let rejected: Vec<Revision> = p
-                        .mark_revisions
-                        .iter()
-                        .zip(&decided)
-                        .filter(|&(r, &d)| d && r.kind == RevisionKind::FormatChange)
-                        .map(|(r, _)| r.clone())
-                        .collect();
-                    for r in &rejected {
-                        p.reject_mark_format_change(r);
-                    }
-                }
-                let mut j = 0;
-                p.mark_revisions.retain(|_| {
-                    let keep = !decided.get(j).copied().unwrap_or(false);
-                    j += 1;
-                    keep
-                });
-            });
-            self.blocks = top;
+        let (vanishes, len) = (vanishes_whole(head), head.text.len() as u32);
+        if removes && self.merge_paragraph_with_next(container, i) {
+            return if vanishes {
+                BlockFate::Goes
+            } else {
+                BlockFate::RunsOn { len }
+            };
         }
+        if removes && self.remove_emptied_before_table(container, i) {
+            return BlockFate::Goes;
+        }
+        let _ = mutate_paragraph_in_top(&mut self.blocks, &path, |p| {
+            if !accept {
+                let rejected: Vec<Revision> = p
+                    .mark_revisions
+                    .iter()
+                    .zip(&decided)
+                    .filter(|&(r, &d)| d && r.kind == RevisionKind::FormatChange)
+                    .map(|(r, _)| r.clone())
+                    .collect();
+                for r in &rejected {
+                    p.reject_mark_format_change(r);
+                }
+            }
+            let mut j = 0;
+            p.mark_revisions.retain(|_| {
+                let keep = !decided.get(j).copied().unwrap_or(false);
+                j += 1;
+                keep
+            });
+        });
+        BlockFate::Stays
     }
 
     /// Issue #365 — resolve the row revisions `pick` selects of the table
@@ -350,10 +380,17 @@ impl DocumentTree {
     /// row (an accepted deletion, a rejected insertion) removes it — and
     /// every other change with it — otherwise the decided changes are
     /// dropped and the rest stay pending ([`Self::remove_table_rows`]).
-    fn resolve_rows(&mut self, table: &BlockPath, accept: bool, pick: &RevisionPick) {
+    fn resolve_rows(
+        &mut self,
+        table: &BlockPath,
+        accept: bool,
+        pick: &RevisionPick,
+        map: &mut StoryMap,
+    ) -> BlockFate {
         let Some(t) = self.table_at_path(table) else {
-            return;
+            return BlockFate::Stays;
         };
+        let rows = t.rows.len() as u32;
         let mut gone = Vec::new();
         let mut kept: Vec<(usize, Vec<Revision>)> = Vec::new();
         for (r, row) in t.rows.iter().enumerate() {
@@ -385,11 +422,20 @@ impl DocumentTree {
             }
             t.dirty = true;
             t.source_xml = None;
-            let mut top = self.blocks.clone();
-            let _ = replace_block_in_top(&mut top, table, Block::Table(t));
-            self.blocks = top;
+            let _ = replace_block_in_top(&mut self.blocks, table, Block::Table(t));
         }
-        self.remove_table_rows(table, &gone);
+        if gone.is_empty() {
+            return BlockFate::Stays;
+        }
+        let left_container = self.remove_table_rows(table, &gone);
+        if left_container {
+            return BlockFate::Goes;
+        }
+        if gone.len() as u32 == rows {
+            return BlockFate::Replaced;
+        }
+        map.rows_went(table, rows, &gone);
+        BlockFate::Stays
     }
 
     /// Issue #365 — remove rows `rows` (indices into the table as it is
@@ -425,17 +471,14 @@ impl DocumentTree {
         t.heal_orphan_continuations();
         t.dirty = true;
         t.source_xml = None;
-        let mut top = self.blocks.clone();
         if t.rows.is_empty() {
-            let alone = container_blocks(self, container).is_some_and(|b| b.len() == 1);
+            let alone = parent_container_len(self, table) == Some(1);
             if alone {
-                let _ =
-                    replace_block_in_top(&mut top, table, Block::Paragraph(self.new_paragraph()));
-                self.blocks = top;
+                let empty = Block::Paragraph(self.new_paragraph());
+                let _ = replace_block_in_top(&mut self.blocks, table, empty);
                 self.remap_block_splice(container, *idx, 1, 1);
             } else {
-                let _ = delete_block_at_path(&mut top, table);
-                self.blocks = top;
+                let _ = delete_block_at_path(&mut self.blocks, table);
                 self.remap_block_splice(container, *idx, 1, 0);
             }
             return !alone;
@@ -445,8 +488,7 @@ impl DocumentTree {
             .iter()
             .map(|r| r.cells.len().saturating_sub(1) as u32)
             .collect();
-        let _ = replace_block_in_top(&mut top, table, Block::Table(t));
-        self.blocks = top;
+        let _ = replace_block_in_top(&mut self.blocks, table, Block::Table(t));
         let new_index = |r: u32| r - gone.iter().filter(|&&g| g < r).count() as u32;
         self.remap_table_cells(table, |r, col| {
             if gone.binary_search(&r).is_err() {
@@ -487,22 +529,19 @@ impl DocumentTree {
     /// above a table) leaves the document as it was. `false` — nothing
     /// done — otherwise (the mark just loses its revision).
     fn remove_emptied_before_table(&mut self, container: &[PathStep], i: u32) -> bool {
-        let Some(blocks) = container_blocks(self, container) else {
-            return false;
-        };
-        let (Some(Block::Paragraph(head)), Some(Block::Table(_))) =
-            (blocks.get(i as usize), blocks.get(i as usize + 1))
-        else {
+        let path = child(container, i);
+        let (Some(Block::Paragraph(head)), Some(Block::Table(_))) = (
+            self.block_at(&path),
+            self.block_at(&child(container, i + 1)),
+        ) else {
             return false;
         };
         if !vanishes_whole(head) || head.section_end.is_some() {
             return false;
         }
-        let mut top = self.blocks.clone();
-        if delete_block_at_path(&mut top, &child(container, i)).is_none() {
+        if delete_block_at_path(&mut self.blocks, &path).is_none() {
             return false;
         }
-        self.blocks = top;
         self.remap_block_splice(container, i, 1, 0);
         true
     }
@@ -527,11 +566,10 @@ impl DocumentTree {
     /// inherited (absence = link-to-previous) keeps resolving to the part
     /// it inherited, now that the section it inherited from is gone.
     pub(crate) fn merge_paragraph_with_next(&mut self, container: &[PathStep], i: u32) -> bool {
-        let Some(blocks) = container_blocks(self, container) else {
-            return false;
-        };
+        let path = child(container, i);
+        let next = child(container, i + 1);
         let (Some(Block::Paragraph(head)), Some(Block::Paragraph(tail))) =
-            (blocks.get(i as usize), blocks.get(i as usize + 1))
+            (self.block_at(&path), self.block_at(&next))
         else {
             return false;
         };
@@ -539,21 +577,17 @@ impl DocumentTree {
             .section_end
             .as_deref()
             .map(|s| (s.header_refs.clone(), s.footer_refs.clone()));
-        let path = child(container, i);
         let head_len = head.text.len() as u32;
-        let mut top = self.blocks.clone();
         if vanishes_whole(head) {
             /* The whole paragraph was the change (a deleted paragraph, a
             rejected inserted one): the next one survives untouched —
             clean source bytes included. */
-            let _ = delete_block_at_path(&mut top, &path);
-            self.blocks = top;
+            let _ = delete_block_at_path(&mut self.blocks, &path);
             self.remap_block_splice(container, i, 1, 0);
         } else {
             let merged = merge_pair(head, tail);
-            let _ = delete_block_at_path(&mut top, &child(container, i + 1));
-            let _ = replace_block_in_top(&mut top, &path, Block::Paragraph(merged));
-            self.blocks = top;
+            let _ = delete_block_at_path(&mut self.blocks, &next);
+            let _ = replace_block_in_top(&mut self.blocks, &path, Block::Paragraph(merged));
             self.remap_paragraph_merge(&path, head_len, i + 1, 0);
         }
         if let Some((headers, footers)) = dropped
@@ -608,11 +642,9 @@ impl DocumentTree {
                 if fill(&mut h, &mut f) {
                     props.header_refs = h;
                     props.footer_refs = f;
-                    let mut top = self.blocks.clone();
-                    let _ = mutate_paragraph_in_top(&mut top, &BlockPath::top(k), |p| {
+                    let _ = mutate_paragraph_in_top(&mut self.blocks, &BlockPath::top(k), |p| {
                         p.section_end = Some(props);
                     });
-                    self.blocks = top;
                 }
             }
             None => {
@@ -667,11 +699,6 @@ fn child(container: &[PathStep], i: u32) -> BlockPath {
     let mut steps = container.to_vec();
     steps.push(PathStep::Block(i));
     BlockPath { steps }
-}
-
-/// The block list `container` addresses (empty = the body).
-fn container_blocks(doc: &DocumentTree, container: &[PathStep]) -> Option<Vec<Block>> {
-    parent_container_snapshot(doc, &child(container, 0))
 }
 
 /// An empty paragraph with nothing positioned in it: merging it away
