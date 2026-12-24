@@ -52,15 +52,20 @@ impl Engine {
             rtl: self.body_text_is_rtl(),
         };
         let mut open = self.open_band();
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let review = self.review_stamp(date.as_deref());
         let doc = self.undo.current();
-        let doc = doc.try_insert_page_numbers(&new, open.as_mut());
+        let doc = doc.try_insert_page_numbers(&new, open.as_mut(), review);
         self.commit_page_numbers(doc, open, said)
     }
 
     /// `Command::RemovePageNumbers`.
     pub(crate) fn do_remove_page_numbers(&mut self) -> Event {
         let mut open = self.open_band();
-        let doc = self.undo.current().try_remove_page_numbers(open.as_mut());
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let review = self.review_stamp(date.as_deref());
+        let doc = self.undo.current();
+        let doc = doc.try_remove_page_numbers(open.as_mut(), review);
         self.commit_page_numbers(doc, open, "Page numbers removed")
     }
 
@@ -94,9 +99,6 @@ impl Engine {
         let Some(doc) = doc else {
             return self.selection_changed();
         };
-        if let Some(refused) = self.refuse_untracked("Page numbers: a header or footer line") {
-            return refused;
-        }
         let boxed = self.band_box_history();
         self.push_edit(doc);
         if boxed.is_some() {

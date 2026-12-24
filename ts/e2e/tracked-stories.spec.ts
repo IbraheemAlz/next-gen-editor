@@ -119,7 +119,8 @@ for (const story of STORIES) {
         await press(page, 'Control+End');
         await press(page, 'Enter');
         await page.keyboard.type('line two');
-        expect(await storyText(page)).toBe(`${story.opens}Acme Corp Ltd\nline two`);
+        /* What is copied holds no struck text (#1102). */
+        expect(await storyText(page)).toBe(`${story.opens} Corp Ltd\nline two`);
 
         const rows = reviewRows(page);
         await expect(rows.locator('.nge-tc__kind')).toHaveText(['Deleted', 'Inserted']);

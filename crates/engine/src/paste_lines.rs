@@ -86,13 +86,20 @@ impl DocumentTree {
         if !text.contains('\n') {
             return self.with_line_at(LogicalPos::new(target, offset), &text, look, review);
         }
+        /* Issue #1110 — struck text is no text: the lines are like the
+        paragraph that will be there. */
+        let one = review.and_then(|_| {
+            let at = LogicalPos::new(target.clone(), offset);
+            self.paragraph_when_accepted(&at)
+        });
+        let (into, within) = one.as_ref().map_or((into, offset), |(p, at)| (p, *at));
         let layer = self.table_layer_at(&target);
         let hidden = self.hidden_text();
         let hidden = hidden.in_table_cell(layer.as_ref());
-        let look = look.unwrap_or_else(|| match into.typing_joins_link(offset) {
+        let look = look.unwrap_or_else(|| match into.typing_joins_link(within) {
             /* Lines cut a link in two and are part of neither half. */
-            true => hidden.unhidden(into, into.unlinked_style_at(offset, &self.char_styles)),
-            false => hidden.typing_style(into, offset, &self.char_styles),
+            true => hidden.unhidden(into, into.unlinked_style_at(within, &self.char_styles)),
+            false => hidden.typing_style(into, within, &self.char_styles),
         });
         /* A mark as Enter makes it (issues #293 / #777); it shows (#857). */
         let mut line = into.twin();

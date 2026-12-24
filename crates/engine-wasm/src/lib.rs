@@ -78,6 +78,8 @@ mod captions;
 /// Issue #256 — a page break in a table cell does nothing.
 mod cell_breaks;
 mod change_bars;
+/// Issue #1337 — which notes, headers and footers an edit changed.
+mod changed_stories;
 mod chart;
 mod column_breaks;
 use chart::{chart_description, chart_key, chart_picture, restore_charts};
@@ -161,6 +163,8 @@ mod picture_insert;
 mod picture_rects;
 mod plain_paste;
 use plain_paste::PutOver;
+/// Issue #831 — what time a command records its changes at.
+mod command_clock;
 mod read_report;
 mod references;
 /// Issues #708 / #712 — a crash-recovery journal that replays without
@@ -236,6 +240,7 @@ mod table_rooms;
 mod table_selection;
 /// Issue #864 — an autofit table laid out from the widths it states.
 mod table_widths;
+mod taken_away;
 /// Issue #467 — the command-boundary text guard (control characters,
 /// noncharacters) every text-bearing command passes through.
 mod text_input_guard;
@@ -1964,6 +1969,9 @@ pub struct Engine {
     equation_builds: Option<(String, usize)>,
     /// Issue #445 — what a save protects the file with ([`file_password`]).
     file_password: file_password::FilePassword,
+    /// Issue #447 — a recovery replays the journal ([`Self::do_recover`]):
+    /// what a command says it was, is believed ([`protection_commands`]).
+    replaying: bool,
 }
 
 /// Issue #615 — see [`Engine::placed_ends`].
@@ -2049,6 +2057,7 @@ fn assemble_engine(
         review: Default::default(),
         equation_builds: None,
         file_password: Default::default(),
+        replaying: false,
     }
 }
 
@@ -2287,6 +2296,13 @@ impl Engine {
             .map_err(|e| JsValue::from_str(&format!("encode journal entry: {e}")))
     }
 
+    /// Issue #831 — the time the command that just ran recorded its changes
+    /// at, `undefined` when it recorded none by the clock. The worker keeps it
+    /// in the command's journal row.
+    pub fn review_clock(&self) -> Option<String> {
+        self.review.clock.read()
+    }
+
     /// Issue #557 — the live selection as the `Event::SelectionChanged` a
     /// selection command would answer (never a reveal). The worker
     /// broadcasts it after a command that replaced the document without
@@ -2488,8 +2504,9 @@ struct RevisionOut {
     /// addressed by the empty range `start == end == text length`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     mark: bool,
-    /// Issue #365 — a tracked table-ROW insertion / deletion: the row's
-    /// index in the top-level table at `block` (`start == end == 0`).
+    /// Issue #365 — a tracked table-ROW insertion / deletion, or (issue #660,
+    /// `formatted`) the row that was set another way: its index in the table
+    /// (`start == end == 0`).
     #[serde(skip_serializing_if = "Option::is_none")]
     row: Option<u32>,
     /// Issue #382 — a tracked PARAGRAPH-PROPERTY change (`<w:pPrChange>`,
@@ -2498,8 +2515,9 @@ struct RevisionOut {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     para_props: bool,
     /// What a `format` change is about when that is neither text nor a
-    /// paragraph: `section` (issue #967; `path` = its last block). Address it
-    /// by `revision_id`.
+    /// paragraph: `section` (issue #967; `path` = its last block), `table`
+    /// (issue #660: the table, one of its rows, a cell of that `row`). Address
+    /// it by `revision_id`.
     #[serde(skip_serializing_if = "Option::is_none")]
     formatted: Option<&'static str>,
     /// Issue #304 — the revision's stable id
@@ -2577,11 +2595,19 @@ fn revision_rows_as(doc: &DocumentTree, notes: engine::NoteLabels) -> Vec<Revisi
                     .iter()
                     .filter(|s| matches!(s, EnginePathStep::Cell { .. }))
                     .count() as u32
-                    + u32::from(matches!(e.at.slot, engine::RevisionSlot::Row { .. }));
+                    + u32::from(matches!(
+                        e.at.slot,
+                        engine::RevisionSlot::Row { .. }
+                            | engine::RevisionSlot::Table
+                            | engine::RevisionSlot::RowProps { .. }
+                            | engine::RevisionSlot::CellProps { .. }
+                    ));
             let r = e.revision;
             let mark = matches!(e.at.slot, engine::RevisionSlot::Mark(_));
             let row = match e.at.slot {
-                engine::RevisionSlot::Row { row, .. } => Some(row),
+                engine::RevisionSlot::Row { row, .. }
+                | engine::RevisionSlot::RowProps { row }
+                | engine::RevisionSlot::CellProps { row, .. } => Some(row),
                 _ => None,
             };
             let para_props = matches!(e.at.slot, engine::RevisionSlot::Props);
@@ -2589,14 +2615,17 @@ fn revision_rows_as(doc: &DocumentTree, notes: engine::NoteLabels) -> Vec<Revisi
                 engine::RevisionSlot::Section | engine::RevisionSlot::BodySection => {
                     Some("section")
                 }
+                engine::RevisionSlot::Table
+                | engine::RevisionSlot::RowProps { .. }
+                | engine::RevisionSlot::CellProps { .. } => Some("table"),
                 _ => None,
             };
-            let (start, end) = if mark || formatted.is_some() {
+            let (start, end) = if mark || formatted == Some("section") {
                 let end = e.paragraph.map_or(0, |p| p.text.len() as u32);
                 (end, end)
             } else if para_props {
                 (0, e.paragraph.map_or(0, |p| p.text.len() as u32))
-            } else if row.is_some() {
+            } else if row.is_some() || formatted.is_some() {
                 (0, 0)
             } else {
                 (r.start, r.end)
@@ -2717,11 +2746,12 @@ const POC_BASELINE_Y: f64 = 200.0;
 
 /// Issue #118 — the engine's single wall clock, for the date of a comment or
 /// a tracked change (`Engine::current_review_date`; a `SetReviewIdentity`
-/// with a date of its own goes before it). Issue #1201 — the clock its author
-/// looks at, to the second, with a "Z" behind it: that is what Word writes and
-/// how Word shows it, whatever the "Z" says. In the browser it is `Date`; on a
-/// native target (unit tests, the D5.5 fuzz harness) `SystemTime`, in UTC, so
-/// no handler ever calls a wasm-bindgen import off-wasm.
+/// with a date of its own goes before it), read once per command
+/// (`command_clock`). Issue #1201 — the clock its author looks at, to the
+/// second, with a "Z" behind it: that is what Word writes and how Word shows
+/// it, whatever the "Z" says. In the browser it is `Date`; on a native target
+/// (unit tests, the D5.5 fuzz harness) `SystemTime`, in UTC, so no handler
+/// ever calls a wasm-bindgen import off-wasm.
 fn review_clock() -> String {
     #[cfg(target_arch = "wasm32")]
     {
@@ -4587,13 +4617,15 @@ impl<'a> StyleContext<'a> {
     /// Issue #603 — how this document's break characters shape the lines
     /// around them (`<w:compat>` switches; a layout outside a document
     /// takes Word's defaults), and whether its justified lines squeeze
-    /// (issue #1241).
-    fn break_rules(&self) -> layout::BreakRules {
+    /// (issue #1241). `clearing`: the paragraph's own breaks that lead below
+    /// the floating objects (issue #1077).
+    fn break_rules<'c>(&self, clearing: &'c [(u32, engine::BreakClear)]) -> layout::BreakRules<'c> {
         let as_typed = self.settings.is_some_and(|s| s.do_not_expand_shift_return);
         let squeezes = self.settings.is_none_or(|s| s.squeezes_justified_lines());
         layout::BreakRules {
             expand_soft_break: !self.measuring && !as_typed,
             squeeze_spaces: !self.measuring && squeezes,
+            clearing,
         }
     }
 
@@ -5178,6 +5210,35 @@ fn layout_story_blocks_cut(
     out
 }
 
+/// The note `anchor` laid out at `content_width`; `None` when it is gone, or
+/// one of the separators.
+#[allow(clippy::too_many_arguments)]
+fn note_body_of(
+    doc: &DocumentTree,
+    anchor: engine::NoteAnchor,
+    content_width: f32,
+    fonts: &FontStack,
+    cfg: &RenderConfig,
+    scale: f32,
+    sctx: StyleContext,
+    cache: &mut LayoutCache,
+) -> Option<layout::NoteBody> {
+    let story = doc.note_story(anchor)?;
+    if story.note_type != engine::NoteType::Normal {
+        return None;
+    }
+    let mark = sctx.note_marker_text(anchor);
+    Some(layout_note_blocks(
+        &story.body,
+        content_width,
+        fonts,
+        cfg,
+        scale,
+        sctx.with_self_mark(&mark),
+        cache,
+    ))
+}
+
 /// Issue #80 — the per-paint note tables the paginator consumes: every
 /// REFERENCED note story laid out at `content_width` keyed by its anchor,
 /// plus the document's `continuationNotice` story (if any). Special
@@ -5201,23 +5262,8 @@ fn build_note_bodies(
         if bodies.contains_key(&r.anchor) {
             continue;
         }
-        let Some(story) = doc.note_story(r.anchor) else {
-            continue;
-        };
-        if story.note_type != engine::NoteType::Normal {
-            continue;
-        }
-        let mark = sctx.note_marker_text(r.anchor);
-        let blocks = layout_note_blocks(
-            &story.body,
-            content_width,
-            fonts,
-            cfg,
-            scale,
-            sctx.with_self_mark(&mark),
-            cache,
-        );
-        bodies.insert(r.anchor, blocks);
+        let body = note_body_of(doc, r.anchor, content_width, fonts, cfg, scale, sctx, cache);
+        bodies.extend(body.map(|body| (r.anchor, body)));
     }
     let notice = doc
         .special_note(
@@ -5882,6 +5928,7 @@ fn lay_out_band_blocks(
                 let inline_infos =
                     build_inline_object_infos(para, fonts, cfg, scale, content_width, sctx);
                 let cuts = plan.get(&(block_idx as u32)).map_or(&[][..], Vec::as_slice);
+                let clearing = para.clearing_breaks();
                 let line_cfg = ParagraphConfig {
                     text: &para.text,
                     fonts,
@@ -5902,7 +5949,7 @@ fn lay_out_band_blocks(
                     default_tab_px: sctx.default_tab_px(scale),
                     font_line,
                     hyphenation: None,
-                    breaks: sctx.break_rules(),
+                    breaks: sctx.break_rules(&clearing),
                 };
                 let mut p = lay_out_wrapped(line_cfg, cuts);
                 /* Phase 2 audit (gap D.1) — propagate field overlays so
@@ -6100,8 +6147,18 @@ fn typed_direction_at(
     at: &BridgeBlockPath,
     text: &str,
 ) -> Option<engine::TextDirection> {
-    let p = doc.paragraph_at_path(&bridge_to_engine_path(at.clone()))?;
-    typed_text_direction(keeps_no_text(p, 0), p.props.direction, text)
+    let at = EnginePos::new(bridge_to_engine_path(at.clone()), 0);
+    let p = doc.paragraph_at_path(&at.path)?;
+    if !keeps_no_text(p, 0) {
+        return None;
+    }
+    /* Issue #1110 — nor may the lines it is one paragraph with once every
+    change is accepted hold any. */
+    let (empty, own) = match doc.paragraph_when_accepted(&at) {
+        Some((whole, _)) => (holds_no_text(&whole.text), whole.props.direction),
+        None => (true, p.props.direction),
+    };
+    typed_text_direction(empty, own, text)
 }
 
 /// Stamp a [`typed_text_direction`] answer on the paragraphs `from..=to`
@@ -6144,8 +6201,12 @@ fn multiline_typed_direction(
     start: &BridgeLogicalPos,
     text: &str,
 ) -> Option<(u32, engine::TextDirection)> {
-    let p = doc.paragraph_at_path(&bridge_to_engine_path(start.path.clone()))?;
-    let tail_empty = keeps_no_text(p, start.offset as usize);
+    let start = to_engine_pos(start.clone());
+    let p = doc.paragraph_at_path(&start.path)?;
+    /* Issue #1110 — as it will be without what is struck. */
+    let whole = doc.paragraph_when_accepted(&start);
+    let (p, from) = whole.as_ref().map_or((p, start.offset), |(p, at)| (p, *at));
+    let tail_empty = keeps_no_text(p, from as usize);
     text.split('\n').enumerate().find_map(|(i, line)| {
         let was_empty = if i == 0 {
             keeps_no_text(p, 0)
@@ -6914,7 +6975,9 @@ impl<'t> TablePlan<'t> {
             border_closing,
             closed: false,
             spaced: format.is_spaced(),
-            changed: !row.props.revisions.is_empty(),
+            changed: !row.props.revisions.is_empty()
+                || self.table.props.change.is_some()
+                || row.has_props_change(),
             repeated: false,
         }
     }
@@ -7815,6 +7878,7 @@ fn with_paragraph_config<R>(
                 consecutive_limit: s.consecutive_hyphen_limit.unwrap_or(0),
                 no_caps: s.do_not_hyphenate_caps,
             });
+    let clearing = para.clearing_breaks();
     let para_cfg = ParagraphConfig {
         text: &para.text,
         fonts,
@@ -7835,7 +7899,7 @@ fn with_paragraph_config<R>(
         default_tab_px: sctx.default_tab_px(scale),
         font_line,
         hyphenation: hyphenation.as_ref(),
-        breaks: sctx.break_rules(),
+        breaks: sctx.break_rules(&clearing),
     };
     lay_out(para_cfg)
 }
@@ -11670,6 +11734,7 @@ impl Engine {
     /// `push` / `undo` / `redo` / `replace_current`) or a new stack was
     /// installed ([`Engine::install_undo_stack`] bumps the seq itself).
     async fn apply(&mut self, cmd: Command) -> Event {
+        self.review.clock.begin();
         /* Issue #664 — the Tab key becomes the command it means HERE,
         against the live selection, before anything reads its metadata:
         the gates, the line-hint reset, the caret reveal and the error
@@ -12510,6 +12575,15 @@ impl Engine {
             Command::SetDocumentPassword { password, withheld } => {
                 self.do_set_document_password(password, withheld)
             }
+            Command::StopProtection { password, proven } => {
+                self.do_stop_protection(password, proven)
+            }
+            Command::ProtectDocument {
+                mode,
+                password,
+                seal,
+                withheld,
+            } => self.do_protect_document(mode, password, seal, withheld),
             Command::GetNumbering => self.do_get_numbering(),
             Command::SetHeadingNumbers { numbers } => self.do_set_heading_numbers(numbers),
             Command::EditComment { id, text } => self.do_edit_comment(id, &text),
@@ -12591,6 +12665,7 @@ impl Engine {
                 self.do_set_page_numbering(&format, start_at)
             }
             Command::InsertColumnBreak => self.do_insert_column_break(),
+            Command::InsertTextWrappingBreak => self.do_insert_text_wrapping_break(),
             Command::SetMarkupView { view } => self.do_set_markup_view(view),
             Command::GoToChange { to } => self.do_go_to_change(to),
             Command::GoToNote => self.do_go_to_note(),
@@ -12814,9 +12889,11 @@ impl Engine {
 
             // Sprint 14 (#14) — review recording commands.
             Command::ToggleTrackChanges { enabled } => self.do_toggle_track_changes(enabled),
-            Command::SetReviewIdentity { author, date } => {
-                self.do_set_review_identity(author, date)
-            }
+            Command::SetReviewIdentity {
+                author,
+                date,
+                next_only,
+            } => self.do_set_review_identity(author, date, next_only),
             Command::AcceptRevision {
                 block,
                 start,
@@ -13706,6 +13783,7 @@ impl Engine {
         let mut refused_commands: u32 = 0;
         let mut layout_dependent_commands: u32 = 0;
         let mut skipped_commands: u32 = 0;
+        self.replaying = true;
         for cmd in log_tail {
             /* Issue #407 — a logged non-finite scale is refused by the
             replayed `apply` below; never let it reach the stashed config
@@ -13762,6 +13840,7 @@ impl Engine {
                 stashed_cfg = Some(cfg);
             }
         }
+        self.replaying = false;
         if let Some(cfg) = stashed_cfg.as_mut() {
             if let Some(base) = pending_base_scale {
                 cfg.base_scale = base.clamp(0.5, 8.0);
@@ -13777,6 +13856,7 @@ impl Engine {
         self.composition = None;
         self.composition_flushed = false;
         self.pending_announcements.clear();
+        self.review.clock = command_clock::CommandClock::default();
         self.a11y_cache = None;
         self.layout_cache.get_mut().clear();
         self.invalidate_layout_snapshot();
@@ -14069,7 +14149,8 @@ impl Engine {
             && cfg.px_size > 0.0
             && !engine::font_size_in_bound(cfg.px_size)
         {
-            cfg.px_size = engine::clamp_font_size_pt(cfg.px_size);
+            let (least, most) = (engine::MIN_FONT_SIZE_PT, engine::MAX_FONT_SIZE_PT);
+            cfg.px_size = cfg.px_size.clamp(least, most);
             bounds_repaired = bounds_repaired.saturating_add(1);
         }
         if let Some(pkg) = &package {
@@ -14829,6 +14910,18 @@ impl Engine {
         /* Issue #922 — made from the last layout: it hands over the notes it
         has laid out, and knows where to start. */
         if let Some(r) = reuse.as_mut() {
+            r.renew_notes(|anchor, width| {
+                note_body_of(
+                    &doc,
+                    anchor,
+                    width,
+                    &font_stack,
+                    &cfg,
+                    scale,
+                    sctx,
+                    &mut cache,
+                )
+            });
             note_tables = r.begin(plan, cull_budget);
         }
         let mut culled = false;
@@ -16960,7 +17053,9 @@ impl Engine {
     /// `Command::SetFieldInstruction` (issue #77) — replace the code of
     /// the field the caret at `at` addresses. The cached result stays
     /// (Word keeps the stale result until the next update); the
-    /// selection is preserved. Body or story.
+    /// selection is preserved. Body or story. The code it has already is no
+    /// edit; in review mode the change is recorded (issue #1095), and what
+    /// was selected of the field is selected of the one in its place.
     fn do_set_field_instruction(&mut self, at: BridgeLogicalPos, instruction: String) -> Event {
         if instruction.trim().is_empty() {
             return Event::error_kind(
@@ -16998,30 +17093,35 @@ impl Engine {
         if instruction == field.instruction {
             return self.selection_changed();
         }
-        if self.story_active() {
-            let Some(temp) = self.story_doc() else {
-                return self.story_vanished();
-            };
-            let Some(mutated) = temp.set_field_instruction_at(&epath, index, &instruction) else {
-                return Event::error_kind(
-                    bridge::ErrorKind::NoFieldAtCaret,
-                    "SetFieldInstruction: no field at the caret",
-                );
-            };
-            self.announce(AnnouncementPriority::Polite, "Field code updated");
-            return self.story_mutate(|_| mutated, at, true);
-        }
-        let Some(new_doc) =
-            self.undo
-                .current()
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let changed = self.with_selection_doc(|d| match self.review_stamp(date.as_deref()) {
+            Some(review) => d.tracked_set_field_instruction(&epath, index, &instruction, review),
+            None => d
                 .set_field_instruction_at(&epath, index, &instruction)
-        else {
-            return Event::error_kind(
-                bridge::ErrorKind::NoFieldAtCaret,
-                "SetFieldInstruction: no field at the caret",
-            );
+                .map(|d| (d, field.start)),
+        });
+        let Some((changed, starts)) = changed else {
+            return self
+                .refuse_untracked("a change of this field's code")
+                .unwrap_or_else(|| {
+                    Event::error_kind(
+                        bridge::ErrorKind::NoFieldAtCaret,
+                        "SetFieldInstruction: no field at the caret",
+                    )
+                });
         };
-        self.push_edit(new_doc);
+        if let Some(sel) = &mut self.selection {
+            for end in [&mut sel.anchor, &mut sel.caret] {
+                if end.path == at.path && end.offset >= field.start {
+                    end.offset = end.offset - field.start + starts;
+                }
+            }
+        }
+        if self.story_active() {
+            self.announce(AnnouncementPriority::Polite, "Field code updated");
+            return self.story_mutate(|_| changed, at, true);
+        }
+        self.push_edit(changed);
         if let Some(sel) = self.selection.clone() {
             let doc = self.undo.current();
             self.selection = Some(SelectionState {
@@ -20902,6 +21002,11 @@ impl Engine {
         if resolved.is_none() && self.review.view == engine::ReviewView::Original {
             return self.original_view_refusal("EnterHeaderFooter");
         }
+        if resolved.is_none()
+            && let Some(refused) = self.new_band_refusal(page, area)
+        {
+            return refused;
+        }
         /* Issue #728 — past every refusal: a live composition commits in
         its own story before the band is materialized and entered. */
         self.flush_composition_for_story_switch();
@@ -21247,12 +21352,23 @@ impl Engine {
         doc: &DocumentTree,
         only: Option<u32>,
     ) -> (DocumentTree, bool) {
+        let pages = self.heading_pages(doc, only);
+        doc.regenerate_tocs_at(only, &|at| pages.as_ref()?.get(&at).cloned())
+    }
+
+    /// The page of everything the tables of contents of `doc` list (`only`: the
+    /// one that starts in this block), once they are up to date.
+    pub(crate) fn heading_pages(
+        &self,
+        doc: &DocumentTree,
+        only: Option<u32>,
+    ) -> Option<references::TocPages> {
         if !doc.has_toc() {
-            return (doc.clone(), false);
+            return None;
         }
-        type Refs = Option<std::collections::BTreeMap<engine::TocPlace, String>>;
+        type Refs = Option<references::TocPages>;
         let stamp = |refs: &Refs| {
-            let page = |at| refs.as_ref().and_then(|refs| refs.get(&at).cloned());
+            let page = |at| refs.as_ref()?.get(&at).cloned();
             doc.regenerate_tocs_at(only, &page)
         };
         let measure = |d: &DocumentTree| -> Refs {
@@ -21271,7 +21387,7 @@ impl Engine {
         if result.degraded.is_some() {
             note_layout_degradation(LayoutDegradeReason::PageRefCap);
         }
-        stamp(&result.refs)
+        result.refs
     }
 
     /// `Command::InsertToc` (issue #81) — insert a TOC stub at `at` and
@@ -22911,10 +23027,12 @@ impl Engine {
         /* Issue #1105 — the copy holds what a cut takes: a floating object
         that stays in its paragraph would stand there twice after a paste. */
         let with_mark = self.includes_its_mark(&start, &end);
+        let mut whole_tree = true;
         if linear
             && let Some(letters) = floating_delete::without_staying(&doc, &start, &end, with_mark)
         {
             (doc, end) = letters;
+            whole_tree = false;
         }
         /* Issue #561 — the plain text walks every paragraph the selection
         reaches, the paragraphs formatting would act on (#509): across
@@ -22923,9 +23041,16 @@ impl Engine {
         picture has no plain-text form: `plain` leaves its U+FFFC sentinel
         out (it travels in `html`). */
         let targets = self.format_targets_in(&doc, &start, &end);
-        let source = self.undo.current();
+        /* Issue #1102 — struck text stays behind. */
+        let taken = self.taken_from(doc, whole_tree, targets);
+        let (doc, targets) = (&taken.doc, taken.targets);
+        let source = if self.story_active() {
+            self.undo.current()
+        } else {
+            doc
+        };
         /* Issue #238 — a reference copies as the number the page shows. */
-        let labels = || self.painted_note_markers(source);
+        let labels = || self.taken_note_markers();
         let plain = doc.targets_plain_text_with(&targets, &labels);
         /* Issue #617 — both rich flavours are written from ONE slice, over
         the very targets the plain text reads: the covered paragraphs, a
@@ -22940,25 +23065,29 @@ impl Engine {
         paragraphs are headings (numbering and styles are document-level
         too). */
         let block_slice = doc.slice_targets(&targets);
+        if taken.nothing_left && !block_slice.iter().any(|b| b.as_table().is_some()) {
+            return empty;
+        }
         /* Issue #914 — what the copy leaves out, for the paste of a cut. */
         let whole = doc.slice_with_hidden(&targets, &block_slice);
-        self.clipboard_payload(plain, block_slice, whole, range, include_docx, cuts_mark)
+        let blocks = (block_slice, whole);
+        self.clipboard_payload(source, plain, blocks, range, include_docx, cuts_mark)
     }
 
-    /// The flavours of a copy: `blocks` of the story being edited, `whole`
-    /// with the hidden text that stays behind. `cuts_mark`: a cut of them
-    /// takes the last paragraph's mark along (issue #1195).
+    /// The flavours of a copy: `blocks` of the story being edited, and with
+    /// the hidden text that stays behind, `source` the document they are of.
+    /// `cuts_mark`: a cut of them takes the last paragraph's mark along
+    /// (issue #1195).
     fn clipboard_payload(
         &self,
+        source: &DocumentTree,
         plain: String,
-        block_slice: Vec<engine::Block>,
-        whole: Option<Vec<engine::Block>>,
+        (block_slice, whole): (Vec<engine::Block>, Option<Vec<engine::Block>>),
         range: Option<BridgeLogicalRange>,
         include_docx: bool,
         cuts_mark: bool,
     ) -> Event {
-        let source = self.undo.current();
-        let labels = || self.painted_note_markers(source);
+        let labels = || self.taken_note_markers();
         /* Issue #968 — a shape, a chart, a text box, a form field as the
         `.docx` markup of the story they stand in. */
         let from = self.active_story.package_part();
@@ -23052,14 +23181,18 @@ impl Engine {
         start: &BridgeLogicalPos,
         end: BridgeLogicalPos,
     ) -> Result<(engine::DocumentTree, BridgeLogicalPos), Box<Event>> {
+        /* Issue #1110 — with review mode on the text goes in front of what is
+        struck: that line is set like the paragraph the text will be in. */
+        let ready = |doc: &DocumentTree, at: &EnginePos| {
+            self.with_review(|r| r.map_or_else(|| doc.clone(), |r| doc.ready_for_insertion(at, r)))
+        };
         if *start == end {
-            return Ok((doc.clone(), start.clone()));
+            return Ok((ready(doc, &to_engine_pos(start.clone())), start.clone()));
         }
         let rows = self.row_delete_for_key(doc, start, &end, true);
         if self.tracking_changes {
-            return self
-                .tracked_delete_rows(cmd, doc, start, &end, rows)
-                .map(|t| (t.doc, to_bridge_pos(t.start)));
+            let t = self.tracked_delete_rows(cmd, doc, start, &end, rows)?;
+            return Ok((ready(&t.doc, &t.start), to_bridge_pos(t.start)));
         }
         /* Issue #862 — text over the edge of a content control goes in on
         the side the range starts on. */
@@ -23276,13 +23409,14 @@ impl Engine {
 
     /// Sprint 14 (#14) — best-effort current review date stamp.
     /// Prefers the explicit value `Command::SetReviewIdentity` set;
-    /// otherwise the engine clock ([`review_clock`]). The ONLY timestamp
+    /// otherwise the time of the running command
+    /// ([`command_clock::CommandClock`], issue #831). The ONLY timestamp
     /// source for every handler that stamps a date.
     fn current_review_date(&self) -> String {
         if !self.review_date.is_empty() {
             return self.review_date.clone();
         }
-        review_clock()
+        self.review.clock.now()
     }
 
     /// Sprint 14 (#14) — `Command::ToggleTrackChanges`. Flips the
@@ -23317,11 +23451,13 @@ impl Engine {
     /// leaves the engine's stored date untouched so the worker can
     /// stamp `Date.now()` per-mutation; empty `author` keeps the
     /// existing author.
-    fn do_set_review_identity(&mut self, author: String, date: String) -> Event {
+    fn do_set_review_identity(&mut self, author: String, date: String, next_only: bool) -> Event {
         if !author.is_empty() {
             self.review_author = author;
         }
-        if !date.is_empty() {
+        if next_only {
+            self.review.clock.set_next(date);
+        } else if !date.is_empty() {
             self.review_date = date;
         }
         self.selection_changed()
@@ -24451,9 +24587,8 @@ impl Engine {
     }
 
     fn html_file(&self) -> Event {
-        let doc = self.undo.current();
-        let notes = self.painted_note_numbers(doc);
-        let html = format_html::to_html_with_note_markers(doc, &notes.markers, &notes.order);
+        let (doc, notes) = (self.taken_whole().0, self.taken_note_numbers());
+        let html = format_html::to_html_with_note_markers(&doc, &notes.markers, &notes.order);
         let bytes = html.into_bytes();
         let size = bytes.len() as u32;
         Event::DocumentSaved {
@@ -24471,7 +24606,7 @@ impl Engine {
     }
 
     fn plain_text_file(&self) -> Event {
-        let text = self.undo.current().to_plain_text_file();
+        let text = self.taken_whole().0.to_plain_text_file();
         let bytes = text.into_bytes();
         let size = bytes.len() as u32;
         Event::DocumentSaved {
@@ -25036,6 +25171,9 @@ impl Engine {
         }) {
             return *e;
         }
+        if let Some(refused) = self.refuse_untracked("InsertColumn: an added column") {
+            return refused;
+        }
         /* Issue #641 — the new column's width comes out of `col`'s. */
         let after = matches!(side, bridge::InsertSide::After);
         let epath = bridge_to_engine_path(path.clone());
@@ -25067,6 +25205,9 @@ impl Engine {
         }) {
             return *e;
         }
+        if let Some(refused) = self.refuse_untracked("MergeCells: merged cells") {
+            return refused;
+        }
         let epath = bridge_to_engine_path(path.clone());
         let merged = self.with_selection_page(|d| {
             let doc = d.try_merge_cells(epath.clone(), from_row, from_col, to_row, to_col)?;
@@ -25086,6 +25227,9 @@ impl Engine {
             self.validate_table_cmd("SplitCell", &path, Some(row), Some(col), |_| Ok(()))
         {
             return *e;
+        }
+        if let Some(refused) = self.refuse_untracked("SplitCell: a split cell") {
+            return refused;
         }
         let epath = bridge_to_engine_path(path.clone());
         self.reshape_table(
@@ -25109,14 +25253,14 @@ impl Engine {
             return *e;
         }
         let epath = bridge_to_engine_path(path);
-        self.apply_table_edit(
-            |d| d.try_set_cell_shading(epath, row, col, rgba),
+        self.apply_table_format(
+            &epath,
+            |d| d.try_set_cell_shading(epath.clone(), row, col, rgba),
             if rgba.is_some() {
                 "Cell shading updated"
             } else {
                 "Cell shading cleared"
             },
-            true,
         )
     }
     fn do_set_cell_borders(
@@ -25133,11 +25277,41 @@ impl Engine {
         }
         let epath = bridge_to_engine_path(path);
         let (borders, edges) = border_wire::borders_to_engine(borders, None);
-        self.apply_table_edit(
-            |d| d.try_set_cell_border_edges(epath, row, col, borders, edges),
+        self.apply_table_format(
+            &epath,
+            |d| d.try_set_cell_border_edges(epath.clone(), row, col, borders, edges),
             "Cell borders updated",
-            true,
         )
+    }
+
+    /// Issue #660 — [`Self::apply_table_edit`] of a command that sets the
+    /// table at `path`, its rows or its cells another way: the ONE door of
+    /// those commands. In review mode what they were is recorded.
+    fn apply_table_format(
+        &mut self,
+        path: &EngineBlockPath,
+        edit: impl FnOnce(&DocumentTree) -> Option<DocumentTree>,
+        announcement: &str,
+    ) -> Event {
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let author = self.review_author.clone();
+        let review = date.as_deref().map(|date| engine::ReviewStamp {
+            author: &author,
+            date,
+        });
+        let mut unrecorded = false;
+        let done = self.apply_table_edit(
+            |d| {
+                let next = edit(d)?.settle_table_changes(d, path, review);
+                unrecorded = next.is_none();
+                next
+            },
+            announcement,
+            true,
+        );
+        let what = "SetTableProperties: rows with table settings of their own";
+        let refused = unrecorded.then(|| self.refuse_untracked(what));
+        refused.flatten().unwrap_or(done)
     }
 
     /// Issue #642 — the tail of a table command that leaves every cell where
@@ -25884,6 +26058,7 @@ mod tests {
             review: Default::default(),
             equation_builds: None,
             file_password: Default::default(),
+            replaying: false,
         };
         let cmd_js = serde_wasm_bindgen::to_value(&Command::Ping).expect("encode ping");
         let evt_js = engine
@@ -26749,6 +26924,7 @@ mod tests {
             review: Default::default(),
             equation_builds: None,
             file_password: Default::default(),
+            replaying: false,
         };
         e.do_move_caret(MoveDirection::DocHome, false);
         assert_eq!(e.selection.as_ref().unwrap().caret.offset, 0);
@@ -26830,6 +27006,7 @@ mod tests {
             review: Default::default(),
             equation_builds: None,
             file_password: Default::default(),
+            replaying: false,
         };
         e.do_move_caret(MoveDirection::Right, false);
         /* RTL flip: visual-Right is logical-backward, so 4 → 2. */
@@ -26902,6 +27079,7 @@ mod tests {
             review: Default::default(),
             equation_builds: None,
             file_password: Default::default(),
+            replaying: false,
         };
         e.do_move_caret(MoveDirection::Left, false);
         /* RTL flip: visual-Left is logical-forward, so 4 → 6. */
@@ -27061,6 +27239,7 @@ mod tests {
             review: Default::default(),
             equation_builds: None,
             file_password: Default::default(),
+            replaying: false,
         };
         e.do_delete_at_caret(false, true);
         /* "done" deleted → "isn't " remains. The whitespace-classifier
@@ -27802,6 +27981,7 @@ mod tests {
                 review: Default::default(),
                 equation_builds: None,
                 file_password: Default::default(),
+                replaying: false,
             }
         }
 
@@ -31637,6 +31817,7 @@ mod tests {
             review: Default::default(),
             equation_builds: None,
             file_password: Default::default(),
+            replaying: false,
         }
     }
 
@@ -34548,6 +34729,7 @@ mod tests {
                 Command::SetReviewIdentity {
                     author: text.to_string(),
                     date: text.to_string(),
+                    next_only: false,
                 },
             ];
             for carrier in carriers {
@@ -36917,9 +37099,16 @@ mod clipboard_note_tests;
 /// clipboard whole (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod clipboard_object_tests;
+/// Issue #1089 — a copied picture keeps what it had; issue #288 — so does a
+/// table, but its name (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod clipboard_picture_tests;
 /// Issue #1163 — the comments' rectangles and the pictures, per key.
 #[cfg(test)]
 mod comment_marks_tests;
+/// Issue #1172 — an exported file holds no struck text (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod export_review_tests;
 /// Issue #805 — the pictures an opened page only links to (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod open_html_tests;
@@ -37477,6 +37666,8 @@ mod typed_direction_tests;
 /// runs, whatever command brings it (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod run_marks_tests;
+#[cfg(test)]
+mod text_wrapping_break_tests;
 /// Issue #603 — layout facts measured in Word's page rendering, end to end
 /// from a `.docx`.
 #[cfg(test)]
@@ -37725,6 +37916,9 @@ mod doc_open_tests;
 mod doc_review_tests;
 
 /// Issue #345 — the document-protection firewall (`Engine::protection_gate`).
+mod protection_commands;
+#[cfg(test)]
+mod protection_commands_tests;
 mod protection_gate;
 mod review_story;
 
@@ -39058,9 +39252,50 @@ mod review_paragraph_tests;
 #[cfg(test)]
 mod review_section_tests;
 
+/// ... of a sorted table (issue #1095).
+#[cfg(test)]
+mod review_sort_tests;
+
+/// ... of fields brought up to date and of field codes (issue #1095).
+#[cfg(test)]
+mod review_field_tests;
+
+/// ... of page numbers put in and taken out (issue #1054).
+#[cfg(test)]
+mod review_page_number_tests;
+
+/// ... of a table set another way (issue #660).
+#[cfg(test)]
+mod review_table_tests;
+
+/// ... and of every command that a document for tracked changes takes
+/// (issue #814).
+#[cfg(test)]
+mod recorded_class_tests;
+
+/// Issue #831 — ... and the time a replayed command records at.
+#[cfg(test)]
+mod command_clock_tests;
+
+/// ... of a new line that runs on in an old one (issue #1219).
+#[cfg(test)]
+mod review_join_tests;
+
 /// ... of many commands after one another, chosen at random.
 #[cfg(test)]
 mod review_random_tests;
+/* Issue #1102 — what leaves the document holds no struck text. */
+#[cfg(test)]
+mod taken_away_tests;
+/* Issue #1110 — how a line looks that is typed or parted over struck text. */
+#[cfg(test)]
+mod review_look_tests;
+/* Issue #1121 — a form filled in with review mode on. */
+#[cfg(test)]
+mod review_control_tests;
+/* Issue #302 — the marks of a moved passage between two paragraphs. */
+#[cfg(test)]
+mod review_move_tests;
 
 /// Issue #922 — random documents for the equality tests of the shortcuts.
 #[cfg(test)]

@@ -211,6 +211,12 @@ impl FlowPoint {
         &self.state.cur_blocks
     }
 
+    /// The laid-out notes the flow takes from. Those on the page being filled
+    /// it has taken already.
+    pub fn note_bodies_mut(&mut self) -> &mut Arc<HashMap<NoteAnchor, NoteBody>> {
+        &mut self.state.note_bodies
+    }
+
     /// The point of the same flow in a document whose paragraphs from here on
     /// have ids that are larger by `by`.
     pub fn renumber(&mut self, by: i64) {

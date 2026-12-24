@@ -22,7 +22,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::revision_refs::RevisionPick;
 use crate::stories::{StoryRef, StoryRoot};
-use crate::{Block, BlockPath, DocumentTree, LogicalPos, PlacedAt, Reach, ResolveMap, Shared};
+use crate::{
+    Block, BlockPath, DocumentTree, LogicalPos, PlacedAt, RangeTarget, Reach, ResolveMap, Shared,
+};
 
 /// How the page shows tracked changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -162,6 +164,12 @@ impl ReviewLens {
     /// The position of the stored story `story` that shows as `pos`.
     pub fn stored_pos(&self, story: &StoryRef, pos: &LogicalPos, reach: Reach) -> LogicalPos {
         self.map.before(story, pos, reach)
+    }
+
+    /// What the view shows of `targets`, parts of the stored story `story`
+    /// ([`ResolveMap::targets_after`]).
+    pub fn shown_targets(&self, story: &StoryRef, targets: &[RangeTarget]) -> Vec<RangeTarget> {
+        self.map.targets_after(&self.shown, story, targets)
     }
 
     /// The shown rows of the stored rows `rows` (first, last) of the table at

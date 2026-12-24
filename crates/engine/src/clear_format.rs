@@ -388,7 +388,7 @@ fn with_kept_children(fragment: &[u8], kept: &[&[u8]]) -> Option<Vec<u8>> {
 
 /// One past the `>` that closes the tag starting at `lt` (quoted `>`
 /// skipped); comments, CDATA and processing instructions as a whole.
-fn tag_end(xml: &[u8], lt: usize) -> Option<usize> {
+pub(crate) fn tag_end(xml: &[u8], lt: usize) -> Option<usize> {
     let rest = xml.get(lt..)?;
     let past = |open: &[u8], close: &[u8]| {
         rest[open.len()..]
@@ -419,7 +419,7 @@ fn tag_end(xml: &[u8], lt: usize) -> Option<usize> {
 }
 
 /// One past the end of the element (or comment …) starting at `lt`.
-fn element_end(xml: &[u8], lt: usize) -> Option<usize> {
+pub(crate) fn element_end(xml: &[u8], lt: usize) -> Option<usize> {
     let mut depth = 0usize;
     let mut at = lt;
     loop {

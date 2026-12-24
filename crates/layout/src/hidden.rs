@@ -23,6 +23,7 @@ use engine::{SeamSide, VisibleText};
 use text_pipeline::Hyphenator;
 
 use crate::boxes::{ParagraphBox, SpanFx, StyleSpan};
+use crate::break_rules::BreakRules;
 use crate::hyphen::AutoHyphenation;
 use crate::paragraph::{InlineObjectInfo, ParagraphConfig};
 
@@ -34,6 +35,7 @@ pub(crate) struct Shown<'t> {
     spans: Vec<StyleSpan>,
     objects: Vec<InlineObjectInfo>,
     hyphen_ranges: Vec<(Range<u32>, &'static Hyphenator)>,
+    clearing: Vec<(u32, engine::BreakClear)>,
 }
 
 impl<'t> Shown<'t> {
@@ -82,12 +84,18 @@ impl<'t> Shown<'t> {
             .map(|(r, h)| (text.to_visible(r.start)..text.to_visible(r.end), *h))
             .filter(|(r, _)| r.start < r.end)
             .collect();
+        let clearing = cfg.breaks.clearing.iter();
+        let clearing = clearing
+            .filter(|(at, _)| shown(*at))
+            .map(|&(at, clear)| (text.to_visible(at), clear))
+            .collect();
         Some(Shown {
             stored: cfg.text,
             text,
             spans,
             objects,
             hyphen_ranges,
+            clearing,
         })
     }
 
@@ -106,6 +114,10 @@ impl<'t> Shown<'t> {
             spans: &self.spans,
             inline_objects: &self.objects,
             hyphenation: hyphenation.as_ref(),
+            breaks: BreakRules {
+                clearing: &self.clearing,
+                ..cfg.breaks
+            },
             ..cfg
         })
     }
@@ -131,6 +143,9 @@ impl<'t> Shown<'t> {
         if let Some(source) = p.source.as_mut().map(Arc::make_mut) {
             source.text = self.stored.into();
             source.end = self.text.to_stored(source.end, SeamSide::Before);
+            for at in &mut source.clearing {
+                *at = self.text.to_stored(*at, SeamSide::After);
+            }
         }
         p
     }

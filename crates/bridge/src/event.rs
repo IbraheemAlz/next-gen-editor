@@ -1637,6 +1637,7 @@ error_kinds! {
 /// Issue #345 — an enforced editing restriction (`w:documentProtection`
 /// `w:edit`, spelled as in OOXML on the wire).
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(rename_all = "camelCase")]
 pub enum ProtectionMode {
     /// No edits at all.
