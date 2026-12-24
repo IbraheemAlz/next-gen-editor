@@ -5,8 +5,7 @@
 //! the line. The setting itself is `layout::math`.
 
 use crate::{FontStack, RenderConfig, StyleContext, effective_layout_indents};
-use layout::math::{MathBase, layout_formula};
-use layout::paragraph::{InlineObjectInfo, InlineObjectInfoKind};
+use layout::math::{MathBase, MathBox, layout_formula};
 use std::cell::Cell;
 use std::sync::Arc;
 
@@ -21,11 +20,9 @@ pub(crate) fn take_face_wanted() -> bool {
     FACE_WANTED.take()
 }
 
-/// The formula anchored at byte `at` of `para`, which is laid out
-/// `max_width` wide.
+/// `formula`, which stands in `para`, laid out `max_width` wide.
 #[inline(never)]
-pub(crate) fn formula_info(
-    at: u32,
+pub(crate) fn set_formula(
     formula: &engine::math::MathFormula,
     para: &engine::Paragraph,
     fonts: &FontStack,
@@ -33,7 +30,7 @@ pub(crate) fn formula_info(
     scale: f32,
     max_width: f32,
     sctx: StyleContext,
-) -> InlineObjectInfo {
+) -> Arc<MathBox> {
     if fonts.math_face().is_none() {
         FACE_WANTED.set(true);
     }
@@ -43,7 +40,7 @@ pub(crate) fn formula_info(
     let (start, end, first, hanging) = effective_layout_indents(para, scale);
     /* The first line's: a display formula stands on a line of its own. */
     let width = max_width - start - end - (first - hanging).max(0.0);
-    let set = layout_formula(
+    Arc::new(layout_formula(
         formula,
         fonts,
         &MathBase {
@@ -54,13 +51,7 @@ pub(crate) fn formula_info(
             scale,
             width: width.max(0.0),
         },
-    );
-    InlineObjectInfo {
-        at,
-        width_px: set.width,
-        height_px: set.ascent + set.descent,
-        kind: InlineObjectInfoKind::Math(Arc::new(set)),
-    }
+    ))
 }
 
 /// The part of `line` its display formulas leave empty: a cell is not as

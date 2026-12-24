@@ -3370,7 +3370,13 @@ fn build_inline_object_infos(
                 },
             },
             engine::InlineKind::Math { formula } => {
-                formula::formula_info(obj.at, formula, para, fonts, cfg, scale, max_width, sctx)
+                let set = formula::set_formula(formula, para, fonts, cfg, scale, max_width, sctx);
+                layout::paragraph::InlineObjectInfo {
+                    at: obj.at,
+                    width_px: set.width,
+                    height_px: set.ascent + set.descent,
+                    kind: layout::paragraph::InlineObjectInfoKind::Math(set),
+                }
             }
         })
         .collect()

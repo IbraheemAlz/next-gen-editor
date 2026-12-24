@@ -587,9 +587,7 @@ impl MathFormula {
                 open.pop();
             }
             let end = match i.checked_add(node.len()) {
-                Some(end) if node.len() >= 1 && end <= open.last().map_or(n, |&(end, _)| end) => {
-                    end
-                }
+                Some(end) if end > i && end <= open.last().map_or(n, |&(end, _)| end) => end,
                 _ => return false,
             };
             let parent = open.last().map(|&(_, at)| at);

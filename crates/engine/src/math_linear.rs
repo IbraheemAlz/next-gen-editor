@@ -101,7 +101,7 @@ impl Linear<'_> {
         let mut shown = run
             .text
             .chars()
-            .filter(|&c| !invisible(c) && !(marks != RowMarks::None && c == '&'))
+            .filter(|&c| !invisible(c) && (marks == RowMarks::None || c != '&'))
             .map(|c| match (c, marks) {
                 ('#', RowMarks::Numbered) => ' ',
                 _ => letter(c),

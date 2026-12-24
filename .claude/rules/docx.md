@@ -1398,6 +1398,34 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   (raw family per slot, both storage forms) and step 48 (each Font
   dialog section writes only its own slot).
 
+## Formulas (issue #858)
+
+- `<m:oMath>` / `<m:oMathPara>` (ECMA-376 Part 1 §22.1) in a paragraph is ONE
+  inline object, `InlineKind::Math`: `U+FFFC` in the text, a read-only tree for
+  layout and reading, and the element's own bytes in
+  `InlineObject::source_xml`. **A save writes the bytes, never the tree**, so
+  what the reader does not model cannot be lost. `parts::omml` is the one
+  reader (body, cells, stories, paste); an unknown element shows its text.
+- The bytes carry the namespace bindings they use (`self_bound`), so a formula
+  can move to another part or document.
+- An element with nothing to see in it (`<m:oMath/>`) stays markup, as does
+  one that stands between two paragraphs (#899).
+- **Bounds.** `engine::math` holds a formula to `MAX_MATH_DEPTH` objects inside
+  each other, `MAX_MATH_NODES` nodes and `MAX_MATH_TEXT` bytes; past them the
+  structure goes and the text stays. The nodes lie in one flat `Vec`, so
+  cloning, comparing and dropping never recurse; a restored snapshot's tree is
+  checked (`MathFormula::is_sound`).
+- A comment that starts or ends inside a formula is anchored in front of it or
+  behind it.
+- `MathFormula::linear_text` ([UnicodeMath](https://www.unicode.org/notes/tn28/))
+  is what the clipboard's plain text, the accessibility label and the PDF say.
+  HTML carries the bytes too (`engine::html_math`), read back by
+  `HtmlTarget::with_formula_reader`.
+- No command makes or changes a formula (#898).
+- Harness: `tools/roundtrip` step 155; fixture `test_fixtures::formulas` (its
+  document part is committed as text, `formulas_document.xml`, for the golden
+  and the e2e; `NGE_UPDATE_FIXTURES=1 cargo test -p format-docx formula`).
+
 ## Legacy `.doc` import (issue #567)
 
 - **One dispatch, by bytes.** `Engine::load_docx_bytes_with_limits` sends an OLE

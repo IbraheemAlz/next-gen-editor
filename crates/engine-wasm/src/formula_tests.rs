@@ -36,7 +36,7 @@ fn pages(e: &Engine) -> Vec<PageBox> {
     e.build_pages(1.0, false, None).expect("lays out").0
 }
 
-fn paragraph<'p>(blocks: &'p [LayoutBlock], id: u32) -> &'p ParagraphBox {
+fn paragraph(blocks: &[LayoutBlock], id: u32) -> &ParagraphBox {
     blocks
         .iter()
         .find_map(|b| match b {
