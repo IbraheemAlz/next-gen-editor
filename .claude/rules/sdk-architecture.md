@@ -191,11 +191,22 @@ discipline.
   click) and never hand-roll `aria-expanded` / Escape on a menu. A popover of
   mixed controls is not a menu: `createPopover()` (`role="dialog"`, an
   `aria-label` of yours).
+  A menu that no button opens says `free` (its name, who gets the keys back);
+  `place` puts a list anywhere but under its button.
   A modal's focus trap is `createFocusTrap` (`focusTrap.ts`), shared by
   `Dialog` and `TrapOverlay` (issue #683: focus seeds on "Reload engine", no
   Escape binding on a crash overlay). e2e: `ts/e2e/menu-keyboard.spec.ts`.
   A press beside a `Dialog` closes it only until something was entered in it
   (issue #1164).
+- **The menu of the page (issues #1185 / #1167)** is `PageMenu.tsx`: the right
+  button, the Menu key, Shift+F10 and a held finger. Which rows a place has is
+  the pure `pageMenuModel.ts`; a row is a `MenuRow` whose `why()` is the reason it is
+  grey, never one that does nothing. It opens behind the engine's answer to the
+  press, so its rows are about the place one sees; keys typed before it is there
+  are replayed into it, not into the document, and a press elsewhere takes it
+  back. Outside a page and in every box one types into the browser's own menu
+  stays. A new kind of place is a name in `PageMenuRow`, a row, and a case in
+  `ts/e2e/page-menu.spec.ts`.
 - **Colour tokens that carry text are text-grade (issue #684).**
   `--nge-color-warning` / `-success` / `-accent-ins` are fill and border
   colours (about 3.2 : 1 on white). Text uses `--nge-color-warning-text` /

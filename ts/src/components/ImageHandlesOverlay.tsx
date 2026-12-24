@@ -169,10 +169,12 @@ export function ImageHandlesOverlay(props: {
             : { x: last, y: seen.y - OPTIONS - OPTIONS_GAP };
     };
 
+    /* Only the main button drags. On Linux and Mac the page's menu is there
+       while the right one is still down, and the pointer moves on to it. */
     /** `slop`: the travel that is still no drag. */
     const startMove = (e: PointerEvent, slop = 0): void => {
         const im = selected();
-        if (!im || !im.floating || refusal() !== undefined) return;
+        if (e.button !== 0 || !im || !im.floating || refusal() !== undefined) return;
         const per = emuPerPx(im);
         const offset = (ev: PointerEvent) => ({
             dx: ev.clientX - e.clientX,
@@ -214,7 +216,7 @@ export function ImageHandlesOverlay(props: {
     const startResize = (handle: HandleDef, e: PointerEvent): void => {
         own(e);
         const im = selected();
-        if (!im || refusal() !== undefined) return;
+        if (e.button !== 0 || !im || refusal() !== undefined) return;
         const { w, h } = im.rect;
         const degrees = im.rotationDeg;
         const aspect = h / Math.max(1, w);
@@ -278,7 +280,7 @@ export function ImageHandlesOverlay(props: {
     const startTurn = (e: PointerEvent): void => {
         const im = selected();
         const frame = (e.currentTarget as HTMLElement).parentElement?.getBoundingClientRect();
-        if (!im || !frame || refusal() !== undefined) return;
+        if (e.button !== 0 || !im || !frame || refusal() !== undefined) return;
         own(e);
         const centre = { x: frame.left + frame.width / 2, y: frame.top + frame.height / 2 };
         const seen = (ev: PointerEvent) => ({

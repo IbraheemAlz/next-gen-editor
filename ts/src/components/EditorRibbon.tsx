@@ -7,7 +7,7 @@
  * group stays whole the longest in a narrow window.
  */
 import { Show, type Component } from 'solid-js';
-import { createEditorState } from '@nge/core';
+import { createEditorState, useEngine } from '@nge/core';
 import {
     AlignmentButtons,
     AllRevisionsButtons,
@@ -29,6 +29,7 @@ import {
     CropButton,
     CrossReferenceButton,
     DirectionButtons,
+    DocumentName,
     DropCapMenu,
     editedBand,
     EditingModeMenu,
@@ -106,6 +107,7 @@ import {
     type FileMenuProps,
 } from '@nge/ui';
 import type { ImageRectCss } from '../state/engine-store';
+import { followDocumentName } from '../state/tab-title';
 
 export interface EditorRibbonProps {
     /** The picture or shape that is selected in the page. */
@@ -116,6 +118,7 @@ export interface EditorRibbonProps {
 
 export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
     const state = createEditorState();
+    followDocumentName(useEngine());
     /* A shape has no picture file behind it. */
     const isPicture = () => (props.selectedObject()?.mediaKey ?? '') !== '';
     const isShape = () => props.selectedObject()?.mediaKey === '';
@@ -130,6 +133,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                     <HistoryButtons />
                 </>
             }
+            name={<DocumentName />}
             end={
                 <>
                     <NewCommentKey>
