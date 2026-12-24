@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, settle } from './helpers/editor';
+import { answered, boot, settle } from './helpers/editor';
 import { documentXml, storedDocx } from './helpers/docx';
 
 /* Epic #555 — the TABLE rows of the cursor-behaviour matrix (rows 18, 24,
@@ -65,7 +65,7 @@ async function watchSelection(page: Page): Promise<void> {
 
 /** The engine's selection after every command already posted. */
 async function selection(page: Page): Promise<Sel> {
-    await settle(page);
+    await answered(page);
     const sel = await page.evaluate(() => (window as any).__lastSel);
     expect(sel, 'a SELECTION_CHANGED was observed').toBeTruthy();
     return sel as Sel;
@@ -73,7 +73,7 @@ async function selection(page: Page): Promise<Sel> {
 
 /** The selected text, read without moving the selection. */
 async function selectedText(page: Page): Promise<string> {
-    await settle(page);
+    await answered(page);
     return page.evaluate(async () => {
         const clip = await (window as any).__dispatch({ type: 'GET_SELECTION_AS_CLIPBOARD' });
         return clip.type === 'CLIPBOARD_PAYLOAD' ? (clip.plain as string) : `<${clip.type}>`;
@@ -97,7 +97,7 @@ async function caretPos(page: Page): Promise<string> {
 
 async function press(page: Page, key: string): Promise<void> {
     await page.keyboard.press(key);
-    await settle(page);
+    await answered(page);
 }
 
 /** The caret overlay's top-left in the viewport's scroll content (CSS px). */

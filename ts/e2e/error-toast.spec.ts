@@ -67,6 +67,22 @@ async function deliverRefusal(page: Page): Promise<void> {
     });
 }
 
+/** The page's clock stands still from here on; `runFor` moves it. */
+async function stopClock(page: Page): Promise<void> {
+    await page.clock.install();
+    await page.clock.pauseAt(Date.now() + 60_000);
+}
+
+/** With the clock stopped since before it came: the toast stays for 4 s and
+ *  then leaves by itself. */
+async function expectToastFor4s(page: Page): Promise<void> {
+    const toast = page.locator('.nge-toast');
+    await page.clock.runFor(3_900);
+    await expect(toast).not.toHaveText('');
+    await page.clock.runFor(200);
+    await expect(toast).toHaveText('');
+}
+
 test('Backspace across a table in review mode is recorded, not refused - no toast (#364 x #365)', async ({
     page,
 }) => {
@@ -126,6 +142,7 @@ test('a typed refusal shows the toast, and it auto-dismisses (#364)', async ({ p
     await expect(toast).toHaveAttribute('role', 'status');
     await expect(toast).toHaveText('');
 
+    await stopClock(page);
     await deliverRefusal(page);
     await expect(toast).toContainText('could not be tracked');
     await expect(toast).toContainText('turn off Track Changes');
@@ -133,8 +150,7 @@ test('a typed refusal shows the toast, and it auto-dismisses (#364)', async ({ p
        (implicitly polite, announced when its text changes). */
     await expect(toast).toHaveAttribute('aria-atomic', 'true');
 
-    /* Auto-dismisses (4 s). */
-    await expect(toast).toHaveText('', { timeout: 8_000 });
+    await expectToastFor4s(page);
 });
 
 test('the Dev HUD records the last error with its command, kind and count (#364)', async ({
@@ -180,6 +196,7 @@ test('an untracked delete across the same range is allowed - no toast (#364)', a
 test('InsertFootnote inside a table cell shows a typed toast (#427)', async ({ page }) => {
     test.setTimeout(60_000);
     await boot(page);
+    await stopClock(page);
     const reply = await page.evaluate(async () => {
         const dispatch = (cmd: unknown): Promise<any> => (window as any).__dispatch(cmd);
         await dispatch({ type: 'SELECT_ALL' });
@@ -209,5 +226,5 @@ test('InsertFootnote inside a table cell shows a typed toast (#427)', async ({ p
     expect(reply.kind).toBe('InTableCell');
     const toast = page.locator('.nge-toast');
     await expect(toast).toContainText('not supported inside a table cell');
-    await expect(toast).toHaveText('', { timeout: 8_000 });
+    await expectToastFor4s(page);
 });

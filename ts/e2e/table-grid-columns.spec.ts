@@ -591,9 +591,12 @@ test('#741: Delete row renumbers every later list marker at once', async ({ page
     /* Every paragraph - cells included - into ONE numbered list. */
     await page.locator(INPUT).focus();
     await page.keyboard.press('Control+A');
-    await page.getByRole('button', { name: 'Numbered list' }).click();
     await settle(page);
+    await page.getByRole('button', { name: 'Numbered list' }).click();
     /* a2 is item 5 (Intro, a1, b1, c1, a2). */
+    await expect(
+        page.locator('.a11y-mirror td[data-row="1"][data-col="0"] .a11y-marker'),
+    ).toHaveText('5.');
     const a2 = [B(1), C(1, 0), B(0)];
     const fifth = await markerInk(page, a2);
 

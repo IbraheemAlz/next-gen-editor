@@ -101,9 +101,9 @@ test('File → Open asks for the password of an encrypted document and opens it'
 
     /* The password never reaches the durable event log. */
     await settle(page);
-    const leaked = await page.evaluate(
+    const opens = await page.evaluate(
         () =>
-            new Promise<number>((resolve, reject) => {
+            new Promise<string[][]>((resolve, reject) => {
                 const open = indexedDB.open('engine-log');
                 open.onerror = () => reject(open.error);
                 open.onsuccess = () => {
@@ -111,17 +111,16 @@ test('File → Open asks for the password of an encrypted document and opens it'
                     const all = db.transaction('commands').objectStore('commands').getAll();
                     all.onerror = () => reject(all.error);
                     all.onsuccess = () => {
-                        const rows = all.result as { cmd: { type: string; password?: string } }[];
+                        const commands = all.result.map((row) => row.cmd as { type: string });
                         resolve(
-                            rows.filter(
-                                (r) => r.cmd.type === 'OPEN_DOCUMENT' && 'password' in r.cmd,
-                            ).length,
+                            commands.filter((c) => c.type === 'OPEN_DOCUMENT').map(Object.keys),
                         );
                     };
                 };
             }),
     );
-    expect(leaked).toBe(0);
+    expect(opens.length, 'the open is in the log').toBeGreaterThan(0);
+    for (const fields of opens) expect(fields).not.toContain('password');
     await expect(page.locator('.nge-trap')).toHaveCount(0);
 });
 

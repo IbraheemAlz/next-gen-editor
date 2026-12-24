@@ -3,13 +3,13 @@ import { join } from 'node:path';
 import { test, expect, type Page } from '@playwright/test';
 import { clipboardFlavours, clipboardText, firePaste } from './helpers/clipboard';
 import { documentXml, storedDocx } from './helpers/docx';
-import { boot, documentText, settle } from './helpers/editor';
+import { boot, documentText, settle, viewAtRest, viewportScroll } from './helpers/editor';
+import { engineWorker, eventLog } from './helpers/event-log';
 import { openFile, saveFile } from './helpers/files';
 
-/* The waits every spec relies on (`helpers/files`, `helpers/clipboard`), on a
- * page that answers as late as it likes: the shell is held at the point where
- * it waits for the browser, and the helper must still be waiting then
- * (issues #961, #962, #951, #1043). */
+/* The waits every spec relies on, on a page that answers as late as it likes:
+ * the shell is held at the point where it waits for the browser, and the
+ * helper must still be waiting then (issues #961, #962, #951, #1043). */
 
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
@@ -113,6 +113,43 @@ test.describe('with a clipboard', () => {
         });
         await expect(clipboardText(page)).rejects.toThrow(/no permission/);
     });
+});
+
+test('eventLog holds the last edit, however long the worker takes to write it', async ({ page }) => {
+    await boot(page);
+    const before = await eventLog(page);
+    expect(before.clean).toBe(true);
+    const worker = await engineWorker(page);
+    await worker.evaluate(() => {
+        const put = IDBObjectStore.prototype.put;
+        IDBObjectStore.prototype.put = function (this: IDBObjectStore, ...row) {
+            const until = performance.now() + 500;
+            const holdOn = (): void => {
+                if (performance.now() < until) this.count().onsuccess = holdOn;
+            };
+            holdOn();
+            return put.apply(this, row);
+        };
+    });
+    await page.evaluate(() => {
+        void (window as any).__dispatch({ type: 'INSERT_TEXT', at: undefined, text: 'x' });
+    });
+    const after = await eventLog(page);
+    expect(after.clean).toBe(false);
+    expect(Math.max(...after.commands)).toBeGreaterThan(Math.max(...before.commands));
+});
+
+test('viewAtRest returns after the scroll an answer brings', async ({ page }) => {
+    await boot(page);
+    /* As a caret reveal does where frames are paused: 120 ms after the answer. */
+    await page.evaluate(() => {
+        const view = document.querySelector<HTMLElement>('.editor-viewport')!;
+        void (window as any)
+            .__dispatch({ type: 'PING' })
+            .then(() => setTimeout(() => (view.scrollTop = 100), 120));
+    });
+    await viewAtRest(page);
+    expect((await viewportScroll(page)).scrollTop).toBe(100);
 });
 
 /* Chrome syncs a download to the disk in the desktop's Downloads folder before

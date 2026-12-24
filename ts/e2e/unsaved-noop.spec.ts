@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { boot, documentText, settle } from './helpers/editor';
+import { eventLog } from './helpers/event-log';
 import { openFile, saveFile } from './helpers/files';
 
 /* Issue #742 - an accepted command that changed nothing must not mark the
@@ -41,33 +42,10 @@ const FIXTURE = fileURLToPath(
     new URL('../../crates/format-docx/tests/fixtures/simple_text.docx', import.meta.url),
 );
 
-/** The persisted clean marker (same reader as `unsaved-session.spec.ts`). */
-async function cleanMarker(page: Page, dbName = 'engine-log'): Promise<boolean | null> {
-    return page.evaluate(
-        (name) =>
-            new Promise<boolean | null>((resolve, reject) => {
-                const open = indexedDB.open(name);
-                open.onerror = () => reject(open.error);
-                open.onsuccess = () => {
-                    const db = open.result;
-                    const req = db.transaction('meta', 'readonly').objectStore('meta').get('clean');
-                    req.onsuccess = () => {
-                        db.close();
-                        const row = req.result as { clean?: boolean } | undefined;
-                        resolve(typeof row?.clean === 'boolean' ? row.clean : null);
-                    };
-                    req.onerror = () => reject(req.error);
-                };
-            }),
-        dbName,
-    );
-}
-
-async function logDbOf(page: Page): Promise<string> {
-    return page.evaluate(
-        () => (JSON.parse(sessionStorage.getItem('nge.tab') ?? '{}') as { db?: string }).db ?? '',
-    );
-}
+/** The worker's own marker, which the next boot reads: with everything done so
+ *  far in it (a no-op test must not pass because a `false` is still on its
+ *  way). */
+const cleanMarker = async (page: Page): Promise<boolean | null> => (await eventLog(page)).clean;
 
 /** `beforeunload` dialogs are accepted (leave); every dialog type is logged. */
 function watchDialogs(page: Page): string[] {
@@ -133,7 +111,7 @@ async function typeSomething(page: Page, text: string): Promise<void> {
     /* Dirty on the client at once; the log's marker is journaled off the
        critical path. */
     expect(await hasUnsaved(page)).toBe(true);
-    await expect.poll(async () => cleanMarker(page, await logDbOf(page))).toBe(false);
+    expect(await cleanMarker(page)).toBe(false);
 }
 
 /** File -> Save, through the real menu; resolves once the download landed
@@ -141,19 +119,13 @@ async function typeSomething(page: Page, text: string): Promise<void> {
 async function saveThroughFileMenu(page: Page): Promise<void> {
     await saveFile(page);
     await expect.poll(() => hasUnsaved(page)).toBe(false);
-    await expect.poll(async () => cleanMarker(page, await logDbOf(page))).toBe(true);
+    expect(await cleanMarker(page)).toBe(true);
 }
 
 async function reloaded(page: Page): Promise<void> {
     await page.reload();
     await page.waitForFunction(() => (window as any).__paintIdle === true);
     await expect(page.locator('.nge-shell')).toBeVisible();
-}
-
-/** Let the worker's off-critical-path marker write land (a no-op test must
- *  not pass merely because a `false` marker is still in flight). */
-async function letMarkerSettle(page: Page): Promise<void> {
-    await page.evaluate(() => new Promise<void>((resolve) => setTimeout(resolve, 400)));
 }
 
 test('commands the engine accepts but that change nothing leave a fresh document clean', async ({
@@ -173,7 +145,6 @@ test('commands the engine accepts but that change nothing leave a fresh document
     await expectAccepted(page, 'TOGGLE_FORMATTING');
 
     expect(await hasUnsaved(page)).toBe(false);
-    await letMarkerSettle(page);
     expect(await cleanMarker(page)).toBe(true);
 
     /* A reload: no prompt, nothing offered back. */
@@ -198,8 +169,7 @@ test('save through the File menu, do nothing, reload: no prompt and no banner; t
     await expectAccepted(page, 'DELETE_AT_CARET');
     await expectAccepted(page, 'TOGGLE_FORMATTING');
     expect(await hasUnsaved(page)).toBe(false);
-    await letMarkerSettle(page);
-    expect(await cleanMarker(page, await logDbOf(page))).toBe(true);
+    expect(await cleanMarker(page)).toBe(true);
 
     await reloaded(page);
     expect(dialogs, 'a saved, untouched document does not prompt').not.toContain('beforeunload');
@@ -231,14 +201,13 @@ test('a document opened from a file is clean until a real edit', async ({ page }
     await expectAccepted(page, 'DELETE_AT_CARET');
     await expectAccepted(page, 'TOGGLE_FORMATTING');
     expect(await hasUnsaved(page)).toBe(false);
-    await letMarkerSettle(page);
-    expect(await cleanMarker(page, await logDbOf(page))).toBe(true);
+    expect(await cleanMarker(page)).toBe(true);
 
     /* One real keystroke is an edit. */
     await page.locator(INPUT).focus();
     await page.keyboard.type('x');
     await expect.poll(() => hasUnsaved(page)).toBe(true);
-    await expect.poll(async () => cleanMarker(page, await logDbOf(page))).toBe(false);
+    expect(await cleanMarker(page)).toBe(false);
 });
 
 test('undoing back to the saved text stays unsaved (the revision moved)', async ({ page }) => {
@@ -279,7 +248,7 @@ test('flipping Track Changes is a saved change even though it is no history step
     await track.click();
     await expect(track).toHaveAttribute('aria-pressed', 'true');
     await expect.poll(() => hasUnsaved(page)).toBe(true);
-    await expect.poll(async () => cleanMarker(page, await logDbOf(page))).toBe(false);
+    expect(await cleanMarker(page)).toBe(false);
 
     await saveThroughFileMenu(page);
     await track.click();
@@ -313,8 +282,7 @@ test('Align start on a start-aligned paragraph changes nothing: no prompt, no ba
     expect(mine, 'the engine answered the click').toEqual(['SET_PARAGRAPH_ALIGN->SELECTION_CHANGED']);
     await expect(alignStart).toHaveAttribute('aria-pressed', 'true');
     expect(await hasUnsaved(page)).toBe(false);
-    await letMarkerSettle(page);
-    expect(await cleanMarker(page, await logDbOf(page))).toBe(true);
+    expect(await cleanMarker(page)).toBe(true);
 
     await reloaded(page);
     expect(dialogs, 'no unsaved-changes prompt').not.toContain('beforeunload');

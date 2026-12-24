@@ -22,12 +22,16 @@
  *   the way to the worker, half on the way back
  */
 export function slowPage(ms) {
+    /* Its own clock: a test may stop the page's (`page.clock.pauseAt`) and
+       still wait for the engine. */
+    const wait = setTimeout;
+
     /** Hands every item on `ms` later, first in, first out. */
     const later = (delay, deliver) => {
         const waiting = [];
         return (item) => {
             waiting.push(item);
-            setTimeout(() => deliver(waiting.shift()), delay);
+            wait(() => deliver(waiting.shift()), delay);
         };
     };
 
@@ -65,14 +69,18 @@ export function slowPage(ms) {
             this.#outbox.postMessage({ message, transfer }, transfer);
         }
 
+        /* A class below this one that listens in its own constructor (a spec
+           that counts the raw traffic) is not slowed: `#answers` is not there
+           yet. */
         addEventListener(type, listener, options) {
-            if (type === 'message') this.#answers.addEventListener(type, listener, options);
-            else super.addEventListener(type, listener, options);
+            if (type === 'message' && #answers in this) {
+                this.#answers.addEventListener(type, listener, options);
+            } else super.addEventListener(type, listener, options);
         }
 
         removeEventListener(type, listener, options) {
             if (type === 'message') this.#answers.removeEventListener(type, listener, options);
-            else super.removeEventListener(type, listener, options);
+            super.removeEventListener(type, listener, options);
         }
 
         get onmessage() {
@@ -99,7 +107,7 @@ export function slowPage(ms) {
             configurable: true,
             writable: true,
             value: async function (...args) {
-                await new Promise((resolve) => setTimeout(resolve, ms));
+                await new Promise((resolve) => wait(resolve, ms));
                 return native.apply(this, args);
             },
         });

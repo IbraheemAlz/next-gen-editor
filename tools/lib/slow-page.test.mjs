@@ -7,6 +7,11 @@ function slowedPage(ms) {
     class EchoWorker extends EventTarget {
         received = [];
         terminated = false;
+        rawTraffic = [];
+        constructor() {
+            super();
+            this.addEventListener('message', (e) => this.rawTraffic.push(e.data));
+        }
         postMessage(message, transfer) {
             this.received.push(message);
             structuredClone(message, { transfer });
@@ -67,6 +72,32 @@ describe('slowPage', () => {
         expect(worker.terminated).toBe(true);
         expect(worker.received).toEqual([]);
         expect(heard).not.toHaveBeenCalled();
+    });
+
+    it('leaves alone a class below it that listens to the raw traffic', async () => {
+        const page = slowedPage(40);
+        const worker = new page.Worker('w.js');
+        const heardAlready = vi.fn(() => worker.rawTraffic.slice());
+        worker.addEventListener('message', heardAlready);
+        worker.postMessage('hello', []);
+        await vi.waitFor(() => expect(heardAlready).toHaveBeenCalledOnce());
+        expect(heardAlready, 'the class below hears it first').toHaveReturnedWith(['hello']);
+    });
+
+    it('answers while the clock of the page stands still', async () => {
+        const page = slowedPage(20);
+        const worker = new page.Worker('w.js');
+        const heard = vi.fn();
+        worker.addEventListener('message', heard);
+        const realWait = setTimeout;
+        vi.useFakeTimers({ toFake: ['setTimeout'] });
+        try {
+            worker.postMessage('hello', []);
+            await new Promise((resolve) => realWait(resolve, 80));
+        } finally {
+            vi.useRealTimers();
+        }
+        expect(heard).toHaveBeenCalledOnce();
     });
 
     it('slows what else the shell waits for', async () => {

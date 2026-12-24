@@ -11,8 +11,9 @@ import { boot, documentText } from './helpers/editor';
  * live page. Now every page holds a Web Lock for its tab while it runs, and
  * a peer asks `navigator.locks.query()`.
  *
- * Page A types (unsaved), then its main thread is stopped for longer than
- * the old stale bound; page B boots meanwhile. Headless Chrome keeps every
+ * Page A types (unsaved), then its main thread is stopped; page B boots with
+ * a clock two minutes ahead, so for B the last beat of A is older than any
+ * stale bound. Headless Chrome keeps every
  * page visible and does not apply `Page.setWebLifecycleState frozen` to a
  * visible page (measured: its timers kept firing), so the spec stops A with
  * the debugger (`Debugger.pause`) - for liveness the same thing as a frozen
@@ -76,16 +77,24 @@ test("a stopped (frozen) tab keeps its live log: a tab booting next to it neithe
     expect(tabA.db).toBe('engine-log');
     await expect.poll(async () => (await primaryLog(a)).clean).toBe(false);
 
-    /* Stop A: none of its timers run, so its heartbeat goes stale. */
+    /* Stop A: none of its timers run, so its heartbeat goes stale. The
+       debugger stops a page at its next statement, and that is `next`. */
     const cdp = await context.newCDPSession(a);
     await cdp.send('Debugger.enable');
+    const stopped = new Promise((resolve) => cdp.once('Debugger.paused', resolve));
     await cdp.send('Debugger.pause');
-    await new Promise((r) => setTimeout(r, 7_500));
+    const next = a.evaluate(() => 'running again');
+    await stopped;
 
     const b = await context.newPage();
     acceptDialogs(b);
+    await b.addInitScript(() => {
+        const now = Date.now;
+        Date.now = () => now() + 120_000;
+    });
     await boot(b);
-    /* A's beat really is past the old 6 s bound (A wrote none while stopped) ... */
+    /* A's beat really is past every bound (6 s without its lock, 90 s where
+       there are no locks; A wrote none while stopped) ... */
     const beatAge = await b.evaluate(
         (token) =>
             Date.now() -
@@ -93,7 +102,7 @@ test("a stopped (frozen) tab keeps its live log: a tab booting next to it neithe
                 .at,
         tabA.token,
     );
-    expect(beatAge).toBeGreaterThan(6_000);
+    expect(beatAge).toBeGreaterThan(90_000);
     /* ... yet B treats A as running: its own database, no offer. */
     expect((await tabOf(b)).db).toMatch(/^engine-log-.+/);
     await expect(b.locator('.nge-shell')).toBeVisible();
@@ -107,6 +116,7 @@ test("a stopped (frozen) tab keeps its live log: a tab booting next to it neithe
 
     await cdp.send('Debugger.resume');
     await cdp.send('Debugger.disable');
+    expect(await next).toBe('running again');
     expect(await documentText(a)).toContain('frozen tab words');
     expect((await tabOf(a)).db).toBe('engine-log');
     expect(await documentText(b)).not.toContain('frozen tab words');
