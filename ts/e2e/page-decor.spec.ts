@@ -556,6 +556,14 @@ test('Drop Cap: dropped, in margin and gone, the caret stays at its character (#
     await undo(page);
     expect(await documentText(page)).toMatch(/^H\n0\. Here is/);
 
+    /* The lines beside the letter are the text's own to click (#1047). */
+    const beside = { x: MARGIN + 200, y: MARGIN + 1.5 * LINE };
+    await page.locator('.editor-canvas').first().click({ position: beside });
+    await page.keyboard.type('QQ');
+    await settle(page);
+    expect(await documentText(page)).toMatch(/^H\n0\. Here is[^\n]*QQ/);
+    await undo(page);
+
     await caretAfter(page, 0);
     await choose(page, dropCapButton(page), 'In margin');
     expect(await tallest(page, MARGIN), 'the text is where it was').toBeLessThan(16);

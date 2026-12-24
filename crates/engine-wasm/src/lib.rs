@@ -5228,12 +5228,7 @@ impl DropCapCarry {
     /// bottom of the letter's frame (`anchor` = the anchor's uncut layout).
     fn cutout(&self, anchor: &ParagraphBox, fonts: &FontStack) -> Option<layout::WrapCutout> {
         let bottom = self.bottom_in_text(anchor, fonts)?;
-        let x = self.cap_x();
-        let (x0, x1) = if self.rtl() {
-            (x - self.h_space, self.frame.size.width)
-        } else {
-            (0.0, x + self.cap_width() + self.h_space)
-        };
+        let layout::LineSegment { x0, x1 } = self.reach();
         Some(layout::WrapCutout {
             x0,
             x1,
@@ -5243,15 +5238,38 @@ impl DropCapCarry {
         })
     }
 
+    /// What the letter takes of the column's width, in it or in the margin in
+    /// front of it: itself and its distance to the text, out to the edge it
+    /// stands at.
+    fn reach(&self) -> layout::LineSegment {
+        let (x, column) = (self.cap_x(), self.frame.size.width);
+        let (x0, x1) = match (self.cap.kind, self.rtl()) {
+            (engine::DropCapKind::Drop, false) => (0.0, x + self.cap_width() + self.h_space),
+            (engine::DropCapKind::Drop, true) => (x - self.h_space, column),
+            (engine::DropCapKind::Margin, false) => (x, 0.0),
+            (engine::DropCapKind::Margin, true) => (column, x + self.cap_width()),
+        };
+        layout::LineSegment { x0, x1 }
+    }
+
     /// The frame as it is pushed: zero flow height, its line moved to the
     /// cap's place, kept with the anchor. `anchor` is stamped: its lines
     /// already sit below its border room. The frame itself has no height,
     /// so it paints no border box (issue #648).
+    ///
+    /// Issue #1047 — its line is the frame: as wide as [`Self::reach`] and as
+    /// high as the lines it stands beside. The line box of so large a letter
+    /// is higher and as wide as the column, and took every click in the text
+    /// beside it.
     fn into_frame(mut self, anchor: &ParagraphBox, fonts: &FontStack) -> ParagraphBox {
         self.frame.set_borders(None);
-        let target = self.place(anchor, fonts).map(|(baseline, _)| baseline);
-        let x = self.cap_x();
-        if let (Some(target), Some(first)) = (target, self.frame.lines.first()) {
+        let (x, reach) = (self.cap_x(), self.reach());
+        let place = self.place(anchor, fonts);
+        let top = anchor.lines.first().map(|l| l.origin.y);
+        let single = self.frame.lines.len() == 1;
+        if let (Some((target, bottom)), Some(top), Some(first)) =
+            (place, top, self.frame.lines.first())
+        {
             /* Word lowers the letter (`w:position`) onto that same line, so
             the letter stands on it, not that much below it. */
             let letter = first.runs.iter().find(|r| !r.glyphs.is_empty());
@@ -5260,6 +5278,11 @@ impl DropCapCarry {
             for line in &mut self.frame.lines {
                 line.origin.y += dy;
                 line.origin.x = x;
+                (line.segments, line.segment) = (vec![reach], 0);
+                if single {
+                    line.baseline += line.origin.y - top;
+                    (line.origin.y, line.height) = (top, bottom - top);
+                }
             }
         }
         self.frame.size.height = 0.0;
@@ -8098,6 +8121,12 @@ fn block_hit_claims(blocks: &[LayoutBlock], container: Option<(f32, f32)>) -> Ve
     let beside = |a: usize, b: usize| {
         !blocks[b].is_collapsed() && boxes[a].0 < boxes[b].1 && boxes[b].0 < boxes[a].1
     };
+    /* Issue #1047 — a drop cap stands beside the paragraph that follows it,
+    and the space above belongs to both. */
+    let is_drop_cap = |b: &LayoutBlock| {
+        b.as_paragraph()
+            .is_some_and(|p| p.size.height == 0.0 && !p.lines.is_empty())
+    };
     let n = boxes.len();
     let mut below = vec![0.0_f32; n];
     for i in 0..n {
@@ -8121,6 +8150,10 @@ fn block_hit_claims(blocks: &[LayoutBlock], container: Option<(f32, f32)>) -> Ve
                 Some((start, _)) => (top - start).max(0.0),
                 None => before.min(top.max(0.0)),
             },
+        };
+        let above = match out.last() {
+            Some(&(shared, _)) if is_drop_cap(&blocks[i - 1]) => shared,
+            _ => above,
         };
         out.push((above, below[i].max(0.0)));
     }

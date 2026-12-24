@@ -296,7 +296,10 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   `DropCapCarry::cap_x` is its one place: `drop` at the paragraph's indent
   from the column's leading edge (the right one for right-to-left text) with
   the text's cutout beside it, `margin` outside that edge. An alignment moves
-  only the text. The letter STANDS on the baseline of line `w:lines`: Word
+  only the text. The letter's line IS its frame, as wide as
+  `DropCapCarry::reach` and as high as the lines it stands beside: clicks,
+  arrow keys and the selection read that box, never the line box of so
+  large a letter (#1047). The letter STANDS on the baseline of line `w:lines`: Word
   lowers it there with `w:position`, so that shift is part of the way, never on
   top of it (`into_frame`). A page break before either paragraph is before both
   (#992), and the paragraph's automatic gap is the frame's. Beside a text of
