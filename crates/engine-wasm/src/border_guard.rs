@@ -12,6 +12,7 @@
 //! | `SetCellBorders` / `SetParagraphBorders` | `borders.{top,left,bottom,right,tl2br,tr2bl,between}.size_eighth_pt` | `2 ..= 96` for a drawn line, `0 ..= 96` for style `None` |
 //! | the same two (issue #824) | `borders.*.space_pt` | `0 ..= 31`, what Word's dialog takes |
 //! | `SetTableProperties` (issue #1023) | `patch.cells.borders.….size_eighth_pt` | the same |
+//! | `ModifyStyle` (issue #1375) | `properties.borders.lines.….{size_eighth_pt, space_pt}` | the same |
 //! | `SetPageBorders` (issue #865) | `borders.size_eighth_pt` | the same, by `borders.style` |
 //!
 //! A value outside is refused with `Event::Error { kind: OutOfRange }`
@@ -80,6 +81,10 @@ fn first_refused(cmd: &Command) -> Option<Refused> {
         Command::SetTableProperties { patch, .. } => borders(
             "patch.cells.borders",
             patch.cells.as_ref()?.borders.as_ref()?,
+        ),
+        Command::ModifyStyle { properties, .. } => borders(
+            "properties.borders.lines",
+            &properties.borders.as_ref()?.lines,
         ),
         Command::SetPageBorders { borders: b, .. } => b.size_eighth_pt.and_then(|size| {
             let drawn = BridgeBorderStyle::Single;

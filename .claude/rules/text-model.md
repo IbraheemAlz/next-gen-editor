@@ -52,8 +52,13 @@ paths:
   (`style_report.rs`), nothing of its own beside the caret's and the Paragraph dialog's read-back. `styleForm.ts` sends what
   differs from that, both sets of a run, the effects and the paragraph in one `ModifyStyle`; `engine/src/style_change.rs`
   leaves a paragraph setting to the style beneath where that says the same. OK without a change writes nothing. The lines, the
-  capitals, the height and the colour behind the text are there too (#1375; borders, tab stops, language and lists not yet): a
+  capitals, the height and the colour behind the text are there too (#1375; language, paragraph shading and lists not yet): a
   character style that says nothing of one leaves it to the paragraph (`StyleSilence`), and the form shows that as no choice.
+  - **What a paragraph command has a rule for, a style takes from it:** `edited_as_paragraph` lays the definition over what lies
+    beneath it, as a paragraph lies over its style, and runs that rule (tab stops, borders). So what the style beneath gives is
+    left to it, and what goes is said (`clear`, `none`). Never a second rule for styles.
+  - Of the lines only the edges that look otherwise than at opening are sent (`bordersChange`): a picture border or a 3-D line
+    nobody touched stays as the file has it.
 - **Which style a built-in id names has ONE answer, `DocumentTree::style_answering_to` (#844):** the id itself, else the
   style with Word's English name (`heading 1` under `berschrift1`), for `Normal` the default style. A gallery row says it
   (`builtin_id`): a label or a key asks for that, never for the row's id.

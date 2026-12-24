@@ -361,6 +361,7 @@ impl TextSlots for BridgeStyleProperties {
             complex_script,
             paragraph: _,
             tab_stops: _,
+            borders: _,
             next,
         } = self;
         for run in [run_props, complex_script].into_iter().flatten() {

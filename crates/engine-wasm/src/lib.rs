@@ -24602,6 +24602,7 @@ impl Engine {
                 .map(paragraph_dialog::lowered)
                 .unwrap_or_default(),
             tab_stops: props.tab_stops.map(tab_wire::asked_for),
+            borders: props.borders.map(border_wire::style_borders),
             run: run_patch,
             based_on,
             next: props.next,

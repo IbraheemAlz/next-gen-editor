@@ -1469,6 +1469,11 @@ pub struct StyleReport {
     /// Issue #1375 — the tab stops its paragraphs show; a character style has
     /// none.
     pub tab_stops: Vec<BridgeTabStop>,
+    /// Issue #1375 — the lines around its paragraphs, by the side of the page;
+    /// absent: there are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub borders: Option<BridgeCellBorders>,
     /// Issue #1300 — the style it is based on; absent: on none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]

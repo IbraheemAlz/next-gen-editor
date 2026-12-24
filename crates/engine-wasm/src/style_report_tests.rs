@@ -5,8 +5,9 @@ use super::*;
 use crate::review_record_tests::{done, open, p, parts, save};
 use crate::story_tab_tests::apply;
 use bridge::{
-    BridgeSpanStylePatch, BridgeStyleProperties, BridgeTabKind, BridgeTabLeader, BridgeTabStop,
-    ErrorKind, NamedStyle, ParagraphPropertiesPatch, ParagraphValues, StyleReport, StyleSilence,
+    BorderEdges, BridgeBorderStroke, BridgeBorderStyle, BridgeCellBorders, BridgeSpanStylePatch,
+    BridgeStyleProperties, BridgeTabKind, BridgeTabLeader, BridgeTabStop, ErrorKind, NamedStyle,
+    ParagraphBordersPatch, ParagraphPropertiesPatch, ParagraphValues, StyleReport, StyleSilence,
     TextEffectsPatch,
 };
 
@@ -392,6 +393,100 @@ fn tab_stops_are_told_and_changed() {
         apply(&mut e, Command::Undo);
     }
     assert!(!e.undo.can_undo(), "one step each");
+    assert_eq!(definitions(&mut e), before);
+}
+
+/// Issue #1375 — the lines around a style's paragraphs, those of the style
+/// beneath included; a change is about the edges it names, and writes "none"
+/// where the style beneath has a line.
+#[test]
+fn borders_are_told_and_changed() {
+    let paragraph = "<w:p><w:pPr><w:pStyle w:val=\"Own\"/></w:pPr><w:r><w:t>own</w:t></w:r></w:p>";
+    let styles = "<w:style w:type=\"paragraph\" w:customStyle=\"1\" w:styleId=\"Base\">\
+         <w:name w:val=\"Base\"/><w:pPr><w:pBdr>\
+         <w:top w:val=\"double\" w:sz=\"6\" w:space=\"3\" w:color=\"FF0000\"/>\
+         <w:bottom w:val=\"single\" w:sz=\"8\" w:space=\"1\" w:color=\"auto\" w:shadow=\"1\"/>\
+         </w:pBdr></w:pPr></w:style>\
+         <w:style w:type=\"paragraph\" w:customStyle=\"1\" w:styleId=\"Own\">\
+         <w:name w:val=\"Own\"/><w:basedOn w:val=\"Base\"/></w:style>\
+         <w:style w:type=\"paragraph\" w:customStyle=\"1\" w:styleId=\"Bare\">\
+         <w:name w:val=\"Bare\"/></w:style>\
+         <w:style w:type=\"character\" w:customStyle=\"1\" w:styleId=\"Loud\">\
+         <w:name w:val=\"Loud\"/></w:style>";
+    let source = format_docx::test_fixtures::package_with_styles(paragraph, "", styles);
+    let mut e = open(&source);
+    let red = Color {
+        r: 255,
+        g: 0,
+        b: 0,
+        a: 255,
+    };
+    let line = |style, size_eighth_pt, color, space_pt, shadow| BridgeBorderStroke {
+        style,
+        size_eighth_pt,
+        color,
+        space_pt: Some(space_pt),
+        shadow: Some(shadow),
+    };
+    let top = line(BridgeBorderStyle::Double, 6, Some(red), 3, false);
+    let bottom = line(BridgeBorderStyle::Single, 8, None, 1, true);
+    let lines = BridgeCellBorders {
+        top: Some(top),
+        bottom: Some(bottom.clone()),
+        ..Default::default()
+    };
+    assert_eq!(report(&mut e, "Own").borders, Some(lines.clone()));
+    assert_eq!(report(&mut e, "Bare").borders, None);
+    assert_eq!(report(&mut e, "Loud").borders, None);
+
+    let asked = |lines: BridgeCellBorders, edges: BorderEdges| BridgeStyleProperties {
+        borders: Some(ParagraphBordersPatch { lines, edges }),
+        ..Default::default()
+    };
+    let all = BorderEdges {
+        top: true,
+        left: true,
+        bottom: true,
+        right: true,
+        between: true,
+    };
+    let before = definitions(&mut e);
+    change(&mut e, "Own", asked(lines, all));
+    assert!(!e.undo.can_undo(), "it shows them already");
+    let left = |size| BridgeCellBorders {
+        left: Some(line(BridgeBorderStyle::Single, size, None, 4, false)),
+        ..Default::default()
+    };
+    let said = e.apply_sync(Command::ModifyStyle {
+        style_id: "Own".into(),
+        properties: asked(left(200), all),
+    });
+    let Event::Error { kind, message, .. } = said else {
+        panic!("{said:?}");
+    };
+    assert_eq!(kind, Some(ErrorKind::OutOfRange));
+    let field = "properties.borders.lines.left.size_eighth_pt";
+    assert!(message.contains(field), "{message}");
+
+    /* The top goes, a left one comes, nobody speaks of the bottom. */
+    let two = BorderEdges {
+        top: true,
+        left: true,
+        ..Default::default()
+    };
+    change(&mut e, "Own", asked(left(12), two));
+    let expected = BridgeCellBorders {
+        bottom: Some(bottom),
+        ..left(12)
+    };
+    assert_eq!(report(&mut e, "Own").borders, Some(expected));
+    let xml = definition(&mut e, "Own");
+    let own = "<w:pBdr><w:top w:val=\"none\" w:sz=\"0\"/>\
+         <w:left w:val=\"single\" w:sz=\"12\" w:space=\"4\"/></w:pBdr>";
+    assert!(xml.contains(own), "{xml}");
+
+    apply(&mut e, Command::Undo);
+    assert!(!e.undo.can_undo(), "one step");
     assert_eq!(definitions(&mut e), before);
 }
 

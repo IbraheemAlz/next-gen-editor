@@ -84,6 +84,10 @@ impl Engine {
                 tab_stops: paragraphs
                     .as_ref()
                     .map_or_else(Vec::new, |look| tab_wire::shown(&look.tab_stops)),
+                borders: paragraphs.and_then(|look| look.borders).map(|lines| {
+                    let apart = engine::BordersApart::default();
+                    border_wire::paragraph_borders_to_bridge(&lines.in_theme(theme), apart)
+                }),
                 based_on: doc.base_of_style(style_id).and_then(named),
                 next: doc.style_behind(style_id).and_then(named),
                 heirs: heirs.into_iter().map(str::to_owned).collect(),

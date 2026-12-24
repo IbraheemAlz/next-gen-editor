@@ -243,7 +243,7 @@ mod direct_borders;
 /// What one sets by hand, and what stays of it in the document (#1143, #1146,
 /// #1199).
 mod direct_format;
-pub use direct_borders::{BorderEdges, BordersApart};
+pub use direct_borders::{BorderEdges, BordersApart, BordersPatch};
 /// Issue #1133 — a paragraph mark in the result of a field.
 mod cut_fields;
 pub use cut_fields::JoinedResult;

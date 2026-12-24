@@ -7,8 +7,9 @@
 //! value that one gives already is left to it, so it goes on following it.
 
 use crate::{
-    AutoSpacing, DocumentTree, ParaProperties, Paragraph, ParagraphPatch, ParagraphSettings,
-    ParagraphStyle, SpanStyle, StyleCascade, StyleRefusal, TabStopPatch, char_styles,
+    AutoSpacing, BordersPatch, DocumentTree, ParaProperties, Paragraph, ParagraphPatch,
+    ParagraphSettings, ParagraphStyle, SpanStyle, StyleCascade, StyleRefusal, TabStopPatch,
+    char_styles,
 };
 
 /// A change of a style's definition; what is absent stays as it is.
@@ -20,6 +21,8 @@ pub struct StyleChange {
     pub settings: ParagraphPatch,
     /// Exactly the tab stops its paragraphs are to show (issue #1375).
     pub tab_stops: Option<Vec<TabStopPatch>>,
+    /// The lines around its paragraphs, by the rule of a paragraph's own.
+    pub borders: Option<BordersPatch>,
     /// Laid over its text formatting.
     pub run: Option<SpanStyle>,
     /// `Some(None)`: it is based on no style.
@@ -151,6 +154,17 @@ impl DocumentTree {
         if let Some(stops) = change.tab_stops {
             def.para = self.edited_as_paragraph(&def, |cascade, para| {
                 cascade.set_tab_stops(para, &self.style_defaults, &stops);
+            });
+        }
+        if let Some(patch) = change.borders {
+            let BordersPatch {
+                lines,
+                edges,
+                shadows,
+            } = &patch;
+            let (defaults, theme) = (&self.style_defaults, self.theme.as_deref());
+            def.para = self.edited_as_paragraph(&def, |cascade, para| {
+                cascade.set_direct_borders(para, defaults, lines, *edges, *shadows, theme);
             });
         }
         if let Some(run) = change.run.clone() {

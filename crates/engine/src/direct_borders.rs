@@ -43,6 +43,16 @@ impl BorderEdges {
     };
 }
 
+/// What a border command asks of a paragraph: its edges `edges` look like
+/// `lines` (the sides of the page), with or without a shadow on the edges
+/// `shadows` (issue #1170).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct BordersPatch {
+    pub lines: CellBorders,
+    pub edges: BorderEdges,
+    pub shadows: BorderEdges,
+}
+
 /// An edge the border command carries: its place on [`CellBorders`] and in
 /// [`BorderEdges`], and the `w:space` (points) Word's own border dialog
 /// gives a new one — 1 above / below the text, 4 beside it (issue #648:

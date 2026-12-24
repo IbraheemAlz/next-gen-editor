@@ -2878,6 +2878,16 @@ pub struct BorderEdges {
     pub between: bool,
 }
 
+/// Issue #1375 — the lines around the paragraphs of a style
+/// ([`BridgeStyleProperties::borders`]): its edges `edges` are to look like
+/// `lines`, absent there: no line, as in [`Command::SetParagraphBorders`].
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct ParagraphBordersPatch {
+    pub lines: BridgeCellBorders,
+    pub edges: BorderEdges,
+}
+
 /// Wire shape for `engine::BorderStroke` — one edge. `size_eighth_pt`
 /// is `<w:sz>` (eighths of a point, OOXML unit). `color: None` is the
 /// automatic colour.
@@ -3593,6 +3603,11 @@ pub struct BridgeStyleProperties {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub tab_stops: Option<Vec<BridgeTabStop>>,
+    /// Issue #1375 — lines around its paragraphs. One the style it is based on
+    /// has is left to that one. Of a paragraph style alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub borders: Option<ParagraphBordersPatch>,
     /// Issue #1300 — the style of the paragraph behind one of its own; of a
     /// paragraph style alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
