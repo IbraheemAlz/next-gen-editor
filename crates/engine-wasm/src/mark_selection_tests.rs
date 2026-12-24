@@ -6,6 +6,7 @@
 //! height of the lines.
 
 use super::*;
+use crate::picture_command_tests::with_object;
 use crate::review_record_tests::{A4, check, done, open, p, save, track};
 use crate::story_tab_tests::{apply, engine_with};
 use bridge::{
@@ -186,6 +187,45 @@ fn part_of_a_paragraph_leaves_its_mark() {
     let sel = e.selection.clone().expect("selection");
     assert_eq!((sel.anchor.offset, sel.caret.offset), (4, 0));
     assert_eq!(marks_reached(&mut e), [false; 3]);
+}
+
+/// What nobody sees at either end is neither text left out in front nor text
+/// not reached yet: hidden words, the place of a floating picture (#987).
+#[test]
+fn hidden_text_and_a_floating_picture_at_the_ends_do_not_count() {
+    let hidden = "<w:r><w:rPr><w:vanish/></w:rPr><w:t>hidden</w:t></w:r>";
+    let word = "<w:r><w:t>beta</w:t></w:r>";
+    let page = |runs: &str| {
+        let middle = format!("<w:p>{runs}</w:p>");
+        open(&doc_of(&[p("alpha"), middle, p("gamma")].concat()))
+    };
+    let floating = |at: u32| {
+        let text = ["alpha", "beta", "gamma"].map(String::from);
+        let doc = DocumentTree::from_paragraphs(text);
+        let place = EnginePos::new(EngineBlockPath::top(1), at);
+        let png = engine::ImageBlob {
+            content_type: "image/png".into(),
+            data: format_pdf::test_images::png_rgba(2, 2, &[200; 16]).into(),
+        };
+        let doc = doc.insert_inline_image_at(place, png, 914_400, 914_400);
+        engine_with(with_object(&doc, 1, |io| io.anchor = Some(Box::default())))
+    };
+    let at = bpos_top(1, 0);
+    for (name, mut e) in [
+        ("hidden in front", page(&[hidden, word].concat())),
+        ("hidden behind", page(&[word, hidden].concat())),
+        ("a picture in front", floating(0)),
+        ("a picture behind", floating(4)),
+    ] {
+        let (from, to) = (first_letter(&e, &at), past_end(&e, &at, 0, 0.5));
+        drag(&mut e, from, &[to]);
+        assert_eq!(marks_reached(&mut e), [false, true, false], "{name}: drag");
+
+        done(apply(&mut e, Command::Undo));
+        caret_at(&mut e, at.clone());
+        press(&mut e, MoveDirection::LineEnd, true);
+        assert_eq!(marks_reached(&mut e), [false, true, false], "{name}: key");
+    }
 }
 
 /// Over several paragraphs the last one is whole, wherever the first one is

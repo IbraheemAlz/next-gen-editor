@@ -16397,11 +16397,14 @@ impl Engine {
         let end_mark = self
             .live_mark_selection()
             .is_some_and(|(s, e)| s == start && e == end);
-        doc.range_targets_with_end_mark(
-            &to_engine_pos(start.clone()),
-            &to_engine_pos(end.clone()),
-            end_mark,
-        )
+        let (start, end) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
+        let mut targets = doc.range_targets_with_end_mark(&start, &end, end_mark);
+        /* Between the last letter and the mark can be what nobody sees:
+        hidden text, the place of a floating object. */
+        if end_mark && let Some(last) = targets.last_mut().filter(|t| t.path == end.path) {
+            last.mark = true;
+        }
+        targets
     }
 
     /// Issue #489 — the recorded mark-including selection

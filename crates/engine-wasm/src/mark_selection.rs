@@ -59,11 +59,8 @@ impl Engine {
                 && ordered(first.clone(), last.clone()).1 == *last
                 && container(&from) == container(&to)
                 && self.with_selection_doc(|doc| {
-                    doc.paragraph_at_path(&to).is_some_and(|p| {
-                        let seen = doc.hidden_text().visible_at(doc, &to, p);
-                        last.offset as usize == p.text.len()
-                            && (from != to || seen.at_start(first.offset))
-                    })
+                    let walk = hidden_view::CaretWalk::of(doc);
+                    walk.at_end(last) && (from != to || walk.at_start(first))
                 })
         });
         if whole {
