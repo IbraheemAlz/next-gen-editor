@@ -507,8 +507,10 @@ mod math_linear;
 /// Issue #579 — picture blobs across the clipboard boundary (key minting,
 /// the size bound, the content fingerprint, the `data:` URI gate).
 pub mod media;
+/* The snapshot's MessagePack reader and writer, small in the engine file. */
 #[cfg(test)]
 mod media_sharing_tests;
+mod msgpack;
 pub mod numbering;
 pub mod package;
 mod page_breaks;
@@ -3856,7 +3858,7 @@ impl Default for TextBoxStory {
 /// snapshot codec sorts maps, so equal states are byte-identical).
 impl PartialEq for TextBoxStory {
     fn eq(&self, other: &Self) -> bool {
-        match (rmp_serde::to_vec(self), rmp_serde::to_vec(other)) {
+        match (msgpack::positional(self), msgpack::positional(other)) {
             (Ok(a), Ok(b)) => a == b,
             _ => false,
         }
@@ -3871,7 +3873,7 @@ impl TextBoxStory {
     pub fn content_hash(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        rmp_serde::to_vec(self).unwrap_or_default().hash(&mut h);
+        msgpack::positional(self).unwrap_or_default().hash(&mut h);
         h.finish()
     }
 }

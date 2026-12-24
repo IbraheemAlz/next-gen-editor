@@ -388,7 +388,7 @@ fn too_deep(depth: u32) -> SnapshotError {
 #[test]
 fn a_snapshot_nested_past_the_bound_is_refused_typed_and_changes_nothing() {
     /* The decode of a payload ~500 containers deep recurses per container
-    (rmp-serde, under `MAX_PAYLOAD_DEPTH`): about 4 MiB unoptimized. */
+    (`engine::msgpack`, under `MAX_PAYLOAD_DEPTH`): some MiB unoptimized. */
     on_big_stack(refused_snapshots);
 }
 
