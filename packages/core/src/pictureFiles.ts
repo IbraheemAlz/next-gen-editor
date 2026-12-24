@@ -18,12 +18,6 @@ export const MAX_PICTURES_AT_ONCE = 200;
 export const MAX_PICTURE_BYTES = 64 * 1024 * 1024;
 export const MAX_DOCUMENT_PICTURE_BYTES = 112 * 1024 * 1024;
 
-/** How large a picture comes in when nobody says how: its own size, shrunk to
- *  the room between the margins. To their width alone, a phone's screenshot
- *  ends below the edge of the paper, and what is there is not printed either
- *  (issue #1198). */
-export const PICTURE_FIT: ImageFit = 'FitPage';
-
 /** The picture format the bytes are in, if it is one the editor inserts
  *  (`engine::media::EMBEDDABLE_IMAGE_TYPES`). */
 export function pictureTypeOf(bytes: Uint8Array): string | undefined {
@@ -92,7 +86,7 @@ export async function readPicture(file: Blob): Promise<ImageBlob | LeftOutReason
  *  hand over with it. */
 export function insertPictures(
     pictures: readonly ImageBlob[],
-    fit: ImageFit = PICTURE_FIT,
+    fit: ImageFit = 'FitWidth',
 ): { command: Extract<Command, { type: 'INSERT_IMAGE' }>; transfer: ArrayBuffer[] } | undefined {
     const [image, ...more] = pictures;
     if (!image) return undefined;

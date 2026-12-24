@@ -92,7 +92,7 @@ describe('the command', () => {
         const two = { ...one, bytes: PNG.slice() };
         expect(insertPictures([])).toBeUndefined();
         expect(insertPictures([one])).toEqual({
-            command: { type: 'INSERT_IMAGE', image: one, fit: 'FitPage' },
+            command: { type: 'INSERT_IMAGE', image: one, fit: 'FitWidth' },
             transfer: [one.bytes.buffer],
         });
         expect(insertPictures([one, two], 'Original')).toEqual({

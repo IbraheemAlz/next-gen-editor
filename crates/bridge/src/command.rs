@@ -2861,10 +2861,9 @@ pub enum ImageFit {
     Original,
     /// The natural size, shrunk to the width of the text column at the
     /// insertion point - the section's column, or the table cell's content
-    /// width - keeping the aspect ratio.
+    /// width - keeping the aspect ratio. The UI default.
     FitWidth,
-    /// As `FitWidth`, and also no taller than the page's text area. The UI
-    /// default.
+    /// As `FitWidth`, and also no taller than the page's text area.
     FitPage,
 }
 

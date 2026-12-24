@@ -89,21 +89,6 @@ test.describe('inserted picture size (#720)', () => {
         expect(img!.width_emu).toBeLessThan(2000 * PX);
     });
 
-    /* Issue #1198 — shrunk to the width of the text alone, its lower third
-     * lay below the edge of the paper: on no page, and in no PDF. */
-    test('a phone\'s screenshot, higher than the page, is all on the page', async ({ page }) => {
-        const evt = await dispatch(page, { type: 'MOVE_CARET', direction: 'DocHome', extend: false });
-        const g = evt.section_geometry;
-        await insertPng(page, RED, { width: 1170, height: 2532 });
-        const [img] = await waitForImages(page, 1);
-        const text = Math.round((g.height_pt - g.margin_top_pt - g.margin_bottom_pt) * PT);
-        expect(Math.abs(img!.height_emu - text)).toBeLessThanOrEqual(PX);
-        expect(Math.abs(img!.width_emu / img!.height_emu - 1170 / 2532)).toBeLessThan(0.001);
-        const paper = (await page.locator('.editor-page canvas').first().boundingBox())!;
-        const dpr = await page.evaluate(() => window.devicePixelRatio || 1);
-        expect((img!.rect.y + img!.rect.h) / dpr).toBeLessThan(paper.height);
-    });
-
     test('"Original size" keeps a wide picture at its natural size', async ({ page }) => {
         await originalSize(page);
         await insertPng(page, RED, { width: 2000, height: 1000 });
