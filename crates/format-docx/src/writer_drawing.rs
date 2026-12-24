@@ -398,4 +398,4 @@ fn attribute(name: &str, value: &str, out: &mut String) {
 
 #[cfg(test)]
 #[path = "writer_drawing_tests.rs"]
-mod tests;
+pub(super) mod tests;

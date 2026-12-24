@@ -1131,6 +1131,15 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   so. **A signature goes with the first save that changes any part (issue #1197,
   `opc/signature.rs`):** `save_as_signed` answers the signed file only when every
   part is as it was read (`SourcePackage::signed_as`).
+- **One drawing, one number (issue #1129, `writer_drawing_ids.rs`):** what the
+  writer makes carries a mark for its `wp:docPr id` (`mint`), a copy the number
+  of its model; `number` gives both one nobody has when all parts are written.
+  An id the file itself spells several times keeps its bytes
+  (`SourcePackage::drawings_alike`).
+- **A file that keeps no names (`w:removePersonalInformation`,
+  `w:removeDateAndTime`) gets none:** whoever writes who made a mark here asks
+  `schema::personal_info::signature`. The mark of a comment names the file's own
+  style for `CommentReference`, no style where it has none.
 - **A control around blocks or rows outlives its first and last one (issue
   #862, `engine/src/envelope.rs`).** Its opener rides the first block, its
   closer the last: whoever removes a block or a row goes through

@@ -59,6 +59,10 @@ pub struct SourcePackage {
     /// signature holds while a save writes the very same file.
     #[serde(with = "serde_bytes", skip_serializing_if = "Option::is_none")]
     pub signed_as: Option<Vec<u8>>,
+    /// Issue #1129 — the ids several drawings of the file share, in order, and
+    /// how many do: a save adds no more of them, and leaves these alone.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub drawings_alike: Vec<(u32, u32)>,
 }
 
 /// One archive entry, verbatim.
@@ -191,7 +195,7 @@ impl SourcePackage {
                     media_ref: None,
                 })
                 .collect(),
-            signed_as: None,
+            ..Self::default()
         }
     }
 
@@ -255,7 +259,16 @@ impl SourcePackage {
                     e.clone()
                 })
                 .collect(),
+            ..self.without_entries()
+        }
+    }
+
+    /// What it says beside its entries.
+    fn without_entries(&self) -> SourcePackage {
+        SourcePackage {
+            entries: Vec::new(),
             signed_as: self.signed_as.clone(),
+            drawings_alike: self.drawings_alike.clone(),
         }
     }
 
@@ -280,8 +293,10 @@ impl SourcePackage {
                 }
             }
         }
-        let signed_as = self.signed_as.clone();
-        Some(SourcePackage { entries, signed_as })
+        Some(SourcePackage {
+            entries,
+            ..self.without_entries()
+        })
     }
 }
 

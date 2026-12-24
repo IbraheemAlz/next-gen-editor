@@ -25,6 +25,7 @@ use crate::parts::numbering::{link_list_styles, parse_numbering_xml};
 use crate::parts::rels::{parse_rels_xml, resolve_target};
 use crate::parts::styles::{StyleTable, parse_styles_xml};
 use crate::style_resolver::StyleResolver;
+use crate::writer::drawing_ids;
 use engine::numbering::resolve_story_markers;
 use engine::{DocumentTree, ImageBlob};
 use std::collections::HashMap;
@@ -442,6 +443,10 @@ fn read_docx_scoped(
         &|n| all_entries.iter().any(|(e, _)| e == n),
         &mut warnings,
     )?;
+    let xml_parts = (all_entries.iter())
+        .filter(|(name, _)| name.ends_with(".xml") || *name == part_names.main)
+        .map(|(_, data)| data.as_slice());
+    let drawings_alike = drawing_ids::alike(xml_parts);
     let main_at = all_entries
         .iter()
         .position(|(n, _)| *n == part_names.main)
@@ -932,6 +937,7 @@ fn read_docx_scoped(
     synthesizing a minimal package that drops them. */
     let package = engine::SourcePackage {
         signed_as,
+        drawings_alike,
         ..engine::SourcePackage::from_entries(other_entries.iter().cloned())
     };
     document.source_package = Some(std::sync::Arc::new(package));

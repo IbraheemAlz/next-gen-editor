@@ -56,6 +56,10 @@ use zip::write::{SimpleFileOptions, ZipWriter};
 #[path = "writer_revision_ids.rs"]
 mod revision_ids;
 
+/// Issue #1129 — one drawing, one number.
+#[path = "writer_drawing_ids.rs"]
+pub(crate) mod drawing_ids;
+
 /// Issue #384 — the paragraph regenerator measured on clean paragraphs.
 #[path = "writer_regen_check.rs"]
 pub mod regen_check;
@@ -3362,6 +3366,7 @@ fn emit_inline_object(
                 emit_blocks(blocks, o, hyperlink_rel_map);
             };
             open_source_run(style, src, out);
+            let start = out.len();
             /* Issue #578 — a box an importer made that is more than a plain
             rectangle: its shape, or the group it stands in. */
             let drawn = obj
@@ -3377,6 +3382,7 @@ fn emit_inline_object(
                     crate::parts::textbox::container_xml(obj, story, &emit_story)
                 }),
             );
+            drawing_ids::mint(obj, out, start);
             out.push_str("</w:r>");
         }
         InlineKind::Image {
@@ -3437,7 +3443,9 @@ fn emit_inline_object(
                 };
                 if let Some(xml) = xml {
                     open_source_run(style, src, out);
+                    let start = out.len();
                     out.push_str(&xml);
+                    drawing_ids::mint(obj, out, start);
                     out.push_str("</w:r>");
                 }
                 return;
@@ -3447,6 +3455,7 @@ fn emit_inline_object(
             let doc_pr = obj.doc_pr_xml();
             let doc_pr = fam(&doc_pr);
             let size = (*width_emu, *height_emu);
+            let start = out.len();
             match obj.anchor.as_deref() {
                 /* Issue #69 — a floating picture is a `<wp:anchor>` run. */
                 Some(anchor) => {
@@ -3458,6 +3467,7 @@ fn emit_inline_object(
                 }
                 None => emit_image_drawing(rel_id, size, framing, &doc_pr, style, out),
             }
+            drawing_ids::mint(obj, out, start);
         }
         InlineKind::FootnoteRef {
             id,
@@ -4664,7 +4674,10 @@ fn extra_root_attrs(declared: &str, extra: &[(String, String)]) -> String {
 fn build_document_xml(doc: &DocumentTree, hyperlink_rel_map: &LinkIds) -> String {
     /* Issue #295 — standalone (no package save around it): resolve the
     annotation-id tokens over this one part. */
-    revision_ids::finalize_one(build_document_xml_with_root(doc, hyperlink_rel_map, &[]))
+    let xml = build_document_xml_with_root(doc, hyperlink_rel_map, &[]);
+    let mut part = revision_ids::finalize_one(xml).into_bytes();
+    drawing_ids::number(&mut [&mut part], std::iter::empty(), &[]);
+    String::from_utf8(part).expect("numbers are ASCII")
 }
 
 /// `build_document_xml` re-declaring `root_attrs` (the source
@@ -5782,6 +5795,7 @@ fn write_docx_raw(
                 .into_bytes();
         {
             let mut reserved = std::collections::HashSet::new();
+            let mut kept: Vec<&[u8]> = Vec::new();
             for (name, bytes) in &archive.other_entries {
                 let regenerated = hf_replacements.contains_key(name.as_str())
                     || (name == names.footnotes.as_str() && footnotes_bytes.is_some())
@@ -5793,6 +5807,7 @@ fn write_docx_raw(
                     && name.ends_with(".xml")
                 {
                     revision_ids::literal_ids(bytes, &mut reserved);
+                    kept.push(bytes);
                 }
             }
             let mut hf: Vec<(&String, &mut Vec<u8>)> = hf_replacements
@@ -5810,6 +5825,8 @@ fn write_docx_raw(
             parts.extend(endnotes_bytes.as_mut());
             parts.extend(comment_parts.replaced.get_mut(&names.comments));
             revision_ids::finalize(&mut parts, &reserved);
+            let alike = doc.source_package.as_deref().map(|p| &p.drawings_alike[..]);
+            drawing_ids::number(&mut parts, kept.into_iter(), alike.unwrap_or_default());
         }
 
         /* Issue #636 — the main part's new relationships and the package's
