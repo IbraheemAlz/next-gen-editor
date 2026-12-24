@@ -398,6 +398,11 @@ impl Engine {
             .then_some((table, rect))
     }
 
+    /// The cell of the table at `table` the caret is in; `None` outside it.
+    pub(crate) fn caret_region_in(&self, table: &bridge::BlockPath) -> Option<engine::GridRect> {
+        self.region_in(table, &self.selection.as_ref()?.caret.path)
+    }
+
     /// The cell of the table at `table` that holds `path`, at whatever depth
     /// below it; `None` for a path outside the table.
     fn region_in(
@@ -829,11 +834,6 @@ impl Engine {
                 "DeleteTableSelection: the selection is in no table",
             );
         };
-        if axis == TableAxis::Columns
-            && let Some(refused) = self.refuse_untracked("DeleteTableSelection: deleted columns")
-        {
-            return refused;
-        }
         let in_one_cell = self.selection.as_ref().is_some_and(|s| {
             s.kind == SelectionKind::Linear
                 && innermost_cell_path(&s.caret.path)
@@ -850,7 +850,58 @@ impl Engine {
                 rect.top,
             ),
         };
-        let epath = bridge_to_engine_path(path);
+        self.delete_table_lines("DeleteTableSelection", path, lines, beside)
+    }
+
+    /// `Command::DeleteTable`, and with `line` `DeleteRow` / `DeleteColumn`:
+    /// the caller names what goes. Issue #1104 — the caret goes where the
+    /// selection's own commands put it, never to the end of the document.
+    pub(crate) fn do_delete_from_table(
+        &mut self,
+        command: &str,
+        table: bridge::BlockPath,
+        line: Option<engine::TableLines>,
+    ) -> Event {
+        let (row, col) = match line {
+            Some(engine::TableLines::Rows(row, _)) => (Some(row), None),
+            Some(engine::TableLines::Columns(col, _)) => (None, Some(col)),
+            None => (None, None),
+        };
+        if let Err(e) = self.validate_table_cmd(command, &table, row, col, |_| Ok(())) {
+            return *e;
+        }
+        let from = self.caret_region_in(&table);
+        let (left, top) = from.map_or((0, 0), |r| (r.left, r.top));
+        let (lines, beside) = match line {
+            Some(lines @ engine::TableLines::Rows(..)) => (lines, left),
+            Some(lines @ engine::TableLines::Columns(..)) => (lines, top),
+            None => {
+                let epath = bridge_to_engine_path(table.clone());
+                let rows =
+                    self.with_selection_doc(|d| d.table_at_path(&epath).map(|t| t.rows.len()));
+                let last = rows.unwrap_or(1).max(1) as u32 - 1;
+                (engine::TableLines::Rows(0, last), left)
+            }
+        };
+        self.delete_table_lines(command, table, lines, beside)
+    }
+
+    /// `lines` of `table` go in one step, recorded in review mode; the caret
+    /// goes to what took their place, `beside` the line it came from
+    /// ([`DocumentTree::delete_table_lines`]).
+    fn delete_table_lines(
+        &mut self,
+        command: &str,
+        table: bridge::BlockPath,
+        lines: engine::TableLines,
+        beside: u32,
+    ) -> Event {
+        if matches!(lines, engine::TableLines::Columns(..))
+            && let Some(refused) = self.refuse_untracked(&format!("{command}: deleted columns"))
+        {
+            return refused;
+        }
+        let epath = bridge_to_engine_path(table.clone());
         let going = match lines {
             engine::TableLines::Rows(top, bottom) => engine::GridRect {
                 top,
@@ -867,25 +918,18 @@ impl Engine {
         };
         let locked = self.with_selection_doc(|d| cell_paste::locked_in_cells(d, &epath, going));
         if let Some(why) = locked {
-            return self.refuse_control_edit("DeleteTableSelection", None, why);
+            return self.refuse_control_edit(command, None, why);
         }
         let date = self.tracking_changes.then(|| self.current_review_date());
         let review = self.review_stamp(date.as_deref());
-        let Some((doc, caret, gone)) = self.with_selection_page(|d| {
-            let blocks = |d: &DocumentTree| d.table_at_path(&epath).map(|t| t.rows.len());
-            let before = blocks(d);
-            let (doc, caret) = d.delete_table_lines(&epath, lines, beside, review)?;
-            let gone = match lines {
-                engine::TableLines::Rows(a, b) => {
-                    review.is_none() && a == 0 && before.is_some_and(|n| b as usize + 1 >= n)
-                }
-                engine::TableLines::Columns(a, b) => {
-                    a == 0
-                        && d.table_at_path(&epath)
-                            .is_some_and(|t| b as usize + 1 >= t.grid_width())
-                }
+        let Some((doc, place, whole)) = self.with_selection_page(|d| {
+            let t = d.table_at_path(&epath)?;
+            let whole = match lines {
+                engine::TableLines::Rows(a, b) => a == 0 && b as usize + 1 >= t.rows.len(),
+                engine::TableLines::Columns(a, b) => a == 0 && b as usize + 1 >= t.grid_width(),
             };
-            Some((doc, caret, gone))
+            let (doc, caret) = d.delete_table_lines(&epath, lines, beside, review)?;
+            Some((doc, caret, whole))
         }) else {
             return self.selection_changed();
         };
@@ -896,12 +940,49 @@ impl Engine {
         self.announce(
             AnnouncementPriority::Polite,
             match n {
-                _ if gone => "Table deleted".to_owned(),
+                _ if whole => "Table deleted".to_owned(),
                 1 => one.to_owned(),
                 n => format!("{n} {many}"),
             },
         );
-        let caret = to_bridge_pos(caret);
+        self.commit_table_edit(&table, doc, place)
+    }
+
+    /// The tail of an edit of `table` that says where the caret goes: to
+    /// `place` when it stood in the table. Anywhere else it stays in its own
+    /// text, which moved up when the table went from in front of it.
+    pub(crate) fn commit_table_edit(
+        &mut self,
+        table: &bridge::BlockPath,
+        doc: DocumentTree,
+        place: engine::LogicalPos,
+    ) -> Event {
+        let outside = self
+            .selection
+            .as_ref()
+            .map(|s| s.caret.clone())
+            .filter(|c| !c.path.steps.starts_with(&table.steps));
+        let caret = match outside {
+            None => to_bridge_pos(place),
+            Some(mut caret) => {
+                let epath = bridge_to_engine_path(table.clone());
+                let blocks = |d: &DocumentTree| engine::parent_container_len(d, &epath);
+                let went = self
+                    .with_selection_doc(blocks)
+                    .unwrap_or(0)
+                    .saturating_sub(blocks(&doc).unwrap_or(0));
+                if let Some((BridgePathStep::Block { idx: gone }, container)) =
+                    table.steps.split_last()
+                    && caret.path.steps.starts_with(container)
+                    && let Some(BridgePathStep::Block { idx }) =
+                        caret.path.steps.get_mut(container.len())
+                    && *idx > *gone
+                {
+                    *idx -= went as u32;
+                }
+                caret
+            }
+        };
         if self.story_active() {
             return self.commit_story_edit(&doc, caret);
         }

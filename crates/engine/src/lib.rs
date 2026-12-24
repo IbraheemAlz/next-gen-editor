@@ -365,6 +365,8 @@ pub mod style_gallery;
 #[cfg(test)]
 mod style_gallery_tests;
 pub use style_gallery::{GalleryEntry, StyleGallery, style_display_name};
+/// Issue #1104 — where a caret goes whose place is gone.
+mod nearest_place;
 /// Issue #294 — the paragraph that Enter at the end of a heading begins.
 mod next_style;
 #[cfg(test)]

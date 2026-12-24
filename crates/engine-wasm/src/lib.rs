@@ -10547,53 +10547,28 @@ fn text_file_over_limits(
     })
 }
 
-/// Clamp a position into `doc` — `path` resolved to a real paragraph
-/// (falling back to the document end), `offset` normalized by the
+/// Clamp a position into `doc` — `path` resolved to a real paragraph (a
+/// lost one to the nearest that is left, issue #1104: never to the end of
+/// the document while something stands closer), `offset` normalized by the
 /// engine's snap-down policy (`engine::snap_offset`, issue #115): capped
 /// at the paragraph's UTF-8 length AND floored to a char boundary, so a
 /// selection can never sit inside a multi-byte scalar. Idempotent —
 /// "unchanged by clamping" is exactly the validity test
 /// (`Engine::selection_is_valid`).
 fn clamp_pos(doc: &DocumentTree, pos: BridgeLogicalPos) -> BridgeLogicalPos {
-    let engine_path = bridge_to_engine_path(pos.path);
+    let pos = to_engine_pos(pos);
     /* Issues #479 / #480 — a position that addresses a real paragraph
-    keeps it (offset snapped to a char boundary) in EVERY tree. The
-    table-only fallback below used to run first and collapse every
-    position — a valid one in any cell included — to the first cell's
-    start, so a word / paragraph selection in a table-only story (or a
-    restored table-only body) never survived its own clamp. */
-    if let Some(p) = doc.paragraph_at_path(&engine_path) {
-        let offset = p.snap_offset(pos.offset);
-        return BridgeLogicalPos {
-            path: engine_to_bridge_path(engine_path),
-            offset,
-        };
+    keeps it (offset snapped to a char boundary) in EVERY tree, also in one
+    that holds nothing but a table (a letterhead header). */
+    if doc.paragraph_at_path(&pos.path).is_some() {
+        return to_bridge_pos(doc.snap_pos(pos));
     }
-    /* Design review B6 — a TABLE-ONLY tree (a letterhead header whose
-    sole block is a table) has paragraph_count() == 0 but real caret
-    homes inside the cells; the old `bpos_top(0, 0)` fast-path parked
-    the caret on the bare table path, which no text consumer resolves.
-    Deep-descend instead; only a genuinely paragraph-free tree keeps
-    the legacy sentinel. */
-    if doc.paragraph_count() == 0 {
-        return match doc.path_to_first_paragraph_deep() {
-            Some(p) => BridgeLogicalPos {
-                path: engine_to_bridge_path(p),
-                offset: 0,
-            },
-            None => bpos_top(0, 0),
-        };
-    }
-    let fallback = doc
-        .path_to_last_paragraph_deep()
-        .unwrap_or(EngineBlockPath::top(0));
-    let offset = doc
-        .paragraph_at_path(&fallback)
-        .map_or(0, |p| p.snap_offset(pos.offset));
-    BridgeLogicalPos {
-        path: engine_to_bridge_path(fallback),
-        offset,
-    }
+    let near = doc.nearest_position(&pos).or_else(|| {
+        let last = doc.path_to_last_paragraph_deep()?;
+        Some(doc.snap_pos(EnginePos::new(last, pos.offset)))
+    });
+    /* A tree without any paragraph keeps the bare sentinel. */
+    near.map_or_else(|| bpos_top(0, 0), to_bridge_pos)
 }
 
 /// Append a non-empty `[s, e)` slice of `text` as an accessibility run.
@@ -12286,19 +12261,25 @@ impl Engine {
             Command::AddBookmark { name } => self.do_add_bookmark(&name),
             Command::DeleteBookmark { name } => self.do_delete_bookmark(&name),
             Command::GoToPage { page } => self.do_go_to_page(page),
-            Command::DeleteTable { path } => self.do_delete_table(path),
+            Command::DeleteTable { path } => self.do_delete_from_table("DeleteTable", path, None),
             Command::InsertRow {
                 table_path,
                 row,
                 side,
             } => self.do_insert_row(table_path, row, side),
-            Command::DeleteRow { table_path, row } => self.do_delete_row(table_path, row),
+            Command::DeleteRow { table_path, row } => {
+                let row = engine::TableLines::Rows(row, row);
+                self.do_delete_from_table("DeleteRow", table_path, Some(row))
+            }
             Command::InsertColumn {
                 table_path,
                 col,
                 side,
             } => self.do_insert_column(table_path, col, side),
-            Command::DeleteColumn { table_path, col } => self.do_delete_column(table_path, col),
+            Command::DeleteColumn { table_path, col } => {
+                let col = engine::TableLines::Columns(col, col);
+                self.do_delete_from_table("DeleteColumn", table_path, Some(col))
+            }
             Command::DeleteTableSelection { axis } => self.do_delete_table_selection(axis),
             Command::SortParagraphs {
                 keys,
@@ -24955,44 +24936,6 @@ impl Engine {
         self.push_table_edit(new_doc, Some(to_bridge_pos(first_cell)))
     }
 
-    fn do_delete_table(&mut self, path: bridge::BlockPath) -> Event {
-        if let Err(e) = self.validate_table_cmd("DeleteTable", &path, None, None, |_| Ok(())) {
-            return *e;
-        }
-        /* Issue #1064 — review mode: every row is marked deleted, as when
-        Backspace deletes the selected table (#757). */
-        if self.tracking_changes {
-            let epath = bridge_to_engine_path(path);
-            let date = self.current_review_date();
-            let author = self.review_author.clone();
-            let Some(gone) =
-                self.with_selection_page(|d| d.tracked_delete_whole_table(&epath, &author, &date))
-            else {
-                return self.selection_changed();
-            };
-            self.announce(AnnouncementPriority::Polite, "Table deleted");
-            let caret = to_bridge_pos(gone.start);
-            if self.story_active() {
-                return self.commit_story_edit(&gone.doc, caret);
-            }
-            return self.push_table_edit(gone.doc, Some(caret));
-        }
-        if self.story_active() {
-            let epath = bridge_to_engine_path(path);
-            let caret = self
-                .selection
-                .as_ref()
-                .map(|s| s.caret.clone())
-                .unwrap_or_else(|| bpos_top(0, 0));
-            return self.story_mutate(move |d| d.delete_table(epath), caret, false);
-        }
-        let new_doc = self
-            .undo
-            .current()
-            .delete_table(bridge_to_engine_path(path));
-        self.announce(AnnouncementPriority::Polite, "Table deleted");
-        self.push_table_edit(new_doc, None)
-    }
     /// Issue #442 — who and when a new row is recorded as inserted by, for
     /// [`row_inserted`]; `None` with review mode off.
     fn row_insert_stamp(&self) -> Option<(String, String)> {
@@ -25026,73 +24969,15 @@ impl Engine {
             return *e;
         }
         let stamp = self.row_insert_stamp();
-        if self.story_active() {
-            let epath = bridge_to_engine_path(path);
-            let caret = self
-                .selection
-                .as_ref()
-                .map(|s| s.caret.clone())
-                .unwrap_or_else(|| bpos_top(0, 0));
-            return self.story_mutate(
-                move |d| row_inserted(d, epath, at, stamp.as_ref()),
-                caret,
-                false,
-            );
-        }
-        let epath = bridge_to_engine_path(path);
-        let new_doc = row_inserted(self.undo.current(), epath, at, stamp.as_ref());
+        let epath = bridge_to_engine_path(path.clone());
+        let column = self.caret_region_in(&path).map_or(0, |r| r.left);
+        let (doc, place) = self.with_selection_page(|d| {
+            let doc = row_inserted(d, epath.clone(), at, stamp.as_ref());
+            let place = doc.caret_in_grid(&epath, (at as u32, column));
+            (doc, place)
+        });
         self.announce(AnnouncementPriority::Polite, "Row inserted");
-        self.push_table_edit(new_doc, None)
-    }
-    fn do_delete_row(&mut self, path: bridge::BlockPath, row: u32) -> Event {
-        if let Err(e) = self.validate_table_cmd("DeleteRow", &path, Some(row), None, |_| Ok(())) {
-            return *e;
-        }
-        /* Issue #442 — review mode on: the row is marked deleted with its
-        contents (the reviewer's own inserted row goes outright). */
-        let tracked = self
-            .tracking_changes
-            .then(|| (self.review_author.clone(), self.current_review_date()));
-        if self.story_active() {
-            let epath = bridge_to_engine_path(path);
-            let caret = self
-                .selection
-                .as_ref()
-                .map(|s| s.caret.clone())
-                .unwrap_or_else(|| bpos_top(0, 0));
-            return self.story_mutate(
-                move |d| match &tracked {
-                    Some((author, date)) => d.tracked_delete_row(epath, row, author, date),
-                    None => d.delete_row(epath, row),
-                },
-                caret,
-                false,
-            );
-        }
-        let epath = bridge_to_engine_path(path);
-        /* Issue #635 — the only row takes the table with it (untracked). */
-        let table_goes = tracked.is_none()
-            && self
-                .undo
-                .current()
-                .table_at_path(&epath)
-                .is_some_and(|t| t.rows.len() == 1);
-        let new_doc = match &tracked {
-            Some((author, date)) => self
-                .undo
-                .current()
-                .tracked_delete_row(epath, row, author, date),
-            None => self.undo.current().delete_row(epath, row),
-        };
-        self.announce(
-            AnnouncementPriority::Polite,
-            if table_goes {
-                "Table deleted"
-            } else {
-                "Row deleted"
-            },
-        );
-        self.push_table_edit(new_doc, None)
+        self.commit_table_edit(&path, doc, place)
     }
     fn do_insert_column(
         &mut self,
@@ -25109,58 +24994,15 @@ impl Engine {
         }
         /* Issue #641 — the new column's width comes out of `col`'s. */
         let after = matches!(side, bridge::InsertSide::After);
-        if self.story_active() {
-            let epath = bridge_to_engine_path(path);
-            let caret = self
-                .selection
-                .as_ref()
-                .map(|s| s.caret.clone())
-                .unwrap_or_else(|| bpos_top(0, 0));
-            return self.story_mutate(
-                move |d| d.insert_column_beside(epath, col as usize, after),
-                caret,
-                false,
-            );
-        }
-        let new_doc = self.undo.current().insert_column_beside(
-            bridge_to_engine_path(path),
-            col as usize,
-            after,
-        );
+        let epath = bridge_to_engine_path(path.clone());
+        let row = self.caret_region_in(&path).map_or(0, |r| r.top);
+        let (doc, place) = self.with_selection_page(|d| {
+            let doc = d.insert_column_beside(epath.clone(), col as usize, after);
+            let place = doc.caret_in_grid(&epath, (row, col + u32::from(after)));
+            (doc, place)
+        });
         self.announce(AnnouncementPriority::Polite, "Column inserted");
-        self.push_table_edit(new_doc, None)
-    }
-    fn do_delete_column(&mut self, path: bridge::BlockPath, col: u32) -> Event {
-        if let Err(e) = self.validate_table_cmd("DeleteColumn", &path, None, Some(col), |_| Ok(()))
-        {
-            return *e;
-        }
-        if self.story_active() {
-            let epath = bridge_to_engine_path(path);
-            let caret = self
-                .selection
-                .as_ref()
-                .map(|s| s.caret.clone())
-                .unwrap_or_else(|| bpos_top(0, 0));
-            return self.story_mutate(move |d| d.delete_column(epath, col), caret, false);
-        }
-        let epath = bridge_to_engine_path(path);
-        /* Issue #635 — the only column takes the table with it. */
-        let table_goes = self
-            .undo
-            .current()
-            .table_at_path(&epath)
-            .is_some_and(|t| t.grid_width() == 1);
-        let new_doc = self.undo.current().delete_column(epath, col);
-        self.announce(
-            AnnouncementPriority::Polite,
-            if table_goes {
-                "Table deleted"
-            } else {
-                "Column deleted"
-            },
-        );
-        self.push_table_edit(new_doc, None)
+        self.commit_table_edit(&path, doc, place)
     }
     fn do_merge_cells(
         &mut self,
@@ -25181,12 +25023,19 @@ impl Engine {
         }) {
             return *e;
         }
-        let epath = bridge_to_engine_path(path);
-        self.apply_table_edit(
-            |d| d.try_merge_cells(epath, from_row, from_col, to_row, to_col),
-            "Cells merged",
-            true,
-        )
+        let epath = bridge_to_engine_path(path.clone());
+        let merged = self.with_selection_page(|d| {
+            let doc = d.try_merge_cells(epath.clone(), from_row, from_col, to_row, to_col)?;
+            let first = (from_row.min(to_row), from_col.min(to_col));
+            let place = doc.caret_in_grid(&epath, first);
+            Some((doc, place))
+        });
+        /* Issue #642 — one cell that is all of the rectangle already. */
+        let Some((doc, place)) = merged else {
+            return self.selection_changed();
+        };
+        self.announce(AnnouncementPriority::Polite, "Cells merged");
+        self.commit_table_edit(&path, doc, place)
     }
     fn do_split_cell(&mut self, path: bridge::BlockPath, row: u32, col: u32) -> Event {
         if let Err(e) =
@@ -25276,13 +25125,13 @@ impl Engine {
     /// the UI re-fetches state.
     ///
     /// Issue #117 — a structural edit can move or remove the block an
-    /// endpoint names (`InsertTable` shifts the caret's paragraph down a
-    /// slot; `DeleteRow` / `DeleteTable` remove the caret's cell), so the
-    /// invariant "the selection always resolves" has to be re-established
-    /// here, not left for the next text edit to heal. `Some(caret)`
-    /// collapses the selection there — the command knows where the caret
-    /// belongs (`InsertTable` → first cell); `None` keeps the current
-    /// selection, both ends re-clamped against the new tree.
+    /// endpoint names, so the invariant "the selection always resolves" has
+    /// to be re-established here, not left for the next text edit to heal.
+    /// `Some(caret)` collapses the selection there — the command knows where
+    /// the caret belongs, and one that adds or takes cells says it through
+    /// [`Self::commit_table_edit`] (issue #1104); `None` (the look of a
+    /// table, a sort) keeps the current selection, both ends re-clamped
+    /// against the new tree.
     fn push_table_edit(
         &mut self,
         new_doc: engine::DocumentTree,
@@ -37164,6 +37013,10 @@ mod caret_format_tests;
 /// Issue #1109 — Tab over selected paragraphs.
 #[cfg(test)]
 mod tab_indent_tests;
+
+/// Issue #1104 — the caret after rows, columns, cells and tables changed.
+#[cfg(test)]
+mod table_caret_tests;
 
 #[cfg(test)]
 mod complex_script_tests;

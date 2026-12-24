@@ -81,6 +81,16 @@ paths:
   `engine/src/table_paste.rs`, asked by `Engine::paste_over_cells` before the
   ordinary paste): only a fragment that is one table and nothing beside it.
   **Cell Properties is one `TableCellsPatch`**, margins included (#1023, #919).
+- **A command that adds or takes cells says where the caret goes (#1104):**
+  `Engine::commit_table_edit(table, doc, place)`, in the body and every story.
+  `place` comes from the model (`caret_in_grid`: the new row, the new column, the
+  merged cell; `delete_table_lines`: what took the place of the deleted lines).
+  Never let the selection fall back: a merge once left everything from the table
+  to the end of the document selected. The fallback of a lost position is the
+  nearest one (`DocumentTree::nearest_position`, asked by `clamp_pos`), never the
+  end of the document. Every deletion (`DeleteTable`, `DeleteRow`, `DeleteColumn`
+  too) runs through `Engine::delete_table_lines`; a section that held only the
+  table keeps an empty paragraph. e2e: `table-caret-place.spec.ts`.
 - **Sort of paragraphs and of rows share `table_sort.rs` (#921);**
   `paragraph_run.rs` says which paragraphs a selection reaches and what their
   fields are. Whether a table has a heading row is asked of what its style draws

@@ -148,8 +148,9 @@ impl DocumentTree {
     }
 
     /// The start of the cell at grid `(row, col)` of the table at `table`,
-    /// each held inside it.
-    fn caret_in_grid(&self, table: &BlockPath, (row, col): (u32, u32)) -> LogicalPos {
+    /// each held inside it: where a command that changes the table's rows or
+    /// columns puts the caret.
+    pub fn caret_in_grid(&self, table: &BlockPath, (row, col): (u32, u32)) -> LogicalPos {
         self.table_at_path(table)
             .and_then(|t| {
                 let row = row.min((t.rows.len() as u32).checked_sub(1)?);
