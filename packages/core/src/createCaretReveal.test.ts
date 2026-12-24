@@ -38,6 +38,7 @@ const selectionChanged = (y: number, extra: Record<string, unknown> = {}): Event
         type: 'SELECTION_CHANGED',
         range: { start: POS, end: POS },
         caret: { x: 90, y, w: 1, h: 20 },
+        caret_page: Math.floor(y / STEP),
         rects: [],
         tab_stops: [],
         can_undo: false,

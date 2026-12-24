@@ -91,9 +91,6 @@ export interface SdkShelfProps {
     /** Issue #863 — the picture or shape that is selected in the page, for
      *  the tabs of the ribbon that are about it. */
     selectedObject?: (() => ImageRectCss | undefined) | undefined;
-    /** Issue #850 — the page the user is looking at, 1-based, for the
-     *  status bar's page counter (the host owns the scrolling viewport). */
-    pageInView?: () => number | undefined;
 }
 
 export const SdkShelf: Component<SdkShelfProps> = (props) => {
@@ -150,7 +147,7 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
                     <CommentConnectors />
                 </Show>
                 <footer class="nge-shell__statusbar">
-                    <StatusBar pageInView={props.pageInView} />
+                    <StatusBar />
                 </footer>
                 {/* Issue #863 - what the ribbon's buttons ask for. */}
                 <ReviewIdentity />

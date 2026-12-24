@@ -202,7 +202,6 @@ export type { ChangeBarsProps } from './ChangeBars';
 export { StatusBar } from './StatusBar';
 export type { StatusBarProps } from './StatusBar';
 export { PageCounter } from './PageCounter';
-export type { PageCounterProps } from './PageCounter';
 
 export { ProtectionBadge, PROTECTION_LABELS } from './ProtectionBadge';
 export { RestrictEditingButton, RestrictEditingDialog } from './RestrictEditing';

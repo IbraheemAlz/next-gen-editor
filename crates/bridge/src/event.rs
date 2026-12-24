@@ -720,6 +720,12 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         equation: Option<crate::EquationState>,
+        /// Issue #850 — the page `caret` stands on, counted from 0 like the
+        /// pages of [`Event::Painted`]; in a header or footer the page whose
+        /// band is open. The status bar names it, wherever the view is.
+        #[serde(default)]
+        #[tsify(optional)]
+        caret_page: u32,
     },
     /// Issue #239 — reply to `SetZoom` / `SetDeviceScale` when no
     /// `RenderPage` has run yet: there is no layout config to fold the

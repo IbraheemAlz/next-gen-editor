@@ -19491,24 +19491,26 @@ impl Engine {
                     .map(str::to_owned)
             })
         };
+        let caret = self.equation_caret_rect(&geom).unwrap_or_else(|| {
+            caret_rect_geom(
+                &geom,
+                &self.with_selection_doc(|d| {
+                    CaretWalk::of(d).drawn(&geom, &sel.caret, self.caret_line_hint)
+                }),
+                fallback,
+                CARET_WIDTH * scale,
+                self.caret_affinity,
+                self.caret_line_hint,
+                |path| self.caret_mark_extents(path),
+            )
+        });
         Event::SelectionChanged {
             range: BridgeLogicalRange {
                 start: start.clone(),
                 end: end.clone(),
             },
-            caret: self.equation_caret_rect(&geom).unwrap_or_else(|| {
-                caret_rect_geom(
-                    &geom,
-                    &self.with_selection_doc(|d| {
-                        CaretWalk::of(d).drawn(&geom, &sel.caret, self.caret_line_hint)
-                    }),
-                    fallback,
-                    CARET_WIDTH * scale,
-                    self.caret_affinity,
-                    self.caret_line_hint,
-                    |path| self.caret_mark_extents(path),
-                )
-            }),
+            caret_page: self.page_index_at_y(caret.y + caret.h / 2.0),
+            caret,
             direction,
             rects,
             /* A collapsed caret reflects any armed pending style; a real
@@ -38785,6 +38787,9 @@ mod line_columns;
 mod go_to_page;
 #[cfg(test)]
 mod go_to_page_tests;
+/// ... and the page of the caret, which the status bar names.
+#[cfg(test)]
+mod caret_page_tests;
 
 /// Issue #329 — the font substitutions the open document's layout makes.
 mod font_substitution;

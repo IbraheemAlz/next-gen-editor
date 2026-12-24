@@ -214,9 +214,11 @@ export interface EditorState {
      */
     pageCount: Accessor<PageCount | undefined>;
     /**
-     * Issue #850 — the page the caret is on: its position in the document,
-     * 1-based (not the number printed on it, which a section can restart).
-     * `undefined` before the first paginated paint.
+     * Issue #850 — the page the caret is on, in a header or footer the one
+     * whose band is open: its position in the document, 1-based (not the
+     * number printed on it, which a section can restart). It can be past
+     * `pageCount().laid` for a moment: a jump is answered before the paint
+     * that counts its page. `undefined` before the first paginated paint.
      */
     caretPage: Accessor<number | undefined>;
     /**
@@ -1019,6 +1021,9 @@ export function createEditorState(): EditorState {
 
     const [selection, setSelection] = createSignal<LogicalRange | undefined>(undefined);
     const [caret, setCaret] = createSignal<Rect | undefined>(undefined);
+    /* Issue #850 — the page it stands on, from 0, as the engine says it: the
+       page geometry of a paint is one step behind an edit or a zoom. */
+    const [caretOn, setCaretOn] = createSignal<number | undefined>(undefined);
     const [caretRevealSeq, setCaretRevealSeq] = createSignal(0);
     const [rects, setRects] = createSignal<Rect[]>([]);
     const [attrsAtCaret, setAttrsAtCaret] = createSignal<TextAttrs | undefined>(undefined);
@@ -1093,6 +1098,7 @@ export function createEditorState(): EditorState {
                 setSelection(evt.range);
                 setSelectionWords(evt.selection_words);
                 setCaret(evt.caret);
+                setCaretOn(evt.caret_page);
                 setRects(evt.rects);
                 setAttrsAtCaret(evt.attrs_at_caret);
                 setAttrsMixed(evt.attrs_mixed);
@@ -1156,6 +1162,7 @@ export function createEditorState(): EditorState {
                 const at = evt.caret_behind;
                 if (!at) break;
                 setCaret(at);
+                setCaretOn(pageIndexAt(view.pageGeometry(), at.y));
                 const placement: CaretPlacement = {
                     x: at.x,
                     y: at.y,
@@ -1240,9 +1247,8 @@ export function createEditorState(): EditorState {
         pageGeometry: view.pageGeometry,
         pageCount: view.pageCount,
         caretPage: () => {
-            const at = caret();
-            const index = at ? pageIndexAt(view.pageGeometry(), at.y) : undefined;
-            return index === undefined ? undefined : index + 1;
+            const on = caretOn();
+            return on === undefined || !view.pageCount() ? undefined : on + 1;
         },
         pageWidthAt100: view.pageWidthAt100,
         renderer,
