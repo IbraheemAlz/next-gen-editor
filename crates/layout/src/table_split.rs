@@ -300,7 +300,7 @@ pub(crate) fn split_row_in_cells(
     }
     let build = |cells: Vec<TableCellBox>, h: f32| {
         let mut r = row.clone();
-        r.cells = cells;
+        r.cells = cells.into();
         r.size.height = h;
         for c in r.cells.iter_mut() {
             c.size.height = h;
@@ -334,7 +334,7 @@ pub(crate) fn split_row_in_cells(
 }
 
 /// Re-stack `rows` from `y = 0`; returns the total height.
-pub(crate) fn restack_rows(rows: &mut [TableRowBox]) -> f32 {
+pub fn restack_rows(rows: &mut [TableRowBox]) -> f32 {
     let mut y = 0.0_f32;
     for r in rows.iter_mut() {
         r.origin.y = y;
@@ -348,35 +348,96 @@ pub(crate) fn restack_rows(rows: &mut [TableRowBox]) -> f32 {
 /// but strictly loses lines, so a legitimate multi-page row never reads
 /// as churn.
 pub(crate) fn table_progress_units(rows: &[TableRowBox]) -> u64 {
-    let mut lines = 0u64;
-    for r in rows {
-        for c in &r.cells {
-            if matches!(c.v_merge, engine::VMergeRole::Continue) {
-                continue;
-            }
-            crate::boxes::for_each_paragraph_in_blocks(&c.content, &mut |p| {
-                lines += p.lines.len() as u64;
-            });
-        }
-    }
+    let lines: u64 = rows.iter().map(|r| r.cells.facts().lines).sum();
     ((rows.len() as u64) << 32) | (lines & 0xffff_ffff)
 }
 
-/// Issue #155 — an upper bound on the distinct cuts [`split_row_in_cells`]
-/// can make in `row`: one per line of every cell paragraph plus one per
-/// block. Each shrink step of the paginator's row-part negotiation
-/// removes at least one line (or block) from the tallest head cell, so
-/// this bounds that loop by construction.
-pub(crate) fn row_cut_points(row: &TableRowBox) -> usize {
-    let mut n = 0usize;
-    for c in &row.cells {
-        if matches!(c.v_merge, engine::VMergeRole::Continue) {
-            continue;
+/// Issues #155 / #160 — the heights, up to `limit`, at which `rows` can be cut:
+/// a line or a block of some cell ends there. Ascending, from the top of the
+/// first row.
+pub(crate) fn cut_depths(rows: &[TableRowBox], limit: f32) -> Vec<f32> {
+    let mut depths = Vec::new();
+    let mut top = 0.0_f32;
+    for row in rows {
+        if top > limit {
+            break;
         }
-        n += c.content.len();
-        crate::boxes::for_each_paragraph_in_blocks(&c.content, &mut |p| {
-            n += p.lines.len();
-        });
+        let shown = row
+            .cells
+            .iter()
+            .filter(|c| !matches!(c.v_merge, engine::VMergeRole::Continue));
+        for cell in shown {
+            let around = top + cell.padding_top + cell.padding_bottom + row.closing_room();
+            for block in top_aligned(&cell.content).iter() {
+                let from = around + block.origin().y;
+                if from > limit {
+                    break;
+                }
+                if let LayoutBlock::Paragraph(p) = block {
+                    depths.extend(p.lines.iter().map(|l| from + l.origin.y + l.height));
+                }
+                let (_, after) = block.flow_spacing();
+                depths.push(from + block.size().height);
+                depths.push(from + block.size().height + after);
+            }
+        }
+        top += row.size.height;
+        depths.push(top + row.closing_room());
     }
-    n
+    depths.retain(|d| *d <= limit);
+    depths.sort_by(f32::total_cmp);
+    depths.dedup_by(|b, a| *b - *a < CUT_SLACK);
+    /* Heights add up in another order in the row than here. */
+    for d in &mut depths {
+        *d = (*d + CUT_SLACK).min(limit);
+    }
+    depths
+}
+
+/// Two cuts closer than this (layout units) are one.
+const CUT_SLACK: f32 = 0.01;
+
+/// Issue #160 — what a cut at some height makes of the notes above it.
+pub(crate) enum CutNotes<T> {
+    /// Some cell has room for nothing.
+    TooHigh,
+    /// The notes have their room, whole.
+    Whole(T),
+    /// They have, but the last one goes on on the next page.
+    LastGoesOn(T),
+    /// They have not.
+    TooDeep,
+}
+
+/// Issue #160 — the cut to take of those at `depths` (ascending): as deep as
+/// the notes above it fit whole, like the lines of a paragraph; and one deeper
+/// when that brings a note (`brings`) which begins under it. In that order the
+/// answers of `at` are ascending: too high, whole, one goes on, too deep.
+pub(crate) fn cut_with_notes<T>(
+    depths: &[f32],
+    at: impl Fn(f32) -> CutNotes<T>,
+    brings: impl Fn(&T, &T) -> bool,
+) -> Option<T> {
+    let (mut from, mut to) = (0, depths.len());
+    let (mut whole, mut next) = (None, None);
+    while from < to {
+        let mid = from + (to - from) / 2;
+        match at(depths[mid]) {
+            CutNotes::TooHigh => from = mid + 1,
+            CutNotes::Whole(cut) => {
+                whole = Some(cut);
+                from = mid + 1;
+            }
+            CutNotes::LastGoesOn(cut) => {
+                next = Some(cut);
+                to = mid;
+            }
+            CutNotes::TooDeep => to = mid,
+        }
+    }
+    match (whole, next) {
+        (Some(whole), Some(next)) if brings(&next, &whole) => Some(next),
+        (Some(whole), _) => Some(whole),
+        (None, next) => next,
+    }
 }

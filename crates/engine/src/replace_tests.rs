@@ -311,7 +311,8 @@ fn every_story_is_edited_and_only_what_matched() {
             rows: vec![TableRow {
                 cells,
                 ..Default::default()
-            }],
+            }]
+            .into(),
             ..Default::default()
         })
     };

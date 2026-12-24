@@ -203,7 +203,7 @@ pub fn first_border_beyond_bound(doc: &DocumentTree) -> Option<String> {
         return Some(format!("document defaults: {why}"));
     }
     let mut style_ids: Vec<&String> = doc.styles.keys().collect();
-    style_ids.sort();
+    crate::sort::natural(&mut style_ids);
     for id in style_ids {
         if let Some(why) = doc.styles.get(id).and_then(|s| scan_props(&s.para)) {
             return Some(format!("style {id}: {why}"));
@@ -212,7 +212,7 @@ pub fn first_border_beyond_bound(doc: &DocumentTree) -> Option<String> {
     /* Issue #356 - table styles: the table borders and every part's
     paragraph and cell borders. */
     let mut table_ids: Vec<&String> = doc.table_styles.keys().collect();
-    table_ids.sort();
+    crate::sort::natural(&mut table_ids);
     for id in table_ids {
         let style = &doc.table_styles[id];
         let found = scan_cell_borders(&style.table_borders).or_else(|| {
@@ -230,7 +230,7 @@ pub fn first_border_beyond_bound(doc: &DocumentTree) -> Option<String> {
     }
     let mut stories: Vec<(&String, &Vec<Block>)> =
         doc.headers.iter().chain(doc.footers.iter()).collect();
-    stories.sort_by(|a, b| a.0.cmp(b.0));
+    crate::sort::by(&mut stories, |a, b| a.0.cmp(b.0));
     for (id, blocks) in stories {
         if let Some(why) = scan_blocks(blocks.iter()) {
             return Some(format!("story {id}: {why}"));
@@ -241,7 +241,7 @@ pub fn first_border_beyond_bound(doc: &DocumentTree) -> Option<String> {
         .iter()
         .chain(doc.endnote_stories.iter())
         .collect();
-    notes.sort_by_key(|(id, _)| **id);
+    crate::sort::by_key(&mut notes, |(id, _)| **id);
     for (id, note) in notes {
         if let Some(why) = scan_blocks(note.body.iter()) {
             return Some(format!("note {id}: {why}"));
@@ -348,7 +348,8 @@ mod tests {
             rows: vec![TableRow {
                 cells: vec![cell],
                 ..Default::default()
-            }],
+            }]
+            .into(),
             ..Default::default()
         };
         doc.blocks.push_back(Block::Table(table));

@@ -390,7 +390,7 @@ fn an_edit_above_a_large_table_sends_no_table() {
     };
     let table = |rows: Vec<engine::TableRow>| {
         engine::Block::Table(engine::Table {
-            rows,
+            rows: rows.into(),
             ..Default::default()
         })
     };
@@ -474,6 +474,26 @@ fn an_edit_reads_its_own_blocks() {
     assert_eq!(read(&mut e, Command::Undo), 2);
 }
 
+/// The region `id` inside `node`.
+fn region_in<'a>(node: &'a mut A11yNode, id: &str) -> Option<&'a mut A11yNode> {
+    let nodes: Vec<&mut A11yNode> = match node {
+        A11yNode::Paragraph(_) => Vec::new(),
+        A11yNode::Table(t) => {
+            let cells = t.rows.iter_mut().flat_map(|r| &mut r.cells);
+            cells.flat_map(|c| &mut c.nodes).collect()
+        }
+        A11yNode::Story(s) => s.nodes.iter_mut().collect(),
+        A11yNode::TextBox(b) => b.nodes.iter_mut().collect(),
+        A11yNode::Note(n) => n.nodes.iter_mut().collect(),
+    };
+    nodes.into_iter().find_map(|n| {
+        if a11y_delta::region_id(n) == Some(id) {
+            return Some(n);
+        }
+        region_in(n, id)
+    })
+}
+
 /// A mirror that does what the patches say.
 pub(super) fn apply_patches(mirror: &mut Vec<A11yNode>, patches: Vec<A11yPatch>) {
     for patch in patches {
@@ -485,6 +505,26 @@ pub(super) fn apply_patches(mirror: &mut Vec<A11yNode>, patches: Vec<A11yPatch>)
                 }
             }
             A11yPatch::Update { index, node } => mirror[index as usize] = node,
+            A11yPatch::Rows {
+                index,
+                from,
+                removed,
+                rows,
+            } => {
+                let A11yNode::Table(t) = &mut mirror[index as usize] else {
+                    panic!("rows for a node that is no table");
+                };
+                let (from, by) = (from as usize, rows.len() as i64 - i64::from(removed));
+                let behind = from + rows.len();
+                t.rows.splice(from..from + removed as usize, rows);
+                for cell in t.rows[behind..].iter_mut().flat_map(|r| &mut r.cells) {
+                    cell.row = (i64::from(cell.row) + by) as u32;
+                }
+            }
+            A11yPatch::UpdateRegion { index, id, node } => {
+                let region = region_in(&mut mirror[index as usize], &id);
+                *region.expect("the region is there") = node;
+            }
             A11yPatch::Insert { index, node } => mirror.insert(index as usize, node),
             A11yPatch::Remove { index } => drop(mirror.remove(index as usize)),
             A11yPatch::Relabel { index, markers } => {

@@ -8,7 +8,8 @@
  *   - Escape closes it wherever the focus is: opened with the mouse, the
  *     document kept it, and there Escape would leave the header instead. What
  *     is open inside the box closes first;
- *   - a press outside closes it and decides itself where the focus goes.
+ *   - a press outside closes it and decides itself where the focus goes;
+ *   - it goes with the row of the ribbon it hangs from (`popupHost.ts`).
  *
  * Usage — spread both onto the elements you own, and name the box:
  *
@@ -21,6 +22,7 @@
 import { createEffect, createSignal, onCleanup, untrack, type Accessor } from 'solid-js';
 import { focusEditorInput } from './focus';
 import { keepInWindow } from './keepInWindow';
+import { closeWithHost } from './popupHost';
 
 /** Who has the focus once the box is gone; `leave`: whoever has it. */
 export type FocusAfter = 'document' | 'trigger' | 'leave';
@@ -63,6 +65,7 @@ export function createPopover(options: PopoverOptions = {}): PopoverController {
         else if (focus === 'trigger') trigger?.focus();
     };
     const toggle = () => (open() ? close() : show());
+    closeWithHost(() => close('leave'));
 
     createEffect(() => {
         if (!open() || !box) return;

@@ -8,6 +8,10 @@
     z-index: 2;
 }
 
+.caret--selecting {
+    visibility: hidden;
+}
+
 @keyframes caret-blink {
     50% {
         opacity: 0;

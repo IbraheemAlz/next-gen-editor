@@ -1,0 +1,100 @@
+/* Issue #675 — a paste keeps its place in front of what is typed behind it,
+ * however long its data takes, and gives the keyboard back when it never comes. */
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createPostOrder, LONGEST_WAIT_MS, type PostOrder } from './post-order';
+
+let order: PostOrder;
+let posted: string[];
+const send = (name: string) => () => {
+    posted.push(name);
+    return Promise.resolve(name);
+};
+
+beforeEach(() => {
+    vi.useFakeTimers();
+    order = createPostOrder();
+    posted = [];
+});
+afterEach(() => vi.useRealTimers());
+
+describe('createPostOrder', () => {
+    it('posts at once while nothing is awaited', () => {
+        void order.run(send('a'));
+        expect(posted).toEqual(['a']);
+        expect(order.waiting).toBe(false);
+    });
+
+    it('a place at the front posts at once too, and the keys behind it go when it is left', async () => {
+        const paste = order.place();
+        const key = order.run(send('Enter'));
+        void order.run(send('x'));
+        expect(posted).toEqual([]);
+        expect(order.waiting).toBe(true);
+
+        void paste.run(send('select'));
+        void paste.run(send('paste'));
+        expect(posted, 'the paste itself waits for nobody').toEqual(['select', 'paste']);
+        paste.leave();
+        expect(posted).toEqual(['select', 'paste', 'Enter', 'x']);
+        expect(order.waiting).toBe(false);
+        await expect(key, 'the key gets its own reply').resolves.toBe('Enter');
+    });
+
+    it('two pastes land in the order they were asked for, whichever is read first', () => {
+        const first = order.place();
+        void order.run(send('between'));
+        const second = order.place();
+        void order.run(send('after'));
+        void second.run(send('second'));
+        second.leave();
+        expect(posted).toEqual([]);
+        void first.run(send('first'));
+        first.leave();
+        expect(posted).toEqual(['first', 'between', 'second', 'after']);
+    });
+
+    it('a paste that brings nothing lets the keys through', () => {
+        const paste = order.place();
+        void order.run(send('x'));
+        paste.leave();
+        paste.leave();
+        expect(posted).toEqual(['x']);
+    });
+
+    it('nobody answers the browser: the keys go after a moment, the paste when it comes', () => {
+        const paste = order.place();
+        void order.run(send('x'));
+        vi.advanceTimersByTime(LONGEST_WAIT_MS - 1);
+        expect(posted).toEqual([]);
+        vi.advanceTimersByTime(1);
+        expect(posted).toEqual(['x']);
+        void order.run(send('y'));
+        void paste.run(send('paste'));
+        paste.leave();
+        expect(posted).toEqual(['x', 'y', 'paste']);
+        expect(order.waiting).toBe(false);
+    });
+
+    it('a post that fails tells its own caller and stops nobody', async () => {
+        const paste = order.place();
+        const key = order.run(() => Promise.reject(new Error('trap')));
+        void order.run(send('x'));
+        const failed = expect(key).rejects.toThrow('trap');
+        paste.leave();
+        await failed;
+        expect(posted).toEqual(['x']);
+    });
+});
+
+/* A key that asks the client itself overtakes a paste that is still read, and no
+ * test of that key would notice. So the source is read. */
+it('no key of the text input goes past the order', () => {
+    const file = new URL('../components/HiddenInput.tsx', import.meta.url);
+    const source = readFileSync(fileURLToPath(file), 'utf8');
+    const from = source.indexOf('const onCompositionStart');
+    const keys = source.slice(from, source.indexOf('const prefetch = ', from));
+    expect(keys).toContain('const onKeyDown');
+    expect(keys).not.toContain('.dispatch(');
+});

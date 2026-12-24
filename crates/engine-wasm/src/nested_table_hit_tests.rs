@@ -56,7 +56,8 @@ fn level(heading: &str, inner: Option<engine::Table>) -> engine::Table {
                 )))]),
             ],
             ..Default::default()
-        }],
+        }]
+        .into(),
         dirty: true,
         ..Default::default()
     }
@@ -343,9 +344,13 @@ fn click_type_select_word_and_drag_inside_a_nested_cell() {
                 rects.iter().any(|r| r.y == outer.y_top),
                 "a rect on the outer line"
             );
+            /* The cell around it is covered whole. */
+            let around = inner.cells[1];
             assert!(
-                rects.iter().any(|r| r.y == inner.y_top),
-                "a rect on the inner line"
+                rects.iter().any(|r| r.y == around.y0.round()
+                    && r.y + r.h == around.y1.round()
+                    && r.x == around.x0.round()),
+                "the middle cell around the inner line: {rects:?}"
             );
         }
         other => panic!("ExtendSelectionToPoint: {other:?}"),
@@ -404,7 +409,8 @@ fn tower_doc(depth: usize) -> DocumentTree {
             rows: vec![engine::TableRow {
                 cells: vec![cell(blocks)],
                 ..Default::default()
-            }],
+            }]
+            .into(),
             dirty: true,
             ..Default::default()
         });

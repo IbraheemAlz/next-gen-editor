@@ -29,14 +29,20 @@
 //! cell content is never touched — text direction inside a cell is the
 //! paragraph's business.
 
-use crate::boxes::TableBox;
+use crate::boxes::{TableBox, TableRowBox};
 
 /// Mirror a left-to-right laid-out [`TableBox`] into its `bidiVisual`
 /// (right-to-left) presentation. See the module docs. An involution:
 /// applying it twice restores the input.
 pub fn mirror_bidi_visual(table: &mut TableBox) {
-    let width = table.size.width;
-    for row in &mut table.rows {
+    mirror_rows(&mut table.rows, table.size.width);
+    let outer = &mut table.outer_borders;
+    std::mem::swap(&mut outer.left, &mut outer.right);
+}
+
+/// [`mirror_bidi_visual`] for some rows of a table `width` wide.
+pub fn mirror_rows(rows: &mut [TableRowBox], width: f32) {
+    for row in rows {
         for cell in &mut row.cells {
             cell.origin.x = width - cell.origin.x - cell.size.width;
             std::mem::swap(&mut cell.padding_left, &mut cell.padding_right);
@@ -44,16 +50,12 @@ pub fn mirror_bidi_visual(table: &mut TableBox) {
             std::mem::swap(&mut cell.borders.left, &mut cell.borders.right);
         }
     }
-    let outer = &mut table.outer_borders;
-    std::mem::swap(&mut outer.left, &mut outer.right);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::boxes::{
-        LayoutBlock, LineBox, ParagraphBox, Point, Size, TableCellBox, TableRowBox,
-    };
+    use crate::boxes::{LayoutBlock, LineBox, ParagraphBox, Point, Size, TableCellBox};
     use crate::page::A4Page;
     use crate::paginate::{PageGeometry, Paginator};
     use text_pipeline::ShapingDirection;

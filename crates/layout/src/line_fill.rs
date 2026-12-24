@@ -74,6 +74,8 @@ pub(crate) struct ComposedLine {
     /// reading direction: the tab of its own it leads in with, and the number
     /// in front of that.
     pub lead: f32,
+    /// [`LineFit::needs`].
+    pub needs: Option<f32>,
 }
 
 /// What [`LineFiller::fill`] settled on for one line.
@@ -86,6 +88,10 @@ pub(crate) struct LineFit {
     width: f32,
     to_margin: bool,
     squeezed: bool,
+    /// Issue #1071 — the line takes all the text up to `hi`, none of it a
+    /// tab, and does so in every line at least this wide: each test it passed
+    /// asked whether a part of this advance fits.
+    needs: Option<f32>,
 }
 
 impl LineFit {
@@ -100,6 +106,7 @@ impl LineFit {
             width: frame.width,
             to_margin: false,
             squeezed: false,
+            needs: None,
         }
     }
 }
@@ -143,6 +150,7 @@ impl Filling {
             to_margin: false,
             tabs: self.tabs,
             squeezed: false,
+            needs: None,
         }
     }
 
@@ -156,6 +164,7 @@ impl Filling {
             to_margin: width > self.frame.width,
             tabs: self.tabs,
             squeezed: false,
+            needs: None,
         }
     }
 }
@@ -307,7 +316,11 @@ impl<'c, 'a> LineFiller<'c, 'a> {
                 f.tabs.push(placed);
             }
         }
-        Some(f.end(hi, LineHyphen::None))
+        let needs = f.tabs.is_empty().then_some(f.advance);
+        Some(LineFit {
+            needs,
+            ..f.end(hi, LineHyphen::None)
+        })
     }
 
     /// Issue #1241 — the text `[f.placed..to)` overflows `f`: does the line
@@ -482,6 +495,7 @@ impl<'c, 'a> LineFiller<'c, 'a> {
             last_tab,
             squeezed: fit.squeezed,
             lead,
+            needs: fit.needs,
         }
     }
 
@@ -497,6 +511,7 @@ impl<'c, 'a> LineFiller<'c, 'a> {
             last_tab: None,
             squeezed: false,
             lead: blank_lead(&self.rules, frame),
+            needs: None,
         }
     }
 }

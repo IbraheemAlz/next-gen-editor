@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, settle } from './helpers/editor';
 import { documentXml, storedDocx } from './helpers/docx';
+import { toldSelection, watchSelection } from './helpers/selection';
 
 /* Issues #568 / #572 (epic #555 row 3, clean-room cursor memo §2) — where a
  * CLICK puts the caret, through the REAL shell: Playwright mouse events on
@@ -97,26 +98,10 @@ async function openDocx(page: Page, body: string): Promise<void> {
 /* ------------------------------------------------------------------ */
 /* Measuring (setup) and reading the engine's answer. */
 
-/** Record every `SELECTION_CHANGED` the client sees (replies to the shell's
- *  own commands included). */
-async function watchSelection(page: Page): Promise<void> {
-    await page.evaluate(() => {
-        const log: any[] = [];
-        (window as any).__selLog = log;
-        (window as any).__engineClient.subscribe((e: any) => {
-            if (e.type === 'SELECTION_CHANGED') log.push(e);
-        });
-    });
-}
-
 /** The engine's latest selection range, after every posted command. */
 async function selection(page: Page): Promise<{ start: Pos; end: Pos }> {
     await settle(page);
-    return page.evaluate(() => {
-        const log = (window as any).__selLog as any[];
-        const e = log[log.length - 1];
-        return { start: e.range.start, end: e.range.end };
-    });
+    return (await toldSelection<{ range: { start: Pos; end: Pos } }>(page)).range;
 }
 
 /** The collapsed caret (asserts the selection IS collapsed). */

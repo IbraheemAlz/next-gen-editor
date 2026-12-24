@@ -240,7 +240,8 @@ fn an_empty_cell_paragraph_is_sized_by_its_mark() {
         rows: vec![engine::TableRow {
             cells: vec![cell(empty_with(None)), cell(empty_with(Some(sized(4.0))))],
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     }));
     let engine = crate::tests::test_engine_with_doc(doc);
