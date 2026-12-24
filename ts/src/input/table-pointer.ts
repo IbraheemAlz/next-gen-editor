@@ -117,10 +117,12 @@ export function createTablePointer(
             }
         );
     };
+    const lineAt = (tables: readonly TableFrame[], at: Point): LineHit | undefined =>
+        frames.fixed ? undefined : tableLineAt(tables, at, deviceRatio());
     const show = (tables: readonly TableFrame[]): void => {
         const ratio = deviceRatio();
         const at = resting;
-        const hit = at && tableLineAt(tables, at, ratio);
+        const hit = at && lineAt(tables, at);
         const pick = at && !hit ? tablePickAt(tables, at, ratio) : undefined;
         const near = at && tableNear(tables, at, ratio);
         canvas.classList.toggle(UPRIGHT, hit?.line.kind === 'BEHIND_COLUMN');
@@ -213,7 +215,7 @@ export function createTablePointer(
             if (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return false;
             const from = toLocal(e);
             const tables = frames.on(page, look);
-            const hit = tableLineAt(tables, from, deviceRatio());
+            const hit = lineAt(tables, from);
             if (hit) {
                 resting = from;
                 show(tables);

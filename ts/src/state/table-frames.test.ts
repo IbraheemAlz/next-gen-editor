@@ -45,6 +45,19 @@ describe('the tables of a page', () => {
         expect(ask).toHaveBeenLastCalledWith(1);
     });
 
+    it('have lines that stay where the document may not be changed', () => {
+        const frames = framesOf(async () => []);
+        const fixed = (more: object): boolean => {
+            frames.event(selection(more));
+            return frames.fixed;
+        };
+        expect(fixed({})).toBe(false);
+        expect(fixed({ protection: 'readOnly' })).toBe(true);
+        expect(fixed({ protection: 'trackedChanges' })).toBe(true);
+        expect(fixed({ markup_view: 'ORIGINAL' })).toBe(true);
+        expect(fixed({ markup_view: 'ALL_MARKUP' })).toBe(false);
+    });
+
     it('are not asked for before there is a page', () => {
         const ask = vi.fn(async () => [table(10)]);
         expect(new TableFrames(ask).on(0)).toEqual([]);

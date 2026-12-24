@@ -3,9 +3,22 @@
  * Asked once per page and layout, when the pointer moves over the page: never
  * for each move, and never behind a key while the pointer only rests there. */
 import type { Event, TableFrame } from '@nge/core';
+import {
+    ORIGINAL_VIEW_ADMITS,
+    commandMeta,
+    protectionAdmits,
+} from '@nge/core/command-meta';
 import type { EngineClient } from '../engine/engine-client';
 
 type Frames = readonly TableFrame[];
+type Selection = Extract<Event, { type: 'SELECTION_CHANGED' }>;
+
+/** Whether the lines of a table stay where they are: in a protected document,
+ *  and where the page shows the text as it was before its changes. */
+const linesFixed = (ev: Selection): boolean =>
+    !protectionAdmits(ev.protection, 'MOVE_TABLE_LINE', ev.editing_story !== undefined) ||
+    (ev.markup_view === 'ORIGINAL' &&
+        !ORIGINAL_VIEW_ADMITS.includes(commandMeta('MOVE_TABLE_LINE').protection));
 
 export class TableFrames {
     /** Counts what may have moved a table: every paint. */
@@ -14,6 +27,8 @@ export class TableFrames {
      *  another text): what a command says of it would be wrong. */
     private state = 0;
     private seen = '';
+    /** No line of a table can be dragged now. */
+    fixed = false;
     private readonly pages = new Map<number, { layout: number; state: number; frames: Frames }>();
     private readonly asking = new Set<number>();
 
@@ -22,6 +37,7 @@ export class TableFrames {
     /** What the engine said: whether the answers it gave still hold. */
     event(ev: Event): void {
         if (ev.type === 'SELECTION_CHANGED') {
+            this.fixed = linesFixed(ev);
             const story = ev.editing_story;
             const now = [ev.document_revision, ev.zoom, story?.area, story?.rid, story?.page].join();
             if (now === this.seen) return;
