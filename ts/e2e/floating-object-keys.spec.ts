@@ -3,6 +3,7 @@ import { boot, openTab, ribbonTool, settle } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
 import { clickRect, images, insertPng, waitForImages, GREEN } from './helpers/images';
 import { saveFile } from './helpers/files';
+import type { Framed } from './helpers/framed-pictures';
 import { outline, savedXml } from './helpers/outline';
 import { wrapText } from './helpers/picture-tools';
 
@@ -29,7 +30,7 @@ async function pictureBeside(page: Page, before: string, text: string): Promise<
     const [picture] = await waitForImages(page, 1);
     await clickRect(page, picture!.rect);
     await wrapText(page, 'Square');
-    await expect.poll(async () => (await images(page))[0]!.floating).toBe(true);
+    await expect.poll(async () => ((await images(page))[0] as Framed).floating).toBe(true);
     await page.keyboard.press('Control+End');
     await settle(page);
     expect(await lines(page)).toEqual([before, `[picture]${text}`]);
