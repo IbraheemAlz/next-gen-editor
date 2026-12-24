@@ -390,7 +390,7 @@ impl Engine {
             above.map(|p| p.size.height + gap).sum::<f32>()
         };
         let (x, y) = (at.x, at.y + page_top);
-        let geom = self.document_geometry()?;
+        let geom = self.geometry_at_point(BridgePoint { x, y })?;
         let Some(line) = nearest_line(&geom, x, y).filter(|l| on_line(l, y)) else {
             return Ok(None);
         };

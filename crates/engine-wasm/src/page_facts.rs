@@ -1,0 +1,298 @@
+//! Issue #922 — what the engine asks of every laid-out page again and again,
+//! read off a page once.
+//!
+//! A caret, a click and a repaint each need to know which pages they are
+//! about. Reading that off the pages costs as much as the document is long;
+//! these few numbers per page answer it.
+
+use super::*;
+use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Where in the body a paragraph is: its top-level block and, inside a table,
+/// the row of the outermost one.
+type Place = (u32, Option<u32>);
+
+#[derive(Clone, Debug)]
+pub(super) struct PageFacts {
+    /// Names this very page: a page that is laid out again gets another name,
+    /// so whoever has seen the name has seen the page.
+    pub(super) stamp: u64,
+    /// The page's body lines and their glyphs, tables not counted.
+    pub(super) lines: u32,
+    pub(super) glyphs: u32,
+    /// The first and the last top-level block on the page.
+    blocks: Option<(u32, u32)>,
+    /// How the page opens.
+    opens: Opening,
+    /// The page's body lines, and the space they answer a click in, lie
+    /// between these depths, counted from the page's top edge.
+    reach: (f32, f32),
+}
+
+/// What the first text of a page has to do with the last one of the page in
+/// front.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opening {
+    Fresh,
+    /// It is the rest of it: of one paragraph, or of one row of a table.
+    GoesOn,
+    /// And it is all the page has.
+    GoesThrough,
+    /// The page has the header rows of the table and nothing else: the row in
+    /// front of it may go on behind it.
+    OnlyHeaders,
+}
+
+impl Opening {
+    /// Whether the text in front of the page can go on behind it.
+    fn passes(self) -> bool {
+        matches!(self, Self::GoesThrough | Self::OnlyHeaders)
+    }
+}
+
+/// The facts of `pages`, whose blocks are at `paths`.
+pub(super) fn facts_of(pages: &[PageBox], paths: &[Vec<EngineBlockPath>]) -> Vec<PageFacts> {
+    static NAMES: AtomicU64 = AtomicU64::new(1);
+    let mut above: Option<(&LayoutBlock, &EngineBlockPath)> = None;
+    pages
+        .iter()
+        .enumerate()
+        .map(|(i, page)| {
+            /* Blocks without a path (endnotes) are nothing a caret is in. */
+            let placed: Vec<(&LayoutBlock, &EngineBlockPath)> = page
+                .blocks
+                .iter()
+                .zip(paths.get(i).into_iter().flatten())
+                .collect();
+            let opens = match above {
+                Some(last) => opening(last, &placed),
+                None => Opening::Fresh,
+            };
+            if opens != Opening::OnlyHeaders {
+                above = placed.last().copied().or(above);
+            }
+            let tops = || placed.iter().filter_map(|(_, p)| lazy_nav::top_block_of(p));
+            let mut reach = Reach::default();
+            for (block, _) in &placed {
+                reach.take(block, page.margins.top);
+            }
+            let lines = page
+                .blocks
+                .iter()
+                .filter_map(LayoutBlock::as_paragraph)
+                .flat_map(|p| &p.lines);
+            PageFacts {
+                stamp: NAMES.fetch_add(1, Ordering::Relaxed),
+                lines: lines.clone().count() as u32,
+                glyphs: lines
+                    .flat_map(|l| &l.runs)
+                    .map(|r| r.glyphs.len() as u32)
+                    .sum(),
+                blocks: tops().min().zip(tops().max()),
+                opens,
+                reach: (reach.top, reach.bottom),
+            }
+        })
+        .collect()
+}
+
+fn opening(
+    last: (&LayoutBlock, &EngineBlockPath),
+    page: &[(&LayoutBlock, &EngineBlockPath)],
+) -> Opening {
+    /* The row the page in front ends in; a paragraph counts as one row. */
+    let cut = match last.0 {
+        LayoutBlock::Table(t) => t.rows.last().map_or(0, |r| r.source_row),
+        LayoutBlock::Paragraph(_) => 0,
+    };
+    /* The rows of a part of it, repeated header rows left out. */
+    let rows = |block: &LayoutBlock| match block {
+        LayoutBlock::Table(t) => {
+            let own = t.rows.iter().map(|r| r.source_row).filter(|&r| r >= cut);
+            own.clone().min().zip(own.max())
+        }
+        LayoutBlock::Paragraph(_) => Some((cut, cut)),
+    };
+    /* A page of several columns has several parts. */
+    let parts: Vec<_> = page
+        .iter()
+        .take_while(|(_, path)| *path == last.1)
+        .map(|(block, _)| rows(block))
+        .collect();
+    let whole_page = !parts.is_empty() && parts.len() == page.len();
+    let own_rows = || parts.iter().flatten();
+    match own_rows().next() {
+        Some(&(first, _)) if first == cut => {
+            if whole_page && own_rows().all(|&(_, last)| last == cut) {
+                Opening::GoesThrough
+            } else {
+                Opening::GoesOn
+            }
+        }
+        None if whole_page => Opening::OnlyHeaders,
+        _ => Opening::Fresh,
+    }
+}
+
+/// The depths between which the lines of some blocks, and the space they
+/// answer a click in, lie.
+struct Reach {
+    top: f32,
+    bottom: f32,
+}
+
+impl Default for Reach {
+    fn default() -> Self {
+        Self {
+            top: f32::INFINITY,
+            bottom: f32::NEG_INFINITY,
+        }
+    }
+}
+
+impl Reach {
+    fn add(&mut self, top: f32, bottom: f32) {
+        self.top = self.top.min(top);
+        self.bottom = self.bottom.max(bottom);
+    }
+
+    /// `block`, stacked from `y`: never less than what
+    /// [`collect_paragraph_line_geom`] and [`collect_table_line_geom_at`]
+    /// make of it.
+    fn take(&mut self, block: &LayoutBlock, y: f32) {
+        let y = y + block.origin().y;
+        match block {
+            LayoutBlock::Paragraph(p) => {
+                let space = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+                self.add(
+                    y - space(p.flow.space_before),
+                    y + p.size.height + space(p.flow.space_after),
+                );
+                for line in &p.lines {
+                    let top = y + line.origin.y;
+                    self.add(top, top + line.height);
+                }
+            }
+            LayoutBlock::Table(t) => {
+                for row in &t.rows {
+                    for cell in &row.cells {
+                        let y = y + row.origin.y + cell.origin.y;
+                        self.add(y, y + cell.size.height);
+                        for inner in &cell.content {
+                            self.take(inner, y + cell.padding_top);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn place_of(path: &BridgeBlockPath) -> Option<Place> {
+    let Some(&BridgePathStep::Block { idx }) = path.steps.first() else {
+        return None;
+    };
+    let row = match path.steps.get(1) {
+        Some(&BridgePathStep::Cell { row, .. }) => Some(row),
+        _ => None,
+    };
+    Some((idx, row))
+}
+
+impl LayoutSnapshot {
+    /// Whether page `i` has a line from `from` to `to`.
+    fn holds(&self, i: usize, from: Place, to: Place) -> bool {
+        let Some((first, last)) = self.facts[i].blocks else {
+            return false;
+        };
+        if last < from.0 || to.0 < first {
+            return false;
+        }
+        let blocks = self.pages[i].blocks.iter().zip(&self.page_paths[i]);
+        blocks
+            .filter_map(|(shown, path)| Some((shown, lazy_nav::top_block_of(path)?)))
+            .filter(|&(_, block)| from.0 <= block && block <= to.0)
+            .any(|(shown, block)| match shown {
+                LayoutBlock::Paragraph(_) => true,
+                LayoutBlock::Table(t) => {
+                    let least = from.1.filter(|_| block == from.0).unwrap_or(0);
+                    let most = to.1.filter(|_| block == to.0).unwrap_or(u32::MAX);
+                    t.rows
+                        .iter()
+                        .any(|r| least <= r.source_row && r.source_row <= most)
+                }
+            })
+    }
+
+    /// The pages the lines from `start` to `end` are on: every page a repeated
+    /// table header row among them is on too. `None` when there are none.
+    pub(super) fn pages_of(
+        &self,
+        start: &BridgeBlockPath,
+        end: &BridgeBlockPath,
+    ) -> Option<Range<usize>> {
+        let (from, to) = (place_of(start)?, place_of(end)?);
+        let mut pages = 0..self.pages.len();
+        let first = pages.find(|&i| self.holds(i, from, to))?;
+        let last = pages
+            .rev()
+            .find(|&i| self.holds(i, from, to))
+            .unwrap_or(first);
+        Some(first..last + 1)
+    }
+
+    /// The first page the paragraph at `path`, or its table row, is on.
+    pub(super) fn first_page_at(&self, path: &BridgeBlockPath) -> Option<usize> {
+        let at = place_of(path)?;
+        (0..self.pages.len()).find(|&i| self.holds(i, at, at))
+    }
+
+    /// The pages the paragraph at `path` is on, the first time it is shown: a
+    /// caret is never drawn in a repeated table header row.
+    pub(super) fn pages_at(&self, path: &BridgeBlockPath) -> Option<Range<usize>> {
+        let first = self.first_page_at(path)?;
+        Some(self.whole(first..first + 1))
+    }
+
+    /// `pages` and the ones around them that hold the rest of a paragraph or
+    /// of a table row on them.
+    pub(super) fn whole(&self, pages: Range<usize>) -> Range<usize> {
+        let (mut start, mut end) = (pages.start, pages.end);
+        let text = |i: &usize| self.facts[*i].blocks.is_some();
+        if let Some(mut at) = (start..end).find(text) {
+            while self.facts[at].opens != Opening::Fresh
+                && let Some(above) = (0..at).rev().find(text)
+            {
+                start = start.min(above);
+                if !self.facts[above].opens.passes() {
+                    break;
+                }
+                at = above;
+            }
+        }
+        while let Some(next) = (end..self.pages.len()).find(text)
+            && self.facts[next].opens != Opening::Fresh
+        {
+            end = next + 1;
+            if !self.facts[next].opens.passes() {
+                break;
+            }
+        }
+        start..end
+    }
+
+    /// Where the lines of every page lie, from the document's top edge;
+    /// `gap` is the room between two pages.
+    pub(super) fn reaches(&self, gap: f32) -> impl Iterator<Item = (f32, f32)> {
+        let mut top = 0.0_f32;
+        self.pages
+            .iter()
+            .zip(&self.facts)
+            .map(move |(page, facts)| {
+                let here = top;
+                top += page.size.height + gap;
+                (here + facts.reach.0, here + facts.reach.1)
+            })
+    }
+}

@@ -135,7 +135,7 @@ fn two_page_engine() -> Engine {
 /// The first body line's top on page `idx` (absolute device px).
 fn first_body_line_top(e: &mut Engine, idx: usize) -> f32 {
     let frame = page_frame(e, idx);
-    let geom = e.body_geometry_display().expect("body geometry");
+    let geom = e.body_lines(|_| None).expect("body geometry");
     geom.iter()
         .map(|l| l.y_top)
         .filter(|y| *y >= frame.top && *y < frame.top + frame.height)

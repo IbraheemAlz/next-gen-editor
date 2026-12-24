@@ -67,6 +67,8 @@ mod export_report;
 /// Issues #126 / #782 — field overlays on laid-out paragraphs, cells
 /// included: the one builder and the box ↔ model walks.
 mod field_layout;
+/// Issue #922 — line geometry of the pages a question is about.
+mod geometry_window;
 /// Epic #555 row 2 — caret stops on grapheme cluster boundaries only.
 mod grapheme_slots;
 mod hidden_view;
@@ -78,6 +80,8 @@ mod media_registry;
 mod missing_glyphs;
 /// Issue #491 — open-time `DocxError` → typed `Event::Error` (one table).
 mod open_error;
+/// Issue #922 — what is asked of every laid-out page, read off it once.
+mod page_facts;
 /// Issue #860 — the drawings of a text watermark and a horizontal line.
 mod page_marks;
 /// Issue #379 — the content-keyed table layout cache that survives
@@ -493,7 +497,7 @@ const CARET_WIDTH: f32 = 2.0;
 /// `MoveCaret` motion (Backlog #14). `Some` only while a Up/Down walk is in
 /// progress — every horizontal move, click, selection-set, or edit drops it
 /// by constructing a new `SelectionState` with `ideal_x: None`.
-#[derive(Clone, PartialEq, ::serde::Serialize, ::serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, ::serde::Serialize, ::serde::Deserialize)]
 struct SelectionState {
     anchor: BridgeLogicalPos,
     caret: BridgeLogicalPos,
@@ -1000,6 +1004,8 @@ struct LayoutSnapshot {
     story_band: Option<(u32, bool)>,
     pages: Vec<PageBox>,
     page_paths: Vec<Vec<EngineBlockPath>>,
+    /// Issue #922 — one entry per page of `pages`.
+    facts: Vec<page_facts::PageFacts>,
     info: LazyLayoutInfo,
 }
 
@@ -1075,7 +1081,7 @@ struct LastPaintDims {
 
 /// A candidate caret position on a line — an absolute x (canvas device px)
 /// paired with the source byte offset a caret there maps to.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct CaretSlot {
     x: f32,
     byte: u32,
@@ -1259,6 +1265,7 @@ type StoryImage = (Vec<(EngineBlockPath, u32)>, Option<engine::InlineObject>);
 
 /// One laid-out line flattened for pointer hit-testing and caret/selection
 /// geometry. All coordinates are absolute page points (= canvas device px).
+#[derive(Debug)]
 struct LineGeom {
     /// `BlockPath` of the paragraph this line belongs to. PR 4: cells
     /// flatten into their own paths, so a cell-paragraph's line carries
@@ -1340,6 +1347,7 @@ impl HitRect {
 /// One `VisualRun` flattened — its source byte span plus its caret slots. A
 /// run is unidirectional, so a selection clipped to its byte span is visually
 /// contiguous and yields exactly one rectangle.
+#[derive(Debug)]
 struct RunGeom {
     src_start: u32,
     src_end: u32,
@@ -1382,9 +1390,13 @@ fn run_caret_extents(run: &layout::VisualRun, faces: &FaceMap) -> Option<(f32, f
 /// pages it changed. `None` = paint on the next repaint (a fresh surface,
 /// or one whose inputs outside the display list — fonts, decoded images —
 /// changed, see [`Engine::forget_painted_pages`]).
+///
+/// Issue #922 — the record names the laid-out page too
+/// ([`page_facts::PageFacts::stamp`]): the same page has the same display
+/// list, so none is built to find that out.
 struct PageCanvas {
     ctx: OffscreenCanvasRenderingContext2d,
-    painted: Option<render::scene::DisplayList>,
+    painted: Option<(u64, render::scene::DisplayList)>,
 }
 
 impl PageCanvas {
@@ -9221,7 +9233,7 @@ fn line_home(engine: &Engine, caret: &BridgeLogicalPos) -> Option<BridgeLogicalP
     line geometry already encodes the asymmetry. */
     /* Epic #555 — the caret's line through the ONE resolution: Home at a
     wrap point acts on the line the caret is drawn on. */
-    let geom = engine.document_geometry().ok()?;
+    let geom = engine.geometry_at_caret(caret).ok()?;
     let line = caret_line(&geom, caret, engine.caret_line_hint)?;
     let offset = engine.with_selection_doc(|d| {
         CaretWalk::of(d)
@@ -9250,7 +9262,7 @@ fn line_home(engine: &Engine, caret: &BridgeLogicalPos) -> Option<BridgeLogicalP
 /// with no trailing separator (a break inside a long word) and the
 /// paragraph's last line end at `end_byte`.
 fn line_end(engine: &Engine, caret: &BridgeLogicalPos, extend: bool) -> Option<BridgeLogicalPos> {
-    let geom = engine.document_geometry().ok()?;
+    let geom = engine.geometry_at_caret(caret).ok()?;
     let line = caret_line(&geom, caret, engine.caret_line_hint)?;
     let wrapped = || {
         geom.iter().any(|l| {
@@ -13912,6 +13924,7 @@ impl Engine {
             code_view,
             active_empty_part,
             story_band,
+            facts: page_facts::facts_of(&pages, &page_paths),
             pages,
             page_paths,
             info,
@@ -15279,24 +15292,11 @@ impl Engine {
         let pages = &snap.pages;
         let info = snap.info.clone();
 
-        let mut line_count: u32 = 0;
-        let mut glyph_count: u32 = 0;
-        for page in pages {
-            for p in page.blocks.iter().filter_map(LayoutBlock::as_paragraph) {
-                line_count += p.lines.len() as u32;
-                for line in &p.lines {
-                    for run in &line.runs {
-                        glyph_count += run.glyphs.len() as u32;
-                    }
-                }
-            }
-        }
+        let line_count = snap.facts.iter().map(|f| f.lines).sum();
+        let glyph_count = snap.facts.iter().map(|f| f.glyphs).sum();
 
-        /* Phase 6 — paginated scene: stack every `PageBox` with a small
-        inter-page gap so a section / overflow break is visible. */
         let scale = self.scale();
         let gap = render::scene::PAGE_GAP_PT * scale;
-        let scene = render::scene::build_document_scene(pages, gap);
         /* Stats report the first page's dimensions for back-compat; the
         `page_count` / total document height live alongside `paint_ms` in
         the `Painted` event so the TS shell can resize the canvas to fit
@@ -15380,6 +15380,9 @@ impl Engine {
             target instead of freezing it at INIT-time dimensions; a
             DPR / zoom change otherwise renders cropped forever. */
             vr.resize(page_width.round() as u32, page_height.round() as u32);
+            /* Phase 6 — paginated scene: stack every `PageBox` with a small
+            inter-page gap so a section / overflow break is visible. */
+            let scene = render::scene::build_document_scene(pages, gap);
             let fonts = &self.fonts;
             vr.render(&scene, |id| {
                 fonts
@@ -15426,10 +15429,17 @@ impl Engine {
         registration picks them up. */
         let _ = clip;
         let image_cache = &self.image_cache;
-        for (idx, page) in pages.iter().enumerate() {
+        for (idx, (page, facts)) in pages.iter().zip(&snap.facts).enumerate() {
             let Some(Some(slot)) = self.page_ctxs.get_mut(idx) else {
                 continue;
             };
+            if slot
+                .painted
+                .as_ref()
+                .is_some_and(|(s, _)| *s == facts.stamp)
+            {
+                continue;
+            }
             let page_scene = render::scene::build_single_page_scene(page);
             let canvas = slot.ctx.canvas();
             let want_w = page.size.width.max(1.0).ceil() as u32;
@@ -15443,8 +15453,10 @@ impl Engine {
             when it changes (`forget_painted_pages`). */
             if canvas.width() == want_w
                 && canvas.height() == want_h
-                && slot.painted.as_ref() == Some(&page_scene)
+                && let Some((stamp, painted)) = slot.painted.as_mut()
+                && *painted == page_scene
             {
+                *stamp = facts.stamp;
                 continue;
             }
             slot.painted = None;
@@ -15468,7 +15480,7 @@ impl Engine {
                     format!("paint page {idx}: {e:?}"),
                 )));
             }
-            slot.painted = Some(page_scene);
+            slot.painted = Some((facts.stamp, page_scene));
         }
 
         self.last_paint_ms = (now_ms() - paint_t0) as f32;
@@ -16933,40 +16945,6 @@ impl Engine {
         empty.then(|| (rid.clone(), is_header))
     }
 
-    /// Flatten the current document into per-line hit-test geometry. PR 4:
-    /// recurses into table cells so a click inside a cell maps to a
-    /// `BlockPath` ending at the cell's paragraph (`[Block(t), Cell{r,c},
-    /// Block(p)]`).
-    fn document_geometry(&self) -> Result<Vec<LineGeom>, Box<Event>> {
-        let mut geom = self.document_geometry_display()?;
-        /* Epic #555 row 2 — shaping stops become caret stops: one per
-        grapheme cluster, never inside one (display offsets, so a
-        code-view paragraph is skipped inside). */
-        let code_view = self.field_code_view;
-        self.with_selection_doc(|doc| {
-            hidden_view::give_hidden_bytes_to_lines(&mut geom, doc, code_view);
-            grapheme_slots::snap_slots_to_graphemes(&mut geom, doc, code_view)
-        });
-        Ok(self.geometry_to_source_offsets(geom))
-    }
-
-    /// Issue #77 — while the field-code view is on, the layout (hence
-    /// every `LineGeom` the display walk produces) is expressed in the
-    /// derived code text, while the selection, every command and every
-    /// event stay in SOURCE offsets. Translate the geometry ONCE, here,
-    /// so no consumer knows about the view: slots strictly inside a
-    /// `{ … }` span are dropped (the atomic-field invariant makes those
-    /// positions unreachable), the two boundary slots land on the
-    /// field's result boundaries, and line / run byte ranges map through
-    /// the same function. Field-free paragraphs — and the whole result
-    /// view — pass through untouched.
-    fn geometry_to_source_offsets(&self, geom: Vec<LineGeom>) -> Vec<LineGeom> {
-        if !self.field_code_view {
-            return geom;
-        }
-        self.with_selection_doc(|doc| geometry_to_source_offsets_in(geom, doc))
-    }
-
     /// Issue #387 — per-line highlight rectangles for every top-level
     /// comment, built from the BODY's laid-out lines exactly like
     /// selection rectangles ([`selection_rects_geom`]); `None` when the
@@ -16980,14 +16958,10 @@ impl Engine {
         if doc.comment_ranges.is_empty() {
             return None;
         }
-        let mut display = self.body_geometry_display().ok()?;
-        hidden_view::give_hidden_bytes_to_lines(&mut display, doc, self.field_code_view);
-        let geom = if self.field_code_view {
-            geometry_to_source_offsets_in(display, doc)
-        } else {
-            display
-        };
         let scale = self.scale();
+        /* Issue #922 — the lines of the pages the last comment is on: the
+        comments of a page come one after another. */
+        let mut near: Option<(std::ops::Range<usize>, Vec<LineGeom>)> = None;
         let highlights = doc
             .comment_ranges
             .iter()
@@ -17006,12 +16980,13 @@ impl Engine {
                         offset: r.end.offset,
                     },
                 );
+                let geom = self.lines_of_comment(&start.path, &end.path, &mut near)?;
                 let rects = if start == end {
-                    point_comment_rect(&geom, &start, COMMENT_POINT_MARK_W * scale)
+                    point_comment_rect(geom, &start, COMMENT_POINT_MARK_W * scale)
                         .into_iter()
                         .collect()
                 } else {
-                    selection_rects_geom(&geom, &start, &end)
+                    selection_rects_geom(geom, &start, &end)
                 };
                 Some(bridge::CommentHighlight {
                     id: r.id,
@@ -17022,109 +16997,6 @@ impl Engine {
             })
             .collect();
         Some(Event::CommentHighlights { highlights })
-    }
-
-    /// The display-offset geometry walk (see [`Self::document_geometry`]
-    /// for the source-offset view every consumer uses).
-    fn document_geometry_display(&self) -> Result<Vec<LineGeom>, Box<Event>> {
-        /* Phase 3 (#39) — in story mode every geometry consumer
-        (hit-test, caret rect, selection rects, arrow walks) sees the
-        band's lines instead of the body's; combined with
-        `with_selection_doc` this is the whole read-side adapter. */
-        match &self.active_story {
-            StoryTarget::Header { page, .. } => return self.story_geometry(*page, true),
-            StoryTarget::Footer { page, .. } => return self.story_geometry(*page, false),
-            StoryTarget::Note { kind, id, .. } => return self.note_geometry(*kind, *id),
-            StoryTarget::TextBox {
-                host, at, inner, ..
-            } => {
-                let (host, at, inner) = (host.clone(), *at, inner.clone());
-                return self.text_box_geometry(&host, at, inner.as_ref());
-            }
-            StoryTarget::Body => {}
-        }
-        self.body_geometry_display()
-    }
-
-    /// The BODY's display-offset line geometry, whatever story is active
-    /// (the body arm of [`Self::document_geometry_display`]; issue #387's
-    /// comment highlights always live in the body).
-    fn body_geometry_display(&self) -> Result<Vec<LineGeom>, Box<Event>> {
-        /* `false` — hit-test + caret geometry run on committed document
-        offsets, which `self.selection` is also expressed in. Audit gap
-        C.H1 — geometry queries that need to resolve a deep caret /
-        hit-test target must lay out far enough to cover it. `target_y`
-        is the high-water mark of any caret motion or scroll the TS
-        shell has requested; `do_hit_test_in_page` and the keyboard
-        navigation helpers bump it ahead of calling this. */
-        let target_y = Some(self.lazy_layout.min_target_y * self.scale());
-        /* Issue #34 — reuse the auto-repaint's boxes when the doc /
-        scale / band haven't changed since (`false` and `true`
-        composition modes produce identical spans while no composition
-        is live, and the snapshot key folds that in). */
-        self.ensure_layout_snapshot(self.scale(), false, target_y)?;
-        let snap_cell = self.layout_snapshot.borrow();
-        let snap = snap_cell
-            .as_ref()
-            .expect("ensure_layout_snapshot populated the memo");
-        let pages = &snap.pages;
-        let page_paths = &snap.page_paths;
-        let gap = render::scene::PAGE_GAP_PT * self.scale();
-        let mut geom: Vec<LineGeom> = Vec::new();
-        let mut page_top: f32 = 0.0;
-        for (pi, page) in pages.iter().enumerate() {
-            let content_x = page.margins.left;
-            let content_y = page_top + page.margins.top;
-            let paths = page_paths.get(pi).map(|v| v.as_slice()).unwrap_or(&[]);
-            /* Issue #572 — the spacing each block owns (memo §2). */
-            let claims = block_hit_claims(&page.blocks, None);
-            for (i, layout_block) in page.blocks.iter().enumerate() {
-                let Some(path) = paths.get(i) else {
-                    continue;
-                };
-                match layout_block {
-                    LayoutBlock::Paragraph(para_box) => {
-                        /* The hit rectangle is the paragraph's COLUMN —
-                        issue #460: THE column band the page's column
-                        regions give block `i` (`PageBox::column_band_of`,
-                        the paginator's own `ColumnLayout`), the page's
-                        text area when the section has one column. Two
-                        columns' lines share `y_top`; with a page-wide
-                        rectangle the first-emitted column took every
-                        click (memo §2: the column by x, split at the
-                        middle of the gap). */
-                        let band = page.column_band_of(i);
-                        collect_paragraph_line_geom(
-                            para_box,
-                            &LineFrame {
-                                x: content_x,
-                                y: content_y,
-                                left: content_x + band.x,
-                                width: band.width,
-                                claim: claims.get(i).copied().unwrap_or(NO_CLAIM),
-                                cells: &[],
-                            },
-                            &engine_to_bridge_path(path.clone()),
-                            &self.fonts,
-                            &mut geom,
-                        );
-                    }
-                    LayoutBlock::Table(table_box) => {
-                        let table_block_idx = path.last_block_index().unwrap_or(0);
-                        collect_table_line_geom(
-                            table_box,
-                            table_block_idx,
-                            content_x + table_box.origin.x,
-                            content_y + table_box.origin.y,
-                            &self.fonts,
-                            &mut geom,
-                        );
-                    }
-                }
-            }
-            page_top += page.size.height + gap;
-        }
-        Ok(geom)
     }
 
     /// Issue #44 — flatten the current document into absolute-device-px
@@ -17351,7 +17223,7 @@ impl Engine {
         if target_pt > self.lazy_layout.min_target_y {
             self.lazy_layout.min_target_y = target_pt;
         }
-        match self.document_geometry() {
+        match self.geometry_at_point(at) {
             Ok(geom) => Event::HitResult {
                 pos: hit_test_geom(&geom, at.x, at.y),
             },
@@ -17382,7 +17254,7 @@ impl Engine {
         at: BridgePoint,
     ) -> Result<(BridgeLogicalPos, LineHint), Box<Event>> {
         let at = self.page_point_to_document(page_idx, at)?;
-        let geom = self.document_geometry()?;
+        let geom = self.geometry_at_point(at)?;
         Ok(hit_test_geom_hinted(&geom, at.x, at.y))
     }
 
@@ -17659,7 +17531,7 @@ impl Engine {
     /// [`Self::unit_range_at`].
     fn do_select_word_at(&mut self, at: BridgePoint) -> Event {
         self.lazy_layout_bump_for_y(at.y);
-        let geom = match self.document_geometry() {
+        let geom = match self.geometry_at_point(at) {
             Ok(g) => g,
             Err(e) => return *e,
         };
@@ -17671,7 +17543,7 @@ impl Engine {
     /// document point (triple-click).
     fn do_select_paragraph_at(&mut self, at: BridgePoint) -> Event {
         self.lazy_layout_bump_for_y(at.y);
-        let geom = match self.document_geometry() {
+        let geom = match self.geometry_at_point(at) {
             Ok(g) => g,
             Err(e) => return *e,
         };
@@ -17704,12 +17576,14 @@ impl Engine {
             Ok(p) => p,
             Err(e) => return *e,
         };
-        let geom = match self.document_geometry() {
-            Ok(g) => g,
-            Err(e) => return *e,
+        let unit_at = |at| Ok(self.unit_range_at(&self.geometry_at_point(at)?, at, unit));
+        let ((first_lo, first_hi), (lo, hi)) = match (unit_at(from), unit_at(to)) {
+            (Ok(first), Ok(last)) => (first, last),
+            (Err(e), _) | (_, Err(e)) => {
+                let e: Box<Event> = e;
+                return *e;
+            }
         };
-        let (first_lo, first_hi) = self.unit_range_at(&geom, from, unit);
-        let (lo, hi) = self.unit_range_at(&geom, to, unit);
         let before_first = lo != first_lo && ordered(lo.clone(), first_lo.clone()).0 == lo;
         if before_first {
             self.select_unit_range(first_hi, lo, unit)
@@ -17819,7 +17693,7 @@ impl Engine {
     /// `SelectAll`.
     fn do_select_cell_at(&mut self, at: BridgePoint) -> Event {
         self.lazy_layout_bump_for_y(at.y);
-        let geom = match self.document_geometry() {
+        let geom = match self.geometry_at_point(at) {
             Ok(g) => g,
             Err(e) => return *e,
         };
@@ -18055,7 +17929,8 @@ impl Engine {
                 }
             }
             MoveDirection::Up | MoveDirection::Down => {
-                let geom = match self.document_geometry() {
+                let going_up = direction == MoveDirection::Up;
+                let geom = match self.geometry_beside_caret(&sel.caret, sel.ideal_x, going_up) {
                     Ok(g) => g,
                     Err(e) => return *e,
                 };
@@ -18070,13 +17945,11 @@ impl Engine {
                         .map_or(0.0, |line| slot_x_for_byte(line, sel.caret.offset))
                 });
                 let target: Option<&LineGeom> = match cur {
-                    Some(cur_line) => {
-                        vertical_target(&geom, cur_line, ideal, direction == MoveDirection::Up)
-                    }
+                    Some(cur_line) => vertical_target(&geom, cur_line, ideal, going_up),
                     /* Fallback to first line when current isn't found
                     (defensive — caret should always sit on a geom line). */
-                    None if direction == MoveDirection::Down => geom.first(),
-                    None => geom.last(),
+                    None if going_up => geom.last(),
+                    None => geom.first(),
                 };
                 let new_caret = match target {
                     Some(line) => {
@@ -18249,7 +18122,7 @@ impl Engine {
                 "selection_changed: no active selection",
             );
         };
-        let geom = match self.document_geometry() {
+        let geom = match self.geometry_of_selection(&sel) {
             Ok(g) => g,
             Err(e) => return *e,
         };
@@ -18858,7 +18731,7 @@ impl Engine {
         } else {
             CaretAffinity::LeadingX
         };
-        if let Ok(geom) = self.document_geometry() {
+        if let Ok(geom) = self.geometry_at_caret(caret) {
             let line = geom.iter().find(|l| {
                 l.path == caret.path && caret.offset >= l.start_byte && caret.offset <= l.end_byte
             });
@@ -19774,7 +19647,7 @@ impl Engine {
     /// the note / box instead of the body.
     fn anchor_page_of(&self, caret: &BridgeLogicalPos) -> u32 {
         let _display = self.display_scope();
-        self.document_geometry()
+        self.geometry_at_caret(caret)
             .ok()
             .and_then(|geom| {
                 geom.iter()
@@ -22133,7 +22006,7 @@ impl Engine {
         rect at the anchor in the committed geometry is where the preview
         starts. */
         let caret = replaces.as_ref().and_then(|_| {
-            let geom = self.document_geometry().ok()?;
+            let geom = self.geometry_at_caret(&c.at).ok()?;
             let scale = self.scale();
             Some(caret_rect_geom(
                 &geom,
@@ -38615,3 +38488,10 @@ mod tab_detail_tests;
 top / bottom margins, from the file to the page. */
 #[cfg(test)]
 mod page_margin_tests;
+
+/// Issue #922 — random documents for the equality tests of the shortcuts.
+#[cfg(test)]
+mod varied_documents;
+
+#[cfg(test)]
+mod geometry_window_tests;

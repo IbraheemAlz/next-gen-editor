@@ -235,9 +235,9 @@ fn profile_long_document_parts() {
             );
         }
         row(
-            "body_geometry_display",
+            "body_lines",
             best(&mut || {
-                std::hint::black_box(e.body_geometry_display().is_ok());
+                std::hint::black_box(e.body_lines(|_| None).is_ok());
             }),
         );
         row(
