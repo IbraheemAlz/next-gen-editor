@@ -37,6 +37,7 @@ import {
     storyOfImage,
     type ActiveStory,
 } from '../input/image-keys';
+import { spokenRuns } from '../a11y/spoken';
 import { ObjectSelection, type SelectedObject } from './object-selection';
 import { oneBehind } from './one-behind';
 import { boxPart, onFrame } from '../input/picture-frame';
@@ -655,6 +656,9 @@ export function createEngineStore(client: EngineClient) {
        emits this priority only for errors / blocked actions; the UI
        interrupts the screen reader instead of waiting for a pause. */
     const [assertiveAnnouncement, setAssertiveAnnouncement] = createSignal('');
+    /* Issue #1322 — what the caret meets. New runs for every message, so new
+       elements: one that says the same as the one before is read again. */
+    const [spoken, setSpoken] = createSignal<ReturnType<typeof spokenRuns>[]>([]);
     /* Issue #48 — UI-side (non-engine) failure channel. Browser-API
        failures (e.g. a clipboard write blocked by lost focus or
        permissions) never produce an `Event::Error` — the engine was
@@ -968,7 +972,9 @@ export function createEngineStore(client: EngineClient) {
                aria-live region). Re-emit on every event so a duplicate
                message still narrates (the screen reader otherwise
                skips identical successive content). */
-            if (ev.priority === 'Assertive') {
+            if (ev.spoken?.length) {
+                setSpoken(ev.spoken.map(spokenRuns));
+            } else if (ev.priority === 'Assertive') {
                 setAssertiveAnnouncement('');
                 queueMicrotask(() => setAssertiveAnnouncement(tEngine(ev.message)));
             } else {
@@ -997,6 +1003,7 @@ export function createEngineStore(client: EngineClient) {
         paragraphDirection,
         announcement,
         assertiveAnnouncement,
+        spoken,
         uiError,
         setUiError,
         selectionKind,

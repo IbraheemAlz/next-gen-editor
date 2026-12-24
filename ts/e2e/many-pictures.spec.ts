@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { choose } from './helpers/combo-pages';
-import { documentText, scrollViewportTo, viewportScroll } from './helpers/editor';
+import { boot, documentText, scrollViewportTo, viewportScroll } from './helpers/editor';
 import { openFile } from './helpers/files';
 import { dispatch, images } from './helpers/images';
 import {
@@ -127,4 +127,27 @@ test('zoomed in, a photo is decoded again as large as it is drawn now', async ({
         expect(width).toBeLessThan(PHOTO.width);
     }
     await expectShown(page, 1);
+});
+
+/* The wait for the photos once went round on promises alone: with a page canvas
+ * registered just before it, the worker heard nothing any more, no key and no
+ * save. After a crash the pages come exactly so. */
+test('a page that appears while somebody waits for the photos does not lock the engine', async ({
+    page,
+}) => {
+    await boot(page);
+    const answers = await page.evaluate(async () => {
+        const { __engineClient: client, __dispatch: dispatch } = window as any;
+        const late = new Promise((r) => setTimeout(() => r('no answer'), 15_000));
+        const heard: unknown[] = [];
+        for (const idx of [1, 2, 3]) {
+            const canvas = document.createElement('canvas').transferControlToOffscreen();
+            void client.registerPageCanvas(idx, canvas);
+            void client.picturesPainted();
+            const pong = dispatch({ type: 'PING' }).then((e: { type: string }) => e.type);
+            heard.push(await Promise.race([pong, late]));
+        }
+        return heard;
+    });
+    expect(answers).toEqual(['PONG', 'PONG', 'PONG']);
 });

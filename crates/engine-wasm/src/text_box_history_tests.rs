@@ -149,6 +149,9 @@ fn undo_of_a_merge_in_front_keeps_the_box_open() {
     apply(&mut e, delete);
     apply(&mut e, Command::Undo);
     click_box(&mut e, 0);
+    /* With its place recorded the step leads out of the box (issue #1259); a
+    session from before that keeps the box open. */
+    e.undo_carets.clear();
     let merged_again = apply(&mut e, Command::Redo);
     assert_eq!(story(&merged_again), at_box("1@0", 0));
     type_text(&mut e, "Z");

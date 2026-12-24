@@ -37,8 +37,13 @@ fn a_first_step_down_goes_from_where_the_caret_is_drawn() {
         let (start, end) = (at.clone(), at.clone());
         let range = BridgeLogicalRange { start, end };
         let left = caret_x(&apply(&mut e, Command::SetSelection { range, caret: at }));
-        // Over the space, to the place the word begins at: its right end.
-        let (seam, evt) = step(&mut e, MoveDirection::Right);
+        // Over the space and through the word (#1227), to the place it begins
+        // at: its right end.
+        let mut reached = step(&mut e, MoveDirection::Right);
+        for _ in word.chars() {
+            reached = step(&mut e, MoveDirection::Right);
+        }
+        let (seam, evt) = reached;
         assert!(seam > left + 20.0, "drawn at the word's right end: {evt:?}");
         let (x, evt) = step(&mut e, direction);
         assert!(

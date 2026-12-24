@@ -1082,6 +1082,12 @@ pub enum Event {
     Announcement {
         priority: AnnouncementPriority,
         message: String,
+        /// Issue #1322 — what the caret met ([`crate::Command::SetCaretReading`]):
+        /// the pieces of `message`, the engine's words apart from the text of
+        /// the document. The newest such message is the only one worth saying.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        spoken: Vec<SpokenPart>,
     },
 
     /// Issue #387 — the on-canvas highlight of every commented range, as
@@ -2058,6 +2064,17 @@ pub enum AnnouncementPriority {
     Assertive,
 }
 
+/// Issue #1322 — a piece of what is said about the place of the caret.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum SpokenPart {
+    /// Words of the engine, in English: the shell says them in the language
+    /// of the interface.
+    Words { text: String },
+    /// Text of the document, said as it stands and in its own language.
+    Text { text: String },
+}
+
 /// Sprint 10 — lightweight wire shape for the page geometry of the
 /// section under the caret. Units are layout pt (1/72 in) at scale=1,
 /// matching `engine::PageGeometry` exactly; the UI converts to its
@@ -2780,6 +2797,53 @@ pub enum A11yNode {
     Story(A11yStory),
     TextBox(A11yTextBox),
     Note(A11yNote),
+    /// Issue #1323 — a comment thread, behind the paragraph its text begins in.
+    Comment(A11yComment),
+}
+
+/// Issue #1323 — a comment with its answers, a region (`role="comment"`) of its
+/// own; the runs it is on name it by `id` ([`A11yRun::comments`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct A11yComment {
+    /// `"comment-<w:id>"`.
+    pub id: String,
+    /// Empty when the file does not say.
+    pub author: String,
+    /// One line per paragraph.
+    pub text: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[tsify(optional)]
+    pub resolved: bool,
+    /// In the order they were written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[tsify(optional)]
+    pub replies: Vec<A11yReply>,
+}
+
+/// Issue #1323 — an answer to a comment.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct A11yReply {
+    pub author: String,
+    pub text: String,
+}
+
+/// Issue #1323 — the tracked change a run is part of.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct A11yChange {
+    pub kind: A11yChangeKind,
+    /// Empty when the file does not say.
+    pub author: String,
+}
+
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum A11yChangeKind {
+    Inserted,
+    Deleted,
+    /// It stood somewhere else before.
+    MovedHere,
+    /// It stands somewhere else now.
+    MovedAway,
 }
 
 /// Issue #203 — which note family an [`A11yNote`] region or an
@@ -2985,6 +3049,16 @@ pub struct A11yRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub link: Option<A11yLink>,
+    /// Issue #1323 — the text is part of a tracked change. Absent from text
+    /// nobody has to decide on. Additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub change: Option<A11yChange>,
+    /// Issue #1323 — the comments on the text: the ids of their regions
+    /// ([`A11yComment::id`]). Additive.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[tsify(optional)]
+    pub comments: Vec<String>,
 }
 
 /// Issue #892 — where a link in the accessibility mirror leads. Only what the
@@ -3016,12 +3090,17 @@ pub struct A11yTable {
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
 pub struct A11yRow {
     pub cells: Vec<A11yCell>,
+    /// Issue #198 — one of the rows that head the table (Word's "Repeat as
+    /// header row"): its cells name their columns. Additive.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[tsify(optional)]
+    pub header: bool,
 }
 
 /// Cell in a row — `<td role="gridcell">`. `row_span` / `col_span` are
 /// resolved at build time from `vMerge` / `gridSpan` so the DOM can stamp
-/// `aria-rowspan` / `aria-colspan` directly. PR 3b emits paragraphs
-/// only; the recursive `nodes` slot allows nested tables (Phase 5b).
+/// `aria-rowspan` / `aria-colspan` directly. `nodes` holds what a block list
+/// does, tables too (issue #198).
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
 pub struct A11yCell {
     pub row: u32,
@@ -3633,7 +3712,40 @@ mod a11y_note_wire_tests {
             note_ref,
             object: None,
             link: None,
+            change: None,
+            comments: Vec::new(),
         }
+    }
+
+    /// Issue #1323 — what a reviewer sees rides along only where it is.
+    #[test]
+    fn changes_and_comments_are_additive_on_the_wire() {
+        let mut r = run("a", None);
+        r.change = Some(A11yChange {
+            kind: A11yChangeKind::MovedAway,
+            author: "Sara".into(),
+        });
+        r.comments = vec!["comment-3".into()];
+        let json = serde_json::to_value(&r).unwrap();
+        assert_eq!(
+            json["change"],
+            serde_json::json!({ "kind": "MOVED_AWAY", "author": "Sara" })
+        );
+        assert_eq!(json["comments"], serde_json::json!(["comment-3"]));
+        assert_eq!(serde_json::from_value::<A11yRun>(json).unwrap(), r);
+        let thread = A11yNode::Comment(A11yComment {
+            id: "comment-3".into(),
+            author: "Sara".into(),
+            text: "why".into(),
+            resolved: false,
+            replies: Vec::new(),
+        });
+        assert_eq!(
+            serde_json::to_value(&thread).unwrap(),
+            serde_json::json!({
+                "kind": "COMMENT", "id": "comment-3", "author": "Sara", "text": "why"
+            })
+        );
     }
 
     /// Issue #203 — a run without a reference mark serializes exactly as
