@@ -364,15 +364,30 @@ pub fn cutouts_for_float(
     out
 }
 
+/// Issue #1430 — how many strips between two objects are closed for one
+/// paragraph, and how many pairs are looked at. A strip is made for a PAIR, so
+/// 4,000 small shapes at one height, 3 KB in the file, would be 4 million of
+/// them for each paragraph of the page. Forty objects side by side, all closer
+/// than an inch, stay below it; behind it some letters may stand between two
+/// shapes where Word leaves the gap empty. No text is lost.
+const MAX_STRIPS: usize = 1_024;
+const MAX_PAIRS: usize = 65_536;
+
 /// Issue #1283 — [`WrapCutout::close_strips`] between two objects: the strips
-/// narrower than `room` that two of `cuts` leave between them.
+/// narrower than `room` that two of `cuts` leave between them, at most
+/// [`MAX_STRIPS`].
 fn strips_between(cuts: &[WrapCutout], room: f32) -> Vec<WrapCutout> {
     let mut by_top: Vec<&WrapCutout> = cuts.iter().collect();
     engine::sort::by(&mut by_top, |a, b| a.y0.total_cmp(&b.y0));
     let mut out = Vec::new();
+    let mut pairs = 0;
     for (i, a) in by_top.iter().enumerate() {
         let beside = by_top[i + 1..].iter().take_while(|b| b.y0 < a.y1);
         for b in beside {
+            pairs += 1;
+            if pairs > MAX_PAIRS || out.len() == MAX_STRIPS {
+                return out;
+            }
             let (x0, x1) = (a.x1.min(b.x1), a.x0.max(b.x0));
             if x1 > x0 && x1 - x0 < room {
                 out.push(WrapCutout {
@@ -1056,6 +1071,24 @@ mod tests {
         let f = float_at(60.0, 0.0, 40.0, 50.0, w);
         let c = cutouts_for_float(&f, 0.0, 150.0, 0.0, 16.0, 72.0, &mut false);
         assert_eq!((c[0].x0, c[0].x1), (all_left, all_right));
+    }
+
+    /// Issue #1430 — many objects at one height: a strip for each pair would
+    /// be 500,000 for every paragraph.
+    #[test]
+    fn many_objects_at_one_height_close_some_strips() {
+        let cuts: Vec<WrapCutout> = (0..1_000)
+            .map(|i| {
+                let x0 = if i % 2 == 0 { 100.0 } else { 150.0 };
+                WrapCutout {
+                    x0,
+                    x1: x0 + 10.0,
+                    y0: 0.0,
+                    y1: 600.0,
+                }
+            })
+            .collect();
+        assert_eq!(strips_between(&cuts, 72.0).len(), MAX_STRIPS);
     }
 
     #[test]
