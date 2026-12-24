@@ -343,13 +343,9 @@ impl DocumentTree {
     /// Whether the content of `c` is fixed: by its own lock, or by that of a
     /// control it stands in.
     pub fn content_is_locked(&self, c: &PlacedControl) -> bool {
-        let mut found = Vec::new();
-        walk(
-            self.blocks.iter(),
-            Reach::default(),
-            &mut Vec::new(),
-            &mut found,
-        );
+        /* Every key asks for the control it is in: only what is around that
+        is read (issue #1144). */
+        let found = self.controls_touching(&c.start, &c.start);
         let Some(own) = found.iter().position(|f| f.site == c.site) else {
             return c.control.content_locked;
         };

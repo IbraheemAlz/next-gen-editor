@@ -1251,7 +1251,7 @@ pub(crate) fn walk<'a>(
 #[cfg(test)]
 thread_local! {
     /// The tables whose rows were read for controls.
-    static TABLES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static TABLES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub(crate) fn walk_table<'a>(
@@ -1406,7 +1406,7 @@ impl DocumentTree {
     }
 
     /// Those of them whose content `[start, end]` touches, not parsed yet.
-    fn controls_touching(&self, start: &LogicalPos, end: &LogicalPos) -> Vec<Found<'_>> {
+    pub(crate) fn controls_touching(&self, start: &LogicalPos, end: &LogicalPos) -> Vec<Found<'_>> {
         let mut found = Vec::new();
         let reach = Reach::between(start, end);
         walk(self.blocks.iter(), reach, &mut Vec::new(), &mut found);
