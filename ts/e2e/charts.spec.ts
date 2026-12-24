@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { test, expect, type Page } from '@playwright/test';
 import { boot, documentText } from './helpers/editor';
-import { images, pixels, type Img } from './helpers/images';
+import { images, type Img } from './helpers/images';
 
 /* Issue #859 — the charts of an opened document are drawn, not grey boxes.
  *
@@ -28,18 +28,28 @@ const PLACEHOLDER = [221, 221, 221];
 
 const is = (p: Px, c: number[]): boolean => !!p && c.every((v, i) => Math.abs(p[i]! - v) <= 6);
 
-/** The colours of a lattice of points over `rect`. */
+/** The colours of a lattice of points over `rect`, read on the page it is on
+ *  (the rectangle is in the document's space, a page's pixels in its own). */
 async function lattice(page: Page, { rect }: Img): Promise<Px[]> {
-    const pts = [];
+    const tops = await page.locator('canvas').evaluateAll((all) => {
+        const top = (e: Element | undefined) => e?.getBoundingClientRect().top ?? 0;
+        return all.map((e) => top(e) - top(all[0]));
+    });
+    const index = tops.filter((t) => t <= rect.y).length - 1;
+    await page.locator('canvas').nth(index).scrollIntoViewIfNeeded();
+    const pts: { x: number; y: number }[] = [];
     for (let i = 1; i < 40; i++) {
         for (let j = 1; j < 40; j++) {
             pts.push({
                 x: Math.round(rect.x + (rect.w * i) / 40),
-                y: Math.round(rect.y + (rect.h * j) / 40),
+                y: Math.round(rect.y - tops[index]! + (rect.h * j) / 40),
             });
         }
     }
-    return (await pixels(page, pts)) as Px[];
+    return page.evaluate(
+        ([i, p]) => (window as any).__engineClient.probePagePixels(i, p),
+        [index, pts] as const,
+    );
 }
 
 test('the charts of an opened document are drawn on the page', async ({ page }) => {
@@ -59,9 +69,9 @@ test('the charts of an opened document are drawn on the page', async ({ page }) 
     expect(charts).toHaveLength(10);
     for (const [i, chart] of charts.entries()) {
         const px = await lattice(page, chart);
-        /* The soft edge of a hairline may hit the same grey once. */
+        /* Grid lines are nearly that grey (217); a grey box is all of it. */
         const grey = px.filter((p) => is(p, PLACEHOLDER)).length;
-        expect(grey, `chart ${i + 1} is no grey box`).toBeLessThan(px.length / 50);
+        expect(grey, `chart ${i + 1} is no grey box`).toBeLessThan(px.length / 10);
         const blue = px.filter((p) => is(p, BLUE)).length;
         const orange = px.filter((p) => is(p, ORANGE)).length;
         if (i === 9) {
