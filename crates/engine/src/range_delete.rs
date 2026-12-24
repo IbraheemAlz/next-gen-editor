@@ -709,7 +709,7 @@ impl DocumentTree {
     /// The end of the paragraph at `path`; offset 0 at a path that is not
     /// a paragraph (a table between two deleted blocks — the same-container
     /// merge then treats it as an empty tail).
-    fn end_position_of(&self, path: &BlockPath) -> LogicalPos {
+    pub(crate) fn end_position_of(&self, path: &BlockPath) -> LogicalPos {
         let len = self
             .paragraph_at_path(path)
             .map_or(0, |p| p.text.len() as u32);

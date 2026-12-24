@@ -261,8 +261,10 @@ export interface ImageRectCss {
     /** Issue #69 — `true` for a floating (`<wp:anchor>`) image: the body
      *  drags to reposition it (`MOVE_IMAGE`); inline images only resize. */
     floating: boolean;
+    /** Issue #137 — it can be made floating where it stands. */
+    canFloat: boolean;
     /** Issue #69 — top-left of the float's reference frame, CSS px,
-     *  document-absolute (same space as `rect`; 0,0 for inline images).
+     *  document-absolute (same space as `rect`).
      *  A dragged rect converts back to frame-relative EMU offsets with the
      *  pure ratio `widthEmu / rect.w`, like the resize handles. */
     frameX: number;
@@ -272,7 +274,7 @@ export interface ImageRectCss {
     alignedH: boolean;
     alignedV: boolean;
     /** Issue #82 — the floating image's text-wrap mode (`undefined` for
-     *  an inline image); drives the image toolbar's wrap picker. */
+     *  an inline image). */
     wrap: ImageWrapMode | undefined;
     /** Issue #206 — the text-box story chain the picture lives in (empty
      *  for a body picture); `path` is rooted in that story. Handed back as
@@ -665,6 +667,7 @@ export function createEngineStore(client: EngineClient) {
                 widthEmu: im.width_emu,
                 heightEmu: im.height_emu,
                 floating: im.floating,
+                canFloat: im.can_float ?? false,
                 frameX: im.frame_x / dpr,
                 frameY: im.frame_y / dpr,
                 alignedH: im.aligned_h ?? false,

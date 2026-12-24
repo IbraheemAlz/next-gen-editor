@@ -21,6 +21,12 @@ paths:
 - **Sections that share a page (#1003).** The page keeps the size, bands, vertical margins and number of the
   section at its top. The next one stands `section_shift()` further in, in its own columns; its geometry
   waits (`next_geometry`) for the next page. A continuous section on other paper starts a page.
+- **Where the text of a page stands (#1080, `<w:vAlign>`): `layout/src/paginate/page_valign.rs`.** `turn_page` moves
+  the finished page's blocks (`align_text`), before columns, footnotes or endnotes read where they stand. Sections that
+  share a page and differ leave it at the top ([MS-OI29500] 2.1.561); "Justified" (`both`) is for a page the text fills:
+  one that a break, the next section or the end of the document cuts short stays at the top. A page that is not full yet
+  is provisional (`Paginator::text_can_move` -> `open_from_page`). Not measured in Word: how it shares the room out for
+  "Justified" (here: evenly between the blocks of a column).
 - **Balanced columns are a trial flow (#1056), `column_balance.rs`:** the same paginator in columns of the
   least height that holds the text. A rule of the flow (widows, keep-with-next, header rows) is never written
   a second time for it. Part 2, a band that grows while the columns are filled, is open.

@@ -1,5 +1,6 @@
 //! Issue #238 — where the notes are numbered anew on each page, a copy (HTML
-//! and plain text) and the HTML export show the numbers of the pages; without a
+//! and plain text) and the HTML export show the numbers of the pages, at the
+//! references and in front of the notes that go along (#1086); without a
 //! layout, those of document order.
 
 use super::story_tab_tests::apply;
@@ -46,7 +47,8 @@ fn a_copy_and_an_export_number_the_notes_as_the_pages_do() {
         let mut e = each_page_restart_doc(restart);
         apply(&mut e, Command::SelectAll);
         let (plain, html) = copied(&mut e);
-        assert_eq!(labels(&html), shown, "{html}");
+        /* The references, then in front of each note behind the text. */
+        assert_eq!(labels(&html), [shown, shown].concat(), "{html}");
         let [a, b, c, d] = shown;
         let text = plain.replace('\u{000C}', "");
         assert_eq!(
@@ -63,6 +65,7 @@ fn a_copy_and_an_export_number_the_notes_as_the_pages_do() {
         assert_eq!(labels(&html)[..4], shown, "{html}");
 
         e.invalidate_layout_snapshot();
-        assert_eq!(labels(&copied(&mut e).1), ["1", "2", "3", "4"]);
+        let in_order = [["1", "2", "3", "4"]; 2].concat();
+        assert_eq!(labels(&copied(&mut e).1), in_order);
     }
 }

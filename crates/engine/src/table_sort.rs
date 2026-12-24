@@ -1,11 +1,18 @@
-//! Issue #864 — Word's Sort for the rows of a table.
+//! Word's Sort, for the rows of a table (issue #864) and for paragraphs
+//! (issue #921).
 //!
-//! Up to three keys, each a grid column read as text, a number or a date.
-//! The sort is stable: rows equal on every key keep their order. Rows that
+//! Up to three keys, each a grid column, or a field of a paragraph, read as
+//! text, a number or a date. The sort is stable: rows equal on every key keep
+//! their order. Rows that
 //! repeat as header rows never move, nor does the first row when the user
 //! says it is a heading. A table with vertically merged cells is refused
 //! ([`SortRefusal::VerticalMerge`]), as Word refuses it: its rows are not
 //! independent.
+//!
+//! A row or a paragraph takes along everything it holds; numbers in a list
+//! are counted anew. What lies over SEVERAL of them stays around the places:
+//! a content control, a comment and a bookmark, which cover afterwards
+//! whatever they covered, from the first to the last.
 //!
 //! ## The order of text
 //!
@@ -18,8 +25,11 @@
 //! rule fall back to their exact spelling. Empty cells come first, last in
 //! a descending sort.
 
+use crate::envelope::Enveloped;
+use crate::paragraph_run::{live_text, text_fields};
+use crate::{Block, Table, VMergeRole, mutate_paragraph_in_top};
 use crate::{BlockPath, BodyFragment, BodyPassthrough, DocumentTree, LogicalPos, PathStep};
-use crate::{Table, TableRow, VMergeRole, mutate_paragraph_in_top};
+use crate::{ParagraphRun, RunRefusal, StoryRef, TextSeparator};
 use std::cmp::Ordering;
 use std::collections::HashSet;
 
@@ -35,6 +45,15 @@ pub enum SortKind {
 pub struct SortKey {
     /// Grid column.
     pub column: u32,
+    pub kind: SortKind,
+    pub descending: bool,
+}
+
+/// One "Sort by" line over paragraphs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ParagraphSortKey {
+    /// The field, counted from 0; `None` = all of the paragraph.
+    pub field: Option<u32>,
     pub kind: SortKind,
     pub descending: bool,
 }
@@ -326,23 +345,40 @@ fn cell_text(table: &Table, row: usize, col: u32) -> String {
         if !out.is_empty() {
             out.push(' ');
         }
-        for (lo, hi) in p.live_ranges(0, p.text.len() as u32) {
-            out.push_str(p.text.get(lo as usize..hi as usize).unwrap_or(""));
-        }
+        out.push_str(&live_text(p, 0, p.text.len() as u32));
     }
     out
 }
 
-fn markup_around(row: &TableRow) -> Option<&BodyPassthrough> {
-    row.source_markup.as_deref()?.body_xml.as_deref()
+/// Which of `units` belongs to which place, when they are out of order:
+/// `values` is what each compares by, one for a key.
+fn sorted_order(values: Vec<Vec<Value>>, descending: &[bool]) -> Option<Vec<usize>> {
+    let mut units: Vec<(usize, Vec<Value>)> = values.into_iter().enumerate().collect();
+    units.sort_by(|(_, a), (_, b)| {
+        descending
+            .iter()
+            .zip(a.iter().zip(b))
+            .map(|(descending, (a, b))| {
+                let o = a.cmp(b);
+                if *descending { o.reverse() } else { o }
+            })
+            .find(|o| *o != Ordering::Equal)
+            .unwrap_or(Ordering::Equal)
+    });
+    let order: Vec<usize> = units.into_iter().map(|(was, _)| was).collect();
+    order
+        .iter()
+        .enumerate()
+        .any(|(i, was)| i != *was)
+        .then_some(order)
 }
 
-/// The envelopes around SEVERAL rows (a content control that holds rows two
-/// to five): they stay around those places while the rows in them move.
-fn shared_envelopes(rows: &[TableRow]) -> HashSet<u32> {
-    let around = |r| markup_around(r).map(|b| (&b.before, &b.after));
+/// The envelopes around SEVERAL units (a content control that holds rows two
+/// to five): they stay around those places while what is in them moves.
+fn shared_envelopes<'a, T: Enveloped + 'a>(units: impl Iterator<Item = &'a T>) -> HashSet<u32> {
+    let around = units.filter_map(|u| u.envelope().map(|b| (&b.before, &b.after)));
     let mut opened = HashSet::new();
-    for (before, after) in rows.iter().filter_map(around) {
+    for (before, after) in around {
         let own: HashSet<u32> = before.iter().filter_map(opens).collect();
         let closed: HashSet<u32> = after.iter().filter_map(closes).collect();
         opened.extend(own.difference(&closed).copied());
@@ -364,9 +400,9 @@ fn closes(f: &BodyFragment) -> Option<u32> {
     }
 }
 
-/// `row`, which moved to where `was` stood, gets the ends of the `shared`
+/// `unit`, which moved to where `was` stood, gets the ends of the `shared`
 /// envelopes that `was` had, instead of its own.
-fn take_envelopes(row: &mut TableRow, was: &TableRow, shared: &HashSet<u32>) {
+fn take_envelopes<T: Enveloped>(unit: &mut T, was: &T, shared: &HashSet<u32>) {
     let is_shared = |f: &BodyFragment| {
         opens(f)
             .or(closes(f))
@@ -376,8 +412,8 @@ fn take_envelopes(row: &mut TableRow, was: &TableRow, shared: &HashSet<u32>) {
         let kept = list.iter().filter(|f| is_shared(f) == wanted);
         kept.cloned().collect()
     };
-    let place = markup_around(was).cloned().unwrap_or_default();
-    let own = markup_around(row).cloned().unwrap_or_default();
+    let place = was.envelope().cloned().unwrap_or_default();
+    let own = unit.envelope().cloned().unwrap_or_default();
     let mut around = BodyPassthrough {
         before: [part(&place.before, true), part(&own.before, false)].concat(),
         after: [part(&own.after, false), part(&place.after, true)].concat(),
@@ -388,9 +424,8 @@ fn take_envelopes(row: &mut TableRow, was: &TableRow, shared: &HashSet<u32>) {
         let from = if shared.contains(&id) { &place } else { &own };
         around.set_placeholder(id, from.placeholder_of(id).map(str::to_owned));
     }
-    if row.source_markup.is_some() || !around.is_empty() {
-        let markup = row.source_markup.get_or_insert_default();
-        markup.body_xml = (!around.is_empty()).then(|| Box::new(around));
+    if unit.envelope().is_some() || !around.is_empty() {
+        *unit.slot() = (!around.is_empty()).then(|| Box::new(around));
     }
 }
 
@@ -425,35 +460,19 @@ impl DocumentTree {
         if first >= last {
             return Ok(None);
         }
-        let mut rows: Vec<(usize, Vec<Value>)> = (first..=last)
-            .map(|r| {
-                let values = keys
-                    .iter()
-                    .map(|k| Value::read(k.kind, &cell_text(t, r, k.column)))
-                    .collect();
-                (r, values)
-            })
-            .collect();
-        rows.sort_by(|(_, a), (_, b)| {
+        let values = (first..=last).map(|r| {
             keys.iter()
-                .zip(a.iter().zip(b))
-                .map(|(k, (a, b))| {
-                    let o = a.cmp(b);
-                    if k.descending { o.reverse() } else { o }
-                })
-                .find(|o| *o != Ordering::Equal)
-                .unwrap_or(Ordering::Equal)
+                .map(|k| Value::read(k.kind, &cell_text(t, r, k.column)))
+                .collect()
         });
-        if rows.iter().enumerate().all(|(i, (r, _))| first + i == *r) {
+        let descending: Vec<bool> = keys.iter().map(|k| k.descending).collect();
+        let Some(order) = sorted_order(values.collect(), &descending) else {
             return Ok(None);
-        }
-        let mut moved: Vec<u32> = (0..t.rows.len() as u32).collect();
-        for (i, (was, _)) in rows.iter().enumerate() {
-            moved[*was] = (first + i) as u32;
-        }
+        };
+        let moved = places_after(t.rows.len(), first, &order);
         let Some(mut out) = self.try_mutate_table(table_path.clone(), |t| {
-            let mut sorted: Vec<_> = rows.iter().map(|(r, _)| t.rows[*r].clone()).collect();
-            let shared = shared_envelopes(&t.rows);
+            let mut sorted: Vec<_> = order.iter().map(|r| t.rows[first + r].clone()).collect();
+            let shared = shared_envelopes(t.rows.iter());
             if !shared.is_empty() {
                 for (row, was) in sorted.iter_mut().zip(&t.rows[first..=last]) {
                     take_envelopes(row, was, &shared);
@@ -464,53 +483,194 @@ impl DocumentTree {
         }) else {
             return Ok(None);
         };
-        out.move_comments_with_rows(table_path, &moved);
+        out.move_comments(&table_path.steps, &moved, |doc, row, at_end| {
+            doc.row_edge(table_path, row, at_end)
+        });
         /* List items renumber in the new order. */
         Ok(Some(out.with_list_markers_refreshed()))
     }
 
-    /// Comments follow the rows of the table at `table`, whose row `r` is
-    /// row `moved[r]` now. One over several rows covers them wherever they
-    /// went, from the first to the last.
-    fn move_comments_with_rows(&mut self, table: &BlockPath, moved: &[u32]) {
-        let d = table.steps.len();
-        let row_of = |p: &LogicalPos| match p.path.steps.get(d) {
-            Some(PathStep::Cell { row, .. }) if p.path.steps[..d] == table.steps[..] => {
-                Some(*row as usize).filter(|r| *r < moved.len())
-            }
-            _ => None,
-        };
-        let mut ranges = std::mem::take(&mut self.comment_ranges);
-        let mut left = Vec::new();
-        for range in &mut ranges {
-            let (from, to) = (row_of(&range.start), row_of(&range.end));
-            let ends = [(&mut range.start, from, false), (&mut range.end, to, true)];
-            /* An end outside the table: every row on its side is covered. */
-            let covered = from.unwrap_or(0)..=to.unwrap_or(moved.len() - 1);
-            for (pos, row, at_end) in ends {
-                let Some(row) = row else { continue };
-                let rows = moved.get(covered.clone()).unwrap_or(&moved[row..=row]);
-                let goal = if at_end {
-                    rows.iter().max()
-                } else {
-                    rows.iter().min()
+    /// Issue #921 — sort the paragraphs of `run` (module docs), the first of
+    /// them staying where it is when it is a `header`. `Ok(None)` when they
+    /// are in that order already.
+    pub fn try_sort_paragraphs(
+        &self,
+        run: &ParagraphRun,
+        keys: &[ParagraphSortKey],
+        separator: TextSeparator,
+        header: bool,
+    ) -> Result<Option<Self>, RunRefusal> {
+        if keys.is_empty() || keys.len() > MAX_SORT_KEYS {
+            return Err(RunRefusal::BadKeys);
+        }
+        let paragraphs = self.run_paragraphs(run)?;
+        let skipped = usize::from(header).min(paragraphs.len());
+        let values = paragraphs[skipped..].iter().map(|p| {
+            let fields = text_fields(p, separator);
+            let read = |k: &ParagraphSortKey| {
+                let (lo, hi) = match k.field {
+                    None => (0, p.text.len() as u32),
+                    Some(n) => fields.get(n as usize).copied().unwrap_or_default(),
                 };
-                let goal = goal.copied().unwrap_or(moved[row]);
-                if let PathStep::Cell { row: at, .. } = &mut pos.path.steps[d] {
-                    *at = moved[row];
+                Value::read(k.kind, &live_text(p, lo, hi))
+            };
+            keys.iter().map(read).collect()
+        });
+        let descending: Vec<bool> = keys.iter().map(|k| k.descending).collect();
+        let Some(order) = sorted_order(values.collect(), &descending) else {
+            return Ok(None);
+        };
+        let count = self.run_container(run).map_or(0, |blocks| blocks.len());
+        let first = run.from as usize + skipped;
+        let moved = places_after(count, first, &order);
+        /* A bookmark over several of them is taken up and set down again:
+        its two elements would change their order. */
+        let marks = self.bookmarks_over(run, &moved);
+        let mut out = self.clone();
+        for b in &marks {
+            out = out.without_bookmark(&b.name).unwrap_or(out);
+        }
+        let Some(blocks) = out.run_container(run) else {
+            return Ok(None);
+        };
+        let shared = shared_envelopes(blocks.iter().copied());
+        let sorted: Vec<(u32, Block)> = order
+            .iter()
+            .enumerate()
+            .filter(|(i, was)| i != *was)
+            .map(|(i, was)| {
+                let mut block = blocks[first + was].clone();
+                if !shared.is_empty() {
+                    take_envelopes(&mut block, blocks[first + i], &shared);
                 }
-                if goal != moved[row]
-                    && let Some(edge) = self.row_edge(table, goal, at_end)
-                {
-                    left.push(std::mem::replace(pos, edge).path);
+                ((first + i) as u32, block)
+            })
+            .collect();
+        out.put_in_run(run, sorted);
+        let edge = |doc: &Self, block: u32, at_end: bool| {
+            let path = run.path(block);
+            Some(match at_end {
+                true => doc.end_position_of(&path),
+                false => LogicalPos::new(path, 0),
+            })
+        };
+        out.move_comments(&run.container, &moved, edge);
+        for b in marks {
+            let (start, end) =
+                Units::of(&run.container, &moved).range(&out, (&b.start, &b.end), edge);
+            out = out
+                .with_bookmark(&StoryRef::body(), &b.name, &start, &end)
+                .unwrap_or(out);
+        }
+        Ok(Some(out.with_list_markers_refreshed()))
+    }
+
+    /// The bookmarks that begin in one paragraph and end in another, when
+    /// either of them moves.
+    fn bookmarks_over(&self, run: &ParagraphRun, moved: &[u32]) -> Vec<crate::BookmarkRange> {
+        let units = Units::of(&run.container, moved);
+        let moves = |p: &LogicalPos| units.at(p).is_some_and(|n| moved[n] != n as u32);
+        self.bookmarks()
+            .into_iter()
+            .filter(|b| b.start.path != b.end.path && (moves(&b.start) || moves(&b.end)))
+            .collect()
+    }
+
+    /// Comments follow the units (rows of a table, blocks of a container)
+    /// that `moved`: unit `n` stands at `moved[n]` now. One over several of
+    /// them covers them wherever they went, from the first to the last;
+    /// `edge` is the start or the end of a unit.
+    fn move_comments(
+        &mut self,
+        container: &[PathStep],
+        moved: &[u32],
+        edge: impl Fn(&Self, u32, bool) -> Option<LogicalPos>,
+    ) {
+        let units = Units::of(container, moved);
+        let mut ranges = std::mem::take(&mut self.comment_ranges);
+        let mut touched = Vec::new();
+        for range in &mut ranges {
+            let (start, end) = units.range(self, (&range.start, &range.end), &edge);
+            for (pos, now) in [(&mut range.start, start), (&mut range.end, end)] {
+                let along = units.moved(pos);
+                if along != now {
+                    touched.extend([along.path, now.path.clone()]);
                 }
+                *pos = now;
             }
         }
         self.comment_ranges = ranges;
-        /* The markup of a paragraph an end left names that end: it is
-        written anew. */
-        for path in left {
+        /* The markup of a paragraph an end left or came to says otherwise:
+        it is written anew. */
+        for path in touched {
             mutate_paragraph_in_top(&mut self.blocks, &path, |_| ());
         }
+    }
+}
+
+/// Where each of `count` units stands once those from `first` on are in
+/// `order`.
+fn places_after(count: usize, first: usize, order: &[usize]) -> Vec<u32> {
+    let mut moved: Vec<u32> = (0..count as u32).collect();
+    for (i, was) in order.iter().enumerate() {
+        moved[first + was] = (first + i) as u32;
+    }
+    moved
+}
+
+/// The rows of a table, or the blocks of a container, and where each went.
+struct Units<'a> {
+    /// The steps to the table or the container.
+    container: &'a [PathStep],
+    moved: &'a [u32],
+}
+
+impl<'a> Units<'a> {
+    fn of(container: &'a [PathStep], moved: &'a [u32]) -> Self {
+        Self { container, moved }
+    }
+
+    /// The unit `pos` is in.
+    fn at(&self, pos: &LogicalPos) -> Option<usize> {
+        let steps = pos.path.steps.strip_prefix(self.container)?;
+        let n = match steps.first()? {
+            PathStep::Cell { row, .. } => *row,
+            PathStep::Block(n) => *n,
+        };
+        Some(n as usize).filter(|n| *n < self.moved.len())
+    }
+
+    /// `pos` in the unit it is in, where that stands now.
+    fn moved(&self, pos: &LogicalPos) -> LogicalPos {
+        let mut out = pos.clone();
+        if let Some(unit) = self.at(pos) {
+            match &mut out.path.steps[self.container.len()] {
+                PathStep::Cell { row: n, .. } | PathStep::Block(n) => *n = self.moved[unit],
+            }
+        }
+        out
+    }
+
+    /// A range over units that moved, over all it covered.
+    fn range(
+        &self,
+        doc: &DocumentTree,
+        (start, end): (&LogicalPos, &LogicalPos),
+        edge: impl Fn(&DocumentTree, u32, bool) -> Option<LogicalPos>,
+    ) -> (LogicalPos, LogicalPos) {
+        let (from, to) = (self.at(start), self.at(end));
+        /* An end outside: every unit on its side is covered. */
+        let covered = from.unwrap_or(0)..=to.unwrap_or(self.moved.len().saturating_sub(1));
+        let goal = |unit: Option<usize>, pos: &LogicalPos, at_end: bool| {
+            let along = self.moved(pos);
+            let Some(unit) = unit else { return along };
+            let places = self.moved.get(covered.clone()).unwrap_or_default().iter();
+            let goal = if at_end { places.max() } else { places.min() };
+            match goal.copied().filter(|goal| *goal != self.moved[unit]) {
+                Some(goal) => edge(doc, goal, at_end).unwrap_or(along),
+                None => along,
+            }
+        };
+        (goal(from, start, false), goal(to, end, true))
     }
 }

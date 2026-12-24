@@ -518,6 +518,15 @@ impl InlineObject {
         anchor.doc_pr_xml = copy.map(|x| String::from_utf8_lossy(&x).into_owned());
     }
 
+    /// The copy of its `<wp:docPr>` a floating object holds beside its markup
+    /// ([`FloatAnchor::doc_pr_xml`](crate::FloatAnchor::doc_pr_xml)); `None`
+    /// when it says nothing about itself.
+    pub(crate) fn doc_pr_for_anchor(&self) -> Option<String> {
+        let own = self.own_doc_pr(self.source_xml.as_deref()).is_some();
+        let says = own || self.alt_text().is_some_and(|a| !a.text.is_empty());
+        says.then(|| self.doc_pr_xml().into_owned())
+    }
+
     /// The `<wp:docPr>` of the drawing a writer makes for this picture: its
     /// own one, else one that says what a VML picture said.
     pub fn doc_pr_xml(&self) -> Cow<'_, str> {

@@ -71,13 +71,13 @@ fn a_new_story_is_in_words_style_for_it() {
             typed(&mut e, "ثان");
             let now = e.undo.current().clone();
             let note = matches!(area, Area::Footnote | Area::Endnote);
-            /* In the file too; reading a style's stops back is #1073. */
-            let stops = now.styles[id].para.tab_stops.len();
-            assert_eq!(stops, if note { 0 } else { 2 });
+            /* A band's: the middle and the right. */
+            let stops = if note { 0 } else { 2 };
             for doc in [now, saved(&mut e)] {
                 let style = &doc.styles[id];
                 assert_eq!(style.name, name);
                 assert_eq!(style.run.font_size, note.then_some(10.0));
+                assert_eq!(style.para.tab_stops.len(), stops, "{area:?}");
                 let paragraphs = story(&doc, area);
                 assert_eq!(paragraphs.len(), 2, "{area:?}");
                 for p in &paragraphs {
@@ -85,6 +85,7 @@ fn a_new_story_is_in_words_style_for_it() {
                     let line = p.props.line_height;
                     assert_eq!(line, Some(engine::LineHeight::Auto { twips: 240 }));
                     assert_eq!(p.props.spacing.after_twips, 0);
+                    assert_eq!(p.props.tab_stops.len(), stops, "{area:?}");
                 }
             }
             while matches!(apply(&mut e, Command::Undo), Event::SelectionChanged { .. })

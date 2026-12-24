@@ -272,6 +272,7 @@ fn an_edit_says_only_what_the_style_does_not() {
         cells: Some(CellPropsEdit {
             rect: FIRST_CELL,
             v_align: Some(VerticalAlign::Center),
+            ..CellPropsEdit::default()
         }),
         ..TablePropsEdit::default()
     };
@@ -299,6 +300,7 @@ fn an_edit_says_only_what_the_style_does_not() {
         cells: Some(CellPropsEdit {
             rect: FIRST_CELL,
             v_align: Some(VerticalAlign::Top),
+            ..CellPropsEdit::default()
         }),
         ..TablePropsEdit::default()
     };

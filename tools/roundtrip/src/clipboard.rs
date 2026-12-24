@@ -25,8 +25,13 @@ fn save(archive: &DocxArchive, doc: &DocumentTree) -> Result<Vec<u8>> {
 /// `target` with the whole body of `from` copied and pasted behind it.
 fn pasted(from: &DocumentTree, target: &DocumentTree) -> DocumentTree {
     let blocks: Vec<_> = from.blocks.iter().cloned().collect();
-    let objects = ObjectCopier::new(from, &StoryPart::Body);
-    let html = to_clipboard_html_with(&blocks, from, &objects, &|| from.note_markers());
+    let html = to_clipboard_html_with(
+        &blocks,
+        from,
+        &ObjectCopier::new(from, &StoryPart::Body),
+        &from.copied_notes(&blocks, false),
+        &|| from.note_markers(),
+    );
     let paster = ObjectPaster::new(target);
     let mut reader = HtmlTarget::new(target).with_object_reader(&paster);
     let blocks = from_html_blocks_into(&html.html, &mut reader);
@@ -45,7 +50,8 @@ fn pasted(from: &DocumentTree, target: &DocumentTree) -> DocumentTree {
     if let Some(styled) = &adopted.styled {
         doc.adopt_styles_of(styled);
     }
-    doc.with_list_markers_refreshed()
+    doc.with_pasted_notes(&adopted.notes, None)
+        .with_list_markers_refreshed()
 }
 
 fn objects(doc: &DocumentTree) -> Vec<InlineObject> {

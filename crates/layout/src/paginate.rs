@@ -42,6 +42,7 @@ use std::sync::Arc;
 
 mod flow_point;
 mod note_columns;
+mod page_valign;
 pub use flow_point::{FlowPoint, renumber_paragraphs};
 use note_columns::NoRoom;
 
@@ -367,6 +368,8 @@ pub struct Paginator<'r> {
     next_geometry: Option<PageGeometry>,
     /// Issue #1003 — likewise its headers, footers and `<w:titlePg/>`.
     next_bands: Option<(Arc<HeaderBands>, Arc<HeaderBands>, bool)>,
+    /// Issue #1080 — how the text stands on the page being filled.
+    page_align: page_valign::PageAlign,
     /// `<w:evenAndOddHeaders/>` — even-numbered pages use `Even` slot.
     even_and_odd_headers: bool,
     /// Issue #354 — `<w:mirrorMargins/>`: even-numbered pages swap the
@@ -556,6 +559,7 @@ impl<'r> Paginator<'r> {
             title_pg,
             next_geometry: None,
             next_bands: None,
+            page_align: Default::default(),
             even_and_odd_headers,
             mirror_margins: false,
             scale: 1.0,
@@ -971,6 +975,8 @@ impl<'r> Paginator<'r> {
     /// What is placed from here on belongs to the next section, whose columns
     /// open at the cursor.
     fn end_section_here(&mut self) {
+        let has_text = self.cur_blocks.len() > self.cur_section_start_idx;
+        self.page_align.end_section(has_text);
         self.cur_section_start_idx = self.cur_blocks.len();
         self.cur_section_top = (!self.page_is_empty()).then_some(self.cur_y);
     }
@@ -1321,17 +1327,28 @@ impl<'r> Paginator<'r> {
     /// cursor back to 0 for the next page). The boolean return makes
     /// the split paths' "did we cross a page boundary?" check explicit.
     fn advance_column_or_flush_page(&mut self) -> bool {
-        if usize::from(self.cur_column_index) + 1 < self.columns.count() {
+        let turns = !self.advance_column();
+        if turns {
+            /* A page with a column that a break ended is not full. */
+            if !self.column_broken {
+                self.page_align.fill_page();
+            }
+            self.flush_page();
+        }
+        turns
+    }
+
+    /// Go on in the next column of the page; `false`: this is the last one.
+    fn advance_column(&mut self) -> bool {
+        let another = usize::from(self.cur_column_index) + 1 < self.columns.count();
+        if another {
             self.cur_column_index += 1;
             self.opens_column = true;
             /* Same page → same role → same header intrusion: every
             column starts below the band (issue #71). */
             self.open_column();
-            false
-        } else {
-            self.flush_page();
-            true
         }
+        another
     }
 
     /// Switch to a new page geometry mid-flow. Closes the current page (even
@@ -1347,6 +1364,7 @@ impl<'r> Paginator<'r> {
         self.flush_page();
         self.next_geometry = None;
         self.next_bands = None;
+        self.page_align = Default::default();
         self.geometry = new_geom;
         self.headers = Arc::new(new_headers);
         self.footers = Arc::new(new_footers);
@@ -1389,7 +1407,10 @@ impl<'r> Paginator<'r> {
     /// nothing breaks any more.
     pub fn force_column_break(&mut self) {
         if !self.capped {
-            self.column_broken = !self.advance_column_or_flush_page();
+            self.column_broken = self.advance_column();
+            if !self.column_broken {
+                self.flush_page();
+            }
         }
     }
 
@@ -3458,7 +3479,7 @@ impl<'r> Paginator<'r> {
         section's blank page, the note-drain pages of `finish`) still
         shows its bands, and so their notes. */
         self.seed_band_notes();
-        let blocks = std::mem::take(&mut self.cur_blocks);
+        let mut blocks = std::mem::take(&mut self.cur_blocks);
         /* `cur_y` is re-seeded at the END of this fn — the opening
         offset depends on the NEXT page's role, which is only known
         after `pages.push` (design review B3). */
@@ -3468,11 +3489,14 @@ impl<'r> Paginator<'r> {
         one. */
         self.cur_column_index = 0;
         self.opens_column = true;
-        /* Issue #460 — the page's column regions. */
-        let regions = std::mem::take(&mut self.cur_regions);
-        let column_regions = self.column_regions(regions, &blocks);
         /* Issue #927 — does the active section have text on this page? */
         let section_is_here = blocks.len() > self.cur_section_start_idx;
+        let regions = std::mem::take(&mut self.cur_regions);
+        /* Issue #1080 — first of all, the text goes to its place. */
+        let v_align = self.page_align.turn(section_is_here, front_goes_on);
+        self.align_text(&mut blocks, regions.first().map(|(_, l)| l), v_align);
+        /* Issue #460 — the page's column regions. */
+        let column_regions = self.column_regions(regions, &blocks);
         /* L2.3 (#8) — `cur_blocks` was just emptied; the next push
         starts the section's first-on-this-page block at index 0. */
         self.cur_section_start_idx = 0;
@@ -3558,7 +3582,6 @@ impl<'r> Paginator<'r> {
             .render(page_number, self.field_env.language);
         let env = self.field_env.with_page(Some(shown), None);
         let mut evaluate = |p: &mut ParagraphBox| Self::evaluate_fields_on_paragraph(p, &env);
-        let mut blocks = blocks;
         /* Issue #77 — the field-code view freezes every field. */
         if !self.fields_frozen {
             for block in blocks.iter_mut() {
@@ -4461,6 +4484,10 @@ mod row_note_tests;
 #[cfg(test)]
 #[path = "shared_page_tests.rs"]
 mod shared_page_tests;
+
+#[cfg(test)]
+#[path = "page_valign_tests.rs"]
+mod page_valign_tests;
 
 #[cfg(test)]
 mod tests {
