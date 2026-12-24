@@ -32,7 +32,7 @@ import { grabSelected } from '../state/object-grab';
 import { storyMatches, storyOfImage } from './image-keys';
 import { attachLinkFollow } from './link-follow';
 import { createTablePointer } from './table-pointer';
-import { holdsText } from './text-drag';
+import { holdsText, isText } from './text-drag';
 import { createTextDragPointer } from './text-drag-pointer';
 
 /** Pointer travel (CSS px) past which a press and its release are a drag, not
@@ -277,16 +277,17 @@ export function attachPointer(
     };
     /* Issue #1239 — the selected text goes along with the mouse. */
     const textDrag = createTextDragPointer(canvas, client, dragPlace, selectedAt, CLICK_SLOP_PX);
-    const takesText = (e: PointerEvent): boolean =>
-        holdsText({
+    const takesText = (e: PointerEvent): boolean => {
+        const { kind, control } = selectionViewForPointer();
+        return holdsText({
             pointerType: e.pointerType,
             button: Math.max(e.button, 0),
             shiftKey: e.shiftKey,
-            text:
-                selectionViewForPointer().kind.kind === 'LINEAR' && equationForKeys() === false,
+            text: isText(kind.kind, control) && equationForKeys() === false,
             inside: selectedAt({ page: pageIdx, at: toLocal(e) }),
             painting: painter.mode() !== 'off',
         });
+    };
     /* The pointer says what a press takes hold of instead of going into the
        text: a text box by its border (issue #167), a line of a table, the
        selected text. */

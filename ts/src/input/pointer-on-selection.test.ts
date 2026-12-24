@@ -9,9 +9,12 @@ import { attachPointer } from './pointer';
  * `drag-text.spec.ts`. */
 
 const SELECTED = { x: 100, y: 100, w: 80, h: 20 };
+/** The content control the selection is in. */
+let control: object | undefined;
 vi.mock(import('../state/engine-store'), async (original) => ({
     ...(await original()),
-    selectionViewForPointer: () => ({ rects: [SELECTED], kind: { kind: 'LINEAR' } }) as never,
+    selectionViewForPointer: () =>
+        ({ rects: [SELECTED], kind: { kind: 'LINEAR' }, control }) as never,
 }));
 
 interface Spot {
@@ -46,6 +49,7 @@ const systemIs = (platform: string): void => {
     vi.stubGlobal('HTMLElement', Page);
     page = new Page();
     sent = [];
+    control = undefined;
     const client = {
         dispatch: (cmd: Command) => {
             if (!QUESTIONS.includes(cmd.type)) sent.push(cmd);
@@ -66,8 +70,10 @@ const press = (at: Spot, more: object = {}): void => {
     for (const type of ['pointerdown', 'mousedown']) mouse(type, at, more);
 };
 const release = (at: Spot, more: object = {}): void => {
-    for (const type of ['pointerup', 'mouseup']) mouse(type, at, more);
+    for (const type of ['pointerup', 'mouseup', 'click']) mouse(type, at, { buttons: 0, ...more });
 };
+/** That of a press for the menu: no click comes behind it. */
+const releaseMenu = (at: Spot, more: object): void => mouse('pointerup', at, more);
 const types = (): string[] => sent.map((cmd) => cmd.type);
 
 describe('a press on the selected text (issue #1239)', () => {
@@ -94,11 +100,32 @@ describe('a press on the selected text (issue #1239)', () => {
 
     it('leaves it selected when it asks for the menu', () => {
         press(ON_IT, { button: 2, buttons: 2 });
-        release(ON_IT, { button: 2 });
+        releaseMenu(ON_IT, { button: 2 });
         expect(types()).toEqual([]);
         press(BESIDE, { button: 2, buttons: 2 });
-        release(BESIDE, { button: 2 });
+        releaseMenu(BESIDE, { button: 2 });
         expect(types()).toEqual(['PLACE_CARET_AT_POINT']);
+    });
+
+    /* The engine moves neither: the page would show a drag that ends in
+       nothing, where text used to be marked from there. */
+    it('marks text from the first words and from the box of a content control', () => {
+        const prompt = { placeholder: true, kind: { type: 'PLAIN_TEXT' } };
+        const box = { placeholder: false, kind: { type: 'CHECK_BOX', checked: false } };
+        for (control of [prompt, box]) {
+            sent = [];
+            press(ON_IT);
+            expect(types()).toEqual(['PLACE_CARET_AT_POINT']);
+            mouse('pointermove', BESIDE, { button: -1 });
+            expect(types()).toEqual(['PLACE_CARET_AT_POINT', 'EXTEND_SELECTION_TO_POINT']);
+            release(BESIDE);
+            expect(sent).toHaveLength(2);
+        }
+        /* What was typed into it goes along like any text. */
+        control = { placeholder: false, kind: { type: 'PLAIN_TEXT' } };
+        press(ON_IT);
+        expect(sent).toHaveLength(2);
+        release(ON_IT);
     });
 });
 
@@ -109,18 +136,18 @@ describe('Control and a click on a Mac', () => {
 
     it('is a press for the menu, before and after the button comes up', () => {
         press(ON_IT, { ctrlKey: true });
-        release(ON_IT, { ctrlKey: true });
+        releaseMenu(ON_IT, { ctrlKey: true });
         expect(types()).toEqual([]);
         press(BESIDE, { ctrlKey: true });
         expect(types()).toEqual(['PLACE_CARET_AT_POINT']);
-        release(BESIDE, { ctrlKey: true });
+        releaseMenu(BESIDE, { ctrlKey: true });
         expect(sent).toHaveLength(1);
     });
 
     it('is an ordinary one on every other system', () => {
         systemIs('Win32');
         press(ON_IT, { ctrlKey: true });
-        release(ON_IT, { ctrlKey: true });
+        releaseMenu(ON_IT, { ctrlKey: true });
         expect(types()).toEqual(['PLACE_CARET_AT_POINT']);
     });
 });

@@ -27,7 +27,7 @@ import type {
     TextAttrs,
 } from '../engine/types';
 import { topPos } from '../engine/types';
-import { bandOf, tEngine, tn, type Band } from '@nge/core';
+import { bandOf, tEngine, tn, type Band, type ControlState } from '@nge/core';
 import { commandMeta } from '@nge/core/command-meta';
 import { framingOf, type Framing } from '@nge/ui/picture-model';
 import {
@@ -253,14 +253,20 @@ export function headerFooterZoneAt(pageIdx: number, at: Point): Band | null {
  * the active selection (preserve it for the context menu) or outside
  * (move the caret, Word semantics) without threading the store through
  * `attachPointer`. Rects are CSS px, document-absolute. */
-let latestSelectionView: { rects: Rect[]; kind: SelectionKind } = {
+interface PointerSelection {
+    rects: Rect[];
+    kind: SelectionKind;
+    /** Issue #1239 — the content control it is in. */
+    control?: ControlState | undefined;
+}
+let latestSelectionView: PointerSelection = {
     rects: [],
     kind: { kind: 'LINEAR' },
 };
 
 /** Latest selection rects + kind from `SELECTION_CHANGED`, for the
  *  non-reactive pointer path. */
-export function selectionViewForPointer(): { rects: Rect[]; kind: SelectionKind } {
+export function selectionViewForPointer(): PointerSelection {
     return latestSelectionView;
 }
 
@@ -829,7 +835,11 @@ export function createEngineStore(client: EngineClient) {
             if (ev.zoom !== undefined) setEngineZoomSig(ev.zoom);
             const dpr = deviceRatio();
             const cssRects = ev.rects.map((r) => toCssRect(r, dpr));
-            latestSelectionView = { rects: cssRects, kind: ev.selection_kind };
+            latestSelectionView = {
+                rects: cssRects,
+                kind: ev.selection_kind,
+                control: ev.control,
+            };
             const caretRect = toCssRect(ev.caret, dpr);
             selectionCaret = caretRect;
             setCaret(caretRect);
@@ -891,7 +901,7 @@ export function createEngineStore(client: EngineClient) {
                     }),
                 );
             if (ev.replaces) {
-                latestSelectionView = { rects: [], kind: latestSelectionView.kind };
+                latestSelectionView = { ...latestSelectionView, rects: [] };
                 setSelection({ range: selection().range, rects: [] });
             }
         } else if (ev.type === 'ZOOM_PENDING') {
