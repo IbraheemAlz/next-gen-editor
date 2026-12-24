@@ -138,7 +138,13 @@ impl Seam<'_> {
     fn inside(&self, at: u32, pasted: &Paragraph) -> Paragraph {
         let (head, tail) = self.target.split_at(at);
         let mut out = head.concat(pasted).concat(&tail);
+        let len = pasted.text.len() as u32;
         out.source_markup = self.target.markup_with(at, pasted);
+        /* Issue #1132 — what is pasted into a date is a correction of it. */
+        match self.review {
+            Some(_) => out.corrected_in_review(&head.fields),
+            None => out.note_corrected(at, at + len),
+        }
         self.dressed(out, self.target, pasted)
     }
 

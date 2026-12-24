@@ -74,6 +74,7 @@ const SAMPLES: &[(At, &str)] = &[
     ),
     (INTRO, r#""INSERT_PAGE_BREAK""#),
     (INTRO, r#""INSERT_COLUMN_BREAK""#),
+    (INTRO, r#""INSERT_TEXT_WRAPPING_BREAK""#),
     (INTRO, r#""INSERT_SECTION_BREAK","kind":"Continuous""#),
     (INTRO, r#""INSERT_FIELD","kind":"Author""#),
     (INTRO, r#""INSERT_FOOTNOTE""#),
@@ -130,6 +131,11 @@ const SAMPLES: &[(At, &str)] = &[
         r#""SET_PAGE_BORDERS","borders":{"style":"Single"},"pages":"WholeDocument""#,
     ),
     (INTRO, r#""SET_LINE_NUMBERING","numbering":{}"#),
+    (
+        INTRO,
+        r#""SET_NOTE_NUMBERING","endnotes":false,"whole_document":false,
+           "numbering":{"format":"lowerRoman","start_at":3,"restart":"Continuous"}"#,
+    ),
     (
         INTRO,
         r#""SET_PAGE_SETUP","orientation":"Landscape","vertical_alignment":"Center""#,

@@ -133,7 +133,7 @@ paths:
 - **A picture's place and border have one writer for a copy and a file, `engine::html::picture_place`.** Only a paste of
   ours gets the rest: `data-nge-object` on the `<img>` (#1089) is the picture's markup without the picture. A note with
   its fingerprint stands in for it (`shown_picture`), and `ObjectReader::picture` dresses the bytes the `<img>` brought
-  if they are the ones. A picture's link is not in the model (#894).
+  if they are the ones. A link of its own (#894) is not in that markup: it is the `<a>` around the `<img>`.
 
 ## Rules that stood in CLAUDE.md until 2026-12-24
 

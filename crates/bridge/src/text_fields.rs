@@ -32,7 +32,7 @@ use std::ops::ControlFlow;
 use crate::{
     BridgeDropCap, BridgeSpanStylePatch, BridgeStyleProperties, BridgeWatermark, ChartData,
     ChartSeriesData, Command, DocumentPlace, FindQuery, FormattingMarkNames, HeadingNumbers,
-    ImageBlob, LinkAddress, ListFormat, TextAttrsPatch,
+    ImageBlob, LinkAddress, ListFormat, NoteNumbering, TextAttrsPatch,
 };
 
 /// How a text-bearing field is treated at the input boundary.
@@ -424,6 +424,25 @@ impl TextSlots for ListFormat {
             }
             ListFormat::Levels { scheme: _ } => ControlFlow::Continue(()),
         }
+    }
+}
+
+/// `SetNoteNumbering.numbering` (issue #1339): what stands in `<w:numFmt>`.
+impl TextSlots for NoteNumbering {
+    fn visit_text(
+        &mut self,
+        _: &'static str,
+        _: TextClass,
+        f: &mut TextVisitor<'_>,
+    ) -> ControlFlow<()> {
+        let NoteNumbering {
+            format,
+            pattern,
+            start_at: _,
+            restart: _,
+        } = self;
+        format.visit_text("numbering.format", TextClass::Line, f)?;
+        pattern.visit_text("numbering.pattern", TextClass::Line, f)
     }
 }
 

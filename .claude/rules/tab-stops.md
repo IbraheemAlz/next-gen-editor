@@ -33,6 +33,10 @@ Where text stands at a stop is `render.md` "Tab stops have ONE model".
 - A change of a style reaches notes and text boxes too
   (`DocumentTree::with_styles_applied`). A session saved before styles had stops
   gets them from its file (`complete_style_tab_stops`).
+- **The ruler shows the text area the caret's line stands in (issue #1142):** the
+  section's, the column, the inside of a cell, a note, a text box.
+  `SelectionChanged.section.caret_area` says it (left edge and width in points,
+  `text_area_at`); `Ruler.tsx` never works out a cell or a column itself.
 - Harness: `tools/roundtrip` step 323 (`style_tab_stops_docx`); e2e
-  `style-tab-stops.spec.ts`. The rules are ECMA-376's; Word's print was not
+  `style-tab-stops.spec.ts`, `ruler-area.spec.ts`. The rules are ECMA-376's; Word's print was not
   measured for them.

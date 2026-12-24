@@ -74,6 +74,8 @@ mod border_wire;
 mod bound_data;
 mod break_commands;
 mod captions;
+/// Issue #1132 — a caret at an end of a field's result that belongs to it.
+mod caret_in_result;
 /// Issue #256 — a page break in a table cell does nothing.
 mod cell_breaks;
 mod change_bars;
@@ -131,6 +133,7 @@ mod missing_glyphs;
 mod mixed_look;
 mod note_nav;
 mod note_numbers;
+mod note_options;
 mod note_separators;
 /// Issues #1024 / #903 — a picture, shape or line selected as an object.
 mod object_selection;
@@ -191,6 +194,8 @@ mod text_box_object;
 mod text_effects;
 /// Issue #398 — the encoding of a text file.
 mod text_file;
+/// Issue #1154 — which language a command gives to text, and the caret's.
+mod text_language;
 pub(crate) use paragraph_cache_key::paragraph_layout_key;
 /// Issue #503 (residue) - the command-boundary border stroke width guard
 /// (`2..=96` eighths of a point, Word's 1/4 pt ..= 12 pt).
@@ -577,6 +582,10 @@ struct EngineSnapshotV1 {
     /// written down ([`file_password`]).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     file_has_password: bool,
+    /// Issue #1132 — [`Engine::caret_in_result`]: a replayed keystroke goes on
+    /// where the live one did. Absent when there is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    caret_in_result: Option<caret_in_result::CaretInResult>,
     /// Issue #1150 — the pictures the documents name and the larger parts of
     /// the package, by their names; empty where the caller keeps them
     /// (`Command::Snapshot.detach_parts`). See `engine::snapshot_parts`.
@@ -1534,6 +1543,9 @@ struct LineGeom {
     /// Hit-target rectangle's width — page content width for body
     /// paragraphs, cell content width for cell paragraphs.
     hit_width: f32,
+    /// Issue #1142 — left edge and width of the text area its paragraph
+    /// stands in: the column, the content of the cell, of the note, of the box.
+    area: (f32, f32),
     y_top: f32,
     height: f32,
     /// Issues #568 / #572 (cursor memo §2) — the line's vertical HIT band,
@@ -1952,6 +1964,9 @@ pub struct Engine {
     /// same story and document revision; never persisted (a restored
     /// session extends from its snapped ends).
     placed_ends: Option<PlacedEnds>,
+    /// Issue #1132 — whether the caret stands in a field's result
+    /// ([`Engine::caret_in_result`]).
+    in_result: caret_in_result::InResult,
     /// Issues #47 / #67 — how the page shows tracked changes
     /// ([`review_view`]). A view: no history, nothing a save writes.
     review: review_view::ReviewPage,
@@ -2046,6 +2061,7 @@ fn assemble_engine(
         mark_selection: None,
         layout_audit: std::rc::Rc::default(),
         placed_ends: None,
+        in_result: Default::default(),
         review: Default::default(),
         equation_builds: None,
         file_password: Default::default(),
@@ -8533,6 +8549,7 @@ fn collect_paragraph_line_geom(
             start_x: line_x,
             hit_left,
             hit_width,
+            area: (para_x, para_box.size.width),
             y_top: line_y,
             height: line.height,
             band_top,
@@ -9776,6 +9793,8 @@ struct CaretStyle {
     script_hint: &'static str,
     /// Issue #1019 — the colour of its text where nothing names one.
     automatic_color: [u8; 4],
+    /// Issue #1154 — the language its text is in.
+    language: String,
 }
 
 /// Issues #423 / #420 — `Engine::font_slots_of`'s result: the per-slot
@@ -10120,6 +10139,22 @@ fn caret_rect_geom(
     })
 }
 
+/// Issue #1142 — the text area the line of the caret stands in, in points of
+/// its page: what the ruler is over. None for turned text, which runs across it.
+fn text_area_at(
+    geom: &[LineGeom],
+    caret: &BridgeLogicalPos,
+    hint: LineHint,
+    scale: f32,
+) -> Option<bridge::BridgeTextArea> {
+    let line = caret_line(geom, caret, hint).filter(|l| l.turn.is_none())?;
+    let (left, width) = line.area;
+    Some(bridge::BridgeTextArea {
+        left_pt: left / scale,
+        width_pt: width / scale,
+    })
+}
+
 /// Affinity-aware x lookup. At a BiDi seam two slots share the same
 /// byte offset (logical end of one run + logical end of the next
 /// directional run); they sit at DIFFERENT x's. Pick whichever the
@@ -10343,11 +10378,13 @@ fn replaced_text_style(
         });
     }
     let p = doc.paragraph_at_path(&bridge_to_engine_path(start.path.clone()))?;
+    /* Issue #1191 — the number of a note does not either: it is raised. */
+    let at = start.offset.max(p.note_text_start());
     /* Issue #898 — a formula says nothing about text. */
-    let text = (start.offset as usize) < p.text.len() && !p.is_formula(start.offset);
+    let text = (at as usize) < p.text.len() && !p.is_formula(at);
     text.then(|| ReplacedStyle {
-        in_link: p.style_at(start.offset),
-        outside: p.unlinked_style_at(start.offset, &doc.char_styles),
+        in_link: p.style_at(at),
+        outside: p.unlinked_style_at(at, &doc.char_styles),
     })
 }
 
@@ -11454,7 +11491,7 @@ fn patch_to_latin_span_style(
         (`SpanStyle::merged_with`). */
         font_bindings: None,
         color_theme: None,
-        lang: None,
+        lang: attrs.language.as_deref().and_then(text_language::named),
         rtl: None,
         /* Issues #359 / #104 / #249 — the complex-script twins and the
         character style are filled by the slot routing
@@ -11752,6 +11789,9 @@ impl Engine {
         let step_before = self.undo.current_step();
         let object = self.object_before(&cmd);
         let was = self.before_step(&cmd);
+        /* Issue #1132 — and what a deletion there compares with. */
+        let erased = self.before_erasing(cmd_kind);
+        let in_result = self.caret_in_result().cloned();
         /* Issue #774 — a keystroke that continues the burst the current
         step collects amends that step instead of pushing one. */
         let meta = cmd.meta();
@@ -11792,6 +11832,7 @@ impl Engine {
         if self.mutation_seq == seq_before && self.undo.revision() != revision_before {
             self.mutation_seq += 1;
         }
+        self.settle_caret_in_result(meta.moves_selection, erased, in_result, revision_before);
         /* Issue #489 — "this selection includes its last mark" outlives
         only the commands that leave that very selection in place. */
         if self.mark_selection.is_some() && self.live_mark_selection().is_none() {
@@ -12680,6 +12721,11 @@ impl Engine {
             Command::SetFormattingMarks { enabled, names } => {
                 self.do_set_formatting_marks(enabled, names)
             }
+            Command::SetNoteNumbering {
+                endnotes,
+                numbering,
+                whole_document,
+            } => self.do_set_note_numbering(endnotes, numbering, whole_document),
             Command::SetFieldInstruction { at, instruction } => {
                 self.at_caret(at, |e, at| e.do_set_field_instruction(at, instruction))
             }
@@ -13222,6 +13268,7 @@ impl Engine {
         targets: &[engine::RangeTarget],
         mut patch: SpanStyle,
     ) -> Option<DocumentTree> {
+        text_language::for_text(doc, targets, &mut patch);
         let doc = char_style::defined_for(doc, &mut patch);
         let changed = if self.tracking_changes {
             let date = self.current_review_date();
@@ -13947,6 +13994,7 @@ impl Engine {
             undo_carets,
             markup_view: self.markup_view(),
             file_has_password: self.file_password != file_password::FilePassword::None,
+            caret_in_result: self.caret_in_result().cloned(),
             parts: Default::default(),
         }
     }
@@ -14171,6 +14219,8 @@ impl Engine {
         self.a11y_cache = None;
         self.dirty.invalidate(full_page_rect(self.scale()));
         self.revalidate_selection_session();
+        self.in_result =
+            caret_in_result::InResult::restored(s.caret_in_result, self.undo.revision());
         RestoreReport {
             package_lost,
             bounds_repaired,
@@ -17196,6 +17246,12 @@ impl Engine {
             if !regenerate_tocs && matches!(site.story, engine::FieldStory::TextBox(_)) {
                 return None;
             }
+            /* Issues #1131 / #1132 — a result somebody corrected is saved as
+            the page shows it; F9 writes it new. */
+            let corrected = site.field.is_by_hand() || site.paragraph.has_change_inside(site.field);
+            if corrected && !regenerate_tocs {
+                return None;
+            }
             /* Issue #697 — dispatch the keyword once (the evaluator takes
             the typed field, no second tokenization). */
             let typed = site.field.typed();
@@ -17232,7 +17288,10 @@ impl Engine {
             }
             value
         });
-        (new_doc, changed)
+        match new_doc.without_corrections().filter(|_| regenerate_tocs) {
+            Some(updated) => (updated, true),
+            None => (new_doc, changed),
+        }
     }
 
     /// Issue #77 — `(story, paragraph path, field index) → live value`
@@ -17271,7 +17330,7 @@ impl Engine {
                 let Some(v) = lf.evaluated_text.as_deref() else {
                     continue;
                 };
-                let Some((index, _)) = sp.live_fields().find(|(_, f)| {
+                let Some((index, _)) = sp.self_updating_fields().find(|(_, f)| {
                     /* Issue #697 — by the whole range: two fields can
                     start at one byte (a nested one, an empty one). */
                     f.start == lf.byte_range.start && f.end == lf.byte_range.end
@@ -18260,6 +18319,18 @@ impl Engine {
         self.selection_changed()
     }
 
+    /// All of `doc`, the story being edited. The number in front of a note is no
+    /// text of it (issue #1191): Word takes it along, and what is typed over the
+    /// note then has none.
+    fn whole_story(&self, doc: &DocumentTree) -> (BridgeLogicalPos, BridgeLogicalPos) {
+        let mut first = story_edge_pos(doc, false);
+        if matches!(self.active_story, StoryTarget::Note { .. }) {
+            let p = doc.paragraph_at_path(&bridge_to_engine_path(first.path.clone()));
+            first.offset = p.map_or(0, engine::Paragraph::note_text_start);
+        }
+        (first, story_edge_pos(doc, true))
+    }
+
     /// `Command::SelectAll` — anchor at the document start, caret at the very
     /// last paragraph's byte length. Empty document collapses to (0, 0).
     fn do_select_all(&mut self) -> Event {
@@ -18267,8 +18338,7 @@ impl Engine {
         addresses (the story tree in header/footer mode) and anchor on a
         real paragraph: a table-first document has no paragraph at
         `top(0)`, and a selection endpoint must always resolve. */
-        let (anchor, caret) =
-            self.with_selection_doc(|doc| (story_edge_pos(doc, false), story_edge_pos(doc, true)));
+        let (anchor, caret) = self.with_selection_doc(|doc| self.whole_story(doc));
         self.pending_format = None;
         /* Audit gap B.M4 — SelectAll is a non-arrow motion; reset
         affinity. */
@@ -18828,7 +18898,12 @@ impl Engine {
             slot_formats: mixed.marked_in(fonts.formats),
             attrs_mixed: mixed.shown,
             paragraph_direction: self.paragraph_direction_over(&start, &end),
-            section_geometry: self.section_geometry_for_caret(&sel.caret.path),
+            section_geometry: self
+                .section_geometry_for_caret(&sel.caret.path)
+                .map(|section| BridgeSectionGeometry {
+                    caret_area: text_area_at(&geom, &sel.caret, self.caret_line_hint, scale),
+                    ..section
+                }),
             cell_properties: self.cell_properties_for_caret(&sel.caret.path),
             tab_stops: self.tab_stops_for_caret(&shown),
             paragraph_indent: self.indent_for_caret(&shown),
@@ -19106,10 +19181,13 @@ impl Engine {
                 .map(page_decor_commands::line_numbering_to_bridge),
             page_number_format: section.page_num.format.token().to_owned(),
             page_number_start: section.page_num.start,
+            footnote_numbering: self.note_numbering_shown(engine::NoteKind::Footnote, &section),
+            endnote_numbering: self.note_numbering_shown(engine::NoteKind::Endnote, &section),
             mirror_margins: self.undo.current().settings.mirror_margins,
             vertical_alignment: page_setup_commands::vertical_to_bridge(section.v_align),
             selected_sections,
             mixed,
+            caret_area: None,
         })
     }
 
@@ -19535,12 +19613,15 @@ impl Engine {
         values the renderer paints (Heading 1 reports bold even with
         zero direct formatting). Phase 3 (#39) — story-aware doc. */
         let pending = self.pending_format.clone().filter(|_| collapsed);
+        let armed_language = pending.as_ref().and_then(text_language::armed);
+        let mut speaks = None;
         let (full, direct, char_style, complex, script_hint, around) =
             self.with_selection_doc(|doc| {
                 let Some(p) = doc.paragraph_at_path(&engine_path) else {
                     let armed = pending.unwrap_or_default().patch;
                     return (armed.clone(), armed, None, false, "Arab", None);
                 };
+                speaks = text_language::slot_at(p, pos.offset, collapsed);
                 /* Backlog #11 — formatting armed for typing is the next text's
                 own; issue #801 — the character style among it brings its look. */
                 let mut styles = std::borrow::Cow::Borrowed(doc);
@@ -19588,7 +19669,12 @@ impl Engine {
         let ground = full.fill(doc.theme.as_deref()).or(around).or(box_ground);
         let automatic_color =
             box_color.unwrap_or_else(|| automatic_text_color(ground.or_else(|| page_ground(doc))));
+        let slot = armed_language
+            .or(complex.then_some(engine::LangSlot::ComplexScript))
+            .or(speaks)
+            .unwrap_or(engine::LangSlot::Latin);
         CaretStyle {
+            language: full.language(slot, doc.theme.as_deref().map(|t| &t.font_lang)),
             full,
             direct,
             char_style,
@@ -19640,7 +19726,7 @@ impl Engine {
                 Some(engine::VertAlign::Subscript) => VerticalScript::Subscript,
                 _ => VerticalScript::Normal,
             },
-            language: String::new(),
+            language: caret.language.clone(),
             caps: style.caps.unwrap_or(false),
             small_caps: style.small_caps.unwrap_or(false),
             effects: text_effects::of(&style),
@@ -20036,23 +20122,12 @@ impl Engine {
         patch; the part is left as it is and nothing is pushed. */
         let changed = self.style_targets_in(&temp, &targets, style);
         if let Some(new_doc) = &changed {
-            /* Keep the selection (a formatting change should not collapse
-            it) — commit manually rather than through commit_story_edit. */
+            /* The selection stays as it is, as in the body (issue #1138):
+            commit manually rather than through commit_story_edit. */
             let target = self.active_story.part().expect("guarded by caller");
             let new_real = write_story(self.undo.current(), &target, new_doc);
             self.push_edit(new_real);
         }
-        let kind = self
-            .selection
-            .as_ref()
-            .filter(|s| ordered(s.anchor.clone(), s.caret.clone()) == (start.clone(), end.clone()))
-            .map_or(SelectionKind::Linear, |s| s.kind.clone());
-        self.selection = Some(SelectionState {
-            anchor: start,
-            caret: end,
-            ideal_x: None,
-            kind,
-        });
         if changed.is_some() {
             self.dirty.invalidate(full_page_rect(self.scale()));
             if let Err(e) = self.maybe_repaint_result() {
@@ -21670,6 +21745,8 @@ impl Engine {
         } else {
             base.insert_text(at.clone(), text)
         };
+        /* Issue #1132 — a correction goes into the field's result. */
+        let new_doc = self.typed_into_result(new_doc, doc, (&from, &to), &at, text);
         /* Issue #1120 — over a content control's first words: its text. */
         let new_doc = doc.text_in_its_control(new_doc, (&from, &to), &at, text.len() as u32);
         /* Issue #662 — with review mode on the direction is recorded too. */
@@ -22019,10 +22096,8 @@ impl Engine {
         end: &BridgeLogicalPos,
         forward: bool,
     ) -> RowDelete {
-        let whole_story = self.includes_its_mark(start, end)
-            && *start == story_edge_pos(doc, false)
-            && *end == story_edge_pos(doc, true);
-        if whole_story {
+        let (first, last) = self.whole_story(doc);
+        if self.includes_its_mark(start, end) && *start == first && *end == last {
             RowDelete::Remove
         } else {
             RowDelete::for_key(forward)
@@ -22303,9 +22378,23 @@ impl Engine {
         forward: bool,
         by_word: bool,
     ) -> Option<FieldDeleteStep> {
-        self.with_selection_doc(|d| {
-            Self::delete_target_in(d, self.field_code_view, caret, forward, by_word)
-        })
+        let step = self.with_selection_doc(|d| {
+            Self::delete_target_in(d, self.field_code_view, caret.clone(), forward, by_word)
+        })?;
+        /* Issue #1132 — not when the caret stands in the result. */
+        let raw = |lo: &BridgeLogicalPos, hi: &BridgeLogicalPos| {
+            let (from, to) = self.delete_target_raw(caret, forward, by_word)?;
+            let inside = from.path == to.path
+                && (lo.path == from.path && lo.offset <= from.offset)
+                && (hi.path == to.path && to.offset <= hi.offset);
+            inside.then_some(FieldDeleteStep::Delete(from, to))
+        };
+        match &step {
+            FieldDeleteStep::Select(lo, hi) if self.erases_in_result(forward) => {
+                raw(lo, hi).or(Some(step))
+            }
+            _ => Some(step),
+        }
     }
 
     fn delete_target_raw(
@@ -25954,6 +26043,7 @@ mod tests {
             mark_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
+            in_result: Default::default(),
             review: Default::default(),
             equation_builds: None,
             file_password: Default::default(),
@@ -26107,6 +26197,7 @@ mod tests {
             start_x: 0.0,
             hit_left: 0.0,
             hit_width: 100.0,
+            area: (0.0, 100.0),
             y_top: 5.0,
             height: 20.0,
             band_top: 5.0,
@@ -26158,6 +26249,7 @@ mod tests {
             start_x: 0.0,
             hit_left: 0.0,
             hit_width: 100.0,
+            area: (0.0, 100.0),
             y_top: 5.0,
             height: 20.0,
             band_top: 5.0,
@@ -26202,6 +26294,7 @@ mod tests {
             start_x: hit_left,
             hit_left,
             hit_width,
+            area: (hit_left, hit_width),
             y_top: 100.0,
             height: 24.0,
             band_top: 100.0,
@@ -26814,6 +26907,7 @@ mod tests {
             mark_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
+            in_result: Default::default(),
             review: Default::default(),
             equation_builds: None,
             file_password: Default::default(),
@@ -26896,6 +26990,7 @@ mod tests {
             mark_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
+            in_result: Default::default(),
             review: Default::default(),
             equation_builds: None,
             file_password: Default::default(),
@@ -26969,6 +27064,7 @@ mod tests {
             mark_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
+            in_result: Default::default(),
             review: Default::default(),
             equation_builds: None,
             file_password: Default::default(),
@@ -27038,6 +27134,7 @@ mod tests {
             start_x: 0.0,
             hit_left: 0.0,
             hit_width: 100.0,
+            area: (0.0, 100.0),
             y_top: 0.0,
             height: 20.0,
             band_top: 0.0,
@@ -27128,6 +27225,7 @@ mod tests {
             mark_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
+            in_result: Default::default(),
             review: Default::default(),
             equation_builds: None,
             file_password: Default::default(),
@@ -27870,6 +27968,7 @@ mod tests {
                 mark_selection: None,
                 layout_audit: std::rc::Rc::default(),
                 placed_ends: None,
+                in_result: Default::default(),
                 review: Default::default(),
                 equation_builds: None,
                 file_password: Default::default(),
@@ -31706,6 +31805,7 @@ mod tests {
             mark_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
+            in_result: Default::default(),
             review: Default::default(),
             equation_builds: None,
             file_password: Default::default(),
@@ -37362,6 +37462,12 @@ mod whole_pixel_tests;
 #[cfg(test)]
 mod note_nav_tests;
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod note_options_tests;
+
+/// Issue #1138 — what a key does to a selection, in every kind of place.
+#[cfg(test)]
+mod story_selection_tests;
 /// Issue #1069 — new headers, footers and notes have Word's styles.
 #[cfg(test)]
 mod story_style_tests;
@@ -37744,6 +37850,8 @@ mod table_cursor_tests;
 #[cfg(all(test, feature = "fuzz-native"))]
 mod hf_entry_caret_tests;
 
+#[cfg(test)]
+mod caret_area_tests;
 /// Issue #557 — the caret is the caret run's ascent + descent (an empty
 /// paragraph: the mark's), hung off the baseline, not the line box
 /// (`fuzz-native`).

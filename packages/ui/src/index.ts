@@ -273,6 +273,7 @@ export { LinkCard } from './LinkCard';
 export { linkDialogFor } from './linkDialogState';
 export type { LinkDialogState } from './linkDialogState';
 export { NoteButtons } from './NoteButtons';
+export { NoteOptionsButton } from './NoteOptionsButton';
 export { TextBoxButton } from './TextBoxButton';
 export { HistoryButtons } from './HistoryButtons';
 export { CapsButtons } from './CapsButtons';
