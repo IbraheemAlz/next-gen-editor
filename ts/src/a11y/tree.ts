@@ -689,6 +689,14 @@ export function createA11yReconciler(root: HTMLElement): A11yReconciler {
                     }
                     break;
                 }
+                /* Issue #216 — a note or a text box in a cell or a header. */
+                case 'UPDATE_REGION': {
+                    const inside = slots[patch.index]?.el.querySelectorAll<HTMLElement>('[data-story-id]');
+                    const old = Array.from(inside ?? []).find((el) => el.dataset.storyId === patch.id);
+                    old?.replaceWith(buildNode(patch.node));
+                    break;
+                }
+                /* Issue #1071 — other rows in a table. */
                 case 'ROWS': {
                     const table = slots[patch.index]?.el;
                     if (table) replaceRows(table, patch);

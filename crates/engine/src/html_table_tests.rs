@@ -135,10 +135,66 @@ fn hostile_markup_is_read_in_one_pass() {
         ),
         format!("<p style=\"{}\">x</p>", many("color:red;")),
         format!("<p class=\"{}\">x</p>", many("a ")),
+        merges_to_the_end("<tr><td>x", MANY),
+        merges_to_the_end("<tr>", MANY),
+        merges_to_the_end("<tr><td colspan=63>x", MANY),
     ];
     for page in &pages {
         let blocks = paste(page);
         assert!(blocks.len() <= 4 * MANY, "{}", &page[..40]);
         crate::html::from_html_document(page);
     }
+}
+
+/// A first row whose cells 3 to 33 reach down to the end of the table, then
+/// `rows` more rows: `row` is the markup of one.
+fn merges_to_the_end(row: &str, rows: usize) -> String {
+    format!(
+        "<table><tr><td>a<td>b{}{}",
+        "<td rowspan=0>".repeat(31),
+        row.repeat(rows)
+    )
+}
+
+/// Issue #1145 — each row here takes 32 of the 65,536 cells one paste may add
+/// (the gap at column 2 and the 31 columns under the merges): row 2,049 found
+/// the room used up exactly at its gap, and the reader never came back.
+#[test]
+fn a_table_ends_where_no_cell_may_be_added_any_more() {
+    let blocks = paste(&merges_to_the_end("<tr><td>x", 5_000));
+    let t = table(&blocks);
+    assert_eq!(t.rows.len(), 5_001);
+    /* Every cell the page has is there. */
+    let written = |row: &&TableRow| {
+        row.cells
+            .iter()
+            .any(|c| matches!(&c.blocks[..], [Block::Paragraph(p)] if p.text == "x"))
+    };
+    assert_eq!(t.rows.iter().filter(written).count(), 5_000);
+    /* The merges reach as far as the room does, and end there. */
+    assert_eq!(t.rows[2_048].cells.len(), 33);
+    assert_eq!(t.rows[2_049].cells.len(), 1);
+    assert_eq!(t.rows[5_000].cells.len(), 1);
+}
+
+/// A web page's cell may hold a table and nothing else. Word's never does: a
+/// file with such a cell does not open there.
+#[test]
+fn a_cell_ends_with_a_paragraph_behind_a_table_inside_it() {
+    let blocks = paste(
+        "<table><tr><td><table><tr><td>in</td></tr></table></td>\
+         <td><table><tr><td>two</td></tr></table>behind</td></tr></table>",
+    );
+    let shape = |cell: &TableCell| -> Vec<Option<String>> {
+        cell.blocks
+            .iter()
+            .map(|b| match b {
+                Block::Paragraph(p) => Some(p.text.clone()),
+                Block::Table(_) => None,
+            })
+            .collect()
+    };
+    let cells = &table(&blocks).rows[0].cells;
+    assert_eq!(shape(&cells[0]), [None, Some(String::new())]);
+    assert_eq!(shape(&cells[1]), [None, Some("behind".into())]);
 }

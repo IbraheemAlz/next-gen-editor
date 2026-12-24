@@ -446,7 +446,7 @@ fn a_selection_into_a_nested_table_copies_both_levels() {
         shape(&got.html_blocks()),
         concat!(
             r#"["A" | ["N1" | "N2" / "N3" | "N4"], "after" / "#,
-            r#""before", ["M1" | "M2" / "M3" | "M4"] | ["O1" | "O2"]]"#
+            r#""before", ["M1" | "M2" / "M3" | "M4"], "" | ["O1" | "O2"], ""]"#
         )
     );
     select(

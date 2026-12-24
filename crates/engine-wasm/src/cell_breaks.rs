@@ -6,10 +6,14 @@
 //! reads its text through this module: the layout
 //! (`StyleContext::cell_paragraph`, so the paragraph and table caches key it
 //! too), the column widths and the accessibility tree.
+//!
+//! Issue #930 — the same holds in a header, a footer, a note and a text box
+//! ([`in_story`]): they have no next page either (not measured in Word).
 
 use crate::A11ySentinelMark;
 use bridge::A11yObjectKind;
 use engine::text_input::{COLUMN_BREAK, LINE_BREAK, PAGE_BREAK};
+use std::borrow::Cow;
 
 /// `text` as a cell lays it out: every page break is
 /// [`layout::INERT_BREAK`], and a column break (issue #871) only ends its
@@ -22,6 +26,17 @@ pub(crate) fn laid_out(text: &str) -> Option<String> {
     };
     text.contains([PAGE_BREAK, COLUMN_BREAK])
         .then(|| text.chars().map(as_laid).collect())
+}
+
+/// `para` of a header, a footer, a note or a text box as it is laid out.
+pub(crate) fn in_story(para: &engine::Paragraph) -> Cow<'_, engine::Paragraph> {
+    match laid_out(&para.text) {
+        None => Cow::Borrowed(para),
+        Some(text) => Cow::Owned(engine::Paragraph {
+            text,
+            ..para.clone()
+        }),
+    }
 }
 
 /// Issue #871 — the page and column breaks of `text` for a screen reader,
@@ -45,7 +60,7 @@ pub(crate) fn marks(text: &str) -> impl Iterator<Item = A11ySentinelMark> + '_ {
         })
 }
 
-/// The accessibility `nodes` of one cell: a page break is not there, so the
+/// The accessibility `nodes` of one cell or story: a page break is not there, so the
 /// text on both sides of it is one run again; a column break is the end of a
 /// line.
 pub(crate) fn read_nodes(nodes: &mut [bridge::A11yNode]) {

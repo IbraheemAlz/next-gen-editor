@@ -2,12 +2,16 @@
 //! comes to them stands on its pages as one that is in the flow with all of
 //! its rows.
 
-use crate::boxes::{LayoutBlock, PageBox, TableBox, TableCellBox, TableRowBox};
-use crate::page::Margins;
-use crate::paginate::{PageGeometry, Paginator, WHOLE_TABLES};
+use super::table_rest::WHOLE_TABLES;
+use super::tests::{fake_note_bodies, fake_paragraph_with_footnote_ref};
+use super::*;
+use crate::boxes::{TableCellBox, TableRowBox};
+use crate::fit_merged_cells;
 use crate::table_split_tests::{cell, row};
-use crate::{close_last_row, fit_merged_cells, recompute_vmerge_spans, restack_rows};
 use engine::VMergeRole;
+
+/// The footnotes of a document: id, lines, their height.
+type Notes = Vec<(u32, usize, f32)>;
 
 struct Rng(u64);
 
@@ -21,9 +25,21 @@ impl Rng {
     }
 }
 
+/// Let one of the lines of `cell` refer to a footnote that joins `notes`.
+fn refer(cell: &mut TableCellBox, notes: &mut Notes, rng: &mut Rng) {
+    let Some(LayoutBlock::Paragraph(p)) = cell.content.first_mut() else {
+        return;
+    };
+    let id = notes.len() as u32 + 1;
+    notes.push((id, 1 + rng.below(6), 14.0));
+    let mark = fake_paragraph_with_footnote_ref(id, 1, 16.0);
+    let at = rng.below(p.lines.len());
+    p.lines[at].runs.extend(mark.lines[0].runs.last().cloned());
+}
+
 /// A table of two or three columns, some of its cells merged downwards, some
-/// rows taller than a page, some that may not be cut.
-fn table(rng: &mut Rng, rows: usize) -> TableBox {
+/// rows taller than a page, some that may not be cut, some with footnotes.
+fn table(rng: &mut Rng, rows: usize, notes: &mut Notes) -> TableBox {
     let columns = 2 + rng.below(2);
     let headers = rng.below(3);
     let mut open = vec![0usize; columns];
@@ -49,6 +65,9 @@ fn table(rng: &mut Rng, rows: usize) -> TableBox {
                     open[c] = 1 + rng.below(6);
                     b.v_merge = VMergeRole::Restart;
                 }
+                if rng.below(30) == 0 {
+                    refer(&mut b, notes, rng);
+                }
                 b
             })
             .collect();
@@ -71,7 +90,7 @@ fn table(rng: &mut Rng, rows: usize) -> TableBox {
     table
 }
 
-fn paginate(blocks: &[LayoutBlock], page: f32) -> (Vec<PageBox>, String) {
+fn paginate(blocks: &[LayoutBlock], page: f32, notes: &Notes) -> (Vec<PageBox>, String) {
     let geometry = PageGeometry {
         width: 300.0,
         height: page,
@@ -91,7 +110,8 @@ fn paginate(blocks: &[LayoutBlock], page: f32) -> (Vec<PageBox>, String) {
         Default::default(),
         false,
         false,
-    );
+    )
+    .with_note_bodies(fake_note_bodies(notes));
     for b in blocks {
         pag.push_block(b.clone(), 0.0, 0.0);
     }
@@ -101,17 +121,18 @@ fn paginate(blocks: &[LayoutBlock], page: f32) -> (Vec<PageBox>, String) {
 
 #[test]
 fn rows_that_wait_stand_where_they_would_in_the_flow() {
-    let mut pages = 0;
+    let (mut pages, mut noted) = (0, 0);
     for seed in 0..60 {
         let mut rng = Rng(seed);
         let long = 70 + rng.below(200);
+        let mut notes = Notes::new();
         let blocks: Vec<LayoutBlock> = [long, 3, long]
-            .map(|n| LayoutBlock::Table(table(&mut rng, n)))
+            .map(|n| LayoutBlock::Table(table(&mut rng, n, &mut notes)))
             .into();
         let page = 150.0 + 40.0 * rng.below(12) as f32;
-        let quick = paginate(&blocks, page);
+        let quick = paginate(&blocks, page, &notes);
         WHOLE_TABLES.with(|w| w.set(true));
-        let whole = paginate(&blocks, page);
+        let whole = paginate(&blocks, page, &notes);
         WHOLE_TABLES.with(|w| w.set(false));
         assert_eq!(quick.1, whole.1, "seed {seed}: what is said");
         assert_eq!(quick.0.len(), whole.0.len(), "seed {seed}: pages");
@@ -119,6 +140,9 @@ fn rows_that_wait_stand_where_they_would_in_the_flow() {
             assert!(a == b, "seed {seed}: page {i}");
         }
         pages += quick.0.len();
+        let has_notes = |p: &&PageBox| !p.footnotes.entries.is_empty();
+        noted += quick.0.iter().filter(has_notes).count();
     }
     assert!(pages > 600, "{pages} pages");
+    assert!(noted > 300, "{noted} pages with notes");
 }

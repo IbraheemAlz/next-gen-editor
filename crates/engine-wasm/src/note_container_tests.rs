@@ -11,7 +11,7 @@ use super::*;
 
 const SENTINEL: char = '\u{FFFC}';
 
-fn para(text: &str, refs: &[(u32, engine::InlineKind)]) -> engine::Paragraph {
+pub(super) fn para(text: &str, refs: &[(u32, engine::InlineKind)]) -> engine::Paragraph {
     engine::Paragraph {
         text: text.to_string(),
         inline_objects: refs
@@ -43,7 +43,7 @@ fn endnote_ref(id: u32) -> engine::InlineKind {
 }
 
 /// A paragraph `"<head>\u{FFFC}<tail>"` whose sentinel is `kind`.
-fn para_with(head: &str, kind: engine::InlineKind, tail: &str) -> engine::Paragraph {
+pub(super) fn para_with(head: &str, kind: engine::InlineKind, tail: &str) -> engine::Paragraph {
     para(
         &format!("{head}{SENTINEL}{tail}"),
         &[(head.len() as u32, kind)],
@@ -72,7 +72,7 @@ fn add_footnote(d: &mut DocumentTree, id: u32, text: &str) {
     );
 }
 
-fn one_cell_table(p: engine::Paragraph) -> engine::Table {
+pub(super) fn one_cell_table(p: engine::Paragraph) -> engine::Table {
     engine::Table {
         props: engine::TableProperties {
             cell_margins: engine::CellMargins::STOCK,
@@ -91,7 +91,7 @@ fn one_cell_table(p: engine::Paragraph) -> engine::Table {
     }
 }
 
-fn inline_text_box(story_para: engine::Paragraph) -> engine::InlineKind {
+pub(super) fn inline_text_box(story_para: engine::Paragraph) -> engine::InlineKind {
     engine::InlineKind::TextBox {
         width_emu: 2 * 914_400,
         height_emu: 914_400,

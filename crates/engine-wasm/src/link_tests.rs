@@ -645,7 +645,7 @@ fn the_link_under_a_point_is_found_without_moving_the_caret() {
                 at: BridgePoint { x, y },
             },
         );
-        let Event::LinkTarget { link } = evt else {
+        let Event::LinkTarget { link, .. } = evt else {
             panic!("a LinkTarget: {evt:?}");
         };
         link.map(|l| l.address)

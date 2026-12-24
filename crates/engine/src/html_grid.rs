@@ -327,9 +327,14 @@ impl TableBuild {
             return;
         }
         /* Merges reaching past the row's last cell: fill the gap with
-        plain cells, then cover them. */
+        plain cells, then cover them. Where no cell may be added any more
+        the merges end, or this would find the same one for ever (#1145). */
         while let Some(next) = (row.at..self.spans.len()).find(|&c| self.spans[c].is_some()) {
-            while row.at < next && self.fill.take() {
+            while row.at < next {
+                if !self.fill.take() {
+                    self.spans.clear();
+                    break;
+                }
                 row.push(covered_cell(CellProperties::default()), 1);
             }
             self.cover(&mut row);

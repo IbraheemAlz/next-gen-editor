@@ -108,7 +108,7 @@ fn whole(d: &DocumentTree) -> Vec<Block> {
 
 fn copied(blocks: &[Block], d: &DocumentTree) -> String {
     let notes = d.copied_notes(blocks, false);
-    to_clipboard_html_with(blocks, d, &NoObjects, &notes).html
+    to_clipboard_html_with(blocks, d, &NoObjects, &notes, &|| d.note_markers()).html
 }
 
 fn paste(html: &str, d: &DocumentTree, place: PastePlace) -> (Vec<Block>, HtmlAdoption) {

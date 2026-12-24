@@ -50,7 +50,7 @@ fn stays_whole() -> bool {
 #[cfg(test)]
 thread_local! {
     /// Test-only: every table is in the flow with all of its rows.
-    pub(crate) static WHOLE_TABLES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static WHOLE_TABLES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 impl Paginator<'_> {

@@ -318,7 +318,7 @@ impl Engine {
         last: &mut A11yMemory,
         was: Range<usize>,
         now: Range<usize>,
-    ) -> Option<Option<A11yPatch>> {
+    ) -> Option<Vec<A11yPatch>> {
         let doc = self.undo.current();
         if (was.len(), now.len()) != (1, 1) {
             return None;
@@ -352,23 +352,27 @@ impl Engine {
             a11y_rows(new, rows.clone(), dirs, scope, &path)
         });
         let then = &node.rows[rows.clone()];
-        let patch = (then != read).then(|| {
-            a11y_delta::changed_rows(index as u32, rows.start, then, &read).unwrap_or(
-                A11yPatch::Rows {
-                    index: index as u32,
-                    from: rows.start as u32,
-                    removed: rows.len() as u32,
-                    rows: read.clone(),
-                },
-            )
-        });
+        let patches = match then == read {
+            true => Vec::new(),
+            false => {
+                let changed = a11y_delta::changed_rows(index as u32, rows.start, then, &read);
+                changed.unwrap_or_else(|| {
+                    vec![A11yPatch::Rows {
+                        index: index as u32,
+                        from: rows.start as u32,
+                        removed: rows.len() as u32,
+                        rows: read.clone(),
+                    }]
+                })
+            }
+        };
         node.rows.splice(rows, read);
         last.doc = doc.clone();
         #[cfg(test)]
         {
             last.read = 1;
         }
-        Some(patch)
+        Some(patches)
     }
 
     fn a11y_since(&self, mut last: A11yMemory) -> (A11yMemory, Vec<A11yPatch>) {
@@ -397,8 +401,8 @@ impl Engine {
         }
 
         let from = last.starts[first];
-        if let Some(patch) = self.a11y_rows_since(&mut last, first..old_end, first..new_end) {
-            return (last, shift.into_iter().chain(patch).collect());
+        if let Some(rows) = self.a11y_rows_since(&mut last, first..old_end, first..new_end) {
+            return (last, shift.into_iter().chain(rows).collect());
         }
         /* A footnote reads after its first reference. One the changed blocks
         refer to and did not hold was told in front of them. */
