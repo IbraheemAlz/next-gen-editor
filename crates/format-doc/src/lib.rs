@@ -66,6 +66,9 @@ mod ffn;
 mod fib;
 mod fields;
 mod fkp;
+#[cfg(test)]
+mod frame_tests;
+mod frames;
 mod le;
 mod lists;
 #[cfg(test)]

@@ -41,6 +41,7 @@ use engine::{
 };
 
 use crate::ffn::FontTable;
+use crate::frames::Frame;
 use crate::props::{CharProps, ParaProps};
 use crate::sprm::{SGC_CHARACTER, SGC_PARAGRAPH, prls};
 use crate::stsh::{
@@ -121,6 +122,8 @@ enum Slot {
     None,
     Paragraph {
         id: String,
+        /// The frame it puts its paragraphs in.
+        frame: Frame,
     },
     Character {
         id: String,
@@ -264,11 +267,13 @@ impl StyleSheet {
                     let mut under_para = para_defaults.clone();
                     let mut under_run = run_defaults.clone();
                     let mut own = (ParaProperties::default(), SpanStyle::default());
+                    let mut frame = Frame::default();
                     for s in chain(istd, Stk::Paragraph).iter().rev() {
                         let pp = own_para(&s.papx, &under_para, lists);
                         let run = own_run(&s.chpx, &under_run, &fonts);
                         under_para = ParaProperties::cascade([&under_para, &pp.props]);
                         under_run = under_run.merged_with(run.clone());
+                        frame = pp.frame.over(frame);
                         own = (pp.props, run);
                     }
                     let next = id_of(std.istd_next, Stk::Paragraph).filter(|n| n != id);
@@ -287,7 +292,8 @@ impl StyleSheet {
                             gallery: gallery(std),
                         },
                     );
-                    slots[istd] = Slot::Paragraph { id: id.clone() };
+                    let id = id.clone();
+                    slots[istd] = Slot::Paragraph { id, frame };
                 }
                 Stk::Character => {
                     let mut under = SpanStyle::default();
@@ -366,10 +372,18 @@ impl StyleSheet {
     /// with Normal through the engine's cascade.
     pub(crate) fn paragraph_style_id(&self, istd: Option<u16>) -> Option<String> {
         match self.slot(istd) {
-            Slot::Paragraph { id } if istd.map(usize::from) != self.default_istd => {
+            Slot::Paragraph { id, .. } if istd.map(usize::from) != self.default_istd => {
                 Some(id.clone())
             }
             _ => None,
+        }
+    }
+
+    /// The frame that paragraph style `istd` puts its paragraphs in.
+    pub(crate) fn frame(&self, istd: Option<u16>) -> Frame {
+        match self.slot(istd) {
+            Slot::Paragraph { frame, .. } => *frame,
+            _ => Frame::default(),
         }
     }
 

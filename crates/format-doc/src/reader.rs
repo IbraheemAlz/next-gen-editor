@@ -51,6 +51,7 @@ use crate::budget::Budget;
 use crate::error::DocError;
 use crate::fields::{Closed, OpenFields, Overlays, overlays};
 use crate::fkp::{Bins, Run};
+use crate::frames::Frame;
 use crate::le::{u16_at, u32_at};
 use crate::officeart::Blip;
 use crate::piece::{Piece, PieceTable, PrmRef, char_in_piece};
@@ -205,6 +206,7 @@ struct StyleView {
     para: ParaProperties,
     /// What its runs show: the document defaults and the style chain.
     run: SpanStyle,
+    frame: Frame,
 }
 
 /// Apply a piece's `Prm` sprms of group `sgc` through `f`.
@@ -416,6 +418,7 @@ impl<'a> Walk<'a> {
             Rc::new(StyleView {
                 para: cascade.para(&styles.para_defaults, id.as_deref()),
                 run: cascade.run(&styles.run_defaults, id.as_deref()),
+                frame: styles.frame(istd),
                 id,
             })
         });
@@ -465,13 +468,20 @@ impl<'a> Walk<'a> {
         Ok(record)
     }
 
+    /// What a paragraph formatted by `pp` in the style of `view` says itself.
+    /// The model's styles know no frame, so it says its style's too.
+    fn own(&self, mut pp: ParaProps, view: &StyleView) -> ParaProperties {
+        pp.frame = pp.frame.over(view.frame);
+        pp.finish(&view.para, self.src.lists).direct()
+    }
+
     /// The record that the paragraph was formatted as `was`.
     fn para_change(&mut self, was: ParaProps, by: By) -> Result<ParaPropsChange, DocError> {
         let revision = self.record(RevisionKind::FormatChange, by)?;
         let view = self.view(was.istd);
         let mut before = Paragraph {
             style_id: view.id.clone(),
-            direct_overrides: was.finish(&view.para, self.src.lists).direct(),
+            direct_overrides: self.own(was, &view),
             ..Paragraph::default()
         };
         /* Which list it was in may be its style's word. */
@@ -500,7 +510,7 @@ impl<'a> Walk<'a> {
             Some((was, by)) => Some(Box::new(self.para_change(was.clone(), by)?)),
             None => None,
         };
-        let mut direct_overrides = pp.finish(&view.para, self.src.lists).direct();
+        let mut direct_overrides = self.own(pp, &view);
         direct_overrides.change = change;
         let mut spans: Vec<StyleRun> = Vec::new();
         for (start, end, p) in &build.runs {

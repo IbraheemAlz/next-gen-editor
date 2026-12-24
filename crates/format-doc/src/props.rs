@@ -36,6 +36,7 @@ use engine::{
 
 use crate::borders::{brc, brc80, shd, shd80};
 use crate::ffn::FontTable;
+use crate::frames::Frame;
 use crate::le::{u16_at, u32_at};
 use crate::revisions::{Change, Mark};
 use crate::sprm::Prl;
@@ -510,6 +511,8 @@ pub(crate) struct ParaProps {
     edges: [Option<BorderStroke>; 5],
     /// What the level does to the tab stops under it.
     tabs: Vec<TabChange>,
+    /// The frame the paragraph stands in.
+    pub(crate) frame: Frame,
     /// The paragraph got other formatting.
     pub(crate) change: Change<ParaProps>,
 }
@@ -775,7 +778,9 @@ impl ParaProps {
                 }
             }
             _ => {
-                self.table.apply(p);
+                if !self.frame.apply(p) {
+                    self.table.apply(p);
+                }
             }
         }
     }
@@ -871,6 +876,9 @@ impl ParaProps {
         if let Some(level) = props.outline_level {
             let xml = format!("<w:outlineLvl w:val=\"{level}\"/>");
             GrabBag::push_into(bag, xml.into_bytes());
+        }
+        if let Some(frame) = self.frame.xml() {
+            GrabBag::push_into(bag, frame.into_bytes());
         }
         props
     }

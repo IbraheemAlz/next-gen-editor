@@ -549,6 +549,31 @@ pub mod sprm {
     pub fn rtl_paragraph(on: bool) -> Vec<u8> {
         prl(0x2441, &[u8::from(on)])
     }
+    /// `sprmPPc`: what the place of a frame is counted from (0 to 3 each).
+    pub fn frame_from(x: u8, y: u8) -> Vec<u8> {
+        prl(0x261B, &[x << 6 | y << 4])
+    }
+    /// `sprmPDxaAbs` and `sprmPDyaAbs`.
+    pub fn frame_at(x: i16, y: i16) -> Vec<u8> {
+        [prl(0x8418, &x.to_le_bytes()), prl(0x8419, &y.to_le_bytes())].concat()
+    }
+    /// `sprmPDxaWidth` and `sprmPWHeightAbs`.
+    pub fn frame_size(width: u16, height: u16) -> Vec<u8> {
+        let height = prl(0x442B, &height.to_le_bytes());
+        [prl(0x841A, &width.to_le_bytes()), height].concat()
+    }
+    /// `sprmPWr`, `sprmPDxaFromText` and `sprmPDyaFromText`.
+    pub fn frame_wrap(wr: u8, beside: u16, above: u16) -> Vec<u8> {
+        let gaps = [
+            prl(0x842F, &beside.to_le_bytes()),
+            prl(0x842E, &above.to_le_bytes()),
+        ];
+        [prl(0x2423, &[wr]), gaps.concat()].concat()
+    }
+    /// `sprmPDcs`: a drop cap in the text (1) or in the margin (2).
+    pub fn drop_cap(kind: u16, lines: u16) -> Vec<u8> {
+        prl(0x442C, &(kind | lines << 3).to_le_bytes())
+    }
     /// `sprmPDxaLeft` (twips, signed).
     pub fn indent_start(tw: i16) -> Vec<u8> {
         prl(0x845E, &tw.to_le_bytes())
