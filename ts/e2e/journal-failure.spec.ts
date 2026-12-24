@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot } from './helpers/editor';
+import { boot, documentText } from './helpers/editor';
 import { eventLog, failWrites, hurryWorker, snapshotted } from './helpers/event-log';
 
 /* Issue #390 - the command journal (`appendCommand`) is no longer a silent
@@ -8,9 +8,10 @@ import { eventLog, failWrites, hurryWorker, snapshotted } from './helpers/event-
  * A failed command-row write is retried on the same 2/4/8 s clock as a
  * failed snapshot write; after the last retry the worker broadcasts the
  * typed `Event::CheckpointState { ok: false, journal_failing: true }` and
- * the recovery banner says commands are not being recorded. A page that has to
- * read the log back after such a failure reports the gap in
- * `RecoveryInfo.journalGap`; a crash loses nothing (#98, `crash-tail.spec.ts`).
+ * the recovery banner says commands are not being recorded. A crash loses nothing
+ * (#98, `crash-tail.spec.ts`), nor does a page that is loaded anew (#1370). Where
+ * the browser does not take its note either, the next one reports the gap in
+ * `RecoveryInfo.journalGap`.
  *
  * The worker's writes into `commands` are made to fail for the first N rows,
  * and its clock runs 20 times as fast. */
@@ -81,9 +82,9 @@ test('a journal failure that heals within the retries never raises the warning (
     await expect(page.locator(BANNER)).toHaveCount(0);
 });
 
-test('a page that goes away with changes nobody could store says so when it is back (#390)', async ({
-    page,
-}) => {
+/** Loaded anew ("Reload page (keeps document)") with an edit that neither the worker
+ *  nor the page could write into the log. */
+async function reloadWithUnstoredEdit(page: Page, noteTaken: boolean) {
     /* The browser asks before (#98): this user leaves all the same. */
     page.on('dialog', (question) => void question.accept());
     await boot(page);
@@ -97,13 +98,37 @@ test('a page that goes away with changes nobody could store says so when it is b
     );
     /* The gap is recorded once the write has failed, off the critical path. */
     await expect.poll(async () => (await eventLog(page)).gap).not.toEqual([]);
-    /* "Reload page (keeps document)". */
+    if (!noteTaken) {
+        await page.evaluate(() => {
+            const setItem = Storage.prototype.setItem;
+            Storage.prototype.setItem = function (key, value) {
+                if (this === localStorage) throw new DOMException('full', 'QuotaExceededError');
+                setItem.call(this, key, value);
+            };
+        });
+    }
     await page.evaluate(() => (window as any).__engineClient.prepareCarryOver());
     await page.reload();
     await page.waitForFunction(() => (window as any).__recovered === true, undefined, {
         timeout: 30_000,
     });
-    const info = await page.evaluate(() => (window as any).__engineClient.lastRecovery);
+    return page.evaluate(() => (window as any).__engineClient.lastRecovery);
+}
+
+test('a page that goes away takes the changes nobody could store along (#390, #1370)', async ({
+    page,
+}) => {
+    const info = await reloadWithUnstoredEdit(page, true);
+    expect((await documentText(page)).split('lost-edit'), 'there, and once').toHaveLength(2);
+    expect(info).toMatchObject({ journalGap: 0, lostCommands: 0 });
+    await expect(page.locator(BANNER), 'so nobody is told of a loss').toHaveCount(0);
+});
+
+test('where the browser does not take them either, the next page says so (#390)', async ({
+    page,
+}) => {
+    const info = await reloadWithUnstoredEdit(page, false);
+    expect(await documentText(page)).not.toContain('lost-edit');
     expect(info.journalGap, 'the unjournaled commands are reported').toBeGreaterThan(0);
     const banner = page.locator(BANNER);
     await expect(banner).toHaveAttribute('data-kinds', /journal-gap/);

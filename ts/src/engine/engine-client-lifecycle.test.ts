@@ -958,7 +958,7 @@ describe('a log that is not this session’s (#1128)', () => {
         expect(await activeTexts()).toEqual(['of today']);
         expect(await eventLog.loadCleanMarker(), 'and is unsaved there').toBe(false);
         expect(client.hasUnsavedChanges, 'the page may go').toBe(false);
-        client.typedAhead = () => true;
+        client.typedAhead = () => [undefined];
         expect(client.hasUnsavedChanges, 'not with keys that wait: no log has them').toBe(true);
     });
 

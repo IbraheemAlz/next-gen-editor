@@ -113,6 +113,18 @@ describe('recoveryNotices (#315)', () => {
         expect(many?.title).toBe('Your last 3 changes were lost');
     });
 
+    it('change-lost (#1370): a page that went is no crash', () => {
+        const detail = (cause: NonNullable<RecoveryReport['cause']>) =>
+            recoveryNotices(report({ lostCommands: 1, cause })).find((n) => n.kind === 'change-lost')
+                ?.detail;
+        for (const cause of ['page-reload', 'session-restore', 'session-kept'] as const) {
+            expect(detail(cause)).toMatch(/^The page was closed or reloaded before /);
+        }
+        for (const cause of ['trap', 'engine-reload'] as const) {
+            expect(detail(cause)).toMatch(/^The editor crashed before /);
+        }
+    });
+
     it('bounds-repaired (#503): only for a positive count, pluralised, says what was clamped', () => {
         expect(kinds(report({ boundsRepaired: 0 }))).toEqual([]);
         const one = recoveryNotices(report({ boundsRepaired: 1 }));

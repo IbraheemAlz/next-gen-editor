@@ -85,7 +85,8 @@ export function HiddenInput(props: {
     /* Issue #675 — every command of a key goes through here, so that none
        overtakes a paste that is still reading its data. */
     const order = createPostOrder();
-    const post = (cmd: Command): Promise<Event> => order.run(() => props.client.dispatch(cmd));
+    const post = (cmd: Command): Promise<Event> =>
+        order.run(() => props.client.dispatch(cmd), cmd);
     /* Issue #259 — another document is on its way: what is typed from now on is
        for that one, however long its file takes to read. */
     const next = nextDocumentFor(props.client);
@@ -95,8 +96,8 @@ export function HiddenInput(props: {
     /* Issue #98 — nobody stops typing because the engine crashed: the keys wait
        for the next one, and its caret stands where the last one's stood. */
     createEffect(() => (props.engineReady ? order.release() : order.hold()));
-    props.client.typedAhead = () => order.typedAhead;
-    onCleanup(() => (props.client.typedAhead = () => false));
+    props.client.typedAhead = () => order.ahead;
+    onCleanup(() => (props.client.typedAhead = () => []));
 
     const linkDialog = linkDialogFor(props.client as unknown as EngineHandle);
     /* Issue #789 — Tab / Shift+Tab and PageUp / PageDown with a picture
@@ -644,7 +645,7 @@ export function HiddenInput(props: {
         let replaced: SelectedImageForKeys | undefined;
         const client: PasteClient = {
             dispatch: (cmd, transfer) => {
-                const reply = place.run(() => props.client.dispatch(cmd, transfer));
+                const reply = place.run(() => props.client.dispatch(cmd, transfer), cmd);
                 place.leave();
                 return reply;
             },

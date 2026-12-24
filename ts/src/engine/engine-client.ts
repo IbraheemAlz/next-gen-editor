@@ -36,6 +36,7 @@ import {
     clearRendererStreak,
     deleteGivenUp,
     discardArchive,
+    dropPageTail,
     inspectActiveLog,
     isLogReadable,
     listArchive,
@@ -59,8 +60,9 @@ import {
 } from './event-log';
 import { foldDownload, foldReply, foldWritten, type CleanMark } from './clean-state';
 import { KnownPasswords, sealedFor } from './file-passwords';
-import { setRowKey, tabRowKey, type RowKey } from './sealed-rows';
-import { LogTail, type LogNote, type SentCommand } from './log-tail';
+import { readyToSealNow, setRowKey, tabRowKey, type RowKey } from './sealed-rows';
+import { changesDocument, LogTail, type LogNote, type SentCommand } from './log-tail';
+import { dropPageNote, hasChanges, leavePageNote, readPageNote, whenPageGoes } from './page-note';
 import {
     claimTabSession,
     keepSweeping,
@@ -580,6 +582,8 @@ export class EngineClient {
     /** Issue #388 - a reload that carries the document was prepared: the
      *  document is not at risk, so the unload guard stays quiet. */
     private carryOverPrepared = false;
+    /** Issue #1370 - and the worker did not come to an end for it. */
+    private carriedFromHang = false;
     /** Issue #388 - the previous session waiting for a decision. */
     private previous: PreviousSession[] = [];
     /** Issue #443 - this tab, and what looks for closed ones while it runs. */
@@ -598,6 +602,9 @@ export class EngineClient {
     private logSession: string | undefined;
     /** Issue #1258 - what the page calls the document in the window. */
     private documentName: string | undefined;
+    /** Issue #1370 - the session `tail` is about: this page's own, or the one whose
+     *  last page left it. */
+    private tailOf: string | undefined;
     /* The log could not be looked into: nobody knows yet what it holds. */
     private logUnread = false;
     /** Issue #330 — set from the moment the shell is asked to remount a
@@ -671,6 +678,56 @@ export class EngineClient {
                 }
             }
         });
+        whenPageGoes(
+            () => this.leaveTail(),
+            () => this.staysOpen(),
+        );
+    }
+
+    /** Issue #1370 - the page may be about to go: the next one gets what no log
+     *  has. Whether there is any of it. */
+    private leaveTail(): boolean {
+        /* Whose log it is, is not settled yet: a note there is another page's. */
+        if (this.logSession === undefined) return false;
+        const ahead = this.typedAhead();
+        const unknown = ahead.indexOf(undefined);
+        const typed = (unknown < 0 ? ahead : ahead.slice(0, unknown)) as Command[];
+        const left = this.tail.leave([
+            ...this.inflightCommands.values(),
+            ...typed.map((cmd) => ({ cmd })),
+        ]);
+        left.lost += ahead.length - typed.length;
+        /* What is typed behind an open is not about the document in this log. */
+        const opens = left.unrun.findIndex(({ cmd }) => commandMeta(cmd.type).new_document);
+        const mine = opens < 0 ? left.unrun : left.unrun.slice(0, opens);
+        const unsaved =
+            !this.mark.clean ||
+            mine.some(changesDocument) ||
+            (unknown >= 0 && this.recoveryPending !== undefined);
+        if (this.carriedFromHang) left.firstIsFatal = true;
+        if (!unsaved || !hasChanges(left)) {
+            this.staysOpen();
+            return false;
+        }
+        /* As secret as the document was then, or is by now. */
+        const sealed =
+            sealedFor(this.passwordState).sealed ?? left.rows.some((row) => row.sealed === true);
+        leavePageNote(this.logDb, this.logSession, left, sealed);
+        this.getReadyToSeal();
+        return true;
+    }
+
+    private staysOpen(): void {
+        if (this.logSession !== undefined) dropPageNote(this.logDb, this.logSession);
+    }
+
+    /** Issue #1370 - a note about a document with a password is encrypted, and a
+     *  page that goes cannot wait for that. */
+    private getReadyToSeal(): void {
+        if (!sealedFor(this.passwordState).sealed) return;
+        void readyToSealNow().catch((e: unknown) =>
+            console.warn('[recovery] what is typed last could not be kept', e),
+        );
     }
 
     /** Issue #240 — write the streak for the generation now running (or
@@ -885,8 +942,9 @@ export class EngineClient {
      *  until then is another one's, or this one's before it could not be read. */
     private newLog(): LogStart {
         const session = newId();
-        this.logSession = session;
-        return { session, unread: this.logUnread };
+        this.logSession = this.tailOf = session;
+        const note = this.logUnread ? readPageNote(this.logDb) : undefined;
+        return { session, unread: this.logUnread, ...(note ? { note } : {}) };
     }
 
     /** Issue #1128 - whether the log of `session` is the one this page writes. One
@@ -997,14 +1055,24 @@ export class EngineClient {
         };
     }
 
-    /** Issue #98 - whether keys wait for an engine to go to (`HiddenInput`). They
-     *  are in no log, and a page that goes takes them along. */
-    typedAhead: () => boolean = () => false;
+    /** Issue #98 - the keys that wait for an engine to go to, in their order
+     *  (`HiddenInput`, `PostOrder.ahead`). They are in no log; a page that goes
+     *  leaves them to the next one (#1273). */
+    typedAhead: () => ReadonlyArray<Command | undefined> = () => [];
 
     /** Issue #388 - whether closing the page now would lose edits: the
      *  document differs from the last save and no carry-over is prepared. */
     get hasUnsavedChanges(): boolean {
-        return this.typedAhead() || (!this.mark.clean && !this.carryOverPrepared);
+        return this.typedAhead().length > 0 || (!this.mark.clean && !this.carryOverPrepared);
+    }
+
+    /** Issue #1370 - whether the engine still has changes to make: the mark is
+     *  folded from its answers. Of a document that is on its way nobody knows. */
+    get changesUnderWay(): boolean {
+        if (this.carryOverPrepared) return false;
+        const sent = [...this.inflightCommands.values()];
+        const opened = sent.findLastIndex(({ cmd }) => commandMeta(cmd.type).new_document);
+        return sent.slice(opened + 1).some(changesDocument);
     }
 
     /**
@@ -1448,6 +1516,7 @@ export class EngineClient {
     async prepareCarryOver(): Promise<void> {
         let restart: (() => void) | undefined;
         let whole = true;
+        let hangs = false;
         if (!this.recoveryPending && !this.recovering && !this.retiring) {
             this.retiring = true;
             const generation = this.generations;
@@ -1460,6 +1529,7 @@ export class EngineClient {
             /* A worker that says so goes on: there is none to start again. */
             if (retired.unlogged) whole = false;
             else {
+                hangs = !retired.ok;
                 restart = () => {
                     if (this.recovering || this.generations !== generation) return;
                     this.respawnAfterRetire('engine-reload', retired.ok);
@@ -1471,6 +1541,7 @@ export class EngineClient {
         if (whole) whole = await this.storeTail();
         writeCarryOver(this.documentId, this.logSession);
         this.carryOverPrepared = whole;
+        this.carriedFromHang = hangs;
         this.watchCarryOver(restart);
     }
 
@@ -1502,7 +1573,7 @@ export class EngineClient {
         };
         const abandon = (): void => {
             stop();
-            this.carryOverPrepared = false;
+            this.carryOverPrepared = this.carriedFromHang = false;
             try {
                 g.sessionStorage?.removeItem(CARRY_OVER_KEY);
             } catch {
@@ -1726,6 +1797,14 @@ export class EngineClient {
         if (stored) this.logSession = stored.session;
         const recoveryLog = stored ?? emptyRecoveryLog();
         if (FROM_ANOTHER_PAGE.has(cause)) this.documentName = recoveryLog.documentName;
+        /* Issue #1370 - and what the page that wrote the log had besides: once, or
+           it would take the place of what this page has by now. */
+        if (recoveryLog.pageTail && this.tailOf !== recoveryLog.session) {
+            this.tailOf = recoveryLog.session;
+            this.tail.takeUp(recoveryLog.pageTail);
+            await within(ANSWER_MS, 'the log', dropPageTail()).catch(() => undefined);
+            if (turn !== this.recoveryTurn) throw new Error('a newer recovery took over');
+        }
         /* Issue #98 - and what only this page has: the rows that were on their
            way into the storage, the commands the engine never came to. Where
            nothing is stored at all, a page that holds every row since the start
@@ -2318,7 +2397,10 @@ export class EngineClient {
         if (msg.evt?.type === 'CHECKPOINT_STATE' && msg.id === undefined) {
             this.onCheckpointState(msg.evt);
         }
-        if (msg.evt?.type === 'DOCUMENT_PASSWORD') this.passwordState = msg.evt.state;
+        if (msg.evt?.type === 'DOCUMENT_PASSWORD') {
+            this.passwordState = msg.evt.state;
+            this.getReadyToSeal();
+        }
         const sent = msg.id === undefined ? undefined : this.inflightCommands.get(msg.id);
         /* Issue #445 - a password that was refused is nobody's: a replay must not
            look for it. */

@@ -50,6 +50,7 @@ import {
     restoreArchive,
     type ArchiveInfo,
 } from './event-log';
+import { dropPageNote } from './page-note';
 import { ANSWER_MS, SESSION_MS, within } from './time-limit';
 
 const TAB_KEY = 'nge.tab';
@@ -487,6 +488,7 @@ async function sweepWhile(
         if (!(await isStillGone(tokenOf(name)))) return;
         await deleteLogDb(name);
         globalThis.localStorage?.removeItem(BEAT_PREFIX + tokenOf(name));
+        dropPageNote(name);
     };
     const setAside = ({ name, closedAt }: ClosedLog): Promise<string> =>
         archiveLog(name, { closedAt, empty: name === PRIMARY_DB });

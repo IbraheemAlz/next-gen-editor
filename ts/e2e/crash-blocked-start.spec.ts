@@ -49,7 +49,10 @@ test('"Try again" brings back every letter but the one the engine died in', asyn
     await expect(page.locator('.nge-recovery-banner')).toContainText('Your last change was lost');
 });
 
-test('the page is loaded anew: the document it offers has what was answered', async ({ page }) => {
+/* Issues #1273 and #1370 - what the dead engine had not come to goes along. */
+test('the page is loaded anew: the document it offers has every letter but that one, too', async ({
+    page,
+}) => {
     page.on('dialog', (d) => void d.accept());
     await dieForGood(page);
     await page.unroute(ENGINE);
@@ -58,5 +61,7 @@ test('the page is loaded anew: the document it offers has what was answered', as
     await page.evaluate(() => void ((window as any).__recovered = false));
     await page.getByRole('button', { name: 'Recover', exact: true }).click();
     await page.waitForFunction(() => (window as any).__recovered === true);
-    expect((await documentText(page)).split('Hello')[0]).toBe(LETTERS.slice(0, 19));
+    const typed = LETTERS.slice(0, 19) + LETTERS.slice(20);
+    expect((await documentText(page)).split('Hello')[0]).toBe(typed);
+    await expect(page.locator('.nge-recovery-banner')).toContainText('Your last change was lost');
 });

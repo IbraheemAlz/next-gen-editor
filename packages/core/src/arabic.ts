@@ -2373,6 +2373,7 @@ export const ARABIC: Words = {
 
     /* Recovery */
     'A document without text': 'مستند بلا نص',
+    'The last words you typed may be missing.': 'قد تكون آخر الكلمات التي كتبتها مفقودة.',
     'Your last change was lost': 'فُقد آخر تغيير أجريته',
     'Your last {n} changes were lost': {
         one: 'فُقد آخر تغيير أجريته',
@@ -2385,6 +2386,10 @@ export const ARABIC: Words = {
         'تعطّل المحرر قبل أن ينفّذه، لذلك لا يحتويه المستند المسترد.',
     'The editor crashed before it had made them, so the recovered document is missing them.':
         'تعطّل المحرر قبل أن ينفّذها، لذلك لا يحتويها المستند المسترد.',
+    'The page was closed or reloaded before the editor had made it, so the recovered document is missing it.':
+        'أُغلقت الصفحة أو أُعيد تحميلها قبل أن ينفّذه المحرر، لذلك لا يحتويه المستند المسترد.',
+    'The page was closed or reloaded before the editor had made them, so the recovered document is missing them.':
+        'أُغلقت الصفحة أو أُعيد تحميلها قبل أن ينفّذها المحرر، لذلك لا يحتويها المستند المسترد.',
     'Look at the place where you were working and repeat what is missing.':
         'راجع الموضع الذي كنت تعمل فيه وأعد ما ينقصه.',
 

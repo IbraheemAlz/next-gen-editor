@@ -42,6 +42,7 @@ let own: RowKey | undefined;
  *  touch the log. */
 export function setRowKey(key: RowKey | undefined): void {
     own = key;
+    strip = undefined;
 }
 
 /** The tab's key: the one its page had before a reload, or a new one. */
@@ -113,7 +114,53 @@ export async function sealCommand(cmd: Command): Promise<Sealed> {
 export async function unsealCommand(content: Command | Sealed): Promise<Command | undefined> {
     if (!isSealed(content)) return content;
     const bytes = await unseal(content);
-    return bytes && unpack(bytes);
+    return bytes && unpack<Command>(bytes);
+}
+
+/* Issue #1370 - a page that goes away has no time for a promise, and the browser
+   encrypts in no other way. So a strip of the key stream is made beforehand: what
+   AES-GCM makes of zeros. Bytes combined with it are what AES-GCM would have made
+   of them, but for the proof that nobody changed them. No byte of a strip is ever
+   used twice, and the strip never leaves the memory of the page. */
+const STRIP_BYTES = 3 * 1024 * 1024;
+let strip: { iv: Uint8Array<ArrayBuffer>; stream: Uint8Array; used: number } | undefined;
+
+/** Bytes sealed with a part of a strip: `from` says which. */
+export interface SealedNow {
+    sealedBy: string;
+    iv: Uint8Array;
+    from: number;
+    box: Uint8Array;
+}
+
+async function streamOf(iv: Uint8Array<ArrayBuffer>, length: number): Promise<Uint8Array> {
+    const zeros = new Uint8Array(length);
+    const stream = await crypto.subtle.encrypt({ name: CIPHER, iv }, own!.key, zeros);
+    return new Uint8Array(stream, 0, length);
+}
+
+/** Makes sure that {@link sealNow} has something to work with. */
+export async function readyToSealNow(): Promise<void> {
+    if (own === undefined) return;
+    if (strip !== undefined && strip.used < STRIP_BYTES / 2) return;
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    strip = { iv, stream: await streamOf(iv, STRIP_BYTES), used: 0 };
+}
+
+/** `seal`, before this call returns. `undefined`: too much, or not ready. */
+export function sealNow(bytes: Uint8Array): SealedNow | undefined {
+    if (own === undefined || strip === undefined) return undefined;
+    const { iv, stream, used: from } = strip;
+    if (from + bytes.length > stream.length) return undefined;
+    strip.used += bytes.length;
+    return { sealedBy: own.id, iv, from, box: bytes.map((byte, i) => byte ^ stream[from + i]!) };
+}
+
+/** The bytes; `undefined` when another tab sealed them. */
+export async function unsealNow({ iv, from, box, ...by }: SealedNow): Promise<Uint8Array | undefined> {
+    if (own === undefined || !opensHere(by)) return undefined;
+    const stream = await streamOf(Uint8Array.from(iv), from + box.length);
+    return box.map((byte, i) => byte ^ stream[from + i]!);
 }
 
 export const sealText = (text: string): Promise<Sealed> => seal(new TextEncoder().encode(text));
@@ -132,10 +179,11 @@ interface Stand {
     $number?: string;
 }
 
-function pack(cmd: Command): Uint8Array {
+/** A command, or commands in some order, as bytes. */
+export function pack(content: object): Uint8Array {
     const parts: Uint8Array[] = [];
     let end = 0;
-    const json = JSON.stringify(cmd, (_key, value: unknown): unknown => {
+    const json = JSON.stringify(content, (_key, value: unknown): unknown => {
         if (ArrayBuffer.isView(value)) {
             parts.push(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
             const from = end;
@@ -157,7 +205,7 @@ function pack(cmd: Command): Uint8Array {
     return packed;
 }
 
-function unpack(packed: Uint8Array): Command {
+export function unpack<T>(packed: Uint8Array): T {
     const start = 4 + new DataView(packed.buffer, packed.byteOffset).getUint32(0);
     const json = new TextDecoder().decode(packed.subarray(4, start));
     return JSON.parse(json, (_key, value: unknown): unknown => {

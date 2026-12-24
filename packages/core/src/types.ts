@@ -459,6 +459,9 @@ export interface PreviousSessionInfo {
     firstWords?: string;
     /** Issue #1258 - what the document is called, when it has a name. */
     documentName?: string;
+    /** Issue #1370 - the page went away while the editor was behind, with changes
+     *  that nobody can bring back. */
+    lastWordsMissing?: true;
     /** Issue #653 - how many sessions nobody had decided on were given up for
      *  this one: only the latest are kept. */
     gaveWay?: number;

@@ -59,6 +59,9 @@
  * snapshot cannot be stored `sealStored` encrypts what is there. A row nobody
  * here can read counts as one that is not there. */
 import type { Command } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
+import { cutWords } from './first-words';
+import { missingIn, type LeftTail } from './log-tail';
+import { dropPageNote, openTail, readPageNote, type PageNote } from './page-note';
 import { ANSWER_MS, within } from './time-limit';
 import {
     isSealed,
@@ -187,6 +190,12 @@ export interface RowKeeping {
 const FIRST_WORDS_ID = 'first-words';
 /** Issue #1258 - `meta` row: what the document in the log is called. */
 const DOCUMENT_NAME_ID = 'document-name';
+/** Issue #1370 - `meta` row: what the page that wrote the log still had when it
+ *  went away. */
+interface PageTailRow extends Omit<PageNote, 'session'> {
+    id: 'page-tail';
+}
+const PAGE_TAIL_ID = 'page-tail';
 /** A row that says something of the document's own. */
 interface TextRow {
     id: string;
@@ -265,6 +274,8 @@ export interface RecoveryLog {
     session: string | undefined;
     /** Issue #1258 - what its document is called. */
     documentName?: string;
+    /** Issue #1370 - what the page that wrote it had besides. */
+    pageTail?: LeftTail;
 }
 
 /** Nothing to recover from. */
@@ -378,6 +389,7 @@ export async function openEventLog(documentId: string, session: string = newId()
     tx.objectStore('meta').delete(JOURNAL_GAP_ID);
     tx.objectStore('meta').delete(FIRST_WORDS_ID);
     tx.objectStore('meta').delete(DOCUMENT_NAME_ID);
+    tx.objectStore('meta').delete(PAGE_TAIL_ID);
     tx.objectStore('meta').delete(RESTORED_ID);
     /* Issue #388 - a freshly opened log describes a document that equals
        what is on screen (nothing to lose yet). */
@@ -391,14 +403,18 @@ export interface LogStart {
     /** It could not be looked into when the page started, so nobody knows what
      *  it holds. */
     unread: boolean;
+    /** Issue #1370 - then: what the page before this one left (a worker cannot
+     *  read it). */
+    note?: PageNote;
 }
 
 /** Make the log `start.session`'s. Opening it clears it: unsaved edits nobody
  *  could look at are set aside first. */
 export async function startLog(documentId: string, start: LogStart): Promise<void> {
     if (start.unread) {
-        const left = await inspectActiveLog();
-        if (left.clean === false && left.hasContent) await archiveLog();
+        const { note } = start;
+        const left = await inspectActiveLog(activeDbName, note);
+        if (left.clean === false && left.hasContent) await archiveLog(activeDbName, { note });
     }
     await openEventLog(documentId, start.session);
     writesFor = start.session;
@@ -466,6 +482,7 @@ const ARCHIVED_META_IDS = [
     JOURNAL_GAP_ID,
     FIRST_WORDS_ID,
     DOCUMENT_NAME_ID,
+    PAGE_TAIL_ID,
 ];
 
 /** Issue #443 - in a log brought back from the archive: the entry it came from,
@@ -545,6 +562,8 @@ export interface ArchiveInfo {
     firstWords?: string;
     /** Issue #1258 - what the document is called, when it has a name. */
     documentName?: string;
+    /** Issue #1370 - its page went away with changes nobody can bring back. */
+    lastWordsMissing?: true;
     /** Issue #653 - how many sessions with unsaved edits nobody had decided on
      *  the full ring gave up for this one. */
     gaveWay?: number;
@@ -598,18 +617,52 @@ export async function loadCleanMarker(): Promise<boolean | undefined> {
     return typeof row?.clean === 'boolean' ? row.clean : undefined;
 }
 
+/** Issue #1370 - what the page of log `name` noted when it went (`page-note.ts`),
+ *  if the log, whose `document` row this is, is still that page's. Whoever reads a
+ *  log asks for it: the log may say that all is saved, and hold nothing of what was
+ *  typed. */
+function notedBeside(
+    name: string,
+    document: unknown,
+    note: PageNote | undefined = readPageNote(name),
+): PageTailRow | undefined {
+    if (note === undefined) return undefined;
+    const { session, ...tail } = note;
+    if ((document as { session?: string } | undefined)?.session === session) {
+        return { id: PAGE_TAIL_ID, ...tail };
+    }
+    dropPageNote(name);
+    return undefined;
+}
+
+/** It has been taken into a recovery, which may not come to its end: the next one
+ *  goes without, or with what the page of this one leaves. */
+export async function dropPageTail(): Promise<void> {
+    dropPageNote(activeDbName);
+    const db = await getDb();
+    const tx = db.transaction('meta', 'readwrite');
+    tx.objectStore('meta').delete(PAGE_TAIL_ID);
+    await txDone(tx);
+}
+
 /** Look at the active log WITHOUT touching it (boot, before `INIT`). */
-export async function inspectActiveLog(name: string = activeDbName): Promise<ActiveLogStatus> {
+export async function inspectActiveLog(
+    name: string = activeDbName,
+    note?: PageNote,
+): Promise<ActiveLogStatus> {
     const db = await getDb(name);
     const tx = db.transaction(['commands', 'snapshots', 'meta'], 'readonly');
     const cmds = tx.objectStore('commands').count();
     const snaps = tx.objectStore('snapshots').count();
+    const tails = tx.objectStore('meta').count(PAGE_TAIL_ID);
+    const document = tx.objectStore('meta').get('document');
     const marker = tx.objectStore('meta').get(CLEAN_ID);
     await txDone(tx);
     const row = marker.result as Partial<CleanRow> | undefined;
+    const noted = notedBeside(name, document.result, note) !== undefined;
     return {
-        clean: typeof row?.clean === 'boolean' ? row.clean : undefined,
-        hasContent: (cmds.result as number) > 0 || (snaps.result as number) > 0,
+        clean: noted ? false : typeof row?.clean === 'boolean' ? row.clean : undefined,
+        hasContent: noted || cmds.result + snaps.result + tails.result > 0,
         at: typeof row?.at === 'number' ? row.at : undefined,
     };
 }
@@ -643,6 +696,9 @@ export interface ArchiveLogOptions {
     empty?: boolean;
     /** Issue #443 - when the page of a tab that is gone was last there. */
     closedAt?: number;
+    /** Issue #1370 - what the last page of `source` noted, for the worker, which
+     *  cannot read it itself. */
+    note?: PageNote | undefined;
 }
 
 /** The latest closed first. */
@@ -683,9 +739,11 @@ export async function archiveLog(
     const snapReq = read.objectStore('snapshots').getAll();
     const pkgReq = read.objectStore('packages').getAll();
     const metaReqs = ARCHIVED_META_IDS.map((id) => read.objectStore('meta').get(id));
+    const documentReq = read.objectStore('meta').get('document');
     const restoredReq = read.objectStore('meta').get(RESTORED_ID);
     await txDone(read);
     const commands = cmdReq.result as CommandRow[];
+    const noted = notedBeside(source, documentReq.result, opts.note);
     const now = Date.now();
     const row: ArchiveRow = {
         id: `a-${newId()}`,
@@ -699,6 +757,8 @@ export async function archiveLog(
         packages: pkgReq.result as PackageRow[],
         meta: metaReqs
             .map((r) => r.result as Record<string, unknown> | undefined)
+            .filter((r) => noted === undefined || r?.['id'] !== PAGE_TAIL_ID)
+            .concat(noted && { ...noted })
             .filter((r): r is Record<string, unknown> => r !== undefined),
     };
     const primary = await getDb(PRIMARY_DB);
@@ -751,23 +811,37 @@ export async function archiveLog(
         if (gaveWay > 0 && !row.replaced) store.put({ ...row, gaveWay });
     };
     await txDone(write);
+    if (noted) dropPageNote(source);
     return row.id;
 }
 
 const textOf = async (row: unknown): Promise<string | undefined> =>
     row === undefined ? undefined : unsealText((row as TextRow).text);
 
-/** By what the user knows the document again. */
+/** By what the user knows the document again, and whether all of it is there. */
 async function namesOf({ meta }: ArchiveRow): Promise<Partial<ArchiveInfo>> {
     const text = (id: string) => textOf(meta.find((m) => m['id'] === id));
-    const [firstWords, documentName] = await Promise.all([
+    const left = meta.find((m) => m['id'] === PAGE_TAIL_ID) as PageTailRow | undefined;
+    const [noted, documentName, tail] = await Promise.all([
         text(FIRST_WORDS_ID),
         text(DOCUMENT_NAME_ID),
+        left && openTail(left),
     ]);
+    /* Issue #1370 - the engine had read nothing of it yet. */
+    const firstWords = noted || (tail && typedIn(tail)) || noted;
     return {
         ...(firstWords === undefined ? {} : { firstWords }),
         ...(documentName === undefined ? {} : { documentName }),
+        ...(tail && missingIn(tail) > 0 ? { lastWordsMissing: true as const } : {}),
     };
+}
+
+/** What was typed in the commands a page left. */
+function typedIn({ rows, unrun }: LeftTail): string {
+    const texts = [...rows, ...unrun].map(({ cmd }) =>
+        cmd?.type === 'INSERT_TEXT' ? cmd.text : cmd?.type === 'SPLIT_PARAGRAPH' ? ' ' : '',
+    );
+    return cutWords(texts.join(''));
 }
 
 /** The archived previous sessions waiting for a decision, newest first, as far
@@ -1219,8 +1293,11 @@ export async function loadRecoveryLog(): Promise<RecoveryLog> {
     const gapReq = tx.objectStore('meta').get(JOURNAL_GAP_ID);
     const documentReq = tx.objectStore('meta').get('document');
     const nameReq = tx.objectStore('meta').get(DOCUMENT_NAME_ID);
+    const tailReq = tx.objectStore('meta').get(PAGE_TAIL_ID);
     const pkgReq = tx.objectStore('packages').getAll();
     await txDone(tx);
+    const left =
+        notedBeside(activeDbName, documentReq.result) ?? (tailReq.result as PageTailRow | undefined);
     const documentName = await textOf(nameReq.result);
     /* getAll() yields rows in ascending seq order. */
     const commandRows = cmdReq.result as CommandRow[];
@@ -1287,6 +1364,7 @@ export async function loadRecoveryLog(): Promise<RecoveryLog> {
         journalGapSeqs: (gapReq.result as JournalGapRow | undefined)?.seqs ?? [],
         session: (documentReq.result as { session?: string } | undefined)?.session,
         ...(documentName === undefined ? {} : { documentName }),
+        ...(left === undefined ? {} : { pageTail: await openTail(left) }),
     };
 }
 
