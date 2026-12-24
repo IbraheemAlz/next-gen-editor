@@ -163,8 +163,8 @@ fn the_priority_is_not_document_state() {
 Issue #707 — a bold / italic run that names no family stays in the
 script's declared default FAMILY: a loaded bold face of another family
 (a JIT Cairo Bold) is never taken for being bold, and the family's own
-bold file is. Only Regular files ship, so the variants are synthesized
-(`text_pipeline::test_fonts::restyled`).
+bold file is. The variants are made here
+(`text_pipeline::test_fonts::restyled`); the shipped ones: `style_faces_tests`.
 ==================================================================== */
 
 /// The editor engine declared like the shell, plus a Cairo Bold (another

@@ -392,6 +392,26 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   the Arabic default family. The line-fit probe (`layout::measure_text`)
   shares `shape_stretch` with `build_line` (#701), so it resolves with the
   span's weight / slant too — a real bold face has its own advances.
+- **Bold and italic letters are files of their own, loaded when text needs them
+  (issue #474).** `fonts.json` `styles` on a family's row; their ids
+  (`liberation:bold-italic`) hold a colon, so no family a document names
+  matches one, and none is fetched at boot. A place that picks the face of a
+  text run goes through `layout::text_face`: a style the family's face lacks
+  is reported like a missing character (`MissingGlyphs.styles`, once per
+  document and set of loaded faces; an opened document is read whole, so an
+  export waits for far pages too), and the registry loads what the family
+  ships, all of one report with ONE repaint. What ships no such file (Amiri,
+  Carlito, Caladea, Gelasio, Selawik, Cairo, Scheherazade New) stays
+  thickened or slanted.
+  - A style file never draws a character its regular face lacks
+    (`FontStack::walk_families`): two Liberation italics have private-use
+    signs, and a page must not depend on which file came first.
+  - What a user reads (the font box, the replaced fonts) is the family:
+    `FontStack::regular_face`, never the id of a style file.
+  - `tools/harness-fonts/tests/style_faces.rs` checks each file against its
+    regular face (family, characters, line height). The page images load the
+    same files (`ts/src/harness/case-styles.ts`); the native harnesses have
+    regular faces only.
 - **Symbol-font code pages have ONE table (issue #730).** Word draws its
   default bullet as `lvlText` U+F0B7 in `Symbol`, a tick as U+F0FC in
   `Wingdings`: a private-use code (`U+F000 + code`) or a bare byte that means

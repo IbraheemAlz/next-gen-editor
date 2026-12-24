@@ -1826,9 +1826,9 @@ mod tests {
 
     /* ================================================================
     Issue #707 — a bold / italic run takes its FAMILY's closest face,
-    never a bold / italic face of another family. Only Regular files ship,
-    so the variants are synthesized (`crate::test_fonts::restyled`: the
-    source's outlines and family name, another weight / slant).
+    never a bold / italic face of another family. The variants are made
+    here (`crate::test_fonts::restyled`: the source's outlines and family
+    name, another weight / slant); the shipped ones: `style_file_tests`.
     ================================================================ */
 
     const LIBERATION: &[u8] = include_bytes!("../../../ts/fonts/LiberationSans-Regular.ttf");

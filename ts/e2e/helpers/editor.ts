@@ -236,10 +236,19 @@ export async function documentText(page: Page): Promise<string> {
  *  must wait one frame. The frame callback that applies a reply was queued
  *  while the reply was handled - before this round-trip resolved - so one
  *  more rAF callback runs after it; the second covers a reply handled in the
- *  same task as this one. */
+ *  same task as this one.
+ *
+ *  Issue #474 - and until the font files the text asked for are here: text
+ *  just made bold is as wide as its bold letters only then. Three seconds at
+ *  most: a spec may be holding such a file back. */
 export async function settle(page: Page): Promise<void> {
     await page.evaluate(async () => {
-        await (window as any).__dispatch({ type: 'GET_SELECTION_AS_CLIPBOARD' });
+        const w = window as any;
+        await w.__dispatch({ type: 'GET_SELECTION_AS_CLIPBOARD' });
+        await Promise.race([
+            w.__fontRegistry?.settled(),
+            new Promise((resolve) => setTimeout(resolve, 3_000)),
+        ]);
         await new Promise<void>((resolve) =>
             requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
         );
