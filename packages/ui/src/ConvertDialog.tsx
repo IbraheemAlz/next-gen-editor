@@ -67,6 +67,13 @@ export const ConvertDialog: Component<{
                     e.preventDefault();
                     void apply();
                 }}
+                onKeyDown={(e) => {
+                    /* Enter is OK in every field, as in Word; the browser
+                       leaves out a list. */
+                    if (e.key !== 'Enter' || !(e.target instanceof HTMLSelectElement)) return;
+                    e.preventDefault();
+                    e.currentTarget.requestSubmit();
+                }}
             >
                 {props.children}
                 <p class="nge-form__message" role="alert">

@@ -64,7 +64,8 @@ test('typed lines become a table and text again, a Ctrl+Z each', async ({ page }
     /* The table is selected: its tools have it at once. */
     await (await tableMenu(page, 'Table layout', 'Convert to Text…')).click();
     await toText(page).getByLabel('Separate text with').selectOption('COMMA');
-    await toText(page).getByRole('button', { name: 'OK' }).click();
+    /* Enter is OK in the list, too. */
+    await toText(page).getByLabel('Separate text with').press('Enter');
     await expect(toText(page)).toBeHidden();
     await settle(page);
     expect(await mirrorRows(page)).toEqual([]);
