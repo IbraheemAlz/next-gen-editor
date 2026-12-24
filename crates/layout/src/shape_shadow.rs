@@ -5,7 +5,7 @@
 
 use crate::drawing::DrawingItem;
 use crate::shape::{HAIRLINE_EMU, faces, frame_transform};
-use crate::shape_geometry::{OutlinePath, PathFill, outline};
+use crate::shape_geometry::{OutlinePath, outline};
 use crate::vector::{
     LineCap, LineJoin, PathItem, Transform, VectorPaint, VectorPath, VectorStroke,
 };
@@ -30,7 +30,7 @@ pub fn shadow(shape: &Shape, px: f64) -> Option<DrawingItem> {
     let frame = &shape.frame;
     let side = [frame.width_emu, frame.height_emu].map(|v| v as f64);
     let lines = outline(&shape.geometry, side[0], side[1], px).paths;
-    let filled = shape.fill != ShapeFill::None && lines.iter().any(has_inside);
+    let filled = shape.fill != ShapeFill::None && lines.iter().any(OutlinePath::has_inside);
     let scale = cast.scale.map(|v| v as f64 / FULL_SCALE as f64);
     if (!filled && line == 0.0) || scale.iter().any(|s| s.abs() < 1.0e-3) {
         return None;
@@ -139,12 +139,6 @@ fn corner(geometry: &ShapeGeometry, [w, h]: [f64; 2]) -> Option<f64> {
         }
         _ => None,
     }
-}
-
-/// One line from here to there has no inside, whatever its style fills shapes
-/// with.
-fn has_inside(outline: &OutlinePath) -> bool {
-    outline.fill != PathFill::None && outline.path.segs().len() > 2
 }
 
 /// The lines of an outline, `width` wide.
