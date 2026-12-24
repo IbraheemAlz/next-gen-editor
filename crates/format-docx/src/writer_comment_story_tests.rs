@@ -5,8 +5,11 @@
 use super::comment_sides_tests::{part, save, state};
 use super::*;
 use crate::opc::archive::read_docx;
-use crate::test_fixtures::{STORY_COMMENTS, package_with_document_xml, story_comments_docx};
+use crate::test_fixtures::{
+    STORY_COMMENTS, package_with_document_xml, story_comments_docx, zip_entries,
+};
 use engine::{BlockPath, LogicalPos, StoryRef};
+use std::io::{Cursor, Read};
 
 /// The parts that hold text, and what they say.
 fn stories(bytes: &[u8]) -> Vec<(&'static str, String)> {
@@ -156,6 +159,78 @@ fn an_answer_stands_where_its_comment_does() {
         let archive = read_docx(&saved).unwrap();
         let saved = save(&archive, &archive.document.delete_comment(parent));
         assert_eq!((marks(&saved, parent), marks(&saved, id)), (0, 0));
+    }
+}
+
+/// `bytes` with `xml` as the part `name`.
+fn with_part(bytes: &[u8], name: &str, xml: &str) -> Vec<u8> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).unwrap();
+        let mut content = Vec::new();
+        entry.read_to_end(&mut content).unwrap();
+        if entry.name() == name {
+            content = xml.as_bytes().to_vec();
+        }
+        entries.push((entry.name().to_owned(), content));
+    }
+    let entries = entries.iter().map(|(n, b)| (n.as_str(), b.as_slice()));
+    zip_entries(entries.collect())
+}
+
+/// `doc` without object number `nth` of its paragraph `block`: the mark of a
+/// note, a text box.
+fn without_object(doc: &DocumentTree, block: u32, nth: usize) -> DocumentTree {
+    let place = |offset| LogicalPos::new(BlockPath::top(block), offset);
+    let p = doc.paragraph_at_path(&BlockPath::top(block)).unwrap();
+    let at = p.inline_objects[nth].at;
+    doc.delete_range(place(at), place(at + 3))
+}
+
+/// Issue #1286 — a comment on the text of a deleted note, or of a box that
+/// went from the header, is not in the saved file, nor is an answer to it. The
+/// document keeps both, for Undo. One that the file marks nowhere stays.
+#[test]
+fn a_comment_goes_with_the_note_or_the_box_it_is_on() {
+    const PARTS: [&str; 2] = ["word/comments.xml", "word/commentsExtended.xml"];
+    let source = story_comments_docx();
+    let nowhere = r#"<w:comment w:id="9" w:author="C"><w:p><w:r><w:t>9</w:t></w:r></w:p></w:comment></w:comments>"#;
+    let comments = part(&source, PARTS[0]).unwrap();
+    let comments = comments.replace("</w:comments>", nowhere);
+    let source = with_part(&source, PARTS[0], &comments);
+    let archive = read_docx(&source).unwrap();
+    let opened = &archive.document;
+    assert_eq!(opened.comment_place(9), None);
+    let (header, ..) = opened.comment_place(1).unwrap();
+    for id in [4, 5, 7] {
+        let row = comments.find(&format!("<w:comment w:id=\"{id}\"")).unwrap();
+        let (before, rest) = comments.split_at(row);
+        let left = format!("{before}{}", rest.split_once("</w:comment>").unwrap().1);
+
+        let date = "2026-12-24T10:00:00Z".to_owned();
+        let (answered, answer) = opened
+            .reply_to_comment(id, "answer".into(), "B".into(), date)
+            .unwrap();
+        for doc in [opened, &answered] {
+            let less = match id {
+                4 => without_object(doc, 0, 0),
+                5 => without_object(doc, 0, 1),
+                _ => {
+                    let tree = without_object(&doc.story_tree(&header).unwrap(), 2, 0);
+                    doc.with_story_edit(&header, &tree).unwrap()
+                }
+            };
+            assert_eq!(less.comment_defs.len(), doc.comment_defs.len(), "for Undo");
+            let saved = save(&archive, &less);
+            assert_eq!((marks(&saved, id), marks(&saved, answer)), (0, 0));
+            let [listed, extended] = PARTS.map(|name| part(&saved, name).unwrap());
+            assert_eq!(listed, left, "comment {id}");
+            assert_eq!(extended, part(&source, PARTS[1]).unwrap(), "comment {id}");
+        }
+        let undone = part(&save(&archive, &answered), PARTS[0]).unwrap();
+        assert!(undone.contains("comment ") && undone.contains("answer"));
+        assert!(undone.starts_with(comments.strip_suffix("</w:comments>").unwrap()));
     }
 }
 

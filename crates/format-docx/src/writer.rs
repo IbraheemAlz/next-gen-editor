@@ -5690,7 +5690,6 @@ fn write_docx_parts(
         let synth_settings = !settings_already_present && settings_bytes.is_some();
         let synth_footnotes = !footnotes_present && footnotes_bytes.is_some();
         let synth_endnotes = !endnotes_present && endnotes_bytes.is_some();
-        let mut comment_parts = comments::plan(archive, doc, &mut part_rels)?;
         let synth_styles = !styles_already_present && styles_bytes.is_some();
         let synth_numbering = existing_numbering.is_none() && numbering_bytes.is_some();
 
@@ -5713,64 +5712,6 @@ fn write_docx_parts(
                 .chain(media_plan.minted_ids())
                 .chain(doc.headers.keys().chain(doc.footers.keys()).cloned()),
         );
-        /* Issue #636 — the parts this save creates that the main part
-        reaches by relationship TYPE (nothing in the content names their
-        id): each needs its row in the main part's rels and its content
-        type, or a consumer that follows relationships never finds it — a
-        new list's `numbering.xml` and an edited `styles.xml` were written
-        with neither, reachable only through our own reader's fixed-name
-        fallback. */
-        let of_comments =
-            (comment_parts.new.iter()).map(|p| (true, p.name.as_str(), p.rel_type, p.content_type));
-        let others = [
-            /* Issue #74 (design review M2) / #354. */
-            (
-                synth_settings,
-                names.settings.as_str(),
-                SETTINGS_REL_TYPE,
-                SETTINGS_CONTENT_TYPE,
-            ),
-            /* Issue #80. */
-            (
-                synth_footnotes,
-                names.footnotes.as_str(),
-                FOOTNOTES_REL_TYPE,
-                FOOTNOTES_CONTENT_TYPE,
-            ),
-            (
-                synth_endnotes,
-                names.endnotes.as_str(),
-                ENDNOTES_REL_TYPE,
-                ENDNOTES_CONTENT_TYPE,
-            ),
-            (
-                synth_styles,
-                names.styles.as_str(),
-                STYLES_REL_TYPE,
-                STYLES_CONTENT_TYPE,
-            ),
-            (
-                synth_numbering,
-                names.numbering.as_str(),
-                NUMBERING_REL_TYPE,
-                NUMBERING_CONTENT_TYPE,
-            ),
-        ];
-        let implicit_parts: Vec<(String, &str, &str, &str)> = (of_comments.chain(others))
-            .filter(|(new, ..)| *new)
-            .map(|(_, part, rel_type, content_type)| (rel_ids.mint(), part, rel_type, content_type))
-            .collect();
-
-        /* Issue #60 — resolve the links of every paragraph the body
-        regenerates to an `r:id` of the main part. */
-        let comment_plan = (!doc.comment_ranges.is_empty())
-            .then(|| comment_anchors::CommentPlan::for_document(doc, &[]));
-        let (body_link_ids, new_body_links) = links::link_ids(
-            &links::regenerated_links(&doc.blocks, comment_plan.as_ref()),
-            &existing_rels,
-            || rel_ids.mint(),
-        );
-
         /* Phase 3 (#39) — regenerate every DIRTY header/footer part.
         A dirty rid with an existing rels entry replaces that part's
         bytes in the passthrough loop below (an edited imported
@@ -5904,6 +5845,82 @@ fn write_docx_parts(
                 }
             }
         }
+        let source_of = |part: &str| {
+            let mut entries = archive.other_entries.iter();
+            entries.find(|(n, _)| n == part).map(|(_, b)| b.as_slice())
+        };
+        /* Issue #1286 — a comment goes with the text it was on. */
+        let notes = [
+            (&names.footnotes, &footnotes_bytes),
+            (&names.endnotes, &endnotes_bytes),
+        ];
+        let notes = notes.map(|(part, written)| (source_of(part), written.as_deref()));
+        let bands = (hf_replacements.iter())
+            .map(|(part, written)| (source_of(part), Some(written.as_slice())))
+            .chain(
+                (hf_new_parts.iter()).map(|(_, _, written, ..)| (None, Some(written.as_slice()))),
+            );
+        let stories: Vec<comments::StoryPart<'_>> = notes.into_iter().chain(bands).collect();
+        let commented = comments::with_their_text(doc, &stories);
+        let mut comment_parts = comments::plan(archive, &commented, &mut part_rels)?;
+        /* Issue #636 — the parts this save creates that the main part
+        reaches by relationship TYPE (nothing in the content names their
+        id): each needs its row in the main part's rels and its content
+        type, or a consumer that follows relationships never finds it — a
+        new list's `numbering.xml` and an edited `styles.xml` were written
+        with neither, reachable only through our own reader's fixed-name
+        fallback. */
+        let of_comments =
+            (comment_parts.new.iter()).map(|p| (true, p.name.as_str(), p.rel_type, p.content_type));
+        let others = [
+            /* Issue #74 (design review M2) / #354. */
+            (
+                synth_settings,
+                names.settings.as_str(),
+                SETTINGS_REL_TYPE,
+                SETTINGS_CONTENT_TYPE,
+            ),
+            /* Issue #80. */
+            (
+                synth_footnotes,
+                names.footnotes.as_str(),
+                FOOTNOTES_REL_TYPE,
+                FOOTNOTES_CONTENT_TYPE,
+            ),
+            (
+                synth_endnotes,
+                names.endnotes.as_str(),
+                ENDNOTES_REL_TYPE,
+                ENDNOTES_CONTENT_TYPE,
+            ),
+            (
+                synth_styles,
+                names.styles.as_str(),
+                STYLES_REL_TYPE,
+                STYLES_CONTENT_TYPE,
+            ),
+            (
+                synth_numbering,
+                names.numbering.as_str(),
+                NUMBERING_REL_TYPE,
+                NUMBERING_CONTENT_TYPE,
+            ),
+        ];
+        let implicit_parts: Vec<(String, &str, &str, &str)> = (of_comments.chain(others))
+            .filter(|(new, ..)| *new)
+            .map(|(_, part, rel_type, content_type)| (rel_ids.mint(), part, rel_type, content_type))
+            .collect();
+
+        /* Issue #60 — resolve the links of every paragraph the body
+        regenerates to an `r:id` of the main part. */
+        let comment_plan = (!doc.comment_ranges.is_empty())
+            .then(|| comment_anchors::CommentPlan::for_document(doc, &[]));
+        let (body_link_ids, new_body_links) = links::link_ids(
+            &links::regenerated_links(&doc.blocks, comment_plan.as_ref()),
+            &existing_rels,
+            || rel_ids.mint(),
+        );
+
         /* Issue #135 — the `<Relationship>` rows of what each story part
         shows, keyed by the part's rels entry name. */
         let mut media_rels_rows: BTreeMap<String, Vec<NewRel<'_>>> = BTreeMap::new();
@@ -6024,10 +6041,6 @@ fn write_docx_parts(
         }
 
         /* Issue #1117 — what a deleted note showed goes with it. */
-        let source_of = |part: &str| {
-            let mut entries = archive.other_entries.iter();
-            entries.find(|(n, _)| n == part).map(|(_, b)| b.as_slice())
-        };
         let mut rewritten: Vec<Rewritten<'_>> = [
             (&names.footnotes, &footnotes_bytes),
             (&names.endnotes, &endnotes_bytes),

@@ -26,6 +26,7 @@ use crate::parts::styles::StyleTable;
 use crate::parts::table::reroot_in_body;
 use crate::schema::NS_W;
 use crate::schema::anchor_patch::{Op, diff_by};
+use crate::schema::comment_anchors::anchors_in;
 use crate::schema::drawing_places::{attr, with_attr, without_attr};
 use crate::schema::grab_bag::NamespaceScope;
 use crate::schema::personal_info::signature;
@@ -96,6 +97,59 @@ impl CommentParts {
             }),
         }
     }
+}
+
+/// The part of a header, a footer or the notes: what the file has, and what
+/// this save writes in its place.
+pub(super) type StoryPart<'a> = (Option<&'a [u8]>, Option<&'a [u8]>);
+
+/// Issue #1286 — `doc` without the comments that went with the text they were
+/// on, a deleted note's: the file marks a text in one of `stories` with them,
+/// this save marks none, and no text of the document has them. The answers to
+/// them go along. Asked at the save, so that Undo brings all of it back; a
+/// comment the file itself marks nowhere stays.
+pub(super) fn with_their_text<'d>(
+    doc: &'d DocumentTree,
+    stories: &[StoryPart<'_>],
+) -> Cow<'d, DocumentTree> {
+    let marked = |xml: Option<&[u8]>| -> HashSet<u32> {
+        let anchors = xml.map(anchors_in).unwrap_or_default();
+        anchors.into_iter().map(|a| a.id).collect()
+    };
+    let mut nowhere: HashSet<u32> = doc.comment_defs.keys().copied().collect();
+    for range in doc.comment_ranges.iter() {
+        nowhere.remove(&range.id);
+    }
+    if nowhere.is_empty() {
+        return Cow::Borrowed(doc);
+    }
+    for comment in doc.story_comments() {
+        nowhere.remove(&comment.id);
+    }
+    for (source, written) in stories {
+        for id in marked(written.or(*source)) {
+            nowhere.remove(&id);
+        }
+    }
+    let was: HashSet<u32> = (stories.iter())
+        .flat_map(|(source, _)| marked(*source))
+        .collect();
+    let mut gone: Vec<u32> = nowhere.intersection(&was).copied().collect();
+    let mut asked = 0;
+    while let Some(&parent) = gone.get(asked) {
+        asked += 1;
+        let answers = |id: &&u32| doc.comment_defs[*id].parent_id == Some(parent);
+        let answers = nowhere.iter().filter(answers).copied();
+        let new: Vec<u32> = answers.filter(|id| !gone.contains(id)).collect();
+        gone.extend(new);
+    }
+    if gone.is_empty() {
+        return Cow::Borrowed(doc);
+    }
+    let mut left = doc.clone();
+    left.comment_defs.retain(|id, _| !gone.contains(id));
+    left.deleted_comments.extend(gone);
+    Cow::Owned(left)
 }
 
 /// The comments parts of `doc`, saved over the package of `archive`. A link
