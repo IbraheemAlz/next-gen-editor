@@ -5,8 +5,8 @@
 use crate::boxes::{LineBox, ParagraphBox, StyleSpan};
 use crate::break_rules::takes_by_squeezing;
 use crate::paragraph::{
-    InlineObjectInfo, InlineObjectInfoKind, ParagraphConfig, layout_paragraph,
-    layout_paragraph_fragment,
+    InlineObjectInfo, InlineObjectInfoKind, ParagraphConfig, SUPERSCRIPT_RAISE, SUPERSCRIPT_SCALE,
+    layout_paragraph, layout_paragraph_fragment,
 };
 use crate::tabs::{DEFAULT_TAB_GRID_PT, TabKind};
 use crate::{BreakRules, WrapCutout, layout_paragraph_wrapped};
@@ -306,6 +306,28 @@ fn every_composer_squeezes() {
     );
 }
 
+/// One span for the text of `text` and one for each of its object characters: the
+/// mark of a note, a superscript as Word's style of it says (issue #1115).
+fn spans_with_marks(text: &str) -> Vec<StyleSpan> {
+    let [plain] = spans(text);
+    let mut out: Vec<StyleSpan> = Vec::new();
+    for (at, c) in text.char_indices() {
+        let (start, end) = (at as u32, (at + c.len_utf8()) as u32);
+        let mark = c == '\u{FFFC}';
+        match out.last_mut() {
+            Some(last) if !mark && last.baseline_shift_px == 0.0 => last.end = end,
+            _ => out.push(StyleSpan {
+                start,
+                end,
+                px_size: if mark { 12.0 * SUPERSCRIPT_SCALE } else { 12.0 },
+                baseline_shift_px: if mark { 12.0 * SUPERSCRIPT_RAISE } else { 0.0 },
+                ..plain.clone()
+            }),
+        }
+    }
+    out
+}
+
 /// The lines of `text`, `#` for the number `mark` of a note at each of its
 /// object characters.
 fn lines_with_notes(text: &str, width: f32, mark: &str, alignment: Alignment) -> Vec<String> {
@@ -323,7 +345,7 @@ fn lines_with_notes(text: &str, width: f32, mark: &str, alignment: Alignment) ->
         },
     };
     let notes: Vec<InlineObjectInfo> = text.match_indices('\u{FFFC}').map(note).collect();
-    let (fonts, spans) = (stack(), spans(text));
+    let (fonts, spans) = (stack(), spans_with_marks(text));
     let p = layout_paragraph(ParagraphConfig {
         inline_objects: &notes,
         alignment,
