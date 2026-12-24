@@ -180,7 +180,7 @@ fn a_picture_copied_in_one_document_pastes_with_its_bytes_into_another() {
     let media = &b.undo.current().media;
     assert_eq!(
         foreign_pictures::bitmaps(new_key, &media[new_key]),
-        [new_key.clone()]
+        std::slice::from_ref(new_key)
     );
 
     /* The picture is a real picture of B's: it saves with its bytes. */
