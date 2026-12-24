@@ -37976,6 +37976,9 @@ mod page_decor_tests;
 #[cfg(test)]
 mod paragraph_border_tests;
 
+/// Issue #1295 — the page of a document made here, in its file (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod page_said_tests;
 /// Issues #705 / #610 — columns of their own widths and the section
 /// direction set by command, the binding gutter in layout, the section
 /// read-back.

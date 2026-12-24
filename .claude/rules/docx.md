@@ -18,7 +18,9 @@ paths:
 - XML escapes: `&` → `&amp;`, `<` → `&lt;`, `>` → `&gt;`. Quotes don't matter inside character data.
 - **Forbidden characters (issue #467).** Every text writer goes through `writer::push_escaped` / `push_escaped_attr` (the comments and numbering writers share them — no private copies): a character XML 1.0 cannot carry (`engine::text_input::is_xml_char` is false: C0 other than TAB / LF / CR, `U+FFFE`, `U+FFFF`) is written as `U+FFFD`, never raw, and counted into `WriteNote::ForbiddenCharactersReplaced` on the save report (`save_docx_with_notes` / `write_docx_with_notes`). The input boundary (`engine::text_input`) keeps them out of the model; this only catches a text door that bypassed it, so a note on a real save is a bug to chase. Issue #485 — the save report is no longer dropped: `Engine::save_docx_bytes` lowers it (`engine-wasm/src/save_report.rs`) onto `Event::DocumentSaved.notes`, and the shell shows it. `format_docx::first_forbidden_character` scans every XML part of a package (the fuzz / unit invariant "no saved package holds one").
 - Header: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` + `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">`.
-- Footer: `<w:sectPr/></w:body></w:document>`.
+- Footer: `<w:sectPr>…</w:sectPr></w:body></w:document>`. **A document made here says its page (issue #1295):** without a
+  size Word takes its own paper. One opened from a file says what its file says and what was changed, never the page we
+  assumed for it (`emit_trailing_sect_pr`).
 
 ## Parser (`quick-xml`)
 - `Reader::config_mut().trim_text(false)` — preserve whitespace inside `<w:t>`.
@@ -932,8 +934,7 @@ the writer replays:
   HAD: it is read into `SectionProps::change` (`engine/src/section_change.rs`:
   one record per section, listed, accepted and rejected like a paragraph's)
   and is the last child `sect_pr_children` writes. Harness: `tools/roundtrip`
-  steps 285 / 286. A section the file spelled out stays spelled out: `emit_trailing_sect_pr` never writes the bare
-  `<w:sectPr/>` in its place.
+  steps 285 / 286. A section the file spelled out stays spelled out.
 - **Page borders, line numbers and drop caps by command (issue #865).** A page
   border is for PAGES (`PageBorderScope`: the document, its first page, all
   but it); only the sections it changes are written, and what a command does
@@ -2103,7 +2104,8 @@ Moved to `.claude/rules/doc-import.md`.
   `start`. Text and Enter go behind the ends and in front of the first beginning
   (`slot_for_text`); `split_beside_end` parts a paragraph between two of them.
 - A new table builds only itself (`regenerate_tocs_at`); the others wait for F9,
-  as in Word (#1218).
+  as in Word (#1218). At the end of a section it stands in front of the break
+  (#1381), like Insert Table.
 - **A table of figures is a `TOC` with `\c`** (or `\a`: without label and
   number): `TocSwitches::captions`. Same collector, builder and resolver as the
   table of contents; entries in `table of figures` (`TableofFigures`). Captions

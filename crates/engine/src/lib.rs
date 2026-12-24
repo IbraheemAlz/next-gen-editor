@@ -473,6 +473,8 @@ mod revisions_since_tests;
 mod run_direction;
 /// Issue #279 — the headers and footers of an exported page.
 mod section_bands;
+#[cfg(test)]
+mod toc_section_tests;
 pub use section_bands::{Band, BandedSection};
 /// Issue #967 — a tracked change of a section's page setup.
 mod section_change;
