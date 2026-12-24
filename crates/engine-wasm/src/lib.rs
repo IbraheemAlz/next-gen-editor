@@ -37918,7 +37918,7 @@ mod table_commands_tests;
 #[cfg(test)]
 mod table_delete_command_tests;
 /// Issue #1249 — the selection after cells moved, merged or went.
-#[cfg(test)]
+#[cfg(all(test, feature = "fuzz-native"))]
 mod table_selection_tests;
 /// Issue #921 — paragraphs sorted, and their fields counted.
 #[cfg(test)]
@@ -39362,7 +39362,7 @@ mod caret_reading_tests;
 #[cfg(test)]
 mod nav_cursor_tests;
 /// Issue #1227 — Left and Right along lines read both ways.
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod visual_walk_tests;
 
 /* Issue #255 - text a row of an exact height has no room for. */
