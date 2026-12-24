@@ -77,9 +77,11 @@ fn with_notes(kind: NoteKind) -> Engine {
     e
 }
 
+type Way = (&'static str, fn(&mut Engine));
+
 /// Every way a mark leaves the text: the two keys, cut, typing over it, its
 /// row, and in review mode the accepted deletion.
-fn ways() -> Vec<(&'static str, fn(&mut Engine))> {
+fn ways() -> Vec<Way> {
     vec![
         ("Backspace", |e| delete(e, false)),
         ("Delete", |e| {
