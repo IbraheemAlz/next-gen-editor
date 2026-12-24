@@ -133,8 +133,9 @@ pub use columns::{
 };
 /* Issues #920 / #921 — paragraphs as records with fields. */
 mod paragraph_run;
-/// Issues #1114 / #373 — where pasted text meets the paragraph it goes into.
+/// Issues #1094 / #309 — plain text of several lines, pasted.
 mod paste_lines;
+/// Issues #1114 / #373 — where pasted text meets the paragraph it goes into.
 mod paste_seam;
 use paste_seam::Pasted;
 #[cfg(test)]
@@ -254,6 +255,8 @@ mod html_look_tests;
 mod html_note_tests;
 #[cfg(test)]
 mod html_para_look_tests;
+#[cfg(test)]
+mod html_para_settings_tests;
 #[cfg(test)]
 mod html_paste_tests;
 #[cfg(test)]
@@ -4868,9 +4871,8 @@ pub struct ParaProperties {
     /// space between paragraphs of the same style", part of its built-in
     /// "List Paragraph"): the paragraph drops its own gap towards a
     /// neighbour of the SAME style. Tri-state like [`Self::widow_control`],
-    /// and READ-ONLY like it: the direct element rides the grab bag
-    /// verbatim, a style definition emits it. Layout reads it where it
-    /// knows the neighbours (engine-wasm `paragraph_gap`).
+    /// and written like it. Layout reads it where it knows the neighbours
+    /// (engine-wasm `paragraph_gap`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub contextual_spacing: Option<bool>,
     pub direction: Option<TextDirection>,
@@ -4935,10 +4937,10 @@ pub struct ParaProperties {
     /// resolved `props` so a style re-cascade keeps it.
     pub grab_bag: Option<Box<GrabBag>>,
     /// Issue #81 — `<w:outlineLvl w:val>` (0-based; 9 = body text),
-    /// read from styles.xml and from the direct `<w:pPr>`. READ-ONLY on
-    /// the model: the direct element still rides the grab bag verbatim
-    /// (the writer never regenerates it), so modelling it cannot drift
-    /// a round-trip. The TOC heading collector reads the resolved value.
+    /// read from styles.xml and from the direct `<w:pPr>`. The element a
+    /// file spells rides the grab bag verbatim; the writer spells a direct
+    /// value only where no bag does (a pasted paragraph, issue #1103). The
+    /// TOC heading collector reads the resolved value.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outline_level: Option<u8>,
     /// Issue #95 — `<w:widowControl>` resolved through the style
@@ -4950,9 +4952,7 @@ pub struct ParaProperties {
     /// application default is ON, which diverges from the spec's "not
     /// applied"; a host that wants the strict ECMA-376 reading sets the
     /// document setting off instead of patching every paragraph.
-    /// READ-ONLY on the paragraph model like [`Self::outline_level`]: the
-    /// direct element rides the grab bag verbatim; style definitions
-    /// emit it.
+    /// Written like [`Self::outline_level`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub widow_control: Option<bool>,
     /// Issue #326 — `<w:suppressAutoHyphens>` resolved through the style

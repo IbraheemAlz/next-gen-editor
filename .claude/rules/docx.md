@@ -471,14 +471,14 @@ paths:
   auto_spacing`, tri-state each) cascade the same way and win over the
   number beside them (`gaps_twips`), except under
   `<w:doNotUseHTMLParagraphAutoSpacing/>`; `<w:contextualSpacing>` is
-  `contextual_spacing`, read-only like `widowControl` (the direct element
-  rides the bag, a style emits it) — issue #818.
-- **The `<w:pPr>` children the model reads and never writes have ONE list
+  `contextual_spacing`, written like `widowControl` (#840, below) — issue #818.
+- **The `<w:pPr>` children the model reads and keeps as bytes have ONE list
   (issue #840): `ct_ppr::ppr_child_is_read_only`** (`outlineLvl`,
   `suppressAutoHyphens`, `suppressLineNumbers`, `contextualSpacing`,
   `widowControl`). Their bytes ride the paragraph's grab bag, their value
-  joins its direct properties, and the writer clears the field before it
-  spells the pPr. A read-only arm of `apply_ppr` missing from the list is
+  joins its direct properties, and the writer spells the direct value only
+  where no bag does (`writer::keep_own_values`: a pasted paragraph, one read
+  from a `.doc`, #1103), never an inherited one. A read-only arm of `apply_ppr` missing from the list is
   read from a STYLE and skipped in the paragraph: an own
   `<w:widowControl w:val="0"/>` kept Word's default "on". Harness:
   `tools/roundtrip` step 241.
