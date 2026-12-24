@@ -302,7 +302,11 @@ fn a_line_joined_first_and_emptied_later() {
     });
     check(&lines, &nothing, ((0, 0), (0, 13)), &|e| {
         typed(e, "New");
-        delete(e, true);
+        /* Delete goes over struck text letter by letter. */
+        let struck = if e.tracking_changes { 13 } else { 0 };
+        for _ in 0..=struck {
+            delete(e, true);
+        }
     });
 }
 

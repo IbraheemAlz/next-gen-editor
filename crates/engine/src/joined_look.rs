@@ -21,7 +21,7 @@ use crate::revisions::{holds_only_new_text, resolve_text_revisions};
 use crate::tracked_format::Look;
 use crate::{
     BlockPath, DocumentTree, LogicalPos, Paragraph, PathStep, ReviewStamp, Revision, RevisionKind,
-    bump_last_block_index, envelope, mutate_paragraph_in_top, recompute_paragraph_props,
+    SpanStyle, bump_last_block_index, envelope, mutate_paragraph_in_top, recompute_paragraph_props,
 };
 
 /// The blocks `first..=last` of one list: one paragraph once every change is
@@ -70,19 +70,25 @@ impl Paragraph {
         self.resolved_list_indent = like.resolved_list_indent;
         self.keep_attachments_of(&was);
         self.settle_props_change(&was, (!new).then_some(stamp));
-        if self.mark_style != like.mark_style {
+        if self.mark_look() != like.mark_look() {
             if !new {
                 self.record_mark_format_change(stamp.author, stamp.date);
             }
-            self.mark_style = like.mark_style.clone();
+            /* One that says nothing says so: `None` is the mark as its file
+            spells it. */
+            self.mark_style = Some(Box::new(like.mark_look()));
             self.drop_restored_mark_change(look);
         }
         self.dirty = true;
     }
 
+    fn mark_look(&self) -> SpanStyle {
+        self.mark_style.as_deref().cloned().unwrap_or_default()
+    }
+
     /// `other` is set as this paragraph is.
     fn is_set_like(&self, other: &Paragraph) -> bool {
-        self.mark_style == other.mark_style && self.props_state() == other.props_state()
+        self.mark_look() == other.mark_look() && self.props_state() == other.props_state()
     }
 }
 
