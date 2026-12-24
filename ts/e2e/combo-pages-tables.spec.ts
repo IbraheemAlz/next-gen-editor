@@ -224,9 +224,7 @@ test.fixme('the caret stays where a deleted table was, in a long document (#1104
     expect((await caretAt(page))!.page).toBe(0);
 });
 
-test.fixme('Up, Down and a selection go over the foot of a page under a repeated header row (#1072)', async ({
-    page,
-}) => {
+test('Up, Down and a selection go over the foot of a page under a repeated header row (#1072)', async ({ page }) => {
     const rows = [['Name', 'Value'], ...Array.from({ length: 70 }, (_, i) => [`n${i + 1}`, 'v'])];
     await start(page, book([{ body: grid(rows, { header: true }) }]));
     /* The first row of page 2 behind the repeated one. */
