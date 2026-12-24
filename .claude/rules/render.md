@@ -1139,10 +1139,22 @@ hard failure so CI catches a new loop instead of a silent recovery.
 - **The model, `ImageRect.rect` and every painter speak of the UNROTATED
   frame; what a picture COVERS is the turned frame's bounding box.** A float:
   `FloatBox::origin` / `size` are the frame, `FloatBox::painted_rect()` the box
-  (wrap cutouts, the footnote clamp). An inline picture: its glyph reserves the
-  box (`x_advance` / `inline_object_height`), so line breaking and line height
-  need no rule of their own, and `PositionedGlyph::picture_frame_at` answers
-  the frame centred in it. Never derive one from the other on a call site.
+  (wrap cutouts, the footnote clamp). An object in the line: its glyph reserves
+  its ROOM (`x_advance` / `inline_object_height`), so line breaking and line
+  height need no rule of their own, and `PositionedGlyph::picture_frame_at`
+  answers where the frame stands in it (the glyph's offsets). Never derive one
+  from the other on a call site.
+- **The room in the line is what the FILE says (#945 / #1276, measured in Word
+  for the web):** the extent, on its side for an object turned by 45 to 135 or
+  225 to 315 degrees (`ImageFraming::line_box`), plus `<wp:effectExtent>` as it
+  stands on all four sides, the lower edge on the baseline. For pictures,
+  shapes and text boxes alike; no turn, border or shadow is worked out. ONE
+  door: `engine-wasm/src/object_room.rs` over
+  `format_docx::schema::effect_extent`, which also the cache key asks. Not
+  measured: the four angles themselves, a shadow, tight wrap, an old file whose
+  numbers count from the unturned extent. Not built: text AROUND a float still
+  goes by its own bounding box (#945), and Word cuts a picture at the edges of a
+  line that has no room for it.
 - **One matrix, one crop window.** `ImageFraming::matrix_y_down` is "mirror,
   then turn clockwise" (exact at right angles); `ImageCrop::window()` is for
   painters that sample a source rectangle, `picture_rect()` for those that
@@ -1319,8 +1331,8 @@ hard failure so CI catches a new loop instead of a silent recovery.
   size, because a save does not scale its `dsp:` part (#1030).
 - **A drawing is painted at the size of `<wp:extent>`** (`layout::fitted`
   scales the shapes, never their line widths), THEN turned about its centre;
-  the line is as high as the extent, and a turned shape may lie over its
-  neighbours. A shape's line is centred on its edge (a compound one in the
+  where its file asks for no room ("Picture frames"), a turned shape or its
+  line lies over its neighbours. A shape's line is centred on its edge (a compound one in the
   shares of `shape::stripes`, not measured), the border of a picture that
   stands by itself lies around it. How a drawing is turned as a
   whole is `Drawing::turn` (#1099: its one shape's turn, a group's own;

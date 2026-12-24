@@ -143,7 +143,13 @@ fn it_is_turned_wherever_it_stands() {
             let after = the_picture(&mut e);
             assert_eq!(after.rotation_deg, 30.0, "{what}");
             assert!(after.framing.flip_h && !after.framing.flip_v, "{what}");
-            assert_eq!(after.rect, before.rect, "{what}: the frame stays");
+            let size = |im: &ImageRect| (im.rect.w, im.rect.h);
+            assert_eq!(size(&after), size(&before), "{what}: the frame stays");
+            let moved = (after.rect.x - before.rect.x, after.rect.y - before.rect.y);
+            assert!(
+                moved.0 >= 0.0 && moved.1 >= 0.0 && moved != (0.0, 0.0),
+                "{what}: in the room its corners ask for: {moved:?}"
+            );
             assert_eq!(undo_depth(&e), depth + 1, "{what}: one step");
             apply(&mut e, turn(&after, 30 - 360, true, false));
             assert_eq!(undo_depth(&e), depth + 1, "{what}: none for a no-op");

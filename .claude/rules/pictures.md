@@ -82,7 +82,8 @@ paths:
   reader of shapes, a read-only view like `drawing`; `None` for a plain picture. `ShapeContext::shown_picture`
   (`engine-wasm/src/picture_look.rs`) is the one door from there to the page: shadow, what lies behind, the picture cut to
   its outline, the border AROUND it (measured: 40 pt and 12 pt of border are 64 pt), as a drawing in the picture's own
-  turn. The picture keeps its size; the line of text gives the border no room yet (#1276). HTML reads the same look
+  turn. The picture keeps its size; the line of text gives the border the room its file asks for, as in Word (#1276,
+  `render.md`), and a border set HERE asks for none yet. HTML reads the same look
   (`border_of`; `corners_of` for the shapes CSS knows). A new wrap, size or crop leaves the look alone (roundtrip 268d).
   An `<a:fillRect>` is read as a crop (`schema::drawing::stretched`); a new crop takes its place. The canvas puts a cut
   picture together beside the page (`canvas2d_cut.rs`): the clip of a worker's canvas has no smooth edge.

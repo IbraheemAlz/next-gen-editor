@@ -8997,10 +8997,10 @@ fn collect_table_line_geom_at(
 /// Issue #44 — collect on-canvas rects for every inline image (and, since
 /// issue #856, drawing: no media key) in a paragraph box. Mirrors the
 /// display-list image math in `render::scene`
-/// exactly: the image's bottom edge sits flush with the line baseline,
-/// its height is the glyph's `inline_object_height` (the grown ascent),
-/// and its width is the reserved glyph advance — issue #191: of a turned
-/// picture that is the bounding box, and the rect is the frame centred in it.
+/// exactly: the rect is the unturned frame, where it stands in the room the
+/// line keeps for the object (`PositionedGlyph::picture_frame_at`, issues #191
+/// / #1276); with no room asked for past it, from the pen to the end of the
+/// advance and up from the baseline.
 /// Coordinates are absolute device px, matching `LineGeom` /
 /// `SelectionChanged.rects`. `column_x` is the left edge of the column the
 /// paragraph flows in: with the paragraph's top the corner a picture is

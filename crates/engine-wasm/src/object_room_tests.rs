@@ -333,7 +333,8 @@ fn an_object_alone_on_its_line_keeps_its_room_below() {
         .iter()
         .zip(&lines)
         .map(|((frame, turn), (_, line))| {
-            assert!(near(line.height, line.height.max(13.0), 0.0), "{line:?}");
+            /* Never lower than a line of the paragraph's own letters. */
+            assert!(line.height > 11.0, "{line:?}");
             let foot = *turn * Point::new(frame.x0, frame.y1);
             /* Nothing hangs below the baseline of a line without text. */
             line.baseline - foot.y
