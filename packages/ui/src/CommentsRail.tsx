@@ -323,10 +323,11 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                     /* Issue #465 - a click on the card itself
                                        selects its text and reveals it, like
                                        "Go to comment"; its controls keep
-                                       their own behaviour. */
+                                       their own behaviour, their icons (no
+                                       `HTMLElement`) with them. */
                                     const el = e.target;
                                     if (
-                                        el instanceof HTMLElement &&
+                                        el instanceof Element &&
                                         el.closest('button, textarea, input, a')
                                     )
                                         return;

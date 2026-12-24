@@ -125,7 +125,7 @@ export const CommentHighlights: Component<CommentHighlightsProps> = (props) => {
             /* Only clicks on the page itself (canvas / overlays), never on
                a control a host mounted inside the card. */
             const t = e.target;
-            if (t instanceof HTMLElement && t.closest('button, input, select, textarea')) return;
+            if (t instanceof Element && t.closest('button, input, select, textarea')) return;
             const hit = hitAt(p.x, p.y);
             focus.setActiveId(hit ? hit.id : null);
         };
