@@ -57,7 +57,9 @@ async function openPage() {
     const document = Object.assign(new EventTarget(), { visibilityState: 'visible' });
     const window = new EventTarget();
     vi.stubGlobal('document', document);
-    vi.stubGlobal('addEventListener', window.addEventListener.bind(window));
+    for (const name of ['addEventListener', 'removeEventListener'] as const) {
+        vi.stubGlobal(name, window[name].bind(window));
+    }
     const log = await import('./event-log');
     const { EngineClient } = await import('./engine-client');
     const canvas = {} as OffscreenCanvas;
@@ -256,6 +258,33 @@ describe('a page that goes while the engine is behind', () => {
         page.type('of the next one');
         page.goes();
         expect(note()).toBeUndefined();
+    });
+});
+
+describe('a reload that carries the document', () => {
+    it('out of an engine that hangs goes on behind the command it hangs in', async () => {
+        const page = await busyPage();
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const prepared = page.client.prepareCarryOver();
+        await vi.advanceTimersByTimeAsync(3000);
+        vi.useRealTimers();
+        await prepared;
+        expect(page.client.changesUnderWay, 'nobody is asked: all of it goes along').toBe(false);
+        page.goes();
+
+        const next = await openPage();
+        void next.client.init({} as OffscreenCanvas).catch(() => undefined);
+        const first = FakeWorker.last;
+        await vi.waitFor(() => expect(FakeWorker.last).not.toBe(first));
+        const recover = await FakeWorker.last.asked('RECOVER');
+        expect(texts(recover)).toBe('Mn');
+        await next.recovered(recover);
+        await vi.waitFor(() =>
+            expect(next.client.lastRecovery).toMatchObject({
+                cause: 'page-reload',
+                lostCommands: 1,
+            }),
+        );
     });
 });
 

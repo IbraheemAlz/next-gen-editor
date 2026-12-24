@@ -63,13 +63,7 @@ import { foldDownload, foldReply, foldWritten, type CleanMark } from './clean-st
 import { KnownPasswords, sealedFor } from './file-passwords';
 import { readyToSealNow, setRowKey, tabRowKey, type RowKey } from './sealed-rows';
 import { changesDocument, LogTail, type LogNote, type SentCommand } from './log-tail';
-import {
-    dropPageNote,
-    hasChanges,
-    leavePageNote,
-    readPageNote,
-    whenPageGoes,
-} from './page-note';
+import { dropPageNote, hasChanges, leavePageNote, readPageNote, whenPageGoes } from './page-note';
 import {
     claimTabSession,
     keepSweeping,
@@ -589,6 +583,8 @@ export class EngineClient {
     /** Issue #388 - a reload that carries the document was prepared: the
      *  document is not at risk, so the unload guard stays quiet. */
     private carryOverPrepared = false;
+    /** Issue #1370 - and the worker did not come to an end for it. */
+    private carriedFromHang = false;
     /** Issue #388 - the previous session waiting for a decision. */
     private previous: PreviousSession[] = [];
     /** Issue #443 - this tab, and what looks for closed ones while it runs. */
@@ -607,7 +603,6 @@ export class EngineClient {
     private logSession: string | undefined;
     /** Issue #1258 - what the page calls the document in the window. */
     private documentName: string | undefined;
-
     /** Issue #1370 - the session whose last page's tail this page went on with. */
     private tailTakenUp: string | undefined;
     /* The log could not be looked into: nobody knows yet what it holds. */
@@ -705,12 +700,14 @@ export class EngineClient {
             (waits && this.recoveryPending !== undefined);
         /* Nobody knows what the keys in the queue would have done. */
         if (waits) left.lost += 1;
+        if (this.carriedFromHang) left.firstIsFatal = true;
         if (!unsaved || !hasChanges(left)) {
             this.staysOpen();
             return false;
         }
         /* As secret as the document was then, or is by now. */
-        const { sealed = left.rows.some((row) => row.sealed) } = sealedFor(this.passwordState);
+        const sealed =
+            sealedFor(this.passwordState).sealed ?? left.rows.some((row) => row.sealed === true);
         leavePageNote(this.logDb, this.logSession, left, sealed);
         this.getReadyToSeal();
         return true;
@@ -1070,6 +1067,7 @@ export class EngineClient {
     /** Issue #1370 - whether the engine still has changes to make: the mark is
      *  folded from its answers. Of a document that is on its way nobody knows. */
     get changesUnderWay(): boolean {
+        if (this.carryOverPrepared) return false;
         const sent = [...this.inflightCommands.values()];
         const opened = sent.findLastIndex(({ cmd }) => commandMeta(cmd.type).new_document);
         return sent.slice(opened + 1).some(changesDocument);
@@ -1516,6 +1514,7 @@ export class EngineClient {
     async prepareCarryOver(): Promise<void> {
         let restart: (() => void) | undefined;
         let whole = true;
+        let hangs = false;
         if (!this.recoveryPending && !this.recovering && !this.retiring) {
             this.retiring = true;
             const generation = this.generations;
@@ -1528,6 +1527,7 @@ export class EngineClient {
             /* A worker that says so goes on: there is none to start again. */
             if (retired.unlogged) whole = false;
             else {
+                hangs = !retired.ok;
                 restart = () => {
                     if (this.recovering || this.generations !== generation) return;
                     this.respawnAfterRetire('engine-reload', retired.ok);
@@ -1539,6 +1539,7 @@ export class EngineClient {
         if (whole) whole = await this.storeTail();
         writeCarryOver(this.documentId, this.logSession);
         this.carryOverPrepared = whole;
+        this.carriedFromHang = hangs;
         this.watchCarryOver(restart);
     }
 
@@ -1570,7 +1571,7 @@ export class EngineClient {
         };
         const abandon = (): void => {
             stop();
-            this.carryOverPrepared = false;
+            this.carryOverPrepared = this.carriedFromHang = false;
             try {
                 g.sessionStorage?.removeItem(CARRY_OVER_KEY);
             } catch {

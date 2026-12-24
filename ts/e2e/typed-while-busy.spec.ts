@@ -10,14 +10,14 @@ const offer = (page: Page) => page.locator('[data-kind="previous-session"]');
 const TYPED = 'inutes of the meeting';
 
 /** The engine is busy from now on, as with a very long document, until its page is
- *  gone: it hears nothing and stores nothing. */
+ *  gone: it hears nothing and stores nothing. In a task of its own: a worker that
+ *  hangs in a command of the debugger, as `evaluate` is, Chrome never stops, and what
+ *  it had begun to write keeps the log locked. */
 async function engineIsBusy(page: Page): Promise<void> {
     const worker = await engineWorker(page);
-    void worker
-        .evaluate(() => {
-            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
-        })
-        .catch(() => undefined);
+    await worker.evaluate(() => {
+        setTimeout(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0));
+    });
 }
 
 /** The document is `first`, and `text` is typed behind it while the engine is busy. */
