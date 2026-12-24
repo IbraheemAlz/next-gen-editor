@@ -96,6 +96,7 @@ import type {
     PageBordersPatch,
     PageBorderPages,
     LineNumberingPatch,
+    NoteNumbering,
     BridgeDropCap,
     CaptionNumber,
     ReferenceContent,
@@ -626,6 +627,13 @@ export interface EditorCommands {
      *  value and the first number; without one the count goes on from the
      *  section in front. */
     setPageNumbering(format: string, startAt?: number): Promise<Event>;
+    /** Issue #1339 — how the footnotes (or the endnotes) are numbered: in the
+     *  sections of the selection, or in the whole document. */
+    setNoteNumbering(
+        notes: 'Footnotes' | 'Endnotes',
+        numbering: NoteNumbering,
+        wholeDocument: boolean,
+    ): Promise<Event>;
     deleteTable(path: BlockPath): Promise<Event>;
     /** Insert a row at `row` on the named `side` (Before | After).
      *  Sprint 2 (UI Edition) hotfix: the previous `(tablePath,
@@ -1496,6 +1504,13 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         removePageNumbers: () => dispatch({ type: 'REMOVE_PAGE_NUMBERS' }),
         setPageNumbering: (format, start_at) =>
             dispatch({ type: 'SET_PAGE_NUMBERING', format, start_at }),
+        setNoteNumbering: (notes, numbering, whole_document) =>
+            dispatch({
+                type: 'SET_NOTE_NUMBERING',
+                endnotes: notes === 'Endnotes',
+                numbering,
+                whole_document,
+            }),
         deleteTable: (path) => dispatch({ type: 'DELETE_TABLE', path }),
         insertRow: (table_path, row, side) =>
             dispatch({ type: 'INSERT_ROW', table_path, row, side }),

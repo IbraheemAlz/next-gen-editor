@@ -101,7 +101,7 @@ mod part_edit;
 
 /// Issue #765 — `numbering.xml` patched, not regenerated.
 #[path = "writer_numbering.rs"]
-mod numbering;
+pub(crate) mod numbering;
 
 /// Issues #578 / #581 — a drawing without source bytes, written from its model.
 #[path = "writer_drawing.rs"]
@@ -3289,10 +3289,13 @@ fn simple_field_nests(f: &Field, para: &Paragraph) -> bool {
 fn emit_span_event(f: &Field, out: &mut String) {
     let src = f.source.as_deref();
     match f.span {
-        Some(engine::FieldSpan::Head) => match field_opening(f) {
-            Some(open) => out.push_str(&open),
-            None => emit_field_prologue(f, false, out),
-        },
+        /* A `<w:fldSimple>` holds its result: over two paragraphs it is runs. */
+        Some(engine::FieldSpan::Head) => {
+            match field_opening(f).filter(|_| !src.is_some_and(engine::FieldSource::is_element)) {
+                Some(open) => out.push_str(&open),
+                None => emit_field_prologue(f, false, out),
+            }
+        }
         Some(engine::FieldSpan::Tail) => match src {
             Some(s) if !s.close.is_empty() => push_utf8(&s.close, out),
             _ => emit_field_epilogue(out),
@@ -5529,13 +5532,11 @@ fn write_docx_raw(
             .iter()
             .find(|(n, _)| n == names.settings.as_str());
         let settings_already_present = existing_settings.is_some();
+        let notes = [&doc.footnote_props, &doc.endnote_props];
         let settings_bytes: Option<Vec<u8>> = match existing_settings {
-            Some((_, xml)) => settings_patch::patch_settings_xml(xml, &doc.settings),
-            None => settings_patch::build_settings_xml(
-                &doc.settings,
-                [&doc.footnote_props, &doc.endnote_props],
-            )
-            .map(|xml| fam(&xml).into_owned().into_bytes()),
+            Some((_, xml)) => settings_patch::patch_settings_xml(xml, &doc.settings, notes),
+            None => settings_patch::build_settings_xml(&doc.settings, notes)
+                .map(|xml| fam(&xml).into_owned().into_bytes()),
         };
         let synth_settings = !settings_already_present && settings_bytes.is_some();
         /* Issue #80 — regenerate a note part when the engine touched a
@@ -10456,7 +10457,8 @@ mod tests {
             ..engine::DocumentSettings::default()
         };
         let patch = |xml: &str, on: bool| {
-            settings_patch::patch_settings_xml(xml.as_bytes(), &even_odd(on))
+            let none = engine::NoteProps::default();
+            settings_patch::patch_settings_xml(xml.as_bytes(), &even_odd(on), [&none; 2])
                 .map(|b| String::from_utf8(b).unwrap())
         };
         /* Bare element removal. */
@@ -12323,6 +12325,10 @@ mod page_valign_tests;
 #[cfg(test)]
 #[path = "footnote_columns_tests.rs"]
 mod footnote_columns_tests;
+
+#[cfg(test)]
+#[path = "note_numbering_tests.rs"]
+mod note_numbering_tests;
 
 /// Issue #865 — `<w:sectPrChange>`: what a section was, not what it is.
 #[cfg(test)]

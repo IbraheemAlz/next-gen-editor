@@ -916,7 +916,7 @@ command_meta! {
     NewStyle { .. } => M::FORMAT.reach(R::Paragraphs) ; (name: T::Line, based_on: T::Line, next: T::Line),
     UpdateStyle { .. } => M::FORMAT.reach(R::Paragraphs) ; (style_id: T::Line),
     // Issue #1077 - goes wherever text does.
-    InsertTextWrappingBreak => M::EDIT.inserts().reach(R::Insertion) ; (),
+    InsertTextWrappingBreak => M::EDIT.inserts().protection(P::Recorded).reach(R::Insertion) ; (),
     // Issues #447 / #1343 - the journal keeps both without the password: that
     // it was right, and the hash the file has.
     StopProtection { .. } => M::FORMAT.protection(P::Exempt).journal_resolved() ; (),
@@ -924,6 +924,8 @@ command_meta! {
     // Issue #947.
     GetChart { .. } => M::QUERY.stored() ; (),
     SetChart { .. } => M::FORMAT.reach(R::Object) ; (data: T::Nested),
+    // Issue #1339 - from an open note too, like the other section commands.
+    SetNoteNumbering { .. } => M::FORMAT.protection(P::Recorded) ; (numbering: T::Nested),
     // Issue #1322 - a choice of this browser: the shell sends it again to
     // every new engine, so the journal does not keep it.
     SetCaretReading { .. } => M::VIEW.stored().unlogged() ; (),
@@ -1253,7 +1255,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 202;
+    const EXPECTED_VARIANT_COUNT: usize = 203;
 
     #[test]
     fn command_meta_is_exhaustive() {
@@ -1497,6 +1499,7 @@ mod tests {
                 K::SetPictureWatermark,
                 K::SetHeadingNumbers,
                 K::ProtectDocument,
+                K::SetNoteNumbering,
             ],
             "`.reach(..)`, or a line here"
         );

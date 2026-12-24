@@ -53,7 +53,8 @@ fn painted_with(e: &Engine, c: [u8; 4]) -> bool {
         render::scene::DisplayCmd::DrawPath { item, .. } => {
             item.visible_fill().and_then(|f| f.as_solid()) == Some(c)
         }
-        other => format!("{other:?}").contains(&format!("{c:?}")),
+        render::scene::DisplayCmd::FillRect { paint, .. } => paint.solid_rgba8() == Some(c),
+        _ => false,
     })
 }
 
