@@ -40,6 +40,7 @@ import {
     anchoredScrollTop,
     captureAnchor,
     chooseAnchorPoint,
+    sameZoom,
     type PageSpan,
     type ZoomAnchor,
 } from './zoomAnchor';
@@ -76,10 +77,6 @@ interface Pending {
 /** A zoom request that never produces its zoom (clamped to the current
  *  one, refused, a trapped worker) leaves no anchor behind. */
 const PENDING_TTL_MS = 3000;
-/** Zooms closer than this are the same zoom (`createEditorState` rounds
- *  the zoom to four decimals). */
-const SAME_ZOOM = 1e-4;
-const same = (a: number, b: number): boolean => Math.abs(a - b) < SAME_ZOOM;
 
 const hosts = new WeakMap<EngineHandle, (target: number) => void>();
 
@@ -123,7 +120,7 @@ export function createZoomAnchor(opts: ZoomAnchorOptions): void {
             return;
         }
         const zoom = untrack(state.zoom);
-        if (same(target, zoom)) {
+        if (sameZoom(target, zoom)) {
             pending = undefined;
             return;
         }
@@ -161,7 +158,7 @@ export function createZoomAnchor(opts: ZoomAnchorOptions): void {
             return;
         }
         place(p);
-        if (same(p.settledZoom, p.target)) pending = undefined;
+        if (sameZoom(p.settledZoom, p.target)) pending = undefined;
     };
 
     /* A repaint of the SAME document keeps `PAINTED.version` (it follows
@@ -180,7 +177,7 @@ export function createZoomAnchor(opts: ZoomAnchorOptions): void {
                 /* The repaint of an earlier command, or of the zoom the DOM
                    already shows: not a new zoom's paint. */
                 const zoom = untrack(state.zoom);
-                if (same(zoom, p.settledZoom)) return;
+                if (sameZoom(zoom, p.settledZoom)) return;
                 p.settledZoom = zoom;
                 p.at = now();
                 /* This event reaches the shell's own `PAINTED` handler too, in

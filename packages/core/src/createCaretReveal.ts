@@ -37,6 +37,14 @@
  * when the caret already was there: the user may have scrolled away). A page
  * this very command laid out is not painted when its reply arrives, so the
  * request waits for the paint that brings its geometry.
+ *
+ * Issue #1112 — other paper (margins, size, orientation, columns) moves every
+ * line, and the caret with its text. The facade asks `holdCaret(engine)` before
+ * it sends such a command; when the caret was in view, it is put back at the
+ * same height in the window once the new pages are painted, as a zoom does
+ * (`createZoomAnchor.ts`). A caret out of view stays out of view. The zoom
+ * that "Fit width" asks for when the paper changes belongs to it
+ * (`holdThroughZoom`).
  */
 import { createEffect, on, onCleanup, onMount, untrack } from 'solid-js';
 import { useEngine, type EngineHandle } from './EngineProvider';
@@ -45,6 +53,7 @@ import {
     CARET_REVEAL_MARGIN_PX,
     keepBoxVisible,
     pageTopScroll,
+    revealScroll,
     type ViewBox,
 } from './caretReveal';
 import {
@@ -55,6 +64,7 @@ import {
     type RevealRequest,
 } from './revealIntent';
 import type { Rect } from './types';
+import { sameZoom } from './zoomAnchor';
 
 export interface CaretRevealOptions {
     /** The scrolling element; `undefined` (not mounted yet) skips. */
@@ -75,14 +85,36 @@ const now = (): number => performance.now();
  *  without page geometry) leaves no scroll behind for a later paint. */
 const PAGE_REQUEST_TTL_MS = 3000;
 
-const pageHosts = new WeakMap<EngineHandle, (sentAt: number) => void>();
+/** What a mounted {@link createCaretReveal} does for the facade. */
+interface RevealHost {
+    showPage: (sentAt: number) => void;
+    hold: () => (() => void) | undefined;
+    throughZoom: (scale: number) => boolean;
+}
+const hosts = new WeakMap<EngineHandle, RevealHost>();
 
 /** Issue #850 — scroll the page that holds the caret into view from its top.
  *  Called by the facade's `goToPage` with the time its command was sent (a
  *  user scroll after that wins). A no-op for an engine no host mounted
  *  {@link createCaretReveal} for. Internal to `@nge/core`. */
 export function revealCaretPage(engine: EngineHandle, sentAt: number): void {
-    pageHosts.get(engine)?.(sentAt);
+    hosts.get(engine)?.showPage(sentAt);
+}
+
+/** Issue #1112 — asked by the facade before it sends a command that moves
+ *  every line. The answer, called behind the engine's reply, keeps the caret
+ *  at its height in the window if the document changed (a user scroll after
+ *  the command was sent wins); `undefined`: the caret is not in view.
+ *  Internal to `@nge/core`. */
+export function holdCaret(engine: EngineHandle): (() => void) | undefined {
+    return hosts.get(engine)?.hold();
+}
+
+/** Issue #1112 — asked by the facade before it sends a zoom: is a caret held
+ *  over a change of paper? Then it is held until this zoom has painted, and
+ *  the zoom needs no anchor of its own. Internal to `@nge/core`. */
+export function holdThroughZoom(engine: EngineHandle, scale: number): boolean {
+    return hosts.get(engine)?.throughZoom(scale) ?? false;
 }
 
 export function createCaretReveal(opts: CaretRevealOptions): void {
@@ -96,6 +128,12 @@ export function createCaretReveal(opts: CaretRevealOptions): void {
     let pending: RevealRequest | undefined;
     /** Issue #850 — the page waiting to be shown from its top. */
     let page: (RevealRequest & { placed: boolean }) | undefined;
+    /** Issue #1112 — the caret to put back `above` px below the window's top
+     *  edge; not before the new pages are `painted`, and until `zoom` is there
+     *  when one was asked for. */
+    let held:
+        | (RevealRequest & { above: number; painted: boolean; placed: boolean; zoom?: number })
+        | undefined;
     /** The reveal that was placed by estimate, until its page is there. */
     let estimated: RevealRequest | undefined;
 
@@ -189,15 +227,22 @@ export function createCaretReveal(opts: CaretRevealOptions): void {
         if (fallback === undefined) fallback = setTimeout(verify, 120);
     };
 
+    /** The viewport, for a request that waited for its paint and is not too
+     *  late for it. */
+    const viewportFor = (req: RevealRequest): HTMLElement | undefined => {
+        const viewport = opts.viewport();
+        watch(viewport);
+        const late = now() - req.eventAt > PAGE_REQUEST_TTL_MS;
+        return enabled() && !late ? viewport : undefined;
+    };
+
     /** Issue #850 — show the requested page from its top, if it can be
      *  placed yet; a user scroll since the request ends it. */
     const placePage = (): void => {
         const req = page;
         if (!req) return;
-        const viewport = opts.viewport();
-        watch(viewport);
-        const late = now() - req.eventAt > PAGE_REQUEST_TTL_MS;
-        if (!viewport || !enabled() || late || ledger.supersedes(req)) {
+        const viewport = viewportFor(req);
+        if (!viewport || ledger.supersedes(req)) {
             page = undefined;
             return;
         }
@@ -215,11 +260,39 @@ export function createCaretReveal(opts: CaretRevealOptions): void {
         req.placed = true;
     };
 
+    /** Issue #1112 — put the held caret back at its height in the window, if
+     *  its page is painted; a user scroll since the command ends it. */
+    const placeHeld = (): void => {
+        const req = held;
+        if (!req?.painted) return;
+        const viewport = viewportFor(req);
+        const box = viewport && boxFor(viewport);
+        /* The browser scrolls too when the pages change their size: that is
+           no wish of the user's. */
+        if (!viewport || !box || ledger.touchedSince(req.sentAt)) {
+            held = undefined;
+            return;
+        }
+        /* Its page card comes with a later paint. */
+        if (box.estimated) return;
+        scrolling(viewport, () => {
+            viewport.scrollTop = box.top - req.above;
+            keepBoxVisible(viewport, box, 0);
+        });
+        req.placed = true;
+    };
+
     /* The frame / timer pass. */
     const verify = (): void => {
         const req = pending;
         cancelTimers();
         pending = undefined;
+        /* Issue #1112 — the same for the caret held over a change of paper. */
+        placeHeld();
+        const zoom = held?.zoom;
+        if (held?.placed && (zoom === undefined || sameZoom(zoom, untrack(state.zoom)))) {
+            held = undefined;
+        }
         /* Issue #850 — a page shown from its top is placed once more now that
            the page cards have settled, and is done: it shows the caret too,
            so the minimal reveal has nothing left to do. */
@@ -270,6 +343,7 @@ export function createCaretReveal(opts: CaretRevealOptions): void {
                 const req: RevealRequest = { sentAt, eventAt };
                 /* A newer caret move is where the user is now. */
                 page = undefined;
+                held = undefined;
                 estimated = undefined;
                 const viewport = opts.viewport();
                 watch(viewport);
@@ -288,15 +362,20 @@ export function createCaretReveal(opts: CaretRevealOptions): void {
         ),
     );
 
-    /* Issue #850 — the paint that brings the geometry of the page asked for.
-       A microtask, because this event reaches the host's own `PAINTED`
-       handler too, in either order: the page cards are up to date then. */
+    /* Issue #850 — the paint that brings the geometry of the page asked for
+       (issue #1112: of the new paper). A microtask, because this event reaches
+       the host's own `PAINTED` handler too, in either order: the page cards
+       are up to date then. */
     createEffect(
         on(
             [state.paintVersion, state.pageGeometry],
             () => {
-                if (!page) return;
-                queueMicrotask(placePage);
+                if (!page && !held) return;
+                if (held) held.painted = true;
+                queueMicrotask(() => {
+                    placePage();
+                    placeHeld();
+                });
                 schedule();
             },
             { defer: true },
@@ -305,19 +384,41 @@ export function createCaretReveal(opts: CaretRevealOptions): void {
     const showPage = (sentAt: number): void => {
         if (!enabled()) return;
         const eventAt = now();
+        held = undefined;
         page = { sentAt: Math.min(sentAt, eventAt), eventAt, placed: false };
         placePage();
         schedule();
     };
-    pageHosts.set(engine, showPage);
+    const hold = (): (() => void) | undefined => {
+        const viewport = opts.viewport();
+        watch(viewport);
+        const box = viewport && enabled() ? boxFor(viewport) : undefined;
+        if (!viewport || !box || revealScroll(viewport, box, 0)) return undefined;
+        const sentAt = now();
+        const above = box.top - viewport.scrollTop;
+        const revision = untrack(state.documentRevision);
+        return () => {
+            /* The paper it had, or a refusal: no paint follows. */
+            if (untrack(state.documentRevision) === revision) return;
+            held = { sentAt, eventAt: now(), above, painted: false, placed: false };
+        };
+    };
+    const throughZoom = (scale: number): boolean => {
+        if (!held || !viewportFor(held) || ledger.touchedSince(held.sentAt)) return false;
+        held = { ...held, eventAt: now(), painted: false, placed: false, zoom: scale };
+        return true;
+    };
+    const host: RevealHost = { showPage, hold, throughZoom };
+    hosts.set(engine, host);
     /* A scroll made between the first command and its reply counts too. */
     onMount(() => watch(opts.viewport()));
 
     onCleanup(() => {
-        if (pageHosts.get(engine) === showPage) pageHosts.delete(engine);
+        if (hosts.get(engine) === host) hosts.delete(engine);
         cancelTimers();
         pending = undefined;
         page = undefined;
+        held = undefined;
         estimated = undefined;
         unwatch?.();
         unwatch = undefined;

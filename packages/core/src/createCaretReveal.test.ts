@@ -1,6 +1,7 @@
 /* Issue #850 - `cmd.goToPage` through the caret reveal: the page is shown
  * from its top, once its paint has brought its geometry; a user scroll after
  * the command was sent wins, and a newer caret move ends the request.
+ * Issue #1112 - other paper through it: the caret in view stays in view.
  *
  * The DOM is modelled, not mounted (the vitest harness has no DOM): a fake
  * viewport that records its own scroll events, and a page stack that grows
@@ -126,8 +127,8 @@ afterEach(() => {
 });
 
 /** Mount the reveal over a fake viewport; `answer` is the engine's reply to
- *  a `GO_TO_PAGE`, sent through the event stream before the promise settles
- *  (the client's order). */
+ *  a `GO_TO_PAGE` or a turned page, sent through the event stream before the
+ *  promise settles (the client's order). */
 async function mount(answer: (page: number) => Event) {
     current.engine = {
         renderer: 'canvas2d',
@@ -137,8 +138,10 @@ async function mount(answer: (page: number) => Event) {
             return () => {};
         },
         dispatch: async (cmd) => {
-            if (cmd.type !== 'GO_TO_PAGE') return { type: 'PONG' };
-            current.engine.lastSelectionMoveSentAt = performance.now();
+            if (!['GO_TO_PAGE', 'SET_PAGE_ORIENTATION'].includes(cmd.type)) return { type: 'PONG' };
+            if (cmd.type === 'GO_TO_PAGE') {
+                current.engine.lastSelectionMoveSentAt = performance.now();
+            }
             await later(2);
             const evt = answer(cmd.page ?? 0);
             emit(evt);
@@ -152,7 +155,14 @@ async function mount(answer: (page: number) => Event) {
     return createRoot((dispose) => {
         createCaretReveal({
             viewport: () => viewport as unknown as HTMLElement,
-            caretBox: (c) => ({ top: c.y, left: c.x, width: c.w, height: c.h }),
+            caretBox: (c) => ({
+                top: c.y,
+                left: c.x,
+                width: c.w,
+                height: c.h,
+                /* Issue #845: its page card is not there yet. */
+                estimated: c.y > viewport.scrollHeight,
+            }),
         });
         return { viewport, cmd: createEditorCommands(), state: createEditorState(), dispose };
     });
@@ -266,6 +276,128 @@ describe('goToPage through the caret reveal (#850)', () => {
         expect(evt.type).toBe('ERROR');
         expect(h.viewport.scrollTop).toBe(before);
         h.dispose();
+    });
+});
+
+describe('other paper through the caret reveal (#1112)', () => {
+    /** The caret's line before and behind the turn of the page. */
+    const [LINE, TURNED] = [pageTop(20) + 500, pageTop(25) + 140];
+    /** The document changed, and no caret moved by a key. */
+    const NEW_PAPER = { reveal_caret: false, document_revision: 2 };
+    /** 40 pages, the caret on page 20 and in the middle of the window. */
+    const onPage20 = async (answer = selectionChanged(TURNED, NEW_PAPER)) => {
+        const h = await mount(() => answer);
+        paint(h.viewport, 40);
+        emit(selectionChanged(LINE));
+        await later();
+        h.viewport.wheelTo(LINE - 300);
+        await later();
+        return h;
+    };
+
+    it('the caret stays at its height in the window', async () => {
+        const h = await onPage20();
+        await h.cmd.setPageOrientationAtCaret('Landscape');
+        /* Its new place, between the old pages: nothing to go by yet. */
+        expect(h.viewport.scrollTop).toBe(LINE - 300);
+        paint(h.viewport, 50);
+        await later();
+        expect(h.viewport.scrollTop).toBe(TURNED - 300);
+        /* And it is done: the next paint is none of its business. */
+        h.viewport.scrollTop = 0;
+        paint(h.viewport, 50);
+        await later();
+        expect(h.viewport.scrollTop).toBe(0);
+        h.dispose();
+    });
+
+    it('a scroll of the browser itself, on pages of another height, is not the user', async () => {
+        const h = await onPage20();
+        await h.cmd.setPageOrientationAtCaret('Landscape');
+        h.viewport.scrollTop = LINE - 700;
+        await later();
+        paint(h.viewport, 50);
+        await later();
+        expect(h.viewport.scrollTop).toBe(TURNED - 300);
+        h.dispose();
+    });
+
+    it('waits for the card of the page the caret is on now', async () => {
+        const h = await onPage20();
+        await h.cmd.setPageOrientationAtCaret('Landscape');
+        paint(h.viewport, 22);
+        await later();
+        expect(h.viewport.scrollTop).toBe(LINE - 300);
+        paint(h.viewport, 50);
+        await later();
+        expect(h.viewport.scrollTop).toBe(TURNED - 300);
+        h.dispose();
+    });
+
+    it('holds it over the zoom that "Fit width" asks for on the new paper', async () => {
+        const h = await onPage20();
+        await h.cmd.setPageOrientationAtCaret('Landscape');
+        /* The paper is painted, and the wider page asks for a zoom. */
+        emit(painted(50));
+        await h.cmd.setZoom(0.75);
+        h.viewport.pages = 50;
+        await later();
+        expect(h.viewport.scrollTop).toBe(LINE - 300);
+        /* A paint in front of the zoom's, as when more pages are laid out. */
+        paint(h.viewport, 51);
+        await later(140);
+        expect(h.viewport.scrollTop).toBe(TURNED - 300);
+        emit(selectionChanged(TURNED * 0.75, { ...NEW_PAPER, zoom: 0.75 }));
+        paint(h.viewport, 51);
+        await later();
+        expect(h.viewport.scrollTop).toBe(TURNED * 0.75 - 300);
+        /* Done: a zoom of the user's own is anchored like any other. */
+        await h.cmd.setZoom(1);
+        emit(selectionChanged(TURNED, NEW_PAPER));
+        paint(h.viewport, 51);
+        await later();
+        expect(h.viewport.scrollTop).toBe(TURNED * 0.75 - 300);
+        h.dispose();
+    });
+
+    it('a caret one had scrolled away from is not fetched', async () => {
+        const h = await onPage20();
+        h.viewport.wheelTo(120);
+        await later();
+        await h.cmd.setPageOrientationAtCaret('Landscape');
+        paint(h.viewport, 50);
+        await later();
+        expect(h.viewport.scrollTop).toBe(120);
+        h.dispose();
+    });
+
+    it('never undoes a scroll the user made after asking', async () => {
+        const h = await onPage20();
+        const turning = h.cmd.setPageOrientationAtCaret('Landscape');
+        h.viewport.wheelTo(120);
+        await turning;
+        paint(h.viewport, 50);
+        await later();
+        expect(h.viewport.scrollTop).toBe(120);
+        h.dispose();
+    });
+
+    it('the paper the page had, or a refusal, leaves nothing behind', async () => {
+        const refusal = {
+            type: 'ERROR',
+            message: 'the document is protected',
+            kind: 'Protected',
+        } as unknown as Event;
+        for (const answer of [selectionChanged(LINE, { reveal_caret: false }), refusal]) {
+            const h = await onPage20(answer);
+            await h.cmd.setPageOrientationAtCaret('Landscape');
+            /* A click into another page, and a paint of something else. */
+            emit(selectionChanged(TURNED, { reveal_caret: false }));
+            paint(h.viewport, 50);
+            await later();
+            expect(h.viewport.scrollTop).toBe(LINE - 300);
+            h.dispose();
+        }
     });
 });
 
