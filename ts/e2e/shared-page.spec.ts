@@ -97,7 +97,17 @@ test('both columns start below the title', async ({ page }) => {
     const right = await caret(page);
     expect(right.x).toBeCloseTo(4.5 * INCH, 0);
     expect(right.y).toBeCloseTo(left.y, 0);
-    /* Up from there is the title, not a line printed over it. */
+    /* Up from there goes to the foot of the first column (epic #555, row 40). */
+    await page.keyboard.press('ArrowUp');
+    await settle(page);
+    const foot = await caret(page);
+    expect(foot.x).toBeCloseTo(INCH, 0);
+    expect(foot.y).toBeGreaterThan(left.y + 10);
+    /* Above the columns stands the title, not a line printed over it. */
+    await page.keyboard.press('Control+Home');
+    await page.keyboard.press('ArrowDown');
+    await settle(page);
+    expect(await caret(page)).toMatchObject({ x: left.x, y: left.y });
     await page.keyboard.press('ArrowUp');
     await settle(page);
     expect((await caret(page)).y).toBeCloseTo(title.y, 0);

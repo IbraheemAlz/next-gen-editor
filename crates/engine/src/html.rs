@@ -419,6 +419,7 @@ pub fn push_direction(
 /// an RTL paragraph's means the same edge after the paste) and
 /// `data-nge-style` (the paragraph style id, which [`from_html`] restores),
 /// with the style's name where the id does not say it.
+#[inline(never)]
 fn push_paragraph_attrs(p: &Paragraph, around: bool, w: &Writer<'_>, out: &mut String) {
     push_direction(p, w.source, around, out);
     if let Some(doc) = w.source {
@@ -458,7 +459,10 @@ fn paragraph_tag(p: &Paragraph, w: &Writer<'_>) -> &'static str {
         .unwrap_or("p")
 }
 
-/// Emit a paragraph as its element (`<p>` / `<hN>`).
+/// Emit a paragraph as its element (`<p>` / `<hN>`). Like all that writes a
+/// paragraph it stays out of [`emit_blocks_into`], which a nested table comes
+/// back to ([`push_table`]).
+#[inline(never)]
 fn emit_paragraph(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
     let tag = paragraph_tag(p, w);
     out.push('<');
@@ -474,6 +478,7 @@ fn emit_paragraph(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
 /// What stands in a paragraph ([`push_inline`]), and what its mark looks like
 /// where a reader would take it for something else: Word's `<o:p>`. An empty
 /// paragraph has nothing but that, and a line for a browser to show.
+#[inline(never)]
 fn emit_paragraph_content(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
     let (given, doc) = (w.cell.clone(), w.source);
     let heading = paragraph_tag(p, w) != "p" && p.list_item.is_none();
@@ -780,26 +785,37 @@ fn emit_blocks_into(blocks: &[Block], w: &mut Writer<'_>, out: &mut String) {
             }
             continue;
         };
-        let tag = list_tag(w.source, item.num_id, item.ilvl.min(8));
-        let rtl = paragraph_direction(p, w.source) == Some(TextDirection::Rtl);
-        let mut attributes = |own: bool, out: &mut String| {
-            out.push_str(&format!(" data-nge-list=\"{}\"", item.num_id));
-            w.push_list_id(item.num_id, out);
-            if own && let Some(doc) = w.source {
-                if tag == "ol" {
-                    out.push_str(&number_attributes(doc, p, item));
-                }
-                if let Some(level) = doc.numbering.level_for(item.num_id, item.ilvl) {
-                    push_level_look(level, out);
-                }
-            }
-        };
-        lists.next_item(item, tag, rtl, &mut attributes, out);
-        push_paragraph_attrs(p, lists.rtl(), w, out);
-        out.push('>');
-        emit_paragraph_content(p, w, out);
+        emit_list_item(p, item, &mut lists, w, out);
     }
     lists.close(out);
+}
+
+#[inline(never)]
+fn emit_list_item(
+    p: &Paragraph,
+    item: ListItem,
+    lists: &mut OpenLists,
+    w: &mut Writer<'_>,
+    out: &mut String,
+) {
+    let tag = list_tag(w.source, item.num_id, item.ilvl.min(8));
+    let rtl = paragraph_direction(p, w.source) == Some(TextDirection::Rtl);
+    let mut attributes = |own: bool, out: &mut String| {
+        out.push_str(&format!(" data-nge-list=\"{}\"", item.num_id));
+        w.push_list_id(item.num_id, out);
+        if own && let Some(doc) = w.source {
+            if tag == "ol" {
+                out.push_str(&number_attributes(doc, p, item));
+            }
+            if let Some(level) = doc.numbering.level_for(item.num_id, item.ilvl) {
+                push_level_look(level, out);
+            }
+        }
+    };
+    lists.next_item(item, tag, rtl, &mut attributes, out);
+    push_paragraph_attrs(p, lists.rtl(), w, out);
+    out.push('>');
+    emit_paragraph_content(p, w, out);
 }
 
 /// Issue #579 — the clipboard's HTML flavour plus the picture blobs it
