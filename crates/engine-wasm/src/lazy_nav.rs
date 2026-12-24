@@ -382,6 +382,20 @@ impl Engine {
         self.lay_out_to_block(block)
     }
 
+    /// The caret in the text of the pages, where the page it stands on is laid
+    /// out.
+    pub(crate) fn laid_out_caret(&self) -> Option<BridgeLogicalPos> {
+        if self.story_active() {
+            return None;
+        }
+        let caret = &self.selection.as_ref()?.caret;
+        let Some(BridgePathStep::Block { idx }) = caret.path.steps.first() else {
+            return None;
+        };
+        last_page_of_block(self.layout_snapshot.borrow().as_ref()?, *idx)?;
+        Some(caret.clone())
+    }
+
     /// [`Self::lazy_nav_reach_pos`] for a body block, whichever story is
     /// being edited: the page a story hangs on (issue #866).
     pub(crate) fn lay_out_to_block(&mut self, block: u32) -> Result<bool, Box<Event>> {
