@@ -22,6 +22,7 @@ import {
     type ParentComponent,
 } from 'solid-js';
 import { Portal } from 'solid-js/web';
+import { choosesSomething } from './dialogEntry';
 import { createFocusTrap } from './focusTrap';
 import { t } from './language';
 import { numberKeys } from './numberKeys';
@@ -136,7 +137,14 @@ export const Dialog: ParentComponent<DialogProps> = (props) => {
                                 {props.description}
                             </p>
                         </Show>
-                        <div class="nge-dialog__body">{props.children}</div>
+                        <div
+                            class="nge-dialog__body"
+                            onClick={(e) => {
+                                if (choosesSomething(e.target)) entered = true;
+                            }}
+                        >
+                            {props.children}
+                        </div>
                         <Show when={props.footer}>
                             <footer class="nge-dialog__footer">{props.footer}</footer>
                         </Show>
