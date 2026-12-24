@@ -83,6 +83,10 @@ test('a washed-out picture has the colours of Word, whatever the colour of the p
     await openTab(page, 'Layout');
     await page.getByRole('button', { name: 'Page color', exact: true }).click();
     const palette = page.getByRole('menu', { name: 'Page color' });
-    await palette.getByRole('menuitemradio', { name: 'Gold, Accent 4, Lighter 80%' }).click();
-    await expect.poll(() => wrong([255, 242, 204]), { timeout: 15_000 }).toEqual([]);
+    const light = palette.getByRole('menuitemradio', { name: 'Orange, Accent 2, Lighter 80%' });
+    const shown = await light.evaluate((e) => getComputedStyle(e).backgroundColor);
+    const paper = (shown.match(/\d+/g) ?? []).slice(0, 3).map(Number) as Rgb;
+    expect(paper).not.toEqual([255, 255, 255]);
+    await light.click();
+    await expect.poll(() => wrong(paper), { timeout: 15_000 }).toEqual([]);
 });
