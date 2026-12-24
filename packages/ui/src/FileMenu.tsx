@@ -795,7 +795,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                     <SaveMessage saving={slowSave()} saved={saved()} />
                     <Show when={oneMoreClick()}>
                         <OneMoreClick
-                            onChoose={() => void chooseFile()}
+                            onChoose={() => void leaveDocument('open')}
                             onDismiss={() => setOneMoreClick(false)}
                         />
                     </Show>
