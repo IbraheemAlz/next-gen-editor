@@ -39,6 +39,7 @@ pub mod pattern;
 #[cfg(test)]
 mod tab_tests;
 pub mod table_bidi;
+pub mod table_border;
 pub mod table_place;
 mod table_split;
 #[cfg(test)]
@@ -51,7 +52,7 @@ pub mod wrap;
 mod wrap_fixtures;
 
 pub use border_paint::{
-    BorderPiece, BorderSide, BorderUnits, border_pieces, border_thickness, table_cell_sides,
+    BorderEdge, BorderPiece, BorderSide, BorderUnits, border_pieces, border_thickness,
 };
 pub use boxes::{
     COLUMN_RULE_WIDTH, CellAnchorRef, ColumnRegion, ComplexScriptAttrs, FloatAnchorRef, FloatBox,
@@ -78,7 +79,8 @@ pub use paginate::{
     split_paragraph_at_line, stamp_page_count,
 };
 pub use para_border::{
-    BorderJoin, DecorEdge, ParagraphBorders, ParagraphDecor, join_stacked, paragraph_decor,
+    BorderJoin, DecorEdge, ParagraphBorders, ParagraphDecor, ParagraphFill, join_stacked,
+    paragraph_decor, text_inset,
 };
 pub use paragraph::{
     FontLinePitch, InlineObjectInfo, ParagraphConfig, WrappedParagraph, layout_paragraph,
@@ -87,6 +89,7 @@ pub use paragraph::{
 };
 pub use pattern::{MAX_PATTERN_TILES, pattern_tile_bound};
 pub use table_bidi::mirror_bidi_visual;
+pub use table_border::{border_room, cell_inset, close_last_row, table_border_pieces};
 pub use table_place::{place_table, resolve_table_placement};
 pub use vector::{
     GradientStop, LineCap, LineJoin, PathItem, PathSeg, Transform, VectorPaint, VectorPath,

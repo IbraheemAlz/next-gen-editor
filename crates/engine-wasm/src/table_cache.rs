@@ -679,8 +679,7 @@ pub(crate) fn cached_table_tree_is_consistent(
     }
     /* Issue #356 — the cells' paragraphs were laid out (and stamped)
     with their table-style layer: checked against the same view. */
-    let styled = (!sctx.table_styles.is_empty())
-        .then(|| engine::resolve_table_layers(table, sctx.table_styles));
+    let styled = table_rooms::StyledTable::new(table, sctx.table_styles, scale);
     let rtl = table.props.is_bidi_visual(sctx.table_styles);
     let want_columns = match table.props.layout {
         engine::TableLayout::Autofit => autofit_column_count(table, table.grid.len()),
@@ -688,7 +687,7 @@ pub(crate) fn cached_table_tree_is_consistent(
     };
     if cached.columns.len() != want_columns
         || cached.size.width.to_bits()
-            != table_width_of(&cached.columns, available_width_px).to_bits()
+            != table_width_of(&cached.columns, styled.rooms.inside(available_width_px)).to_bits()
     {
         return false;
     }
@@ -700,26 +699,22 @@ pub(crate) fn cached_table_tree_is_consistent(
         if row_box.header != row.props.header
             || row_box.cant_split != cant_split
             || row_box.exact_height != exact
+            || row_box.border_below.to_bits() != styled.rooms.below(ri).to_bits()
         {
             return false;
         }
         for (ci, (cell_box, cell)) in row_box.cells.iter().zip(&row.cells).enumerate() {
-            let eff = engine::CellMargins::resolve_edges(
-                cell.props.cell_margins.as_ref(),
-                &table.props.cell_margins,
-            );
-            let pad_top = twips_to_layout_px(eff.top_twips, scale);
-            let pad_bottom = twips_to_layout_px(eff.bottom_twips, scale);
-            let pad_left = twips_to_layout_px(eff.left_twips, scale);
-            let pad_right = twips_to_layout_px(eff.right_twips, scale);
+            /* Issue #875 — margins and the borders' room; a cell that ends
+            the table has the bottom border's on top. */
+            let pad = styled.rooms.padding(table, (ri, ci), scale);
             let (visual_left, visual_right) = if rtl {
-                (pad_right, pad_left)
+                (pad.end, pad.start)
             } else {
-                (pad_left, pad_right)
+                (pad.start, pad.end)
             };
             if cell_box.content_offset != 0
-                || cell_box.padding_top.to_bits() != pad_top.to_bits()
-                || cell_box.padding_bottom.to_bits() != pad_bottom.to_bits()
+                || cell_box.padding_top.to_bits() != pad.top.to_bits()
+                || cell_box.padding_bottom < pad.bottom
                 || cell_box.padding_left.to_bits() != visual_left.to_bits()
                 || cell_box.padding_right.to_bits() != visual_right.to_bits()
             {
@@ -727,8 +722,8 @@ pub(crate) fn cached_table_tree_is_consistent(
             }
             /* The width the layout offered the cell's blocks — the same
             arithmetic, in the same order, as `layout_table_box_uncached`. */
-            let content_width = (cell_box.size.width - pad_left - pad_right).max(0.0);
-            let layer = styled.as_ref().and_then(|f| f.layer(ri, ci));
+            let content_width = (cell_box.size.width - pad.start - pad.end).max(0.0);
+            let layer = styled.format.layer(ri, ci);
             if !cell_content_is_consistent(
                 &cell_box.content,
                 &cell.blocks,

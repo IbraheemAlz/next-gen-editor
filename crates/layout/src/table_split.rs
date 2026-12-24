@@ -132,8 +132,8 @@ fn lines_above_without_space(p: &ParagraphBox) -> usize {
 /// waives that: the space is then cut at the page's end, as it is outside a
 /// table.
 ///
-/// Issue #648 — a border box the cut runs through closes in the head (its
-/// closing room counts against the budget) and opens again in the tail.
+/// Issues #648 / #823 — a border box the cut runs through stays open on
+/// both sides of it.
 fn split_cell_blocks(
     blocks: &[LayoutBlock],
     budget: f32,
@@ -152,10 +152,9 @@ fn split_cell_blocks(
         let origin = b.origin();
         let h = b.size().height;
         let after = if text_only { 0.0 } else { b.flow_spacing().1 };
-        let bottom = origin.y + h + para_border::closing_delta(b).max(0.0) + after;
         /* Issue #857 — a hidden paragraph takes no room: it never opens
         the tail. */
-        if b.is_collapsed() || bottom <= budget {
+        if b.is_collapsed() || origin.y + h + after <= budget {
             head.push(b.clone());
             continue;
         }
@@ -179,7 +178,6 @@ fn split_cell_blocks(
                     tail_first = i + 1;
                 }
                 tl.map(|mut tl| {
-                    tl.open_above();
                     tl.origin = Point { x: origin.x, y };
                     LayoutBlock::Paragraph(tl)
                 })
@@ -190,10 +188,12 @@ fn split_cell_blocks(
                 Some(LayoutBlock::Table(t))
             }
         };
-        let mut y = cut_tail
-            .as_ref()
-            .map_or(0.0, |b| b.origin().y + b.size().height);
-        tail.extend(cut_tail);
+        let mut y = 0.0;
+        if let Some(mut c) = cut_tail {
+            para_border::cut_apart(LayoutBlock::last_shown(&mut head), &mut c);
+            y = c.origin().y + c.size().height;
+            tail.push(c);
+        }
         let mut prev_bottom = origin.y + h;
         for (j, rest) in blocks.iter().enumerate().skip(i + 1) {
             let mut c = rest.clone();
@@ -206,7 +206,7 @@ fn split_cell_blocks(
             if tail.is_empty() {
                 /* The cut fell between two blocks, maybe two members of one
                 border box. */
-                para_border::open_above(&mut c);
+                para_border::cut_apart(LayoutBlock::last_shown(&mut head), &mut c);
                 y = lead(j);
             } else {
                 y += (o.y - prev_bottom).max(0.0);
@@ -215,11 +215,6 @@ fn split_cell_blocks(
             c.set_origin(Point { x: o.x, y });
             y += c.size().height;
             tail.push(c);
-        }
-        if !tail.is_empty()
-            && let Some(last) = LayoutBlock::last_shown(&mut head)
-        {
-            para_border::close_below(last);
         }
         return (head, tail, tail_first);
     }
@@ -230,7 +225,7 @@ fn split_cell_blocks(
 pub(crate) struct RowSplit {
     /// As tall as its tallest cell: down to the space after the last
     /// paragraph that ends above the break (issue #821), never past the room
-    /// the page has.
+    /// the page has, and the bottom border that closes it (issue #875).
     pub head: TableRowBox,
     /// `None` when every cell's content fit and only the row's minimum
     /// height overran (the remainder of a `<w:trHeight>` floor is empty
@@ -292,7 +287,9 @@ fn raised(blocks: &[LayoutBlock], lead: f32) -> Cow<'_, [LayoutBlock]> {
 /// non-`Continue` cell's content is cut at the deepest line boundary that
 /// fits `avail` minus the cell's vertical padding; either row is as tall as
 /// its tallest cell, the last paragraph's space-after included (issues
-/// #623 / #821). `gap` says how two paragraphs' spacing combines.
+/// #623 / #821). `gap` says how two paragraphs' spacing combines. The head
+/// is closed by the row's bottom border (issue #875); the tail keeps the
+/// room of its top border.
 /// Returns `None` when `rule` is not met — no cell ([`SplitRule::AnyCell`])
 /// or not every cell with content ([`SplitRule::EveryCell`]) placed
 /// anything — the caller then moves the row whole or falls back to
@@ -310,6 +307,9 @@ pub(crate) fn split_row_in_cells(
     rule: SplitRule,
     gap: GapRule,
 ) -> Option<RowSplit> {
+    /* Issue #875 — the head closes the table part: its bottom border needs
+    its room there. */
+    let closing = row.closing_room();
     let mut head_cells: Vec<TableCellBox> = Vec::with_capacity(row.cells.len());
     let mut tail_cells: Vec<TableCellBox> = Vec::with_capacity(row.cells.len());
     let mut progressed = false;
@@ -323,7 +323,7 @@ pub(crate) fn split_row_in_cells(
             continue;
         }
         let pads = cell.padding_top + cell.padding_bottom;
-        let inner = avail - pads;
+        let inner = avail - pads - closing;
         let content = top_aligned(&cell.content);
         let (head, tail, tail_first) = if inner > 0.0 {
             let mut cut = split_cell_blocks(&content, inner, gap, false);
@@ -371,24 +371,28 @@ pub(crate) fn split_row_in_cells(
         }
         r
     };
+    let closed = |mut head: TableRowBox| {
+        head.close();
+        head
+    };
     if !any_tail {
         /* Only the height floor overran (or a space-before given up above):
         the head row fills the budget and nothing continues. A cell's
         content stays where its `vAlign` put it as long as that is inside
         the shorter row. */
-        let h = avail.min(row.size.height).max(head_h);
+        let h = (avail - closing).min(row.size.height).max(head_h);
         for (part, cell) in head_cells.iter_mut().zip(&row.cells) {
             if content_bottom(&cell.content) + cell.padding_top + cell.padding_bottom <= h {
                 part.content.clone_from(&cell.content);
             }
         }
         return Some(RowSplit {
-            head: build(head_cells, h),
+            head: closed(build(head_cells, h)),
             tail: None,
         });
     }
     Some(RowSplit {
-        head: build(head_cells, head_h),
+        head: closed(build(head_cells, head_h)),
         tail: Some(build(tail_cells, tail_h)),
     })
 }

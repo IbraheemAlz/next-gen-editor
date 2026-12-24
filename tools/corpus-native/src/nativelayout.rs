@@ -258,20 +258,22 @@ fn build_paragraph_box(
         hyphenation: None,
         breaks: Default::default(),
     });
-    para_box.set_borders(p.props.borders.as_ref().and_then(|b| {
-        layout::ParagraphBorders::around_indents(
-            b,
-            direction,
-            [
-                indent_start_px,
-                indent_end_px,
-                first_line_indent_px,
-                hanging_indent_px,
-            ],
-            1.0,
-        )
-    }));
-    para_box.shading = p.props.shading;
+    let indents = [
+        indent_start_px,
+        indent_end_px,
+        first_line_indent_px,
+        hanging_indent_px,
+    ];
+    para_box.set_borders(
+        p.props
+            .borders
+            .as_ref()
+            .and_then(|b| layout::ParagraphBorders::around_indents(b, direction, indents, 1.0)),
+    );
+    para_box.shading = p
+        .props
+        .shading
+        .map(|rgba| layout::ParagraphFill::around_indents(rgba, direction, indents, 1.0));
     para_box
 }
 

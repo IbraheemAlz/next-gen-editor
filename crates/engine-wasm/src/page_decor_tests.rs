@@ -74,11 +74,12 @@ fn page_borders_frame_every_page_inside_the_page_edge() {
     assert_eq!(pages.len(), 1);
     let page = &pages[0];
     let b = page.decor.borders.as_ref().expect("border box");
-    /* `w:offsetFrom="page"`, `w:space="24"` on every edge: the box sits
-    24 pt inside each page edge (A4 = 595.3 × 841.9 pt). */
-    assert_eq!((b.origin.x, b.origin.y), (24.0, 24.0));
-    assert!((b.size.width - (page.size.width - 48.0)).abs() < 0.01);
-    assert!((b.size.height - (page.size.height - 48.0)).abs() < 0.01);
+    /* `w:offsetFrom="page"`, `w:space="24"` on every edge: the outer side
+    of the 3 pt lines is 24 pt inside each page edge (A4 = 595.3 × 841.9
+    pt), their middle — where the box is — 1.5 pt further (issue #644). */
+    assert_eq!((b.origin.x, b.origin.y), (25.5, 25.5));
+    assert!((b.size.width - (page.size.width - 51.0)).abs() < 0.01);
+    assert!((b.size.height - (page.size.height - 51.0)).abs() < 0.01);
     assert!(!b.behind, "zOrder defaults to front");
     assert!(page.decor.line_numbers.is_empty());
 
@@ -117,8 +118,9 @@ fn page_borders_frame_every_page_inside_the_page_edge() {
 
 /// Pinned geometry (page + border box) of `page_borders_docx`. Issue
 /// #702 — a word that fits only without its trailing space no longer
-/// wraps; was `0xee4f7dac36d45f51`.
-const PAGE_BORDERS_FINGERPRINT: &str = "0xb03ff86d3f42044c";
+/// wraps; was `0xee4f7dac36d45f51`. Issue #644 — the border box moved in
+/// by half its line; was `0xb03ff86d3f42044c`.
+const PAGE_BORDERS_FINGERPRINT: &str = "0x2bdfb2743ebf72fa";
 
 #[test]
 fn page_border_display_and_z_order_follow_the_section() {
@@ -666,7 +668,7 @@ fn write_page_decor_exports() {
 Issue #487 — border line styles, end to end: `border_styles.docx` (a
 double page border + one paragraph per `ST_Border` line style) →
 reader → layout → display list → PDF, all through the ONE border-stroke
-routine (`layout::border_pieces`).
+routine (`layout::border_paint`).
 ==================================================================== */
 
 /// `border_styles.docx`'s page-border colour, `8B0000`.
@@ -753,10 +755,11 @@ fn styled_borders_reach_the_display_list_as_their_pattern() {
     let page = &pages[0];
     let scene = render::scene::build_document_scene(&pages[..1], 0.0);
 
-    /* `w:offsetFrom="text"` + `w:space="24"`: the box is centred 24 pt
-    outside the 72 pt margins. */
+    /* `w:offsetFrom="text"` + `w:space="24"`: the inner side of the
+    border is 24 pt outside the 72 pt margins, the middle of its 4.5 pt
+    2.25 further (issue #644). */
     let b = page.decor.borders.as_ref().expect("border box");
-    assert_eq!((b.origin.x, b.origin.y), (48.0, 48.0));
+    assert_eq!((b.origin.x, b.origin.y), (45.75, 45.75));
     /* The double page border: two lines per edge, each as wide as the
     gap between them (sz 12 = 1.5 px at scale 1), the outer one passing the
     inner one at the corners — two concentric rectangles. */
@@ -780,21 +783,10 @@ fn styled_borders_reach_the_display_list_as_their_pattern() {
         let decor = layout::paragraph_decor(&page.blocks, i, units, None);
         assert_eq!(decor.edges.len(), 4, "every style differs: no grouping");
         for e in &decor.edges {
-            let [ax, ay, bx, by] = e.line;
-            let (x, y) = (content_x, content_y);
-            layout::border_pieces(
-                &e.stroke,
-                e.side,
-                x + ax,
-                y + ay,
-                x + bx,
-                y + by,
-                units,
-                &mut |p| {
-                    let (l, t, r, b) = p.rect();
-                    expected.push([l as f64, t as f64, r as f64, b as f64]);
-                },
-            );
+            e.pieces([content_x, content_y], units, &mut |p| {
+                let (l, t, r, b) = p.rect();
+                expected.push([l as f64, t as f64, r as f64, b as f64]);
+            });
         }
         per_para.push(expected.len() - before);
         /* Issue #648 — no border pixel lands on the text: `w:space` = 4 pt
@@ -847,31 +839,29 @@ fn styled_borders_reach_the_display_list_as_their_pattern() {
 fn styled_borders_stroke_their_pattern_in_the_pdf_as_artifacts() {
     let engine = decor_engine(&format_docx::test_fixtures::border_styles_docx());
     let plain = streams(&pdf(&engine, format_pdf::PdfProfile::Plain));
-    /* The double page border: per edge one colour, one width (1.5 pt in
-    PDF units), two segments, one stroke. */
+    /* The double page border: one colour, one width (1.5 pt in PDF
+    units), so one path of two segments per edge. */
     let page_colour = "0.54509807 0 0 RG\n";
-    let edges: Vec<&str> = plain
+    let boxes: Vec<&str> = plain
         .match_indices(page_colour)
         .map(|(at, _)| {
             let rest = &plain[at + page_colour.len()..];
             &rest[..rest.find("\nS").expect("stroked") + 1]
         })
         .collect();
-    assert_eq!(edges.len(), 4, "four page-border edges");
-    for edge in &edges {
-        assert!(edge.starts_with("1.5 w\n"), "{edge}");
-        assert_eq!(edge.matches(" m\n").count(), 2, "two lines: {edge}");
-        assert_eq!(edge.matches(" l\n").count(), 2, "{edge}");
-    }
-    /* The first paragraph's top edge is dashed (sz 8 = 1 pt): one width,
-    many dashes, one stroke. */
+    assert_eq!(boxes.len(), 1, "one page border");
+    assert!(boxes[0].starts_with("1.5 w\n"), "{}", boxes[0]);
+    assert_eq!(boxes[0].matches(" m\n").count(), 8, "{}", boxes[0]);
+    assert_eq!(boxes[0].matches(" l\n").count(), 8, "{}", boxes[0]);
+    /* The first paragraph's box is dashed (sz 8 = 1 pt): one width, many
+    dashes, one stroke. */
     let para_colour = "0.12156863 0.21960784 0.39215687 RG\n";
     let at = plain.find(para_colour).expect("paragraph border");
     let rest = &plain[at + para_colour.len()..];
-    let dashed_top = &rest[..rest.find("\nS").expect("stroked") + 1];
-    assert!(dashed_top.starts_with("1 w\n"), "{dashed_top}");
-    assert!(dashed_top.matches(" m\n").count() > 40, "{dashed_top}");
-    assert_eq!(dashed_top.matches(" w\n").count(), 1);
+    let dashed = &rest[..rest.find("\nS").expect("stroked") + 1];
+    assert!(dashed.starts_with("1 w\n"), "{dashed}");
+    assert!(dashed.matches(" m\n").count() > 80, "{dashed}");
+    assert_eq!(dashed.matches(" w\n").count(), 1);
 
     /* Tagged: every border stroke sits inside an artifact sequence. */
     let tagged = streams(&pdf(&engine, format_pdf::PdfProfile::Ua1));
@@ -888,13 +878,17 @@ fn styled_borders_stroke_their_pattern_in_the_pdf_as_artifacts() {
     }
     assert_eq!(
         seen,
-        4 + 4 * format_docx::test_fixtures::BORDER_STYLE_PARAS.len()
+        1 + format_docx::test_fixtures::BORDER_STYLE_PARAS.len(),
+        "one colour change per box"
     );
 }
 
 /// Pinned geometry (page + border box) of `border_styles_docx`. Issue
 /// #648 — every paragraph makes room for its box; was `0xea5695df63fb6b8c`.
-const BORDER_STYLES_FINGERPRINT: &str = "0xa8f926777d486954";
+/// Issue #644 — Word's own band widths (the thin lines of a compound
+/// border are 0.75 pt whatever `w:sz` says), and the page border's inner
+/// side at its distance; was `0xa8f926777d486954`.
+const BORDER_STYLES_FINGERPRINT: &str = "0x1707530b038df954";
 
 #[test]
 fn border_styles_geometry_is_pinned() {
@@ -912,7 +906,8 @@ fn border_styles_geometry_is_pinned() {
 /// bottom) paints two lines on screen and two segments in the PDF.
 /// Issue #356 — the table perimeter is folded into the cells
 /// (`engine::resolve_table_format`), so the one-cell table paints its box
-/// once: the cell's own top / bottom, the table's left / right.
+/// once: the cell's own top / bottom, the table's left / right. Issue #875 —
+/// and the box has room: its 3 pt above the text and below it.
 #[test]
 fn a_double_table_border_paints_two_lines_per_edge() {
     let engine = decor_engine(include_bytes!(
@@ -941,10 +936,15 @@ fn a_double_table_border_paints_two_lines_per_edge() {
             .sum::<usize>();
     assert_eq!(table.outer_borders, engine::CellBorders::default());
     assert_eq!(edges, 4, "the box's four edges, each painted once");
+    let cell = &table.rows[0].cells[0];
+    let text: f32 = cell.content.iter().map(|b| b.size().height).sum();
+    let margins = 2.0 * (cell.padding_top - 3.0);
+    assert_eq!(cell.padding_top, cell.padding_bottom);
+    assert!((table.size.height - (text + margins + 6.0)).abs() < 0.01);
     let scene = render::scene::build_document_scene(&pages[..1], 0.0);
     assert_eq!(fill_rects(&scene, [0, 0, 0, 255]).len(), 2 * edges);
     let plain = streams(&pdf(&engine, format_pdf::PdfProfile::Plain));
-    /* sz 8: two 1 pt lines per edge, one stroke each. */
+    /* sz 8: two 1 pt lines per edge, one path. */
     let strokes: Vec<&str> = plain
         .match_indices("0 0 0 RG\n")
         .map(|(at, _)| {
@@ -952,8 +952,6 @@ fn a_double_table_border_paints_two_lines_per_edge() {
             &rest[..rest.find("\nS").expect("stroked") + 1]
         })
         .collect();
-    assert_eq!(strokes.len(), edges);
-    for s in strokes {
-        assert_eq!(s.matches(" m\n").count(), 2, "{s}");
-    }
+    assert_eq!(strokes.len(), 1);
+    assert_eq!(strokes[0].matches(" m\n").count(), 2 * edges);
 }

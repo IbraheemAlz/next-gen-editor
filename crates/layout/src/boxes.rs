@@ -821,9 +821,9 @@ pub struct ParagraphBox {
     pub borders: Option<Box<crate::ParagraphBorders>>,
     /// Sprint 6 (UI Edition) — `<w:pPr><w:shd>` paragraph shading.
     /// Painted by [`crate::paragraph_decor`] under the borders: the
-    /// border box of a bordered paragraph, else the paragraph's own rect.
+    /// border box of a bordered paragraph, else from indent to indent.
     /// `None` ⇒ no shading.
-    pub shading: Option<[u8; 4]>,
+    pub shading: Option<crate::ParagraphFill>,
     /// Issue #87 — `<w:keepNext/>`: keep this paragraph's last line on
     /// the same page as the next block's first line. The paginator
     /// honours it as an *optional* constraint: a chain of keep-next
@@ -1221,6 +1221,15 @@ pub struct TableRowBox {
     /// for `atLeast` / `auto` rows, which grow to fit (nothing to clip).
     /// Exact rows are also `cant_split` (issue #155).
     pub exact_height: bool,
+    /// Issue #875 — the thickness of the row's bottom border: the room it
+    /// takes where nothing follows the row. Everywhere else the line is the
+    /// next row's top border, whose room that row's cells have in their
+    /// `padding_top`.
+    pub border_below: f32,
+    /// That room is part of `size.height` (and of the cells' heights and
+    /// `padding_bottom`): the row ends its table, or the part of it above a
+    /// page break ([`crate::close_last_row`]).
+    pub closed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1241,6 +1250,8 @@ pub struct TableCellBox {
     /// / Word stock defaults by the layout solver. The renderer
     /// offsets content origin by `(left, top)` and the cell's size
     /// already includes `(left + right, top + bottom)` of padding.
+    /// Issue #875 — with the room of the cell's borders (see
+    /// [`crate::table_border`]): `top` holds the row's top border.
     pub padding_left: f32,
     pub padding_top: f32,
     pub padding_right: f32,

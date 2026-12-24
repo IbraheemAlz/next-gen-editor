@@ -30,10 +30,17 @@
 //! Whether two paragraphs adjoin is a fact of the PLACEMENT (the same
 //! column of the same page, the same cell), so whoever stacks blocks calls
 //! [`join_stacked`] (the paginator, which must first see whether the
-//! follower fits, uses its parts). A box is always closed where its run of
-//! blocks ends: a paragraph or a group cut by a page, column or row break
-//! closes on the one side and opens again on the other, and the splitters
-//! reserve the closing room.
+//! follower fits, uses its parts).
+//!
+//! # Breaks (issue #823)
+//!
+//! A page, column or row break does not close a box: as in Word, the part
+//! above it has no bottom border and the part below it no top border, and
+//! neither takes room there; the side lines run to the end of the text on
+//! both sides. A group with a `w:between` rule keeps the rule's space above
+//! the break and shows the rule under it. Whoever cuts says so
+//! ([`ParagraphBorders::cut`]): the paragraph splitter for the two halves
+//! of one paragraph, [`cut_apart`] for two members.
 //!
 //! # Paint
 //!
@@ -44,7 +51,9 @@
 //! must draw thicker than its nominal width (one device pixel at least)
 //! grows outward, never onto the text.
 
-use crate::border_paint::{BorderSide, BorderUnits, border_thickness};
+use crate::border_paint::{
+    BorderEdge, BorderPiece, BorderSide, BorderUnits, border_pieces, border_thickness,
+};
 use crate::boxes::{LayoutBlock, ParagraphBox};
 use engine::{BorderStroke, CellBorders};
 use text_pipeline::ShapingDirection;
@@ -52,6 +61,72 @@ use text_pipeline::ShapingDirection;
 /// The largest `w:space` of a border, in points (ECMA-376 `ST_PointMeasure`
 /// on borders; Word's dialog stops at 31, like page borders).
 const MAX_SPACE_PT: u16 = 31;
+
+/// How far the fill of a shaded paragraph without borders reaches outside
+/// its text area on both sides, in points (issue #822, measured in Word) —
+/// and the box beside a float outside the lines it shortens (issue #823).
+const FILL_OUTSET_PT: f32 = 1.5;
+
+/// A paragraph's `<w:shd>` fill (issue #822): from its left indent to its
+/// right one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ParagraphFill {
+    pub rgba: [u8; 4],
+    /// How far inside the paragraph box's left / right side the text area
+    /// starts, in layout units ([`text_inset`]).
+    pub inset: [f32; 2],
+    /// [`line_insets`].
+    pub lines: [[f32; 2]; 2],
+    /// Layout units per point.
+    pub scale: f32,
+}
+
+impl ParagraphFill {
+    /// The fill of a paragraph laid out in `direction` with `indents`
+    /// ([`text_inset`]).
+    pub fn around_indents(
+        rgba: [u8; 4],
+        direction: ShapingDirection,
+        indents: [f32; 4],
+        scale: f32,
+    ) -> Self {
+        ParagraphFill {
+            rgba,
+            inset: text_inset(direction, indents),
+            lines: line_insets(direction, indents),
+            scale,
+        }
+    }
+}
+
+/// How far inside its box's left / right side the text area of a paragraph
+/// starts, laid out in `direction` with the indents `[start, end,
+/// first_line, hanging]`: at the start indent — at a hanging first line when
+/// that stands further out; a positive first-line indent lies inside it.
+pub fn text_inset(
+    direction: ShapingDirection,
+    [start, end, first_line, hanging]: [f32; 4],
+) -> [f32; 2] {
+    let lead = start - hanging.max(0.0) + first_line.min(0.0);
+    match direction {
+        ShapingDirection::Ltr => [lead, end],
+        ShapingDirection::Rtl => [end, lead],
+    }
+}
+
+/// How much further in than the text area ([`text_inset`]) the paragraph's
+/// first line and every later one starts, on its left / right side: a
+/// first-line indent, a hanging one. What a float takes comes on top.
+fn line_insets(
+    direction: ShapingDirection,
+    [_, _, first_line, hanging]: [f32; 4],
+) -> [[f32; 2]; 2] {
+    let later = hanging.max(0.0) - first_line.min(0.0);
+    [first_line.max(0.0), later].map(|lead| match direction {
+        ShapingDirection::Ltr => [lead, 0.0],
+        ShapingDirection::Rtl => [0.0, lead],
+    })
+}
 
 /// How a bordered paragraph continues the box of the block right above it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -76,6 +151,8 @@ pub struct ParagraphBorders {
     /// starts, in layout units: the resolved indents, less a hanging first
     /// line. Members of one group share it.
     pub inset: [f32; 2],
+    /// [`line_insets`].
+    pub lines: [[f32; 2]; 2],
     /// Layout units per point.
     pub scale: f32,
     /// Room above the first line, inside the box.
@@ -83,6 +160,10 @@ pub struct ParagraphBorders {
     /// Room below the last line, inside the box.
     pub below: f32,
     pub join: BorderJoin,
+    /// Issue #823 — how the box goes on past a page, column or row break
+    /// right above / right below this paragraph: it stays open there.
+    /// `None`: it starts / ends here.
+    pub cut: [BorderJoin; 2],
 }
 
 /// Does this edge draw anything?
@@ -111,32 +192,29 @@ impl ParagraphBorders {
         let mut b = Box::new(Self {
             strokes: strokes.clone(),
             inset,
+            lines: [[0.0; 2]; 2],
             scale,
             above: 0.0,
             below: 0.0,
             join: BorderJoin::None,
+            cut: [BorderJoin::None; 2],
         });
-        b.above = b.closed_above();
-        b.below = b.closed_below();
+        b.above = b.top_room();
+        b.below = b.bottom_room();
         Some(b)
     }
 
-    /// [`Self::new`] for a paragraph laid out in `direction` with the
-    /// indents `[start, end, first_line, hanging]` (layout units): the text
-    /// area starts at the start indent — at a hanging first line when that
-    /// stands further out; a positive first-line indent lies inside it.
+    /// [`Self::new`] for a paragraph laid out in `direction` with
+    /// `indents` ([`text_inset`]).
     pub fn around_indents(
         strokes: &CellBorders,
         direction: ShapingDirection,
-        [start, end, first_line, hanging]: [f32; 4],
+        indents: [f32; 4],
         scale: f32,
     ) -> Option<Box<Self>> {
-        let lead = start - hanging.max(0.0) + first_line.min(0.0);
-        let inset = match direction {
-            ShapingDirection::Ltr => [lead, end],
-            ShapingDirection::Rtl => [end, lead],
-        };
-        Self::new(strokes, inset, scale)
+        let mut b = Self::new(strokes, text_inset(direction, indents), scale)?;
+        b.lines = line_insets(direction, indents);
+        Some(b)
     }
 
     fn space(&self, s: &BorderStroke) -> f32 {
@@ -151,14 +229,22 @@ impl ParagraphBorders {
         paints(edge).map_or(0.0, |s| self.space(s) + self.thickness(s))
     }
 
-    /// Room above the text where the box opens.
-    pub fn closed_above(&self) -> f32 {
-        self.room(&self.strokes.top)
+    /// Room above the text when the box continues no block above it: its
+    /// top border's, or what a break leaves of it.
+    pub fn top_room(&self) -> f32 {
+        match self.cut[0] {
+            BorderJoin::None => self.room(&self.strokes.top),
+            join => self.joined_room(join).1,
+        }
     }
 
-    /// Room below the text where the box closes.
-    pub fn closed_below(&self) -> f32 {
-        self.room(&self.strokes.bottom)
+    /// Room below the text when no block continues the box: its bottom
+    /// border's, or what a break leaves of it.
+    pub fn bottom_room(&self) -> f32 {
+        match self.cut[1] {
+            BorderJoin::None => self.room(&self.strokes.bottom),
+            join => self.joined_room(join).0,
+        }
     }
 
     /// Room (below the upper member, above the lower one) where `join`
@@ -185,10 +271,28 @@ impl ParagraphBox {
         self.size.height - self.borders.as_ref().map_or(0.0, |b| b.above + b.below)
     }
 
-    /// The room a fragment of this paragraph needs under its last line to
-    /// close its box.
+    /// The room this paragraph's box has under its last line. A cut above
+    /// that line needs none (issue #823).
     pub(crate) fn closing_room(&self) -> f32 {
-        self.borders.as_ref().map_or(0.0, |b| b.closed_below())
+        self.borders.as_ref().map_or(0.0, |b| b.below)
+    }
+
+    /// Issue #823 — cut this box off at its top (`side` 0) or bottom (1):
+    /// `join` is how it goes on past the break there.
+    pub(crate) fn set_cut(&mut self, side: usize, join: BorderJoin) {
+        if let Some(b) = &self.borders
+            && b.cut[side] != join
+        {
+            let mut borders = b.clone();
+            borders.cut[side] = join;
+            if side == 0 {
+                borders.above = borders.top_room();
+                borders.join = BorderJoin::None;
+            } else {
+                borders.below = borders.bottom_room();
+            }
+            self.set_borders(Some(borders));
+        }
     }
 
     /// Give this paragraph `borders` (replacing any it has): the box grows
@@ -226,7 +330,7 @@ impl ParagraphBox {
     /// Close the box under this paragraph (nothing continues it below).
     pub(crate) fn close_below(&mut self) {
         if let Some(b) = &self.borders {
-            let (above, below, join) = (b.above, b.closed_below(), b.join);
+            let (above, below, join) = (b.above, b.bottom_room(), b.join);
             self.set_room(above, below, join);
         }
     }
@@ -234,7 +338,7 @@ impl ParagraphBox {
     /// Open a box of its own above this paragraph (it continues nothing).
     pub(crate) fn open_above(&mut self) {
         if let Some(b) = &self.borders {
-            let (above, below) = (b.closed_above(), b.below);
+            let (above, below) = (b.top_room(), b.below);
             self.set_room(above, below, BorderJoin::None);
         }
     }
@@ -264,12 +368,78 @@ pub(crate) fn border_join(prev: &LayoutBlock, next: &LayoutBlock) -> BorderJoin 
     }
 }
 
-/// `block` with a closed box of its own, whatever it was joined to where
-/// it comes from.
+/// `block` with a box of its own, whatever it was joined to — or cut from —
+/// where it comes from. Half a paragraph stays open where it was cut.
 pub(crate) fn detach(block: &mut LayoutBlock) {
     if let LayoutBlock::Paragraph(p) = block {
+        let cut = p.borders.as_ref().map_or_else(Default::default, |b| b.cut);
+        for (side, join) in cut.into_iter().enumerate() {
+            if join == BorderJoin::Member {
+                p.set_cut(side, BorderJoin::None);
+            }
+        }
         p.open_above();
         p.close_below();
+    }
+}
+
+/// Issue #823 — `next` opens the column, page or row part after the one
+/// `prev` ends: is it the next member of `prev`'s box? Then that box stays
+/// open above it. ([`cut_below`] is `prev`'s half, once `next` is placed.)
+pub(crate) fn cut_above(prev: &LayoutBlock, next: &mut LayoutBlock) {
+    if border_join(prev, next) == BorderJoin::Member
+        && let LayoutBlock::Paragraph(p) = next
+    {
+        p.set_cut(0, BorderJoin::Member);
+    }
+}
+
+/// `prev` ends a part and `next`, a member of its box ([`cut_above`]) or
+/// not, opens the one after it.
+pub(crate) fn cut_below(prev: &mut LayoutBlock, next: &LayoutBlock) {
+    let goes_on = next
+        .as_paragraph()
+        .and_then(|n| n.borders.as_ref())
+        .is_some_and(|b| b.cut[0] == BorderJoin::Member);
+    if goes_on && let LayoutBlock::Paragraph(p) = prev {
+        p.set_cut(1, BorderJoin::Member);
+    }
+}
+
+/// Both halves at once: `prev` ends a part, `next` opens the one after it.
+/// A box they share stays open on both sides, else each has its own.
+pub(crate) fn cut_apart(prev: Option<&mut LayoutBlock>, next: &mut LayoutBlock) {
+    open_above(next);
+    if let Some(prev) = prev {
+        cut_above(prev, next);
+        close_below(prev);
+        cut_below(prev, next);
+    }
+}
+
+/// How a block's box is joined and cut, to put it back later.
+pub(crate) type BoxState = (BorderJoin, [BorderJoin; 2]);
+
+pub(crate) fn state_of(block: &LayoutBlock) -> BoxState {
+    match block {
+        LayoutBlock::Paragraph(p) => p.borders.as_ref().map(|b| (b.join, b.cut)),
+        LayoutBlock::Table(_) => None,
+    }
+    .unwrap_or_default()
+}
+
+/// Put the boxes of `blocks`, detached since, back into `states`.
+pub(crate) fn restore(blocks: &mut [LayoutBlock], states: &[BoxState]) {
+    for (j, &(join, cut)) in states.iter().enumerate().take(blocks.len()) {
+        let (above, rest) = blocks.split_at_mut(j);
+        if let LayoutBlock::Paragraph(p) = &mut rest[0] {
+            p.set_cut(0, cut[0]);
+            p.set_cut(1, cut[1]);
+        }
+        join_above(&mut rest[0], join);
+        if let Some(prev) = above.last_mut() {
+            join_below(prev, join);
+        }
     }
 }
 
@@ -333,13 +503,13 @@ pub(crate) fn joined_saving(next: &LayoutBlock, join: BorderJoin) -> f32 {
     }
 }
 
-/// How much `block` grows when the box under it closes.
+/// How much `block` grows when no block continues its box.
 pub(crate) fn closing_delta(block: &LayoutBlock) -> f32 {
     match block {
         LayoutBlock::Paragraph(p) => p
             .borders
             .as_ref()
-            .map_or(0.0, |b| b.closed_below() - b.below),
+            .map_or(0.0, |b| b.bottom_room() - b.below),
         LayoutBlock::Table(_) => 0.0,
     }
 }
@@ -378,13 +548,34 @@ pub fn join_stacked(prev: Option<&mut LayoutBlock>, next: &mut LayoutBlock, y: f
     y
 }
 
-/// One painted edge of a paragraph box: `line` is `[x0, y0, x1, y1]` for
-/// [`crate::border_pieces`], in the space the blocks' origins live in.
+/// One painted edge of a paragraph box, a [`BorderEdge`] in the space the
+/// blocks' origins live in.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DecorEdge {
     pub stroke: BorderStroke,
     pub side: BorderSide,
     pub line: [f32; 4],
+    /// The strokes it closes a corner with at its start and its end.
+    pub meets: [Option<BorderStroke>; 2],
+}
+
+impl DecorEdge {
+    /// Its pieces, moved by `(dx, dy)`.
+    pub fn pieces(
+        &self,
+        [dx, dy]: [f32; 2],
+        units: BorderUnits,
+        emit: &mut dyn FnMut(BorderPiece),
+    ) {
+        let [x0, y0, x1, y1] = self.line;
+        let edge = BorderEdge {
+            stroke: &self.stroke,
+            side: self.side,
+            line: [x0 + dx, y0 + dy, x1 + dx, y1 + dy],
+            meets: [self.meets[0].as_ref(), self.meets[1].as_ref()],
+        };
+        border_pieces(edge, units, emit);
+    }
 }
 
 /// What a paragraph paints around its text.
@@ -415,11 +606,8 @@ pub fn paragraph_decor(
         return out;
     };
     let Some(b) = &head.borders else {
-        /* Shading alone: the paragraph's own rect. */
-        if let Some(rgba) = head.shading {
-            let (o, s) = (head.origin, head.size);
-            out.fills
-                .push(([o.x, o.y, o.x + s.width, o.y + s.height], rgba));
+        if let (Some(f), Some(rect)) = (head.shading, lone_fill(blocks, i, clip)) {
+            Steps::of(&[head], f.scale).fill(rect, f.rgba, &mut out.fills);
         }
         return out;
     };
@@ -479,70 +667,202 @@ pub fn paragraph_decor(
     let (left, x_l) = side(&b.strokes.left, text_l, -1.0, clip.map(|c| c.0));
     let (right, x_r) = side(&b.strokes.right, text_r, 1.0, clip.map(|c| c.1));
     let text_top = head.origin.y + head.text_top();
-    let text_bottom =
-        last.origin.y + last.size.height - last.borders.as_ref().map_or(0.0, |b| b.below);
-    let (top, y_t) = side(&b.strokes.top, text_top, -1.0, None);
-    let (bottom, y_b) = side(&b.strokes.bottom, text_bottom, 1.0, None);
+    let end = last.origin.y + last.size.height;
+    let text_bottom = end - last.borders.as_ref().map_or(0.0, |b| b.below);
+    /* Issue #823 — at a break the box stays open: no line there, the side
+    lines run to the end of what the part holds. */
+    let open_below = last
+        .borders
+        .as_ref()
+        .is_some_and(|b| b.cut[1] != BorderJoin::None);
+    let (top, y_t) = if b.cut[0] == BorderJoin::None {
+        side(&b.strokes.top, text_top, -1.0, None)
+    } else {
+        (None, head.origin.y)
+    };
+    let (bottom, y_b) = if open_below {
+        (None, end)
+    } else {
+        side(&b.strokes.bottom, text_bottom, 1.0, None)
+    };
 
+    let steps = Steps::of(&members, b.scale);
     for (k, p) in members.iter().enumerate() {
-        let Some(rgba) = p.shading else { continue };
+        let Some(ParagraphFill { rgba, .. }) = p.shading else {
+            continue;
+        };
         let y0 = if k == 0 { y_t } else { p.origin.y };
         let y1 = members.get(k + 1).map_or(y_b, |n| n.origin.y);
-        out.fills.push(([x_l, y0, x_r, y1], rgba));
+        steps.fill([x_l, y0, x_r, y1], rgba, &mut out.fills);
     }
 
-    /* `border_pieces` runs a line half its thickness past each end, to
-    close the corner with the line it meets there; where it meets none it
-    starts that much further in. */
-    let mut push = |s: &BorderStroke, side: BorderSide, line: [f32; 4], meets: [bool; 2]| {
-        let half = thick(s) / 2.0;
-        let [mut x0, mut y0, mut x1, mut y1] = line;
-        let horizontal = matches!(side, BorderSide::Top | BorderSide::Bottom);
-        let (a, z) = if horizontal {
-            (&mut x0, &mut x1)
-        } else {
-            (&mut y0, &mut y1)
-        };
-        if !meets[0] {
-            *a += half;
-        }
-        if !meets[1] {
-            *z -= half;
-        }
-        if *z > *a {
-            out.edges.push(DecorEdge {
-                stroke: s.clone(),
-                side,
-                line: [x0, y0, x1, y1],
-            });
-        }
+    let mut push = |s: &BorderStroke, side, line, meets: [&Option<BorderStroke>; 2]| {
+        out.edges.push(DecorEdge {
+            stroke: s.clone(),
+            side,
+            line,
+            meets: meets.map(Clone::clone),
+        });
     };
-    let across = [left.is_some(), right.is_some()];
-    let down = [top.is_some(), bottom.is_some()];
+    /* A line across the box at `y`, with the side lines it meets; beside a
+    float it starts at the text and meets none. */
+    let sides = [&left, &right];
+    let across = |y: f32| {
+        let cut = steps.at(y);
+        let meets = [0, 1].map(|i: usize| if cut[i].is_some() { &None } else { sides[i] });
+        let line = [cut[0].unwrap_or(x_l), y, cut[1].unwrap_or(x_r), y];
+        (line, meets)
+    };
     if let Some(s) = &top {
-        push(s, BorderSide::Top, [x_l, y_t, x_r, y_t], across);
+        let (line, meets) = across(y_t);
+        push(s, BorderSide::Top, line, meets);
     }
-    if let Some(s) = &left {
-        push(s, BorderSide::Left, [x_l, y_t, x_l, y_b], down);
-    }
-    if let Some(s) = &right {
-        push(s, BorderSide::Right, [x_r, y_t, x_r, y_b], down);
+    for (i, side, stroke, x) in [
+        (0, BorderSide::Left, &left, x_l),
+        (1, BorderSide::Right, &right, x_r),
+    ] {
+        let Some(s) = stroke else { continue };
+        for (y0, y1) in steps.uncut(i, y_t, y_b) {
+            let meets = [
+                if y0 == y_t { &top } else { &None },
+                if y1 == y_b { &bottom } else { &None },
+            ];
+            push(s, side, [x, y0, x, y1], meets);
+        }
     }
     if let Some(s) = &bottom {
-        push(s, BorderSide::Bottom, [x_l, y_b, x_r, y_b], across);
+        let (line, meets) = across(y_b);
+        push(s, BorderSide::Bottom, line, meets);
     }
     if let Some(s) = paints(&b.strokes.inside_h) {
-        for p in &members[1..] {
+        for p in &members {
             if p.borders
                 .as_ref()
-                .is_some_and(|b| b.join == BorderJoin::Member)
+                .is_some_and(|b| b.join == BorderJoin::Member || b.cut[0] == BorderJoin::Member)
             {
                 let y = p.origin.y + p.text_top() - centre_off(s);
-                push(s, BorderSide::Top, [x_l, y, x_r, y], [false, false]);
+                push(s, BorderSide::Top, across(y).0, [&None, &None]);
             }
         }
     }
     out
+}
+
+/// Issue #823 — how a box follows the lines a float shortens: from each `y`
+/// down, where its left and right side stand when lines beside a float pull
+/// them in (`None`: at the box's own side line, or fill edge). No step: no
+/// float beside it.
+#[derive(Default)]
+struct Steps(Vec<(f32, [Option<f32>; 2])>);
+
+impl Steps {
+    /// The steps of the stacked `members`.
+    fn of(members: &[&ParagraphBox], scale: f32) -> Steps {
+        let out = FILL_OUTSET_PT * scale;
+        let mut steps: Vec<(f32, [Option<f32>; 2])> = Vec::new();
+        for p in members {
+            /* Where the first line and the later ones run without a float. */
+            let (inset, lines) = match (&p.borders, &p.shading) {
+                (Some(b), _) => (b.inset, b.lines),
+                (None, Some(f)) => (f.inset, f.lines),
+                (None, None) => continue,
+            };
+            for (i, l) in p.lines.iter().enumerate() {
+                let own = lines[usize::from(i > 0 || l.source_start > 0)];
+                let cut = match (l.segments.first(), l.segments.last()) {
+                    (Some(a), Some(b)) => [
+                        (a.x0 > inset[0] + own[0] + 0.01).then_some(p.origin.x + a.x0 - out),
+                        (b.x1 < p.size.width - inset[1] - own[1] - 0.01)
+                            .then_some(p.origin.x + b.x1 + out),
+                    ],
+                    _ => [None, None],
+                };
+                if steps.last().is_none_or(|(_, last)| *last != cut) {
+                    steps.push((p.origin.y + l.origin.y, cut));
+                }
+            }
+        }
+        if steps.iter().all(|(_, cut)| *cut == [None, None]) {
+            steps.clear();
+        }
+        Steps(steps)
+    }
+
+    /// The sides at `y`: those of the last step at or above it (above the
+    /// first line: the first one's).
+    fn at(&self, y: f32) -> [Option<f32>; 2] {
+        self.0
+            .iter()
+            .rev()
+            .find(|(top, _)| *top <= y)
+            .or(self.0.first())
+            .map_or([None, None], |(_, cut)| *cut)
+    }
+
+    /// The stretches of `y0..y1` where side `i` is not pulled in.
+    fn uncut(&self, i: usize, y0: f32, y1: f32) -> Vec<(f32, f32)> {
+        if self.0.is_empty() {
+            return vec![(y0, y1)];
+        }
+        let mut out: Vec<(f32, f32)> = Vec::new();
+        for (k, (top, cut)) in self.0.iter().enumerate() {
+            let from = if k == 0 { y0 } else { *top };
+            let to = self.0.get(k + 1).map_or(y1, |n| n.0);
+            if cut[i].is_some() || to <= from {
+                continue;
+            }
+            match out.last_mut() {
+                Some(last) if last.1 == from => last.1 = to,
+                _ => out.push((from, to)),
+            }
+        }
+        out
+    }
+
+    /// `rect`, following the steps.
+    fn fill(&self, [x0, y0, x1, y1]: [f32; 4], rgba: [u8; 4], out: &mut Vec<([f32; 4], [u8; 4])>) {
+        if self.0.is_empty() {
+            out.push(([x0, y0, x1, y1], rgba));
+            return;
+        }
+        for (k, (top, cut)) in self.0.iter().enumerate() {
+            let from = if k == 0 { y0 } else { top.max(y0) };
+            let to = self.0.get(k + 1).map_or(y1, |n| n.0.min(y1));
+            if to > from {
+                let (l, r) = (cut[0].unwrap_or(x0), cut[1].unwrap_or(x1));
+                out.push(([l, from, r, to], rgba));
+            }
+        }
+    }
+}
+
+/// Issue #822 — what `blocks[i]`, a shaded paragraph without borders, fills:
+/// from indent to indent. The spacing down to a shaded paragraph with the
+/// same indents right under it is filled too, in THIS paragraph's colour;
+/// under any other neighbour it stays bare.
+fn lone_fill(blocks: &[LayoutBlock], i: usize, clip: Option<(f32, f32)>) -> Option<[f32; 4]> {
+    let p = blocks.get(i)?.as_paragraph()?;
+    let f = p.shading?;
+    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+    let out = FILL_OUTSET_PT * f.scale;
+    let mut x0 = p.origin.x + f.inset[0] - out;
+    let mut x1 = p.origin.x + p.size.width - f.inset[1] + out;
+    if let Some((left, right)) = clip {
+        (x0, x1) = (x0.max(left), x1.min(right));
+    }
+    let mut y1 = p.origin.y + p.size.height;
+    if let Some(LayoutBlock::Paragraph(n)) = blocks.get(i + 1)
+        && n.borders.is_none()
+        && let Some(g) = n.shading
+        && near(n.origin.x, p.origin.x)
+        && near(n.size.width, p.size.width)
+        && near(g.inset[0], f.inset[0])
+        && near(g.inset[1], f.inset[1])
+    {
+        /* Never upward: the next column starts at the top again. */
+        y1 = y1.max(n.origin.y);
+    }
+    (x1 > x0).then_some([x0, p.origin.y, x1, y1])
 }
 
 #[cfg(test)]

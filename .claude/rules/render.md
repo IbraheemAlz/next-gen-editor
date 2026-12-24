@@ -793,25 +793,50 @@ hard failure so CI catches a new loop instead of a silent recovery.
   `LineBox` / `VisualRun` / `PositionedGlyph` that holds heap memory
   must be added to `paragraph_box_bytes`, or the budget under-counts it.
 
-## Borders (issues #487 / #647 / #648)
+## Borders (issues #487 / #644 / #647 / #648 / #875)
 
-- **ONE border-stroke routine.** Every border — table cell and
-  table-outer edges, paragraph `<w:pBdr>`, the `<w:pgBorders>` box — is
-  lowered by `layout::border_pieces` (`layout/src/border_paint.rs`) into
-  axis-aligned `BorderPiece`s (centre line + width): `render::scene`
-  fills each as a `FillRect` (Canvas2D and Vello read the same display
-  list), `format-pdf::stroke_border_edge` strokes its centre line with
-  butt caps (same area; inside the decoration pass, so a tagged export
-  wraps it as an `/Artifact`). Never add a per-painter pattern table.
+- **ONE border-stroke routine.** Every border — table lines, paragraph
+  `<w:pBdr>`, the `<w:pgBorders>` box — is lowered by
+  `layout::border_pieces` (`layout/src/border_paint.rs`) into axis-aligned
+  `BorderPiece`s (centre line + width + colour: a 3-D style has three):
+  `render::scene` fills each as a `FillRect` (Canvas2D and Vello read the
+  same display list), `format-pdf::stroke_borders` strokes its centre line
+  with butt caps (same area, one path per colour and width; inside the
+  decoration pass, so a tagged export wraps it as an `/Artifact`). Never
+  add a per-painter pattern table.
+- **The band table is MEASURED (#644): Word's own page rendering, read at 4
+  px per pt.** The lines of a compound border come in ONE order, top to
+  bottom and left to right, on all four sides (never mirrored by which side
+  is outside), and its thin lines are 0.75 / 1.5 pt whatever `w:sz` is;
+  waves and slanted stripes do not scale at all. Do not "correct" a width
+  by reasoning: measure it (`border_paint_tests` pins the table).
+- **Compound lines close with each other:** where two edges meet, the k-th
+  line from outside ends at the other edge's k-th line (`BorderEdge::meets`;
+  `None` = flush). So a `double` box is two closed rectangles.
 - What a `w:val` means is `engine::BorderLine` (`engine/src/border_line.rs`,
   `BorderStyle::line()` / `from_token()` / `token()`): the readers store
   a line style in its canonical `ST_Border` spelling and an artwork name
   verbatim, the writer emits `token()`. A token missing from its table is
   an artwork border (`BorderLine::Art`, painted solid, #644).
-- A table paints all four edges of every cell, so an interior line is
-  stroked twice: take each edge's side from `layout::table_cell_sides`
-  (perimeter edges face out, interior lines one fixed orientation) so an
-  asymmetric style lays out identical pieces from both cells.
+- **A table paints its GRID, not its cells: `layout::table_border_pieces`
+  (`layout/src/table_border.rs`), after the content.** Every line once: of
+  the two cells beside it the thicker stroke, the later cell's on a tie. The
+  horizontal line owns each junction and runs from outer edge to outer edge;
+  compound lines close per cell (`double` everywhere = one rectangle per
+  cell and one around the table; the middle lines of three are one grid).
+- **A table's borders take room (#875), resolved ONCE per table:
+  engine-wasm `TableRooms` (`TableLayout::styled`), folded into the cells'
+  `padding_*`.** A row starts with its top border's FULL thickness (the
+  thickest of its cells; `atLeast` counts without it, `exact` with it); a
+  bottom border has room only where nothing follows: `TableRowBox::close` /
+  `close_last_row` (end of the table, and of every part the page fitter
+  cuts, which reserves `closing_room()`). A vertical line is centred on its
+  grid line and never widens the grid: `layout::cell_inset` = max(cell
+  margin, half the line). A table is placed, and fills 100 %, by the OUTER
+  edges of its frame (`outside`; Word's mode 15, older modes: #183). Never
+  read `CellMargins` for a cell's padding directly.
+- A page border's `w:space` ends at the border: from the page edge to its
+  OUTER side, from the text to its INNER side (`decor::page_border_box`).
 - **Points painted outside the box geometry scale with the page (#647).**
   `PageBox::scale` (layout units per point, `Paginator::with_scale`) is the
   only source: border widths take `BorderUnits::screen(page.scale)`, the
@@ -819,8 +844,7 @@ hard failure so CI catches a new loop instead of a silent recovery.
   `COLUMN_RULE_WIDTH * page.scale`, and the paginator reserves the note
   separator's gap scaled too. Never a literal px in `scene.rs`; a new
   point-sized decoration joins `border_scale_tests` (scene at scale 4 = the
-  one at scale 2, times two). A solid line is the one-band case of the
-  compound rule: it runs half its width past each end, so corners close.
+  one at scale 2, times two).
 - **A paragraph border takes room, in ONE module (#648):
   `layout::para_border`.** `ParagraphBox::set_borders` grows the box by
   `w:space` + thickness above and below and moves the lines down, so every
@@ -841,14 +865,33 @@ hard failure so CI catches a new loop instead of a silent recovery.
   cursor (`join_border_box`, taken back by `undo_join` when the block moves
   on; `place_atomic` is its only placement step); the column balance in
   `plan_balance`, which measures CLOSED boxes and joins the pairs it stacks.
-  A cut (page, column, row) closes the box above it and opens it below, and
-  every splitter reserves `closing_room()` (closed vs open in Word: #823). A
-  viewport band that stops inside a group is provisional
+  A viewport band that stops inside a group is provisional
   (`open_from_page`), never deferred.
+- **A break leaves the box OPEN on both sides (#823, measured).** No bottom
+  border above a page / column / row cut, no top border below it, no room
+  for either; the side lines run to the end of the text; a group's
+  `w:between` rule opens the next part. Whoever cuts says so in
+  `ParagraphBorders::cut`: `split_paragraph_owned` (halves of one
+  paragraph), `para_border::cut_apart` (two members: cells, notes, balanced
+  columns), the paginator at the first block of a column or page
+  (`opens_column`). Only a paragraph's LAST line needs `closing_room()`.
+- **Shading without borders runs from indent to indent (#822, measured):**
+  1.5 pt outside the text area (`layout::text_inset`, the borders' rule: a
+  hanging first line counts, a first-line indent does not), clipped to the
+  cell. The spacing down to a shaded paragraph with EQUAL indents is filled
+  in the upper one's colour. `ParagraphFill` carries it; with borders the
+  fill is the border box.
 - **The box is painted by its FIRST member**: `layout::paragraph_decor(blocks,
   i, units, clip)` gives scene and PDF the same fills and edges; `clip` is
   the cell's box (`TableCellBox::decor_clip`: a side line past the cell edge
-  is dropped). Never stroke a `ParagraphBox` rect.
+  is dropped). Beside a float the outline and the fill follow the shortened
+  lines, no side line there (`para_border::Steps`, #823). Never stroke a
+  `ParagraphBox` rect.
+- **Text over a fill carries the fill's colour** (`GlyphRun::bg_color`: the
+  highlight, else the paragraph's shading, else its cell's, else the text
+  box's fill; `scene::Host::fill`). The glyph blit replaces a glyph's whole
+  box, so a new coloured background that does not hand its colour down shows
+  white boxes around the letters.
 
 ## Picture frames (issue #191)
 
