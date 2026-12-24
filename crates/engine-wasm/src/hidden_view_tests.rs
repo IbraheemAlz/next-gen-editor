@@ -577,6 +577,33 @@ fn a_table_beside_hidden_text_leaves_no_empty_line() {
     }
 }
 
+/// A jump to a bookmark nobody sees lays out as many pages as one to a
+/// bookmark in the text there, and leaves the caret on a line.
+#[test]
+fn a_jump_to_a_hidden_bookmark_does_not_lay_everything_out() {
+    let pages = [false, true].map(|hidden| {
+        let mut paras: Vec<_> = (0..1500).map(|_| runs(&[("line", false)])).collect();
+        let place = &mut paras[300];
+        if hidden {
+            *place = gone(runs(&[(SECRET, true)]));
+        }
+        place.bookmarks = vec![engine::Bookmark {
+            name: "far".into(),
+            id: None,
+        }];
+        let mut e = engine_of(paras);
+        park(&mut e, bpos_top(0, 0));
+        let name = "far".to_string();
+        let place = bridge::DocumentPlace::Bookmark { name };
+        let evt = apply(&mut e, Command::GoToPlace { place });
+        assert!(drawn(&evt)[2] > 0.0, "hidden: {hidden}");
+        let snap = e.layout_snapshot.borrow();
+        let laid = snap.as_ref().expect("a layout");
+        (laid.pages.len(), laid.info.is_full_layout)
+    });
+    assert_eq!(pages[1], pages[0]);
+}
+
 /// A formatted paste into a paragraph whose STYLE hides text: it keeps its
 /// formatting and shows.
 #[test]

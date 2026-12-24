@@ -434,8 +434,9 @@ impl Engine {
         let reply = self.do_set_selection(here, at.clone());
         /* The rest of the way as an arrow key goes it
         ([`Self::do_move_caret_reaching`]): the place may be on a page that
-        is not laid out yet. */
-        match self.lazy_nav_reach_pos(&at) {
+        is not laid out yet. A hidden paragraph is on none (issue #857): the
+        caret rests in the next one that shows. */
+        match self.lazy_nav_reach_pos(&self.settled_pos(&at)) {
             Ok(false) => reply,
             Ok(true) => match self.maybe_repaint_result() {
                 Ok(_) => self.selection_changed(),

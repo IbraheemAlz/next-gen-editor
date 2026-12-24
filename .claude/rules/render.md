@@ -56,7 +56,10 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   probe, justification and the caret slots read the same advances. Shape
   first, then space: the amount follows EVERY cluster, the last one
   included, Arabic letters keep their joined shapes and part with real gaps
-  (no Tatweel), and no cluster is condensed past its own width. `x_scale`
+  (no Tatweel), and no cluster is condensed past its own width. Spaced text
+  outside the complex scripts shapes without `liga` / `clig`
+  (`ShapeContext::no_ligatures`), or `ffi` would stay glued in one glyph;
+  Arabic keeps them, some of its marks and words are drawn by `liga`. `x_scale`
   stretches advances, offsets and the glyph itself (`GlyphRun::x_scale`:
   Canvas2D fills the outline, Vello a glyph transform, the PDF the text
   matrix), never the height. A raised / lowered run adds what it reaches

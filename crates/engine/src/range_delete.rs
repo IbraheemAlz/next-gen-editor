@@ -580,7 +580,7 @@ impl DocumentTree {
     /// last (deep last paragraph, its end) position of row `row` of the
     /// table at `t`, over the cells a range walk visits (vertically merged
     /// continuations skipped, as in [`Self::range_targets`]).
-    fn row_edge(&self, t: &BlockPath, row: u32, at_end: bool) -> Option<LogicalPos> {
+    pub(crate) fn row_edge(&self, t: &BlockPath, row: u32, at_end: bool) -> Option<LogicalPos> {
         let r = self.table_at_path(t)?.rows.get(row as usize)?;
         let cols: Vec<u32> = (0..r.cells.len() as u32)
             .filter(|&c| r.cells[c as usize].props.v_merge != VMergeRole::Continue)

@@ -19,7 +19,7 @@
 //! a descending sort.
 
 use crate::{BlockPath, BodyFragment, BodyPassthrough, DocumentTree, LogicalPos, PathStep};
-use crate::{Table, TableRow, VMergeRole};
+use crate::{Table, TableRow, VMergeRole, mutate_paragraph_in_top};
 use std::cmp::Ordering;
 use std::collections::HashSet;
 
@@ -475,6 +475,7 @@ impl DocumentTree {
             _ => None,
         };
         let mut ranges = std::mem::take(&mut self.comment_ranges);
+        let mut left = Vec::new();
         for range in &mut ranges {
             let (from, to) = (row_of(&range.start), row_of(&range.end));
             let ends = [
@@ -488,22 +489,21 @@ impl DocumentTree {
                 let rows = moved.get(covered.clone()).unwrap_or(&moved[row..=row]);
                 let goal = if at_end { rows.iter().max() } else { rows.iter().min() };
                 let goal = goal.copied().unwrap_or(moved[row]);
+                if let PathStep::Cell { row: at, .. } = &mut pos.path.steps[d] {
+                    *at = moved[row];
+                }
                 if goal != moved[row]
                     && let Some(edge) = self.row_edge(table, goal, at_end)
                 {
-                    *pos = edge;
-                } else if let PathStep::Cell { row: at, .. } = &mut pos.path.steps[d] {
-                    *at = moved[row];
+                    left.push(std::mem::replace(pos, edge).path);
                 }
             }
         }
         self.comment_ranges = ranges;
-    }
-
-    /// Where the text of row `row` begins or ends.
-    fn row_edge(&self, table: &BlockPath, row: u32, at_end: bool) -> Option<LogicalPos> {
-        let cells = self.table_at_path(table)?.rows.get(row as usize)?.cells.len();
-        let col = if at_end { cells.saturating_sub(1) } else { 0 };
-        self.cell_edge(table, row, col as u32, at_end)
+        /* The markup of a paragraph an end left names that end: it is
+        written anew. */
+        for path in left {
+            mutate_paragraph_in_top(&mut self.blocks, &path, |_| ());
+        }
     }
 }

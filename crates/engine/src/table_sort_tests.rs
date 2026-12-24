@@ -249,6 +249,39 @@ fn deleted_text_does_not_count() {
     assert_eq!(column(&out, &path, 0), ["57", "8", "9"]);
 }
 
+/// A comment goes with its row; one over several rows covers them wherever
+/// they went, never nothing.
+#[test]
+fn a_comment_covers_its_rows_after_the_sort() {
+    let (mut doc, path) = table_of(&[&["cc", "3"], &["aa", "1"], &["bb", "2"], &["dd", "4"]]);
+    let at = |row: u32, col: u32, offset: u32| {
+        let mut steps = path.steps.clone();
+        steps.extend([PathStep::Cell { row, col }, PathStep::Block(0)]);
+        LogicalPos::new(BlockPath { steps }, offset)
+    };
+    let below = LogicalPos::new(BlockPath::top(1), 3);
+    let comment = |id, start, end| CommentRange { id, start, end };
+    doc.comment_ranges = vec![
+        comment(1, at(2, 0, 1), at(2, 1, 1)),
+        comment(2, at(0, 0, 1), at(1, 0, 1)),
+        comment(3, at(1, 0, 1), at(2, 0, 1)),
+        comment(4, at(1, 1, 0), below.clone()),
+    ];
+    let out = doc
+        .try_sort_rows(&path, (0, 3), &[key(0, SortKind::Text)], false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(column(&out, &path, 0), ["aa", "bb", "cc", "dd"]);
+    let got: Vec<_> = out.comment_ranges.iter().map(|r| (r.start.clone(), r.end.clone())).collect();
+    /* Its own row; "cc" and "aa" changed places, so from the start of the
+    one to the end of the other; two that kept their order; and one that
+    goes on behind the table. */
+    assert_eq!(got[0], (at(1, 0, 1), at(1, 1, 1)));
+    assert_eq!(got[1], (at(0, 0, 0), at(2, 1, 1)));
+    assert_eq!(got[2], (at(0, 0, 1), at(1, 0, 1)));
+    assert_eq!(got[3], (at(0, 1, 0), below));
+}
+
 /// A content control around the second and the third row holds the second
 /// and the third row afterwards; one around a single row goes with it.
 #[test]

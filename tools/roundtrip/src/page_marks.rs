@@ -55,6 +55,16 @@ fn without(xml: &str, open: &str, close: &str) -> String {
     format!("{}{}", &xml[..at], &xml[end..])
 }
 
+/// `xml` without the elements that name the headers of a section.
+fn without_header_references(xml: &str) -> String {
+    let mut pieces = xml.split("<w:headerReference ");
+    let mut out = pieces.next().unwrap_or_default().to_string();
+    for piece in pieces {
+        out.push_str(piece.split_once("/>").map_or("", |(_, rest)| rest));
+    }
+    out
+}
+
 pub(crate) fn run_page_marks_roundtrip() -> Result<()> {
     let bytes = page_marks_docx();
     let source = parts(&bytes)?;
@@ -122,7 +132,8 @@ pub(crate) fn run_page_marks_roundtrip() -> Result<()> {
     }
     println!("[roundtrip] step 211 OK — page colour: only <w:background> and its switch change");
 
-    /* 212 — the watermark: one run in each header part. */
+    /* 212 — the watermark: one run in each header part. The first section has
+    no header for a first page and gets one, as from Word. */
     let mark = Watermark {
         text: "ممنوع النسخ".into(),
         font: "Arial".into(),
@@ -133,13 +144,29 @@ pub(crate) fn run_page_marks_roundtrip() -> Result<()> {
     let bare = marked.try_set_watermark(None).context("step 212: remove")?;
     for (doc, text) in [(&marked, Some(mark.text.as_str())), (&bare, None)] {
         for saved in save("step 212", &archive, doc)? {
+            let (headers, others): (Vec<_>, Vec<_>) = changed(&source, &saved)
+                .into_iter()
+                .partition(|n| n.starts_with("word/header"));
+            let added = saved.keys().filter(|n| !source.contains_key(*n)).count();
             ensure!(
-                changed(&source, &saved)
-                    == ["word/header1.xml", "word/header2.xml", "word/header3.xml"],
-                "step 212: {:?}",
-                changed(&source, &saved)
+                headers.len() == 4 && added == 1 && saved.len() == source.len() + 1,
+                "step 212: {headers:?}"
             );
-            for name in changed(&source, &saved) {
+            ensure!(
+                others
+                    == [
+                        "[Content_Types].xml",
+                        "word/_rels/document.xml.rels",
+                        "word/document.xml"
+                    ],
+                "step 212: {others:?}"
+            );
+            ensure!(
+                without_header_references(&saved["word/document.xml"])
+                    == without_header_references(&source["word/document.xml"]),
+                "step 212: more than the header references changed"
+            );
+            for name in headers {
                 let xml = &saved[&name];
                 let picts = picts(xml);
                 match text {
@@ -151,12 +178,17 @@ pub(crate) fn run_page_marks_roundtrip() -> Result<()> {
                     ),
                     None => ensure!(picts.is_empty(), "step 212: {name}: {xml}"),
                 }
-                /* The header's own text stays. */
+                /* The header's own text stays, the new header has none. */
                 let text = |x: &str| {
                     let t = x.split("<w:t xml:space=\"preserve\">").nth(1);
                     t.and_then(|t| t.split('<').next()).map(str::to_string)
                 };
-                ensure!(text(xml) == text(&source[&name]) && text(xml).is_some());
+                let before = source.get(&name).map(|x| text(x).unwrap_or_default());
+                ensure!(before.as_deref() != Some(""), "step 212: {name}");
+                ensure!(
+                    text(xml).unwrap_or_default() == before.unwrap_or_default(),
+                    "step 212: {name}: {xml}"
+                );
             }
         }
     }
@@ -188,4 +220,12 @@ pub(crate) fn run_page_marks_roundtrip() -> Result<()> {
         "[roundtrip] step 213 OK — horizontal line: written as Word's rectangle, read back the same"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn page_marks_steps_pass() {
+        super::run_page_marks_roundtrip().expect("steps 210-213");
+    }
 }

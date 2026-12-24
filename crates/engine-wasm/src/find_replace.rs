@@ -34,10 +34,6 @@ pub(crate) struct FindMemo {
     revision: u64,
     mutation_seq: u64,
     results: Rc<FindResults>,
-    /// The match last gone to. Two matches at the two ends of one field
-    /// select the same, the whole field: the selection alone cannot say
-    /// which of them is meant.
-    chosen: Option<usize>,
 }
 
 /// What a search box takes from the selection, in characters.
@@ -158,7 +154,6 @@ impl Engine {
             revision: self.undo.revision(),
             mutation_seq: self.mutation_seq,
             results: results.clone(),
-            chosen: None,
         });
         results
     }
@@ -181,7 +176,9 @@ impl Engine {
     }
 
     /// The match the selection covers: exactly, or grown over the field the
-    /// match reaches into (issue #77: a selection never cuts a field).
+    /// match reaches into (issue #77: a selection never cuts a field). Read
+    /// off the selection alone: `ReplaceMatch` is journalled as sent, and a
+    /// replay knows nothing else of what the user went to.
     fn current_match(&self, results: &FindResults) -> Option<usize> {
         if self.selection.as_ref()?.kind != SelectionKind::Linear {
             return None;
@@ -191,22 +188,16 @@ impl Engine {
             return None;
         }
         let path = engine_to_bridge_path(start.path.clone());
-        let mut covered = (results.first_from(&start)..results.matches.len())
+        (results.first_from(&start)..results.matches.len())
             .map_while(|i| {
                 let (story, p, m) = results.place(i)?;
                 (*story == start.story && *p == start.path && m.end <= end.offset).then_some((i, m))
             })
-            .filter(|(_, m)| {
+            .find(|(_, m)| {
                 let (a, b) = self.match_selection(&path, *m);
                 (a.offset, b.offset) == (start.offset, end.offset)
             })
-            .map(|(i, _)| i);
-        let first = covered.next()?;
-        let chosen = self.find_memo.borrow().as_ref().and_then(|m| m.chosen);
-        match chosen {
-            Some(chosen) if chosen > first => covered.find(|i| *i == chosen).or(Some(first)),
-            _ => Some(first),
-        }
+            .map(|(i, _)| i)
     }
 
     /// The selection of match `m` in the active story's paragraph `path`.
@@ -295,18 +286,17 @@ impl Engine {
         let n = results.matches.len();
         let from = |pos: Option<FindPosition>| pos.map_or(0, |p| results.first_from(&p));
         let origin = self.find_origin();
-        let current = || self.current_match(results);
         match to {
             MatchTarget::FromSelection => {
                 let i = from(origin.map(|(start, _)| start));
                 Box::new((i..n).chain(0..i))
             }
             MatchTarget::Next => {
-                let i = current().map_or_else(|| from(origin.map(|(_, end)| end)), |i| i + 1);
+                let i = from(origin.map(|(_, end)| end));
                 Box::new((i..n).chain(0..i))
             }
             MatchTarget::Previous => {
-                let i = current().unwrap_or_else(|| from(origin.map(|(start, _)| start)));
+                let i = from(origin.map(|(start, _)| start));
                 Box::new((0..i).rev().chain((i..n).rev()))
             }
             MatchTarget::Index { index } => {
@@ -341,9 +331,9 @@ impl Engine {
             let next = self.match_order(&results, to).find_map(|i| {
                 let (story, path, m) = results.place(i)?;
                 (can_enter(story) && !unseen.contains(story))
-                    .then(|| (i, story.clone(), path.clone(), m))
+                    .then(|| (story.clone(), path.clone(), m))
             });
-            let Some((i, story, path, m)) = next else {
+            let Some((story, path, m)) = next else {
                 break;
             };
             let entry = if self.live_story() == story {
@@ -380,9 +370,6 @@ impl Engine {
             self.pending_format = None;
             self.caret_affinity = CaretAffinity::default();
             self.store_selection(anchor, caret, None);
-            if let Some(memo) = self.find_memo.borrow_mut().as_mut() {
-                memo.chosen = Some(i);
-            }
             break;
         }
         if (switched || self.lazy_layout.min_target_y != start_target)
