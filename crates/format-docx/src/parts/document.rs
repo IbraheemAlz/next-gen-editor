@@ -33,8 +33,9 @@ use crate::schema::measure::{
 };
 use crate::schema::ruby;
 use crate::schema::source_markup::{
-    MarkupCapture, forget_start, is_balanced_fragment, is_empty_inline_marker, is_inline_marker,
-    is_modeled_empty_run_child, is_modeled_textless_run_child, is_unread_run_child,
+    MarkupCapture, WholeElement, forget_start, is_balanced_fragment, is_empty_inline_marker,
+    is_inline_marker, is_modeled_empty_run_child, is_modeled_textless_run_child,
+    is_unread_run_child,
 };
 use crate::style_resolver::StyleResolver;
 use engine::{
@@ -108,6 +109,16 @@ struct SectPrAccum {
     /// Issue #112 — the raw `<w:sectPr>…</w:sectPr>` bytes, for the
     /// writer's verified passthrough (`SectionProps::source_xml`).
     source_xml: Option<Vec<u8>>,
+}
+
+/// An open `<w:fldSimple>`.
+struct SimpleField {
+    instr: String,
+    /// The text offset its result begins at.
+    start: u32,
+    /// Issue #246 — its start tag, when it can be written back.
+    tag: Option<Vec<u8>>,
+    whole: WholeElement,
 }
 
 /// Per-field accumulator on the [`field_stack`] in
@@ -1791,7 +1802,7 @@ pub(crate) fn parse_document_xml_with_events(
     the compact single-element field form Word emits for simple PAGE /
     DATE fields. Stack of (instruction, cached-start); the close tag
     seals the byte range exactly like fldChar's begin/separate/end. */
-    let mut fld_simple_stack: Vec<(String, u32, Option<Vec<u8>>)> = Vec::new();
+    let mut fld_simple_stack: Vec<SimpleField> = Vec::new();
     /* Issue #246 — complex-field source forms, and the byte offset of
     the open `<w:r>`. */
     let mut field_sources = FieldSourceTracker::default();
@@ -2776,7 +2787,12 @@ pub(crate) fn parse_document_xml_with_events(
                             .get(prev_pos..reader.buffer_position() as usize)
                             .filter(|t| bound_by_root(t, &ns))
                             .map(<[u8]>::to_vec);
-                        fld_simple_stack.push((instr, start, tag));
+                        fld_simple_stack.push(SimpleField {
+                            instr,
+                            start,
+                            tag,
+                            whole: markup.whole_from(prev_pos, start),
+                        });
                         markup.wrapper_open(start);
                     }
                     b"w:ins" | b"w:del" | b"w:moveFrom" | b"w:moveTo" => {
@@ -3894,9 +3910,15 @@ pub(crate) fn parse_document_xml_with_events(
                     b"w:fldSimple" => {
                         /* Issue #43 — seal the compact field. A result-
                         less or instruction-less fldSimple leaves no
-                        anchor to re-evaluate; skip it (matches the
+                        anchor to re-evaluate: no field (matches the
                         fldChar machine's guards). */
-                        if let Some((instr, start, tag)) = fld_simple_stack.pop() {
+                        if let Some(SimpleField {
+                            instr,
+                            start,
+                            tag,
+                            whole,
+                        }) = fld_simple_stack.pop()
+                        {
                             let instr = instr.trim().to_string();
                             if (para_text.len() + run_text.len()) as u32 == start
                                 && needs_no_result(&instr)
@@ -3905,6 +3927,12 @@ pub(crate) fn parse_document_xml_with_events(
                             }
                             let end = (para_text.len() + run_text.len()) as u32;
                             markup.wrapper_close(end > start && !instr.is_empty());
+                            /* One that shows nothing keeps its element, as
+                            a field of the long form does (issue #244). */
+                            if end == start {
+                                let to = reader.buffer_position() as usize;
+                                markup.keep_whole(whole, xml, to, end, &ns);
+                            }
                             if end > start && !instr.is_empty() {
                                 /* Issue #246 — remember the simple form. */
                                 let close = xml

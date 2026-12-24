@@ -683,6 +683,33 @@ fn field_code_stays_where_it_is() {
     }
 }
 
+/// A simple field with nothing to show (a merge field without data, one
+/// nobody has updated yet) has no place in the text, but its element stays.
+#[test]
+fn a_simple_field_without_a_result_stays() {
+    let (one, two, six) = (run("one"), run("two"), run("six"));
+    let bare = "<w:r><w:rPr><w:b/></w:rPr><w:t></w:t></w:r>";
+    let place = "<w:bookmarkStart w:id=\"3\" w:name=\"Here\"/><w:bookmarkEnd w:id=\"3\"/>";
+    let deep = format!("<w:smartTag w:uri=\"u\" w:element=\"e\">{bare}</w:smartTag>{place}");
+    for inside in ["", bare, "<w:r/>", place, &deep] {
+        for instr in [" MERGEFIELD Name ", ""] {
+            let field = format!("<w:fldSimple w:instr=\"{instr}\">{inside}</w:fldSimple>");
+            typing_keeps(&field, &format!("{one}{field}{six}"), "onesix");
+            typing_keeps(&field, &format!("{one}{field}{place}{field}"), "one");
+            typing_keeps(&field, &field, "");
+            for (open, close) in [
+                ("<w:hyperlink w:anchor=\"Here\">", "</w:hyperlink>"),
+                ("<w:smartTag w:uri=\"v\" w:element=\"f\">", "</w:smartTag>"),
+            ] {
+                let first = format!("{one}{open}{field}{two}{close}{six}");
+                typing_keeps(&first, &first, "onetwosix");
+                let last = format!("{one}{open}{two}{field}{close}{six}");
+                typing_keeps(&last, &last, "onetwosix");
+            }
+        }
+    }
+}
+
 /// What a change says beside who made it and when (issue #306).
 const DATE_UTC: &str = "xmlns:w16du=\"http://schemas.microsoft.com/office/word/2023/wordml/word16du\" w16du:dateUtc=\"2025-12-31T21:00:00Z\"";
 const WHO: &str = "w:author=\"A\" w:date=\"2026-01-01T00:00:00Z\"";
