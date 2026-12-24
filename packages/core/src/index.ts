@@ -272,6 +272,7 @@ export type {
     BridgeCellBorders,
     BridgeBorderStroke,
     CellFill,
+    CellTextDirection,
     CellMarginSides,
     ParagraphSortKey,
     TextFieldsReport,

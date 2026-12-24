@@ -471,6 +471,7 @@ pub(crate) fn table_content_key(
                         shading_pattern,
                         v_align,
                         v_align_top,
+                        text,
                         cell_margins,
                         grab_bag: _,
                     },
@@ -484,6 +485,7 @@ pub(crate) fn table_content_key(
             (shading, shading_pattern).hash(&mut h);
             hash_debug(v_align, &mut h);
             v_align_top.hash(&mut h);
+            text.hash(&mut h);
             hash_debug(cell_margins, &mut h);
             let (key, inner_capped) = cell_blocks_key(tl, blocks, depth + 1);
             key.hash(&mut h);

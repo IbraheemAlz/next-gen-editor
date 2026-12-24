@@ -163,6 +163,8 @@ pub use font_size_bounds::{
 };
 /// Issue #432 — `SetParagraphBorders` stores DIRECT borders.
 mod cell_look;
+mod cell_text;
+pub use cell_text::{CellTextDirection, CellTextFlow, TextTurn};
 #[cfg(test)]
 mod cell_look_tests;
 /// Issue #847 — Change Case.
@@ -7125,6 +7127,9 @@ pub struct CellProperties {
     /// `false`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub v_align_top: bool,
+    /// Issue #1061 — how its text runs.
+    #[serde(skip_serializing_if = "CellTextFlow::is_silent")]
+    pub text: CellTextFlow,
     /// Issue #84 — unmodeled `<w:tcPr>` children, verbatim. See
     /// [`GrabBag`].
     pub grab_bag: Option<Box<GrabBag>>,
@@ -8246,8 +8251,9 @@ fn cell_formatted_like(
             shading_pattern,
             v_align,
             v_align_top,
+            text,
             cell_margins,
-            // Unmodelled `<w:tcPr>` children (`<w:cnfStyle>`, `<w:noWrap>`,
+            // Unmodelled `<w:tcPr>` children (`<w:cnfStyle>`, `<w:hideMark>`,
             // …) stay with the cell they were read on.
             grab_bag: _,
         } = &donor.props;
@@ -8256,6 +8262,7 @@ fn cell_formatted_like(
         cell.props.shading_pattern = shading_pattern.clone();
         cell.props.v_align = *v_align;
         cell.props.v_align_top = *v_align_top;
+        cell.props.text = *text;
         cell.props.cell_margins = *cell_margins;
         if let Some(Block::Paragraph(p)) = cell.blocks.first_mut() {
             TableSeed::like_cell_end(doc, donor).format(p);

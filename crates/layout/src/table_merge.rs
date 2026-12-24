@@ -101,7 +101,7 @@ pub fn fit_merged_cells(rows: &mut [TableRowBox]) {
     merges.sort_unstable();
     for (end, r, i) in merges {
         let cell = &rows[r].cells[i];
-        let needs = stacked_height(&cell.content) + cell.padding_top + cell.padding_bottom;
+        let needs = cell.content_height() + cell.padding_top + cell.padding_bottom;
         let more = needs - height_of(&rows[r..end - 1]);
         let last = &mut rows[end - 1];
         if more > last.size.height && !last.exact_height {
@@ -146,7 +146,11 @@ pub fn align_cells(
                 engine::VerticalAlign::Center => 0.5,
                 engine::VerticalAlign::Bottom => 1.0,
             };
-            let room = cell.size.height - cell.padding_top - cell.padding_bottom;
+            /* Turned lines follow each other across the cell. */
+            let room = match cell.turn {
+                Some(_) => cell.inner_width(),
+                None => cell.size.height - cell.padding_top - cell.padding_bottom,
+            };
             let shift = (room - stacked_height(&cell.content)) * part;
             if shift <= 0.0 || cell.v_merge == VMergeRole::Continue {
                 continue;
@@ -190,11 +194,19 @@ pub(crate) fn part_merged_cells(rows: &mut [TableRowBox], cut: usize, gap: GapRu
         grow_below(start, -closing, spaced);
         let room = region - start.padding_top - start.padding_bottom;
         let mut first = 0;
-        if let Cow::Owned(raised) = top_aligned(&content) {
+        if start.turn.is_none()
+            && let Cow::Owned(raised) = top_aligned(&content)
+        {
             content = raised;
         }
         start.content = content;
-        if stacked_height(&start.content) > room + ROUNDING {
+        if start.turn.is_some() {
+            /* Issue #1061 — turned lines stay above the break, all of them. */
+            start.shorten(room);
+            first = start.content.len();
+            rest.content = Vec::new();
+            rest.turn = None;
+        } else if stacked_height(&start.content) > room + ROUNDING {
             (start.content, rest.content, first) =
                 split_cell_blocks(&start.content, room + ROUNDING, gap, false);
         }
@@ -247,6 +259,7 @@ fn split_tied_row(
             c.content.clear();
         } else if c.v_merge == VMergeRole::Continue
             && let Some((r, i)) = merge_start(&rows[..k], c.grid_col)
+            && rows[r].cells[i].turn.is_none()
         {
             let start = &rows[r].cells[i];
             let above = height_of(&rows[r..k]) + c.padding_top - start.padding_top;

@@ -289,6 +289,7 @@ impl TableStyle {
             let part = self.parts.entry(*region).or_default();
             part.cell_margins = part.cell_margins.or(from.cell_margins);
             part.v_align = part.v_align.or(from.v_align);
+            part.text = part.text.over(from.text);
             part.row = part.row.over(from.row);
             if part.shading_pattern.is_none() && part.shading == from.shading {
                 part.shading_pattern.clone_from(&from.shading_pattern);

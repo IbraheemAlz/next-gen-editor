@@ -457,6 +457,7 @@ fn cell(
                 _ => VerticalAlign::Top,
             },
             v_align_top: false,
+            text: def.text,
             cell_margins: def.margins,
             grab_bag: None,
         },

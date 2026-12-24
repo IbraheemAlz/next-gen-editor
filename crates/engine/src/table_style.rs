@@ -62,10 +62,10 @@
 
 use crate::table_style_props::{RowFormat, StyledRowProps, StyledTableProps};
 use crate::{
-    BlockPath, BorderStroke, BorderStyle, CellBorders, CellMargins, CellWidth, DocumentTheme,
-    DocumentTree, MAX_STYLE_CHAIN, ParaProperties, PathStep, ResolvedCellMargins, Shade,
-    ShadeLines, ShadingPattern, Shared, SpanStyle, Table, TableCell, TableLayout, TableProperties,
-    TableRow, VMergeRole, VerticalAlign, merged_borders, shading,
+    BlockPath, BorderStroke, BorderStyle, CellBorders, CellMargins, CellTextFlow, CellWidth,
+    DocumentTheme, DocumentTree, MAX_STYLE_CHAIN, ParaProperties, PathStep, ResolvedCellMargins,
+    Shade, ShadeLines, ShadingPattern, Shared, SpanStyle, Table, TableCell, TableLayout,
+    TableProperties, TableRow, VMergeRole, VerticalAlign, merged_borders, shading,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -282,6 +282,8 @@ pub struct TableStylePart {
     pub cell_margins: Option<CellMargins>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub v_align: Option<VerticalAlign>,
+    #[serde(skip_serializing_if = "CellTextFlow::is_silent")]
+    pub text: CellTextFlow,
     #[serde(skip_serializing_if = "StyledRowProps::is_empty")]
     pub row: StyledRowProps,
 }
@@ -313,6 +315,7 @@ impl TableStylePart {
                 (m, base) => m.or(base),
             };
             out.v_align = p.v_align.or(out.v_align);
+            out.text = p.text.over(out.text);
             out.row = p.row.over(out.row);
         }
         out
@@ -525,6 +528,8 @@ pub struct CellFormat {
     /// Issue #726 — its margins and its vertical alignment.
     pub margins: ResolvedCellMargins,
     pub v_align: VerticalAlign,
+    /// Issue #1061 — how its text runs, all it says and its regions do.
+    pub text: CellTextFlow,
     layer: usize,
 }
 
@@ -849,6 +854,14 @@ impl<'a> TableStyleScope<'a> {
             .cell_margins
             .map_or(of_regions, |own| own.over(of_regions))
             .resolved()
+    }
+
+    /// Issue #1061 — how the text of `cell` in `regions` runs.
+    fn text(&self, regions: RegionSet, cell: &TableCell) -> CellTextFlow {
+        let of_regions = self
+            .parts_in(regions)
+            .fold(CellTextFlow::default(), |base, p| p.text.over(base));
+        cell.props.text.over(of_regions)
     }
 
     /// Issue #726 — what the style gives row `row`.
@@ -1219,6 +1232,7 @@ pub fn resolve_table_format<'a>(table: &Table, styles: impl Into<TableStyles<'a>
                 layer,
                 margins: scope.margins(regions, cell),
                 v_align: v_align.unwrap_or_default(),
+                text: scope.text(regions, cell),
                 ..CellFormat::default()
             });
         }

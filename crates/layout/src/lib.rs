@@ -9,6 +9,7 @@ pub mod border_paint;
 pub mod boxes;
 mod break_rules;
 mod cell_diagonal;
+pub mod cell_turn;
 pub mod change_bars;
 mod char_fx;
 pub mod check_box;
@@ -83,6 +84,7 @@ pub use boxes::{
 };
 pub use break_rules::{BreakRules, INERT_BREAK};
 pub use cell_diagonal::CellDiagonal;
+pub use cell_turn::{CellTurn, fit_line};
 pub use check_box::{CheckBoxShape, CheckMark, check_mark, without_drawn_boxes};
 pub use column_flow::{ColumnReflow, refit_fragment};
 pub use drawing::{

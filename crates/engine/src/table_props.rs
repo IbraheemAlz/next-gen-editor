@@ -24,9 +24,10 @@ use crate::cell_look;
 use crate::table_style::{cell_style_v_align, row_style};
 use crate::text_ground::NO_COLOR;
 use crate::{
-    Alignment, BlockPath, CellBorders, CellMargins, CellWidth, DocumentTree, GridRect,
-    MAX_POINT_FIELD_TWIPS, RowFormat, RowHeight, RowProperties, StyledRowProps, Table, TableFormat,
-    TableLayout, TableLook, TableRow, VMergeRole, VerticalAlign, row_extents,
+    Alignment, BlockPath, CellBorders, CellMargins, CellTextDirection, CellWidth, DocumentTree,
+    GridRect, MAX_POINT_FIELD_TWIPS, RowFormat, RowHeight, RowProperties, StyledRowProps, Table,
+    TableFormat, TableLayout, TableLook, TableRow, TextTurn, VMergeRole, VerticalAlign,
+    row_extents,
 };
 
 /// One change of a table's properties; `None` leaves a property alone.
@@ -73,6 +74,8 @@ pub struct ColumnPropsEdit {
 pub struct CellPropsEdit {
     pub rect: GridRect,
     pub v_align: Option<VerticalAlign>,
+    /// Issue #1061 — `<w:textDirection>`.
+    pub text_direction: Option<CellTextDirection>,
     /// `<w:shd>`; `Some(None)` is "No Color": the cells show none, whatever
     /// their table style paints (issue #955).
     pub fill: Option<Option<[u8; 4]>>,
@@ -96,6 +99,8 @@ pub struct SharedTableProps {
     /// [`CellWidth::Auto`] for columns that state none.
     pub column_width: Option<CellWidth>,
     pub v_align: Option<VerticalAlign>,
+    /// Issue #1061 — `Some(None)`: their text stands upright.
+    pub text_turn: Option<Option<TextTurn>>,
     /// Side by side.
     pub margins: CellMargins,
     /// Whether they have margins of their own.
@@ -422,6 +427,7 @@ impl Table {
                     .map(|c| self.stated_column_width(c)),
             ),
             v_align: agree(cells().map(|c| c.v_align)),
+            text_turn: agree(cells().map(|c| c.text.turn())),
             margins: CellMargins {
                 top_twips: agree(cells().map(|c| c.margins.top_twips)),
                 left_twips: agree(cells().map(|c| c.margins.left_twips)),
@@ -558,6 +564,16 @@ impl DocumentTree {
             set(&mut props.v_align, v_align, &mut changed);
             props.v_align_top =
                 v_align == VerticalAlign::Top && styled.is_some_and(|s| s != v_align);
+            changed = true;
+        }
+        /* A cell whose text already runs so is left as it is; another states
+        the direction itself, over its style's. */
+        if let Some(direction) = edit.text_direction
+            && shown
+                .cell(r, i)
+                .is_none_or(|c| c.text.turn() != direction.turn())
+        {
+            t.rows[r].cells[i].props.text.direction = Some(direction);
             changed = true;
         }
         if let Some(margins) = edit.margins {

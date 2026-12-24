@@ -803,8 +803,6 @@ fn paint_table(
             if matches!(cell.v_merge, engine::VMergeRole::Continue) {
                 continue;
             }
-            let cell_x = row_x + cell.origin.x;
-            let cell_y = row_y + cell.origin.y;
             let (at, size) = cell.frame();
             let (x0, y0) = (row_x + at.x, row_y + at.y);
             let rect = filled([x0, y0, x0 + size.width, y0 + size.height], units);
@@ -812,20 +810,24 @@ fn paint_table(
             if let Some(shade) = cell.shade() {
                 paint_shade(rect, shade, units, cmds);
             }
-            /* Recurse — paragraphs + nested tables. Phase 2 audit
-            (gap B.1/B.2) — content origin is offset by the cell's
-            resolved `<w:tcMar>` / `<w:tblCellMar>` padding so text
-            doesn't render flush against the border. */
-            let content_x = cell_x + cell.padding_left;
-            let content_y = cell_y + cell.padding_top;
+            /* Recurse — paragraphs + nested tables, where the cell says its
+            content lies (issue #1061: turned text in a space of its own,
+            whose ground the areas on the page do not tell). */
             let mut host = Host {
                 limit: None,
                 decor_clip: cell.decor_clip(),
                 ground: match cell.shade() {
+                    _ if cell.turn.is_some() => Ground::unknown(),
                     None => ground,
                     Some(shade) if shade.lines.is_some() => Ground::unknown(),
                     Some(shade) => Ground::filled(rect, shade.rgba),
                 },
+            };
+            let inside = cell.content_transform();
+            let content = |host: Host<'_>, cmds: &mut Vec<DisplayCmd>| {
+                under_transform(inside, row_x, row_y, cmds, |dx, dy, cmds| {
+                    paint_blocks(&cell.content, dx, dy, host, units, cmds);
+                });
             };
             if row.clips(cell) {
                 /* Issue #169 — `<w:trHeight w:hRule="exact">`: the row
@@ -836,10 +838,10 @@ fn paint_table(
                 clip, Vello / PDF clip exactly. */
                 host.limit = Some(cell.content_limit());
                 cmds.push(DisplayCmd::PushClip { rect });
-                paint_blocks(&cell.content, content_x, content_y, host, units, cmds);
+                content(host, cmds);
                 cmds.push(DisplayCmd::PopClip);
             } else {
-                paint_blocks(&cell.content, content_x, content_y, host, units, cmds);
+                content(host, cmds);
             }
             for line in cell.diagonals([row_x, row_y]) {
                 paint_diagonal(&line, units, cmds);

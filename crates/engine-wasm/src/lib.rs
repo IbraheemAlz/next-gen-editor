@@ -130,6 +130,8 @@ pub(crate) use paragraph_cache_key::paragraph_layout_key;
 /// Issue #503 (residue) - the command-boundary border stroke width guard
 /// (`2..=96` eighths of a point, Word's 1/4 pt ..= 12 pt).
 mod border_guard;
+/// Issue #1061 — turned text, text that may not wrap, text that fills its cell.
+mod cell_flow;
 /// Issue #833 — copied cells take the places of a table's cells.
 mod cell_paste;
 /// Issue #865 — drop caps by command.
@@ -6817,22 +6819,29 @@ fn layout_table_box_uncached(
             content, the text starts beside a line, never on it. */
             let pad = rooms.padding(format, (ri, ci), scale);
             let content_width = (cell_width - pad.start - pad.end).max(0.0);
-            /* Issue #1019 — the cell's shading is what its text, and a table
-            in it, stands on. */
-            let around = tl.sctx.ground;
-            tl.sctx = tl.sctx.on(format.cell(ri, ci).and_then(|f| f.shading));
-            let inner_blocks = layout_cell_blocks(
-                tl,
-                &cell.blocks,
-                content_width,
-                depth + 1,
-                format.layer(ri, ci),
-            );
-            tl.sctx.ground = around;
+            let spot = cell_flow::CellSpot {
+                format,
+                at: (ri, ci),
+                cell,
+                depth,
+            };
+            let turn = spot.turn().map(|way| layout::CellTurn {
+                way,
+                length: match props.height {
+                    Some(engine::RowHeight::Exact { twips }) if twips > 0 => {
+                        let height =
+                            rooms.beside_height(ri, true) + twips_to_layout_px(twips, scale);
+                        (height - pad.top - pad.bottom).max(0.0)
+                    }
+                    _ => spot.asked_length(tl, content_width),
+                },
+            });
+            let inner_blocks = spot.lay_out(tl, turn.map_or(content_width, |t| t.length));
             /* The rows make room for a merged cell below. */
             if cell.props.v_merge == engine::VMergeRole::None {
-                let measured = layout::stacked_height(&inner_blocks) + pad.top + pad.bottom;
-                row_height = row_height.max(measured);
+                let height =
+                    turn.map_or_else(|| layout::stacked_height(&inner_blocks), |t| t.length);
+                row_height = row_height.max(height + pad.top + pad.bottom);
             }
             cells_out.push(TableCellBox {
                 origin: Point { x, y: 0.0 },
@@ -6858,6 +6867,7 @@ fn layout_table_box_uncached(
                 content_of: None,
                 gap: pad.gap,
                 table_lines: styled.map(|f| f.table_lines).unwrap_or_default(),
+                turn,
             });
             x += cell_width;
         }
@@ -6912,6 +6922,7 @@ fn layout_table_box_uncached(
     (issue #1053), and a merged cell is as tall as the rows it covers. */
     layout::fit_merged_cells(&mut rows_out);
     layout::recompute_vmerge_spans(&mut rows_out);
+    cell_flow::fill_turned_cells(tl, table, format, &mut rows_out, depth);
     /* Audit gap A.H1 — `<w:vAlign>`, now that every cell has its height. */
     layout::align_cells(&mut rows_out, |row, cell| {
         format
@@ -7045,6 +7056,8 @@ fn autofit_distribute_uncached(
 
     let mut col_natural: Vec<f32> = vec![MIN_COL_WIDTH_PT * scale; n_cols];
     let mut col_min_content: Vec<f32> = vec![0.0_f32; n_cols];
+    /* Issue #1061 — the lines `<w:noWrap/>` keeps whole. */
+    let mut col_lines: Vec<f32> = vec![0.0_f32; n_cols];
     /* Issue #356 — each cell is measured with its table-style layer (a
     bold header row is wider), as it will be laid out. */
     let styled = tl.styled(table, depth);
@@ -7060,15 +7073,29 @@ fn autofit_distribute_uncached(
             symmetrically here so the measure matches the actual fit. */
             let pad = styled.rooms.padding(&styled.format, (ri, ci), scale);
             let pad = pad.start + pad.end;
+            let spot = cell_flow::CellSpot {
+                format: &styled.format,
+                at: (ri, ci),
+                cell,
+                depth,
+            };
+            /* L2.2 (#7) — min-content probe: the longest stretch between two
+            break opportunities. Padding is folded into the floor on the
+            same basis as the natural measure. */
+            let (cell_min_content, cell_max_content) = spot.widths(tl);
             /* Lay out at the probe width — max line width across all
             paragraphs is the natural fit. */
-            let natural_content_w = cell_natural_width(
-                tl,
-                &cell.blocks,
-                probe_width,
-                depth + 1,
-                styled.format.layer(ri, ci),
-            );
+            let natural_content_w = if spot.turn().is_some() {
+                cell_min_content
+            } else {
+                cell_natural_width(
+                    tl,
+                    &cell.blocks,
+                    probe_width,
+                    depth + 1,
+                    styled.format.layer(ri, ci),
+                )
+            };
             let cell_natural = natural_content_w + pad;
             let share = cell_natural / span as f32;
             for i in 0..span {
@@ -7077,17 +7104,12 @@ fn autofit_distribute_uncached(
                     col_natural[ci] = share;
                 }
             }
-            /* L2.2 (#7) — min-content probe. Width=1.0 forces the line
-            breaker to wrap at every available break opportunity from
-            `icu_segmenter`; the resulting max line width is the
-            longest atom that cannot be split. Padding is folded into
-            the floor on the same basis as the natural measure. */
-            let (cell_min_content, _cell_max_content) = measure_unbreakable_width_at(
-                tl,
-                &cell.blocks,
-                depth + 1,
-                styled.format.layer(ri, ci),
-            );
+            if let Some(line) = spot.unwrapped(cell_max_content) {
+                let share = (line + pad) / span as f32;
+                for w in col_lines.iter_mut().skip(col_cursor).take(span) {
+                    *w = w.max(share);
+                }
+            }
             let min_share = (cell_min_content + pad) / span as f32;
             for i in 0..span {
                 let ci = col_cursor + i;
@@ -7104,7 +7126,7 @@ fn autofit_distribute_uncached(
     let mut col_floor: Vec<f32> = (0..n_cols)
         .map(|i| {
             let hint = grid_hint.get(i).copied().unwrap_or(0.0);
-            hint.max(col_min_content[i])
+            hint.max(col_min_content[i]).max(col_lines[i])
         })
         .collect();
     for i in 0..n_cols {
@@ -7125,7 +7147,20 @@ fn autofit_distribute_uncached(
     let grid_total: f32 = grid_hint.iter().fold(0.0, |sum, w| sum + w.max(0.0));
     let grid_yields = role == GridRole::Yields || grid_total <= available_width_px + GRID_SLACK_PX;
     if grid_yields && floor_total > available_width_px {
-        col_floor = col_min_content;
+        col_floor.clone_from(&col_min_content);
+        for (floor, line) in col_floor.iter_mut().zip(&col_lines) {
+            *floor = floor.max(*line);
+        }
+        floor_total = col_floor.iter().sum();
+    }
+    /* Issue #1061 — a column grows with a line that may not wrap while the
+    table has the room. Without it, it wraps. */
+    if floor_total > available_width_px && col_lines.iter().any(|w| *w > 0.0) {
+        for i in 0..n_cols {
+            let hint = grid_hint.get(i).copied().unwrap_or(0.0);
+            let hint = if grid_yields { 0.0 } else { hint };
+            col_floor[i] = hint.max(col_min_content[i]);
+        }
         floor_total = col_floor.iter().sum();
     }
 
@@ -7444,10 +7479,19 @@ fn table_asked_width(tl: &mut TableLayout<'_, '_>, table: &engine::Table, depth:
             if !matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
                 let pad = styled.rooms.padding(&styled.format, (ri, ci), scale);
                 let pad = pad.start + pad.end;
-                let layer = styled.format.layer(ri, ci);
-                let content = measure_unbreakable_width_at(tl, &cell.blocks, depth + 1, layer)
-                    .0
-                    .max(nested_asked_width(tl, &cell.blocks, depth + 1));
+                let spot = cell_flow::CellSpot {
+                    format: &styled.format,
+                    at: (ri, ci),
+                    cell,
+                    depth,
+                };
+                let (word, line) = spot.widths(tl);
+                let content = word.max(spot.unwrapped(line).unwrap_or(0.0));
+                let content = if spot.turn().is_some() {
+                    content
+                } else {
+                    content.max(nested_asked_width(tl, &cell.blocks, depth + 1))
+                };
                 let share = (content + pad) / span as f32;
                 for w in asked.iter_mut().skip(col).take(span) {
                     *w = w.max(share);

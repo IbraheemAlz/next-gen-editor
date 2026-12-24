@@ -221,6 +221,7 @@ impl DocumentTree {
             to.borders.clone_from(&from.borders);
             to.v_align = from.v_align;
             to.v_align_top = from.v_align_top;
+            to.text = from.text;
             to.cell_margins = from.cell_margins;
         }
     }

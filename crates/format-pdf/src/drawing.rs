@@ -66,7 +66,7 @@ pub(crate) struct DrawingResources {
     paper: Option<[u8; 3]>,
     /// What the text a drawing stands in is turned by. A pattern is placed on
     /// the page and not by the current matrix, so its own takes this in.
-    outer: Transform,
+    pub(crate) outer: Transform,
     states: Vec<State>,
     patterns: Vec<Gradient>,
     pages: Vec<BTreeSet<Used>>,
@@ -379,7 +379,7 @@ fn write_mask(
 }
 
 /// Page space (y up) from layout space (y down).
-fn flip(page_h: f32) -> Transform {
+pub(crate) fn flip(page_h: f32) -> Transform {
     Transform([1.0, 0.0, 0.0, -1.0, 0.0, page_h])
 }
 

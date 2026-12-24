@@ -92,6 +92,14 @@ impl Transform {
         (a == 1.0 && b == 0.0 && c == 0.0 && d == 1.0).then_some((e, f))
     }
 
+    /// The way back, for a map that turns, moves and mirrors.
+    pub fn inverse(self) -> Transform {
+        let [a, b, c, d, e, f] = self.0;
+        let det = a * d - b * c;
+        let [a, b, c, d] = [d / det, -b / det, -c / det, a / det];
+        Transform([a, b, c, d, -(a * e + c * f), -(b * e + d * f)])
+    }
+
     pub fn is_finite(self) -> bool {
         self.0.iter().all(|v| v.is_finite())
     }

@@ -35,8 +35,8 @@ use crate::table_style_props::{RowFormat, StyledRowProps, StyledTableProps, stat
 use crate::text_ground::NO_COLOR;
 use crate::{
     Alignment, Block, BorderStroke, BorderStyle, CellBorders, CellMargins, CellProperties,
-    CellWidth, DocumentTheme, DocumentTree, GrabBag, ResolvedCellMargins, RowHeight, RowProperties,
-    Table, TableLayout, TableLook, TableProperties, VerticalAlign,
+    CellTextFlow, CellWidth, DocumentTheme, DocumentTree, GrabBag, ResolvedCellMargins, RowHeight,
+    RowProperties, Table, TableLayout, TableLook, TableProperties, VerticalAlign,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -267,6 +267,7 @@ fn push_cell_css(p: &CellProperties, room: ResolvedCellMargins, rtl: bool, css: 
         VerticalAlign::Center => "vertical-align:middle;",
         VerticalAlign::Bottom => "vertical-align:bottom;",
     });
+    p.text.push_css(css);
     css.push_str(&format!("padding:{};", padding_css(room, rtl)));
     if let Some(CellWidth::Dxa(tw)) = p.width {
         css.push_str(&format!("width:{};", twips_to_css_pt(tw)));
@@ -767,6 +768,13 @@ fn painted_cell<'p>(
         if v_align == Some(VerticalAlign::Top) {
             list.push("valign", "top");
         }
+        /* What a style says of a cell's text goes along as the cell's own. */
+        if p.text != painted.text {
+            shown.to_mut().text = painted.text;
+        }
+        if !painted.text.is_silent() {
+            list.push("text", &painted.text.to_words());
+        }
         if !inherited.is_empty() {
             list.push("inherited", &inherited.join(" "));
         }
@@ -939,6 +947,7 @@ pub(crate) fn read_cell_attrs(list: &str, inherits: bool, props: &mut CellProper
                 }
             }
             "valign" => props.v_align_top = inherits,
+            "text" => props.text = CellTextFlow::from_words(value),
             "margins" => margins = Some(read_margins(value)),
             "style-margins" if !inherits => styled = Some(read_margins(value)),
             "width" => props.width = read_width(value).or(props.width),

@@ -796,6 +796,7 @@ fn repair_table<'a>(t: &'a mut Table, children: &mut Vec<&'a mut Block>) -> u32 
                     shading_pattern: _,
                     v_align: _,
                     v_align_top: _,
+                    text: _,
                     cell_margins,
                     grab_bag: _,
                 },
@@ -857,6 +858,7 @@ fn repair_table_style(style: &mut TableStyle) -> u32 {
         borders,
         cell_margins,
         v_align: _,
+        text: _,
         row:
             StyledRowProps {
                 header: _,

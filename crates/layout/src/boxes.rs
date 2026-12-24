@@ -1457,6 +1457,9 @@ pub struct TableCellBox {
     /// line rather than a border of the cell or of its style region: at a
     /// page break such an edge is the table's outer border.
     pub table_lines: [bool; 2],
+    /// Issue #1061 — its text is turned: `content` lies in a space of its own
+    /// ([`Self::content_transform`]).
+    pub turn: Option<crate::cell_turn::CellTurn>,
 }
 
 impl TableRowBox {
@@ -1468,15 +1471,6 @@ impl TableRowBox {
             .get(index)
             .and_then(|c| c.content_of)
             .unwrap_or(own)
-    }
-
-    /// Whether the content of `cell`, one of the row's, is cut at its box
-    /// ([`TableCellBox::content_limit`]): a row of an exact height does not
-    /// grow with it, nor does a merged cell whose last row has one (issue
-    /// #1053).
-    pub fn clips(&self, cell: &TableCellBox) -> bool {
-        let merged = cell.v_merge == engine::VMergeRole::Restart;
-        self.exact_height || merged && stacked_height(&cell.content) > cell.content_limit() + 0.5
     }
 }
 
@@ -1511,6 +1505,10 @@ impl TableCellBox {
     /// box. A paragraph border stands in the cell padding; one that would
     /// reach past the cell edge is not drawn (Word clips it to the cell).
     pub fn decor_clip(&self) -> Option<(f32, f32)> {
+        if self.turn.is_some() {
+            let [x0, _, x1, _] = self.edges_in_content(false);
+            return Some((x0, x1));
+        }
         Some((
             self.gap.left - self.padding_left,
             self.size.width - self.gap.right - self.padding_left,
@@ -1520,6 +1518,9 @@ impl TableCellBox {
     /// Where the cell's box ends, below its content's origin: what an
     /// `exact` row cuts its content at.
     pub fn content_limit(&self) -> f32 {
+        if self.turn.is_some() {
+            return self.edges_in_content(false)[3];
+        }
         self.size.height - self.gap.bottom - self.padding_top
     }
 }

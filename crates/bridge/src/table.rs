@@ -73,6 +73,19 @@ pub enum CellVerticalAlignment {
     Bottom,
 }
 
+/// Issue #1061 — `<w:tcPr><w:textDirection>`: which way the text of a cell is
+/// turned.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum CellTextDirection {
+    #[default]
+    Horizontal,
+    /// From the top to the bottom of the cell (Word's "Rotate all text 90°").
+    Down,
+    /// From the bottom to the top ("Rotate all text 270°").
+    Up,
+}
+
 /// What fills a cell. `None` is "No Color": nothing, whatever the table style
 /// paints there (issue #955).
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq)]
@@ -329,6 +342,9 @@ pub struct TableCellsPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub margins: Option<CellMarginsPatch>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub text_direction: Option<CellTextDirection>,
 }
 
 /// Issue #864 — the table the selection is in, as the Table Properties
@@ -420,4 +436,7 @@ pub struct TablePropertiesReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub own_margins: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub text_direction: Option<CellTextDirection>,
 }

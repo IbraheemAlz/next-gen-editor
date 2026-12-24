@@ -586,6 +586,11 @@ impl Engine {
             borders: shared_lines(look.lines),
             margins: wire_margins(props.margins),
             own_margins: props.own_margins,
+            text_direction: props.text_turn.map(|turn| match turn {
+                None => bridge::CellTextDirection::Horizontal,
+                Some(engine::TextTurn::Down) => bridge::CellTextDirection::Down,
+                Some(engine::TextTurn::Up) => bridge::CellTextDirection::Up,
+            }),
             table_path,
         })
     }
@@ -624,7 +629,11 @@ impl Engine {
             (None, None, None, None, Some(c))
                 if c.fill.is_none() && c.borders.is_none() && c.margins.is_none() =>
             {
-                "Cells aligned"
+                if c.text_direction.is_some() {
+                    "Text direction changed"
+                } else {
+                    "Cells aligned"
+                }
             }
             _ => "Table properties changed",
         };
@@ -663,6 +672,11 @@ impl Engine {
                     bridge::CellVerticalAlignment::Top => engine::VerticalAlign::Top,
                     bridge::CellVerticalAlignment::Center => engine::VerticalAlign::Center,
                     bridge::CellVerticalAlignment::Bottom => engine::VerticalAlign::Bottom,
+                }),
+                text_direction: c.text_direction.map(|d| match d {
+                    bridge::CellTextDirection::Horizontal => engine::CellTextDirection::LrTb,
+                    bridge::CellTextDirection::Down => engine::CellTextDirection::TbRl,
+                    bridge::CellTextDirection::Up => engine::CellTextDirection::BtLr,
                 }),
                 fill: c.fill.map(|f| match f {
                     bridge::CellFill::None => None,

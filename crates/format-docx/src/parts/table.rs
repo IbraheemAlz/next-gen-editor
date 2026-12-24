@@ -1493,6 +1493,14 @@ fn handle_property_inner(
                 };
                 cell.props.v_align_top = cell.props.v_align == VerticalAlign::Top;
             }
+            /* Issue #1061 — a direction no version of the format names says
+            nothing. */
+            b"w:textDirection" => {
+                cell.props.text.direction =
+                    attr_val(e, b"w:val").and_then(|v| engine::CellTextDirection::from_token(&v));
+            }
+            b"w:noWrap" => cell.props.text.no_wrap = Some(toggle_on(e)),
+            b"w:tcFitText" => cell.props.text.fit = Some(toggle_on(e)),
             b"w:shd" => {
                 let (fill, pattern) = read_shd(e);
                 cell.props.shading = fill;
@@ -1960,10 +1968,7 @@ mod tests {
         assert_eq!(cell.props.v_align, VerticalAlign::Bottom);
         assert_eq!(
             GrabBag::fragments_of(&cell.props.grab_bag),
-            &[
-                br#"<w:textDirection w:val="btLr"/>"#.to_vec(),
-                b"<w:hideMark/>".to_vec()
-            ]
+            &[b"<w:hideMark/>".to_vec()]
         );
         let para = cell.blocks[0].as_paragraph().expect("cell paragraph");
         assert_eq!(para.props.alignment, Some(engine::Alignment::Center));

@@ -4086,10 +4086,15 @@ fn anchors_above(rows: &[TableRowBox], limit: f32) -> Vec<(NoteAnchor, String)> 
             .filter(|c| !matches!(c.v_merge, engine::VMergeRole::Continue));
         for cell in shown {
             for block in &cell.content {
-                let y = top + cell.padding_top + block.origin().y;
+                /* Issue #1061 — turned lines begin with their cell. */
+                let within = if cell.turn.is_some() { 0.0 } else { 1.0 };
+                let y = top + cell.padding_top + within * block.origin().y;
                 match block {
                     LayoutBlock::Paragraph(p) => {
-                        let above = p.lines.iter().take_while(|l| y + l.origin.y < limit);
+                        let above = p
+                            .lines
+                            .iter()
+                            .take_while(|l| y + within * l.origin.y < limit);
                         out.extend(above.flat_map(anchors_on_line));
                     }
                     LayoutBlock::Table(_) if y < limit => out.extend(collect_note_anchors(block)),

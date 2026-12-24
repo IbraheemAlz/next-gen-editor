@@ -886,7 +886,9 @@ fn a_striped_shading_is_its_paper_and_its_lines() {
     /* 100 pt is a third of the way through a period of 3. */
     let mut tops: Vec<f32> = ops[1].points.chunks(4).map(|c| PAGE_H - c[0].1).collect();
     tops.sort_by(f32::total_cmp);
-    let want: Vec<f32> = (0..11).map(|i| (99.0 + 3.0 * i as f32).max(100.0)).collect();
+    let want: Vec<f32> = (0..11)
+        .map(|i| (99.0 + 3.0 * i as f32).max(100.0))
+        .collect();
     assert_eq!(tops, want);
     let inside = |&(x, y): &(f32, f32)| {
         (72.0..=144.0).contains(&x) && (PAGE_H - 130.0..=PAGE_H - 100.0).contains(&y)

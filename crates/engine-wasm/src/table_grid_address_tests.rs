@@ -293,6 +293,7 @@ fn thick_borders() -> bridge::BridgeCellBorders {
         left: stroke(),
         bottom: stroke(),
         right: stroke(),
+        ..Default::default()
     }
 }
 

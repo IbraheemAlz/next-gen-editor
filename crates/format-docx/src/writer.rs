@@ -4290,6 +4290,7 @@ fn emit_tc_pr(props: &engine::CellProperties, source: Option<&[u8]>, out: &mut S
         || props.shading.is_some()
         || props.shading_pattern.is_some()
         || props.own_v_align().is_some()
+        || !props.text.is_silent()
         || props.cell_margins.is_some()
         || props.grab_bag.is_some();
     if !has {
@@ -4298,8 +4299,7 @@ fn emit_tc_pr(props: &engine::CellProperties, source: Option<&[u8]>, out: &mut S
     /* Issue #84 — CT_TcPrBase is a strict sequence; the sink orders the
     modeled children (tcW, gridSpan, vMerge, tcBorders, shd, tcMar,
     vAlign — `tcMar` precedes `vAlign` in the schema) and slots grab-bag
-    fragments (`<w:noWrap>`, `<w:textDirection>`, `<w:hideMark>`, …) at
-    their own rank. */
+    fragments (`<w:cnfStyle>`, `<w:hideMark>`, …) at their own rank. */
     let rank = tc_pr_child_rank;
     let mut ch = PrChildren::new();
     if let Some(w) = props.width {
@@ -4338,6 +4338,22 @@ fn emit_tc_pr(props: &engine::CellProperties, source: Option<&[u8]>, out: &mut S
         let mut s = String::new();
         emit_cell_margins("w:tcMar", m, &mut s);
         ch.push(rank(b"w:tcMar"), s);
+    }
+    /* Issue #1061 — how the text runs. */
+    if let Some(way) = props.text.direction {
+        ch.push(
+            rank(b"w:textDirection"),
+            format!("<w:textDirection w:val=\"{}\"/>", way.token()),
+        );
+    }
+    for (name, said) in [
+        ("w:noWrap", props.text.no_wrap),
+        ("w:tcFitText", props.text.fit),
+    ] {
+        if let Some(on) = said {
+            let off = if on { "" } else { " w:val=\"0\"" };
+            ch.push(rank(name.as_bytes()), format!("<{name}{off}/>"));
+        }
     }
     ch.push_bag(&props.grab_bag, tc_pr_child_rank);
     ch.adopt(source, |xml| {

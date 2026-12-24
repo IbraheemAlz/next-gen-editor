@@ -490,6 +490,7 @@ impl TablePartScratch {
         let (table, row, cell) = props.into_parts();
         part.cell_margins = cell.cell_margins;
         part.v_align = cell.own_v_align();
+        part.text = cell.text;
         part.row = row.own_styled();
         (part, table.own_styled())
     }
