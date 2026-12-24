@@ -70,6 +70,7 @@ import CHARTS_DOCX_URL from '../../../crates/format-docx/tests/fixtures/charts.d
  * committed as text, packed here. */
 import FORMULAS_DOCUMENT_URL from '../../../crates/format-docx/tests/fixtures/formulas_document.xml?url';
 import SHAPES_DOCUMENT_URL from '../../../crates/format-docx/tests/fixtures/shapes_document.xml?url';
+import { loadCaseStyles } from '../harness/case-styles';
 import { docxOfDocumentXml, PICTURE_LOOK } from '../harness/stored-zip';
 /* Issue #860 — the `page-marks` golden. */
 import PAGE_MARKS_DOCX_URL from '../../../crates/format-docx/tests/fixtures/page_marks.docx?url';
@@ -211,8 +212,10 @@ type Msg =
     | SetAsideMsg
     | RetireMsg;
 
-const LATIN_ID = 'liberation-sans';
-const ARABIC_ID = 'noto-naskh-arabic';
+/* The ids of `fonts.json`: a case's bold text asks for its family's files by
+   them (issue #474). */
+const LATIN_ID = 'liberation';
+const ARABIC_ID = 'noto-naskh';
 /* Amiri is a book-quality Naskh face that ALSO ships Latin glyphs, so the
    interactive editor renders mixed Arabic/English from a single face.
    `a4-justified-mixed` instead exercises the engine's §13.A FontStack with
@@ -1532,6 +1535,14 @@ async function handleInit(msg: InitMsg): Promise<void> {
             } as Command);
             break;
     }
+    await loadCaseStyles(
+        {
+            missing: () => engine?.drain_missing_glyphs() as Event | undefined,
+            dispatch,
+            fetchBytes,
+        },
+        import.meta.env.BASE_URL,
+    );
     self.postMessage({ type: 'PAINT_RESULT', event: paintEvt });
     /* Issue #958 — the picture leaves the worker at the end of its next
        frame; in the frame after that it is out. */
