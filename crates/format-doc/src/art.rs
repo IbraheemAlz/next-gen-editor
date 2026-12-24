@@ -12,6 +12,8 @@ use engine::{
     WrapText,
 };
 
+use crate::budget::Budget;
+use crate::error::DocError;
 use crate::fib::{Fib, pair};
 use crate::le::{slice, u16_at, u32_at};
 use crate::officeart::{Blip, Node, Props, Record, flag, kind, points, records, shapes};
@@ -62,6 +64,7 @@ pub(crate) struct Floating<'l, 'a> {
 }
 
 /// What a picture character in the line of the text stands for.
+#[derive(Clone)]
 pub(crate) enum Inline<'a> {
     Picture {
         blip: Blip<'a>,
@@ -121,8 +124,9 @@ impl<'a> Art<'a> {
         table: &'a [u8],
         data: &'a [u8],
         fib: &Fib,
+        budget: &mut Budget,
         report: &mut Report,
-    ) -> Art<'a> {
+    ) -> Result<Art<'a>, DocError> {
         let mut art = Art {
             data,
             word,
@@ -151,7 +155,7 @@ impl<'a> Art<'a> {
         let content = slice(table, fc, lcb).unwrap_or_default();
         let Some((group, mut rest)) = Record::first(content).filter(|(r, _)| r.kind == kind::DGG)
         else {
-            return art;
+            return Ok(art);
         };
         if let Some(store) = group.child(kind::STORE) {
             let entries = store.children();
@@ -165,23 +169,25 @@ impl<'a> Art<'a> {
                 1 => &mut art.headers,
                 _ => &mut art.main,
             };
-            for node in shapes(&drawing) {
+            for node in shapes(&drawing, budget)? {
                 let z = layer.shapes.len() as u32;
                 layer.shapes.entry(node.id).or_insert((z, node));
             }
             rest = next;
         }
-        art
+        Ok(art)
     }
 
-    /// The picture at `at` in the Data stream.
-    pub(crate) fn inline(&self, at: u32) -> Inline<'a> {
-        self.picf(at).unwrap_or(Inline::Unknown)
+    /// The picture at `at` in the Data stream. The whole of it is paid for:
+    /// ask once.
+    pub(crate) fn inline(&self, at: u32, budget: &mut Budget) -> Result<Inline<'a>, DocError> {
+        let from = |b: &'a [u8]| b.get(..u32_at(b, 0)? as usize);
+        let b = self.data.get(at as usize..).and_then(from);
+        budget.decode(b.unwrap_or_default())?;
+        Ok(b.and_then(|b| self.picf(b)).unwrap_or(Inline::Unknown))
     }
 
-    fn picf(&self, at: u32) -> Option<Inline<'a>> {
-        let b = self.data.get(at as usize..)?;
-        let b = b.get(..u32_at(b, 0)? as usize)?;
+    fn picf(&self, b: &'a [u8]) -> Option<Inline<'a>> {
         let word = |at: usize| u16_at(b, at);
         let mut rest = b.get(usize::from(word(4)?)..)?;
         match word(6)? {
@@ -208,26 +214,37 @@ impl<'a> Art<'a> {
         })
     }
 
-    /// The shape anchored at `cp`, in a story of `part`.
-    pub(crate) fn floating(&self, cp: u32, part: Part) -> Option<Floating<'_, 'a>> {
+    /// The shape anchored at `cp`, in a story of `part`. Many anchors can name
+    /// one shape, so what each takes over of it is paid for.
+    pub(crate) fn floating(
+        &self,
+        cp: u32,
+        part: Part,
+        budget: &mut Budget,
+    ) -> Result<Option<Floating<'_, 'a>>, DocError> {
         let layer = match part {
             Part::Main => &self.main,
             Part::Header => &self.headers,
-            _ => return None,
+            _ => return Ok(None),
         };
-        let spa = layer.anchors.get(&cp)?;
-        let (z, shape) = layer.shapes.get(&spa.shape)?;
+        let found = layer.anchors.get(&cp);
+        let found = found.and_then(|spa| Some((spa, layer.shapes.get(&spa.shape)?)));
+        let Some((spa, (z, shape))) = found else {
+            return Ok(None);
+        };
+        let taken = [prop::NAME, prop::DESCRIPTION, prop::WRAP_POLYGON];
+        budget.copied(taken.iter().map(|&id| shape.props.data(id).len()).sum())?;
         let number = shape.props.get(prop::PICTURE);
         let number = number.and_then(|n| usize::try_from(n).ok()?.checked_sub(1));
         let place = spa.frame(framing(shape).rotation);
         let side = |from: i64, to: i64| ((to - from) * EMU_PER_TWIP).clamp(1, MAX_DRAWING_EMU);
-        Some(Floating {
+        Ok(Some(Floating {
             shape,
             anchor: spa.anchor(place, &shape.props, *z),
             size: (side(place[0], place[2]), side(place[1], place[3])),
             picture: number.and_then(|n| *self.store.get(n)?),
             text: layer.texts.get(&spa.shape).cloned(),
-        })
+        }))
     }
 
     /// How many shapes have text.

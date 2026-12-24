@@ -49,6 +49,8 @@
 mod anchors;
 mod art;
 #[cfg(test)]
+mod art_budget_tests;
+#[cfg(test)]
 mod art_tests;
 mod borders;
 #[cfg(test)]
@@ -250,7 +252,7 @@ fn read_streams(fib: &fib::Fib, streams: &Streams) -> Result<DocImport, DocError
     report.add(LegacyContent::Lists, u32::from(lists_damaged));
     let styles = styles::StyleSheet::new(stsh.as_ref(), fonts, &lists);
     let anchors = Anchors::read(table, fib, &mut report);
-    let art = art::Art::read(word, table, data, fib, &mut report);
+    let art = art::Art::read(word, table, data, fib, &mut budget, &mut report)?;
     let dop = {
         let (fc, lcb) = fib.pair(pair::DOP);
         le::slice(table, fc, lcb).unwrap_or_default()

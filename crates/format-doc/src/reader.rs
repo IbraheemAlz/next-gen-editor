@@ -267,6 +267,8 @@ pub(crate) struct Walk<'a> {
     /// its bytes are.
     pub(crate) media: HashMap<String, ImageBlob>,
     media_keys: HashMap<(usize, usize), Option<String>>,
+    /// The pictures in the line, by where they stand in the Data stream.
+    inlines: HashMap<u32, Inline<'a>>,
     /// The shapes whose text is shown, by the first character of it.
     boxes: HashSet<u32>,
 }
@@ -283,6 +285,7 @@ impl<'a> Walk<'a> {
             referred: Vec::new(),
             media: HashMap::new(),
             media_keys: HashMap::new(),
+            inlines: HashMap::new(),
             boxes: HashSet::new(),
         }
     }
@@ -575,6 +578,7 @@ impl<'a> Walk<'a> {
         anchor: Option<FloatAnchor>,
         props: &Rc<CharProps>,
     ) -> Result<(), DocError> {
+        self.budget.object()?;
         build.objects.push(InlineObject {
             at: build.at(),
             kind,
@@ -607,10 +611,24 @@ impl<'a> Walk<'a> {
         Ok(key)
     }
 
+    /// The picture at `at` in the Data stream, read once.
+    fn inline(&mut self, at: u32) -> Result<Inline<'a>, DocError> {
+        if let Some(found) = self.inlines.get(&at) {
+            return Ok(found.clone());
+        }
+        let found = self.src.art.inline(at, &mut self.budget)?;
+        self.inlines.insert(at, found.clone());
+        Ok(found)
+    }
+
     /// The picture character with `props`, in the line of the text.
     fn picture(&mut self, build: &mut ParaBuild, props: &Rc<CharProps>) -> Result<(), DocError> {
         let at = props.special.picture.filter(|_| props.special.on);
-        match at.map_or(Inline::Unknown, |at| self.src.art.inline(at)) {
+        let found = match at {
+            Some(at) => self.inline(at)?,
+            None => Inline::Unknown,
+        };
+        match found {
             Inline::Picture {
                 blip,
                 size: (width_emu, height_emu),
@@ -636,7 +654,8 @@ impl<'a> Walk<'a> {
 
     /// The character at `cp` that anchors a shape: a picture or a text box.
     fn shape(&mut self, story: &mut Story, cp: u32, props: &Rc<CharProps>) -> Result<(), DocError> {
-        let Some(found) = self.src.art.floating(cp, story.part) else {
+        let art = self.src.art;
+        let Some(found) = art.floating(cp, story.part, &mut self.budget)? else {
             self.report.add(LegacyContent::Pictures, 1);
             return Ok(());
         };

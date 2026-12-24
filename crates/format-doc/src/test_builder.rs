@@ -1386,7 +1386,8 @@ pub fn streams(spec: &DocSpec) -> (Vec<u8>, Vec<u8>) {
     let of_headers = &spec.header_box_shapes;
     put(58, stories::box_texts(&laid.header_text_boxes, of_headers));
     let shapes = &spec.drawings;
-    put(40, art::DrawingsSpec::places(&shapes.shapes, end));
+    let anchors = [&shapes.shapes[..], &shapes.more_anchors].concat();
+    put(40, art::DrawingsSpec::places(&anchors, end));
     let end_of_headers = laid.headers.last().copied().unwrap_or(0);
     let places = art::DrawingsSpec::places(&shapes.header_shapes, end_of_headers);
     put(41, places);
