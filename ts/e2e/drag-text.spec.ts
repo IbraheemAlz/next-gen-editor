@@ -33,8 +33,10 @@ async function openText(page: Page, text: string): Promise<void> {
     await settle(page);
 }
 
-/** The place in front of a byte of a paragraph, for the mouse. */
-async function spot(page: Page, block: number, offset: number): Promise<Spot> {
+/** The place in front of a byte of a paragraph, for the mouse. The bar of the
+ *  caret lies on the side of the next letter: left of its place in text from
+ *  the right, and an alef is hardly wider than the bar. */
+async function spot(page: Page, block: number, offset: number, rtl = false): Promise<Spot> {
     const at = { path: { steps: [{ kind: 'BLOCK', idx: block }] }, offset };
     const evt = await dispatch(page, {
         type: 'SET_SELECTION',
@@ -45,8 +47,8 @@ async function spot(page: Page, block: number, offset: number): Promise<Spot> {
     const box = await page.locator('.editor-page[data-page-index="0"] canvas').boundingBox();
     if (!box) throw new Error('page 0 has no canvas');
     const dpr = await page.evaluate(() => window.devicePixelRatio || 1);
-    const { x, y, h } = evt.caret;
-    return { x: box.x + x / dpr, y: box.y + (y + h / 2) / dpr };
+    const { x, y, w, h } = evt.caret;
+    return { x: box.x + (rtl ? x + w : x) / dpr, y: box.y + (y + h / 2) / dpr };
 }
 
 const between = (a: Spot, b: Spot): Spot => ({ x: (a.x + b.x) / 2, y: a.y });
@@ -193,7 +195,7 @@ test('Arabic text is dragged like any other', async ({ page }) => {
         await spot(page, 0, utf8(first.slice(0, word + 2))),
         await spot(page, 0, utf8(first.slice(0, word + 3))),
     );
-    const there = await spot(page, 1, utf8('مساء '));
+    const there = await spot(page, 1, utf8('مساء '), true);
     await page.mouse.dblclick(boy.x, boy.y);
     await expect.poll(() => selectedText(page)).toBe('الولد ');
     await drag(page, boy, there);
