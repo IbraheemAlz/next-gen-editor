@@ -542,8 +542,10 @@ fn a_new_paragraph_s_mark_is_shown() {
     let d = doc(vec![mark_hidden(Paragraph::default())]);
     assert_eq!(mark(&d.with_shown_mark(&top)), (false, None));
     // The style hides it: the mark says otherwise.
-    let mut p = Paragraph::default();
-    p.style_id = Some("Notes".into());
+    let p = Paragraph {
+        style_id: Some("Notes".into()),
+        ..Default::default()
+    };
     let mut d = doc(vec![p]);
     d.styles
         .insert("Notes".into(), style("Notes", None, off(true)));
