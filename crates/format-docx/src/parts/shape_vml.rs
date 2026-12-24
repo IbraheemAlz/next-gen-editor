@@ -18,7 +18,7 @@ use engine::drawing::{
     ShapeFill, ShapeFrame, ShapeGeometry, ShapeGradient, ShapeLine, ShapeLineCap, ShapeLineJoin,
     ShapeText, UnsupportedDrawing,
 };
-use engine::{FloatOffset, MAX_DRAWING_EMU, TextBoxStory};
+use engine::{FloatAnchor, FloatOffset, MAX_DRAWING_EMU, TextBoxStory};
 use std::collections::HashMap;
 
 /// The `<v:shapetype>`s met so far, by id.
@@ -45,6 +45,49 @@ const SHAPES: [&str; 9] = [
     "group",
 ];
 
+/// The shape a `<w:pict>` / `<w:object>` is: its first one.
+pub(crate) fn first_shape(object: &Node) -> Option<&Node> {
+    let draws = |c: &&Node| SHAPES.iter().any(|s| c.is(s));
+    object.children.iter().find(draws)
+}
+
+/// A line, a polyline and a curve are as large as their points reach.
+pub(crate) fn is_drawn_by_points(shape: &Node) -> bool {
+    ["line", "polyline", "curve"].iter().any(|s| shape.is(s))
+}
+
+pub(crate) fn style_of(shape: &Node) -> VmlStyle {
+    VmlStyle::parse(shape.attr("style").unwrap_or_default(), &element(shape))
+}
+
+/// How large the shape of an object is and where it floats, for the reader
+/// and for the check of a save (`schema::vml_patch`).
+pub(crate) type Stand = ((i64, i64), Option<Box<FloatAnchor>>);
+
+/// What the style of `shape` says; of one that is drawn by points where they
+/// stand, from the margins its style names (as a rule none). `None` for
+/// points nobody can read.
+pub(crate) fn stands(shape: &Node) -> Option<Stand> {
+    let style = style_of(shape);
+    let mut anchor = style.anchor(shape.child("wrap").and_then(|w| w.attr("type")).as_deref());
+    if !is_drawn_by_points(shape) {
+        let side = |k: &str| style.len(k, EMU_EXTENT).unwrap_or(0);
+        return Some(((side("width"), side("height")), anchor));
+    }
+    let frame = frame_of(&points(shape, true)?)?;
+    if let Some(a) = anchor.as_mut() {
+        for (offset, by) in [
+            (&mut a.position_h.offset, frame.x_emu),
+            (&mut a.position_v.offset, frame.y_emu),
+        ] {
+            if let FloatOffset::Emu(v) = offset {
+                *v = (*v + by).clamp(-MAX_DRAWING_EMU, MAX_DRAWING_EMU);
+            }
+        }
+    }
+    Some(((frame.width_emu, frame.height_emu), anchor))
+}
+
 /// Lower the first VML shape of a `<w:pict>` / `<w:object>`. `None` leaves
 /// the object as it is (a picture).
 pub(crate) fn lower(
@@ -61,11 +104,7 @@ pub(crate) fn lower(
             types.0.insert(id, t.clone());
         }
     }
-    let shape = object
-        .children
-        .iter()
-        .find(|c| SHAPES.iter().any(|s| c.is(s)));
-    let Some(shape) = shape else {
+    let Some(shape) = first_shape(object) else {
         let what = if object.is("object") {
             UnsupportedDrawing::EmbeddedObject
         } else {
@@ -84,10 +123,8 @@ pub(crate) fn lower(
     if shape.child("imagedata").is_some() {
         return None;
     }
-    let style = VmlStyle::parse(shape.attr("style").unwrap_or_default(), &element(shape));
-    let mut anchor = style.anchor(shape.child("wrap").and_then(|w| w.attr("type")).as_deref());
-    let side = |k: &str| style.len(k, EMU_EXTENT).unwrap_or(0);
-    let (w, h) = (side("width"), side("height"));
+    let style = style_of(shape);
+    let (extent, anchor) = stands(shape)?;
     if shape
         .child("textpath")
         .is_some_and(|t| t.on_vml("on", true))
@@ -98,52 +135,31 @@ pub(crate) fn lower(
         let drawing = if anchor.is_some() {
             Drawing::default()
         } else {
-            Drawing::unsupported(UnsupportedDrawing::WordArt, w, h)
+            Drawing::unsupported(UnsupportedDrawing::WordArt, extent.0, extent.1)
         };
         return Some(Lowered {
             drawing,
-            extent: Some((w, h)),
+            extent: Some(extent),
             anchor,
         });
     }
     let mut shapes = Vec::new();
-    let extent = if shape.is("line") || shape.is("polyline") || shape.is("curve") {
-        let (geometry, frame) = vml.points(shape, true)?;
-        /* It stands where its points say, from the margins its style names
-        (as a rule none). */
-        if let Some(a) = anchor.as_mut() {
-            for (offset, by) in [
-                (&mut a.position_h.offset, frame.x_emu),
-                (&mut a.position_v.offset, frame.y_emu),
-            ] {
-                if let FloatOffset::Emu(v) = offset {
-                    *v = (*v + by).clamp(-MAX_DRAWING_EMU, MAX_DRAWING_EMU);
-                }
-            }
-        }
-        let at_zero = ShapeFrame {
-            x_emu: 0,
-            y_emu: 0,
-            ..turned(frame, &style)
-        };
-        shapes.push(vml.shape(shape, at_zero, geometry));
-        (frame.width_emu, frame.height_emu)
+    let frame = turned(
+        ShapeFrame {
+            width_emu: extent.0,
+            height_emu: extent.1,
+            ..Default::default()
+        },
+        &style,
+    );
+    if is_drawn_by_points(shape) {
+        let (geometry, _) = vml.points(shape, true)?;
+        shapes.push(vml.shape(shape, frame, geometry));
+    } else if shape.is("group") {
+        vml.group(shape, frame, &mut shapes);
     } else {
-        let frame = turned(
-            ShapeFrame {
-                width_emu: w,
-                height_emu: h,
-                ..Default::default()
-            },
-            &style,
-        );
-        if shape.is("group") {
-            vml.group(shape, frame, &mut shapes);
-        } else {
-            shapes.push(vml.shape(shape, frame, vml.geometry(shape)));
-        }
-        (w, h)
-    };
+        shapes.push(vml.shape(shape, frame, vml.geometry(shape)));
+    }
     Some(Lowered {
         drawing: Drawing {
             width_emu: extent.0,
@@ -166,8 +182,7 @@ pub(crate) fn apply_text_place(shape: &Node, story: &mut TextBoxStory) {
     if let Some(inset) = shape.child("textbox").and_then(|t| t.attr("inset")) {
         apply_vml_inset(&inset, story);
     }
-    let style = VmlStyle::parse(shape.attr("style").unwrap_or_default(), &element(shape));
-    story.v_align = style.v_align();
+    story.v_align = style_of(shape).v_align();
 }
 
 /// A frame with the `rotation` and `flip` of a style. (A line from the lower
@@ -221,8 +236,8 @@ impl Vml<'_> {
             if !SHAPES.iter().any(|s| c.is(s)) {
                 continue;
             }
-            let style = VmlStyle::parse(c.attr("style").unwrap_or_default(), &element(c));
-            if c.is("line") || c.is("polyline") || c.is("curve") {
+            let style = style_of(c);
+            if is_drawn_by_points(c) {
                 if let Some((geometry, frame)) = self.points(c, false) {
                     let frame = space.place(turned(frame, &style));
                     out.push(self.shape(c, frame, geometry));
@@ -450,47 +465,9 @@ impl Vml<'_> {
     /// group they stand in (`lengths`: CSS lengths). The box they span and
     /// the outline inside it.
     fn points(&self, s: &Node, lengths: bool) -> Option<(ShapeGeometry, ShapeFrame)> {
-        let number = |v: &str| {
-            if lengths {
-                css_length_emu(v, 9_525.0, EMU_COORD, || element(s))
-            } else {
-                v.trim().parse::<f64>().ok().map(units)
-            }
-        };
-        let pair = |k: &str, d: &str| -> Option<(i64, i64)> {
-            let v = s.attr(k).unwrap_or_else(|| d.to_string());
-            let (x, y) = places(&v);
-            let of = |v: &str| if v.is_empty() { Some(0) } else { number(v) };
-            Some((of(x)?, of(y)?))
-        };
-        let points: Vec<(i64, i64)> = if s.is("line") {
-            vec![pair("from", "0,0")?, pair("to", "10,10")?]
-        } else if s.is("curve") {
-            vec![
-                pair("from", "0,0")?,
-                pair("control1", "10,10")?,
-                pair("control2", "20,0")?,
-                pair("to", "30,20")?,
-            ]
-        } else {
-            let list = s.attr("points")?;
-            let numbers: Vec<i64> = list
-                .split([',', ' ', '\n', '\t'])
-                .filter(|v| !v.is_empty())
-                .take(20_000)
-                .map_while(number)
-                .collect();
-            numbers.chunks_exact(2).map(|p| (p[0], p[1])).collect()
-        };
-        let (x0, x1) = span(points.iter().map(|p| p.0))?;
-        let (y0, y1) = span(points.iter().map(|p| p.1))?;
-        let frame = ShapeFrame {
-            x_emu: x0,
-            y_emu: y0,
-            width_emu: x1 - x0,
-            height_emu: y1 - y0,
-            ..Default::default()
-        };
+        let points = points(s, lengths)?;
+        let frame = frame_of(&points)?;
+        let (x0, y0) = (frame.x_emu, frame.y_emu);
         let mut path = format!(
             "p w={} h={}{}\n",
             frame.width_emu,
@@ -514,6 +491,59 @@ impl Vml<'_> {
         }
         Some((ShapeGeometry::Custom(path), frame))
     }
+}
+
+/// The points of a line, a polyline or a curve, in order: lengths, or numbers
+/// in the units of a group.
+pub(crate) fn points(s: &Node, lengths: bool) -> Option<Vec<(i64, i64)>> {
+    let number = |v: &str| {
+        if lengths {
+            css_length_emu(v, 9_525.0, EMU_COORD, || element(s))
+        } else {
+            v.trim().parse::<f64>().ok().map(units)
+        }
+    };
+    let pair = |k: &str, d: &str| -> Option<(i64, i64)> {
+        let v = s.attr(k).unwrap_or_else(|| d.to_string());
+        let (x, y) = places(&v);
+        let of = |v: &str| if v.is_empty() { Some(0) } else { number(v) };
+        Some((of(x)?, of(y)?))
+    };
+    if s.is("polyline") {
+        let list = s.attr("points")?;
+        let numbers: Vec<i64> = list
+            .split([',', ' ', '\n', '\t'])
+            .filter(|v| !v.is_empty())
+            .take(20_000)
+            .map_while(number)
+            .collect();
+        return Some(numbers.chunks_exact(2).map(|p| (p[0], p[1])).collect());
+    }
+    let named = if s.is("line") { LINE } else { CURVE };
+    named.iter().map(|(k, d)| pair(k, d)).collect()
+}
+
+/// The attributes that hold the points of a line and of a curve, each with
+/// what one that is missing says.
+pub(crate) const LINE: &[(&str, &str)] = &[("from", "0,0"), ("to", "10,10")];
+pub(crate) const CURVE: &[(&str, &str)] = &[
+    ("from", "0,0"),
+    ("control1", "10,10"),
+    ("control2", "20,0"),
+    ("to", "30,20"),
+];
+
+/// The box around `points`.
+pub(crate) fn frame_of(points: &[(i64, i64)]) -> Option<ShapeFrame> {
+    let (x0, x1) = span(points.iter().map(|p| p.0))?;
+    let (y0, y1) = span(points.iter().map(|p| p.1))?;
+    Some(ShapeFrame {
+        x_emu: x0,
+        y_emu: y0,
+        width_emu: x1 - x0,
+        height_emu: y1 - y0,
+        ..Default::default()
+    })
 }
 
 fn span(values: impl Iterator<Item = i64> + Clone) -> Option<(i64, i64)> {
