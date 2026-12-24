@@ -271,10 +271,10 @@ impl DocumentTree {
         }
     }
 
-    /// Step 3: drop the in-paragraph range markers of the moves this pass
-    /// resolved — every move-range marker when everything was resolved,
-    /// otherwise the `w:name`d starts of the resolved moves and the ends
-    /// sharing their `w:id`.
+    /// Step 3: drop the range markers of the moves this pass resolved, in a
+    /// paragraph or (issue #302) between two blocks — every move-range marker
+    /// when everything was resolved, otherwise the `w:name`d starts of the
+    /// resolved moves and the ends sharing their `w:id`.
     fn drop_move_range_markers(&mut self, moves: &ResolvedMoves, pick: &RevisionPick) {
         if !moves.any {
             return;
@@ -286,16 +286,20 @@ impl DocumentTree {
         /* The ends carry only `w:id`: pair them through their starts. */
         let mut ends: HashSet<(bool, String)> = HashSet::new();
         if let Some(names) = names {
+            let mut note = |xml: &[u8]| {
+                if let Some((from, true)) = move_range_role(xml)
+                    && xml_attr(xml, b"w:name").is_some_and(|n| names.contains(&n))
+                    && let Some(id) = xml_attr(xml, b"w:id")
+                {
+                    ends.insert((from, id));
+                }
+            };
             for_each_paragraph_nested(&self.blocks, &mut |_, p| {
                 for mk in p.source_markup.iter().flat_map(|m| m.markers.iter()) {
-                    if let Some((from, true)) = move_range_role(&mk.xml)
-                        && xml_attr(&mk.xml, b"w:name").is_some_and(|n| names.contains(&n))
-                        && let Some(id) = xml_attr(&mk.xml, b"w:id")
-                    {
-                        ends.insert((from, id));
-                    }
+                    note(&mk.xml);
                 }
             });
+            self.markup_between_blocks(&mut note);
         }
         let drops = |xml: &[u8]| match (move_range_role(xml), names) {
             (None, _) => false,
@@ -323,6 +327,7 @@ impl DocumentTree {
                 }
             });
         }
+        self.drop_between_blocks(&drops);
     }
 
     /// Resolve every paragraph-mark revision `pick` selects in the

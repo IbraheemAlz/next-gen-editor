@@ -39204,6 +39204,9 @@ mod review_look_tests;
 /* Issue #1121 — a form filled in with review mode on. */
 #[cfg(test)]
 mod review_control_tests;
+/* Issue #302 — the marks of a moved passage between two paragraphs. */
+#[cfg(test)]
+mod review_move_tests;
 
 /// Issue #922 — random documents for the equality tests of the shortcuts.
 #[cfg(test)]

@@ -300,6 +300,8 @@ mod indent_sides_tests;
 mod joined_look;
 #[cfg(test)]
 mod joined_look_tests;
+/// Issue #302 — the marks of a move between two blocks.
+mod move_marks;
 #[cfg(test)]
 mod paper_size_tests;
 #[cfg(test)]
