@@ -51,6 +51,8 @@ export const WatermarkMenu: Component = () => {
     const [dialog, setDialog] = createSignal(false);
     const [text, setText] = createSignal('');
     const [font, setFont] = createSignal('Calibri');
+    /** A document's own family stays choosable while the dialog is open. */
+    const [fonts, setFonts] = createSignal(FONTS);
     const [color, setColor] = createSignal('#c0c0c0');
     const [semitransparent, setSemitransparent] = createSignal(true);
     const [diagonal, setDiagonal] = createSignal(true);
@@ -66,7 +68,9 @@ export const WatermarkMenu: Component = () => {
     const openDialog = () => {
         const w = current();
         setText(w?.text ?? '');
-        setFont(w?.font ?? 'Calibri');
+        const own = w?.font ?? 'Calibri';
+        setFont(own);
+        setFonts(FONTS.includes(own) ? FONTS : [own, ...FONTS]);
         setColor(w === undefined ? '#c0c0c0' : toHex(w.color));
         setSemitransparent(w?.semitransparent ?? true);
         setDiagonal(w?.diagonal ?? true);
@@ -203,8 +207,7 @@ export const WatermarkMenu: Component = () => {
                             value={font()}
                             onChange={(e) => setFont(e.currentTarget.value)}
                         >
-                            {/* A document's own family stays choosable. */}
-                            <For each={FONTS.includes(font()) ? FONTS : [font(), ...FONTS]}>
+                            <For each={fonts()}>
                                 {(f) => <option value={f}>{f}</option>}
                             </For>
                         </select>

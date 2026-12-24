@@ -466,7 +466,7 @@ Document them here so they aren't lost; pick them up when a user requests them.
 ### IX.3 — Format Painter
 
 `[DONE]`
-- **What is copied**: the formatting of the selection's first character; with a whole paragraph selected (its mark or all its text), also that paragraph's style, properties and list. A bare caret copies what typing there would produce.
+- **What is copied**: the formatting of the selection's first character; with a whole paragraph selected (its mark or all its text), also that paragraph's style, properties and list. Both come from the same paragraph, the first one a reader sees selected: an empty line gives its own formatting, a paragraph whose end the selection only touches gives none. Hidden text is no source, and what is painted always shows. A bare caret copies what typing there would produce.
 - **What painting does**: the target ends up looking like the source, whatever style either is in; the target's links, fields, language and direction stay. When a paragraph was copied, every paragraph the target touches takes it.
 - A plain click paints the word under it; between words only the paragraph, when one was copied. A drag paints the dragged range, a cell selection its cells.
 - **The button**: a click arms one paint, a double click keeps the brush until Escape or the next click on the button. The pointer shows a brush while it is armed. The double click that enters a header does not use it up.

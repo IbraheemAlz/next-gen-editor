@@ -1361,6 +1361,10 @@ Harness: `tools/roundtrip` step 65 (`track_revisions.docx`,
 (`default_tab_stop.docx`); only a part minted for a package that has none
 writes it. A `<w:tab w:val="bar">` is `TabKind::Bar`: read, written back,
 never a stop.
+`compatibilityMode` (#1001) likewise: a file that was read keeps what it says,
+also nothing (then it is a Word 2007 document, [MS-DOCX]); a document made here
+(engine-wasm `in_word_2013_mode`: start page, New, `.txt`, `.html`) asks for
+15 and its minted part says so, or Word opens it in compatibility mode.
 
 ## `styles.xml` is patched, not regenerated (issue #371)
 

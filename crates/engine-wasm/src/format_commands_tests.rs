@@ -489,3 +489,52 @@ fn a_replay_rebuilds_the_same_document() {
     restored.restore(&bytes).expect("restore");
     assert_eq!(restored.copied_format, live.copied_format);
 }
+
+/// Issue #857 — hidden text in the selection has no say in what the toolbar
+/// shows, in what Ctrl+B does or in what the painter copies.
+#[test]
+fn the_tools_read_the_text_that_shows() {
+    let mut e = engine_with(&["note Title", "plain"]);
+    select(&mut e, (0, 5), (0, 10));
+    toggle(&mut e, FormattingToggle::Bold);
+    let hide = bridge::TextAttrsPatch {
+        effects: Some(bridge::TextEffectsPatch {
+            hidden: Some(true),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    apply(
+        &mut e,
+        Command::ApplyFormatting {
+            range: BridgeLogicalRange {
+                start: bpos_top(0, 0),
+                end: bpos_top(0, 5),
+            },
+            attrs: hide,
+        },
+    );
+    select(&mut e, (0, 0), (0, 10));
+    let Event::SelectionChanged {
+        attrs_at_caret,
+        attrs_mixed,
+        ..
+    } = e.selection_changed()
+    else {
+        panic!("expected SelectionChanged");
+    };
+    assert!(attrs_at_caret.bold, "the first character that shows");
+    assert!(!attrs_mixed.bold);
+    assert_eq!(attrs_mixed.hidden, Some(true), "the Font dialog's box");
+
+    apply(&mut e, Command::CopyFormatting);
+    select(&mut e, (1, 0), (1, 5));
+    apply(&mut e, Command::PasteFormatting);
+    assert!(bold(&e, 1, 0));
+    assert_eq!(para(&e, 1).style_at(0).vanish, None);
+
+    select(&mut e, (0, 0), (0, 10));
+    toggle(&mut e, FormattingToggle::Bold);
+    assert!(!bold(&e, 0, 6), "all that shows was bold: off");
+    assert_eq!(para(&e, 0).style_at(0).vanish, Some(true));
+}

@@ -2073,7 +2073,7 @@ mod tests {
         assert_eq!(&flat.data[6..9], &[255, 255, 255], "alpha 0 → white");
         let expect: Vec<u8> = [70u8, 80, 90]
             .iter()
-            .map(|&c| flatten_on_white(c, 64))
+            .map(|&c| flatten(c, 64, 255))
             .collect();
         assert_eq!(&flat.data[15..18], expect.as_slice());
     }

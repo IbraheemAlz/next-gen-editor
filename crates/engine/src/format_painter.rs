@@ -7,13 +7,14 @@
 //! selection includes a paragraph ([`RangeTarget::includes_paragraph`], "If
 //! you want to copy text and paragraph formatting, select an entire
 //! paragraph, including the paragraph mark") — that paragraph's style, its
-//! direct properties, its list and its mark. Both halves are then of that
-//! ONE paragraph: an empty first paragraph gives its mark's formatting, not
-//! the next paragraph's text. A bare caret copies the formatting typing
-//! there would produce, never the paragraph's.
+//! direct properties, its list and its mark. A bare caret copies the
+//! formatting typing there would produce, never the paragraph's.
 //!
-//! Hidden text (issue #857) is no source: the first character is the first
-//! one a reader sees, and what is painted shows, whatever hides its source.
+//! Both halves come from ONE paragraph, the first one a reader sees selected:
+//! an empty one gives its mark's formatting, not the next one's text, and one
+//! whose end the selection only touches is passed over. Hidden text (issue
+//! #857) is no source either, and what is painted shows, whatever hides its
+//! source.
 //!
 //! # What painting does ([`DocumentTree::try_paste_formatting`])
 //!
@@ -252,61 +253,50 @@ impl DocumentTree {
     }
 
     /// Issue #847 — the formatting of the selection `targets` (module docs):
-    /// of its first character that shows and is no object, else of its first
-    /// paragraph's mark. `defaults`: what layout falls back to where no
-    /// level says anything (the text size and font). `None` for a selection
-    /// that reaches no paragraph.
+    /// of its source paragraph's first selected character that shows and is
+    /// no object, else of that paragraph's mark. `defaults`: what layout
+    /// falls back to where no level says anything (the text size and font).
+    /// `None` for a selection that reaches no paragraph.
     pub fn copy_formatting(
         &self,
         targets: &[RangeTarget],
         defaults: &SpanStyle,
     ) -> Option<CopiedFormat> {
         let hidden = self.hidden_text();
-        let shows = |t: &&RangeTarget| {
-            self.paragraph_at_path(&t.path)
-                .is_some_and(|p| !hidden.paragraph_at(self, &t.path, p))
+        /* A reader sees text of it selected, or its empty line. */
+        let seen = |t: &&RangeTarget| {
+            self.paragraph_at_path(&t.path).is_some_and(|p| {
+                let shown = hidden.visible_at(self, &t.path, p);
+                !hidden.paragraph_at(self, &t.path, p)
+                    && (shown.text.is_empty() || shown.to_visible(t.lo) < shown.to_visible(t.hi))
+            })
         };
-        let first_char = |t: &RangeTarget| {
-            let para = self.paragraph_at_path(&t.path)?;
-            let mut skipped = para.object_extents();
-            skipped.extend(hidden.visible_at(self, &t.path, para).hidden());
-            let (lo, hi) = (para.snap_offset(t.lo), para.snap_offset(t.hi));
-            let at = para
-                .text
-                .get(lo as usize..hi as usize)?
-                .char_indices()
-                .map(|(i, _)| lo + i as u32)
-                .find(|&at| !skipped.iter().any(|&(a, b)| a <= at && at < b))?;
-            Some((t.path.clone(), para, para.style_at(at)))
-        };
-        let first = targets.iter().find(shows).or(targets.first())?;
-        let first_para = self.paragraph_at_path(&first.path)?;
-        let whole = first.includes_paragraph(first_para);
-        let mark = first_para.mark_style.as_deref().cloned();
-        let (path, para, own) = if whole {
-            first_char(first)
-        } else {
-            targets.iter().find_map(first_char)
-        }
-        .unwrap_or((first.path.clone(), first_para, mark.clone().unwrap_or_default()));
+        let from = targets.iter().find(seen).or(targets.first())?;
+        let para = self.paragraph_at_path(&from.path)?;
+        let mut skipped = para.object_extents();
+        skipped.extend(hidden.visible_at(self, &from.path, para).hidden());
+        let (lo, hi) = (para.snap_offset(from.lo), para.snap_offset(from.hi));
+        let first = para
+            .text
+            .get(lo as usize..hi as usize)?
+            .char_indices()
+            .map(|(i, _)| lo + i as u32)
+            .find(|&at| !skipped.iter().any(|&(a, b)| a <= at && at < b));
+        let mark = para.mark_style.as_deref().cloned().unwrap_or_default();
+        let own = first.map_or_else(|| mark.clone(), |at| para.style_at(at));
         Some(CopiedFormat {
-            text: self.copied_text(&path, para, own, defaults),
-            paragraph: whole.then(|| {
-                let mut props = first_para.direct_overrides.clone();
+            text: self.copied_text(&from.path, para, own, defaults),
+            paragraph: from.includes_paragraph(para).then(|| {
+                let mut props = para.direct_overrides.clone();
                 props.change = None;
-                props.list_item = first_para.direct_list_binding();
+                props.list_item = para.direct_list_binding();
                 let look = paragraph_look_fragments(&props.grab_bag);
                 props.grab_bag =
                     (!look.is_empty()).then(|| Box::new(crate::GrabBag { fragments: look }));
                 Box::new(CopiedParagraph {
-                    style_id: first_para.style_id.clone(),
+                    style_id: para.style_id.clone(),
                     props,
-                    mark: self.copied_text(
-                        &first.path,
-                        first_para,
-                        mark.unwrap_or_default(),
-                        defaults,
-                    ),
+                    mark: self.copied_text(&from.path, para, mark, defaults),
                 })
             }),
         })

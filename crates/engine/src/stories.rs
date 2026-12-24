@@ -272,11 +272,11 @@ impl DocumentTree {
             .chain(std::iter::once(&self.body_section))
     }
 
-    /// Issue #809 — the page the story at `at` stands on, its side margins
-    /// as far apart as the story is wide: a header, a footer or a note spans
-    /// the text area of the (first) section that shows it, whatever that
-    /// section's columns; a text box is as wide as its frame leaves between
-    /// its insets, as it is laid out.
+    /// The page the story at `at` stands on, its side margins as far apart as
+    /// the story is wide: a header, a footer or a note spans the text area of
+    /// the (first) section that shows it, whatever that section's columns; a
+    /// text box is as wide as its frame leaves between its insets, as it is
+    /// laid out.
     fn story_page(&self, at: &StoryRef) -> PageGeometry {
         let named = |refs: &HeaderFooterRefs, rid: &String| {
             [&refs.first, &refs.default, &refs.even]
@@ -407,14 +407,20 @@ impl DocumentTree {
         Some(out)
     }
 
-    /// The story at `at` as a tree of its own ([`Self::rooted_in`]), on a
-    /// page as wide as the story ([`Self::story_page`]: the room a table or a
-    /// picture has in it, [`Self::text_area_at`]); `None` when it is gone.
+    /// The story at `at` as a tree of its own ([`Self::rooted_in`]); `None`
+    /// when it is gone. It says nothing of the page the story stands on
+    /// ([`Self::story_tree_on_page`]).
     pub fn story_tree(&self, at: &StoryRef) -> Option<Self> {
-        let mut tree = self.rooted_in(self.story_blocks(at)?);
-        if !at.is_body() {
-            tree.body_section.geometry = self.story_page(at);
-        }
+        self.story_blocks(at).map(|blocks| self.rooted_in(blocks))
+    }
+
+    /// Issue #809 — [`Self::story_tree`] on a page as wide as the story, for
+    /// what asks how much room there is ([`Self::text_area_at`]: the width of
+    /// a table or a picture). Apart from it, because finding the page may walk
+    /// the document, and every caret move reads a story's tree many times.
+    pub fn story_tree_on_page(&self, at: &StoryRef) -> Option<Self> {
+        let mut tree = self.story_tree(at)?;
+        tree.body_section.geometry = self.story_page(at);
         Some(tree)
     }
 

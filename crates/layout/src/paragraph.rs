@@ -1510,8 +1510,10 @@ fn soft_break_segments(text: &str) -> Vec<(usize, usize)> {
     let mut seg_start = 0_usize;
     for (pos, c) in text.char_indices() {
         match c {
-            /* Issue #357 — `<w:cr/>` (U+000D) is the same line break. */
-            LINE_SEP | engine::run_content::CARRIAGE_RETURN => {
+            /* Issue #357 — `<w:cr/>` (U+000D) is the same line break. Issue
+            #871 — so is a column break: with nothing behind it, the
+            paragraph's mark takes a line of its own, as in Word. */
+            LINE_SEP | engine::run_content::CARRIAGE_RETURN | engine::text_input::COLUMN_BREAK => {
                 out.push((seg_start, pos));
                 seg_start = pos + c.len_utf8();
             }
@@ -1668,9 +1670,12 @@ fn hanging_advance(line: &LineBox, text: &str, broke: bool, avail: f32) -> f32 {
 /// is (same byte length, so every offset holds), not as the class-B
 /// paragraph separator that would end the embeddings and the W / N rules.
 pub(crate) fn paragraph_bidi(cfg: &ParagraphConfig<'_>) -> ParagraphBidi {
-    const CR: char = engine::run_content::CARRIAGE_RETURN;
-    if cfg.text.contains(CR) {
-        ParagraphBidi::new(&cfg.text.replace(CR, " "), cfg.base_direction)
+    const BREAKS: [char; 2] = [
+        engine::run_content::CARRIAGE_RETURN,
+        engine::text_input::COLUMN_BREAK,
+    ];
+    if cfg.text.contains(BREAKS) {
+        ParagraphBidi::new(&cfg.text.replace(BREAKS, " "), cfg.base_direction)
     } else {
         ParagraphBidi::new(cfg.text, cfg.base_direction)
     }

@@ -14,6 +14,8 @@ import {
     waitForImages,
     type Img,
 } from './helpers/images';
+import { documentXml, storedDocx } from './helpers/docx';
+import { block, caretRectAt, openDocx, p } from './helpers/tables';
 
 /* Issue #506 (the residue after 6726cc5 / #554) — the flows around a
  * picture's OBJECT selection (clean-room memo `onlyoffice-cursor-memo.md`
@@ -36,7 +38,9 @@ import {
  *      body, a body picture clicked from inside a box (#220) — is entered
  *      and selected by one click (memo §2: only the active story's drawings
  *      are hit-testable), and a Delete fired in the same task as that click
- *      still removes it. */
+ *      still removes it;
+ *   5. what takes the caret somewhere else (the page box, the Undo button)
+ *      lets go of the picture: the next key is typed where the user went. */
 
 test.use({ viewport: { width: 1280, height: 1400 } });
 
@@ -251,6 +255,47 @@ test.describe('the picture right after INSERT_IMAGE (#506 item 1, #555 row 31)',
             .poll(() => textWithPictures(page), { timeout: 15_000 })
             .toBe('above\n\u{FFFC}x');
         expect((await images(page))[0]?.at).toBe(0);
+    });
+});
+
+test.describe('going somewhere else lets go of the picture', () => {
+    /** `first` with a picture behind it, selected; `second` on page 2. */
+    async function open(page: Page): Promise<Img> {
+        await boot(page);
+        const body = `${p('first')}${p('second', '<w:pageBreakBefore/>')}`;
+        await openDocx(page, 'two-pages.docx', storedDocx(documentXml(body)));
+        await expect.poll(() => documentText(page)).toBe('first\nsecond');
+        await caretRectAt(page, block(0), 5);
+        await insertPng(page, RED);
+        const [picture] = await waitForImages(page, 1);
+        await expect(handles(page)).toHaveCount(1);
+        return picture!;
+    }
+
+    test('the page box: the next letter is typed on that page', async ({ page }) => {
+        await open(page);
+        await page.getByRole('button', { name: /Go to page$/ }).click();
+        await page.keyboard.type('2');
+        await page.keyboard.press('Enter');
+        await expect(handles(page)).toHaveCount(0);
+        await expect(page.locator('.editor-page').nth(1).locator('.caret')).toHaveCount(1);
+        await page.keyboard.type('The ');
+        expect(await documentText(page)).toBe('first\nThe second');
+    });
+
+    test('the Undo button: a step undone elsewhere is typed on where it was', async ({ page }) => {
+        const picture = await open(page);
+        await page.keyboard.press('Escape');
+        await expect(handles(page)).toHaveCount(0);
+        await caretRectAt(page, block(1), 6);
+        await page.keyboard.type(' page');
+        expect(await documentText(page)).toBe('first\nsecond page');
+        await clickRect(page, picture.rect);
+        await expect(handles(page)).toHaveCount(1);
+        await page.getByRole('button', { name: 'Undo', exact: true }).click();
+        await expect(handles(page)).toHaveCount(0);
+        await page.keyboard.type('!');
+        expect(await documentText(page)).toBe('first\nsecond!');
     });
 });
 

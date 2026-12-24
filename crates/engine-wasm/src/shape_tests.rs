@@ -340,14 +340,13 @@ fn the_pdf_draws_the_shapes() {
 }
 
 /// One red shape of `cx` x `cy` EMU turned by `rot`, in line with the text;
-/// with `text` it is a text box.
-fn turned_shape(preset: &str, rot: i64, (cx, cy): (i64, i64), text: &str) -> String {
-    let story = match text {
-        "" => String::new(),
-        t => format!(
+/// with `text` (it may be empty) it is a text box.
+fn turned_shape(preset: &str, rot: i64, (cx, cy): (i64, i64), text: Option<&str>) -> String {
+    let story = text.map_or_else(String::new, |t| {
+        format!(
             "<wps:txbx><w:txbxContent><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:txbxContent></wps:txbx>"
-        ),
-    };
+        )
+    });
     document(&format!(
         "<w:p><w:r><w:drawing><wp:inline><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><a:graphic>\
          <a:graphicData uri=\"s\"><wps:wsp><wps:cNvSpPr/><wps:spPr><a:xfrm rot=\"{rot}\">\
@@ -361,7 +360,7 @@ fn turned_shape(preset: &str, rot: i64, (cx, cy): (i64, i64), text: &str) -> Str
 /// click follow what is painted, as for a picture (issue #191).
 #[test]
 fn a_turned_shape_says_how_far_it_is_turned() {
-    let arrow = turned_shape("rightArrow", 5_400_000, (3_657_600, 914_400), "");
+    let arrow = turned_shape("rightArrow", 5_400_000, (3_657_600, 914_400), None);
     let mut e = open(&docx_of(&arrow, &[], &[]));
     let all = rects(&mut e);
     assert_eq!(all.len(), 1);
@@ -370,21 +369,25 @@ fn a_turned_shape_says_how_far_it_is_turned() {
     let (_, r) = &painted(&scene(&e))[0];
     assert!(near(r.width(), 72.0) && near(r.height(), 288.0), "{r:?}");
 
-    let upright = turned_shape("rightArrow", 0, (3_657_600, 914_400), "");
+    let upright = turned_shape("rightArrow", 0, (3_657_600, 914_400), None);
     let mut e = open(&docx_of(&upright, &[], &[]));
     assert_eq!(rects(&mut e)[0].rotation_deg, 0.0);
 }
 
 /// The text of a text box does not turn yet (issue #166): its outline waits
-/// for it, or the text would stand outside.
+/// for it, or the text would stand outside. An empty one turns.
 #[test]
 fn a_turned_text_box_keeps_its_text_inside_its_outline() {
-    let label = turned_shape("rect", 16_200_000, (1_828_800, 457_200), "Chapter");
-    let cmds = scene(&open(&docx_of(&label, &[], &[])));
-    let (_, r) = painted(&cmds)
-        .into_iter()
-        .find(|(i, _)| solid(i) == Some([255, 0, 0, 255]))
-        .expect("the outline");
+    let of = |text: &str| {
+        let label = turned_shape("rect", 16_200_000, (1_828_800, 457_200), Some(text));
+        let cmds = scene(&open(&docx_of(&label, &[], &[])));
+        let red = |(i, _): &(_, _)| solid(i) == Some([255, 0, 0, 255]);
+        let (_, r) = painted(&cmds).into_iter().find(red).expect("the outline");
+        (cmds, r)
+    };
+    let (_, r) = of("");
+    assert!(near(r.width(), 36.0) && near(r.height(), 144.0), "{r:?}");
+    let (cmds, r) = of("Chapter");
     assert!(near(r.width(), 144.0) && near(r.height(), 36.0), "{r:?}");
     let glyphs: Vec<kurbo::Point> = cmds
         .iter()

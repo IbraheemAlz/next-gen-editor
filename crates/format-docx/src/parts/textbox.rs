@@ -52,6 +52,15 @@ pub(crate) fn may_nest() -> bool {
     STORY_DEPTH.with(|d| d.get() < MAX_TEXT_BOX_NESTING)
 }
 
+/// Run `f` one text-box story further in: what it reads counts against
+/// [`MAX_TEXT_BOX_NESTING`] from there.
+pub(crate) fn inside_a_story<T>(f: impl FnOnce() -> T) -> T {
+    STORY_DEPTH.with(|d| d.set(d.get() + 1));
+    let out = f();
+    STORY_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    out
+}
+
 /// Attribute lookup by exact qualified name.
 fn attr(e: &BytesStart, key: &[u8]) -> Option<String> {
     e.attributes()
@@ -99,10 +108,8 @@ pub(crate) fn parse_story(
     wrapped.extend_from_slice(inner);
     wrapped.extend_from_slice(b"</w:body></w:document>");
 
-    STORY_DEPTH.with(|d| d.set(d.get() + 1));
-    let parsed = crate::parts::document::parse_document_xml(&wrapped, resolver);
-    STORY_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
-    let tree = parsed.ok()?;
+    let tree =
+        inside_a_story(|| crate::parts::document::parse_document_xml(&wrapped, resolver)).ok()?;
     let mut blocks: Vec<Block> = tree
         .blocks
         .into_iter()

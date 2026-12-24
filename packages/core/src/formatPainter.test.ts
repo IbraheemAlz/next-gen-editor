@@ -76,8 +76,11 @@ describe('per engine', () => {
         expect(posted).toEqual([{ type: 'COPY_FORMATTING' }]);
         emit({ type: 'SELECTION_CHANGED' });
         expect(p.mode()).toBe('locked');
-        emit({ type: 'DOCUMENT_LOADED' });
-        expect(p.mode()).toBe('off');
+        for (const type of ['DOCUMENT_LOADED', 'DOCUMENT_CLOSED']) {
+            p.lock();
+            emit({ type });
+            expect(p.mode()).toBe('off');
+        }
     });
 
     it('a dialog key reaches the mounted component of its own engine', () => {

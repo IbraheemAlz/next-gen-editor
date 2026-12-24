@@ -688,7 +688,11 @@ hard failure so CI catches a new loop instead of a silent recovery.
   The outer gaps stay: the first paragraph's space-before under a page's /
   cell's / band's top, the last one's space-after above a cell's bottom
   padding and in a band's height (`layout::stacked_height`, never a sum of
-  block heights). A block that MOVED to a fresh page or column opens it
+  block heights). The notes of one band are one stack (#980): the rule is
+  asked between two of them, and the last one's space-after lies above the
+  bottom margin. Whether a note FITS is asked of its text alone, its space is
+  cut with the page (`paginate.rs` `NoteRoom`, the one place that turns a
+  note into room). A block that MOVED to a fresh page or column opens it
   without its space-before, and so does one a page break puts there: behind a
   page break character always (`Paginator::cur_follows_break`), behind
   `<w:pageBreakBefore/>` since compatibility mode 15
@@ -829,7 +833,9 @@ hard failure so CI catches a new loop instead of a silent recovery.
   an artwork border (`BorderLine::Art`, painted solid, #644).
 - **A table paints its GRID, not its cells: `layout::table_border_pieces`
   (`layout/src/table_border.rs`), after the content.** Every line once: of
-  the two cells beside it the thicker stroke, the later cell's on a tie. The
+  the two cells beside it the thicker stroke, then the darker one, then the
+  earlier cell's (ECMA-376 §17.4.66), compared in points: never in painted
+  pixels, or the winner changes with the zoom. The
   horizontal line owns each junction and runs from outer edge to outer edge;
   compound lines close per cell (`double` everywhere = one rectangle per
   cell and one around the table; the middle lines of three are one grid).
@@ -896,11 +902,17 @@ hard failure so CI catches a new loop instead of a silent recovery.
   is dropped). Beside a float the outline and the fill follow the shortened
   lines, no side line there (`para_border::Steps`, #823). Never stroke a
   `ParagraphBox` rect.
-- **Text over a fill carries the fill's colour** (`GlyphRun::bg_color`: the
-  highlight, else the paragraph's shading, else its cell's, else the text
-  box's fill; `scene::Host::fill`). The glyph blit replaces a glyph's whole
-  box, so a new coloured background that does not hand its colour down shows
-  white boxes around the letters.
+- **The scene says what a run lands on (issue #936): `render::ground`.** The
+  glyph blit replaces a glyph's whole box, so on anything but bare paper the
+  letters would stand in white boxes. `Ground` goes down the containers with
+  the painter (`scene::Host::ground`) and answers per run: one even colour
+  (`GlyphRun::bg_color`: the highlight, else the paragraph's shading, else its
+  cell's, else the text box's fill), mixed into the masks; or no single colour
+  (`GlyphRun::composite`: over a text box behind the text, in a box without a
+  fill, a word that leaves its cell), drawn with the canvas's own blending;
+  or paper, the plain blit. Pictures, drawings and a coloured page are noticed
+  by the back end (`canvas2d_path::Painted`). A new coloured background either
+  makes a `Ground` or registers itself there.
 
 ## Picture frames (issue #191)
 

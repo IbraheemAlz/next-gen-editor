@@ -64,11 +64,18 @@ pub struct WordUnit {
 }
 
 /// A UAX #29 newline (WB3a / WB3b): a break, never a separator. The model
-/// writes a line break as `U+2028` and a page break as `U+000C`.
+/// writes a line break as `U+2028`, a page break as `U+000C` and a column
+/// break as `U+000E`.
 fn is_break(c: char) -> bool {
     matches!(
         c,
-        '\n' | '\u{000B}' | '\u{000C}' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}'
+        '\n' | '\u{000B}'
+            | '\u{000C}'
+            | '\r'
+            | '\u{000E}'
+            | '\u{0085}'
+            | '\u{2028}'
+            | '\u{2029}'
     )
 }
 
@@ -386,6 +393,7 @@ mod tests {
         );
         assert_eq!(selected("end \u{2028}next", 1), "end ");
         assert_eq!(word_texts("one\u{000C}two"), vec!["one", "\u{000C}", "two"]);
+        assert_eq!(word_texts("one\u{000E}two"), vec!["one", "\u{000E}", "two"]);
     }
 
     /// The motions step over the same words: Ctrl+Right lands on a word's

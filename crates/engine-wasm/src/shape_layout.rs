@@ -16,6 +16,7 @@ use engine::drawing::{
 };
 use layout::shape::{ShapePaint, TextPlace, fitted, paint_shape};
 use layout::{DrawingBox, DrawingItem, DrawingText, Size};
+use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 
 /// What a drawing is laid out with.
@@ -58,22 +59,6 @@ impl ShapeContext<'_> {
     }
 
     fn shape(&self, shape: &Shape, items: &mut Vec<DrawingItem>) {
-        /* The story of a text box is laid out, clicked and typed into upright
-        (issue #166), so its shape is drawn upright too: turned alone it would
-        leave the text standing outside it. */
-        let upright;
-        let shape = if shape.own_story && shape.frame.rotation != 0 {
-            upright = Shape {
-                frame: ShapeFrame {
-                    rotation: 0,
-                    ..shape.frame
-                },
-                ..shape.clone()
-            };
-            &upright
-        } else {
-            shape
-        };
         let ShapePaint {
             items: paths, text, ..
         } = paint_shape(shape, self.px());
@@ -198,6 +183,28 @@ impl ShapeContext<'_> {
             items,
         );
     }
+}
+
+/// The drawing of an object as it is shown. The story of a text box is laid
+/// out, clicked and typed into upright (issue #166): with text in it the
+/// shape around it stands upright too, or the text would be outside.
+pub(crate) fn shown<'a>(drawing: &'a Drawing, kind: &engine::InlineKind) -> Cow<'a, Drawing> {
+    let engine::InlineKind::TextBox { story, .. } = kind else {
+        return Cow::Borrowed(drawing);
+    };
+    let blank = |b: &engine::Block| match b {
+        engine::Block::Paragraph(p) => p.text.trim().is_empty(),
+        engine::Block::Table(_) => false,
+    };
+    let turned = |s: &Shape| s.own_story && s.frame.rotation != 0;
+    if story.body.iter().all(blank) || !drawing.shapes.iter().any(turned) {
+        return Cow::Borrowed(drawing);
+    }
+    let mut upright = drawing.clone();
+    for s in upright.shapes.iter_mut().filter(|s| turned(s)) {
+        s.frame.rotation = 0;
+    }
+    Cow::Owned(upright)
 }
 
 /// How far the one shape a drawing consists of is turned, degrees clockwise:

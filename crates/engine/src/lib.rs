@@ -12821,6 +12821,9 @@ impl DocumentTree {
         let styled = self
             .with_table_style(builtin_table_styles::TABLE_GRID)
             .unwrap_or_else(|| self.clone());
+        let table_grid = styled
+            .table_style_for(builtin_table_styles::TABLE_GRID)
+            .map(str::to_owned);
         /* Issue #560 — the cells and the escape paragraph take the
         document's cascade (a nested table's too: a cell paragraph naming
         no style reads back through `Normal` like a body one), then the
@@ -12847,7 +12850,7 @@ impl DocumentTree {
             });
         }
         let mut props = TableProperties {
-            table_style_id: Some(builtin_table_styles::TABLE_GRID.to_owned()),
+            table_style_id: table_grid,
             width: Some(CellWidth::Auto),
             /* Issue #779 — a table inserted from a right-to-left
             paragraph is right-to-left: first cell on the right. */

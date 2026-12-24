@@ -1,7 +1,7 @@
 //! Unit tests over `.doc` images built in memory by [`crate::test_builder`]
 //! (no binary fixture is committed).
 
-use engine::text_input::{LINE_BREAK, PAGE_BREAK};
+use engine::text_input::{COLUMN_BREAK, LINE_BREAK, PAGE_BREAK};
 use engine::{
     Alignment, Block, BorderStyle, CellWidth, DocumentTree, LineHeight, Paragraph, RowHeight,
     SectionType, SpanStyle, Table, TableCell, TableLayout, TextDirection, UnderlineStyle,
@@ -447,12 +447,13 @@ fn special_characters_map_onto_the_model() {
     let p = paragraphs(&out.document)[0].clone();
     assert_eq!(
         p.text,
-        format!("a\tb{LINE_BREAK}c{PAGE_BREAK}d\u{2011}e\u{AD}fgh\u{FFFD}i{LINE_BREAK}j")
+        format!("a\tb{LINE_BREAK}c{PAGE_BREAK}d\u{2011}e\u{AD}fgh\u{FFFD}i{COLUMN_BREAK}j")
     );
     assert!(
         p.text
             .chars()
-            .all(|c| c == PAGE_BREAK || engine::text_input::is_xml_char(c)),
+            .all(|c| [PAGE_BREAK, COLUMN_BREAK].contains(&c)
+                || engine::text_input::is_xml_char(c)),
         "{:?}",
         p.text
     );
@@ -1027,7 +1028,8 @@ fn mutated_images_never_panic_and_stay_in_bounds() {
                     assert!(
                         p.text
                             .chars()
-                            .all(|c| c == PAGE_BREAK || engine::text_input::is_xml_char(c))
+                            .all(|c| [PAGE_BREAK, COLUMN_BREAK].contains(&c)
+                                || engine::text_input::is_xml_char(c))
                     );
                     for s in &p.spans {
                         assert!(s.start < s.end && s.end as usize <= p.text.len());

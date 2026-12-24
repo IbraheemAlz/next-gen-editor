@@ -130,6 +130,7 @@ export { AlignmentButtons } from './AlignmentButtons';
 export { InsertTableButton } from './InsertTableButton';
 export type { InsertTableButtonProps } from './InsertTableButton';
 export { SymbolPicker } from './SymbolPicker';
+export type { SymbolPickerProps } from './SymbolPicker';
 export { TableDesignButton } from './TableDesignButton';
 export { TableLayoutButton } from './TableLayoutButton';
 export { TablePropertiesDialog } from './TablePropertiesDialog';

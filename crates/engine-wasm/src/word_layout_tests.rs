@@ -442,6 +442,40 @@ fn a_page_break_in_a_table_cell_is_not_read() {
     assert!(text.contains("beforeafter"), "{text:?}");
 }
 
+/// Issue #871 — a column break is one character of its own: an edit of its
+/// paragraph saves it as the column break it was, not as a line break. In a
+/// table cell it only ends its line.
+#[test]
+fn an_edited_paragraph_keeps_its_column_break() {
+    let column = "<w:br w:type=\"column\"/>";
+    let run = format!("<w:r><w:t>left side</w:t>{column}<w:t>right side</w:t></w:r>");
+    let sect = sect_pr_with("", "<w:cols w:num=\"2\" w:space=\"720\"/>");
+    let source = settings_docx(&format!("<w:p>{run}</w:p>"), &sect, "", "");
+    let mut e = open(source.clone());
+    assert_saves_unchanged(&mut e, &source);
+    let at = BridgeLogicalPos {
+        path: BridgeBlockPath {
+            steps: vec![BridgePathStep::Block { idx: 0 }],
+        },
+        offset: "left side".len() as u32,
+    };
+    let text = "!".to_string();
+    apply(&mut e, Command::InsertText { at: Some(at), text });
+    let Event::DocumentSaved { bytes, .. } = apply(&mut e, Command::SaveDocx) else {
+        panic!("saved");
+    };
+    let saved = parts(&bytes);
+    let xml = String::from_utf8_lossy(&saved["word/document.xml"]).into_owned();
+    let (before, after) = xml.split_once(column).expect("the column break");
+    assert!(before.contains("left side!") && after.contains("right side"), "{xml}");
+    assert!(!after.contains("<w:br"), "{xml}");
+
+    let pages = build(&open(cell_docx(column)));
+    let table = pages[0].blocks[0].as_table().expect("a table");
+    let text = table.rows[0].cells[0].content[0].as_paragraph();
+    assert_eq!(text.expect("text").lines.len(), 2);
+}
+
 /// Outside a table the same run opens a new page, as before.
 #[test]
 fn a_page_break_in_the_body_still_opens_a_page() {

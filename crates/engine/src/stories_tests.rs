@@ -334,7 +334,7 @@ fn a_story_is_as_wide_as_it_is_shown() {
             root,
             boxes: boxes.iter().map(|&n| (BlockPath::top(n), 0)).collect(),
         };
-        let tree = doc.story_tree(&at).expect("the story");
+        let tree = doc.story_tree_on_page(&at).expect("the story");
         tree.text_area_at(&BlockPath::top(0)).width_twips()
     };
     let header = |rid: &str| StoryRoot::Header(rid.into());

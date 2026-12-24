@@ -758,7 +758,8 @@ fn emit_link_style(style: &engine::LinkStyle, based_on: Option<&str>, out: &mut 
 /// took on (a table given one from the gallery, an inserted table), each
 /// in the document's theme colours. A table style the source part holds
 /// (`in_source`) keeps its bytes there; one that is no built-in can only
-/// come from the source.
+/// come from the source. The style they are based on is the document's own
+/// `Normal Table`, whatever its id.
 fn emit_builtin_table_styles(
     doc: &engine::DocumentTree,
     in_source: impl Fn(&str) -> bool,
@@ -771,11 +772,20 @@ fn emit_builtin_table_styles(
         .collect();
     ids.sort();
     for id in ids {
-        let Some(xml) =
-            engine::builtin_table_styles::builtin_table_style_xml(id, doc.theme.as_deref())
-        else {
+        use engine::builtin_table_styles::{TABLE_NORMAL, builtin_table_style_xml};
+        let Some(mut xml) = builtin_table_style_xml(id, doc.theme.as_deref()) else {
             continue;
         };
+        let based_on = |base: &str| {
+            let mut x = String::from("<w:basedOn w:val=\"");
+            push_escaped_attr(base, &mut x);
+            x + "\"/>"
+        };
+        if let Some(base) = doc.table_styles[id].based_on.as_deref()
+            && base != TABLE_NORMAL
+        {
+            xml = xml.replacen(&based_on(TABLE_NORMAL), &based_on(base), 1);
+        }
         /* The document's own default table style keeps its claim. */
         let xml = if doc.table_styles[id].is_default {
             xml
@@ -1301,6 +1311,7 @@ fn serialize_paragraph_body(para: &Paragraph, out: &mut String, hyperlink_rel_ma
     let has_break = para.text.chars().any(|c| {
         c == '\u{2028}'
             || c == '\u{000C}'
+            || c == engine::text_input::COLUMN_BREAK
             /* Issue #357 — `<w:cr/>`; issue #335 — a hyphen element is a
             leaf of its own; the `<w:dir>` / `<w:bdo>` controls become
             wrappers. */
@@ -2015,6 +2026,7 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
         let kind = match ch {
             '\u{2028}' => Some(BreakKind::Line),
             '\u{000C}' => Some(BreakKind::Page),
+            engine::text_input::COLUMN_BREAK => Some(BreakKind::Column),
             engine::run_content::CARRIAGE_RETURN => Some(BreakKind::CarriageReturn),
             _ => None,
         };
@@ -3050,6 +3062,8 @@ fn emit_field_epilogue(out: &mut String) {
 enum BreakKind {
     Line,
     Page,
+    /// Issue #871 — U+000E.
+    Column,
     /// Issue #357 — `<w:cr/>` (U+000D): a line break written as the
     /// element it was read from.
     CarriageReturn,
@@ -3060,6 +3074,7 @@ impl BreakKind {
         match self {
             BreakKind::Line => "<w:br/>",
             BreakKind::Page => "<w:br w:type=\"page\"/>",
+            BreakKind::Column => "<w:br w:type=\"column\"/>",
             BreakKind::CarriageReturn => "<w:cr/>",
         }
     }
@@ -5186,7 +5201,7 @@ fn write_docx_raw(
         regenerate would drop every unmodeled sibling — zoom, proofState,
         compat; an unchanged flag keeps the part byte-identical). A
         minimal part is synthesized only when the archive never had one
-        and a toggle is on or the document has a tab grid of its own. */
+        and the document has something to say in it. */
         let existing_settings = archive
             .other_entries
             .iter()

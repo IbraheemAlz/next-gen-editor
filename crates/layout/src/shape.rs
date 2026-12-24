@@ -50,13 +50,20 @@ pub struct TextPlace {
 
 /// The shapes of `drawing` for an extent of `width_emu` x `height_emu`. A
 /// drawing that is one shape filling its box becomes a shape of the new
-/// size; the members of a group are stretched with the space they stand in.
+/// size; the members of a group are stretched with the space they stand in,
+/// those of a canvas and of SmartArt are not ([`OnResize`]).
 pub fn fitted(drawing: &Drawing, width_emu: i64, height_emu: i64) -> Cow<'_, [Shape]> {
     let (from_w, from_h) = (drawing.width_emu, drawing.height_emu);
-    if (from_w, from_h) == (width_emu, height_emu) {
+    if (from_w, from_h) == (width_emu, height_emu) || drawing.on_resize == OnResize::Keep {
         return Cow::Borrowed(&drawing.shapes);
     }
     let mut shapes = drawing.shapes.clone();
+    if drawing.on_resize == OnResize::Canvas {
+        if let Some(canvas) = shapes.first_mut() {
+            (canvas.frame.width_emu, canvas.frame.height_emu) = (width_emu, height_emu);
+        }
+        return Cow::Owned(shapes);
+    }
     if let [only] = shapes.as_mut_slice() {
         let f = &mut only.frame;
         if (f.x_emu, f.y_emu, f.width_emu, f.height_emu) == (0, 0, from_w, from_h) {

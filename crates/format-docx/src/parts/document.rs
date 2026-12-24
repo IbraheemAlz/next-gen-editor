@@ -2933,14 +2933,14 @@ pub(crate) fn parse_document_xml_with_events(
                         produces a hard break opportunity) and U+000C
                         FORM FEED for page breaks (same UAX-14 BK
                         class; the paginator inspects the cluster to
-                        force a page flush). Column breaks fall back
-                        to U+2028 — column layout is deferred (audit
-                        C.4) so a column break degrades visually to a
-                        line break. */
+                        force a page flush). Issue #871 — a column break
+                        is a character of its own, or an edit would save
+                        it as a line break. */
                         let kind = attr_val(&e, b"w:type").unwrap_or_default();
                         let ch = match kind.trim() {
-                            "page" => '\u{000C}',
-                            _ => '\u{2028}',
+                            "page" => engine::text_input::PAGE_BREAK,
+                            "column" => engine::text_input::COLUMN_BREAK,
+                            _ => engine::text_input::LINE_BREAK,
                         };
                         run_text.push(ch);
                     }

@@ -33,6 +33,7 @@ pub enum TableStyleSection {
 /// The table style of a table that names none, and the parent of every
 /// built-in one.
 pub const TABLE_NORMAL: &str = "TableNormal";
+const TABLE_NORMAL_NAME: &str = "Normal Table";
 /// The style Word gives a table it inserts.
 pub const TABLE_GRID: &str = "TableGrid";
 
@@ -278,11 +279,22 @@ impl Kind {
 
 impl Builtin {
     fn parse(id: &str) -> Option<Self> {
-        let (stem, accent) = match id.split_once("-Accent") {
+        Self::find(id, "-Accent", |k, stem| k.describe().0 == stem)
+    }
+
+    /// The built-in Word calls `name`.
+    fn named(name: &str) -> Option<Self> {
+        Self::find(name, " Accent ", |k, stem| {
+            k.describe().1.eq_ignore_ascii_case(stem)
+        })
+    }
+
+    fn find(text: &str, accent: &str, is: impl Fn(Kind, &str) -> bool) -> Option<Self> {
+        let (stem, accent) = match text.split_once(accent) {
             Some((stem, n)) => (stem, n.parse::<u8>().ok().filter(|n| (1..=6).contains(n))?),
-            None => (id, 0),
+            None => (text, 0),
         };
-        let kind = Kind::all().find(|k| k.describe().0 == stem)?;
+        let kind = Kind::all().find(|k| is(*k, stem))?;
         (accent == 0 || kind.has_accents()).then_some(Self { kind, accent })
     }
 
@@ -743,7 +755,7 @@ pub fn builtin_table_style(id: &str, theme: Option<&DocumentTheme>) -> Option<Ta
     if id == TABLE_NORMAL {
         return Some(TableStyle {
             id: id.to_owned(),
-            name: "Normal Table".to_owned(),
+            name: TABLE_NORMAL_NAME.to_owned(),
             is_default: true,
             ..TableStyle::default()
         });
@@ -963,12 +975,45 @@ impl Ink<'_> {
 }
 
 impl DocumentTree {
+    /// The id this document has table style `id` under: `id` itself, or for
+    /// a built-in the id of the style with Word's name for it. Word stores
+    /// built-in names in English whatever its language, but not the ids (an
+    /// Arabic Word's `Table Grid` is `a3`), as with paragraph styles
+    /// ([`Self::with_style_for`], issue #785). `None`: it lacks the style.
+    pub fn table_style_for(&self, id: &str) -> Option<&str> {
+        if let Some((own, _)) = self.table_styles.get_key_value(id) {
+            return Some(own);
+        }
+        let first = |is: &dyn Fn(&TableStyle) -> bool| {
+            let ids = self.table_styles.values().filter(|s| is(s));
+            ids.map(|s| s.id.as_str()).min()
+        };
+        if id == TABLE_NORMAL {
+            /* Whatever its name, the default is what a table without a
+            style shows. */
+            return first(&|s| s.name.eq_ignore_ascii_case(TABLE_NORMAL_NAME))
+                .or_else(|| first(&|s| s.is_default));
+        }
+        let name = builtin_table_style_name(id)?;
+        first(&|s| s.name.eq_ignore_ascii_case(&name))
+    }
+
+    /// The built-in this document's table style `id` is, if any: the inverse
+    /// of [`Self::table_style_for`].
+    pub fn builtin_table_style_of(&self, id: &str) -> Option<String> {
+        if builtin_table_style_name(id).is_some() {
+            return Some(id.to_owned());
+        }
+        Builtin::named(&self.table_styles.get(id)?.name).map(Builtin::id)
+    }
+
     /// Issue #864 — `self` with table style `id` defined: as it is when the
-    /// document has it, with Word's definition added (and the default table
-    /// style it is based on) when it is a built-in the document lacks.
-    /// `None` for an id nobody defines.
+    /// document has it ([`Self::table_style_for`] says under which id), with
+    /// Word's definition added (and the default table style it is based on)
+    /// when it is a built-in the document lacks. `None` for an id nobody
+    /// defines.
     pub fn with_table_style(&self, id: &str) -> Option<Self> {
-        if self.table_styles.contains_key(id) {
+        if self.table_style_for(id).is_some() {
             return Some(self.clone());
         }
         let theme = self.theme.as_deref();
@@ -978,16 +1023,16 @@ impl DocumentTree {
         Some(out)
     }
 
-    fn define_table_style(&mut self, def: TableStyle) {
-        let parent = def.based_on.clone();
-        self.table_styles.insert(def.id.clone(), def);
-        if let Some(parent) = parent.filter(|p| !self.table_styles.contains_key(p))
-            && let Some(mut base) = builtin_table_style(&parent, None)
-        {
-            /* One default per type: a document's own claim stands. */
-            base.is_default &= !self.table_styles.values().any(|s| s.is_default);
-            self.table_styles.insert(parent, base);
+    fn define_table_style(&mut self, mut def: TableStyle) {
+        if def.based_on.is_some() {
+            let base = self.table_style_for(TABLE_NORMAL).map(str::to_owned);
+            if base.is_none() {
+                self.table_styles
+                    .extend(builtin_table_style(TABLE_NORMAL, None).map(|b| (b.id.clone(), b)));
+            }
+            def.based_on = Some(base.unwrap_or_else(|| TABLE_NORMAL.to_owned()));
         }
+        self.table_styles.insert(def.id.clone(), def);
         self.styles_dirty = true;
     }
 
@@ -995,8 +1040,9 @@ impl DocumentTree {
     /// (`None`: none, "Clear"), with Word's definition added to the document
     /// when it lacks it. Only `<w:tblStyle>` changes: the options
     /// (`<w:tblLook>`) and what the cells set themselves stay, as in Word.
-    /// `None` when nothing changed, the path addresses no table or nobody
-    /// defines the style.
+    /// A table that already names it changes too when nobody had defined it:
+    /// now it shows. `None` when nothing changed, the path addresses no
+    /// table or nobody defines the style.
     pub fn try_apply_table_style(
         &self,
         table_path: &crate::BlockPath,
@@ -1006,12 +1052,17 @@ impl DocumentTree {
             Some(id) => self.with_table_style(id)?,
             None => self.clone(),
         };
-        base.try_mutate_table(table_path.clone(), |t| {
-            if t.props.table_style_id.as_deref() == style_id {
+        let style = style_id.and_then(|id| base.table_style_for(id));
+        let named = base.try_mutate_table(table_path.clone(), |t| {
+            if t.props.table_style_id.as_deref() == style {
                 return false;
             }
-            t.props.table_style_id = style_id.map(str::to_owned);
+            t.props.table_style_id = style.map(str::to_owned);
             true
+        });
+        named.or_else(|| {
+            let defined = base.table_styles.len() > self.table_styles.len();
+            (defined && base.table_at_path(table_path).is_some()).then_some(base)
         })
     }
 }

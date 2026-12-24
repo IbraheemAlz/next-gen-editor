@@ -154,7 +154,7 @@ fn sentence_starts(text: &str) -> Vec<usize> {
             (start, ended) = (false, false);
         } else if ends_sentence(c) {
             ended = true;
-        } else if matches!(c, '\n' | '\u{2028}' | '\u{000C}') {
+        } else if matches!(c, '\n' | '\u{2028}' | '\u{000C}' | '\u{000E}') {
             (start, ended) = (true, false);
         } else if c.is_whitespace() {
             start |= ended;

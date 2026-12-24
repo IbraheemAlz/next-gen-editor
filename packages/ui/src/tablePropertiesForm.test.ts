@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import type { TablePropertiesReport } from '@nge/core';
 import { distributed, headerRowsPatch } from './createTableTools';
-import { openForm, patchFrom, suggestedMeasure } from './tablePropertiesForm';
+import { canRepeat, openForm, patchFrom, suggestedMeasure } from './tablePropertiesForm';
 
 const report = (over: Partial<TablePropertiesReport> = {}): TablePropertiesReport => ({
     table_path: { steps: [{ kind: 'BLOCK', idx: 0 }] },
@@ -99,8 +99,23 @@ describe('table properties form', () => {
         expect(patchFrom(form, { ...form, widthKind: 'POINTS', width: '5 miles' }, t)).toHaveProperty(
             'error',
         );
+        /* Arabic digits are digits; "1,000" was read as one point. */
+        expect(patchFrom(form, { ...form, widthKind: 'POINTS', width: '١٢٫٥ pt' }, t)).toEqual({
+            patch: { width: { kind: 'POINTS', points: 12.5 } },
+        });
+        expect(patchFrom(form, { ...form, widthKind: 'POINTS', width: '1,000' }, t)).toEqual({
+            error: 'Preferred width: type a number from 0 to 1584 pt.',
+        });
         expect(suggestedMeasure('POINTS', 451.303)).toBe('451.3');
         expect(suggestedMeasure('PERCENT', 451.3)).toBe('100');
+    });
+});
+
+describe('the header row flag', () => {
+    it('is offered where the rows above repeat too', () => {
+        expect(canRepeat(report({ from_row: 0 }))).toBe(true);
+        expect(canRepeat(report({ from_row: 1, header_rows: 1 }))).toBe(true);
+        expect(canRepeat(report({ from_row: 2, header_rows: 1 }))).toBe(false);
     });
 });
 

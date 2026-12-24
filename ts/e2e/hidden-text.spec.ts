@@ -158,15 +158,19 @@ test('#855: spacing, scale and position from the Font dialog reach the page', as
         await expect(field('spacing-by')).toHaveCount(0);
         await field('spacing').selectOption('more');
         await expect(field('spacing-by')).toHaveValue('1');
-        await field('spacing-by').fill('3');
+        /* Issue #979 - key by key: "2." is no number yet, and the box was
+         * emptied there. */
+        await field('spacing-by').press('Control+a');
+        await page.keyboard.type('2.5');
+        await expect(field('spacing-by')).toHaveValue('2.5');
     });
     const spaced = await lineBox(page);
-    expect(spaced.w - plain.w).toBeCloseTo(10 * 3 * pxPerPt, 0);
+    expect(spaced.w - plain.w).toBeCloseTo(10 * 2.5 * pxPerPt, 0);
 
     /* The dialog shows what is there; scale and position join it. */
     await fontDialog(page, async (field) => {
         await expect(field('spacing')).toHaveValue('more');
-        await expect(field('spacing-by')).toHaveValue('3');
+        await expect(field('spacing-by')).toHaveValue('2.5');
         await field('spacing').selectOption('normal');
         await field('scale').fill('150');
         await field('position').selectOption('more');

@@ -52,12 +52,19 @@ describe('planOnDemand (#763)', () => {
     });
 });
 
-function harness(fail: string[] = [], onLoad: () => Promise<void> = async () => undefined) {
+const MATH = { id: 'math', label: 'Math', url: 'math.ttf' };
+
+function harness(
+    fail: string[] = [],
+    onLoad: () => Promise<void> = async () => undefined,
+    boot: string[] = [],
+) {
     vi.stubGlobal(
         'fetch',
         vi.fn(async (url: string) => {
             if (url.endsWith('fonts.json')) {
-                const manifest = { defaults: [], fonts: [], on_demand: FACES };
+                const fonts = boot.map((id) => ({ id, label: id, url: `${id}.ttf` }));
+                const manifest = { defaults: boot, fonts, on_demand: FACES, math: MATH };
                 return { ok: true, status: 200, json: async () => manifest };
             }
             const ok = !fail.some((f) => url.endsWith(f));
@@ -176,6 +183,78 @@ describe('FontRegistry on demand (#763)', () => {
         });
         await boot;
         expect(registry.unavailable()).toBe('');
+    });
+
+    it('waits for the boot faces: what the first one lacks the next one may have', async () => {
+        const arrive: (() => void)[] = [];
+        const loaded = { type: 'FONT_LOADED' } as Event;
+        const begin = async () => {
+            const h = harness([], () => new Promise((r) => arrive.push(() => r())), ['boot']);
+            const boot = h.registry.loadDefaults();
+            await vi.waitFor(() => expect(arrive).toHaveLength(1));
+            /* The document is read with one face, the other is on its way. */
+            h.miss('✔');
+            h.emit(loaded);
+            await new Promise((r) => setTimeout(r));
+            expect(h.asked()).toEqual(['boot']);
+            return { ...h, boot };
+        };
+        /* The other one has it: nothing is reported with it. */
+        const has = await begin();
+        has.emit(loaded);
+        arrive.shift()?.();
+        await has.boot;
+        expect(await has.registry.settled()).toBe(false);
+        expect(has.asked()).toEqual(['boot']);
+        /* The other one lacks it too: now it is worth a download. */
+        const lacks = await begin();
+        lacks.miss('✔');
+        lacks.emit(loaded);
+        arrive.shift()?.();
+        await lacks.boot;
+        await vi.waitFor(() => expect(arrive).toHaveLength(1));
+        arrive.shift()?.();
+        expect(await lacks.registry.settled()).toBe(true);
+        expect(lacks.asked()).toEqual(['boot', 'symbols', 'REQUEST_PAINT']);
+    });
+
+    it('loads the face for formulas like any other the document needs', async () => {
+        const { registry, miss, asked, emit } = harness();
+        const wanted = { type: 'MATH_FONT_WANTED' } as Event;
+        /* An export waits for it. */
+        emit(wanted);
+        expect(registry.loading()).toBe(true);
+        expect(await registry.settled()).toBe(true);
+        expect(asked()).toEqual(['math', 'REQUEST_PAINT']);
+        emit(wanted);
+        expect(await registry.settled()).toBe(false);
+        expect(asked()).toHaveLength(2);
+        /* It is asked for between a document's report and its reply: the
+         * report still counts. */
+        miss('中');
+        emit(wanted);
+        emit({ type: 'DOCUMENT_LOADED' } as Event);
+        await registry.settled();
+        expect(registry.unavailable()).toBe('中');
+    });
+
+    it('takes the list back when the document is closed', async () => {
+        const { registry, miss, emit } = harness();
+        miss('中');
+        await registry.settled();
+        emit({ type: 'PONG' } as Event);
+        expect(registry.unavailable()).toBe('中');
+        emit({ type: 'DOCUMENT_CLOSED' });
+        expect(registry.unavailable()).toBe('');
+    });
+
+    it('loads a face once when the engine crashes while it is fetched', async () => {
+        const { registry, asked } = harness([], undefined, ['boot']);
+        const before = registry.ensureFont('boot');
+        registry.reset();
+        await Promise.all([before, registry.ensureFont('boot')]);
+        expect(asked()).toEqual(['boot']);
+        expect(registry.isLoaded('boot')).toBe(true);
     });
 
     it('forgets everything with a recovered engine', async () => {

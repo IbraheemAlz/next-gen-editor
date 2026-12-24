@@ -869,7 +869,6 @@ fn export_gif_webp(profile: PdfProfile) -> (Vec<u8>, PdfExportReport) {
 }
 
 /// The `nth` base (non-mask) RGB image XObject of the given size.
-#[cfg(all(feature = "gif", feature = "webp"))]
 fn base_image(objs: &[Obj], w: i64, h: i64, nth: usize) -> &Obj {
     images(objs)
         .into_iter()

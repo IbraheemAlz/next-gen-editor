@@ -10,8 +10,8 @@
 //! names, a group is gone and its children stand in the drawing's own space.
 //!
 //! Read-only: [`crate::InlineObject::source_xml`] stays the truth a save
-//! writes. A resize changes the object's extent, never this model — layout
-//! stretches the shapes from [`Drawing::width_emu`] to it.
+//! writes. A resize changes the object's extent, never this model: layout
+//! fits the shapes from [`Drawing::width_emu`] to it ([`OnResize`]).
 //!
 //! Integers only — EMU, 60 000ths of a degree, 1 000ths of a percent, the
 //! units DrawingML itself uses — so two equal drawings hash alike.
@@ -37,10 +37,26 @@ pub struct Drawing {
     pub height_emu: i64,
     /// In paint order: a later shape covers an earlier one.
     pub shapes: Vec<Shape>,
+    pub on_resize: OnResize,
     /// What the object is, when the reader does not understand it: layout
     /// draws a labelled box instead of [`Self::shapes`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unsupported: Option<UnsupportedDrawing>,
+}
+
+/// What a resize of the object does to its shapes: on the page what the
+/// saved file will say.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum OnResize {
+    /// They are stretched with it.
+    #[default]
+    Stretch,
+    /// The first shape is a drawing canvas: it alone takes the new size and
+    /// the others stay as they are, as in Word.
+    Canvas,
+    /// They stay as they are: SmartArt, whose shapes stand in a part of
+    /// their own that a save does not scale.
+    Keep,
 }
 
 /// An object the editor keeps and saves but cannot draw.
@@ -356,6 +372,7 @@ impl Drawing {
             width_emu,
             height_emu,
             shapes,
+            on_resize: _,
             unsupported: _,
         } = self;
         let mut n =
@@ -532,7 +549,7 @@ mod tests {
             width_emu: i64::MAX,
             height_emu: 5,
             shapes: vec![shape; MAX_SHAPES + 1],
-            unsupported: None,
+            ..Default::default()
         };
         assert!(d.first_beyond_bound().is_some());
         assert_eq!(d.repair_bounds(), 2 + 5 * MAX_SHAPES as u32);

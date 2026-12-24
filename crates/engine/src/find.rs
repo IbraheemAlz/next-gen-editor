@@ -671,7 +671,7 @@ impl Folder {
 
     fn compute(&self, c: char) -> u32 {
         match c {
-            '\u{FFFC}' | '\u{C}' | WALL | BREAK => return WALLED,
+            '\u{FFFC}' | '\u{C}' | '\u{E}' | WALL | BREAK => return WALLED,
             '\n' | '\u{B}' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}' => return LINE_BREAK,
             MADDAH_ABOVE | DOT_ABOVE => return SPELLED_OUT,
             _ => {}
@@ -1342,7 +1342,7 @@ fn find_seed(read: &ReadText<'_>, start: u32, end: u32) -> Option<String> {
             .iter()
             .any(|&(s, e)| s <= at as u32 && (at as u32) < e);
         match c {
-            '\u{FFFC}' | '\u{C}' | WALL | BREAK => return None,
+            '\u{FFFC}' | '\u{C}' | '\u{E}' | WALL | BREAK => return None,
             _ if walled => return None,
             '\n' | '\u{B}' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}' => {
                 out.truncate(out.trim_end_matches(' ').len());

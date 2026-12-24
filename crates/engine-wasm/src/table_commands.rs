@@ -261,15 +261,22 @@ impl Engine {
                 })
             })
             .unwrap_or((engine::TableLook::INSERTED, None));
+        let current = current.and_then(|id| doc.builtin_table_style_of(&id));
         let current = current.as_deref();
         let accent = accent
             .or_else(|| current.and_then(builtin::builtin_table_accent))
             .unwrap_or(1)
             .min(6);
+        /* The document's own version of a built-in is that built-in's
+        tile, whatever id it has. */
+        let is_builtin = |id: &str| {
+            let builtin = doc.builtin_table_style_of(id);
+            builtin.is_some_and(|b| doc.table_style_for(&b) == Some(id))
+        };
         let mut own: Vec<(String, String)> = doc
             .table_styles
             .values()
-            .filter(|s| !s.is_default && builtin::builtin_table_style_name(&s.id).is_none())
+            .filter(|s| !s.is_default && !is_builtin(&s.id))
             .map(|s| (self.table_style_name(&s.id), s.id.clone()))
             .collect();
         own.sort();
@@ -285,7 +292,8 @@ impl Engine {
                             builtin::TableStyleSection::Grid => Section::Grid,
                             builtin::TableStyleSection::List => Section::List,
                         };
-                        (id, name, section)
+                        let own = doc.table_style_for(&id).map(str::to_owned);
+                        (own.unwrap_or(id), name, section)
                     }),
             )
             .map(|(id, name, section)| tile(doc, id, name, section, look))
@@ -433,7 +441,7 @@ impl Engine {
     fn table_report(&self) -> Option<bridge::TablePropertiesReport> {
         let (table_path, rect) = self.selected_cells()?;
         let path = bridge_to_engine_path(table_path.clone());
-        let doc = self.selection_doc();
+        let doc = self.with_selection_page(DocumentTree::clone);
         let t = doc.table_at_path(&path)?;
         let props = t.shared_props(rect);
         let measured = self.measure_table(&doc, &path);
@@ -613,7 +621,7 @@ impl Engine {
             TableAxis::Columns => self.shown_columns(&epath),
             TableAxis::Rows => self
                 .even_row_height(
-                    &self.selection_doc(),
+                    &self.with_selection_page(DocumentTree::clone),
                     &epath,
                     (from.min(to) as usize, last as usize),
                 )
@@ -647,8 +655,9 @@ impl Engine {
             measured
         } else if mode == bridge::TableAutoFit::Contents
             && let Some(fitted) =
-                self.selection_doc()
-                    .try_autofit_table(&epath, engine::AutoFit::Contents, &[])
+                self.with_selection_page(|d| {
+                    d.try_autofit_table(&epath, engine::AutoFit::Contents, &[])
+                })
         {
             self.measure_table(&fitted, &epath)
                 .map(|(_, columns)| columns)
@@ -670,7 +679,7 @@ impl Engine {
 
     /// The laid-out column widths; none without a layout.
     fn shown_columns(&self, path: &EngineBlockPath) -> Twips {
-        self.measure_table(&self.selection_doc(), path)
+        self.with_selection_page(|d| self.measure_table(d, path))
             .map(|(_, columns)| columns)
             .unwrap_or_default()
     }

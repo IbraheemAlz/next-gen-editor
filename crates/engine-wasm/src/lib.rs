@@ -3270,7 +3270,8 @@ fn build_inline_object_infos(
                 scale,
                 sctx,
             };
-            Arc::new(shapes.drawing(d, width_emu, height_emu))
+            let d = shape_layout::shown(d, &obj.kind);
+            Arc::new(shapes.drawing(&d, width_emu, height_emu))
         })
     };
     para.inline_objects
@@ -15521,6 +15522,18 @@ impl Engine {
         }
     }
 
+    /// Issue #809 — [`Self::with_selection_doc`] for a command that asks how
+    /// much room there is, as every table command does: a story's tree stands
+    /// on its own page ([`DocumentTree::story_tree_on_page`]).
+    fn with_selection_page<R>(&self, f: impl FnOnce(&DocumentTree) -> R) -> R {
+        let doc = self.undo.current();
+        let story = self.active_story.part();
+        match story.and_then(|at| doc.story_tree_on_page(&at)) {
+            Some(tree) => f(&tree),
+            None => f(doc),
+        }
+    }
+
     /// Owned variant for callers that need to hold the tree across
     /// mutation steps (`do_move_caret`'s word-steps).
     fn selection_doc(&self) -> DocumentTree {
@@ -20660,7 +20673,7 @@ impl Engine {
         let Some(target) = self.active_story.part() else {
             return Event::error_kind(bridge::ErrorKind::Internal, "story_mutate outside a story");
         };
-        let Some(temp) = self.story_doc() else {
+        let Some(temp) = self.undo.current().story_tree_on_page(&target) else {
             return self.story_vanished();
         };
         let Some(mutated) = f(&temp) else {
@@ -24460,7 +24473,7 @@ impl Engine {
         let review = tracked.as_ref().map(|(a, d)| (a.as_str(), d.as_str()));
         let ecaret = to_engine_pos(caret);
         let built =
-            self.with_selection_doc(|d| d.insert_table_at_caret(&ecaret, rows, cols, rtl, review));
+            self.with_selection_page(|d| d.insert_table_at_caret(&ecaret, rows, cols, rtl, review));
         let (new_doc, first_cell) = match built {
             Ok(done) => done,
             Err(e) => {
@@ -24760,7 +24773,7 @@ impl Engine {
         announcement: &str,
         preserve_selection: bool,
     ) -> Event {
-        let Some(new_doc) = self.with_selection_doc(edit) else {
+        let Some(new_doc) = self.with_selection_page(edit) else {
             return self.selection_changed();
         };
         if self.story_active() {

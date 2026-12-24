@@ -210,8 +210,11 @@ export function createFontRegistry(
      * only when its own font flips state. */
     const [states, setStates] = createStore<Record<string, FontLoadState>>({});
 
-    /* Dedup: one in-flight Promise per id (plain Map — not reactive). */
+    /* Dedup: one in-flight Promise per id (plain Map — not reactive).
+     * `epoch` moves on `reset()`: what was begun for a crashed engine neither
+     * loads into the next one a second time nor repaints it. */
     const inflight = new Map<string, Promise<void>>();
+    let epoch = 0;
 
     /* Memoized manifest fetch — kicked off eagerly so the dropdown can
      * populate before the user opens it. */
@@ -246,6 +249,7 @@ export function createFontRegistry(
         const existing = inflight.get(id);
         if (existing) return existing;
 
+        const mine = epoch;
         const p = (async () => {
             const manifest = await loadManifest();
             const desc = [
@@ -265,6 +269,9 @@ export function createFontRegistry(
                     );
                 }
                 const bytes = new Uint8Array(await res.arrayBuffer());
+                /* The engine crashed meanwhile. The next one may be asking for
+                 * this face already: it gets it once. */
+                if (mine !== epoch) return await ensureFont(id);
                 /* Zero-copy: the ArrayBuffer is transferred to the worker.
                  * `bytes` is detached afterward — we never reuse it. */
                 const evt = await engine.dispatch(
@@ -276,10 +283,10 @@ export function createFontRegistry(
                 }
                 setStates(id, 'loaded');
             } catch (e) {
-                setStates(id, 'error');
+                if (mine === epoch) setStates(id, 'error');
                 throw e;
             } finally {
-                inflight.delete(id);
+                if (mine === epoch) inflight.delete(id);
                 publishUnavailable();
             }
         })();
@@ -342,10 +349,8 @@ export function createFontRegistry(
     };
 
     /* On demand (issue #763). `asked` outlives a failed load on purpose: one
-     * request per face and engine. `epoch` moves on `reset()`, so a load
-     * begun for a crashed engine does not repaint the next one. */
+     * request per face and engine. */
     const asked = new Set<string>();
-    let epoch = 0;
     /* What `settled()` waits for: `true` once one of them brought a face. */
     let loads: Promise<boolean> | undefined;
     const track = (load: Promise<boolean>): Promise<boolean> => {
