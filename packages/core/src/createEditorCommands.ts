@@ -63,6 +63,7 @@ import type {
     PageBordersPatch,
     PageBorderPages,
     LineNumberingPatch,
+    BridgeDropCap,
 } from './types';
 import type { LiveCommand } from './facadeMap';
 
@@ -625,6 +626,13 @@ export interface EditorCommands {
     /** Issue #865 — Word's "Suppress for Current Paragraph": keep the
      *  selected paragraphs out of the line numbering, or count them again. */
     suppressLineNumbers(suppress: boolean, range?: LogicalRange): Promise<Event>;
+    /** Issue #865 — Word's Drop Cap for the paragraph at `at` (default: the
+     *  caret's): its first letter, `lines` lines tall, dropped into the text
+     *  or in the margin; kind `'None'` puts the letter back. Load a font it
+     *  names first (`FontRegistry.ensureFont`). Refused where there can be
+     *  none (`EditorState.dropCap()` is `undefined`) and, as
+     *  `CannotTrackChange`, while Track Changes is on. */
+    setDropCap(dropCap: BridgeDropCap, at?: LogicalPos): Promise<Event>;
 
     /* I/O */
     /** Open a document byte buffer (passed zero-copy as a Transferable).
@@ -1143,6 +1151,12 @@ function build(
                 type: 'SUPPRESS_LINE_NUMBERS',
                 range: currentRange(range),
                 suppress,
+            }),
+        setDropCap: (dropCap, at) =>
+            dispatch({
+                type: 'SET_DROP_CAP',
+                at: at ?? currentCaret(),
+                drop_cap: dropCap,
             }),
 
         clearParagraphBorders: (range) =>

@@ -1,14 +1,14 @@
-//! Steps 230 – 232 (issue #865) — page borders and line numbers set from
-//! the editor: only the `<w:sectPr>` (or the one paragraph) they are for is
-//! written, with what the file said about distances, and taking them away
-//! takes the element away.
+//! Steps 230 – 233 (issue #865) — page borders, line numbers and drop caps
+//! set from the editor: only the `<w:sectPr>` (or the one paragraph) they are
+//! for is written, with what the file said about distances, and taking them
+//! away takes the element away.
 
 use super::page_setup::{doc_xml, only_the_section_changed, start};
 use super::read_docx;
 use anyhow::{Context, Result, bail};
 use engine::{
-    BlockPath, BorderSides, BorderStyle, LineNumberRestart, LineNumberingPatch, LogicalPos,
-    PageBorderScope, PageBordersPatch,
+    BlockPath, BorderSides, BorderStyle, DropCap, DropCapKind, DropCapSettings, DropCapSize,
+    LineNumberRestart, LineNumberingPatch, LogicalPos, PageBorderScope, PageBordersPatch,
 };
 use format_docx::test_fixtures::{line_numbers_docx, package_with_sect_extra, page_borders_docx};
 use format_docx::write_docx;
@@ -216,5 +216,84 @@ pub(super) fn run_suppressed_lines_roundtrip() -> Result<()> {
         }
     }
     println!("[roundtrip] step 232 OK — suppressed lines: one element in one paragraph");
+    Ok(())
+}
+
+/// A drop cap in the second of three paragraphs: a framed paragraph with the
+/// letter right in front of the text, as Word writes one; its neighbours keep
+/// their bytes, and None writes the document it was, also after a save.
+pub(super) fn run_drop_cap_roundtrip() -> Result<()> {
+    let run =
+        |rpr: &str, text: &str| format!("<w:r>{rpr}<w:t xml:space=\"preserve\">{text}</w:t></w:r>");
+    let bold = "<w:rPr><w:b/><w:sz w:val=\"24\"/></w:rPr>";
+    let around = ["One", "Three"].map(|t| {
+        format!(
+            "<w:p w:rsidR=\"00A1B2C3\"><w:pPr><w:keepNext/></w:pPr>{}</w:p>",
+            run("", t)
+        )
+    });
+    let text = format!(
+        "<w:p><w:pPr><w:jc w:val=\"both\"/></w:pPr>{}{}</w:p>",
+        run(bold, "Two"),
+        run("", " goes on.")
+    );
+    let body = format!("{}{text}{}", around[0], around[1]);
+    let fixture = package_with_sect_extra(&body, "");
+    let archive = read_docx(&fixture).context("read three paragraphs")?;
+    let source = doc_xml(&fixture)?;
+    let at = BlockPath::top(1);
+    let site = archive.document.drop_cap_site(&at).context("a letter")?;
+    let want = DropCapSettings {
+        cap: DropCap {
+            kind: DropCapKind::Drop,
+            lines: 3,
+            h_space_pt: 5.0,
+        },
+        font: Default::default(),
+    };
+    let size = DropCapSize {
+        height_twips: 828,
+        half_points: 107,
+        lowered: 3,
+    };
+    let edited = archive
+        .document
+        .try_set_drop_cap(&site, Some(&want), |_, _| size)
+        .context("a drop cap is a change")?;
+    let saved = write_docx(&archive, &edited)?;
+    let xml = doc_xml(&saved)?;
+    let cap = format!(
+        "<w:p><w:pPr><w:keepNext/><w:framePr w:dropCap=\"drop\" w:lines=\"3\" w:hSpace=\"100\" \
+         w:wrap=\"around\" w:vAnchor=\"text\" w:hAnchor=\"text\"/>\
+         <w:spacing w:after=\"0\" w:line=\"828\" w:lineRule=\"exact\"/><w:jc w:val=\"both\"/>\
+         <w:textAlignment w:val=\"baseline\"/></w:pPr>{}</w:p>",
+        run(
+            "<w:rPr><w:b/><w:position w:val=\"-3\"/><w:sz w:val=\"107\"/><w:szCs w:val=\"107\"/></w:rPr>",
+            "T"
+        )
+    );
+    let want_xml = source.replacen(&text, &format!("{cap}{}", text.replacen("Two", "wo", 1)), 1);
+    if xml != want_xml {
+        bail!("the drop cap:\n--- expected ---\n{want_xml}\n--- got ---\n{xml}");
+    }
+    let back = read_docx(&saved).context("reread the drop cap")?;
+    let there = back.document.drop_cap_site(&at).context("reread")?;
+    if there.current.as_ref() != Some(&want) || back.document.drop_cap_size(&there) != Some(size) {
+        bail!("the drop cap changed on the way: {there:?}");
+    }
+    for (what, archive, doc) in [
+        ("in the same session", &archive, &edited),
+        ("after a save", &back, &back.document),
+    ] {
+        let site = doc.drop_cap_site(&at).context(what)?;
+        let none = doc
+            .try_set_drop_cap(&site, None, |_, _| size)
+            .with_context(|| format!("none {what} is a change"))?;
+        let xml = doc_xml(&write_docx(archive, &none)?)?;
+        if xml != source {
+            bail!("none {what}:\n--- expected ---\n{source}\n--- got ---\n{xml}");
+        }
+    }
+    println!("[roundtrip] step 233 OK — a drop cap: one framed paragraph, and none again");
     Ok(())
 }

@@ -104,6 +104,16 @@ export const LineNumbersIcon: Component<{ size?: number }> = (props) => (
     </Sheet>
 );
 
+/** A sheet whose first letter stands as tall as its first lines. */
+export const DropCapIcon: Component<{ inMargin?: boolean; size?: number }> = (props) => (
+    <Sheet size={props.size}>
+        <path
+            d={props.inMargin ? 'M10 6h7M10 9h7M10 12h7M10 15h7M10 18h7' : 'M13 6h4M13 9h4M13 12h4M7 15h10M7 18h10'}
+        />
+        <path d={props.inMargin ? 'M6 6h3M7.5 6v6' : 'M7.5 6h4M9.5 6v6'} stroke-width="1.75" />
+    </Sheet>
+);
+
 /** A sheet with the margins drawn to scale (a letter page). */
 export const MarginsIcon: Component<{ margins: Margins; size?: number }> = (props) => {
     const k = PAGE.width / 612;

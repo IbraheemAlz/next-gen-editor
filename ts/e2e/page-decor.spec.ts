@@ -2,12 +2,13 @@ import { test, expect, type Locator, type Page } from '@playwright/test';
 import { documentXml, readZipEntry, storedDocx, stylesXml } from './helpers/docx';
 import { boot, documentText, scrollViewportTo, settle } from './helpers/editor';
 import { reviewRows, saveThroughFileMenu, setTracking } from './helpers/review';
-import { openDocx, p } from './helpers/tables';
+import { block, caretRectAt, inCell, openDocx, p, tbl } from './helpers/tables';
 
 /* Issue #865 - Layout > Page Borders and Layout > Line Numbers, as Word for
- * the web has them. Every change is a real click or key press on the real
- * menus and the dialog; what is on the page is read back from the worker's own
- * surface (headless Chrome never composites the interactive canvas). */
+ * the web has them, and Drop Cap. Every change is a real click or key press on
+ * the real menus and dialogs; what is on the page is read back from the
+ * worker's own surface (headless Chrome never composites the interactive
+ * canvas). */
 
 /** Letter at 100 %, 1 in margins, CSS px. */
 const PAGE_W = 816;
@@ -30,10 +31,11 @@ const letter = (inner = ''): string =>
     '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" ' +
     `w:header="720" w:footer="720" w:gutter="0"/>${inner}</w:sectPr>`;
 
-async function openLetter(page: Page, sectPr = letter()): Promise<void> {
+async function openLetter(page: Page, sectPr = letter(), body = BODY): Promise<void> {
     await boot(page);
-    await openDocx(page, 'layout.docx', storedDocx(documentXml(BODY + sectPr), STYLES));
-    await expect.poll(() => documentText(page), { timeout: 15_000 }).toContain('H17.');
+    await openDocx(page, 'layout.docx', storedDocx(documentXml(body + sectPr), STYLES));
+    const last = body.slice(0, body.lastIndexOf('</w:t>')).split('>').pop()!;
+    await expect.poll(() => documentText(page), { timeout: 15_000 }).toContain(last);
     await focusDocument(page);
     await page.keyboard.press('ControlOrMeta+Home');
     await settle(page);
@@ -152,6 +154,7 @@ const bordersButton = (page: Page) =>
     page.getByRole('button', { name: 'Page Borders', exact: true });
 const numbersButton = (page: Page) =>
     page.getByRole('button', { name: 'Line Numbers', exact: true });
+const dropCapButton = (page: Page) => page.getByRole('button', { name: 'Drop Cap', exact: true });
 const item = (page: Page, name: string): Locator =>
     page
         .getByRole('menuitem', { name, exact: true })
@@ -469,6 +472,8 @@ test('Track Changes closes what cannot be recorded and records the paragraph (#8
     await setTracking(page, true);
     await expect(bordersButton(page)).toBeDisabled();
     await expect(bordersButton(page)).toHaveAttribute('title', /turn off Track Changes/);
+    await expect(dropCapButton(page)).toBeDisabled();
+    await expect(dropCapButton(page)).toHaveAttribute('title', /turn off Track Changes/);
     await numbersButton(page).click();
     for (const name of ['None', 'Continuous', 'Line Numbering Options...']) {
         await expect(item(page, name)).toBeDisabled();
@@ -483,4 +488,181 @@ test('Track Changes closes what cannot be recorded and records the paragraph (#8
     expect(await digits(page, 0, 0)).toBe(1);
     await setTracking(page, false);
     await expect(bordersButton(page)).toBeEnabled();
+});
+
+/* ---- Drop Cap ------------------------------------------------------------ */
+
+/** The tallest unbroken vertical stroke at the top of page 1, in the columns
+ *  from `x` on: a letter of the text is at most 15 px tall. */
+async function tallest(page: Page, x: number, width = 56): Promise<number> {
+    const [top, rows] = [MARGIN - 4, 64];
+    const got = await painted(
+        page,
+        0,
+        Array.from({ length: width * rows }, (_, i) => ({
+            x: x + Math.floor(i / rows),
+            y: top + (i % rows),
+        })),
+    );
+    let best = 0;
+    let run = 0;
+    got.forEach((c, i) => {
+        run = isInk(c) ? (i % rows === 0 ? 1 : run + 1) : 0;
+        best = Math.max(best, run);
+    });
+    return best;
+}
+
+/** A capital of the text is 10.1 px tall: the letter that stands `n` lines
+ *  tall reaches from its top to the baseline of line `n`. */
+const lettersHeight = (n: number): number => (n - 1) * LINE + 10.1;
+const DROPPED = (lines: number, kind = 'drop', space = '', anchor = 'text'): string =>
+    `<w:framePr w:dropCap="${kind}" w:lines="${lines}"${space} w:wrap="around" ` +
+    `w:vAnchor="text" w:hAnchor="${anchor}"/>`;
+
+/** The caret `n` steps into the document (`documentText` selects it all). */
+async function caretAfter(page: Page, n: number): Promise<void> {
+    await focusDocument(page);
+    await page.keyboard.press('ControlOrMeta+Home');
+    for (let i = 0; i < n; i++) await page.keyboard.press('ArrowRight');
+    await settle(page);
+}
+
+test('Drop Cap: dropped, in margin and gone, the caret stays at its character (#865)', async ({
+    page,
+}) => {
+    test.setTimeout(60_000);
+    await openLetter(page);
+    const source = await savedXml(page);
+    expect(await tallest(page, MARGIN)).toBeLessThan(16);
+    await caretAfter(page, 3);
+    await dropCapButton(page).click();
+    expect(await menuItems(page)).toEqual({
+        names: ['None', 'Dropped', 'In margin', 'Drop Cap Options...'],
+        checked: ['None'],
+    });
+    await item(page, 'Dropped').click();
+    await settle(page);
+    const three = await tallest(page, MARGIN);
+    expect(Math.abs(three - lettersHeight(3))).toBeLessThanOrEqual(2);
+    expect(await checkedIn(page, dropCapButton(page))).toEqual(['Dropped']);
+    expect(await savedXml(page)).toContain(DROPPED(3));
+
+    /* The caret was behind "H0.". */
+    await focusDocument(page);
+    await page.keyboard.type('xyz');
+    await settle(page);
+    expect(await documentText(page)).toMatch(/^H\n0\.xyz Here is/);
+    await undo(page);
+    expect(await documentText(page)).toMatch(/^H\n0\. Here is/);
+
+    await caretAfter(page, 0);
+    await choose(page, dropCapButton(page), 'In margin');
+    expect(await tallest(page, MARGIN), 'the text is where it was').toBeLessThan(16);
+    expect(Math.abs((await tallest(page, MARGIN - 56)) - three)).toBeLessThanOrEqual(1);
+    expect(await savedXml(page)).toContain(DROPPED(3, 'margin', '', 'page'));
+
+    await choose(page, dropCapButton(page), 'None');
+    expect(await documentText(page)).toMatch(/^H0\. Here is/);
+    expect(await savedXml(page)).toBe(source);
+
+    /* None, in margin, dropped: one step each. */
+    await undo(page);
+    expect(await tallest(page, MARGIN - 56)).toBeGreaterThan(40);
+    await undo(page);
+    expect(await tallest(page, MARGIN)).toBeGreaterThan(40);
+
+    /* Backspace in front of the text: the letter goes back. */
+    await caretAfter(page, 2);
+    await page.keyboard.press('Backspace');
+    await settle(page);
+    expect(await documentText(page)).toMatch(/^H0\. Here is/);
+    expect(await tallest(page, MARGIN)).toBeLessThan(16);
+    await undo(page);
+    await undo(page);
+    expect(await documentText(page), 'as it was opened').toMatch(/^H0\. Here is/);
+    await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeDisabled();
+});
+
+test('Drop Cap Options: lines, distance and font in one step (#865)', async ({ page }) => {
+    test.setTimeout(60_000);
+    await openLetter(page);
+    const dialog = page.getByRole('dialog', { name: 'Drop Cap' });
+    const field = (name: string) => dialog.getByLabel(name, { exact: true });
+    const open = async () => {
+        await dropCapButton(page).click();
+        await item(page, 'Drop Cap Options...').click();
+        await expect(dialog).toBeVisible();
+    };
+
+    await open();
+    await expect(field('None')).toBeChecked();
+    await expect(field('Font')).toHaveValue('');
+    await expect(field('Lines to drop')).toHaveValue('3');
+    await expect(field('Distance from text (in)')).toHaveValue('0');
+    for (const name of ['Font', 'Lines to drop', 'Distance from text (in)']) {
+        await expect(field(name)).toBeDisabled();
+    }
+    await field('Dropped').check();
+    /* What Word does not take stays in the dialog, with the reason. */
+    await field('Lines to drop').fill('11');
+    await page.keyboard.press('Enter');
+    await expect(dialog.getByRole('alert')).toHaveText('Enter a number of lines from 1 to 10.');
+    await expect(field('Lines to drop')).toHaveValue('3');
+    /* A font that is loaded when it is chosen. */
+    await field('Font').selectOption({ label: 'Liberation Serif' });
+    await field('Lines to drop').fill('2');
+    await field('Distance from text (in)').fill('0.25');
+    await dialog.getByRole('button', { name: 'OK' }).click();
+    await expect(dialog).toHaveCount(0);
+    await settle(page);
+
+    expect(Math.abs((await tallest(page, MARGIN)) - lettersHeight(2))).toBeLessThanOrEqual(2);
+    const xml = await savedXml(page);
+    expect(xml).toContain(DROPPED(2, 'drop', ' w:hSpace="360"'));
+    const letterRun = /<w:r>(?:(?!<\/w:r>).)*<w:t[^>]*>H<\/w:t><\/w:r>/s.exec(xml)![0];
+    expect(letterRun).toContain('w:ascii="Liberation Serif"');
+    /* The text keeps 0.25 in from the letter. */
+    const text = await caretRectAt(page, block(1));
+    const ratio = await page.evaluate(() => window.devicePixelRatio);
+    expect(text.x / ratio).toBeGreaterThan(MARGIN + 24 + 20);
+
+    /* It opens on what the paragraph has. */
+    await open();
+    await expect(field('Dropped')).toBeChecked();
+    await expect(field('Font')).toHaveValue('liberation-serif');
+    await expect(field('Lines to drop')).toHaveValue('2');
+    await expect(field('Distance from text (in)')).toHaveValue('0.25');
+    await page.keyboard.press('Escape');
+    await undo(page);
+    expect(await documentText(page), 'one step').toMatch(/^H0\. Here is/);
+});
+
+test('A right-to-left paragraph has its drop cap on the right (#865)', async ({ page }) => {
+    const arabic = 'انتهى العمل على هذا النص الطويل الذي يملأ أكثر من سطر واحد في الصفحة. '.repeat(6);
+    await openLetter(page, letter(), p(arabic, '<w:bidi/>') + p('Two'));
+    const [start, end] = [PAGE_W - MARGIN - 56, PAGE_W - MARGIN];
+    await choose(page, dropCapButton(page), 'Dropped');
+    expect(await tallest(page, start)).toBeGreaterThan(30);
+    expect(await tallest(page, MARGIN)).toBeLessThan(24);
+    await choose(page, dropCapButton(page), 'In margin');
+    expect(await tallest(page, end)).toBeGreaterThan(30);
+    expect(await tallest(page, start)).toBeLessThan(24);
+    await choose(page, dropCapButton(page), 'None');
+    expect(await documentText(page)).toContain(arabic.trim());
+});
+
+test('Drop Cap says where there can be none (#865)', async ({ page }) => {
+    await openLetter(
+        page,
+        letter(),
+        p(' A space comes first') + tbl([4680], [[p('Cell text')]]) + p('Last'),
+    );
+    const why = /begins with a letter, outside lists, tables and headers/;
+    await expect(dropCapButton(page)).toBeDisabled();
+    await expect(dropCapButton(page)).toHaveAttribute('title', why);
+    await caretRectAt(page, inCell(block(1), 0, 0));
+    await expect(dropCapButton(page)).toBeDisabled();
+    await caretRectAt(page, block(2));
+    await expect(dropCapButton(page)).toBeEnabled();
 });

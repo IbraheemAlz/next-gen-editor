@@ -209,6 +209,19 @@ fn poisoned(bad: f32) -> Vec<(Command, &'static str)> {
             "SetLineNumbering: numbering.distance_pt is ",
         ),
         (
+            Command::SetDropCap {
+                at: bpos_top(0, 0),
+                drop_cap: bridge::BridgeDropCap {
+                    kind: bridge::DropCapKind::Dropped,
+                    lines: 3,
+                    distance_pt: bad,
+                    font_family: None,
+                },
+                measured: None,
+            },
+            "SetDropCap: drop_cap.distance_pt is ",
+        ),
+        (
             Command::HitTest {
                 at: WirePoint { x: bad, y: 0.0 },
             },

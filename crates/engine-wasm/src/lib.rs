@@ -78,6 +78,8 @@ pub(crate) use paragraph_cache_key::paragraph_layout_key;
 /// Issue #503 (residue) - the command-boundary border stroke width guard
 /// (`2..=48` eighths of a point, Word's 1/4 pt ..= 6 pt).
 mod border_guard;
+/// Issue #865 — drop caps by command.
+mod drop_cap_commands;
 /// Issue #459 — the command-boundary EMU range guard (picture extents and
 /// offsets stay inside Word's 22 in).
 mod emu_guard;
@@ -4809,11 +4811,16 @@ fn endnote_entries_for(
 /// w:dropCap>`) waiting for the paragraph it anchors to. Word lays the
 /// frame out as a float `w:lines` lines tall at that paragraph's top:
 /// `drop` inside the text column, the anchor's first lines indented
-/// around it; `margin` hanging in the margin left of the column.
+/// around it; `margin` hanging in the margin in front of the column: on the
+/// left, or on the right for right-to-left text (issue #865).
 struct DropCapCarry {
     cap: engine::DropCap,
     /// `w:hSpace` in layout units.
     h_space: f32,
+    /// Where the letter begins, from the column's leading edge: the
+    /// paragraph's indent. Its frame is as wide as the letter, so an
+    /// alignment has nothing to move.
+    indent: f32,
     frame: ParagraphBox,
     path: EngineBlockPath,
 }
@@ -4834,6 +4841,21 @@ impl DropCapCarry {
             .fold(0.0, f32::max)
     }
 
+    fn rtl(&self) -> bool {
+        matches!(self.frame.direction, ShapingDirection::Rtl)
+    }
+
+    /// The letter's left edge in the column.
+    fn cap_x(&self) -> f32 {
+        let (cap, column) = (self.cap_width(), self.frame.size.width);
+        match (self.cap.kind, self.rtl()) {
+            (engine::DropCapKind::Drop, false) => self.indent,
+            (engine::DropCapKind::Drop, true) => column - self.indent - cap,
+            (engine::DropCapKind::Margin, false) => -(cap + self.h_space),
+            (engine::DropCapKind::Margin, true) => column + self.h_space,
+        }
+    }
+
     /// The anchor line the cap's baseline sits on: line `w:lines` (or
     /// the anchor's last line when it is shorter).
     fn anchor_line<'a>(&self, anchor: &'a ParagraphBox) -> Option<&'a layout::LineBox> {
@@ -4841,41 +4863,43 @@ impl DropCapCarry {
         anchor.lines.get(n - 1).or(anchor.lines.last())
     }
 
-    /// The left cutout of the anchor paragraph (`drop` only): from the
-    /// column edge to the cap's right edge plus `w:hSpace`, down to the
+    /// The cutout of the anchor paragraph (`drop` only): from the column's
+    /// leading edge to the cap's far edge plus `w:hSpace`, down to the
     /// bottom of the anchor line (`anchor` = the anchor's uncut layout).
     fn cutout(&self, anchor: &ParagraphBox) -> Option<layout::WrapCutout> {
         if self.cap.kind != engine::DropCapKind::Drop {
             return None;
         }
         let line = self.anchor_line(anchor)?;
-        let x0 = self.frame.lines.first().map_or(0.0, |l| l.origin.x);
+        let x = self.cap_x();
+        let (x0, x1) = if self.rtl() {
+            (x - self.h_space, self.frame.size.width)
+        } else {
+            (0.0, x + self.cap_width() + self.h_space)
+        };
         Some(layout::WrapCutout {
-            x0: 0.0,
-            x1: x0 + self.cap_width() + self.h_space,
+            x0,
+            x1,
             y0: 0.0,
             /* Just above the next band, so exactly `w:lines` bands cut. */
             y1: (line.origin.y + line.height - 0.5).max(0.5),
         })
     }
 
-    /// The frame as it is pushed: zero flow height, its line moved so
-    /// its baseline meets the anchor line's (and, for `margin`, left of
-    /// the column), kept with the anchor. `anchor` is stamped: its lines
+    /// The frame as it is pushed: zero flow height, its line moved to the
+    /// cap's place and so that its baseline meets the anchor line's, kept
+    /// with the anchor. `anchor` is stamped: its lines
     /// already sit below its border room. The frame itself has no height,
     /// so it paints no border box (issue #648).
     fn into_frame(mut self, anchor: &ParagraphBox) -> ParagraphBox {
         self.frame.set_borders(None);
         let target = self.anchor_line(anchor).map(|l| l.origin.y + l.baseline);
-        let cap_w = self.cap_width();
-        let margin = self.cap.kind == engine::DropCapKind::Margin;
+        let x = self.cap_x();
         if let (Some(target), Some(first)) = (target, self.frame.lines.first()) {
             let dy = target - (first.origin.y + first.baseline);
             for line in &mut self.frame.lines {
                 line.origin.y += dy;
-                if margin {
-                    line.origin.x = -(cap_w + self.h_space);
-                }
+                line.origin.x = x;
             }
         }
         self.frame.size.height = 0.0;
@@ -8977,6 +9001,10 @@ enum CollapsedDelete {
     /// indent formatting ([`DocumentTree::backspace_outdent_at`]) instead
     /// of joining it to the previous paragraph.
     Outdent(EngineBlockPath),
+    /// Issue #865 — the key would join a drop cap's letter and its text: the
+    /// letter goes back into the text, nothing is deleted
+    /// ([`DocumentTree::drop_cap_joined_at`]).
+    PutLetterBack(engine::DropCapSite),
 }
 
 /// Walk the document's paragraphs in linear order (depth-first into
@@ -11516,6 +11544,11 @@ impl Engine {
             Command::SuppressLineNumbers { range, suppress } => {
                 self.do_suppress_line_numbers(range, suppress)
             }
+            Command::SetDropCap {
+                at,
+                drop_cap,
+                measured,
+            } => self.do_set_drop_cap(at, drop_cap, measured),
 
             // Sprint 5 (UI Edition) — list toggle. Off path mutates
             // the model; Bullet / Number return Error until the
@@ -14081,7 +14114,10 @@ impl Engine {
                         /* Issue #328 — push the waiting drop cap first,
                         zero-height, at this paragraph's top (it takes
                         the spacing above), baseline-aligned with line N. */
-                        if let (Some(c), Some(mut probe)) = (carry, drop_probe.clone()) {
+                        if let (Some(mut c), Some(mut probe)) = (carry, drop_probe.clone()) {
+                            /* The two are one on the page: a page break
+                            before the paragraph is one before its cap. */
+                            c.frame.flow.page_break_before |= para.props.page_break_before;
                             paragraph_decor::stamp_paragraph_decor(&mut probe, para, scale);
                             let prev_pages_in_pag = pag.page_count_emitted();
                             let cap_path = c.path.clone();
@@ -14140,7 +14176,8 @@ impl Engine {
                         this body-story loop stamps it: cell, header /
                         footer, note and text-box paragraphs are laid
                         out elsewhere and ignore it, as Word does. */
-                        para_box.flow.page_break_before = para.props.page_break_before;
+                        para_box.flow.page_break_before =
+                            para.props.page_break_before && drop_probe.is_none();
                         /* Issue #328 — a drop-cap frame (`<w:framePr
                         w:dropCap>`) followed by a paragraph of the same
                         section waits for it instead of taking flow. */
@@ -14155,6 +14192,11 @@ impl Engine {
                             drop_carry = Some(DropCapCarry {
                                 cap: dc,
                                 h_space: dc.h_space_pt * scale,
+                                indent: {
+                                    let (start, _, first, hang) =
+                                        effective_layout_indents(para, scale);
+                                    start + first - hang
+                                },
                                 frame: para_box,
                                 path: para_path.clone(),
                             });
@@ -17382,6 +17424,7 @@ impl Engine {
             /* Issue #616 — set by the paste that left pictures behind. */
             pictures_not_pasted: Vec::new(),
             line_numbers_suppressed: self.line_numbers_suppressed_at(&sel.caret.path),
+            drop_cap: self.drop_cap_at(&sel.caret.path),
         }
     }
 
@@ -18492,6 +18535,16 @@ impl Engine {
                 Some(new_doc) => self.commit_story_edit(&new_doc, sel.caret),
                 None => self.selection_changed(),
             },
+            CollapsedDelete::PutLetterBack(site) => {
+                if let Some(refused) = self.refuse_untracked("DeleteAtCaret: a drop cap") {
+                    return refused;
+                }
+                let caret = to_bridge_pos(site.moved(&to_engine_pos(sel.caret), false));
+                match temp.without_drop_cap(&site) {
+                    Some(new_doc) => self.commit_story_edit(&new_doc, caret),
+                    None => self.selection_changed(),
+                }
+            }
             CollapsedDelete::SelectField(lo, hi) => self.select_for_field_delete(lo, hi, forward),
             CollapsedDelete::Range(del_start, del_end) => {
                 match self.delete_or_mark(&temp, del_start, del_end, !forward, RowDelete::Remove) {
@@ -20486,6 +20539,9 @@ impl Engine {
                 }
                 None => self.selection_changed(),
             },
+            CollapsedDelete::PutLetterBack(_) => {
+                self.do_set_drop_cap(sel.caret, bridge::BridgeDropCap::default(), None)
+            }
             /* Issue #570 — the first press next to a field selects it. */
             CollapsedDelete::SelectField(lo, hi) => self.select_for_field_delete(lo, hi, forward),
             CollapsedDelete::Range(del_start, del_end) => {
@@ -20818,6 +20874,9 @@ impl Engine {
             if doc.backspace_outdents_at(&path) {
                 return CollapsedDelete::Outdent(path);
             }
+        }
+        if let Some(site) = doc.drop_cap_joined_at(&to_engine_pos(caret.clone()), forward) {
+            return CollapsedDelete::PutLetterBack(site);
         }
         let (start, end) = match Self::delete_target_in(doc, code_view, caret, forward, by_word) {
             None => return CollapsedDelete::Nothing,
@@ -35905,6 +35964,9 @@ mod pdf_validate_fixtures_tests;
 /// Issue #328 — page borders, line numbers and drop caps, end to end.
 #[cfg(test)]
 mod border_scale_tests;
+/// Issue #865 — drop caps by command.
+#[cfg(test)]
+mod drop_cap_command_tests;
 /// Issue #865 — page borders and line numbers by command.
 #[cfg(test)]
 mod page_decor_command_tests;

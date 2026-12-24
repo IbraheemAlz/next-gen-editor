@@ -262,6 +262,10 @@ pub use border_line::{BorderGap, BorderLine};
 /// Issue #782 — the language of DATE / TIME names (tables + resolution).
 pub mod date_language;
 pub use date_language::{ArabicMonths, DateLanguage};
+/// Issue #865 — a drop cap made, changed and taken away by command.
+mod drop_cap;
+#[cfg(test)]
+mod drop_cap_tests;
 pub mod html;
 /// Issue #617 — a table's own formatting across the HTML clipboard.
 mod html_table;
@@ -271,6 +275,7 @@ pub mod media;
 pub mod numbering;
 pub mod package;
 pub mod page_decor;
+pub use drop_cap::{DropCapSettings, DropCapSite, DropCapSize};
 pub use page_decor::{
     BorderSides, DropCap, DropCapKind, LineNumberRestart, LineNumbering, LineNumberingPatch,
     PageBorderDisplay, PageBorderOffset, PageBorderScope, PageBorders, PageBordersPatch,
@@ -2499,6 +2504,23 @@ impl SourceMarkup {
             right.text_len = STALE_TEXT_LEN;
         }
         (Some(Box::new(left)), Some(Box::new(right)))
+    }
+
+    /// Issue #865 — the text in front of `at` reads like the text behind it:
+    /// it belongs to that text's source run rather than to runs of its own
+    /// (unless one holds unmodeled content the other does not).
+    pub(crate) fn join_run_at(&mut self, at: u32) {
+        let Some(i) = self.runs.iter().position(|r| r.start == at) else {
+            return;
+        };
+        let lead = &self.runs[i].lead;
+        if self.runs[..i]
+            .iter()
+            .all(|r| r.lead.is_empty() || r.lead == *lead)
+        {
+            self.runs.drain(..i);
+            self.runs[0].start = 0;
+        }
     }
 
     /// Merge for [`Paragraph::concat`]: the head's attributes and `<w:pPr>`

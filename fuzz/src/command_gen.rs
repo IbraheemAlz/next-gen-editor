@@ -42,7 +42,8 @@
 use arbitrary::{Arbitrary, Unstructured};
 use bridge::{
     Alignment, BlockPath, BridgeBorderStroke, BridgeBorderStyle, BridgeCellBorders, BridgeColumn,
-    BridgeParaPropertiesPatch, BridgeStyleProperties, BridgeTabKind, BridgeTabStop, Command,
+    BridgeDropCap, BridgeParaPropertiesPatch, BridgeStyleProperties, BridgeTabKind, BridgeTabStop,
+    Command,
     Direction, FieldKind, HeaderFooterArea, ImageBlob, ImageFit, ImageWrapMode, InsertSide,
     LineNumberingPatch, ListKind, LogicalPos, LogicalRange, MoveDirection, PageBordersPatch,
     SectionBreakKind, SelectionModifier, TablePropertiesPatch, TextAttrsPatch, TextBoxHop,
@@ -1438,7 +1439,7 @@ fn gen_page_decor_command(u: &mut Unstructured) -> Command {
             .unwrap_or(false)
             .then(|| u.choose(&edges).copied().unwrap_or(1))
     };
-    match small(u, 2) {
+    match small(u, 3) {
         0 => {
             let line = border_stroke(u);
             Command::SetPageBorders {
@@ -1464,9 +1465,23 @@ fn gen_page_decor_command(u: &mut Unstructured) -> Command {
                     .then(|| unsigned_points_or_hostile(u, 40)),
             }),
         },
-        _ => Command::SuppressLineNumbers {
+        2 => Command::SuppressLineNumbers {
             range: range(u),
             suppress: u.arbitrary().unwrap_or(true),
+        },
+        _ => Command::SetDropCap {
+            at: pos(u),
+            drop_cap: BridgeDropCap {
+                kind: u.arbitrary().unwrap_or_default(),
+                lines: u.choose(&[0, 1, 3, 10, 11]).copied().unwrap_or(3),
+                distance_pt: unsigned_points_or_hostile(u, 40),
+                font_family: u
+                    .ratio(1, 4)
+                    .unwrap_or(false)
+                    .then(|| "Liberation Serif".to_owned()),
+            },
+            /* The event log's: any size a stored row could hold. */
+            measured: u.arbitrary().unwrap_or_default(),
         },
     }
 }
@@ -2028,6 +2043,7 @@ classify_variants! {
     SetPageBorders { .. } => true,      // gen_page_decor_command (#865)
     SetLineNumbering { .. } => true,    // gen_page_decor_command (#865)
     SuppressLineNumbers { .. } => true, // gen_page_decor_command (#865)
+    SetDropCap { .. } => true,          // gen_page_decor_command (#865)
     ToggleList { .. } => true, // gen_targeted_command
     ChangeListLevel { .. } => false,
     ShiftListIndent { .. } => false,

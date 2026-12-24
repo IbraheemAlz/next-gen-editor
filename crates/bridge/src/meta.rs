@@ -610,6 +610,8 @@ command_meta! {
     SetPageBorders { .. } => M::FORMAT.body_only() ; (),
     SetLineNumbering { .. } => M::FORMAT.body_only() ; (),
     SuppressLineNumbers { .. } => M::FORMAT.body_only() ; (),
+    // The letter's size reads the loaded fonts: journalled with it.
+    SetDropCap { .. } => M::EDIT.body_only().no_reveal().journal_resolved() ; (drop_cap: T::Nested),
     ToggleList { .. } => M::FORMAT ; (),
     ChangeListLevel { .. } => M::FORMAT ; (),
     // Issue #768 - Tab on a list's first item (through TabKey).
@@ -932,7 +934,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 119;
+    const EXPECTED_VARIANT_COUNT: usize = 120;
 
     #[test]
     fn command_meta_is_exhaustive() {
@@ -1134,6 +1136,7 @@ mod tests {
                 K::SelectParagraphAt,
                 K::SelectCellAt,
                 K::EnterHeaderFooter,
+                K::SetDropCap,
                 K::SelectUnitsInPage,
             ],
             "a new layout-dependent command is journalled resolved (and the engine's \

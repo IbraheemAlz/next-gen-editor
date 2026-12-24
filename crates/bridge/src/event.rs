@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use tsify_next::Tsify;
 
 use crate::command::{
-    BridgeCellBorders, BridgeTabStop, FontSlot, HeaderFooterArea, LineNumberRestart,
+    BridgeCellBorders, BridgeDropCap, BridgeTabStop, FontSlot, HeaderFooterArea, LineNumberRestart,
     PageBorderPages, PageOrientation,
 };
 use crate::common::{
@@ -578,6 +578,13 @@ pub enum Event {
         /// style's). Additive.
         #[serde(default)]
         line_numbers_suppressed: bool,
+        /// Issue #865 — the drop cap of the caret's paragraph
+        /// (`DropCapKind::None`: it has none); absent where there can be
+        /// none (a table, a header or note, a list item, a text that does
+        /// not begin with a letter followed by more). Additive.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        drop_cap: Option<BridgeDropCap>,
     },
     /// Issue #239 — reply to `SetZoom` / `SetDeviceScale` when no
     /// `RenderPage` has run yet: there is no layout config to fold the

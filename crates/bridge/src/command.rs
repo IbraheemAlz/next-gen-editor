@@ -940,6 +940,25 @@ pub enum Command {
         range: LogicalRange,
         suppress: bool,
     },
+    /// Issue #865 — Word's Drop Cap (`<w:framePr w:dropCap>`): give the body
+    /// paragraph at `at` (its text, or the letter it has dropped already) a
+    /// drop cap, change the one it has, or put the letter back
+    /// (`DropCapKind::None`). The letter moves into a framed paragraph of its
+    /// own in front of the text; every position keeps its character. What
+    /// the paragraph has already pushes no undo step. Refused where there can
+    /// be none (`Event::SelectionChanged.drop_cap` says so before) and with
+    /// review mode on (`ErrorKind::CannotTrackChange`).
+    SetDropCap {
+        at: LogicalPos,
+        drop_cap: BridgeDropCap,
+        /// How large the letter came out, which only the loaded FONTS can
+        /// tell. Absent from a live dispatch; the event log records it
+        /// (`Engine::journal_entry`), so a replay on an engine without fonts
+        /// makes the same letter.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        measured: Option<DropCapMeasure>,
+    },
     /// Sprint 5 (UI Edition) — toggle list membership on every
     /// paragraph the range spans. `Off` clears `list_item`;
     /// `Bullet` / `Number` make every paragraph a level-0 item of a list
@@ -1373,6 +1392,47 @@ pub struct LineNumberingPatch {
     /// "From text", points, `0 ..= 1584`; `0` = Word's "Auto".
     #[tsify(optional)]
     pub distance_pt: Option<f32>,
+}
+
+/// Issue #865 — a paragraph's drop cap: what [`Command::SetDropCap`] makes,
+/// and what `Event::SelectionChanged.drop_cap` reads back.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct BridgeDropCap {
+    pub kind: DropCapKind,
+    /// "Lines to drop", `1 ..= 10`.
+    pub lines: u32,
+    /// "Distance from text", points, `0 ..= 1584`.
+    pub distance_pt: f32,
+    /// The letter's font id (as `TextAttrsPatch::font_family`); absent: the
+    /// font of the text.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub font_family: Option<String>,
+}
+
+/// Issue #865 — `<w:framePr w:dropCap>`.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum DropCapKind {
+    #[default]
+    None,
+    /// Inside the text, whose first lines wrap around it.
+    Dropped,
+    /// In the margin in front of the text.
+    InMargin,
+}
+
+/// Issue #865 — the size of a drop cap, see [`Command::SetDropCap`].
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct DropCapMeasure {
+    /// The frame's one line (`w:line`, exact), twips.
+    pub height_twips: i32,
+    /// The letter (`w:sz`), half-points.
+    pub half_points: u32,
+    /// How far the letter is lowered (`-w:position`), half-points.
+    pub lowered: i32,
 }
 
 /// Issue #865 — `<w:lnNumType w:restart>`.

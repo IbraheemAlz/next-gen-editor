@@ -510,7 +510,7 @@ pub struct DropCap {
 /// Value of attribute `name` in the start tag that opens `xml`
 /// (`name="…"` or `name='…'`) — the plain ASCII values these attributes
 /// take need no unescaping.
-fn attr_in_tag<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
+pub(crate) fn attr_in_tag<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
     let end = xml.find('>')?;
     let tag = &xml[..end];
     let mut from = 0;

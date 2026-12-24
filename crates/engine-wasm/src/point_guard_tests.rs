@@ -320,6 +320,47 @@ fn margins_the_gutter_leaves_no_room_for_are_refused() {
 
 // ---- SetParagraphIndent ---------------------------------------------------
 
+/// Issue #865 — Word's limits for the "Drop Cap" dialog.
+#[test]
+fn set_drop_cap_refuses_what_the_dialog_cannot_hold() {
+    let with = |kind, lines, distance_pt| Command::SetDropCap {
+        at: bpos_top(0, 0),
+        drop_cap: bridge::BridgeDropCap {
+            kind,
+            lines,
+            distance_pt,
+            font_family: None,
+        },
+        measured: None,
+    };
+    use bridge::DropCapKind::{Dropped, InMargin, None as NoCap};
+    let mut bad = vec![
+        (with(Dropped, 0, 0.0), "drop_cap.lines"),
+        (with(InMargin, 11, 0.0), "drop_cap.lines"),
+        (with(Dropped, u32::MAX, 0.0), "drop_cap.lines"),
+    ];
+    for d in UNSIGNED_BAD {
+        bad.push((with(Dropped, 3, d), "drop_cap.distance_pt"));
+    }
+    for (cmd, field) in bad {
+        let mut e = engine_over("hello");
+        let before = e.state_fingerprint_for_fuzzing();
+        let evt = e.apply_sync(cmd);
+        assert_refused(&e, &evt, before, "SetDropCap", field);
+    }
+    for (ok, blocks) in [
+        (with(Dropped, 1, 0.0), 2),
+        (with(InMargin, 10, 1584.0), 2),
+        /* Taking it away reads no size. */
+        (with(NoCap, 0, 0.0), 1),
+    ] {
+        let mut e = engine_over("hello");
+        let evt = e.apply_sync(ok.clone());
+        assert_accepted(&e, &evt, &format!("{ok:?}"));
+        assert_eq!(e.undo.current().blocks.len(), blocks);
+    }
+}
+
 /// Issue #865 — Word's limits for the "Line Numbers" dialog.
 #[test]
 fn set_line_numbering_refuses_what_the_dialog_cannot_hold() {

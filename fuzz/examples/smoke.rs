@@ -597,6 +597,7 @@ fn print_variant_coverage() {
         "SetPageBorders",
         "SetLineNumbering",
         "SuppressLineNumbers",
+        "SetDropCap",
         "SetPageMargins",
         "SetTabStops",
         "ModifyStyle",

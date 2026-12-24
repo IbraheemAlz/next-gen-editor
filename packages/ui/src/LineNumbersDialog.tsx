@@ -19,7 +19,7 @@ import {
     type LineNumbersDraft,
 } from './lineNumbersModel';
 import { MEASURE_STEP, measureLabel, measureText, readMeasure } from './measure';
-import './LineNumbersDialog.css';
+import './OptionsForm.css';
 
 export interface LineNumbersDialogProps {
     open: boolean;
@@ -143,7 +143,7 @@ export const LineNumbersDialog: Component<LineNumbersDialogProps> = (props) => {
                     void apply();
                 }}
             >
-                <label class="nge-line-numbers__check">
+                <label class="nge-options__check">
                     <input
                         type="checkbox"
                         checked={draft().on}
@@ -151,7 +151,7 @@ export const LineNumbersDialog: Component<LineNumbersDialogProps> = (props) => {
                     />
                     <span>Add line numbering</span>
                 </label>
-                <fieldset class="nge-line-numbers__options" disabled={!draft().on}>
+                <fieldset class="nge-options__grid" disabled={!draft().on}>
                     <label class="nge-form__label" for={`${id}-start`}>
                         Start at
                     </label>
@@ -197,7 +197,7 @@ export const LineNumbersDialog: Component<LineNumbersDialogProps> = (props) => {
                         }
                     />
                     <div
-                        class="nge-line-numbers__restart"
+                        class="nge-options__group"
                         role="radiogroup"
                         aria-labelledby={`${id}-restart`}
                     >
@@ -206,7 +206,7 @@ export const LineNumbersDialog: Component<LineNumbersDialogProps> = (props) => {
                         </div>
                         <For each={RESTARTS}>
                             {(r) => (
-                                <label class="nge-line-numbers__check">
+                                <label class="nge-options__check">
                                     <input
                                         type="radio"
                                         name={`${id}-restart`}

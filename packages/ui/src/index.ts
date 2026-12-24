@@ -64,6 +64,9 @@ export { LineNumbersMenu } from './LineNumbersMenu';
 export { LineNumbersDialog } from './LineNumbersDialog';
 export type { LineNumbersDialogProps } from './LineNumbersDialog';
 export { PageBordersMenu } from './PageBordersMenu';
+export { DropCapMenu } from './DropCapMenu';
+export { DropCapDialog } from './DropCapDialog';
+export type { DropCapDialogProps } from './DropCapDialog';
 export { MarginsMenu } from './MarginsMenu';
 export type { MarginsMenuProps } from './MarginsMenu';
 

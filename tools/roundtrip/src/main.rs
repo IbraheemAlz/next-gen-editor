@@ -474,6 +474,7 @@ fn run_default() -> Result<()> {
     page_decor::run_page_borders_roundtrip()?;
     page_decor::run_line_numbers_roundtrip()?;
     page_decor::run_suppressed_lines_roundtrip()?;
+    page_decor::run_drop_cap_roundtrip()?;
 
     println!("\nPASS");
     Ok(())

@@ -16,15 +16,17 @@
  *   3. Line Numbers menu (`LineNumbersMenu`, issue #865) — none /
  *      continuous / per page / per section, "Suppress for Current
  *      Paragraph" and the options dialog.
- *   4. Paragraph Borders button → opens `ParagraphBordersDialog`, the
+ *   4. Drop Cap menu (`DropCapMenu`, issue #865) — none / dropped / in
+ *      margin and the options dialog.
+ *   5. Paragraph Borders button → opens `ParagraphBordersDialog`, the
  *      full per-edge style/width/colour picker (issue #41). Its active
  *      state reflects the live `paragraph_borders` read-back.
- *   5. Page Borders menu (`PageBordersMenu`, issue #865) — the lines
+ *   6. Page Borders menu (`PageBordersMenu`, issue #865) — the lines
  *      around the page and the pages that have them.
- *   6. Margins menu (`MarginsMenu`) — Word's margin presets →
+ *   7. Margins menu (`MarginsMenu`) — Word's margin presets →
  *      `Command::SetPageMargins`; "Custom Margins" opens Page Setup on
  *      its margins.
- *   7. Page Setup… → `PageSetupDialog` (orientation, section direction,
+ *   8. Page Setup… → `PageSetupDialog` (orientation, section direction,
  *      margins).
  *
  * See `crates/bridge/src/command.rs` for the wire types and
@@ -47,6 +49,7 @@ import {
 } from '@nge/core';
 import { ColumnsMenu } from './ColumnsMenu';
 import { createMenu } from './createMenu';
+import { DropCapMenu } from './DropCapMenu';
 import { LineNumbersMenu } from './LineNumbersMenu';
 import { MarginsMenu } from './MarginsMenu';
 import { PageBordersMenu } from './PageBordersMenu';
@@ -251,6 +254,8 @@ export const LayoutControls: Component<LayoutControlsProps> = (props) => {
             </div>
 
             <LineNumbersMenu />
+
+            <DropCapMenu />
 
             <button
                 class="nge-btn nge-layout__btn"

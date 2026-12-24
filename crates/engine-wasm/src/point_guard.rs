@@ -22,6 +22,7 @@
 //! | `SetTabStops` | `stops[i].position_pt` | `-1584 ..= 1584` |
 //! | `SetTabStops` | `stops` (the list length) | at most 64 (issue #503 residue) |
 //! | `SetLineNumbering` | `numbering.{count_by, start_at, distance_pt}` | `1 ..= 100`, `1 ..= 32767`, `0 ..= 1584` (issue #865) |
+//! | `SetDropCap` | `drop_cap.{lines, distance_pt}` of a drop cap | `1 ..= 10`, `0 ..= 1584` (issue #865) |
 //! | `ModifyStyle` | `properties.para_props.{indent_start_pt, indent_end_pt, first_line_pt, line_spacing_multiplier}` | as the direct commands |
 //!
 //! (1584 pt = 22 in, Word's largest margin / indent / spacing / tab
@@ -140,6 +141,21 @@ fn multiple(field: &str, value: f32) -> Option<Refused> {
     })
 }
 
+/// Issue #865 — Word's limits for the "Drop Cap" dialog; no drop cap has no
+/// size.
+fn drop_cap(cap: &bridge::BridgeDropCap) -> Option<Refused> {
+    if cap.kind == bridge::DropCapKind::None {
+        return None;
+    }
+    (!(1..=10).contains(&cap.lines))
+        .then(|| Refused {
+            field: "drop_cap.lines".to_owned(),
+            value: cap.lines as f32,
+            range: "1..=10, Word's drop cap limits".to_owned(),
+        })
+        .or_else(|| gutter("drop_cap.distance_pt", cap.distance_pt))
+}
+
 /// Issue #865 — Word's limits for the "Line Numbers" dialog.
 fn line_numbering(n: &bridge::LineNumberingPatch) -> Option<Refused> {
     let count = |field: &str, value: Option<u32>, max: u32| {
@@ -219,6 +235,7 @@ fn first_refused(cmd: &Command) -> Option<Refused> {
             properties.para_props.as_ref().and_then(para_patch)
         }
         Command::SetLineNumbering { numbering, .. } => numbering.as_ref().and_then(line_numbering),
+        Command::SetDropCap { drop_cap: cap, .. } => drop_cap(cap),
         _ => None,
     }
 }

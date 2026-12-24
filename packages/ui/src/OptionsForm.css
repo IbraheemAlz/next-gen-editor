@@ -1,4 +1,6 @@
-.nge-line-numbers__check {
+/* The options of a layout dialog (Line Numbers, Drop Cap): a label and a box
+ * a row, and groups of choices across both. */
+.nge-options__check {
     display: flex;
     align-items: center;
     gap: var(--nge-space-2);
@@ -6,7 +8,7 @@
     cursor: pointer;
 }
 
-.nge-line-numbers__options {
+.nge-options__grid {
     display: grid;
     grid-template-columns: 1fr 96px;
     align-items: center;
@@ -17,15 +19,15 @@
     border: none;
 }
 
-.nge-line-numbers__options[disabled] {
+.nge-options__grid[disabled] {
     opacity: 0.5;
 }
 
-.nge-line-numbers__options[disabled] :is(label, input) {
+.nge-options__grid[disabled] :is(label, input) {
     cursor: not-allowed;
 }
 
-.nge-line-numbers__restart {
+.nge-options__group {
     display: grid;
     grid-column: 1 / -1;
     gap: var(--nge-space-2);

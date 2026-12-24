@@ -391,6 +391,15 @@ fn position_commands(from: BridgeLogicalPos, to: BridgeLogicalPos) -> Vec<Vec<Co
             range: range(),
             suppress: true,
         }),
+        one(Command::SetDropCap {
+            at: at(),
+            drop_cap: bridge::BridgeDropCap {
+                kind: bridge::DropCapKind::Dropped,
+                lines: 3,
+                ..Default::default()
+            },
+            measured: None,
+        }),
         one(Command::ToggleList {
             range: range(),
             kind: ListKind::Bullet,
