@@ -43,7 +43,7 @@ paths:
   one record, of how it was at first, gone when it is like that again. So is the
   look a paragraph's mark takes from the first text typed or pasted into it
   (`mark_follows_text`, #1158); Backspace over one's own Enter takes that back
-  (`take_back_mark`). What
+  (`delete_own_mark`, #1110). What
   cannot be recorded is refused (`refuse_untracked`) and its control closed
   (`untrackedReason`): a drop cap, a page number's line in a header. Neither
   yet: table, row and cell properties (#660), columns and merged cells (#488),
