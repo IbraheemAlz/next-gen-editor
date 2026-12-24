@@ -9,7 +9,9 @@
 //!
 //! Twip values land in the engine model verbatim; layout converts to px.
 
-use crate::schema::ct_rpr::{attr_val, on_off, parse_hex_color, schema_rank, toggle_on};
+use crate::schema::ct_rpr::{
+    attr_val, on_off, parse_hex_color, schema_rank, text_shading, toggle_on,
+};
 use crate::schema::measure::{SIGNED_TWIPS, TWIPS, attr_measure_twips};
 use engine::{Alignment, Indent, LineHeight, ParaProperties, TextDirection};
 use quick_xml::events::BytesStart;
@@ -220,9 +222,7 @@ pub fn apply_ppr(name: &[u8], e: &BytesStart, props: &mut ParaProperties) {
             });
         }
         b"w:shd" => {
-            /* `w:fill="auto"` / malformed hex → `None` (shading cleared),
-            matching the cell `<w:tcPr><w:shd>` path. */
-            props.shading = attr_val(e, b"w:fill").and_then(|v| parse_hex_color(&v));
+            props.shading = text_shading(e);
             /* Issue #419 — a pattern (`w:val` other than `clear`, or a
             pattern colour) is modeled next to the fill. */
             let val = attr_val(e, b"w:val").map(|v| v.trim().to_string());
@@ -414,10 +414,22 @@ mod tests {
         assert_eq!(p.shading, Some([0xA5, 0xD6, 0xA7, 255]));
     }
 
+    /// Issue #1146: Word's "No Color" says so, over a style that shades; a
+    /// `<w:shd>` that names no colour otherwise says nothing (#1026).
     #[test]
-    fn shd_fill_auto_clears_shading() {
-        let p = parse_ppr(br#"<w:pPr><w:shd w:val="clear" w:fill="auto"/></w:pPr>"#);
-        assert_eq!(p.shading, None);
+    fn shd_can_say_no_color_or_nothing() {
+        let shading = |shd: &str| parse_ppr(format!("<w:pPr>{shd}</w:pPr>").as_bytes()).shading;
+        let none = Some(engine::text_ground::NO_COLOR);
+        let said = shading(r#"<w:shd w:val="clear" w:color="auto" w:fill="auto"/>"#);
+        assert_eq!(said, none);
+        for silent in [
+            r#"<w:shd w:val="nil"/>"#,
+            r#"<w:shd w:val="nil" w:color="auto" w:fill="auto"/>"#,
+            r#"<w:shd w:val="clear" w:fill="auto"/>"#,
+            r#"<w:shd w:val="pct25" w:color="FF0000" w:fill="auto"/>"#,
+        ] {
+            assert_eq!(shading(silent), None, "{silent}");
+        }
     }
 
     #[test]

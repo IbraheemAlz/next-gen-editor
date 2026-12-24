@@ -18,7 +18,7 @@
 //! Measured on the pages of Word for the web, 2026-12-24; the page colour was
 //! not measured.
 
-use crate::{BlockPath, DocumentTree, PathStep, SpanStyle};
+use crate::{BlockPath, DocumentTree, ParaProperties, PathStep, SpanStyle};
 
 /// A colour that says "none": it covers what a style gives and paints nothing.
 pub const NO_COLOR: [u8; 4] = [0; 4];
@@ -76,7 +76,7 @@ pub fn highlight_name([r, g, b, a]: [u8; 4]) -> Option<&'static str> {
 }
 
 /// `color` where it paints something.
-fn painted(color: Option<[u8; 4]>) -> Option<[u8; 4]> {
+pub(crate) fn painted(color: Option<[u8; 4]>) -> Option<[u8; 4]> {
     color.filter(|&[_, _, _, alpha]| alpha != 0)
 }
 
@@ -136,15 +136,22 @@ impl SpanStyle {
     }
 }
 
+impl ParaProperties {
+    /// The colour the paragraph is shaded in (`<w:shd>`), if any: what paints,
+    /// saves or copies it asks here, never [`Self::shading`], which can also
+    /// say [`NO_COLOR`] over a style that shades (issue #1146).
+    pub fn fill(&self) -> Option<[u8; 4]> {
+        painted(self.shading)
+    }
+}
+
 impl DocumentTree {
     /// What the text of the paragraph at `path` stands on where its run has no
     /// shading: the paragraph's own, else that of the innermost cell around it
     /// that has one. `None` for paper (the page's colour, a text box's fill are
     /// their owners' to say).
     pub fn text_ground_at(&self, path: &BlockPath) -> Option<[u8; 4]> {
-        let own = self
-            .paragraph_at_path(path)
-            .and_then(|p| painted(p.props.shading));
+        let own = self.paragraph_at_path(path).and_then(|p| p.props.fill());
         let cell = |at: usize| {
             let PathStep::Cell { row, col } = path.steps[at] else {
                 return None;

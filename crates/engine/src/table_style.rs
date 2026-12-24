@@ -63,8 +63,8 @@
 use crate::table_style_props::{RowFormat, StyledRowProps, StyledTableProps};
 use crate::{
     BlockPath, BorderStroke, BorderStyle, CellBorders, CellMargins, CellWidth, DocumentTree,
-    MAX_STYLE_CHAIN, ParaProperties, PathStep, ResolvedCellMargins, SpanStyle, Table, TableCell,
-    TableLayout, TableProperties, TableRow, VMergeRole, VerticalAlign, merged_borders,
+    MAX_STYLE_CHAIN, ParaProperties, PathStep, ResolvedCellMargins, SpanStyle, StyleCascade, Table,
+    TableCell, TableLayout, TableProperties, TableRow, VMergeRole, VerticalAlign, merged_borders,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -875,6 +875,59 @@ impl TableStyleScope {
             para: folded.para,
             run: folded.run,
         }
+    }
+}
+
+/// The style cascade at one paragraph after another, each in its place: in a
+/// cell with what the style of its table gives ([`DocumentTree::
+/// table_layer_at`]). A command walks many cells of one table, so what the
+/// style says is worked out once per kind of cell.
+pub(crate) struct CellCascades<'a> {
+    doc: &'a DocumentTree,
+    cascade: StyleCascade<'a>,
+    /// The table the walk is in, by its path.
+    table: Option<(Vec<PathStep>, &'a Table, TableStyleScope)>,
+    layers: HashMap<RegionSet, TableCellLayer>,
+}
+
+impl<'a> CellCascades<'a> {
+    pub(crate) fn of(doc: &'a DocumentTree) -> Self {
+        Self {
+            doc,
+            cascade: doc.style_cascade(),
+            table: None,
+            layers: HashMap::new(),
+        }
+    }
+
+    /// The cascade for the paragraph at `path`.
+    pub(crate) fn at(&mut self, path: &BlockPath) -> StyleCascade<'_> {
+        let cascade = self.cascade;
+        cascade.in_table_cell(self.layer_at(path))
+    }
+
+    fn layer_at(&mut self, path: &BlockPath) -> Option<&TableCellLayer> {
+        let in_cell = |s: &PathStep| matches!(s, PathStep::Cell { .. });
+        let at = path.steps.iter().rposition(in_cell)?;
+        let PathStep::Cell { row, col } = path.steps[at] else {
+            return None;
+        };
+        let table_path = &path.steps[..at];
+        if self.table.as_ref().is_none_or(|(p, ..)| p != table_path) {
+            let steps = table_path.to_vec();
+            let table = self.doc.table_at_path(&BlockPath {
+                steps: steps.clone(),
+            })?;
+            let scope = TableStyleScope::new(table, &self.doc.table_styles);
+            self.table = Some((steps, table, scope));
+            self.layers.clear();
+        }
+        let (_, table, scope) = self.table.as_ref()?;
+        scope.style.as_ref()?;
+        let regions = scope.regions_at(table, row as usize, col as usize)?;
+        let layer = self.layers.entry(regions);
+        let layer = layer.or_insert_with(|| scope.layer(regions));
+        (!layer.is_empty()).then_some(&*layer)
     }
 }
 

@@ -621,7 +621,7 @@ impl Edit<'_> {
 
     fn mark(&self, p: &mut Paragraph, marks: &Marks) {
         let look =
-            |p: &Paragraph| Look::new(&self.now.cascade, self.now.defaults, p.style_id.as_deref());
+            |p: &Paragraph| Look::new(self.now.cascade, self.now.defaults, p.style_id.as_deref());
         if let (Some(first), Some(last)) = (marks.stretches.first(), marks.stretches.last()) {
             let (lo, hi) = (first.start, last.end);
             if let Some(review) = self.review {

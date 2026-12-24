@@ -428,7 +428,7 @@ fn build_paragraph_box(
             .and_then(|b| layout::ParagraphBorders::around_indents(b, direction, indents, 1.0)),
     );
     pbox.shading = props
-        .shading
+        .fill()
         .map(|rgba| layout::ParagraphFill::around_indents(rgba, direction, indents, 1.0));
     pbox
 }

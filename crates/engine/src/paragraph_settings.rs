@@ -1,15 +1,19 @@
 //! The settings of a paragraph: what it shows of them, and a change to them
 //! (issues #815 / #863 the boxes of the ribbon, #1214 the paragraph dialog).
 //!
-//! A change stores the least that shows what was asked for: nothing where the
-//! paragraph shows it already, no value of its own where what lies beneath
-//! (its style; for the indents of a list item its list) says the same, else
-//! its DIRECT value, an explicit zero or "off" included (issue #623). What
-//! nobody asked about keeps coming from where it came from.
+//! A change stores the least that shows what was asked for, by the rule of
+//! `direct_format`: nothing where the paragraph shows it already, no value of
+//! its own where what lies beneath (its style; for the indents of a list item
+//! its list) says the same, else its DIRECT value, an explicit zero or "off"
+//! included (issue #623). What nobody asked about keeps coming from where it
+//! came from.
 
+use crate::direct_format::{Own, settled};
 use crate::page_decor::{
     own_line_number_switch, paragraph_suppresses_line_numbers, replace_in_bag,
 };
+use crate::shown_paragraph::ShownParagraph;
+use crate::table_style::CellCascades;
 use crate::{
     AlignTo, Alignment, AutoSpacing, BlockPath, DocumentTree, Indent, LineHeight, LogicalPos,
     ParaProperties, Paragraph, Spacing, SpacingZero, StyleCascade, TextDirection,
@@ -83,14 +87,22 @@ impl<T> From<Option<T>> for Ask<T> {
 }
 
 impl<T: Copy + PartialEq> Ask<T> {
-    /// The paragraph's own value afterwards. It has `own` now, shows `shown`,
-    /// and would show `beneath` without a value of its own.
-    fn settle(self, own: Option<T>, shown: T, beneath: T) -> Option<T> {
+    /// What becomes of the paragraph's own value (`direct_format`). It shows
+    /// `shown`, and would show `beneath` without one.
+    fn settled(&self, shown: T, beneath: T) -> Own {
         match self {
-            Self::Leave => own,
-            Self::Is(value) if value == shown => own,
-            Self::Is(value) if value != beneath => Some(value),
-            Self::Is(_) | Self::Beneath => None,
+            Self::Leave => Own::Stays,
+            Self::Beneath => Own::Goes,
+            Self::Is(value) => settled(value, &shown, &beneath),
+        }
+    }
+
+    /// The paragraph's own value afterwards, which is `own` now.
+    fn settle(self, own: Option<T>, shown: T, beneath: T) -> Option<T> {
+        match (self.settled(shown, beneath), self) {
+            (Own::Stays, _) => own,
+            (Own::Is, Self::Is(value)) => Some(value),
+            _ => None,
         }
     }
 }
@@ -147,11 +159,13 @@ impl ParagraphPatch {
         /* A number switches the automatic gap beneath it off, as Word does
         (issue #818). */
         type Gap = (Option<i32>, Option<bool>);
-        let gap = |ask: Ask<i32>, own: Gap, shown: i32, beneath: i32, auto: bool| match ask {
-            Ask::Leave => own,
-            Ask::Is(twips) if twips == shown => own,
-            Ask::Is(twips) if twips != beneath => (Some(twips), auto.then_some(false)),
-            Ask::Is(_) | Ask::Beneath => (None, None),
+        let gap = |ask: Ask<i32>, own: Gap, shown: i32, beneath: i32, auto: bool| match (
+            ask.settled(shown, beneath),
+            ask,
+        ) {
+            (Own::Stays, _) => own,
+            (Own::Is, Ask::Is(twips)) => (Some(twips), auto.then_some(false)),
+            _ => (None, None),
         };
         let before = own.names_space_before().then_some(own.spacing.before_twips);
         let after = own.names_space_after().then_some(own.spacing.after_twips);
@@ -277,22 +291,50 @@ impl DocumentTree {
         end: LogicalPos,
         patch: &ParagraphPatch,
     ) -> Option<Self> {
+        self.try_change_settings(start, end, &mut |_, _| *patch)
+    }
+
+    /// [`Self::try_set_paragraph_settings`], the change asked for paragraph by
+    /// paragraph, of what it shows.
+    pub(crate) fn try_change_settings(
+        &self,
+        start: LogicalPos,
+        end: LogicalPos,
+        change: &mut dyn FnMut(&Paragraph, &ParagraphSettings) -> ParagraphPatch,
+    ) -> Option<Self> {
         let (start, end) = order_positions(start, end);
         let paths = self.range_paragraph_paths(&start, &end);
         let cascade = self.style_cascade();
+        let mut places = CellCascades::of(self);
         let mut blocks = self.blocks.clone();
+        let mut turned = false;
         let changed = mutate_format_in_top(&mut blocks, &paths, |i, para| {
-            let shown = self.settings_of(cascade, &paths[i], para);
-            let (beneath, auto) = self.settings_beneath(cascade, &paths[i], para);
-            let own = patch.over(&para.direct_overrides, &shown, (&beneath, auto));
+            let here = places.at(&paths[i]);
+            let shown = self.settings_of(here, para);
+            let (beneath, auto) = self.settings_beneath(here, para);
+            let patch = change(para, &shown);
+            let mut own = patch.over(&para.direct_overrides, &shown, (&beneath, auto));
+            /* In a line without text the first letter decides the direction
+            when nothing says it (issue #731), so there it is said. */
+            if let Ask::Is(direction) = patch.direction
+                && para.props.direction.is_none()
+                && crate::text_input::holds_no_text(&para.text)
+            {
+                own.direction = Some(direction);
+            }
             if own != para.direct_overrides {
+                turned |= own.direction != para.direct_overrides.direction;
                 para.direct_overrides = own;
                 cascade.recompute(para, &self.style_defaults);
             }
         });
+        let doc = changed.then(|| self.with_blocks(blocks))?;
         /* A list's number in words is in the paragraph's language, which the
         direction decides (issue #889). */
-        changed.then(|| self.with_blocks(blocks).with_list_markers_refreshed())
+        Some(match turned {
+            true => doc.with_list_markers_refreshed(),
+            false => doc,
+        })
     }
 
     /// Set the space before / after (points; `None` leaves that gap as it is)
@@ -317,9 +359,9 @@ impl DocumentTree {
         &'a self,
         paths: &'a [BlockPath],
     ) -> impl Iterator<Item = ParagraphSettings> + 'a {
-        let cascade = self.style_cascade();
+        let mut places = CellCascades::of(self);
         paths.iter().filter_map(move |path| {
-            Some(self.settings_of(cascade, path, self.paragraph_at_path(path)?))
+            Some(self.settings_of(places.at(path), self.paragraph_at_path(path)?))
         })
     }
 
@@ -328,37 +370,30 @@ impl DocumentTree {
         &'a self,
         paths: &'a [BlockPath],
     ) -> impl Iterator<Item = ParagraphSettings> + 'a {
-        let cascade = self.style_cascade();
+        let mut places = CellCascades::of(self);
         paths.iter().filter_map(move |path| {
             let para = self.paragraph_at_path(path)?;
-            Some(self.settings_beneath(cascade, path, para).0)
+            Some(self.settings_beneath(places.at(path), para).0)
         })
     }
 
-    fn settings_of(
-        &self,
-        cascade: StyleCascade<'_>,
-        path: &BlockPath,
-        para: &Paragraph,
-    ) -> ParagraphSettings {
-        let shown = self.shown_paragraph(cascade, path, para);
+    /// What `para` shows over the cascade of its place.
+    fn settings_of(&self, here: StyleCascade<'_>, para: &Paragraph) -> ParagraphSettings {
+        let shown = ShownParagraph::over(here, &self.style_defaults, para);
         let beneath = para.indent_beneath(shown.props.indent);
         let indent = para.direct_overrides.indent.over(beneath);
         self.settings_in(&shown.props, indent, shown.rtl)
     }
 
-    /// ... and the automatic gaps among them.
+    /// ... and without values of its own, with the automatic gaps of that.
     fn settings_beneath(
         &self,
-        cascade: StyleCascade<'_>,
-        path: &BlockPath,
+        here: StyleCascade<'_>,
         para: &Paragraph,
     ) -> (ParagraphSettings, AutoSpacing) {
-        let layer = self.cell_layer(path);
-        let cascade = cascade.in_table_cell(layer.as_ref());
         let style = para.style_id.as_deref();
-        let props = cascade.para(&self.style_defaults, style);
-        let rtl = cascade.direction(style) == Some(TextDirection::Rtl);
+        let props = here.para(&self.style_defaults, style);
+        let rtl = here.direction(style) == Some(TextDirection::Rtl);
         let indent = para.indent_beneath(props.indent);
         (self.settings_in(&props, indent, rtl), props.auto_spacing)
     }

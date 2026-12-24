@@ -46,7 +46,7 @@ fn fill_of(
     direction: ShapingDirection,
     scale: f32,
 ) -> Option<layout::ParagraphFill> {
-    let rgba = para.props.shading?;
+    let rgba = para.props.fill()?;
     let indents: [f32; 4] = effective_layout_indents(para, scale).into();
     Some(layout::ParagraphFill::around_indents(
         rgba, direction, indents, scale,

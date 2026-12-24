@@ -327,7 +327,7 @@ impl Engine {
         let defaults = self.default_text_look();
         if start == end && !self.holds_mark_alone(&start, &end) {
             let look = self.caret_style(&start, true).full;
-            let patch = step.apply(SpanStyle::default(), &look, &defaults);
+            let patch = step.sizes(&look, &defaults);
             return if patch == SpanStyle::default() {
                 self.selection_changed()
             } else {

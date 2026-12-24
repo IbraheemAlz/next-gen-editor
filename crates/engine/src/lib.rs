@@ -170,6 +170,9 @@ mod change_case;
 mod change_case_tests;
 /// Issue #432 — `SetParagraphBorders` stores DIRECT borders.
 mod direct_borders;
+/// What one sets by hand, and what stays of it in the document (#1143, #1146,
+/// #1199).
+mod direct_format;
 pub use direct_borders::{BorderEdges, BordersApart};
 #[cfg(test)]
 mod direct_borders_tests;
@@ -4962,10 +4965,10 @@ pub struct ParaProperties {
     /// [`Self::list_binding`].
     pub list_item: Option<NumPr>,
     /// Sprint 6 (UI Edition) — `<w:pPr><w:shd w:fill>` paragraph
-    /// background fill. `None` ⇒ transparent (the implicit default).
-    /// Mirror of the cell-shading model; the renderer paints a filled
-    /// rect at the paragraph's bounding rectangle before drawing the
-    /// `<w:pBdr>` strokes.
+    /// background fill, painted behind the text and under the `<w:pBdr>`
+    /// strokes. `None`: nothing said, a style's shows;
+    /// [`text_ground::NO_COLOR`]: none, whatever a style gives (issue
+    /// #1146). Read it through [`Self::fill`].
     pub shading: Option<[u8; 4]>,
     /// Issue #419 — the pattern half of the paragraph's `<w:shd>`
     /// (`w:val` + `w:color`), when it is not the plain `clear` / `auto`
@@ -5041,11 +5044,7 @@ impl ParaProperties {
     /// ([`StyleCascade::recompute`], [`StyleCascade::bind_list`]) derive
     /// [`Paragraph::list_item`] with.
     pub fn list_binding(&self) -> Option<ListItem> {
-        let NumPr { num_id, ilvl } = self.list_item?;
-        num_id.filter(|&id| id != 0).map(|num_id| ListItem {
-            num_id,
-            ilvl: ilvl.unwrap_or(0),
-        })
+        self.list_item?.item()
     }
 
     /// Issue #95 / #179 — the effective widow / orphan control. `default_on`
@@ -5493,6 +5492,13 @@ impl NumPr {
         num_id: Some(0),
         ilvl: Some(0),
     };
+
+    /// The item it makes of its paragraph; none for `numId` 0.
+    fn item(self) -> Option<ListItem> {
+        let num_id = self.num_id.filter(|&id| id != 0)?;
+        let ilvl = self.ilvl.unwrap_or(0);
+        Some(ListItem { num_id, ilvl })
+    }
 
     /// `patch` over `base`, each half on its own.
     fn merged(base: Option<Self>, patch: Option<Self>) -> Option<Self> {
@@ -10117,7 +10123,8 @@ impl DocumentTree {
 
     /// Issue #783 — [`Self::apply_style_targets`], `None` when the patch
     /// changes no character and no mark of the targets (every covered
-    /// byte already has what it sets): no undo step, nothing dirtied.
+    /// byte already shows what it sets, `direct_format`): no undo step,
+    /// nothing dirtied.
     pub fn try_apply_style_targets(
         &self,
         targets: &[RangeTarget],
@@ -10129,23 +10136,20 @@ impl DocumentTree {
         }
         let paths: Vec<BlockPath> = live.iter().map(|t| t.path.clone()).collect();
         let mut blocks = self.blocks.clone();
-        let cascade = self.style_cascade();
+        let mut looks = tracked_format::Looks::of(self);
         let changed = mutate_format_in_top(&mut blocks, &paths, |k, para| {
             let target = live[k];
             /* Issues #381 / #372 — text (and a mark) formatted back to
             what a tracked change recorded for it is no longer changed. */
-            let look = tracked_format::Look::new(
-                &cascade,
-                &self.style_run_defaults,
-                para.style_id.as_deref(),
-            );
+            let look = looks.at(&target.path, para.style_id.as_deref());
             if target.lo < target.hi {
-                *para = para.apply_style(target.lo, target.hi, patch.clone());
+                *para =
+                    para.restyle_with(target.lo, target.hi, |own| look.set_by_hand(own, &patch));
                 let (lo, hi) = (para.snap_offset(target.lo), para.snap_offset(target.hi));
                 para.drop_restored_format_changes(lo, hi, &look);
             }
             if target.mark {
-                para.patch_mark(&patch);
+                para.patch_mark(&look, &patch);
                 para.drop_restored_mark_change(&look);
             }
         });
@@ -10175,19 +10179,14 @@ impl DocumentTree {
     }
 
     /// Issue #783 — [`Self::set_alignment`], `None` when every paragraph
-    /// of the range already carries `align` directly (nothing to undo).
+    /// of the range shows `align` already (nothing to undo).
     pub fn try_set_alignment(
         &self,
         start: LogicalPos,
         end: LogicalPos,
         align: Alignment,
     ) -> Option<Self> {
-        self.try_format_range_paragraphs(start, end, |para| {
-            para.props.alignment = Some(align);
-            /* Sprint 12 (#11) — shadow direct_overrides so a
-            subsequent ApplyStyle preserves this user edit. */
-            para.direct_overrides.alignment = Some(align);
-        })
+        self.try_align_to(start, end, AlignTo::logical(align))
     }
 
     /// Set paragraph base direction (`<w:bidi>`) on every paragraph the
@@ -10209,20 +10208,18 @@ impl DocumentTree {
     }
 
     /// Issue #783 — [`Self::set_direction`], `None` when every paragraph
-    /// of the range already carries `direction` directly.
+    /// of the range reads that way already.
     pub fn try_set_direction(
         &self,
         start: LogicalPos,
         end: LogicalPos,
         direction: TextDirection,
     ) -> Option<Self> {
-        self.try_format_range_paragraphs(start, end, |para| {
-            para.props.direction = Some(direction);
-            para.direct_overrides.direction = Some(direction);
-        })
-        /* A list's number in words is in the paragraph's language, which the
-        direction decides (issue #889). */
-        .map(Self::with_list_markers_refreshed)
+        let patch = ParagraphPatch {
+            direction: Ask::Is(direction),
+            ..ParagraphPatch::default()
+        };
+        self.try_set_paragraph_settings(start, end, &patch)
     }
 
     /// Index of the marker paragraph that closes the section covering
@@ -10966,7 +10963,7 @@ impl DocumentTree {
 
     /// [`Self::set_paragraph_indent`] for the sides `patch` names: every
     /// paragraph keeps its own of the others (issue #863). `None` when all of
-    /// them already have exactly this direct indent (issue #783).
+    /// them show it already (issue #783).
     pub fn try_set_paragraph_indent(
         &self,
         start: LogicalPos,
@@ -10976,31 +10973,14 @@ impl DocumentTree {
         /* No `.max(0.0)` floor: negative start/end are first-class outdents
         (Bug B — "the grey area"). The Ruler clamps the drag to the page
         edge so the model never receives an outdent larger than the margin. */
-        let twips = |pt: f32| (pt * 20.0).round() as i32;
-        let mut want = Indent::default();
-        if let Some(pt) = patch.start_pt {
-            want.set_start(twips(pt));
-        }
-        if let Some(pt) = patch.end_pt {
-            want.set_end(twips(pt));
-        }
-        if let Some(pt) = patch.first_line_pt {
-            want.set_first_line_to(twips(pt));
-        }
-        let cascade = self.style_cascade();
-        self.try_format_range_paragraphs(start, end, |para| {
-            /* Issue #819 — a zero is spelled out only where it holds an
-            inherited indent off (the style's, or the list level's). */
-            let style = cascade
-                .para(&self.style_defaults, para.style_id.as_deref())
-                .indent;
-            let own = want
-                .over(para.direct_overrides.indent)
-                .zeros_over(&para.indent_beneath(style));
-            para.props.indent = own.over(style);
-            /* Sprint 12 (#11) — shadow into direct_overrides. */
-            para.direct_overrides.indent = own;
-        })
+        let ask = |pt: Option<f32>| pt.map(|pt| (pt * 20.0).round() as i32).into();
+        let patch = ParagraphPatch {
+            start: ask(patch.start_pt),
+            end: ask(patch.end_pt),
+            first_line: ask(patch.first_line_pt),
+            ..ParagraphPatch::default()
+        };
+        self.try_set_paragraph_settings(start, end, &patch)
     }
 
     /// Issue #277 — the style a paragraph created by Enter at the end
@@ -11148,6 +11128,7 @@ impl DocumentTree {
             }
         }
         let cascade = self.style_cascade();
+        let style_id = cascade.named_style(style_id);
         let (start, end) = order_positions(start, end);
         let targets = self.range_targets(&start, &end);
         let paths: Vec<BlockPath> = targets.iter().map(|t| t.path.clone()).collect();
@@ -11157,7 +11138,9 @@ impl DocumentTree {
             /* Issue #747 — the text takes the style: direct character
             formatting covering most of the paragraph goes (Word). */
             *para = para.reset_direct_formatting_for_style();
-            para.style_id = style_id.clone();
+            if cascade.named_style(para.style_id.clone()) != style_id {
+                para.style_id = style_id.clone();
+            }
             cascade.recompute(para, &self.style_defaults);
         })
         /* Issue #630 — a style that binds a list (`List Bullet`, a
@@ -11275,36 +11258,34 @@ impl DocumentTree {
 
     /// Sprint 6 (UI Edition) — set `<w:pPr><w:spacing w:line>` as an
     /// `Auto` (multiplier) line height. 240 twips = single (1.0×).
-    /// Pass `multiplier <= 0.0` to clear (`line_height: None`).
+    /// `multiplier <= 0.0`: the paragraph has none of its own any more, its
+    /// style's shows.
     pub fn set_line_spacing(&self, start: LogicalPos, end: LogicalPos, multiplier: f32) -> Self {
         self.try_set_line_spacing(start, end, multiplier)
             .unwrap_or_else(|| self.clone())
     }
 
     /// Issue #783 — [`Self::set_line_spacing`], `None` when every
-    /// paragraph of the range already has this direct line height.
+    /// paragraph of the range shows it already.
     pub fn try_set_line_spacing(
         &self,
         start: LogicalPos,
         end: LogicalPos,
         multiplier: f32,
     ) -> Option<Self> {
-        let target = if multiplier > 0.0 {
-            Some(LineHeight::Auto {
-                twips: (multiplier * 240.0).round() as i32,
-            })
-        } else {
-            None
+        let twips = (multiplier * 240.0).round() as i32;
+        let line = match multiplier > 0.0 {
+            true => Ask::Is(LineHeight::Auto { twips }),
+            false => Ask::Beneath,
         };
-        self.try_format_range_paragraphs(start, end, |para| {
-            para.props.line_height = target;
-            /* Sprint 12 (#11) — shadow into direct_overrides. */
-            para.direct_overrides.line_height = target;
-        })
+        let patch = ParagraphPatch {
+            line,
+            ..ParagraphPatch::default()
+        };
+        self.try_set_paragraph_settings(start, end, &patch)
     }
 
-    /// Sprint 6 (UI Edition) — set `<w:pPr><w:shd>` (paragraph
-    /// shading) on every paragraph the range spans. `None` clears.
+    /// [`Self::try_set_paragraph_shading`], this document when nothing changes.
     pub fn set_paragraph_shading(
         &self,
         start: LogicalPos,
@@ -11313,27 +11294,6 @@ impl DocumentTree {
     ) -> Self {
         self.try_set_paragraph_shading(start, end, color)
             .unwrap_or_else(|| self.clone())
-    }
-
-    /// Issue #783 — [`Self::set_paragraph_shading`], `None` when every
-    /// paragraph of the range already has this direct shading.
-    pub fn try_set_paragraph_shading(
-        &self,
-        start: LogicalPos,
-        end: LogicalPos,
-        color: Option<[u8; 4]>,
-    ) -> Option<Self> {
-        self.try_format_range_paragraphs(start, end, |para| {
-            para.props.shading = color;
-            /* Sprint 12 (#11) — shadow into direct_overrides. */
-            para.direct_overrides.shading = color;
-            /* Issue #419 — a new fill keeps the source pattern drawn over
-            it (`pct25` + its colour); clearing the shading clears both. */
-            if color.is_none() {
-                para.props.shading_pattern = None;
-                para.direct_overrides.shading_pattern = None;
-            }
-        })
     }
 
     /// Issue #50 — re-stamp `resolved_marker` / `resolved_list_indent`
@@ -14863,19 +14823,26 @@ impl<'a> StyleCascade<'a> {
     ) {
         let style = self.para(style_defaults, para.style_id.as_deref());
         let inherited = style.list_binding();
-        let level_only = para
-            .direct_overrides
-            .list_item
-            .is_some_and(|own| own.num_id.is_none());
-        para.direct_overrides.list_item = match want {
-            Some(item) if level_only && inherited.is_some_and(|i| i.num_id == item.num_id) => {
-                Some(NumPr {
-                    num_id: None,
-                    ilvl: Some(item.ilvl),
+        let own = para.direct_overrides.list_item;
+        let shown = NumPr::merged(style.list_item, own).and_then(NumPr::item);
+        para.direct_overrides.list_item = match direct_format::settled(&want, &shown, &inherited) {
+            direct_format::Own::Stays => own,
+            direct_format::Own::Goes => None,
+            direct_format::Own::Is => {
+                let level_only = own.is_some_and(|own| own.num_id.is_none());
+                Some(match want {
+                    Some(ListItem { num_id, ilvl })
+                        if level_only && inherited.is_some_and(|i| i.num_id == num_id) =>
+                    {
+                        NumPr {
+                            num_id: None,
+                            ilvl: Some(ilvl),
+                        }
+                    }
+                    Some(item) => item.into(),
+                    None => NumPr::NO_LIST,
                 })
             }
-            Some(item) => Some(item.into()),
-            None => inherited.map(|_| NumPr::NO_LIST),
         };
         para.props.list_item = NumPr::merged(style.list_item, para.direct_overrides.list_item);
         para.list_item = para.props.list_binding();

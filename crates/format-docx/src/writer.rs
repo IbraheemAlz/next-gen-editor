@@ -1073,7 +1073,8 @@ fn ppr_children(
     /* Paragraph shading mirrors the rPr / tcPr `<w:shd>` emitters: the
     arbitrary RGB rides `w:fill` with a `clear` pattern; alpha has no
     OOXML slot. Issue #419 — a modeled pattern (`w:val` + `w:color`)
-    is written instead of `clear` / `auto`. */
+    is written instead of `clear` / `auto`. Issue #1146 — "No Color" over
+    a style that shades is `clear` with both colours `auto`. */
     if props.shading.is_some() || props.shading_pattern.is_some() {
         let hex = |c: Option<[u8; 4]>| {
             c.map_or_else(
@@ -1090,7 +1091,7 @@ fn ppr_children(
         s.push_str(&format!(
             "\" w:color=\"{}\" w:fill=\"{}\"/>",
             hex(color),
-            hex(props.shading)
+            hex(props.fill())
         ));
         ch.push(rank(b"w:shd"), s);
     }

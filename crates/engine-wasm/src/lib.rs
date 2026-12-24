@@ -20,6 +20,7 @@ use engine::snapshot::SnapshotError;
 /* Issue #598 — the ONE word model (Ctrl+arrows, Ctrl+Backspace / Delete;
 double-click and the drag by words read it through `Paragraph::word_bounds`). */
 use engine::text_ground::{automatic_text_color, text_color};
+use engine::text_input::{holds_no_text, is_no_text};
 use engine::words::{word_stop_backward, word_stop_forward};
 use engine::{
     Alignment as EngineAlignment, BlockPath as EngineBlockPath, DocumentTree,
@@ -6203,18 +6204,6 @@ fn typed_text_direction(
 ) -> Option<engine::TextDirection> {
     (was_empty && own.is_none() && first_strong_direction(text) == Some(ShapingDirection::Rtl))
         .then_some(engine::TextDirection::Rtl)
-}
-
-/// Issue #731 — "the paragraph holds no text yet" for
-/// [`typed_text_direction`]: nothing but whitespace and inline objects
-/// (U+FFFC — a picture, a note body's self-mark: a new footnote's body is
-/// the mark and a space, Word's empty-note shape).
-fn holds_no_text(text: &str) -> bool {
-    text.chars().all(is_no_text)
-}
-
-fn is_no_text(c: char) -> bool {
-    c == '\u{FFFC}' || engine::text_input::is_space_or_break(c)
 }
 
 /// [`holds_no_text`] of what stays of `p` from byte `from` on: text that is
@@ -38865,9 +38854,13 @@ mod live_place_tests;
 #[cfg(test)]
 mod object_selection_tests;
 
-/// Issues #1143 / #1146 — "off" over a style that says "on".
+/// Issues #1143 / #1146 — "off" over a style that says "on", on the page.
 #[cfg(test)]
 mod style_off_tests;
+
+/// ... and every property set and taken back by hand, in the file (#1199).
+#[cfg(test)]
+mod set_by_hand_tests;
 
 /// What review mode records of a command, and what a decision makes of it.
 #[cfg(test)]

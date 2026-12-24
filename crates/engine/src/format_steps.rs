@@ -20,10 +20,13 @@
 
 use crate::numbering::{ListSynthesisKind, NumFmt};
 use crate::point_bounds::MAX_POINT_FIELD_TWIPS;
+use crate::shown_paragraph::ShownParagraph;
+use crate::table_style::CellCascades;
+use crate::tracked_format::Looks;
 use crate::{
-    Alignment, BlockPath, DocumentTree, INDENT_STOP_TWIPS, Indent, LineHeight, LogicalPos,
-    MAX_FONT_SIZE_PT, ParaProperties, Paragraph, RangeTarget, ReviewStamp, SpanStyle,
-    mutate_format_in_top, order_positions,
+    Alignment, Ask, BlockPath, DocumentTree, INDENT_STOP_TWIPS, Indent, LogicalPos,
+    MAX_FONT_SIZE_PT, ParagraphPatch, RangeTarget, ReviewStamp, SpanStyle, mutate_format_in_top,
+    order_positions,
 };
 
 /// The sizes of Word's font-size box: Ctrl+Shift+> / Ctrl+Shift+< walk it.
@@ -75,18 +78,17 @@ impl FontSizeStep {
         }
     }
 
-    /// `own` (run formatting that shows `look`) one step on, each script's
-    /// size from its own.
-    pub fn apply(self, own: SpanStyle, look: &SpanStyle, defaults: &SpanStyle) -> SpanStyle {
-        let step = |shown: Option<f32>, fallback: Option<f32>, own: Option<f32>| {
+    /// The sizes of text that shows `look`, one step on, each script's from
+    /// its own; a size at the end of the list is not named.
+    pub fn sizes(self, look: &SpanStyle, defaults: &SpanStyle) -> SpanStyle {
+        let step = |shown: Option<f32>, fallback: Option<f32>| {
             let pt = shown.or(fallback)?;
-            let next = self.from(pt);
-            if next == pt { own } else { Some(next) }
+            Some(self.from(pt)).filter(|next| *next != pt)
         };
         SpanStyle {
-            font_size: step(look.font_size, defaults.font_size, own.font_size),
-            font_size_cs: step(look.font_size_cs, defaults.font_size_cs, own.font_size_cs),
-            ..own
+            font_size: step(look.font_size, defaults.font_size),
+            font_size_cs: step(look.font_size_cs, defaults.font_size_cs),
+            ..SpanStyle::default()
         }
     }
 }
@@ -116,6 +118,16 @@ impl AlignTo {
         }
     }
 
+    /// The alignment `align`, whatever side of the page that is.
+    pub(crate) fn logical(align: Alignment) -> Self {
+        match align {
+            Alignment::Start => Self::Start,
+            Alignment::End => Self::End,
+            Alignment::Center => Self::Center,
+            Alignment::Justify => Self::Justify,
+        }
+    }
+
     /// The side of the page the lines of a paragraph aligned so stand at.
     pub(crate) fn of(align: Alignment, rtl: bool) -> Self {
         match (align, rtl) {
@@ -128,35 +140,13 @@ impl AlignTo {
 }
 
 impl DocumentTree {
-    /// Run `f` (the paragraph, its laid-out properties, right to left?) on
-    /// every paragraph `[start, end]` reaches, keeping only what changed.
-    fn try_format_shown(
-        &self,
-        start: LogicalPos,
-        end: LogicalPos,
-        mut f: impl FnMut(&mut Paragraph, &ParaProperties, bool),
-    ) -> Option<Self> {
-        let (start, end) = order_positions(start, end);
-        let paths = self.range_paragraph_paths(&start, &end);
-        let cascade = self.style_cascade();
-        let mut blocks = self.blocks.clone();
-        mutate_format_in_top(&mut blocks, &paths, |k, para| {
-            let shown = self.shown_paragraph(cascade, &paths[k], para);
-            let (props, rtl) = (shown.props.into_owned(), shown.rtl);
-            f(para, &props, rtl);
-        })
-        .then(|| self.with_blocks(blocks))
-    }
-
     /// Issue #848 — align every paragraph of the range to `to`.
     pub fn try_align_to(&self, start: LogicalPos, end: LogicalPos, to: AlignTo) -> Option<Self> {
-        self.try_format_shown(start, end, |para, shown, rtl| {
-            let align = to.in_paragraph(rtl);
-            if shown.alignment.unwrap_or(Alignment::Start) != align {
-                para.props.alignment = Some(align);
-                para.direct_overrides.alignment = Some(align);
-            }
-        })
+        let patch = ParagraphPatch {
+            align: Ask::Is(to),
+            ..ParagraphPatch::default()
+        };
+        self.try_set_paragraph_settings(start, end, &patch)
     }
 
     /// Issue #848 — the alignment keys toggle, as in Word for the web (read
@@ -166,11 +156,11 @@ impl DocumentTree {
     /// side itself (the first paragraph's direction decides). `None`: the key
     /// aligns ([`Self::try_align_to`]).
     pub fn align_key_back(&self, targets: &[RangeTarget], to: AlignTo) -> Option<Alignment> {
-        let cascade = self.style_cascade();
+        let mut places = CellCascades::of(self);
         let mut back = None;
         for t in self.paragraph_targets(targets) {
             let para = self.paragraph_at_path(&t.path)?;
-            let shown = self.shown_paragraph(cascade, &t.path, para);
+            let shown = ShownParagraph::over(places.at(&t.path), &self.style_defaults, para);
             let align = to.in_paragraph(shown.rtl);
             if shown.props.alignment.unwrap_or(Alignment::Start) != align {
                 return None;
@@ -191,15 +181,7 @@ impl DocumentTree {
         end: LogicalPos,
         multiple: f32,
     ) -> Option<Self> {
-        let wanted = LineHeight::Auto {
-            twips: (multiple * 240.0).round() as i32,
-        };
-        self.try_format_shown(start, end, |para, shown, _| {
-            if shown.line_height.unwrap_or(LineHeight::SINGLE) != wanted {
-                para.props.line_height = Some(wanted);
-                para.direct_overrides.line_height = Some(wanted);
-            }
-        })
+        self.try_set_line_spacing(start, end, multiple)
     }
 
     /// Issue #848 — one indent step in (`more`) or out for every paragraph
@@ -218,29 +200,14 @@ impl DocumentTree {
             return self.shift_list_indent_at(&start.path, delta);
         }
         let listed = self.try_change_list_level_on_range(start.clone(), end.clone(), delta);
-        let cascade = self.style_cascade();
-        let indented =
-            listed
-                .as_ref()
-                .unwrap_or(self)
-                .try_format_shown(start, end, |para, shown, _| {
-                    if para.list_item.is_some() {
-                        return;
-                    }
-                    let to = indent_stop(&shown.indent, more);
-                    if to != shown.indent.start_twips {
-                        let mut indent = shown.indent;
-                        indent.set_start(to);
-                        /* Issue #819 — a zero is spelled out where it holds
-                        an inherited indent off, and only there. */
-                        let style = cascade
-                            .para(&self.style_defaults, para.style_id.as_deref())
-                            .indent;
-                        let indent = indent.zeros_over(&para.indent_beneath(style));
-                        para.props.indent = indent;
-                        para.direct_overrides.indent = indent;
-                    }
-                });
+        let doc = listed.as_ref().unwrap_or(self);
+        let indented = doc.try_change_settings(start, end, &mut |para, shown| ParagraphPatch {
+            start: match para.list_item {
+                Some(_) => Ask::Leave,
+                None => Ask::Is(indent_stop(&shown.indent, more)),
+            },
+            ..ParagraphPatch::default()
+        });
         indented.or(listed)
     }
 
@@ -277,14 +244,14 @@ impl DocumentTree {
         review: Option<ReviewStamp<'_>>,
     ) -> Option<Self> {
         let paths: Vec<BlockPath> = targets.iter().map(|t| t.path.clone()).collect();
-        let cascade = self.style_cascade();
+        let mut looks = Looks::of(self);
         let mut blocks = self.blocks.clone();
         mutate_format_in_top(&mut blocks, &paths, |k, para| {
             let target = &targets[k];
-            let base = self.run_cascade_at(&target.path, para.style_id.as_deref());
+            let look = looks.at(&target.path, para.style_id.as_deref());
             let stepped = |own: SpanStyle| {
-                let look = cascade.text_style(&base, Some(&own));
-                step.apply(own, &look, defaults)
+                let sizes = step.sizes(&look.of(&own), defaults);
+                look.set_by_hand(own, &sizes)
             };
             if target.lo < target.hi {
                 *para = para.restyle_pieces(target.lo, target.hi, &[], |_, own| stepped(own));

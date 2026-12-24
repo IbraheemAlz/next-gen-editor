@@ -272,7 +272,7 @@ fn build_paragraph_box(
     );
     para_box.shading = p
         .props
-        .shading
+        .fill()
         .map(|rgba| layout::ParagraphFill::around_indents(rgba, direction, indents, 1.0));
     para_box
 }

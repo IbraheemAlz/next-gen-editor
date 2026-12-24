@@ -3,9 +3,7 @@
 
 use std::borrow::Cow;
 
-use crate::{
-    BlockPath, ParaProperties, Paragraph, PathStep, StyleCascade, TableCellLayer, TextDirection,
-};
+use crate::{ParaProperties, Paragraph, StyleCascade, TextDirection};
 
 /// A paragraph as it lays out.
 pub(crate) struct ShownParagraph<'a> {
@@ -16,31 +14,19 @@ pub(crate) struct ShownParagraph<'a> {
     pub rtl: bool,
 }
 
-impl crate::DocumentTree {
-    /// `para`, the paragraph at `path`, over `cascade` (this document's; a
-    /// sweep builds one).
-    pub(crate) fn shown_paragraph<'a>(
-        &self,
-        cascade: StyleCascade<'_>,
-        path: &BlockPath,
+impl<'a> ShownParagraph<'a> {
+    /// `para` over the cascade of its place ([`crate::table_style::
+    /// CellCascades`]).
+    pub(crate) fn over(
+        here: StyleCascade<'_>,
+        style_defaults: &ParaProperties,
         para: &'a Paragraph,
-    ) -> ShownParagraph<'a> {
-        let layer = self.cell_layer(path);
-        let cascade = cascade.in_table_cell(layer.as_ref());
-        let direction =
-            (para.props.direction).or_else(|| cascade.direction(para.style_id.as_deref()));
-        ShownParagraph {
-            props: (cascade.cell_props(para, &self.style_defaults))
+    ) -> Self {
+        let direction = (para.props.direction).or_else(|| here.direction(para.style_id.as_deref()));
+        Self {
+            props: (here.cell_props(para, style_defaults))
                 .map_or(Cow::Borrowed(&para.props), Cow::Owned),
             rtl: direction == Some(TextDirection::Rtl),
         }
-    }
-
-    /// What the style of its table gives the paragraph at `path` (issue #356).
-    pub(crate) fn cell_layer(&self, path: &BlockPath) -> Option<TableCellLayer> {
-        let in_cell = (path.steps.iter()).any(|s| matches!(s, PathStep::Cell { .. }));
-        (in_cell && !self.table_styles.is_empty())
-            .then(|| self.table_layer_at(path))
-            .flatten()
     }
 }
