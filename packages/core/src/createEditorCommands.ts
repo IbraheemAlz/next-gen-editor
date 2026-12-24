@@ -1038,7 +1038,12 @@ export interface EditorCommands {
      *  `.doc`: without it such a file answers `ERROR { kind:
      *  'EncryptedDocument' }`, with a wrong one `kind: 'WrongPassword'`.
      *  `bytes` is TRANSFERRED to the worker — keep the source (`File`) to
-     *  retry with a password. A save writes the file with it again (#445). */
+     *  retry with a password. A save writes the file with it again (#445).
+     *
+     *  Issue #496 — `opts.repair` opens what can be read of a `.docx` that was
+     *  refused as damaged (`kind: 'DocumentUnreadable'`); `openWarnings()` then
+     *  says what is missing. Only when the user asked for it, and with another
+     *  `name`: what it saves is not the damaged file. */
     openDocument(
         bytes: Uint8Array,
         name?: string,
@@ -1047,6 +1052,7 @@ export interface EditorCommands {
             defaults?: DocumentDefaults;
             format?: DocFormat;
             password?: string;
+            repair?: boolean;
         },
     ): Promise<Event>;
     saveDocument(format: DocFormat): Promise<Event>;
@@ -1708,6 +1714,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 ...(defaults !== undefined ? { defaults } : {}),
                 /* Issue #345 — omitted, never `undefined`, when absent. */
                 ...(opts?.password !== undefined ? { password: opts.password } : {}),
+                ...(opts?.repair === true ? { limits: { repair: true } } : {}),
             };
             return dispatch(open, [bytes.buffer as ArrayBuffer]);
         },

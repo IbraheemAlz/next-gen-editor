@@ -38,6 +38,8 @@ export interface PickedFile {
     readonly file: File;
     /** The file itself, where a save may write into it. */
     readonly onDisk?: DiskFile;
+    /** Issue #496 - it is damaged: open what can be read, as a new document. */
+    readonly repair?: boolean;
 }
 
 type FileHandle = { readonly kind?: string; getFile(): Promise<File> } & DiskFile;

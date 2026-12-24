@@ -136,6 +136,7 @@ import { createPdfMaker } from './pdfMaker';
 import { createPrintFlow, type PrintState } from './printFlow';
 import { PrintMessage } from './PrintMessage';
 import { createPrintSurface } from './printSurface';
+import { mayBeReadInPart, repairedName } from './repairOffer';
 import { createSaveFlow, type SaveOutcome } from './saveFlow';
 import { UnsavedChangesDialog } from './UnsavedChangesDialog';
 import './FileMenu.css';
@@ -179,6 +180,8 @@ const MESSAGE_MS = 6000;
 interface Banner {
     readonly text: string;
     readonly stays: boolean;
+    /** Issue #496 - the damaged file that may be opened in part. */
+    readonly damaged?: PickedFile;
 }
 
 /* The banner text for an engine `ERROR` lives in `openErrorCopy.ts`
@@ -403,25 +406,29 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
 
     /** Open a file (with `pw` when given); the reply, or what to tell the
      *  user when there is none. */
-    const openFile = ({ file, onDisk }: PickedFile, pw?: string): Promise<Event | string> =>
+    const openFile = (
+        { file, onDisk, repair = false }: PickedFile,
+        pw?: string,
+    ): Promise<Event | string> =>
         openPickedFile(file, async (bytes) => {
+            /* Issue #496 - what is read of a damaged file is a new document. */
+            const name = repair ? repairedName(file.name) : file.name;
             /* Now: the open takes the bytes away. */
-            const ours = mayWriteBack(file.name, bytes) ? onDisk : undefined;
+            const ours = !repair && mayWriteBack(name, bytes) ? onDisk : undefined;
             const known = ours && versionOfBytes(bytes, file.lastModified);
             dialogOwnsErrors = true;
             try {
                 const evt = await replacing(() =>
-                    cmd.openDocument(
-                        bytes,
-                        file.name,
-                        pw === undefined ? undefined : { password: pw },
-                    ),
+                    cmd.openDocument(bytes, name, {
+                        repair,
+                        ...(pw === undefined ? {} : { password: pw }),
+                    }),
                 );
                 /* Issue #399 — a refused open leaves the document that is
                  * open, its name and its file alone. Still in the reply's own
                  * task: no other document can be in the window yet. */
                 if (evt.type !== 'ERROR') {
-                    setDocName(file.name);
+                    setDocName(name);
                     saving.replaced(ours, known);
                 }
                 return evt;
@@ -446,6 +453,14 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
             setPassword('');
             setPasswordError(null);
             setLocked(picked);
+        }
+        if (evt.type === 'ERROR' && evt.kind === 'DocumentUnreadable' && !picked.repair) {
+            const text = openErrorMessage(evt.kind, evt.message);
+            const bytes = await picked.file.arrayBuffer().catch(() => new ArrayBuffer(0));
+            /* The message is still this one's: nothing else was opened or said. */
+            if (error()?.text === text && mayBeReadInPart(new Uint8Array(bytes))) {
+                say({ error: { text, stays: true, damaged: picked } });
+            }
         }
     };
 
@@ -841,6 +856,21 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                     {(shown) => (
                         <div class="nge-fm__error" role="alert">
                             <span>{shown().text}</span>
+                            <Show when={shown().damaged}>
+                                {(damaged) => (
+                                    <button
+                                        class="nge-btn nge-fm__repair"
+                                        type="button"
+                                        onClick={() => {
+                                            const file = { ...damaged(), repair: true };
+                                            say({});
+                                            void leaveDocument('open', file);
+                                        }}
+                                    >
+                                        Open what can be read
+                                    </button>
+                                )}
+                            </Show>
                             <Show when={shown().stays}>
                                 <button class="nge-btn" type="button" onClick={() => say({})}>
                                     Dismiss

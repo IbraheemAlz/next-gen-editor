@@ -24774,8 +24774,14 @@ impl Engine {
             return self.load_doc_bytes(bytes, origin, defaults, limits, new_name, password);
         }
         let (default_page_size, widow_control_default) = host_defaults(defaults);
+        /* Issue #496 — "Open what can be read". */
+        let read = if limits.and_then(|l| l.repair) == Some(true) {
+            format_docx::read_docx_repaired
+        } else {
+            format_docx::read_docx_with_password
+        };
         let limits = package_limits(limits);
-        match format_docx::read_docx_with_password(
+        match read(
             bytes,
             password,
             default_page_size,
@@ -38107,6 +38113,9 @@ mod font_readback_tests;
 
 #[cfg(test)]
 mod document_lifecycle_tests;
+
+#[cfg(all(test, feature = "fuzz-native"))]
+mod open_repaired_tests;
 
 /// Issue #862 — content controls: values, placeholders, locks.
 #[cfg(test)]

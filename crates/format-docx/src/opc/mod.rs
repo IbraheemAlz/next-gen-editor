@@ -17,10 +17,14 @@ pub mod cfb_write;
 pub mod content_types;
 pub(crate) mod encrypt;
 pub mod limits;
+pub(crate) mod mend;
 pub mod offcrypto;
 pub mod part_names;
 pub mod relationships;
 pub(crate) mod rows;
+pub(crate) mod salvage;
+#[cfg(test)]
+mod salvage_tests;
 pub mod splice;
 pub(crate) mod well_formed;
 

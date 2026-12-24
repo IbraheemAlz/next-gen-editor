@@ -54,7 +54,21 @@ describe('describeReadWarning (#406)', () => {
         }
         /* Issues #439 / #434 / #435 added `MalformedPart`, #567
          * `LegacyContentNotImported`. */
-        expect(Object.keys(READ_WARNING_LABELS)).toHaveLength(13);
+        expect(Object.keys(READ_WARNING_LABELS)).toHaveLength(18);
+    });
+});
+
+describe('what could be read of a damaged file (#496)', () => {
+    const text: ReadWarning = { kind: 'DamagedText', detail: 'word/document.xml', count: 1 };
+
+    it('says that the file is damaged and stays as it was, whatever else was found', () => {
+        for (const warnings of [[text], [clamped, text]]) {
+            expect(openWarningSummary(warnings)).toContain('This file is damaged.');
+            expect(openWarningSummary(warnings)).toContain('was not changed');
+        }
+        expect(describeReadWarning(text)).toBe(
+            'Some of the text is missing or has changed (word/document.xml)',
+        );
     });
 });
 

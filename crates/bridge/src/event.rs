@@ -1639,6 +1639,18 @@ pub enum ReadWarningKind {
     /// Issue #805 — a `.html` file has pictures the document does not: one
     /// entry per reason (the detail), the count how many.
     PictureNotLoaded,
+    /// Issue #496 — a damaged file was opened as far as it can be read
+    /// ([`crate::PackageLimitsOverride::repair`]), and part of this is missing
+    /// or not what it was (the detail names the parts of the file): the text.
+    DamagedText,
+    /// Issue #496 — likewise: headers, footers or notes.
+    DamagedStory,
+    /// Issue #496 — likewise: pictures; a grey one stands in for a lost one.
+    DamagedPicture,
+    /// Issue #496 — likewise: styles, lists, settings or the theme.
+    DamagedLook,
+    /// Issue #496 — likewise: anything else in the file.
+    DamagedPart,
 }
 
 /// Issue #579 - one picture blob a [`Event::ClipboardPayload`] carries:

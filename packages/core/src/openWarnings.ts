@@ -33,7 +33,21 @@ export const READ_WARNING_LABELS: Record<ReadWarningKind, string> = {
         'A part of the file is not well-formed XML; what could be repaired was repaired, and a repaired part will be rewritten on save.',
     LegacyContentNotImported: 'Not imported from this Word 97-2003 (.doc) file',
     PictureNotLoaded: 'A picture was not loaded',
+    DamagedText: 'Some of the text is missing or has changed',
+    DamagedStory: 'Headers, footers or notes are missing or have changed',
+    DamagedPicture: 'Pictures are missing or damaged; a grey box stands in for a missing one',
+    DamagedLook: 'Styles, lists or settings are missing: the document may look different',
+    DamagedPart: 'Other parts of the file are missing or damaged',
 };
+
+/** Issue #496 — the user asked to open what can be read of a damaged file. */
+const DAMAGED_KINDS: ReadonlySet<ReadWarning['kind']> = new Set([
+    'DamagedText',
+    'DamagedStory',
+    'DamagedPicture',
+    'DamagedLook',
+    'DamagedPart',
+]);
 
 /** Issue #567 — a class of `.doc` content the importer does not model:
  *  one issue per class (its `count` is how many occurrences, shown in the
@@ -51,8 +65,15 @@ export function openWarningCount(warnings: readonly ReadWarning[]): number {
 
 /** The banner's one-sentence summary: a document imported from the legacy
  *  `.doc` format says so (and that a save writes `.docx`, issue #567);
- *  any other degraded open keeps the #406 wording. */
+ *  a damaged file says that it is one (issue #496); any other degraded open
+ *  keeps the #406 wording. */
 export function openWarningSummary(warnings: readonly ReadWarning[]): string {
+    if (warnings.some((w) => DAMAGED_KINDS.has(w.kind))) {
+        return (
+            'This file is damaged. What could be read is open as a new document, and the ' +
+            'file itself was not changed. What is missing is listed below.'
+        );
+    }
     if (warnings.some((w) => w.kind === 'LegacyContentNotImported')) {
         return (
             'This document was imported from the Word 97-2003 (.doc) format. ' +
