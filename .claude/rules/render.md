@@ -630,6 +630,11 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   row, telemetry `ERROR / CANVAS_CONTEXT_LOST`). Not a `Command`: it is a
   worker-side canvas fact, never document state. A new path that draws on
   a page canvas outside `render_document` must clear its memo the same way.
+- **A canvas can also lose its picture without a word (issue #1390).** So
+  the frame behind the loading screen (#54) and a return to the tab paint
+  pages that did not change: `EngineClient.repaintPages` makes the engine
+  forget what a run of canvases showed, then asks for a paint. An edit, a
+  scroll and a plain `REQUEST_PAINT` go on leaving out unchanged pages.
 - A clip covering the whole page is a no-op: every run intersects it, nothing
   is culled, so a full repaint is byte-identical to the unclipped path. Pure
   render refactors must keep the visual-diff goldens at 0.000 %.

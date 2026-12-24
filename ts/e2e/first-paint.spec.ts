@@ -18,8 +18,8 @@ import { test, expect, type Page } from '@playwright/test';
  * 1. `inkAfterPaint` is 0 and `inkAfterEdit` is not: the browser lost a frame
  *    (`chrome://gpu` says whether its graphics process ended). A user looks at a
  *    blank page until the first key, for the engine paints no page that did not
- *    change, not even when it is asked to. The editor is to repair: the frame behind
- *    the loading screen ("settle", `App.tsx`) has to be painted whatever was there.
+ *    change. The frame behind the loading screen ("settle", `App.tsx`) is painted
+ *    whatever was there (#1390, `blank-canvas.spec.ts`), so it was lost after that.
  * 2. `engine` is missing, there was no answer within a second: the worker is busy or
  *    goes round for ever, and the browser shows a canvas when its worker rests
  *    (#1179 had that). Look for what `engine.worker.ts` does after the start.

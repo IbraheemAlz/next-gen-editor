@@ -250,6 +250,9 @@ type GetRevisionsMsg = { id: number; type: 'GET_REVISIONS' };
 type RegisterPageCanvasMsg = { id: number; type: 'REGISTER_PAGE_CANVAS'; idx: number; canvas: OffscreenCanvas };
 /* Issue #922 — and its counterpart, when the canvas leaves the document. */
 type ReleasePageCanvasMsg = { id: number; type: 'RELEASE_PAGE_CANVAS'; idx: number };
+/* Issue #1390 — the browser may have lost what the canvases of the pages `first`
+   to `last` show, and does not say so: the next paint is not to leave them out. */
+type ForgetPagesMsg = { id: number; type: 'FORGET_PAGES'; first: number; last: number };
 /* Issue #85 — fault injection (test hook). After `after_commands` more
    LOGGED commands have been applied and acknowledged, the worker flushes
    its in-flight event-log writes and traps the wasm instance on purpose
@@ -301,6 +304,7 @@ type Msg =
     | GetRevisionsMsg
     | RegisterPageCanvasMsg
     | ReleasePageCanvasMsg
+    | ForgetPagesMsg
     | ArmTrapMsg
     | ProbePageInkMsg
     | ProbePagePixelsMsg
@@ -2996,6 +3000,14 @@ self.onmessage = (ev: MessageEvent<Msg>): void => {
                 surface.width = 0;
                 surface.height = 0;
             }
+            self.postMessage({ id: msg.id, ok: true });
+        });
+        return;
+    }
+
+    if (msg.type === 'FORGET_PAGES') {
+        void enqueue(async () => {
+            for (let idx = msg.first; idx <= msg.last; idx++) engine?.forget_canvas_memo(idx);
             self.postMessage({ id: msg.id, ok: true });
         });
         return;
