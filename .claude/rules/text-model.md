@@ -41,8 +41,8 @@ paths:
   carries it in `StyleContext::ground` (`on(fill)` where a container opens), so every painter and cache key has it; the
   caret asks `text_ground_at` / `text_box_look`. It is read, NEVER written: no colour goes into the model or the file.
 - **Two colours lie behind text (#1026):** `SpanStyle::highlight` (`<w:highlight>`) over `bg_color` (`<w:shd>`), each with a
-  "none" (`NO_COLOR`) that switches off what a style gives. Painters, clipboard and exports read `shading()`; a tool sets
-  both through `with_color_behind` (Word's 16 colours are a highlight, any other a shading).
+  "none" (`NO_COLOR`, also the "No Color" of cells and paragraphs, #955) that switches off what a style gives. Painters,
+  clipboard and exports read `shading(theme)`; a tool sets both through `with_color_behind` (Word's 16 colours are a highlight, any other a shading).
 - **Toggle properties (#913, ECMA-376 §17.7.3):** bold, italic, strike, capitals, hidden and their complex-script twins said by a
   table style, a paragraph style and a character style toggle each other (`char_styles::over_level_below`); an explicit off in a
   style leaves the value below, one `basedOn` chain does not toggle itself, docDefaults' on stays, the run's own is absolute.

@@ -925,8 +925,8 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   `ct_ppr::fold_ppr_child`, `parts::table::fold_property_child`): the
   emitters leave a default out (`w:before` / `w:after` only when non-zero,
   an indent only when set), so a value the user CLEARED is an extra
-  attribute of the twin — refused; `w:after="0"`, `w:afterLines`, a
-  `w:themeFill` still keep their spelling. This path runs when the #419
+  attribute of the twin — refused; `w:after="0"`, `w:afterLines` still keep
+  their spelling. This path runs when the #419
   splice cannot split the source (a comment / PI inside `<w:pPr>`) and in
   every `build_minimal_docx` write.
 - **Per-child `<w:pPr>` reuse (issue #419).** A recorded pPr that is not
@@ -948,8 +948,9 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   `<w:sectPr>`), the `<w:sectPr>` child always the live one — a split's
   left half drops it. Modeled for this: `BorderStroke::space_pt` /
   `shadow` / `frame` (`w:space` / `w:shadow` / `w:frame`, every border),
-  `ParaProperties::shading_pattern` (`<w:shd w:val w:color>` beside the
-  fill; clearing the shading clears it). Harness: `tools/roundtrip` step
+  `ParaProperties::shading_pattern` (the rest of a `<w:shd>`, its colours of
+  the theme included: `schema/ct_shd.rs` reads and writes every place that has
+  one, issue #1060; a colour picked replaces it). Harness: `tools/roundtrip` step
   57 (`ppr_attributes.docx`); `tools/corpus-native`'s `ppr_check` (an
   indent change on the first pPr paragraph respells only `<w:ind>`).
 - **The recorded side of that comparison follows the styles (issue #841).**

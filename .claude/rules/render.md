@@ -959,6 +959,15 @@ hard failure so CI catches a new loop instead of a silent recovery.
   paragraph), `para_border::cut_apart` (two members: cells, notes), the
   paginator at the first block of a column or page
   (`opens_column`). Only a paragraph's LAST line needs `closing_room()`.
+- **What a `<w:shd>` paints is ONE function, `engine::Shade::of` (#1060).** The
+  model keeps what the file says (the fill, `ShadingPattern` with its colours of
+  the theme); the theme is asked when it is painted (`BorderStroke::in_theme`
+  for lines). `Shade::rgba` is its one colour (a `pct25` mixed, a line pattern's
+  average): the ground of the text, HTML and the tools read it. `Shade::lines`
+  are the stripes and crosses, cut by `layout::shade` for scene and PDF from the
+  page's corner, so two cells side by side go on without a seam; too fine for
+  the zoom, the average is drawn. Never read `shading` or a line's `color` of
+  the model without them.
 - **Shading without borders runs from indent to indent (#822, measured):**
   1.5 pt outside the text area (`layout::text_inset`, the borders' rule: a
   hanging first line counts, a first-line indent does not), clipped to the
