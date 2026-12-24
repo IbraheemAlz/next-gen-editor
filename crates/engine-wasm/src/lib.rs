@@ -220,7 +220,7 @@ mod cell_flow;
 mod cell_paste;
 /// Issue #865 — drop caps by command.
 mod drop_cap_commands;
-/// Issue #1240 — paragraphs and rows past what stands beside them.
+/// Issue #1239 — the selected text dragged to another place.
 mod drop_selection;
 /// Issue #459 — the command-boundary EMU range guard (picture extents and
 /// offsets stay inside Word's 22 in).
@@ -233,6 +233,7 @@ mod foreign_pictures;
 /// the formatting keys.
 mod format_commands;
 mod formula;
+/// Issue #1240 — paragraphs and rows past what stands beside them.
 mod move_paragraphs;
 mod own_style_commands;
 #[cfg(test)]
