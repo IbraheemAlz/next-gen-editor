@@ -356,3 +356,38 @@ fn an_edit_in_a_longer_text_lays_out_its_own_pages() {
     let tally = tally();
     assert!(tally.fresh_pages * 3 < tally.pages * 2, "{tally:?}");
 }
+
+/// Issue #923 — a paragraph at the foot of a page keeps room for the bottom
+/// line of its border box unless the box goes on in the next paragraph: what
+/// changes there is laid out from the paragraph in front of it.
+#[test]
+fn boxes_of_borders_are_laid_out_as_in_full() {
+    let line = bridge::BridgeBorderStroke {
+        style: bridge::BridgeBorderStyle::Single,
+        size_eighth_pt: 96,
+        color: None,
+    };
+    for seed in more(&[2]) {
+        let mut rng = Rng::new(seed);
+        let doc = varied_document(&mut rng, 60, With::default());
+        let mut twins = Twins::new(doc, 1.0e9);
+        twins.compare(&format!("seed {seed}: opened"));
+        for step in 0..60 {
+            let blocks = twins.quick.undo.current().blocks.len();
+            let at = bpos_top(rng.below(blocks) as u32, 0);
+            let edge = rng.chance(75).then(|| line.clone());
+            let borders = bridge::BridgeCellBorders {
+                top: edge.clone(),
+                left: edge.clone(),
+                bottom: edge.clone(),
+                right: edge,
+            };
+            let cmd = Command::SetParagraphBorders {
+                range: Some(range_at(&at)),
+                borders,
+            };
+            twins.apply(&cmd, &format!("seed {seed} step {step}"));
+        }
+    }
+    nothing_was_lost();
+}

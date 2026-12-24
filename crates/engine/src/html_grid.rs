@@ -214,7 +214,6 @@ impl TableBuild {
             target.document(),
             &mut props,
         );
-        let given = html_table::room_given(&props, target.document());
         if list.is_none() {
             let word = value_of(css, "mso-padding-alt").map(|v| lengths(four(v)));
             let web = raw_attr(body, "cellpadding").and_then(css_length_to_twips);
@@ -223,7 +222,7 @@ impl TableBuild {
                 padding.swap(1, 3);
             }
             let margins = cell_margins(padding);
-            if !same_room(margins, given) {
+            if !same_room(margins, html_table::room_given(&props, target.document())) {
                 props.cell_margins = margins.over(props.cell_margins);
             }
             props.indent_twips = declared_indent(css, rtl);
@@ -390,7 +389,7 @@ impl TableBuild {
             colspan,
             rowspan,
             past: room == 0,
-            skips: html_table::is_skipped_columns(css),
+            skips: rowspan == 1 && html_table::is_skipped_columns(css),
         });
         self.row = Some(row);
     }
