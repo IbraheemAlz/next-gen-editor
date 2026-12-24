@@ -116,10 +116,29 @@ describe('mayWriteBack', () => {
         expect(mayWriteBack('Report.doc', bytes('PK\u0003\u0004...'))).toBe(false);
         expect(mayWriteBack('notes.txt', bytes('notes'))).toBe(false);
         expect(mayWriteBack('page.html', bytes('<p>'))).toBe(false);
-        /* An encrypted .docx is no ZIP archive: writing it back would take the
-         * password off the user's file. */
-        expect(mayWriteBack('Secret.docx', new Uint8Array([0xd0, 0xcf, 0x11, 0xe0]))).toBe(false);
         expect(mayWriteBack('Empty.docx', new Uint8Array())).toBe(false);
+    });
+
+    /** A compound file whose directory names `streams`. */
+    const compound = (...streams: string[]): Uint8Array => {
+        const file = new Uint8Array(512 + 512 * 2);
+        file.set([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+        streams.forEach((name, i) => {
+            const row = 512 + 512 + 128 * i;
+            [...name].forEach((c, at) => file.set([c.charCodeAt(0), 0], row + at * 2));
+        });
+        return file;
+    };
+
+    it('and one with a password: it is written with it (#445)', () => {
+        const secret = compound('Root Entry', 'EncryptionInfo', 'EncryptedPackage');
+        expect(mayWriteBack('Secret.docx', secret)).toBe(true);
+        expect(mayWriteBack('Secret.doc', secret)).toBe(false);
+        /* An old .doc by another name, protected or not, is still a .doc. */
+        expect(mayWriteBack('Old.docx', compound('Root Entry', '1Table', 'WordDocument'))).toBe(false);
+        expect(mayWriteBack('Cut.docx', secret.subarray(0, 600))).toBe(false);
+        /* A stream that only begins like it is another one. */
+        expect(mayWriteBack('Odd.docx', compound('Root Entry', 'EncryptedPackages'))).toBe(false);
     });
 });
 

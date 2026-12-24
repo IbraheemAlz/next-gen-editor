@@ -16,6 +16,7 @@ import type {
     DocFormat,
     DocumentDefaults,
     Event,
+    FilePasswordState,
     RendererDowngrade,
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 import type { FileSave, RendererChoice, RevisionSnapshot, SessionAside } from '@nge/core';
@@ -30,6 +31,7 @@ import {
     deleteGivenUp,
     discardArchive,
     inspectActiveLog,
+    isLogReadable,
     listArchive,
     markArchiveSeen,
     setActiveLogDb,
@@ -46,9 +48,12 @@ import {
     saveRendererStreak,
     type ArchiveInfo,
     type LogStart,
+    type RecoveryLog,
     type RendererStreak,
 } from './event-log';
 import { foldDownload, foldReply, foldWritten, type CleanMark } from './clean-state';
+import { KnownPasswords, sealedFor } from './file-passwords';
+import { setRowKey, tabRowKey, type RowKey } from './sealed-rows';
 import { LogTail, type LogNote, type SentCommand } from './log-tail';
 import {
     claimTabSession,
@@ -58,6 +63,7 @@ import {
     type Sweeper,
     type TabSession,
 } from './tab-session';
+import { ANSWER_MS, SESSION_MS, within } from './time-limit';
 import { whileWriting } from './copy-store';
 import { namedPictures } from './large-copy';
 import { devHooksEnabled } from '../dev-hooks';
@@ -315,6 +321,10 @@ const CARRY_OVER_MAX_AGE_MS = 2 * 60 * 1000;
 /** Issue #330 — how long a planned retirement may take before the
  *  worker is declared unresponsive and terminated anyway. */
 const RETIRE_TIMEOUT_MS = 3000;
+
+/** Chrome lets a worker that is stopped in the middle of its work go on with it
+ *  for two seconds: until then it may write into the event log. */
+const STOPPED_MS = 2500;
 /** Issue #1135 - how long "Reload engine" goes along with a recovery whose
  *  files have not come before it begins again. */
 const RECOVERY_PATIENCE_MS = 5000;
@@ -457,6 +467,10 @@ type Resolver = (v: WorkerReply) => void;
  *  set (which had drifted from the worker's log filter on GET_IMAGE_RECTS). */
 const isWrite = (cmd: Command): boolean => !commandMeta(cmd.type).read_only;
 
+/** Whether a recovery from `log` has anything to start from. */
+const bringsBack = (log: RecoveryLog): boolean =>
+    log.commands.length > 0 || log.candidates.some((c) => c.snapshot.length > 0);
+
 export class EngineClient {
     private worker!: Worker;
     private nextId = 1;
@@ -535,6 +549,10 @@ export class EngineClient {
     private mark: CleanMark = { clean: true };
     /** Issue #895 - the replies of `saveForFile`. */
     private fileReplies = new WeakSet<Event>();
+    /** Issue #446 - the passwords sent, for the worker that takes over after a
+     *  crash. In this page's memory only. */
+    private passwords = new KnownPasswords();
+    private passwordState: FilePasswordState = 'None';
     /** Issue #388 - a reload that carries the document was prepared: the
      *  document is not at risk, so the unload guard stays quiet. */
     private carryOverPrepared = false;
@@ -548,6 +566,9 @@ export class EngineClient {
     /** Issue #426 - the event-log database this tab owns
      *  (`tab-session.ts`); sent to every worker generation. */
     private logDb: string = PRIMARY_DB;
+    /** Issue #446 - what this tab encrypts its rows with; sent like `logDb`.
+     *  `undefined`: the browser gives none, and such rows are not written. */
+    private rowKey: RowKey | undefined;
     /* Issue #1128 - the session this page writes into it. `undefined`: the one
        it holds, which a recovery at the start goes on with. */
     private logSession: string | undefined;
@@ -727,6 +748,13 @@ export class EngineClient {
     }
 
     private async start(canvas: OffscreenCanvas): Promise<void> {
+        /* Issue #446 - before anything reads or writes a log: what this tab
+           encrypts the rows of a document with a password with. */
+        this.rowKey = await tabRowKey().catch((e: unknown) => {
+            console.warn('[event-log] a document with a password cannot be stored here', e);
+            return undefined;
+        });
+        setRowKey(this.rowKey);
         /* Issue #426 - which event-log database is this tab's? Taken
            before anything reads or clears a log. Storage trouble falls
            back to the primary (the pre-#426 behaviour). */
@@ -744,8 +772,8 @@ export class EngineClient {
            streak. */
         const cleanExit = takeCleanExitToken();
         const [streak, chosen] = await Promise.all([
-            loadRendererStreak().catch(() => undefined),
-            loadRendererPref().catch(() => undefined),
+            within(ANSWER_MS, 'the last crashes', loadRendererStreak()).catch(() => undefined),
+            within(ANSWER_MS, 'the renderer', loadRendererPref()).catch(() => undefined),
         ]);
         const policy = crashLoopBootPolicy(streak, Date.now(), cleanExit);
         this.setChoice({
@@ -771,14 +799,13 @@ export class EngineClient {
            log actually holds something; an empty one is a normal boot. */
         const carried = takeCarryOver(this.documentId);
         if (carried) {
-            const log = await loadRecoveryLog().catch(() => undefined);
-            if (
-                log &&
-                (carried.session ?? log.session) === log.session &&
-                (log.commands.length > 0 || log.candidates.some((c) => c.snapshot.length > 0))
-            ) {
+            const log = await within(SESSION_MS, 'the log', loadRecoveryLog()).catch(
+                () => undefined,
+            );
+            if (log && (carried.session ?? log.session) === log.session && bringsBack(log)) {
                 /* Issue #388 - the carried log keeps its own marker. */
-                this.mark = { clean: (await loadCleanMarker().catch(() => undefined)) !== false };
+                const clean = within(ANSWER_MS, 'the mark', loadCleanMarker());
+                this.mark = { clean: (await clean.catch(() => undefined)) !== false };
                 await this.publishArchive();
                 this.worker.terminate();
                 this.pendingCause = 'page-reload';
@@ -808,6 +835,7 @@ export class EngineClient {
                 canvas,
                 documentId: this.documentId,
                 logDb: this.logDb,
+                ...(this.rowKey ? { rowKey: this.rowKey } : {}),
                 log: this.newLog(),
                 ...(this.mockBackend ? { mockBackend: this.mockBackend } : {}),
                 ...(this.probesGpu ? { probeGpu: true } : {}),
@@ -864,7 +892,7 @@ export class EngineClient {
      *  it. Issue #1128 - a log that cannot even be inspected is the worker's
      *  to set aside, once it can be opened. */
     private async stashPreviousSession(): Promise<boolean> {
-        const status = await inspectActiveLog().catch((e: unknown) => {
+        const status = await within(ANSWER_MS, 'the log', inspectActiveLog()).catch((e: unknown) => {
             console.warn('[recovery] the previous session could not be inspected', e);
             return undefined;
         });
@@ -872,16 +900,25 @@ export class EngineClient {
         let setAside = true;
         if (status?.clean === false && status.hasContent) {
             try {
-                await makeRoom().catch((e: unknown) =>
-                    console.warn('[recovery] an older offer gives way to this session', e),
-                );
-                await archiveLog();
+                /* Issue #446 - nobody goes for one that is no offer here. */
+                if (await within(SESSION_MS, 'the log', isLogReadable())) {
+                    await makeRoom().catch((e: unknown) =>
+                        console.warn('[recovery] an older offer gives way to this session', e),
+                    );
+                }
+                await within(SESSION_MS, 'the copy of the log', archiveLog());
             } catch (e: unknown) {
+                /* Issue #446 - what only another tab can read is nothing that
+                   could be reopened here. */
+                setAside = await within(SESSION_MS, 'the log', loadRecoveryLog()).then(
+                    (log) => !bringsBack(log),
+                    () => false,
+                );
                 console.error(
-                    '[recovery] the previous unsaved session could not be set aside; reopening it',
+                    '[recovery] the previous unsaved session could not be set aside' +
+                        (setAside ? '' : '; reopening it'),
                     e,
                 );
-                setAside = false;
             }
         }
         await this.publishArchive();
@@ -891,7 +928,9 @@ export class EngineClient {
     /** Offer what the archive holds, and say how many more wait for a place in
      *  it (issue #443). Where it cannot be read: `otherwise`. */
     private async publishArchive(otherwise: PreviousSession[] = []): Promise<void> {
-        const list = await listArchive().catch((e: unknown) => {
+        /* Whole sessions, where the log has just said that it can be read. */
+        const limit = this.logUnread ? ANSWER_MS : SESSION_MS;
+        const list = await within(limit, 'the archive', listArchive()).catch((e: unknown) => {
             console.warn('[recovery] the archived sessions could not be listed', e);
             return otherwise;
         });
@@ -932,10 +971,14 @@ export class EngineClient {
         };
     }
 
+    /** Issue #98 - whether keys wait for an engine to go to (`HiddenInput`). They
+     *  are in no log, and a page that goes takes them along. */
+    typedAhead: () => boolean = () => false;
+
     /** Issue #388 - whether closing the page now would lose edits: the
      *  document differs from the last save and no carry-over is prepared. */
     get hasUnsavedChanges(): boolean {
-        return !this.mark.clean && !this.carryOverPrepared;
+        return this.typedAhead() || (!this.mark.clean && !this.carryOverPrepared);
     }
 
     /**
@@ -975,17 +1018,18 @@ export class EngineClient {
         }
         this.haltWorker(retired.ok);
         const done = this.recoveryPending!.promise;
+        /* What it still writes must not get into the session brought back. */
+        if (!retired.ok) await new Promise((stopped) => setTimeout(stopped, STOPPED_MS));
         /* Issue #98 - this session is set aside from what is stored of it. */
-        await this.storeTail();
+        const stored = await this.storeTail();
         let setAside: string | undefined;
-        const unsaved = await this.activeLogUnsaved();
+        const unsaved = (!stored && !this.mark.clean) || (await this.activeLogUnsaved());
         /* Issue #1022 - this document gives way to another one, too. */
         if (unsaved || this.onlyDownloaded) {
             try {
-                setAside = await archiveLog(undefined, {
-                    leaving: target.id,
-                    replaced: !unsaved,
-                });
+                if (!stored) throw new Error('the event log does not have every edit');
+                const copy = archiveLog(undefined, { leaving: target.id, replaced: !unsaved });
+                setAside = await within(SESSION_MS, 'the copy of the log', copy);
             } catch (e: unknown) {
                 console.error('[recovery] the current session could not be set aside', e);
                 if (unsaved) {
@@ -1016,16 +1060,27 @@ export class EngineClient {
         return done;
     }
 
-    /** Issue #98 - write what the worker could not, once it is gone. */
-    private async storeTail(): Promise<void> {
-        if (this.tail.held.length === 0) return;
-        try {
+    /** Issue #98 - write what the worker could not, once it is gone. Whether the
+     *  log has all of this document now. */
+    private async storeTail(): Promise<boolean> {
+        const { held, spelled } = this.tail;
+        if (held.length === 0) return spelled;
+        const write = async (): Promise<boolean> => {
             /* The rows of another session count from 1 as well (#1128). */
-            if (!this.isOurs(await loadLogSession())) return;
-            for (const { seq, cmd } of this.tail.held) await appendCommand(seq, cmd);
+            if (!this.isOurs(await loadLogSession())) return false;
+            /* Issue #446 - as the worker writes them. */
+            const now = sealedFor(this.passwordState);
+            for (const { seq, cmd, ...keeping } of held) {
+                await appendCommand(seq, cmd, { ...keeping, ...now });
+            }
             if (!this.mark.clean) await writeCleanMarker(false);
+            return spelled;
+        };
+        try {
+            return await within(SESSION_MS, 'the newest changes', write());
         } catch (e: unknown) {
             console.warn('[recovery] the newest changes could not be stored', e);
+            return false;
         }
     }
 
@@ -1035,7 +1090,9 @@ export class EngineClient {
      *  folded). An unreadable log counts as unsaved; an empty one cannot
      *  hold anything to lose. */
     private async activeLogUnsaved(): Promise<boolean> {
-        const status = await inspectActiveLog().catch(() => undefined);
+        const status = await within(ANSWER_MS, 'the log', inspectActiveLog()).catch(
+            () => undefined,
+        );
         if (status === undefined) return true;
         return status.hasContent && (!this.mark.clean || status.clean !== true);
     }
@@ -1357,28 +1414,37 @@ export class EngineClient {
      * `sessionStorage`; the next boot's `init()` honours it by recovering
      * from the log instead of starting a new session (which would clear
      * it). A plain reload without this call still starts a new session.
+     *
+     * Issue #98 - where the log did not take all of the document the browser
+     * asks before the page goes, as for any reload with unsaved edits. Whoever
+     * leaves then gets what is stored, and is told of the gap (#390).
      */
     async prepareCarryOver(): Promise<void> {
         let restart: (() => void) | undefined;
+        let whole = true;
         if (!this.recoveryPending && !this.recovering && !this.retiring) {
             this.retiring = true;
             const generation = this.generations;
             let retired: WorkerReply;
             try {
-                retired = await this.retireWorker();
+                retired = await this.retireWorker(true);
             } finally {
                 this.retiring = false;
             }
-            restart = () => {
-                if (this.recovering || this.generations !== generation) return;
-                this.respawnAfterRetire('engine-reload', retired.ok);
-            };
+            /* A worker that says so goes on: there is none to start again. */
+            if (retired.unlogged) whole = false;
+            else {
+                restart = () => {
+                    if (this.recovering || this.generations !== generation) return;
+                    this.respawnAfterRetire('engine-reload', retired.ok);
+                };
+            }
         }
         /* Issue #98 - this page is about to go, and its rows with it: also while an
            engine is coming up that would write them, or never comes up. */
-        await this.storeTail();
+        if (whole) whole = await this.storeTail();
         writeCarryOver(this.documentId, this.logSession);
-        this.carryOverPrepared = true;
+        this.carryOverPrepared = whole;
         this.watchCarryOver(restart);
     }
 
@@ -1614,7 +1680,8 @@ export class EngineClient {
         const turn = ++this.recoveryTurn;
         /* An event-log read failure (IndexedDB rejection / corruption) must
            not strand a dead client — respawn with an empty log instead. */
-        const found = await loadRecoveryLog().catch((e: unknown) => {
+        const limit = this.tail.holdsAll ? ANSWER_MS : SESSION_MS;
+        const found = await within(limit, 'the log', loadRecoveryLog()).catch((e: unknown) => {
             console.error('event log unreadable; recovering without it', e);
             this.logUnread = true;
             return undefined;
@@ -1660,12 +1727,15 @@ export class EngineClient {
                 canvas,
                 documentId: this.documentId,
                 logDb: this.logDb,
+                ...(this.rowKey ? { rowKey: this.rowKey } : {}),
                 ...(stored ? {} : { log: this.newLog() }),
+                ...(stored?.session ? { session: stored.session } : {}),
                 candidates: recoveryLog.candidates,
                 commands: tail.commands,
                 lastSeq: tail.lastSeq,
                 logComplete,
                 journalGapSeqs: recoveryLog.journalGapSeqs,
+                passwords: this.passwords.all(),
                 unstored: tail.unstored,
                 ...(tail.unsaved || !this.mark.clean ? { unsaved: true } : {}),
                 ...(this.mockBackend ? { mockBackend: this.mockBackend } : {}),
@@ -1841,12 +1911,10 @@ export class EngineClient {
 
     /** Issue #98 - what is copied over to the worker, not handed over: this page
      *  keeps it until it is stored, or a crash in between would take it. A
-     *  document only while the browser stores nothing (#1128), and none that a
-     *  password opens: the page does not keep that. */
+     *  document only while the browser stores nothing (#1128). */
     private keeps(cmd: Command): boolean {
-        if (cmd.type === 'INSERT_IMAGE') return true;
-        const storesNothing = this.checkpoint.failures > 0;
-        return cmd.type === 'OPEN_DOCUMENT' && cmd.password === undefined && storesNothing;
+        if ('image' in cmd) return true;
+        return cmd.type === 'OPEN_DOCUMENT' && this.checkpoint.failures > 0;
     }
 
     /**
@@ -1878,6 +1946,11 @@ export class EngineClient {
         return this.fileReplies.has(evt);
     }
 
+    /** Issue #445 - what the engine last said about the document's password. */
+    get filePassword(): FilePasswordState {
+        return this.passwordState;
+    }
+
     private async post(
         cmd: Command,
         transfer: Transferable[],
@@ -1899,11 +1972,13 @@ export class EngineClient {
             /* Issues #793 / #751 - a command that evaluates DATE / TIME
                fields is stamped with the time it is issued. */
             const clock = clockFor(cmd);
+            const passwordId = this.passwords.sent(cmd);
             r = await this.send(
                 {
                     cmd,
                     ...(clock === undefined ? {} : { clock }),
                     ...(forFile ? { forFile } : {}),
+                    ...(passwordId === undefined ? {} : { passwordId }),
                 },
                 transfer,
                 write,
@@ -2172,6 +2247,7 @@ export class EngineClient {
                     this.inflightCommands.set(id, {
                         cmd: payload.cmd,
                         clock: payload.clock,
+                        passwordId: payload.passwordId,
                         moved: transfer.length > 0,
                     });
                 }
@@ -2191,10 +2267,17 @@ export class EngineClient {
         if (msg.evt?.type === 'CHECKPOINT_STATE' && msg.id === undefined) {
             this.onCheckpointState(msg.evt);
         }
+        if (msg.evt?.type === 'DOCUMENT_PASSWORD') this.passwordState = msg.evt.state;
         const sent = msg.id === undefined ? undefined : this.inflightCommands.get(msg.id);
+        /* Issue #445 - a password that was refused is nobody's: a replay must not
+           look for it. */
+        if (sent?.passwordId !== undefined && msg.evt?.type === 'ERROR') {
+            this.passwords.refused(sent.passwordId);
+            sent.passwordId = undefined;
+        }
         /* Issue #98 - before anyone can post, or start a recovery. */
         if (sent !== undefined && msg.row !== undefined) {
-            this.tail.answered(sent, msg.row, msg.recorded);
+            this.tail.answered(sent, msg.row, sealedFor(this.passwordState), msg.recorded);
         }
         this.tail.heard(msg);
         /* Issue #260 — the epoch moves before subscribers see the reply. */

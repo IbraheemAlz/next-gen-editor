@@ -16,8 +16,10 @@ export type StoryPolicy = 'allowed' | 'body_only' | 'exits_story';
 
 /** What the event log records for a logged command (`bridge::JournalForm`,
  *  issue #708): the command as sent, or the engine's resolved effect
- *  (`Engine.journal_entry`) for a command resolved against the layout. */
-export type JournalForm = 'as_sent' | 'resolved';
+ *  (`Engine.journal_entry`) for a command resolved against the layout, or
+ *  the command with the font it picks by name (issue #430, also from
+ *  there; as sent it replays too). */
+export type JournalForm = 'as_sent' | 'resolved' | 'named';
 
 /** What an enforced document protection lets through
  *  (`bridge::ProtectionClass`, issue #345). */
@@ -84,7 +86,7 @@ export const COMMAND_META: { readonly [K in CommandType]: CommandMeta } = {
     CLOSE_DOCUMENT: { variant: 'CloseDocument', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: true, story: 'exits_story', status: { kind: 'implemented' }, protection: 'exempt', reads_clock: false },
     DELETE_RANGE: { variant: 'DeleteRange', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'body_only', status: { kind: 'implemented' }, protection: 'text', reads_clock: false },
     REPLACE_RANGE: { variant: 'ReplaceRange', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'body_only', status: { kind: 'implemented' }, protection: 'text', reads_clock: false },
-    APPLY_FORMATTING: { variant: 'ApplyFormatting', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'formatting', reads_clock: false },
+    APPLY_FORMATTING: { variant: 'ApplyFormatting', mutates_doc: true, moves_selection: false, logged: true, journal: 'named', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'formatting', reads_clock: false },
     TOGGLE_FORMATTING: { variant: 'ToggleFormatting', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'formatting', reads_clock: false },
     SPLIT_PARAGRAPH: { variant: 'SplitParagraph', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'text', reads_clock: false },
     MERGE_PARAGRAPH: { variant: 'MergeParagraph', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'body_only', status: { kind: 'stub', issue: 396 }, protection: 'other', reads_clock: false },
@@ -180,7 +182,7 @@ export const COMMAND_META: { readonly [K in CommandType]: CommandMeta } = {
     APPLY_STYLE: { variant: 'ApplyStyle', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'recorded', reads_clock: false },
     RESOLVE_COMMENT: { variant: 'ResolveComment', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'comment', reads_clock: false },
     REPLY_TO_COMMENT: { variant: 'ReplyToComment', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'comment', reads_clock: false },
-    MODIFY_STYLE: { variant: 'ModifyStyle', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reads_clock: false },
+    MODIFY_STYLE: { variant: 'ModifyStyle', mutates_doc: true, moves_selection: false, logged: true, journal: 'named', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reads_clock: false },
     SET_FONT_PRIORITY: { variant: 'SetFontPriority', mutates_doc: false, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reads_clock: false },
     SELECT_UNITS_IN_PAGE: { variant: 'SelectUnitsInPage', mutates_doc: false, moves_selection: true, logged: true, journal: 'resolved', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reads_clock: false },
     RESTORE_SELECTION: { variant: 'RestoreSelection', mutates_doc: false, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reads_clock: false },
@@ -233,13 +235,19 @@ export const COMMAND_META: { readonly [K in CommandType]: CommandMeta } = {
     SET_IMAGE_FRAMING: { variant: 'SetImageFraming', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reads_clock: false },
     GET_PICTURE_DETAILS: { variant: 'GetPictureDetails', mutates_doc: false, moves_selection: false, logged: false, journal: 'as_sent', read_only: true, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reads_clock: false },
     SET_IMAGE_ALT_TEXT: { variant: 'SetImageAltText', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reads_clock: false },
+    INSERT_EQUATION: { variant: 'InsertEquation', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reads_clock: false },
+    SET_EQUATION_LAYOUT: { variant: 'SetEquationLayout', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reads_clock: false },
     DELETE_TABLE_SELECTION: { variant: 'DeleteTableSelection', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'recorded', reads_clock: false },
     SORT_PARAGRAPHS: { variant: 'SortParagraphs', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reads_clock: false },
     GET_TEXT_FIELDS: { variant: 'GetTextFields', mutates_doc: false, moves_selection: false, logged: false, journal: 'as_sent', read_only: true, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reads_clock: false },
     GO_TO_NOTE: { variant: 'GoToNote', mutates_doc: false, moves_selection: true, logged: true, journal: 'resolved', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reads_clock: false },
+    STEP_OUT: { variant: 'StepOut', mutates_doc: false, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reads_clock: false },
+    STEP_IN: { variant: 'StepIn', mutates_doc: false, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reads_clock: false },
     GET_THEME_COLORS: { variant: 'GetThemeColors', mutates_doc: false, moves_selection: false, logged: false, journal: 'as_sent', read_only: true, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reads_clock: false },
     SET_TEXT_THEME_COLOR: { variant: 'SetTextThemeColor', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'formatting', reads_clock: false },
     EDIT_COMMENT: { variant: 'EditComment', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'comment', reads_clock: false },
+    SET_DOCUMENT_PASSWORD: { variant: 'SetDocumentPassword', mutates_doc: false, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reads_clock: false },
+    SET_PICTURE_WATERMARK: { variant: 'SetPictureWatermark', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reads_clock: false },
 };
 
 /** Issue #345 — the protection classes each enforced mode admits

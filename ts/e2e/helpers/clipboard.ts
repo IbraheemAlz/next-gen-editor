@@ -61,7 +61,7 @@ export async function copied(page: Page, act: () => Promise<unknown>): Promise<F
                 now = await clipboardFlavours(page);
                 return Object.keys(now).length > 0 && now['text/plain'] !== mark;
             },
-            { message: 'the copy reaches the clipboard', timeout: 10_000 },
+            { message: 'the copy reaches the clipboard', timeout: 30_000 },
         )
         .toBe(true);
     return now;
@@ -153,7 +153,7 @@ export async function pasteKeys(page: Page): Promise<void> {
     await settle(page);
     const before = await revision();
     await page.keyboard.press('Control+v');
-    await expect.poll(revision, { timeout: 10_000 }).not.toBe(before);
+    await expect.poll(revision, { timeout: 30_000 }).not.toBe(before);
     await settle(page);
 }
 

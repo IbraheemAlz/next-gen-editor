@@ -123,6 +123,7 @@ pub fn repair_span_style_sizes(style: &mut SpanStyle) -> u32 {
         underline: _,
         strike: _,
         bg_color: _,
+        bg_pattern: _,
         highlight: _,
         font_family: _,
         font_family_cs: _,
@@ -223,6 +224,7 @@ pub(crate) fn repair_para_props(p: &mut ParaProperties) -> u32 {
         keep_next: _,
         keep_lines: _,
         page_break_before: _,
+        page_break_before_off: _,
         borders,
         border_spelling: _,
         tab_stops,
@@ -805,9 +807,19 @@ fn repair_row_props(props: &mut RowProperties) -> u32 {
         cell_spacing,
         cant_split_off: _,
         header_off: _,
+        exceptions,
+        alignment: _,
         change,
     } = props;
     let mut n = 0;
+    if let Some(own) = exceptions {
+        let props = &mut own.props;
+        if let Some(indent) = &mut props.indent_twips {
+            n += clamp_i32(indent, -MAX_TWIPS, MAX_TWIPS);
+        }
+        n += repair_cell_margins(&mut props.cell_margins);
+        n += repair_width(&mut props.cell_spacing);
+    }
     for skipped in [grid_before, grid_after] {
         /* Issue #986 — no table has more columns to skip. */
         if u32::from(*skipped) > crate::MAX_TABLE_COLS {
@@ -832,8 +844,10 @@ fn repair_cell_props(props: &mut CellProperties) -> u32 {
         width,
         borders,
         shading: _,
+        shading_pattern: _,
         v_align: _,
         v_align_top: _,
+        text: _,
         cell_margins,
         grab_bag: _,
         change,
@@ -881,11 +895,13 @@ fn repair_table_style(style: &mut TableStyle) -> u32 {
     for TableStylePart {
         para,
         run,
-        /* A colour. */
+        /* Colours. */
         shading: _,
+        shading_pattern: _,
         borders,
         cell_margins,
         v_align: _,
+        text: _,
         row:
             StyledRowProps {
                 header: _,

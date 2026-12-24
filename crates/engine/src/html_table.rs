@@ -28,15 +28,19 @@ use crate::html_cell_text::CellText;
 use crate::html_css::value_of;
 use crate::html_grid::parse_border;
 use crate::point_bounds::MAX_POINT_FIELD_TWIPS;
-use crate::table_style::{CellFormat, TableFormat, fold_table_style, resolve_table_format};
+use crate::table_style::{
+    CellFormat, TableFormat, TableStyles, fold_table_style, resolve_table_format,
+};
 use crate::table_style_props::{RowFormat, StyledRowProps, StyledTableProps, state_cell_margins};
+use crate::text_ground::NO_COLOR;
 use crate::{
     Alignment, Block, BorderStroke, BorderStyle, CellBorders, CellMargins, CellProperties,
-    CellWidth, DocumentTree, GrabBag, ResolvedCellMargins, RowHeight, RowProperties, Table,
-    TableLayout, TableLook, TableProperties, VerticalAlign,
+    CellTextFlow, CellWidth, DocumentTheme, DocumentTree, GrabBag, ResolvedCellMargins, RowHeight,
+    RowProperties, Table, TableLayout, TableLook, TableProperties, VerticalAlign,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// The lines a cell paints, by name: its four edges and (issue #988) the two
 /// across it.
@@ -252,7 +256,7 @@ pub(crate) fn push_lines_css(b: &CellBorders, rtl: bool, css: &mut String) {
 /// file's cells. `p` is the cell as it paints, `room` what it keeps free
 /// around its text, `rtl` as for its lines.
 fn push_cell_css(p: &CellProperties, room: ResolvedCellMargins, rtl: bool, css: &mut String) {
-    if let Some(shade) = p.shading {
+    if let Some(shade) = p.shading.filter(|c| c[3] != 0) {
         css.push_str(&format!("background-color:{};", color_to_hex(shade)));
     }
     if let Some(b) = &p.borders {
@@ -263,6 +267,7 @@ fn push_cell_css(p: &CellProperties, room: ResolvedCellMargins, rtl: bool, css: 
         VerticalAlign::Center => "vertical-align:middle;",
         VerticalAlign::Bottom => "vertical-align:bottom;",
     });
+    p.text.push_css(css);
     css.push_str(&format!("padding:{};", padding_css(room, rtl)));
     if let Some(CellWidth::Dxa(tw)) = p.width {
         css.push_str(&format!("width:{};", twips_to_css_pt(tw)));
@@ -688,17 +693,21 @@ struct PaintedTable {
     /// that names none: another document's default is another style, so
     /// what only it paints is no inheritance a paste could rely on.
     unstyled: Option<TableFormat>,
+    theme: Option<Arc<DocumentTheme>>,
 }
 
 impl PaintedTable {
     fn new(t: &Table, source: &DocumentTree) -> Self {
         Self {
             painted: source.table_format(t),
-            unstyled: t
-                .props
-                .table_style_id
-                .is_none()
-                .then(|| resolve_table_format(t, &HashMap::new())),
+            unstyled: t.props.table_style_id.is_none().then(|| {
+                let styles = TableStyles {
+                    by_id: &HashMap::new(),
+                    theme: source.theme.as_deref(),
+                };
+                resolve_table_format(t, styles)
+            }),
+            theme: source.theme.clone(),
         }
     }
 
@@ -721,8 +730,10 @@ fn painted_cell<'p>(
 ) -> (Cow<'p, CellProperties>, List) {
     let mut shown = Cow::Borrowed(p);
     let mut list = List::default();
+    let theme = table.and_then(|t| t.theme.as_deref());
+    let shade = p.own_shade(theme);
     if let Some((painted, inherits)) = table.and_then(|t| t.cell(row, cell)) {
-        let own = p.borders.clone().unwrap_or_default();
+        let own = p.borders.clone().unwrap_or_default().in_theme(theme);
         let mut borders = own.clone();
         let mut inherited: Vec<&str> = Vec::new();
         for name in EDGES {
@@ -740,14 +751,14 @@ fn painted_cell<'p>(
                 }
             }
         }
-        if borders != own {
+        if borders != p.borders.clone().unwrap_or_default() {
             shown.to_mut().borders = Some(borders);
         }
-        if p.shading.is_none() && painted.shading.is_some() {
+        if p.shading != painted.shading {
             shown.to_mut().shading = painted.shading;
-            if inherits.shading == painted.shading {
-                inherited.push("shading");
-            }
+        }
+        if shade.is_none() && painted.shading.is_some() && inherits.shading == painted.shading {
+            inherited.push("shading");
         }
         let v_align = p.own_v_align();
         if v_align.is_none() && painted.v_align != VerticalAlign::Top {
@@ -756,6 +767,13 @@ fn painted_cell<'p>(
         }
         if v_align == Some(VerticalAlign::Top) {
             list.push("valign", "top");
+        }
+        /* What a style says of a cell's text goes along as the cell's own. */
+        if p.text != painted.text {
+            shown.to_mut().text = painted.text;
+        }
+        if !painted.text.is_silent() {
+            list.push("text", &painted.text.to_words());
         }
         if !inherited.is_empty() {
             list.push("inherited", &inherited.join(" "));
@@ -768,18 +786,16 @@ fn painted_cell<'p>(
             list.push_margins(STYLED, &painted.margins.into());
         }
     }
-    if let Some(b) = &shown.borders {
-        let off: Vec<&str> = EDGES
-            .into_iter()
-            .filter(|name| {
-                edge(b, name)
-                    .as_ref()
-                    .is_some_and(|s| s.style == BorderStyle::None)
-            })
-            .collect();
-        if !off.is_empty() {
-            list.push("off", &off.join(" "));
-        }
+    let is_off = |name: &&str| {
+        let line = shown.borders.as_ref().and_then(|b| edge(b, name).as_ref());
+        line.is_some_and(|s| s.style == BorderStyle::None)
+    };
+    let mut off: Vec<&str> = EDGES.into_iter().filter(is_off).collect();
+    if shade.is_some_and(|s| s.rgba[3] == 0) {
+        off.push("shading");
+    }
+    if !off.is_empty() {
+        list.push("off", &off.join(" "));
     }
     if let Some(m) = &p.cell_margins {
         list.push_margins("", m);
@@ -925,10 +941,13 @@ pub(crate) fn read_cell_attrs(list: &str, inherits: bool, props: &mut CellProper
                 for name in value.split_ascii_whitespace() {
                     if EDGES.contains(&name) {
                         *edge_mut(&mut borders, name) = off();
+                    } else if name == "shading" && inherits {
+                        props.shading = Some(NO_COLOR);
                     }
                 }
             }
             "valign" => props.v_align_top = inherits,
+            "text" => props.text = CellTextFlow::from_words(value),
             "margins" => margins = Some(read_margins(value)),
             "style-margins" if !inherits => styled = Some(read_margins(value)),
             "width" => props.width = read_width(value).or(props.width),

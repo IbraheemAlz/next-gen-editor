@@ -7,9 +7,10 @@ use crate::review_record_tests::{A4, check, open, p, parts, save, track};
 use crate::story_tab_tests::apply;
 use crate::*;
 use bridge::{
-    CellFill, CellMarginSides, CellMarginsPatch, CellVerticalAlignment, ErrorKind,
-    HeaderFooterArea, TableAlignment, TableAutoFit, TableAxis, TableCellsPatch, TableColumnsPatch,
-    TablePropertiesPatch, TableRowHeight, TableRowsPatch, TableStyleOptions, TableWidth,
+    CellFill, CellMarginSides, CellMarginsPatch, CellTextDirection, CellVerticalAlignment,
+    ErrorKind, HeaderFooterArea, TableAlignment, TableAutoFit, TableAxis, TableCellsPatch,
+    TableColumnsPatch, TablePropertiesPatch, TableRowHeight, TableRowsPatch, TableStyleOptions,
+    TableWidth,
 };
 use format_docx::test_fixtures as fixtures;
 
@@ -94,13 +95,15 @@ fn set(table: &[BridgePathStep], patch: TablePropertiesPatch) -> Command {
     }
 }
 
+const DOUBLE: bridge::BridgeBorderStroke = bridge::BridgeBorderStroke {
+    style: bridge::BridgeBorderStyle::Double,
+    size_eighth_pt: 12,
+    color: Some(BLUE),
+    space_pt: None,
+};
+
 fn borders(table: &[BridgePathStep], row: u32, col: u32) -> Command {
-    let thick = bridge::BridgeBorderStroke {
-        style: bridge::BridgeBorderStyle::Double,
-        size_eighth_pt: 12,
-        color: Some(BLUE),
-        space_pt: None,
-    };
+    let thick = DOUBLE;
     Command::SetCellBorders {
         table_path: at(table),
         row,
@@ -263,6 +266,20 @@ fn commands(table: &[BridgePathStep]) -> Vec<(&'static str, Command)> {
                 }),
             ),
         ),
+        (
+            "text that runs up, and a line across",
+            set(
+                table,
+                cells(TableCellsPatch {
+                    text_direction: Some(CellTextDirection::Up),
+                    borders: Some(bridge::BridgeCellBorders {
+                        tl2br: Some(DOUBLE),
+                        ..Default::default()
+                    }),
+                    ..corner()
+                }),
+            ),
+        ),
         ("even rows", distribute(TableAxis::Rows, &[400, 900, 400])),
         (
             "even columns",
@@ -409,6 +426,59 @@ fn what_no_record_can_say_is_refused() {
         track(&mut e, false);
         assert_eq!(parts(&save(&mut e)), before, "{cmd:?}");
     }
+}
+
+/// Issue #1062 — what a row says over its table. The place it has for itself
+/// is in its properties, so it is recorded; no record here holds the rest
+/// (`<w:tblPrEx>`): a command that would change it is refused, any other is
+/// recorded and leaves it alone.
+#[test]
+fn a_row_with_table_settings_of_its_own_goes_with_its_table_or_says_why_not() {
+    const HEIGHT: &str = "<w:trPr><w:trHeight w:val=\"400\"/></w:trPr>";
+    const PLACED: &str = "<w:trPr><w:trHeight w:val=\"400\"/><w:jc w:val=\"right\"/></w:trPr>";
+    const INDENT: &str = "<w:tblPrEx><w:tblInd w:w=\"1440\" w:type=\"dxa\"/></w:tblPrEx>";
+    let with = |row: &str| {
+        let body = format!(
+            "{}{}{}",
+            p("Before."),
+            grid().replace(HEIGHT, row),
+            p("After.")
+        );
+        fixtures::settings_docx(&body, A4, "", "")
+    };
+    let table = [block(1)];
+    let centred = || {
+        let alignment = Some(TableAlignment::Center);
+        set(
+            &table,
+            TablePropertiesPatch {
+                alignment,
+                ..Default::default()
+            },
+        )
+    };
+    check(&with(PLACED), &|e| run(e, centred()));
+
+    let source = with(&format!("{INDENT}{HEIGHT}"));
+    let mut e = open(&source);
+    let before = parts(&save(&mut e));
+    track(&mut e, true);
+    let evt = apply(&mut e, centred());
+    let Event::Error { kind, message, .. } = &evt else {
+        panic!("{evt:?}")
+    };
+    assert_eq!(*kind, Some(ErrorKind::CannotTrackChange), "{message}");
+    assert!(!e.undo.can_undo());
+    track(&mut e, false);
+    assert_eq!(parts(&save(&mut e)), before);
+
+    let taller = TableRowsPatch {
+        from: 1,
+        to: 1,
+        height: Some(TableRowHeight::AtLeast { points: 50.0 }),
+        ..Default::default()
+    };
+    check(&source, &|e| run(e, set(&table, rows(taller.clone()))));
 }
 
 /// The pane's rows and Previous / Next: one change per table, author and time,

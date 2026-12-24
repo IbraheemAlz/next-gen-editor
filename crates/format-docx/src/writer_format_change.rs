@@ -45,6 +45,7 @@ use engine::{
     SpanStyle, TrackedProps,
 };
 
+use super::change_tags::ChangeTags;
 use super::{
     PrChildren, fragment_qname, ppr_children, push_escaped_attr, revision_ids, rpr_children,
 };
@@ -111,11 +112,12 @@ pub(super) fn with_format_change(mut style: SpanStyle, para: &Paragraph, off: us
     if carries_one {
         return style;
     }
+    let made_here = ChangeTags::default().start(rev);
     style
         .grab_bag
         .get_or_insert_with(Default::default)
         .fragments
-        .push(rpr_change_xml(rev).into_bytes());
+        .push(rpr_change_xml(rev, &made_here).into_bytes());
     style
 }
 
@@ -146,12 +148,12 @@ pub(super) fn sect_change_xml(change: &SectionChange) -> String {
     xml
 }
 
-/// The `<w:rPrChange>` element of the `FormatChange` revision `rev`: a
-/// #295 id token (FRESH for an engine-made record), `w:author`, `w:date`
-/// and the recorded run properties. Issue #372 — also a paragraph MARK's
+/// The `<w:rPrChange>` element of the `FormatChange` revision `rev`: its
+/// start tag without the end ([`ChangeTags::start`]) and the recorded run
+/// properties. Issue #372 — also a paragraph MARK's
 /// (`writer::with_mark_revisions`, the mark `<w:rPr>`'s last child).
-pub(super) fn rpr_change_xml(rev: &Revision) -> String {
-    let mut xml = open_record("w:rPrChange", rev);
+pub(super) fn rpr_change_xml(rev: &Revision, start: &str) -> String {
+    let mut xml = format!("{start}>");
     push_original_rpr(rev.prev_attrs.as_ref(), &mut xml);
     xml.push_str("</w:rPrChange>");
     xml

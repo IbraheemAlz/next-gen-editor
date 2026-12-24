@@ -16,6 +16,8 @@ const picture = (part: Partial<ToolPicture> = {}): ToolPicture => ({
     path: { steps: [{ kind: 'BLOCK', idx: 0 }] },
     at: 0,
     hasFile: true,
+    canTurn: true,
+    textBox: false,
     line: false,
     floating: true,
     canFloat: true,
@@ -84,8 +86,20 @@ describe('an OK', () => {
         });
     });
 
-    it('never frames a drawing, nor places a picture in line', () => {
-        const shape = picture({ hasFile: false, floating: false });
+    it('turns a shape, which has nothing to crop', () => {
+        const size = { width_emu: 914_400, height_emu: 0 };
+        const line = picture({ hasFile: false, size });
+        const framing = { ...UNFRAMED, rotation: 30 * DEGREE };
+        expect(changeOf(line, { ...draftOf(line), degrees: 30 })).toEqual({ framing, size });
+        /* A flat line made longer: the engine takes no side of 0. */
+        expect(changeOf(line, withSide(draftOf(line), 'width', 144)).size).toEqual({
+            width_emu: 1_828_800,
+            height_emu: 1,
+        });
+    });
+
+    it('never frames what stays upright, nor places a picture in line', () => {
+        const shape = picture({ hasFile: false, canTurn: false, floating: false });
         const d = withSide(draftOf(shape), 'height', 36);
         expect(changeOf(shape, { ...d, horizontal: 99, degrees: 30 })).toEqual({
             size: { width_emu: 914_400, height_emu: 457_200 },

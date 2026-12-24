@@ -102,7 +102,7 @@ test('emoji are painted in colour; a family is one arrow press and one Backspace
     await page.keyboard.insertText('ok ');
     const from = (await caretBox(page))!.x;
     await page.keyboard.insertText('\u{1F600}');
-    await expect.poll(() => fonts.includes('NotoColorEmoji.ttf')).toBe(true);
+    await expect.poll(() => fonts.includes('NotoColorEmoji-1.ttf')).toBe(true);
     await fontsSettled(page);
     const smile = await glyphFrom(page, from);
     expect(smile.coloured, 'a yellow face').toBeGreaterThan(100);
@@ -252,7 +252,7 @@ test('the face comes back after a crash, for the restored document', async ({ pa
     );
     expect(await documentText(page)).toBe('x \u0633\u0644\u0627\u0645 \u2122 \u2714');
     /* Read before all its boot faces were back: no false alarm about that,
-       and no emoji face (10 MB) for a sign the next boot face has. */
+       and no emoji file (2 MB) for a sign the next boot face has. */
     await expect(page.locator('[data-kind="missing-font"]')).toHaveCount(0);
     expect(fonts.filter((f) => f.includes('Emoji'))).toEqual([]);
     await page.keyboard.press('End');

@@ -177,12 +177,13 @@ test('with a selection, everything in it is decided at once', async ({ page }) =
     /* `zero `, and ` four` with the line typed behind it. */
     await expect(reviewRows(page)).toHaveCount(2);
 
-    /* The first line: ` four`, `zero ` and nothing of the second. */
+    /* The first line: `zero `, ` four` and its mark, which Shift+End takes
+       along behind the last letter (#608): the Enter goes too, `last` stays. */
     await page.keyboard.press('Control+Home');
     await page.keyboard.press('Shift+End');
     await step(page, 'Reject and move to next');
     await expect(reviewRows(page)).toHaveCount(1);
-    expect(await documentText(page)).toBe('one two three\nlast');
+    expect(await documentText(page)).toBe('one two threelast');
     await typing(page);
     await page.keyboard.press('Control+z');
     await expect(reviewRows(page)).toHaveCount(2);

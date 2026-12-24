@@ -160,8 +160,12 @@ impl PageBorders {
     /// show them.
     pub fn same_lines(&self, other: &PageBorders) -> bool {
         self.edges().iter().zip(other.edges()).all(|(a, b)| {
-            let line =
-                |e| drawn(e).map(|s| (&s.style, s.size_eighth_pt, s.color, s.shadow, s.frame));
+            let line = |e| {
+                drawn(e).map(|s| {
+                    let color = (s.color, &s.color_theme);
+                    (&s.style, s.size_eighth_pt, color, s.shadow, s.frame)
+                })
+            };
             line(a) == line(b)
         })
     }
@@ -251,6 +255,7 @@ impl PageBorders {
             }
             if let Some(color) = patch.color {
                 stroke.color = color;
+                stroke.color_theme = None;
             }
             *edge = Some(stroke);
         };

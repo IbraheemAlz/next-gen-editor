@@ -773,7 +773,7 @@ impl DocumentTree {
                 own && !p.mark_revisions.iter().any(new)
             })
             .cloned();
-        if own && self.take_back_mark(container, i) {
+        if own && self.delete_own_mark(container, i, ReviewStamp { author, date }) {
             if let Some(was) = stays {
                 let _ = mutate_paragraph_in_top(&mut self.blocks, &path, |p| {
                     p.settle_joined_props(&was, ReviewStamp { author, date });
@@ -1428,7 +1428,7 @@ pub(crate) fn subtract(segments: &[(u32, u32)], cuts: &[(u32, u32)]) -> Vec<(u32
 
 /// Mark `[a, b)` deleted by `author`, growing an adjacent deletion of
 /// theirs instead of fragmenting.
-fn mark_deleted(para: &mut Paragraph, a: u32, b: u32, author: &str, date: &str) {
+pub(crate) fn mark_deleted(para: &mut Paragraph, a: u32, b: u32, author: &str, date: &str) {
     let mine = |r: &&mut Revision| r.kind == RevisionKind::Delete && r.author == author;
     if let Some(left) = para.revisions.iter_mut().filter(mine).find(|r| r.end == a) {
         left.end = b;

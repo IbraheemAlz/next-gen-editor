@@ -13,7 +13,9 @@
 pub mod archive;
 pub(crate) mod brought;
 pub mod cfb;
+pub mod cfb_write;
 pub mod content_types;
+pub(crate) mod encrypt;
 pub mod limits;
 pub mod offcrypto;
 pub mod part_names;

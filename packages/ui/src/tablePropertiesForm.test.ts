@@ -41,6 +41,7 @@ const report = (over: Partial<TablePropertiesReport> = {}): TablePropertiesRepor
     row_height: { kind: 'AUTO' },
     column_width: { kind: 'POINTS', points: 150.45 },
     vertical: 'Top',
+    borders: { top: undefined, right: undefined, bottom: undefined, left: undefined },
     default_margins: { top: 0, start: 5.4, bottom: 0, end: 5.4 },
     margins: { top: 0, start: 5.4, bottom: 0, end: 5.4 },
     own_margins: false,
