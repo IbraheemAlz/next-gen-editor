@@ -39,8 +39,9 @@ fn old_form() -> Vec<u8> {
     build(&spec)
 }
 
-fn the_box(e: &mut Engine) -> Kind {
-    place(e, BOX, BOX_AT);
+/// What the arrow key steps onto from `at`.
+fn field_at(e: &mut Engine, line: usize, at: usize) -> Kind {
+    place(e, line, at);
     let right = Command::MoveCaret {
         direction: MoveDirection::Right,
         extend: false,
@@ -62,12 +63,14 @@ fn the_form_of_an_old_doc_is_filled_in_and_saved() {
         panic!("it saves");
     };
     for mut e in [e, open_docx(bytes)] {
-        assert_eq!(the_box(&mut e), Kind::CheckBox { checked: true });
-        let same = set(&mut e, LIST, LIST_AT, ControlValue::Item { index: 1 });
-        let Kind::DropDownList { items, selected } = control(&same).kind else {
-            panic!("{same:?}");
-        };
-        assert_eq!((items.len(), selected), (2, Some(1)));
+        let tick = field_at(&mut e, BOX, BOX_AT);
+        assert_eq!(tick, Kind::CheckBox { checked: true });
+        match field_at(&mut e, LIST, LIST_AT) {
+            Kind::DropDownList { items, selected } => {
+                assert_eq!((items.len(), selected), (2, Some(1)));
+            }
+            other => panic!("{other:?}"),
+        }
         assert_eq!(text(&e, NAME), "Name: Ann");
         place(&mut e, AROUND, 3);
         let typed = type_text(&mut e, "x");

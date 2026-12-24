@@ -141,7 +141,8 @@ paths:
   worked out here. As with a `.docx`: ONE text in a shape or a group = a text box
   to type into, several = one object (#940). Text that runs up or down is
   painted; WordArt fills its shape when it stands alone and is plain text in a
-  group (#944). Each text is shown once, by the first shape that has it.
+  group (#944). Each text is shown once, by the first shape that has it, in a
+  plain box where the outline cannot be read (counted, as is one without text).
 - **Frames (`frames.rs`)** are the `<w:framePr>` of a `.docx` in the grab bag, a
   drop cap's too. The model's styles know no frame: a paragraph says its style's
   as its own.
