@@ -1012,13 +1012,13 @@ pub enum Command {
         at: LogicalPos,
         value: ControlValue,
     },
-    /// Issue #81 — insert a Table of Contents at `at` (a top-level body
-    /// paragraph outside tables and other TOCs): before the paragraph
-    /// when the caret is at its start, after it at its end, else the
-    /// paragraph splits. The result is generated immediately from the
-    /// document's headings with live page numbers; `UpdateFields` (F9)
-    /// regenerates it. Rejected with `Event::Error` inside a table, a
-    /// header/footer/note story, or an existing TOC.
+    /// Issue #81 — insert a Table of Contents at `at` (a paragraph of the
+    /// body or, issue #1147, of a table cell, outside other TOCs): before
+    /// the paragraph when the caret is at its start, after it at its end,
+    /// else the paragraph splits. The result is generated immediately from
+    /// the document's headings with live page numbers; `UpdateFields` (F9)
+    /// regenerates it. Rejected with `Event::Error` inside a
+    /// header/footer/note story or an existing TOC.
     InsertToc {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]

@@ -1636,8 +1636,8 @@ export const ARABIC: Words = {
     'Accent {n}': 'تمييز {n}',
 
     /* The ribbon: References */
-    'A table of contents goes in the document body — not in a table, header, footer or note':
-        'يوضع جدول المحتويات في نص المستند، لا في جدول أو رأس صفحة أو تذييل أو حاشية',
+    'A table of contents goes in the document body — not in a header, footer or note':
+        'يوضع جدول المحتويات في نص المستند، لا في رأس صفحة أو تذييل أو حاشية',
     'Insert a table of contents built from the document’s headings (levels 1–3, linked, with page numbers)':
         'إدراج جدول محتويات من عناوين المستند (المستويات من 1 إلى 3، بارتباطات وأرقام صفحات)',
     'Table of Contents': 'جدول المحتويات',
@@ -1651,7 +1651,6 @@ export const ARABIC: Words = {
     'Table of Figures': 'جدول الأشكال',
     'List the captions with their pages': 'سرد التسميات التوضيحية مع أرقام صفحاتها',
     'A table of figures belongs in the body of the document': 'يوضع جدول الأشكال في نص المستند',
-    'A table of figures stands outside other tables': 'يوضع جدول الأشكال خارج الجداول الأخرى',
     'Repeat a heading, a figure, a note or a bookmark, or its page':
         'الإشارة إلى عنوان أو شكل أو حاشية أو إشارة مرجعية، أو إلى صفحتها',
     'Name the selection, or go to a named place': 'تسمية التحديد أو الانتقال إلى موضع مسمّى',

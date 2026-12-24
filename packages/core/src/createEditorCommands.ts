@@ -848,9 +848,9 @@ export interface EditorCommands {
      *  update (Word parity). `at` defaults to the live caret; pass
      *  `fieldAtCaret().end` to address a field explicitly. */
     setFieldInstruction(instruction: string, at?: LogicalPos): Promise<Event>;
-    /** Issue #81 — insert a Table of Contents at the caret (a top-level
-     *  body paragraph; the engine rejects table cells, header / footer /
-     *  note stories and carets inside an existing TOC with
+    /** Issue #81 — insert a Table of Contents at the caret (a paragraph of
+     *  the body or, issue #1147, of a table cell; the engine rejects header /
+     *  footer / note stories and carets inside an existing TOC with
      *  `Event::Error`). The entries are generated immediately from the
      *  document's headings with live page numbers; `updateFields()` (F9)
      *  regenerates them. Unset switches take Word's defaults
