@@ -201,7 +201,8 @@ const BALANCE_ROOM_EPSILON: f32 = 0.01;
 /// Issue #669 — one arrangement of a balanced section's blocks.
 struct BalancePlan {
     /// Per block: the logical column, the top (section-relative) and how
-    /// it continues the border box of the block above it there (#648).
+    /// it continues the border box of the block above it there (#648; one
+    /// that opens a column continues none).
     slots: Vec<(usize, f32, BorderJoin)>,
     /// The last column was bounded and something did not fit under it.
     overflow: bool,
@@ -292,6 +293,9 @@ pub struct Paginator<'r> {
     /// Active column the cursor is currently flowing into (0-based).
     /// Reset to 0 on every page flush + section break.
     cur_column_index: u8,
+    /// Issue #823 — the cursor just moved to a new column or page and
+    /// nothing is placed there yet.
+    opens_column: bool,
     /// Accumulating page state.
     cur_blocks: Vec<LayoutBlock>,
     /// L2.3 (#8) — index in [`Self::cur_blocks`] where the current
@@ -406,6 +410,7 @@ impl<'r> Paginator<'r> {
             cur_regions: Vec::new(),
             reflow: None,
             cur_column_index: 0,
+            opens_column: false,
             cur_blocks: Vec::new(),
             cur_section_start_idx: 0,
             cur_y: 0.0,
@@ -741,8 +746,14 @@ impl<'r> Paginator<'r> {
         /* Issue #648 — the arrangement is measured from closed boxes, each
         pair joined where it is stacked; the joins the flow made are kept
         in case its placement stands. */
-        let flow_joins: Vec<BorderJoin> = blocks.iter().map(para_border::join_of).collect();
+        let flow_boxes: Vec<para_border::BoxState> =
+            blocks.iter().map(para_border::state_of).collect();
         blocks.iter_mut().for_each(para_border::detach);
+        /* Issue #823 — a section that opened its page inside a box stays
+        open above. */
+        if let LayoutBlock::Paragraph(p) = &mut blocks[0] {
+            p.set_cut(0, flow_boxes[0].1[0]);
+        }
 
         /* Issue #669 — the room the page has below the section's top. */
         let body_bottom = self.geometry.content_height()
@@ -786,13 +797,7 @@ impl<'r> Paginator<'r> {
                     let page = self.cur_page_index();
                     self.watchdog
                         .note(DegradeReason::ColumnBalanceFallback, page);
-                    for (j, &join) in flow_joins.iter().enumerate() {
-                        let (above, rest) = blocks.split_at_mut(j);
-                        para_border::join_above(&mut rest[0], join);
-                        if let Some(prev) = above.last_mut() {
-                            para_border::join_below(prev, join);
-                        }
-                    }
+                    para_border::restore(&mut blocks, &flow_boxes);
                     let deepest = blocks
                         .iter()
                         .zip(&gaps)
@@ -828,6 +833,10 @@ impl<'r> Paginator<'r> {
             para_border::join_above(&mut block, join);
             if let Some(prev) = self.cur_blocks.last_mut() {
                 para_border::join_below(prev, join);
+                /* Issue #823 — a group goes on over the column break. */
+                if j > 0 && col != plan.slots[j - 1].0 {
+                    para_border::cut_apart(Some(prev), &mut block);
+                }
             }
             self.cur_blocks.push(block);
         }
@@ -874,13 +883,19 @@ impl<'r> Paginator<'r> {
                     .unwrap_or(&blocks[j])
             };
             let h = laid(j).size().height;
-            let join = if stacked && j > 0 {
+            let join = if j > 0 {
                 para_border::border_join(laid(j - 1), laid(j))
             } else {
                 BorderJoin::None
             };
+            /* Issue #823 — a member that opens a column has no top border
+            either: the box goes on over the break. */
+            let h = h - para_border::joined_saving(laid(j), join);
+            if !stacked {
+                return (h, BorderJoin::None, 0.0);
+            }
             let above = para_border::reclaimed_room(laid(j.max(1) - 1), join);
-            (h - para_border::joined_saving(laid(j), join), join, above)
+            (h, join, above)
         };
         let mut plan = BalancePlan {
             slots: Vec::with_capacity(blocks.len()),
@@ -1216,6 +1231,7 @@ impl<'r> Paginator<'r> {
     fn advance_column_or_flush_page(&mut self) -> bool {
         if usize::from(self.cur_column_index) + 1 < self.columns.count() {
             self.cur_column_index += 1;
+            self.opens_column = true;
             /* Same page → same role → same header intrusion: every
             column starts below the band (issue #71). */
             self.cur_y = self.opening_cur_y();
@@ -2091,7 +2107,28 @@ impl<'r> Paginator<'r> {
         if let Some(prev) = self.cur_blocks.last_mut() {
             para_border::join_below(prev, join);
         }
+        if std::mem::take(&mut self.opens_column) {
+            let prev = if self.cur_blocks.is_empty() {
+                self.pages.last_mut().and_then(|p| p.blocks.last_mut())
+            } else {
+                self.cur_blocks.last_mut()
+            };
+            if let Some(prev) = prev {
+                para_border::cut_below(prev, &block);
+            }
+        }
         self.cur_blocks.push(block);
+    }
+
+    /// Issue #823 — the block that ended the column or page before the one
+    /// the cursor just opened.
+    fn block_before_break(&self) -> Option<&LayoutBlock> {
+        if !self.opens_column {
+            return None;
+        }
+        self.cur_blocks
+            .last()
+            .or_else(|| self.pages.last()?.blocks.last())
     }
 
     /// Issue #648 — the block right above the cursor in the current
@@ -2107,8 +2144,14 @@ impl<'r> Paginator<'r> {
     /// continue the border box of the block above it when they share one
     /// (else give it a box of its own, whatever it was joined to before),
     /// and move the cursor up by the closing room that box gives back.
+    /// Issue #823 — the first block of a column or page continues the box of
+    /// the block before the break: no top border there.
     fn join_border_box(&mut self, block: &mut LayoutBlock) {
         para_border::detach(block);
+        if let Some(prev) = self.block_before_break() {
+            para_border::cut_above(prev, block);
+            return;
+        }
         let (join, reclaimed) = self.block_above().map_or((BorderJoin::None, 0.0), |prev| {
             let join = para_border::border_join(prev, block);
             (join, para_border::reclaimed_room(prev, join))
@@ -2127,8 +2170,8 @@ impl<'r> Paginator<'r> {
             self.cur_y += self
                 .block_above()
                 .map_or(0.0, |prev| para_border::reclaimed_room(prev, join));
-            para_border::detach(block);
         }
+        para_border::detach(block);
     }
 
     /// Issue #87 — keep-with-next. The trailing run of `keep_next`
@@ -2366,14 +2409,18 @@ impl<'r> Paginator<'r> {
         Issue #666 — only the items up to the first that cannot fit are
         built (the fitter never looks past it): a paragraph spanning P
         pages used to collect every remaining line's notes on every page. */
-        /* Issue #648 — whatever line the paragraph is cut after, its
-        border box closes under it. */
-        let remaining = remaining - para.closing_room();
         let FlowItems {
-            items,
+            mut items,
             line_ends,
             count: n_items,
         } = band_flow_items(&para.lines, remaining);
+        /* Issues #648 / #823 — the border box closes under the last line;
+        a cut before that line leaves it open. */
+        if items.len() == n_items
+            && let Some(last) = items.last_mut()
+        {
+            last.bottom += para.closing_room();
+        }
         let fresh = self.cur_blocks.is_empty();
         let mut plan = self.fit_items(&items, remaining, fresh);
         /* Issue #95 — keep-lines / widow / orphan control may place fewer
@@ -3028,6 +3075,7 @@ impl<'r> Paginator<'r> {
         (`columns`) stays — it is a section property, not a per-page
         one. */
         self.cur_column_index = 0;
+        self.opens_column = true;
         /* Issue #460 — the page's column regions; the next page opens in
         the active section's layout. */
         let column_regions = Self::column_regions(std::mem::take(&mut self.cur_regions), &blocks);
@@ -3416,11 +3464,6 @@ fn split_note_blocks(
         match &c {
             LayoutBlock::Paragraph(p) => {
                 let (hd, tl) = split_paragraph_at_line(p, budget - y);
-                if hd.is_none()
-                    && let Some(last) = head.last_mut()
-                {
-                    para_border::close_below(last);
-                }
                 if let Some(mut hd) = hd {
                     hd.origin = Point { x: 0.0, y };
                     head.push(LayoutBlock::Paragraph(hd));
@@ -3447,6 +3490,19 @@ fn split_note_blocks(
     }
     tail.extend(iter.map(|(_, b)| b.clone()));
     restack_blocks(&mut tail);
+    /* Issue #823 — a box the cut runs through stays open on both sides. */
+    if let Some((first, rest)) = tail.split_first_mut() {
+        let h = first.size().height;
+        para_border::cut_apart(head.last_mut(), first);
+        let dy = first.size().height - h;
+        for b in rest {
+            let o = b.origin();
+            b.set_origin(Point {
+                x: o.x,
+                y: o.y + dy,
+            });
+        }
+    }
     (head, tail, tail_first)
 }
 
@@ -3753,9 +3809,10 @@ pub fn split_paragraph_at_line(
     if para.lines.is_empty() {
         return (Some(para.clone()), None);
     }
-    /* Issue #648 — a bordered paragraph also needs the room that closes
-    its box under the last line it keeps. */
-    let budget = budget - para.closing_room();
+    /* Issues #648 / #823 — the last line of a bordered paragraph also needs
+    the room that closes the box; a cut before it leaves the box open. */
+    let last = para.lines.len() - 1;
+    let closing = |i: usize| if i == last { para.closing_room() } else { 0.0 };
     /* Find the split index — the first line whose bottom edge exceeds
     `budget`. Lines stack top-to-bottom; a line's bottom is
     `origin.y + height`. Not even the first line fitting gives a `None`
@@ -3764,7 +3821,8 @@ pub fn split_paragraph_at_line(
     let split_idx = para
         .lines
         .iter()
-        .position(|line| line.origin.y + line.height > budget)
+        .enumerate()
+        .position(|(i, line)| line.origin.y + line.height + closing(i) > budget)
         .unwrap_or(para.lines.len());
     split_paragraph_owned(para.clone(), split_idx)
 }
@@ -3822,8 +3880,9 @@ pub fn split_paragraph_at_line_index(
 /// field overlays are duplicated onto both halves (the paginator decides
 /// per page which copy gets stamped); the gap above stays with the head,
 /// the gap below, the keep-with-next flag and the review mark with the
-/// tail. Issue #648 — both halves keep the borders: the head's box closes
-/// under its last line, the tail's opens again above its first.
+/// tail. Issues #648 / #823 — both halves keep the borders of ONE box that
+/// stays open between them: nothing closes it under the head's last line
+/// or opens it again above the tail's first.
 pub fn split_paragraph_owned(
     mut para: ParagraphBox,
     split_idx: usize,
@@ -3901,14 +3960,11 @@ pub fn split_paragraph_owned(
         review_mark: None,
         ..para
     };
-    if let Some(b) = borders {
-        let mut upper = b.clone();
-        upper.below = b.closed_below();
-        head.set_borders(Some(upper));
-        let mut lower = b;
-        lower.above = lower.closed_above();
-        lower.join = BorderJoin::None;
-        tail.set_borders(Some(lower));
+    if borders.is_some() {
+        head.set_borders(borders.clone());
+        head.set_cut(1, BorderJoin::Fragment);
+        tail.set_borders(borders);
+        tail.set_cut(0, BorderJoin::Fragment);
     }
     (Some(head), Some(tail))
 }

@@ -311,21 +311,47 @@ fn a_box_wider_than_its_cell_ends_at_the_cell_edge() {
     assert!((top[0] + 5.0).abs() < 1e-3 && (top[2] - WIDTH - 5.0).abs() < 1e-3);
 }
 
+fn sides(blocks: &[LayoutBlock], i: usize) -> Vec<BorderSide> {
+    edges(blocks, i).iter().map(|e| e.side).collect()
+}
+
+/// Issue #823 — a cut box stays open, as in Word: the part above the cut
+/// has no bottom border and no room for one, the part below it no top
+/// border; the side lines run to the end of the text.
 #[test]
-fn a_cut_paragraph_closes_and_reopens_its_box() {
+fn a_cut_paragraph_stays_open_at_the_cut() {
+    use BorderSide::{Bottom, Left, Right, Top};
     let p = para(5, 1, &boxed());
-    /* Exactly three lines and the closing room; a hair less keeps two. */
-    let three = 6.0 + 3.0 * LINE + 6.0;
+    let three = 6.0 + 3.0 * LINE;
     let (head, tail) = split_paragraph_at_line(&p, three);
     let (head, tail) = (head.expect("head"), tail.expect("tail"));
     assert_eq!((head.lines.len(), head.size.height), (3, three));
-    assert_eq!((tail.lines.len(), tail.size.height), (2, 2.0 * LINE + 12.0));
-    assert_eq!(tail.lines[0].origin.y, 6.0);
+    assert_eq!((tail.lines.len(), tail.size.height), (2, 2.0 * LINE + 6.0));
+    assert_eq!(tail.lines[0].origin.y, 0.0);
+    let (upper, lower) = ([block(head)], [block(tail)]);
+    assert_eq!(sides(&upper, 0), [Top, Left, Right]);
+    assert_eq!(sides(&lower, 0), [Left, Right, Bottom]);
+    let left = rects(&edges(&upper, 0)[1])[0];
+    assert!(near(&left, [-8.0, 0.0, -6.0, three]), "{left:?}");
+    let left = rects(&edges(&lower, 0)[0])[0];
+    assert!(near(&left, [-8.0, 0.0, -6.0, 2.0 * LINE + 6.0]), "{left:?}");
+
     let (head, _) = split_paragraph_at_line(&p, three - 0.5);
     assert_eq!(head.expect("head").lines.len(), 2);
-    let (head, tail) = split_paragraph_at_line(&p, 6.0 + LINE + 5.0);
+    /* The bottom border goes with the last line. */
+    let (head, tail) = split_paragraph_at_line(&p, p.size.height - 0.5);
+    assert_eq!(head.expect("head").lines.len(), 4);
+    assert_eq!(tail.expect("tail").size.height, LINE + 6.0);
+    let one = para(1, 1, &boxed());
+    let (head, tail) = split_paragraph_at_line(&one, 6.0 + LINE + 5.0);
     assert!(head.is_none(), "a line without room for its border moves");
-    assert_eq!(tail.expect("whole").size.height, p.size.height);
+    assert_eq!(tail.expect("whole").size.height, one.size.height);
+    /* A part of a part is open on both sides. */
+    let (_, tail) = split_paragraph_at_line(&p, 6.0 + LINE);
+    let (middle, _) = split_paragraph_at_line(&tail.expect("tail"), 2.0 * LINE);
+    let middle = middle.expect("middle");
+    assert_eq!((middle.lines.len(), middle.size.height), (2, 2.0 * LINE));
+    assert_eq!(sides(&[block(middle)], 0), [Left, Right]);
 }
 
 /* ------------------------------------------------------------------ */
@@ -384,24 +410,35 @@ fn assert_fits(pages: &[PageBox]) {
 }
 
 #[test]
-fn a_page_break_leaves_room_for_the_borders_on_both_pages() {
-    /* Ten bare lines fill the page; boxed, 6 + 9 lines + 6 = 192 fit. */
+fn a_page_break_leaves_the_box_open_on_both_pages() {
+    use BorderSide::{Bottom, Left, Right, Top};
+    /* Ten bare lines fill the page; under the top border's 6, nine. */
     let mut pag = paginator();
     pag.push_block(block(bare(20, 1)), 0.0, 0.0);
     assert_eq!(lines_on(&pag.finish()), [[10], [10]]);
     let mut pag = paginator();
     pag.push_block(block(para(20, 1, &boxed())), 0.0, 0.0);
     let pages = pag.finish();
-    assert_eq!(lines_on(&pages), [[9], [9], [2]]);
+    assert_eq!(lines_on(&pages), [[9], [10], [1]]);
     assert_fits(&pages);
-    for p in &pages {
-        assert_eq!(edges(&p.blocks, 0).len(), 4, "a closed box per page");
-        assert_eq!(as_para(&p.blocks[0]).text_top(), 6.0);
-    }
+    let painted: Vec<Vec<BorderSide>> = pages.iter().map(|p| sides(&p.blocks, 0)).collect();
+    assert_eq!(
+        painted,
+        [
+            vec![Top, Left, Right],
+            vec![Left, Right],
+            vec![Left, Right, Bottom]
+        ]
+    );
+    let tops: Vec<f32> = pages
+        .iter()
+        .map(|p| as_para(&p.blocks[0]).text_top())
+        .collect();
+    assert_eq!(tops, [6.0, 0.0, 0.0]);
 }
 
 #[test]
-fn a_border_group_joins_on_a_page_and_closes_at_its_end() {
+fn a_border_group_goes_on_over_a_page_break() {
     let mut pag = paginator();
     for i in 0..8 {
         pag.push_block(block(para(1, i, &ruled())), 0.0, 0.0);
@@ -411,14 +448,21 @@ fn a_border_group_joins_on_a_page_and_closes_at_its_end() {
     assert_eq!(lines_on(&pages), [vec![1; 6], vec![1; 2]]);
     assert_fits(&pages);
     for (p, members) in pages.iter().zip([6usize, 2]) {
-        let e = edges(&p.blocks, 0);
-        assert_eq!(e.len(), 4 + members - 1, "one box, a rule per seam");
         assert!((1..members).all(|k| edges(&p.blocks, k).is_empty()));
-        let last = &p.blocks[members - 1];
-        let b = as_para(last).borders.as_ref().expect("borders");
-        assert_eq!(b.below, 6.0, "the page's last member closes the box");
     }
-    assert_eq!(as_para(&pages[1].blocks[0]).text_top(), 6.0, "and reopens");
+    use BorderSide::{Bottom, Left, Right, Top};
+    let rules = |n: usize| std::iter::repeat_n(Top, n);
+    /* Page 1: no bottom border; the side lines run through the space the
+    `w:between` rule keeps (5), the rule itself is on page 2, above. */
+    let first: Vec<BorderSide> = [Top, Left, Right].into_iter().chain(rules(5)).collect();
+    assert_eq!(sides(&pages[0].blocks, 0), first);
+    let last = as_para(&pages[0].blocks[5]);
+    assert_eq!(last.size.height - last.text_height(), 6.0 + 5.0);
+    let second: Vec<BorderSide> = [Left, Right, Bottom].into_iter().chain(rules(2)).collect();
+    assert_eq!(sides(&pages[1].blocks, 0), second);
+    assert_eq!(as_para(&pages[1].blocks[0]).text_top(), 6.0);
+    let rule = rects(&edges(&pages[1].blocks, 0)[3])[0];
+    assert!(near(&rule, [-7.0, 0.0, WIDTH + 7.0, 1.0]), "{rule:?}");
 }
 
 /// A member that does not fit leaves the cursor and the box above it as if
@@ -428,12 +472,12 @@ fn a_member_that_moves_on_takes_the_join_back() {
     let mut pag = paginator();
     pag.push_block(block(para(8, 1, &boxed())), 0.0, 0.0);
     pag.push_block(block(para(2, 2, &boxed())), 0.0, 0.0);
-    /* 6 + 8 lines (166) + one joined line (186) + 6 = 192: one line of the
-    follower stays, joined; its tail opens page 2. */
+    /* 6 + 8 lines (166) + one joined line (186): one line of the follower
+    stays, joined; its tail opens page 2. */
     let pages = pag.finish();
     assert_eq!(lines_on(&pages), [vec![8, 1], vec![1]]);
     assert_fits(&pages);
-    assert_eq!(edges(&pages[0].blocks, 0).len(), 4);
+    assert_eq!(edges(&pages[0].blocks, 0).len(), 3, "open below");
     assert!(edges(&pages[0].blocks, 1).is_empty(), "joined");
 
     let mut pag = paginator();
@@ -442,14 +486,21 @@ fn a_member_that_moves_on_takes_the_join_back() {
     let pages = pag.finish();
     assert_eq!(lines_on(&pages), [[9], [2]]);
     assert_fits(&pages);
+    assert_eq!(as_para(&pages[0].blocks[0]).size.height, 186.0, "open");
+    assert_eq!(as_para(&pages[1].blocks[0]).size.height, 46.0, "open");
+    /* Another box after the break: both are whole. */
+    let mut pag = paginator();
+    pag.push_block(block(para(9, 1, &boxed())), 0.0, 0.0);
+    pag.push_block(block(para(2, 2, &ruled())), 0.0, 0.0);
+    let pages = pag.finish();
     assert_eq!(as_para(&pages[0].blocks[0]).size.height, 192.0, "closed");
     assert_eq!(as_para(&pages[1].blocks[0]).size.height, 52.0, "closed");
 }
 
-/// Issue #87's keep-with-next chain leaving a border group: the member it
-/// stood under closes the box, the chain opens its own on the next page.
+/// Issue #87's keep-with-next chain leaving a border group: the box goes on
+/// over the break between the member it stood under and the chain.
 #[test]
-fn a_relocated_keep_chain_leaves_a_closed_box_behind() {
+fn a_relocated_keep_chain_leaves_the_box_open() {
     let mut pag = paginator();
     pag.push_block(block(para(5, 1, &boxed())), 0.0, 0.0);
     let mut heading = para(1, 2, &boxed());
@@ -461,8 +512,8 @@ fn a_relocated_keep_chain_leaves_a_closed_box_behind() {
     let pages = pag.finish();
     assert_eq!(lines_on(&pages), [vec![5], vec![1, 5]]);
     assert_fits(&pages);
-    assert_eq!(as_para(&pages[0].blocks[0]).size.height, 112.0);
-    assert_eq!(edges(&pages[1].blocks, 0).len(), 4);
+    assert_eq!(as_para(&pages[0].blocks[0]).size.height, 106.0);
+    assert_eq!(edges(&pages[1].blocks, 0).len(), 3);
     assert!(edges(&pages[1].blocks, 1).is_empty(), "joined on page 2");
 }
 
@@ -480,13 +531,13 @@ fn a_forced_break_inside_a_member_keeps_the_boxes_apart_from_the_text() {
     assert_fits(&pages);
     let second = &pages[0].blocks[1];
     assert_eq!(second.origin().y, 6.0 + 2.0 * LINE);
-    assert_eq!(edges(&pages[0].blocks, 0).len(), 4);
+    assert_eq!(edges(&pages[0].blocks, 0).len(), 3);
 }
 
 /// The column balance of a continuous section break re-stacks a group: one
-/// box per column, each closed.
+/// box that goes on over the column break.
 #[test]
-fn balanced_columns_close_a_box_per_column() {
+fn a_box_goes_on_over_balanced_columns() {
     let mut pag = paginator();
     pag.set_columns(2, 0.0);
     let col = pag.column_width();
@@ -504,8 +555,9 @@ fn balanced_columns_close_a_box_per_column() {
         (2..=4).contains(&first),
         "both columns hold members: {xs:?}"
     );
-    assert_eq!(edges(blocks, 0).len(), 4 + first - 1);
-    assert_eq!(edges(blocks, first).len(), 4 + (6 - first) - 1);
+    /* Three sides each; the rule at the break stands in column 2. */
+    assert_eq!(edges(blocks, 0).len(), 3 + first - 1);
+    assert_eq!(edges(blocks, first).len(), 3 + (6 - first));
     for (i, b) in blocks.iter().enumerate() {
         let next_y = blocks
             .get(i + 1)
@@ -545,7 +597,11 @@ fn a_balanced_section_never_overlaps_the_box_above_it() {
         assert!(b.origin().y >= above - 1e-3, "{} < {above}", b.origin().y);
     }
     assert_eq!(edges(blocks, 0).len(), 4);
-    assert!(edges(blocks, 1).len() >= 4, "a box of its own");
+    assert_eq!(
+        edges(blocks, 1)[0].side,
+        BorderSide::Top,
+        "a box of its own"
+    );
 }
 
 /// Issue #669's fallback: a block taller than the page's room defeats every

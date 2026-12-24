@@ -30,10 +30,17 @@
 //! Whether two paragraphs adjoin is a fact of the PLACEMENT (the same
 //! column of the same page, the same cell), so whoever stacks blocks calls
 //! [`join_stacked`] (the paginator, which must first see whether the
-//! follower fits, uses its parts). A box is always closed where its run of
-//! blocks ends: a paragraph or a group cut by a page, column or row break
-//! closes on the one side and opens again on the other, and the splitters
-//! reserve the closing room.
+//! follower fits, uses its parts).
+//!
+//! # Breaks (issue #823)
+//!
+//! A page, column or row break does not close a box: as in Word, the part
+//! above it has no bottom border and the part below it no top border, and
+//! neither takes room there; the side lines run to the end of the text on
+//! both sides. A group with a `w:between` rule keeps the rule's space above
+//! the break and shows the rule under it. Whoever cuts says so
+//! ([`ParagraphBorders::cut`]): the paragraph splitter for the two halves
+//! of one paragraph, [`cut_apart`] for two members.
 //!
 //! # Paint
 //!
@@ -85,6 +92,10 @@ pub struct ParagraphBorders {
     /// Room below the last line, inside the box.
     pub below: f32,
     pub join: BorderJoin,
+    /// Issue #823 — how the box goes on past a page, column or row break
+    /// right above / right below this paragraph: it stays open there.
+    /// `None`: it starts / ends here.
+    pub cut: [BorderJoin; 2],
 }
 
 /// Does this edge draw anything?
@@ -117,9 +128,10 @@ impl ParagraphBorders {
             above: 0.0,
             below: 0.0,
             join: BorderJoin::None,
+            cut: [BorderJoin::None; 2],
         });
-        b.above = b.closed_above();
-        b.below = b.closed_below();
+        b.above = b.top_room();
+        b.below = b.bottom_room();
         Some(b)
     }
 
@@ -153,14 +165,22 @@ impl ParagraphBorders {
         paints(edge).map_or(0.0, |s| self.space(s) + self.thickness(s))
     }
 
-    /// Room above the text where the box opens.
-    pub fn closed_above(&self) -> f32 {
-        self.room(&self.strokes.top)
+    /// Room above the text when the box continues no block above it: its
+    /// top border's, or what a break leaves of it.
+    pub fn top_room(&self) -> f32 {
+        match self.cut[0] {
+            BorderJoin::None => self.room(&self.strokes.top),
+            join => self.joined_room(join).1,
+        }
     }
 
-    /// Room below the text where the box closes.
-    pub fn closed_below(&self) -> f32 {
-        self.room(&self.strokes.bottom)
+    /// Room below the text when no block continues the box: its bottom
+    /// border's, or what a break leaves of it.
+    pub fn bottom_room(&self) -> f32 {
+        match self.cut[1] {
+            BorderJoin::None => self.room(&self.strokes.bottom),
+            join => self.joined_room(join).0,
+        }
     }
 
     /// Room (below the upper member, above the lower one) where `join`
@@ -187,10 +207,28 @@ impl ParagraphBox {
         self.size.height - self.borders.as_ref().map_or(0.0, |b| b.above + b.below)
     }
 
-    /// The room a fragment of this paragraph needs under its last line to
-    /// close its box.
+    /// The room this paragraph's box has under its last line. A cut above
+    /// that line needs none (issue #823).
     pub(crate) fn closing_room(&self) -> f32 {
-        self.borders.as_ref().map_or(0.0, |b| b.closed_below())
+        self.borders.as_ref().map_or(0.0, |b| b.below)
+    }
+
+    /// Issue #823 — cut this box off at its top (`side` 0) or bottom (1):
+    /// `join` is how it goes on past the break there.
+    pub(crate) fn set_cut(&mut self, side: usize, join: BorderJoin) {
+        if let Some(b) = &self.borders
+            && b.cut[side] != join
+        {
+            let mut borders = b.clone();
+            borders.cut[side] = join;
+            if side == 0 {
+                borders.above = borders.top_room();
+                borders.join = BorderJoin::None;
+            } else {
+                borders.below = borders.bottom_room();
+            }
+            self.set_borders(Some(borders));
+        }
     }
 
     /// Give this paragraph `borders` (replacing any it has): the box grows
@@ -228,7 +266,7 @@ impl ParagraphBox {
     /// Close the box under this paragraph (nothing continues it below).
     pub(crate) fn close_below(&mut self) {
         if let Some(b) = &self.borders {
-            let (above, below, join) = (b.above, b.closed_below(), b.join);
+            let (above, below, join) = (b.above, b.bottom_room(), b.join);
             self.set_room(above, below, join);
         }
     }
@@ -236,7 +274,7 @@ impl ParagraphBox {
     /// Open a box of its own above this paragraph (it continues nothing).
     pub(crate) fn open_above(&mut self) {
         if let Some(b) = &self.borders {
-            let (above, below) = (b.closed_above(), b.below);
+            let (above, below) = (b.top_room(), b.below);
             self.set_room(above, below, BorderJoin::None);
         }
     }
@@ -266,12 +304,78 @@ pub(crate) fn border_join(prev: &LayoutBlock, next: &LayoutBlock) -> BorderJoin 
     }
 }
 
-/// `block` with a closed box of its own, whatever it was joined to where
-/// it comes from.
+/// `block` with a box of its own, whatever it was joined to — or cut from —
+/// where it comes from. Half a paragraph stays open where it was cut.
 pub(crate) fn detach(block: &mut LayoutBlock) {
     if let LayoutBlock::Paragraph(p) = block {
+        let cut = p.borders.as_ref().map_or_else(Default::default, |b| b.cut);
+        for (side, join) in cut.into_iter().enumerate() {
+            if join == BorderJoin::Member {
+                p.set_cut(side, BorderJoin::None);
+            }
+        }
         p.open_above();
         p.close_below();
+    }
+}
+
+/// Issue #823 — `next` opens the column, page or row part after the one
+/// `prev` ends: is it the next member of `prev`'s box? Then that box stays
+/// open above it. ([`cut_below`] is `prev`'s half, once `next` is placed.)
+pub(crate) fn cut_above(prev: &LayoutBlock, next: &mut LayoutBlock) {
+    if border_join(prev, next) == BorderJoin::Member
+        && let LayoutBlock::Paragraph(p) = next
+    {
+        p.set_cut(0, BorderJoin::Member);
+    }
+}
+
+/// `prev` ends a part and `next`, a member of its box ([`cut_above`]) or
+/// not, opens the one after it.
+pub(crate) fn cut_below(prev: &mut LayoutBlock, next: &LayoutBlock) {
+    let goes_on = next
+        .as_paragraph()
+        .and_then(|n| n.borders.as_ref())
+        .is_some_and(|b| b.cut[0] == BorderJoin::Member);
+    if goes_on && let LayoutBlock::Paragraph(p) = prev {
+        p.set_cut(1, BorderJoin::Member);
+    }
+}
+
+/// Both halves at once: `prev` ends a part, `next` opens the one after it.
+/// A box they share stays open on both sides, else each has its own.
+pub(crate) fn cut_apart(prev: Option<&mut LayoutBlock>, next: &mut LayoutBlock) {
+    open_above(next);
+    if let Some(prev) = prev {
+        cut_above(prev, next);
+        close_below(prev);
+        cut_below(prev, next);
+    }
+}
+
+/// How a block's box is joined and cut, to put it back later.
+pub(crate) type BoxState = (BorderJoin, [BorderJoin; 2]);
+
+pub(crate) fn state_of(block: &LayoutBlock) -> BoxState {
+    match block {
+        LayoutBlock::Paragraph(p) => p.borders.as_ref().map(|b| (b.join, b.cut)),
+        LayoutBlock::Table(_) => None,
+    }
+    .unwrap_or_default()
+}
+
+/// Put the boxes of `blocks`, detached since, back into `states`.
+pub(crate) fn restore(blocks: &mut [LayoutBlock], states: &[BoxState]) {
+    for (j, &(join, cut)) in states.iter().enumerate().take(blocks.len()) {
+        let (above, rest) = blocks.split_at_mut(j);
+        if let LayoutBlock::Paragraph(p) = &mut rest[0] {
+            p.set_cut(0, cut[0]);
+            p.set_cut(1, cut[1]);
+        }
+        join_above(&mut rest[0], join);
+        if let Some(prev) = above.last_mut() {
+            join_below(prev, join);
+        }
     }
 }
 
@@ -335,13 +439,13 @@ pub(crate) fn joined_saving(next: &LayoutBlock, join: BorderJoin) -> f32 {
     }
 }
 
-/// How much `block` grows when the box under it closes.
+/// How much `block` grows when no block continues its box.
 pub(crate) fn closing_delta(block: &LayoutBlock) -> f32 {
     match block {
         LayoutBlock::Paragraph(p) => p
             .borders
             .as_ref()
-            .map_or(0.0, |b| b.closed_below() - b.below),
+            .map_or(0.0, |b| b.bottom_room() - b.below),
         LayoutBlock::Table(_) => 0.0,
     }
 }
@@ -500,10 +604,24 @@ pub fn paragraph_decor(
     let (left, x_l) = side(&b.strokes.left, text_l, -1.0, clip.map(|c| c.0));
     let (right, x_r) = side(&b.strokes.right, text_r, 1.0, clip.map(|c| c.1));
     let text_top = head.origin.y + head.text_top();
-    let text_bottom =
-        last.origin.y + last.size.height - last.borders.as_ref().map_or(0.0, |b| b.below);
-    let (top, y_t) = side(&b.strokes.top, text_top, -1.0, None);
-    let (bottom, y_b) = side(&b.strokes.bottom, text_bottom, 1.0, None);
+    let end = last.origin.y + last.size.height;
+    let text_bottom = end - last.borders.as_ref().map_or(0.0, |b| b.below);
+    /* Issue #823 — at a break the box stays open: no line there, the side
+    lines run to the end of what the part holds. */
+    let open_below = last
+        .borders
+        .as_ref()
+        .is_some_and(|b| b.cut[1] != BorderJoin::None);
+    let (top, y_t) = if b.cut[0] == BorderJoin::None {
+        side(&b.strokes.top, text_top, -1.0, None)
+    } else {
+        (None, head.origin.y)
+    };
+    let (bottom, y_b) = if open_below {
+        (None, end)
+    } else {
+        side(&b.strokes.bottom, text_bottom, 1.0, None)
+    };
 
     for (k, p) in members.iter().enumerate() {
         let Some(rgba) = p.shading else { continue };
@@ -535,10 +653,10 @@ pub fn paragraph_decor(
         push(s, BorderSide::Bottom, [x_l, y_b, x_r, y_b], across);
     }
     if let Some(s) = paints(&b.strokes.inside_h) {
-        for p in &members[1..] {
+        for p in &members {
             if p.borders
                 .as_ref()
-                .is_some_and(|b| b.join == BorderJoin::Member)
+                .is_some_and(|b| b.join == BorderJoin::Member || b.cut[0] == BorderJoin::Member)
             {
                 let y = p.origin.y + p.text_top() - centre_off(s);
                 push(s, BorderSide::Top, [x_l, y, x_r, y], [&None, &None]);

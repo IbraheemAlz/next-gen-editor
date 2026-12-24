@@ -111,8 +111,8 @@ fn content_bottom(blocks: &[LayoutBlock]) -> f32 {
 /// block opens the continuation WITHOUT its space-before: the page-top
 /// rule of the body (`Paginator::advance_with_keep_chain`).
 ///
-/// Issue #648 — a border box the cut runs through closes in the head (its
-/// closing room counts against the budget) and opens again in the tail.
+/// Issues #648 / #823 — a border box the cut runs through stays open on
+/// both sides of it.
 fn split_cell_blocks(
     blocks: &[LayoutBlock],
     budget: f32,
@@ -122,7 +122,7 @@ fn split_cell_blocks(
     for (i, b) in blocks.iter().enumerate() {
         let origin = b.origin();
         let h = b.size().height;
-        if origin.y + h + para_border::closing_delta(b).max(0.0) <= budget {
+        if origin.y + h <= budget {
             head.push(b.clone());
             continue;
         }
@@ -137,7 +137,6 @@ fn split_cell_blocks(
                 }
                 match tl {
                     Some(mut tl) => {
-                        tl.open_above();
                         tl.origin = Point {
                             x: origin.x,
                             y: 0.0,
@@ -158,9 +157,11 @@ fn split_cell_blocks(
                 cut_tail = Some(LayoutBlock::Table(t));
             }
         }
-        let mut y = cut_tail.as_ref().map_or(0.0, |b| b.size().height);
+        let mut y = 0.0;
         let cut_bottom = origin.y + h;
-        if let Some(c) = cut_tail {
+        if let Some(mut c) = cut_tail {
+            para_border::cut_apart(head.last_mut(), &mut c);
+            y = c.size().height;
             tail.push(c);
         }
         let mut prev_bottom = cut_bottom;
@@ -172,17 +173,12 @@ fn split_cell_blocks(
             }
             prev_bottom = o.y + c.size().height;
             if tail.is_empty() {
-                /* The cut fell between two members of one border box. */
-                para_border::open_above(&mut c);
+                /* The cut fell between two blocks. */
+                para_border::cut_apart(head.last_mut(), &mut c);
             }
             c.set_origin(Point { x: o.x, y });
             y += c.size().height;
             tail.push(c);
-        }
-        if !tail.is_empty()
-            && let Some(last) = head.last_mut()
-        {
-            para_border::close_below(last);
         }
         return (head, tail, tail_first);
     }

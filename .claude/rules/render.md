@@ -654,10 +654,16 @@ hard failure so CI catches a new loop instead of a silent recovery.
   cursor (`join_border_box`, taken back by `undo_join` when the block moves
   on; `place_atomic` is its only placement step); the column balance in
   `plan_balance`, which measures CLOSED boxes and joins the pairs it stacks.
-  A cut (page, column, row) closes the box above it and opens it below, and
-  every splitter reserves `closing_room()` (closed vs open in Word: #823). A
-  viewport band that stops inside a group is provisional
+  A viewport band that stops inside a group is provisional
   (`open_from_page`), never deferred.
+- **A break leaves the box OPEN on both sides (#823, measured).** No bottom
+  border above a page / column / row cut, no top border below it, no room
+  for either; the side lines run to the end of the text; a group's
+  `w:between` rule opens the next part. Whoever cuts says so in
+  `ParagraphBorders::cut`: `split_paragraph_owned` (halves of one
+  paragraph), `para_border::cut_apart` (two members: cells, notes, balanced
+  columns), the paginator at the first block of a column or page
+  (`opens_column`). Only a paragraph's LAST line needs `closing_room()`.
 - **The box is painted by its FIRST member**: `layout::paragraph_decor(blocks,
   i, units, clip)` gives scene and PDF the same fills and edges; `clip` is
   the cell's box (`TableCellBox::decor_clip`: a side line past the cell edge

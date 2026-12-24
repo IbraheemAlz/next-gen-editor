@@ -261,10 +261,11 @@ fn a_border_edit_in_a_cell_rejoins_its_neighbours() {
     assert_eq!(red_strokes(&warm).0.len(), 4, "two boxes now");
 }
 
-/// A row split inside its cells (issue #155) cuts a border group: every
-/// page's part is a closed box inside its row.
+/// A row split inside its cells (issue #155) cuts a border group: the box
+/// goes on over the page break (issue #823) — a top border on the first
+/// page, a bottom border on the last, side lines on all, inside the row.
 #[test]
-fn a_row_split_through_a_group_closes_a_box_on_each_page() {
+fn a_row_split_through_a_group_leaves_the_box_open() {
     let cell = (0..70)
         .map(|i| para(&format!("member {i}"), Some(red_box())))
         .collect();
@@ -275,7 +276,8 @@ fn a_row_split_through_a_group_closes_a_box_on_each_page() {
     for (i, page) in pages.iter().enumerate() {
         let one = std::slice::from_ref(page);
         let (h, v) = red_strokes(one);
-        assert_eq!((h.len(), v.len()), (2, 2), "page {i}: one closed box");
+        let ends = usize::from(i == 0) + usize::from(i + 1 == pages.len());
+        assert_eq!((h.len(), v.len()), (ends, 2), "page {i}: one box");
         let t = page
             .blocks
             .iter()
