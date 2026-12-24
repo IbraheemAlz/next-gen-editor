@@ -5899,7 +5899,7 @@ pub fn save_docx_with_notes(doc: &DocumentTree) -> Result<(Vec<u8>, Vec<WriteNot
         other_entries,
         /* `write_docx` writes `doc`, never `archive.document`. */
         document: DocumentTree::default(),
-        document_root_attrs: doc.document_root_attrs.clone(),
+        document_root_attrs: doc.document_root_attrs.to_vec(),
         warnings: Vec::new(),
         part_names,
     };
@@ -5958,7 +5958,7 @@ pub(crate) fn build_fragment_docx(
         exactly as `write_docx` does for an archive, or passthrough
         `w14:paraId` paragraphs are written with an unbound prefix. Empty
         for an engine-authored document (minimal root unchanged). */
-        document_root_attrs: doc.document_root_attrs.clone(),
+        document_root_attrs: doc.document_root_attrs.to_vec(),
         warnings: Vec::new(),
         part_names: Default::default(),
     };

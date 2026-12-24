@@ -340,7 +340,7 @@ impl DocumentTree {
             }
         });
         let mut out = DocumentTree::from_blocks(blocks);
-        out.media = media;
+        out.media = media.into();
         out.numbering = self.numbering.clone();
         out.adopt_styles_of(self);
         out.style_defaults = self.style_defaults.clone();

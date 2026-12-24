@@ -954,11 +954,12 @@ mod tests {
                 ..Default::default()
             },
         );
-        doc.comment_ranges.push(CommentRange {
+        let comment = CommentRange {
             id: 0,
             start: LogicalPos::at_top_paragraph(&doc, 0, 0).unwrap(),
             end: LogicalPos::at_top_paragraph(&doc, 0, 5).unwrap(),
-        });
+        };
+        doc.comment_ranges.push(comment);
         doc.styles.insert(
             "Heading1".into(),
             ParagraphStyle {

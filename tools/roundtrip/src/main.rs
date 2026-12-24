@@ -2571,7 +2571,7 @@ fn run_ui_save_root_bindings() -> Result<()> {
 
     let fixture_bytes = build_w14_paraid_docx();
     let archive_a = read_docx(&fixture_bytes).context("read w14 fixture")?;
-    if archive_a.document.document_root_attrs != archive_a.document_root_attrs {
+    if *archive_a.document.document_root_attrs != archive_a.document_root_attrs {
         bail!(
             "DocumentTree must carry the source root attrs: tree {:?} vs archive {:?}",
             archive_a.document.document_root_attrs,
@@ -2625,7 +2625,7 @@ fn run_ui_save_root_bindings() -> Result<()> {
             reread.document.paragraph_text(0)
         );
     }
-    if reread.document.document_root_attrs != archive_a.document_root_attrs {
+    if *reread.document.document_root_attrs != archive_a.document_root_attrs {
         bail!("root attrs did not survive the UI save");
     }
     println!("[roundtrip] step 12 OK — UI save path re-declares the source root bindings");

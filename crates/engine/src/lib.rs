@@ -61,6 +61,8 @@ use std::sync::Arc;
 /// Issue #922 — the list of top-level blocks, its elements shared one by one.
 mod persistent;
 pub use persistent::Vector;
+mod shared;
+pub use shared::Shared;
 /// Issue #776 — a Backspace takes one combining mark, not its letter.
 mod backspace;
 #[cfg(test)]
@@ -531,14 +533,14 @@ pub struct DocumentTree {
     /// blocks in the top margin band. `section_end` markers are
     /// meaningless inside a part and are stripped at every write path.
     #[serde(serialize_with = "crate::snapshot::ser_sorted_map")]
-    pub headers: std::collections::HashMap<String, Vec<Block>>,
+    pub headers: Shared<std::collections::HashMap<String, Vec<Block>>>,
     /// Mirror of `headers` for `<w:footerReference>`. Carries the full
     /// block model: style spans, inline objects, hyperlinks, revisions,
     /// `Field` overlays and tables. The paginator's per-page field
     /// evaluator stamps PAGE/NUMPAGES on the laid-out copies these
     /// blocks produce.
     #[serde(serialize_with = "crate::snapshot::ser_sorted_map")]
-    pub footers: std::collections::HashMap<String, Vec<Block>>,
+    pub footers: Shared<std::collections::HashMap<String, Vec<Block>>>,
     /// Phase 7 — image blobs keyed by MEDIA KEY. Issue #188 — the archive
     /// reader keys them by the resolved target entry name
     /// (`word/media/image2.png`), registering the picture rels of every
@@ -547,7 +549,7 @@ pub struct DocumentTree {
     /// (and pre-#188 snapshots) are keyed by their `rel_id`. Pictures
     /// look up through [`InlineKind::image_media_key`].
     #[serde(serialize_with = "crate::snapshot::ser_sorted_map")]
-    pub media: std::collections::HashMap<String, ImageBlob>,
+    pub media: Shared<std::collections::HashMap<String, ImageBlob>>,
     /// Issue #80 — `word/footnotes.xml` note stories keyed by the OOXML
     /// `w:id` (an `i32`: Word's separator sentinels are `-1` / `0`). Every
     /// entry the part carries lands here — the special separator /
@@ -562,10 +564,10 @@ pub struct DocumentTree {
     /// default here is the correct reading of an older snapshot — the old
     /// plain-text table was a render cache, never authoritative content.
     #[serde(serialize_with = "crate::snapshot::ser_sorted_map")]
-    pub footnote_stories: std::collections::HashMap<i32, NoteStory>,
+    pub footnote_stories: Shared<std::collections::HashMap<i32, NoteStory>>,
     /// Issue #80 — `word/endnotes.xml` twin of [`Self::footnote_stories`].
     #[serde(serialize_with = "crate::snapshot::ser_sorted_map")]
-    pub endnote_stories: std::collections::HashMap<i32, NoteStory>,
+    pub endnote_stories: Shared<std::collections::HashMap<i32, NoteStory>>,
     /// Issue #80 — document-level `<w:settings><w:footnotePr>`: numbering
     /// format / start / restart rule + position. Section-level
     /// `<w:sectPr><w:footnotePr>` overrides ride [`SectionProps`].
@@ -579,12 +581,12 @@ pub struct DocumentTree {
     /// Phase 8a — parsed `word/comments.xml` entries keyed by `w:id`.
     /// Plain text + author / date metadata for the sidebar UI.
     #[serde(serialize_with = "crate::snapshot::ser_sorted_map")]
-    pub comment_defs: std::collections::HashMap<u32, CommentDef>,
+    pub comment_defs: Shared<std::collections::HashMap<u32, CommentDef>>,
     /// Phase 8a — comment range overlays. Each entry is the byte-range
     /// span of one `<w:commentRangeStart>` / `<w:commentRangeEnd>` pair
     /// expressed in `LogicalPos` so a comment can span across paragraph
     /// (and table-cell) boundaries.
-    pub comment_ranges: Vec<CommentRange>,
+    pub comment_ranges: Shared<Vec<CommentRange>>,
     /// Issue #282 — tombstones: the `w:id` of every comment
     /// [`Self::delete_comment`] removed (whole threads), sorted. A
     /// document read from `.docx` keeps untouched paragraphs as their
@@ -610,7 +612,7 @@ pub struct DocumentTree {
     /// (`DocumentTree::resolve_style_cascade`) folds a `style_id`
     /// chain through `based_on` into a flat `ParaProperties`.
     #[serde(serialize_with = "crate::snapshot::ser_sorted_map")]
-    pub styles: std::collections::HashMap<String, ParagraphStyle>,
+    pub styles: Shared<std::collections::HashMap<String, ParagraphStyle>>,
     /// Issue #356 — the `<w:style w:type="table">` entries keyed by
     /// `w:styleId`, mirrored by the reader for the table-style resolver
     /// ([`resolve_table_format`]: conditional formatting, the paragraph /
@@ -621,7 +623,7 @@ pub struct DocumentTree {
         serialize_with = "crate::snapshot::ser_sorted_map",
         skip_serializing_if = "std::collections::HashMap::is_empty"
     )]
-    pub table_styles: std::collections::HashMap<String, TableStyle>,
+    pub table_styles: Shared<std::collections::HashMap<String, TableStyle>>,
     /// Sprint 12 (#11) — document-wide `<w:docDefaults>`. Sits at
     /// the bottom of every paragraph's resolved cascade. The
     /// resolver merges `defaults → style chain → direct_overrides`
@@ -673,7 +675,7 @@ pub struct DocumentTree {
     /// `w14:paraId` and root-bound grab-bag fragments stay
     /// namespace-well-formed — including on the live editor's save path,
     /// which has only this tree, not the source `DocxArchive`.
-    pub document_root_attrs: Vec<(String, String)>,
+    pub document_root_attrs: Shared<Vec<(String, String)>>,
     /// Issue #100 — root attributes of the OTHER parts the writer may
     /// regenerate from the tree alone, keyed by archive entry name
     /// (`word/footnotes.xml`, `word/endnotes.xml`). A note part's root can
@@ -681,14 +683,14 @@ pub struct DocumentTree {
     /// paragraph's `w14:paraId`); the UI save path has no archive to read
     /// them from, so the reader records them here. Empty for an
     /// engine-authored document.
-    pub part_root_attrs: std::collections::BTreeMap<String, Vec<(String, String)>>,
+    pub part_root_attrs: Shared<std::collections::BTreeMap<String, Vec<(String, String)>>>,
     /// Issue #112 — the source `word/document.xml`'s prolog, root start
     /// tag, `<w:body>` tag and tail, verbatim (see [`DocumentEnvelope`]).
     /// Every writer path re-emits them so a zero-edit resave is
     /// byte-identical; empty (synthesized header) for an engine-authored
     /// document. Rides the tree — like [`Self::document_root_attrs`] —
     /// because the live editor saves without the source archive.
-    pub document_envelope: DocumentEnvelope,
+    pub document_envelope: Shared<DocumentEnvelope>,
     /// Issue #134 — every entry of the source `.docx` package except
     /// `word/document.xml`, verbatim (see [`package`]). `Some` for a
     /// document opened from `.docx`: the live editor's save path hands it
@@ -757,7 +759,7 @@ pub struct DocumentTree {
         serialize_with = "crate::snapshot::ser_sorted_map",
         skip_serializing_if = "std::collections::HashMap::is_empty"
     )]
-    pub char_styles: char_styles::CharacterStyles,
+    pub char_styles: Shared<char_styles::CharacterStyles>,
 }
 
 /// Sprint 12 (#11) — one `<w:style w:type="paragraph">` entry,
@@ -8127,31 +8129,31 @@ impl DocumentTree {
         Self {
             blocks: Vector::new(),
             body_section: SectionProps::default(),
-            headers: std::collections::HashMap::new(),
-            footers: std::collections::HashMap::new(),
-            media: std::collections::HashMap::new(),
-            footnote_stories: std::collections::HashMap::new(),
-            endnote_stories: std::collections::HashMap::new(),
+            headers: Default::default(),
+            footers: Default::default(),
+            media: Default::default(),
+            footnote_stories: Default::default(),
+            endnote_stories: Default::default(),
             footnote_props: NoteProps::default(),
             endnote_props: NoteProps::default(),
             notes_dirty: NotesDirty::default(),
-            comment_defs: std::collections::HashMap::new(),
-            comment_ranges: Vec::new(),
+            comment_defs: Default::default(),
+            comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
             settings: DocumentSettings::default(),
-            styles: std::collections::HashMap::new(),
-            table_styles: std::collections::HashMap::new(),
+            styles: Default::default(),
+            table_styles: Default::default(),
             style_defaults: ParaProperties::default(),
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
             default_char_style: None,
-            char_styles: std::collections::HashMap::new(),
+            char_styles: Default::default(),
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
             hf_copied_from: Default::default(),
             settings_dirty: false,
-            document_root_attrs: Vec::new(),
+            document_root_attrs: Default::default(),
             part_root_attrs: Default::default(),
             document_envelope: Default::default(),
             source_package: None,
@@ -8188,31 +8190,31 @@ impl DocumentTree {
         Self {
             blocks,
             body_section: SectionProps::default(),
-            headers: std::collections::HashMap::new(),
-            footers: std::collections::HashMap::new(),
-            media: std::collections::HashMap::new(),
-            footnote_stories: std::collections::HashMap::new(),
-            endnote_stories: std::collections::HashMap::new(),
+            headers: Default::default(),
+            footers: Default::default(),
+            media: Default::default(),
+            footnote_stories: Default::default(),
+            endnote_stories: Default::default(),
             footnote_props: NoteProps::default(),
             endnote_props: NoteProps::default(),
             notes_dirty: NotesDirty::default(),
-            comment_defs: std::collections::HashMap::new(),
-            comment_ranges: Vec::new(),
+            comment_defs: Default::default(),
+            comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
             settings: DocumentSettings::default(),
-            styles: std::collections::HashMap::new(),
-            table_styles: std::collections::HashMap::new(),
+            styles: Default::default(),
+            table_styles: Default::default(),
             style_defaults: ParaProperties::default(),
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
             default_char_style: None,
-            char_styles: std::collections::HashMap::new(),
+            char_styles: Default::default(),
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
             hf_copied_from: Default::default(),
             settings_dirty: false,
-            document_root_attrs: Vec::new(),
+            document_root_attrs: Default::default(),
             part_root_attrs: Default::default(),
             document_envelope: Default::default(),
             source_package: None,
@@ -8251,31 +8253,31 @@ impl DocumentTree {
         Self {
             blocks,
             body_section: SectionProps::default(),
-            headers: std::collections::HashMap::new(),
-            footers: std::collections::HashMap::new(),
-            media: std::collections::HashMap::new(),
-            footnote_stories: std::collections::HashMap::new(),
-            endnote_stories: std::collections::HashMap::new(),
+            headers: Default::default(),
+            footers: Default::default(),
+            media: Default::default(),
+            footnote_stories: Default::default(),
+            endnote_stories: Default::default(),
             footnote_props: NoteProps::default(),
             endnote_props: NoteProps::default(),
             notes_dirty: NotesDirty::default(),
-            comment_defs: std::collections::HashMap::new(),
-            comment_ranges: Vec::new(),
+            comment_defs: Default::default(),
+            comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
             settings: DocumentSettings::default(),
-            styles: std::collections::HashMap::new(),
-            table_styles: std::collections::HashMap::new(),
+            styles: Default::default(),
+            table_styles: Default::default(),
             style_defaults: ParaProperties::default(),
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
             default_char_style: None,
-            char_styles: std::collections::HashMap::new(),
+            char_styles: Default::default(),
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
             hf_copied_from: Default::default(),
             settings_dirty: false,
-            document_root_attrs: Vec::new(),
+            document_root_attrs: Default::default(),
             part_root_attrs: Default::default(),
             document_envelope: Default::default(),
             source_package: None,
@@ -8294,31 +8296,31 @@ impl DocumentTree {
         Self {
             blocks,
             body_section: SectionProps::default(),
-            headers: std::collections::HashMap::new(),
-            footers: std::collections::HashMap::new(),
-            media: std::collections::HashMap::new(),
-            footnote_stories: std::collections::HashMap::new(),
-            endnote_stories: std::collections::HashMap::new(),
+            headers: Default::default(),
+            footers: Default::default(),
+            media: Default::default(),
+            footnote_stories: Default::default(),
+            endnote_stories: Default::default(),
             footnote_props: NoteProps::default(),
             endnote_props: NoteProps::default(),
             notes_dirty: NotesDirty::default(),
-            comment_defs: std::collections::HashMap::new(),
-            comment_ranges: Vec::new(),
+            comment_defs: Default::default(),
+            comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
             settings: DocumentSettings::default(),
-            styles: std::collections::HashMap::new(),
-            table_styles: std::collections::HashMap::new(),
+            styles: Default::default(),
+            table_styles: Default::default(),
             style_defaults: ParaProperties::default(),
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
             default_char_style: None,
-            char_styles: std::collections::HashMap::new(),
+            char_styles: Default::default(),
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
             hf_copied_from: Default::default(),
             settings_dirty: false,
-            document_root_attrs: Vec::new(),
+            document_root_attrs: Default::default(),
             part_root_attrs: Default::default(),
             document_envelope: Default::default(),
             source_package: None,
@@ -8337,31 +8339,31 @@ impl DocumentTree {
         Self {
             blocks,
             body_section: SectionProps::default(),
-            headers: std::collections::HashMap::new(),
-            footers: std::collections::HashMap::new(),
-            media: std::collections::HashMap::new(),
-            footnote_stories: std::collections::HashMap::new(),
-            endnote_stories: std::collections::HashMap::new(),
+            headers: Default::default(),
+            footers: Default::default(),
+            media: Default::default(),
+            footnote_stories: Default::default(),
+            endnote_stories: Default::default(),
             footnote_props: NoteProps::default(),
             endnote_props: NoteProps::default(),
             notes_dirty: NotesDirty::default(),
-            comment_defs: std::collections::HashMap::new(),
-            comment_ranges: Vec::new(),
+            comment_defs: Default::default(),
+            comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
             settings: DocumentSettings::default(),
-            styles: std::collections::HashMap::new(),
-            table_styles: std::collections::HashMap::new(),
+            styles: Default::default(),
+            table_styles: Default::default(),
             style_defaults: ParaProperties::default(),
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
             default_char_style: None,
-            char_styles: std::collections::HashMap::new(),
+            char_styles: Default::default(),
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
             hf_copied_from: Default::default(),
             settings_dirty: false,
-            document_root_attrs: Vec::new(),
+            document_root_attrs: Default::default(),
             part_root_attrs: Default::default(),
             document_envelope: Default::default(),
             source_package: None,
@@ -8433,31 +8435,31 @@ impl DocumentTree {
         Self {
             blocks,
             body_section,
-            headers: std::collections::HashMap::new(),
-            footers: std::collections::HashMap::new(),
-            media: std::collections::HashMap::new(),
-            footnote_stories: std::collections::HashMap::new(),
-            endnote_stories: std::collections::HashMap::new(),
+            headers: Default::default(),
+            footers: Default::default(),
+            media: Default::default(),
+            footnote_stories: Default::default(),
+            endnote_stories: Default::default(),
             footnote_props: NoteProps::default(),
             endnote_props: NoteProps::default(),
             notes_dirty: NotesDirty::default(),
-            comment_defs: std::collections::HashMap::new(),
-            comment_ranges: Vec::new(),
+            comment_defs: Default::default(),
+            comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
             settings: DocumentSettings::default(),
-            styles: std::collections::HashMap::new(),
-            table_styles: std::collections::HashMap::new(),
+            styles: Default::default(),
+            table_styles: Default::default(),
             style_defaults: ParaProperties::default(),
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
             default_char_style: None,
-            char_styles: std::collections::HashMap::new(),
+            char_styles: Default::default(),
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
             hf_copied_from: Default::default(),
             settings_dirty: false,
-            document_root_attrs: Vec::new(),
+            document_root_attrs: Default::default(),
             part_root_attrs: Default::default(),
             document_envelope: Default::default(),
             source_package: None,
@@ -8475,8 +8477,8 @@ impl DocumentTree {
         headers: std::collections::HashMap<String, Vec<Block>>,
         footers: std::collections::HashMap<String, Vec<Block>>,
     ) -> Self {
-        self.headers = headers;
-        self.footers = footers;
+        self.headers = headers.into();
+        self.footers = footers.into();
         self
     }
 
@@ -20242,31 +20244,31 @@ mod tests {
         let d = DocumentTree {
             blocks,
             body_section: SectionProps::default(),
-            headers: std::collections::HashMap::new(),
-            footers: std::collections::HashMap::new(),
-            media: std::collections::HashMap::new(),
-            footnote_stories: std::collections::HashMap::new(),
-            endnote_stories: std::collections::HashMap::new(),
+            headers: Default::default(),
+            footers: Default::default(),
+            media: Default::default(),
+            footnote_stories: Default::default(),
+            endnote_stories: Default::default(),
             footnote_props: NoteProps::default(),
             endnote_props: NoteProps::default(),
             notes_dirty: NotesDirty::default(),
-            comment_defs: std::collections::HashMap::new(),
-            comment_ranges: Vec::new(),
+            comment_defs: Default::default(),
+            comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
             settings: DocumentSettings::default(),
-            styles: std::collections::HashMap::new(),
-            table_styles: std::collections::HashMap::new(),
+            styles: Default::default(),
+            table_styles: Default::default(),
             style_defaults: ParaProperties::default(),
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
             default_char_style: None,
-            char_styles: std::collections::HashMap::new(),
+            char_styles: Default::default(),
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
             hf_copied_from: Default::default(),
             settings_dirty: false,
-            document_root_attrs: Vec::new(),
+            document_root_attrs: Default::default(),
             part_root_attrs: Default::default(),
             document_envelope: Default::default(),
             source_package: None,

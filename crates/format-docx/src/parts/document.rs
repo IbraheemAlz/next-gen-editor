@@ -3937,14 +3937,14 @@ pub(crate) fn parse_document_xml_with_events(
         tree.body_section =
             engine::SectionProps::from(&acc.into_section(0, 0, default_page_geometry));
     }
-    tree.comment_ranges = pair_comment_events(&comment_events);
+    tree.comment_ranges = pair_comment_events(&comment_events).into();
     /* Issue #112 — only a complete envelope (root tag, `<w:body>` tag and
     a validated tail) is worth re-emitting; anything less means the
     writer synthesizes the stock header + footer as before. */
     if envelope.is_captured() && !envelope_invalid {
         /* Issue #860 — the page colour stands before the body. */
         tree.settings.page_color = crate::page_background::read_color(&envelope.root_to_body);
-        tree.document_envelope = envelope;
+        tree.document_envelope = envelope.into();
     }
     Ok((tree, comment_events))
 }
