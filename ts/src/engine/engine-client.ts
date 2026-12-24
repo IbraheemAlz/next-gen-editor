@@ -27,6 +27,7 @@ import {
     appendCommand,
     archiveLog,
     clearRendererStreak,
+    deleteGivenUp,
     discardArchive,
     inspectActiveLog,
     listArchive,
@@ -620,6 +621,10 @@ export class EngineClient {
         } finally {
             this.releaseHeldCommands();
         }
+        /* What a page before this one had no time to delete. Nobody waits. */
+        void deleteGivenUp().catch((e: unknown) =>
+            console.warn('[recovery] a discarded session is still stored', e),
+        );
     }
 
     /** Post the commands held since `init()`, in order. Called right after
@@ -932,8 +937,9 @@ export class EngineClient {
     /** Issue #388 - the banner's "Discard": drop an archived session
      *  (issue #426: `id` picks the ring entry; default the newest). The offer
      *  goes at once: on a busy disk the browser took more than a minute to
-     *  delete it. When it cannot be deleted the offer is back, and the caller
-     *  hears why. */
+     *  delete it. A page that is gone before that has decided all the same
+     *  (`discardArchive`). When it cannot be deleted the offer is back, and the
+     *  caller hears why. */
     async discardPreviousSession(id?: string): Promise<void> {
         const before = this.previous;
         const target = id ?? before[0]?.id;
