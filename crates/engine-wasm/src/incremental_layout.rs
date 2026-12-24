@@ -1251,7 +1251,8 @@ fn same_but_titled(a: &PageBox, b: &PageBox) -> bool {
 }
 
 /// Whether two pages show the same. A text box is equal to another by what it
-/// is made of; its story is compared here.
+/// is made of, and a page whatever bars it shows beside changed lines; its
+/// story and the bars are compared here.
 pub(super) fn same_page(a: &PageBox, b: &PageBox) -> bool {
     fn same_stories(a: &[layout::FloatBox], b: &[layout::FloatBox]) -> bool {
         a.len() == b.len()
@@ -1264,7 +1265,7 @@ pub(super) fn same_page(a: &PageBox, b: &PageBox) -> bool {
                     (a, b) => a.is_none() == b.is_none(),
                 })
     }
-    a == b && same_stories(&a.floats, &b.floats)
+    a == b && same_stories(&a.floats, &b.floats) && a.same_change_bars(b)
 }
 
 /// What [`Engine::build_pages_with`] answers.

@@ -98,6 +98,38 @@ fn a_bar_stands_beside_each_line_a_change_touches() {
     assert_eq!(bars(vec![para(0.0, 2, &[])]), []);
 }
 
+/// Issue #1389 — two pages are not compared by how their bars look: the first
+/// change of a document says it to all pages, also to those that have no bar to
+/// show. Whether the bars are the same is a question of its own.
+#[test]
+fn how_the_bars_look_makes_no_other_page() {
+    let wide = ChangeBarStyle {
+        width: 3.0,
+        ..STYLE
+    };
+    let red = ChangeBarStyle {
+        color: [200, 0, 0, 255],
+        ..STYLE
+    };
+    for (changed, no_bars) in [(&[][..], true), (&[(12, 15)][..], false)] {
+        let pages = [None, Some(STYLE), Some(wide), Some(red)].map(|style| {
+            let mut page = page(vec![LayoutBlock::Paragraph(para(0.0, 3, changed))]);
+            if let Some(style) = style {
+                mark_changed_lines(&mut page, style);
+            }
+            page
+        });
+        for (i, a) in pages.iter().enumerate() {
+            assert_eq!(a.change_bars().bars.is_empty(), no_bars || i == 0);
+            for (j, b) in pages.iter().enumerate() {
+                assert!(a == b, "{changed:?}: {i} and {j}");
+                let same = no_bars || i == j;
+                assert_eq!(a.same_change_bars(b), same, "{changed:?}: {i} and {j}");
+            }
+        }
+    }
+}
+
 #[test]
 fn what_ends_with_the_text_marks_its_last_line() {
     let paragraphs = [para(0.0, 3, &[(1, 2)]), para(30.0, 3, &[])];
