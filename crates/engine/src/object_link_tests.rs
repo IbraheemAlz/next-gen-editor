@@ -2,8 +2,9 @@
 //! drawing: read, named, changed and taken away like a link of text.
 
 use crate::{
-    Block, BlockPath, DocumentTree, FloatAnchor, Hyperlink, InlineKind, InlineObject, LinkEdit,
-    LinkScope, LogicalPos, Paragraph, RangeTarget, ReviewStamp, with_link_row,
+    Block, BlockPath, CharacterStyles, DocumentTree, FloatAnchor, Hyperlink, InlineKind,
+    InlineObject, LinkEdit, LinkScope, LogicalPos, Paragraph, RangeTarget, ReviewStamp, WordChange,
+    with_link_row,
 };
 
 const A: &str = "https://a.example/?x=1&y=2";
@@ -417,5 +418,27 @@ fn a_save_names_the_relationship_in_every_place() {
     assert_eq!(
         with_link_row("<w:pict><v:shape/></w:pict>", "rId9", B),
         None
+    );
+}
+
+/// A picture in a comment whose words are all replaced (issue #1180) is not in
+/// the card, and stays as it is.
+#[test]
+fn other_words_in_a_comment_leave_the_link_of_its_picture() {
+    let p = paragraph("see \u{FFFC} here", false);
+    let end = p.text.len() as u32;
+    let words = WordChange {
+        start: 0,
+        end,
+        text: "gone",
+    };
+    let styles = CharacterStyles::default();
+    let now = p.clone().reworded(&[words], &[(4, 7)], true, &styles);
+    let now = now.expect("changed");
+    assert!(!now.text.contains("see") && now.text.contains("gone"));
+    assert_eq!(links(&now), [("\u{FFFC}", A.to_string())]);
+    assert_eq!(
+        now.inline_objects[0].source_xml,
+        p.inline_objects[0].source_xml
     );
 }
