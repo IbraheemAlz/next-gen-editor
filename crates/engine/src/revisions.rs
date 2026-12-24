@@ -758,6 +758,14 @@ fn child(container: &[PathStep], i: u32) -> BlockPath {
     BlockPath { steps }
 }
 
+/// Whether a rejection leaves nothing of `p` but its mark: what stands in it
+/// is new.
+pub(crate) fn holds_only_new_text(p: &Paragraph) -> bool {
+    let mut left = p.clone();
+    resolve_text_revisions(&mut left, false, |_| true);
+    vanishes_whole(&left)
+}
+
 /// An empty paragraph with nothing positioned in it: merging it away
 /// leaves the next paragraph exactly as it was.
 fn vanishes_whole(p: &Paragraph) -> bool {

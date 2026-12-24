@@ -19,9 +19,7 @@
 //! style, direct properties and list binding (the paragraph MARK's run
 //! properties, which ride the same bag, stay) and re-cascades.
 //!
-//! Table-level changes (`<w:tblPrChange>`, `<w:trPrChange>`,
-//! `<w:tcPrChange>`, `<w:tblGridChange>`) are not modeled: they stay
-//! verbatim grab-bag bytes.
+//! How a table, its rows and cells are set: [`crate::table_change`].
 //!
 //! Issue #662 — a paragraph-level command made IN the editor with review
 //! mode on records one too, through ONE recorder
@@ -299,7 +297,9 @@ impl Paragraph {
     /// Issue #1216 — this new line stands behind `before` and nothing it could
     /// join follows: it ends with the mark that was there first, `before` with
     /// the new one. What is still to be decided of the old mark comes along,
-    /// and how that mark and its paragraph were set is recorded.
+    /// and how that mark and its paragraph were set is recorded. Where `before`
+    /// holds only new text a rejection leaves this line alone: then it is the
+    /// element of the file that `before` was.
     pub(crate) fn take_over_mark(&mut self, before: &mut Paragraph, stamp: ReviewStamp<'_>) {
         let new = crate::tracked::mark_change(RevisionKind::Insert, stamp.author, stamp.date);
         self.mark_revisions = std::mem::replace(&mut before.mark_revisions, vec![new]);
@@ -309,6 +309,18 @@ impl Paragraph {
             self.mark_style = own;
         }
         self.settle_replaced_props(before, stamp);
+        if self.source_markup.is_none()
+            && crate::revisions::holds_only_new_text(before)
+            && let Some(was) = before.source_markup.as_deref_mut()
+        {
+            self.source_markup = Some(Box::new(SourceMarkup {
+                text_len: self.text.len() as u32,
+                attrs: was.attrs.clone(),
+                ppr: was.ppr.clone(),
+                ..SourceMarkup::default()
+            }));
+            was.forget_identity();
+        }
     }
 }
 
