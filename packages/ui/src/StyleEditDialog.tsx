@@ -147,7 +147,7 @@ const TriRow: Component<{
             />
         </div>
         <Show when={props.hint}>
-            <p class="nge-form__hint">{props.hint}</p>
+            <p class="nge-form__hint nge-style-edit__hint">{props.hint}</p>
         </Show>
     </div>
 );
