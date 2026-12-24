@@ -39,8 +39,10 @@ const DOCX = storedDocx(
 const DEEP_HEADINGS = ['Heading4', 'Heading5', 'Heading6', 'Heading7', 'Heading8', 'Heading9'];
 
 const trigger = (page: Page) => page.locator('.nge-styles__trigger');
+/* The paragraph styles' rows (the character styles have a spec of their own,
+   character-styles.spec.ts). */
 const rows = (page: Page, scope = '.nge-styles__menu') =>
-    page.locator(`${scope} .nge-styles__item`);
+    page.locator(`${scope} .nge-styles__item[data-nge-style]`);
 
 /** The `data-nge-style` ids of the menu's rows, quick section first. */
 async function listedIds(page: Page, scope?: string): Promise<string[]> {
@@ -101,7 +103,10 @@ test('the style menu lists the document styles Word-like and applies a custom Qu
             'FancyCustom',
         ]);
     expect(await listedIds(page, '.nge-styles__group')).toEqual([...DEEP_HEADINGS, 'FancyCustom']);
-    await expect(page.locator('.nge-styles__heading')).toHaveText('More styles');
+    await expect(page.locator('.nge-styles__heading')).toHaveText([
+        'Character styles',
+        'More styles',
+    ]);
     /* Word's spelling of the built-in name; the row previews the style. */
     await expect(
         page.locator('.nge-styles__item[data-nge-style="Heading1"] .nge-styles__preview'),

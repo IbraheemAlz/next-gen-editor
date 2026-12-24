@@ -60,6 +60,49 @@ describe('styleMenuModel (issue #658)', () => {
     });
 });
 
+describe('styleMenuModel: character styles (issue #801)', () => {
+    const CHARACTER: StyleGalleryEntry[] = [
+        entry('DefaultParagraphFont', 'Default Paragraph Font', { is_default: true, quick: false }),
+        entry('Emphasis', 'Emphasis', { latent: true }),
+        entry('Code', 'Code', { quick: false }),
+    ];
+    const LINKED = [
+        ...GALLERY.filter((e) => e.id !== 'Heading1'),
+        entry('Heading1', 'Heading 1', { character_half: 'Heading1Char' }),
+    ];
+
+    it('lists them apart, in the engine order', () => {
+        const m = styleMenuModel(GALLERY, undefined, CHARACTER, undefined);
+        expect(m.character.map((e) => e.id)).toEqual(['DefaultParagraphFont', 'Emphasis', 'Code']);
+        expect(m.quick.map((e) => e.id)).toEqual(['a', 'Heading1', 'Title']);
+        /* Text in none: the paragraph's style is what the trigger names. */
+        expect(m.activeCharacterId).toBeUndefined();
+        expect([m.activeKind, m.activeLabel]).toEqual(['paragraph', 'Normal']);
+    });
+
+    it('text in one shows it in front of its paragraph style', () => {
+        const m = styleMenuModel(GALLERY, 'Quote', CHARACTER, 'Emphasis');
+        expect([m.activeKind, m.activeLabel]).toEqual(['character', 'Emphasis']);
+        expect([m.activeId, m.activeCharacterId]).toEqual(['Quote', 'Emphasis']);
+        expect(m.outdated).toBe(false);
+    });
+
+    it('text in the character half of a linked style is in that style', () => {
+        const m = styleMenuModel(LINKED, 'Quote', CHARACTER, 'Heading1Char');
+        expect([m.activeKind, m.activeLabel]).toEqual(['paragraph', 'Heading 1']);
+        expect([m.activeId, m.activeCharacterId]).toEqual(['Heading1', undefined]);
+        expect(m.outdated).toBe(false);
+    });
+
+    it('a style neither list names shows as written and asks for a newer list', () => {
+        const m = styleMenuModel(GALLERY, 'Quote', CHARACTER, 'Heading1Char');
+        expect([m.activeKind, m.activeLabel]).toEqual(['character', 'Heading1Char']);
+        expect([m.activeCharacterId, m.outdated]).toEqual([undefined, true]);
+        expect(styleMenuModel(GALLERY, 'New', CHARACTER, undefined).outdated).toBe(true);
+        expect(styleMenuModel(undefined, 'New', undefined, 'Emphasis').outdated).toBe(false);
+    });
+});
+
 describe('previewCss (issue #658)', () => {
     it('renders size (pt at 96/72, clamped), weight, slant, underline and colour', () => {
         const css = previewCss(
@@ -76,6 +119,18 @@ describe('previewCss (issue #658)', () => {
         expect(css).toBe(
             'font-size: 16px; font-weight: 700; font-style: italic; text-decoration: underline; color: #2f5496',
         );
+    });
+
+    it('renders lines through the text and capitals (issue #801)', () => {
+        const plain = { bold: false, italic: false };
+        const css = (over: object) =>
+            previewCss(entry('X', 'X', { preview: { ...plain, ...over } }));
+        expect(css({ strike: true })).toBe('text-decoration: line-through');
+        expect(css({ underline: true, strike: true })).toBe(
+            'text-decoration: underline line-through',
+        );
+        expect(css({ small_caps: true })).toBe('font-variant-caps: small-caps');
+        expect(css({ caps: true, small_caps: true })).toBe('text-transform: uppercase');
     });
 
     it('clamps a big title and a tiny caption to the row', () => {

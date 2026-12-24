@@ -32,6 +32,7 @@ const FORMATTING: (keyof EditorCommands)[] = [
     'setColor',
     'setHighlight',
     'setUnderline',
+    'applyCharacterStyle',
 ];
 const STRUCTURAL: (keyof EditorCommands)[] = [
     'insertTableAtCaret',

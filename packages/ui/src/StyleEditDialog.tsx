@@ -1,7 +1,9 @@
 /**
- * StyleEditDialog — modal editor for a paragraph style DEFINITION
- * (issue #21 §5). Where `StylesDropdown` assigns a style to the caret
- * paragraph (`Command::ApplyStyle`), this dialog mutates the
+ * StyleEditDialog — modal editor for a style DEFINITION (issue #21 §5;
+ * issue #801: a character style's too, which has no paragraph fields).
+ * Where `StylesDropdown` assigns a style to the caret paragraph or the
+ * selected text (`Command::ApplyStyle` / `ApplyCharacterStyle`), this
+ * dialog mutates the
  * `<w:style>` entry itself via `Command::ModifyStyle` — the engine
  * re-cascades every dependent paragraph immediately and regenerates
  * `styles.xml` on the next save.
@@ -98,6 +100,8 @@ export interface StyleEditDialogProps {
     styleId: string;
     /** Human label for the title bar; falls back to the id. */
     styleLabel?: string | undefined;
+    /** Issue #801 — a character style: text formatting only. */
+    character?: boolean | undefined;
     onClose: () => void;
 }
 
@@ -210,8 +214,8 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
             open={props.open}
             title={`Edit style — ${props.styleLabel ?? props.styleId}`}
             description={
-                'Blank fields are left unchanged. Applied changes re-cascade ' +
-                'every paragraph using this style.'
+                'Blank fields are left unchanged. Applied changes show ' +
+                'wherever the document uses this style.'
             }
             onClose={props.onClose}
             size="md"
@@ -361,52 +365,54 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                     </div>
                 </div>
 
-                <div class="nge-form__row">
-                    <label class="nge-form__label" for="nge-style-edit-align">
-                        Alignment
-                    </label>
-                    <select
-                        id="nge-style-edit-align"
-                        class="nge-form__select"
-                        value={alignment()}
-                        onChange={(e) =>
-                            setAlignment(e.currentTarget.value as Alignment | '')
-                        }
-                    >
-                        <option value="">Leave unchanged</option>
-                        <option value="Start">Start</option>
-                        <option value="Center">Center</option>
-                        <option value="End">End</option>
-                        <option value="Justify">Justify</option>
-                    </select>
-                </div>
+                <Show when={!props.character}>
+                    <div class="nge-form__row">
+                        <label class="nge-form__label" for="nge-style-edit-align">
+                            Alignment
+                        </label>
+                        <select
+                            id="nge-style-edit-align"
+                            class="nge-form__select"
+                            value={alignment()}
+                            onChange={(e) =>
+                                setAlignment(e.currentTarget.value as Alignment | '')
+                            }
+                        >
+                            <option value="">Leave unchanged</option>
+                            <option value="Start">Start</option>
+                            <option value="Center">Center</option>
+                            <option value="End">End</option>
+                            <option value="Justify">Justify</option>
+                        </select>
+                    </div>
 
-                <div class="nge-form__row">
-                    <label class="nge-form__label" for="nge-style-edit-spacing">
-                        Line spacing
-                    </label>
-                    <select
-                        id="nge-style-edit-spacing"
-                        class="nge-form__select"
-                        value={lineSpacing()}
-                        onChange={(e) =>
-                            setLineSpacing(
-                                e.currentTarget.value as
-                                    | ''
-                                    | '1'
-                                    | '1.15'
-                                    | '1.5'
-                                    | '2',
-                            )
-                        }
-                    >
-                        <option value="">Leave unchanged</option>
-                        <option value="1">Single (1.0)</option>
-                        <option value="1.15">1.15</option>
-                        <option value="1.5">1.5</option>
-                        <option value="2">Double (2.0)</option>
-                    </select>
-                </div>
+                    <div class="nge-form__row">
+                        <label class="nge-form__label" for="nge-style-edit-spacing">
+                            Line spacing
+                        </label>
+                        <select
+                            id="nge-style-edit-spacing"
+                            class="nge-form__select"
+                            value={lineSpacing()}
+                            onChange={(e) =>
+                                setLineSpacing(
+                                    e.currentTarget.value as
+                                        | ''
+                                        | '1'
+                                        | '1.15'
+                                        | '1.5'
+                                        | '2',
+                                )
+                            }
+                        >
+                            <option value="">Leave unchanged</option>
+                            <option value="1">Single (1.0)</option>
+                            <option value="1.15">1.15</option>
+                            <option value="1.5">1.5</option>
+                            <option value="2">Double (2.0)</option>
+                        </select>
+                    </div>
+                </Show>
 
                 <Show when={error()}>
                     <div class="nge-form__hint nge-style-edit__error" role="alert">
