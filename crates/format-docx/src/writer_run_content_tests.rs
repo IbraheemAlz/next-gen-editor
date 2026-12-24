@@ -181,6 +181,18 @@ fn engine_authored_hyphen_characters_write_as_elements() {
     );
 }
 
+/// A tab in a paragraph with no formatting of its own is the element as well,
+/// as it is in any other paragraph.
+#[test]
+fn a_tab_in_plain_text_writes_as_the_element() {
+    let doc = engine::DocumentTree::from_text("Name:\tSara");
+    let bytes = build_minimal_docx(&doc).expect("write");
+    let out = document_xml_of(&bytes);
+    assert!(out.contains("<w:tab/>") && !out.contains('\t'), "{out}");
+    let back = read_docx(&bytes).expect("reread");
+    assert_eq!(back.document.nth_paragraph(0).unwrap().text, "Name:\tSara");
+}
+
 /// Issue #350 × #335 — inside a field's instruction a hyphen element is
 /// code, never visible text.
 #[test]

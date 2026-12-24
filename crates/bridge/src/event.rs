@@ -8,9 +8,9 @@ use crate::command::{
     PageBorderPages, PageOrientation,
 };
 use crate::common::{
-    Alignment, BlockPath, BridgeColumn, BridgePageMarks, Color, Direction, DocFormat, FontPriority,
-    ImageRect, LogicalPos, LogicalRange, PictureDetails, Rect, RendererDowngrade, Script,
-    SelectionKind, TextAttrs,
+    Alignment, BlockPath, BridgeColumn, BridgePageMarks, Color, ControlState, Direction, DocFormat,
+    FontPriority, ImageRect, LogicalPos, LogicalRange, PictureDetails, Rect, RendererDowngrade,
+    Script, SelectionKind, TextAttrs,
 };
 
 /// `serde(default)` for the user-zoom fields: an absent value means the
@@ -644,6 +644,12 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         selection_words: Option<u32>,
+        /// Issues #862 / #448 — the innermost content control (or legacy
+        /// form field) the selection lies in, with what its frame and its
+        /// popup need. Additive: skipped on the wire when there is none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        control: Option<ControlState>,
     },
     /// Issue #239 — reply to `SetZoom` / `SetDeviceScale` when no
     /// `RenderPage` has run yet: there is no layout config to fold the
@@ -1250,7 +1256,8 @@ pub struct ReplaceReport {
     /// Matches that got the new text. `0` from `ReplaceMatch` when the
     /// selection was no match.
     pub replaced: u32,
-    /// Matches left alone because the document is protected there.
+    /// Matches left alone because the document is protected there, or a
+    /// content control is locked or takes no typing (issue #862).
     pub skipped: u32,
 }
 
@@ -1363,6 +1370,18 @@ error_kinds! {
     /// open. A legacy / unknown format (`.doc`) stays
     /// [`ErrorKind::InvalidDocument`].
     DocumentUnreadable,
+    /// Issue #862 — the edit reaches into a content control whose content
+    /// is locked (`w:lock` `contentLocked` / `sdtContentLocked`).
+    ControlContentLocked,
+    /// Issue #862 — the edit would delete a content control that must stay
+    /// (`sdtLocked` / `sdtContentLocked`).
+    ControlLocked,
+    /// Issue #862 — typing into a content control that takes none: a
+    /// drop-down list, a check box, a picture.
+    ControlNotTypable,
+    /// Issue #448 — a text form field already holds as many characters as
+    /// its `<w:maxLength>` allows.
+    FormFieldFull,
     /// Issue #865 — review mode is on and the engine cannot record this
     /// change as a tracked one yet (a section's page borders or line
     /// numbers, a drop cap). Nothing was changed: an edit the reviewer

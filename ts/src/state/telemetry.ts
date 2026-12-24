@@ -62,6 +62,10 @@ export const ERROR_KIND_SAMPLING: Record<ErrorKind, 'sampled' | 'not-sampled'> =
     InvalidDocument: 'sampled',
     DocumentUnreadable: 'sampled',
     InvalidArgument: 'sampled',
+    ControlContentLocked: 'sampled',
+    ControlLocked: 'sampled',
+    ControlNotTypable: 'sampled',
+    FormFieldFull: 'sampled',
 };
 type RecoveryOutcome = 'RECOVERED' | 'FAILED' | 'PENDING';
 /** Mirror of `bridge::RendererDowngrade` (issue #99). */

@@ -63,6 +63,13 @@ export const ERROR_TOAST_COPY: Partial<Record<ErrorKind, string>> = {
         'Something went wrong inside the editor and nothing was changed — try again, and save your work if it persists.',
     InvalidArgument:
         'A value was not valid (a number, or text holding a character a document cannot contain), so nothing was changed — try again, and save your work if it keeps happening.',
+    ControlContentLocked:
+        'The content of this control is locked, so nothing was changed.',
+    ControlLocked:
+        'This control is locked and cannot be deleted. Its content can still be changed.',
+    ControlNotTypable:
+        'Nothing can be typed here — choose a value from the list, or tick the box with Space.',
+    FormFieldFull: 'This field is full: it takes no more characters.',
 };
 
 /** Kinds the toast deliberately does not cover: a surface of their own
@@ -99,6 +106,10 @@ export const ERROR_KIND_PRESENTATION: Record<ErrorKind, 'toast' | 'own'> = {
     Unimplemented: 'toast',
     Internal: 'toast',
     InvalidArgument: 'toast',
+    ControlContentLocked: 'toast',
+    ControlLocked: 'toast',
+    ControlNotTypable: 'toast',
+    FormFieldFull: 'toast',
     PackageTooLarge: 'own',
     EncryptedDocument: 'own',
     WrongPassword: 'own',

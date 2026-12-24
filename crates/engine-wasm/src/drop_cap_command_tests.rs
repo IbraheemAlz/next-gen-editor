@@ -505,3 +505,99 @@ fn a_replay_without_fonts_makes_the_same_letter() {
     let blocks = |e: &Engine| engine::snapshot::encode(&e.undo.current().blocks).expect("encodes");
     assert!(blocks(&cold) == blocks(&live), "another letter");
 }
+
+/// Every line beside the letter is the text's own to click, to select a word
+/// in and to walk to with the arrow keys; the letter is reached where it
+/// stands, and nothing of it reaches into the lines above and below.
+#[test]
+fn the_text_beside_the_letter_is_clicked_and_walked_like_any_other() {
+    for (text, rtl) in [(LATIN, false), (ARABIC, true)] {
+        let mut e = engine(text, |p| {
+            if rtl {
+                right_to_left(p);
+            }
+            p.props.spacing.before_twips = 240;
+        });
+        apply(&mut e, set(1, cap(DropCapKind::Dropped)));
+        let pages = pages_of(&e);
+        let blocks = paragraphs(&pages[0]);
+        let [before, frame, body, _] = blocks[..] else {
+            panic!("{} paragraphs", blocks.len());
+        };
+        let (left, top) = (pages[0].margins.left, pages[0].body_top());
+        let (letter_l, letter_r) = ink(&frame.lines[0]);
+        let on_letter = left + (letter_l + letter_r) / 2.0;
+        let line_y = |p: &ParagraphBox, i: usize| {
+            top + p.origin.y + p.lines[i].origin.y + p.lines[i].height / 2.0
+        };
+        let line_x = |i: usize, part: f32| {
+            let (l, r) = ink(&body.lines[i]);
+            left + l + (r - l) * part
+        };
+        let click = |e: &mut Engine, x: f32, y: f32| {
+            let at = BridgePoint { x, y };
+            apply(e, Command::PlaceCaretAtPoint { page: 0, at });
+            ends(e).1
+        };
+        let bytes = |i: usize| {
+            let runs = || body.lines[i].runs.iter().map(|r| &r.source_range);
+            let start = runs().map(|r| r.start).min().unwrap();
+            (start, runs().map(|r| r.end).max().unwrap())
+        };
+        for i in 0..4 {
+            for part in [0.05, 0.5, 0.95] {
+                let at = click(&mut e, line_x(i, part), line_y(body, i));
+                assert_eq!(at.path, bpos_top(2, 0).path, "line {i} at {part}");
+                let (start, end) = bytes(i);
+                assert!((start..=end).contains(&at.offset), "line {i}: {at:?}");
+            }
+        }
+        /* Below the letter, at the same x, is the fourth line; above it the
+        paragraph before; the gap above is shared as the lines below it. */
+        for (y, block) in [
+            (line_y(body, 0), 1),
+            (line_y(body, 2), 1),
+            (line_y(body, 3), 2),
+            (line_y(before, 0), 0),
+        ] {
+            assert_eq!(click(&mut e, on_letter, y).path, bpos_top(block, 0).path);
+        }
+        let gap = top + body.origin.y - 3.0;
+        assert_eq!(click(&mut e, line_x(0, 0.5), gap).path, bpos_top(2, 0).path);
+        assert_eq!(click(&mut e, on_letter, gap).path, bpos_top(1, 0).path);
+
+        /* Down from the paragraph above and back, over the middle. */
+        let walk = |e: &mut Engine, direction| {
+            apply(
+                e,
+                Command::MoveCaret {
+                    direction,
+                    extend: false,
+                },
+            );
+            ends(e).1
+        };
+        click(&mut e, line_x(1, 0.5), line_y(body, 1));
+        let first = walk(&mut e, MoveDirection::Up);
+        assert_eq!(first.path, bpos_top(2, 0).path);
+        assert!(first.offset <= bytes(0).1);
+        assert_eq!(walk(&mut e, MoveDirection::Up).path, bpos_top(0, 0).path);
+        assert_eq!(walk(&mut e, MoveDirection::Down).path, bpos_top(2, 0).path);
+        let second = walk(&mut e, MoveDirection::Down);
+        assert_eq!(second.path, bpos_top(2, 0).path);
+        assert!(second.offset >= bytes(1).0);
+
+        /* A selected letter is marked as high as the lines it stands beside. */
+        let first = text.chars().next().unwrap().len_utf8() as u32;
+        select(&mut e, bpos_top(1, 0), bpos_top(1, first));
+        let Event::SelectionChanged { rects, .. } = e.selection_changed() else {
+            panic!("a selection");
+        };
+        let [mark] = rects.as_slice() else {
+            panic!("{rects:?}");
+        };
+        let edge = |i: usize| top + body.origin.y + body.lines[i].origin.y;
+        assert!((mark.y - edge(0)).abs() < 0.01, "{mark:?}");
+        assert!((mark.y + mark.h - edge(2) - body.lines[2].height).abs() < 0.01);
+    }
+}

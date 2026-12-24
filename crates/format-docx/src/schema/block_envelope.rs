@@ -189,7 +189,7 @@ impl BlockEnvelopes {
         }
         Some(Box::new(BodyPassthrough {
             before,
-            after: Vec::new(),
+            ..BodyPassthrough::default()
         }))
     }
 

@@ -55,6 +55,8 @@ export type { CommentsRailProps } from './CommentsRail';
 
 export { CommentHighlights } from './CommentHighlights';
 export type { CommentHighlightsProps } from './CommentHighlights';
+export { ContentControls } from './ContentControls';
+export type { ContentControlsProps } from './ContentControls';
 export { CommentConnectors } from './CommentConnectors';
 export { NavigationPane, FindButton } from './NavigationPane';
 export type { NavigationPaneProps } from './NavigationPane';

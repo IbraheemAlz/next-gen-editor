@@ -184,7 +184,7 @@ fn a_bookmark_is_found_wherever_the_file_keeps_it() {
             xml: br#"<w:bookmarkStart w:name='Before' w:id="3"/><w:bookmarkEnd w:id="3"/>"#
                 .to_vec(),
         }],
-        after: Vec::new(),
+        ..Default::default()
     }));
     assert_eq!(
         p.bookmarks_at(),
