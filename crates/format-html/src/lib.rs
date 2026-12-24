@@ -42,14 +42,14 @@
 //!   formatting, images and nested boxes).
 
 use engine::html::{
-    CellContent, InlineWriter, OpenLists, TableHtml, escape_attr_into, escape_text_into, list_tag,
-    number_attributes, paragraph_direction, push_attr, push_direction, push_inline, push_table,
-    push_text, safe_link_target,
+    CellContent, CellText, InlineWriter, OpenLists, TableHtml, escape_attr_into, escape_text_into,
+    list_tag, number_attributes, paragraph_direction, push_attr, push_direction, push_in_cell,
+    push_inline, push_table, push_text, safe_link_target,
 };
 use engine::{
     Block, DocumentTree, InlineKind, InlineObject, Paragraph, ParagraphLink, Table, TextDirection,
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 /// Top-level entry point — render the whole `DocumentTree` as a
@@ -148,6 +148,8 @@ struct Media<'a> {
     rtl: Cell<bool>,
     /// They stand in a link, and HTML has none in another.
     in_link: Cell<bool>,
+    /// What the table around them gives the text (issue #836).
+    cell: RefCell<Option<CellText>>,
 }
 
 impl<'a> Media<'a> {
@@ -163,6 +165,7 @@ impl<'a> Media<'a> {
             markers,
             rtl: Cell::new(rtl),
             in_link: Cell::new(false),
+            cell: RefCell::default(),
         }
     }
 }
@@ -360,7 +363,11 @@ fn emit_paragraph(p: &Paragraph, lists: &mut OpenLists, media: &Media<'_>, out: 
         escape_text_into(marker, out);
         out.push(' ');
     }
-    push_inline(p, Some(media.doc), &mut Inline(media), out);
+    let given = media.cell.borrow().clone();
+    let given = given.as_ref().filter(|_| !p.text.is_empty());
+    push_in_cell(given, p, Some(media.doc), false, out, |out| {
+        push_inline(p, Some(media.doc), &mut Inline(media), out);
+    });
     /* `OpenLists` closes an item: a deeper list goes inside it. */
     if !element.is_empty() {
         out.push_str("</");
@@ -592,18 +599,20 @@ fn emu_to_css_px(emu: i64) -> i64 {
 /* --------------------------------------------------------------------- */
 
 fn emit_table(t: &Table, media: &Media<'_>, out: &mut String) {
-    let around = media.rtl.get();
+    let around = (media.rtl.get(), media.cell.take());
     let how = TableHtml {
         doc: Some(media.doc),
-        around,
+        around: around.0,
         lists: false,
     };
     let mut content = |cell: CellContent<'_>, out: &mut String| {
         media.rtl.set(cell.rtl);
+        media.cell.replace(cell.text);
         emit_blocks(cell.blocks, media, out);
     };
     push_table(t, how, &mut content, out);
-    media.rtl.set(around);
+    media.rtl.set(around.0);
+    media.cell.replace(around.1);
 }
 
 /* --------------------------------------------------------------------- */

@@ -23,9 +23,10 @@
 
 use crate::border_line::BorderLine;
 use crate::html::{color_to_hex, push_attr, twips_to_css_pt};
+use crate::html_cell_text::CellText;
 use crate::html_grid::parse_border;
 use crate::point_bounds::MAX_POINT_FIELD_TWIPS;
-use crate::table_style::{CellFormat, TableCellLayer, TableFormat, resolve_table_format};
+use crate::table_style::{CellFormat, TableFormat, resolve_table_format};
 use crate::{
     Alignment, Block, BorderStroke, BorderStyle, CellBorders, CellMargins, CellProperties,
     CellWidth, DocumentTree, GrabBag, ResolvedCellMargins, RowHeight, RowProperties, Table,
@@ -332,8 +333,8 @@ pub struct TableHtml<'d> {
 /// What stands in a cell.
 pub struct CellContent<'t> {
     pub blocks: &'t [Block],
-    /// What the table's style gives its paragraphs (issue #836).
-    pub layer: Option<&'t TableCellLayer>,
+    /// What the table's style gives its text (issue #836).
+    pub text: Option<CellText>,
     /// The columns run from the right.
     pub rtl: bool,
 }
@@ -400,7 +401,7 @@ pub fn push_table(
             out.push('>');
             let inside = CellContent {
                 blocks: &cell.blocks,
-                layer: painted.as_ref().and_then(|p| p.painted.layer(r, c)),
+                text: CellText::new(painted.as_ref().and_then(|p| p.painted.layer(r, c)), t),
                 rtl,
             };
             content(inside, out);

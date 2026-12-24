@@ -37328,6 +37328,9 @@ mod clipboard_fidelity_tests;
 /// Issue #914 — hidden text through a cut and a paste (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod clipboard_hidden_tests;
+/// Issue #836 — a styled table's text formatting in another document.
+#[cfg(all(test, feature = "fuzz-native"))]
+mod clipboard_table_text_tests;
 
 /// Issue #1002 — a copied or moved field stays one (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]

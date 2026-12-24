@@ -216,6 +216,11 @@ impl TableBuild {
         }
     }
 
+    /// Whether the table gets here what its style gave it where it was copied.
+    pub(crate) fn inherits(&self) -> bool {
+        self.inherits
+    }
+
     /// What the rows start with.
     pub(crate) fn looks(&self) -> (Rc<Look>, Rc<ParaLook>) {
         (Rc::clone(&self.looks.0), Rc::clone(&self.looks.1))

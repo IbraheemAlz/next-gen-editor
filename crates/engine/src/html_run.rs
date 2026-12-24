@@ -235,6 +235,30 @@ fn underline_words(line: UnderlineStyle) -> Option<(&'static str, &'static str)>
     })
 }
 
+/// All of `s` as declarations, for text like `text`: [`markup`] where no
+/// element can stand.
+pub(crate) fn css_look(s: &SpanStyle, text: &str) -> String {
+    let (css, tags) = markup(s, text);
+    let mut css = Css(css);
+    let has = |name| tags.iter().any(|(tag, _)| *tag == name);
+    let (under, through) = (has("u"), has("s"));
+    for (tag, own) in &tags {
+        match *tag {
+            "b" => css.push("font-weight", weight(true)),
+            "i" => css.push("font-style", slant(true)),
+            /* One declaration: a second one would replace the first. */
+            "u" if through => css.push("text-decoration", "underline line-through"),
+            "u" => css.push("text-decoration", "underline"),
+            "s" if !under => css.push("text-decoration", "line-through"),
+            "sup" => css.push("vertical-align", "super"),
+            "sub" => css.push("vertical-align", "sub"),
+            _ => {}
+        }
+        css.0.push_str(own);
+    }
+    css.0
+}
+
 /// What stands in front of and behind the text of a run.
 fn wrap(run: WrittenRun<'_>, text: &str, out: &mut String, inside: impl FnOnce(&mut String)) {
     let (css, tags) = markup(run.look, text);
