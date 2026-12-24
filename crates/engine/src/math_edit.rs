@@ -44,6 +44,9 @@ pub struct MathEditor {
 /// `(row, first item)` of a place.
 type Place = (Vec<u32>, usize);
 
+/// The longest text [`MathEditor::type_text`] takes key by key.
+const MAX_KEYS: usize = 256;
+
 impl MathEditor {
     /// `formula` with `selection` in it, moved to where a caret can rest.
     pub fn open(formula: &MathFormula, selection: &MathSelection) -> Self {
@@ -299,6 +302,13 @@ impl MathEditor {
     /// Type `text`: characters, and structure where they complete one. `true`
     /// when something was built up, which is an undo step of its own.
     pub fn type_text(&mut self, text: &str) -> Result<bool, MathTooLarge> {
+        /* No keys send this much at once (dictation, a script do): it is read
+        as a whole, not again from its start for each character. */
+        if text.chars().nth(MAX_KEYS).is_some() {
+            let text: String = text.chars().filter(|&c| is_typed(c)).collect();
+            self.insert_linear(&text)?;
+            return Ok(true);
+        }
         self.take_selected();
         let mut built = false;
         for c in text.chars() {

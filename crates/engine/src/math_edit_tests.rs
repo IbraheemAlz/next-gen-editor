@@ -623,3 +623,24 @@ fn the_linear_text_is_read_back_as_the_same_formula() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// Dictated, or sent by a script: the same formula as from the keys, and a
+/// refusal at once for one that would be too large.
+#[test]
+fn a_long_text_in_one_piece_is_read_as_a_whole() {
+    let text = "a/2+x^2+".repeat(40) + "1";
+    let mut whole = MathEditor::new(false, MathJustify::CenterGroup);
+    assert_eq!(whole.type_text(&text), Ok(true));
+    let (whole, _) = whole.close().expect("a formula");
+    let mut keys = MathEditor::new(false, MathJustify::CenterGroup);
+    for c in text.chars() {
+        keys.type_text(&c.to_string()).expect("typed");
+    }
+    let (keys, _) = keys.close().expect("a formula");
+    assert_eq!(whole.linear_text(), keys.linear_text());
+    assert_eq!(whole.linear_text().matches("x^2").count(), 40);
+
+    let mut huge = MathEditor::new(false, MathJustify::CenterGroup);
+    let typed = huge.type_text(&"(".repeat(200_000));
+    assert!(typed.is_err() || huge.close().is_err());
+}
