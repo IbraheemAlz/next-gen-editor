@@ -454,11 +454,12 @@ impl InlineWriter for Inline<'_, '_> {
         named.map_or_else(|| self.0.ink_on(look.fill()), |_| None)
     }
 
+    /// No `<a>`: it would end the link it stands in.
     fn places(&self, _: &Paragraph) -> Vec<(u32, String)> {
         let place = |(at, name): &(u32, String)| {
-            let mut open = String::from("<a");
+            let mut open = String::from("<span");
             push_attr(&mut open, "id", name);
-            open.push_str("></a>");
+            open.push_str("></span>");
             (*at, open)
         };
         let places = self.0.places.borrow();
