@@ -102,8 +102,9 @@ pub(crate) fn run_cell_spacing_roundtrip() -> Result<()> {
     Ok(())
 }
 
-/// Step 282, issue #924: a grid that does not fit its cells is kept until a
-/// table command needs its columns.
+/// Step 282, issues #924 / #182 / #183: a grid that does not fit its cells is
+/// kept until a table command needs its columns, and where a table stands
+/// keeps its words.
 pub(crate) fn run_table_place_roundtrip() -> Result<()> {
     let cell = |text| look_cell("<w:tcW w:w=\"2500\" w:type=\"dxa\"/>", text);
     let body = look_table(
@@ -119,6 +120,49 @@ pub(crate) fn run_table_place_roundtrip() -> Result<()> {
         table(&back)?.grid.len() == 3 && xml.matches("<w:gridCol ").count() == 3,
         "step 282a: the grid of an edited table: {xml}"
     );
-    println!("[roundtrip] step 282 OK — a table's columns are kept as the file says them");
+    /* `left` is the start of a right-to-left table; an indent in per cent is
+    none, and stays in the file. */
+    let place = r#"<w:jc w:val="left"/><w:tblInd w:w="50%" w:type="pct"/>"#;
+    let row = look_row("", &[look_cell("", "a1"), look_cell("", "b1")]);
+    let body = look_table(&format!("<w:bidiVisual/>{place}"), &[2000, 3000], &[row]);
+    let (source, archive) = open(&body, "")?;
+    untouched_and_typed_in(&source, &archive, (0, 0), "a1").context("step 282b")?;
+    let doc = archive.document.delete_column(BlockPath::top(0), 1);
+    let (xml, _) = save(&archive, &doc)?;
+    ensure!(
+        xml.contains(r#"<w:jc w:val="left"/>"#)
+            && xml.contains(r#"<w:tblInd w:w="50%" w:type="pct"/>"#),
+        "step 282b: the place of an edited table: {xml}"
+    );
+    println!(
+        "[roundtrip] step 282 OK — a table's columns and place are kept as the file says them"
+    );
+    Ok(())
+}
+
+/// Step 283, issue #726: what the table style says about margins, places and
+/// rows is the style's; the table states only what differs, and keeps an
+/// explicit "off".
+pub(crate) fn run_styled_table_roundtrip() -> Result<()> {
+    let styles = format!("{LOOK_NORMAL_TABLE}{LOOK_STYLE}");
+    let off = r#"<w:cantSplit w:val="off"/><w:tblHeader w:val="false"/>"#;
+    let body = styled_look_body("", off, r#"<w:vAlign w:val="top"/>"#, 2);
+    let (source, archive) = open(&body, &styles)?;
+    untouched_and_typed_in(&source, &archive, (1, 0), "a2").context("step 283a")?;
+    let doc = archive.document.insert_column(BlockPath::top(0), 2);
+    let (xml, back) = save(&archive, &doc)?;
+    ensure!(
+        xml.matches(off).count() == 2 && !xml.contains("w:tblCellMar") && !xml.contains("<w:jc "),
+        "step 283b: {xml}"
+    );
+    let shown = engine::resolve_table_format(table(&back)?, &back.table_styles);
+    ensure!(
+        shown.header_rows() == 0
+            && shown.props.alignment == Some(engine::Alignment::Center)
+            && shown.cell(1, 2).context("a cell")?.margins.left_twips == 400,
+        "step 283b: the table looks different: {:?}",
+        shown.props
+    );
+    println!("[roundtrip] step 283 OK — a table keeps its style's margins, place and rows");
     Ok(())
 }

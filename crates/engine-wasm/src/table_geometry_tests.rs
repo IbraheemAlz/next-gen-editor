@@ -244,7 +244,7 @@ fn a_long_word_takes_its_room_from_the_other_columns() {
         )
     };
     let page = 451.3_f32;
-    let t = table(&look_table("", &[3000; 3], &[row(&long)]));
+    let t = table(&look_table(LOOK_MARGINS, &[3000; 3], &[row(&long)]));
     assert!((t.size.width - page).abs() < 0.1, "{}", t.size.width);
     assert_eq!(lines(&t, 0), 1);
     let widths: Vec<f32> = t.rows[0].cells.iter().map(|c| c.size.width).collect();
@@ -253,7 +253,7 @@ fn a_long_word_takes_its_room_from_the_other_columns() {
     /* Nothing outgrows its column: the grid. */
     let t = table(&look_table("", &[3000; 3], &[row("a")]));
     assert_eq!(t.size.width.round(), page.round());
-    let wide = table(&look_table("", &[4000; 3], &[row(&long)]));
+    let wide = table(&look_table(LOOK_MARGINS, &[4000; 3], &[row(&long)]));
     assert!(wide.size.width > 680.0, "{}", wide.size.width);
 }
 

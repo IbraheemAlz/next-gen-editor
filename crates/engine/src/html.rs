@@ -907,7 +907,11 @@ fn emit_table(t: &Table, w: &mut Writer<'_>, out: &mut String) {
     out.push_str("<table");
     html_table::push_table_attrs(t, w.source, painted.as_ref(), out);
     out.push('>');
-    let grid = match t.props.layout {
+    let layout = match w.source {
+        Some(d) => t.props.layout_in(&d.table_styles),
+        None => t.props.layout,
+    };
+    let grid = match layout {
         crate::TableLayout::Autofit => std::borrow::Cow::Borrowed(&t.grid[..]),
         crate::TableLayout::Fixed => t.fixed_columns(crate::DEFAULT_A4_CONTENT_TWIPS),
     };
@@ -923,7 +927,7 @@ fn emit_table(t: &Table, w: &mut Writer<'_>, out: &mut String) {
     let spans = t.row_spans();
     for (r, (row, row_spans)) in t.rows.iter().zip(&spans).enumerate() {
         out.push_str("<tr");
-        html_table::push_row_attrs(&row.props, out);
+        html_table::push_row_attrs(&row.props, painted.as_ref(), r, out);
         out.push('>');
         push_skipped_columns(row.props.grid_before, out);
         for (c, (cell, &rowspan)) in row.cells.iter().zip(row_spans).enumerate() {
@@ -2746,8 +2750,10 @@ fn parse_table_html(table_str: &str, cells: u32, target: &mut HtmlTarget<'_>) ->
             continue;
         }
         max_cols = max_cols.max(g);
-        let mut props =
-            html_table::read_row_attrs(extract_attr(row_attrs, "data-nge-row").as_deref());
+        let mut props = html_table::read_row_attrs(
+            extract_attr(row_attrs, "data-nge-row").as_deref(),
+            inherits,
+        );
         (props.grid_before, props.grid_after) = (before as u8, after as u8);
         rows.push(TableRow {
             props,

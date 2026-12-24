@@ -48,6 +48,10 @@ fn doc_of(blocks: Vec<engine::Block>) -> DocumentTree {
 
 fn cell_doc(cell: Vec<engine::Block>) -> DocumentTree {
     let table = engine::Table {
+        props: engine::TableProperties {
+            cell_margins: engine::CellMargins::STOCK,
+            ..Default::default()
+        },
         rows: vec![engine::TableRow {
             cells: vec![engine::TableCell {
                 blocks: cell,

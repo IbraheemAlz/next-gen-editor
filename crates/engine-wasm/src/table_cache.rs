@@ -348,6 +348,8 @@ pub(crate) fn table_content_key(
     document's (`<w:doNotUseHTMLParagraphAutoSpacing/>`), and this cache
     outlives a document. */
     (tl.sctx.gap_rule() as u8).hash(&mut h);
+    /* Issue #183 — so is what its tables stand by. */
+    table_rooms::stands_by_text(&tl.sctx).hash(&mut h);
     font_id.hash(&mut h);
     matches!(base_direction, ShapingDirection::Rtl).hash(&mut h);
     px_size.to_bits().hash(&mut h);
@@ -377,10 +379,12 @@ pub(crate) fn table_content_key(
         width,
         alignment,
         indent_twips,
+        indent_stated,
         borders,
         cell_margins,
         table_style_id,
         layout,
+        autofit_stated,
         bidi_visual,
         bidi_visual_off,
         grab_bag: _,
@@ -410,10 +414,11 @@ pub(crate) fn table_content_key(
     hash_debug(cell_spacing, &mut h);
     grid.hash(&mut h);
     matches!(layout, engine::TableLayout::Fixed).hash(&mut h);
+    autofit_stated.hash(&mut h);
     hash_debug(cell_margins, &mut h);
     hash_debug(borders, &mut h);
-    engine_align_disc(*alignment).hash(&mut h);
-    indent_twips.hash(&mut h);
+    hash_debug(alignment, &mut h);
+    (indent_twips, indent_stated).hash(&mut h);
     /* Issue #786 — with the folded style above: the effective direction. */
     bidi_visual.hash(&mut h);
     bidi_visual_off.hash(&mut h);
@@ -424,7 +429,9 @@ pub(crate) fn table_content_key(
                 engine::RowProperties {
                     height,
                     cant_split,
+                    cant_split_off,
                     header,
+                    header_off,
                     grab_bag: _,
                     revisions,
                     grid_before,
@@ -445,8 +452,8 @@ pub(crate) fn table_content_key(
         hashed anyway (almost always empty) so a future tracked-row
         rendering cannot be served a stale box. */
         hash_debug(revisions, &mut h);
-        header.hash(&mut h);
-        cant_split.hash(&mut h);
+        (header, header_off).hash(&mut h);
+        (cant_split, cant_split_off).hash(&mut h);
         cells.len().hash(&mut h);
         for (ci, cell) in cells.iter().enumerate() {
             let engine::TableCell {
@@ -458,6 +465,7 @@ pub(crate) fn table_content_key(
                         borders,
                         shading,
                         v_align,
+                        v_align_top,
                         cell_margins,
                         grab_bag: _,
                     },
@@ -470,6 +478,7 @@ pub(crate) fn table_content_key(
             hash_debug(borders, &mut h);
             shading.hash(&mut h);
             hash_debug(v_align, &mut h);
+            v_align_top.hash(&mut h);
             hash_debug(cell_margins, &mut h);
             let (key, inner_capped) = cell_blocks_key(tl, blocks, depth + 1);
             key.hash(&mut h);
@@ -712,7 +721,7 @@ pub(crate) fn cached_table_tree_is_consistent(
     }
     /* Issue #356 — the cells' paragraphs were laid out (and stamped)
     with their table-style layer: checked against the same view. */
-    let styled = table_rooms::StyledTable::new(table, sctx.table_styles, scale);
+    let styled = StyledTable::new(table, &sctx, depth, scale);
     let rtl = table.props.is_bidi_visual(sctx.table_styles);
     if cached.columns.len() != table.laid_out_columns()
         || cached.size.width.to_bits()
@@ -721,12 +730,10 @@ pub(crate) fn cached_table_tree_is_consistent(
         return false;
     }
     for (ri, (row_box, row)) in cached.rows.iter().zip(&table.rows).enumerate() {
-        let exact =
-            matches!(row.props.height, Some(engine::RowHeight::Exact { twips }) if twips > 0);
-        let cant_split = row.props.cant_split
-            || matches!(row.props.height, Some(engine::RowHeight::Exact { .. }));
-        if row_box.header != row.props.header
-            || row_box.cant_split != cant_split
+        let props = styled.format.row(ri);
+        let exact = matches!(props.height, Some(engine::RowHeight::Exact { twips }) if twips > 0);
+        if row_box.header != props.header
+            || row_box.cant_split != stays_whole(&props)
             || row_box.exact_height != exact
             || row_box.border_below.to_bits() != styled.rooms.below(ri).to_bits()
             || [row_box.border_opening, row_box.border_closing] != styled.rooms.part(ri)
@@ -737,7 +744,7 @@ pub(crate) fn cached_table_tree_is_consistent(
         for (ci, (cell_box, cell)) in row_box.cells.iter().zip(&row.cells).enumerate() {
             /* Issue #875 — margins and the borders' room; a cell that ends
             the table has the bottom border's on top. */
-            let pad = styled.rooms.padding(table, (ri, ci), scale);
+            let pad = styled.rooms.padding(&styled.format, (ri, ci), scale);
             let (visual_left, visual_right) = if rtl {
                 (pad.end, pad.start)
             } else {

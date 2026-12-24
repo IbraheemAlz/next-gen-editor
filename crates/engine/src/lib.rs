@@ -318,6 +318,11 @@ pub use table_sort::{SortKey, SortKind, SortRefusal};
 mod table_look_tests;
 #[cfg(test)]
 mod table_sort_tests;
+/// Issue #726 — what a table style says about the table, its rows and cells.
+mod table_style_props;
+#[cfg(test)]
+mod table_style_props_tests;
+pub use table_style_props::{RowFormat, StyledRowProps, StyledTableProps};
 /// Issue #356 — table styles and their conditional formatting.
 mod table_style;
 #[cfg(test)]
@@ -6667,10 +6672,9 @@ pub struct CellBorders {
 /// cell padding. Per-edge `Option<i32>` because OOXML lets each edge
 /// override independently — a `<w:tcMar>` carrying only `<w:left>` and
 /// `<w:right>` inherits top/bottom from the table default, which itself
-/// can also leave edges unset. The layout solver collapses the
-/// inherit chain via [`CellMargins::resolve_edges`] →
-/// [`ResolvedCellMargins`] (every edge populated with Word stock as
-/// the final fallback).
+/// can also leave edges unset: [`CellMargins::over`] folds the levels
+/// ([`resolve_table_format`]), [`CellMargins::resolved`] says what an edge
+/// nobody named is.
 ///
 /// `default()` is all-`None` — meaning every edge inherits.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -6682,64 +6686,14 @@ pub struct CellMargins {
     pub right_twips: Option<i32>,
 }
 
-/// Fully-resolved per-edge padding the layout solver consumes. Every
-/// edge is populated; the [`CellMargins::resolve_edges`] resolver
-/// walks cell override → table default → Word stock for each edge
-/// independently.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+/// Fully-resolved per-edge padding the layout solver consumes
+/// ([`CellMargins::resolved`]).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ResolvedCellMargins {
     pub top_twips: i32,
     pub left_twips: i32,
     pub bottom_twips: i32,
     pub right_twips: i32,
-}
-
-impl CellMargins {
-    /// Word's stock cell padding (0 / 108 / 0 / 108 twips). Used by the
-    /// layout solver when neither `<w:tcMar>` nor `<w:tblCellMar>`
-    /// specify an explicit value — matches what `winword.exe` emits on
-    /// a freshly-inserted table.
-    pub const fn word_default() -> ResolvedCellMargins {
-        ResolvedCellMargins {
-            top_twips: 0,
-            left_twips: 108,
-            bottom_twips: 0,
-            right_twips: 108,
-        }
-    }
-
-    /// Per-edge resolver — for each edge, return the cell override if
-    /// set, otherwise the table default, otherwise Word's stock value.
-    /// Crucially, each edge is resolved INDEPENDENTLY: a cell
-    /// `<w:tcMar>` setting only `<w:left>` and `<w:right>` correctly
-    /// inherits top/bottom from the table default (or Word stock if
-    /// the table also leaves them unset).
-    pub fn resolve_edges(cell: Option<&Self>, table: &Self) -> ResolvedCellMargins {
-        let stock = Self::word_default();
-        let pick = |c: Option<i32>, t: Option<i32>, s: i32| -> i32 { c.or(t).unwrap_or(s) };
-        ResolvedCellMargins {
-            top_twips: pick(
-                cell.and_then(|c| c.top_twips),
-                table.top_twips,
-                stock.top_twips,
-            ),
-            left_twips: pick(
-                cell.and_then(|c| c.left_twips),
-                table.left_twips,
-                stock.left_twips,
-            ),
-            bottom_twips: pick(
-                cell.and_then(|c| c.bottom_twips),
-                table.bottom_twips,
-                stock.bottom_twips,
-            ),
-            right_twips: pick(
-                cell.and_then(|c| c.right_twips),
-                table.right_twips,
-                stock.right_twips,
-            ),
-        }
-    }
 }
 
 /// `<w:tcW>` / `<w:tblW>` width — twips, percent (50-thousandths per
@@ -6794,6 +6748,7 @@ pub struct RowProperties {
     /// yet). Carried verbatim for round-trip. Issue #735 — `CT_OnOff`:
     /// `w:val="0"` / `"false"` / `"off"` reads `false`, exactly like an
     /// absent element (the writer re-spells a source's explicit OFF).
+    /// Whether the row HAS it is [`RowFormat`]'s, over its table's style.
     pub cant_split: bool,
     /// `<w:tblHeader/>` — row repeats at the top of every page after
     /// a break. Phase 5a captures but does not honour. Issue #735 — read
@@ -6829,6 +6784,13 @@ pub struct RowProperties {
     /// Issue #986 — `<w:wAfter>`: of those skipped behind.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub width_after: Option<CellWidth>,
+    /// Issue #726 — the row spells [`Self::cant_split`] / [`Self::header`]
+    /// OFF itself: the override of a table style that turns it on, like
+    /// [`TableProperties::bidi_visual_off`]. Skipped when `false`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cant_split_off: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub header_off: bool,
     /// Issue #877 — `<w:tblCellSpacing>` of the row: over the table's
     /// ([`TableProperties::cell_spacing`]).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -6854,9 +6816,13 @@ pub struct CellProperties {
     pub v_align: VerticalAlign,
     /// Phase 2 audit (gap B.1) — `<w:tcMar>` per-cell padding override.
     /// `None` ⇒ inherit from the table's `<w:tblCellMar>`; an explicit
-    /// `Some` value wins per-edge as resolved by
-    /// [`CellMargins::resolve_edges`].
+    /// `Some` value wins per edge ([`CellMargins::over`]).
     pub cell_margins: Option<CellMargins>,
+    /// Issue #726 — the cell spells `<w:vAlign w:val="top"/>` itself: the
+    /// override of a table style that aligns it otherwise. Skipped when
+    /// `false`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub v_align_top: bool,
     /// Issue #84 — unmodeled `<w:tcPr>` children, verbatim. See
     /// [`GrabBag`].
     pub grab_bag: Option<Box<GrabBag>>,
@@ -6879,6 +6845,13 @@ pub struct TableProperties {
     pub width: Option<CellWidth>,
     pub alignment: Option<Alignment>,
     pub indent_twips: i32,
+    /// Issue #726 — the table spells a `<w:tblInd>` of 0 / an autofit
+    /// `<w:tblLayout>` itself, which overrides its style's
+    /// ([`Self::own_indent`], [`Self::own_layout`]). Skipped when `false`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub indent_stated: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub autofit_stated: bool,
     pub borders: Option<CellBorders>,
     pub cell_margins: CellMargins,
     pub table_style_id: Option<String>,
@@ -7960,6 +7933,7 @@ fn cell_formatted_like(
             borders,
             shading,
             v_align,
+            v_align_top,
             cell_margins,
             // Unmodelled `<w:tcPr>` children (`<w:cnfStyle>`, `<w:noWrap>`,
             // …) stay with the cell they were read on.
@@ -7968,6 +7942,7 @@ fn cell_formatted_like(
         cell.props.borders = borders.clone();
         cell.props.shading = *shading;
         cell.props.v_align = *v_align;
+        cell.props.v_align_top = *v_align_top;
         cell.props.cell_margins = *cell_margins;
         if let Some(Block::Paragraph(p)) = cell.blocks.first_mut() {
             TableSeed::like_cell_end(doc, donor).format(p);
@@ -13007,19 +12982,6 @@ impl DocumentTree {
             .min((MAX_TABLE_CELLS / cols_u32 as u64) as u32)
             .max(1);
         let cols = cols_u32 as usize;
-        /* Issue #754 — the grid divides the text area the table lands in
-        evenly, so the table spans it exactly as Word's does: the column
-        of the section covering the position (page width less margins,
-        split by the section's columns) or, issue #563, the content width
-        of the cell a nested table goes in (an A4-wide grid would make
-        Word widen the outer cell to hold it). ONE resolution with a
-        picture's room ([`Self::text_area_at`], #720). Issue #679 — a
-        grid column is never wider than 22 in (`point_bounds`). */
-        let width = self
-            .text_area_at(&at)
-            .width_twips()
-            .unwrap_or(DEFAULT_A4_CONTENT_TWIPS);
-        let grid = table_props::even_columns(width, cols);
         /* Issue #864 — a Word table: the Table Grid style draws its lines
         (so another style can replace them), the cells carry no borders of
         their own, and each states its column's width (#625). */
@@ -13040,20 +13002,11 @@ impl DocumentTree {
         }
         let mut escape = self.new_paragraph();
         seed.format(&mut escape);
-        let mut row_vec: Vec<TableRow> = Vec::with_capacity(rows as usize);
-        for _ in 0..rows {
-            let mut cells = Vec::with_capacity(cols);
-            for &column in &grid {
-                let mut cell = fresh_cell.clone();
-                cell.props.width = Some(CellWidth::Dxa(column));
-                cells.push(cell);
-            }
-            row_vec.push(TableRow {
-                props: RowProperties::default(),
-                cells,
-                source_markup: None,
-            });
-        }
+        let fresh_row = TableRow {
+            props: RowProperties::default(),
+            cells: vec![fresh_cell; cols],
+            source_markup: None,
+        };
         let mut props = TableProperties {
             table_style_id: table_grid,
             width: Some(CellWidth::Auto),
@@ -13063,10 +13016,11 @@ impl DocumentTree {
             ..TableProperties::default()
         };
         props.set_look(TableLook::INSERTED);
-        let table = Table {
-            grid,
+        table_style_props::state_cell_margins(&mut props, &styled.table_styles);
+        let mut table = Table {
+            grid: Vec::new(),
             props,
-            rows: row_vec,
+            rows: vec![fresh_row],
             /* Engine-synthesised — no source bytes, fully regenerated on
             save. */
             dirty: true,
@@ -13074,6 +13028,24 @@ impl DocumentTree {
             body_xml: None,
             source_markup: None,
         };
+        /* Issue #754 — the grid divides the text area the table lands in
+        evenly, so the table spans it exactly as Word's does: the column
+        of the section covering the position (page width less margins,
+        split by the section's columns) or, issue #563, the content width
+        of the cell a nested table goes in (an A4-wide grid would make
+        Word widen the outer cell to hold it). ONE resolution with a
+        picture's room ([`Self::text_area_at`], #720). Issue #679 — a
+        grid column is never wider than 22 in (`point_bounds`). */
+        let band = self
+            .text_area_at(&at)
+            .width_twips()
+            .unwrap_or(DEFAULT_A4_CONTENT_TWIPS);
+        let width = styled.filling_grid(&table, band, !container.is_empty());
+        table.grid = table_props::even_columns(width, cols);
+        for (cell, &column) in table.rows[0].cells.iter_mut().zip(&table.grid) {
+            cell.props.width = Some(CellWidth::Dxa(column));
+        }
+        table.rows = vec![table.rows.remove(0); rows as usize];
         /* OOXML mandates a `<w:p>` after every `<w:tbl>` boundary
         (the body's last child must be a paragraph, and so must a cell's).
         Beyond spec compliance, the trailing paragraph is the caret's
@@ -13140,10 +13112,9 @@ impl DocumentTree {
             steps: table_steps.to_vec(),
         };
         let table = self.table_at_path(&table_path)?;
-        let row = table.rows.get(*row as usize)?;
-        let (i, first, span) = row_extents(row).nth(*col as usize)?;
-        let cell = &row.cells[i];
-        let width: i32 = match table.props.layout {
+        let (row, col) = (*row as usize, *col as usize);
+        let (_, first, span) = row_extents(table.rows.get(row)?).nth(col)?;
+        let width: i32 = match table.props.layout_in(&self.table_styles) {
             TableLayout::Autofit => table.grid.iter().skip(first).take(span).sum(),
             /* Issue #924 — as it is laid out. */
             TableLayout::Fixed => {
@@ -13151,8 +13122,7 @@ impl DocumentTree {
                 table_props::grid_sum(&columns, first, span)
             }
         };
-        let margins =
-            CellMargins::resolve_edges(cell.props.cell_margins.as_ref(), &table.props.cell_margins);
+        let margins = self.cell_margins_of(table, row, col);
         let content = width - margins.left_twips - margins.right_twips;
         (content > 0).then_some(content)
     }
@@ -14116,7 +14086,9 @@ impl DocumentTree {
         let mut blocks = self.blocks.clone();
         mutate_block_in_top(&mut blocks, &path, |block| {
             let table = block.as_table_mut()?;
-            table.adopt_fixed_columns();
+            if table.props.layout_in(&self.table_styles) == TableLayout::Fixed {
+                table.adopt_fixed_columns();
+            }
             if !f(table) {
                 return None;
             }
@@ -19632,34 +19604,14 @@ mod tests {
         assert_eq!(t.props.table_style_id.as_deref(), Some("TableGrid"));
     }
 
-    /// PR 4 follow-up — Bug 4. A fresh table's grid must fit the A4
-    /// content area: total grid twips ≤ DEFAULT_A4_CONTENT_TWIPS so
-    /// the layout pass produces a table width ≤ page content width.
-    /// 451 layout-px content × 15 twips/layout-px = 6765 twips.
-    #[test]
-    fn insert_table_grid_fits_a4_content_width() {
-        for cols in 1u32..=8u32 {
-            let d = DocumentTree::new().insert_table(BlockPath::top(0), 1, cols);
-            let t = d.blocks[0].as_table().unwrap();
-            assert_eq!(t.grid.len(), cols as usize);
-            let total: i32 = t.grid.iter().sum();
-            assert!(
-                total <= DEFAULT_A4_CONTENT_TWIPS,
-                "{cols}-col grid totals {total} twips, exceeds A4 content {DEFAULT_A4_CONTENT_TWIPS}"
-            );
-            assert!(
-                total >= DEFAULT_A4_CONTENT_TWIPS - cols as i32,
-                "{cols}-col grid totals {total} twips, leaves >1 twip/col slack"
-            );
-        }
-    }
-
     /// Inserting a column re-divides the grid so total stays under
     /// the A4 content area instead of pushing the table past the
     /// right margin.
     #[test]
     fn insert_column_redivides_grid_within_content_width() {
-        let d = DocumentTree::new().insert_table(BlockPath::top(0), 1, 3);
+        let mut d = DocumentTree::new();
+        d.settings.compatibility_mode = Some(15);
+        let d = d.insert_table(BlockPath::top(0), 1, 3);
         let d = d.insert_column(BlockPath::top(0), 0);
         let t = d.blocks[0].as_table().unwrap();
         assert_eq!(t.grid.len(), 4);

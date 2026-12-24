@@ -766,7 +766,7 @@ fn paint_table(
                     .shading
                     .map_or(ground, |rgba| Ground::filled(rect, rgba)),
             };
-            if row.exact_height {
+            if row.clips(cell) {
                 /* Issue #169 — `<w:trHeight w:hRule="exact">`: the row
                 does not grow, so overflowing content is clipped to the
                 cell rect (Word's rendering). Lines starting at or past

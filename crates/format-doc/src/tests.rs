@@ -581,7 +581,7 @@ fn a_2x2_table_imports_with_its_grid_widths_borders_and_rows() {
     let t = table_at(doc, 1);
     assert_eq!(grid_texts(t), vec![vec!["A1", "B1"], vec!["A2", "B2"]]);
     assert_eq!(t.grid, vec![2880, 2880]);
-    assert_eq!(t.props.indent_twips, -108);
+    assert_eq!(t.props.indent_twips, 0);
     assert_eq!(t.props.layout, TableLayout::Fixed);
     assert!(!t.props.bidi_visual);
     let borders = t.props.borders.as_ref().expect("table borders");

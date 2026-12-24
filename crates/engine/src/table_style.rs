@@ -56,11 +56,15 @@
 //!   Word's page) share no edge: each has four lines of its own, for which
 //!   the table's `insideH` / `insideV` stand on every side, and the table's
 //!   perimeter is a frame around them all ([`TableFormat::frame`]).
+//! - Cell margins (issue #726): the cell's own `<w:tcMar>`, its regions',
+//!   the table's `<w:tblCellMar>`, its style's, edge by edge, like the
+//!   borders: what is said of the cells beats what is said of the table.
 
+use crate::table_style_props::{RowFormat, StyledRowProps, StyledTableProps};
 use crate::{
-    BlockPath, BorderStroke, BorderStyle, CellBorders, CellWidth, DocumentTree, MAX_STYLE_CHAIN,
-    ParaProperties, PathStep, SpanStyle, Table, TableProperties, TableRow, VMergeRole,
-    merged_borders,
+    BlockPath, BorderStroke, BorderStyle, CellBorders, CellMargins, CellWidth, DocumentTree,
+    MAX_STYLE_CHAIN, ParaProperties, PathStep, ResolvedCellMargins, SpanStyle, Table, TableCell,
+    TableLayout, TableProperties, TableRow, VMergeRole, VerticalAlign, merged_borders,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -140,6 +144,18 @@ impl RegionSet {
 
     fn insert(&mut self, region: TableRegion) {
         self.0 |= region.bit();
+    }
+
+    /// Those that hold for a row as a whole.
+    fn of_row(self) -> Self {
+        Self(
+            self.0
+                & (TableRegion::WholeTable.bit()
+                    | TableRegion::Band1Horz.bit()
+                    | TableRegion::Band2Horz.bit()
+                    | TableRegion::FirstRow.bit()
+                    | TableRegion::LastRow.bit()),
+        )
     }
 
     /// The member regions, lowest precedence first.
@@ -244,9 +260,10 @@ impl TableLook {
 }
 
 /// What one region of a table style gives the cells in it: their
-/// paragraphs' `<w:pPr>`, their runs' `<w:rPr>`, and the `<w:tcPr>`
-/// shading fill and `<w:tcBorders>` (the region's outer edges plus
-/// `insideH` / `insideV` between its cells).
+/// paragraphs' `<w:pPr>`, their runs' `<w:rPr>`, the `<w:tcPr>` shading
+/// fill, `<w:tcBorders>` (the region's outer edges plus `insideH` /
+/// `insideV` between its cells), margins and vertical alignment, and the
+/// `<w:trPr>` of its rows.
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 #[serde(default)]
 pub struct TableStylePart {
@@ -256,6 +273,13 @@ pub struct TableStylePart {
     pub shading: Option<[u8; 4]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub borders: Option<CellBorders>,
+    /// Issue #726 — `<w:tcMar>` (or the part's own `<w:tblCellMar>`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cell_margins: Option<CellMargins>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub v_align: Option<VerticalAlign>,
+    #[serde(skip_serializing_if = "StyledRowProps::is_empty")]
+    pub row: StyledRowProps,
 }
 
 impl TableStylePart {
@@ -265,8 +289,8 @@ impl TableStylePart {
 
     /// Fold `parts`, lowest precedence first: the paragraph half through
     /// the ONE direction-aware paragraph cascade, the run half through
-    /// `SpanStyle::merged_with`, the shading last-set-wins, the borders
-    /// per edge.
+    /// `SpanStyle::merged_with`, the shading last-set-wins, the borders and
+    /// margins per edge.
     pub fn fold<'p>(parts: impl IntoIterator<Item = &'p TableStylePart>) -> TableStylePart {
         let parts: Vec<&TableStylePart> = parts.into_iter().collect();
         let mut out = TableStylePart {
@@ -277,6 +301,12 @@ impl TableStylePart {
             out.run = out.run.merged_with(p.run.clone());
             out.shading = p.shading.or(out.shading);
             out.borders = merged_borders(out.borders.take(), p.borders.clone());
+            out.cell_margins = match (p.cell_margins, out.cell_margins) {
+                (Some(m), Some(base)) => Some(m.over(base)),
+                (m, base) => m.or(base),
+            };
+            out.v_align = p.v_align.or(out.v_align);
+            out.row = p.row.over(out.row);
         }
         out
     }
@@ -309,6 +339,8 @@ pub struct TableStyle {
     /// OFF overrides a parent style's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bidi_visual: Option<bool>,
+    /// Issue #726 — what else the style-level `<w:tblPr>` says.
+    pub props: StyledTableProps,
     /// Region → formatting. [`TableRegion::WholeTable`] holds the
     /// style-level `<w:pPr>` / `<w:rPr>` / `<w:tcPr>` with
     /// `<w:tblStylePr w:type="wholeTable">` on top.
@@ -330,6 +362,7 @@ pub struct FoldedTableStyle {
     pub row_band_size: Option<u32>,
     pub col_band_size: Option<u32>,
     pub bidi_visual: Option<bool>,
+    pub props: StyledTableProps,
     pub parts: BTreeMap<TableRegion, TableStylePart>,
 }
 
@@ -352,6 +385,18 @@ impl TableProperties {
         }
         crate::GrabBag::push_into(&mut self.grab_bag, look.to_ooxml());
         true
+    }
+
+    /// Issue #726 — how the columns of the table find their widths: what it
+    /// states itself, else its table style's.
+    pub fn layout_in(&self, styles: &HashMap<String, TableStyle>) -> TableLayout {
+        self.own_layout()
+            .or_else(|| {
+                fold_table_style(styles, self.table_style_id.as_deref())?
+                    .props
+                    .layout
+            })
+            .unwrap_or_default()
     }
 
     /// Issue #786 — `true` when the table is presented right-to-left
@@ -410,6 +455,7 @@ pub fn fold_table_style(
         out.row_band_size = style.row_band_size.or(out.row_band_size);
         out.col_band_size = style.col_band_size.or(out.col_band_size);
         out.bidi_visual = style.bidi_visual.or(out.bidi_visual);
+        out.props = style.props.over(out.props);
     }
     for region in TableRegion::PRECEDENCE {
         let levels: Vec<&TableStylePart> =
@@ -456,6 +502,9 @@ pub struct CellFormat {
     /// where a page break begins or ends the table at the cell, such an edge
     /// is the table's outer border ([`TableFormat::frame`]).
     pub table_lines: [bool; 2],
+    /// Issue #726 — its margins and its vertical alignment.
+    pub margins: ResolvedCellMargins,
+    pub v_align: VerticalAlign,
     layer: usize,
 }
 
@@ -472,11 +521,33 @@ pub struct TableFormat {
     pub frame: CellBorders,
     /// Per row, [`Self::spacing`]; empty where the cells share their lines.
     spacing: Vec<i32>,
+    /// Issue #726 — per row, [`Self::row`].
+    row_formats: Vec<RowFormat>,
+    /// Issue #726 — the table's own `<w:tblPr>` over its style's; a property
+    /// is `None` where neither says anything.
+    pub props: StyledTableProps,
 }
 
 impl TableFormat {
     pub fn cell(&self, row: usize, cell: usize) -> Option<&CellFormat> {
         self.rows.get(row)?.get(cell)
+    }
+
+    /// Issue #726 — what row `row` has.
+    pub fn row(&self, row: usize) -> RowFormat {
+        self.row_formats.get(row).copied().unwrap_or_default()
+    }
+
+    /// How many rows, counted from the first, repeat at the top of each
+    /// page: Word repeats an unbroken run from the first row only.
+    pub fn header_rows(&self) -> usize {
+        self.row_formats.iter().take_while(|r| r.header).count()
+    }
+
+    /// Issue #726 — whether the columns keep the widths they are given
+    /// ([`TableProperties::layout_in`]) instead of following the content.
+    pub fn is_fixed(&self) -> bool {
+        self.props.layout == Some(TableLayout::Fixed)
     }
 
     /// Issue #877 — whether the table's cells stand apart: each paints its
@@ -510,6 +581,17 @@ impl DocumentTree {
     /// document's table styles ([`resolve_table_format`]).
     pub fn table_format(&self, table: &Table) -> TableFormat {
         resolve_table_format(table, &self.table_styles)
+    }
+
+    /// Issue #726 — the margins of the cell `table.rows[row].cells[cell]`
+    /// ([`CellFormat::margins`]), without resolving the rest of the table.
+    pub fn cell_margins_of(&self, table: &Table, row: usize, cell: usize) -> ResolvedCellMargins {
+        let scope = TableStyleScope::new(table, &self.table_styles);
+        let Some(own) = table.rows.get(row).and_then(|r| r.cells.get(cell)) else {
+            return ResolvedCellMargins::default();
+        };
+        let regions = scope.regions_at(table, row, cell).unwrap_or_default();
+        scope.margins(regions, own)
     }
 
     /// Issue #356 — the table-style layer of the paragraph at `path`: that
@@ -597,6 +679,8 @@ struct TableStyleScope {
     grid: Grid,
     /// [`TableFormat::spacing`].
     spacing: Vec<i32>,
+    /// Issue #726 — the table's own `<w:tblPr>` over its style's.
+    props: StyledTableProps,
 }
 
 /// Issue #877 — what a `<w:tblCellSpacing>` says, in twips. `pct` and
@@ -643,7 +727,11 @@ impl TableStyleScope {
             col_band: band(table.props.col_band_size, styled_col_band),
             col_band_from: usize::from(look.first_column && first_col_defined),
         };
-        let of_table = spacing_twips(table.props.cell_spacing);
+        let props = table
+            .props
+            .own_styled()
+            .over(style.as_ref().map(|s| s.props).unwrap_or_default());
+        let of_table = spacing_twips(props.cell_spacing);
         let mut spacing: Vec<i32> = table
             .rows
             .iter()
@@ -661,11 +749,59 @@ impl TableStyleScope {
             look,
             grid,
             spacing,
+            props,
         }
     }
 
     fn parts(&self) -> Option<&BTreeMap<TableRegion, TableStylePart>> {
         self.style.as_ref().map(|s| &s.parts)
+    }
+
+    /// The parts of the style that apply in `regions`, lowest first.
+    fn parts_in(&self, regions: RegionSet) -> impl Iterator<Item = &TableStylePart> {
+        let parts = self.parts();
+        regions
+            .iter()
+            .filter_map(move |r| parts.and_then(|p| p.get(&r)))
+    }
+
+    /// The regions of the cell `table.rows[row].cells[cell]`.
+    fn regions_at(&self, table: &Table, row: usize, cell: usize) -> Option<RegionSet> {
+        let model = table.rows.get(row)?;
+        let (_, col, span) = model.grid_extents().nth(cell)?;
+        let pos = CellPos {
+            row,
+            last_row: row,
+            col,
+            span,
+            sides: row_sides(model),
+        };
+        Some(cell_regions(&self.grid, &self.look, pos))
+    }
+
+    /// Issue #726 — the margins of `cell` in `regions`.
+    fn margins(&self, regions: RegionSet, cell: &TableCell) -> ResolvedCellMargins {
+        let of_regions = self
+            .parts_in(regions)
+            .filter_map(|p| p.cell_margins)
+            .fold(self.props.cell_margins, |base, m| m.over(base));
+        cell.props
+            .cell_margins
+            .map_or(of_regions, |own| own.over(of_regions))
+            .resolved()
+    }
+
+    /// Issue #726 — what the style gives row `row`.
+    fn styled_row(&self, row: usize) -> StyledRowProps {
+        let pos = CellPos {
+            row,
+            last_row: row,
+            col: 0,
+            span: 1,
+            sides: (0, 0),
+        };
+        self.parts_in(cell_regions(&self.grid, &self.look, pos).of_row())
+            .fold(StyledRowProps::default(), |base, p| p.row.over(base))
     }
 
     /// The table's own `<w:tblBorders>` over its style's.
@@ -733,19 +869,35 @@ pub fn resolve_cell_layer(
     cell: usize,
     styles: &HashMap<String, TableStyle>,
 ) -> Option<TableCellLayer> {
-    let model = table.rows.get(row)?;
-    let c = model.cells.get(cell)?;
     let scope = TableStyleScope::new(table, styles);
     scope.style.as_ref()?;
-    let pos = CellPos {
-        row,
-        last_row: row,
-        col: *cell_starts(model).get(cell)?,
-        span: usize::from(c.props.grid_span.max(1)),
-        sides: row_sides(model),
-    };
-    let layer = scope.layer(cell_regions(&scope.grid, &scope.look, pos));
+    let layer = scope.layer(scope.regions_at(table, row, cell)?);
     (!layer.is_empty()).then_some(layer)
+}
+
+/// Issue #726 — what the style of `table` gives its row `row`: what the row
+/// has unless it says otherwise itself ([`RowProperties::own_styled`]).
+///
+/// [`RowProperties::own_styled`]: crate::RowProperties::own_styled
+pub(crate) fn row_style(
+    table: &Table,
+    row: usize,
+    styles: &HashMap<String, TableStyle>,
+) -> StyledRowProps {
+    TableStyleScope::new(table, styles).styled_row(row)
+}
+
+/// Issue #726 — how the style of `table` aligns the text of the cell
+/// `table.rows[row].cells[cell]` vertically.
+pub(crate) fn cell_style_v_align(
+    table: &Table,
+    row: usize,
+    cell: usize,
+    styles: &HashMap<String, TableStyle>,
+) -> Option<VerticalAlign> {
+    let scope = TableStyleScope::new(table, styles);
+    let regions = scope.regions_at(table, row, cell)?;
+    scope.parts_in(regions).filter_map(|p| p.v_align).last()
 }
 
 /// Issue #864 — the edges of ONE cell, `table.rows[row].cells[cell]`, by
@@ -788,11 +940,10 @@ pub fn resolve_cell_borders(
     Some((edges(own), edges(None)))
 }
 
-/// Issue #356 — [`resolve_table_format`] without its paint half (every
-/// cell's `shading` / `borders` left empty): the regions and the
-/// paragraph / run layer of each cell, for the consumers that read only
-/// the text formatting (the autofit measure, the cached-layout check,
-/// the accessibility mirror). Same rules, same layers.
+/// Issue #356 — the text half of [`resolve_table_format`]: the regions and
+/// the paragraph / run layer of each cell, for the consumers that read only
+/// the text formatting (the cached-layout key, the accessibility mirror).
+/// Same rules, same layers; everything else is left at its default.
 pub fn resolve_table_layers(table: &Table, styles: &HashMap<String, TableStyle>) -> TableFormat {
     let scope = TableStyleScope::new(table, styles);
     let mut layers: Vec<TableCellLayer> = Vec::new();
@@ -891,12 +1042,15 @@ pub fn resolve_table_format(table: &Table, styles: &HashMap<String, TableStyle>)
                 layers.push(scope.layer(regions));
                 layers.len() - 1
             });
-            let shading = cell.props.shading.or_else(|| {
-                regions
-                    .iter()
-                    .filter_map(|r| parts.get(&r).and_then(|p| p.shading))
-                    .last()
-            });
+            let styled = || scope.parts_in(regions);
+            let shading = cell
+                .props
+                .shading
+                .or_else(|| styled().filter_map(|p| p.shading).last());
+            let v_align = cell
+                .props
+                .own_v_align()
+                .or_else(|| styled().filter_map(|p| p.v_align).last());
             row_edges.push(cell_edges(
                 grid,
                 pos,
@@ -909,6 +1063,8 @@ pub fn resolve_table_format(table: &Table, styles: &HashMap<String, TableStyle>)
                 regions,
                 shading,
                 layer,
+                margins: scope.margins(regions, cell),
+                v_align: v_align.unwrap_or_default(),
                 ..CellFormat::default()
             });
         }
@@ -934,10 +1090,18 @@ pub fn resolve_table_format(table: &Table, styles: &HashMap<String, TableStyle>)
             };
         }
     }
+    let row_formats = table
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(ri, r)| r.props.own_styled().over(scope.styled_row(ri)).resolved())
+        .collect();
     TableFormat {
         rows,
         layers,
         frame,
+        row_formats,
+        props: scope.props,
         spacing: scope.spacing,
     }
 }

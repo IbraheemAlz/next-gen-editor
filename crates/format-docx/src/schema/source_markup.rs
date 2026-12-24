@@ -1360,32 +1360,20 @@ pub fn adopt_source_children<T: PartialEq + Default>(
     }
 }
 
-/// Issue #735 — the explicit-OFF twin of an `ST_OnOff` toggle: the bytes
-/// of the LAST top-level `name` child of `source` (a raw `<w:trPr>` /
-/// `<w:tblPr>`, wrapper included) when it is an empty element the toggle
-/// parser reads as OFF (`w:val` `0` / `false` / `off`), else `None`.
-///
-/// A toggle's absence already means off, so the model holds no more than a
-/// `bool` and a regenerated property element writes nothing for an off
-/// flag — which would drop a source's explicit OFF, the override of a table
-/// style's value. The writer asks this for a flag the model says is off and
-/// re-emits the answer: an explicit OFF is written only where the source
-/// spelled one. The reading goes through [`toggle_on`], the one on/off
-/// parser the run properties use.
-pub fn explicit_off_twin(source: &[u8], name: &[u8]) -> Option<String> {
-    let (_, _, raw, empty) = top_level_children(source)
+/// Issue #183 — the bytes of the `name` child of `source` (a raw
+/// `<w:tblPr>`, wrapper included) when `fold` reads nothing from it: a value
+/// the model has no place for (`<w:tblInd w:w="50%" w:type="pct"/>`), which a
+/// regenerated element would lose.
+pub fn unread_twin<T: PartialEq + Default>(
+    source: &[u8],
+    name: &[u8],
+    fold: impl Fn(&[u8]) -> Option<T>,
+) -> Option<String> {
+    let (_, _, raw, _) = top_level_children(source)
         .into_iter()
-        .rev()
         .find(|(n, ..)| n.as_slice() == name)?;
-    if !empty {
-        return None;
-    }
-    let mut reader = Reader::from_reader(raw.as_slice());
-    let mut buf = Vec::new();
-    match reader.read_event_into(&mut buf).ok()? {
-        Event::Empty(e) if !crate::schema::ct_rpr::toggle_on(&e) => String::from_utf8(raw).ok(),
-        _ => None,
-    }
+    let unread = fold(&raw)? == T::default();
+    unread.then(|| String::from_utf8(raw).ok()).flatten()
 }
 
 /// Issue #249 — what one `<w:rPr>` child element says to the model: the

@@ -74,6 +74,10 @@ fn add_footnote(d: &mut DocumentTree, id: u32, text: &str) {
 
 fn one_cell_table(p: engine::Paragraph) -> engine::Table {
     engine::Table {
+        props: engine::TableProperties {
+            cell_margins: engine::CellMargins::STOCK,
+            ..Default::default()
+        },
         rows: vec![engine::TableRow {
             cells: vec![engine::TableCell {
                 blocks: vec![engine::Block::Paragraph(p)],
@@ -115,7 +119,7 @@ fn cell_and_box_doc() -> DocumentTree {
     add_footnote(&mut d, 1, "Body note.");
     add_footnote(&mut d, 2, "Cell note.");
     add_footnote(&mut d, 3, "Box note.");
-    d
+    in_word_2013_mode(d)
 }
 
 /// A default header referencing footnote 7 and endnote 9; page 1's body

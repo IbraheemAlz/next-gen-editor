@@ -48,9 +48,9 @@ use crate::{
     Block, CellMargins, CellProperties, CellWidth, ColumnDef, ColumnSpec, DocumentTree,
     FloatAnchor, FloatOffset, HPosition, Indent, InlineKind, InlineObject, LineHeight,
     PageGeometry, PageNumType, ParaProperties, Paragraph, RowHeight, RowProperties, SectionProps,
-    ShapeOutline, Spacing, SpanStyle, TabStop, Table, TableCell, TableProperties, TableRow,
-    TableStyle, TableStylePart, TextBoxStory, VPosition, border_bounds, font_size_bounds,
-    page_decor::LineNumbering, point_bounds,
+    ShapeOutline, Spacing, SpanStyle, StyledRowProps, StyledTableProps, TabStop, Table, TableCell,
+    TableProperties, TableRow, TableStyle, TableStylePart, TextBoxStory, VPosition, border_bounds,
+    font_size_bounds, page_decor::LineNumbering, point_bounds,
 };
 
 /// Word's largest drawing extent / offset (issue #459), in EMU.
@@ -648,6 +648,15 @@ fn repair_width(w: &mut Option<CellWidth>) -> u32 {
     }
 }
 
+fn repair_row_height(height: &mut Option<RowHeight>) -> u32 {
+    match height {
+        Some(RowHeight::AtLeast { twips } | RowHeight::Exact { twips }) => {
+            clamp_i32(twips, 0, MAX_TWIPS)
+        }
+        Some(RowHeight::Auto) | None => 0,
+    }
+}
+
 /// One table's own measures (borders, grid, indent, margins, widths,
 /// row heights); its cell blocks are queued on `children`.
 fn repair_table<'a>(t: &'a mut Table, children: &mut Vec<&'a mut Block>) -> u32 {
@@ -661,6 +670,8 @@ fn repair_table<'a>(t: &'a mut Table, children: &mut Vec<&'a mut Block>) -> u32 
                 width,
                 alignment: _,
                 indent_twips,
+                indent_stated: _,
+                autofit_stated: _,
                 borders,
                 cell_margins,
                 table_style_id: _,
@@ -706,6 +717,8 @@ fn repair_table<'a>(t: &'a mut Table, children: &mut Vec<&'a mut Block>) -> u32 
                 width_before,
                 width_after,
                 cell_spacing,
+                cant_split_off: _,
+                header_off: _,
             },
         cells,
         source_markup: _,
@@ -721,9 +734,7 @@ fn repair_table<'a>(t: &'a mut Table, children: &mut Vec<&'a mut Block>) -> u32 
         n += repair_width(width_before);
         n += repair_width(width_after);
         n += repair_width(cell_spacing);
-        if let Some(RowHeight::AtLeast { twips } | RowHeight::Exact { twips }) = height.as_mut() {
-            n += clamp_i32(twips, 0, MAX_TWIPS);
-        }
+        n += repair_row_height(height);
         for TableCell {
             props:
                 CellProperties {
@@ -736,6 +747,7 @@ fn repair_table<'a>(t: &'a mut Table, children: &mut Vec<&'a mut Block>) -> u32 
                     borders,
                     shading: _,
                     v_align: _,
+                    v_align_top: _,
                     cell_margins,
                     grab_bag: _,
                 },
@@ -771,17 +783,41 @@ fn repair_table_style(style: &mut TableStyle) -> u32 {
         row_band_size: _,
         col_band_size: _,
         bidi_visual: _,
+        /* Issue #726 — bounded like a table's own. */
+        props:
+            StyledTableProps {
+                alignment: _,
+                indent_twips,
+                cell_margins,
+                cell_spacing,
+                layout: _,
+            },
         parts,
     } = style;
     let mut n = border_bounds::repair_cell_borders(table_borders);
+    if let Some(indent) = indent_twips {
+        n += clamp_i32(indent, -MAX_TWIPS, MAX_TWIPS);
+    }
+    n += repair_cell_margins(cell_margins);
+    n += repair_width(cell_spacing);
     for TableStylePart {
         para,
         run,
         /* A colour. */
         shading: _,
         borders,
+        cell_margins,
+        v_align: _,
+        row:
+            StyledRowProps {
+                header: _,
+                cant_split: _,
+                height,
+            },
     } in parts.values_mut()
     {
+        n += cell_margins.as_mut().map_or(0, repair_cell_margins);
+        n += repair_row_height(height);
         n += repair_para_props(para);
         n += repair_span_style_sizes(run);
         n += border_bounds::repair_cell_borders(borders);

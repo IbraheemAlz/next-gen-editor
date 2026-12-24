@@ -5,13 +5,14 @@
 //! the strokes of the two cells it separates and keeps the thicker one, as
 //! the painter does. Cells that stand apart (issue #877) share no edge: each
 //! has the room of its own four lines and the space around its box.
+//!
+//! It also says where the table's grid stands beside the text around it: by
+//! the outer side of its lines or by its text (issue #183).
 
-use std::collections::HashMap;
-
-use engine::{BorderStroke, CellBorders, CellFormat, TableFormat, VMergeRole};
+use engine::{Alignment, BorderStroke, CellBorders, CellFormat, TableFormat, VMergeRole};
 use layout::CellGap;
 
-use crate::twips_to_layout_px;
+use crate::{StyleContext, twips_to_layout_px};
 
 /// A table's resolved cell formatting and the room of its borders.
 pub(crate) struct StyledTable {
@@ -62,18 +63,35 @@ struct Apart {
 pub(crate) struct TableRooms {
     rows: Vec<RowRooms>,
     outside: [f32; 2],
+    /// Issue #183 — of a table that stands by its text: how far its grid
+    /// reaches past the text area, at the start and at the end.
+    reach: Option<[f32; 2]>,
 }
 
 impl StyledTable {
+    /// `table` at nesting level `depth`. Only a table of the page itself can
+    /// stand by its text (measured: one in a cell stands by its lines in
+    /// every mode).
     pub(crate) fn new(
         table: &engine::Table,
-        styles: &HashMap<String, engine::TableStyle>,
+        sctx: &StyleContext,
+        depth: u32,
         scale: f32,
     ) -> StyledTable {
-        let format = engine::resolve_table_format(table, styles);
-        let rooms = TableRooms::new(table, &format, scale);
+        let format = engine::resolve_table_format(table, sctx.table_styles);
+        let mut rooms = TableRooms::new(table, &format, scale);
+        if depth == 0 && stands_by_text(sctx) {
+            let reach = format.text_reach();
+            rooms.reach = Some(reach.map(|twips| twips_to_layout_px(twips, scale)));
+        }
         StyledTable { format, rooms }
     }
+}
+
+/// Issue #183 — whether the tables of the document lay out as before Word
+/// 2013. A layout outside a document has none and is a new one's.
+pub(crate) fn stands_by_text(sctx: &StyleContext) -> bool {
+    sctx.settings.is_some_and(|s| s.tables_stand_by_text())
 }
 
 impl TableRooms {
@@ -193,6 +211,7 @@ impl TableRooms {
         TableRooms {
             rows: rows.collect(),
             outside,
+            reach: None,
         }
     }
 
@@ -232,39 +251,44 @@ impl TableRooms {
         r.apart.iter().map(around).fold(0.0, f32::max)
     }
 
-    /// How far the outermost borders stand outside the grid, at the start
-    /// and at the end.
-    pub(crate) fn outside(&self) -> [f32; 2] {
-        self.outside
+    /// How far the grid of a table aligned `alignment` stays off the edges
+    /// of its band, at the start and at the end: half the borders there, or
+    /// (negative) the cell margins it reaches past them by. A centred table
+    /// stands in the middle by its lines either way (measured).
+    pub(crate) fn outside(&self, alignment: Option<Alignment>) -> [f32; 2] {
+        match self.reach {
+            Some([start, end]) if alignment != Some(Alignment::Center) => [-start, -end],
+            _ => self.outside,
+        }
     }
 
-    /// Both sides of [`Self::outside`].
+    /// How much wider than its grid a table in a cell is.
     pub(crate) fn outside_width(&self) -> f32 {
         self.outside[0] + self.outside[1]
     }
 
-    /// How wide the grid of a table that fills `band` is: from outer edge
-    /// to outer edge it is as wide as the band.
+    /// How wide the grid of a table that fills `band` is: from outer edge to
+    /// outer edge it is as wide as the band, or its text is.
     pub(crate) fn inside(&self, band: f32) -> f32 {
-        (band - self.outside_width()).max(0.0)
+        let room = match self.reach {
+            Some([start, end]) => band + start + end,
+            None => band - self.outside_width(),
+        };
+        room.max(0.0)
     }
 
-    /// The padding of `table`'s cell `(row, cell)`: per-edge margins
-    /// resolved cell override (`<w:tcMar>`) → table default
-    /// (`<w:tblCellMar>`) → Word stock (0/108/0/108 twips), with the room
-    /// of its borders.
+    /// The padding of the cell `(row, cell)` of the table `format` is of:
+    /// the margins it has, with the room of its borders.
     pub(crate) fn padding(
         &self,
-        table: &engine::Table,
+        format: &TableFormat,
         (row, cell): (usize, usize),
         scale: f32,
     ) -> CellPadding {
-        let own = table
-            .rows
-            .get(row)
-            .and_then(|r| r.cells.get(cell))
-            .and_then(|c| c.props.cell_margins.as_ref());
-        let eff = engine::CellMargins::resolve_edges(own, &table.props.cell_margins);
+        let eff = format
+            .cell(row, cell)
+            .map(|c| c.margins)
+            .unwrap_or_default();
         let px = |twips| twips_to_layout_px(twips, scale);
         let [start, end] = self
             .rows

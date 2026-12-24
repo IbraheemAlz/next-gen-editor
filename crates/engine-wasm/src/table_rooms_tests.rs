@@ -84,7 +84,7 @@ fn doc_with(table: engine::Table) -> DocumentTree {
     ] {
         doc.blocks.push_back(b);
     }
-    doc
+    in_word_2013_mode(doc)
 }
 
 fn build(e: &Engine, scale: f32) -> Vec<PageBox> {

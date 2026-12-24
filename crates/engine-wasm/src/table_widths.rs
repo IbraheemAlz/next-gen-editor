@@ -181,7 +181,7 @@ fn content_columns(
     depth: u32,
 ) -> (Vec<f32>, Vec<f32>) {
     let (mut floor, mut natural) = (vec![0.0_f32; n], vec![0.0_f32; n]);
-    let styled = tl.styled(table);
+    let styled = tl.styled(table, depth);
     let mut spanning: Vec<(usize, usize, f32, f32)> = Vec::new();
     for (ri, row) in table.rows.iter().enumerate() {
         for (ci, start, span) in row.grid_extents() {
@@ -191,7 +191,7 @@ fn content_columns(
             }
             /* Issue #875 — what the layout takes from the cell's width: the
             margins, or the half of a border that is thicker. */
-            let pad = styled.rooms.padding(table, (ri, ci), tl.scale);
+            let pad = styled.rooms.padding(&styled.format, (ri, ci), tl.scale);
             let pad = pad.start + pad.end;
             let layer = styled.format.layer(ri, ci);
             let (word, line) = content_widths(tl, &cell.blocks, band, depth + 1, layer);
@@ -235,7 +235,7 @@ fn content_widths(
     if depth < MAX_TABLE_LAYOUT_DEPTH {
         for t in blocks.iter().filter_map(engine::Block::as_table) {
             let columns = table_columns(tl, t, band, depth, GridRole::Floor);
-            let styled = tl.styled(t);
+            let styled = tl.styled(t, depth);
             let grid = table_width_of(&columns, styled.rooms.inside(band));
             line = line
                 .max(grid + styled.rooms.outside_width())

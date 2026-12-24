@@ -15,9 +15,9 @@
 //! next to the value the document's theme gives the colour.
 
 use crate::{
-    Alignment, BorderStroke, BorderStyle, CellBorders, DocumentTheme, DocumentTree, FontBinding,
-    LineHeight, ParaProperties, RunFontBindings, SpanStyle, TableRegion, TableStyle,
-    TableStylePart, ThemeColorRef, theme,
+    Alignment, Block, BorderStroke, BorderStyle, CellBorders, CellMargins, DocumentTheme,
+    DocumentTree, FontBinding, LineHeight, ParaProperties, RunFontBindings, SpanStyle,
+    StyledTableProps, TableRegion, TableStyle, TableStylePart, ThemeColorRef, theme,
 };
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -707,6 +707,7 @@ impl Lower<'_> {
             run: self.run(look),
             shading: look.fill.and_then(|t| t.rgba(self.accent, self.theme)),
             borders: self.borders(look),
+            ..TableStylePart::default()
         }
     }
 }
@@ -757,6 +758,15 @@ pub fn builtin_table_style(id: &str, theme: Option<&DocumentTheme>) -> Option<Ta
             id: id.to_owned(),
             name: TABLE_NORMAL_NAME.to_owned(),
             is_default: true,
+            props: StyledTableProps {
+                indent_twips: Some(0),
+                cell_margins: CellMargins {
+                    top_twips: Some(0),
+                    bottom_twips: Some(0),
+                    ..CellMargins::STOCK
+                },
+                ..StyledTableProps::default()
+            },
             ..TableStyle::default()
         });
     }
@@ -796,6 +806,7 @@ pub fn builtin_table_style(id: &str, theme: Option<&DocumentTheme>) -> Option<Ta
         row_band_size: band,
         col_band_size: band,
         bidi_visual: None,
+        props: StyledTableProps::default(),
         parts,
     })
 }
@@ -1011,7 +1022,9 @@ impl DocumentTree {
     /// document has it ([`Self::table_style_for`] says under which id), with
     /// Word's definition added (and the default table style it is based on)
     /// when it is a built-in the document lacks. `None` for an id nobody
-    /// defines.
+    /// defines. Issue #925 — a document that has tables but no default table
+    /// style does not get one: it would give all of them the cell margins of
+    /// Word's, which they were not laid out with.
     pub fn with_table_style(&self, id: &str) -> Option<Self> {
         if self.table_style_for(id).is_some() {
             return Some(self.clone());
@@ -1025,12 +1038,15 @@ impl DocumentTree {
 
     fn define_table_style(&mut self, mut def: TableStyle) {
         if def.based_on.is_some() {
-            let base = self.table_style_for(TABLE_NORMAL).map(str::to_owned);
-            if base.is_none() {
-                self.table_styles
-                    .extend(builtin_table_style(TABLE_NORMAL, None).map(|b| (b.id.clone(), b)));
+            def.based_on = self.table_style_for(TABLE_NORMAL).map(str::to_owned);
+            let is_table = |b: &&Block| matches!(b, Block::Table(_));
+            if def.based_on.is_none()
+                && !self.stories().iter().any(|(_, b)| b.iter().any(is_table))
+                && let Some(normal) = builtin_table_style(TABLE_NORMAL, None)
+            {
+                def.based_on = Some(normal.id.clone());
+                self.table_styles.insert(normal.id.clone(), normal);
             }
-            def.based_on = Some(base.unwrap_or_else(|| TABLE_NORMAL.to_owned()));
         }
         self.table_styles.insert(def.id.clone(), def);
         self.styles_dirty = true;

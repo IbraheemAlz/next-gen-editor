@@ -1310,12 +1310,37 @@ pub struct TableCellBox {
     /// cells starts mid-cell (a paragraph cut at a line boundary keeps
     /// its own index, like a body paragraph split across pages).
     pub content_offset: u32,
+    /// Issue #1053 — the model cell (row, cell index) `content` comes from
+    /// where that is not the one the box stands for: a cell merged over rows
+    /// that a page break parts goes on with its text beside the later ones.
+    pub content_of: Option<(u32, u32)>,
     /// Issue #877 — part of the paddings above.
     pub gap: CellGap,
     /// Issue #923 — whether the cell's top / its bottom edge is the table's
     /// line rather than a border of the cell or of its style region: at a
     /// page break such an edge is the table's outer border.
     pub table_lines: [bool; 2],
+}
+
+impl TableRowBox {
+    /// The model cell (row, cell index) whose content the box of the row's
+    /// cell `index` shows.
+    pub fn source_cell(&self, index: usize) -> (u32, u32) {
+        let own = (self.source_row, index as u32);
+        self.cells
+            .get(index)
+            .and_then(|c| c.content_of)
+            .unwrap_or(own)
+    }
+
+    /// Whether the content of `cell`, one of the row's, is cut at its box
+    /// ([`TableCellBox::content_limit`]): a row of an exact height does not
+    /// grow with it, nor does a merged cell whose last row has one (issue
+    /// #1053).
+    pub fn clips(&self, cell: &TableCellBox) -> bool {
+        let merged = cell.v_merge == engine::VMergeRole::Restart;
+        self.exact_height || merged && stacked_height(&cell.content) > cell.content_limit() + 0.5
+    }
 }
 
 impl TableCellBox {

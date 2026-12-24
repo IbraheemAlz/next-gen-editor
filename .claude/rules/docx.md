@@ -1602,16 +1602,13 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
 - **Row flags are `CT_OnOff` (issue #735).** `<w:cantSplit>` / `<w:tblHeader>`
   read through `ct_rpr::toggle_on` — the ONE ST_OnOff parser (bare element,
   `true` / `1` / `on` = ON; `false` / `0` / `off` = OFF), like `<w:bidiVisual>`
-  and every run toggle; the model stays a `bool` (`RowProperties::cant_split`
-  / `header`). An absent flag and an explicit OFF read the same, so a
-  regenerated `<w:trPr>` writes an off flag only when its SOURCE spelled an
-  explicit OFF (`schema::source_markup::explicit_off_twin`: the last such
-  top-level child of the source `<w:trPr>`, replayed at its rank) — the
-  override of a table style's value is the document's statement, but a row
-  that never said anything gets nothing. Turning a flag ON writes it bare.
+  and every run toggle. An explicit OFF is the override of a table style's
+  value (`RowProperties::cant_split_off` / `header_off`, issue #726): written
+  `w:val="0"`, or as the source spelled it (`PrChildren::adopt`); a row that
+  never said anything gets nothing. Turning a flag ON writes it bare.
 - **`<w:bidiVisual>` has three states (issue #786).** ON is
   `TableProperties::bidi_visual`, an explicit OFF `bidi_visual_off` (written
-  back in the source's spelling, `explicit_off_twin`; `w:val="0"` when the
+  back in the source's spelling; `w:val="0"` when the
   editor made it), absent = the table style's (`TableStyle::bidi_visual`,
   folded over `basedOn`). Ask `TableProperties::is_bidi_visual(styles)` /
   `DocumentTree::table_is_bidi_visual` whether a table IS right to left —

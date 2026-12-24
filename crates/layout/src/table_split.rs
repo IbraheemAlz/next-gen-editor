@@ -3,9 +3,6 @@
 //! The paginator ([`crate::paginate::Paginator`]) decides *where* a table
 //! breaks; this module owns the box surgery:
 //!
-//! - [`row_units`] — the indivisible row groups. A vertical merge
-//!   (`Restart` + the `Continue` cells below it) is one unit: breaking
-//!   it would leave the merged cell's box hanging past its fragment.
 //! - [`split_row_in_cells`] — the continuation of ONE row inside its
 //!   cells: every cell's content is cut at the deepest line boundary
 //!   within the budget (paragraphs at a line, nested tables move whole —
@@ -15,12 +12,8 @@
 //!   issue #155 also cuts a row that merely does not fit the rest of the
 //!   page — Word's default "allow row to break across pages" — under the
 //!   stricter [`SplitRule::EveryCell`].
-//! - [`restub_continuation`] / [`recompute_vmerge_spans`] — when a cut
-//!   lands inside a merge group (only on the degraded paths: a group, or
-//!   a single row, taller than a page), the fragment that inherits the
-//!   group's `Continue` cells gets a stub cell to paint the merged
-//!   region's frame, and every `Restart` cell's height is re-derived from
-//!   the rows it spans *inside its own fragment*.
+//! - [`crate::table_merge`] owns the rows that vertical merges tie together
+//!   and what a cut makes of a merged cell.
 //!
 //! Every function is a bounded single pass over its input — no loop in
 //! here can fail to terminate; progress is the caller's contract (see
@@ -32,52 +25,6 @@ use crate::boxes::{
     GapRule, LayoutBlock, ParagraphBox, Point, TableCellBox, TableRowBox, stacked_height,
 };
 use crate::para_border;
-
-/// Whether `row` continues the vertical merge that starts at grid column
-/// `col` (a cell spanning over `col` from the left does not start there).
-fn continues_merge(row: &TableRowBox, col: u32) -> bool {
-    row.cells
-        .binary_search_by_key(&col, |c| c.grid_col)
-        .is_ok_and(|i| matches!(row.cells[i].v_merge, engine::VMergeRole::Continue))
-}
-
-/// The rows below row `r` that continue the merge its cell at grid column
-/// `col` starts, as an exclusive end.
-fn merge_end(rows: &[TableRowBox], r: usize, col: u32) -> usize {
-    let below = rows[r + 1..].iter();
-    r + 1 + below.take_while(|row| continues_merge(row, col)).count()
-}
-
-/// Exclusive end row of every vertical merge that starts in row `r`
-/// (`r + 1` when none does).
-fn vmerge_span_end(rows: &[TableRowBox], r: usize) -> usize {
-    rows[r]
-        .cells
-        .iter()
-        .filter(|c| matches!(c.v_merge, engine::VMergeRole::Restart))
-        .map(|c| merge_end(rows, r, c.grid_col))
-        .fold(r + 1, usize::max)
-}
-
-/// The table's indivisible row groups as `[start, end)` ranges, in
-/// order, covering every row exactly once. A row is its own unit unless
-/// a vertical merge ties it to its neighbours; overlapping / chained
-/// merges fold into one unit.
-pub(crate) fn row_units(rows: &[TableRowBox]) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
-    let mut s = 0usize;
-    while s < rows.len() {
-        let mut e = s + 1;
-        let mut r = s;
-        while r < e {
-            e = e.max(vmerge_span_end(rows, r));
-            r += 1;
-        }
-        out.push((s, e));
-        s = e;
-    }
-    out
-}
 
 /// Deepest bottom edge of a cell's stacked content — where its text ends,
 /// the last paragraph's space-after left out ([`stacked_height`] counts
@@ -122,7 +69,7 @@ fn lines_above_without_space(p: &ParagraphBox) -> usize {
 ///
 /// Issues #648 / #823 — a border box the cut runs through stays open on
 /// both sides of it.
-fn split_cell_blocks(
+pub(crate) fn split_cell_blocks(
     blocks: &[LayoutBlock],
     budget: f32,
     gap: GapRule,
@@ -243,7 +190,7 @@ pub(crate) enum SplitRule {
 /// split row are top-aligned — per-part vertical alignment is issue
 /// #158 — so the cut measures the content from the cell's top instead of
 /// losing a short centred cell to the tail.
-fn top_aligned(blocks: &[LayoutBlock]) -> Cow<'_, [LayoutBlock]> {
+pub(crate) fn top_aligned(blocks: &[LayoutBlock]) -> Cow<'_, [LayoutBlock]> {
     let lead = blocks
         .first()
         .map_or(0.0, |b| b.origin().y - b.flow_spacing().0);
@@ -251,7 +198,7 @@ fn top_aligned(blocks: &[LayoutBlock]) -> Cow<'_, [LayoutBlock]> {
 }
 
 /// `blocks` moved up by `lead` (left alone when it is not positive).
-fn raised(blocks: &[LayoutBlock], lead: f32) -> Cow<'_, [LayoutBlock]> {
+pub(crate) fn raised(blocks: &[LayoutBlock], lead: f32) -> Cow<'_, [LayoutBlock]> {
     if lead <= 0.0 {
         return Cow::Borrowed(blocks);
     }
@@ -384,55 +331,6 @@ pub(crate) fn split_row_in_cells(
         head: closed(build(head_cells, head_h)),
         tail: Some(build(tail_cells, tail_h)),
     })
-}
-
-/// Issue #91 — the first row of a fragment that opens inside a merge
-/// group inherits `Continue` cells whose `Restart` stayed behind. Turn
-/// each into an empty `Restart` stub so the merged region still paints
-/// its frame (borders / shading) on the new page. The stub carries no
-/// content: the model cell is a `Continue`, and nothing may hit-test or
-/// type into it. It looks like the cell that starts the merge in the rows
-/// `above`: the whole region has that one's fill and lines.
-pub(crate) fn restub_continuation(row: &mut TableRowBox, above: &[TableRowBox]) {
-    for c in row.cells.iter_mut() {
-        if matches!(c.v_merge, engine::VMergeRole::Continue) {
-            c.v_merge = engine::VMergeRole::Restart;
-            c.content.clear();
-            if let Some((r, i)) = merge_start(above, c.grid_col) {
-                let start = &above[r].cells[i];
-                c.borders.clone_from(&start.borders);
-                c.table_lines = start.table_lines;
-                c.shading = start.shading;
-            }
-        }
-    }
-}
-
-/// Which cell (row, cell index) of the rows `above` starts the vertical
-/// merge that goes on below them at `grid_col`.
-pub(crate) fn merge_start(above: &[TableRowBox], grid_col: u32) -> Option<(usize, usize)> {
-    above.iter().enumerate().rev().find_map(|(r, row)| {
-        let i = row.cells.iter().position(|a| a.grid_col == grid_col)?;
-        let goes_on = matches!(row.cells[i].v_merge, engine::VMergeRole::Continue);
-        (!goes_on).then_some((r, i))
-    })
-}
-
-/// Derive every `Restart` cell's height from the rows it spans inside this
-/// row list, a laid-out table's or a page fragment's: its own row plus the
-/// consecutive `Continue` cells below it at the same grid column. The merged
-/// cell owns the whole region: its content, its fill and its borders.
-pub fn recompute_vmerge_spans(rows: &mut [TableRowBox]) {
-    for r in 0..rows.len() {
-        for i in 0..rows[r].cells.len() {
-            let cell = &rows[r].cells[i];
-            if !matches!(cell.v_merge, engine::VMergeRole::Restart) {
-                continue;
-            }
-            let end = merge_end(rows, r, cell.grid_col);
-            rows[r].cells[i].size.height = rows[r..end].iter().map(|row| row.size.height).sum();
-        }
-    }
 }
 
 /// Re-stack `rows` from `y = 0`; returns the total height.

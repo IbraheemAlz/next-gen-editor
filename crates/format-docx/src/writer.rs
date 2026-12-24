@@ -31,8 +31,7 @@ use crate::schema::drawing::scan_drawing;
 use crate::schema::drawing_patch::patch_drawing;
 use crate::schema::grab_bag::fragment_qname;
 use crate::schema::source_markup::{
-    adopt_source_children, adopt_source_rpr_children, attrs_xml, explicit_off_twin,
-    text_needs_preserve,
+    adopt_source_children, adopt_source_rpr_children, attrs_xml, text_needs_preserve, unread_twin,
 };
 use crate::schema::wp_anchor::{emit_anchor_open, emit_effect_extent};
 use engine::char_styles::{CharacterStyle, DEFAULT_CHARACTER_STYLE, builtin_character_style};
@@ -780,10 +779,11 @@ fn emit_builtin_table_styles(
             push_escaped_attr(base, &mut x);
             x + "\"/>"
         };
-        if let Some(base) = doc.table_styles[id].based_on.as_deref()
-            && base != TABLE_NORMAL
-        {
-            xml = xml.replacen(&based_on(TABLE_NORMAL), &based_on(base), 1);
+        match doc.table_styles[id].based_on.as_deref() {
+            Some(TABLE_NORMAL) => {}
+            Some(base) => xml = xml.replacen(&based_on(TABLE_NORMAL), &based_on(base), 1),
+            /* Issue #925 — the document has no such style. */
+            None => xml = xml.replacen(&based_on(TABLE_NORMAL), "", 1),
         }
         /* The document's own default table style keeps its claim. */
         let xml = if doc.table_styles[id].is_default {
@@ -3997,18 +3997,23 @@ fn emit_source_element<T: PartialEq>(
 }
 
 fn emit_tbl_pr(props: &engine::TableProperties, source: Option<&[u8]>, out: &mut String) {
+    let fold = |xml: &[u8]| crate::parts::table::fold_property_child(b"w:tblPr", xml);
     let has_margins = props.cell_margins != engine::CellMargins::default();
-    let has_layout_override = matches!(props.layout, engine::TableLayout::Fixed);
+    let indent = props.own_indent();
+    let unread_indent = source
+        .filter(|_| indent.is_none())
+        .and_then(|src| unread_twin(src, b"w:tblInd", fold));
     let has_content = props.width.is_some()
         || props.alignment.is_some()
-        || props.indent_twips != 0
+        || indent.is_some()
+        || unread_indent.is_some()
         || props.borders.is_some()
         || props.table_style_id.is_some()
         || props.grab_bag.is_some()
         || props.bidi_visual
         || props.bidi_visual_off
         || has_margins
-        || has_layout_override
+        || props.own_layout().is_some()
         || props.cell_spacing.is_some();
     if !has_content {
         return;
@@ -4028,18 +4033,14 @@ fn emit_tbl_pr(props: &engine::TableProperties, source: Option<&[u8]>, out: &mut
         s.push_str("\"/>");
         ch.push(rank(b"w:tblStyle"), s);
     }
-    /* Issue #79 — the RTL-table flag. Issue #786 — an explicit OFF (the
-    override of a table style that turns it on) keeps the source's spelling
-    ([`explicit_off_twin`], the #735 rule), or is written `w:val="0"` when
-    the editor made it; a table that says neither writes nothing. */
-    if props.bidi_visual {
-        ch.push(rank(b"w:bidiVisual"), "<w:bidiVisual/>".into());
-    } else if props.bidi_visual_off {
-        let off = source
-            .and_then(|src| explicit_off_twin(src, b"w:bidiVisual"))
-            .unwrap_or_else(|| "<w:bidiVisual w:val=\"0\"/>".into());
-        ch.push(rank(b"w:bidiVisual"), off);
-    }
+    /* Issue #79 — the RTL-table flag. */
+    push_toggle(
+        &mut ch,
+        rank,
+        "w:bidiVisual",
+        props.bidi_visual,
+        props.bidi_visual_off,
+    );
     if let Some(w) = props.width {
         let mut s = String::new();
         emit_w_width("w:tblW", w, &mut s);
@@ -4050,22 +4051,25 @@ fn emit_tbl_pr(props: &engine::TableProperties, source: Option<&[u8]>, out: &mut
         emit_w_width("w:tblCellSpacing", w, &mut s);
         ch.push(rank(b"w:tblCellSpacing"), s);
     }
-    if props.indent_twips != 0 {
+    if let Some(twips) = indent {
         ch.push(
             rank(b"w:tblInd"),
-            format!("<w:tblInd w:w=\"{}\" w:type=\"dxa\"/>", props.indent_twips),
+            format!("<w:tblInd w:w=\"{twips}\" w:type=\"dxa\"/>"),
         );
+    } else if let Some(xml) = unread_indent {
+        ch.push(rank(b"w:tblInd"), xml);
     }
     if let Some(a) = props.alignment {
         ch.push(rank(b"w:jc"), format!("<w:jc w:val=\"{}\"/>", jc_val(a)));
     }
-    /* Audit gap A.M8 — emit `<w:tblLayout>` only for the non-default
-    `Fixed` form so existing Autofit tables stay byte-identical on
-    roundtrip. */
-    if has_layout_override {
+    if let Some(layout) = props.own_layout() {
+        let kind = match layout {
+            engine::TableLayout::Fixed => "fixed",
+            engine::TableLayout::Autofit => "autofit",
+        };
         ch.push(
             rank(b"w:tblLayout"),
-            "<w:tblLayout w:type=\"fixed\"/>".into(),
+            format!("<w:tblLayout w:type=\"{kind}\"/>"),
         );
     }
     if let Some(b) = &props.borders {
@@ -4079,10 +4083,21 @@ fn emit_tbl_pr(props: &engine::TableProperties, source: Option<&[u8]>, out: &mut
         ch.push(rank(b"w:tblCellMar"), s);
     }
     ch.push_bag(&props.grab_bag, tbl_pr_child_rank);
-    ch.adopt(source, |xml| {
-        crate::parts::table::fold_property_child(b"w:tblPr", xml)
-    });
+    ch.adopt(source, fold);
     ch.finish("w:tblPr", out);
+}
+
+/// A toggle a table style can turn on: `<tag/>`, or issue #735 — for one the
+/// table or row switches OFF itself, over its style — `<tag w:val="0"/>`,
+/// which [`PrChildren::adopt`] gives the source's spelling back. One nobody
+/// states writes nothing.
+fn push_toggle(ch: &mut PrChildren, rank: fn(&[u8]) -> u16, tag: &str, on: bool, off: bool) {
+    let val = match (on, off) {
+        (true, _) => "",
+        (false, true) => " w:val=\"0\"",
+        (false, false) => return,
+    };
+    ch.push(rank(tag.as_bytes()), format!("<{tag}{val}/>"));
 }
 
 fn emit_table_row(row: &TableRow, out: &mut String, hyperlink_rel_map: &LinkIds) {
@@ -4123,21 +4138,7 @@ fn emit_table_row(row: &TableRow, out: &mut String, hyperlink_rel_map: &LinkIds)
 }
 
 fn emit_tr_pr(props: &engine::RowProperties, source: Option<&[u8]>, out: &mut String) {
-    /* Issue #735 — an off flag the source spelled OFF (`w:val="0"`, the
-    override of a table style's value) keeps that spelling; one the source
-    never spelled (or the model turned on) writes nothing / bare. */
-    let off_twin = |on: bool, name: &[u8]| {
-        source
-            .filter(|_| !on)
-            .and_then(|src| explicit_off_twin(src, name))
-    };
-    let cant_split_off = off_twin(props.cant_split, b"w:cantSplit");
-    let header_off = off_twin(props.header, b"w:tblHeader");
-    let has = props.height.is_some()
-        || props.cant_split
-        || props.header
-        || cant_split_off.is_some()
-        || header_off.is_some()
+    let has = props.own_styled() != engine::StyledRowProps::default()
         || props.grab_bag.is_some()
         || !props.revisions.is_empty()
         || props.grid_before > 0
@@ -4188,16 +4189,14 @@ fn emit_tr_pr(props: &engine::RowProperties, source: Option<&[u8]>, out: &mut St
             format!("<w:trHeight w:val=\"{twips}\" w:hRule=\"{rule}\"/>"),
         );
     }
-    if props.cant_split {
-        ch.push(rank(b"w:cantSplit"), "<w:cantSplit/>".into());
-    } else if let Some(off) = cant_split_off {
-        ch.push(rank(b"w:cantSplit"), off);
-    }
-    if props.header {
-        ch.push(rank(b"w:tblHeader"), "<w:tblHeader/>".into());
-    } else if let Some(off) = header_off {
-        ch.push(rank(b"w:tblHeader"), off);
-    }
+    push_toggle(
+        &mut ch,
+        rank,
+        "w:cantSplit",
+        props.cant_split,
+        props.cant_split_off,
+    );
+    push_toggle(&mut ch, rank, "w:tblHeader", props.header, props.header_off);
     /* Issue #365 — the tracked row insertion / deletion (`CT_TrPr`'s
     `ins` / `del` tail, before `trPrChange`); the id is a #295 token. */
     for rev in &props.revisions {
@@ -4269,7 +4268,7 @@ fn emit_tc_pr(props: &engine::CellProperties, source: Option<&[u8]>, out: &mut S
         || props.width.is_some()
         || props.borders.is_some()
         || props.shading.is_some()
-        || !matches!(props.v_align, engine::VerticalAlign::Top)
+        || props.own_v_align().is_some()
         || props.cell_margins.is_some()
         || props.grab_bag.is_some();
     if !has {
@@ -4309,14 +4308,13 @@ fn emit_tc_pr(props: &engine::CellProperties, source: Option<&[u8]>, out: &mut S
             format!("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{r:02X}{g:02X}{b:02X}\"/>"),
         );
     }
-    match props.v_align {
-        engine::VerticalAlign::Center => {
-            ch.push(rank(b"w:vAlign"), "<w:vAlign w:val=\"center\"/>".into())
-        }
-        engine::VerticalAlign::Bottom => {
-            ch.push(rank(b"w:vAlign"), "<w:vAlign w:val=\"bottom\"/>".into())
-        }
-        engine::VerticalAlign::Top => {}
+    if let Some(place) = props.own_v_align() {
+        let val = match place {
+            engine::VerticalAlign::Top => "top",
+            engine::VerticalAlign::Center => "center",
+            engine::VerticalAlign::Bottom => "bottom",
+        };
+        ch.push(rank(b"w:vAlign"), format!("<w:vAlign w:val=\"{val}\"/>"));
     }
     if let Some(m) = &props.cell_margins {
         let mut s = String::new();
@@ -8350,7 +8348,7 @@ mod tests {
         assert_eq!(cm.bottom_twips, None);
         /* Resolver — top/bottom inherit from the table default, left/
         right pick the cell override. */
-        let resolved = engine::CellMargins::resolve_edges(Some(cm), &table.props.cell_margins);
+        let resolved = parsed.document.cell_margins_of(table, 0, 1);
         assert_eq!(resolved.left_twips, 500);
         assert_eq!(resolved.right_twips, 500);
         assert_eq!(resolved.top_twips, 200);

@@ -21,8 +21,8 @@
 //! (this repo's own code) already calls.
 
 use engine::{
-    Alignment as EngineAlignment, Block, CellMargins, DocumentTree, Indent, ParaProperties,
-    Paragraph, SpanStyle, Table, TextDirection,
+    Alignment as EngineAlignment, Block, DocumentTree, Indent, ParaProperties, Paragraph,
+    SpanStyle, Table, TextDirection,
 };
 use layout::{
     ComplexScriptAttrs, FontLinePitch, LayoutBlock, Margins, PageBox,
@@ -551,6 +551,7 @@ fn build_table_box(
     para_texts: &mut Vec<String>,
     next_id: &mut u32,
 ) -> TableBox {
+    let format = doc.table_format(t);
     let col_count = compute_col_count(t);
     let col_widths = compute_col_widths_pt(t, col_count, avail_width);
     let col_x = prefix_sums(&col_widths);
@@ -558,15 +559,15 @@ fn build_table_box(
 
     let mut rows_out: Vec<TableRowBox> = Vec::with_capacity(t.rows.len());
     let mut y = 0.0f32;
-    for row in &t.rows {
+    for (r, row) in t.rows.iter().enumerate() {
+        let props = format.row(r);
         let mut cells_out: Vec<TableCellBox> = Vec::with_capacity(row.cells.len());
         let mut row_height = 0.0f32;
 
         for (i, col_idx, span) in row.grid_extents() {
             let cell = &row.cells[i];
             let width_pt: f32 = col_widths.iter().skip(col_idx).take(span).sum();
-            let margins =
-                CellMargins::resolve_edges(cell.props.cell_margins.as_ref(), &t.props.cell_margins);
+            let margins = format.cell(r, i).map(|c| c.margins).unwrap_or_default();
             let pad_l = twips_to_pt(margins.left_twips);
             let pad_r = twips_to_pt(margins.right_twips);
             let pad_t = twips_to_pt(margins.top_twips);
@@ -625,7 +626,7 @@ fn build_table_box(
         content height; `exact` (issue #169) IS the row height and the
         overflow is clipped at paint time. */
         let mut exact_height = false;
-        match row.props.height {
+        match props.height {
             Some(engine::RowHeight::AtLeast { twips }) => {
                 row_height = row_height.max(twips_to_pt(twips));
             }
@@ -646,11 +647,11 @@ fn build_table_box(
                 height: row_height,
             },
             cells: cells_out,
-            header: row.props.header,
+            header: props.header,
             /* Mirrors engine-wasm (issue #155): an exact-height row
             never breaks across pages. */
-            cant_split: row.props.cant_split
-                || matches!(row.props.height, Some(engine::RowHeight::Exact { .. })),
+            cant_split: props.cant_split
+                || matches!(props.height, Some(engine::RowHeight::Exact { .. })),
             source_row: rows_out.len() as u32,
             exact_height,
             ..TableRowBox::default()
@@ -674,18 +675,25 @@ fn build_table_box(
     if t.props.bidi_visual {
         layout::mirror_bidi_visual(&mut table_box);
     }
+    /* Issue #183 — before Word 2013 a table reaches past the text by its
+    cell margins. This mirror gives table borders no room (issue #875 is
+    engine-wasm's `TableRooms`). */
+    let centred = format.props.alignment == Some(EngineAlignment::Center);
+    let outside = if doc.settings.tables_stand_by_text() && !centred {
+        format.text_reach().map(|twips| -twips_to_pt(twips))
+    } else {
+        [0.0; 2]
+    };
     /* Issue #173 — `<w:jc>` + `<w:tblInd>`: the same placement the
     production layout resolves (the paginator adds it to the column x,
     the cell-content stacking above keeps it). */
     layout::place_table(
         &mut table_box,
-        t.props.alignment,
-        twips_to_pt(t.props.indent_twips),
+        format.props.alignment,
+        twips_to_pt(format.props.indent_twips.unwrap_or(0)),
         t.props.bidi_visual,
         avail_width,
-        /* This mirror gives table borders no room (issue #875 is
-        engine-wasm's `TableRooms`). */
-        [0.0; 2],
+        outside,
     );
     table_box
 }

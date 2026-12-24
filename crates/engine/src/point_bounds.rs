@@ -29,7 +29,7 @@
 
 use crate::{
     Block, CellMargins, CellWidth, DocumentTree, Indent, LineHeight, PageGeometry, ParaProperties,
-    Paragraph, RowHeight, SectionProps, Table,
+    Paragraph, RowHeight, SectionProps, Table, TableStyle,
 };
 
 /// Word's longest page side, indent, paragraph spacing, margin, tab
@@ -393,15 +393,10 @@ fn scan_table(t: &Table) -> Option<String> {
         return Some(why);
     }
     for row in &t.rows {
-        if let Some(why) = scan_width("row cell spacing", row.props.cell_spacing) {
-            return Some(why);
-        }
-        if let Some(RowHeight::AtLeast { twips } | RowHeight::Exact { twips }) = row.props.height
-            && !unsigned_twips_in_bound(twips)
+        if let Some(why) = scan_width("row cell spacing", row.props.cell_spacing)
+            .or_else(|| scan_row_height(row.props.height))
         {
-            return Some(format!(
-                "row height {twips} twips is outside 0..={MAX_POINT_FIELD_TWIPS}"
-            ));
+            return Some(why);
         }
         for cell in &row.cells {
             if let Some(why) = scan_width("cell", cell.props.width).or_else(|| {
@@ -415,6 +410,41 @@ fn scan_table(t: &Table) -> Option<String> {
         }
     }
     None
+}
+
+fn scan_row_height(height: Option<RowHeight>) -> Option<String> {
+    match height {
+        Some(RowHeight::AtLeast { twips } | RowHeight::Exact { twips })
+            if !unsigned_twips_in_bound(twips) =>
+        {
+            Some(format!(
+                "row height {twips} twips is outside 0..={MAX_POINT_FIELD_TWIPS}"
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// Issue #726 — a table style's measures, bounded like a table's own.
+fn scan_table_style(style: &TableStyle) -> Option<String> {
+    let props = &style.props;
+    if let Some(indent) = props.indent_twips.filter(|&t| !twips_in_bound(t)) {
+        return Some(format!(
+            "table indent {indent} twips is outside +-{MAX_POINT_FIELD_TWIPS}"
+        ));
+    }
+    scan_cell_margins("table cell", &props.cell_margins)
+        .or_else(|| scan_width("table cell spacing", props.cell_spacing))
+        .or_else(|| {
+            style.parts.values().find_map(|p| {
+                scan_props(&p.para)
+                    .or_else(|| scan_row_height(p.row.height))
+                    .or_else(|| {
+                        let margins = p.cell_margins.as_ref()?;
+                        scan_cell_margins("cell", margins)
+                    })
+            })
+        })
 }
 
 /// [`scan_table`] over every table reachable from `roots` (cells and text
@@ -525,11 +555,7 @@ pub fn first_point_field_beyond_bound(doc: &DocumentTree) -> Option<String> {
     let mut table_ids: Vec<&String> = doc.table_styles.keys().collect();
     table_ids.sort();
     for id in table_ids {
-        if let Some(why) = doc.table_styles[id]
-            .parts
-            .values()
-            .find_map(|p| scan_props(&p.para))
-        {
+        if let Some(why) = scan_table_style(&doc.table_styles[id]) {
             return Some(format!("table style {id}: {why}"));
         }
     }

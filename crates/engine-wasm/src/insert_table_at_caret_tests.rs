@@ -232,15 +232,20 @@ fn the_toolbar_insert_without_a_caret_is_refused() {
     assert_eq!(e.undo.depth(), depth);
 }
 
-/// Issue #754 — the new table spans the text column (A4, 1 in margins:
-/// 9 026 twips), not the stale 6 765-twip seed.
+/// Issues #754 / #939 — the new table spans the text column (A4, 1 in
+/// margins: 9 026 twips) with its outer lines, half a point each; before
+/// Word 2013 its text does, and its lines stand outside it.
 #[test]
 fn the_new_table_spans_the_text_column() {
-    let mut e = tests::test_engine_with_doc(paras(&["x"]));
-    caret_at(&mut e, pos(vec![b(0)], 1));
-    insert_table(&mut e, 2, 3);
-    let total: i32 = table(&e, 1).grid.iter().sum();
-    assert!((9023..=9026).contains(&total), "{total} twips");
+    for (doc, twips) in [
+        (in_word_2013_mode(paras(&["x"])), 9026 - 10),
+        (paras(&["x"]), 9026 + 2 * 108),
+    ] {
+        let mut e = tests::test_engine_with_doc(doc);
+        caret_at(&mut e, pos(vec![b(0)], 1));
+        insert_table(&mut e, 2, 3);
+        assert_eq!(table(&e, 1).grid.iter().sum::<i32>(), twips);
+    }
 }
 
 /// Issue #771 (oracle F1 / F5) — in a 28 pt paragraph the new cells type at

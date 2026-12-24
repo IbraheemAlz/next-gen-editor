@@ -247,8 +247,9 @@ fn line_numbers_count_body_lines_and_skip_suppressed_paragraphs_and_tables() {
 /// a word that fits only without its trailing space no longer wraps; was
 /// `0x526587202909f420`. Issue #864 — the fixture's one-column table is as
 /// wide as its cell's `<w:tcW>` (200 pt), not stretched to the margins; was
-/// `0xf865d0cd18ea417a`.
-const LINE_NUMBERS_FINGERPRINT: &str = "0x41597f5816d56947";
+/// `0xf865d0cd18ea417a`. Issue #925 — no style of the fixture names a cell
+/// margin, so the cell's text stands at its edge; was `0x41597f5816d56947`.
+const LINE_NUMBERS_FINGERPRINT: &str = "0xcf34d58ebc7cedf0";
 
 /// Issue #487 — a right-to-left section numbers its lines in the RIGHT
 /// margin: each number starts `w:distance` past the text column's right edge

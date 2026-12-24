@@ -9,9 +9,12 @@
 //! `ParagraphBox::source_paragraph_id` — so every walk here mirrors the
 //! `walk_block_texts` call it sits beside, entry for entry.
 
+use std::collections::HashMap;
+
 use format_pdf::{
     CellSemantics, LinkSpan, LinkTarget, ListSemantics, ObjectSemantics, ParagraphSemantics,
 };
+use layout::LayoutBlock;
 
 /// Which document facts a story contributes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +62,7 @@ fn walk_in_cells(
             /* Issue #716 — the ONE reading of a vertical merge. */
             let row_spans = t.row_spans();
             let layers = hidden.table_layers(t);
+            let format = doc.table_format(t);
             for (r, row) in t.rows.iter().enumerate() {
                 let own = |c: &engine::TableCell| c.props.v_merge != engine::VMergeRole::Continue;
                 let (first, last) = (
@@ -75,7 +79,7 @@ fn walk_in_cells(
                         table,
                         row: r as u32,
                         cell: c as u32,
-                        header: row.props.header,
+                        header: format.row(r).header,
                         col_span: u32::from(cell.props.grid_span.max(1)),
                         row_span: row_spans[r][c],
                         skipped_before: skipped(first, row.props.grid_before),
@@ -90,6 +94,63 @@ fn walk_in_cells(
                 }
             }
         }
+    }
+}
+
+/// How many paragraphs `walk_block_texts` lists for `block`.
+fn texts_in(block: &engine::Block) -> u32 {
+    let mut texts = Vec::new();
+    crate::walk_block_texts(block, &mut texts);
+    texts.len() as u32
+}
+
+/// `blocks` with the id of the first paragraph of each, when their texts are
+/// listed from `base` on.
+pub(crate) fn numbered_blocks(
+    blocks: &[engine::Block],
+    base: u32,
+) -> impl Iterator<Item = (&engine::Block, u32)> {
+    let mut next = base;
+    blocks.iter().map(move |b| {
+        let id = next;
+        next += texts_in(b);
+        (b, id)
+    })
+}
+
+/// Give the paragraphs of a laid-out block the ids of the ones of `source`
+/// they render, whose texts are listed from `base` on. A part of a table that
+/// a page break cut shows some of its rows only, and the rest of a merged
+/// cell beside them (issue #1053): every cell says which one it is.
+pub(crate) fn stamp_source_ids(block: &mut LayoutBlock, source: &engine::Block, base: u32) {
+    match (block, source) {
+        (LayoutBlock::Paragraph(p), engine::Block::Paragraph(_)) => p.source_paragraph_id = base,
+        (LayoutBlock::Table(t), engine::Block::Table(model)) => {
+            let mut next = base;
+            let mut cells: HashMap<(u32, u32), (&engine::TableCell, u32)> = HashMap::new();
+            for (r, row) in model.rows.iter().enumerate() {
+                for (c, cell) in row.cells.iter().enumerate() {
+                    if cell.props.v_merge != engine::VMergeRole::Continue {
+                        cells.insert((r as u32, c as u32), (cell, next));
+                        next += cell.blocks.iter().map(texts_in).sum::<u32>();
+                    }
+                }
+            }
+            for row in &mut t.rows {
+                for i in 0..row.cells.len() {
+                    let Some(&(from, id)) = cells.get(&row.source_cell(i)) else {
+                        continue;
+                    };
+                    let cell = &mut row.cells[i];
+                    let shown =
+                        numbered_blocks(&from.blocks, id).skip(cell.content_offset as usize);
+                    for (inner, (source, id)) in cell.content.iter_mut().zip(shown) {
+                        stamp_source_ids(inner, source, id);
+                    }
+                }
+            }
+        }
+        _ => {}
     }
 }
 

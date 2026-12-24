@@ -315,10 +315,10 @@ fn insert_table_with_a_cell_caret_nests_it_in_that_cell() {
             }
         }
     }
-    /* The grid divides the cell's content width (3000 twips less Word's
-    stock 108 + 108 margins), never the A4 page width. */
+    /* The grid and half an outer line on each side (10 twips) fill the
+    cell, which has no margins: 3000 twips, never the A4 page width. */
     let nested = table_at(&doc, vec![b(1), c(0, 1), b(1)]);
-    assert_eq!(nested.grid, vec![928, 928, 928]);
+    assert_eq!(nested.grid, vec![996, 997, 997]);
     assert!(outer.dirty, "the outer table regenerates on save");
 
     let (anchor, caret) = selection(&e);

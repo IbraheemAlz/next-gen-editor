@@ -62,12 +62,13 @@ fn one_edit_sets_every_tab_of_the_dialog_and_the_same_again_changes_nothing() {
     assert_eq!(t.rows[1].cells[2].props.v_align, VerticalAlign::Top);
     assert!(out.try_edit_table_props(&path, &edit).is_none());
     /* What the dialog shows for the two first rows. */
-    let shared = t.shared_props(GridRect {
+    let rect = GridRect {
         top: 0,
         left: 0,
         bottom: 1,
         right: 0,
-    });
+    };
+    let shared = t.shared_props(&out.table_format(t), rect);
     assert_eq!(shared.header, None, "mixed");
     assert_eq!(shared.v_align, None, "mixed");
     assert_eq!(shared.column_width, Some(CellWidth::Dxa(before[0])));

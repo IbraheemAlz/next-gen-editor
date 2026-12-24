@@ -125,3 +125,42 @@ pub fn look_borders(outer: u16, inner: u16) -> String {
 /// The cell margins Word gives a table it inserts: 5.4 pt at the sides.
 pub const LOOK_MARGINS: &str = "<w:tblCellMar><w:left w:w=\"108\" w:type=\"dxa\"/>\
      <w:right w:w=\"108\" w:type=\"dxa\"/></w:tblCellMar>";
+
+/// The default table style of every document Word saves: an indent of 0 and
+/// cell margins of 5.4 pt at the sides.
+pub const LOOK_NORMAL_TABLE: &str = "<w:style w:type=\"table\" w:default=\"1\" \
+     w:styleId=\"TableNormal\"><w:name w:val=\"Normal Table\"/><w:tblPr>\
+     <w:tblInd w:w=\"0\" w:type=\"dxa\"/><w:tblCellMar>\
+     <w:top w:w=\"0\" w:type=\"dxa\"/><w:left w:w=\"108\" w:type=\"dxa\"/>\
+     <w:bottom w:w=\"0\" w:type=\"dxa\"/><w:right w:w=\"108\" w:type=\"dxa\"/>\
+     </w:tblCellMar></w:tblPr></w:style>";
+
+/// Issue #726 — a table style that says all it can besides text, fills and
+/// lines: centred, cell margins of 20 / 10 pt, rows of 36 pt that stay
+/// whole, text at the bottom; the first row repeats, with its text in the
+/// middle and margins of its own.
+pub const LOOK_STYLE: &str = "<w:style w:type=\"table\" w:styleId=\"Look\">\
+     <w:name w:val=\"Look\"/><w:basedOn w:val=\"TableNormal\"/>\
+     <w:tblPr><w:jc w:val=\"center\"/><w:tblInd w:w=\"0\" w:type=\"dxa\"/><w:tblCellMar>\
+     <w:left w:w=\"400\" w:type=\"dxa\"/><w:right w:w=\"200\" w:type=\"dxa\"/></w:tblCellMar>\
+     </w:tblPr>\
+     <w:trPr><w:cantSplit/><w:trHeight w:val=\"720\"/></w:trPr>\
+     <w:tcPr><w:vAlign w:val=\"bottom\"/></w:tcPr>\
+     <w:tblStylePr w:type=\"firstRow\"><w:trPr><w:tblHeader/></w:trPr>\
+     <w:tcPr><w:tcMar><w:left w:w=\"100\" w:type=\"dxa\"/></w:tcMar>\
+     <w:vAlign w:val=\"center\"/></w:tcPr></w:tblStylePr></w:style>";
+
+/// Two columns of 100 pt in `rows` rows in the style [`LOOK_STYLE`], its
+/// first row on. `tbl_pr`, `tr_pr` and `tc_pr` are what the table, its rows
+/// and its cells say themselves.
+pub fn styled_look_body(tbl_pr: &str, tr_pr: &str, tc_pr: &str, rows: usize) -> String {
+    let rows: Vec<String> = (1..=rows)
+        .map(|n| {
+            let cells = [look_cell(tc_pr, &format!("a{n}")), look_cell(tc_pr, "b")];
+            look_row(tr_pr, &cells)
+        })
+        .collect();
+    let tbl_pr =
+        format!("<w:tblStyle w:val=\"Look\"/>{tbl_pr}<w:tblLook w:val=\"0020\" w:firstRow=\"1\"/>");
+    look_table(&tbl_pr, &[2000, 2000], &rows)
+}

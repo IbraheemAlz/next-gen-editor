@@ -46,7 +46,7 @@
 
 use crate::border_paint::{BorderPiece, BorderUnits, Profile, border_thickness, box_pieces};
 use crate::boxes::{Point, TableBox, TableCellBox, TableRowBox};
-use crate::table_split::merge_start;
+use crate::table_merge::merge_start;
 use engine::{BorderStroke, CellBorders, VMergeRole};
 use std::cmp::Ordering;
 
@@ -82,7 +82,7 @@ fn outranks(new: &BorderStroke, old: &BorderStroke) -> bool {
 }
 
 /// Make room for `more` below the content of `c`.
-fn grow_below(c: &mut TableCellBox, more: f32, spaced: bool) {
+pub(crate) fn grow_below(c: &mut TableCellBox, more: f32, spaced: bool) {
     c.size.height += more;
     c.padding_bottom += more;
     if spaced {

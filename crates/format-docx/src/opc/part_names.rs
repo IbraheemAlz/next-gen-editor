@@ -208,6 +208,19 @@ impl PartNames {
     /// retained package, as [`Self::core_props_name`]. The main part is not
     /// in such a package, but its relationships are: they say which it is.
     pub fn settings_name<'d>(get: &dyn Fn(&str) -> Option<&'d [u8]>) -> String {
+        Self::kept_part(get, "settings", |names| names.settings)
+    }
+
+    /// Issue #726: the same for the styles part.
+    pub fn styles_name<'d>(get: &dyn Fn(&str) -> Option<&'d [u8]>) -> String {
+        Self::kept_part(get, "styles", |names| names.styles)
+    }
+
+    fn kept_part<'d>(
+        get: &dyn Fn(&str) -> Option<&'d [u8]>,
+        rel_type: &str,
+        fixed: fn(Self) -> String,
+    ) -> String {
         let target = |source: &str, rel_type: &str, found: &dyn Fn(&str) -> bool| {
             let rels = parse_relationships(get(&rels_entry_name(source))?).ok()?;
             rels.by_type(&format!("{REL_BASE}{rel_type}"))
@@ -220,8 +233,8 @@ impl PartNames {
             get(&rels_entry_name(c)).is_some()
         })
         .unwrap_or_else(|| DOC_XML.to_string());
-        target(&main, "settings", &|c| get(c).is_some())
-            .unwrap_or_else(|| Self::for_main(&main).settings)
+        target(&main, rel_type, &|c| get(c).is_some())
+            .unwrap_or_else(|| fixed(Self::for_main(&main)))
     }
 }
 

@@ -44,6 +44,7 @@ use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use table_cache::LayoutCache;
+use table_rooms::StyledTable;
 use text_pipeline::{
     Alignment, FontStack, LoadedFont, ShapingDirection, first_strong_direction, shape_text,
 };
@@ -6239,7 +6240,7 @@ struct TableLayout<'r, 'a> {
     asked: HashMap<(usize, usize), f32>,
     /// Issue #356 / #875 — table address → its cells' resolved formatting
     /// and the room of their borders ([`Self::styled`]).
-    styled: HashMap<usize, std::rc::Rc<table_rooms::StyledTable>>,
+    styled: HashMap<usize, std::rc::Rc<StyledTable>>,
     /// Table past the cap address → its flattened paragraphs'
     /// `(min_content, max_content)`.
     flat_intrinsic: HashMap<usize, (f32, f32)>,
@@ -6298,15 +6299,14 @@ impl<'r, 'a> TableLayout<'r, 'a> {
         }
     }
 
-    /// `table`'s cells with their table style (the ONE resolver, #356) and
-    /// the room its borders take, once per table per top-level layout.
-    fn styled(&mut self, table: &engine::Table) -> std::rc::Rc<table_rooms::StyledTable> {
-        let (styles, scale) = (self.sctx.table_styles, self.scale);
+    /// `table` (nesting level `depth`) with its table style (the ONE
+    /// resolver, #356) and the room its borders take, once per table per
+    /// top-level layout.
+    fn styled(&mut self, table: &engine::Table, depth: u32) -> std::rc::Rc<StyledTable> {
+        let (sctx, scale) = (self.sctx, self.scale);
         self.styled
             .entry(node_addr(table))
-            .or_insert_with(|| {
-                std::rc::Rc::new(table_rooms::StyledTable::new(table, styles, scale))
-            })
+            .or_insert_with(|| std::rc::Rc::new(StyledTable::new(table, &sctx, depth, scale)))
             .clone()
     }
 }
@@ -6324,11 +6324,9 @@ thread_local! {
 /// come straight from `<w:tblGrid>` (literal twips → px); cells with
 /// `grid_span > 1` consume the sum of their N spanned columns. Each
 /// cell's content recursively lays out via [`layout_cell_blocks`]
-/// so nested tables work. Row height = max cell measured height,
-/// skipping `VMergeRole::Continue` cells (their content is owned by
-/// the matching `Restart` cell — Phase 5c will accumulate Restart
-/// cell heights across the merged span; PR 2 simply renders the
-/// Restart cell at the row's natural height).
+/// so nested tables work. Row height = max cell measured height; a
+/// merged cell counts in the last row it covers, with what the rows
+/// above it leave of its height.
 ///
 /// Issue #318 — the entry point of ONE top-level table (body, band,
 /// note, text-box story): nested tables go through the [`TableLayout`]
@@ -6464,13 +6462,14 @@ fn table_columns(
 ) -> Vec<f32> {
     /* Issue #875 — a table that fills its band does so from the outer side
     of its first border to the outer side of its last one. */
-    let room = tl.styled(table).rooms.inside(available_width_px);
+    let styled = tl.styled(table, depth);
+    let room = styled.rooms.inside(available_width_px);
     let to_px = |grid: &[i32]| -> Vec<f32> {
         grid.iter()
             .map(|&t| twips_to_layout_px(t, tl.scale))
             .collect()
     };
-    if !matches!(table.props.layout, engine::TableLayout::Autofit) {
+    if styled.format.is_fixed() {
         let room = (room / tl.scale * 20.0).round() as i32;
         return to_px(&table.fixed_columns(room));
     }
@@ -6514,14 +6513,14 @@ fn layout_table_box_uncached(
     };
     let columns = table_columns(tl, table, available_width_px, depth, role);
     let mut rows_out: Vec<TableRowBox> = Vec::with_capacity(table.rows.len());
-    let mut y = 0.0_f32;
     /* Issue #356 — the ONE table-style resolver: each cell's shading,
     borders (the table perimeter folded in) and the layer its paragraphs
     lay out with; issue #875 — and the room of those borders. */
-    let styled_table = tl.styled(table);
+    let styled_table = tl.styled(table, depth);
     let (format, rooms) = (&styled_table.format, &styled_table.rooms);
     let table_width = table_width_of(&columns, rooms.inside(available_width_px));
     for (ri, row) in table.rows.iter().enumerate() {
+        let props = format.row(ri);
         let mut cells_out: Vec<TableCellBox> = Vec::with_capacity(row.cells.len());
         /* Issue #986 — the columns the row skips stay empty. */
         let skipped = usize::from(row.props.grid_before).min(columns.len());
@@ -6542,7 +6541,7 @@ fn layout_table_box_uncached(
             /* Phase 2 audit (gap B.1/B.2) — the cell's margins, with the
             room of its borders: the row's top border stands above its
             content, the text starts beside a line, never on it. */
-            let pad = rooms.padding(table, (ri, ci), scale);
+            let pad = rooms.padding(format, (ri, ci), scale);
             let content_width = (cell_width - pad.start - pad.end).max(0.0);
             let inner_blocks = layout_cell_blocks(
                 tl,
@@ -6551,15 +6550,11 @@ fn layout_table_box_uncached(
                 depth + 1,
                 format.layer(ri, ci),
             );
-            let content_height = layout::stacked_height(&inner_blocks);
-            /* `VMergeRole::Continue` cells contribute zero — the matching
-            `Restart` cell visually owns the merged region. */
-            let measured = if matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
-                0.0
-            } else {
-                content_height + pad.top + pad.bottom
-            };
-            row_height = row_height.max(measured);
+            /* The rows make room for a merged cell below. */
+            if cell.props.v_merge == engine::VMergeRole::None {
+                let measured = layout::stacked_height(&inner_blocks) + pad.top + pad.bottom;
+                row_height = row_height.max(measured);
+            }
             cells_out.push(TableCellBox {
                 origin: Point { x, y: 0.0 },
                 size: Size {
@@ -6578,6 +6573,7 @@ fn layout_table_box_uncached(
                 padding_right: pad.end,
                 padding_bottom: pad.bottom,
                 content_offset: 0,
+                content_of: None,
                 gap: pad.gap,
                 table_lines: styled.map(|f| f.table_lines).unwrap_or_default(),
             });
@@ -6590,7 +6586,7 @@ fn layout_table_box_uncached(
         content height (nothing clipped away to zero). What of the row's
         borders either counts is `TableRooms::beside_height`'s. */
         let mut exact_height = false;
-        if let Some(rh) = row.props.height {
+        if let Some(rh) = props.height {
             match rh {
                 engine::RowHeight::AtLeast { twips } => {
                     let floor = rooms.beside_height(ri, false) + twips_to_layout_px(twips, scale);
@@ -6607,49 +6603,17 @@ fn layout_table_box_uncached(
         for c in &mut cells_out {
             c.size.height = row_height;
         }
-        /* Audit gap A.H1 — `<w:vAlign>`. Now that the row height is final,
-        shift each cell's inner content down by `(cell_inner_height -
-        content_height) * factor` so Center / Bottom alignments park
-        content in the right band of the cell. Continue cells own no
-        content; Restart cells with content shorter than the row gain a
-        visible offset; cells whose content already fills the row stay
-        flush against the top padding (clamp negative slack to 0). */
-        for (c, src_cell) in cells_out.iter_mut().zip(row.cells.iter()) {
-            if matches!(src_cell.props.v_merge, engine::VMergeRole::Continue) {
-                continue;
-            }
-            let factor = match src_cell.props.v_align {
-                engine::VerticalAlign::Top => continue,
-                engine::VerticalAlign::Center => 0.5_f32,
-                engine::VerticalAlign::Bottom => 1.0_f32,
-            };
-            let inner_height = (row_height - c.padding_top - c.padding_bottom).max(0.0);
-            let content_h = layout::stacked_height(&c.content);
-            let slack = (inner_height - content_h).max(0.0);
-            if slack <= 0.0 {
-                continue;
-            }
-            let shift = slack * factor;
-            for inner in c.content.iter_mut() {
-                let mut o = inner.origin();
-                o.y += shift;
-                inner.set_origin(o);
-            }
-        }
         let row_width = cells_out.iter().map(|c| c.size.width).sum::<f32>();
         let [border_opening, border_closing] = rooms.part(ri);
         rows_out.push(TableRowBox {
-            origin: Point { x: 0.0, y },
+            origin: Point::default(),
             size: Size {
                 width: row_width.max(table_width),
                 height: row_height,
             },
             cells: cells_out,
-            header: row.props.header,
-            /* Issue #155 — an exact-height row never breaks across
-            pages (only a row that may grow can continue). */
-            cant_split: row.props.cant_split
-                || matches!(row.props.height, Some(engine::RowHeight::Exact { .. })),
+            header: props.header,
+            cant_split: stays_whole(&props),
             source_row: rows_out.len() as u32,
             exact_height,
             border_above: rooms.above(ri),
@@ -6659,13 +6623,19 @@ fn layout_table_box_uncached(
             closed: false,
             spaced: format.is_spaced(),
         });
-        y += row_height;
     }
 
-    /* Audit gap C.M1 — a merged cell is as tall as the rows it covers.
-    Done after every row is finalized (so row heights are stable) and
-    before the box leaves `layout_table_box`. */
+    /* Audit gap C.M1 — the rows are high enough for the merged cells
+    (issue #1053), and a merged cell is as tall as the rows it covers. */
+    layout::fit_merged_cells(&mut rows_out);
     layout::recompute_vmerge_spans(&mut rows_out);
+    /* Audit gap A.H1 — `<w:vAlign>`, now that every cell has its height. */
+    layout::align_cells(&mut rows_out, |row, cell| {
+        format
+            .cell(row, cell)
+            .map(|c| c.v_align)
+            .unwrap_or_default()
+    });
     /* Issue #875 — nothing follows the last row: its bottom border gets
     its room there. */
     let outer_borders = engine::CellBorders {
@@ -6674,15 +6644,15 @@ fn layout_table_box_uncached(
         ..format.frame.clone()
     };
     layout::close_last_row(&mut rows_out, &outer_borders);
-    if let Some(last) = rows_out.last() {
-        y = last.origin.y + last.size.height;
-    }
+    let height = rows_out
+        .last()
+        .map_or(0.0, |last| last.origin.y + last.size.height);
 
     let mut table_box = TableBox {
         origin: Point::default(),
         size: Size {
             width: table_width,
-            height: y,
+            height,
         },
         columns,
         rows: rows_out,
@@ -6701,16 +6671,23 @@ fn layout_table_box_uncached(
     `bidiVisual`): the table's offset inside the band it was laid out
     for. Every placement site (paginator page parts, cell content,
     header/footer bands, note bodies) adds it to the band's x. */
-    let [start, end] = rooms.outside();
+    let alignment = format.props.alignment;
+    let [start, end] = rooms.outside(alignment);
     layout::place_table(
         &mut table_box,
-        table.props.alignment,
-        twips_to_layout_px(table.props.indent_twips, scale),
+        alignment,
+        twips_to_layout_px(format.props.indent_twips.unwrap_or(0), scale),
         rtl,
         available_width_px,
         if rtl { [end, start] } else { [start, end] },
     );
     table_box
+}
+
+/// Issue #155 — whether no page break may cut the row: `<w:cantSplit/>`, or
+/// an exact height (only a row that may grow can continue).
+fn stays_whole(row: &engine::RowFormat) -> bool {
+    row.cant_split || matches!(row.height, Some(engine::RowHeight::Exact { .. }))
 }
 
 /// Audit gap A.M8 — autofit two-pass column distribution.
@@ -6787,7 +6764,7 @@ fn autofit_distribute_uncached(
     let mut col_min_content: Vec<f32> = vec![0.0_f32; n_cols];
     /* Issue #356 — each cell is measured with its table-style layer (a
     bold header row is wider), as it will be laid out. */
-    let styled = tl.styled(table);
+    let styled = tl.styled(table, depth);
     for (ri, row) in table.rows.iter().enumerate() {
         for (ci, col_cursor, span) in row.grid_extents() {
             let cell = &row.cells[ci];
@@ -6798,7 +6775,7 @@ fn autofit_distribute_uncached(
             because the eventual layout subtracts it from the column
             width before passing to the paragraph builder. Apply
             symmetrically here so the measure matches the actual fit. */
-            let pad = styled.rooms.padding(table, (ri, ci), scale);
+            let pad = styled.rooms.padding(&styled.format, (ri, ci), scale);
             let pad = pad.start + pad.end;
             /* Lay out at the probe width — max line width across all
             paragraphs is the natural fit. */
@@ -7077,15 +7054,13 @@ fn measure_unbreakable_width_uncached(
                 inner table against width = 1.0 so its own
                 `autofit_distribute` lands in the CASE 1 overflow path
                 (returns col_floor verbatim). */
-                let fixed =
-                    matches!(t.props.layout, engine::TableLayout::Fixed) && t.states_columns();
-                let sub_widths = if fixed {
+                let styled = tl.styled(t, depth);
+                let sub_widths = if styled.format.is_fixed() && t.states_columns() {
                     table_columns(tl, t, 1.0, depth, GridRole::Ignored)
                 } else {
                     autofit_distribute_at(tl, t, 1.0, &[], depth, GridRole::Ignored)
                 };
-                let sub_sum: f32 =
-                    sub_widths.iter().sum::<f32>() + tl.styled(t).rooms.outside_width();
+                let sub_sum: f32 = sub_widths.iter().sum::<f32>() + styled.rooms.outside_width();
                 (sub_sum, sub_sum)
             }
         };
@@ -7148,7 +7123,7 @@ fn cell_natural_width(
                 /* Issue #607 — never less than the width it asks for,
                 with everything nested in it. */
                 let columns = table_columns(tl, t, probe_width, depth, GridRole::Floor);
-                let styled = tl.styled(t);
+                let styled = tl.styled(t, depth);
                 (table_width_of(&columns, styled.rooms.inside(probe_width))
                     + styled.rooms.outside_width())
                 .max(table_asked_width(tl, t, depth))
@@ -7168,9 +7143,9 @@ fn cell_natural_width(
 /// cap; linear in the subtree through the [`nested_asked_width`] memo.
 fn table_asked_width(tl: &mut TableLayout<'_, '_>, table: &engine::Table, depth: u32) -> f32 {
     let scale = tl.scale;
-    let styled = tl.styled(table);
+    let styled = tl.styled(table, depth);
     let outside = styled.rooms.outside_width();
-    if matches!(table.props.layout, engine::TableLayout::Fixed) {
+    if styled.format.is_fixed() {
         let columns = table_columns(tl, table, outside, depth, GridRole::Floor);
         return columns.iter().sum::<f32>() + outside;
     }
@@ -7184,7 +7159,7 @@ fn table_asked_width(tl: &mut TableLayout<'_, '_>, table: &engine::Table, depth:
         for (ci, col, span) in row.grid_extents() {
             let cell = &row.cells[ci];
             if !matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
-                let pad = styled.rooms.padding(table, (ri, ci), scale);
+                let pad = styled.rooms.padding(&styled.format, (ri, ci), scale);
                 let pad = pad.start + pad.end;
                 let layer = styled.format.layer(ri, ci);
                 let content = measure_unbreakable_width_at(tl, &cell.blocks, depth + 1, layer)
@@ -8173,10 +8148,8 @@ fn collect_table_line_geom_at(
                 /* Issue #91 — a split table's fragments re-base their
                 rows (and a row split inside its cells re-bases the cell
                 content): map back to the model row / cell block. */
-                steps.push(BridgePathStep::Cell {
-                    row: row.source_row,
-                    col: c as u32,
-                });
+                let (row, col) = row.source_cell(c);
+                steps.push(BridgePathStep::Cell { row, col });
                 steps.push(BridgePathStep::Block {
                     idx: cell.content_offset + block_idx as u32,
                 });
@@ -8488,18 +8461,18 @@ fn collect_table_image_rects(
                 let LayoutBlock::Paragraph(para_box) = content else {
                     continue;
                 };
+                /* Issue #91 — a split table's fragments re-base their
+                rows (and a row split inside its cells re-bases the cell
+                content): map back to the model row / cell block. */
+                let (source_row, col) = row.source_cell(c);
                 let path = BridgeBlockPath {
                     steps: vec![
                         BridgePathStep::Block {
                             idx: table_block_idx,
                         },
-                        /* Issue #91 — a split table's fragments re-base
-                        their rows (and a row split inside its cells
-                        re-bases the cell content): map back to the
-                        model row / cell block. */
                         BridgePathStep::Cell {
-                            row: row.source_row,
-                            col: c as u32,
+                            row: source_row,
+                            col,
                         },
                         BridgePathStep::Block {
                             idx: cell.content_offset + block_idx as u32,
@@ -15493,12 +15466,12 @@ impl Engine {
                 }
             }
         }
-        let notice_len = doc
+        let notice_body: &[engine::Block] = doc
             .special_note(
                 engine::NoteKind::Footnote,
                 engine::NoteType::ContinuationNotice,
             )
-            .map_or(0, |n| n.body.len());
+            .map_or(&[], |n| &n.body);
         for page in pages.iter_mut() {
             for band in [&mut page.footnotes, &mut page.endnotes] {
                 for entry in band.entries.iter_mut() {
@@ -15511,48 +15484,19 @@ impl Engine {
                     else {
                         continue;
                     };
-                    let mut skipped: Vec<&str> = Vec::new();
-                    for b in story.body.iter().take(entry.first_block_index as usize) {
-                        walk_block_texts(b, &mut skipped);
-                    }
-                    let mut next = base + skipped.len() as u32;
-                    let story_blocks = if entry.continues_on_next && notice_len > 0 {
-                        entry.blocks.len().saturating_sub(notice_len)
+                    let story_from = pdf_semantics::numbered_blocks(&story.body, base)
+                        .skip(entry.first_block_index as usize);
+                    let story_blocks = if entry.continues_on_next {
+                        entry.blocks.len().saturating_sub(notice_body.len())
                     } else {
                         entry.blocks.len()
                     };
-                    for (i, lb) in entry.blocks.iter_mut().enumerate() {
-                        if i == story_blocks {
-                            match notice_base {
-                                Some(nb) => next = nb,
-                                None => break,
-                            }
-                        }
-                        let mut stamp = |p: &mut ParagraphBox| {
-                            p.source_paragraph_id = next;
-                            next += 1;
-                        };
-                        match lb {
-                            LayoutBlock::Paragraph(p) => stamp(p),
-                            LayoutBlock::Table(t) => {
-                                let mut cursor = next;
-                                for row in t.rows.iter_mut() {
-                                    for cell in row.cells.iter_mut() {
-                                        if matches!(cell.v_merge, engine::VMergeRole::Continue) {
-                                            continue;
-                                        }
-                                        layout::boxes::for_each_paragraph_in_blocks_mut(
-                                            &mut cell.content,
-                                            &mut |p| {
-                                                p.source_paragraph_id = cursor;
-                                                cursor += 1;
-                                            },
-                                        );
-                                    }
-                                }
-                                next = cursor;
-                            }
-                        }
+                    let notice = notice_base
+                        .into_iter()
+                        .flat_map(|nb| pdf_semantics::numbered_blocks(notice_body, nb));
+                    let sources = story_from.take(story_blocks).chain(notice);
+                    for (lb, (source, id)) in entry.blocks.iter_mut().zip(sources) {
+                        pdf_semantics::stamp_source_ids(lb, source, id);
                     }
                 }
             }
@@ -27938,10 +27882,14 @@ mod tests {
         }
     }
 
+    /// One row of `cells`, with the cell margins Word gives every table.
     fn one_row_table(cells: Vec<engine::TableCell>) -> engine::Table {
         engine::Table {
             grid: Vec::new(),
-            props: engine::TableProperties::default(),
+            props: engine::TableProperties {
+                cell_margins: engine::CellMargins::STOCK,
+                ..Default::default()
+            },
             rows: vec![engine::TableRow {
                 props: engine::RowProperties::default(),
                 cells,
@@ -32962,6 +32910,7 @@ mod tests {
             props: engine::TableProperties {
                 bidi_visual,
                 borders: Some(engine::default_word_borders()),
+                cell_margins: engine::CellMargins::STOCK,
                 ..Default::default()
             },
             rows,
@@ -32971,7 +32920,7 @@ mod tests {
             source_markup: None,
         }));
         d.blocks.push_back(engine::Block::Paragraph(rtl("outro")));
-        d
+        in_word_2013_mode(d)
     }
 
     /// Issue #173 — a fixed-layout 2 × 2 table, 200 pt wide
@@ -33014,6 +32963,7 @@ mod tests {
                 bidi_visual,
                 layout: engine::TableLayout::Fixed,
                 borders: Some(engine::default_word_borders()),
+                cell_margins: engine::CellMargins::STOCK,
                 ..Default::default()
             },
             rows,
@@ -33023,7 +32973,7 @@ mod tests {
             source_markup: None,
         }));
         d.blocks.push_back(engine::Block::Paragraph(para("outro")));
-        d
+        in_word_2013_mode(d)
     }
 
     /// Issue #173 — `(table origin.x, column width, table width)` of the
@@ -33446,7 +33396,7 @@ mod tests {
                 text: "outro".into(),
                 ..Default::default()
             }));
-        d
+        in_word_2013_mode(d)
     }
 
     /// Issue #169 — "intro", a 2-cell table whose first row is
@@ -33474,7 +33424,7 @@ mod tests {
                 text: "outro".into(),
                 ..Default::default()
             }));
-        d
+        in_word_2013_mode(d)
     }
 
     fn glyph_runs(pages: &[PageBox]) -> usize {
@@ -37093,6 +37043,14 @@ mod table_geometry_tests;
 /// The lines and fills of tables as painted (`.claude/rules/tables.md`).
 #[cfg(test)]
 mod table_lines_tests;
+
+/// Where tables stand beside the text (`.claude/rules/tables.md`).
+#[cfg(test)]
+mod table_place_tests;
+
+/// Issue #1053 — cells merged over several rows.
+#[cfg(test)]
+mod merged_cell_layout_tests;
 
 /// Issue #558 — the default character style formats runs naming none
 /// (spans, the paragraph mark, the caret read-back, layout).

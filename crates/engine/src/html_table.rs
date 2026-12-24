@@ -16,18 +16,20 @@
 //!   needs none) the paste drops them again, so nothing inherited turns
 //!   into direct formatting; where it has not, the painted values stay on
 //!   the cells and the table names no style (a dangling id formats
-//!   nothing).
+//!   nothing). What a style gives the table, its rows or a cell's margins
+//!   (issue #726) travels the same way under `style-…` keys.
 //!
 //! The lists are clipboard text, so untrusted: every measure is held to
 //! the model's bounds, a value that does not parse is ignored.
 
 use crate::html::{border_css, extract_attr, parse_border_shorthand, push_attr, twips_to_css_pt};
 use crate::point_bounds::MAX_POINT_FIELD_TWIPS;
-use crate::table_style::{CellFormat, TableFormat, resolve_table_format};
+use crate::table_style::{CellFormat, TableFormat, fold_table_style, resolve_table_format};
+use crate::table_style_props::{StyledRowProps, StyledTableProps, state_cell_margins};
 use crate::{
     Alignment, BorderStroke, BorderStyle, CellBorders, CellMargins, CellProperties, CellWidth,
     DocumentTree, GrabBag, RowHeight, RowProperties, Table, TableLayout, TableLook,
-    TableProperties,
+    TableProperties, VerticalAlign,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -84,10 +86,10 @@ impl List {
         }
     }
 
-    fn push_margins(&mut self, m: &CellMargins) {
+    fn push_margins(&mut self, prefix: &str, m: &CellMargins) {
         let side = |v: Option<i32>| v.map_or("-".to_string(), |v| v.to_string());
         self.push(
-            "margins",
+            &format!("{prefix}margins"),
             &[m.top_twips, m.left_twips, m.bottom_twips, m.right_twips]
                 .map(side)
                 .join(" "),
@@ -161,15 +163,132 @@ fn read_line(b: &mut CellBorders, key: &str, token: &str) {
 /* ---- writing ----------------------------------------------------------- */
 
 /// How the lines of a table's cells meet: they abut without doubling,
-/// Word's default. Cells that stand apart (issue #877) are what CSS calls
-/// separate; two of them have the space of both between them.
-pub fn table_lines_css(p: &TableProperties) -> String {
-    match p.cell_spacing {
-        Some(CellWidth::Dxa(s)) if s > 0 => format!(
+/// Word's default. Cells that stand `spacing` twips apart (issue #877,
+/// [`TableFormat::spacing`]) are what CSS calls separate; two of them have
+/// the space of both between them.
+pub fn table_lines_css(spacing: i32) -> String {
+    if spacing > 0 {
+        format!(
             "border-collapse:separate;border-spacing:{};",
-            twips_to_css_pt(s.saturating_mul(2))
-        ),
-        _ => String::from("border-collapse:collapse;"),
+            twips_to_css_pt(spacing.saturating_mul(2))
+        )
+    } else {
+        String::from("border-collapse:collapse;")
+    }
+}
+
+/// `style-…`: what only its style gives a table, a row or a cell. A paste
+/// that inherits it again leaves it alone, any other states it.
+const STYLED: &str = "style-";
+
+fn align_token(a: Alignment) -> &'static str {
+    match a {
+        Alignment::Start => "start",
+        Alignment::End => "end",
+        Alignment::Center => "center",
+        Alignment::Justify => "justify",
+    }
+}
+
+fn read_align(v: &str) -> Option<Alignment> {
+    match v {
+        "start" => Some(Alignment::Start),
+        "end" => Some(Alignment::End),
+        "center" => Some(Alignment::Center),
+        "justify" => Some(Alignment::Justify),
+        _ => None,
+    }
+}
+
+fn layout_token(l: TableLayout) -> &'static str {
+    match l {
+        TableLayout::Fixed => "fixed",
+        TableLayout::Autofit => "autofit",
+    }
+}
+
+fn read_layout(v: &str) -> Option<TableLayout> {
+    match v {
+        "fixed" => Some(TableLayout::Fixed),
+        "autofit" => Some(TableLayout::Autofit),
+        _ => None,
+    }
+}
+
+fn read_indent(v: &str) -> Option<i32> {
+    let twips = v.parse::<i32>().ok()?;
+    Some(twips.clamp(-MAX_POINT_FIELD_TWIPS, MAX_POINT_FIELD_TWIPS))
+}
+
+fn height_token(h: RowHeight) -> String {
+    match h {
+        RowHeight::Auto => "auto 0".into(),
+        RowHeight::AtLeast { twips } => format!("atLeast {twips}"),
+        RowHeight::Exact { twips } => format!("exact {twips}"),
+    }
+}
+
+fn read_height(v: &str) -> Option<RowHeight> {
+    let (rule, tw) = v.split_once(' ')?;
+    let twips = twips(tw)?;
+    match rule {
+        "auto" => Some(RowHeight::Auto),
+        "atLeast" => Some(RowHeight::AtLeast { twips }),
+        "exact" => Some(RowHeight::Exact { twips }),
+        _ => None,
+    }
+}
+
+impl List {
+    /// What a table states (`prefix` empty) or its style gives it.
+    fn push_table(&mut self, prefix: &str, p: &StyledTableProps) {
+        let mut push = |key: &str, value: Option<String>| {
+            if let Some(v) = value {
+                self.push(&format!("{prefix}{key}"), &v);
+            }
+        };
+        push("align", p.alignment.map(|a| align_token(a).to_owned()));
+        push("indent", p.indent_twips.map(|t| t.to_string()));
+        push("layout", p.layout.map(|l| layout_token(l).to_owned()));
+        push("spacing", p.cell_spacing.map(width_value));
+        if p.cell_margins != CellMargins::default() {
+            self.push_margins(prefix, &p.cell_margins);
+        }
+    }
+
+    fn push_row(&mut self, prefix: &str, p: &StyledRowProps) {
+        let mut push = |key: &str, value: Option<String>| {
+            if let Some(v) = value {
+                self.push(&format!("{prefix}{key}"), &v);
+            }
+        };
+        let flag = |on: bool| u8::from(on).to_string();
+        push("height", p.height.map(height_token));
+        push("header", p.header.map(flag));
+        push("cant-split", p.cant_split.map(flag));
+    }
+}
+
+/// Read one entry of [`List::push_table`]; `false` when it is another one.
+fn read_table_entry(p: &mut StyledTableProps, key: &str, value: &str) -> bool {
+    match key {
+        "align" => p.alignment = read_align(value),
+        "indent" => p.indent_twips = read_indent(value),
+        "layout" => p.layout = read_layout(value),
+        "spacing" => p.cell_spacing = read_width(value),
+        "margins" => p.cell_margins = read_margins(value),
+        _ => return false,
+    }
+    true
+}
+
+/// Read one entry of [`List::push_row`].
+fn read_row_entry(p: &mut StyledRowProps, key: &str, value: &str) {
+    match key {
+        "height" => p.height = read_height(value),
+        "header" => p.header = Some(value == "1"),
+        "cant-split" => p.cant_split = Some(value == "1"),
+        _ => {}
     }
 }
 
@@ -186,9 +305,13 @@ pub(crate) fn push_table_attrs(
     if rtl {
         out.push_str(" dir=\"rtl\"");
     }
-    let mut css = table_lines_css(p);
+    let format = painted.map(|t| &t.painted);
+    /* What only the style gives the table. */
+    let own = p.own_styled();
+    let styled = format.map_or_else(StyledTableProps::default, |f| f.props.beside(own));
+    let mut css = table_lines_css(format.map_or(0, |f| f.spacing(0)));
     /* The cells' own lines carry the table's where they share them. */
-    if let Some(format) = painted.map(|t| &t.painted).filter(|f| f.is_spaced()) {
+    if let Some(format) = format.filter(|f| f.is_spaced()) {
         for name in ["top", "left", "bottom", "right"] {
             if let Some(stroke) = edge(&format.frame, name) {
                 css.push_str(&format!("border-{name}:{};", border_css(stroke)));
@@ -200,10 +323,11 @@ pub(crate) fn push_table_attrs(
         Some(CellWidth::Pct(w)) => css.push_str(&format!("width:{}%;", f32::from(w) / 50.0)),
         Some(CellWidth::Auto | CellWidth::Nil) | None => {}
     }
-    if p.layout == TableLayout::Fixed {
+    let shown = own.over(styled);
+    if shown.layout == Some(TableLayout::Fixed) {
         css.push_str("table-layout:fixed;");
     }
-    if p.alignment == Some(Alignment::Center) {
+    if shown.alignment == Some(Alignment::Center) {
         css.push_str("margin-left:auto;margin-right:auto;");
     }
     push_attr(out, "style", &css);
@@ -218,33 +342,12 @@ pub(crate) fn push_table_attrs(
     if let Some(w) = p.width {
         list.push("width", &width_value(w));
     }
-    if let Some(a) = p.alignment {
-        list.push(
-            "align",
-            match a {
-                Alignment::Start => "start",
-                Alignment::End => "end",
-                Alignment::Center => "center",
-                Alignment::Justify => "justify",
-            },
-        );
-    }
-    if p.indent_twips != 0 {
-        list.push("indent", &p.indent_twips.to_string());
-    }
-    if p.layout == TableLayout::Fixed {
-        list.push("layout", "fixed");
-    }
+    list.push_table("", &own);
+    list.push_table(STYLED, &styled);
     if p.bidi_visual_off && !rtl {
         /* The style comes back with the table; so must the override of
         its direction, or a left-to-right table pastes mirrored. */
         list.push("bidi", "off");
-    }
-    if p.cell_margins != CellMargins::default() {
-        list.push_margins(&p.cell_margins);
-    }
-    if let Some(s) = p.cell_spacing {
-        list.push("spacing", &width_value(s));
     }
     if let Some(b) = &p.borders {
         for name in TABLE_EDGES {
@@ -257,26 +360,21 @@ pub(crate) fn push_table_attrs(
     list.write("data-nge-table", out);
 }
 
-/// The attributes of a row's `<tr>` tag.
-pub(crate) fn push_row_attrs(p: &RowProperties, out: &mut String) {
+/// The attributes of the `<tr>` tag of the table's row `row`.
+pub(crate) fn push_row_attrs(
+    p: &RowProperties,
+    table: Option<&PaintedTable>,
+    row: usize,
+    out: &mut String,
+) {
     let mut list = List::default();
-    if let Some(h) = p.height {
-        let (rule, tw) = match h {
-            RowHeight::Auto => ("auto", None),
-            RowHeight::AtLeast { twips } => ("atLeast", Some(twips)),
-            RowHeight::Exact { twips } => ("exact", Some(twips)),
-        };
-        if let Some(tw) = tw {
-            push_attr(out, "style", &format!("height:{};", twips_to_css_pt(tw)));
-        }
-        list.push("height", &format!("{rule} {}", tw.unwrap_or(0)));
+    let own = p.own_styled();
+    let shown = table.map_or_else(|| own.resolved(), |t| t.painted.row(row));
+    if let Some(RowHeight::AtLeast { twips } | RowHeight::Exact { twips }) = shown.height {
+        push_attr(out, "style", &format!("height:{};", twips_to_css_pt(twips)));
     }
-    if p.header {
-        list.push("header", "1");
-    }
-    if p.cant_split {
-        list.push("cant-split", "1");
-    }
+    list.push_row("", &own);
+    list.push_row(STYLED, &shown.beside(own));
     if let Some(s) = p.cell_spacing {
         list.push("spacing", &width_value(s));
     }
@@ -385,8 +483,23 @@ pub(crate) fn painted_cell<'p>(
                 inherited.push("shading");
             }
         }
+        let v_align = p.own_v_align();
+        if v_align.is_none() && painted.v_align != VerticalAlign::Top {
+            shown.to_mut().v_align = painted.v_align;
+            inherited.push("valign");
+        }
+        if v_align == Some(VerticalAlign::Top) {
+            list.push("valign", "top");
+        }
         if !inherited.is_empty() {
             list.push("inherited", &inherited.join(" "));
+        }
+        /* What the style says of these cells, not of the table. */
+        let own = p.cell_margins.unwrap_or_default();
+        let of_table =
+            own.over(table.map_or_else(CellMargins::default, |t| t.painted.props.cell_margins));
+        if painted.margins != of_table.resolved() {
+            list.push_margins(STYLED, &painted.margins.into());
         }
     }
     if let Some(b) = &shown.borders {
@@ -404,7 +517,7 @@ pub(crate) fn painted_cell<'p>(
         list.push_lines(b, &EDGES);
     }
     if let Some(m) = &p.cell_margins {
-        list.push_margins(m);
+        list.push_margins("", m);
     }
     if let Some(w) = p.width.filter(|w| !matches!(w, CellWidth::Dxa(_))) {
         list.push("width", &width_value(w));
@@ -440,7 +553,16 @@ pub(crate) fn read_table_attrs(
         props.table_style_id = style;
     }
     let mut borders = CellBorders::default();
+    let mut own = StyledTableProps::default();
+    let mut styled = StyledTableProps::default();
     for (key, value) in entries(list.unwrap_or_default()) {
+        if read_table_entry(&mut own, key, value) {
+            continue;
+        }
+        if let Some(key) = key.strip_prefix(STYLED) {
+            read_table_entry(&mut styled, key, value);
+            continue;
+        }
         match key {
             "look" => {
                 if let Ok(bits) = u16::from_str_radix(value, 16) {
@@ -451,25 +573,7 @@ pub(crate) fn read_table_attrs(
                 }
             }
             "width" => props.width = read_width(value),
-            "align" => {
-                props.alignment = match value {
-                    "start" => Some(Alignment::Start),
-                    "end" => Some(Alignment::End),
-                    "center" => Some(Alignment::Center),
-                    "justify" => Some(Alignment::Justify),
-                    _ => None,
-                }
-            }
-            "indent" => {
-                props.indent_twips = value
-                    .parse::<i32>()
-                    .unwrap_or(0)
-                    .clamp(-MAX_POINT_FIELD_TWIPS, MAX_POINT_FIELD_TWIPS);
-            }
-            "layout" if value == "fixed" => props.layout = TableLayout::Fixed,
             "bidi" if value == "off" => props.bidi_visual_off = !props.bidi_visual,
-            "margins" => props.cell_margins = read_margins(value),
-            "spacing" => props.cell_spacing = read_width(value),
             _ => match key.strip_prefix("border-") {
                 Some(name) if TABLE_EDGES.contains(&name) => {
                     *edge_mut(&mut borders, name) = parse_border_shorthand(value).or_else(off);
@@ -480,6 +584,20 @@ pub(crate) fn read_table_attrs(
     }
     if borders != CellBorders::default() {
         props.borders = Some(borders);
+    }
+    /* A table that names no style here (it named none, or one this document
+    does not define) goes on looking as it did: what it had from a style it
+    states where the document's default table style says otherwise. */
+    let no_styles = HashMap::new();
+    let styles = target.map_or(&no_styles, |d| &d.table_styles);
+    if props.table_style_id.is_none() {
+        let here = fold_table_style(styles, None).map(|s| s.props);
+        own = own.over(styled.unlike(here.unwrap_or_default()));
+    }
+    props.state(own);
+    if styled.cell_margins == CellMargins::default() {
+        /* Nothing says what its cells kept free: a table made here. */
+        state_cell_margins(props, styles);
     }
     known
 }
@@ -492,28 +610,19 @@ fn off() -> Option<BorderStroke> {
     })
 }
 
-/// Read a pasted row's `data-nge-row` list.
-pub(crate) fn read_row_attrs(list: Option<&str>) -> RowProperties {
+/// Read a pasted row's `data-nge-row` list; `inherits` as for a cell.
+pub(crate) fn read_row_attrs(list: Option<&str>, inherits: bool) -> RowProperties {
     let mut props = RowProperties::default();
+    let mut own = StyledRowProps::default();
+    let mut styled = StyledRowProps::default();
     for (key, value) in entries(list.unwrap_or_default()) {
-        match key {
-            "height" => {
-                props.height = value.split_once(' ').and_then(|(rule, tw)| {
-                    let twips = twips(tw)?;
-                    match rule {
-                        "auto" => Some(RowHeight::Auto),
-                        "atLeast" => Some(RowHeight::AtLeast { twips }),
-                        "exact" => Some(RowHeight::Exact { twips }),
-                        _ => None,
-                    }
-                });
-            }
-            "header" => props.header = value == "1",
-            "cant-split" => props.cant_split = value == "1",
-            "spacing" => props.cell_spacing = read_width(value),
-            _ => {}
+        match key.strip_prefix(STYLED) {
+            Some(key) => read_row_entry(&mut styled, key, value),
+            None if key == "spacing" => props.cell_spacing = read_width(value),
+            None => read_row_entry(&mut own, key, value),
         }
     }
+    props.state(if inherits { own } else { own.over(styled) });
     props
 }
 
@@ -522,12 +631,15 @@ pub(crate) fn read_row_attrs(list: Option<&str>) -> RowProperties {
 /// only inherited are dropped where the table inherits them again.
 pub(crate) fn read_cell_attrs(list: &str, inherits: bool, props: &mut CellProperties) {
     let mut borders = props.borders.take().unwrap_or_default();
+    let (mut margins, mut styled) = (None, None);
     for (key, value) in entries(list) {
         match key {
             "inherited" if inherits => {
                 for name in value.split_ascii_whitespace() {
                     if name == "shading" {
                         props.shading = None;
+                    } else if name == "valign" {
+                        props.v_align = VerticalAlign::Top;
                     } else if EDGES.contains(&name) {
                         *edge_mut(&mut borders, name) = None;
                     }
@@ -540,11 +652,14 @@ pub(crate) fn read_cell_attrs(list: &str, inherits: bool, props: &mut CellProper
                     }
                 }
             }
-            "margins" => props.cell_margins = Some(read_margins(value)),
+            "valign" => props.v_align_top = inherits,
+            "margins" => margins = Some(read_margins(value)),
+            "style-margins" if !inherits => styled = Some(read_margins(value)),
             "width" => props.width = read_width(value).or(props.width),
             _ => read_line(&mut borders, key, value),
         }
     }
+    props.cell_margins = margins.or(styled);
     if borders != CellBorders::default() {
         props.borders = Some(borders);
     }

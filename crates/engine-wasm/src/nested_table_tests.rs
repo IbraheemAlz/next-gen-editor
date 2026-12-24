@@ -61,6 +61,10 @@ fn level(i: usize, inner: Option<engine::Table>) -> engine::Table {
         });
     }
     let mut table = engine::Table {
+        props: engine::TableProperties {
+            cell_margins: engine::CellMargins::STOCK,
+            ..Default::default()
+        },
         rows,
         dirty: true,
         ..Default::default()
@@ -95,6 +99,10 @@ fn plain_tower(depth: usize) -> engine::Table {
         }
         inner = Some(engine::Table {
             grid: vec![2400],
+            props: engine::TableProperties {
+                cell_margins: engine::CellMargins::STOCK,
+                ..Default::default()
+            },
             rows: vec![engine::TableRow {
                 cells: vec![cell(blocks)],
                 ..Default::default()
@@ -114,7 +122,7 @@ fn doc_with(table: engine::Table) -> DocumentTree {
     doc.blocks.push_back(engine::Block::Table(table));
     doc.blocks
         .push_back(engine::Block::Paragraph(para("outro")));
-    doc
+    in_word_2013_mode(doc)
 }
 
 /// Issue #318 — pinned with the pre-memo layout: the memo must be output
@@ -159,6 +167,10 @@ fn nested_tower_geometry_is_pinned() {
 /// `rows` rows: a 3-deep mixed tower beside a prose cell in each.
 fn rows_of_towers(rows: usize) -> engine::Table {
     engine::Table {
+        props: engine::TableProperties {
+            cell_margins: engine::CellMargins::STOCK,
+            ..Default::default()
+        },
         rows: (0..rows)
             .map(|r| engine::TableRow {
                 cells: vec![

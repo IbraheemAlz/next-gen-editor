@@ -96,9 +96,9 @@ fn columns_without_a_width_share_the_rest() {
 #[test]
 fn a_picture_fits_into_a_cell_the_grid_does_not_know() {
     let mut doc = DocumentTree::from_text("");
-    doc.blocks = [Block::Table(table(&[5000], &[&[(1, 2500), (1, 3000)]]))]
-        .into_iter()
-        .collect();
+    let mut t = table(&[5000], &[&[(1, 2500), (1, 3000)]]);
+    t.props.cell_margins = CellMargins::STOCK;
+    doc.blocks = [Block::Table(t)].into_iter().collect();
     let at = |col| {
         let cell = BlockPath::top(0).push(PathStep::Cell { row: 0, col });
         doc.text_area_at(&cell.push(PathStep::Block(0)))

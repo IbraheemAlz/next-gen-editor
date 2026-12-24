@@ -10,11 +10,15 @@
 //! (issue #860).
 //!
 //! Both sources of those values come back with the snapshot: the source
-//! package, and the kept bytes in front of `<w:body>`.
+//! package, and the kept bytes in front of `<w:body>`. The same goes for what
+//! a table style says about margins, places and rows (issue #726): without it
+//! the text of a recovered session's tables would stand on their lines.
 
 use crate::opc::part_names::PartNames;
 use crate::page_background;
 use crate::parts::settings::{SettingsPart, parse_settings_xml};
+use crate::parts::styles::{StyleTable, parse_styles_xml};
+use engine::builtin_table_styles::builtin_table_style;
 use engine::{DocumentSettings, DocumentTree};
 
 /// The first snapshot format that records the page colour.
@@ -24,16 +28,16 @@ const RECORDS_PAGE_COLOR: u8 = 3;
 /// the settings its snapshot lacks. `format` is the version the snapshot was
 /// written with (`engine::snapshot::Decoded::version`).
 pub fn complete_restored_settings(history: &mut [DocumentTree], format: u8) {
-    /* The entries share one package: its settings are read once. */
-    let part = history
-        .iter()
-        .find_map(|d| d.source_package.as_deref())
-        .and_then(|package| {
-            let get = |name: &str| package.entry(name);
-            parse_settings_xml(get(&PartNames::settings_name(&get))?).ok()
-        });
+    /* The entries share one package: its parts are read once. */
+    let package = history.iter().find_map(|d| d.source_package.clone());
+    let get = |name: &str| package.as_deref().and_then(|p| p.entry(name));
+    let part = get(&PartNames::settings_name(&get)).and_then(|xml| parse_settings_xml(xml).ok());
+    let styles = get(&PartNames::styles_name(&get))
+        .and_then(|xml| parse_styles_xml(xml).ok())
+        .unwrap_or_default();
     let knows_color = format >= RECORDS_PAGE_COLOR;
     for doc in history {
+        complete_table_styles(doc, &styles);
         if let Some(part) = &part {
             fill_absent(&mut doc.settings, part);
             doc.settings.display_background |= !knows_color && part.display_background;
@@ -41,6 +45,21 @@ pub fn complete_restored_settings(history: &mut [DocumentTree], format: u8) {
         if !knows_color && doc.settings.page_color.is_none() {
             doc.settings.page_color =
                 page_background::read_color(&doc.document_envelope.root_to_body);
+        }
+    }
+}
+
+/// Every table style as this build reads it: the file's, or Word's own where
+/// the editor added it. No command changes one.
+fn complete_table_styles(doc: &mut DocumentTree, file: &StyleTable) {
+    for (id, style) in &mut doc.table_styles {
+        match file.by_id.get(id).and_then(|def| def.table.as_deref()) {
+            Some(read) => style.complete_from(read),
+            None => {
+                if let Some(built_in) = builtin_table_style(id, None) {
+                    style.complete_from(&built_in);
+                }
+            }
         }
     }
 }

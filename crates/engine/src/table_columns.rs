@@ -14,7 +14,7 @@
 use std::borrow::Cow;
 
 use crate::table_props::{MIN_SHARED_COLUMN_TWIPS, even_columns, grid_sum};
-use crate::{CellWidth, MAX_POINT_FIELD_TWIPS, Table, TableLayout};
+use crate::{CellWidth, MAX_POINT_FIELD_TWIPS, Table};
 
 /// What the cells of one grid column ask for.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -153,11 +153,11 @@ impl Table {
         self.grid.iter().any(|&w| w > 0) || self.stated_widths().any(|(w, ..)| states(w))
     }
 
-    /// An edited table gets the grid it is shown with, so that a command that
-    /// counts its columns finds them all and the saved file says it too.
+    /// An edited table of a fixed layout gets the grid it is shown with, so
+    /// that a command that counts its columns finds them all and the saved
+    /// file says it too.
     pub(crate) fn adopt_fixed_columns(&mut self) {
-        if self.props.layout == TableLayout::Fixed
-            && let Some((columns, open)) = self.corrected_columns(0)
+        if let Some((columns, open)) = self.corrected_columns(0)
             && open.is_empty()
         {
             self.grid = columns;

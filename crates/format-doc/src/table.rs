@@ -27,12 +27,13 @@
 //! row's edges, so a cell spanning several columns of another row gets
 //! the matching `grid_span` (how Word 2000 and later store a horizontal
 //! merge); the Word 97 merge flags (`TCGRF.horzMerge`, `sprmTMerge`)
-//! fold the merged cells into their first one. The leading edge is the
-//! table indent.
+//! fold the merged cells into their first one. The leading edge plus the
+//! start cell margin is the table indent.
 
 use engine::{
-    Block, CellBorders, CellProperties, CellWidth, MAX_POINT_FIELD_TWIPS, Paragraph, RowProperties,
-    Table, TableCell, TableLayout, TableProperties, TableRow, VMergeRole, VerticalAlign,
+    Block, CellBorders, CellMargins, CellProperties, CellWidth, MAX_POINT_FIELD_TWIPS, Paragraph,
+    RowProperties, Table, TableCell, TableLayout, TableProperties, TableRow, VMergeRole,
+    VerticalAlign,
 };
 
 use crate::le::u32_at;
@@ -49,6 +50,10 @@ pub(crate) const MAX_TABLE_DEPTH: u32 = format_docx::parts::table::MAX_TABLE_NES
 /// table whose rows' edges add up to more falls back to one column per
 /// cell (see [`build_table`]).
 const MAX_GRID_COLUMNS: usize = u8::MAX as usize;
+
+/// The side margins of a cell whose table gives neither its margins nor the
+/// gap between its columns, in twips: those of Word's Normal Table.
+const STOCK_SIDE_MARGIN: i32 = 108;
 
 /// The width a table whose rows define no edges at all is spread over:
 /// the text width of the default section (8.5 in less 1.25 in margins).
@@ -431,6 +436,7 @@ fn cell(
                 2 => VerticalAlign::Bottom,
                 _ => VerticalAlign::Top,
             },
+            v_align_top: false,
             cell_margins: def.margins,
             grab_bag: None,
         },
@@ -445,7 +451,7 @@ fn cell(
 /// is spread over the first laid-out row's extent); each cell spans the
 /// grid columns between its edges; a row that starts further in or ends
 /// earlier than the table skips the columns there (issue #624). The indent
-/// is the table's leading edge. A table whose
+/// is where the text of its first column begins. A table whose
 /// rows define no edges at all, or whose edges would need more than
 /// [`MAX_GRID_COLUMNS`] grid columns, gets one even column per cell and
 /// is laid out automatically.
@@ -547,14 +553,23 @@ fn build_table(rows: Vec<RowIn>) -> Table {
         vec![per_col; max_cells]
     };
     let tap = first_tap.unwrap_or_default();
+    /* Issue #925 — said out loud: a table without cell margins has none. */
+    let side = tap.dxa_gap_half.unwrap_or(STOCK_SIDE_MARGIN).max(0);
+    let cell_margins = CellMargins {
+        left_twips: tap.padding.left_twips.or(Some(side)),
+        right_twips: tap.padding.right_twips.or(Some(side)),
+        ..tap.padding
+    };
     /* The leading edge: the grid's first edge, else the origin
-    sprmTDxaLeft / sprmTDxaGapHalf give. */
-    let indent = if gridded {
+    sprmTDxaLeft / sprmTDxaGapHalf give. The indent is where the text of the
+    first cell begins (issue #183): its margin further in. */
+    let edge = if gridded {
         grid_edges[0]
     } else {
         tap.dxa_left
             .map_or(0, |l| l - tap.dxa_gap_half.unwrap_or(0))
     };
+    let indent = edge + cell_margins.left_twips.unwrap_or(0);
     let borders = tap.table_borders.clone().filter(|b| {
         [
             &b.top,
@@ -573,8 +588,9 @@ fn build_table(rows: Vec<RowIn>) -> Table {
             width: tap.width,
             alignment: tap.alignment(),
             indent_twips: indent.clamp(-MAX_POINT_FIELD_TWIPS, MAX_POINT_FIELD_TWIPS),
+            indent_stated: true,
             borders,
-            cell_margins: tap.padding,
+            cell_margins,
             table_style_id: None,
             /* fAutofit off (the default) keeps the column widths the
             file laid out: a fixed layout. */
@@ -583,6 +599,7 @@ fn build_table(rows: Vec<RowIn>) -> Table {
             } else {
                 TableLayout::Autofit
             },
+            autofit_stated: false,
             bidi_visual: tap.bidi(),
             /* Issue #786 — no table style to override. */
             bidi_visual_off: false,

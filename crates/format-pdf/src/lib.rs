@@ -3053,8 +3053,8 @@ fn repeats_a_row(row: &layout::TableRowBox, sem: &semantic::SemCtx<'_>) -> bool 
 }
 
 /// Issue #169 — emit one cell's content blocks, clipped to the cell rect
-/// when its row is `<w:trHeight w:hRule="exact">` (the row does not grow,
-/// so content overflows it). Lines starting at or past the cell bottom
+/// when an exact height keeps it from growing with them
+/// (`TableRowBox::clips`). Lines starting at or past the cell bottom
 /// are dropped (`LayoutBlock::clip_lines_at`, the same cut the renderer
 /// makes) and the straddling line is cut by the clip path. Rows that grow
 /// to fit pass straight through, byte-identical to the unclipped path.
@@ -3069,7 +3069,7 @@ fn with_cell_clip(
     row_y: f32,
     mut emit: impl FnMut(&mut Content, usize, &LayoutBlock),
 ) {
-    if !row.exact_height {
+    if !row.clips(cell) {
         for (i, inner) in cell.content.iter().enumerate() {
             emit(content, i, inner);
         }

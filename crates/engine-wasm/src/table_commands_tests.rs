@@ -64,7 +64,8 @@ fn select(e: &mut Engine, start: BridgeLogicalPos, end: BridgeLogicalPos) {
 
 /// A 3 x 3 table with `texts` in its first column, the caret in it.
 fn engine(texts: [&str; 3]) -> Engine {
-    let mut doc = DocumentTree::from_text("after").insert_table(EngineBlockPath::top(0), 3, 3);
+    let mut doc = in_word_2013_mode(DocumentTree::from_text("after"));
+    doc = doc.insert_table(EngineBlockPath::top(0), 3, 3);
     for (row, text) in texts.iter().enumerate() {
         doc = doc.insert_text(to_engine_pos(in_cell(row as u32, 0, 0)), text);
     }
@@ -168,7 +169,8 @@ fn enter_header(e: &mut Engine) {
 /// An engine over `text` alone, as a new document or a file that never held a
 /// table: it defines no table style.
 fn plain_engine(text: &str) -> Engine {
-    let bytes = format_docx::save_docx(&DocumentTree::from_text(text)).expect("save");
+    let doc = in_word_2013_mode(DocumentTree::from_text(text));
+    let bytes = format_docx::save_docx(&doc).expect("save");
     let mut e = decor_engine(&bytes);
     assert!(e.undo.current().table_styles.is_empty());
     let start = to_bridge_pos(EnginePos {
@@ -274,7 +276,7 @@ fn a_table_inserted_in_a_header_has_lines_and_is_saved_with_them() {
 /// column width".) So the same commands give the same columns as in the body.
 #[test]
 fn a_header_table_is_as_wide_as_its_landscape_page() {
-    let mut doc = DocumentTree::from_text("body");
+    let mut doc = in_word_2013_mode(DocumentTree::from_text("body"));
     let page = &mut doc.body_section.geometry;
     (page.width, page.height) = (page.height, page.width);
     let room = (page.content_width() * 20.0) as i32;

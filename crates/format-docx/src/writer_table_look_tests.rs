@@ -6,12 +6,24 @@ use super::tests::document_xml_of;
 use super::*;
 use crate::opc::archive::read_docx;
 use crate::test_fixtures::*;
-use engine::{BlockPath, CellWidth, DocumentTree, Table};
+use engine::{
+    Alignment, BlockPath, CellMargins, CellWidth, DocumentTree, RowHeight, StyledRowProps,
+    StyledTableProps, Table, TableLayout, TableRegion, VerticalAlign,
+};
 
 /// `body` read, and its `document.xml`.
 fn open(body: &str) -> (String, DocxArchive) {
-    let bytes = table_look_docx(body, "", 15);
+    open_styled(body, "")
+}
+
+fn open_styled(body: &str, styles: &str) -> (String, DocxArchive) {
+    let bytes = table_look_docx(body, styles, 15);
     (document_xml_of(&bytes), read_docx(&bytes).expect("reads"))
+}
+
+fn untouched(source: &str, archive: &DocxArchive) {
+    let again = write_docx(archive, &archive.document).expect("saves");
+    assert_eq!(document_xml_of(&again), source);
 }
 
 fn table(doc: &DocumentTree) -> &Table {
@@ -44,8 +56,7 @@ fn skipped_columns_are_read_and_an_untouched_table_saves_byte_for_byte() {
     assert_eq!(gaps(0), (none, none));
     assert_eq!(gaps(1), ((1, Some(CellWidth::Dxa(2000))), none));
     assert_eq!(gaps(2), (none, (1, Some(CellWidth::Dxa(4000)))));
-    let again = write_docx(&archive, &archive.document).expect("saves");
-    assert_eq!(document_xml_of(&again), source);
+    untouched(&source, &archive);
 }
 
 #[test]
@@ -95,8 +106,7 @@ fn skipped_columns_the_grid_has_no_room_for_are_ignored() {
         assert_eq!((row.props.grid_before, row.props.grid_after), (0, 0));
         assert_eq!(row.props.width_before, None);
     }
-    let again = write_docx(&archive, &archive.document).expect("saves");
-    assert_eq!(document_xml_of(&again), source);
+    untouched(&source, &archive);
 }
 
 /// Issue #877 — `<w:tblCellSpacing>` of a table and of a row.
@@ -109,8 +119,7 @@ fn cell_spacing_is_read_kept_and_written_where_it_changes() {
     assert_eq!(t.props.cell_spacing, Some(CellWidth::Dxa(40)));
     assert_eq!(t.rows[0].props.cell_spacing, Some(CellWidth::Dxa(60)));
     assert_eq!(t.rows[1].props.cell_spacing, None);
-    let again = write_docx(&archive, &archive.document).expect("saves");
-    assert_eq!(document_xml_of(&again), source);
+    untouched(&source, &archive);
 
     /* Another property of the table and of the row. */
     let xml = saved(&archive, |t| {
@@ -137,4 +146,184 @@ fn cell_spacing_is_read_kept_and_written_where_it_changes() {
         .replacen(spacing, "", 1)
         .replacen("w:w=\"60\"", "w:w=\"80\"", 1);
     assert_eq!(xml, want);
+}
+
+/// Issue #726 — what a table style says besides text, fills and lines.
+#[test]
+fn a_table_style_is_read_with_its_table_row_and_cell_properties() {
+    let styles = format!("{LOOK_NORMAL_TABLE}{LOOK_STYLE}");
+    let (source, archive) = open_styled(&styled_look_body("", "", "", 2), &styles);
+    let doc = &archive.document;
+    let sides = |top: Option<i32>, left: i32, right: Option<i32>| CellMargins {
+        top_twips: top,
+        left_twips: Some(left),
+        bottom_twips: top,
+        right_twips: right,
+    };
+    let look = &doc.table_styles["Look"];
+    assert_eq!(
+        look.props,
+        StyledTableProps {
+            alignment: Some(Alignment::Center),
+            indent_twips: Some(0),
+            cell_margins: sides(None, 400, Some(200)),
+            ..Default::default()
+        }
+    );
+    let height = Some(RowHeight::AtLeast { twips: 720 });
+    let whole = &look.parts[&TableRegion::WholeTable];
+    assert_eq!(whole.v_align, Some(VerticalAlign::Bottom));
+    assert_eq!(
+        (whole.row.cant_split, whole.row.header, whole.row.height),
+        (Some(true), None, height)
+    );
+    let first = &look.parts[&TableRegion::FirstRow];
+    assert_eq!(first.v_align, Some(VerticalAlign::Center));
+    assert_eq!(first.cell_margins, Some(sides(None, 100, None)));
+    assert_eq!(first.row.header, Some(true));
+    let normal = doc.table_styles["TableNormal"].props;
+    assert_eq!(normal.cell_margins, sides(Some(0), 108, Some(108)));
+
+    /* The model of the table itself says none of it. */
+    let t = table(doc);
+    assert_eq!((t.props.alignment, t.props.indent_twips), (None, 0));
+    assert_eq!(t.rows[0].props, engine::RowProperties::default());
+    let shown = engine::resolve_table_format(t, &doc.table_styles);
+    assert_eq!(shown.props.alignment, Some(Alignment::Center));
+    assert_eq!(shown.header_rows(), 1);
+    untouched(&source, &archive);
+    /* Another property written beside them says nothing for the style. */
+    let xml = saved(&archive, |t| {
+        t.props.cell_spacing = Some(CellWidth::Dxa(20))
+    });
+    let id = "<w:tblStyle w:val=\"Look\"/>";
+    let spacing = "<w:tblCellSpacing w:w=\"20\" w:type=\"dxa\"/>";
+    assert_eq!(xml, source.replacen(id, &format!("{id}{spacing}"), 1));
+}
+
+/// A value that says "not what my style says" although it is the default:
+/// read, kept in its spelling beside an edit, and written by an edit.
+#[test]
+fn a_default_said_over_a_style_is_kept() {
+    let tbl_pr = "<w:tblInd w:w=\"0\" w:type=\"dxa\"/><w:tblLayout w:type=\"autofit\"/>";
+    let tr_pr = "<w:cantSplit w:val=\"false\"/><w:trHeight w:val=\"0\" w:hRule=\"auto\"/>\
+         <w:tblHeader w:val=\"off\"/>";
+    let v_align = "<w:vAlign w:val=\"top\"/>";
+    let (source, archive) = open(&styled_look_body(tbl_pr, tr_pr, v_align, 1));
+    let t = table(&archive.document);
+    let (own, row) = (t.props.own_styled(), t.rows[0].props.own_styled());
+    assert_eq!(
+        (own.indent_twips, own.layout),
+        (Some(0), Some(TableLayout::Autofit))
+    );
+    assert_eq!(
+        (row.cant_split, row.height, row.header),
+        (Some(false), Some(RowHeight::Auto), Some(false))
+    );
+    let cell = &t.rows[0].cells[0].props;
+    assert_eq!(cell.own_v_align(), Some(VerticalAlign::Top));
+    untouched(&source, &archive);
+
+    let xml = saved(&archive, |t| {
+        t.props.cell_spacing = Some(CellWidth::Dxa(20));
+        t.rows[0].props.cell_spacing = Some(CellWidth::Dxa(20));
+        t.rows[0].cells[0].props.shading = Some([1, 2, 3, 255]);
+    });
+    for (what, times) in [(tbl_pr, 1), ("<w:cantSplit w:val=\"false\"/>", 1)] {
+        assert_eq!(xml.matches(what).count(), times, "{what}: {xml}");
+    }
+    for what in [
+        "<w:trHeight w:val=\"0\" w:hRule=\"auto\"/>",
+        "<w:tblHeader w:val=\"off\"/>",
+    ] {
+        assert!(xml.contains(what), "{what}: {xml}");
+    }
+    assert_eq!(xml.matches(v_align).count(), 2, "{xml}");
+
+    /* Said by an edit, over nothing in the file. */
+    let (_, plain) = open(&styled_look_body("", "", "", 1));
+    let xml = saved(&plain, |t| {
+        t.props.state(StyledTableProps {
+            indent_twips: Some(0),
+            layout: Some(TableLayout::Autofit),
+            ..t.props.own_styled()
+        });
+        t.rows[0].props.state(StyledRowProps {
+            header: Some(false),
+            cant_split: Some(false),
+            height: Some(RowHeight::Auto),
+        });
+        t.rows[0].cells[0].props.v_align_top = true;
+    });
+    let back = read_docx(&table_docx_with(&plain, &xml)).expect("reads");
+    let t = table(&back.document);
+    assert_eq!(t.props.own_styled().indent_twips, Some(0));
+    assert_eq!(t.props.own_styled().layout, Some(TableLayout::Autofit));
+    let row = t.rows[0].props.own_styled();
+    assert_eq!((row.header, row.cant_split), (Some(false), Some(false)));
+    assert_eq!(row.height, Some(RowHeight::Auto));
+    let cells = &t.rows[0].cells;
+    assert_eq!(cells[0].props.own_v_align(), Some(VerticalAlign::Top));
+    assert_eq!(cells[1].props.own_v_align(), None);
+}
+
+/// `archive` with `xml` for its `document.xml`.
+fn table_docx_with(archive: &DocxArchive, xml: &str) -> Vec<u8> {
+    let bytes = write_docx(archive, &archive.document).expect("saves");
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).expect("zip");
+    let mut parts = Vec::new();
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).expect("entry");
+        let mut data = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut data).expect("read");
+        parts.push((entry.name().to_string(), data));
+    }
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, data) in parts {
+        let options: zip::write::SimpleFileOptions = Default::default();
+        out.start_file(&name, options).expect("start");
+        let data = if name == "word/document.xml" {
+            xml.as_bytes()
+        } else {
+            &data
+        };
+        std::io::Write::write_all(&mut out, data).expect("write");
+    }
+    out.finish().expect("finish").into_inner()
+}
+
+/// Issues #182 / #183 — `left` and `right` are the start and the end of the
+/// table's direction and keep their spelling beside an edit; an indent in per
+/// cent or `auto` is not one (ECMA-376 §17.4.50) and stays in the file until
+/// the table is given another.
+#[test]
+fn where_a_table_stands_keeps_its_spelling() {
+    let place = "<w:jc w:val=\"left\"/><w:tblInd w:w=\"50%\" w:type=\"pct\"/>";
+    let body = look_table(
+        &format!("<w:bidiVisual/>{place}"),
+        &[2000],
+        &[look_row("", &[look_cell("", "a")])],
+    );
+    let (source, archive) = open(&body);
+    let t = table(&archive.document);
+    assert_eq!(t.props.alignment, Some(Alignment::Start));
+    assert_eq!((t.props.indent_twips, t.props.own_indent()), (0, None));
+    untouched(&source, &archive);
+    let xml = saved(&archive, |t| {
+        t.props.cell_spacing = Some(CellWidth::Dxa(20))
+    });
+    for kept in [
+        "<w:jc w:val=\"left\"/>",
+        "<w:tblInd w:w=\"50%\" w:type=\"pct\"/>",
+    ] {
+        assert!(xml.contains(kept), "{kept}: {xml}");
+    }
+    let xml = saved(&archive, |t| t.props.indent_twips = 300);
+    assert_eq!(xml.matches("<w:tblInd ").count(), 1, "{xml}");
+    assert!(
+        xml.contains("<w:tblInd w:w=\"300\" w:type=\"dxa\"/>"),
+        "{xml}"
+    );
+    let xml = saved(&archive, |t| t.props.alignment = Some(Alignment::End));
+    assert!(xml.contains("<w:jc w:val=\"end\"/>"), "{xml}");
 }

@@ -43,8 +43,8 @@
 
 use engine::html::{OpenLists, list_tag, number_attributes};
 use engine::{
-    Block, BorderStyle, CellBorders, CellProperties, DocumentTree, FontFamily, InlineKind,
-    InlineObject, Paragraph, SpanStyle, StyleRun, Table, TextDirection, UnderlineStyle,
+    Block, BorderStyle, CellBorders, DocumentTree, FontFamily, InlineKind, InlineObject, Paragraph,
+    SpanStyle, StyleRun, Table, TextDirection, UnderlineStyle,
 };
 use std::collections::HashMap;
 
@@ -682,6 +682,7 @@ fn emu_to_css_px(emu: i64) -> i64 {
 /* --------------------------------------------------------------------- */
 
 fn emit_table(t: &Table, media: &Media<'_>, out: &mut String) {
+    let format = engine::resolve_table_format(t, media.table_styles);
     out.push_str("<table");
     // Issue #176 — `<w:tblPr><w:bidiVisual/>` (ECMA-376 §17.4.1) is purely
     // visual: the browser needs `dir="rtl"` to mirror columns the same way
@@ -692,21 +693,21 @@ fn emit_table(t: &Table, media: &Media<'_>, out: &mut String) {
         out.push_str(" dir=\"rtl\"");
     }
     out.push_str(" style=\"");
-    out.push_str(&engine::html::table_lines_css(&t.props));
+    out.push_str(&engine::html::table_lines_css(format.spacing(0)));
     out.push_str("\">");
     /* Issue #716 — the rows every cell spans, through the ONE reading of
     a vertical merge ([`engine::Table::row_spans`], by grid column): `0`
     for a cell a merge above covers (HTML writes none there). */
     let spans = t.row_spans();
-    for (row, row_spans) in t.rows.iter().zip(&spans) {
+    for (r, (row, row_spans)) in t.rows.iter().zip(&spans).enumerate() {
         out.push_str("<tr>");
         /* Issue #986 — an empty cell for the columns the row skips. */
         engine::html::push_skipped_columns(row.props.grid_before, out);
-        for (cell, &rowspan) in row.cells.iter().zip(row_spans) {
+        for (c, (cell, &rowspan)) in row.cells.iter().zip(row_spans).enumerate() {
             if rowspan == 0 {
                 continue;
             }
-            emit_table_cell(cell, media, rowspan, out);
+            emit_table_cell(cell, format.cell(r, c), media, rowspan, out);
         }
         engine::html::push_skipped_columns(row.props.grid_after, out);
         out.push_str("</tr>");
@@ -714,7 +715,15 @@ fn emit_table(t: &Table, media: &Media<'_>, out: &mut String) {
     out.push_str("</table>");
 }
 
-fn emit_table_cell(cell: &engine::TableCell, media: &Media<'_>, rowspan: u32, out: &mut String) {
+/// One cell with the fill and the lines it paints (`format`: its own, its
+/// table's and its table style's).
+fn emit_table_cell(
+    cell: &engine::TableCell,
+    format: Option<&engine::CellFormat>,
+    media: &Media<'_>,
+    rowspan: u32,
+    out: &mut String,
+) {
     out.push_str("<td");
     let colspan = u32::from(cell.props.grid_span.max(1));
     if colspan > 1 {
@@ -723,7 +732,7 @@ fn emit_table_cell(cell: &engine::TableCell, media: &Media<'_>, rowspan: u32, ou
     if rowspan > 1 {
         out.push_str(&format!(" rowspan=\"{rowspan}\""));
     }
-    let style = cell_inline_style(&cell.props);
+    let style = format.map(cell_inline_style).unwrap_or_default();
     if !style.is_empty() {
         out.push_str(" style=\"");
         out.push_str(&style);
@@ -734,14 +743,12 @@ fn emit_table_cell(cell: &engine::TableCell, media: &Media<'_>, rowspan: u32, ou
     out.push_str("</td>");
 }
 
-fn cell_inline_style(props: &CellProperties) -> String {
+fn cell_inline_style(format: &engine::CellFormat) -> String {
     let mut css = String::new();
-    if let Some(shade) = props.shading {
+    if let Some(shade) = format.shading {
         css.push_str(&format!("background-color:{};", color_to_hex(shade)));
     }
-    if let Some(borders) = &props.borders {
-        emit_border_edges(borders, &mut css);
-    }
+    emit_border_edges(&format.borders, &mut css);
     css
 }
 

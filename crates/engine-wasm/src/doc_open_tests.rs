@@ -156,7 +156,7 @@ fn a_doc_saves_as_a_docx_that_keeps_text_bold_and_rtl() {
         panic!("the saved .docx keeps the table");
     };
     assert_eq!(t.grid, vec![2880, 2880]);
-    assert_eq!(t.props.indent_twips, -108);
+    assert_eq!(t.props.indent_twips, 0);
     assert_eq!(t.props.layout, engine::TableLayout::Fixed);
     let texts: Vec<Vec<String>> = t
         .rows
