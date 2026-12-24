@@ -15,7 +15,8 @@ use crate::Vector;
 
 use crate::{
     Block, BlockPath, BodyFragment, BodyPassthrough, DocumentTree, LogicalPos, Paragraph, PathStep,
-    SourceMarkup, TableRow, TextEdit, content_control::is_control, mutate_paragraph_in_top,
+    SourceMarkup, TableCell, TableRow, TextEdit, content_control::is_control,
+    mutate_paragraph_in_top,
 };
 
 type Slot = Option<Box<BodyPassthrough>>;
@@ -36,6 +37,15 @@ impl Enveloped for Block {
 }
 
 impl Enveloped for TableRow {
+    fn envelope(&self) -> Option<&BodyPassthrough> {
+        self.source_markup.as_deref()?.body_xml.as_deref()
+    }
+    fn slot(&mut self) -> &mut Slot {
+        &mut self.source_markup.get_or_insert_default().body_xml
+    }
+}
+
+impl Enveloped for TableCell {
     fn envelope(&self) -> Option<&BodyPassthrough> {
         self.source_markup.as_deref()?.body_xml.as_deref()
     }
@@ -152,6 +162,29 @@ pub(crate) fn remove_handing_over<R: Run>(run: &mut R, n: usize) -> Option<R::It
         begin_on(run.at(n), &halves.begins, &b.placeholders);
     }
     Some(gone)
+}
+
+/// `heir` goes on in the place of `gone`, with all that was in it (a merged cell
+/// whose first row goes, issue #1385): what stood around `gone` alone stands
+/// around it now, inside of what stands around `heir` already.
+pub(crate) fn hand_on<T: Enveloped>(gone: &T, heir: &mut T) {
+    let Some(b) = gone.envelope() else {
+        return;
+    };
+    let whole = |f: &&BodyFragment| match f {
+        BodyFragment::Open { id, .. } => b.after.iter().any(|f| closes(f, *id)),
+        BodyFragment::Close { id } => b.before.iter().any(|f| opens(f, *id)),
+        BodyFragment::Verbatim { .. } => false,
+    };
+    let begins: Vec<BodyFragment> = b.before.iter().filter(whole).cloned().collect();
+    if begins.is_empty() {
+        return;
+    }
+    let ends: Vec<BodyFragment> = b.after.iter().filter(whole).cloned().collect();
+    let slot = heir.slot().get_or_insert_default();
+    slot.before.extend(begins);
+    slot.after.splice(0..0, ends);
+    keep_placeholders(slot, &b.placeholders);
 }
 
 /// Item `new` was put in right beside item `old`, in front of it or behind it:
