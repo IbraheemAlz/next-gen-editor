@@ -354,7 +354,7 @@ impl Sheet {
                 .map(|p| self.formula(*p, self.first, last))
                 .collect(),
         };
-        Some((book.packed()?, formulas))
+        Some((zipped(&book.entries)?, formulas))
     }
 }
 
@@ -504,20 +504,21 @@ impl Book {
         self.entries.retain(|(n, _)| *n != chain);
         Some(())
     }
+}
 
-    fn packed(&self) -> Option<Vec<u8>> {
-        let mut out = Vec::new();
-        let mut zip = ZipWriter::new(Cursor::new(&mut out));
-        let options = SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated)
-            .unix_permissions(0o644);
-        for (name, bytes) in &self.entries {
-            zip.start_file(name.as_str(), options).ok()?;
-            zip.write_all(bytes).ok()?;
-        }
-        zip.finish().ok()?;
-        Some(out)
+/// The parts `entries` as one file.
+pub(super) fn zipped(entries: &[(String, Vec<u8>)]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut zip = ZipWriter::new(Cursor::new(&mut out));
+    let options = SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .unix_permissions(0o644);
+    for (name, bytes) in entries {
+        zip.start_file(name.as_str(), options).ok()?;
+        zip.write_all(bytes).ok()?;
     }
+    zip.finish().ok()?;
+    Some(out)
 }
 
 /// The entry `target` of a relationship of `part` leads to.

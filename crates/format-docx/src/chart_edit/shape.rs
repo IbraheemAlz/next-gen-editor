@@ -60,7 +60,7 @@ pub(super) fn copied_series(src: &str, idx: u32, order: u32) -> Option<String> {
     Some(edits.applied(src))
 }
 
-fn each<'e, 'a>(e: &'e Element<'a>, f: &mut impl FnMut(&'e Element<'a>)) {
+pub(super) fn each<'e, 'a>(e: &'e Element<'a>, f: &mut impl FnMut(&'e Element<'a>)) {
     f(e);
     for k in &e.kids {
         each(k, f);
