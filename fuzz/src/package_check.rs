@@ -314,6 +314,18 @@ fn story(package: &Package, part: &str, faults: &mut Vec<String>) {
                     _ => say(format!("{} {id} without its start", e.name)),
                 }
             }
+            /* In the settings the same words only name the notes that draw the
+             * lines above the notes (§17.11.9). */
+            "w:footnote" if part == "word/settings.xml" => {
+                if !footnotes.contains(id) {
+                    say(format!("no footnote {id}"));
+                }
+            }
+            "w:endnote" if part == "word/settings.xml" => {
+                if !endnotes.contains(id) {
+                    say(format!("no endnote {id}"));
+                }
+            }
             n if STORIES.contains(&n) && e.kids.last().is_none_or(|k| k.name != "w:p") => {
                 say(format!("{n} does not end with a paragraph"));
             }
@@ -415,6 +427,11 @@ mod tests {
 
     /// `bytes` with the body's XML changed by `change`.
     fn with_body(bytes: &[u8], change: impl Fn(String) -> String) -> Vec<u8> {
+        with_part(bytes, "word/document.xml", change)
+    }
+
+    /// `bytes` with the XML of `part` changed by `change`.
+    fn with_part(bytes: &[u8], part: &str, change: impl Fn(String) -> String) -> Vec<u8> {
         let mut from = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("a package");
         let mut to = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         for i in 0..from.len() {
@@ -422,7 +439,7 @@ mod tests {
             let name = file.name().to_owned();
             let mut data = Vec::new();
             file.read_to_end(&mut data).expect("its bytes");
-            if name == "word/document.xml" {
+            if name == part {
                 data = change(String::from_utf8(data).expect("text")).into_bytes();
             }
             to.start_file(name, zip::write::SimpleFileOptions::default())
@@ -473,5 +490,16 @@ mod tests {
             let bad = with_body(&good, |xml| xml.replacen("<w:sectPr", &body, 1));
             assert_eq!(package_faults(&bad), [format!("word/document.xml: {said}")]);
         }
+    }
+
+    /// The settings name the notes that draw the lines above the notes. They
+    /// hold no text there, but the notes have to exist.
+    #[test]
+    fn a_note_the_settings_name_is_no_story() {
+        let names = r#"<w:footnotePr><w:footnote w:id="7"/></w:footnotePr></w:settings>"#;
+        let bad = with_part(&saved("one"), "word/settings.xml", |xml| {
+            xml.replacen("</w:settings>", names, 1)
+        });
+        assert_eq!(package_faults(&bad), ["word/settings.xml: no footnote 7"]);
     }
 }

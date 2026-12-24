@@ -292,6 +292,7 @@ fn a_link_keeps_the_picture_in_it() {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             }],
             hyperlinks: vec![crate::Hyperlink {
                 start: link.0,

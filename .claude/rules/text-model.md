@@ -98,7 +98,7 @@ paths:
   `NewStyle` / `UpdateStyle`). Property by property (`UNITS`; a test holds the table to `SpanStyle`: a new field gets a row): of
   the characters what all the text a reader sees agrees on, of the paragraph all it says itself. Language, script direction,
   hidden text and the highlight are no look and stay with the text; "Update" leaves the paragraph's direction out too. What is
-  only read (kerning, ligatures) gets no row: a definition could not say it, and page and file would part.
+  only read (kerning, ligatures) gets no row: a definition cannot say ligatures, and page and file would part.
   - **The text the look is from looks the same afterwards, to the letter** (`settled`): what the style gives goes from the text,
     what it cannot give here stays (bold in a style of bold text switches it off, a table's style may lie between). All other
     text of an updated style follows it.

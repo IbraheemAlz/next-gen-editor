@@ -14,7 +14,7 @@
 
 use std::borrow::Cow;
 use std::cell::OnceCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::html_bookmark;
@@ -37,7 +37,7 @@ use crate::html_object::{self, ObjectReader, ObjectWriter, Objects};
 pub use crate::html_page::{PageLook, PagePlace, WrittenText, list_room};
 use crate::html_para::{Dir, MsoList, PStyle, STYLE_NAME, declared_direction, implied_mark};
 use crate::html_para_look::{Standing, push_look};
-pub use crate::html_picture::{PicturePlace, picture_place};
+pub use crate::html_picture::{PicturePlace, corners_of, picture_place};
 use crate::html_reader::{MAX_READ_AGAIN, Source, read_html};
 use crate::html_run::push_mark;
 pub use crate::html_run::{WrittenRun, push_run};
@@ -508,6 +508,7 @@ fn emit_own_content(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
                 own: named,
                 page: false,
                 theme: w.source.and_then(|doc| doc.theme.as_deref()),
+                clears: &[],
             },
             blank,
             out,
@@ -548,7 +549,10 @@ impl InlineWriter for Writer<'_> {
 
     fn places(&self, p: &Paragraph) -> Vec<(u32, String)> {
         let fields = p.fields.iter().filter_map(html_field::comment);
-        fields.chain(html_bookmark::places(p)).collect()
+        fields
+            .chain(html_bookmark::places(p))
+            .chain(crate::comment_copy::places(p, self.source))
+            .collect()
     }
 }
 
@@ -597,7 +601,9 @@ fn emit_inline_object(obj: &InlineObject, w: &mut Writer<'_>, out: &mut String) 
             /* Issue #191 — a cropped / turned picture: the frame is markup
             around an `<img>` of the WHOLE picture, whose size it then
             carries; the exact values ride `data-nge-*`. */
-            let framed = crate::FramedImg::new(framing, *width_emu, *height_emu);
+            let corners = corners_of(obj, false);
+            let framed =
+                crate::FramedImg::new(framing, *width_emu, *height_emu, corners.as_deref());
             let (w_px, h_px) = match &framed {
                 Some(f) => (f.width_px, f.height_px),
                 None => (emu_to_css_px(*width_emu), emu_to_css_px(*height_emu)),
@@ -1318,6 +1324,9 @@ pub struct HtmlTarget<'a> {
     pub(crate) notes: html_note::Notes,
     /// Issue #1088 — the content controls where it lands.
     pub(crate) controls: Landing,
+    /// Issue #1277 — which ends of comments the fragment has named, `true` for
+    /// a start; `None`: it brings none ([`crate::comment_copy`]).
+    pub(crate) comments: Option<HashSet<(u32, bool)>>,
     /// Issue #1145 — what the fragment may still ask for beyond its own
     /// markup, its notes with it: cells its tables add, and bytes of style
     /// read once more ([`crate::html_reader`]).
@@ -1410,6 +1419,9 @@ pub struct HtmlAdoption {
     /// Issue #1086 — the notes its references name, for the target's stories
     /// ([`crate::DocumentTree::with_pasted_notes`]).
     pub notes: Vec<PastedNote>,
+    /// Issue #1277 — its text names comments, for the target
+    /// ([`crate::DocumentTree::with_pasted_comments`]).
+    pub commented: bool,
     /// Issue #616 — the pictures the fragment carried that did not come
     /// across, counted per reason (in [`PictureSkip`] order; no entry for a
     /// reason with none).
@@ -1485,6 +1497,7 @@ impl<'a> HtmlTarget<'a> {
             paragraph_styles: HashMap::new(),
             notes: html_note::Notes::default(),
             controls: Landing::default(),
+            comments: None,
             fill: Fill::default(),
             again: MAX_READ_AGAIN,
         }
@@ -1507,6 +1520,7 @@ impl<'a> HtmlTarget<'a> {
             numbering: self.numbering.filter(|_| self.lists.grew()),
             styled: self.styled,
             notes: self.notes.finish(),
+            commented: self.comments.is_some_and(|read| !read.is_empty()),
             skipped,
         }
     }
@@ -1890,6 +1904,7 @@ pub(crate) fn parse_img(
         anchor: None,
         source_xml: None,
         drawing: None,
+        look: None,
     };
     picture.set_alt_text(
         &extract_attr(body, "alt").unwrap_or_default(),
@@ -2121,6 +2136,7 @@ mod tests {
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         };
         let p = Paragraph {
             text: "aéb".into(),
@@ -2793,6 +2809,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             }],
             hyperlinks: Vec::new(),
             revisions: Vec::new(),
@@ -2913,6 +2930,7 @@ mod tests {
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         });
         p
     }
@@ -3079,6 +3097,7 @@ mod tests {
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         });
         let doc = crate::DocumentTree::from_rich_paragraphs([p, para_with_picture("k")]);
         let at = |b: u32, o: u32| crate::LogicalPos {
@@ -3266,6 +3285,7 @@ mod tests {
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         });
         p.style_id = Some(hostile.into());
         let link = format!("https://example.com/?q={hostile}");

@@ -4,7 +4,7 @@
  * File menu says when a file has it; the line above the ribbon shows it and
  * lets it be changed; a host may put it into its tab (`tabTitle`).
  */
-import { batch, createRoot, createSignal, type Accessor } from 'solid-js';
+import { batch, createEffect, createRoot, createSignal, on, type Accessor } from 'solid-js';
 import { unsavedChangesOf, type EngineHandle } from '@nge/core';
 
 export interface DocumentNameState {
@@ -36,6 +36,8 @@ export function documentNameFor(engine: EngineHandle): DocumentNameState {
         const changes = unsavedChangesOf(engine);
         const [name, setName] = createSignal<string>();
         const [file, setFile] = createSignal<string>();
+        /* Issue #1258 - whoever brings the document back finds it there. */
+        createEffect(on(name, (next) => engine.nameDocument?.(next), { defer: true }));
         const renamed = () => name() !== file();
         let chosen: string | undefined;
         let finish: (() => void) | undefined;

@@ -36,7 +36,8 @@ Where text stands at a stop is `render.md` "Tab stops have ONE model".
 - **The ruler shows the text area the caret's line stands in (issue #1142):** the
   section's, the column, the inside of a cell, a note, a text box.
   `SelectionChanged.section.caret_area` says it (left edge and width in points,
-  `text_area_at`); `Ruler.tsx` never works out a cell or a column itself.
+  `text_area_at`); `Ruler.tsx` never works out a cell or a column itself. Its numbers count from
+  where the lines begin (`rulerTicks.ts`): from the right edge in a right-to-left paragraph (#1313).
 - Harness: `tools/roundtrip` step 323 (`style_tab_stops_docx`); e2e
   `style-tab-stops.spec.ts`, `ruler-area.spec.ts`. The rules are ECMA-376's; Word's print was not
   measured for them.

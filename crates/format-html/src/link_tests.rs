@@ -108,6 +108,7 @@ fn no_link_stands_in_a_link() {
         anchor: None,
         source_xml: None,
         drawing: None,
+        look: None,
     };
     let note = |id| InlineKind::FootnoteRef {
         id,

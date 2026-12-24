@@ -20,9 +20,8 @@ use crate::content_control::Head;
 use crate::control_split::ControlCut;
 use crate::nesting::for_each_paragraph_nested;
 use crate::{
-    Block, BlockPath, DocumentTree, Field, FieldSpan, InlineKind, MAX_TABLE_NESTING, NoteStory,
-    Paragraph, PathStep, SourceMarker, StoryRef, Vector, mutate_paragraph_in_top,
-    mutate_paragraph_in_vec,
+    Block, BlockPath, DocumentTree, Field, FieldSpan, InlineKind, MAX_TABLE_NESTING, Paragraph,
+    PathStep, SourceMarker, StoryRef, Vector, mutate_paragraph_in_top, mutate_paragraph_in_vec,
 };
 
 /// What a piece of a field is to it.
@@ -216,20 +215,21 @@ fn reaches_a_field(before: &DocumentTree, now: &DocumentTree) -> bool {
         let was = before.blocks.iter_from(was.start).take(was.len());
         outline(was) != outline(now.blocks.iter_from(is.start).take(is.len()))
     };
-    let parts = |was: &HashMap<String, Vec<Block>>, now: &HashMap<String, Vec<Block>>| {
-        now.iter().any(|(rid, now)| differ(was.get(rid), now))
-    };
-    let notes = |was: &HashMap<i32, NoteStory>, now: &HashMap<i32, NoteStory>| {
-        let body = |id: &i32| was.get(id).map(|note| &note.body);
-        now.iter().any(|(id, now)| differ(body(id), &now.body))
-    };
-    let headers = !before.headers.same(&now.headers) && parts(&before.headers, &now.headers);
-    let footers = !before.footers.same(&now.footers) && parts(&before.footers, &now.footers);
-    let (was, is) = (&before.footnote_stories, &now.footnote_stories);
-    let footnotes = !was.same(is) && notes(was, is);
-    let (was, is) = (&before.endnote_stories, &now.endnote_stories);
-    let endnotes = !was.same(is) && notes(was, is);
-    headers || footers || footnotes || endnotes || body()
+    let bands = [
+        (&before.headers, &now.headers),
+        (&before.footers, &now.footers),
+    ];
+    let notes = [
+        (&before.footnote_stories, &now.footnote_stories),
+        (&before.endnote_stories, &now.endnote_stories),
+    ];
+    bands.iter().any(|(was, now)| {
+        let mut written = now.written_since(was);
+        written.any(|(_, was, now)| differ(was, now))
+    }) || notes.iter().any(|(was, now)| {
+        let mut written = now.written_since(was);
+        written.any(|(_, was, now)| differ(was.map(|note| &note.body), &now.body))
+    }) || body()
 }
 
 /// A piece that goes: its story, its paragraph and its place there.
