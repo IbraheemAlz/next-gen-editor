@@ -630,7 +630,7 @@ struct EngineSnapshotV1 {
     #[serde(skip_serializing_if = "Option::is_none")]
     caret_in_result: Option<caret_in_result::CaretInResult>,
     /// Issue #127 — what the file says of itself ([`file_says`]). Absent while
-    /// only an opened file says it.
+    /// an opened file and the history say it all.
     #[serde(skip_serializing_if = "Option::is_none")]
     file_says: Option<file_says::FileSays>,
     /// Issue #1150 — the pictures the documents name and the larger parts of
@@ -14488,7 +14488,7 @@ impl Engine {
             markup_view: self.markup_view(),
             file_has_password: self.file_password != file_password::FilePassword::None,
             caret_in_result: self.caret_in_result().cloned(),
-            file_says: self.file_says.captured(self.mutation_seq),
+            file_says: self.file_says.captured(self.mutation_seq, undo_cursor > 0),
             parts: Default::default(),
         }
     }

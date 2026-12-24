@@ -42,10 +42,14 @@ impl FileSays {
         self.written.then_some(&self.record)
     }
 
-    /// For a crash snapshot: what an opened file does not say itself.
-    pub(crate) fn captured(&self, seq: u64) -> Option<FileSays> {
-        (self.made || self.written).then(|| FileSays {
-            changed: self.changed || self.seq != seq,
+    /// For a crash snapshot: what an opened file does not say itself. Whether
+    /// the document was changed is seen from the snapshot having steps to
+    /// `undo`, but a long document's has none, nor one that was protected.
+    pub(crate) fn captured(&self, seq: u64, undo: bool) -> Option<FileSays> {
+        let changed = self.changed || self.seq != seq;
+        let says = self.made || self.written || changed != undo;
+        says.then(|| FileSays {
+            changed,
             ..self.clone()
         })
     }
@@ -74,8 +78,8 @@ impl Engine {
         self.file_says.record.created = self.now();
     }
 
-    /// What a snapshot kept; of one from before it was kept, `edited` says
-    /// whether the document has a history.
+    /// What a snapshot kept; without that, `edited` says whether the document
+    /// has a history.
     pub(crate) fn restore_file_says(&mut self, kept: Option<FileSays>, edited: bool) {
         self.file_says = match kept {
             Some(says) => FileSays {

@@ -387,6 +387,10 @@ fn a_crash_loses_nothing_of_it() {
     assert_eq!(parts(&save(&mut crash(&e))), parts(&source));
     typed(&mut e, "new ");
     assert_eq!(said(&save(&mut crash(&e))).record.revision, Some(4));
+    /* Also where nothing can be undone any more, as in the snapshot of a long
+    document, which holds the text as it is and no step before it. */
+    e.undo.forget_history();
+    assert_eq!(said(&save(&mut crash(&e))).record.revision, Some(4));
 }
 
 /// Right behind a crash no font is there yet, and the page cannot be painted
