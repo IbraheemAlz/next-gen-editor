@@ -3316,15 +3316,15 @@ fn emit_inline_object(
         } => {
             /* Phase 8a / issue #80 — note reference. The number is not
             stored (layout derives it), so the element carries only the
-            id and the custom-mark flag; Word styles the run through
-            `FootnoteReference` — the explicit superscript keeps the mark
-            raised in readers without that style. */
+            id and the custom-mark flag. Issue #1115 — its run is written
+            like any other (issue #578): what raises it is the character
+            style it names. */
             let elem = if matches!(obj.kind, InlineKind::FootnoteRef { .. }) {
                 "w:footnoteReference"
             } else {
                 "w:endnoteReference"
             };
-            open_note_mark_run(style, src, out);
+            open_source_run(style, src, out);
             out.push('<');
             out.push_str(elem);
             if *custom_mark_follows {
@@ -3338,7 +3338,7 @@ fn emit_inline_object(
                 engine::NoteKind::Footnote => "w:footnoteRef",
                 engine::NoteKind::Endnote => "w:endnoteRef",
             };
-            open_note_mark_run(style, src, out);
+            open_source_run(style, src, out);
             out.push('<');
             out.push_str(elem);
             out.push_str("/></w:r>");
@@ -3468,23 +3468,6 @@ fn object_leaf_xml(obj: &InlineObject) -> Option<String> {
         _ => return None,
     }
     Some(out)
-}
-
-/// `<w:r …>` + `<w:rPr>` of a note reference / self-mark run: written like
-/// any other run (issue #578: its own formatting, Word's `FootnoteReference`
-/// character style included). Where neither the run nor a character style says
-/// how high the mark stands, an explicit superscript raises it, in a reader
-/// that knows nothing of notes too.
-fn open_note_mark_run(style: &SpanStyle, src: Option<RunSource<'_>>, out: &mut String) {
-    let verified = src.is_some_and(|s| s.run.style == *style) && source_bytes_trusted();
-    if verified || style.vert_align.is_some() || style.char_style.is_some() {
-        return open_source_run(style, src, out);
-    }
-    let raised = SpanStyle {
-        vert_align: Some(engine::VertAlign::Superscript),
-        ..style.clone()
-    };
-    open_source_run(&raised, src, out);
 }
 
 /// Emit the DrawingML inline-picture run for an image. Element order
@@ -12218,3 +12201,8 @@ mod formula_tests;
 #[cfg(test)]
 #[path = "writer_link_tests.rs"]
 mod link_tests;
+
+/// Issues #1115 / #1117 — footnotes and endnotes.
+#[cfg(test)]
+#[path = "writer_note_tests.rs"]
+mod note_tests;

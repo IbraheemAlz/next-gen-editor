@@ -3643,7 +3643,7 @@ fn build_inline_object_infos(
                 }
             }
             /* Issue #80 — note references shape their document-order
-            marker (`"1"`, `"iv"`, …) as real superscript glyphs at
+            marker (`"1"`, `"iv"`, …) as real glyphs of their run at
             layout time (`layout::paragraph::shape_note_marker`); the
             anchor rides the first glyph so the paginator can reserve
             the note's band space when the line is placed. Width /
@@ -37233,6 +37233,10 @@ mod note_container_tests;
 /// Issue #131 — notes referred to from table cells.
 #[cfg(test)]
 mod cell_note_tests;
+
+/// Issue #1115 — the size and the height of the marks of notes.
+#[cfg(test)]
+mod note_mark_tests;
 
 /// Issue #930 — page breaks in headers, footers, notes and text boxes.
 #[cfg(test)]

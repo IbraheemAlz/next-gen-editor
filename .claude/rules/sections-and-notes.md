@@ -1,8 +1,8 @@
 ---
 description: Page and column breaks, page setup of several sections, sections that share a page, balanced columns, the footnote area.
 paths:
-  - "crates/engine/src/{page_breaks,section_scope,page_setup}*.rs"
-  - "crates/engine-wasm/src/{break_commands,page_setup_commands,block_paths,note_separators}*.rs"
+  - "crates/engine/src/{page_breaks,section_scope,page_setup,note_marks}*.rs"
+  - "crates/engine-wasm/src/{break_commands,page_setup_commands,block_paths,note_}*.rs"
   - "crates/layout/src/{column_balance,note_separator,note_columns_tests,shared_page_tests}*.rs"
   - "crates/layout/src/paginate/**"
   - "crates/format-docx/src/schema/{breaks,ct_sectpr}.rs"
@@ -45,6 +45,10 @@ paths:
   notes still fit; a row that must not be cut moves on whole. Only a page of the row's own may cut a note. The notes of
   a repeated header row stand once, with the row itself (`TableRowBox::repeated`). A note that finds no room waits for
   the next page (`FitPlan::leaves_a_note_out`), it is never dropped or clipped.
+- **The mark of a note is text (#1115):** as large and as high as its run says, on the page, in the PDF and in the file.
+  What makes it small and raised is Word's character style, `NoteKind::mark_style`; every door that makes a mark puts it
+  there, without the height of the text beside it. A mark whose run says nothing stands on the line. Never give marks a
+  size of their own again.
 - **A new header, footer or note opens in Word's style for it (#1069):** `DocumentTree::with_paragraph_styled`, the one
   place, at every door that makes one.
 - **From a reference to its note and back (#133): `note_nav.rs`, one command, `GoToNote`** (Ctrl+F8, a double-click on

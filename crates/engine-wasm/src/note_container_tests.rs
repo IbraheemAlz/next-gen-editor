@@ -11,9 +11,24 @@ use super::*;
 
 const SENTINEL: char = '\u{FFFC}';
 
+/// The look of a note's mark, as a file spells it out.
+pub(super) fn raised_at(at: u32) -> engine::StyleRun {
+    engine::StyleRun {
+        start: at,
+        end: at + SENTINEL.len_utf8() as u32,
+        style: engine::SpanStyle {
+            vert_align: Some(engine::VertAlign::Superscript),
+            ..Default::default()
+        },
+    }
+}
+
 fn para(text: &str, refs: &[(u32, engine::InlineKind)]) -> engine::Paragraph {
+    let boxed = |kind: &engine::InlineKind| matches!(kind, engine::InlineKind::TextBox { .. });
+    let marks = refs.iter().filter(|(_, kind)| !boxed(kind));
     engine::Paragraph {
         text: text.to_string(),
+        spans: marks.map(|(at, _)| raised_at(*at)).collect(),
         inline_objects: refs
             .iter()
             .map(|(at, kind)| engine::InlineObject {
@@ -366,8 +381,11 @@ fn endnote_references_paint_only_in_the_trailing_band() {
 
 /// Issue #329 — moved by Word's font-derived line pitch for a document
 /// read from a Word package; was `0x5f524151979df92b`. Issue #928 — and by
-/// the separators being its own paragraphs; was `0xf2d2b78a29326154`.
-const PINNED_FOOTNOTES_ENDNOTES: u64 = 0x48375585d4ae44dc;
+/// the separators being its own paragraphs; was `0xf2d2b78a29326154`. Issue
+/// #1115 — and by its marks looking as their runs say: raised once in the
+/// text, on the line in the notes, whose character style the file does not
+/// define; was `0x48375585d4ae44dc`.
+const PINNED_FOOTNOTES_ENDNOTES: u64 = 0xc8927561d8f625e;
 
 /// A header note spans sections: a NextPage section break builds a fresh
 /// paginator, which must not place the note a second time.

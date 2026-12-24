@@ -935,10 +935,10 @@ fn paint_line(
         /* Phase 7 — in-line pictures and drawings are emitted in
         line with the run loop so the pen stays in sync, ahead of
         the run's own glyphs (collected apart below). */
-        /* Issue #80 — note markers are real superscript glyphs
-        now (shaped by `layout::paragraph::shape_note_marker`
-        into their own run with a raised baseline), so they
-        paint through the ordinary glyph path below. */
+        /* Issue #80 — note markers are real glyphs now (shaped by
+        `layout::paragraph::shape_note_marker` into a run of
+        their own), so they paint through the ordinary glyph
+        path below. */
         for glyph in &run.glyphs {
             /* Issue #69 — a FLOATING object's sentinel reserves no
             width and paints nothing in the line: the object itself

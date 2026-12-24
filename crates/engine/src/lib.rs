@@ -539,6 +539,9 @@ mod math_linear;
 pub mod media;
 #[cfg(test)]
 mod media_sharing_tests;
+mod note_marks;
+#[cfg(test)]
+mod note_marks_tests;
 pub mod numbering;
 pub mod package;
 mod page_breaks;
@@ -9297,10 +9300,13 @@ impl DocumentTree {
     /// (U+FFFC + [`InlineKind::FootnoteRef`] / [`InlineKind::EndnoteRef`])
     /// is spliced into the paragraph at `pos` and a fresh story — one
     /// paragraph opening with the self-mark and a space, Word's empty-note
-    /// shape — is created. Returns the new tree and the minted id. `pos`
-    /// must address a paragraph, in a table cell too.
+    /// shape — is created. Both marks are text in the style of their kind
+    /// ([`NoteKind::mark_style`]), the reference over the formatting it stands
+    /// in. Returns the new tree and the minted id. `pos` must address a
+    /// paragraph, in a table cell too.
     pub fn insert_note_at(&self, pos: LogicalPos, kind: NoteKind) -> (Self, u32) {
         let id = self.fresh_note_id(kind);
+        let (mut next, mark) = self.with_char_style_for(kind.mark_style());
         let mut blocks = self.blocks.clone();
         let target = if self.paragraph_at_path(&pos.path).is_some() {
             pos.path.clone()
@@ -9320,23 +9326,29 @@ impl DocumentTree {
         };
         let mut edit = None;
         let _ = mutate_paragraph_in_top(&mut blocks, &target, |para| {
-            edit = Some(splice_inline_object(para, pos.offset, reference));
+            let e = splice_inline_object(para, pos.offset, reference);
+            let style = SpanStyle {
+                char_style: Some(mark.clone()),
+                vert_align: None,
+                ..para.style_at(e.at).for_typing()
+            };
+            *para = para.set_style(e.at, e.at + e.inserted, style);
+            edit = Some(e);
         });
-        let mut next = self.clone();
         next.blocks = blocks;
         if let Some(e) = edit {
             next.remap_text_edit_record(&target, e);
         }
-        /* Word styles note bodies `FootnoteText` / `EndnoteText`. Issue
-        #560 — through the cascade: the body lays out with the style's
-        paragraph properties now, not only after save + reopen. */
-        let style_id = match kind {
-            NoteKind::Footnote => "FootnoteText",
-            NoteKind::Endnote => "EndnoteText",
-        };
-        let (next, empty) = next.with_paragraph_styled(style_id);
+        /* Issue #560 — through the cascade: the body lays out with the
+        style's paragraph properties now, not only after save + reopen. */
+        let (next, empty) = next.with_paragraph_styled(kind.text_style());
         let mut body_para = Paragraph {
             text: format!("{}{}", '\u{FFFC}', ' '),
+            spans: vec![StyleRun {
+                start: 0,
+                end: '\u{FFFC}'.len_utf8() as u32,
+                style: SpanStyle::char_style_patch(Some(&mark)),
+            }],
             dirty: true,
             ..empty
         };

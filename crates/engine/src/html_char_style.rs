@@ -64,6 +64,14 @@ impl CharStyleSpan {
         Some(CharStyleSpan { id, own })
     }
 
+    /// The target's style `id` for text that keeps the rest of its look.
+    pub(crate) fn over(id: String) -> Self {
+        CharStyleSpan {
+            id,
+            own: "color background font size bold italic underline strike".into(),
+        }
+    }
+
     /// The formatting of text in the span that looks like `look`.
     pub(crate) fn formatting(&self, look: &SpanStyle) -> SpanStyle {
         let mut s = SpanStyle {
