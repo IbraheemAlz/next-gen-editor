@@ -874,8 +874,8 @@ command_meta! {
     // them as character references (`engine::object_props`).
     SetImageAltText { .. } => M::FORMAT.reach(R::Object) ; (text: T::Body),
     // Issue #898.
-    InsertEquation { .. } => M::EDIT.inserts().reach(R::Insertion) ; (linear: T::Line),
-    SetEquationLayout { .. } => M::FORMAT.reach(R::Characters) ; (),
+    InsertEquation { .. } => M::EDIT.inserts().protection(P::Recorded).reach(R::Insertion) ; (linear: T::Line),
+    SetEquationLayout { .. } => M::FORMAT.protection(P::Recorded).reach(R::Characters) ; (),
     // Issue #1064 - DeleteRow / DeleteColumn over the engine's live selection.
     DeleteTableSelection { .. } => M::EDIT.protection(P::Recorded).reach(R::Table) ; (),
     // Issue #921 - over the live selection, like the row sort.

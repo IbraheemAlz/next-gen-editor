@@ -22,6 +22,8 @@ enum At {
     Cell,
     /// In the first line, with the heading's look on the brush.
     Painted,
+    /// The equation, on the last line by itself, is selected.
+    Equation,
 }
 
 const INTRO: At = At::Text(0, 5);
@@ -93,6 +95,8 @@ const SAMPLES: &[(At, &str)] = &[
         r#""INSERT_CHART","data":{"kind":"line","labels":false,"categories":["A","B"],
            "series":[{"name":"Sales","values":[1.0,2.5]}]}"#,
     ),
+    (INTRO, r#""INSERT_EQUATION","linear":"a/b""#),
+    (At::Equation, r#""SET_EQUATION_LAYOUT","display":false"#),
     (
         INTRO,
         r#""INSERT_TOC","switches":{"outline_min":1,"outline_max":3,"hyperlinks":true,
@@ -207,7 +211,8 @@ fn samples() -> Vec<(At, Command)> {
 }
 
 /// A page with something for each of them: a heading, a list, a table, a
-/// footnote, a caption whose number is out of date, page numbers in the footer.
+/// footnote, a caption whose number is out of date, an equation, page numbers in
+/// the footer.
 fn page() -> Vec<u8> {
     let mark = |kind: &str| format!("<w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r>");
     let figure = [
@@ -222,7 +227,7 @@ fn page() -> Vec<u8> {
     .concat();
     let lines = ["Intro and more.", "Annual report", "one", "two", "three"];
     /* It names a style the file does not define (#1331). */
-    let body = lines.map(p).concat() + &grid() + &p("After the table.") + &figure;
+    let body = lines.map(p).concat() + &grid() + &p("After the table.") + &figure + "<w:p/>";
     let mut e = open(&fixtures::settings_docx(&body, A4, "", ""));
     let mut send = |at: (u32, u32), row: &str| {
         caret(&mut e, at.0, at.1);
@@ -233,6 +238,7 @@ fn page() -> Vec<u8> {
     for item in 2..5 {
         send((item, 0), r#"{"type":"TOGGLE_LIST","kind":"Number"}"#);
     }
+    send((8, 0), r#"{"type":"INSERT_EQUATION","linear":"x"}"#);
     let footer =
         r#"{"type":"INSERT_PAGE_NUMBERS","area":"Footer","place":"Right","with_count":true}"#;
     send((0, 0), footer);
@@ -264,6 +270,20 @@ fn send(e: &mut Engine, at: At, cmd: &Command) -> Event {
             caret(e, 1, 2);
             done(apply(e, Command::CopyFormatting));
             caret(e, 0, 5);
+        }
+        At::Equation => {
+            let at = |offset| BridgeLogicalPos {
+                path: BridgeBlockPath {
+                    steps: vec![BridgePathStep::Block { idx: 8 }],
+                },
+                offset,
+            };
+            let range = BridgeLogicalRange {
+                start: at(0),
+                end: at(OBJECT_LEN as u32),
+            };
+            let caret = range.end.clone();
+            done(apply(e, Command::SetSelection { range, caret }));
         }
     }
     apply(e, cmd.clone())
