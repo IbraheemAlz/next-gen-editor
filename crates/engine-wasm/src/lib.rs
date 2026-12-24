@@ -5023,6 +5023,7 @@ fn layout_story_blocks_cut(
     for (block_idx, block) in blocks.iter().enumerate() {
         let mut lb = match block {
             engine::Block::Paragraph(para) => {
+                let para = &*cell_breaks::in_story(para);
                 /* Issue #80 — inline IME preview inside the note being
                 edited. The composition's `at` path is STORY-rooted
                 (`Block(i)` = the note body's i-th block); the caller
@@ -5840,6 +5841,7 @@ fn lay_out_header_footer_box(
     for (block_idx, block) in blocks.iter().enumerate() {
         let mut lb = match block {
             engine::Block::Paragraph(para) => {
+                let para = &*cell_breaks::in_story(para);
                 /* Issue #72 — inline IME preview inside a band. The
                 composition's `at` path is STORY-rooted (`Block(i)` =
                 the part's i-th block); splice exactly like the body
@@ -10998,6 +11000,7 @@ fn build_a11y_nodes_of<'b>(
     for (i, b) in blocks.into_iter().enumerate() {
         push_a11y_block(&mut out, i, b, dirs, scope);
     }
+    cell_breaks::read_nodes(&mut out);
     out
 }
 
@@ -37181,6 +37184,10 @@ mod note_container_tests;
 /// Issue #131 — notes referred to from table cells.
 #[cfg(test)]
 mod cell_note_tests;
+
+/// Issue #930 — page breaks in headers, footers, notes and text boxes.
+#[cfg(test)]
+mod story_break_tests;
 
 /// Issue #238 — a copy and an export number the notes as the page does.
 #[cfg(test)]
