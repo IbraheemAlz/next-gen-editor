@@ -208,8 +208,7 @@ fn a_paragraph_without_room_beside_the_letter_moves_on() {
         /* So many words are two lines, and three beside the letter. */
         let lines = |body: String| {
             let pages = pages_of(&open(&body, sect));
-            let last = paragraphs(&pages[0]).last().expect("it").lines.len();
-            last
+            paragraphs(&pages[0]).last().expect("it").lines.len()
         };
         let words = |n: usize| text("<w:keepLines/>", &"word ".repeat(n));
         let n = (5..60).find(|&n| lines(words(n)) == 2 && lines(opened.clone() + &words(n)) == 3);
