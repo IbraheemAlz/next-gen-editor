@@ -115,13 +115,10 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
         const turned = orientation() !== from.orientation;
         const newMargins = !sameMargins(margins(), from.margins);
         const g = state.sectionGeometry();
-        /* All of it before anything is sent: the page would be turned already
-           when the engine refused the margins. A Word file can hold a
-           negative top or bottom margin, which the command does not take. */
-        if (newMargins && SIDES.some(({ side }) => margins()[side] < 0)) {
-            setError(`Enter margins ${marginRange()}.`);
-            return;
-        }
+        /* Before anything is sent: the page would be turned already when the
+           engine refused the margins. An exact margin of a Word file (below
+           zero there) arrives as the distance it is and stays exact while
+           that distance goes back (issue #872). */
         if (g && (turned || newMargins) && !marginsFit(g, margins(), turned)) {
             setError('These margins leave no room for text on this page. Make them smaller.');
             return;
