@@ -34,6 +34,8 @@
 //!   same story, at the collapsed caret the burst left. Its push amends
 //!   the step ([`engine::UndoStack::coalesce_next_push`]), so the bounded
 //!   depth counts bursts, not keystrokes.
+//!   In review mode a press over text that is struck already only moves the
+//!   caret: it pushes nothing and the burst goes on (issue #1446).
 //! - Every other logged command that changes the document or moves the
 //!   selection ends it: a click, an arrow key, Enter, a paste, formatting,
 //!   undo / redo, an open. View commands (scroll, zoom, paint) and
@@ -235,6 +237,23 @@ impl Engine {
             && open.revision == self.undo.revision()
             && *entry.story_after() == self.active_story
             && kind.selection_left(sel, &entry.after)
+    }
+
+    /// Issue #1446 — the caret goes to `to` over text that is struck already:
+    /// a move, no edit, so there is no step to undo. A key held down over it
+    /// is one burst still: it goes on from there, and Redo ends there.
+    pub(crate) fn caret_goes_over(&mut self, to: BridgeLogicalPos) -> Event {
+        let to = self.with_selection_doc(|d| clamp_pos(d, to));
+        self.caret_affinity = CaretAffinity::default();
+        self.store_selection(to.clone(), to, None);
+        if self.undo.is_coalescing()
+            && let Some(after) = self.selection.clone()
+            && let Some(step) = self.undo.current_step()
+            && let Some(entry) = self.undo_carets.get_mut(&step)
+        {
+            entry.after = after;
+        }
+        self.selection_changed()
     }
 
     /// Issue #774 — after a command (`apply`, once its undo carets are

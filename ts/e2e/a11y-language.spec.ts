@@ -1,6 +1,8 @@
 /* Issue #1324 — the screen reader's copy says which language its text is in, by
- * the letters: Arabic is not read by an English voice. */
+ * the letters: Arabic is not read by an English voice. Issue #1362 — and by the
+ * file, where that names another one for the same letters: French, Persian. */
 import { expect, test, type Page } from '@playwright/test';
+import { para, run } from './helpers/combo';
 import { answered, boot, ribbonTool } from './helpers/editor';
 import { documentXml, storedDocx } from './helpers/docx';
 import { openDocx, p, tbl } from './helpers/tables';
@@ -57,4 +59,31 @@ test('what the interface says in the text is in its own language', async ({ page
     const mark = page.locator('.a11y-mirror p[lang="ar"] [role="doc-noteref"]');
     await expect(mark).toHaveAccessibleName('Footnote 1');
     await expect(mark).toHaveAttribute('lang', 'en');
+});
+
+test('French, Persian and a language that is chosen are marked', async ({ page }) => {
+    const said = (text: string, names: string): string => run(text, `<w:lang ${names}/>`);
+    const french = 'w:val="fr-FR"';
+    await boot(page);
+    const body =
+        para(said('Il dit ', french) + said('hello', 'w:val="en-GB"') + said(' à Paris', french)) +
+        para(said('سلام دنیا', 'w:bidi="fa-IR"'), RTL) +
+        /* A name for other letters than these: many a file has it. */
+        para(said('مرحبا', 'w:val="en-US" w:bidi="en-US"'), RTL) +
+        para('Αθήνα') +
+        para('one two three');
+    await openDocx(page, 'french.docx', storedDocx(documentXml(body)));
+    await expect(page.locator('.a11y-mirror')).toContainText('three');
+    const four = [['fr', 'en: hello'], ['fa'], ['ar'], ['el']];
+    expect(await read(page)).toEqual([...four, ['en']]);
+
+    /* The status bar's list, and Undo. */
+    await page.locator('textarea[data-nge-hidden-input]').focus();
+    await page.keyboard.press('Control+End');
+    await page.keyboard.press('Control+Shift+ArrowLeft');
+    await answered(page);
+    await page.getByRole('combobox', { name: 'Language' }).selectOption('de-DE');
+    await expect.poll(() => read(page)).toEqual([...four, ['en', 'de: three']]);
+    await page.keyboard.press('Control+z');
+    await expect.poll(() => read(page)).toEqual([...four, ['en']]);
 });

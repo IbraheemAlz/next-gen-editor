@@ -5,8 +5,8 @@
  *
  *   - "Update <style> to match selection" (issue #1299): the style takes the
  *     look of the selected text, and all text in it follows;
- *   - "Edit style…" (issue #21): `StyleEditDialog`. A latent built-in has no
- *     definition to edit until it is used (#785);
+ *   - "Edit style…" (issue #21): `StyleEditDialog`, for one of Word's own that
+ *     nothing is in yet too (issue #1262);
  *   - "Delete <style>" (issue #1300), for a style of the user's own: its text
  *     goes to the style it is based on, and Undo brings all of it back.
  *
@@ -110,23 +110,21 @@ export const StyleRow: ParentComponent<StyleRowProps> = (props) => {
                             {t('Update {name} to match selection', { name: name() })}
                         </button>
                     </li>
-                    <Show when={!props.entry.latent}>
-                        <li role="none">
-                            <button
-                                class="nge-menu__item"
-                                type="button"
-                                role="menuitem"
-                                data-nge-command="MODIFY_STYLE"
-                                disabled={editGate.locked()}
-                                title={editGate.title(
-                                    t('Edit the "{name}" style definition', { name: name() }),
-                                )}
-                                onClick={edit}
-                            >
-                                {t('Edit style…')}
-                            </button>
-                        </li>
-                    </Show>
+                    <li role="none">
+                        <button
+                            class="nge-menu__item"
+                            type="button"
+                            role="menuitem"
+                            data-nge-command="MODIFY_STYLE"
+                            disabled={editGate.locked()}
+                            title={editGate.title(
+                                t('Edit the "{name}" style definition', { name: name() }),
+                            )}
+                            onClick={edit}
+                        >
+                            {t('Edit style…')}
+                        </button>
+                    </li>
                     <Show when={props.entry.own}>
                         <li role="none">
                             <button

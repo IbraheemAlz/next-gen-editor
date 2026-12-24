@@ -38,6 +38,7 @@ fn picture() -> Command {
         },
         fit: ImageFit::Original,
         more: Vec::new(),
+        pasted: false,
     }
 }
 
@@ -111,13 +112,18 @@ fn text_behind_an_object_looks_like_the_text_in_front_of_it() {
     }
 }
 
-/// Text typed over the object itself.
+/// Text typed over the object and the letter behind it. (A picture alone would
+/// be selected as one, and the text go behind it, issue #1388; a text box
+/// floats, text around it is typed over without it, issue #987.)
 #[test]
 fn text_typed_over_an_object_does_not_take_its_look() {
-    for (what, insert) in objects() {
+    let in_the_line = |(what, _): &(&str, Command)| *what != "a text box";
+    for (what, insert) in objects().into_iter().filter(in_the_line) {
         let mut e = budget(insert);
         let end = behind_all(&e);
-        select(&mut e, LEN, end);
+        select(&mut e, end, end);
+        type_text(&mut e, "!");
+        select(&mut e, LEN, end + 1);
         type_text(&mut e, "X");
         assert_eq!(behind_all(&e), LEN + 1, "{what} is replaced");
         let first = e.undo.current().blocks[0].as_paragraph().expect("text");
