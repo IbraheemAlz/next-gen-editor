@@ -260,7 +260,13 @@ fn a_ground_answers_for_the_whole_run() {
     assert_eq!(Ground::filled(rect, GREEN).under(run), (Some(GREEN), false));
     let past = Rect::new(10.0, 2.0, 102.0, 18.0);
     assert_eq!(Ground::filled(rect, GREEN).under(past), (None, true));
-    assert_eq!(Ground::filled(rect, GREEN).with_boxes(&box_).under(run), (None, true));
+    assert_eq!(
+        Ground::filled(rect, GREEN).with_boxes(&box_).under(run),
+        (None, true)
+    );
     assert_eq!(Ground::paper(&box_).under(run), (None, true));
-    assert_eq!(Ground::filled(rect, [1, 2, 3, 128]).under(run), (None, true));
+    assert_eq!(
+        Ground::filled(rect, [1, 2, 3, 128]).under(run),
+        (None, true)
+    );
 }

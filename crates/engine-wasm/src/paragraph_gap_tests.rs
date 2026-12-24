@@ -532,22 +532,16 @@ fn an_automatic_gap_never_opens_a_page() {
 #[test]
 fn a_new_document_is_one_of_word_2013() {
     let mut e = tests::test_engine_with_doc(DocumentTree::new());
-    let html = b"<p>one</p><p>two</p>".to_vec();
-    let opened = [
+    e.do_close_document(None);
+    let new = e.undo.current().clone();
+    e.open_synthesized_document(DocumentTree::from_text("text"), None);
+    let text_file = e.undo.current().clone();
+    for (what, mut doc) in [
         ("the start page", seeded_document("")),
-        ("File > New", {
-            e.do_close_document(None);
-            e.undo.current().clone()
-        }),
-        ("an HTML file", {
-            let doc = DocumentTree::from_text(&String::from_utf8(html).expect("text"));
-            e.open_synthesized_document(doc, None);
-            e.undo.current().clone()
-        }),
-    ];
-    for (what, doc) in opened {
+        ("File > New", new),
+        ("a .txt or .html file", text_file),
+    ] {
         assert_eq!(doc.settings.compatibility_mode, Some(15), "{what}");
-        let mut doc = doc;
         let mut fresh = spaced("two", 30, 0);
         fresh.props.page_break_before = true;
         doc.blocks = blocks(vec![spaced("one", 0, 0), fresh]).into();

@@ -746,7 +746,7 @@ pub fn export_pdf_document(
     for page in pages {
         color_glyphs::for_each_run(page, &mut |run| {
             let text = color_glyphs::text_font(run, fonts).into_iter();
-            for font in text.chain(formula::fonts(run).map(String::as_str)) {
+            for font in text.chain(formula::fonts(run, fonts).map(String::as_str)) {
                 if !used.iter().any(|u| u == font) {
                     used.push(font.to_string());
                 }
@@ -2997,16 +2997,7 @@ fn emit_table_text(
     for row in &t.rows {
         let row_x = tx + row.origin.x;
         let row_y = ty + row.origin.y;
-        /* Issue #360 — a header row repeated on a continuation page is a
-        pagination artifact in a tagged export (its text was tagged where
-        the row first appeared). */
-        let repeated = row.header
-            && res.sem.is_some_and(|sem| {
-                row.cells
-                    .iter()
-                    .find_map(|c| first_paragraph_id(&c.content))
-                    .is_some_and(|id| sem.already_tagged_before(id))
-            });
+        let repeated = row.header && res.sem.is_some_and(|sem| repeats_a_row(row, sem));
         if repeated {
             artifact_begin(content, res, ArtifactKind::Pagination);
         }
@@ -3045,14 +3036,20 @@ fn emit_table_text(
     }
 }
 
-/// Issue #360 — the source id of the first paragraph in `blocks` (depth
-/// first through nested tables).
-fn first_paragraph_id(blocks: &[LayoutBlock]) -> Option<u32> {
-    let mut first = None;
-    for_each_paragraph(blocks, &mut |p: &ParagraphBox| {
-        first.get_or_insert(p.source_paragraph_id);
-    });
-    first
+/// Issue #360 — whether the table header row `row` is the copy a
+/// continuation page opens with: a pagination artifact in a tagged export,
+/// its content was tagged where the row first appeared. Any paragraph of it
+/// tells, not only the first (issue #991): that one is empty in a table with
+/// row headings, and in the cell a vertical merge goes on through.
+fn repeats_a_row(row: &layout::TableRowBox, sem: &semantic::SemCtx<'_>) -> bool {
+    let mut before = false;
+    for cell in &row.cells {
+        for_each_paragraph(&cell.content, &mut |p: &ParagraphBox| {
+            let id = p.source_paragraph_id;
+            before |= id != ParagraphBox::NO_SOURCE_ID && sem.already_tagged_before(id);
+        });
+    }
+    before
 }
 
 /// Issue #169 — emit one cell's content blocks, clipped to the cell rect

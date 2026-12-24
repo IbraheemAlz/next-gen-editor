@@ -12,6 +12,7 @@
 
 use crate::text_map::{self, RunSource, UnicodeMap};
 use crate::{Res, for_each_paragraph, run_advance};
+use layout::math::{MathGlyph, MathGlyphRun};
 use layout::{PageBox, ParagraphBox, VisualRun};
 use pdf_writer::types::TextRenderingMode;
 use pdf_writer::{Content, Name, Str, TextStr};
@@ -75,10 +76,29 @@ pub(crate) fn text_font<'a>(run: &'a VisualRun, fonts: &'a FontStack) -> Option<
         .map(String::as_str)
 }
 
+/// The glyphs of `run`'s formula that are pictures (an emoji in its words).
+fn of_formula<'r>(
+    run: &'r VisualRun,
+    fonts: &'r FontStack,
+) -> impl Iterator<Item = (&'r MathGlyphRun, &'r MathGlyph)> {
+    let picture = |r: &&MathGlyphRun| fonts.face(&r.font).is_some_and(LoadedFont::is_color);
+    run.math
+        .iter()
+        .flat_map(|m| &m.runs)
+        .filter(picture)
+        .flat_map(|r| r.glyphs.iter().map(move |g| (r, g)))
+}
+
 /// The colour glyphs `page` shows, in paint order.
 pub(crate) fn used(page: &PageBox, fonts: &FontStack) -> Vec<ColorKey> {
     let mut keys: Vec<ColorKey> = Vec::new();
     for_each_run(page, &mut |run| {
+        for (r, g) in of_formula(run, fonts) {
+            let key = (r.font.clone(), g.id);
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
         if color_face(run, fonts).is_some() {
             for g in run.glyphs.iter().filter(|g| text_map::shows(g)) {
                 let key = (run.font.clone(), g.id);
@@ -181,29 +201,37 @@ pub(crate) fn paint(
     if res.color.is_empty() {
         return;
     }
-    let mut paint_run = |run: &VisualRun, x: f32, baseline: f32| {
-        let Some(face) = color_face(run, res.stack) else {
+    let mut paint_glyph = |font: &String, id: u16, [x, y]: [f32; 2], [px, x_scale]: [f32; 2]| {
+        let glyph = res.stack.face(font).and_then(|f| f.color_glyph(id));
+        let (Some(name), Some(glyph)) = (res.color.get(&(font.clone(), id)), glyph) else {
             return;
         };
+        let [x, top, w, h] = glyph.rect_at(x, y, px, x_scale);
+        if !(w > 0.0 && h > 0.0 && [x, top, w, h].iter().all(|v| v.is_finite())) {
+            return;
+        }
+        content.save_state();
+        content.transform([w, 0.0, 0.0, h, x, page_h - (top + h)]);
+        content.x_object(Name(name.as_bytes()));
+        content.restore_state();
+    };
+    let mut paint_run = |run: &VisualRun, x: f32, baseline: f32| {
+        let baseline = baseline - run.attrs.baseline_shift_px;
+        for (r, g) in of_formula(run, res.stack) {
+            paint_glyph(&r.font, g.id, [x + g.x, baseline + g.y], [r.px_size, 1.0]);
+        }
+        if color_face(run, res.stack).is_none() {
+            return;
+        }
         let mut pen = x;
         for g in &run.glyphs {
             let at = pen + g.x_offset;
             pen += g.x_advance;
-            let name = res.color.get(&(run.font.clone(), g.id));
-            let (true, Some(name), Some(glyph)) =
-                (text_map::shows(g), name, face.color_glyph(g.id))
-            else {
-                continue;
-            };
-            let y = baseline - g.y_offset - run.attrs.baseline_shift_px;
-            let [x, top, w, h] = glyph.rect_at(at, y, run.attrs.px_size);
-            if !(w > 0.0 && h > 0.0 && [x, top, w, h].iter().all(|v| v.is_finite())) {
-                continue;
+            if text_map::shows(g) {
+                let y = baseline - g.y_offset;
+                let size = [run.attrs.px_size, run.attrs.fx.x_scale];
+                paint_glyph(&run.font, g.id, [at, y], size);
             }
-            content.save_state();
-            content.transform([w, 0.0, 0.0, h, x, page_h - (top + h)]);
-            content.x_object(Name(name.as_bytes()));
-            content.restore_state();
         }
     };
     if let Some(m) = &para.marker {

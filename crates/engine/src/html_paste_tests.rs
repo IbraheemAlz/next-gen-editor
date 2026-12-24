@@ -326,3 +326,15 @@ fn other_conditionals_keep_their_content() {
     let parsed = from_html("<p>a<![if !vml]><b>b</b><![endif]>c</p>");
     assert_eq!(parsed[0].text, "abc");
 }
+
+/// A `<` in hand-written markup that opens no tag is text; it used to take
+/// everything up to the next `>` with it, and the rest of the file when
+/// there was none.
+#[test]
+fn a_less_than_sign_in_the_text_is_text() {
+    let texts =
+        |html: &str| -> Vec<String> { from_html(html).into_iter().map(|p| p.text).collect() };
+    let two = texts("<p>if a < b and <b>b</b> > c</p><p>x <3 y</p>");
+    assert_eq!(two, ["if a < b and b > c", "x <3 y"]);
+    assert_eq!(texts("<p>a < b"), ["a < b"]);
+}

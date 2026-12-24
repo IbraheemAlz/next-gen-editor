@@ -10,7 +10,10 @@ use format_docx::test_fixtures::formulas as omml;
 const MATH: &str = "DejaVuMathTeXGyre";
 
 fn blank() -> Engine {
-    engine_with(DocumentTree::from_text(""))
+    let e = engine_with(DocumentTree::from_text(""));
+    /* A wish of an earlier test on this thread is not this one's. */
+    let _ = e.take_math_font_wanted();
+    e
 }
 
 fn load(e: &mut Engine, face: &str) {
@@ -64,11 +67,15 @@ fn formula_after(paragraphs: usize) -> Vec<u8> {
 #[test]
 fn a_formulas_symbols_are_not_reported_as_missing() {
     let mut e = blank();
+    load(&mut e, "NotoNaskhArabic-Regular");
     load(&mut e, MATH);
     assert_eq!(reported(&mut e), None);
-    open(&mut e, formula_after(0));
-    assert_eq!(reported(&mut e), None);
-    assert!(!e.take_math_font_wanted());
+    let every_kind = omml::docx_with_formulas(&omml::formulas_body());
+    for doc in [formula_after(0), every_kind] {
+        open(&mut e, doc);
+        assert_eq!(reported(&mut e), None);
+        assert!(!e.take_math_font_wanted());
+    }
 
     open(
         &mut e,

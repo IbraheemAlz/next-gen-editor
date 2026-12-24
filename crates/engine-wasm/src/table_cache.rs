@@ -273,7 +273,7 @@ fn paragraph_content_key(
 /// [`paragraph_content_key`] under the style context `sctx` (issue #356:
 /// a styled cell's context, `StyleContext::in_cell`, and the paragraph as
 /// that cell lays it out, `StyleContext::cell_paragraph`).
-fn layered_paragraph_key(
+pub(crate) fn layered_paragraph_key(
     cfg: &RenderConfig,
     scale: f32,
     sctx: StyleContext,
@@ -291,9 +291,15 @@ fn layered_paragraph_key(
     sits AROUND the paragraph box: no input of the paragraph LRU's key,
     but one of the table's (row heights, every origin below it). Issue
     #818 — the gaps themselves are hashed: they also depend on the
-    neighbours' styles (`<w:contextualSpacing/>`). */
-    let (before, after) = paragraph_gap::gaps_px(para, place, scale, sctx);
-    (before.to_bits(), after.to_bits()).hash(&mut h);
+    neighbours' styles (`<w:contextualSpacing/>`). A hidden paragraph (issue
+    #857) takes no room and has none, except the last one of a cell, which is
+    the cell's one line when nothing in it shows. Asking for all of them
+    would read every hidden paragraph around each: thousands times
+    thousands. */
+    if place.is_last() || !sctx.hidden.paragraph(para) {
+        let (before, after) = paragraph_gap::gaps_px(para, place, scale, sctx);
+        (before.to_bits(), after.to_bits()).hash(&mut h);
+    }
     /* Issue #879 — a cut row keeps two lines together where widow control
     is on. */
     sctx.widow_control(para).hash(&mut h);

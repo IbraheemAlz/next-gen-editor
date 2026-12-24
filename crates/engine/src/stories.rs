@@ -99,10 +99,9 @@ fn push_story<'a>(at: StoryRef, blocks: Vec<&'a Block>, out: &mut Vec<(StoryRef,
 
 /// A COPY of a story's blocks for a part of its own ("Link to Previous" off
 /// forks the inherited header): the text, its formatting and its pending
-/// changes, without what identifies the original — the source markup
-/// (`w14:paraId`) and the block-level envelopes (a content control's `w:id`,
-/// a bookmark), as in a clipboard copy.
-pub fn forked_story(mut blocks: Vec<Block>) -> Vec<Block> {
+/// changes, without the block-level envelopes that identify the original (a
+/// content control's `w:id`, a bookmark), as in a clipboard copy.
+fn forked_story(mut blocks: Vec<Block>) -> Vec<Block> {
     for b in &mut blocks {
         match b {
             Block::Paragraph(p) => {
@@ -372,6 +371,7 @@ impl DocumentTree {
             comment_ranges: _,
             deleted_comments: _,
             hf_dirty: _,
+            hf_copied_from: _,
             settings_dirty: _,
             document_root_attrs: _,
             part_root_attrs: _,
@@ -390,6 +390,34 @@ impl DocumentTree {
         self.theme = theme.clone();
         self.charts = charts.clone();
         self.settings = settings.clone();
+    }
+
+    /// "Link to Previous" off: this document with a header (or footer) of its
+    /// own that starts as a copy of `from`, and the new part's id. The copy
+    /// remembers `from` ([`Self::hf_copied_from`]); an unknown `from` gives an
+    /// empty part.
+    pub fn with_copied_part(&self, header: bool, from: &str) -> (Self, String) {
+        let parts = if header { &self.headers } else { &self.footers };
+        let blocks = match parts.get(from) {
+            Some(blocks) => forked_story(blocks.clone()),
+            None => vec![Block::Paragraph(self.new_paragraph())],
+        };
+        let rid = self.fresh_hf_rid();
+        let mut out = if header {
+            self.with_updated_header_part(&rid, blocks)
+        } else {
+            self.with_updated_footer_part(&rid, blocks)
+        };
+        out.hf_copied_from.insert(rid.clone(), from.to_owned());
+        (out, rid)
+    }
+
+    /// The parts the header or footer `rid` was copied from, the nearest
+    /// first: a copy of a copy is of the package's part too.
+    pub fn copied_from<'a>(&'a self, rid: &str) -> impl Iterator<Item = &'a str> {
+        let from = |rid: &str| self.hf_copied_from.get(rid).map(String::as_str);
+        /* At most one step per record: a snapshot could hold a circle. */
+        std::iter::successors(from(rid), move |rid| from(rid)).take(self.hf_copied_from.len())
     }
 
     /// This document with the story at `at` as `edited`, a changed copy of

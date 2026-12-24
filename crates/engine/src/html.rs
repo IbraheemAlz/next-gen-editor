@@ -396,7 +396,7 @@ fn style_attr(s: &SpanStyle) -> Option<String> {
     if let Some(c) = s.color {
         css.push_str(&format!("color:{};", color_to_hex(c)));
     }
-    if let Some(c) = s.bg_color {
+    if let Some(c) = s.shading() {
         css.push_str(&format!("background-color:{};", color_to_hex(c)));
     }
     if let Some(f) = &s.font_family {
@@ -3017,8 +3017,14 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
     count, like `open_styles`: no stack scan per text chunk). */
     let mut ignoring = 0usize;
 
+    /* In HTML a `<` opens a tag only in front of a letter, `/`, `!` or `?`:
+    the one in `a < b` is text. */
+    let opens_tag = |at: usize| {
+        html[at + 1..]
+            .starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'))
+    };
     while i < bytes.len() {
-        if bytes[i] == b'<' {
+        if bytes[i] == b'<' && opens_tag(i) {
             /* Issue #749 — Word's list marker for applications without
             list support: the engine draws the marker from the numbering. */
             if let Some(end) = support_lists_block_end(html, i) {
@@ -3218,7 +3224,8 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
                 }
             }
         } else {
-            let end = html[i..].find('<').map_or(html.len(), |rel| i + rel);
+            let from = i + usize::from(bytes[i] == b'<');
+            let end = html[from..].find('<').map_or(html.len(), |rel| from + rel);
             if ignoring == 0 {
                 let chunk = collapse_ws(&decode_entities(&html[i..end]));
                 let mut style = resolved(&stack);

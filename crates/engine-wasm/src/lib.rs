@@ -312,7 +312,7 @@ struct RestoreReport {
     package_lost: bool,
     /// Issue #503 - values outside Word's font-size / point bounds the
     /// restore clamped (`DocumentTree::repair_bounds` on the current
-    /// document, the sticky format and the layout config).
+    /// document, the sticky and the copied format and the layout config).
     bounds_repaired: u32,
 }
 
@@ -4159,7 +4159,7 @@ fn materialize_span(
         italic: style.italic.unwrap_or(false),
         underline: style.underline.unwrap_or(engine::UnderlineStyle::None),
         strike: style.strike.unwrap_or(false),
-        bg_color: style.bg_color,
+        bg_color: style.shading(),
         font_family,
         caps_transform: false,
         baseline_shift_px,
@@ -5865,7 +5865,8 @@ fn typed_text_direction(
 /// (U+FFFC — a picture, a note body's self-mark: a new footnote's body is
 /// the mark and a space, Word's empty-note shape).
 fn holds_no_text(text: &str) -> bool {
-    text.chars().all(|c| c == '\u{FFFC}' || c.is_whitespace())
+    let blank = |c| matches!(c, '\u{FFFC}' | engine::text_input::COLUMN_BREAK);
+    text.chars().all(|c| blank(c) || c.is_whitespace())
 }
 
 /// [`typed_text_direction`] for `text` landing in the paragraph at `at`
@@ -13283,10 +13284,14 @@ impl Engine {
             }
         }
         /* The sticky typing format is a size door too (the next typed
-        character takes it), and so is the layout config's base size. */
+        character takes it), and so are the Format Painter's (issue #999: a
+        paste of it names no size) and the layout config's base size. */
         if let Some(pending) = s.pending_format.as_mut() {
             bounds_repaired =
                 bounds_repaired.saturating_add(engine::repair_span_style_sizes(pending));
+        }
+        if let Some(copied) = s.copied_format.as_mut() {
+            bounds_repaired = bounds_repaired.saturating_add(copied.repair_bounds());
         }
         if let Some(cfg) = s.layout_cfg.as_mut()
             && cfg.px_size.is_finite()
@@ -18774,7 +18779,7 @@ impl Engine {
                 .unwrap_or_default(),
             font_size: style.font_size.unwrap_or(default_size),
             color: Color { r, g, b, a },
-            bg_color: style.bg_color.map(|[r, g, b, a]| Color { r, g, b, a }),
+            bg_color: style.shading().map(|[r, g, b, a]| Color { r, g, b, a }),
             /* Map the engine's `VertAlign` (Baseline / Superscript /
             Subscript) to the bridge's `VerticalScript`
             (Normal / Superscript / Subscript). Hardcoding `Normal`
@@ -20348,21 +20353,7 @@ impl Engine {
                 return self.selection_changed();
             }
             let doc = self.undo.current();
-            let seed = if is_header {
-                doc.headers.get(&cur_rid).cloned()
-            } else {
-                doc.footers.get(&cur_rid).cloned()
-            }
-            .map_or_else(
-                || vec![engine::Block::Paragraph(doc.new_paragraph())],
-                engine::forked_story,
-            );
-            let new_rid = doc.fresh_hf_rid();
-            let with_part = if is_header {
-                doc.with_updated_header_part(&new_rid, seed)
-            } else {
-                doc.with_updated_footer_part(&new_rid, seed)
-            };
+            let (with_part, new_rid) = doc.with_copied_part(is_header, &cur_rid);
             let with_ref =
                 with_part.set_section_hf_ref_at(sect_pos, is_header, role, Some(&new_rid));
             self.undo.push(with_ref);
@@ -26911,6 +26902,7 @@ mod tests {
             para_defaults: Box::leak(Box::default()),
             link_styles: &[],
             charts: None,
+            measuring: false,
         };
         let mut para = engine::Paragraph {
             text: "hello world".into(),
@@ -26986,6 +26978,7 @@ mod tests {
             para_defaults: Box::leak(Box::default()),
             link_styles: &[],
             charts: None,
+            measuring: false,
         };
         let theme: &'static engine::DocumentTheme = Box::leak(Box::new(theme));
         let mut para = engine::Paragraph {

@@ -40,3 +40,38 @@ fn a_session_of_the_previous_build_keeps_its_page_colour() {
     let back = format_docx::read_docx(&saved).expect("reopen").document;
     assert_eq!(back.settings.shown_page_color(), cream);
 }
+
+/// Issue #999 — the format the Format Painter carries is one more way into
+/// the document: a damaged snapshot's is held to the same bounds.
+#[test]
+fn a_damaged_copied_format_is_repaired() {
+    let mut huge = DocumentTree::from_text("word");
+    let style = SpanStyle {
+        font_size: Some(1e9),
+        ..Default::default()
+    };
+    huge.blocks[0]
+        .as_paragraph_mut()
+        .expect("a paragraph")
+        .spans = vec![engine::StyleRun {
+        start: 0,
+        end: 4,
+        style,
+    }];
+    let word = engine::RangeTarget {
+        path: engine::BlockPath::top(0),
+        lo: 0,
+        hi: 4,
+        mark: false,
+    };
+    let mut live = test_engine_with_doc(DocumentTree::from_text(""));
+    live.copied_format = huge.copy_formatting(&[word], &SpanStyle::default());
+    assert!(live.copied_format.is_some());
+    let bytes = live.snapshot_bytes().expect("snapshot");
+
+    let mut e = test_engine_with_doc(DocumentTree::from_text(""));
+    let (_, report) = e.restore_from_bytes_reporting(&bytes, None).expect("restore");
+    assert!(report.bounds_repaired > 0);
+    let mut restored = e.copied_format.expect("kept");
+    assert_eq!(restored.repair_bounds(), 0);
+}

@@ -152,6 +152,11 @@ pub fn pasted_formula(xml: &str) -> Option<InlineObject> {
     formula_object(0, &xml, &NamespaceScope::default())
 }
 
+/// The most elements a pasted formula may have open at once: room for every
+/// formula the tree takes ([`engine::math::MAX_MATH_DEPTH`]), and half of what
+/// a part of the file it is saved in may nest (`opc::limits`).
+const MAX_PASTED_DEPTH: usize = 128;
+
 /// What becomes of an element in a formula that moves to another document.
 enum Transplant {
     Keep,
@@ -194,6 +199,9 @@ fn transplanted(xml: &[u8]) -> Option<Vec<u8>> {
                         return None;
                     }
                     root_seen = true;
+                }
+                if open.len() == MAX_PASTED_DEPTH {
+                    return None;
                 }
                 let parent = open.iter().rev().flatten().next().map(Vec::as_slice);
                 let empty = matches!(event, Event::Empty(_));

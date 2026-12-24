@@ -849,6 +849,7 @@ fn parse_table_bytes_at(
                     }
                     b"w:tr" if nested_tbl_depth == 0 => {
                         if let Some(mut row) = cur_row.take() {
+                            bound_row_columns(&mut row);
                             /* Whatever follows the last cell (whitespace
                             before `</w:tr>`) rides it. */
                             tc_env.finish(&mut row.cells);
@@ -991,6 +992,26 @@ fn parse_table_bytes_at(
         rows,
         source_markup: Some(Box::new(markup)),
     })
+}
+
+/// Hold the grid columns `row` spans to Word's bound. A cell past it keeps
+/// its text and its place, but counts as ONE column whatever its
+/// `<w:gridSpan>` says (up to 255: a few kilobytes of cells would lay out as
+/// a million columns). The bytes stay: the source model takes the same value,
+/// so nothing counts as edited.
+fn bound_row_columns(row: &mut TableRow) {
+    let mut room = engine::MAX_TABLE_COLS as usize;
+    for cell in &mut row.cells {
+        let span = usize::from(cell.props.grid_span.max(1));
+        if span > 1 && span > room {
+            let bounded = room.max(1) as u8;
+            cell.props.grid_span = bounded;
+            if let Some(tc_pr) = cell.source_markup.as_mut().and_then(|m| m.tc_pr.as_mut()) {
+                tc_pr.model.grid_span = bounded;
+            }
+        }
+        room = room.saturating_sub(span);
+    }
 }
 
 /// What the table walk is inside when it meets an element
@@ -1693,6 +1714,49 @@ mod tests {
         assert_eq!(rows[0].cells[0].props.grid_span, 2);
         assert_eq!(rows[1].cells[0].props.v_merge, VMergeRole::Restart);
         assert_eq!(rows[2].cells[0].props.v_merge, VMergeRole::Continue);
+    }
+
+    /// `<w:gridSpan>` goes to 255: some kilobytes of cells asked for a
+    /// million columns.
+    #[test]
+    fn a_row_spans_no_more_columns_than_word_has() {
+        let row = |spans: &[u32]| -> String {
+            let cells: String = spans
+                .iter()
+                .map(|n| {
+                    format!(
+                        "<w:tc><w:tcPr><w:gridSpan w:val=\"{n}\"/></w:tcPr>\
+                         <w:p><w:r><w:t>x</w:t></w:r></w:p></w:tc>"
+                    )
+                })
+                .collect();
+            format!("<w:tr>{cells}</w:tr>")
+        };
+        let xml = format!(
+            "<w:tbl xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+             {}{}{}</w:tbl>",
+            row(&[255; 40]),
+            row(&[60, 1, 2, 3, 1]),
+            row(&[1; 70]),
+        );
+        let (_, _, rows) = parse_table_bytes(
+            xml.as_bytes(),
+            &StyleResolver::new(&empty_resolver()),
+            &NamespaceScope::default(),
+        )
+        .expect("parse");
+        let spans = |r: usize| -> Vec<u8> {
+            rows[r].cells.iter().map(|c| c.props.grid_span).collect()
+        };
+        assert_eq!(spans(0)[..3], [63, 1, 1]);
+        assert_eq!(spans(0).len(), 40, "every cell stays");
+        assert_eq!(spans(1), [60, 1, 2, 1, 1]);
+        assert_eq!(spans(2), [1; 70]);
+        /* Nothing counts as edited. */
+        for cell in rows.iter().flat_map(|r| &r.cells) {
+            let markup = cell.source_markup.as_ref().expect("source");
+            assert_eq!(markup.tc_pr.as_ref().expect("tcPr").model, cell.props);
+        }
     }
 
     #[test]

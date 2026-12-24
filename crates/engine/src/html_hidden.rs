@@ -45,7 +45,7 @@ struct Tag<'h> {
 }
 
 /// The first tag at or behind `from`; comments and the text of scripts and
-/// style sheets hold none.
+/// style sheets hold none, and a `<` no letter follows is text.
 fn next_tag(html: &str, mut from: usize) -> Option<Tag<'_>> {
     loop {
         let at = from + html.get(from..)?.find('<')?;
@@ -54,19 +54,19 @@ fn next_tag(html: &str, mut from: usize) -> Option<Tag<'_>> {
             from = at + 4 + rest[4..].find("-->")? + 3;
             continue;
         }
+        let end = rest[1..].starts_with('/');
+        let open = at + 1 + usize::from(end);
+        if !html[open..].starts_with(|c: char| c.is_ascii_alphabetic()) {
+            from = open;
+            continue;
+        }
         let after = at + rest.find('>')? + 1;
-        let raw = &html[at + 1..after - 1];
-        let body = raw.trim_start_matches('/').trim();
+        let body = html[open..after - 1].trim();
         let name = body
             .split(|c: char| c.is_ascii_whitespace() || c == '/')
             .next()
             .unwrap_or("")
             .to_ascii_lowercase();
-        if name.is_empty() || name.starts_with(['!', '?']) {
-            from = after;
-            continue;
-        }
-        let end = raw.starts_with('/');
         if !end && matches!(name.as_str(), "script" | "style") {
             from = crate::html::skip_past_close(html, after, &name)?;
             continue;
@@ -75,7 +75,7 @@ fn next_tag(html: &str, mut from: usize) -> Option<Tag<'_>> {
             at,
             after,
             end,
-            closed: raw.ends_with('/') || VOID.contains(&name.as_str()),
+            closed: body.ends_with('/') || VOID.contains(&name.as_str()),
             name,
             body,
         });
@@ -84,16 +84,20 @@ fn next_tag(html: &str, mut from: usize) -> Option<Tag<'_>> {
 
 /// The attributes of a tag: `(name, value)`, a value without its quotes.
 fn attributes(body: &str) -> impl Iterator<Item = (&str, &str)> {
-    let mut rest = body.split_once(|c: char| c.is_ascii_whitespace()).map_or("", |(_, r)| r);
+    let mut rest = body
+        .split_once(|c: char| c.is_ascii_whitespace())
+        .map_or("", |(_, r)| r);
     std::iter::from_fn(move || {
         rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '/');
         if rest.is_empty() {
             return None;
         }
-        /* A stray `=` is a name of one character, as in HTML. */
+        /* A `=` in front of a name belongs to it, as in HTML. */
         let stop = |c: char| c.is_ascii_whitespace() || c == '=' || c == '/';
-        let len = rest[1..].find(stop).map_or(rest.len(), |n| n + 1);
-        let len = (len..=rest.len()).find(|&n| rest.is_char_boundary(n))?;
+        let mut behind_first = rest.char_indices().skip(1);
+        let len = behind_first
+            .find(|&(_, c)| stop(c))
+            .map_or(rest.len(), |(at, _)| at);
         let (name, behind) = rest.split_at(len);
         let Some(value) = behind.trim_start().strip_prefix('=') else {
             rest = behind;

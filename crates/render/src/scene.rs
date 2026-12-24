@@ -830,7 +830,12 @@ fn paint_marker(
         let (bg_color, composite) = lands_on(
             ground,
             &marker.run.attrs,
-            letters(x0, x0 + f64::from(pen), m_baseline, marker.run.attrs.px_size),
+            letters(
+                x0,
+                x0 + f64::from(pen),
+                m_baseline,
+                marker.run.attrs.px_size,
+            ),
         );
         cmds.push(DisplayCmd::DrawGlyphRun(GlyphRun {
             font: marker.run.font.clone(),
@@ -856,11 +861,7 @@ fn letters(x0: f64, x1: f64, baseline: f64, px_size: f32) -> Rect {
 
 /// The background of a run that covers `rect` on `ground`: its own highlight,
 /// or what the ground says ([`Ground::under`]).
-fn lands_on(
-    ground: Ground<'_>,
-    attrs: &layout::TextAttrs,
-    rect: Rect,
-) -> (Option<[u8; 4]>, bool) {
+fn lands_on(ground: Ground<'_>, attrs: &layout::TextAttrs, rect: Rect) -> (Option<[u8; 4]>, bool) {
     match attrs.bg_color {
         Some(highlight) => (Some(highlight), false),
         None => ground.under(rect),

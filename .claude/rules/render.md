@@ -215,7 +215,10 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   decor, paint, PDF and hit-testing read `PageBox::margins`. Never swap
   on a call site; flag off is geometry-identical. The formatted number
   itself is `engine::PageNumType::number` (issue #732: saturating), for the
-  stamp and the PAGE fields alike.
+  stamp and the PAGE fields alike. A section without a restart goes on from
+  the page in front (`Paginator::finish_counted`), a CONTINUOUS one from the
+  page it shares (`continue_page_numbering`, issue #927): the sheet count is
+  never a page number.
 - **Which side of a sheet a section opens on is ONE rule (issues #74 /
   #876).** `section_start::SheetSides::blank_sheet_before` (engine-wasm)
   puts an EMPTY sheet in front of an `evenPage` / `oddPage` section on the
@@ -246,6 +249,15 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   the fresh box must cover exactly the fragment's bytes, else it keeps
   its lines); equal columns never re-lay. An uneven continuous section
   balances by AREA (`balance_uneven_columns`).
+- **A column break is a character of its own (issue #871):** U+000E
+  (`engine::text_input::COLUMN_BREAK`), read from and written to
+  `<w:br w:type="column"/>`; as a line break an edit lost it. The composer
+  ends the line at it like at U+2028. Only the body moves on:
+  `engine-wasm/src/column_breaks.rs` cuts the laid-out paragraph there and
+  calls `Paginator::force_column_break` (the next column; from the last or
+  only one, the next page), and the column balance leaves a section with one
+  as the flow placed it. In cells, notes, text boxes and bands it ends its
+  line and nothing else.
 
 ## Font substitution and line pitch (issue #329)
 
@@ -941,9 +953,11 @@ hard failure so CI catches a new loop instead of a silent recovery.
   ascent / descent about the text's baseline); the paragraph gives it one
   glyph (`InlineObjectInfoKind::Math`, `VisualRun::math`) as wide as the box,
   so line breaking, carets and alignment need no rule of their own. A display
-  formula (`m:oMathPara`) is as wide as its line and places its content by
-  `m:jc` inside; the empty part is `MathBox::slack`, which autofit columns take
-  off (`engine-wasm` `formula::line_slack`).
+  formula (`m:oMathPara`) has a line to itself and is as wide as THAT line,
+  which only the filler knows (a float, an indent, a list number take room of
+  it): `line_fill` widens the box (`MathBox::in_line`) and `m:jc` places the
+  content inside. The empty part is `MathBox::slack`, which autofit columns
+  take off (`engine-wasm` `formula::line_slack`).
 - **The rules are the published ones, one module each** (`crates/layout/src/
   math/`): `atoms.rs` — classes and the spacing table of The TeXbook
   (Knuth, ch. 18); `setter.rs` — styles D / T / S / SS, fractions, scripts,
@@ -970,7 +984,10 @@ hard failure so CI catches a new loop instead of a silent recovery.
   run has `GlyphRun::overlaps`, and Canvas2D fills its outlines. Ordinary text
   still blits (#900).
 - Letters outside the mathematical alphabets (words, Arabic) shape as text,
-  joined, upright, in the paragraph's families.
+  joined, upright, in the paragraph's families. What their face lacks comes
+  from the gap filler of ordinary text (`glyph_fallback::fill_gaps`, which asks
+  the face for formulas first), never from a second walk; an emoji among them
+  is a picture in a PDF (`color_glyphs`), its face is never embedded.
 - PDF: a formula is one `/Span << /ActualText >>` with its linear text, in a
   tagged export a `Formula` element with `/Alt`; its rules are artifacts
   (`format-pdf/src/formula.rs`).

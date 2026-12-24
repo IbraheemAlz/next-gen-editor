@@ -25,8 +25,14 @@ fn what_is_not_displayed_stays_out() {
             r#"<div style="display:none;max-height:0">preheader</div><p>Hello</p>"#,
             vec!["Hello"],
         ),
-        (r#"<nav hidden><a href="/a">Menu</a></nav><p>Text</p>"#, vec!["Text"]),
-        (r#"<p>a<span style="DISPLAY : None !important">x<b>y</b></span>b</p>"#, vec!["ab"]),
+        (
+            r#"<nav hidden><a href="/a">Menu</a></nav><p>Text</p>"#,
+            vec!["Text"],
+        ),
+        (
+            r#"<p>a<span style="DISPLAY : None !important">x<b>y</b></span>b</p>"#,
+            vec!["ab"],
+        ),
         // The same element inside it, and markup that only looks like its end.
         (
             r#"<div hidden>1<div>2</div>3<!-- </div> --><style>a:after{content:"</div>"}</style>4</div><p>5</p>"#,
@@ -34,18 +40,30 @@ fn what_is_not_displayed_stays_out() {
         ),
         // Elements HTML lets go unclosed.
         ("<p hidden>x<b>y</b><br>z<p>shown", vec!["shown"]),
-        ("<ul><li hidden>x<ul><li>y</ul><li>shown</ul><p>z", vec!["shown", "z"]),
+        (
+            "<ul><li hidden>x<ul><li>y</ul><li>shown</ul><p>z",
+            vec!["shown", "z"],
+        ),
         ("<p>shown<p hidden>x", vec!["shown"]),
         // Not hidden: another attribute, another value, a word in a value.
-        (r#"<p aria-hidden="true" title="a hidden b">1</p>"#, vec!["1"]),
+        (
+            r#"<p aria-hidden="true" title="a hidden b">1</p>"#,
+            vec!["1"],
+        ),
         (r#"<p style="display:block">1</p>"#, vec!["1"]),
         // Nothing closes it: broken markup does not cost the text behind it.
         ("<div hidden>1<p>2</p>", vec!["1", "2"]),
         // A page that shows itself only once its scripts ran.
-        (r#"<body style="display:none"><p>page</p></body>"#, vec!["page"]),
+        (
+            r#"<body style="display:none"><p>page</p></body>"#,
+            vec!["page"],
+        ),
     ] {
         assert_eq!(texts(html), want, "{html}");
     }
+    // A `<` in the text is no tag.
+    let bare = "1 < b <span hidden>x</span>2 <b>3</b>";
+    assert_eq!(displayed(bare), "1 < b 2 <b>3</b>");
     let file = r#"<html><head><title>t</title></head><body style="display:none"><p hidden>x</p><p>y</p></body></html>"#;
     let doc = from_html_document(file);
     assert_eq!(doc.blocks.len(), 1);
@@ -55,7 +73,7 @@ fn what_is_not_displayed_stays_out() {
 /// hidden picture: none leaves a row, a cell or a line behind.
 #[test]
 fn a_hidden_row_cell_or_picture_goes_as_a_whole() {
-    let html = r#"<table><tr><td>a<td hidden>b<td>c<tr height=0 style='display:none'><td width=64></td><td></td><td></td></tr></table><p>x<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" style="display:none"></p>"#;
+    let html = r#"<table><tr><td>a</td><td hidden>b<td>c</td></tr><tr height=0 style='display:none'><td width=64></td><td></td><td></td></tr></table><p>x<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" style="display:none"></p>"#;
     let blocks = from_html_blocks(html);
     let [Block::Table(t), Block::Paragraph(p)] = blocks.as_slice() else {
         panic!("{blocks:?}");
@@ -116,7 +134,14 @@ fn hostile_markup_is_read_once() {
         let _ = displayed(&html);
     }
     // Attributes that end nowhere, or in the middle of a character.
-    for body in ["p =", "p ='", "p hidden", "p é=é hidden=", "p style=display:none", "p /"] {
+    for body in [
+        "p =",
+        "p ='",
+        "p hidden",
+        "p é=é hidden=",
+        "p style=display:none",
+        "p /",
+    ] {
         let _ = tag_hides(body);
     }
     assert_eq!(tag_hides("p é=é hidden="), Hiding::Gone);

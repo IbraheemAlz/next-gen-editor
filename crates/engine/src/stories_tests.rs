@@ -276,12 +276,15 @@ fn a_story_keeps_its_marks_and_envelopes() {
     assert_eq!(kept.mark_revisions.len(), 1);
     assert!(kept.body_xml.is_some());
     assert!(kept.section_end.is_none());
-    /* A forked copy ("Link to Previous" off) is new content, its pending
-    changes included. */
-    let copy = forked_story(doc.headers["h"].clone());
-    let copy = copy[0].as_paragraph().unwrap();
+    /* A copy ("Link to Previous" off) is new content, its pending changes
+    included, and knows the part whose relationships its markup names. */
+    let (copied, rid) = doc.with_copied_part(true, "h");
+    let copy = copied.headers[&rid][0].as_paragraph().unwrap();
     assert_eq!(copy.mark_revisions.len(), 1);
     assert!(copy.body_xml.is_none());
+    let (again, second) = copied.with_copied_part(true, &rid);
+    let from: Vec<_> = again.copied_from(&second).collect();
+    assert_eq!(from, [rid.as_str(), "h"]);
     /* And the mark resolves: the two paragraphs are one again. */
     let done = doc.resolve_all_revisions(false);
     assert_eq!(done.headers["h"].len(), 1);

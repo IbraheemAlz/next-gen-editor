@@ -175,7 +175,7 @@ fn repair_indent(i: &mut Indent) -> u32 {
         + clamp_i32(hanging_twips, 0, MAX_TWIPS)
 }
 
-fn repair_para_props(p: &mut ParaProperties) -> u32 {
+pub(crate) fn repair_para_props(p: &mut ParaProperties) -> u32 {
     /* Issue #679 — exhaustive (see `repair_span_style_sizes`). */
     let ParaProperties {
         alignment: _,

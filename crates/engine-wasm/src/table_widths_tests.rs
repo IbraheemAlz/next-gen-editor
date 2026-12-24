@@ -146,3 +146,15 @@ fn hidden_text_breaks_no_word() {
     let t = lay_out(&table("", &[(Width::Twips(20), &[&runs])]));
     assert_eq!(lines(&t.rows[0].cells[0]), 1, "{:?}", t.columns);
 }
+
+/// A file can ask for a column per cell and more: half of these are at their
+/// floor, and the round that finds them out compared every column with every
+/// one of them (minutes for this many).
+#[test]
+fn very_many_columns_are_narrowed_at_once() {
+    let n = 1_000_000;
+    let mut widths = vec![4.0; n];
+    let floor: Vec<f32> = (0..n).map(|i| if i % 2 == 0 { 3.0 } else { 0.5 }).collect();
+    table_widths::shrink(&mut widths, &floor, 2.0 * n as f32, |_| true);
+    assert_eq!(widths[..4], [3.0, 1.0, 3.0, 1.0]);
+}

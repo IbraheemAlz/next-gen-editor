@@ -266,31 +266,33 @@ test('after New, the view starts at the top and a long new document lays out as 
     await expect(page.locator('.a11y-mirror')).toContainText('Line 600 of the new document');
 });
 
+/** Let go of a file over the page. */
+async function drop(page: Page, path: string, name: string): Promise<void> {
+    await page.evaluate(
+        ({ bytes, name }) => {
+            const files = new DataTransfer();
+            files.items.add(new File([new Uint8Array(bytes)], name));
+            document.querySelector('.editor-viewport')!.dispatchEvent(
+                new DragEvent('drop', {
+                    bubbles: true,
+                    cancelable: true,
+                    dataTransfer: files,
+                }),
+            );
+        },
+        { bytes: [...readFileSync(path)], name },
+    );
+}
+
 test('a file dropped on the page asks first, then opens like File > Open', async ({ page }) => {
     await boot(page);
-    const drop = (path: string, name: string) =>
-        page.evaluate(
-            ({ bytes, name }) => {
-                const files = new DataTransfer();
-                files.items.add(new File([new Uint8Array(bytes)], name));
-                document.querySelector('.editor-viewport')!.dispatchEvent(
-                    new DragEvent('drop', {
-                        bubbles: true,
-                        cancelable: true,
-                        dataTransfer: files,
-                    }),
-                );
-            },
-            { bytes: [...readFileSync(path)], name },
-        );
-
     await typeInto(page, 'Unsaved work');
-    await drop(FIXTURE, 'Dropped.docx');
+    await drop(page, FIXTURE, 'Dropped.docx');
     await expect(dialog(page)).toBeVisible();
     await page.keyboard.press('Escape');
     expect(await documentText(page), 'Cancel keeps the document').toBe('Unsaved work');
 
-    await drop(FIXTURE, 'Dropped.docx');
+    await drop(page, FIXTURE, 'Dropped.docx');
     await page.getByRole('button', { name: 'Don’t save' }).click();
     await expect.poll(() => documentText(page)).not.toBe('Unsaved work');
     /* It is the open document in every way: a save carries its name. */
@@ -300,7 +302,34 @@ test('a file dropped on the page asks first, then opens like File > Open', async
 
     /* A file that is no document is refused in words, and changes nothing. */
     const text = await documentText(page);
-    await drop(PERF_50P.replace(/50p\.docx$/, '../../README.md'), 'Broken.docx');
+    await drop(page, PERF_50P.replace(/50p\.docx$/, '../../README.md'), 'Broken.docx');
     await expect(page.locator('.nge-fm__error')).toBeVisible();
     expect(await documentText(page)).toBe(text);
+});
+
+/* Issue #1000. */
+test('a file dropped while a dialog is open does nothing: the dialog is about this document', async ({
+    page,
+}) => {
+    await boot(page);
+    await typeInto(page, 'Unsaved work');
+    await page.getByRole('button', { name: 'Page setup' }).click();
+    const setup = page.getByRole('dialog', { name: 'Page Setup' });
+    await expect(setup).toBeVisible();
+    await drop(page, FIXTURE, 'Behind.docx');
+    await settle(page);
+    await expect(setup).toBeVisible();
+    await expect(dialog(page)).toHaveCount(0);
+    expect(await documentText(page)).toBe('Unsaved work');
+});
+
+test('a file that cannot be read says so, and the document stays', async ({ page }) => {
+    await boot(page);
+    await typeInto(page, 'Still here');
+    await page.evaluate(() => {
+        File.prototype.arrayBuffer = () => Promise.reject(new DOMException('gone', 'NotFoundError'));
+    });
+    await page.locator('.nge-fm input[type="file"]').setInputFiles(FIXTURE);
+    await expect(page.locator('.nge-fm__error')).toContainText('“simple_text.docx” could not be read.');
+    expect(await documentText(page)).toBe('Still here');
 });

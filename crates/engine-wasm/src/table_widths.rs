@@ -146,28 +146,27 @@ fn solve(
 
 /// Narrow the columns `may` names, in proportion and never below their
 /// floor, until all of them together are `goal` wide (or none can give any
-/// more). Every round pins at least one column, so it ends.
-fn shrink(widths: &mut [f32], floor: &[f32], goal: f32, may: impl Fn(usize) -> bool) {
+/// more). Every round pins at least one column, so it ends; a file can ask
+/// for very many columns, so a round looks at each of them once.
+pub(crate) fn shrink(widths: &mut [f32], floor: &[f32], goal: f32, may: impl Fn(usize) -> bool) {
     let mut free: Vec<usize> = (0..widths.len()).filter(|&i| may(i)).collect();
     while !free.is_empty() {
         let give: f32 = free.iter().map(|&i| widths[i]).sum();
         let rest = widths.iter().sum::<f32>() - give;
         let factor = ((goal - rest) / give.max(f32::MIN_POSITIVE)).clamp(0.0, 1.0);
-        let pinned: Vec<usize> = free
-            .iter()
-            .copied()
-            .filter(|&i| widths[i] * factor < floor[i])
-            .collect();
+        let (pinned, kept): (Vec<usize>, Vec<usize>) = free
+            .into_iter()
+            .partition(|&i| widths[i] * factor < floor[i]);
         if pinned.is_empty() {
-            for i in free {
+            for i in kept {
                 widths[i] *= factor;
             }
             return;
         }
-        for &i in &pinned {
+        for i in pinned {
             widths[i] = floor[i].min(widths[i]);
         }
-        free.retain(|i| !pinned.contains(i));
+        free = kept;
     }
 }
 

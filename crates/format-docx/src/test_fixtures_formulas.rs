@@ -3,6 +3,8 @@
 
 use super::{W_NS, rels, zip_entries};
 use crate::parts::omml::NS_MATH;
+use crate::schema::NsFamily;
+use crate::schema::family::to_family;
 
 const RPR: &str = "<w:rPr><w:rFonts w:ascii=\"Cambria Math\" w:hAnsi=\"Cambria Math\"/></w:rPr>";
 
@@ -390,6 +392,15 @@ pub fn formulas_body() -> String {
 
 /// A package whose body is `body`, with `m` bound on the root as Word does.
 pub fn docx_with_formulas(body: &str) -> Vec<u8> {
+    package(body, NsFamily::Transitional)
+}
+
+/// Issue #325 — the same in the Strict namespaces.
+pub fn strict_docx_with_formulas(body: &str) -> Vec<u8> {
+    package(body, NsFamily::Strict)
+}
+
+fn package(body: &str, family: NsFamily) -> Vec<u8> {
     let document = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
          <w:document xmlns:w=\"{W_NS}\" xmlns:m=\"{NS_MATH}\"><w:body>{body}\
@@ -421,13 +432,20 @@ pub fn docx_with_formulas(body: &str) -> Vec<u8> {
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles",
         "styles.xml",
     )]);
-    zip_entries(vec![
-        ("[Content_Types].xml", content_types.as_bytes()),
-        ("_rels/.rels", dot_rels.as_bytes()),
-        ("word/document.xml", document.as_bytes()),
-        ("word/styles.xml", styles.as_bytes()),
-        ("word/_rels/document.xml.rels", doc_rels.as_bytes()),
-    ])
+    let parts = [
+        ("[Content_Types].xml", content_types),
+        ("_rels/.rels", &dot_rels),
+        ("word/document.xml", &document),
+        ("word/styles.xml", &styles),
+        ("word/_rels/document.xml.rels", &doc_rels),
+    ]
+    .map(|(name, xml)| (name, to_family(xml, family)));
+    zip_entries(
+        parts
+            .iter()
+            .map(|(name, xml)| (*name, xml.as_bytes()))
+            .collect(),
+    )
 }
 
 /// Issue #858 — a page of formulas: every element once, inline and display,

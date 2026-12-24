@@ -504,10 +504,14 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
         };
         ch.push(rank(b"w:u"), format!("<w:u w:val=\"{v}\"/>"));
     }
-    if let Some([r, g, b, _]) = style.bg_color {
+    if style.bg_color.is_some() {
+        /* "No highlight" is `auto`: a file has no transparent black. */
+        let fill = style
+            .shading()
+            .map_or("auto".to_owned(), |[r, g, b, _]| format!("{r:02X}{g:02X}{b:02X}"));
         ch.push(
             rank(b"w:shd"),
-            format!("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{r:02X}{g:02X}{b:02X}\"/>"),
+            format!("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{fill}\"/>"),
         );
     }
     /* Audit gap A.M1 — `<w:vertAlign>` after shading per OOXML §17.3.2.42
@@ -3272,7 +3276,9 @@ fn emit_inline_object(
         written from its own bytes. */
         InlineKind::Math { formula } => {
             let xml = omml::formula_xml(obj.source_xml.as_deref(), formula, style.vanish);
-            push_utf8(&xml, out);
+            /* Issue #325 — one from the clipboard declares its namespaces
+            itself, in the spelling of no particular package. */
+            push_utf8(&mint_root(xml.into_owned()), out);
         }
         /* Issue #357 — run-content leaves (the window walk normally
         writes them inside their source run, see `object_leaf_xml`). */
@@ -3421,6 +3427,9 @@ fn emit_pic_graphic(
     let graphic_data_uri = fam("http://schemas.openxmlformats.org/drawingml/2006/picture");
     let src_rect = src_rect_xml(&framing.crop);
     let turn = xfrm_attrs(framing);
+    /* Issue #1005 — an id from the file is a value like any other. */
+    let mut embed = String::new();
+    push_escaped_attr(rel_id, &mut embed);
     /* Issue #934 — Word's washout. */
     let blip = if framing.washout {
         "><a:lum bright=\"70000\" contrast=\"-70000\"/></a:blip>"
@@ -3434,7 +3443,7 @@ fn emit_pic_graphic(
          <pic:pic>\
          <pic:nvPicPr><pic:cNvPr id=\"0\" name=\"Image\"/><pic:cNvPicPr/></pic:nvPicPr>\
          <pic:blipFill>\
-         <a:blip r:embed=\"{rel_id}\"{blip}{src_rect}\
+         <a:blip r:embed=\"{embed}\"{blip}{src_rect}\
          <a:stretch><a:fillRect/></a:stretch>\
          </pic:blipFill>\
          <pic:spPr>\
@@ -5422,12 +5431,28 @@ fn write_docx_raw(
                     }
                     None => {
                         let prefix = if header { "header" } else { "footer" };
-                        let name = next_hf_part_name(
-                            prefix,
-                            &archive.other_entries,
-                            planned,
-                            &main_dir_prefix,
-                        );
+                        /* "Link to Previous" off: the part is a copy, its
+                        markup names rows of the original's rels. It stands
+                        beside the original, so that their targets hold. */
+                        let original = doc
+                            .copied_from(rid)
+                            .find_map(|from| existing_rels.by_id(from))
+                            .map(|rel| {
+                                crate::opc::archive::resolve_in_package(
+                                    &archive.other_entries,
+                                    names.main.as_str(),
+                                    &rel.target,
+                                )
+                            });
+                        let dir = match &original {
+                            Some(part) => &part[..part.rfind('/').map_or(0, |i| i + 1)],
+                            None => main_dir_prefix.as_str(),
+                        };
+                        let name =
+                            next_hf_part_name(prefix, &archive.other_entries, planned, dir);
+                        if let Some(original) = &original {
+                            part_rels.copy(original, &name, &archive.other_entries);
+                        }
                         planned.push(name.clone());
                         (name, false)
                     }

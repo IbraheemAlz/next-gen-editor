@@ -257,6 +257,27 @@ fn copy_and_paste_keep_it() {
     assert_eq!(of(0), of(1));
 }
 
+/// An emoji in a formula's words is a picture on the PDF page, as it is
+/// anywhere else: its face, eleven megabytes, is never embedded.
+#[test]
+fn an_emoji_in_a_formula_is_a_picture_in_the_pdf() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../ts/public/fonts/NotoColorEmoji.ttf"
+    );
+    let emoji = std::fs::read(path).expect("the shipped face");
+    let font = LoadedFont::parse("noto-emoji".to_string(), emoji).expect("parse a test face");
+    let mut e = with_fonts(engine_with(DocumentTree::from_text("")));
+    e.fonts.insert("noto-emoji".to_string(), Arc::new(font));
+    let words = omml::inline(&omml::words("great \u{1F44D}"));
+    let e = open_in(e, &format!("<w:p>{words}</w:p>"));
+    let Event::PdfExported { bytes, .. } = e.do_export_pdf(format_pdf::PdfProfile::Plain) else {
+        panic!("exported");
+    };
+    assert!(bytes.len() < 2_000_000, "{} bytes", bytes.len());
+    assert!(bytes.windows(6).any(|w| w == b"/Image"));
+}
+
 /// Local probe (veraPDF, a look at the page): the fixture page into
 /// `$FORMULA_PDF_OUT/<profile>.pdf`.
 #[test]

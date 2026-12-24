@@ -491,41 +491,45 @@ fn a_replay_rebuilds_the_same_document() {
 }
 
 /// Issue #857 — hidden text in the selection has no say in what the toolbar
-/// shows, in what Ctrl+B does or in what the painter copies.
+/// shows, in what Ctrl+B does or in what the painter copies; the Font
+/// dialog's "Hidden" box still tells it.
 #[test]
 fn the_tools_read_the_text_that_shows() {
+    let read = |e: &Engine| match e.selection_changed() {
+        Event::SelectionChanged {
+            attrs_at_caret,
+            attrs_mixed,
+            ..
+        } => (attrs_at_caret, attrs_mixed),
+        evt => panic!("expected SelectionChanged: {evt:?}"),
+    };
     let mut e = engine_with(&["note Title", "plain"]);
     select(&mut e, (0, 5), (0, 10));
     toggle(&mut e, FormattingToggle::Bold);
-    let hide = bridge::TextAttrsPatch {
-        effects: Some(bridge::TextEffectsPatch {
-            hidden: Some(true),
-            ..Default::default()
-        }),
+    select(&mut e, (0, 0), (0, 5));
+    let hide = bridge::TextEffectsPatch {
+        hidden: Some(true),
         ..Default::default()
     };
     apply(
         &mut e,
         Command::ApplyFormatting {
-            range: BridgeLogicalRange {
-                start: bpos_top(0, 0),
-                end: bpos_top(0, 5),
+            range: None,
+            attrs: bridge::TextAttrsPatch {
+                effects: Some(hide),
+                ..Default::default()
             },
-            attrs: hide,
         },
     );
+    let (at_caret, mixed) = read(&e);
+    assert!(at_caret.effects.hidden, "nothing but hidden text selected");
+    assert_eq!(mixed.hidden, None);
+
     select(&mut e, (0, 0), (0, 10));
-    let Event::SelectionChanged {
-        attrs_at_caret,
-        attrs_mixed,
-        ..
-    } = e.selection_changed()
-    else {
-        panic!("expected SelectionChanged");
-    };
-    assert!(attrs_at_caret.bold, "the first character that shows");
-    assert!(!attrs_mixed.bold);
-    assert_eq!(attrs_mixed.hidden, Some(true), "the Font dialog's box");
+    let (at_caret, mixed) = read(&e);
+    assert!(at_caret.bold && !at_caret.effects.hidden);
+    assert!(!mixed.bold);
+    assert_eq!(mixed.hidden, Some(true));
 
     apply(&mut e, Command::CopyFormatting);
     select(&mut e, (1, 0), (1, 5));

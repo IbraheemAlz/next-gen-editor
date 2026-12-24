@@ -440,11 +440,10 @@ fn a_link_to_a_bookmark_takes_its_spelling() {
     assert_eq!(*made, ("See".to_string(), "#Budget".to_string()));
 }
 
-/// TEMPORARY probe of review finding links.md L5: writes what a save holds,
-/// asserts nothing. To be removed.
+/// "Link to Previous" off, then save: the section's own header keeps its link,
+/// whose markup names a relationship of the part it was copied from.
 #[test]
-fn l5_probe() {
-    use std::io::Read;
+fn a_header_of_its_own_keeps_the_links_it_was_copied_with() {
     let header = format!(
         r#"<w:hdr xmlns:w="{W}" xmlns:r="{R}"><w:p><w:hyperlink r:id="rId1"><w:r><w:t>the site</w:t></w:r></w:hyperlink></w:p></w:hdr>"#
     );
@@ -458,31 +457,19 @@ fn l5_probe() {
         slot: None,
     };
     let part = ("header1.xml", "header", "header", &*header, &*rels);
+    let want = [("the site".to_string(), "https://a.example/".to_string())];
     let mut e = open(docx_with(two, &[part]));
-    let mut out = String::new();
-    out += &format!("enter: {:?}\n", apply(&mut e, enter()));
-    out += &format!("links inherited: {:?}\n", links(&edited(&e, 0)));
-    apply(&mut e, Command::SetHeaderFooterLink { linked: false });
-    out += &format!("links forked: {:?}\n", links(&edited(&e, 0)));
-    let Event::DocumentSaved { bytes, .. } = apply(&mut e, Command::SaveDocx) else {
+    run(&mut e, enter());
+    run(&mut e, Command::SetHeaderFooterLink { linked: false });
+    assert_eq!(e.undo.current().headers.len(), 2);
+    assert_eq!(links(&edited(&e, 0)), want);
+    let Event::DocumentSaved { bytes, .. } = run(&mut e, Command::SaveDocx) else {
         panic!("SaveDocx");
     };
-    let mut z = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).expect("zip");
-    for i in 0..z.len() {
-        let mut f = z.by_index(i).expect("entry");
-        let mut xml = String::new();
-        let name = f.name().to_string();
-        if name.contains("header") && f.read_to_string(&mut xml).is_ok() {
-            out += &format!("{name}: {xml}\n");
-        } else {
-            out += &format!("{name}\n");
-        }
-    }
     let mut again = open(bytes);
-    apply(&mut again, enter());
-    out += &format!("links reopened: {:?}\n", links(&edited(&again, 0)));
-    let to = "/tmp/claude-1000/s/964833777813/scratchpad/links/l5.txt";
-    let _ = std::fs::write(to, out);
+    run(&mut again, enter());
+    assert_eq!(again.undo.current().headers.len(), 2);
+    assert_eq!(links(&edited(&again, 0)), want);
 }
 
 /// Every story: a link is made, read back, changed and removed where the caret

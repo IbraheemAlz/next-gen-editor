@@ -341,6 +341,33 @@ fn a_table_with_hidden_paragraphs_is_served_from_the_cache() {
     );
 }
 
+/// Issue #857 — thousands of hidden paragraphs in one cell (what a hidden
+/// block of a web page leaves in a file): the cell's key reads each of them a
+/// few times, not once for every other one.
+#[test]
+fn hidden_paragraphs_are_keyed_without_reading_all_of_their_neighbours() {
+    let off = engine::SpanStyle {
+        vanish: Some(true),
+        ..Default::default()
+    };
+    let mut gone = para("");
+    gone.mark_style = Some(Box::new(off));
+    gone.props.contextual_spacing = Some(true);
+    let blocks = vec![engine::Block::Paragraph(gone.clone()); 1000];
+    let engine = tests::test_engine_with_doc(DocumentTree::from_blocks(blocks.clone()));
+    let cfg = engine.layout_cfg.clone().expect("a layout config");
+    let sctx = StyleContext::of(engine.undo.current());
+    let reads = std::cell::Cell::new(0);
+    let at = |i: usize| {
+        reads.set(reads.get() + 1);
+        blocks.get(i)
+    };
+    for i in 0..blocks.len() {
+        table_cache::layered_paragraph_key(&cfg, 1.0, sctx, &gone, Place::in_cell(&at, i));
+    }
+    assert!(reads.get() < 5 * blocks.len(), "{} reads", reads.get());
+}
+
 /// Issue #379 — content-identical tables at the same width and depth
 /// share one entry; the same content at another width is its own entry
 /// and lays out to the width it is offered.

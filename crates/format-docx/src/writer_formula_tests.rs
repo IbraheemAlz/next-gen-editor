@@ -7,7 +7,7 @@ use super::*;
 use crate::opc::archive::read_docx;
 use crate::test_fixtures::formulas::{
     display, docx_with_formulas, formula_paragraphs, formulas_docx, fraction, inline, quadratic,
-    run,
+    run, strict_docx_with_formulas,
 };
 use engine::{BlockPath, CommentAnchorKind, LogicalPos};
 
@@ -337,6 +337,109 @@ fn a_comment_inside_a_formula_is_its_own() {
     assert!(xml.contains(&run("x")), "{xml}");
 }
 
+/// `doc` with a formula from the clipboard behind the first two characters.
+fn with_pasted(doc: &DocumentTree, xml: &str) -> DocumentTree {
+    let mut object = crate::pasted_formula(xml).expect("formula");
+    object.at = 2;
+    let mut doc = doc.insert_text(at(0, 2), "\u{FFFC}");
+    let mut p = doc.nth_paragraph(0).expect("p").clone();
+    p.inline_objects.push(object);
+    doc.blocks[0] = Block::Paragraph(p);
+    doc
+}
+
+/// Issue #325 — in a Strict document a pasted formula is Strict, not of a
+/// second family next to the document's.
+#[test]
+fn a_formula_pasted_into_a_strict_document_is_strict() {
+    let source = strict_docx_with_formulas(&format!("<w:p>{}</w:p>", text("a ")));
+    let archive = read_docx(&source).expect("read");
+    let doc = with_pasted(&archive.document, &inline(&run("x")));
+    let xml = saved(&archive, &doc);
+    assert!(!xml.contains("schemas.openxmlformats.org"), "{xml}");
+    let back = read_docx(&write_docx(&archive, &doc).expect("write")).expect("reread");
+    assert_eq!(
+        formulas(back.document.nth_paragraph(0).expect("p")),
+        [(2, "x".to_owned())]
+    );
+}
+
+/// Issue #857 — `xml` with every run hidden text.
+fn secret(xml: &str) -> String {
+    xml.replace("</w:rPr>", "<w:vanish/></w:rPr>")
+}
+
+/// What the page shows of the first paragraph.
+fn shown(doc: &DocumentTree) -> String {
+    let doc = doc.without_hidden_text();
+    doc.nth_paragraph(0).expect("paragraph").text.clone()
+}
+
+/// Issue #857 — a formula whose runs are hidden text in the file is hidden on
+/// the page, and an edit next to it leaves it as it is.
+#[test]
+fn a_formula_hidden_in_the_file_is_hidden_text() {
+    let formula = secret(&inline(&quadratic()));
+    let source = docx_with_formulas(&format!("<w:p>{}{formula}{}</w:p>", text("a "), text(" b")));
+    let archive = read_docx(&source).expect("read");
+    let p = archive.document.nth_paragraph(0).expect("p");
+    assert_eq!(p.text, "a \u{FFFC} b");
+    assert_eq!(shown(&archive.document), "a  b");
+    assert_eq!(saved(&archive, &archive.document), document_xml_of(&source));
+    let doc = archive.document.insert_text(at(0, 1), "X");
+    let xml = saved(&archive, &doc);
+    assert_eq!(
+        xml,
+        document_xml_of(&source).replace(">a </w:t>", ">aX </w:t>")
+    );
+}
+
+/// Issue #857 — hidden in part: the page shows the rest, the file keeps all
+/// of it.
+#[test]
+fn a_formula_hidden_in_part_shows_the_rest() {
+    let formula = inline(&(run("x=") + &secret(&run("y+")) + &run("1")));
+    let source = docx_with_formulas(&format!("<w:p>{}{formula}</w:p>", text("a ")));
+    let archive = read_docx(&source).expect("read");
+    let p = archive.document.nth_paragraph(0).expect("p");
+    assert_eq!(formulas(p), [(2, "x=1".to_owned())]);
+    assert_eq!(shown(&archive.document), "a \u{FFFC}");
+    let doc = archive.document.insert_text(at(0, 1), "X");
+    assert!(saved(&archive, &doc).contains(&formula));
+}
+
+/// Issue #857 — hiding a formula in the editor hides it in the file, and
+/// showing it again shows it there: right away, and after a reopen.
+#[test]
+fn hiding_and_showing_a_formula_is_saved() {
+    let source = docx_with_formulas(&format!(
+        "<w:p>{}{}{}</w:p>",
+        text("a "),
+        inline(&quadratic()),
+        text(" b")
+    ));
+    let archive = read_docx(&source).expect("read");
+    let set = |doc: &DocumentTree, vanish| {
+        let vanish = SpanStyle {
+            vanish: Some(vanish),
+            ..SpanStyle::default()
+        };
+        doc.apply_style(at(0, 0), at(0, 5), vanish)
+    };
+    let says = formulas(archive.document.nth_paragraph(0).expect("p"));
+    let hidden = set(&archive.document, true);
+    assert_eq!(shown(&hidden), " b");
+    let again = read_docx(&write_docx(&archive, &hidden).expect("write")).expect("reread");
+    assert_eq!(shown(&again.document), " b");
+    for (from, doc) in [(&archive, &hidden), (&again, &again.document)] {
+        let doc = set(doc, false);
+        assert!(!saved(from, &doc).contains("<w:vanish/>"));
+        let back = read_docx(&write_docx(from, &doc).expect("write")).expect("reread");
+        assert_eq!(shown(&back.document), "a \u{FFFC} b");
+        assert_eq!(formulas(back.document.nth_paragraph(0).expect("p")), says);
+    }
+}
+
 /// A formula from the clipboard is written into a part whose root never
 /// named the math namespace.
 #[test]
@@ -346,12 +449,7 @@ fn a_pasted_formula_brings_its_namespace() {
         text("a ")
     )))
     .expect("read");
-    let mut object = crate::pasted_formula(&inline(&run("x"))).expect("formula");
-    object.at = 2;
-    let mut doc = archive.document.insert_text(at(0, 2), "\u{FFFC}");
-    let mut p = doc.nth_paragraph(0).expect("p").clone();
-    p.inline_objects.push(object);
-    doc.blocks[0] = Block::Paragraph(p);
+    let doc = with_pasted(&archive.document, &inline(&run("x")));
     let xml = saved(&archive, &doc);
     assert!(xml.contains(crate::parts::omml::NS_MATH), "{xml}");
     let back = read_docx(&write_docx(&archive, &doc).expect("write")).expect("reread");

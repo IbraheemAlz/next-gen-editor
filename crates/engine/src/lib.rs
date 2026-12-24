@@ -167,7 +167,7 @@ pub use revision_refs::{RevisionEntry, RevisionPick, RevisionRef, RevisionSlot};
 /// Issue #368 — the document's stories (body, headers, footers, notes, text
 /// boxes) and how each is edited as a tree of its own.
 mod stories;
-pub use stories::{StoryRef, StoryRoot, forked_story};
+pub use stories::{StoryRef, StoryRoot};
 pub mod builtin_styles;
 #[cfg(test)]
 mod builtin_styles_tests;
@@ -612,6 +612,13 @@ pub struct DocumentTree {
     /// mutated (or created) since load; the writer regenerates exactly
     /// these and passthroughs the rest byte-identical.
     pub hf_dirty: HfDirty,
+    /// The part each header or footer the editor made as a copy was copied
+    /// from ("Link to Previous" off, [`Self::with_copied_part`]), both by
+    /// relationship id. The copy's markup still names relationships of that
+    /// part (a link, a picture, a chart), so the writer gives the new part a
+    /// copy of its rows.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub hf_copied_from: std::collections::BTreeMap<String, String>,
     /// Issues #74/#43 — flips when the engine mutates `settings`
     /// (currently only `even_and_odd_headers`). Never set by reads.
     /// Issue #354 — informational only: the writer no longer gates on it,
@@ -7997,6 +8004,7 @@ impl DocumentTree {
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
+            hf_copied_from: Default::default(),
             settings_dirty: false,
             document_root_attrs: Vec::new(),
             part_root_attrs: Default::default(),
@@ -8057,6 +8065,7 @@ impl DocumentTree {
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
+            hf_copied_from: Default::default(),
             settings_dirty: false,
             document_root_attrs: Vec::new(),
             part_root_attrs: Default::default(),
@@ -8119,6 +8128,7 @@ impl DocumentTree {
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
+            hf_copied_from: Default::default(),
             settings_dirty: false,
             document_root_attrs: Vec::new(),
             part_root_attrs: Default::default(),
@@ -8161,6 +8171,7 @@ impl DocumentTree {
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
+            hf_copied_from: Default::default(),
             settings_dirty: false,
             document_root_attrs: Vec::new(),
             part_root_attrs: Default::default(),
@@ -8203,6 +8214,7 @@ impl DocumentTree {
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
+            hf_copied_from: Default::default(),
             settings_dirty: false,
             document_root_attrs: Vec::new(),
             part_root_attrs: Default::default(),
@@ -8298,6 +8310,7 @@ impl DocumentTree {
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
+            hf_copied_from: Default::default(),
             settings_dirty: false,
             document_root_attrs: Vec::new(),
             part_root_attrs: Default::default(),
@@ -9446,6 +9459,7 @@ impl DocumentTree {
                 styles_dirty: self.styles_dirty,
                 numbering: self.numbering.clone(),
                 hf_dirty: self.hf_dirty.clone(),
+                hf_copied_from: self.hf_copied_from.clone(),
                 settings_dirty: self.settings_dirty,
                 document_root_attrs: self.document_root_attrs.clone(),
                 part_root_attrs: self.part_root_attrs.clone(),
@@ -9497,6 +9511,7 @@ impl DocumentTree {
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
+            hf_copied_from: self.hf_copied_from.clone(),
             settings_dirty: self.settings_dirty,
             document_root_attrs: self.document_root_attrs.clone(),
             part_root_attrs: self.part_root_attrs.clone(),
@@ -9968,6 +9983,7 @@ impl DocumentTree {
             styles_dirty: split.styles_dirty,
             numbering: split.numbering.clone(),
             hf_dirty: split.hf_dirty.clone(),
+            hf_copied_from: split.hf_copied_from.clone(),
             settings_dirty: split.settings_dirty,
             document_root_attrs: split.document_root_attrs.clone(),
             part_root_attrs: split.part_root_attrs.clone(),
@@ -10156,6 +10172,7 @@ impl DocumentTree {
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
+            hf_copied_from: self.hf_copied_from.clone(),
             settings_dirty: self.settings_dirty,
             document_root_attrs: self.document_root_attrs.clone(),
             part_root_attrs: self.part_root_attrs.clone(),
@@ -10257,6 +10274,7 @@ impl DocumentTree {
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
+            hf_copied_from: self.hf_copied_from.clone(),
             settings_dirty: self.settings_dirty,
             document_root_attrs: self.document_root_attrs.clone(),
             part_root_attrs: self.part_root_attrs.clone(),
@@ -10339,6 +10357,7 @@ impl DocumentTree {
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
+            hf_copied_from: self.hf_copied_from.clone(),
             settings_dirty: self.settings_dirty,
             document_root_attrs: self.document_root_attrs.clone(),
             part_root_attrs: self.part_root_attrs.clone(),
@@ -10428,6 +10447,7 @@ impl DocumentTree {
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
+            hf_copied_from: self.hf_copied_from.clone(),
             settings_dirty: self.settings_dirty,
             document_root_attrs: self.document_root_attrs.clone(),
             part_root_attrs: self.part_root_attrs.clone(),
@@ -10471,6 +10491,7 @@ impl DocumentTree {
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
+            hf_copied_from: self.hf_copied_from.clone(),
             settings_dirty: self.settings_dirty,
             document_root_attrs: self.document_root_attrs.clone(),
             part_root_attrs: self.part_root_attrs.clone(),
@@ -11097,6 +11118,7 @@ impl DocumentTree {
             styles_dirty: self.styles_dirty,
             numbering: next_numbering,
             hf_dirty: self.hf_dirty.clone(),
+            hf_copied_from: self.hf_copied_from.clone(),
             settings_dirty: self.settings_dirty,
             document_root_attrs: self.document_root_attrs.clone(),
             part_root_attrs: self.part_root_attrs.clone(),
@@ -11190,6 +11212,7 @@ impl DocumentTree {
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
+            hf_copied_from: self.hf_copied_from.clone(),
             settings_dirty: self.settings_dirty,
             document_root_attrs: self.document_root_attrs.clone(),
             part_root_attrs: self.part_root_attrs.clone(),
@@ -11258,6 +11281,7 @@ impl DocumentTree {
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
+            hf_copied_from: self.hf_copied_from.clone(),
             settings_dirty: self.settings_dirty,
             document_root_attrs: self.document_root_attrs.clone(),
             part_root_attrs: self.part_root_attrs.clone(),
@@ -11468,6 +11492,7 @@ impl DocumentTree {
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
+            hf_copied_from: self.hf_copied_from.clone(),
             settings_dirty: self.settings_dirty,
             document_root_attrs: self.document_root_attrs.clone(),
             part_root_attrs: self.part_root_attrs.clone(),
@@ -11935,6 +11960,7 @@ impl DocumentTree {
                 styles_dirty: self.styles_dirty,
                 numbering: self.numbering.clone(),
                 hf_dirty: self.hf_dirty.clone(),
+                hf_copied_from: self.hf_copied_from.clone(),
                 settings_dirty: self.settings_dirty,
                 document_root_attrs: self.document_root_attrs.clone(),
                 part_root_attrs: self.part_root_attrs.clone(),
@@ -12082,6 +12108,7 @@ impl DocumentTree {
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
+            hf_copied_from: self.hf_copied_from.clone(),
             settings_dirty: self.settings_dirty,
             document_root_attrs: self.document_root_attrs.clone(),
             part_root_attrs: self.part_root_attrs.clone(),
@@ -12197,6 +12224,7 @@ impl DocumentTree {
                 styles_dirty: self.styles_dirty,
                 numbering: self.numbering.clone(),
                 hf_dirty: self.hf_dirty.clone(),
+                hf_copied_from: self.hf_copied_from.clone(),
                 settings_dirty: self.settings_dirty,
                 document_root_attrs: self.document_root_attrs.clone(),
                 part_root_attrs: self.part_root_attrs.clone(),
@@ -12268,6 +12296,7 @@ impl DocumentTree {
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
+            hf_copied_from: self.hf_copied_from.clone(),
             settings_dirty: self.settings_dirty,
             document_root_attrs: self.document_root_attrs.clone(),
             part_root_attrs: self.part_root_attrs.clone(),
@@ -12425,6 +12454,7 @@ impl DocumentTree {
                     styles_dirty: self.styles_dirty,
                     numbering: self.numbering.clone(),
                     hf_dirty: self.hf_dirty.clone(),
+                    hf_copied_from: self.hf_copied_from.clone(),
                     settings_dirty: self.settings_dirty,
                     document_root_attrs: self.document_root_attrs.clone(),
                     part_root_attrs: self.part_root_attrs.clone(),
@@ -12484,6 +12514,7 @@ impl DocumentTree {
                 styles_dirty: self.styles_dirty,
                 numbering: self.numbering.clone(),
                 hf_dirty: self.hf_dirty.clone(),
+                hf_copied_from: self.hf_copied_from.clone(),
                 settings_dirty: self.settings_dirty,
                 document_root_attrs: self.document_root_attrs.clone(),
                 part_root_attrs: self.part_root_attrs.clone(),
@@ -12714,6 +12745,7 @@ impl DocumentTree {
                 styles_dirty: self.styles_dirty,
                 numbering: self.numbering.clone(),
                 hf_dirty: self.hf_dirty.clone(),
+                hf_copied_from: self.hf_copied_from.clone(),
                 settings_dirty: self.settings_dirty,
                 document_root_attrs: self.document_root_attrs.clone(),
                 part_root_attrs: self.part_root_attrs.clone(),
@@ -13024,6 +13056,7 @@ impl DocumentTree {
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
+            hf_copied_from: self.hf_copied_from.clone(),
             settings_dirty: self.settings_dirty,
             document_root_attrs: self.document_root_attrs.clone(),
             part_root_attrs: self.part_root_attrs.clone(),
@@ -20148,6 +20181,7 @@ mod tests {
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
+            hf_copied_from: Default::default(),
             settings_dirty: false,
             document_root_attrs: Vec::new(),
             part_root_attrs: Default::default(),

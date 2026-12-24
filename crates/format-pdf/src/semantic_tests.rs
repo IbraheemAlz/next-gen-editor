@@ -498,16 +498,15 @@ fn an_internal_link_is_followed_as_in_the_editor() {
         let options = PdfExportOptions::new(PdfProfile::A2u);
         export_with(&pages, &stack, &texts, &sem, options)
     };
+    /* The pages are the objects 3 and 5. */
     let to_page_2 = b"/Dest [5 0 R /XYZ 72 770 0]";
     let pdf = export(link(8, 14, "budget"), &["Budget"]);
     assert!(contains(&pdf, to_page_2), "in another case");
     let pdf = export(link(8, 14, "budget"), &["BUDGET", "budget"]);
     assert!(contains(&pdf, to_page_2));
     let pdf = export(link(0, 3, "_top"), &["_Top"]);
-    assert!(contains(&pdf, b"/Dest [4 0 R /XYZ 0 842 0]"), "{:?}", {
-        let s = String::from_utf8_lossy(&pdf).into_owned();
-        s.find("/Dest").map(|at| s[at..at + 40].to_string())
-    });
+    let to_the_top = b"/Dest [3 0 R /XYZ 0 842 0]";
+    assert!(contains(&pdf, to_the_top), "no bookmark's place");
 }
 
 /// The PDF makes clickable what the editor opens, and nothing else: a reader

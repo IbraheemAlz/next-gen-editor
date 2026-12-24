@@ -34,6 +34,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::bounds_repair::{repair_para_props, repair_span_style_sizes};
 use crate::clear_format::{paragraph_look_fragments, repainted_run};
 use crate::{
     BlockPath, CharAdvanced, DocumentTree, FormatReview, LogicalPos, ParaProperties, Paragraph,
@@ -54,6 +55,30 @@ impl CopiedFormat {
     /// so that painting changes the paragraphs it touches?
     pub fn has_paragraph(&self) -> bool {
         self.paragraph.is_some()
+    }
+
+    /// Issue #999 — hold every measure it carries to the bounds of the
+    /// commands and readers (`bounds_repair`); how many values moved. For a
+    /// format out of a snapshot: painting it passes no other door.
+    pub fn repair_bounds(&mut self) -> u32 {
+        let Self { text, paragraph } = self;
+        let mut n = text.repair_bounds();
+        if let Some(p) = paragraph.as_deref_mut() {
+            let CopiedParagraph {
+                style_id: _,
+                props,
+                mark,
+            } = p;
+            n += repair_para_props(props) + mark.repair_bounds();
+        }
+        n
+    }
+}
+
+impl CopiedText {
+    fn repair_bounds(&mut self) -> u32 {
+        let Self { own, look } = self;
+        repair_span_style_sizes(own) + repair_span_style_sizes(look)
     }
 }
 
@@ -278,7 +303,8 @@ impl DocumentTree {
         let (lo, hi) = (para.snap_offset(from.lo), para.snap_offset(from.hi));
         let first = para
             .text
-            .get(lo as usize..hi as usize)?
+            .get(lo as usize..hi as usize)
+            .unwrap_or_default()
             .char_indices()
             .map(|(i, _)| lo + i as u32)
             .find(|&at| !skipped.iter().any(|&(a, b)| a <= at && at < b));

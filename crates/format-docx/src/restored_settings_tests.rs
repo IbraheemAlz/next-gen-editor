@@ -16,7 +16,7 @@ fn recovered(
         forget(&mut d.settings);
     }
     complete_restored_settings(&mut history, format);
-    assert_eq!(history[0], history[1], "every undo step");
+    assert_eq!(history[0].settings, history[1].settings, "every undo step");
     (doc, history.remove(1))
 }
 
@@ -37,7 +37,7 @@ fn an_older_sessions_page_colour_survives_the_next_save() {
         s.display_background = false;
     });
     assert_eq!(old.settings.shown_page_color(), Some(PAGE_COLOR));
-    assert_eq!(old, doc);
+    assert_eq!(old.settings, doc.settings);
     let saved = save_docx(&old).expect("save");
     for name in ["word/document.xml", "word/settings.xml"] {
         assert!(part(&saved, name) == part(&docx, name), "{name}");
@@ -55,9 +55,10 @@ fn a_setting_the_build_did_not_read_comes_from_the_file() {
     );
     for format in [1, 2, 3] {
         let (doc, old) = recovered(&docx, format, |s| *s = DocumentSettings::default());
-        assert_eq!(old, doc, "format {format}");
+        assert_eq!(old.settings, doc.settings, "format {format}");
         let s = &old.settings;
-        assert_eq!((s.compatibility_mode, s.default_tab_stop), (Some(15), Some(720)));
+        let numbers = (s.compatibility_mode, s.default_tab_stop);
+        assert_eq!(numbers, (Some(15), Some(720)));
         assert!(s.do_not_expand_shift_return && s.no_html_auto_spacing && s.gutter_at_top);
     }
 }

@@ -557,6 +557,61 @@ fn ua1_export_is_tagged_with_the_document_structure() {
     );
 }
 
+/// Issue #991 — the header rows a table repeats on every page are read out
+/// once, whatever stands in their first cell: nothing (a table with row
+/// headings), the cell a vertical merge goes on through, a link, a picture.
+#[test]
+fn repeated_header_rows_are_tagged_once() {
+    use engine::VMergeRole::{Continue, None as Plain, Restart};
+    let row = |header: bool, a: engine::TableCell, b: engine::TableCell| engine::TableRow {
+        props: engine::RowProperties {
+            header,
+            ..Default::default()
+        },
+        cells: vec![a, b],
+        ..Default::default()
+    };
+    let mut linked = cell("example.org", Plain);
+    if let Some(engine::Block::Paragraph(p)) = linked.blocks.first_mut() {
+        p.hyperlinks = vec![link(0, 11, "https://example.org/")];
+    }
+    let mut rows = vec![
+        row(true, cell("", Plain), cell("2024", Plain)),
+        row(true, cell("Region", Restart), linked),
+        row(true, cell("", Continue), cell("Q1", Plain)),
+        row(true, cell("", Plain), cell("", Plain)),
+    ];
+    let body_rows = 90;
+    rows.extend((0..body_rows).map(|_| row(false, cell("North", Plain), cell("", Plain))));
+    let table = engine::Table {
+        grid: vec![2400, 2400],
+        rows,
+        ..Default::default()
+    };
+    let picture = EngineBlockPath {
+        steps: vec![
+            engine::PathStep::Block(0),
+            engine::PathStep::Cell { row: 3, col: 1 },
+            engine::PathStep::Block(0),
+        ],
+    };
+    let doc = doc_of(vec![engine::Block::Table(table)]).insert_inline_image_at(
+        EnginePos::new(picture, 0),
+        engine::ImageBlob {
+            content_type: "image/png".into(),
+            data: format_pdf::test_images::png_rgba(2, 2, &[200; 16]),
+        },
+        127_000,
+        127_000,
+    );
+    let content = content_streams(&export(&engine_with(doc), format_pdf::PdfProfile::Ua1));
+    let count = |what: &str| content.matches(what).count();
+    let repeats = count("/Type /Pagination");
+    assert!(repeats > 0 && repeats % 4 == 0, "{repeats}: more than one page");
+    let tagged = ["/P <<", "/Link <<", "/Figure <<"].map(count);
+    assert_eq!(tagged, [body_rows + 3, 1, 1]);
+}
+
 #[test]
 fn untagged_profiles_carry_no_structure() {
     let engine = engine_with(tagged_doc());
