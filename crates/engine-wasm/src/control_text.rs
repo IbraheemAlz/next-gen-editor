@@ -81,7 +81,7 @@ impl Engine {
         let sel = self.selection.as_ref()?;
         let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
         self.with_selection_doc(|d| {
-            let end = typing_replace_end(d, &start, end, "x");
+            let end = self.typing_replace_end(d, &start, end, "x");
             let (s, e) = (to_engine_pos(start), to_engine_pos(end));
             let around = d.content_controls_at(&s, &e);
             around.into_iter().find(|c| holds(c, &s, &e))

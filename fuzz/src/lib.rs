@@ -862,6 +862,7 @@ fn keeps_tables_square(cmd: &bridge::Command) -> bool {
         cmd,
         C::MergeCells { .. }
             | C::SplitCell { .. }
+            | C::SplitCells { .. }
             | C::InsertRow { .. }
             | C::DeleteRow { .. }
             | C::InsertColumn { .. }
@@ -1131,9 +1132,9 @@ pub fn run_layout_paginate(data: &[u8]) {
 /// with a format's magic sequence at byte 0, same as the media a `.docx`
 /// relationship actually carries; consuming a prefix would shift that
 /// magic out of place and desync every committed seed from the format it
-/// was built to exercise. `content_type` / `alpha` / `allow_cmyk` still
-/// vary — from the data's own bytes, without shifting it — so the
-/// declared-content-type fallback path (WMF/SVG have no magic) and both
+/// was built to exercise. `content_type` / `alpha` still vary — from the
+/// data's own bytes, without shifting it — so the declared-content-type
+/// fallback path (WMF/SVG have no magic) and both
 /// `AlphaMode`s get real coverage too.
 ///
 /// Asserts the typed-skip contract (module doc of `format_pdf`'s
@@ -1171,8 +1172,7 @@ pub fn run_format_pdf_image_decode(data: &[u8]) {
     } else {
         format_pdf::AlphaMode::Flatten([255, 250, 240])
     };
-    let allow_cmyk = data.first().is_some_and(|b| b & 0x80 != 0);
-    match format_pdf::prepare_image(data, content_type, alpha, allow_cmyk) {
+    match format_pdf::prepare_image(data, content_type, alpha) {
         Ok(img) => {
             assert!(
                 img.width > 0 && img.height > 0,
@@ -1263,7 +1263,7 @@ fn check_metafile(file: &[u8]) {
         let Some(pixels) = m.bitmap(file, number) else {
             continue;
         };
-        let _ = format_pdf::prepare_image(&pixels, "", format_pdf::AlphaMode::SoftMask, true);
+        let _ = format_pdf::prepare_image(&pixels, "", format_pdf::AlphaMode::SoftMask);
     }
 }
 

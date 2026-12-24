@@ -90,6 +90,10 @@ paths:
   behind both (mapping, pens, clip) and keeps marks in the file's own units; `played_metafile.rs` sizes them and sets the
   words in our faces, as long as the file says. A record that is not understood is skipped, a record's bytes end with the
   record, every count has a bound in `mod.rs`; a file that shows nothing keeps its named frame. Fuzz: `metafile_play`.
+- **A tool changes one part of `ImageRect.framing` and sends all of it back, so the list has the DOCUMENT's framing**
+  (`InlineObject::framing`), never that of the page: a picture with a look is laid out without its crop, which its drawing
+  holds. What turned text (#1061) adds is in `rotation_deg` alone, the turn as it is SEEN: the overlays stand by that one,
+  the turn handle sends the difference. `picture_turned_text_tests.rs`; e2e: `picture-border-crop.spec.ts`.
 - **Crop mode is the shell's** (`picture-crop-mode.ts`, `CropOverlay`): the engine hears of it once, when it ends.
 - **The arrows move a floating picture** (`image-keys.ts` `nudge`); a held key is one undo step (`undo_burst.rs`).
 - Roundtrip steps 265 (framing), 267 (description), 268 (wrap). e2e: `picture-{tools,places,wrap,alt-text,drop}`.

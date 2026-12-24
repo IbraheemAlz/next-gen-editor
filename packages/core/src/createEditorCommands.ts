@@ -285,6 +285,9 @@ export interface PictureAddress {
     readonly story?: TextBoxHop[];
 }
 
+/** Which cells "Split Cells" is about and what each becomes (issue #1355). */
+export type CellSplit = Omit<Extract<Command, { type: 'SPLIT_CELLS' }>, 'type' | 'table_path'>;
+
 /** Issue #866 — what `insertCaption` writes; unset parts take Word's
  *  defaults (1, 2, 3; below; with the label). */
 export interface CaptionOptions {
@@ -673,7 +676,12 @@ export interface EditorCommands {
         toRow: number,
         toCol: number,
     ): Promise<Event>;
+    /** Undo a merge: the merged cell at a grid position is split into the
+     *  cells it was. */
     splitCell(tablePath: BlockPath, row: number, col: number): Promise<Event>;
+    /** Word's "Split Cells" (issue #1355): each cell of a rectangle of the
+     *  grid into columns and rows, joined first with `merge_first`. */
+    splitCells(tablePath: BlockPath, split: CellSplit): Promise<Event>;
     setCellShading(
         tablePath: BlockPath,
         row: number,
@@ -743,6 +751,10 @@ export interface EditorCommands {
     /** Issue #920 — make the selected rows text, with only the caret in the
      *  table all of them; `separator` stands between the cells of a row. */
     convertTableToText(separator: TextSeparator): Promise<Event>;
+    /** Issue #1356 — cut the innermost table above its first selected row: two
+     *  tables with an empty paragraph between them, the caret in it. At the
+     *  first row the paragraph comes above the table. */
+    splitTable(): Promise<Event>;
 
     /* Layout authoring (Sprint 2 UI Edition — shipped with the
      * matching Rust bridge additions in `crates/bridge/src/command.rs`
@@ -1210,12 +1222,11 @@ export interface EditorCommands {
     /** `A1b` / `A2u` / `X3`, or `Ua1` — issue #360: the tagged,
      *  accessible PDF/UA-1 export (on a PDF/A-2u base; `A2u` itself stays
      *  untagged). Issue #849 — `Plain` promises no conformance: what a print
-     *  uses, because it leaves the least out (an archival or a print-shop
-     *  profile cannot carry a CMYK picture, a printed page must). What an
-     *  export did leave out is `createEditorState().lastExportNotes()`
-     *  (issue #190). Issue #937 — `pageBackground: false` leaves the page
-     *  colour out, as a print does; without it the PDF looks like the
-     *  screen. */
+     *  uses, because the inks of a CMYK picture go to the printer as they are
+     *  (the other profiles say how they look in sRGB). What an export left out
+     *  is `createEditorState().lastExportNotes()` (issue #190). Issue #937 —
+     *  `pageBackground: false` leaves the page colour out, as a print does;
+     *  without it the PDF looks like the screen. */
     exportPdf(conformance: PdfConformance, opts?: { pageBackground?: boolean }): Promise<Event>;
     /** `SaveDocument { format: 'html' }` — `crates/format-html` (Sprint 9). */
     exportHtml(): Promise<Event>;
@@ -1597,6 +1608,8 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             }),
         splitCell: (table_path, row, col) =>
             dispatch({ type: 'SPLIT_CELL', table_path, row, col }),
+        splitCells: (table_path, split) =>
+            dispatch({ type: 'SPLIT_CELLS', table_path, ...split }),
         setCellShading: (table_path, row, col, color) =>
             dispatch({
                 type: 'SET_CELL_SHADING',
@@ -1643,6 +1656,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         sortParagraphs: (keys, separator, header) =>
             dispatch({ type: 'SORT_PARAGRAPHS', keys, separator, header }),
         moveParagraphs: (up) => dispatch({ type: 'MOVE_PARAGRAPHS', up }),
+        splitTable: () => dispatch({ type: 'SPLIT_TABLE' }),
         getTextFields: (other) =>
             dispatch({ type: 'GET_TEXT_FIELDS', ...(other === undefined ? {} : { other }) }),
         convertTextToTable: (separator, columns) =>

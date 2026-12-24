@@ -255,6 +255,8 @@ mod row_exceptions_tests;
 mod shown_rows;
 #[cfg(test)]
 mod shown_rows_tests;
+/// Issue #1356 — one table made two.
+mod split_table;
 /// Issue #1348 — what a style says, for the dialog that edits it.
 mod style_report;
 #[cfg(test)]
@@ -5339,29 +5341,35 @@ fn build_note_bodies(
         let body = note_body_of(doc, r.anchor, content_width, fonts, cfg, scale, sctx, cache);
         bodies.extend(body.map(|body| (r.anchor, body)));
     }
-    let notice = doc
-        .special_note(
-            engine::NoteKind::Footnote,
-            engine::NoteType::ContinuationNotice,
+    let notice = continuation_notice(doc);
+    let notice = (!notice.is_empty()).then(|| {
+        layout_note_blocks(
+            notice,
+            content_width,
+            fonts,
+            cfg,
+            scale,
+            sctx.with_self_mark(""),
+            cache,
         )
-        .filter(|n| {
-            n.body.iter().any(|b| match b {
-                engine::Block::Paragraph(p) => !p.text.is_empty(),
-                engine::Block::Table(_) => true,
-            })
-        })
-        .map(|n| {
-            layout_note_blocks(
-                &n.body,
-                content_width,
-                fonts,
-                cfg,
-                scale,
-                sctx.with_self_mark(""),
-                cache,
-            )
-        });
+    });
     (bodies, notice)
+}
+
+/// What stands below a note on a page it goes on from; nothing unless the
+/// document says something there.
+fn continuation_notice(doc: &DocumentTree) -> &[engine::Block] {
+    let says_something = |b: &engine::Block| match b {
+        engine::Block::Paragraph(p) => !p.text.is_empty(),
+        engine::Block::Table(_) => true,
+    };
+    doc.special_note(
+        engine::NoteKind::Footnote,
+        engine::NoteType::ContinuationNotice,
+    )
+    .map(|n| n.body.as_slice())
+    .filter(|body| body.iter().any(says_something))
+    .unwrap_or_default()
 }
 
 /// Issue #130 — one note table: the referenced note bodies laid out at
@@ -9530,40 +9538,14 @@ fn x_distance_to_line(line: &LineGeom, target_x: f32) -> f32 {
     }
 }
 
-/// Epic #555 row 33 (cursor memo §10) — Enter in an EMPTY list item ends
-/// the list there instead of splitting the paragraph: a nested item moves
-/// up one level, a top-level item leaves the list (Word; the OnlyOffice
-/// model "loses or outdents its numbering"). `None` when the paragraph at
-/// `at` is not an empty list item, so Enter splits as usual. Issue #662 —
-/// a list-membership change like the list buttons', so with `review` it
-/// records the paragraph's `<w:pPrChange>` (the ONE recorder,
-/// [`DocumentTree::paragraph_command`]).
-fn empty_list_item_exit(
-    doc: &DocumentTree,
-    at: &BridgeLogicalPos,
-    review: Option<engine::ReviewStamp<'_>>,
-) -> Option<DocumentTree> {
+/// The level of the list item at `at` when that is EMPTY. Issue #857 — hidden
+/// text does not make it an item with content.
+fn empty_list_item(doc: &DocumentTree, at: &BridgeLogicalPos) -> Option<u8> {
     let path = bridge_to_engine_path(at.path.clone());
     let para = doc.paragraph_at_path(&path)?;
-    let item = para.list_item?;
-    /* Issue #857 — hidden text does not make it an item with content. */
-    if !para.text.is_empty()
-        && !doc
-            .hidden_text()
-            .visible_at(doc, &path, para)
-            .text
-            .is_empty()
-    {
-        return None;
-    }
-    let pos = to_engine_pos(at.clone());
-    doc.paragraph_command(pos.clone(), pos, review, |d, s, e| {
-        Some(if item.ilvl > 0 {
-            d.change_list_level_on_range(s, e, -1)
-        } else {
-            d.clear_list_item_on_range(s, e)
-        })
-    })
+    let level = para.list_item?.ilvl;
+    let seen = || doc.hidden_text().visible_at(doc, &path, para);
+    (para.text.is_empty() || seen().text.is_empty()).then_some(level)
 }
 
 /// The first (`at_end == false`) or last caret position of the story tree
@@ -10564,6 +10546,55 @@ struct ReplacedStyle {
     outside: SpanStyle,
 }
 
+impl Engine {
+    /// Issues #598 / #605 — where text typed or pasted over the selection
+    /// `[start, end)` of `doc` stops replacing: a selection that ends in the
+    /// separators after a word, right before the next word (a double-clicked
+    /// word), keeps them, so the inserted text does not glue onto the next word
+    /// (`engine::words::typing_replace_end`). `typed` is the inserted text, or
+    /// the LAST paragraph of a multi-paragraph paste. Only inside one paragraph
+    /// of the page; any other range is replaced whole. Every replace of the
+    /// selection goes through it: typing, an IME commit, a single- or
+    /// multi-line plain paste and an HTML paste, body and stories.
+    fn typing_replace_end(
+        &self,
+        doc: &DocumentTree,
+        start: &BridgeLogicalPos,
+        end: BridgeLogicalPos,
+        typed: &str,
+    ) -> BridgeLogicalPos {
+        let (from, to) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
+        if from == to || doc.placeholder_at(&from, &to).is_some() {
+            return end;
+        }
+        if self.review.view.resolution() == Some(true)
+            && let Some(kept) = doc.typing_replace_end_when_accepted(&from, &to, typed)
+        {
+            return to_bridge_pos(kept);
+        }
+        let Some(para) = doc
+            .paragraph_at_path(&to.path)
+            .filter(|_| from.path == to.path)
+        else {
+            return end;
+        };
+        let (from, to) = (from.offset as usize, to.offset as usize);
+        BridgeLogicalPos {
+            path: end.path,
+            offset: engine::words::typing_replace_end(&para.text, from, to, typed) as u32,
+        }
+    }
+}
+
+impl From<SpanStyle> for ReplacedStyle {
+    fn from(own: SpanStyle) -> Self {
+        ReplacedStyle {
+            in_link: own.clone(),
+            outside: own,
+        }
+    }
+}
+
 /// Issue #276 — typing over (or replacing) a non-empty selection gives the
 /// new text the formatting of the FIRST replaced character, as Word does —
 /// and as the toolbar already reports for a range (`attrs_at` reads the
@@ -10580,10 +10611,7 @@ fn replaced_text_style(
     }
     /* Issue #862 — not the placeholder's look. */
     if let Some(own) = content_controls::placeholder_replacement_style(doc, start, end) {
-        return Some(ReplacedStyle {
-            in_link: own.clone(),
-            outside: own,
-        });
+        return Some(own.into());
     }
     let p = doc.paragraph_at_path(&bridge_to_engine_path(start.path.clone()))?;
     /* Issue #1191 — the number of a note says nothing about text: it is raised. */
@@ -10670,46 +10698,49 @@ fn ordered(a: BridgeLogicalPos, b: BridgeLogicalPos) -> (BridgeLogicalPos, Bridg
     if swap { (b, a) } else { (a, b) }
 }
 
-/// Issues #598 / #605 — where text typed or pasted over the selection
-/// `[start, end)` stops replacing: a selection that ends in the separators
-/// after a word, right before the next word (a double-clicked word), keeps
-/// them, so the inserted text does not glue onto the next word
-/// (`engine::words::typing_replace_end`). `typed` is the inserted text, or
-/// the LAST paragraph of a multi-paragraph paste. Only inside one
-/// paragraph; any other range is replaced whole. Every replace of the
-/// selection goes through it: typing, an IME commit, a single- or multi-line
-/// plain paste and an HTML paste, body and stories.
-fn typing_replace_end(
+/// The parts of the paragraphs of `doc` between `start` and `end`; with `mark`
+/// the last one's mark too (issue #489).
+fn linear_targets(
+    doc: &DocumentTree,
+    start: &BridgeLogicalPos,
+    end: &BridgeLogicalPos,
+    mark: bool,
+) -> Vec<engine::RangeTarget> {
+    let (start, end) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
+    let mut targets = doc.range_targets_with_end_mark(&start, &end, mark);
+    /* Between the last letter and the mark can be what nobody sees:
+    hidden text, the place of a floating object. */
+    if mark && let Some(last) = targets.last_mut().filter(|t| t.path == end.path) {
+        last.mark = true;
+    }
+    targets
+}
+
+/// Issue #901 — where the range of [`linear_targets`] ends for a command over
+/// whole paragraphs: in front of a last one it only ends at the start of.
+fn held_end(
     doc: &DocumentTree,
     start: &BridgeLogicalPos,
     end: BridgeLogicalPos,
-    typed: &str,
+    mark: bool,
 ) -> BridgeLogicalPos {
-    if start.path != end.path
-        || doc
-            .placeholder_at(&to_engine_pos(start.clone()), &to_engine_pos(end.clone()))
-            .is_some()
-    {
+    if start.path == end.path {
         return end;
     }
-    let Some(para) = doc.paragraph_at_path(&bridge_to_engine_path(end.path.clone())) else {
-        return end;
-    };
-    let kept = engine::words::typing_replace_end(
-        &para.text,
-        start.offset as usize,
-        end.offset as usize,
-        typed,
-    );
-    BridgeLogicalPos {
-        path: end.path,
-        offset: kept as u32,
+    let targets = linear_targets(doc, start, &end, mark);
+    let held = doc.paragraph_targets(&targets);
+    match held.last().filter(|_| held.len() < targets.len()) {
+        Some(last) => BridgeLogicalPos {
+            path: engine_to_bridge_path(last.path.clone()),
+            offset: last.hi,
+        },
+        None => end,
     }
 }
 
 /// Issue #605 — the text an HTML paste ends with: its last paragraph's
 /// (in document order, through tables), what the separators kept by
-/// [`typing_replace_end`] would otherwise touch. Empty when the fragment
+/// [`Engine::typing_replace_end`] would otherwise touch. Empty when the fragment
 /// ends in no paragraph.
 fn pasted_blocks_tail(blocks: &[engine::Block]) -> &str {
     match blocks.last() {
@@ -10735,7 +10766,7 @@ fn story_key(story: &engine::FieldStory<'_>) -> engine::StoryRef {
         engine::FieldStory::Body => engine::StoryRef::body(),
         engine::FieldStory::Header(rid) => part(engine::StoryRoot::Header((*rid).to_string())),
         engine::FieldStory::Footer(rid) => part(engine::StoryRoot::Footer((*rid).to_string())),
-        engine::FieldStory::TextBox(story) => (*story).clone(),
+        engine::FieldStory::TextBox(story) | engine::FieldStory::Note(story) => (*story).clone(),
     }
 }
 
@@ -11987,6 +12018,7 @@ impl Engine {
         let cmd = self.resolve_tab_key(cmd);
         let cmd = self.resolve_enter_on_box(cmd);
         let cmd = self.resolve_step_out(cmd);
+        let cmd = self.resolve_break_in_table(cmd);
         /* Issue #1350 — what one corrects is what one sees. */
         let cmd = self.with_what_is_shown(cmd);
         /* Issue #893 — a keystroke that ends an address makes it a link, in
@@ -12927,6 +12959,10 @@ impl Engine {
                 row,
                 col,
             } => self.do_split_cell(table_path, row, col),
+            Command::SplitCells { .. } => match control_gate::asked_split(&cmd) {
+                Some((table, split)) => self.do_split_cells(table.clone(), split),
+                None => self.selection_changed(),
+            },
             Command::SetCellShading {
                 table_path,
                 row,
@@ -12976,6 +13012,7 @@ impl Engine {
                 story,
             } => self.do_replace_picture(path, at, image, &story),
             Command::GetStyleProperties { style_id } => self.do_get_style_properties(&style_id),
+            Command::SplitTable => self.do_split_table(),
             Command::SetPictureWatermark {
                 image,
                 scale,
@@ -16062,6 +16099,7 @@ impl Engine {
             scale,
             cache: &mut cache,
             live,
+            note: None,
             wanted: Vec::new(),
         };
         for page in fresh {
@@ -16077,6 +16115,7 @@ impl Engine {
                 reshape_band_fields(emitted, sctx, &mut relay);
             }
             reshape_body_fields(emitted, paths, sctx, &mut relay);
+            field_layout::reshape_note_fields(emitted, sctx, &mut relay);
             let said = drain_layout_notes().into_iter();
             notes.pages.extend(said.map(|note| (page, note)));
         }
@@ -16463,8 +16502,8 @@ impl Engine {
     /// `profile` selects the output (D5.4 / issue #28 / issue #210): the
     /// `Command::ExportPdf` dispatch maps its wire-level `PdfConformance`
     /// 1:1 onto `format_pdf::PdfProfile` before calling this. `Plain` is
-    /// what File > Print asks for (issue #849): no conformance rule drops a
-    /// CMYK picture from the paper.
+    /// what File > Print asks for (issue #849): the inks of a CMYK picture go
+    /// to the printer as they are.
     ///
     /// Issue #190 — what the exporter left out rides the reply
     /// (`PdfExported::notes`, [`export_report::bridge_export_notes`]).
@@ -16605,12 +16644,7 @@ impl Engine {
                 aside(&story.body, &mut semantics.paragraphs);
             }
         }
-        let notice_body: &[engine::Block] = doc
-            .special_note(
-                engine::NoteKind::Footnote,
-                engine::NoteType::ContinuationNotice,
-            )
-            .map_or(&[], |n| &n.body);
+        let notice_body = continuation_notice(doc);
         for page in pages.iter_mut() {
             for band in [&mut page.footnotes, &mut page.endnotes] {
                 for entry in band.entries.iter_mut() {
@@ -16948,15 +16982,7 @@ impl Engine {
         }
         /* Issue #489 — Select All / a triple-click / a cell selection
         include the last paragraph's mark too. */
-        let end_mark = self.includes_its_mark(start, end);
-        let (start, end) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
-        let mut targets = doc.range_targets_with_end_mark(&start, &end, end_mark);
-        /* Between the last letter and the mark can be what nobody sees:
-        hidden text, the place of a floating object. */
-        if end_mark && let Some(last) = targets.last_mut().filter(|t| t.path == end.path) {
-            last.mark = true;
-        }
-        targets
+        linear_targets(doc, start, end, self.includes_its_mark(start, end))
     }
 
     /// Issue #489 — the recorded mark-including selection
@@ -17008,20 +17034,9 @@ impl Engine {
         end: &BridgeLogicalPos,
     ) -> Vec<(EnginePos, EnginePos)> {
         let linear = || {
-            let mut end = end.clone();
-            if start.path != end.path {
-                let targets = self.format_targets_in(doc, start, &end);
-                let held = doc.paragraph_targets(&targets);
-                if held.len() < targets.len()
-                    && let Some(last) = held.last()
-                {
-                    end = BridgeLogicalPos {
-                        path: engine_to_bridge_path(last.path.clone()),
-                        offset: last.hi,
-                    };
-                }
-            }
-            let (start, end) = self.whole_on_page(start, &end);
+            let mark = self.includes_its_mark(start, end);
+            let here = || (start.clone(), held_end(doc, start, end.clone(), mark));
+            let (start, end) = self.whole_on_page(start, end, mark).unwrap_or_else(here);
             vec![(to_engine_pos(start), to_engine_pos(end))]
         };
         let Some(CellRect { table, rows, cols }) = self.cell_rect_for(start, end) else {
@@ -17628,9 +17643,10 @@ impl Engine {
         let mut page_values = None;
         let mut changed = toc_changed;
         let new_doc = doc.restamp_fields(&mut |site| {
-            /* Issue #1006 — a save leaves a text box as the file has it: Word
-            writes its numbers when it lays it out. */
-            if !regenerate_tocs && matches!(site.story, engine::FieldStory::TextBox(_)) {
+            /* Issues #1006 / #1151 — a save leaves a text box and a note as the
+            file has them: Word writes their numbers when it lays them out. */
+            use engine::FieldStory::{Note, TextBox};
+            if !regenerate_tocs && matches!(site.story, Note(_) | TextBox(_)) {
                 return None;
             }
             /* Issues #1131 / #1132 — a result somebody corrected is saved as
@@ -17765,6 +17781,7 @@ impl Engine {
                     push(&body, p, sp, pb);
                 });
             }
+            field_layout::for_each_note_field(page, doc, &mut push);
             for (is_header, band) in [(true, page.header.as_ref()), (false, page.footer.as_ref())] {
                 let Some(band) = band else { continue };
                 let Some(rid) = band.source_rid.as_deref() else {
@@ -18105,12 +18122,15 @@ impl Engine {
                 }
                 /* Issues #856 / #1099 — a drawing carries its turn itself, a
                 picture with a border its crop (#1338); a text box is drawn
-                upright (#166). */
+                upright (#166). How far turned text (#1061) turns either is
+                the page's to say. */
                 let framing = io.framing();
                 im.can_turn = framing.is_some();
                 let drawn = io.drawing.is_some() || io.look.is_some();
                 if let Some(framing) = framing.filter(|_| drawn) {
-                    im.rotation_deg = framing.degrees() as f32;
+                    let laid_out = picture_commands::to_engine_framing(&im.framing);
+                    let around = im.rotation_deg - laid_out.degrees() as f32;
+                    im.rotation_deg = (around + framing.degrees() as f32).rem_euclid(360.0);
                     im.framing = picture_commands::to_bridge_framing(&framing);
                 }
                 /* Issue #82 — the wrap picker's checked state. */
@@ -22247,7 +22267,7 @@ impl Engine {
         text: &str,
         armed: Option<TypingFormat>,
     ) -> Result<(DocumentTree, BridgeLogicalPos), Box<Event>> {
-        let end = typing_replace_end(doc, start, end, text);
+        let end = self.typing_replace_end(doc, start, end, text);
         let replaced = replaced_text_style(doc, start, &end);
         let (from, to) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
         let (base, start) = self.replace_base("InsertText", doc, start, end)?;
@@ -22258,6 +22278,7 @@ impl Engine {
         through here too). Same undo step as the text. */
         let direction = typed_direction_at(&base, &start.path, text);
         let at = to_engine_pos(start.clone());
+        let replaced = replaced.or_else(|| Some(self.typing_look_on_page(&base, &at)?.into()));
         let (author, date) = (self.review_author.clone(), self.current_review_date());
         let new_doc = if self.tracking_changes {
             base.tracked_insert_text(at.clone(), text, author.clone(), date.clone())
@@ -22304,7 +22325,7 @@ impl Engine {
         };
         let at = clamp_pos(tree, c.at.clone());
         let end = c.replaces.clone().unwrap_or_else(|| c.at.clone());
-        let end = typing_replace_end(tree, &at, clamp_pos(tree, end), &c.text);
+        let end = self.typing_replace_end(tree, &at, clamp_pos(tree, end), &c.text);
         let in_field = || match &story {
             Some(_) => None,
             None => self.typed_into_form_field(tree, &at, &end, &c.text),
@@ -22454,12 +22475,9 @@ impl Engine {
             }
         };
         /* Epic #555 row 33 (cursor memo §10) — Enter in an EMPTY list
-        item ends the list there instead of splitting. Issue #662 — with
-        review mode on too: the numbering change is recorded as the
-        paragraph's `<w:pPrChange>`. */
+        item ends the list there instead of splitting. */
         let collapsed = self.selection.as_ref().is_none_or(|s| s.anchor == s.caret);
-        let exited = |d: &DocumentTree| self.with_review(|r| empty_list_item_exit(d, &at, r));
-        if collapsed && let Some(exited) = self.with_selection_doc(exited) {
+        if collapsed && let Some(exited) = self.empty_list_item_exit(&at) {
             if self.story_active() {
                 return self.commit_story_edit(&exited, at);
             }
@@ -22506,6 +22524,30 @@ impl Engine {
         };
         let split = self.split_paragraph_of(&base, &split_at);
         self.commit_split(split)
+    }
+
+    /// Enter in an EMPTY list item ends the list there instead of splitting
+    /// the paragraph: a nested item moves up one level, a top-level item
+    /// leaves the list (Word; the OnlyOffice model "loses or outdents its
+    /// numbering"). `None` when the paragraph at `at` is no such item. Whether
+    /// it is empty says the page: struck text may not show. Issue #662 — with
+    /// review mode on it is a recorded change like the list buttons'.
+    fn empty_list_item_exit(&mut self, at: &BridgeLogicalPos) -> Option<DocumentTree> {
+        let level = self.decide_on_page(
+            |e| {
+                let at = e.selection.as_ref().map_or(at, |s| &s.caret);
+                e.with_selection_doc(|d| empty_list_item(d, at))
+            },
+            |_, _, level| level,
+        )?;
+        self.with_selection_doc(|d| {
+            self.fold_pieces_in(d, at, at, |d, s, e| {
+                Some(match level {
+                    0 => d.clear_list_item_on_range(s, e),
+                    _ => d.change_list_level_on_range(s, e, -1),
+                })
+            })
+        })
     }
 
     /// The paragraph at `at` of `base` split there, as Enter splits it.
@@ -23605,7 +23647,9 @@ impl Engine {
             engine::html::to_clipboard_html_with(&block_slice, source, &objects, &notes, &labels);
         let all = whole.as_deref().unwrap_or(&block_slice);
         let all_notes = source.copied_notes(all, true);
-        let hides = whole.is_some() || engine::html::CopiedNote::say_more(&all_notes, &notes);
+        let hides = whole.is_some()
+            || engine::html::CopiedNote::say_more(&all_notes, &notes)
+            || objects.withheld_an_address();
         let objects = objects.with_hidden_text();
         let kept = |blocks: &[engine::Block]| {
             engine::html::to_clipboard_html_with(blocks, source, &objects, &all_notes, &labels).html
@@ -23790,7 +23834,7 @@ impl Engine {
         }
         /* Issue #605 — as typing: the separators a double-click selects
         after a word stay before the next one. */
-        let end = typing_replace_end(&into, &start, end, pasted_blocks_tail(&blocks_in));
+        let end = self.typing_replace_end(&into, &start, end, pasted_blocks_tail(&blocks_in));
         let replaced = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
         let (mut base, start) = match self.replace_base("PasteHtml", &into, &start, end) {
             Ok(d) => d,
@@ -25705,6 +25749,29 @@ impl Engine {
             "Cell split",
         )
     }
+    /// Issue #1355 — any cells, each into columns and rows.
+    fn do_split_cells(&mut self, path: bridge::BlockPath, split: engine::CellSplit) -> Event {
+        if let Err(e) =
+            self.validate_table_cmd("SplitCells", &path, None, None, |t| t.check_split(&split))
+        {
+            return *e;
+        }
+        if let Some(refused) = self.refuse_untracked("SplitCells: split cells") {
+            return refused;
+        }
+        let epath = bridge_to_engine_path(path.clone());
+        let first = split.cells.normalized();
+        let reshape = match split.merge_first {
+            true => Reshape::JoinsAndSplits(first.top, first.left),
+            false => Reshape::Splits,
+        };
+        self.reshape_table(
+            &path,
+            reshape,
+            |d| d.try_split_cells(epath, &split),
+            "Cell split",
+        )
+    }
     fn do_set_cell_shading(
         &mut self,
         path: bridge::BlockPath,
@@ -26443,7 +26510,7 @@ fn table_error_kind(e: &engine::TableError) -> bridge::ErrorKind {
     use engine::TableError as T;
     match e {
         T::NotATable { .. } | T::NoInsertPosition { .. } => bridge::ErrorKind::NoSuchTarget,
-        T::CrossesMerge { .. } => bridge::ErrorKind::UnsupportedHere,
+        T::CrossesMerge { .. } | T::RowsNotShared { .. } => bridge::ErrorKind::UnsupportedHere,
         T::RowOutOfRange { .. }
         | T::ColOutOfRange { .. }
         | T::ZeroDimension
@@ -37842,6 +37909,10 @@ mod band_page_setup_tests;
 #[cfg(test)]
 mod live_field_tests;
 
+/// Issue #1151 — page numbers in footnotes and endnotes.
+#[cfg(test)]
+mod note_field_tests;
+
 /// Issues #154 / #147 — the page a table of contents names for a heading.
 #[cfg(test)]
 mod toc_page_tests;
@@ -38100,6 +38171,8 @@ mod convert_table_tests;
 /// Issue #1158 — Enter behind formatted text in review mode.
 #[cfg(test)]
 mod enter_review_tests;
+#[cfg(test)]
+mod split_cells_tests;
 /// Issue #864 — the table tools through `Engine::apply`.
 #[cfg(test)]
 mod table_commands_tests;
@@ -38322,6 +38395,10 @@ mod comment_edit_tests;
 
 #[cfg(test)]
 mod comment_move_tests;
+
+/// Issue #1236 — a linked picture that is cut and pasted keeps its link.
+#[cfg(all(test, feature = "fuzz-native"))]
+mod linked_picture_move_tests;
 
 #[cfg(test)]
 mod comment_story_tests;
@@ -39759,6 +39836,10 @@ mod picture_insert_tests;
 #[cfg(test)]
 mod picture_replace_tests;
 
+/* Issue #1338 - a picture with a border in text that runs up or down. */
+#[cfg(test)]
+mod picture_turned_text_tests;
+
 /* Issue #1097 - a photo stands the way it was held. */
 #[cfg(test)]
 mod photo_upright_tests;
@@ -39840,6 +39921,9 @@ mod review_sort_tests;
 
 #[cfg(test)]
 mod move_paragraphs_tests;
+
+#[cfg(all(test, feature = "fuzz-native"))]
+mod split_table_tests;
 
 /// ... of fields brought up to date and of field codes (issue #1095).
 #[cfg(test)]

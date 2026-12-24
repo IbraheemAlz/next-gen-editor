@@ -416,6 +416,9 @@ pub(crate) fn emit_drawing(
                 content.restore_state();
             }
             DrawingItem::Shadow(fills) => emit_shadow(content, page_h, fills, at, res),
+            DrawingItem::Rule(rect, color) => {
+                emit_path(content, page_h, &layout::rule_path(*rect, *color), at, res);
+            }
         }
     }
 }

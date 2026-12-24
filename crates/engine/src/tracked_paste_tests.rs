@@ -4,7 +4,7 @@
 
 use crate::{
     Block, BlockPath, DocumentTree, LogicalPos, Paragraph, Revision, RevisionKind, SourceMarkup,
-    SourceRun, UndoStack,
+    SourceRun, SpanStyle, UndoStack,
 };
 
 const ME: &str = "R";
@@ -111,6 +111,31 @@ fn a_multiline_paste_records_inserted_text_and_marks() {
     assert!(!accepted.has_revisions());
     in_step(&[&d, &pasted, &rejected]);
     in_step(&[&d, &pasted, &accepted]);
+}
+
+/// The paste cuts a line in two whose mark was made bold: both halves have
+/// that look, and what is pending about it.
+#[test]
+fn a_rejection_takes_back_the_look_of_the_mark_lines_went_in_front_of() {
+    let d = DocumentTree::from_paragraphs(["alpha beta".to_string()]);
+    let whole = d.range_targets_with_end_mark(&pos(0, 0), &pos(0, 10), true);
+    let bold = SpanStyle {
+        bold: Some(true),
+        ..SpanStyle::default()
+    };
+    let d = d.tracked_apply_style_targets(&whole, bold, ME, DATE);
+    let (pasted, _) = d.tracked_insert_multiline(pos(0, 5), "one\ntwo", ME, DATE);
+    let (insert, look) = (RevisionKind::Insert, RevisionKind::FormatChange);
+    assert_eq!(marks(&pasted), vec![vec![insert, look], vec![look]]);
+    let bold_marks = |accept| {
+        let d = pasted.resolve_all_revisions(accept);
+        assert!(!d.has_revisions());
+        let marks = d.blocks.iter().filter_map(Block::as_paragraph);
+        let bold = marks.map(|p| p.mark_style.as_deref().and_then(|m| m.bold));
+        bold.collect::<Vec<_>>()
+    };
+    assert_eq!(bold_marks(false), [None]);
+    assert_eq!(bold_marks(true), [Some(true); 2]);
 }
 
 /// An empty middle line still creates a paragraph — its mark is an

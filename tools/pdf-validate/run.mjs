@@ -262,7 +262,7 @@ async function exportViaBrowser() {
     if (!fixtures.length) {
         /* Issue #698 - the fallback is a local convenience. On CI an emptied
            or misplaced corpus directory would otherwise validate ONE seeded
-           document and pass: the run shrinks from the 6 tier-a fixtures to
+           document and pass: the run shrinks from the 10 tier-a fixtures to
            1 and nothing says so. */
         if (process.env.CI) {
             console.error(`[pdf-validate] FAIL: no .docx fixtures in ${corpusDir} (CI never falls back)`);
