@@ -146,9 +146,10 @@ fn it_is_turned_wherever_it_stands() {
             let size = |im: &ImageRect| (im.rect.w, im.rect.h);
             assert_eq!(size(&after), size(&before), "{what}: the frame stays");
             let moved = (after.rect.x - before.rect.x, after.rect.y - before.rect.y);
-            /* Its corners ask for room above it and in front of it; a column
-            it is too wide for grows by that, to the left too. */
-            assert!(moved.0 != 0.0 && moved.1 > 0.0, "{what}: {moved:?}");
+            /* It stands in from the edges of its line by the room its corners
+            ask for. Which way that is depends on what grows with the line: a
+            footer grows upwards, the right one of two columns to the left. */
+            assert!(moved.0 != 0.0 && moved.1 != 0.0, "{what}: {moved:?}");
             assert_eq!(undo_depth(&e), depth + 1, "{what}: one step");
             apply(&mut e, turn(&after, 30 - 360, true, false));
             assert_eq!(undo_depth(&e), depth + 1, "{what}: none for a no-op");
