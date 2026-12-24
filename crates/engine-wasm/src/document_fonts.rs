@@ -177,8 +177,11 @@ impl Engine {
     /// (issue #1307) or that no PDF can hold (issue #632) stays here: the file
     /// is laid out without it, and the answer names it.
     pub(crate) fn export_pdf(&mut self, profile: format_pdf::PdfProfile) -> Event {
-        let stays =
-            |face: &LoadedFont| !face.rights().may_travel || !format_pdf::can_embed(face.data());
+        let stays = |face: &LoadedFont| {
+            /* What a colour face draws goes as pictures, never as a font. */
+            let held = face.is_color() || format_pdf::can_embed(face.data());
+            !(held && face.rights().may_travel)
+        };
         if !self.fonts.values().any(|face| stays(face)) {
             return self.do_export_pdf(profile);
         }
