@@ -2,6 +2,7 @@
 
 use super::*;
 use engine::file_record::{FileRecord, Moment};
+use format_doc::test_builder::{DocSpec, Para, build};
 use format_docx::parts::core_props::{CoreProps, parse_core_props_xml};
 use format_docx::test_fixtures::bound::{bound_docx, core_xml};
 use format_docx::test_fixtures::{docx_with_body, package_with_body, zip_entries};
@@ -72,11 +73,15 @@ fn save(e: &mut Engine) -> Vec<u8> {
 
 /// Opened at 9:30:05 PM.
 fn open(bytes: &[u8]) -> Engine {
+    open_as(DocFormat::Docx, bytes)
+}
+
+fn open_as(format: DocFormat, bytes: &[u8]) -> Engine {
     let mut e = tests::test_engine_with_doc(DocumentTree::from_text(""));
     ok(&mut e, clock(21));
     let open = Command::OpenDocument {
         bytes: bytes.to_vec(),
-        format: DocFormat::Docx,
+        format,
         name: None,
         defaults: None,
         limits: None,
@@ -280,6 +285,7 @@ fn a_clock_without_its_distance_from_utc_dates_nothing() {
     };
     let mut e = tests::test_engine_with_doc(DocumentTree::from_text("words"));
     ok(&mut e, set(None));
+    ok(&mut e, Command::CloseDocument { defaults: None });
     assert!(!parts(&save(&mut e)).contains_key(CORE));
     for wrong in [1440, -1440, i32::MIN, i32::MAX] {
         let reply = apply(&mut e, set(Some(wrong)));
@@ -317,19 +323,56 @@ fn a_file_that_keeps_no_names_gets_none() {
     assert!(xml.contains("<cp:revision>4</cp:revision>"), "{xml}");
 }
 
+/// An old `.doc`, a page of HTML and a text are not by whoever saves them as a
+/// Word file, and they were not made then: about both the new file is silent,
+/// and AUTHOR keeps the name it shows.
+#[test]
+fn a_file_of_another_format_was_not_made_here() {
+    let doc = build(&DocSpec::new(vec![Para::plain("text")]));
+    for (format, bytes) in [
+        (DocFormat::Docx, doc.as_slice()),
+        (DocFormat::Html, "<p>text</p>".as_bytes()),
+        (DocFormat::PlainText, "text".as_bytes()),
+    ] {
+        let mut e = open_as(format, bytes);
+        called(&mut e, "Test Writer");
+        assert!(!parts(&save(&mut e)).contains_key(CORE), "nothing changed");
+        for crashed in [false, true] {
+            if crashed {
+                e = crash(&e);
+            }
+            assert_eq!(e.field_env().author, None);
+            assert_eq!(e.pdf_metadata(e.undo.current()).author, None);
+            typed(&mut e, "new ");
+        }
+        let saved = said(&save(&mut e));
+        assert_eq!(saved.creator, None);
+        let record = FileRecord {
+            saved: at("2026-12-24T19:30:05Z"),
+            saved_by: Some("Test Writer".into()),
+            revision: Some(1),
+            ..FileRecord::default()
+        };
+        assert_eq!(saved.record, record);
+        assert_eq!(e.field_env().file.created, None);
+    }
+}
+
+/// Another engine with the crash snapshot of `e`, at 10:30:05 PM.
+fn crash(e: &Engine) -> Engine {
+    let mut again = tests::test_engine_with_doc(DocumentTree::from_text(""));
+    let bytes = e.snapshot_bytes().expect("a snapshot");
+    again.restore_from_bytes(&bytes).expect("restores");
+    ok(&mut again, clock(22));
+    again
+}
+
 #[test]
 fn a_crash_loses_nothing_of_it() {
     let mut e = new_document();
     called(&mut e, "Test Writer");
     typed(&mut e, "words");
     save(&mut e);
-    let crash = |e: &Engine| {
-        let mut again = tests::test_engine_with_doc(DocumentTree::from_text(""));
-        let bytes = e.snapshot_bytes().expect("a snapshot");
-        again.restore_from_bytes(&bytes).expect("restores");
-        ok(&mut again, clock(22));
-        again
-    };
     /* Saved, and nothing since: the same file. */
     assert_eq!(parts(&save(&mut crash(&e))), parts(&save(&mut e)));
     typed(&mut e, " more");

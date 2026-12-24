@@ -1,7 +1,8 @@
 //! Issue #127 — what the file says of itself (`docProps/core.xml`): who made
 //! it and when, who saved it last and when, how often. An opened file keeps
 //! what it says until a save has something new in it; a document made here
-//! begins to say it with its first save.
+//! begins to say it with its first save. An old `.doc`, a text or a page of
+//! HTML was made by somebody else at another time, and nobody here knows more.
 //!
 //! The time is the one the command brought (`SetRenderDate`), and only with
 //! the distance of that clock from UTC, in which a file counts: without it a
@@ -20,6 +21,8 @@ const NOBODY: &str = "You";
 #[serde(default)]
 pub(crate) struct FileSays {
     record: FileRecord,
+    /// The document was made here, it was in no file before.
+    made: bool,
     /// A save here wrote it.
     written: bool,
     /// The document was changed since it was opened or saved: in a snapshot.
@@ -39,11 +42,9 @@ impl FileSays {
         self.written.then_some(&self.record)
     }
 
-    /// For a crash snapshot: what neither the `opened` file nor, without
-    /// one, an empty record says.
-    pub(crate) fn captured(&self, seq: u64, opened: bool) -> Option<FileSays> {
-        let says = self.written || !opened && self.record != FileRecord::default();
-        says.then(|| FileSays {
+    /// For a crash snapshot: what an opened file does not say itself.
+    pub(crate) fn captured(&self, seq: u64) -> Option<FileSays> {
+        (self.made || self.written).then(|| FileSays {
             changed: self.changed || self.seq != seq,
             ..self.clone()
         })
@@ -69,6 +70,7 @@ impl Engine {
 
     /// The document is a new one, made now.
     pub(crate) fn note_made(&mut self) {
+        self.file_says.made = true;
         self.file_says.record.created = self.now();
     }
 
@@ -137,13 +139,10 @@ impl Engine {
     /// Who made the document: its file says so, and one made here is by whoever
     /// writes it.
     pub(crate) fn document_author(&self) -> Option<String> {
-        let doc = self.undo.current();
-        let said = doc.settings.author.clone();
-        said.or_else(|| self.file_says.record.author.clone())
-            .or_else(|| {
-                let made_here = doc.source_package.is_none();
-                self.given_name().filter(|_| made_here)
-            })
+        let says = &self.file_says;
+        let said = self.undo.current().settings.author.clone();
+        said.or_else(|| says.record.author.clone())
+            .or_else(|| self.given_name().filter(|_| says.made))
     }
 
     /// Write a Word file with `save`, one save more than before when it has
@@ -166,20 +165,20 @@ impl Engine {
     }
 
     fn note_save(&mut self) {
-        let made_here = self.undo.current().source_package.is_none();
         let says = &self.file_says;
+        let made = says.made;
         let changed = says.changed || says.seq != self.mutation_seq;
-        let first = made_here && !says.written;
+        let first = made && !says.written;
         let Some(now) = self.now().filter(|_| changed || first) else {
             return;
         };
-        let author = self.document_author().filter(|_| made_here);
+        let author = self.document_author().filter(|_| made);
         let name = self.given_name();
         let seq = self.mutation_seq;
         let says = &mut self.file_says;
         let record = &mut says.record;
         record.author = author;
-        record.created = record.created.or(made_here.then_some(now));
+        record.created = record.created.or(made.then_some(now));
         record.saved = Some(now);
         record.saved_by = name;
         record.revision = Some(record.revision.unwrap_or_default().saturating_add(1));
