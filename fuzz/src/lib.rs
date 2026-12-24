@@ -1021,7 +1021,7 @@ pub fn run_format_pdf_image_decode(data: &[u8]) {
     let alpha = if data.len().is_multiple_of(2) {
         format_pdf::AlphaMode::SoftMask
     } else {
-        format_pdf::AlphaMode::FlattenOnWhite
+        format_pdf::AlphaMode::Flatten([255, 250, 240])
     };
     let allow_cmyk = data.first().is_some_and(|b| b & 0x80 != 0);
     match format_pdf::prepare_image(data, content_type, alpha, allow_cmyk) {
