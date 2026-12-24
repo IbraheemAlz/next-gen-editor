@@ -182,6 +182,29 @@ fn a_rejected_enter_leaves_the_mark_as_it_looked() {
     }
 }
 
+/// Arabic typed over the line an Enter has just made turns the line and its
+/// mark (`<w:rtl/>`, issue #852): both go with the Enter.
+#[test]
+fn a_rejected_enter_takes_its_right_to_left_mark_along() {
+    let source = fixtures::settings_docx(&(p("One paragraph.") + &p("Next.")), A4, "", "");
+    let before = parts(&save(&mut open(&source)));
+    let mut e = open(&source);
+    track(&mut e, true);
+    caret(&mut e, 0, 1);
+    done(apply(&mut e, Command::SplitParagraph { at: None }));
+    let (start, end) = (bpos_top(0, 0), bpos_top(0, 1));
+    let caret = end.clone();
+    let range = BridgeLogicalRange { start, end };
+    done(apply(&mut e, Command::SetSelection { range, caret }));
+    let text = "\u{0643}\u{062A}\u{0628}".to_string();
+    done(apply(&mut e, Command::InsertText { at: None, text }));
+    let mark = e.undo.stored().nth_paragraph(0).unwrap().mark_style.clone();
+    assert_eq!(mark.and_then(|m| m.rtl), Some(true), "the mark turned");
+    track(&mut e, false);
+    done(apply(&mut e, Command::RejectAllRevisions));
+    assert_same_package(&before, &parts(&save(&mut e)), "taken back");
+}
+
 /// Bold and bold again is no change, on text and on a mark: nothing is left
 /// of it, not even an explicit "not bold".
 #[test]
