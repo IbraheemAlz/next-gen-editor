@@ -250,6 +250,8 @@ const send = (command) => (_page, editor) => editor.send(command);
  *  times, each time taken back with `after`. */
 const IN_PLACE = [
     { name: 'a letter', rounds: 5, act: (page) => page.keyboard.type('x'), after: undo },
+    /* What every letter asks for besides, while the document has a picture (#1163). */
+    { name: 'the places of the pictures', rounds: 5, act: send({ type: 'GET_IMAGE_RECTS' }) },
     { name: '60 letters without a pause', rounds: 1, act: (page) => page.keyboard.type('x'.repeat(60)), after: undo },
     { name: 'arrow right', rounds: 5, act: key('ArrowRight') },
     { name: 'arrow down', rounds: 5, act: key('ArrowDown') },
@@ -293,8 +295,9 @@ const focus = (page) =>
 /** The caret behind `word`, which stands in the book once. */
 async function goBehind(editor, word) {
     const query = { text: word, match_case: true, whole_words: false };
-    await editor.send({ type: 'GO_TO_MATCH', query, to: { type: 'NEXT' } });
-    await editor.send({ type: 'MOVE_CARET', direction: 'Right', extend: false });
+    const { range } = await editor.send({ type: 'GO_TO_MATCH', query, to: { type: 'NEXT' } });
+    const { end } = range;
+    await editor.send({ type: 'SET_SELECTION', range: { start: end, end }, caret: end });
     await focus(editor.page);
 }
 
