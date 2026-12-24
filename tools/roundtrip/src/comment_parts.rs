@@ -1,11 +1,13 @@
 //! Step 330 — issues #1180 / #1181 / #386 / #1141 / #385: what a save does to
-//! `comments.xml` and the parts beside it.
+//! `comments.xml` and the parts beside it; #264: and to a header, a footer and
+//! the notes when they hold comments.
 
 use super::comments::save_both;
 use super::{BARE_SECT_PR, entry_bytes, package_document_xml_with_parts, read_docx};
 use anyhow::{Context, Result, ensure};
-use engine::DocumentTree;
+use engine::{DocumentTree, LogicalPos};
 use format_docx::DocxArchive;
+use format_docx::test_fixtures::{STORY_COMMENTS, story_comments_docx};
 
 const COMMENTS: &str = "word/comments.xml";
 const EXTENDED: &str = "word/commentsExtended.xml";
@@ -120,6 +122,8 @@ fn state(doc: &DocumentTree, id: u32) -> Option<(bool, Option<u32>)> {
 /// c. A word of the second paragraph corrected: that word changes.
 /// d. An answer to a comment without paragraph ids by somebody new: the
 ///    thread, its state and the person are there after reopening.
+/// e. Comments in a header, a footer, notes and text boxes: untouched, byte
+///    for byte; one deleted, its marks are gone from its part, its text stays.
 pub(super) fn run_comment_parts_roundtrip() -> Result<()> {
     let archive = read_docx(&fixture()).context("step 330: read")?;
     let doc = &archive.document;
@@ -189,5 +193,50 @@ pub(super) fn run_comment_parts_roundtrip() -> Result<()> {
     );
     ensure!(text(PEOPLE)? == person, "step 330d: people.xml");
     println!("[roundtrip] step 330d OK — an answer to a comment without ids keeps its thread");
+    run_story_comments()
+}
+
+fn run_story_comments() -> Result<()> {
+    let archive = read_docx(&story_comments_docx()).context("step 330e: read")?;
+    let doc = &archive.document;
+    let same = expect("step 330e", &archive, doc, &[])?;
+    let marked = |doc: &DocumentTree, id: u32| {
+        let (story, start, end) = doc.comment_place(id)?;
+        let tree = if story.is_body() {
+            doc.clone()
+        } else {
+            doc.story_tree(&story)?
+        };
+        Some(tree.text_range(start, end))
+    };
+    for (id, words) in STORY_COMMENTS {
+        let found = marked(&same, id);
+        ensure!(
+            found.as_deref() == Some(words),
+            "step 330e: comment {id} is on {found:?}, not on {words:?}"
+        );
+    }
+
+    let (story, start, _) = doc.comment_place(1).context("step 330e: its place")?;
+    let header = doc.story_tree(&story).context("step 330e: the header")?;
+    let typed = header.insert_text(LogicalPos::new(start.path, 0), "see ");
+    let edited = doc.with_story_edit(&story, &typed);
+    let edited = edited.context("step 330e: an edit")?.delete_comment(8);
+    let saved = read_docx(&save_both(&archive, &edited)?).context("step 330e: reopen")?;
+    for (id, words) in STORY_COMMENTS {
+        let expected = (id != 8).then_some(words);
+        let found = marked(&saved.document, id);
+        ensure!(
+            found.as_deref() == expected,
+            "step 330e: comment {id} is on {found:?} after the edit, not on {expected:?}"
+        );
+    }
+    let part = entry_bytes(&saved, "word/header1.xml").context("step 330e: the header")?;
+    let part = String::from_utf8_lossy(part);
+    ensure!(
+        !part.contains(r#"w:id="8""#) && part.contains(">cell<"),
+        "step 330e: the deleted comment's marks are still there, or its text is not"
+    );
+    println!("[roundtrip] step 330e OK — comments of headers, footers, notes and text boxes stay");
     Ok(())
 }

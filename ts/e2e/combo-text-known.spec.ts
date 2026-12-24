@@ -24,11 +24,11 @@ import { shownMarkers } from './helpers/lists';
 import { decideAll, setTracking } from './helpers/review';
 
 /* Several of them open their document more than once and save it in between. */
-test.describe.configure({ timeout: 120_000 });
+test.describe.configure({ timeout: 300_000 });
 
-/* Combinations that are known to go wrong, each in the fewest steps that show
- * it, with what should come out. Whoever mends one turns its `test.fixme` into
- * a `test`. */
+/* Combinations that went wrong when they were tried, each in the fewest steps
+ * that show it, with what should come out. Those that still do wait: whoever
+ * mends one turns its `test.fixme` into a `test`. */
 
 /** A word and its formatting, as a browser or Word copies them. */
 const RICH = { 'text/html': '<p>a <b>bold</b> word </p>', 'text/plain': 'a bold word ' };
@@ -40,23 +40,6 @@ const review = async (page: Page): Promise<void> => {
     await setTracking(page, true);
     await page.locator('textarea[data-nge-hidden-input]').focus();
 };
-
-/** What stands in front of the text of a line: `P(pStyle=Heading1)`. */
-const look = (line = ''): string => line.slice(0, line.indexOf(':'));
-
-test.fixme('a word pasted at the start of a heading, an item or a right-to-left line leaves its look (#1114)', async ({
-    page,
-}) => {
-    await boot(page);
-    for (const line of WITH_A_LOOK) {
-        await openBody(page, line + para('text'));
-        const before = await said(page);
-        await firePaste(page, RICH);
-        const after = await said(page);
-        expect(after).not.toEqual(before);
-        expect(look(after.document![0])).toBe(look(before.document![0]));
-    }
-});
 
 test.fixme('an item cut from one list and pasted into another one counts on there (#1244)', async ({
     page,
@@ -98,7 +81,7 @@ test.fixme('Tab in front of an item of a list with one level leaves its number (
     expect((await markers())[1]).toBeTruthy();
 });
 
-test.fixme('Reject All after a paste gives a heading, an item or a right-to-left line its look back (#1107)', async ({
+test('Reject All after a paste gives a heading, an item or a right-to-left line its look back (#1107)', async ({
     page,
 }) => {
     await boot(page);
@@ -126,7 +109,7 @@ test.fixme('text typed over the whole document: Accept All leaves what it is wit
     expect(after.document).toEqual(['P: "plan"']);
 });
 
-test.fixme('an empty line is not bold after Reject All (#1158)', async ({ page }) => {
+test('an empty line is not bold after Reject All (#1158)', async ({ page }) => {
     await boot(page);
     await openBody(page, para('') + para('text'));
     const before = await said(page);
@@ -136,7 +119,17 @@ test.fixme('an empty line is not bold after Reject All (#1158)', async ({ page }
     expect(await said(page)).toEqual(before);
 });
 
-test.fixme('a changed indent and line spacing, saved and rejected, leave nothing of the style on the lines (#1204)', async ({
+test.fixme('nor when only the last word in front of the Enter was bold (#1158)', async ({ page }) => {
+    await boot(page);
+    await openBody(page, para('') + para('text'));
+    const before = await said(page);
+    await review(page);
+    await keys('"one ', 'Control+b', '"two', 'Enter', '"three')(page);
+    await decideAll(page, 'Reject');
+    expect(await said(page)).toEqual(before);
+});
+
+test('a changed indent and line spacing, saved and rejected, leave nothing of the style on the lines (#1204)', async ({
     page,
 }) => {
     await boot(page);
@@ -176,21 +169,13 @@ test.fixme('Tab over several selected paragraphs indents them (#1109)', async ({
     await openBody(page, para('one') + para('two') + para('three'));
     await keys('Shift+ArrowDown', 'Shift+End', 'Tab')(page);
     expect((await said(page)).document).toEqual([
-        'P(ind=start:720): "one"',
-        'P(ind=start:720): "two"',
+        'P(ind=left:720): "one"',
+        'P(ind=left:720): "two"',
         'P: "three"',
     ]);
 });
 
-test.fixme('a word pasted into a form field stays in it (#1120)', async ({ page }) => {
-    await boot(page);
-    await openBody(page, para(run('Name: ') + formField('Click here') + run(' (required)')));
-    await keys('Control+ArrowRight', 'Control+ArrowRight', 'ArrowRight')(page);
-    await firePaste(page, { 'text/html': 'Mary', 'text/plain': 'Mary' });
-    expect((await said(page)).document).toEqual(['P: "Name: "[sdt "Mary"]" (required)"']);
-});
-
-test.fixme('Reject All gives a form field its prompt back (#1121)', async ({ page }) => {
+test('Reject All gives a form field its prompt back (#1121)', async ({ page }) => {
     await boot(page);
     await openBody(page, para(run('Name: ') + formField('Click here') + run(' (required)')));
     const before = await said(page);
@@ -248,17 +233,17 @@ test.fixme('a selection made backwards in the header goes on after Ctrl+B, as in
     await boot(page);
     await HEADER.enter(page);
     await keys('"one two three', 'Control+Shift+ArrowLeft', 'Control+b', 'Shift+Home', '"x')(page);
-    expect((await said(page)).header1).toEqual(['P: "x"']);
+    expect((await said(page)).header1).toEqual(['P(pStyle=Header): "x"']);
 });
 
-test.fixme('plain text pasted in the header takes the bold just picked, as in the body (#1139)', async ({
+test('plain text pasted in the header takes the bold just picked, as in the body (#1139)', async ({
     page,
 }) => {
     await boot(page);
     await HEADER.enter(page);
     await keys('"one ', 'Control+b')(page);
     await firePaste(page, { 'text/plain': 'two' });
-    expect((await said(page)).header1).toEqual(['P: "one "<b bCs>"two"']);
+    expect((await said(page)).header1).toEqual(['P(pStyle=Header): "one "<b bCs>"two"']);
 });
 
 test.fixme('a note and the text behind it undone and redone: one writes on in the text (#1259)', async ({

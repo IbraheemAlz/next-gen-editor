@@ -17,10 +17,14 @@
 mod beside;
 
 use arbitrary::Unstructured;
+use format_doc::test_builder::protect::{Protection, Scheme};
 use format_doc::test_builder::{
     DocSpec, Encoding, Para, PieceSpec, Tc, build, changes, prc_data, run, sprm, streams,
     styled_sample,
 };
+
+/// What a protected file is opened with (issue #582).
+pub const PASSWORD: &str = "pass";
 
 /// The committed `corpus/doc_reader/` seeds: `(file name, .doc bytes)`.
 /// Written by `examples/regen-seeds`, pinned by
@@ -152,7 +156,18 @@ pub fn doc_seeds() -> Vec<(&'static str, Vec<u8>)> {
         ("seed_styles.doc", build(&styled_sample())),
         /* Issue #1081 — tracked changes of every kind. */
         ("seed_reviewed.doc", build(&changes::reviewed_sample())),
+        /* Issue #582 — a password to open, in each of the three ways. */
+        ("seed_xor.doc", protected(Scheme::Xor)),
+        ("seed_rc4.doc", protected(Scheme::Rc4)),
+        ("seed_crypto_api.doc", protected(Scheme::CryptoApi(128))),
     ]
+}
+
+fn protected(scheme: Scheme) -> Vec<u8> {
+    build(&DocSpec {
+        password: Some(Protection::new(scheme, PASSWORD)),
+        ..DocSpec::new(vec![Para::plain("Hello world, مرحبا")])
+    })
 }
 
 /// A splice input: a valid image from the head of `data`, then byte
@@ -163,7 +178,8 @@ pub fn spliced(data: &[u8]) -> Option<Vec<u8>> {
     let flags: u8 = u.arbitrary().ok()?;
     /* Issue #575 — a second flag byte (the first one's eight bits are
     taken): bit 0 adds the style sheet and font table, bit 1 (issue #583) a
-    third byte for what stands beside the text. */
+    third byte for what stands beside the text, bit 2 (issue #582) a password,
+    in the way bits 3 and 4 choose. */
     let more: u8 = u.arbitrary().unwrap_or(0);
     let styled = more & 1 != 0;
     let beside = match more & 2 {
@@ -265,6 +281,16 @@ pub fn spliced(data: &[u8]) -> Option<Vec<u8>> {
         let sample = styled_sample();
         spec.styles = sample.styles;
         spec.fonts = sample.fonts;
+    }
+    if more & 4 != 0 {
+        let schemes = [
+            Scheme::Xor,
+            Scheme::Rc4,
+            Scheme::CryptoApi(40),
+            Scheme::CryptoApi(128),
+        ];
+        let scheme = schemes[usize::from(more >> 3 & 3)];
+        spec.password = Some(Protection::new(scheme, PASSWORD));
     }
     let (mut word, mut table) = streams(&spec);
     /* At most 64 overwrites: (stream, offset, value) — only while input

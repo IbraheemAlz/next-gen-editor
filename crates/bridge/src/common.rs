@@ -139,6 +139,10 @@ pub struct LogicalRange {
 /// put in goes behind it and formatting is its paragraph's. `inserted`: it is
 /// selected because it was just put in, not by the user, so a paste goes
 /// behind it too instead of replacing it (issue #789).
+///
+/// `Equation` (issue #898) is a caret (`anchor` = `caret`) or a selected part
+/// INSIDE an equation, whose character the range covers: typing, the keys and
+/// the clipboard act on the equation's content.
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
@@ -156,6 +160,46 @@ pub enum SelectionKind {
         #[serde(default)]
         inserted: bool,
     },
+    Equation {
+        anchor: EquationPos,
+        caret: EquationPos,
+    },
+}
+
+/// Issue #898 — a place in an equation. `path` leads to a row: the line, then
+/// for each object on the way its item in the row and the argument of it that
+/// is entered. `at` counts the items of the row in front of the place: a
+/// character each, an object (a fraction, a root) as one.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct EquationPos {
+    pub path: Vec<u32>,
+    pub at: u32,
+}
+
+/// Issue #898 — where an equation on a line of its own stands (`<m:jc>`).
+/// `CenterGroup`, what Word starts with, centres its lines as one block.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum EquationAlign {
+    #[default]
+    CenterGroup,
+    Center,
+    Left,
+    Right,
+}
+
+/// Issue #898 — the equation the selection is in, or that it covers and
+/// nothing else.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq)]
+pub struct EquationState {
+    /// Its frame, one per line it stands on (document device px).
+    pub rects: Vec<Rect>,
+    /// What it reads as, in linear form; empty while nothing is typed.
+    pub text: String,
+    /// It stands on a line of its own.
+    pub display: bool,
+    pub align: EquationAlign,
 }
 
 /// Axis-aligned rectangle in CSS pixels.
@@ -209,10 +253,15 @@ pub struct ImageRect {
     #[serde(default)]
     pub rotation_deg: f32,
     /// Issue #853 — the crop, turn and mirror of a picture, exactly as the
-    /// document holds them; the default for a shape, a chart or a line,
-    /// which have none to set ([`Self::media_key`] is empty then).
+    /// document holds them. A drawing has no crop, only a turn and mirrors
+    /// (issue #1099), and all zero is what one says that cannot be turned.
     #[serde(default)]
     pub framing: PictureFraming,
+    /// Issue #1099 — `SetImageFraming` turns and mirrors it: a picture, a
+    /// shape, a line, a group. Not a text box (its text would stay upright,
+    /// #166), a chart, a drawing canvas or a horizontal line.
+    #[serde(default)]
+    pub can_turn: bool,
     /// Current display extent in EMU (`<wp:extent>`). Lets the resize
     /// handles scale by a pure CSS-px ratio (`new_emu = emu × new_px /
     /// old_px`) — zoom / DPR independent, no reconstruction of the layout
@@ -236,8 +285,7 @@ pub struct ImageRect {
     pub frame_y: f32,
     /// Issue #137 — `Command::SetImageWrap` can take the object out of the
     /// line of text here, or put it there. `false` in a footnote or endnote
-    /// (in Word too), in a table inside a table (issue #1100) and for a
-    /// horizontal line.
+    /// (in Word too) and for a horizontal line.
     #[serde(default)]
     pub can_float: bool,
     /// Issue #853 — the floating picture stands at an ALIGNMENT on that axis
@@ -288,10 +336,19 @@ pub struct ImageRect {
     /// empty `story` (positions resolve in the active part).
     #[serde(default)]
     pub story_area: Option<crate::HeaderFooterArea>,
+    /// Issue #162 — the header or footer the object stands in, also when it
+    /// stands in a text box there: [`Self::story`] then starts in that part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub band: Option<crate::HeaderFooterArea>,
     /// Issue #896 — Word's horizontal line: it has a size, and nothing else a
     /// picture tool could change (no description, no wrap, no place).
     #[serde(default)]
     pub line: bool,
+    /// Issue #167 — a text box: a click inside it puts the caret into its
+    /// text, only its border takes hold of the object. It has no crop and,
+    /// until its text can turn (#166), no turn.
+    #[serde(default)]
+    pub text_box: bool,
 }
 
 /// Issue #853 — how a picture sits in its frame (`<a:srcRect>`, `<a:xfrm rot
@@ -355,7 +412,13 @@ pub struct PictureDetails {
     /// while the picture was not decoded (or cannot be).
     #[tsify(optional)]
     pub natural_size: Option<PictureSize>,
-    /// The picture's file, when it was asked for and the document has it.
+    /// Issue #1097 — the turn and the mirror Insert > Picture would give it: a
+    /// photo stands the way its file says it was held. Absent for a picture
+    /// that is upright as it is.
+    #[tsify(optional)]
+    pub natural_framing: Option<PictureFraming>,
+    /// The picture's file, when it was asked for and the document has it: for
+    /// a browser, so a photo's mark is gone and its pixels show as stored.
     #[tsify(optional)]
     pub data: Option<PictureData>,
     /// Issue #896 — its alternative text (empty: it has none); absent for an
@@ -597,10 +660,12 @@ pub enum Script {
 /// is shaped with when its run names no font family (or a family nothing
 /// resolves), in preference order. `ids` are loaded font ids. The engine
 /// keeps the scripts its font stack distinguishes - `Latin`, `Arabic`,
-/// `Common` (script-neutral text) - and treats every other script as
-/// `Unknown` (one shared list). An id that is not loaded, or does not
-/// cover Latin / Arabic text for those two scripts, is skipped when the
-/// list is applied (see `text_pipeline::FontStack::with_priority`).
+/// `Common` (script-neutral text), the East Asian ones (`Han`, `Hiragana`,
+/// `Katakana`, `Hangul`: one list, reported as `Han`) - and treats every
+/// other script as `Unknown` (one shared list). An id that is not loaded, or
+/// does not cover Latin / Arabic / East Asian text for those scripts, is
+/// skipped when the list is applied (see
+/// `text_pipeline::FontStack::with_priority`).
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct FontPriority {

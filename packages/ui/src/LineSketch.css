@@ -1,0 +1,20 @@
+.nge-linesketch {
+    flex: none;
+    color: var(--nge-color-text);
+}
+
+.nge-borders__edge--on .nge-linesketch {
+    color: inherit;
+}
+
+.nge-linesketch__cell {
+    fill: none;
+    stroke: var(--nge-color-border);
+    stroke-dasharray: 1 2;
+}
+
+/* What shows between the two lines of a double one. */
+.nge-linesketch__gap {
+    stroke: var(--nge-color-surface);
+    stroke-width: 1;
+}

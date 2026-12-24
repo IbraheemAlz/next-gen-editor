@@ -11,22 +11,23 @@
 
 use crate::html::{HtmlTarget, extract_attr, push_attr};
 use crate::text_ground::NO_COLOR;
-use crate::{SpanStyle, UnderlineStyle};
+use crate::{DocumentTheme, SpanStyle, UnderlineStyle};
 
 const STYLE: &str = "data-nge-character-style";
 const OWN: &str = "data-nge-own";
 
 /// The attributes of the `<span>` around text whose own formatting, `own`,
 /// names a character style.
-pub(crate) fn push_attrs(own: &SpanStyle, out: &mut String) {
+pub(crate) fn push_attrs(own: &SpanStyle, theme: Option<&DocumentTheme>, out: &mut String) {
     let Some(id) = own.char_style.as_deref() else {
         return;
     };
     let flag = |value: Option<bool>, on, off| value.map(|v| if v { on } else { off });
+    let behind = own.shading(theme);
     let spelled = [
-        own.color.map(|_| "color"),
-        own.shading().map(|_| "background"),
-        (own.shading().is_none() && (own.highlight, own.bg_color) != (None, None))
+        own.resolve_color(theme).map(|_| "color"),
+        behind.map(|_| "background"),
+        (behind.is_none() && (own.highlight, own.bg_color) != (None, None))
             .then_some("no-background"),
         own.font_family.as_ref().map(|_| "font"),
         own.font_size.map(|_| "size"),

@@ -68,7 +68,7 @@ pub fn push_in_cell(
 ) {
     let css = given
         .zip(doc)
-        .map(|(given, doc)| css_look(&given.adds(p, doc), &p.text))
+        .map(|(given, doc)| css_look(&given.adds(p, doc), &p.text, doc.theme.as_deref()))
         .unwrap_or_default();
     if css.is_empty() {
         return inside(out);
@@ -104,7 +104,8 @@ pub(crate) fn push_in_style(
         let mut css = String::new();
         if p.style_id.is_some() && p.style_id.as_deref() != cascade.default_style().map(|s| &*s.id)
         {
-            css = css_look(&format_painter::beyond(shown, &plain), &p.text);
+            let look = format_painter::beyond(shown, &plain);
+            css = css_look(&look, &p.text, doc.theme.as_deref());
         }
         if heading && !bold && !css.contains("font-weight") {
             css.push_str("font-weight:normal;");

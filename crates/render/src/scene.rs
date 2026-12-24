@@ -10,8 +10,8 @@
 use crate::ground::Ground;
 use kurbo::{Affine, Point, Rect};
 use layout::{
-    BorderUnits, DrawingBox, DrawingItem, InlinePicture, LayoutBlock, NoteBand, PageBox,
-    ParagraphBox, PathItem, PatternBudget, TableBox,
+    BorderUnits, DrawingBox, DrawingItem, FloatLayer, InlinePicture, LayoutBlock, NoteBand,
+    PageBox, ParagraphBox, PathItem, PatternBudget, TableBox,
 };
 use peniko::{Brush, Color};
 use std::sync::Arc;
@@ -115,10 +115,9 @@ pub enum DisplayCmd {
         rect: Rect,
         media_key: String,
         crop: engine::ImageCrop,
-        /// Issue #934 — `1.0`, or what Word's washout leaves of the picture
-        /// ([`engine::WASHOUT_STRENGTH`]; the paper shows
-        /// through, so on white paper it is the washout exactly).
-        opacity: f32,
+        /// Issue #934 — in Word's washout: every pixel is
+        /// [`engine::washed_out`], and covers what it covered.
+        washout: bool,
     },
     /// Issue #856 — one path of a drawing: filled, then stroked, with its
     /// own transform and the drawing's top-left corner at `at`. What its
@@ -235,34 +234,51 @@ pub fn build_document_scene(pages: &[PageBox], gap: f32) -> DisplayList {
         pixel ratio), like the text beside them. */
         let patterns = PatternBudget::page();
         let units = BorderUnits::screen(page.scale).within(&patterns);
-        let boxes = boxes_behind(&page.floats, 0.0, top);
-        let host = Host {
-            ground: Ground::paper(&boxes),
-            ..Host::default()
+        let paint_floats = |layer: FloatLayer, cmds: &mut Vec<DisplayCmd>| {
+            paint_layer(&page.floats, layer, (0.0, top), units, cmds);
         };
 
-        /* Issue #69 — floating objects marked `behindDoc` paint UNDER every
-        band and body glyph (right after the page card), lowest z-order
-        first. The in-front group closes the page below. */
-        paint_floats(page, top, true, units, &mut cmds);
+        /* Issue #1009 — the header and the footer whole, then the body:
+        `FloatLayer`. */
+        paint_floats(FloatLayer::BandBehind, &mut cmds);
         /* Issue #328 — a `w:zOrder="back"` page border sits under every
         band and body glyph. */
         if let Some(b) = page.decor.borders.as_ref().filter(|b| b.behind) {
             paint_page_borders(b, top, units, &mut cmds);
         }
 
-        /* Phase 6 — header band painted before body so a wide header doesn't
-        sit on top of body text. Phase 3 (#39): band placement comes from
-        `PageBox::header_band_top()` — the document's real
+        /* Phase 6 — the bands painted before the body so a wide header
+        doesn't sit on top of body text. Phase 3 (#39): band placement comes
+        from `PageBox::header_band_top()` — the document's real
         `<w:pgMar w:header>` offset, shared with engine-wasm's story
         hit-testing so paint and caret geometry cannot diverge. */
-        if let Some(hf) = &page.header {
-            let band_top = top + page.header_band_top();
+        let boxes = boxes_under(&page.floats, FloatLayer::BandBehind, 0.0, top);
+        let host = Host {
+            ground: Ground::paper(&boxes),
+            ..Host::default()
+        };
+        let bands = [
+            (page.header.as_ref(), page.header_band_top()),
+            (page.footer.as_ref(), page.footer_band_top()),
+        ];
+        let mut under_body = boxes_under(&page.floats, FloatLayer::BodyBehind, 0.0, top);
+        for (band, band_top) in bands {
+            let Some(hf) = band else { continue };
+            let y = top + band_top;
             /* Issue #72 — bands are block lists now; `paint_blocks`
             dispatches tables through the same painter the body uses. */
-            paint_blocks(&hf.blocks, content_x, band_top, host, units, &mut cmds);
+            paint_blocks(&hf.blocks, content_x, y, host, units, &mut cmds);
+            /* Where a band reaches into the text (issue #872), the text lies
+            over the band's own letters. */
+            under_body.push(rect_of([0.0, y, page.size.width, y + hf.content_height()]));
         }
+        paint_floats(FloatLayer::BandFront, &mut cmds);
 
+        let host = Host {
+            ground: Ground::paper(&under_body),
+            ..Host::default()
+        };
+        paint_floats(FloatLayer::BodyBehind, &mut cmds);
         paint_blocks(&page.blocks, content_x, content_y, host, units, &mut cmds);
         /* Issue #460 — `<w:cols w:sep>`: a line down the middle of every
         gap between columns, over each column region's height (the
@@ -307,16 +323,9 @@ pub fn build_document_scene(pages: &[PageBox], gap: f32) -> DisplayList {
             paint_note_band(notes, page, top, content_x, host, units, &mut cmds);
         }
 
-        if let Some(hf) = &page.footer {
-            let band_top = top + page.footer_band_top();
-            paint_blocks(&hf.blocks, content_x, band_top, host, units, &mut cmds);
-        }
-
-        /* Issue #69 — the in-front float group closes the page: every
-        `<wp:anchor>` object NOT marked `behindDoc` paints over the bands,
-        body and footnotes, lowest `relativeHeight` first so a higher
-        z-order lands on top. */
-        paint_floats(page, top, false, units, &mut cmds);
+        /* Issue #69 — what floats in front of the body closes the page, over
+        the text and the footnotes. */
+        paint_floats(FloatLayer::BodyFront, &mut cmds);
         /* Issue #328 — the default (`front`) page border closes the
         page, over the text. */
         if let Some(b) = page.decor.borders.as_ref().filter(|b| !b.behind) {
@@ -372,51 +381,76 @@ fn paint_note_band(
     }
 }
 
-/// Issue #69 — paint one z-order group of a page's floating objects.
-/// `behind` selects the `behindDoc` group (painted right after the page
-/// card, under all text) or the in-front group (painted last). Within a
-/// group the objects are ordered by `z_order` (`relativeHeight`) — the
-/// sort is stable so equal z-orders keep anchor order. `FloatBox.origin`
-/// is page-relative (page top-left, not the content area), so only the
-/// page's stacked `top` is added. What paints at all is
+/// Issue #69 / #165 / #197 — one layer of the floating objects of a page or of
+/// a text box's story (inside the box's clip), the lowest `z_order`
+/// (`relativeHeight`) first; equal ones keep anchor order. `base` is where
+/// their origins count from: the page's top-left corner (not the content
+/// area), the box's content rect. What paints at all is
 /// [`layout::FloatBox::paints`]'s call.
-fn paint_floats(
-    page: &PageBox,
-    top: f32,
-    behind: bool,
+fn paint_layer(
+    floats: &[layout::FloatBox],
+    layer: FloatLayer,
+    (base_x, base_y): (f32, f32),
     units: BorderUnits,
     cmds: &mut Vec<DisplayCmd>,
 ) {
-    if page.floats.is_empty() {
+    for f in layer.of(floats) {
+        paint_float(f, base_x, base_y, units, cmds);
+    }
+}
+
+/// One floating object whose origin counts from `(base_x, base_y)`.
+fn paint_float(
+    f: &layout::FloatBox,
+    base_x: f32,
+    base_y: f32,
+    units: BorderUnits,
+    cmds: &mut Vec<DisplayCmd>,
+) {
+    if f.text_box.is_some() {
+        paint_text_box(f, base_x, base_y, units, cmds);
         return;
     }
-    let mut group: Vec<&layout::FloatBox> = page
-        .floats
-        .iter()
-        .filter(|f| f.behind_doc == behind && f.paints())
-        .collect();
-    if group.is_empty() {
+    let x0 = (base_x + f.origin.x) as f64;
+    let y0 = (base_y + f.origin.y) as f64;
+    let rect = Rect::new(x0, y0, x0 + f.size.width as f64, y0 + f.size.height as f64);
+    match f.drawing.as_deref() {
+        Some(d) => paint_framed_drawing(d, rect, &f.framing, units, cmds),
+        None => push_picture(cmds, rect, f.rel_id.clone(), &f.framing),
+    }
+}
+
+/// A drawing in the frame `rect` of its object. A shape's holds its own turn
+/// and has no framing; one that stands for a picture (issue #1082) is turned,
+/// mirrored and cut to its crop like a bitmap.
+fn paint_framed_drawing(
+    d: &DrawingBox,
+    rect: Rect,
+    framing: &engine::ImageFraming,
+    units: BorderUnits,
+    cmds: &mut Vec<DisplayCmd>,
+) {
+    if framing.is_identity() {
+        paint_drawing(d, rect.x0 as f32, rect.y0 as f32, units, cmds);
         return;
     }
-    engine::sort::by_key(&mut group, |f| f.z_order);
-    for f in group {
-        let x0 = f.origin.x as f64;
-        let y0 = (top + f.origin.y) as f64;
-        if f.text_box.is_some() {
-            paint_text_box(f, 0.0, top, units, cmds);
-            continue;
+    let size = layout::Size {
+        width: rect.width() as f32,
+        height: rect.height() as f32,
+    };
+    let Some([dx, dy, _, _]) = layout::whole_picture(size, &framing.crop) else {
+        return;
+    };
+    in_frame(cmds, rect, framing, |cmds| {
+        let cut = !framing.crop.is_none();
+        if cut {
+            cmds.push(DisplayCmd::PushClip { rect });
         }
-        if let Some(d) = f.drawing.as_deref() {
-            paint_drawing(d, f.origin.x, top + f.origin.y, units, cmds);
-            continue;
+        paint_drawing(d, rect.x0 as f32 + dx, rect.y0 as f32 + dy, units, cmds);
+        if cut {
+            cmds.push(DisplayCmd::PopClip);
         }
-        push_picture(
-            cmds,
-            Rect::new(x0, y0, x0 + f.size.width as f64, y0 + f.size.height as f64),
-            f.rel_id.clone(),
-            &f.framing,
-        );
-    }
+    });
 }
 
 /// Issue #856 — paint a drawing with its top-left corner at `(x, y)`: its
@@ -449,7 +483,7 @@ fn paint_drawing(
                         ),
                         media_key: im.media_key.clone(),
                         crop: im.crop,
-                        opacity: 1.0,
+                        washout: im.washout,
                     });
                 });
             }
@@ -462,6 +496,15 @@ fn paint_drawing(
                     paint_blocks(&t.blocks, dx, dy, host, units, cmds);
                 });
             }
+            DrawingItem::Clip([x0, y0, x1, y1]) => cmds.push(DisplayCmd::PushClip {
+                rect: Rect::new(
+                    f64::from(x + x0),
+                    f64::from(y + y0),
+                    f64::from(x + x1),
+                    f64::from(y + y1),
+                ),
+            }),
+            DrawingItem::Unclip => cmds.push(DisplayCmd::PopClip),
         }
     }
 }
@@ -490,10 +533,32 @@ fn under_transform(
     cmds.push(DisplayCmd::PopTransform);
 }
 
-/// Issue #191 — the ONE lowering of a picture: `rect` is its UNROTATED
-/// frame, `framing` what it does inside. An upright picture is a bare
-/// [`DisplayCmd::DrawImage`]; a turned or mirrored one is drawn through
-/// "mirror, then turn clockwise" about the frame's centre.
+/// Issue #191 — what `draw` paints in the UNROTATED frame `rect`, as
+/// `framing` turns it: "mirror, then turn clockwise" about the frame's centre;
+/// nothing around an upright one.
+fn in_frame(
+    cmds: &mut Vec<DisplayCmd>,
+    rect: Rect,
+    framing: &engine::ImageFraming,
+    draw: impl FnOnce(&mut Vec<DisplayCmd>),
+) {
+    if framing.is_upright() {
+        draw(cmds);
+        return;
+    }
+    let [a, b, c, d] = framing.matrix_y_down();
+    let centre = rect.center().to_vec2();
+    cmds.push(DisplayCmd::PushTransform(
+        Affine::translate(centre)
+            * Affine::new([a, b, c, d, 0.0, 0.0])
+            * Affine::translate(-centre),
+    ));
+    draw(cmds);
+    cmds.push(DisplayCmd::PopTransform);
+}
+
+/// Issue #191 — the ONE lowering of a bitmap: `rect` is its UNROTATED frame,
+/// `framing` what it does inside ([`in_frame`]).
 fn push_picture(
     cmds: &mut Vec<DisplayCmd>,
     rect: Rect,
@@ -504,25 +569,9 @@ fn push_picture(
         rect,
         media_key,
         crop: framing.crop,
-        opacity: if framing.washout {
-            engine::WASHOUT_STRENGTH
-        } else {
-            1.0
-        },
+        washout: framing.washout,
     };
-    if framing.is_upright() {
-        cmds.push(draw);
-        return;
-    }
-    let [a, b, c, d] = framing.matrix_y_down();
-    let centre = rect.center().to_vec2();
-    cmds.push(DisplayCmd::PushTransform(
-        Affine::translate(centre)
-            * Affine::new([a, b, c, d, 0.0, 0.0])
-            * Affine::translate(-centre),
-    ));
-    cmds.push(draw);
-    cmds.push(DisplayCmd::PopTransform);
+    in_frame(cmds, rect, framing, |cmds| cmds.push(draw));
 }
 
 /// Issues #862 / #275 — the lines of a drawn check box: filled rectangles,
@@ -603,8 +652,9 @@ fn paint_text_box(
         /* Content-relative y past which nothing is visible. */
         let limit = f.origin.y + f.size.height - origin.y;
         cmds.push(DisplayCmd::PushClip { rect });
-        paint_frame_floats(tb, content_x, content_y, true, units, cmds);
-        let boxes = boxes_behind(&tb.floats, content_x, content_y);
+        let at = (content_x, content_y);
+        paint_layer(&tb.floats, FloatLayer::BodyBehind, at, units, cmds);
+        let boxes = boxes_under(&tb.floats, FloatLayer::BodyBehind, content_x, content_y);
         let ground = match tb.source.fill {
             Some(rgba) => Ground::filled(rect, rgba),
             None => Ground::unknown(),
@@ -615,7 +665,7 @@ fn paint_text_box(
             ground: ground.with_boxes(&boxes),
         };
         paint_blocks(&tb.blocks, content_x, content_y, host, units, cmds);
-        paint_frame_floats(tb, content_x, content_y, false, units, cmds);
+        paint_layer(&tb.floats, FloatLayer::BodyFront, at, units, cmds);
         cmds.push(DisplayCmd::PopClip);
     }
     if let Some(([r, g, b, a], w)) = tb.source.outline
@@ -629,58 +679,18 @@ fn paint_text_box(
     }
 }
 
-/// Issue #165 / #197 — one z-order group (`behind` = the `behindDoc`
-/// group) of the floats anchored in `tb`'s story — nested boxes and
-/// floating pictures — at the parent's content origin, inside the
-/// parent's clip.
-fn paint_frame_floats(
-    tb: &layout::TextBoxFrame,
-    content_x: f32,
-    content_y: f32,
-    behind: bool,
-    units: BorderUnits,
-    cmds: &mut Vec<DisplayCmd>,
-) {
-    if tb.floats.is_empty() {
-        return;
-    }
-    let mut group: Vec<&layout::FloatBox> = tb
-        .floats
-        .iter()
-        .filter(|f| f.behind_doc == behind && f.paints())
-        .collect();
-    engine::sort::by_key(&mut group, |f| f.z_order);
-    for f in group {
-        if f.text_box.is_some() {
-            paint_text_box(f, content_x, content_y, units, cmds);
-        } else if let Some(d) = f.drawing.as_deref() {
-            paint_drawing(
-                d,
-                content_x + f.origin.x,
-                content_y + f.origin.y,
-                units,
-                cmds,
-            );
-        } else {
-            let x0 = (content_x + f.origin.x) as f64;
-            let y0 = (content_y + f.origin.y) as f64;
-            push_picture(
-                cmds,
-                Rect::new(x0, y0, x0 + f.size.width as f64, y0 + f.size.height as f64),
-                f.rel_id.clone(),
-                &f.framing,
-            );
-        }
-    }
-}
-
-/// Where the text boxes among `floats` that lie behind the text stand, their
+/// Where the text boxes among `floats` up to the layer `top` stand, their
 /// origins relative to `(base_x, base_y)`. Text over one of them is over its
 /// fill, its outline or its own letters.
-fn boxes_behind(floats: &[layout::FloatBox], base_x: f32, base_y: f32) -> Vec<Rect> {
+fn boxes_under(
+    floats: &[layout::FloatBox],
+    top: FloatLayer,
+    base_x: f32,
+    base_y: f32,
+) -> Vec<Rect> {
     floats
         .iter()
-        .filter(|f| f.behind_doc && f.text_box.is_some() && f.paints())
+        .filter(|f| f.layer() <= top && f.text_box.is_some() && f.paints())
         .map(|f| {
             let (x, y) = (base_x + f.origin.x, base_y + f.origin.y);
             rect_of([x, y, x + f.size.width, y + f.size.height])
@@ -744,6 +754,9 @@ fn paint_blocks(
                 let decor = layout::paragraph_decor(blocks, i, units, decor_clip);
                 paint_paragraph_decor(&decor, base_x, base_y, units, cmds);
                 let ground = p.shading.map_or(ground, |f| {
+                    if f.shade.lines.is_some() {
+                        return Ground::unknown();
+                    }
                     /* The text area: `paragraph_decor` fills that at least,
                     cut to the same clip. */
                     let (lo, hi) = decor_clip.unwrap_or((f32::NEG_INFINITY, f32::INFINITY));
@@ -751,7 +764,7 @@ fn paint_blocks(
                     let x1 = (p.origin.x + p.size.width - f.inset[1]).min(hi);
                     let y = base_y + p.origin.y;
                     let area = [base_x + x0, y, base_x + x1, y + p.size.height];
-                    Ground::filled(filled(area, units), f.rgba)
+                    Ground::filled(filled(area, units), f.shade.rgba)
                 });
                 paint_paragraph(p, base_x, base_y, ground, units, cmds);
             }
@@ -770,12 +783,9 @@ fn paint_paragraph_decor(
     units: BorderUnits,
     cmds: &mut Vec<DisplayCmd>,
 ) {
-    for ([x0, y0, x1, y1], [r, g, b, a]) in &decor.fills {
+    for ([x0, y0, x1, y1], shade) in &decor.fills {
         let area = [base_x + x0, base_y + y0, base_x + x1, base_y + y1];
-        cmds.push(DisplayCmd::FillRect {
-            rect: filled(area, units),
-            paint: Paint::solid(Color::from_rgba8(*r, *g, *b, *a)),
-        });
+        paint_shade(filled(area, units), *shade, units, cmds);
     }
     for e in decor.edges.iter().chain(&decor.bars) {
         e.pieces([base_x, base_y], units, &mut |p| push_border_piece(p, cmds));
@@ -803,30 +813,31 @@ fn paint_table(
             if matches!(cell.v_merge, engine::VMergeRole::Continue) {
                 continue;
             }
-            let cell_x = row_x + cell.origin.x;
-            let cell_y = row_y + cell.origin.y;
             let (at, size) = cell.frame();
             let (x0, y0) = (row_x + at.x, row_y + at.y);
             let rect = filled([x0, y0, x0 + size.width, y0 + size.height], units);
             /* Shading first — behind content. */
-            if let Some([r, g, b, a]) = cell.shading {
-                cmds.push(DisplayCmd::FillRect {
-                    rect,
-                    paint: Paint::solid(Color::from_rgba8(r, g, b, a)),
-                });
+            if let Some(shade) = cell.shade() {
+                paint_shade(rect, shade, units, cmds);
             }
-            /* Recurse — paragraphs + nested tables. Phase 2 audit
-            (gap B.1/B.2) — content origin is offset by the cell's
-            resolved `<w:tcMar>` / `<w:tblCellMar>` padding so text
-            doesn't render flush against the border. */
-            let content_x = cell_x + cell.padding_left;
-            let content_y = cell_y + cell.padding_top;
+            /* Recurse — paragraphs + nested tables, where the cell says its
+            content lies (issue #1061: turned text in a space of its own,
+            whose ground the areas on the page do not tell). */
             let mut host = Host {
                 limit: None,
                 decor_clip: cell.decor_clip(),
-                ground: cell
-                    .shading
-                    .map_or(ground, |rgba| Ground::filled(rect, rgba)),
+                ground: match cell.shade() {
+                    _ if cell.turn.is_some() => Ground::unknown(),
+                    None => ground,
+                    Some(shade) if shade.lines.is_some() => Ground::unknown(),
+                    Some(shade) => Ground::filled(rect, shade.rgba),
+                },
+            };
+            let inside = cell.content_transform();
+            let content = |host: Host<'_>, cmds: &mut Vec<DisplayCmd>| {
+                under_transform(inside, row_x, row_y, cmds, |dx, dy, cmds| {
+                    paint_blocks(&cell.content, dx, dy, host, units, cmds);
+                });
             };
             if row.clips(cell) {
                 /* Issue #169 — `<w:trHeight w:hRule="exact">`: the row
@@ -837,10 +848,10 @@ fn paint_table(
                 clip, Vello / PDF clip exactly. */
                 host.limit = Some(cell.content_limit());
                 cmds.push(DisplayCmd::PushClip { rect });
-                paint_blocks(&cell.content, content_x, content_y, host, units, cmds);
+                content(host, cmds);
                 cmds.push(DisplayCmd::PopClip);
             } else {
-                paint_blocks(&cell.content, content_x, content_y, host, units, cmds);
+                content(host, cmds);
             }
             for line in cell.diagonals([row_x, row_y]) {
                 paint_diagonal(&line, units, cmds);
@@ -850,6 +861,23 @@ fn paint_table(
     /* The lines go over the content; `layout::table_border` knows how they
     cross. */
     layout::table_border_pieces(t, [tx, ty], units, &mut |p| push_border_piece(p, cmds));
+}
+
+/// A `<w:shd>` over `rect`: its colour, and the lines of its pattern
+/// (issue #1060).
+fn paint_shade(rect: Rect, shade: engine::Shade, units: BorderUnits, cmds: &mut Vec<DisplayCmd>) {
+    let fill = layout::shade_fill([rect.x0, rect.y0, rect.x1, rect.y1], shade, units);
+    let [r, g, b, a] = fill.rgba;
+    cmds.push(DisplayCmd::FillRect {
+        rect,
+        paint: Paint::solid(Color::from_rgba8(r, g, b, a)),
+    });
+    if let Some(lines) = fill.lines {
+        cmds.push(DisplayCmd::DrawPath {
+            item: Arc::new(lines),
+            at: Point::ZERO,
+        });
+    }
 }
 
 /// Issue #988 — a line across a cell, cut at the cell's frame.
@@ -943,7 +971,7 @@ fn paint_line(
         for glyph in &run.glyphs {
             /* Issue #69 — a FLOATING object's sentinel reserves no
             width and paints nothing in the line: the object itself
-            is painted from `PageBox::floats` by `paint_floats`.
+            is painted from `PageBox::floats` by `paint_layer`.
             Skip the glyph so a font that has a real glyph for
             U+FFFC never leaves a zero-advance tofu on the line. */
             if glyph.float.is_some() {
@@ -967,15 +995,15 @@ fn paint_line(
                     the line reserved. */
                     InlinePicture::Framed(p) => {
                         let size = p.frame.size;
-                        push_picture(
-                            cmds,
-                            Rect::from_center_size(
-                                rect.center(),
-                                (f64::from(size.width), f64::from(size.height)),
-                            ),
-                            p.media_key.clone(),
-                            &p.frame.framing,
+                        let rect = Rect::from_center_size(
+                            rect.center(),
+                            (f64::from(size.width), f64::from(size.height)),
                         );
+                        let framing = &p.frame.framing;
+                        match p.drawn.as_deref() {
+                            Some(d) => paint_framed_drawing(d, rect, framing, units, cmds),
+                            None => push_picture(cmds, rect, p.media_key.clone(), framing),
+                        }
                     }
                     InlinePicture::Drawing(d) => {
                         paint_drawing(d, x0 as f32, y0 as f32, units, cmds);
@@ -1061,26 +1089,36 @@ fn paint_line(
         so it goes through raised letters too (issue #1208). */
         let underline_visible = run.attrs.underline.is_visible();
         if (underline_visible || run.attrs.strike) && run_x1 > run_x0 {
-            let px = run.attrs.px_size as f64;
-            let thickness = (px * 0.06).max(1.0);
-            if underline_visible {
-                let top = baseline + px * 0.10;
-                push_underline_pattern(
-                    cmds,
-                    run.attrs.underline,
-                    run_x0,
-                    run_x1,
-                    top,
-                    thickness,
-                    text_color,
-                );
-            }
-            if run.attrs.strike {
-                let mid = run_baseline - px * 0.25;
+            let thickness = |px: f64| (px * 0.06).max(1.0);
+            let under = |cmds: &mut Vec<DisplayCmd>, x0, x1, top, px| {
+                let style = run.attrs.underline;
+                push_underline_pattern(cmds, style, x0, x1, top, thickness(px), text_color);
+            };
+            let through = |cmds: &mut Vec<DisplayCmd>, x0, x1, mid, px| {
+                let half = thickness(px) / 2.0;
                 cmds.push(DisplayCmd::FillRect {
-                    rect: Rect::new(run_x0, mid - thickness / 2.0, run_x1, mid + thickness / 2.0),
+                    rect: Rect::new(x0, mid - half, x1, mid + half),
                     paint: Paint::solid(text_color),
                 });
+            };
+            /* Issue #899 — those of a formula follow its lines and parts. */
+            if let Some(math) = &run.math {
+                let at = |x: f32| run_x0 + f64::from(x);
+                let y = |s: &layout::math::MathStroke| run_baseline + f64::from(s.y);
+                for s in math.underlines().filter(|_| underline_visible) {
+                    under(cmds, at(s.x0), at(s.x1), y(&s), f64::from(s.px_size));
+                }
+                for s in math.strikes().filter(|_| run.attrs.strike) {
+                    through(cmds, at(s.x0), at(s.x1), y(&s), f64::from(s.px_size));
+                }
+                continue;
+            }
+            let px = run.attrs.px_size as f64;
+            if underline_visible {
+                under(cmds, run_x0, run_x1, baseline + px * 0.10, px);
+            }
+            if run.attrs.strike {
+                through(cmds, run_x0, run_x1, run_baseline - px * 0.25, px);
             }
         }
     }

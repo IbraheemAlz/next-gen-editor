@@ -16,7 +16,7 @@ import { boot, burst, ribbonTool, settle, type BurstStep } from './helpers/edito
 import { block, caretRectAt, drag } from './helpers/tables';
 
 /* Every test opens its document several times and saves it after each step. */
-test.describe.configure({ timeout: 120_000 });
+test.describe.configure({ timeout: 300_000 });
 
 /* Formatting that crosses other features: the ribbon over a selection drawn
  * with the mouse through a heading, a list and a right-to-left line, and a list

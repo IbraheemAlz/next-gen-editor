@@ -2,9 +2,9 @@
 // 3a4770ef8ce037d2650c93e2d5764536549357c7, file crates/docbin/src/fib.rs.
 // Copyright (c) 2026 ArtCraft Team and the WordCraft contributors.
 // Licensed under the MIT License or the Apache License, Version 2.0, at your
-// option. Changes: re-expressed against this crate's error type; the
-// encryption check runs on the cleartext FibBase before anything else is
-// read; only the FibRgFcLcb97 pairs this importer reads are named; a short
+// option. Changes: re-expressed against this crate's error type; FibBase is
+// a structure of its own, read before the rest is decrypted;
+// only the FibRgFcLcb97 pairs this importer reads are named; a short
 // RgFcLcb blob is read as far as the stream holds it; the document parts are
 // ranges of character positions. See THIRD-PARTY-NOTICES.md at the
 // repository root.
@@ -33,6 +33,7 @@ const N_FIB_97: u16 = 0x00C0;
 /// `cbRgFcLcb` and the blob).
 const OFF_N_FIB: usize = 0x02;
 const OFF_FLAGS: usize = 0x0A;
+const OFF_L_KEY: usize = 0x0E;
 const OFF_CSW: usize = 0x20;
 const OFF_CSLW: usize = 0x3E;
 const OFF_RG_LW: usize = 0x40;
@@ -42,6 +43,7 @@ const OFF_RG_FC_LCB: usize = 0x9A;
 /// `FibBase` flag bits (2.5.2).
 const F_ENCRYPTED: u16 = 0x0100;
 const F_WHICH_TBL_STM: u16 = 0x0200;
+const F_OBFUSCATED: u16 = 0x8000;
 
 /// Indices of the `(fc, lcb)` pairs of `FibRgFcLcb97` (2.5.6) this
 /// importer reads; [`pair::ATRD_EXTRA`] is one of `FibRgFcLcb2002` (2.5.8).
@@ -169,14 +171,57 @@ impl Parts {
     }
 }
 
-/// The parsed FIB.
-#[derive(Debug, Clone)]
-pub(crate) struct Fib {
+/// `FibBase` (2.5.2), the head of the `WordDocument` stream, which is readable
+/// in an encrypted document too.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Base {
+    n_fib: u16,
     /// `fWhichTblStm`: the table stream is `1Table` (true) or `0Table`.
     /// (`fComplex`, "the last save was a fast save", is not read: a
     /// fast-saved document is just a piece table with more pieces, which
     /// the reader handles the same way.)
     pub(crate) which_tbl_stm: bool,
+    /// The document has a password to open, and with `obfuscated` it is only
+    /// XORed ([`crate::crypt`]).
+    pub(crate) encrypted: bool,
+    pub(crate) obfuscated: bool,
+    /// The verifier of the password (`obfuscated`), or the size of the
+    /// encryption header at the start of the table stream.
+    pub(crate) l_key: u32,
+}
+
+impl Base {
+    pub(crate) fn parse(word: &[u8]) -> Result<Base, DocError> {
+        let (Some(w_ident), Some(n_fib), Some(flags), Some(l_key)) = (
+            u16_at(word, 0),
+            u16_at(word, OFF_N_FIB),
+            u16_at(word, OFF_FLAGS),
+            u32_at(word, OFF_L_KEY),
+        ) else {
+            return Err(malformed(PART, "the stream is shorter than FibBase"));
+        };
+        if w_ident == W_IDENT_95 || (w_ident == W_IDENT_97 && n_fib < N_FIB_97) {
+            return Err(DocError::UnsupportedVersion { w_ident, n_fib });
+        }
+        if w_ident != W_IDENT_97 {
+            return Err(malformed(
+                PART,
+                format!("wIdent is 0x{w_ident:04X}, not a Word document"),
+            ));
+        }
+        Ok(Base {
+            n_fib,
+            which_tbl_stm: flags & F_WHICH_TBL_STM != 0,
+            encrypted: flags & F_ENCRYPTED != 0,
+            obfuscated: flags & F_OBFUSCATED != 0,
+            l_key,
+        })
+    }
+}
+
+/// What stands behind [`Base`].
+#[derive(Debug, Clone)]
+pub(crate) struct Fib {
     /// The version of the format: `nFibNew` (2.5.15 `FibRgCswNew`) in a file
     /// that has one, else `nFib`.
     pub(crate) version: u16,
@@ -195,32 +240,10 @@ impl Fib {
         }
     }
 
-    /// Parse the FIB at the head of the `WordDocument` stream.
-    ///
-    /// The order matters: an encrypted document stores only its first 68
-    /// bytes in the clear ([MS-DOC] 2.2.6), so `fEncrypted` is checked
-    /// right after `FibBase` (32 bytes), before any later field is
-    /// trusted.
+    /// Parse the FIB at the head of the `WordDocument` stream, which is in
+    /// the clear.
     pub(crate) fn parse(word: &[u8]) -> Result<Fib, DocError> {
-        let (Some(w_ident), Some(n_fib), Some(flags)) = (
-            u16_at(word, 0),
-            u16_at(word, OFF_N_FIB),
-            u16_at(word, OFF_FLAGS),
-        ) else {
-            return Err(malformed(PART, "the stream is shorter than FibBase"));
-        };
-        if w_ident == W_IDENT_95 || (w_ident == W_IDENT_97 && n_fib < N_FIB_97) {
-            return Err(DocError::UnsupportedVersion { w_ident, n_fib });
-        }
-        if w_ident != W_IDENT_97 {
-            return Err(malformed(
-                PART,
-                format!("wIdent is 0x{w_ident:04X}, not a Word document"),
-            ));
-        }
-        if flags & F_ENCRYPTED != 0 {
-            return Err(DocError::Encrypted);
-        }
+        let base = Base::parse(word)?;
         if word.len() < OFF_RG_FC_LCB {
             return Err(malformed(
                 PART,
@@ -263,9 +286,8 @@ impl Fib {
         let version = u16_at(word, new)
             .filter(|&csw_new| csw_new > 0)
             .and_then(|_| u16_at(word, new + 2))
-            .unwrap_or(n_fib);
+            .unwrap_or(base.n_fib);
         Ok(Fib {
-            which_tbl_stm: flags & F_WHICH_TBL_STM != 0,
             version,
             parts,
             pairs,

@@ -336,6 +336,11 @@ impl Engine {
         let old = last.doc.blocks.get(was.start)?.as_table()?;
         let new = doc.blocks.get(now.start)?.as_table()?;
         let rows = rows_changed_in_place(old, new)?;
+        /* Issue #915 — a row that takes no room has none in the mirror. */
+        let whole = |d: &DocumentTree, t| d.hidden_text().collapsed_rows(t).is_empty();
+        if !whole(&last.doc, old) || !whole(doc, new) {
+            return None;
+        }
         let index = last.starts[was.start];
         let A11yNode::Table(node) = last.nodes.get_mut(index)? else {
             return None;
