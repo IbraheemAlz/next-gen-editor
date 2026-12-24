@@ -114,7 +114,7 @@ for (const action of ['Reject', 'Accept'] as const) {
         let xml = await savedDocumentXml(page);
         const [first, second] = paragraphsOf(xml);
         expect(first).toContain('<w:jc w:val="center"/>');
-        expect(first).toMatch(/<w:ind w:start="\d+"\/>/);
+        expect(first).toMatch(/<w:ind w:left="\d+"\/>/);
         expect(first).toMatch(
             /<w:pPrChange w:id="\d+" w:author="[^"]*" w:date="[^"]*"><w:pPr(\/>|>((?!<w:jc|<w:ind)[\s\S])*?<\/w:pPr>)<\/w:pPrChange><\/w:pPr>/,
         );
@@ -132,7 +132,7 @@ for (const action of ['Reject', 'Accept'] as const) {
         } else {
             await expect(centre).toHaveAttribute('aria-pressed', 'true');
             expect(xml).toContain('<w:jc w:val="center"/>');
-            expect(xml).toMatch(/<w:ind w:start="\d+"\/>/);
+            expect(xml).toMatch(/<w:ind w:left="\d+"\/>/);
         }
     });
 }

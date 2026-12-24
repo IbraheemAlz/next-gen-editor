@@ -112,7 +112,7 @@ pub(super) fn run_list_look_roundtrip() -> Result<()> {
         let part =
             saved_numbering(&archive, &moved).with_context(|| format!("step 260c: item {item}"))?;
         /* A level without an indent gets one. */
-        if part.replace("<w:pPr><w:ind w:start=\"360\"/></w:pPr>", "") == source {
+        if part.replace("<w:pPr><w:ind w:left=\"360\"/></w:pPr>", "") == source {
             continue;
         }
         /* A re-written `<w:ind>` is spelled the writer's way. */
