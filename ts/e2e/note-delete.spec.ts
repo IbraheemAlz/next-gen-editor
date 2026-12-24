@@ -126,8 +126,11 @@ test('a note goes with the row it is referred to from, and with an accepted dele
 
 /* Issue #1191 - the number in front of a note is no text: Backspace stops
  * behind it, as in Word. */
-for (const kind of ['footnote', 'endnote']) {
-    test(`Backspace in a ${kind} stops at its number`, async ({ page }) => {
+for (const [kind, number] of [
+    ['footnote', '1'],
+    ['endnote', 'i'],
+]) {
+    test(`Backspace stops at the number of a new ${kind}`, async ({ page }) => {
         await boot(page);
         await newDocument(page);
         await page.keyboard.type('text');
@@ -135,10 +138,10 @@ for (const kind of ['footnote', 'endnote']) {
         await expect(page.getByRole('button', { name: `Close ${kind} editing` })).toBeVisible();
         await page.keyboard.type('ab');
         const note = notes(page).locator('p').first();
-        await expect(note).toHaveText('1 ab');
+        await expect(note).toHaveText(`${number} ab`);
         for (let press = 0; press < 6; press++) await page.keyboard.press('Backspace');
-        await expect(note).toHaveText('1');
+        await expect(note).toHaveText(`${number}`);
         await page.keyboard.type('new');
-        await expect(note).toHaveText('1new');
+        await expect(note).toHaveText(`${number}new`);
     });
 }
