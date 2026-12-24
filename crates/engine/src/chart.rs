@@ -66,9 +66,21 @@ pub enum PlotKind {
         overlap: f64,
     },
     Line,
+    /// Filled down to the axis, or to the series below it.
+    Area,
     /// `first_slice`: degrees clockwise from 12 o'clock.
     Pie {
         first_slice: f64,
+    },
+    /// One ring per series, the first one innermost. `hole`: percent of the
+    /// outer diameter.
+    Doughnut {
+        first_slice: f64,
+        hole: f64,
+    },
+    /// Points at x / y values ([`ChartSeries::xs`]); `lines`: joined.
+    Scatter {
+        lines: bool,
     },
 }
 
@@ -81,8 +93,68 @@ impl PlotKind {
             } => "Column chart",
             PlotKind::Bar { .. } => "Bar chart",
             PlotKind::Line => "Line chart",
+            PlotKind::Area => "Area chart",
             PlotKind::Pie { .. } => "Pie chart",
+            PlotKind::Doughnut { .. } => "Doughnut chart",
+            PlotKind::Scatter { .. } => "Scatter chart",
         }
+    }
+
+    /// Does the chart show the parts of a whole (no axes)?
+    pub fn is_round(&self) -> bool {
+        matches!(self, PlotKind::Pie { .. } | PlotKind::Doughnut { .. })
+    }
+}
+
+/// What a data label says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LabelParts {
+    pub series: bool,
+    pub category: bool,
+    pub value: bool,
+    pub percent: bool,
+}
+
+impl LabelParts {
+    pub fn is_empty(&self) -> bool {
+        *self == LabelParts::default()
+    }
+}
+
+/// `c:dLblPos`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LabelPosition {
+    /// Where Word puts the labels of the chart's kind.
+    #[default]
+    Auto,
+    Centre,
+    InsideEnd,
+    InsideBase,
+    OutsideEnd,
+    Above,
+    Below,
+    Left,
+    Right,
+}
+
+/// The data labels of a series (`c:dLbls`, its own or its group's).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ChartLabels {
+    pub parts: LabelParts,
+    /// `c:dLbl`: points labelled on their own (empty parts = not at all).
+    pub points: Vec<(u32, LabelParts)>,
+    pub position: LabelPosition,
+    pub separator: Option<String>,
+    /// `c:numFmt` when it is not linked to the source.
+    pub format: Option<String>,
+    pub font: ChartFont,
+}
+
+impl ChartLabels {
+    /// What the label of point `i` says.
+    pub fn at(&self, i: usize) -> LabelParts {
+        let own = self.points.iter().find(|(at, _)| *at as usize == i);
+        own.map_or(self.parts, |(_, p)| *p)
     }
 }
 
@@ -196,6 +268,9 @@ pub struct ChartSeries {
     pub categories: Vec<String>,
     /// `None` = no value at that category.
     pub values: Vec<Option<f64>>,
+    /// The x values of a scatter chart; empty = 1, 2, 3, …
+    pub xs: Vec<Option<f64>>,
+    pub labels: ChartLabels,
     /// The number format of the values (`c:numCache/c:formatCode`).
     pub format: String,
     pub shape: ChartShape,
@@ -253,6 +328,9 @@ pub struct ChartAxis {
     pub labels: TickLabels,
     pub line: ChartLine,
     pub font: ChartFont,
+    /// How far the labels are turned, in degrees clockwise (`None`: as far
+    /// as they need to be).
+    pub label_turn: Option<f32>,
     /// `c:tickLblSkip`.
     pub label_skip: Option<u32>,
     /// `c:crossBetween val="midCat"` of the crossing value axis: the points

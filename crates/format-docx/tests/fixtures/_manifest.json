@@ -87,9 +87,11 @@
       "generator": "handcrafted",
       "phase_introduced": 12,
       "asserts": {
-        "paragraph_count": 5,
+        "paragraph_count": 7,
         "paragraph_texts": [
           "Before the charts",
+          "￼￼",
+          "￼￼",
           "￼￼",
           "￼￼",
           "￼￼",

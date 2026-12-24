@@ -8,7 +8,7 @@
 use super::{assert_document_xml_well_formed, read_docx, zip_entries};
 use anyhow::{Context, Result, bail};
 use engine::{BlockPath, DocumentTree, LogicalPos};
-use format_docx::test_fixtures::{CHART_TEXTS, charts_docx};
+use format_docx::test_fixtures::{CHART_NAMES, CHART_TEXTS, charts_docx};
 
 /// The paragraphs of `charts.docx`: text, three rows of two charts, text.
 pub(crate) fn texts() -> Vec<String> {
@@ -78,7 +78,7 @@ fn check_saves(
     Ok(())
 }
 
-/// 205. Six charts are read with their kinds and titles; a zero-edit save is
+/// 205. Ten charts are read with their kinds and titles; a zero-edit save is
 ///      byte-identical.
 /// 206. Typing beside and between charts is a pure insertion.
 /// 207. A chart whose part is damaged keeps its bytes too.
@@ -86,20 +86,12 @@ pub(crate) fn run_charts_roundtrip() -> Result<()> {
     let bytes = charts_docx();
     let archive = read_docx(&bytes).context("step 205: read")?;
     let source = sorted(&bytes)?;
-    let want = [
-        "Column chart: Columns",
-        "Bar chart: المبيعات (bars)",
-        "Column chart: Shares",
-        "Line chart: Lines",
-        "Pie chart: Pie",
-        "Surface chart: Surface",
-    ];
     let got = names(&archive.document);
-    if got != want {
+    if got != CHART_NAMES {
         bail!("step 205: charts read as {got:?}");
     }
     check_saves("step 205", &archive, &archive.document, &source, "")?;
-    println!("[roundtrip] step 205 OK — six charts read; a zero-edit save is byte-identical");
+    println!("[roundtrip] step 205 OK — ten charts read; a zero-edit save is byte-identical");
 
     /* Before the first chart's paragraph, and right behind a chart. */
     for (block, offset) in [(0, 0), (4, 0)] {
@@ -129,7 +121,7 @@ pub(crate) fn run_charts_roundtrip() -> Result<()> {
     );
     let archive = read_docx(&bytes).context("step 207: read")?;
     let read = names(&archive.document);
-    if read[1].is_empty() || read[0] != want[0] {
+    if read[1].is_empty() || read[0] != CHART_NAMES[0] {
         bail!("step 207: charts read as {read:?}");
     }
     check_saves(

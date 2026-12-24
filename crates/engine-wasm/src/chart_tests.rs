@@ -474,18 +474,18 @@ fn two_documents_with_the_same_part_name_do_not_share_a_drawing() {
 fn a_recovered_session_draws_its_charts_again() {
     let mut engine = engine_of(&fx::charts_docx());
     let before = drawings(&engine);
-    assert_eq!(before.len(), 6);
+    assert_eq!(before.len(), fx::CHART_NAMES.len());
     let bytes = engine.snapshot_bytes().expect("a snapshot");
     let mut other = engine_of(&fx::one_chart_docx(""));
     other.restore_from_bytes(&bytes).expect("restores");
     let after = drawings(&other);
-    assert_eq!(after.len(), 6);
+    assert_eq!(after.len(), before.len());
     for (a, b) in before.iter().zip(&after) {
         assert_eq!(texts(a), texts(b));
     }
     /* An undone and redone edit keeps them too. */
     let _ = engine.undo.undo();
-    assert_eq!(drawings(&engine).len(), 6);
+    assert_eq!(drawings(&engine).len(), before.len());
 }
 
 #[test]
@@ -524,9 +524,7 @@ fn a_chart_is_a_picture_with_its_kind_and_title() {
             o.alt.clone().expect("a name")
         })
         .collect();
-    assert_eq!(names[0], "Column chart: Columns");
-    assert_eq!(names[1], "Bar chart: المبيعات (bars)");
-    assert_eq!(names[5], "Surface chart: Surface");
+    assert_eq!(names, fx::CHART_NAMES);
     /* An author's own description wins. */
     let body = format!(
         "<w:p>{}</w:p>",
@@ -565,4 +563,227 @@ fn a_tagged_pdf_has_one_figure_per_chart() {
     for t in ["Exported", "Sales", "Costs", "Q1", "Q4"] {
         assert!(words.contains(t), "{t} in {words:?}");
     }
+}
+
+/* ---------------------------- the other kinds ---------------------------- */
+
+/// The corners of the one figure filled with `color` that has more than
+/// four (a legend key is a square).
+fn outline(d: &DrawingBox, color: [u8; 4]) -> Vec<layout::Point> {
+    let mut found: Vec<Vec<layout::Point>> = Vec::new();
+    for i in &d.items {
+        let DrawingItem::Path(p) = i else { continue };
+        if p.fill == Some(layout::VectorPaint::Solid(color)) {
+            let all: Vec<layout::Point> = p
+                .path
+                .segs()
+                .iter()
+                .filter_map(|s| match *s {
+                    PathSeg::MoveTo(a) | PathSeg::LineTo(a) => Some(a),
+                    _ => None,
+                })
+                .collect();
+            found.extend((all.len() > 4).then_some(all));
+        }
+    }
+    assert_eq!(found.len(), 1);
+    found.remove(0)
+}
+
+/// The value axis of `d`, whose labels 0 and `top` are drawn: the y of `v`.
+fn height_of(d: &DrawingBox, top: f64) -> impl Fn(f64) -> f32 {
+    let middle = |t: &str| {
+        let b = text_at(d, t);
+        (b[1] + b[3]) / 2.0
+    };
+    let (zero, end) = (middle("0"), middle(&top.to_string()));
+    move |v| zero + (end - zero) * (v / top) as f32
+}
+
+#[test]
+fn areas_reach_down_to_the_axis_or_to_the_series_below() {
+    let d = chart(&fx::area_plot_xml("standard"), Some("b"));
+    let y = height_of(&d, 5.0);
+    let area = outline(&d, SALES);
+    assert_eq!(area.len(), 8, "four points and their feet");
+    for (p, v) in area.iter().zip(fx::CHART_SERIES[0].1) {
+        close(p.y, y(v), 0.6, "a point stands at its value");
+    }
+    assert!(area[4..].iter().all(|p| (p.y - y(0.0)).abs() < 0.6));
+    /* `midCat`: from edge to edge, the names under the tick marks. */
+    let q1 = text_at(&d, "Q1");
+    close((q1[0] + q1[2]) / 2.0, area[0].x, 0.6, "the first name");
+    close(area[3].x, 340.16 - 10.8, 0.6, "the last point");
+
+    let d = chart(&fx::area_plot_xml("stacked"), Some("b"));
+    let y = height_of(&d, 8.0);
+    let (below, above) = (outline(&d, SALES), outline(&d, COSTS));
+    for i in 0..4 {
+        let (a, b) = (fx::CHART_SERIES[0].1[i], fx::CHART_SERIES[1].1[i]);
+        close(above[i].y, y(a + b), 0.6, "on top of the series below");
+        assert_eq!(above[7 - i], below[i], "with no gap between them");
+    }
+}
+
+#[test]
+fn a_doughnut_has_a_ring_per_series_around_its_hole() {
+    let d = chart(&fx::doughnut_plot_xml(), Some("b"));
+    let rings: Vec<[f32; 4]> = [SALES, COSTS, THIRD, FOURTH]
+        .iter()
+        .flat_map(|c| {
+            let all = filled(&d, *c);
+            assert_eq!(all.len(), 3, "a key and a slice per ring");
+            all[1..].to_vec()
+        })
+        .collect();
+    let across = |of: usize| {
+        let ring: Vec<&[f32; 4]> = rings.iter().skip(of).step_by(2).collect();
+        let left = ring.iter().map(|b| b[0]).fold(f32::INFINITY, f32::min);
+        ring.iter().map(|b| b[2]).fold(0.0, f32::max) - left
+    };
+    let (inner, outer) = (across(0), across(1));
+    close(outer, 98.0, 3.0, "as large as a pie");
+    close(inner, outer * 0.75, 3.0, "half of what the hole leaves");
+    /* The middle stays empty: no slice reaches the centre. */
+    let hole = rings[0];
+    close(
+        hole[2] - 170.08,
+        inner / 2.0,
+        1.0,
+        "the first slice is right of it",
+    );
+    for c in fx::CHART_CATEGORIES {
+        text_at(&d, c);
+    }
+}
+
+#[test]
+fn scatter_points_stand_at_their_x_and_y() {
+    let d = chart(&fx::scatter_plot_xml("lineMarker"), Some("b"));
+    let marks = filled(&d, SALES);
+    assert_eq!(marks.len(), 4, "three points and the legend's");
+    let all = texts(&d);
+    /* Both axes start at 0 and end at 4: two labels read "4". */
+    let fours: Vec<&(String, [f32; 4])> = all.iter().filter(|(t, _)| t == "4").collect();
+    let zeros: Vec<&(String, [f32; 4])> = all.iter().filter(|(t, _)| t == "0").collect();
+    assert_eq!((fours.len(), zeros.len()), (2, 2), "{all:?}");
+    let x = |b: &[f32; 4]| (b[0] + b[2]) / 2.0;
+    let y = |b: &[f32; 4]| (b[1] + b[3]) / 2.0;
+    let right = fours.iter().map(|(_, b)| x(b)).fold(0.0, f32::max);
+    let left = zeros.iter().map(|(_, b)| x(b)).fold(0.0, f32::max);
+    let top = fours
+        .iter()
+        .map(|(_, b)| y(b))
+        .fold(f32::INFINITY, f32::min);
+    let bottom = zeros
+        .iter()
+        .map(|(_, b)| y(b))
+        .fold(f32::INFINITY, f32::min);
+    for (m, (px, py)) in marks[1..].iter().zip(fx::CHART_POINTS[0]) {
+        close(x(m), left + (right - left) * (px / 4.0) as f32, 0.8, "x");
+        close(y(m), bottom + (top - bottom) * (py / 4.0) as f32, 0.8, "y");
+    }
+    /* Lines join the points unless the style says "markers only". */
+    let lines = |d: &DrawingBox| {
+        let stroked = |i: &&DrawingItem| match i {
+            DrawingItem::Path(p) => p.stroke.as_ref().is_some_and(|s| {
+                s.paint == layout::VectorPaint::Solid(SALES) && p.path.segs().len() == 3
+            }),
+            _ => false,
+        };
+        d.items.iter().filter(stroked).count()
+    };
+    assert_eq!(lines(&d), 1);
+    assert_eq!(lines(&chart(&fx::scatter_plot_xml("marker"), None)), 0);
+}
+
+#[test]
+fn data_labels_stand_where_their_kind_puts_them() {
+    let with = |plot: String, before: &str, labels: &str| {
+        chart(&plot.replace(before, &format!("{labels}{before}")), None)
+    };
+    let shows = fx::chart_labels_xml(&["showVal"]);
+    /* Clustered columns: above the bar. */
+    let d = with(fx::bar_plot_xml("col", "clustered"), "<c:gapWidth", &shows);
+    let bar = filled(&d, SALES)[0];
+    let label = text_at(&d, "4.3");
+    assert!(
+        label[3] <= bar[1] && bar[1] - label[3] < 5.0,
+        "{label:?} {bar:?}"
+    );
+    close(label[0] + label[2], bar[0] + bar[2], 1.0, "over its middle");
+    /* Stacked: in the middle of its part. */
+    let d = with(fx::bar_plot_xml("bar", "stacked"), "<c:gapWidth", &shows);
+    let (bar, label) = (filled(&d, SALES)[0], text_at(&d, "4.3"));
+    close(label[0] + label[2], bar[0] + bar[2], 1.0, "x");
+    close(label[1] + label[3], bar[1] + bar[3], 1.0, "y");
+    /* A pie: its shares, all of them inside slices this large. */
+    let shares = fx::chart_labels_xml(&["showPercent"]);
+    let d = with(fx::pie_plot_xml(), "<c:firstSliceAng", &shares);
+    let slice = filled(&d, SALES)[0];
+    let label = text_at(&d, "29%");
+    assert!(label[0] > slice[0] && label[2] < slice[2] && label[1] > slice[1]);
+    for t in ["17%", "24%", "30%"] {
+        text_at(&d, t);
+    }
+    /* Outside: the pie gives way, nothing leaves the chart. */
+    let outside = shares.replace("</c:dLbls>", "<c:dLblPos val=\"outEnd\"/></c:dLbls>");
+    let d = with(fx::pie_plot_xml(), "<c:firstSliceAng", &outside);
+    let small = filled(&d, SALES)[0];
+    assert!(small[3] - small[1] < slice[3] - slice[1]);
+    let label = text_at(&d, "29%");
+    assert!(label[0] >= small[2] - 25.0 && label[3] < 170.08);
+    /* What a label says, in Word's order; one point turned off. */
+    let all = fx::chart_labels_xml(&["showVal", "showCatName", "showSerName"]).replace(
+        "<c:showLegendKey",
+        "<c:dLbl><c:idx val=\"1\"/><c:delete val=\"1\"/></c:dLbl>\
+         <c:numFmt formatCode=\"0.00\" sourceLinked=\"0\"/><c:separator>; </c:separator>\
+         <c:showLegendKey",
+    );
+    let d = with(fx::line_plot_xml(), "<c:axId", &all);
+    text_at(&d, "Sales; Q1; 4.30");
+    assert!(!texts(&d).iter().any(|(t, _)| t.starts_with("Sales; Q2")));
+}
+
+#[test]
+fn names_that_do_not_fit_are_turned_then_skipped() {
+    let names = |n: usize, name: &str, turn: &str| {
+        let values: Vec<f64> = (0..n).map(|i| i as f64).collect();
+        let ser = fx::chart_series_xml(0, "S", &values, "")
+            .replace("<c:v>Q", "<c:v>Category ")
+            .replace("Category", name);
+        let axes =
+            fx::chart_axes_xml(false).replacen("<c:crossAx", &format!("{turn}<c:crossAx"), 1);
+        let plot = format!("<c:barChart><c:barDir val=\"col\"/>{ser}</c:barChart>{axes}");
+        let d = drawn(&fx::chart_part_xml(None, &plot, None));
+        let shown: Vec<(f32, f32)> = d
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                DrawingItem::Text(t) if t.texts[0].len() > 3 => {
+                    /* Clockwise degrees; where the label's middle hangs. */
+                    let turn = t.transform.0[1].atan2(t.transform.0[0]).to_degrees();
+                    let own = t.transform.map_rect([0.0, 0.0, 1.0, 1.0]);
+                    assert!(own.iter().all(|v| (-1.0..=341.0).contains(v)), "{own:?}");
+                    Some((turn, own[0]))
+                }
+                _ => None,
+            })
+            .collect();
+        (shown.iter().map(|s| s.0.round()).collect::<Vec<_>>(), shown)
+    };
+    /* Room for every name at 45 degrees; then only upright; then not even
+    so for every one. */
+    assert_eq!(names(12, "Categorynumber", "").0, vec![-45.0; 12]);
+    let (turns, all) = names(24, "Categorynumber", "");
+    assert_eq!(turns, vec![-90.0; 24]);
+    assert!(all.windows(2).all(|w| w[1].1 - w[0].1 >= 9.0), "{all:?}");
+    let (turns, _) = names(90, "Categorynumber", "");
+    assert!(turns.len() < 46 && turns.iter().all(|t| *t == -90.0));
+    /* The file decides: always upright, never turned. */
+    let rot = |v: &str| format!("<c:txPr><a:bodyPr rot=\"{v}\"/><a:p/></c:txPr>");
+    assert_eq!(names(4, "Name", &rot("-5400000")).0, vec![-90.0; 4]);
+    assert_eq!(names(4, "Name", &rot("-60000000")).0, vec![0.0; 4]);
+    let (turns, _) = names(12, "Categorynumber", &rot("0"));
+    assert!(turns.len() < 12 && turns.iter().all(|t| *t == 0.0));
 }

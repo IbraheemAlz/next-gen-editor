@@ -1239,11 +1239,12 @@ async function handleInit(msg: InitMsg): Promise<void> {
         }
 
         case 'charts': {
-            /* Issue #859 — six charts, two in a row: clustered columns,
-               stacked bars (an Arabic title), 100 % columns with the legend
-               on the right, smooth lines with markers, a pie, and a kind
-               that is not drawn (a frame naming it). Zoom 2 so the 10 pt
-               labels stay legible. */
+            /* Issue #859 — ten charts, two in a row: columns, stacked bars
+               (an Arabic title), 100 % columns with the legend on the right,
+               smooth lines with markers, a pie with percentages, stacked
+               areas, a doughnut, a scatter chart, columns with data labels
+               over turned names, and a kind that is not drawn (a frame
+               naming it). Zoom 2 so the 10 pt labels stay legible. */
             await dispatch({ type: 'SET_ZOOM', scale: 2 } as Command);
             await dispatch({
                 type: 'RENDER_PAGE',

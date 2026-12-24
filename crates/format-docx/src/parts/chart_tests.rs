@@ -98,6 +98,90 @@ fn bars_lines_and_pies_say_what_they_are() {
 }
 
 #[test]
+fn areas_doughnuts_and_scatter_charts_say_what_they_are() {
+    let area = spec(&fx::chart_part_xml(
+        None,
+        &fx::area_plot_xml("stacked"),
+        None,
+    ));
+    assert_eq!(area.plots[0].kind, PlotKind::Area);
+    assert_eq!(area.plots[0].grouping, ChartGrouping::Stacked);
+    assert!(area.category_axis.on_ticks, "midCat");
+    let rings = spec(&fx::chart_part_xml(None, &fx::doughnut_plot_xml(), None));
+    let kind = PlotKind::Doughnut {
+        first_slice: 0.0,
+        hole: 50.0,
+    };
+    assert_eq!(rings.plots[0].kind, kind);
+    assert_eq!(rings.series().count(), 2);
+    /* Two value axes: the first id the group names is the x axis, wherever
+    the axis stands in the file. */
+    let limits = |id: u8, max: &str| {
+        (
+            format!("<c:axId val=\"{id}\"/><c:scaling>"),
+            format!("<c:axId val=\"{id}\"/><c:scaling><c:max val=\"{max}\"/>"),
+        )
+    };
+    let (x, y) = (limits(1, "10"), limits(2, "7"));
+    let part = fx::chart_part_xml(None, &fx::scatter_plot_xml("lineMarker"), None)
+        .replace(&x.0, &x.1)
+        .replace(&y.0, &y.1);
+    for part in [
+        part.clone(),
+        part.replacen("<c:axId val=\"1\"/><c:axId val=\"2\"/>", "AXES", 1)
+            .replace("AXES", "<c:axId val=\"2\"/><c:axId val=\"1\"/>"),
+    ] {
+        let turned = part.contains("<c:axId val=\"2\"/><c:axId val=\"1\"/>");
+        let s = spec(&part);
+        assert_eq!(s.plots[0].kind, PlotKind::Scatter { lines: true });
+        let (x, y) = if turned { (7.0, 10.0) } else { (10.0, 7.0) };
+        assert_eq!((s.category_axis.max, s.value_axis.max), (Some(x), Some(y)));
+        let first = s.series().next().unwrap();
+        assert_eq!(first.xs, vec![Some(0.7), Some(1.8), Some(2.6)]);
+        assert_eq!(first.values, vec![Some(2.7), Some(3.2), Some(0.8)]);
+    }
+    let marks = spec(&fx::chart_part_xml(
+        None,
+        &fx::scatter_plot_xml("marker"),
+        None,
+    ));
+    assert_eq!(marks.plots[0].kind, PlotKind::Scatter { lines: false });
+    /* Groups that share no pair of axes are named, not drawn. */
+    let both = fx::pie_plot_xml() + &fx::bar_plot_xml("col", "clustered");
+    let both = spec(&fx::chart_part_xml(Some("Both"), &both, None));
+    assert!(!both.is_drawn());
+    assert_eq!(both.description(), "Combination chart: Both");
+}
+
+#[test]
+fn data_labels_come_from_the_series_or_its_group() {
+    let group = fx::chart_labels_xml(&["showVal", "showSerName"]);
+    let own = "<c:dLbls><c:dLbl><c:idx val=\"2\"/><c:delete val=\"1\"/></c:dLbl>\
+               <c:dLbl><c:idx val=\"3\"/><c:showVal val=\"1\"/></c:dLbl>\
+               <c:numFmt formatCode=\"0.0%\" sourceLinked=\"0\"/><c:dLblPos val=\"inEnd\"/>\
+               <c:showPercent val=\"1\"/><c:separator>\n</c:separator></c:dLbls>";
+    let plot = fx::bar_plot_xml("col", "clustered")
+        .replace("<c:gapWidth", &format!("{group}<c:gapWidth"))
+        .replacen("</c:tx>", &format!("</c:tx>{own}"), 1);
+    let s = spec(&fx::chart_part_xml(None, &plot, None));
+    let labels: Vec<&engine::chart::ChartLabels> = s.series().map(|s| &s.labels).collect();
+    let only = |f: fn(&mut LabelParts)| {
+        let mut p = LabelParts::default();
+        f(&mut p);
+        p
+    };
+    assert_eq!(labels[0].parts, only(|p| p.percent = true));
+    assert_eq!(labels[0].position, LabelPosition::InsideEnd);
+    assert_eq!(labels[0].format.as_deref(), Some("0.0%"));
+    assert_eq!(labels[0].separator.as_deref(), Some("\n"));
+    assert!(labels[0].at(2).is_empty(), "a deleted label");
+    assert_eq!(labels[0].at(3), only(|p| p.value = true));
+    assert_eq!(labels[0].at(1), labels[0].parts);
+    let both = only(|p| (p.value, p.series) = (true, true));
+    assert_eq!((labels[1].parts, labels[1].points.len()), (both, 0));
+}
+
+#[test]
 fn colours_and_fonts_are_decided_through_the_theme() {
     let theme = crate::parts::theme::parse_theme_xml(
         br#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="T"><a:themeElements><a:clrScheme name="C"><a:dk1><a:srgbClr val="101010"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1><a:accent1><a:srgbClr val="112233"/></a:accent1><a:accent2><a:srgbClr val="808080"/></a:accent2></a:clrScheme><a:fontScheme name="F"><a:majorFont><a:latin typeface="Cambria"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont><a:minorFont><a:latin typeface="Georgia"/><a:ea typeface=""/><a:cs typeface=""/><a:font script="Arab" typeface="Arial"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>"#,
@@ -295,5 +379,5 @@ fn a_save_keeps_every_byte_of_a_chart() {
     /* The model built from it again shows the same charts. */
     let again = read_docx(&saved).unwrap().document;
     assert_eq!(again.charts, edited.charts);
-    assert_eq!(again.charts.as_ref().unwrap().len(), 6);
+    assert_eq!(again.charts.as_ref().unwrap().len(), fx::CHART_NAMES.len());
 }

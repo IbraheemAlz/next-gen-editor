@@ -13,10 +13,10 @@
 //! has its own cap (`engine::chart::MAX_CHART_*`).
 
 use engine::chart::{
-    BlanksAs, ChartAxis, ChartFont, ChartGrouping, ChartLegend, ChartLine, ChartMarker, ChartPaint,
-    ChartPlot, ChartSeries, ChartShape, ChartSpec, ChartTable, ChartText, DEFAULT_ACCENTS,
-    LegendPosition, MAX_CHART_POINTS, MAX_CHART_SERIES, MAX_CHART_TEXT_CHARS, MAX_CHARTS,
-    MarkerSymbol, PlotKind, TickLabels, TickMark, format_number,
+    BlanksAs, ChartAxis, ChartFont, ChartGrouping, ChartLabels, ChartLegend, ChartLine,
+    ChartMarker, ChartPaint, ChartPlot, ChartSeries, ChartShape, ChartSpec, ChartTable, ChartText,
+    DEFAULT_ACCENTS, LabelParts, LabelPosition, LegendPosition, MAX_CHART_POINTS, MAX_CHART_SERIES,
+    MAX_CHART_TEXT_CHARS, MAX_CHARTS, MarkerSymbol, PlotKind, TickLabels, TickMark, format_number,
 };
 use engine::{Block, DocumentTheme, InlineKind, SchemeColor};
 use quick_xml::events::{BytesStart, Event};
@@ -165,7 +165,7 @@ fn tree(xml: &[u8]) -> Option<Node> {
             }
             Event::Text(t) if skipped == 0 => {
                 if let Some(n) = open.last_mut()
-                    && matches!(n.name.as_str(), "v" | "t" | "formatCode")
+                    && matches!(n.name.as_str(), "v" | "t" | "formatCode" | "separator")
                     && let Ok(s) = t.unescape()
                 {
                     let room = MAX_CHART_TEXT_CHARS.saturating_sub(n.text.len());
@@ -396,10 +396,6 @@ impl Env<'_> {
 
     fn axis(&self, a: &Node) -> ChartAxis {
         let scaling = a.child("scaling");
-        let format = a.child("numFmt").and_then(|n| {
-            let linked = matches!(n.attr("sourceLinked"), Some("1" | "true"));
-            (!linked).then(|| n.attr("formatCode").unwrap_or("").to_string())
-        });
         ChartAxis {
             deleted: a.flag("delete", false),
             min: scaling.and_then(|s| s.number("min")),
@@ -410,7 +406,7 @@ impl Env<'_> {
                 .child("majorGridlines")
                 .map(|g| self.line(g.child("spPr"))),
             title: a.child("title").map(|t| self.title(t)),
-            format,
+            format: own_format(a),
             ticks: match a.val("majorTickMark") {
                 Some("none") => TickMark::None,
                 Some("in") => TickMark::In,
@@ -426,6 +422,13 @@ impl Env<'_> {
             },
             line: self.line(a.child("spPr")),
             font: self.text_props(a),
+            label_turn: a
+                .at(&["txPr", "bodyPr"])
+                .and_then(|b| b.attr("rot"))
+                .and_then(|r| r.trim().parse::<f32>().ok())
+                .map(|r| r / 60_000.0)
+                /* Word writes -1000 degrees for "automatic". */
+                .filter(|r| r.abs() <= 90.0),
             label_skip: a.index("tickLblSkip").filter(|n| *n > 0),
             on_ticks: false,
         }
@@ -451,8 +454,49 @@ impl Env<'_> {
         }
     }
 
-    fn series(&self, s: &Node, position: usize) -> ChartSeries {
-        let val = s.child("val").and_then(data_source);
+    /// `c:dLbls`; the `show*` flags read as OFF when the file leaves them
+    /// out, as Word reads them.
+    fn labels(&self, l: &Node) -> ChartLabels {
+        let parts = |n: &Node| {
+            if n.flag("delete", false) {
+                return LabelParts::default();
+            }
+            LabelParts {
+                series: n.flag("showSerName", false),
+                category: n.flag("showCatName", false),
+                value: n.flag("showVal", false),
+                percent: n.flag("showPercent", false),
+            }
+        };
+        ChartLabels {
+            parts: parts(l),
+            points: l
+                .children("dLbl")
+                .take(MAX_CHART_POINTS)
+                .filter_map(|p| Some((p.index("idx")?, parts(p))))
+                .collect(),
+            position: match l.val("dLblPos") {
+                Some("ctr") => LabelPosition::Centre,
+                Some("inEnd") => LabelPosition::InsideEnd,
+                Some("inBase") => LabelPosition::InsideBase,
+                Some("outEnd") => LabelPosition::OutsideEnd,
+                Some("t") => LabelPosition::Above,
+                Some("b") => LabelPosition::Below,
+                Some("l") => LabelPosition::Left,
+                Some("r") => LabelPosition::Right,
+                _ => LabelPosition::Auto,
+            },
+            separator: l.child("separator").map(|s| bounded(&s.text)),
+            format: own_format(l),
+            font: self.text_props(l),
+        }
+    }
+
+    fn series(&self, s: &Node, position: usize, group: &ChartLabels) -> ChartSeries {
+        let val = ["val", "yVal"]
+            .iter()
+            .find_map(|n| s.child(n))
+            .and_then(data_source);
         let (values, format) = match val {
             Some(cache) => (
                 numbers(cache),
@@ -470,6 +514,15 @@ impl Env<'_> {
                 .unwrap_or_default(),
             categories: s.child("cat").map(categories).unwrap_or_default(),
             values,
+            xs: s
+                .child("xVal")
+                .and_then(data_source)
+                .map(numbers)
+                .filter(|xs| xs.iter().any(Option::is_some))
+                .unwrap_or_default(),
+            labels: s
+                .child("dLbls")
+                .map_or_else(|| group.clone(), |l| self.labels(l)),
             format,
             shape: self.shape(s),
             points: s
@@ -486,6 +539,13 @@ impl Env<'_> {
             smooth: s.flag("smooth", true),
         }
     }
+}
+
+/// `c:numFmt` when the file formats the numbers itself.
+fn own_format(holder: &Node) -> Option<String> {
+    let n = holder.child("numFmt")?;
+    let linked = matches!(n.attr("sourceLinked"), Some("1" | "true"));
+    (!linked).then(|| bounded(n.attr("formatCode").unwrap_or("")))
 }
 
 /// The face a font collection gives complex-script text: its own, else the
@@ -667,8 +727,16 @@ fn read_plots(env: &Env, area: &Node, spec: &mut ChartSpec) {
                 overlap: p.number("overlap").unwrap_or(0.0).clamp(-100.0, 100.0),
             },
             "lineChart" | "line3DChart" => PlotKind::Line,
+            "areaChart" | "area3DChart" => PlotKind::Area,
             "pieChart" | "pie3DChart" => PlotKind::Pie {
                 first_slice: p.number("firstSliceAng").unwrap_or(0.0).rem_euclid(360.0),
+            },
+            "doughnutChart" => PlotKind::Doughnut {
+                first_slice: p.number("firstSliceAng").unwrap_or(0.0).rem_euclid(360.0),
+                hole: p.number("holeSize").unwrap_or(10.0).clamp(1.0, 90.0),
+            },
+            "scatterChart" => PlotKind::Scatter {
+                lines: !matches!(p.val("scatterStyle"), Some("marker" | "none")),
             },
             other => match unread_kind(other, p) {
                 Some(label) => {
@@ -680,13 +748,14 @@ fn read_plots(env: &Env, area: &Node, spec: &mut ChartSpec) {
         };
         let mut nodes: Vec<&Node> = p.children("ser").collect();
         nodes.sort_by_key(|s| s.index("order").unwrap_or(u32::MAX));
+        let labels = p.child("dLbls").map(|l| env.labels(l)).unwrap_or_default();
         let mut series: Vec<ChartSeries> = Vec::new();
         for (i, s) in nodes.into_iter().enumerate() {
             if kept >= MAX_CHART_SERIES {
                 break;
             }
             kept += 1;
-            series.push(env.series(s, i));
+            series.push(env.series(s, i, &labels));
         }
         if !p.flag("marker", false) && matches!(kind, PlotKind::Line) {
             /* The plot shows no markers but the ones a series asks for. */
@@ -710,17 +779,50 @@ fn read_plots(env: &Env, area: &Node, spec: &mut ChartSpec) {
                 Some("percentStacked") => ChartGrouping::Percent,
                 _ => ChartGrouping::Standard,
             },
-            vary_colors: p.flag("varyColors", matches!(kind, PlotKind::Pie { .. })),
+            vary_colors: p.flag("varyColors", kind.is_round()),
             series,
         });
     }
-    let value_axis = area.child("valAx");
-    if let Some(a) = ["catAx", "dateAx"].iter().find_map(|n| area.child(n)) {
-        spec.category_axis = env.axis(a);
+    let scatter = |p: &ChartPlot| matches!(p.kind, PlotKind::Scatter { .. });
+    let lying = |p: &ChartPlot| {
+        matches!(
+            p.kind,
+            PlotKind::Bar {
+                horizontal: true,
+                ..
+            }
+        )
+    };
+    let mixed =
+        |kind: &dyn Fn(&ChartPlot) -> bool| plots.iter().any(kind) && !plots.iter().all(kind);
+    if mixed(&scatter) || mixed(&lying) || mixed(&|p: &ChartPlot| p.kind.is_round()) {
+        /* Groups that share no pair of axes. */
+        spec.unread_kind = "Combination chart".into();
+        return;
     }
-    if let Some(a) = value_axis {
-        spec.value_axis = env.axis(a);
-        spec.category_axis.on_ticks = a.val("crossBetween") == Some("midCat");
+    let mut value_axes = area.children("valAx");
+    if plots.iter().any(scatter) {
+        /* The first id the group names is its x axis. */
+        let x = axes.as_ref().and_then(|ids| ids.first().copied());
+        let is_x = |a: &Node| x.is_some() && a.val("axId") == x;
+        let all: Vec<&Node> = value_axes.collect();
+        let at = all.iter().position(|a| is_x(a)).unwrap_or(0);
+        for (i, a) in all.into_iter().enumerate().take(2) {
+            if i == at {
+                spec.category_axis = env.axis(a);
+            } else {
+                spec.value_axis = env.axis(a);
+            }
+        }
+        spec.category_axis.on_ticks = true;
+    } else {
+        if let Some(a) = ["catAx", "dateAx"].iter().find_map(|n| area.child(n)) {
+            spec.category_axis = env.axis(a);
+        }
+        if let Some(a) = value_axes.next() {
+            spec.value_axis = env.axis(a);
+            spec.category_axis.on_ticks = a.val("crossBetween") == Some("midCat");
+        }
     }
     spec.plots = plots;
 }
@@ -729,9 +831,6 @@ fn read_plots(env: &Env, area: &Node, spec: &mut ChartSpec) {
 /// that is no series group (axes, layout, formatting).
 fn unread_kind(element: &str, p: &Node) -> Option<&'static str> {
     Some(match element {
-        "areaChart" | "area3DChart" => "Area chart",
-        "doughnutChart" => "Doughnut chart",
-        "scatterChart" => "Scatter chart",
         "bubbleChart" => "Bubble chart",
         "radarChart" => "Radar chart",
         "stockChart" => "Stock chart",

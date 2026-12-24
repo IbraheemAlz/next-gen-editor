@@ -126,6 +126,84 @@ pub fn pie_plot_xml() -> String {
     )
 }
 
+/// An area chart's plot area, its points on the tick marks.
+pub fn area_plot_xml(grouping: &str) -> String {
+    format!(
+        "<c:areaChart><c:grouping val=\"{grouping}\"/><c:varyColors val=\"0\"/>{}\
+         <c:axId val=\"1\"/><c:axId val=\"2\"/></c:areaChart>{}",
+        chart_all_series_xml(""),
+        chart_axes_xml(false).replace(
+            "<c:crosses val=\"autoZero\"/></c:valAx>",
+            "<c:crosses val=\"autoZero\"/><c:crossBetween val=\"midCat\"/></c:valAx>",
+        )
+    )
+}
+
+/// A doughnut's plot area: both series, the hole half as wide as the ring.
+pub fn doughnut_plot_xml() -> String {
+    format!(
+        "<c:doughnutChart><c:varyColors val=\"1\"/>{}<c:firstSliceAng val=\"0\"/>\
+         <c:holeSize val=\"50\"/></c:doughnutChart>",
+        chart_all_series_xml("")
+    )
+}
+
+/// The points of the scatter chart's two series: x, y.
+pub const CHART_POINTS: [[(f64, f64); 3]; 2] = [
+    [(0.7, 2.7), (1.8, 3.2), (2.6, 0.8)],
+    [(1.2, 1.5), (2.1, 2.4), (3.4, 3.1)],
+];
+
+/// A scatter chart's plot area; `style`: `c:scatterStyle`.
+pub fn scatter_plot_xml(style: &str) -> String {
+    let source = |tag: &str, all: Vec<f64>| {
+        let pts: String = all
+            .iter()
+            .enumerate()
+            .map(|(i, v)| format!("<c:pt idx=\"{i}\"><c:v>{v}</c:v></c:pt>"))
+            .collect();
+        format!(
+            "<c:{tag}><c:numRef><c:f>S!X</c:f><c:numCache><c:formatCode>General</c:formatCode>\
+             <c:ptCount val=\"{}\"/>{pts}</c:numCache></c:numRef></c:{tag}>",
+            all.len()
+        )
+    };
+    let series: String = CHART_POINTS
+        .iter()
+        .enumerate()
+        .map(|(i, pts)| {
+            format!(
+                "<c:ser><c:idx val=\"{i}\"/><c:order val=\"{i}\"/><c:tx><c:v>{}</c:v></c:tx>\
+                 <c:marker><c:symbol val=\"circle\"/></c:marker>{}{}</c:ser>",
+                CHART_SERIES[i].0,
+                source("xVal", pts.iter().map(|p| p.0).collect()),
+                source("yVal", pts.iter().map(|p| p.1).collect())
+            )
+        })
+        .collect();
+    format!(
+        "<c:scatterChart><c:scatterStyle val=\"{style}\"/><c:varyColors val=\"0\"/>{series}\
+         <c:axId val=\"1\"/><c:axId val=\"2\"/></c:scatterChart>{}",
+        chart_axes_xml(false).replace("catAx", "valAx")
+    )
+}
+
+/// `<c:dLbls>` showing `what` (`showVal`, `showPercent` …).
+pub fn chart_labels_xml(what: &[&str]) -> String {
+    let shown: String = [
+        "showLegendKey",
+        "showVal",
+        "showCatName",
+        "showSerName",
+        "showPercent",
+        "showBubbleSize",
+    ]
+    .iter()
+    .map(|s| format!("<c:{s} val=\"{}\"/>", u8::from(what.contains(s))))
+    .collect();
+    format!("<c:dLbls>{shown}</c:dLbls>")
+}
+
 /// A chart kind the editor does not draw.
 pub fn surface_plot_xml() -> String {
     format!(
@@ -226,9 +304,24 @@ pub fn one_chart_docx(chart: &str) -> Vec<u8> {
 /// The text paragraphs of [`charts_docx`] and [`one_chart_docx`].
 pub const CHART_TEXTS: [&str; 2] = ["Before the charts", "After the charts"];
 
-/// Six charts, two in a row: columns, stacked bars (Arabic title), 100 %
-/// columns with the legend on the right, lines, a pie, and a kind the
-/// editor does not draw.
+/// What a screen reader is told about the charts of [`charts_docx`].
+pub const CHART_NAMES: [&str; 10] = [
+    "Column chart: Columns",
+    "Bar chart: المبيعات (bars)",
+    "Column chart: Shares",
+    "Line chart: Lines",
+    "Pie chart: Pie",
+    "Area chart: Areas",
+    "Doughnut chart: Rings",
+    "Scatter chart: Points",
+    "Column chart: Labels",
+    "Surface chart: Surface",
+];
+
+/// Ten charts, two in a row: columns, stacked bars (Arabic title), 100 %
+/// columns with the legend on the right, lines, a pie with its percentages,
+/// stacked areas, a doughnut, a scatter chart, columns with data labels over
+/// long category names, and a kind the editor does not draw.
 pub fn charts_docx() -> Vec<u8> {
     let charts = [
         chart_part_xml(
@@ -247,14 +340,34 @@ pub fn charts_docx() -> Vec<u8> {
             Some("r"),
         ),
         chart_part_xml(Some("Lines"), &line_plot_xml(), Some("b")),
-        chart_part_xml(Some("Pie"), &pie_plot_xml(), Some("b")),
+        chart_part_xml(
+            Some("Pie"),
+            &pie_plot_xml().replace(
+                "<c:firstSliceAng",
+                &(chart_labels_xml(&["showPercent"]) + "<c:firstSliceAng"),
+            ),
+            Some("b"),
+        ),
+        chart_part_xml(Some("Areas"), &area_plot_xml("stacked"), Some("b")),
+        chart_part_xml(Some("Rings"), &doughnut_plot_xml(), Some("b")),
+        chart_part_xml(Some("Points"), &scatter_plot_xml("lineMarker"), Some("b")),
+        chart_part_xml(
+            Some("Labels"),
+            &bar_plot_xml("col", "clustered")
+                .replace(
+                    "<c:gapWidth",
+                    &(chart_labels_xml(&["showVal"]) + "<c:gapWidth"),
+                )
+                .replace("<c:v>Q", "<c:v>Quarternumber"),
+            None,
+        ),
         chart_part_xml(Some("Surface"), &surface_plot_xml(), Some("b")),
     ];
     let mut body = format!("<w:p><w:r><w:t>{}</w:t></w:r></w:p>", CHART_TEXTS[0]);
-    for row in 0..3 {
+    for row in 0..charts.len() / 2 {
         body.push_str("<w:p>");
         for col in 1..=2 {
-            body.push_str(&chart_run_xml(row * 2 + col, 2_800_000, 2_000_000));
+            body.push_str(&chart_run_xml(row * 2 + col, 2_800_000, 1_650_000));
         }
         body.push_str("</w:p>");
     }
