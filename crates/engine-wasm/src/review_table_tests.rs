@@ -360,12 +360,13 @@ fn a_second_change_belongs_to_the_first_record_and_the_way_back_drops_it() {
     run(&mut e, shading(&table, 0, 2, Some(BLUE)));
     let red = bridge::Color { r: 0xC0, ..BLUE };
     run(&mut e, shading(&table, 0, 2, Some(red)));
-    run(&mut e, borders(&table, 0, 2));
     assert_eq!(records(&e), 1, "one cell, one record");
+    run(&mut e, borders(&table, 0, 2));
+    assert_eq!(records(&e), 2, "its lower line is the next cell's too");
     run(&mut e, style(&table, Some("GridTable4-Accent1")));
-    assert_eq!(records(&e), 2, "the table's own beside it");
+    assert_eq!(records(&e), 3, "the table's own beside them");
     run(&mut e, style(&table, Some("TableGrid")));
-    assert_eq!(records(&e), 1, "the style is as it was");
+    assert_eq!(records(&e), 2, "the style is as it was");
     run(&mut e, Command::RejectAllRevisions);
     track(&mut e, false);
     /* The definitions of the styles stay: the table names one of them, which
