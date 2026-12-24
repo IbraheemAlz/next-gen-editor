@@ -201,7 +201,9 @@ discipline.
   A modal's focus trap is `createFocusTrap` (`focusTrap.ts`), shared by
   `Dialog` and `TrapOverlay` (issue #683: focus seeds on "Reload engine", no
   Escape binding on a crash overlay). A group of radio buttons is one stop
-  there, entered at the chosen one (#1371). e2e: `ts/e2e/menu-keyboard.spec.ts`.
+  there, entered at the chosen one (#1371). When it closes, the keys are the
+  document's, whoever opened it (#1444); only a box somebody was writing in and a
+  dialog below get them back (`getsKeysBack`). e2e: `ts/e2e/menu-keyboard.spec.ts`.
   A press beside a `Dialog` closes it only until something was entered in it
   (issue #1164).
 - **A number is typed into one of four boxes (issues #979 / #1346):**

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { entrance, type Choice } from './focusTrap';
+import { entrance, getsKeysBack, type Choice, type Holder } from './focusTrap';
 
 const form = {};
 const choice = (name: string, checked = false, of: unknown = form): Choice => ({
@@ -28,5 +28,40 @@ describe('entrance', () => {
     it('takes a button without a name for one of its own', () => {
         const alone = choice('');
         expect(entrance(alone, [choice('', true), alone])).toBe(alone);
+    });
+});
+
+describe('getsKeysBack (issue #1444)', () => {
+    const holder = (tagName: string, more: Partial<Holder> & { below?: boolean } = {}): Holder => ({
+        tagName,
+        isContentEditable: false,
+        closest: () => (more.below ? {} : null),
+        ...more,
+    });
+
+    it('is no for what opened the dialog: a button, a list, a check box, nobody', () => {
+        for (const opener of [
+            holder('BUTTON', { type: 'submit' }),
+            holder('SELECT', { type: 'select-one' }),
+            holder('INPUT', { type: 'checkbox' }),
+            holder('BODY'),
+        ]) {
+            expect(getsKeysBack(opener), opener.tagName).toBe(false);
+        }
+    });
+
+    it('is yes for a box somebody was writing in, the document among them', () => {
+        for (const box of [
+            holder('TEXTAREA'),
+            holder('INPUT', { type: 'text' }),
+            holder('INPUT', { type: 'number' }),
+            holder('DIV', { isContentEditable: true }),
+        ]) {
+            expect(getsKeysBack(box), box.tagName).toBe(true);
+        }
+    });
+
+    it('is yes for a button of a dialog that stands below', () => {
+        expect(getsKeysBack(holder('BUTTON', { type: 'button', below: true }))).toBe(true);
     });
 });
