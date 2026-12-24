@@ -109,10 +109,15 @@ pub(crate) fn schema_rank(order: &[&[u8]], name: &[u8], change_elem: &[u8]) -> u
 /// paragraph-mark run properties ([`mark_rpr_style`]): the whole element
 /// rides the paragraph's grab bag for round-trip, while its modeled
 /// children are the mark's style (issue #369 — the mark's only: they
-/// never seed the paragraph's runs). Nested subtrees (`<w:rPrChange>`)
+/// never seed the paragraph's runs), the character style `<w:rStyle>` names
+/// included (issue #801). Nested subtrees (`<w:rPrChange>`)
 /// are skipped so the recorded *previous* formatting never overrides
 /// the live one.
 pub fn fold_rpr_fragment(fragment: &[u8], style: &mut SpanStyle) {
+    let fold = |e: &BytesStart<'_>, style: &mut SpanStyle| match e.name().as_ref() {
+        b"w:rStyle" => style.char_style = attr_val(e, b"w:val"),
+        name => apply_rpr(name, e, style),
+    };
     let mut reader = Reader::from_reader(fragment);
     reader.config_mut().trim_text(false);
     let mut buf = Vec::new();
@@ -121,7 +126,7 @@ pub fn fold_rpr_fragment(fragment: &[u8], style: &mut SpanStyle) {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => {
                 if depth == 1 {
-                    apply_rpr(e.name().as_ref(), &e, style);
+                    fold(&e, style);
                     let end = e.to_end().into_owned();
                     let mut skip = Vec::new();
                     if reader.read_to_end_into(end.name(), &mut skip).is_err() {
@@ -131,7 +136,7 @@ pub fn fold_rpr_fragment(fragment: &[u8], style: &mut SpanStyle) {
                     depth += 1;
                 }
             }
-            Ok(Event::Empty(e)) if depth == 1 => apply_rpr(e.name().as_ref(), &e, style),
+            Ok(Event::Empty(e)) if depth == 1 => fold(&e, style),
             Ok(Event::End(_)) => depth = depth.saturating_sub(1),
             Ok(Event::Eof) | Err(_) => break,
             _ => {}
@@ -143,10 +148,10 @@ pub fn fold_rpr_fragment(fragment: &[u8], style: &mut SpanStyle) {
 /// Issue #293 — the paragraph mark's modeled run properties
 /// (`engine::Paragraph::mark_style`) a captured `<w:pPr>/<w:rPr>`
 /// fragment spells: its top-level children folded through
-/// [`apply_rpr`] (no grab bag — the unmodeled children stay in the
-/// fragment). The reader models the mark with it and the writer
-/// verifies the fragment against the live mark with it, so the two can
-/// never disagree.
+/// [`apply_rpr`], the character style it names (issue #801) — no grab bag:
+/// the unmodeled children stay in the fragment. The reader models the mark
+/// with it and the writer verifies the fragment against the live mark with
+/// it, so the two can never disagree.
 pub fn mark_rpr_style(fragment: &[u8]) -> SpanStyle {
     let mut style = SpanStyle::default();
     fold_rpr_fragment(fragment, &mut style);
@@ -156,14 +161,12 @@ pub fn mark_rpr_style(fragment: &[u8]) -> SpanStyle {
 
 /// Issue #293 — the top-level children of a captured `<w:rPr>` fragment
 /// that [`mark_rpr_style`] does NOT model (everything outside
-/// [`apply_rpr`]'s arms: `<w:lang>`, `<w:rtl>`, `<w:rStyle>`, foreign
+/// [`apply_rpr`]'s arms and `<w:rStyle>`: `<w:lang>`, `<w:rtl>`, foreign
 /// extensions), verbatim, in source order — what a regenerated mark
 /// `<w:rPr>` must keep. (Its `<w:rPrChange>` history is lifted out at read
 /// since issue #372 and re-injected by the writer.)
 pub fn unmodeled_rpr_children(fragment: &[u8]) -> Vec<Vec<u8>> {
-    /* `<w:rStyle>` is "modeled" for runs (through the character-style
-    cascade) but nothing models it on a mark. */
-    let kept = |name: &[u8]| !rpr_child_is_modeled(name) || name == b"w:rStyle";
+    let kept = |name: &[u8]| !rpr_child_is_modeled(name);
     let mut reader = Reader::from_reader(fragment);
     reader.config_mut().trim_text(false);
     let mut buf = Vec::new();
@@ -465,9 +468,9 @@ mod tests {
         assert_eq!(empty, SpanStyle::default());
     }
 
-    /// Issue #293 — a mark `<w:rPr>` splits into the modeled style and the
-    /// verbatim unmodeled children (`<w:rStyle>` included: nothing models
-    /// it on a mark; nested `<w:rPrChange>` content never folds).
+    /// Issue #293 — a mark `<w:rPr>` splits into the modeled style (issue
+    /// #801: its `<w:rStyle>` too) and the verbatim unmodeled children
+    /// (nested `<w:rPrChange>` content never folds).
     #[test]
     fn mark_rpr_splits_into_modeled_style_and_unmodeled_children() {
         let frag = br#"<w:rPr><w:rStyle w:val="Strong"/><w:b/><w:lang w:val="en-GB"/><w:sz w:val="20"/><w:rPrChange w:id="1" w:author="A"><w:rPr><w:i/></w:rPr></w:rPrChange></w:rPr>"#;
@@ -475,6 +478,7 @@ mod tests {
         assert_eq!(style.bold, Some(true));
         assert_eq!(style.font_size, Some(10.0));
         assert_eq!(style.italic, None, "history never folds");
+        assert_eq!(style.char_style.as_deref(), Some("Strong"));
         assert!(style.grab_bag.is_none());
         let kept: Vec<String> = unmodeled_rpr_children(frag)
             .into_iter()
@@ -483,7 +487,6 @@ mod tests {
         assert_eq!(
             kept,
             vec![
-                r#"<w:rStyle w:val="Strong"/>"#.to_string(),
                 r#"<w:lang w:val="en-GB"/>"#.to_string(),
                 r#"<w:rPrChange w:id="1" w:author="A"><w:rPr><w:i/></w:rPr></w:rPrChange>"#
                     .to_string(),

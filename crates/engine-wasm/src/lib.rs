@@ -4121,9 +4121,10 @@ fn composition_overlay_ranges(
 /// composition inherits the resolved style at `off`, so its size / font match
 /// the text it is being typed into.
 ///
-/// Issue #571 — `st` is the style the composition commits with: the style
-/// at `off` of the paragraph BEFORE a replaced selection was taken out of
-/// it (the first replaced character's, #276), which the caller reads.
+/// Issue #571 — `st` is the formatting the composition commits with: the
+/// run formatting at `off` of the paragraph BEFORE a replaced selection was
+/// taken out of it (the first replaced character's, #276), which the caller
+/// reads; the styles are folded under it here.
 fn composition_layout_spans(
     para: &engine::Paragraph,
     sctx: StyleContext,
@@ -4163,13 +4164,11 @@ fn composition_layout_spans(
     if comp_len == 0 {
         return out;
     }
-    /* Issue #355 — the preview shapes in the face the committed text
-    around it resolves to (cascade + theme). */
-    let (font_family, font_family_cs) = sctx.run_font_ids(
-        &sctx.text_style(&sctx.run_base(para.style_id.as_deref()), Some(st)),
-        /* The preview's own text is not in `para.text`. */
-        "",
-    );
+    /* Issues #355 / #801 — the preview looks like the text it becomes:
+    its own formatting over the styles, the face through the theme. */
+    let st = &sctx.text_style(&sctx.run_base(para.style_id.as_deref()), Some(st));
+    /* The preview's own text is not in `para.text`. */
+    let (font_family, font_family_cs) = sctx.run_font_ids(st, "");
     let comp = StyleSpan {
         start: off,
         end: off + comp_len,
@@ -20054,8 +20053,7 @@ impl Engine {
         would un-dirty an earlier body ModifyStyle and silently drop it
         from the next save (design review B5). */
         new_real.numbering = mutated.numbering.clone();
-        new_real.styles = mutated.styles.clone();
-        new_real.styles_dirty |= mutated.styles_dirty;
+        new_real.adopt_styles_of(&mutated);
         self.undo.push(new_real);
         if preserve_selection {
             if let Some(sel) = self.selection.clone() {
@@ -26098,6 +26096,7 @@ mod tests {
                     font_size: Some(16.0),
                     ..Default::default()
                 },
+                link: None,
                 is_default: false,
                 gallery: engine::StyleGallery::default(),
             },

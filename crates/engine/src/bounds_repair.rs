@@ -771,6 +771,10 @@ impl DocumentTree {
             n += repair_para_props(&mut style.para);
             n += repair_span_style_sizes(&mut style.run);
         }
+        /* Issue #801 — the character styles' sizes. */
+        for style in self.char_styles.values_mut() {
+            n += repair_span_style_sizes(&mut style.run);
+        }
         /* Issue #679 — a list level's `<w:ind>` is what the marker
         resolver stamps on its paragraphs (`resolved_list_indent`). */
         for level in self.numbering.levels_mut() {

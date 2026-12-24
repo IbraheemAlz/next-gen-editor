@@ -74,12 +74,15 @@ pub struct StyleDef {
     /// Issue #277 — `<w:next w:val="…"/>`: the style of the paragraph
     /// Enter creates at the end of one in this style.
     pub next: Option<String>,
+    /// Issue #801 — `<w:link w:val="…"/>`: the other half of a linked style
+    /// (a paragraph style's character style and back).
+    pub link: Option<String>,
     pub para: ParaProperties,
     pub run: SpanStyle,
     /// Issue #658 — `<w:uiPriority>` / `<w:qFormat>` / `<w:semiHidden>` /
     /// `<w:unhideWhenUsed>` / `<w:hidden>`: where a style menu lists the
-    /// style (`engine::DocumentTree::style_gallery`). Read for every style
-    /// type; only paragraph styles are mirrored into the engine.
+    /// style (`engine::DocumentTree::style_gallery`,
+    /// `engine::DocumentTree::character_gallery`). Read for every style type.
     pub gallery: engine::StyleGallery,
     /// Issue #356 — a TABLE style's whole-table and conditional
     /// formatting (`None` for every other kind). `para` / `run` above stay
@@ -106,8 +109,8 @@ pub struct StyleTable {
     /// (`StyleResolver::default_character_style`) is mirrored into the
     /// engine (`DocumentTree::default_char_style`) and applied at
     /// span-materialize time to every run naming no character style;
-    /// it never enters a span (spans bake only the character style they
-    /// name), so the writer never spells it.
+    /// it never enters a span (no character style does, issue #801), so
+    /// the writer never spells it.
     pub default_character: Option<String>,
     /// Issue #356 — the id of the default TABLE style (`TableNormal` in
     /// Word's files), same last-wins rule: the style of every table that
@@ -248,6 +251,11 @@ pub fn parse_styles_xml(xml: &[u8]) -> Result<StyleTable, DocxError> {
                             s.next = attr_val(&e, b"w:val");
                         }
                     }
+                    b"w:link" if in_style(&stack) => {
+                        if let Some(s) = cur_style.as_mut() {
+                            s.link = attr_val(&e, b"w:val");
+                        }
+                    }
                     b"w:name" if in_style(&stack) => {
                         if let Some(s) = cur_style.as_mut() {
                             s.name = attr_val(&e, b"w:val");
@@ -299,6 +307,11 @@ pub fn parse_styles_xml(xml: &[u8]) -> Result<StyleTable, DocxError> {
                     b"w:next" => {
                         if let Some(s) = cur_style.as_mut() {
                             s.next = attr_val(&e, b"w:val");
+                        }
+                    }
+                    b"w:link" if in_style(&stack) => {
+                        if let Some(s) = cur_style.as_mut() {
+                            s.link = attr_val(&e, b"w:val");
                         }
                     }
                     b"w:name" if in_style(&stack) => {
@@ -431,6 +444,7 @@ struct StyleScratch {
     kind: Option<StyleKind>,
     based_on: Option<String>,
     next: Option<String>,
+    link: Option<String>,
     para: ParaProperties,
     run: SpanStyle,
     /// Issue #395 — the style's logical `<w:pBdr>` edges, folded by its
@@ -452,6 +466,7 @@ impl StyleScratch {
             kind: attr_val(e, b"w:type").as_deref().and_then(parse_kind),
             based_on: None,
             next: None,
+            link: None,
             para: ParaProperties::default(),
             run: SpanStyle::default(),
             pbdr_logical: PbdrLogical::default(),
@@ -597,6 +612,7 @@ impl StyleScratch {
             kind,
             based_on: self.based_on,
             next: self.next,
+            link: self.link,
             para,
             run: self.run,
             gallery: self.gallery,

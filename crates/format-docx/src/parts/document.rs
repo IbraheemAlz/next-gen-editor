@@ -2552,7 +2552,7 @@ pub(crate) fn parse_document_xml_with_events(
                             if n == b"w:rPrChange" {
                                 run_format_change =
                                     Some(crate::parts::format_change::format_change_revision(
-                                        &e, &frag, &ns, resolver,
+                                        &e, &frag, &ns,
                                     ));
                             }
                             /* Issue #326 — `<w:lang>` is also read
@@ -3186,7 +3186,7 @@ pub(crate) fn parse_document_xml_with_events(
                             if n == b"w:rPrChange" {
                                 run_format_change =
                                     Some(crate::parts::format_change::format_change_revision(
-                                        &e, &frag, &ns, resolver,
+                                        &e, &frag, &ns,
                                     ));
                             }
                             /* Issue #326 — `<w:lang>` is also read
@@ -3657,27 +3657,20 @@ pub(crate) fn parse_document_xml_with_events(
                             buf.clear();
                             continue;
                         }
-                        /* Issue #29 — spans carry only what the STYLE TABLE
-                        cannot re-derive: character-style chain + direct
-                        rPr. The docDefaults <w:rPr> and the pStyle-chain
-                        <w:rPr> are deliberately NOT baked here — the engine
-                        folds them at span-materialize time
-                        (`build_style_spans`), which is what lets ModifyStyle
-                        re-cascade loaded documents and stops dirty-paragraph
-                        saves from writing style-derived props as direct
-                        formatting. Final precedence:
-                        defaults → pStyle chain → rStyle → direct. Issue
-                        #369 — the paragraph mark's `<w:pPr><w:rPr>` is NOT
-                        in this cascade: Word formats only the pilcrow with
-                        it (`Paragraph::mark_style`). */
-                        let mut style = resolver.resolve_run(
-                            SpanStyle::default(),
-                            r_style_id.as_deref(),
-                            direct_rpr.clone(),
-                        );
-                        /* Issue #104 — the character style's properties are
-                        folded in above; its id rides along so a regenerated
-                        run writes `<w:rStyle>` back. */
+                        /* Issues #29 / #801 — spans carry only what the
+                        STYLE TABLE cannot re-derive: the run's direct rPr
+                        and the id of the character style it names. The
+                        docDefaults, pStyle-chain and rStyle-chain <w:rPr>
+                        are NOT baked here — the engine folds them at
+                        span-materialize time (`StyleCascade::text_style`),
+                        which is what lets ModifyStyle re-format loaded
+                        documents and stops dirty-paragraph saves from
+                        writing style-derived props as direct formatting.
+                        Final precedence: defaults → pStyle chain → rStyle →
+                        direct. Issue #369 — the paragraph mark's
+                        `<w:pPr><w:rPr>` is NOT in this cascade: Word formats
+                        only the pilcrow with it (`Paragraph::mark_style`). */
+                        let mut style = SpanStyle::default().merged_with(direct_rpr.clone());
                         style.char_style = r_style_id.clone();
                         markup.close_text_run(
                             start,

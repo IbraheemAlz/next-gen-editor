@@ -220,6 +220,51 @@ fn the_style_font_reads_back_through_the_substitution_table() {
     );
 }
 
+/// The document's `.docx`, read back.
+fn saved(e: &mut Engine) -> DocumentTree {
+    let Event::DocumentSaved { bytes, .. } = apply(
+        e,
+        Command::SaveDocument {
+            format: DocFormat::Docx,
+        },
+    ) else {
+        panic!("the save answers DocumentSaved");
+    };
+    format_docx::read_docx(&bytes)
+        .expect("the saved .docx reads")
+        .document
+}
+
+/// Issues #627 / #801 — an import saved as it is: `styles.xml` defines the
+/// character style its run names, so the reopened word looks the same, and
+/// the headings keep the formatting only their style gives them.
+#[test]
+fn an_unedited_import_saves_the_styles_its_text_names() {
+    let mut e = opened();
+    let look = |doc: &DocumentTree, paragraph: u32, at: u32| {
+        let p = doc.nth_paragraph(paragraph).unwrap();
+        doc.resolve_text_style(p.style_id.as_deref(), Some(&p.style_at(at)))
+    };
+    let quoted = "Before ".len() as u32;
+    let imported = e.undo.current().clone();
+    let run = imported.nth_paragraph(2).unwrap().style_at(quoted);
+    assert_eq!(
+        (run.char_style.as_deref(), run.italic, run.color),
+        (Some("QuoteChar"), None, None),
+        "the run holds the name, the style the look"
+    );
+    let shown = look(&imported, 2, quoted);
+    assert_eq!(
+        (shown.italic, shown.color),
+        (Some(true), Some([0x80, 0, 0, 0xFF]))
+    );
+    let saved = saved(&mut e);
+    assert_eq!(saved.char_styles["QuoteChar"].name, "Quote Char");
+    assert_eq!(look(&saved, 2, quoted), shown);
+    assert_eq!(look(&saved, 1, 0).bold, Some(true), "the heading's bold");
+    assert_eq!(look(&saved, 1, 0), look(&imported, 1, 0));
+}
+
 /// `ModifyStyle` on an imported style re-cascades its paragraphs, and a
 /// save writes a `.docx` whose styles and paragraph styles read back.
 #[test]
@@ -245,17 +290,7 @@ fn an_imported_style_is_modified_and_saved() {
     );
     assert_eq!(doc.nth_paragraph(0).unwrap().props.alignment, None);
 
-    let Event::DocumentSaved { bytes, .. } = apply(
-        &mut e,
-        Command::SaveDocument {
-            format: DocFormat::Docx,
-        },
-    ) else {
-        panic!("the save answers DocumentSaved");
-    };
-    let saved = format_docx::read_docx(&bytes)
-        .expect("the saved .docx reads")
-        .document;
+    let saved = saved(&mut e);
     let texts: Vec<String> = (0..4)
         .map(|i| saved.nth_paragraph(i).unwrap().text.clone())
         .collect();

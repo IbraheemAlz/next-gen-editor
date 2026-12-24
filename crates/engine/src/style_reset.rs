@@ -16,10 +16,10 @@
 //! colour (with its theme binding), the font (every slot: name, theme
 //! binding, complex-script name), caps, small caps and super / subscript.
 //! Never touched: the highlight (`bg_color` — Word keeps a highlight), the
-//! language, the grab bag (`<w:rtl/>`, `<w:cs/>`, unmodeled children), and a
-//! run that names a character style (`char_style`): the reader folds the
-//! character style's properties into the span, so they are not direct
-//! formatting and neither count nor go.
+//! language, the grab bag (`<w:rtl/>`, `<w:cs/>`, unmodeled children) and
+//! the CHARACTER STYLE a run names: what that gives the text is no direct
+//! formatting (a span does not hold it, issue #801), so it neither counts
+//! nor goes; the direct formatting beside it does both.
 
 use crate::{Paragraph, SpanStyle};
 
@@ -117,7 +117,7 @@ impl Paragraph {
                 let in_text: usize = self
                     .spans
                     .iter()
-                    .filter(|r| r.style.char_style.is_none() && (p.carried)(&r.style))
+                    .filter(|r| (p.carried)(&r.style))
                     .map(|r| chars_in(r.start, r.end))
                     .sum();
                 let on_mark = usize::from(mark.is_some_and(|m| (p.carried)(m)));
@@ -127,11 +127,7 @@ impl Paragraph {
         if cleared.is_empty() {
             return self.clone();
         }
-        let strip = |style: SpanStyle| {
-            if style.char_style.is_some() {
-                return style;
-            }
-            let mut style = style;
+        let strip = |mut style: SpanStyle| {
             for p in &cleared {
                 (p.clear)(&mut style);
             }

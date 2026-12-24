@@ -61,17 +61,19 @@ fn the_default_character_style_is_mirrored_never_baked() {
         (direct.bold, direct.font_size, direct.char_style.as_deref()),
         (Some(false), None, None)
     );
-    /* A named character style still folds its own chain (as before). */
-    let quiet = &doc.nth_paragraph(1).unwrap().spans[0].style;
+    /* Issue #801 — nor is a named one: the run holds its name. */
+    for (i, id) in [(1, "Quiet"), (2, "Loud")] {
+        assert_eq!(
+            doc.nth_paragraph(i).unwrap().spans[0].style,
+            SpanStyle {
+                char_style: Some(id.into()),
+                ..SpanStyle::default()
+            }
+        );
+    }
     assert_eq!(
-        (quiet.char_style.as_deref(), quiet.italic, quiet.bold),
-        (Some("Quiet"), Some(true), None)
-    );
-    let loud = &doc.nth_paragraph(2).unwrap().spans[0].style;
-    assert_eq!(
-        (loud.char_style.as_deref(), loud.bold, loud.font_size),
-        (Some("Loud"), Some(true), Some(16.0)),
-        "Loud is based on DefaultParagraphFont"
+        doc.char_styles["Loud"].based_on.as_deref(),
+        Some("DefaultParagraphFont")
     );
 
     assert_eq!(effective(doc, 0, 0), (Some(true), None, Some(16.0)));

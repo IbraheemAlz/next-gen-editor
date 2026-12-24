@@ -126,12 +126,13 @@ impl ParaBuild {
         let direct = pp
             .finish(inherited.direction == Some(TextDirection::Rtl))
             .props;
-        /* What a run shows before its character style: the document
-        defaults and the paragraph style chain (0x81 turns it around). */
+        /* What a run shows without its own formatting: the document
+        defaults, the paragraph style chain and its character style (0x81
+        turns it around). */
         let para_run = cascade.run(&styles.run_defaults, style_id.as_deref());
         let span_of = |p: &CharProps| {
             let base = styles.character_base(p.istd);
-            let shown = para_run.clone().merged_with(base.clone());
+            let shown = cascade.text_style(&para_run, Some(&base));
             p.resolve(&base, &shown, &styles.fonts)
         };
         let mut spans: Vec<StyleRun> = Vec::new();

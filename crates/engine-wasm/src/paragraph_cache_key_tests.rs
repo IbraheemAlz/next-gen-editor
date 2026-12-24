@@ -356,9 +356,6 @@ fn layout_irrelevant_fields_do_not_change_the_key() {
             p.hyperlinks[0].target = "https://other.example".into()
         }),
         ("hyperlinks.attrs", |p| p.hyperlinks[0].attrs.clear()),
-        ("style.char_style", |p| {
-            span_style_mut(p).char_style = Some("Emph".into())
-        }),
         ("style.lang", |p| {
             span_style_mut(p).lang = Some(Box::new(engine::Lang {
                 val: Some("en-US".into()),
@@ -387,6 +384,50 @@ fn layout_irrelevant_fields_do_not_change_the_key() {
         let mut p = base();
         mutate(&mut p);
         assert_eq!(before, key(&p), "irrelevant field `{name}` moved the key");
+    }
+}
+
+/// Issue #801 — a run holds only the NAME of its character style: what the
+/// definition gives the text is an input, on runs and on the mark, and an
+/// edited definition moves the key of the paragraphs naming it only.
+#[test]
+fn a_character_style_is_hashed_as_what_it_gives_the_text() {
+    fn emphasis(run: engine::SpanStyle) -> engine::DocumentTree {
+        let mut doc = engine::DocumentTree::from_text("x");
+        doc.char_styles.insert(
+            "Emph".into(),
+            engine::CharacterStyle {
+                id: "Emph".into(),
+                run,
+                ..Default::default()
+            },
+        );
+        doc
+    }
+    let key_in = |p: &engine::Paragraph, doc: &engine::DocumentTree| {
+        let cascade = doc.style_cascade();
+        paragraph_layout_key(p, &cfg(), 1.0, 451.0, StyleContext { cascade, ..sctx() })
+    };
+    let italic = emphasis(engine::SpanStyle {
+        italic: Some(true),
+        ..Default::default()
+    });
+    let large = emphasis(engine::SpanStyle {
+        font_size: Some(30.0),
+        ..Default::default()
+    });
+    let plain = base();
+    assert_eq!(key_in(&plain, &italic), key_in(&plain, &large));
+    let mut named = base();
+    span_style_mut(&mut named).char_style = Some("Emph".into());
+    let mut marked = base();
+    marked.mark_style = Some(Box::new(engine::SpanStyle {
+        char_style: Some("Emph".into()),
+        ..Default::default()
+    }));
+    for p in [&named, &marked] {
+        assert_ne!(key_in(p, &italic), key_in(&plain, &italic));
+        assert_ne!(key_in(p, &italic), key_in(p, &large));
     }
 }
 

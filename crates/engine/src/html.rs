@@ -583,6 +583,10 @@ fn emit_paragraph_content(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
             .get(run_idx)
             .filter(|r| snap(r.start) <= lo)
             .map_or(&default, |r| &r.style);
+        /* Issue #801 — the span says only the NAME of its character style. */
+        let style = &*w.source.map_or(std::borrow::Cow::Borrowed(style), |doc| {
+            doc.run_look(p.style_id.as_deref(), style)
+        });
         let link = links.iter().position(|&(s, e, _)| s <= lo && lo < e);
         if link != open {
             if open.is_some() {

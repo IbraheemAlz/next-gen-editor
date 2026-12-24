@@ -1,0 +1,521 @@
+//! Issue #801 — the document's CHARACTER styles (`<w:style
+//! w:type="character">`: `Emphasis`, `Strong`, `Quote Char`, an author's
+//! own), the run half of Word's style gallery.
+//!
+//! **A run names its style, it never holds it.** [`SpanStyle::char_style`]
+//! is the `<w:rStyle>` id; the span beside it is the run's DIRECT formatting
+//! only. What the style gives the text comes from
+//! [`DocumentTree::char_styles`] at every read, through the ONE text fold
+//! ([`crate::StyleCascade::text_style`]: `docDefaults → table style →
+//! paragraph style chain → character style chain → the run`), so an edited
+//! definition restyles its runs, a regenerated run writes `<w:rStyle>` and
+//! no copy of the style, and clearing the style gives the paragraph's look
+//! back. (The readers used to fold the chain into the span.)
+//!
+//! - A run naming no character style takes the document's DEFAULT one
+//!   ([`DocumentTree::default_char_style`]).
+//! - A run naming one the document does not define takes none (Word), its
+//!   span as is — a snapshot older than this table, whose spans still hold
+//!   the style's properties, keeps its look.
+//! - **Toggle properties** (ECMA-376 §17.7.3 — bold, italic, strike, caps,
+//!   small caps, the complex-script twins): the character level does not
+//!   override the paragraph level, it TOGGLES it. `Strong` in a bold heading
+//!   and `Emphasis` in an italic quotation come out upright, as in Word; an
+//!   explicit OFF in a style leaves the paragraph's value; a property the
+//!   document defaults turn on stays on; the run's own formatting is
+//!   absolute.
+//!
+//! **Built-in styles** ([`builtin_character_style`]). Word knows `Emphasis`,
+//! `Strong`, `Subtle Reference`, … whether or not `styles.xml` defines them.
+//! Like the paragraph ones ([`crate::builtin_styles`], issue #785) a style
+//! the table lacks is copied into it when it is first USED
+//! ([`DocumentTree::with_char_style_for`]) and written with the save; a
+//! document nobody applies one in keeps its bytes. The definitions are Word
+//! 365's, without the theme bindings (an engine-authored document has no
+//! theme): the accent is `#0F4761`, like the built-in headings.
+//!
+//! **Linked styles** (`<w:link>`). A paragraph style and a character style
+//! naming each other are the two halves of one style: applied to part of a
+//! paragraph the paragraph style acts through its character half
+//! ([`DocumentTree::with_character_half`]), and editing one half edits the
+//! run formatting of the other. A style list shows the paragraph half only.
+
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashMap};
+
+use serde::{Deserialize, Serialize};
+
+use crate::style_gallery::{StyleGallery, builtin_character_gallery, style_display_name};
+use crate::{
+    DocumentTree, MAX_STYLE_CHAIN, SpanStyle, UnderlineStyle, VertAlign, for_each_paragraph_nested,
+};
+
+/// One `<w:style w:type="character">` (module docs).
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct CharacterStyle {
+    /// `w:styleId` — what `<w:rStyle w:val>` references (`Emphasis`).
+    pub id: String,
+    /// `<w:name w:val>` as read (issue #297's rule: never the id). Empty
+    /// when the source has none.
+    pub name: String,
+    /// `<w:basedOn w:val>` — the parent character style.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub based_on: Option<String>,
+    /// The style's OWN `<w:rPr>` (not its chain's).
+    pub run: SpanStyle,
+    /// `<w:link w:val>` — the paragraph style this is the character half of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    /// `w:default="1"` (`DefaultParagraphFont`): the style of every run that
+    /// names none. Never offered, never written on a run.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub is_default: bool,
+    /// Where a style menu lists it ([`DocumentTree::character_gallery`]).
+    #[serde(skip_serializing_if = "StyleGallery::is_unset")]
+    pub gallery: StyleGallery,
+}
+
+/// [`DocumentTree::char_styles`]: by `w:styleId`.
+pub type CharacterStyles = HashMap<String, CharacterStyle>;
+
+/// Word's id of the default character style.
+pub const DEFAULT_CHARACTER_STYLE: &str = "DefaultParagraphFont";
+
+/// The built-in character styles a style menu offers in a document that
+/// does not define them (Word's `w:qFormat` built-ins), by id.
+pub const OFFERED_CHARACTER_STYLES: [&str; 7] = [
+    "SubtleEmphasis",
+    "Emphasis",
+    "IntenseEmphasis",
+    "Strong",
+    "SubtleReference",
+    "IntenseReference",
+    "BookTitle",
+];
+
+const ACCENT: [u8; 4] = [0x0F, 0x47, 0x61, 0xFF];
+
+/// Word's built-in definition of the character style `id`, based on the
+/// document's default character style `default` (`None`: Word has no such
+/// built-in, or it formats nothing the model holds). `CommentReference`,
+/// `FootnoteReference`, `EndnoteReference` and `Hyperlink` are not offered
+/// ([`OFFERED_CHARACTER_STYLES`]): they are the styles a saved document's
+/// reference runs name.
+pub fn builtin_character_style(id: &str, default: &str) -> Option<CharacterStyle> {
+    let run = |bold: bool, italic: bool, small_caps: bool, color: Option<[u8; 4]>| {
+        SpanStyle {
+            bold: bold.then_some(true),
+            italic: italic.then_some(true),
+            small_caps: small_caps.then_some(true),
+            color,
+            ..SpanStyle::default()
+        }
+        .with_cs_twins()
+    };
+    let grey = |v: u8| Some([v, v, v, 0xFF]);
+    let (name, run) = match id {
+        DEFAULT_CHARACTER_STYLE => ("Default Paragraph Font", SpanStyle::default()),
+        "SubtleEmphasis" => ("Subtle Emphasis", run(false, true, false, grey(0x40))),
+        "Emphasis" => ("Emphasis", run(false, true, false, None)),
+        "IntenseEmphasis" => ("Intense Emphasis", run(false, true, false, Some(ACCENT))),
+        "Strong" => ("Strong", run(true, false, false, None)),
+        "SubtleReference" => ("Subtle Reference", run(false, false, true, grey(0x5A))),
+        "IntenseReference" => ("Intense Reference", run(true, false, true, Some(ACCENT))),
+        "BookTitle" => ("Book Title", run(true, true, false, None)),
+        "FootnoteReference" => ("footnote reference", superscript()),
+        "EndnoteReference" => ("endnote reference", superscript()),
+        "CommentReference" => (
+            "annotation reference",
+            SpanStyle {
+                font_size: Some(8.0),
+                font_size_cs: Some(8.0),
+                ..SpanStyle::default()
+            },
+        ),
+        "Hyperlink" => (
+            "Hyperlink",
+            SpanStyle {
+                color: Some([0x46, 0x78, 0x86, 0xFF]),
+                underline: Some(UnderlineStyle::Single),
+                ..SpanStyle::default()
+            },
+        ),
+        _ => return None,
+    };
+    let is_default = id == DEFAULT_CHARACTER_STYLE;
+    Some(CharacterStyle {
+        id: id.into(),
+        name: name.into(),
+        based_on: (!is_default).then(|| default.into()),
+        run,
+        link: None,
+        is_default,
+        gallery: builtin_character_gallery(name),
+    })
+}
+
+fn superscript() -> SpanStyle {
+    SpanStyle {
+        vert_align: Some(VertAlign::Superscript),
+        ..SpanStyle::default()
+    }
+}
+
+/// The run formatting of the character style `id`: its `<w:basedOn>` chain
+/// folded root first (cycle-safe, capped at [`MAX_STYLE_CHAIN`]), without
+/// the document defaults. `None` when the table does not define it.
+pub fn fold_character_style<'a>(
+    styles: &'a CharacterStyles,
+    id: &str,
+) -> Option<Cow<'a, SpanStyle>> {
+    let mut chain: Vec<&CharacterStyle> = vec![styles.get(id)?];
+    while chain.len() < MAX_STYLE_CHAIN
+        && let Some(parent) = chain[chain.len() - 1]
+            .based_on
+            .as_deref()
+            .and_then(|p| styles.get(p))
+        && !chain.iter().any(|s| std::ptr::eq(*s, parent))
+    {
+        chain.push(parent);
+    }
+    /* Most styles are based on a default style that formats nothing. */
+    let plain = SpanStyle::default();
+    let mut levels = chain.into_iter().rev().filter(|s| s.run != plain);
+    let Some(first) = levels.next() else {
+        return Some(Cow::Owned(plain));
+    };
+    let mut run = Cow::Borrowed(&first.run);
+    for style in levels {
+        run = Cow::Owned(run.into_owned().merged_with(style.run.clone()));
+    }
+    Some(run)
+}
+
+/// One toggle property of a run style.
+type Toggle = fn(&SpanStyle) -> Option<bool>;
+
+/// `style` with every toggle property (module docs) read from `value`.
+fn with_toggles(style: SpanStyle, value: impl Fn(Toggle) -> Option<bool>) -> SpanStyle {
+    SpanStyle {
+        bold: value(|s| s.bold),
+        bold_cs: value(|s| s.bold_cs),
+        italic: value(|s| s.italic),
+        italic_cs: value(|s| s.italic_cs),
+        strike: value(|s| s.strike),
+        caps: value(|s| s.caps),
+        small_caps: value(|s| s.small_caps),
+        ..style
+    }
+}
+
+/// `character` (a character style's folded formatting) over `below` (what
+/// the levels under it give the text): plain properties replace, toggle
+/// properties toggle (module docs). `defaults` is the document's
+/// `<w:rPrDefault>`: a property it turns on stays on.
+pub(crate) fn over_paragraph_level(
+    below: SpanStyle,
+    character: &SpanStyle,
+    defaults: Option<&SpanStyle>,
+) -> SpanStyle {
+    let plain = SpanStyle {
+        /* A style's `<w:rPr>` names no character style. */
+        char_style: None,
+        ..below.clone().merged_with(character.clone())
+    };
+    with_toggles(plain, |toggle| {
+        let under = toggle(&below);
+        if toggle(character) != Some(true) || defaults.and_then(toggle) == Some(true) {
+            under
+        } else {
+            Some(under != Some(true))
+        }
+    })
+}
+
+impl SpanStyle {
+    /// Issue #801 — the formatting PATCH that puts text in the character
+    /// style `id`, or, `None`, in none (the document's default one). It is
+    /// applied like every other run formatting — `apply_style_targets`, its
+    /// tracked twin, the formatting armed for typing — and leaves the text's
+    /// direct formatting alone, as Word does. "In none" is an EMPTY id: a
+    /// patch has to say it, a run never holds it ([`Self::merged_with`]).
+    pub fn char_style_patch(id: Option<&str>) -> SpanStyle {
+        SpanStyle {
+            char_style: Some(id.unwrap_or_default().to_owned()),
+            ..SpanStyle::default()
+        }
+    }
+
+    /// The character style after `patch` (see [`Self::char_style_patch`]).
+    pub(crate) fn patched_char_style(
+        current: Option<String>,
+        patch: Option<String>,
+    ) -> Option<String> {
+        match patch {
+            Some(id) => (!id.is_empty()).then_some(id),
+            None => current,
+        }
+    }
+}
+
+impl DocumentTree {
+    /// Issue #801 — the character style the id `id` (what the style menu
+    /// sends) names in THIS document, with the tree that defines it: the
+    /// table's style of that id, else the one carrying Word's built-in NAME
+    /// for it (a localized id: `Emphasis` as `Hervorhebung`), else Word's
+    /// built-in definition, materialized together with the default character
+    /// style it is based on (module docs). An id nothing knows comes back
+    /// unchanged and stays unknown.
+    pub fn with_char_style_for(&self, id: &str) -> (Self, String) {
+        if self.char_styles.contains_key(id) {
+            return (self.clone(), id.to_owned());
+        }
+        let default = self.default_char_style_id();
+        let Some(mut def) =
+            builtin_character_style(id, default.as_deref().unwrap_or(DEFAULT_CHARACTER_STYLE))
+        else {
+            return (self.clone(), id.to_owned());
+        };
+        if let Some(found) = self.char_style_named(&def.name) {
+            return (self.clone(), found);
+        }
+        let mut out = self.clone();
+        if default.is_none() {
+            out.add_default_char_style();
+        }
+        let id = out.free_style_id(id);
+        def.id.clone_from(&id);
+        out.char_styles.insert(id.clone(), def);
+        out.styles_dirty = true;
+        (out, id)
+    }
+
+    /// The id of the document's default character style, when it defines one.
+    pub fn default_char_style_id(&self) -> Option<String> {
+        self.char_styles
+            .values()
+            .filter(|s| s.is_default)
+            .map(|s| &s.id)
+            .min()
+            .cloned()
+    }
+
+    /// The character style whose `<w:name>` is `name` (Word stores built-in
+    /// names in English whatever the id): the smallest id of several.
+    fn char_style_named(&self, name: &str) -> Option<String> {
+        self.char_styles
+            .values()
+            .filter(|s| s.name.eq_ignore_ascii_case(name))
+            .map(|s| &s.id)
+            .min()
+            .cloned()
+    }
+
+    /// Word's `Default Paragraph Font` (it formats nothing, so no text
+    /// moves) as the document's default character style.
+    fn add_default_char_style(&mut self) {
+        let id = self.free_style_id(DEFAULT_CHARACTER_STYLE);
+        if let Some(mut def) = builtin_character_style(DEFAULT_CHARACTER_STYLE, "") {
+            def.id.clone_from(&id);
+            self.char_styles.insert(id, def);
+        }
+    }
+
+    /// `wanted`, or `wanted1`, `wanted2`, … — an id no style of any type
+    /// has (`w:styleId` is one namespace for all of them).
+    pub(crate) fn free_style_id(&self, wanted: &str) -> String {
+        let taken = |id: &str| {
+            self.styles.contains_key(id)
+                || self.char_styles.contains_key(id)
+                || self.table_styles.contains_key(id)
+        };
+        if !taken(wanted) {
+            return wanted.to_owned();
+        }
+        (1u32..)
+            .map(|n| format!("{wanted}{n}"))
+            .find(|id| !taken(id))
+            .unwrap_or_else(|| wanted.to_owned())
+    }
+
+    /// Issue #801 — the character half of the paragraph style `id`
+    /// (`<w:link>`), when the document defines both and the two name each
+    /// other's type.
+    pub fn character_half(&self, id: &str) -> Option<&CharacterStyle> {
+        self.char_styles.get(self.styles.get(id)?.link.as_deref()?)
+    }
+
+    /// Give the just materialized built-in paragraph style `id` the
+    /// character half Word defines with it (`Heading1` → `Heading1Char`,
+    /// named `heading 1 Char`): the same run formatting, linked both ways.
+    pub(crate) fn add_character_half(&mut self, id: &str) {
+        let Some(style) = self.styles.get(id) else {
+            return;
+        };
+        if style.link.is_some() {
+            return;
+        }
+        let (name, run) = (style_display_name(id, &style.name), style.run.clone());
+        if self.default_char_style_id().is_none() {
+            self.add_default_char_style();
+        }
+        let based_on = self.default_char_style_id();
+        let half = self.free_style_id(&format!("{id}Char"));
+        self.char_styles.insert(
+            half.clone(),
+            CharacterStyle {
+                id: half.clone(),
+                name: format!("{name} Char"),
+                based_on,
+                run,
+                link: Some(id.to_owned()),
+                is_default: false,
+                gallery: StyleGallery {
+                    ui_priority: self.styles[id].gallery.ui_priority,
+                    ..StyleGallery::default()
+                },
+            },
+        );
+        if let Some(style) = self.styles.get_mut(id) {
+            style.link = Some(half);
+        }
+    }
+
+    /// Issue #801 — the character style a style applied to PART of a
+    /// paragraph acts through, with the tree that defines it: the paragraph
+    /// style `id`'s linked half — of a built-in the document does not hold
+    /// yet too. `None` when `id` has no character half (`Normal`, an
+    /// author's paragraph style without `<w:link>`): it formats the whole
+    /// paragraph.
+    pub fn with_character_half(&self, id: &str) -> Option<(Self, String)> {
+        let (doc, id) = self.with_style_for(id);
+        let half = doc.character_half(&id)?.id.clone();
+        Some((doc, half))
+    }
+
+    /// What the character style `id` gives text of a `style_id` paragraph,
+    /// as direct formatting would say it: its formatting with the toggle
+    /// properties settled against the paragraph's style. `None` when the
+    /// document does not define it.
+    pub fn character_look(&self, style_id: Option<&str>, id: &str) -> Option<SpanStyle> {
+        let character = fold_character_style(&self.char_styles, id)?.into_owned();
+        let shown = over_paragraph_level(
+            self.resolve_style_run_cascade(style_id),
+            &character,
+            Some(&self.style_run_defaults),
+        );
+        Some(with_toggles(character.clone(), |toggle| {
+            toggle(&character)
+                .filter(|on| *on)
+                .and_then(|_| toggle(&shown))
+        }))
+    }
+
+    /// The formatting `own` of a run in a `style_id` paragraph for a format
+    /// without character styles (HTML): what its style gives it
+    /// ([`Self::character_look`]) under its own.
+    pub fn run_look<'a>(&self, style_id: Option<&str>, own: &'a SpanStyle) -> Cow<'a, SpanStyle> {
+        match own
+            .char_style
+            .as_deref()
+            .and_then(|id| self.character_look(style_id, id))
+        {
+            Some(style) => Cow::Owned(style.merged_with(own.clone())),
+            None => Cow::Borrowed(own),
+        }
+    }
+
+    /// Every character style the document's text names: its runs and
+    /// paragraph marks in every story (table cells at any depth, headers,
+    /// footers, notes, text boxes), the formatting a tracked change recorded
+    /// included — what a style list counts as "in use" and what a saved
+    /// package has to define (issue #627).
+    pub fn named_character_styles(&self) -> BTreeSet<&str> {
+        let mut out = BTreeSet::new();
+        for (_, blocks) in self.stories() {
+            for_each_paragraph_nested(blocks, &mut |_, p| {
+                let recorded = p.revisions.iter().chain(&p.mark_revisions);
+                out.extend(
+                    p.spans
+                        .iter()
+                        .map(|run| &run.style)
+                        .chain(p.mark_style.as_deref())
+                        .chain(recorded.filter_map(|r| r.prev_attrs.as_ref()))
+                        .filter_map(|style| style.char_style.as_deref()),
+                );
+            });
+        }
+        out
+    }
+
+    /// Issue #801 — [`Self::try_modify_style`] for a character style: the
+    /// run formatting, parent and name of the definition. Its runs hold
+    /// nothing of it, so they show the new definition at once. `None` when
+    /// nothing changes (or no such style).
+    pub fn try_modify_char_style(
+        &self,
+        id: &str,
+        run_patch: Option<SpanStyle>,
+        based_on: Option<Option<String>>,
+        display_name: Option<String>,
+    ) -> Option<Self> {
+        let current = self.char_styles.get(id)?;
+        let mut def = current.clone();
+        if let Some(patch) = &run_patch {
+            def.run = def.run.merged_with(patch.clone());
+        }
+        if let Some(parent) = based_on {
+            def.based_on = parent;
+        }
+        if let Some(name) = display_name {
+            def.name = name;
+        }
+        if def == *current {
+            return None;
+        }
+        let mut out = self.clone();
+        /* The other half of a linked style has the same run formatting. */
+        if let (Some(patch), Some(half)) = (
+            run_patch,
+            def.link.as_deref().and_then(|l| out.styles.get_mut(l)),
+        ) {
+            half.run = half.run.clone().merged_with(patch);
+        }
+        out.char_styles.insert(id.to_owned(), def);
+        out.styles_dirty = true;
+        out.refold_derived_char_styles();
+        Some(out)
+    }
+
+    /// Take over the style tables of `edited`, a story's tree rooted in this
+    /// document ([`Self::rooted_in`]): what a command materialized or changed
+    /// there is the document's.
+    pub fn adopt_styles_of(&mut self, edited: &Self) {
+        self.styles.clone_from(&edited.styles);
+        self.char_styles.clone_from(&edited.char_styles);
+        self.styles_dirty |= edited.styles_dirty;
+    }
+
+    /// Re-derive the two folded character styles the tree keeps apart — the
+    /// default one ([`Self::default_char_style`]) and the line numbers'
+    /// ([`Self::line_number_style`]) — after a definition changed or an
+    /// importer filled the table.
+    pub fn refold_derived_char_styles(&mut self) {
+        let fold =
+            |id: Option<String>| fold_character_style(&self.char_styles, &id?).map(Cow::into_owned);
+        let default = self.default_char_style_id().map(|id| fold(Some(id)));
+        let line_numbers = self
+            .char_styles
+            .contains_key("LineNumber")
+            .then(|| "LineNumber".to_owned())
+            .or_else(|| self.char_style_named("line number"))
+            .map(|id| fold(Some(id)));
+        if let Some(run) = default {
+            self.default_char_style = run.filter(|r| *r != SpanStyle::default());
+        }
+        if let Some(run) = line_numbers {
+            self.line_number_style = run;
+        }
+    }
+}

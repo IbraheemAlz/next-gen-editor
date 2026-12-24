@@ -1,0 +1,323 @@
+//! Issue #801 — character styles ([`crate::char_styles`]): the fold and its
+//! toggle rule, the built-in ones, linked halves, editing a definition.
+
+use super::*;
+use crate::char_styles::{
+    DEFAULT_CHARACTER_STYLE, OFFERED_CHARACTER_STYLES, builtin_character_style,
+    fold_character_style,
+};
+
+fn character(id: &str, based_on: Option<&str>, run: SpanStyle) -> CharacterStyle {
+    CharacterStyle {
+        id: id.into(),
+        name: id.into(),
+        based_on: based_on.map(Into::into),
+        run,
+        ..Default::default()
+    }
+}
+
+fn bold() -> SpanStyle {
+    SpanStyle {
+        bold: Some(true),
+        ..Default::default()
+    }
+    .with_cs_twins()
+}
+
+fn italic() -> SpanStyle {
+    SpanStyle {
+        italic: Some(true),
+        ..Default::default()
+    }
+    .with_cs_twins()
+}
+
+fn named(id: &str) -> SpanStyle {
+    SpanStyle {
+        char_style: Some(id.into()),
+        ..Default::default()
+    }
+}
+
+/// `text` with the character styles `Strong` (bold) and `Emphasis` (italic,
+/// based on a default style that formats nothing), a bold `Heading1` and an
+/// italic `Quote`.
+fn doc(text: &str) -> DocumentTree {
+    let mut d = DocumentTree::from_text(text);
+    for (id, run) in [("Heading1", bold()), ("Quote", italic())] {
+        d.styles.insert(
+            id.into(),
+            ParagraphStyle {
+                id: id.into(),
+                name: id.into(),
+                run,
+                ..Default::default()
+            },
+        );
+    }
+    let mut default = character(DEFAULT_CHARACTER_STYLE, None, SpanStyle::default());
+    default.is_default = true;
+    for style in [
+        default,
+        character("Strong", Some(DEFAULT_CHARACTER_STYLE), bold()),
+        character("Emphasis", Some(DEFAULT_CHARACTER_STYLE), italic()),
+    ] {
+        d.char_styles.insert(style.id.clone(), style);
+    }
+    d
+}
+
+fn pos(offset: u32) -> LogicalPos {
+    LogicalPos::new(BlockPath::top(0), offset)
+}
+
+#[test]
+fn a_run_takes_its_character_style_from_the_table() {
+    let d = doc("text");
+    let s = d.resolve_text_style(None, Some(&named("Emphasis")));
+    assert_eq!((s.italic, s.italic_cs), (Some(true), Some(true)));
+    assert_eq!(s.char_style.as_deref(), Some("Emphasis"), "the id stays");
+    /* Direct formatting wins as written. */
+    let upright = SpanStyle {
+        italic: Some(false),
+        ..named("Emphasis")
+    };
+    assert_eq!(
+        d.resolve_text_style(None, Some(&upright)).italic,
+        Some(false)
+    );
+    /* A style nobody defines gives nothing: an older snapshot's run, which
+    still holds the style's properties, keeps its look. */
+    let baked = SpanStyle {
+        italic: Some(true),
+        ..named("Gone")
+    };
+    assert_eq!(d.resolve_text_style(None, Some(&baked)), baked);
+}
+
+/// ECMA-376 §17.7.3: a character style TOGGLES what the paragraph style
+/// turns on.
+#[test]
+fn a_toggle_property_toggles_the_paragraph_level() {
+    let d = doc("text");
+    let look = |style: &str, own: &SpanStyle| {
+        let s = d.resolve_text_style(Some(style), Some(own));
+        (s.bold == Some(true), s.italic == Some(true))
+    };
+    assert_eq!(look("Heading1", &named("Strong")), (false, false));
+    assert_eq!(look("Heading1", &named("Emphasis")), (true, true));
+    assert_eq!(look("Quote", &named("Emphasis")), (false, false));
+    assert_eq!(look("Quote", &named("Strong")), (true, true));
+    /* Direct formatting is absolute, never a toggle. */
+    let direct = SpanStyle {
+        bold: Some(true),
+        ..named("Strong")
+    };
+    assert_eq!(look("Heading1", &direct), (true, false));
+
+    /* The complex-script twins toggle on their own. */
+    let s = d.resolve_text_style(Some("Heading1"), Some(&named("Strong")));
+    assert_eq!(s.bold_cs, Some(false));
+
+    /* An explicit OFF in the style leaves the paragraph's value. */
+    let mut off = doc("text");
+    off.char_styles.get_mut("Strong").unwrap().run.bold = Some(false);
+    let s = off.resolve_text_style(Some("Heading1"), Some(&named("Strong")));
+    assert_eq!(s.bold, Some(true));
+
+    /* What the document defaults turn on stays on. */
+    let mut defaults = doc("text");
+    defaults.style_run_defaults = bold();
+    let s = defaults.resolve_text_style(None, Some(&named("Strong")));
+    assert_eq!(s.bold, Some(true));
+}
+
+#[test]
+fn a_chain_folds_root_first_and_ends_at_a_cycle() {
+    let sized = |pt: f32| SpanStyle {
+        font_size: Some(pt),
+        ..Default::default()
+    };
+    let mut styles = char_styles::CharacterStyles::new();
+    let mut root = character("Root", None, sized(10.0).merged_with(bold()));
+    for (id, parent, run) in [
+        ("Mid", Some("Root"), sized(12.0)),
+        ("Leaf", Some("Mid"), italic()),
+    ] {
+        styles.insert(id.into(), character(id, parent, run));
+    }
+    styles.insert("Root".into(), root.clone());
+    let run = fold_character_style(&styles, "Leaf").expect("defined");
+    assert_eq!(
+        (run.font_size, run.bold, run.italic),
+        (Some(12.0), Some(true), Some(true))
+    );
+    /* Root → Leaf → Mid → Root … ends where it started. */
+    root.based_on = Some("Leaf".into());
+    styles.insert("Root".into(), root);
+    let run = fold_character_style(&styles, "Leaf").expect("defined");
+    assert_eq!((run.font_size, run.bold), (Some(12.0), Some(true)));
+    assert!(fold_character_style(&styles, "Nobody").is_none());
+}
+
+/// The formatting patch behind every way of applying one: the id goes on,
+/// the direct formatting stays, an empty id takes it off.
+#[test]
+fn applying_and_clearing_keep_the_direct_formatting() {
+    let red = SpanStyle {
+        color: Some([255, 0, 0, 255]),
+        ..Default::default()
+    };
+    let d = doc("some text").apply_style(pos(0), pos(4), red.clone());
+    let on = d.apply_style(pos(0), pos(4), SpanStyle::char_style_patch(Some("Strong")));
+    let run = on.nth_paragraph(0).unwrap().style_at(0);
+    assert_eq!(
+        run,
+        SpanStyle {
+            char_style: Some("Strong".into()),
+            ..red.clone()
+        }
+    );
+    let off = on.apply_style(pos(0), pos(4), SpanStyle::char_style_patch(None));
+    assert_eq!(off.nth_paragraph(0).unwrap().style_at(0), red);
+    /* Taking a style off plain text leaves plain text. */
+    let plain = d.apply_style(pos(5), pos(9), SpanStyle::char_style_patch(None));
+    assert_eq!(
+        plain.nth_paragraph(0).unwrap().spans,
+        d.nth_paragraph(0).unwrap().spans
+    );
+}
+
+#[test]
+fn a_built_in_style_is_materialized_on_first_use() {
+    let bare = DocumentTree::from_text("text");
+    for id in OFFERED_CHARACTER_STYLES {
+        let def = builtin_character_style(id, "D").expect(id);
+        assert!(def.gallery.q_format, "{id} is a quick style in Word");
+        assert_eq!(def.based_on.as_deref(), Some("D"));
+        assert_ne!(def.run, SpanStyle::default());
+    }
+    let (once, id) = bare.with_char_style_for("Emphasis");
+    assert_eq!(id, "Emphasis");
+    assert!(once.styles_dirty);
+    let mut ids: Vec<&str> = once.char_styles.keys().map(String::as_str).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, [DEFAULT_CHARACTER_STYLE, "Emphasis"]);
+    assert!(once.char_styles[DEFAULT_CHARACTER_STYLE].is_default);
+    assert_eq!(once.default_char_style, None, "it formats nothing");
+    let (twice, _) = once.with_char_style_for("Emphasis");
+    assert_eq!(twice.char_styles, once.char_styles);
+
+    /* Word stores the English name under a localized id. */
+    let mut german = DocumentTree::from_text("text");
+    let mut style = character("Hervorhebung", None, italic());
+    style.name = "Emphasis".into();
+    german.char_styles.insert("Hervorhebung".into(), style);
+    let (same, id) = german.with_char_style_for("Emphasis");
+    assert_eq!(id, "Hervorhebung");
+    assert!(!same.styles_dirty);
+
+    /* `w:styleId` is one namespace: a paragraph style of that id stays. */
+    let mut taken = DocumentTree::from_text("text");
+    taken.styles.insert(
+        "Strong".into(),
+        ParagraphStyle {
+            id: "Strong".into(),
+            name: "My strong paragraph".into(),
+            ..Default::default()
+        },
+    );
+    let (out, id) = taken.with_char_style_for("Strong");
+    assert_eq!(id, "Strong1");
+    assert_eq!(out.char_styles["Strong1"].name, "Strong");
+
+    /* An id nothing knows stays unknown. */
+    let (out, id) = bare.with_char_style_for("Whatever");
+    assert_eq!(id, "Whatever");
+    assert!(out.char_styles.is_empty() && !out.styles_dirty);
+}
+
+/// `Heading 1` and `Heading 1 Char` are two halves of one style.
+#[test]
+fn a_linked_style_has_a_character_half() {
+    let bare = DocumentTree::from_text("text");
+    let (d, half) = bare.with_character_half("Heading1").expect("linked");
+    assert_eq!(half, "Heading1Char");
+    assert_eq!(d.styles["Heading1"].link.as_deref(), Some("Heading1Char"));
+    let style = &d.char_styles["Heading1Char"];
+    assert_eq!(style.name, "Heading 1 Char");
+    assert_eq!(style.link.as_deref(), Some("Heading1"));
+    assert_eq!(style.run, d.styles["Heading1"].run);
+    /* A paragraph style without a half formats whole paragraphs. */
+    assert!(bare.with_character_half("Normal").is_none());
+    assert!(doc("text").with_character_half("Heading1").is_none());
+
+    /* Editing one half edits the other's run formatting. */
+    let size = SpanStyle {
+        font_size: Some(30.0),
+        ..Default::default()
+    };
+    let edited = d
+        .try_modify_style("Heading1", None, Some(size.clone()), None, None)
+        .expect("changed");
+    assert_eq!(edited.char_styles["Heading1Char"].run.font_size, Some(30.0));
+    let edited = d
+        .try_modify_char_style("Heading1Char", Some(size), None, None)
+        .expect("changed");
+    assert_eq!(edited.styles["Heading1"].run.font_size, Some(30.0));
+}
+
+/// The runs hold nothing of their style: a changed definition shows at once.
+#[test]
+fn editing_a_definition_restyles_its_runs() {
+    let d = doc("some text").apply_style(
+        pos(0),
+        pos(4),
+        SpanStyle::char_style_patch(Some("Emphasis")),
+    );
+    let red = SpanStyle {
+        color: Some([255, 0, 0, 255]),
+        ..Default::default()
+    };
+    let edited = d
+        .try_modify_char_style("Emphasis", Some(red.clone()), None, None)
+        .expect("changed");
+    assert!(edited.styles_dirty);
+    let p = edited.nth_paragraph(0).unwrap();
+    let look = edited.resolve_text_style(None, Some(&p.style_at(0)));
+    assert_eq!((look.italic, look.color), (Some(true), red.color));
+    assert_eq!(p.style_at(0), named("Emphasis"));
+    /* The same edit again changes nothing; an unknown id neither. */
+    assert!(
+        edited
+            .try_modify_char_style("Emphasis", Some(red.clone()), None, None)
+            .is_none()
+    );
+    assert!(
+        d.try_modify_char_style("Nobody", Some(red.clone()), None, None)
+            .is_none()
+    );
+
+    /* The default character style is folded apart: it follows its edit. */
+    let edited = d
+        .try_modify_char_style(DEFAULT_CHARACTER_STYLE, Some(red.clone()), None, None)
+        .expect("changed");
+    assert_eq!(edited.default_char_style, Some(red.clone()));
+    assert_eq!(edited.resolve_text_style(None, None).color, red.color);
+}
+
+/// Encoded only when there are any, sorted (equal states are equal bytes).
+#[test]
+fn character_styles_ride_snapshots_only_when_there_are_any() {
+    let has_key = |bytes: &[u8], key: &[u8]| bytes.windows(key.len()).any(|w| w == key);
+    let bytes = rmp_serde::to_vec_named(&DocumentTree::from_text("x")).expect("encode");
+    assert!(!has_key(&bytes, b"char_styles"));
+    let d = doc("x");
+    let bytes = rmp_serde::to_vec_named(&d).expect("encode");
+    let back: DocumentTree = rmp_serde::from_slice(&bytes).expect("decode");
+    assert_eq!(back.char_styles, d.char_styles);
+    assert_eq!(rmp_serde::to_vec_named(&back).expect("encode"), bytes);
+    let one = rmp_serde::to_vec_named(&d.char_styles["Strong"]).expect("encode");
+    assert!(!has_key(&one, b"link"), "unset optional fields stay out");
+}

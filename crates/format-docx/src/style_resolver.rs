@@ -2,8 +2,9 @@
 //!
 //! Folds the paragraph + run cascade described by [`crate::parts::styles`]
 //! into the engine's flat `ParaProperties` / `SpanStyle`. The reader applies
-//! this once per `<w:p>` and `<w:r>`; the engine never sees a `pStyle` /
-//! `rStyle` reference.
+//! this once per `<w:p>`. A `<w:r>` keeps its direct formatting and the id
+//! of the character style it names (issue #801): the engine folds the run
+//! cascade at every read (`engine::StyleCascade::text_style`).
 //!
 //! ## Cascade order (root-first)
 //!
@@ -17,11 +18,11 @@
 //! 3. (Runs only) The character style chain, applied on top of the
 //!    paragraph style's run formatting: the run's `<w:rStyle>`, or — issue
 //!    #558 — the DEFAULT character style (`w:default="1"`, Word's
-//!    `DefaultParagraphFont`) when it names none. The default one is not
-//!    folded into spans: the engine applies it at span-materialize time
-//!    (`DocumentTree::default_char_style`,
+//!    `DefaultParagraphFont`) when it names none. Neither is folded into
+//!    spans: the engine applies them at span-materialize time
+//!    (`DocumentTree::char_styles`, `DocumentTree::default_char_style`,
 //!    [`StyleResolver::default_character_style`]), so a regenerated run
-//!    never writes it as direct formatting.
+//!    never writes them as direct formatting.
 //! 4. Direct `<w:pPr>` (paragraph) / `<w:rPr>` (run).
 //!
 //! ## Cycle protection
@@ -55,8 +56,7 @@ impl<'a> StyleResolver<'a> {
     /// - the effective `ParaProperties` (doc defaults + para-style chain +
     ///   direct `<w:pPr>`),
     /// - the **baseline** `SpanStyle` runs inherit from this paragraph (doc
-    ///   defaults + para-style's `<w:rPr>` chain). Pass it into
-    ///   [`Self::resolve_run`] for a run's full cascade.
+    ///   defaults + para-style's `<w:rPr>` chain).
     ///
     /// Issue #369 — the paragraph mark's `<w:pPr>/<w:rPr>` is deliberately
     /// NOT an input: Word applies it to the mark (the pilcrow) only, never
@@ -92,31 +92,6 @@ impl<'a> StyleResolver<'a> {
                 .chain(std::iter::once(&direct_ppr)),
         );
         (para, run)
-    }
-
-    /// Resolve the **run** cascade for a `<w:r>` inside a paragraph.
-    ///
-    /// `baseline` is the second tuple value from
-    /// [`Self::resolve_paragraph`]. `r_style` is the optional `<w:rStyle>`
-    /// reference; `direct_rpr` is the `<w:rPr>` directly on this run.
-    /// A run with no `rStyle` takes no character style HERE: the DEFAULT
-    /// character style ([`Self::default_character_style`]) is applied by
-    /// the engine at span-materialize time (issue #558), never baked into
-    /// the span the reader stores.
-    pub fn resolve_run(
-        &self,
-        baseline: SpanStyle,
-        r_style: Option<&str>,
-        direct_rpr: SpanStyle,
-    ) -> SpanStyle {
-        let mut run = baseline;
-        if let Some(id) = r_style {
-            let chain = self.collect_chain(id, StyleKind::Character);
-            for s in chain.iter().rev() {
-                run = run.merged_with(s.run.clone());
-            }
-        }
-        run.merged_with(direct_rpr)
     }
 
     /// Issue #487 — the run formatting of a built-in CHARACTER style the
@@ -225,6 +200,7 @@ mod tests {
             kind: StyleKind::Paragraph,
             based_on: based_on.map(String::from),
             next: None,
+            link: None,
             para: ParaProperties::default(),
             run,
             gallery: Default::default(),
@@ -363,59 +339,6 @@ mod tests {
     }
 
     #[test]
-    fn direct_rpr_wins_over_style() {
-        let style = pstyle(
-            "S",
-            None,
-            SpanStyle {
-                bold: Some(true),
-                ..Default::default()
-            },
-        );
-        let t = table_with(vec![style], DocDefaults::default());
-        let r = StyleResolver::new(&t);
-        let direct = SpanStyle {
-            bold: Some(false),
-            ..Default::default()
-        };
-        let (_, baseline) = r.resolve_paragraph(Some("S"), ParaProperties::default());
-        let resolved = r.resolve_run(baseline, None, direct);
-        assert_eq!(resolved.bold, Some(false));
-    }
-
-    #[test]
-    fn character_style_overlays_paragraph_baseline() {
-        let pstyle_def = pstyle(
-            "P",
-            None,
-            SpanStyle {
-                bold: Some(true),
-                ..Default::default()
-            },
-        );
-        let cstyle = StyleDef {
-            table: None,
-            id: "Emph".into(),
-            name: None,
-            kind: StyleKind::Character,
-            based_on: None,
-            next: None,
-            para: ParaProperties::default(),
-            run: SpanStyle {
-                italic: Some(true),
-                ..Default::default()
-            },
-            gallery: Default::default(),
-        };
-        let t = table_with(vec![pstyle_def, cstyle], DocDefaults::default());
-        let r = StyleResolver::new(&t);
-        let (_, baseline) = r.resolve_paragraph(Some("P"), ParaProperties::default());
-        let resolved = r.resolve_run(baseline, Some("Emph"), SpanStyle::default());
-        assert_eq!(resolved.bold, Some(true));
-        assert_eq!(resolved.italic, Some(true));
-    }
-
-    #[test]
     fn chain_depth_capped_at_max() {
         let mut styles = Vec::new();
         for i in 0..30 {
@@ -431,6 +354,7 @@ mod tests {
                 kind: StyleKind::Paragraph,
                 based_on: parent,
                 next: None,
+                link: None,
                 para: ParaProperties::default(),
                 run: SpanStyle::default(),
                 gallery: Default::default(),
@@ -457,6 +381,7 @@ mod tests {
             kind: StyleKind::Paragraph,
             based_on: None,
             next: None,
+            link: None,
             para: ParaProperties {
                 keep_next: Some(true),
                 keep_lines: Some(true),
@@ -534,10 +459,5 @@ mod tests {
         assert_eq!(p.direction, None, "no Normal under a style not based on it");
         assert_eq!(p.spacing.after_twips, 160);
         assert_eq!(run.font_size, None);
-
-        /* Issue #558 — the default CHARACTER style is not applied (yet):
-        a run without rStyle folds only its baseline and direct rPr. */
-        let resolved = r.resolve_run(SpanStyle::default(), None, SpanStyle::default());
-        assert_eq!(resolved, SpanStyle::default());
     }
 }

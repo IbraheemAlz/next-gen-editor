@@ -290,8 +290,10 @@ pub fn read_doc(bytes: &[u8]) -> Result<DocImport, DocError> {
     `.docx` reader puts its `styles.xml` (set after the tree is built: the
     constructors start with an empty table). */
     document.styles = styles.paragraph_styles;
+    document.char_styles = styles.character_styles;
     document.style_defaults = styles.para_defaults;
     document.style_run_defaults = styles.run_defaults;
+    document.refold_derived_char_styles();
 
     let mut not_imported = Vec::new();
     let mut note = |content: LegacyContent, count: u32| {

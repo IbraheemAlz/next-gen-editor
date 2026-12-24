@@ -5,26 +5,27 @@
 //! style, `<w:latentStyles>`, unmodeled `<w:docDefaults>` children and
 //! every unmodeled child of the styles it kept. Now the SOURCE part is
 //! patched: each top-level `<w:style>` is located by its `w:styleId`, a
-//! paragraph style whose model (name, `basedOn`, `next`, pPr, rPr) still
-//! equals what the source element produced keeps its bytes, an edited one
-//! is spliced child by child ([`super::ppr_splice::splice_style`]), a new
-//! one is appended before `</w:styles>`, and `<w:docDefaults>` is
-//! regenerated only when the defaults changed. Every other byte — the
-//! prolog, the root, `<w:latentStyles>`, the other styles — is copied.
+//! paragraph or (issue #801) character style whose model (name, `basedOn`,
+//! `next`, `link`, pPr, rPr) still equals what the source element produced
+//! keeps its bytes, an edited one is spliced child by child
+//! ([`super::ppr_splice::splice_style`]), a new one is appended before
+//! `</w:styles>`, and `<w:docDefaults>` is regenerated only when the
+//! defaults changed. Every other byte — the prolog, the root,
+//! `<w:latentStyles>`, the table and numbering styles — is copied.
 
 use super::ppr_splice::{StyleParts, splice_style};
 use super::{
-    emit_doc_defaults, emit_paragraph_style, emit_ppr, emit_rpr, ppr_children, rpr_children,
+    emit_character_style, emit_doc_defaults, emit_paragraph_style, emit_ppr, emit_rpr,
+    ppr_children, rpr_children,
 };
 use crate::parts::styles::{StyleDef, StyleKind, parse_styles_xml};
-use engine::{DocumentTree, ParagraphStyle};
+use engine::{CharacterStyle, DocumentTree, ParagraphStyle};
 use quick_xml::events::Event;
 use quick_xml::reader::Reader;
 
 /// One top-level `<w:style>` of the source part.
 struct StyleSlot {
     id: Option<String>,
-    paragraph: bool,
     start: usize,
     end: usize,
 }
@@ -56,7 +57,7 @@ fn scan(xml: &[u8]) -> Option<StylesLayout> {
     let mut root_open_end = None;
     let mut doc_defaults = None;
     let mut styles = Vec::new();
-    let mut open: Option<(usize, Vec<u8>, Option<String>, bool)> = None;
+    let mut open: Option<(usize, Vec<u8>, Option<String>)> = None;
     let mut close = None;
     loop {
         let ev = reader.read_event_into(&mut buf).ok()?;
@@ -73,9 +74,7 @@ fn scan(xml: &[u8]) -> Option<StylesLayout> {
                     0 => root_open_end = Some(bom + end),
                     1 => {
                         let name = e.name().as_ref().to_vec();
-                        let paragraph = attr(&e, b"w:type")
-                            .is_none_or(|t| t.trim().eq_ignore_ascii_case("paragraph"));
-                        open = Some((bom + pos, name, attr(&e, b"w:styleId"), paragraph));
+                        open = Some((bom + pos, name, attr(&e, b"w:styleId")));
                     }
                     _ => {}
                 }
@@ -84,7 +83,6 @@ fn scan(xml: &[u8]) -> Option<StylesLayout> {
             Event::Empty(e) if depth == 1 && e.name().as_ref() == b"w:style" => {
                 styles.push(StyleSlot {
                     id: attr(&e, b"w:styleId"),
-                    paragraph: false,
                     start: bom + pos,
                     end: bom + end,
                 });
@@ -94,7 +92,7 @@ fn scan(xml: &[u8]) -> Option<StylesLayout> {
                 match depth {
                     0 => close = Some(bom + pos),
                     1 => {
-                        let (start, name, id, paragraph) = open.take()?;
+                        let (start, name, id) = open.take()?;
                         if name.as_slice() != e.name().as_ref() {
                             return None;
                         }
@@ -102,7 +100,6 @@ fn scan(xml: &[u8]) -> Option<StylesLayout> {
                             b"w:docDefaults" => doc_defaults = Some((start, bom + end)),
                             b"w:style" => styles.push(StyleSlot {
                                 id,
-                                paragraph,
                                 start,
                                 end: bom + end,
                             }),
@@ -131,7 +128,16 @@ fn unchanged(rec: &StyleDef, live: &ParagraphStyle) -> bool {
     rec.name.as_deref().unwrap_or_default() == live.name
         && rec.based_on == live.based_on
         && rec.next == live.next
+        && rec.link == live.link
         && rec.para == live.para
+        && rec.run == live.run
+}
+
+/// [`unchanged`] for a character style.
+fn character_unchanged(rec: &StyleDef, live: &CharacterStyle) -> bool {
+    rec.name.as_deref().unwrap_or_default() == live.name
+        && rec.based_on == live.based_on
+        && rec.link == live.link
         && rec.run == live.run
 }
 
@@ -139,6 +145,7 @@ fn parts<'a>(
     name: Option<&'a str>,
     based_on: Option<&'a str>,
     next: Option<&'a str>,
+    link: Option<&'a str>,
     para: &engine::ParaProperties,
     run: &engine::SpanStyle,
 ) -> StyleParts<'a> {
@@ -154,11 +161,61 @@ fn parts<'a>(
         name,
         based_on,
         next,
+        link,
         ppr,
         ppr_children: ppr_children(para, None, para.list_item, None).items,
         rpr,
         rpr_children: rpr_children(run).items,
     }
+}
+
+/// The source `element` of a style whose model changed, re-written; `None`
+/// when it did not change.
+fn rewritten(element: &str, rec: &StyleDef, id: &str, doc: &DocumentTree) -> Option<String> {
+    let mut whole = String::new();
+    let live_parts = match rec.kind {
+        StyleKind::Paragraph => {
+            let live = doc.styles.get(id).filter(|live| !unchanged(rec, live))?;
+            emit_paragraph_style(id, live, &mut whole);
+            parts(
+                Some(live.name.as_str()),
+                live.based_on.as_deref(),
+                live.next.as_deref(),
+                live.link.as_deref(),
+                &live.para,
+                &live.run,
+            )
+        }
+        StyleKind::Character => {
+            let live = doc
+                .char_styles
+                .get(id)
+                .filter(|live| !character_unchanged(rec, live))?;
+            emit_character_style(live, &mut whole);
+            /* A character style says nothing about paragraphs: whatever the
+            source spells of it stays. */
+            parts(
+                Some(live.name.as_str()),
+                live.based_on.as_deref(),
+                rec.next.as_deref(),
+                live.link.as_deref(),
+                &rec.para,
+                &live.run,
+            )
+        }
+        StyleKind::Table | StyleKind::Numbering => return None,
+    };
+    let rec_parts = parts(
+        rec.name.as_deref(),
+        rec.based_on.as_deref(),
+        rec.next.as_deref(),
+        rec.link.as_deref(),
+        &rec.para,
+        &rec.run,
+    );
+    /* An element the splice cannot take apart (`<w:style …/>`) is written
+    from the model. */
+    Some(splice_style(element, &rec_parts, &live_parts).unwrap_or(whole))
 }
 
 /// Issue #371 — `source` (the package's `styles.xml`) with only what
@@ -192,8 +249,8 @@ pub(super) fn patch_styles_xml(source: &[u8], doc: &DocumentTree) -> Option<Vec<
         }
     }
 
-    /* The paragraph styles the model holds, each at its LAST source
-    occurrence (the one the parsed table describes). */
+    /* The styles the model holds, each at its LAST source occurrence (the
+    one the parsed table describes). */
     let last_of = |id: &str| {
         layout
             .styles
@@ -204,54 +261,28 @@ pub(super) fn patch_styles_xml(source: &[u8], doc: &DocumentTree) -> Option<Vec<
         let Some(id) = slot.id.as_deref() else {
             continue;
         };
-        let (Some(live), Some(rec)) = (doc.styles.get(id), table.by_id.get(id)) else {
+        let Some(rec) = table.by_id.get(id).filter(|_| last_of(id) == Some(i)) else {
             continue;
         };
-        if !slot.paragraph || rec.kind != StyleKind::Paragraph || last_of(id) != Some(i) {
-            continue;
+        if let Some(new) = rewritten(&text[slot.start..slot.end], rec, id, doc) {
+            replace(&mut out, &mut copied, slot.start, slot.end, &new);
         }
-        if unchanged(rec, live) {
-            continue;
-        }
-        let rec_parts = parts(
-            rec.name.as_deref(),
-            rec.based_on.as_deref(),
-            rec.next.as_deref(),
-            &rec.para,
-            &rec.run,
-        );
-        let live_parts = parts(
-            Some(live.name.as_str()),
-            live.based_on.as_deref(),
-            live.next.as_deref(),
-            &live.para,
-            &live.run,
-        );
-        let element = &text[slot.start..slot.end];
-        let spliced = splice_style(element, &rec_parts, &live_parts).unwrap_or_else(|| {
-            let mut s = String::new();
-            emit_paragraph_style(id, live, &mut s);
-            s
-        });
-        replace(&mut out, &mut copied, slot.start, slot.end, &spliced);
     }
 
-    /* Styles the source does not have (engine-authored, e.g. the TOC
-    levels a regenerated TOC needs), before `</w:styles>`. */
-    let mut fresh: Vec<&String> = doc
-        .styles
-        .keys()
-        .filter(|id| {
-            !layout
-                .styles
-                .iter()
-                .any(|s| s.id.as_deref() == Some(id.as_str()))
-        })
-        .collect();
+    /* Styles the source does not have (engine-authored: the TOC levels a
+    regenerated TOC needs, a Word built-in the user applied), before
+    `</w:styles>`. */
+    let missing = |id: &&String| last_of(id.as_str()).is_none();
+    let mut fresh: Vec<&String> = doc.styles.keys().filter(missing).collect();
     fresh.sort();
+    let mut fresh_character: Vec<&String> = doc.char_styles.keys().filter(missing).collect();
+    fresh_character.sort();
     let mut appended = String::new();
     for id in fresh {
         emit_paragraph_style(id, &doc.styles[id], &mut appended);
+    }
+    for id in fresh_character {
+        emit_character_style(&doc.char_styles[id], &mut appended);
     }
     replace(&mut out, &mut copied, layout.close, layout.close, &appended);
     out.push_str(&text[copied..]);

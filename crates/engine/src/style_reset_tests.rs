@@ -161,18 +161,15 @@ fn highlight_rtl_language_and_character_styles_stay() {
     assert_eq!(s.grab_bag.as_deref(), Some(&rtl));
     assert!(s.lang.is_some());
 
-    let strong = SpanStyle {
-        bold: Some(true),
-        char_style: Some("Strong".into()),
-        ..Default::default()
-    };
+    /* Issue #801 — a character style is not direct formatting and stays;
+    the direct formatting of its run goes like any other. */
+    let strong = SpanStyle::char_style_patch(Some("Strong"));
     let d = styled("all strong").apply_style(pos(0), pos(10), strong.clone());
     let p = heading(&d).nth_paragraph(0).unwrap().clone();
-    assert_eq!(
-        p.style_at(0),
-        strong,
-        "a character style's run is not direct formatting"
-    );
+    assert_eq!(p.style_at(0), strong);
+    let d = d.apply_style(pos(0), pos(10), size(30.0));
+    let p = heading(&d).nth_paragraph(0).unwrap().clone();
+    assert_eq!(p.style_at(0), strong);
 }
 
 /// No direct formatting: the paragraph is untouched (not even dirtied by

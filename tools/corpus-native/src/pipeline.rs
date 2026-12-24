@@ -264,15 +264,16 @@ fn ppr_check(archive: &DocxArchive, orig_xml: &[u8]) -> Option<PprCheck> {
 /// Issue #371 — the `ModifyStyle` probe: one paragraph style (`Heading1`
 /// when the document has it, else the first by id) gets its bold toggled
 /// and the document is saved. Only that style's `<w:style>` element of
-/// `styles.xml` may change.
+/// `styles.xml` — and its linked character style's (issue #801, the same
+/// style in Word) — may change.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct StyleCheck {
     pub style_id: String,
     /// `styles.xml` bytes the save added or removed overall.
     pub styles_xml_delta_bytes: u64,
-    /// The edited element's own size change.
+    /// The edited elements' own size change.
     pub element_delta_bytes: u64,
-    /// Every byte outside the edited element is unchanged.
+    /// Every byte outside the edited elements is unchanged.
     pub only_element: bool,
     /// The re-read style carries the new bold.
     pub reread_ok: bool,
@@ -308,7 +309,7 @@ fn style_check(archive: &DocxArchive) -> Option<StyleCheck> {
     } else {
         (*ids.first()?).clone()
     };
-    let (el_start, el_end) = style_element_range(&orig, &id)?;
+    style_element_range(&orig, &id)?;
     let bold = !doc.styles[&id].run.bold.unwrap_or(false);
     let patch = engine::SpanStyle {
         bold: Some(bold),
@@ -319,11 +320,23 @@ fn style_check(archive: &DocxArchive) -> Option<StyleCheck> {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).ok()?;
     let mut new = Vec::new();
     zip.by_name(styles_name).ok()?.read_to_end(&mut new).ok()?;
-    let tail = orig.len() - el_end;
-    let only_element = new.len() >= el_start + tail
-        && orig[..el_start] == new[..el_start]
-        && orig[el_end..] == new[new.len() - tail..];
-    let new_el_len = new.len().saturating_sub(el_start + tail);
+    /* The part without the edited elements. */
+    let rest = |xml: &[u8]| {
+        let mut out = xml.to_vec();
+        for id in [Some(&id), doc.styles[&id].link.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            if let Some((start, end)) = style_element_range(&out, id) {
+                out.drain(start..end);
+            }
+        }
+        out
+    };
+    let (orig_rest, new_rest) = (rest(&orig), rest(&new));
+    let only_element = orig_rest == new_rest;
+    let edited_len = |xml: &[u8], rest: &[u8]| xml.len() - rest.len();
+    let element_delta = edited_len(&new, &new_rest).abs_diff(edited_len(&orig, &orig_rest));
     let reread_ok = format_docx::read_docx(&bytes).is_ok_and(|back| {
         back.document
             .styles
@@ -333,7 +346,7 @@ fn style_check(archive: &DocxArchive) -> Option<StyleCheck> {
     Some(StyleCheck {
         style_id: id,
         styles_xml_delta_bytes: new.len().abs_diff(orig.len()) as u64,
-        element_delta_bytes: new_el_len.abs_diff(el_end - el_start) as u64,
+        element_delta_bytes: element_delta as u64,
         only_element,
         reread_ok,
     })

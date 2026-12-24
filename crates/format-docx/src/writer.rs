@@ -35,6 +35,7 @@ use crate::schema::source_markup::{
     text_needs_preserve,
 };
 use crate::schema::wp_anchor::{emit_anchor_open, emit_effect_extent};
+use engine::char_styles::{CharacterStyle, DEFAULT_CHARACTER_STYLE, builtin_character_style};
 use engine::{
     Alignment, Block, BorderStroke, CellBorders, CellWidth, DocumentTree, Field, FontFamily,
     Hyperlink, InlineKind, InlineObject, LineHeight, ParaProperties, Paragraph, PathStep, Revision,
@@ -384,9 +385,9 @@ fn emit_rpr_adopting(style: &SpanStyle, source: Option<&[u8]>, out: &mut String)
 fn rpr_children(style: &SpanStyle) -> PrChildren {
     let rank = rpr_child_rank;
     let mut ch = PrChildren::new();
-    /* Issue #104 — the character style the run references; its folded
-    properties follow as direct formatting, exactly as before. */
-    if let Some(id) = style.char_style.as_deref() {
+    /* Issues #104 / #801 — the character style the run names; its
+    properties stay in the style, what follows is the run's own. */
+    if let Some(id) = style.char_style.as_deref().filter(|id| !id.is_empty()) {
         let mut s = String::from("<w:rStyle w:val=\"");
         push_escaped_attr(id, &mut s);
         s.push_str("\"/>");
@@ -706,11 +707,12 @@ fn jc_val(a: Alignment) -> &'static str {
 /// `<w:style>` entry. Emitted as the FIRST `<w:pPr>` child per OOXML
 /// schema order (CT_PPrBase: `<w:pStyle>` before everything else).
 /// Issue #21 — serialize the engine's style table back to
-/// `word/styles.xml`. Called only when `DocumentTree.styles_dirty`
-/// (a `ModifyStyle` ran); untouched documents ride the byte-identical
-/// passthrough. Paragraph styles only — matching the reader's mirror
-/// scope. Deterministic id order so identical tables emit identical
-/// bytes.
+/// `word/styles.xml`: the part of a package that has none of its own (a
+/// document made in the editor, a `.doc` import), or whose own cannot be
+/// patched. Untouched documents ride the byte-identical passthrough.
+/// Paragraph styles, then character styles (issues #801 / #627) —
+/// matching the reader's mirror scope. Deterministic id order so identical
+/// tables emit identical bytes.
 pub(crate) fn build_styles_xml(doc: &engine::DocumentTree) -> Vec<u8> {
     let mut out = String::with_capacity(1024);
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>");
@@ -724,8 +726,51 @@ pub(crate) fn build_styles_xml(doc: &engine::DocumentTree) -> Vec<u8> {
     for id in ids {
         emit_paragraph_style(id, &doc.styles[id], &mut out);
     }
+    for style in character_styles_to_write(doc).values() {
+        emit_character_style(style, &mut out);
+    }
     out.push_str("</w:styles>");
     out.into_bytes()
+}
+
+/// Issues #801 / #627 — the character styles a `styles.xml` built from the
+/// model defines, by id: the document's own and, so that no `<w:rStyle>` of
+/// the package dangles, every other one its text names — as Word defines it
+/// (`CommentReference`, the style of the runs the writer anchors a comment
+/// with), or by its name alone for an id nothing knows.
+fn character_styles_to_write(doc: &DocumentTree) -> BTreeMap<String, Cow<'_, CharacterStyle>> {
+    let mut out: BTreeMap<String, Cow<'_, CharacterStyle>> = doc
+        .char_styles
+        .iter()
+        .map(|(id, style)| (id.clone(), Cow::Borrowed(style)))
+        .collect();
+    let mut named = doc.named_character_styles();
+    if !doc.comment_defs.is_empty() {
+        named.insert("CommentReference");
+    }
+    let default = doc.default_char_style_id();
+    let parent = default.as_deref().unwrap_or(DEFAULT_CHARACTER_STYLE);
+    let mut based_on_default = false;
+    for id in named {
+        /* An id names one style of any type: never a second definition. */
+        if id.is_empty() || out.contains_key(id) || doc.styles.contains_key(id) {
+            continue;
+        }
+        let style = builtin_character_style(id, parent).unwrap_or_else(|| CharacterStyle {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            ..CharacterStyle::default()
+        });
+        based_on_default |= style.based_on.is_some();
+        out.insert(id.to_owned(), Cow::Owned(style));
+    }
+    if based_on_default
+        && default.is_none()
+        && let Some(style) = builtin_character_style(DEFAULT_CHARACTER_STYLE, "")
+    {
+        out.entry(style.id.clone()).or_insert(Cow::Owned(style));
+    }
+    out
 }
 
 /// `<w:docDefaults>` from the model's defaults.
@@ -747,39 +792,94 @@ fn emit_doc_defaults(doc: &engine::DocumentTree, out: &mut String) {
 
 /// One `<w:style w:type="paragraph">` from the model.
 fn emit_paragraph_style(id: &str, def: &engine::ParagraphStyle, out: &mut String) {
-    out.push_str("<w:style w:type=\"paragraph\"");
-    /* Issue #556 — the default paragraph style keeps its claim (Word's
-    attribute order: type, default, styleId). */
-    if def.is_default {
+    emit_style_open(
+        &StyleHead {
+            kind: "paragraph",
+            id,
+            is_default: def.is_default,
+            name: &def.name,
+            based_on: def.based_on.as_deref(),
+            next: def.next.as_deref(),
+            link: def.link.as_deref(),
+            gallery: &def.gallery,
+        },
+        out,
+    );
+    /* Issue #451 — the style's list binding (`List Bullet`, a numbered
+    heading) is its `<w:numPr>`, in schema order with the rest. */
+    emit_ppr(&def.para, None, def.para.list_item, None, None, out);
+    emit_rpr(&def.run, out);
+    out.push_str("</w:style>");
+}
+
+/// Issue #801 — one `<w:style w:type="character">` from the model.
+fn emit_character_style(def: &CharacterStyle, out: &mut String) {
+    emit_style_open(
+        &StyleHead {
+            kind: "character",
+            id: &def.id,
+            is_default: def.is_default,
+            name: &def.name,
+            based_on: def.based_on.as_deref(),
+            next: None,
+            link: def.link.as_deref(),
+            gallery: &def.gallery,
+        },
+        out,
+    );
+    emit_rpr(&def.run, out);
+    out.push_str("</w:style>");
+}
+
+/// What a `<w:style>` says before its properties.
+struct StyleHead<'a> {
+    kind: &'a str,
+    id: &'a str,
+    is_default: bool,
+    name: &'a str,
+    based_on: Option<&'a str>,
+    next: Option<&'a str>,
+    link: Option<&'a str>,
+    gallery: &'a engine::style_gallery::StyleGallery,
+}
+
+/// The start tag of a `<w:style>` built from the model and its children up
+/// to `<w:pPr>` / `<w:rPr>`, CT_Style order.
+fn emit_style_open(head: &StyleHead<'_>, out: &mut String) {
+    out.push_str("<w:style w:type=\"");
+    out.push_str(head.kind);
+    out.push('"');
+    /* Issue #556 — the default style keeps its claim (Word's attribute
+    order: type, default, styleId). */
+    if head.is_default {
         out.push_str(" w:default=\"1\"");
     }
     out.push_str(" w:styleId=\"");
-    push_escaped_attr(id, out);
+    push_escaped_attr(head.id, out);
     out.push_str("\">");
     /* Issue #297 — the display name as read (`heading 1`), not the
-    id; a style read without `<w:name>` (empty name) stays without. */
-    if !def.name.is_empty() {
-        out.push_str("<w:name w:val=\"");
-        push_escaped_attr(&def.name, out);
-        out.push_str("\"/>");
-    }
-    if let Some(parent) = &def.based_on {
-        out.push_str("<w:basedOn w:val=\"");
-        push_escaped_attr(parent, out);
-        out.push_str("\"/>");
-    }
-    /* Issue #277 — CT_Style order: name, aliases, basedOn, next. */
-    if let Some(next) = &def.next {
-        out.push_str("<w:next w:val=\"");
-        push_escaped_attr(next, out);
-        out.push_str("\"/>");
+    id; a style read without `<w:name>` (empty name) stays without.
+    Issue #277 — CT_Style order: name, aliases, basedOn, next, link. */
+    for (element, value) in [
+        ("w:name", Some(head.name).filter(|n| !n.is_empty())),
+        ("w:basedOn", head.based_on),
+        ("w:next", head.next),
+        ("w:link", head.link),
+    ] {
+        if let Some(value) = value {
+            out.push('<');
+            out.push_str(element);
+            out.push_str(" w:val=\"");
+            push_escaped_attr(value, out);
+            out.push_str("\"/>");
+        }
     }
     /* Issue #658 — the user-interface children, CT_Style order: hidden,
-    uiPriority, semiHidden, unhideWhenUsed, qFormat (after link /
-    autoRedefine, which are not modelled). A source style keeps its own
+    uiPriority, semiHidden, unhideWhenUsed, qFormat (after
+    autoRedefine, which is not modelled). A source style keeps its own
     bytes through the styles.xml patch; this spells a style built from
     the table. */
-    let g = &def.gallery;
+    let g = head.gallery;
     if g.hidden {
         out.push_str("<w:hidden/>");
     }
@@ -795,11 +895,6 @@ fn emit_paragraph_style(id: &str, def: &engine::ParagraphStyle, out: &mut String
     if g.q_format {
         out.push_str("<w:qFormat/>");
     }
-    /* Issue #451 — the style's list binding (`List Bullet`, a numbered
-    heading) is its `<w:numPr>`, in schema order with the rest. */
-    emit_ppr(&def.para, None, def.para.list_item, None, None, out);
-    emit_rpr(&def.run, out);
-    out.push_str("</w:style>");
 }
 
 /// Emit a paragraph's `<w:pPr>`, children in the TRUE CT_PPrBase schema
@@ -4979,13 +5074,21 @@ fn write_docx_raw(archive: &DocxArchive, doc: &DocumentTree) -> Result<Vec<u8>, 
         numbering: untouched documents pass the part through verbatim.
         Issue #371 — a source part is PATCHED: only the edited style
         elements are re-written (`styles_patch`); the model alone builds
-        the part only when there is none (or it cannot be followed). */
-        let styles_bytes: Option<Vec<u8>> = if doc.styles_dirty {
-            let source = archive
-                .other_entries
-                .iter()
-                .find(|(n, _)| n == names.styles.as_str())
-                .map(|(_, b)| b.as_slice());
+        the part only when there is none (or it cannot be followed).
+        Issue #627 — a package made from the tree alone (a `.doc` import,
+        a document typed here) defines the styles its paragraphs and runs
+        name, edited or not. */
+        let source = archive
+            .other_entries
+            .iter()
+            .find(|(n, _)| n == names.styles.as_str())
+            .map(|(_, b)| b.as_slice());
+        let new_package_names_styles = || {
+            source.is_none()
+                && !source_bytes_trusted()
+                && (!doc.styles.is_empty() || !character_styles_to_write(doc).is_empty())
+        };
+        let styles_bytes: Option<Vec<u8>> = if doc.styles_dirty || new_package_names_styles() {
             Some(
                 source
                     .and_then(|src| styles_patch::patch_styles_xml(src, doc))
@@ -12109,6 +12212,12 @@ mod default_style_tests;
 #[cfg(test)]
 #[path = "writer_default_char_style_tests.rs"]
 mod default_char_style_tests;
+
+/// Issues #801 / #627 — character styles: a run holds the name, `styles.xml`
+/// the definition, a package made from the model defines every one it names.
+#[cfg(test)]
+#[path = "writer_char_style_tests.rs"]
+mod char_style_tests;
 
 /// Issue #560 — engine-minted paragraphs carry their cascade; the writer
 /// leaves everything inherited out of their regenerated `<w:pPr>`.

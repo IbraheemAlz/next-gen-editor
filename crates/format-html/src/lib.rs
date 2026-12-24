@@ -124,6 +124,9 @@ fn emit_document_body(
 /// default, or a caller's painted-label override (see
 /// [`to_html_with_note_markers`]).
 struct Media<'a> {
+    /// Issue #801 — a run names its character style; what it looks like is
+    /// in the document's style table.
+    doc: &'a DocumentTree,
     blobs: &'a HashMap<String, engine::ImageBlob>,
     markers: &'a HashMap<engine::NoteAnchor, String>,
     /// Issue #786 — a table's direction may come from its table style.
@@ -133,6 +136,7 @@ struct Media<'a> {
 impl<'a> Media<'a> {
     fn new(doc: &'a DocumentTree, markers: &'a HashMap<engine::NoteAnchor, String>) -> Self {
         Self {
+            doc,
             blobs: &doc.media,
             markers,
             table_styles: &doc.table_styles,
@@ -304,7 +308,8 @@ fn emit_paragraph(p: &Paragraph, media: &Media<'_>, out: &mut String) {
             );
         }
         if re > rs {
-            emit_text_segment(p, media, &mut obj_idx, rs, re, &run.style, out);
+            let style = media.doc.run_look(p.style_id.as_deref(), &run.style);
+            emit_text_segment(p, media, &mut obj_idx, rs, re, &style, out);
         }
         cursor = re;
     }

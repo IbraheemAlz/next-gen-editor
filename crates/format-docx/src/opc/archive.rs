@@ -659,14 +659,14 @@ fn read_docx_scoped(
 
     /* Sprint 12 (#11) — mirror the `StyleTable` into the engine model
     so the live editor can apply / re-resolve styles without the
-    format-docx crate. Paragraph styles only — character styles
-    (`<w:rStyle>`) stay out of scope per the sprint plan. Re-stamped
+    format-docx crate: the paragraph styles, and (issue #801) the
+    character styles a run's `<w:rStyle>` names. Re-stamped
     AFTER `from_blocks_with_sections` rebuilds since those rebuild
     constructors otherwise zero the field. */
     document.style_defaults = style_table.defaults.para.clone();
     document.style_run_defaults = style_table.defaults.run.clone();
     /* Issue #487 — the `LineNumber` character style the line-number
-    gutter paints with (character styles are not mirrored above). */
+    gutter paints with, folded once. */
     document.line_number_style = resolver.builtin_character_style("LineNumber", "line number");
     /* Issue #558 — the default character style every run naming none
     takes (folded at span-materialize time, never into spans). */
@@ -683,6 +683,21 @@ fn read_docx_scoped(
         }
     }
     for (id, def) in &style_table.by_id {
+        if matches!(def.kind, crate::parts::styles::StyleKind::Character) {
+            document.char_styles.insert(
+                id.clone(),
+                engine::CharacterStyle {
+                    id: id.clone(),
+                    name: def.name.clone().unwrap_or_default(),
+                    based_on: def.based_on.clone(),
+                    run: def.run.clone(),
+                    link: def.link.clone(),
+                    is_default: style_table.default_character.as_deref() == Some(id.as_str()),
+                    gallery: def.gallery,
+                },
+            );
+            continue;
+        }
         if !matches!(def.kind, crate::parts::styles::StyleKind::Paragraph) {
             continue;
         }
@@ -698,6 +713,7 @@ fn read_docx_scoped(
                 para: def.para.clone(),
                 run: def.run.clone(),
                 next: def.next.clone(),
+                link: def.link.clone(),
                 /* Issue #556 — the ONE style the part's last
                 `w:default="1"` paragraph style names; the engine's
                 cascade (`StyleCascade`) gives it to every paragraph

@@ -558,8 +558,8 @@ fn carried(elem: &[u8], k: &[u8], src: &Attrs, live: &Attrs) -> bool {
     }
 }
 
-/// Issue #371 — what one paragraph style says, for [`splice_style`]: the
-/// modeled children as the writer emits them (`ppr` / `rpr` are the whole
+/// Issue #371 — what one paragraph or (issue #801) character style says,
+/// for [`splice_style`]: the modeled children as the writer emits them (`ppr` / `rpr` are the whole
 /// regenerated `<w:pPr>` / `<w:rPr>`, empty when there is nothing to say;
 /// `ppr_children` / `rpr_children` their children for the per-child
 /// splice).
@@ -567,6 +567,7 @@ pub(super) struct StyleParts<'a> {
     pub name: Option<&'a str>,
     pub based_on: Option<&'a str>,
     pub next: Option<&'a str>,
+    pub link: Option<&'a str>,
     pub ppr: String,
     pub ppr_children: Vec<(u16, String)>,
     pub rpr: String,
@@ -616,6 +617,7 @@ fn style_gens(p: &StyleParts<'_>) -> Vec<Gen> {
         ("w:name", p.name),
         ("w:basedOn", p.based_on),
         ("w:next", p.next),
+        ("w:link", p.link),
     ] {
         if let Some(v) = v.filter(|v| !v.is_empty()) {
             let mut xml = format!("<{q} w:val=\"");
@@ -641,11 +643,11 @@ fn style_gens(p: &StyleParts<'_>) -> Vec<Gen> {
 }
 
 /// Issue #371 — one `<w:style>` element of a source `styles.xml`
-/// (`source`) re-written for an edited paragraph style: every child whose
+/// (`source`) re-written for an edited style: every child whose
 /// meaning did not change keeps its source bytes (`<w:uiPriority>`,
 /// `<w:qFormat>`, `<w:rsid>`, unmodeled pPr / rPr children, the start
 /// tag's `w:default` / `w:customStyle`); a changed `<w:name>` /
-/// `<w:basedOn>` / `<w:next>` is re-emitted, a changed `<w:pPr>` spliced
+/// `<w:basedOn>` / `<w:next>` / `<w:link>` is re-emitted, a changed `<w:pPr>` spliced
 /// child by child ([`splice_ppr`]), a changed `<w:rPr>` the same way
 /// ([`splice_rpr`]). `None` when the element cannot be split.
 pub(super) fn splice_style(

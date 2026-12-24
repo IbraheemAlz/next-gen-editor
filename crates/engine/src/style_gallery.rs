@@ -120,6 +120,41 @@ pub const BUILTIN_GALLERY: &[(&str, i32, bool)] = &[
     ("toc 9", 39, false),
 ];
 
+/// Issue #801 — [`BUILTIN_GALLERY`] for Word's built-in CHARACTER styles.
+pub const BUILTIN_CHARACTER_GALLERY: &[(&str, i32, bool)] = &[
+    ("Default Paragraph Font", 1, false),
+    ("Subtle Emphasis", 19, true),
+    ("Emphasis", 20, true),
+    ("Intense Emphasis", 21, true),
+    ("Strong", 22, true),
+    ("Subtle Reference", 31, true),
+    ("Intense Reference", 32, true),
+    ("Book Title", 33, true),
+];
+
+fn builtin_character_entry(name: &str) -> Option<(i32, bool)> {
+    BUILTIN_CHARACTER_GALLERY
+        .iter()
+        .find(|(n, _, _)| n.eq_ignore_ascii_case(name))
+        .map(|&(_, priority, quick)| (priority, quick))
+}
+
+/// Issue #801 — the gallery metadata Word writes on its built-in character
+/// style named `name`: its `w:uiPriority` and `w:qFormat`; the default one
+/// and the reference styles (`footnote reference`, `annotation reference`)
+/// stay out of the user interface until used, `Hyperlink` only asks to come
+/// up then.
+pub fn builtin_character_gallery(name: &str) -> StyleGallery {
+    let (priority, quick) = builtin_character_entry(name).unwrap_or((DEFAULT_UI_PRIORITY, false));
+    StyleGallery {
+        ui_priority: Some(priority),
+        q_format: quick,
+        semi_hidden: !quick && name != "Hyperlink",
+        unhide_when_used: !quick,
+        hidden: false,
+    }
+}
+
 /// Rule 5 — the latent built-in headings shown in the Quick Styles
 /// section up front: Heading 1–3, the levels a keyboard shortcut applies
 /// (Ctrl+Alt+1 / 2 / 3, #748). A deeper level joins them once the level

@@ -72,6 +72,14 @@ pub fn first_font_size_beyond_bound(doc: &crate::DocumentTree) -> Option<String>
             return Some(format!("style {id}: {why}"));
         }
     }
+    /* Issue #801 - the character styles. */
+    let mut char_ids: Vec<&String> = doc.char_styles.keys().collect();
+    char_ids.sort();
+    for id in char_ids {
+        if let Some(why) = doc.char_styles.get(id).and_then(|s| scan_style(&s.run)) {
+            return Some(format!("character style {id}: {why}"));
+        }
+    }
     /* Issue #356 - every table-style part's run properties. */
     let mut table_ids: Vec<&String> = doc.table_styles.keys().collect();
     table_ids.sort();

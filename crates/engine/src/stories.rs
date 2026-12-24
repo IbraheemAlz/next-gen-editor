@@ -254,6 +254,8 @@ impl DocumentTree {
         /* Issue #558 — the default character style is the run cascade's
         too (the caret read-back of story text). */
         tree.default_char_style = self.default_char_style.clone();
+        /* Issue #801 — and the character styles its runs name. */
+        tree.char_styles = self.char_styles.clone();
         tree.numbering = self.numbering.clone();
         tree
     }

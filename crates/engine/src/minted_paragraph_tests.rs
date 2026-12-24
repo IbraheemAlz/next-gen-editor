@@ -242,9 +242,9 @@ fn the_default_character_style_formats_runs_naming_none() {
     };
     let s = d.resolve_text_style(None, Some(&direct));
     assert_eq!((s.bold, s.font_size), (Some(false), Some(16.0)));
-    /* A run naming a character style takes that style's chain (folded
-    into the span by the reader) INSTEAD of the default one: the
-    paragraph style's 14 pt shows through. */
+    /* A run naming a character style takes that style's chain (issue
+    #801; one the document does not define gives nothing) INSTEAD of the
+    default one: the paragraph style's 14 pt shows through. */
     let named = SpanStyle {
         char_style: Some("Emphasis".into()),
         italic: Some(true),
