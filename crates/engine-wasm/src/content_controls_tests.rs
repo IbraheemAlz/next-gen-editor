@@ -741,6 +741,10 @@ mod form_fields;
 #[path = "field_code_tests.rs"]
 mod field_code;
 
+/// Issue #273 — Enter inside a control.
+#[path = "control_split_tests.rs"]
+mod split;
+
 /// Issue #1014 — their formatting in the file and their text in a PDF.
 #[path = "form_field_look_tests.rs"]
 mod form_field_look;

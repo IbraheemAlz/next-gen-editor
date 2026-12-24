@@ -72,6 +72,7 @@ pub mod chart;
 pub mod content_control;
 pub mod control_date;
 mod control_locks;
+mod control_split;
 pub use block_remap::CellMove;
 pub use control_locks::{TableTouch, Touch};
 /// Issue #801 — character styles (`<w:rStyle>`): the table, the built-in
@@ -427,6 +428,7 @@ pub use typing_format::TypingFormat;
 /// Issue #757 — Backspace over every cell of a table deletes the table.
 #[cfg(test)]
 mod whole_table_delete_tests;
+use control_split::ControlCut;
 pub use nesting::{
     MAX_TABLE_NESTING, MAX_TEXT_BOX_NESTING, NestingExcess, NestingKind, blocks_nesting_excess,
     fit_fragment_at, flatten_tables_beyond, for_each_paragraph_nested, max_cell_depth,
@@ -2545,9 +2547,9 @@ pub struct SourceMarker {
     /// starts. The writer re-emits the marker at the same slot among the
     /// boundaries it writes at that offset, clamped to what is there —
     /// so an edit that moved the marker or a wrapper can never make it
-    /// cross one. Only meaningful on unpaired markers (a content
-    /// control's opener / closer pair always sits between). Skipped when
-    /// 0, so a pre-#384 snapshot encodes unchanged.
+    /// cross one. The two ends of a content control keep theirs only
+    /// together, where the control still nests with every wrapper (issue
+    /// #273). Skipped when 0, so a pre-#384 snapshot encodes unchanged.
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub closes_after: u8,
     #[serde(default, skip_serializing_if = "is_zero_u8")]
@@ -2801,13 +2803,14 @@ impl SourceMarkup {
     /// Split for [`Paragraph::split_at`] at byte `at` of a text `old_len`
     /// bytes long. The left half keeps the paragraph identity
     /// (`w14:paraId` / `w14:textId`) unless all the text is in the right one;
-    /// the other gets the remaining attributes (rsids) only. Markers at the
-    /// split point stay left, but for the element of a break that stands
-    /// there: the character goes right.
-    pub fn split_at(
+    /// the other gets the remaining attributes (rsids) only. Where the
+    /// markers go, and what becomes of a content control that is cut, is
+    /// [`control_split::part`]'s to say.
+    pub(crate) fn split_at(
         slot: &Option<Box<Self>>,
         old_len: u32,
         at: u32,
+        cut: ControlCut,
     ) -> (Option<Box<Self>>, Option<Box<Self>>) {
         let Some(m) = slot.as_deref() else {
             return (None, None);
@@ -2845,16 +2848,7 @@ impl SourceMarkup {
                     });
                 }
             }
-            for mk in &m.markers {
-                if mk.at < at || (mk.at == at && mk.role != MarkerRole::Break) {
-                    left.markers.push(mk.clone());
-                } else {
-                    right.markers.push(SourceMarker {
-                        at: mk.at - at,
-                        ..mk.clone()
-                    });
-                }
-            }
+            (left.markers, right.markers) = control_split::part(&m.markers, at, cut);
         } else {
             /* Stale offsets: nothing offset-anchored can travel. */
             left.text_len = STALE_TEXT_LEN;
@@ -2917,8 +2911,12 @@ impl SourceMarkup {
         }
         out.runs.extend(h.runs.iter().cloned());
         out.markers.extend(h.markers.iter().cloned());
-        let nothing_between =
-            out.markers.iter().all(|mk| mk.at < head_len) && t.markers.iter().all(|mk| mk.at > 0);
+        out.markers.extend(t.markers.iter().map(|mk| SourceMarker {
+            at: mk.at + head_len,
+            ..mk.clone()
+        }));
+        control_split::rejoin(&mut out.markers, h.markers.len(), head_len);
+        let nothing_between = out.markers.iter().all(|mk| mk.at != head_len);
         for r in &t.runs {
             let r = SourceRun {
                 start: r.start + head_len,
@@ -2939,12 +2937,6 @@ impl SourceMarkup {
                 Some(h) => h.end = r.end,
                 None => out.runs.push(r),
             }
-        }
-        for mk in &t.markers {
-            out.markers.push(SourceMarker {
-                at: mk.at + head_len,
-                ..mk.clone()
-            });
         }
         Some(Box::new(out))
     }
@@ -6340,16 +6332,26 @@ impl Paragraph {
 
     /// Split into `[0, at)` and `[at, len)`. Spans straddling `at` are split.
     pub fn split_at(&self, at: u32) -> (Paragraph, Paragraph) {
-        self.split_typing(at, self.typing_style_at(at))
+        self.split_controls_too(at, ControlCut::Open)
+    }
+
+    /// [`Self::split_at`] with `cut` for the content controls it goes through.
+    pub(crate) fn split_controls_too(&self, at: u32, cut: ControlCut) -> (Paragraph, Paragraph) {
+        self.split_typing(at, self.typing_style_at(at), cut)
     }
 
     /// [`Self::split_at`] where typing at `at` produces `typed`: the
     /// formatting an empty half's mark takes. Enter passes the document's
     /// answer ([`Self::typing_style_beside_links`]), which knows links.
-    pub(crate) fn split_typing(&self, at: u32, typed: SpanStyle) -> (Paragraph, Paragraph) {
+    pub(crate) fn split_typing(
+        &self,
+        at: u32,
+        typed: SpanStyle,
+        cut: ControlCut,
+    ) -> (Paragraph, Paragraph) {
         let at = self.snap_offset(at);
         let (markup_left, markup_right) =
-            SourceMarkup::split_at(&self.source_markup, self.text.len() as u32, at);
+            SourceMarkup::split_at(&self.source_markup, self.text.len() as u32, at, cut);
         let mut left = Vec::new();
         let mut right = Vec::new();
         for run in &self.spans {
@@ -12262,12 +12264,12 @@ impl DocumentTree {
         let head = container
             .get(sp_idx as usize)
             .and_then(|b| b.as_paragraph())
-            .map(|p| p.split_at(start.offset).0)
+            .map(|p| p.split_controls_too(start.offset, ControlCut::Closed).0)
             .unwrap_or_default();
         let tail = container
             .get(ep_idx as usize)
             .and_then(|b| b.as_paragraph())
-            .map(|p| p.split_at(end.offset).1)
+            .map(|p| p.split_controls_too(end.offset, ControlCut::Rest).1)
             .unwrap_or_default();
         /* Issue #862 — text does not cross the edge of a content control, and
         a control outlives its first and last paragraph. */
@@ -12316,6 +12318,7 @@ impl DocumentTree {
         if let Some(joined) = &joined {
             merged.body_xml = joined.body_xml.clone();
         }
+        merged.back_into_line();
         let mut blocks = self.blocks.clone();
         let parent = start.path.parent();
         /* Drop every block strictly after sp up to and including ep,
@@ -12534,7 +12537,17 @@ impl DocumentTree {
         let typed = hidden.typing_style(p, at.offset, &self.char_styles);
         let offset = hidden.visible(p).past_hidden_tail(at.offset);
         let at = LogicalPos { offset, ..at };
-        let (left, mut right) = p.split_typing(at.offset, typed);
+        /* Issue #273 — and the controls of the line it goes through. */
+        let ready = control_split::ready_for_enter(p, p.snap_offset(at.offset));
+        let (p, lifted) = match &ready {
+            Some((p, lifted)) => (p, Some(lifted)),
+            None => (p, None),
+        };
+        let (mut left, mut right) = p.split_typing(at.offset, typed, ControlCut::Enter);
+        self.name_halves(&left, &mut right);
+        if let Some(lifted) = lifted {
+            lifted.stand_around(&mut left, &mut right);
+        }
         /* Issue #277 — Word's "next style" rule: Enter at the very END
         of a paragraph gives the NEW paragraph its style's `<w:next>`
         (Heading 1 → Normal); a split anywhere else keeps the style on

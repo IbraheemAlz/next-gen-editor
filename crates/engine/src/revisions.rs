@@ -649,6 +649,7 @@ impl DocumentTree {
             if let Some(joined) = &joined {
                 merged.body_xml = joined.body_xml.clone();
             }
+            merged.back_into_line();
             let _ = delete_block_at_path(&mut self.blocks, &next);
             let _ = replace_block_in_top(&mut self.blocks, &path, Block::Paragraph(merged));
             if let Some(joined) = &joined {

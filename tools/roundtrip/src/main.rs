@@ -36,6 +36,7 @@ mod clipboard;
 mod comments;
 mod complex_script;
 mod content_controls;
+mod control_split;
 mod default_char_style;
 mod default_style;
 mod field_codes;
@@ -589,6 +590,8 @@ fn run_default() -> Result<()> {
     content_controls::run_content_controls_roundtrip()?;
     /* Step 221 — issue #274: the edited code of a field. */
     field_codes::run_field_codes_roundtrip()?;
+    /* Step 222 — issue #273: Enter inside a content control. */
+    control_split::run_control_split_roundtrip()?;
 
     println!("\nPASS");
     Ok(())

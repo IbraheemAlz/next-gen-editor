@@ -581,8 +581,7 @@ fn run_level_sdt_survives_edits_outside_and_inside() {
 }
 
 /// Deleting all of a control's text keeps the (now empty) control;
-/// splitting inside a control keeps both halves well-formed (the left
-/// half's control closes at its end; the orphaned closer is dropped).
+/// splitting inside a control gives each half its own (issue #273).
 #[test]
 fn run_level_sdt_stays_well_formed_through_delete_and_split() {
     let (_, archive) = open(SDT_P0);
@@ -596,41 +595,12 @@ fn run_level_sdt_stays_well_formed_through_delete_and_split() {
 
     let split = archive.document.split_paragraph(at(0, 12));
     let out = save(&archive, &split);
-    assert_eq!(out.matches("<w:sdt>").count(), 1, "{out}");
-    assert_eq!(out.matches("</w:sdt>").count(), 1, "{out}");
+    assert_eq!(out.matches("<w:sdt>").count(), 2, "{out}");
+    assert_eq!(out.matches("</w:sdt>").count(), 2, "{out}");
+    assert_eq!(out.matches("<w:id w:val=\"1001\"/>").count(), 1, "{out}");
     let back = read_docx(&write_docx(&archive, &split).unwrap()).unwrap();
     assert_eq!(back.document.paragraph_text(0), Some("Before SDT R"));
     assert_eq!(back.document.paragraph_text(1), Some("un with RPr After"));
-}
-
-/// A control that shares its start with a regenerated wrapper extending
-/// past its end (here an internal hyperlink around the control and more
-/// text) cannot be written in the natural order; it is widened to
-/// enclose the wrapper, noted, and the part stays well-formed.
-#[test]
-fn run_level_sdt_crossing_a_wrapper_is_widened_and_noted() {
-    let body = r#"<w:p><w:hyperlink w:anchor="target"><w:sdt><w:sdtPr><w:id w:val="9"/></w:sdtPr><w:sdtContent><w:r><w:t>inside</w:t></w:r></w:sdtContent></w:sdt><w:r><w:t>linked</w:t></w:r></w:hyperlink><w:r><w:t>tail</w:t></w:r></w:p>"#;
-    let (_, archive) = open(body);
-    let edited = archive.document.insert_text(at(0, 13), "X");
-    let (bytes, notes) = write_docx_with_notes(&archive, &edited).expect("write");
-    crate::check_document_xml_well_formed(&bytes).expect("well-formed");
-    let out = document_xml_of(&bytes);
-    assert!(
-        out.contains(
-            r#"<w:sdt><w:sdtPr><w:id w:val="9"/></w:sdtPr><w:sdtContent><w:hyperlink w:anchor="target""#
-        ),
-        "{out}"
-    );
-    assert!(
-        out.contains("</w:hyperlink></w:sdtContent></w:sdt>"),
-        "{out}"
-    );
-    assert!(
-        matches!(notes.as_slice(), [WriteNote::InlineWrapperWidened { .. }]),
-        "{notes:?}"
-    );
-    let back = read_docx(&bytes).unwrap();
-    assert_eq!(back.document.paragraph_text(0), Some("insidelinkedtXail"));
 }
 
 /// Stale offsets keep the control (clamped) and note it.

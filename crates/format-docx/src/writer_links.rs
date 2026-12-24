@@ -287,6 +287,11 @@ fn resolve_hyperlink_rid<'m>(h: &Hyperlink, ids: &'m LinkIds) -> Option<&'m str>
     ids.get(&h.target).map(String::as_str)
 }
 
+/// `true` when [`open_hyperlink`] writes it.
+pub(super) fn is_written(h: &Hyperlink, ids: &LinkIds) -> bool {
+    h.target.starts_with('#') || resolve_hyperlink_rid(h, ids).is_some()
+}
+
 /// Open one `<w:hyperlink>`. Returns `false` (nothing written) for an
 /// external link with no resolvable relationship — the runs then emit as
 /// plain text rather than a dangling `r:id`.

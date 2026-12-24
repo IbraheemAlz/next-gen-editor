@@ -777,13 +777,13 @@ impl Engine {
                 }
             }
             Command::SplitParagraph { .. } => {
-                /* These hold one line of text; Word's Enter does nothing
-                in them, and breaks the line where the control allows
-                several. */
+                /* These hold one line of text, in the line and around a
+                paragraph; Word's Enter does nothing in them, and breaks the
+                line where the control allows several. */
                 let inside = doc
                     .content_controls_at(&s, &e)
                     .into_iter()
-                    .find(|c| c.is_run_level() && holds(c, &s, &e));
+                    .find(|c| holds(c, &s, &e));
                 match inside.map(|c| (c.control.kind, c.control.content_locked)) {
                     Some((ControlKind::PlainText { multi_line: true }, false)) => {
                         return Some(self.do_insert_text_interactive(start, "\u{2028}".to_owned()));

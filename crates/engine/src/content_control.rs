@@ -24,6 +24,7 @@
 //!   ([`drop_covered_controls`]); deleting exactly the content leaves it
 //!   empty, and the engine brings the placeholder back.
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 use crate::{
@@ -303,6 +304,53 @@ impl<'a> Head<'a> {
         out.extend_from_slice(with);
         out.extend_from_slice(&self.xml[range.end..]);
         out
+    }
+
+    /// The bytes without the control's properties of the names `gone`.
+    fn without(&self, gone: &[&[u8]]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.xml.len());
+        let mut done = 0;
+        for i in self.pr.into_iter().flat_map(|pr| self.children(pr)) {
+            if gone.contains(&self.name(i)) {
+                out.extend_from_slice(&self.xml[done..self.nodes[i].tag.start]);
+                done = self.nodes[i].end;
+            }
+        }
+        out.extend_from_slice(&self.xml[done..]);
+        out
+    }
+
+    /// `element` added to the control's properties, behind the last of those
+    /// that `CT_SdtPr` has up to `behind`.
+    fn with_prop(&self, element: &str, behind: &[u8]) -> Option<Vec<u8>> {
+        const FIRST: [&[u8]; 7] = [
+            b"rPr",
+            b"alias",
+            b"tag",
+            b"id",
+            b"lock",
+            b"placeholder",
+            b"temporary",
+        ];
+        let Some(pr) = self.pr else {
+            /* A control with no properties at all. */
+            let at = self.nodes.first()?.tag.end;
+            let all = format!("<w:sdtPr>{element}</w:sdtPr>");
+            return Some(self.splice(at..at, all.as_bytes()));
+        };
+        let tag = self.nodes[pr].tag.clone();
+        if self.nodes[pr].empty {
+            let rest = format!(">{element}</w:sdtPr>");
+            return Some(self.splice(tag.end - 2..tag.end, rest.as_bytes()));
+        }
+        let up_to = FIRST.iter().position(|n| *n == behind)?;
+        let at = self
+            .children(pr)
+            .filter(|&i| FIRST[..=up_to].contains(&self.name(i)))
+            .map(|i| self.nodes[i].end)
+            .max()
+            .unwrap_or(tag.end);
+        Some(self.splice(at..at, element.as_bytes()))
     }
 
     /// Attribute `name` of element `i` set to `value` (`None` removes it):
@@ -688,27 +736,70 @@ pub fn with_placeholder_flag(open_xml: &[u8], on: bool) -> Option<Vec<u8>> {
     if !on {
         return Some(open_xml.to_vec());
     }
-    let Some(pr) = h.pr else {
-        /* A control with no properties at all. */
-        let at = h.nodes.first()?.tag.end;
-        return Some(h.splice(at..at, b"<w:sdtPr><w:showingPlcHdr/></w:sdtPr>"));
-    };
-    let tag = h.nodes[pr].tag.clone();
-    if h.nodes[pr].empty {
-        return Some(h.splice(tag.end - 2..tag.end, b"><w:showingPlcHdr/></w:sdtPr>"));
+    h.with_prop("<w:showingPlcHdr/>", b"temporary")
+}
+
+/// Why a control is made from another one ([`as_another`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Another {
+    /// It is the rest of it, behind a cut.
+    Half,
+}
+
+/// The ids a control made from one that says `unnamed` can get, the first one
+/// first: positive, as Word writes them, and always the same, so a session
+/// replayed after a crash has the ids it had.
+fn ids_of(why: Another, unnamed: &[u8]) -> impl Iterator<Item = i64> {
+    let first = hash(&[why as u8]) ^ hash(unnamed);
+    std::iter::successors(Some(first), |h| Some(hash(&h.to_le_bytes())))
+        .map(|h| i64::from((h >> 16) as i32 & i32::MAX))
+        .filter(|id| *id != 0)
+}
+
+/// FNV-1a.
+pub(crate) fn hash(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// The opener of a control that is made from this one: it gets an id that is
+/// not in `taken` (and is from now on), and no data binding (one node of the
+/// custom XML fills one control). `None` when it is no control.
+pub(crate) fn as_another(
+    open_xml: &[u8],
+    why: Another,
+    taken: &mut HashSet<i64>,
+) -> Option<Vec<u8>> {
+    let h = Head::parse(open_xml)?;
+    let unnamed = h.without(&[b"id", b"dataBinding"]);
+    let id = ids_of(why, &unnamed).find(|id| taken.insert(*id))?;
+    let xml = h.without(&[b"dataBinding"]);
+    let h = Head::parse(&xml)?;
+    match h.prop(b"id") {
+        Some(i) => Some(h.with_attr(i, "val", Some(&id.to_string()))),
+        None => h.with_prop(&format!("<w:id w:val=\"{id}\"/>"), b"tag"),
     }
-    let at = h
-        .children(pr)
-        .filter(|&i| {
-            matches!(
-                h.name(i),
-                b"rPr" | b"alias" | b"tag" | b"id" | b"lock" | b"placeholder" | b"temporary"
-            )
-        })
-        .map(|i| h.nodes[i].end)
-        .max()
-        .unwrap_or(tag.end);
-    Some(h.splice(at..at, flag))
+}
+
+/// Whether the control `second` was cut off `first`, perhaps before the file
+/// was saved: the two say the same but for the id, and its id is one that only
+/// a cut gives.
+pub(crate) fn is_half_of(first: &[u8], second: &[u8]) -> bool {
+    /* More than anybody cuts one control. */
+    const PIECES: usize = 64;
+    let read = |xml: &[u8]| {
+        let h = Head::parse(xml)?;
+        Some((h.without(&[b"id", b"dataBinding"]), h.prop_val(b"id")))
+    };
+    let (Some((first, _)), Some((unnamed, id))) = (read(first), read(second)) else {
+        return false;
+    };
+    let id: Option<i64> = id.parse().ok();
+    first == unnamed
+        && ids_of(Another::Half, &unnamed)
+            .take(PIECES)
+            .any(|half| Some(half) == id)
 }
 
 /* ===========================================================
@@ -1608,7 +1699,7 @@ How markers travel around a control.
 =========================================================== */
 
 /// The marker index range `(opener, closer)` of every `<w:sdt>` pair.
-fn pairs(markers: &[SourceMarker]) -> Vec<(usize, usize)> {
+pub(crate) fn pairs(markers: &[SourceMarker]) -> Vec<(usize, usize)> {
     let mut stack: Vec<(u32, usize)> = Vec::new();
     let mut out = Vec::new();
     for (i, mk) in markers.iter().enumerate() {

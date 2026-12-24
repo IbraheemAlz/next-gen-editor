@@ -1103,14 +1103,27 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   `sdtPr` subtree skipped whole by the parser) and `MarkerRole::Close
   { id }` (`</w:sdtContent>…</w:sdt>`), `id` = the source byte offset. An
   insertion at the closer's offset lands inside the control. The writer
-  (`positioned_markers`) pairs them with a stack (an orphaned closer is
-  dropped, an opener that lost its closer — a split — closes with
-  `close_xml` at the paragraph end) and checks every pair against the
-  wrappers it regenerates (hyperlinks, `ins` / `del`, local fields,
-  `nests_with`): a pair that would cross one is widened to a fixpoint and
-  the markers are emitted in a constructed order, noted as
-  `WriteNote::InlineWrapperWidened`. Row / cell-level `sdt` inside a
+  pairs them with a stack (`paired_markers`: an orphaned closer is dropped,
+  an opener without one closes with `close_xml` at the paragraph end) and
+  `writer_nesting.rs` puts both ends among the wrappers that begin or end at
+  the same place (#273): in the slot the source had while that still nests,
+  else in the first one that does. A tracked change that reaches over ONE end
+  of a control is cut there (`wrapping_revisions`): the control keeps its own
+  text. Only a link or a field that crosses it widens the pair to a fixpoint
+  (`WriteNote::InlineWrapperWidened`). Row / cell-level `sdt` inside a
   regenerated table ride the table markup (#248, below).
+- **Enter in a control (issue #273, `engine/src/control_split.rs`).** Both
+  halves have a whole control. One that is all of the line stands around the
+  two paragraphs from then on (LIFTED: its marker pair becomes a block-level
+  envelope; `Paragraph::back_into_line` gives the source bytes back when they
+  are one paragraph again: Backspace, Reject All); one beside other text is
+  cut in two, the second with a `w:id` of its own and no data binding, and
+  `concat` makes one of the two again. The new id is a hash of what the opener
+  says without its id and binding (`as_another`), never drawn: a replay finds
+  the same, and two halves know each other after a save and reopen
+  (`is_half_of`). Whoever cuts a paragraph for another reason says with a
+  `ControlCut` what becomes of the ends. A control of one line (plain text,
+  combo box, date) takes no paragraph at any level.
 - **Tracked moves (issue #247).** `<w:moveFrom>` / `<w:moveTo>` are
   run-wrapping revisions (`RevisionKind::MoveFrom` / `MoveTo`, text
   semantics of a deletion / insertion; `Revision::move_name` = the
@@ -1493,7 +1506,7 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   class (`proofErr-order` / `whitespace` / `instrText-space` / `smartTag` /
   `mixed` / `other`, the same shapes `classify_rewrite` now tags). The
   classes it found are fixed by construction:
-  - **Marker slots.** Every unpaired marker records where it sat among
+  - **Marker slots.** Every marker records where it sat among
     the wrapper boundaries at its offset (`SourceMarker::closes_after` /
     `opens_before`, counted by `MarkupCapture` from `wrapper_open` /
     `wrapper_close` / the field `separate` / `end` — a run holding a field
@@ -1503,7 +1516,8 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
     interleaves the markers by slot (`emit_boundaries`), clamped to what
     is there — a `<w:proofErr/>` before `</w:hyperlink>` stays inside the
     link, an edit that moved a marker can never make it cross a wrapper.
-    Content-control openers / closers always sit between.
+    The ends of a control have a slot too, but theirs has to nest
+    (`writer_nesting.rs`, #273).
   - `_Toc*` bookmarks keep their source position as *verified* markers
     (`SourceMarker::toc_bookmark`): replayed while the paragraph still owns
     the bookmark (then it does not wrap the content there), dropped
