@@ -290,10 +290,13 @@ describe('recover', () => {
         expect(recover.candidates).toEqual([{ seq: 0, snapshot: new Uint8Array(0) }]);
         expect(recover.commands).toEqual([]);
         expect(recover.logComplete).toBe(false);
+        /* Issue #653 - no new row takes the number of one that is still stored. */
+        await seedLog();
+        spy.mockRestore();
+        expect(recover.lastSeq).toBeGreaterThan((await eventLog.loadRecoveryLog()).lastSeq);
         worker().reply(recover.id, { restored: false, logComplete: false }, recoveredEvt({ snapshot_restored: false }));
         await p;
         expect(client.lastRecovery?.logTruncated).toBe(true);
-        spy.mockRestore();
     });
 
     it('a failed RECOVER reply rejects', async () => {

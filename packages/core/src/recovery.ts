@@ -253,13 +253,19 @@ export function previousSessionNotice(
     const formatTime = options.formatTime ?? defaultTime;
     const when = formatTime(newest.lastEditAt ?? newest.archivedAt);
     if (list.length > 1) {
+        /* Issue #653 - nobody is left to wonder where the fourth one is. */
+        const gone = list.reduce((sum, s) => sum + (s.gaveWay ?? 0), 0);
         return [
             {
                 kind: 'previous-session',
                 title: 'Recover a previous document?',
                 detail:
                     `${list.length} earlier documents were kept aside ` +
-                    `(the newest: last edit around ${when}).`,
+                    `(the newest: last edit around ${when}).` +
+                    (gone > 0
+                        ? ` ${gone === 1 ? 'An older one is' : `${gone} older ones are`} gone: ` +
+                          'only the latest are kept.'
+                        : ''),
                 action: 'Recover the one you want to carry on with, or discard them.',
             },
         ];
