@@ -47,6 +47,9 @@ paths:
   bands, notes and the text of objects (not DrawingML text, `TextBoxStory::unstyled`); a new home of paragraphs joins it. No
   part is marked as changed: only `styles.xml` is written.
   "Edit style" sends only what was touched (`undefined` = as it is), hidden text and character spacing too (#917).
+- **Which style a built-in id names has ONE answer, `DocumentTree::style_answering_to` (#844):** the id itself, else the
+  style with Word's English name (`heading 1` under `berschrift1`), for `Normal` the default style. A gallery row says it
+  (`builtin_id`): a label or a key asks for that, never for the row's id.
 - **Two colours lie behind text (#1026):** `SpanStyle::highlight` (`<w:highlight>`) over `bg_color` (`<w:shd>`), each with a
   "none" (`NO_COLOR`) that switches off what a style gives. Painters, clipboard and exports read `shading()`; a tool sets
   both through `with_color_behind` (Word's 16 colours are a highlight, any other a shading).

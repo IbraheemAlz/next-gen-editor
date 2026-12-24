@@ -6,8 +6,9 @@ import { openThroughFileMenu, partXml, saveThroughFileMenu } from './helpers/rev
 import { block, caretRectAt } from './helpers/tables';
 
 /* "Edit style" on a German document with a header, a footnote and a text box:
- * the page follows at once wherever the style is used (#966), and a style can
- * space and hide its text (#917). */
+ * the page follows at once wherever the style is used (#966), a style can
+ * space and hide its text (#917), and the row of a heading names its key
+ * whatever the heading's id is (#844). */
 
 const GERMAN = readFileSync(
     fileURLToPath(
@@ -124,4 +125,23 @@ test('a style expands its text, and hides it and shows it again', async ({ page 
     await expect(mirror(page)).toContainText('Note item');
     await expect(mirror(page)).not.toContainText('Maintenance');
     expect(Math.round(((await width()) - before) * 0.75)).toBe(HEADING.length);
+});
+
+test('the heading of a German document names its key, and the key applies it', async ({
+    page,
+}) => {
+    await caretRectAt(page, block(1), 3);
+    await page.locator('textarea[data-nge-hidden-input]').focus();
+    await page.keyboard.press('Control+Alt+Digit1');
+    await settle(page);
+    const trigger = page.locator('.nge-styles__trigger');
+    await expect(trigger).toContainText('Heading 1');
+    await trigger.click();
+    const row = (id: string): Locator => page.locator(`.nge-styles__item[data-nge-style="${id}"]`);
+    await expect(row('berschrift1')).toHaveAttribute('aria-checked', 'true');
+    await expect(row('berschrift1')).toHaveAttribute('aria-keyshortcuts', 'Control+Alt+1');
+    await expect(row('berschrift1')).toContainText('Ctrl+Alt+1');
+    await expect(row('Standard')).toHaveAttribute('aria-keyshortcuts', 'Control+Alt+0');
+    await expect(row('Heading2')).toHaveAttribute('aria-keyshortcuts', 'Control+Alt+2');
+    expect(await row('Kapitel').getAttribute('aria-keyshortcuts')).toBeNull();
 });

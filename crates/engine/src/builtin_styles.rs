@@ -243,25 +243,39 @@ pub fn builtin_paragraph_style(id: &str, normal: &str) -> Option<ParagraphStyle>
 }
 
 impl DocumentTree {
+    /// The style of this document that the id `id` (a built-in's: `Heading1`,
+    /// `Normal`) names: `id` itself, when the table defines it, else the
+    /// style carrying Word's built-in NAME for it — Word stores built-in
+    /// names in English whatever the UI language, under a localized id
+    /// (`heading 1` as `berschrift1`), and a document's default paragraph
+    /// style answers to `Normal` whatever it is called.
+    pub(crate) fn style_answering_to(&self, id: &str) -> Option<&str> {
+        if let Some((own, _)) = self.styles.get_key_value(id) {
+            return Some(own);
+        }
+        let name = builtin_paragraph_style(id, "Normal")?.name;
+        let named = self.styles.values();
+        let named = named.filter(|s| s.name.eq_ignore_ascii_case(&name));
+        if let Some(found) = named.map(|s| s.id.as_str()).min() {
+            return Some(found);
+        }
+        let default = StyleCascade::new(&self.styles).default_style();
+        default.filter(|_| id == "Normal").map(|s| s.id.as_str())
+    }
+
     /// Issue #785 — the paragraph style the built-in id `id` (what the
-    /// style menu and the heading shortcuts send: `Heading1`, `Normal`)
-    /// names in THIS document, with the tree that defines it:
-    ///
-    /// 1. `id` itself, when the table defines it;
-    /// 2. else the style carrying Word's built-in NAME for it — Word stores
-    ///    built-in names in English whatever the UI language, under a
-    ///    localized id (`heading 1` as `berschrift1`), and a document's
-    ///    default paragraph style answers to `Normal`;
-    /// 3. else Word's built-in definition, materialized (module docs),
-    ///    based on and followed by the document's default paragraph style
-    ///    (`Normal`, `a`, `Standard`, …) — or a built-in `Normal`, which
-    ///    becomes the default, when the table has none.
+    /// style menu and the heading shortcuts send) names in THIS document,
+    /// with the tree that defines it: [`Self::style_answering_to`] it, else
+    /// Word's built-in definition, materialized (module docs), based on and
+    /// followed by the document's default paragraph style (`Normal`, `a`,
+    /// `Standard`, …) — or a built-in `Normal`, which becomes the default,
+    /// when the table has none.
     ///
     /// An id Word has no built-in for comes back unchanged (and stays
     /// unknown to the table).
     pub fn with_style_for(&self, id: &str) -> (Self, String) {
-        if self.styles.contains_key(id) {
-            return (self.clone(), id.to_owned());
+        if let Some(own) = self.style_answering_to(id) {
+            return (self.clone(), own.to_owned());
         }
         let cascade = StyleCascade::new(&self.styles);
         let existing_default = cascade.default_style().map(|s| s.id.clone());
@@ -269,24 +283,6 @@ impl DocumentTree {
         let Some(def) = builtin_paragraph_style(id, &normal) else {
             return (self.clone(), id.to_owned());
         };
-        let named = |name: &str| {
-            let mut ids: Vec<&String> = self
-                .styles
-                .values()
-                .filter(|s| s.name.eq_ignore_ascii_case(name))
-                .map(|s| &s.id)
-                .collect();
-            ids.sort();
-            ids.first().map(|s| (*s).clone())
-        };
-        if let Some(found) = named(&def.name) {
-            return (self.clone(), found);
-        }
-        if id == "Normal"
-            && let Some(default) = existing_default
-        {
-            return (self.clone(), default);
-        }
         let mut out = self.clone();
         /* No default and no `Normal`: the built-in `Normal` (formatting
         nothing, so no paragraph moves) becomes the default. A `Normal` the

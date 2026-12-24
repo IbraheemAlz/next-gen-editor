@@ -1189,6 +1189,12 @@ pub struct StyleGalleryEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub character_half: Option<String>,
+    /// Issue #844 — the built-in id by which a command names this paragraph
+    /// style, whatever its own id is: `Heading1` for the `berschrift1` of a
+    /// German document. Absent for a style that is no Word built-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub builtin_id: Option<String>,
     /// The style's resolved text formatting for a preview (for a latent
     /// entry, the Word definition applying it materializes, #785).
     #[serde(default, skip_serializing_if = "Option::is_none")]

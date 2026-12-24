@@ -282,6 +282,10 @@ pub struct GalleryEntry {
     /// Issue #801 — the id of a paragraph style's character half
     /// (`<w:link>`): what text this style was applied to alone names.
     pub character_half: Option<String>,
+    /// Issue #844 — the built-in id a command names this paragraph style by
+    /// ([`DocumentTree::style_answering_to`]): `Heading1` for the
+    /// `berschrift1` of a German document.
+    pub builtin_id: Option<&'static str>,
     /// The style's resolved TEXT formatting — docDefaults → its `basedOn`
     /// chain's `<w:rPr>` → the default character style
     /// ([`crate::StyleCascade::text_style`]) — for a preview; for a latent
@@ -335,14 +339,14 @@ impl DocumentTree {
                     latent: false,
                     is_default: default_id == Some(style.id.as_str()),
                     character_half: self.character_half(&style.id).map(|h| h.id.clone()),
+                    builtin_id: None,
                     preview: Some(preview),
                 },
             ));
         }
         /* Rule 5 — every built-in `ApplyStyle` can materialize (#785, ONE
-        table: `BUILTIN_PARAGRAPH_STYLES`) is offered unless the table holds
-        a style of its id or of its built-in name (Word stores built-in names
-        in English under a localized id: `heading 1` as `berschrift1`). */
+        table: `BUILTIN_PARAGRAPH_STYLES`) is offered unless a style of the
+        table answers to it. */
         let normal = default_id.unwrap_or("Normal");
         let level_in_use = |level: u8| {
             let name = format!("heading {level}");
@@ -356,15 +360,10 @@ impl DocumentTree {
             let Some(def) = builtin_paragraph_style(id, normal) else {
                 continue;
             };
-            /* The document's default paragraph style answers to `Normal`
-            whatever it is called (`Standard`, `a`, …). */
-            let defined = (id == "Normal" && default_id.is_some())
-                || self.styles.contains_key(id)
-                || self
-                    .styles
-                    .values()
-                    .any(|s| s.name.eq_ignore_ascii_case(&def.name));
-            if defined {
+            if let Some(own) = self.style_answering_to(id) {
+                if let Some((_, row)) = rows.iter_mut().find(|(_, row)| row.id == own) {
+                    row.builtin_id = Some(id);
+                }
                 continue;
             }
             let (priority, _) = builtin_entry(&def.name).unwrap_or((DEFAULT_UI_PRIORITY, true));
@@ -390,6 +389,7 @@ impl DocumentTree {
                     latent: true,
                     is_default: id == "Normal" && default_id.is_none(),
                     character_half: None,
+                    builtin_id: Some(id),
                     preview: Some(preview),
                 },
             ));
@@ -443,6 +443,7 @@ impl DocumentTree {
                     latent: !self.char_styles.contains_key(&style.id),
                     is_default: style.is_default,
                     character_half: None,
+                    builtin_id: None,
                     preview: Some(cascade.text_style(&body, Some(&own))),
                 },
             ));
