@@ -87,7 +87,9 @@ paths:
   (`engine-wasm/src/picture_look.rs`) is the one door from there to the page: shadow, what lies behind, the picture cut to
   its outline, the border AROUND it (measured: 40 pt and 12 pt of border are 64 pt), as a drawing in the picture's own
   turn. The picture keeps its size; the line of text gives the border the room its file asks for, as in Word (#1276,
-  `render.md`), and a border set HERE asks for none yet. HTML reads the same look
+  `render.md`), and an outline set HERE on a shape asks for its room (#1447,
+  `effect_extent::with_outline`: how much is a guess that fits two files of Word;
+  a picture's border asks for none yet). HTML reads the same look
   (`border_of`; `corners_of` for the shapes CSS knows). A new wrap, size or crop leaves the look alone (roundtrip 268d).
   Of VML and of a `.doc` it is the border alone (#1376): the stroke of the shape, only when the shape or its type says
   `stroked` (`shape_vml::picture_look`), else the borders of the four sides, as Word 97 to 2003 put them around a picture
