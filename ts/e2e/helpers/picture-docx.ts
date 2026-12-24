@@ -134,14 +134,15 @@ export function docxPackage(p: {
     return zip;
 }
 
-/** One inline picture run, 1 in x 1/2 in, embedding `rid`. */
-export const pictureRun = (rid: string): string =>
+/** One inline picture run embedding `rid`, 1 in x 1/2 in unless `cx` and `cy`
+ *  (EMU) say otherwise. */
+export const pictureRun = (rid: string, cx = 914400, cy = 457200): string =>
     '<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">' +
-    '<wp:extent cx="914400" cy="457200"/><wp:docPr id="1" name="Picture"/>' +
+    `<wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="1" name="Picture"/>` +
     '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic>' +
     '<pic:nvPicPr><pic:cNvPr id="1" name="p"/><pic:cNvPicPr/></pic:nvPicPr>' +
     `<pic:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>` +
-    '<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="457200"/></a:xfrm>' +
+    `<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm>` +
     '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>' +
     '</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
 

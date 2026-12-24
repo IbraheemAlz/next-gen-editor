@@ -1,5 +1,5 @@
 import { expect, type Page, type Worker } from '@playwright/test';
-import { boot, settle } from './editor';
+import { boot, ENGINE_START, settle } from './editor';
 
 /* A tab's event log: the database the next boot, or the recovery after a
  * crash, reads the session back from. The worker writes it in its own time,
@@ -97,7 +97,7 @@ export async function crash(page: Page): Promise<Recovery> {
         await w.__dispatch({ type: 'PING' }).catch(() => undefined);
     });
     await page.waitForFunction(() => (window as any).__recovered === true, undefined, {
-        timeout: 30_000,
+        timeout: ENGINE_START,
     });
     return page.evaluate(() => (window as any).__engineClient.lastRecovery);
 }

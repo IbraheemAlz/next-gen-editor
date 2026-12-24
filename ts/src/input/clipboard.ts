@@ -38,7 +38,7 @@
  * (`outgoing`), where the paste in another tab finds them. */
 import type { EngineClient, SentWrites } from '../engine/engine-client';
 import { nameCopy } from '../engine/large-copy';
-import { insertPictures, readPicture } from '@nge/core/picture-files';
+import { insertPictures, readPicture, readPictures } from '@nge/core/picture-files';
 import type { ClipboardMedia, Event, LogicalRange } from '../engine/types';
 import { keepBack, wholeCopy } from './own-copy';
 import { planPaste, type PasteFlavours } from './paste-plan';
@@ -349,7 +349,7 @@ export function readTransferFlavours(
     data: DataTransfer | null | undefined,
 ): (PasteFlavours & { files: Blob[] }) | null {
     if (!data || data.types.length === 0) return null;
-    const files: Blob[] = [];
+    const files: File[] = [];
     for (const item of Array.from(data.items)) {
         if (item.kind !== 'file' || !item.type.startsWith('image/')) continue;
         const file = item.getAsFile();
@@ -358,7 +358,7 @@ export function readTransferFlavours(
     return {
         html: data.types.includes('text/html') ? data.getData('text/html') : '',
         plain: data.types.includes('text/plain') ? data.getData('text/plain') : '',
-        images: files.map((f) => ({ type: f.type, size: f.size })),
+        images: files.map(({ type, size, name }) => ({ type, size, name })),
         files,
     };
 }
@@ -410,6 +410,21 @@ async function pastePicture(
     return client.dispatch(insert.command, insert.transfer);
 }
 
+/** Issue #1179 - picture files copied in the file manager: together, in one undo
+ *  step, as when they are dropped. */
+async function pastePictureFiles(
+    client: PasteClient,
+    files: readonly File[],
+    opts: PasteOptions,
+): Promise<Event | undefined> {
+    const { pictures, leftOut } = await readPictures(files);
+    client.reportPasteNotes?.(leftOut);
+    const insert = insertPictures(pictures);
+    if (!insert) return undefined;
+    opts.beforePicture?.();
+    return client.dispatch(insert.command, insert.transfer);
+}
+
 /** Paste the system clipboard at the caret: a picture-only clipboard as a
  *  picture (issue #613), else HTML when present, else plain
  *  (`planPaste`). When `forcePlain` is true (Ctrl/Cmd+Shift+V,
@@ -450,6 +465,12 @@ export async function paste(
             const blob = flavours.files[plan.index];
             return blob ? pastePicture(client, blob, opts) : undefined;
         }
+        case 'image-files':
+            return pastePictureFiles(
+                client,
+                flavours.files.filter((file) => file instanceof File),
+                opts,
+            );
         case 'refuse-image':
             /* Issue #616 — said, never silently nothing. */
             client.reportPasteNotes?.([{ reason: plan.reason, count: 1 }]);
