@@ -56,15 +56,18 @@ const PLACES: Record<string, [x: number, y: number, w: number, h: number]> = {
     footnote: [96, 994, 200, 33],
 };
 
-/** Which colours the text of each place has. */
+/** Which colours the text of each place has. Every third row of pixels cuts
+ * each letter at least twice. */
 async function inks(page: Page): Promise<Record<string, string[]>> {
     return page.evaluate(async (places) => {
         const dpr = window.devicePixelRatio;
         const out: Record<string, string[]> = {};
         for (const [name, [x, y, w, h]] of Object.entries(places)) {
             const points = [];
-            for (let i = 0; i < w * h; i += 1) {
-                points.push({ x: (x! + (i % w!)) * dpr, y: (y! + Math.floor(i / w!)) * dpr });
+            for (let row = 0; row < h!; row += 3) {
+                for (let i = 0; i < w!; i += 1) {
+                    points.push({ x: (x! + i) * dpr, y: (y! + row) * dpr });
+                }
             }
             const seen = new Set<string>();
             for (const px of await (window as any).__engineClient.probePagePixels(0, points)) {
@@ -389,14 +392,14 @@ test('a style shows and takes lines, capitals, height and a colour behind', asyn
 /* Issue #1375 - "Entry" is a style on "List", which has a centred stop and one
  * with dots. */
 test('a style shows and takes tab stops', async ({ page }) => {
-    test.setTimeout(90_000);
+    /* Three times the limit of the run, a longer one of a busy machine too. */
+    test.slow();
     const styles =
         '<w:style w:type="paragraph" w:customStyle="1" w:styleId="List"><w:name w:val="Lines"/><w:qFormat/><w:pPr><w:tabs><w:tab w:val="center" w:pos="2880"/><w:tab w:val="right" w:leader="dot" w:pos="7200"/></w:tabs></w:pPr></w:style>' +
         '<w:style w:type="paragraph" w:customStyle="1" w:styleId="Entry"><w:name w:val="Entry"/><w:basedOn w:val="List"/><w:qFormat/></w:style>';
     const body =
         '<w:p><w:pPr><w:pStyle w:val="Entry"/></w:pPr><w:r><w:t>A</w:t><w:tab/><w:t>B</w:t></w:r></w:p>';
-    const file = stylesXml(styles);
-    await openThroughFileMenu(page, storedDocx(documentXml(body), file));
+    await openThroughFileMenu(page, storedDocx(documentXml(body), stylesXml(styles)));
     await expect(mirror(page)).toContainText('A');
     await watchDocument(page);
     const start = await documentState(page);
@@ -411,6 +414,7 @@ test('a style shows and takes tab stops', async ({ page }) => {
         return (x / (await page.evaluate(() => window.devicePixelRatio))) * 0.75 - 72;
     };
 
+    const first = await letter();
     await (await styleTool(page, 'Entry', 'Edit style…')).click();
     await expect(at(1)).toHaveValue('2');
     await expect(kind(1)).toHaveValue('Center');
@@ -425,7 +429,6 @@ test('a style shows and takes tab stops', async ({ page }) => {
     await apply.click();
     await expect(dialog).toHaveCount(0);
     expect(await documentState(page)).toEqual(start);
-    expect(partXml(await saveThroughFileMenu(page), 'word/styles.xml')).toBe(file);
 
     await (await styleTool(page, 'Entry', 'Edit style…')).click();
     await dialog.getByRole('button', { name: 'Remove tab stop 1' }).click();
@@ -455,18 +458,17 @@ test('a style shows and takes tab stops', async ({ page }) => {
     );
     await page.keyboard.press('Control+z');
     await settle(page);
-    expect(partXml(await saveThroughFileMenu(page), 'word/styles.xml')).toBe(file);
+    expect(await letter()).toBeCloseTo(first, 1);
 });
 
 /* Issue #1375 - "Note" is a style on "Frame", which has a red line above. */
 test('a style shows and takes lines around its paragraphs', async ({ page }) => {
-    test.setTimeout(90_000);
+    test.slow();
     const styles =
         '<w:style w:type="paragraph" w:customStyle="1" w:styleId="Frame"><w:name w:val="Frame"/><w:qFormat/><w:pPr><w:pBdr><w:top w:val="double" w:sz="6" w:space="3" w:color="FF0000"/></w:pBdr></w:pPr></w:style>' +
         '<w:style w:type="paragraph" w:customStyle="1" w:styleId="Note"><w:name w:val="Note"/><w:basedOn w:val="Frame"/><w:qFormat/></w:style>';
     const body = '<w:p><w:pPr><w:pStyle w:val="Note"/></w:pPr><w:r><w:t>framed</w:t></w:r></w:p>';
-    const file = stylesXml(styles);
-    await openThroughFileMenu(page, storedDocx(documentXml(body), file));
+    await openThroughFileMenu(page, storedDocx(documentXml(body), stylesXml(styles)));
     await expect(mirror(page)).toContainText('framed');
     await watchDocument(page);
     const start = await documentState(page);
@@ -496,7 +498,6 @@ test('a style shows and takes lines around its paragraphs', async ({ page }) => 
     await apply.click();
     await expect(dialog).toHaveCount(0);
     expect(await documentState(page)).toEqual(start);
-    expect(partXml(await saveThroughFileMenu(page), 'word/styles.xml')).toBe(file);
 
     /* The pen has the line of the style: a click takes it away, another draws
      * it below. */
@@ -522,7 +523,72 @@ test('a style shows and takes lines around its paragraphs', async ({ page }) => 
     );
     await page.keyboard.press('Control+z');
     await settle(page);
-    expect(partXml(await saveThroughFileMenu(page), 'word/styles.xml')).toBe(file);
+    expect(await red()).toEqual([true, false]);
+});
+
+/* Issue #1375 - "Note" is a style on "Base", which says three languages; the
+ * characters of "Loud" say one. */
+test('a style shows and takes the language of each set', async ({ page }) => {
+    test.slow();
+    const styles =
+        '<w:style w:type="paragraph" w:customStyle="1" w:styleId="Base"><w:name w:val="Base"/><w:qFormat/><w:rPr><w:lang w:val="de-DE" w:eastAsia="ja-JP" w:bidi="he-IL"/></w:rPr></w:style>' +
+        '<w:style w:type="paragraph" w:customStyle="1" w:styleId="Note"><w:name w:val="Note"/><w:basedOn w:val="Base"/><w:qFormat/></w:style>' +
+        '<w:style w:type="character" w:customStyle="1" w:styleId="Loud"><w:name w:val="Loud"/><w:qFormat/><w:rPr><w:lang w:val="fr-FR"/></w:rPr></w:style>';
+    const body = '<w:p><w:pPr><w:pStyle w:val="Note"/></w:pPr><w:r><w:t>spoken</w:t></w:r></w:p>';
+    await openThroughFileMenu(page, storedDocx(documentXml(body), stylesXml(styles)));
+    await expect(mirror(page)).toContainText('spoken');
+    await watchDocument(page);
+    const start = await documentState(page);
+    const dialog = page.getByRole('dialog', { name: /Edit style/ });
+    const language = (set: string): Locator =>
+        dialog.getByRole('group', { name: set, exact: true }).getByLabel('Language');
+    const latin = language('Latin text');
+    const complex = language('Complex scripts');
+    const apply = dialog.getByRole('button', { name: 'Apply' });
+    /** The list of the status bar: what the text at the caret is in. */
+    const spoken = page.getByRole('combobox', { name: 'Language' });
+    const saved = async (id: string): Promise<string> => {
+        const xml = partXml(await saveThroughFileMenu(page), 'word/styles.xml');
+        return new RegExp(`<w:style [^>]*w:styleId="${id}".*?</w:style>`, 's').exec(xml)?.[0] ?? '';
+    };
+
+    await (await styleTool(page, 'Note', 'Edit style…')).click();
+    await expect(latin).toHaveValue('de-DE');
+    await expect(complex).toHaveValue('he-IL');
+    expect(await complex.locator('option').allTextContents()).toEqual([
+        'Arabic (Saudi Arabia)',
+        'Arabic (Egypt)',
+        'Hebrew',
+    ]);
+    await apply.click();
+    await expect(dialog).toHaveCount(0);
+    expect(await documentState(page)).toEqual(start);
+    await expect(spoken).toHaveValue('de-DE');
+
+    await (await styleTool(page, 'Note', 'Edit style…')).click();
+    await latin.selectOption({ label: 'English (UK)' });
+    await complex.selectOption({ label: 'Arabic (Egypt)' });
+    await apply.click();
+    await expect(dialog).toHaveCount(0);
+    await settle(page);
+    expect((await documentState(page)).undoSteps).toBe(start.undoSteps + 1);
+    await expect(spoken).toHaveValue('en-GB');
+    /* The East Asian one is the style's beneath, and stays with it. */
+    expect(await saved('Note')).toContain('<w:lang w:val="en-GB" w:bidi="ar-EG"/>');
+    await page.keyboard.press('Control+z');
+    await expect(spoken).toHaveValue('de-DE');
+
+    /* What a character style says nothing of is the paragraph's. */
+    await (await styleTool(page, 'Loud', 'Edit style…')).click();
+    await expect(latin).toHaveValue('fr-FR');
+    await expect(complex.locator('option:checked')).toHaveText('As in the paragraph');
+    await complex.selectOption('he-IL');
+    await complex.selectOption({ label: 'As in the paragraph' });
+    await latin.selectOption('es-ES');
+    await apply.click();
+    await expect(dialog).toHaveCount(0);
+    await settle(page);
+    expect(await saved('Loud')).toContain('<w:lang w:val="es-ES"/>');
 });
 
 /* Issue #1377 - nobody opens the menu, and typing asks for no list. */

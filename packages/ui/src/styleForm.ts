@@ -56,6 +56,9 @@ export interface StyleForm {
     caps: boolean | undefined;
     small_caps: boolean | undefined;
     script: VerticalScript | undefined;
+    /** Of its Latin and of its complex-script text. */
+    language: string | undefined;
+    language_cs: string | undefined;
     effects: EffectsDraft;
     /** Absent for a character style. */
     paragraph: ParagraphForm | undefined;
@@ -85,6 +88,8 @@ export function openStyle(style: StyleReport): StyleForm {
         caps: said('caps', attrs.caps),
         small_caps: said('small_caps', attrs.small_caps),
         script: said('script', attrs.script),
+        language: said('language', attrs.language),
+        language_cs: said('language_cs', style.language_cs),
         effects: {
             hidden: silent?.hidden ? 'mixed' : effects.hidden,
             scale: silent?.scale ? undefined : effects.scale,
@@ -242,11 +247,14 @@ export function styleChange(
     const complex = slotPatch(opened.complex_script, form.complex_script);
     const alike = slotFormats(latin, complex).every(([slot]) => slot === 'Both');
     const first = inSlot(alike ? 'Both' : 'Latin', latin, nameOf);
-    const second = alike ? undefined : inSlot('ComplexScript', complex, nameOf);
+    const second = inSlot('ComplexScript', alike ? {} : complex, nameOf);
     const changed = effectsPatch(opened.effects, effects);
-    const newly = <K extends 'underline' | 'strike' | 'caps' | 'small_caps' | 'script'>(
+    const newly = <K extends keyof Letters | 'underline' | 'language' | 'language_cs'>(
         key: K,
-    ): StyleForm[K] => (form[key] === opened[key] ? undefined : form[key]);
+    ): StyleForm[K] | undefined => (form[key] === opened[key] ? undefined : form[key]);
+    /* A language goes to the text of its script, whichever patch says it: one
+       patch says one. */
+    const speaks = (language: string | undefined) => (language === undefined ? {} : { language });
     const picked = (key: 'color' | 'behind'): Color | undefined => {
         const color = form[key];
         if (color === undefined || color === opened[key]) return undefined;
@@ -263,8 +271,9 @@ export function styleChange(
         small_caps: newly('small_caps'),
         ...(script === undefined ? {} : { script }),
         ...(changed ? { effects: changed } : {}),
+        ...speaks(newly('language')),
     });
-    const complex_script = said(second);
+    const complex_script = said({ ...second, ...speaks(newly('language_cs')) });
     const display_name = name === opened.name ? undefined : name;
     const settings = paragraph?.patch;
     const moved = form.based_on !== opened.based_on;
