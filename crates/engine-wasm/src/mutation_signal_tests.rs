@@ -1305,3 +1305,342 @@ fn a_formatting_no_op_keeps_the_source_bytes() {
     assert!(!dirty(&e, 0), "the first, already centred, stays clean");
     assert!(dirty(&e, 1), "the second is regenerated");
 }
+
+/* ---- Issue #812: page setup that sets what is already there is no edit ---- */
+
+/// One command per page-setup / section family (plus the style definition,
+/// which has the same shape). Each one CHANGES a stock document the first
+/// time and finds everything already set the second time.
+fn page_setup_families() -> Vec<(&'static str, Command)> {
+    let at = || bpos_top(0, 0);
+    vec![
+        (
+            "section: margins",
+            Command::SetPageMargins {
+                at: at(),
+                top_pt: 36.0,
+                right_pt: 54.0,
+                bottom_pt: 36.0,
+                left_pt: 54.0,
+            },
+        ),
+        (
+            "section: orientation",
+            Command::SetPageOrientation {
+                at: at(),
+                orientation: BridgePageOrientation::Landscape,
+            },
+        ),
+        (
+            "section: columns",
+            Command::SetColumns {
+                at: at(),
+                count: 2,
+                gutter_pt: 24.0,
+                cols: Vec::new(),
+                separator: None,
+            },
+        ),
+        (
+            "section: columns of their own widths, a line between",
+            Command::SetColumns {
+                at: at(),
+                count: 2,
+                gutter_pt: 36.0,
+                cols: vec![
+                    BridgeColumn {
+                        width_pt: 120.0,
+                        space_pt: 36.0,
+                    },
+                    BridgeColumn {
+                        width_pt: 295.3,
+                        space_pt: 0.0,
+                    },
+                ],
+                separator: Some(true),
+            },
+        ),
+        (
+            "section: direction",
+            Command::SetSectionDirection {
+                at: at(),
+                direction: Direction::Rtl,
+            },
+        ),
+        (
+            "section: different first page",
+            Command::SetTitlePage { enabled: true },
+        ),
+        (
+            "document: different odd and even pages",
+            Command::SetEvenOddHeaders { enabled: true },
+        ),
+    ]
+}
+
+/// The page-setup half of a style: the definition is what the command
+/// touches, so a patch equal to it is no edit.
+fn modify_heading() -> Command {
+    Command::ModifyStyle {
+        style_id: "Heading1".into(),
+        properties: BridgeStyleProperties {
+            run_props: Some(bridge::BridgeSpanStylePatch {
+                bold: Some(true),
+                font_size: Some(21.0),
+                ..Default::default()
+            }),
+            para_props: Some(bridge::BridgeParaPropertiesPatch {
+                alignment: Some(BridgeAlignment::Center),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    }
+}
+
+#[test]
+fn a_page_setup_command_that_sets_what_is_there_is_not_an_edit() {
+    let mut violations = Vec::new();
+    for (label, cmd) in page_setup_families() {
+        let mut e = engine_with(text_doc());
+        violations.extend(repeat_violation(
+            &mut e,
+            &format!("last section / {label}"),
+            cmd,
+        ));
+    }
+    /* The same on a section a paragraph mark closes: its properties live on
+    that paragraph, which a no-op must not touch either. */
+    for (label, cmd) in page_setup_families() {
+        let mut e = engine_with(text_doc());
+        apply(
+            &mut e,
+            Command::InsertSectionBreak {
+                at: bpos_top(0, 5),
+                kind: SectionBreakKind::NextPage,
+            },
+        );
+        apply(
+            &mut e,
+            Command::SetSelection {
+                range: range(0, 0, 0),
+                caret: bpos_top(0, 0),
+            },
+        );
+        violations.extend(repeat_violation(
+            &mut e,
+            &format!("inner section / {label}"),
+            cmd,
+        ));
+    }
+    /* A style definition. */
+    let mut e = engine_with(text_doc());
+    apply(
+        &mut e,
+        Command::ApplyStyle {
+            range: Some(range(0, 0, 0)),
+            style_id: Some("Heading1".into()),
+        },
+    );
+    violations.extend(repeat_violation(
+        &mut e,
+        "style: definition",
+        modify_heading(),
+    ));
+    assert_no_violations(violations);
+}
+
+/// Page setup set to what the FILE already says: the section keeps its
+/// source bytes and the saved package is the one that was opened.
+#[test]
+fn a_page_setup_no_op_keeps_the_source_bytes() {
+    let mut e = engine_with(text_doc());
+    let bytes = format_docx::test_fixtures::uneven_columns_docx();
+    let evt = apply(&mut e, Command::LoadDocx { bytes });
+    assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+    let save = |e: &mut Engine| -> Vec<u8> {
+        match apply(e, Command::SaveDocx) {
+            Event::DocumentSaved { bytes, .. } => bytes,
+            other => panic!("save answered {other:?}"),
+        }
+    };
+    let zero_edit = save(&mut e);
+    let kept = history(&e);
+    /* Section 1 is closed by paragraph 5, section 2 by the body. */
+    for block in [0u32, 8] {
+        let at = || bpos_top(block, 0);
+        for cmd in [
+            Command::SetPageMargins {
+                at: at(),
+                top_pt: 72.0,
+                right_pt: 72.0,
+                bottom_pt: 72.0,
+                left_pt: 72.0,
+            },
+            Command::SetPageOrientation {
+                at: at(),
+                orientation: BridgePageOrientation::Portrait,
+            },
+            Command::SetTitlePage { enabled: false },
+            Command::SetEvenOddHeaders { enabled: false },
+        ] {
+            let evt = apply(&mut e, cmd.clone());
+            assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
+            assert_eq!(history(&e), kept, "block {block}: {cmd:?}");
+        }
+    }
+    let marker = e.undo.current().blocks[5].as_paragraph().expect("marker");
+    assert!(!marker.dirty, "the section-closing paragraph stays clean");
+    assert_eq!(save(&mut e), zero_edit, "the saved file is unchanged");
+}
+
+/// In a header the two header switches re-anchor the story; setting them to
+/// what they are must neither push a step nor leave the header.
+#[test]
+fn a_header_switch_no_op_in_a_header_keeps_the_story() {
+    for (label, cmd) in [
+        (
+            "different first page",
+            Command::SetTitlePage { enabled: true },
+        ),
+        (
+            "different odd and even pages",
+            Command::SetEvenOddHeaders { enabled: true },
+        ),
+    ] {
+        let mut e = engine_with(text_doc());
+        apply(
+            &mut e,
+            Command::EnterHeaderFooter {
+                page: 0,
+                area: HeaderFooterArea::Header,
+                slot: None,
+            },
+        );
+        apply(&mut e, insert("head"));
+        apply(&mut e, cmd.clone());
+        assert!(e.story_active(), "{label}: still in the band");
+        let kept = history(&e);
+        let evt = apply(&mut e, cmd);
+        assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
+        assert!(e.story_active(), "{label}: the repeat keeps the band open");
+        assert_eq!(history(&e), kept, "{label}: the repeat pushed a step");
+    }
+}
+
+/// `"a\u{FFFC}b"` with a floating picture (0.5 in, 0.25 in into its frames,
+/// square wrap) anchored at byte 1.
+fn floating_picture_doc() -> DocumentTree {
+    let mut doc = DocumentTree::from_text("a\u{FFFC}b");
+    if let Some(p) = doc.blocks[0].as_paragraph_mut() {
+        p.inline_objects.push(engine::InlineObject {
+            at: 1,
+            kind: engine::InlineKind::Image {
+                rel_id: "nge_float_1".to_string(),
+                width_emu: 914_400,
+                height_emu: 457_200,
+                media_key: None,
+                framing: Default::default(),
+            },
+            anchor: Some(Box::new(engine::FloatAnchor::default())),
+            source_xml: None,
+        });
+    }
+    doc
+}
+
+/// A picture dropped where it was, resized to its own size or given the
+/// wrap mode it has.
+#[test]
+fn a_picture_command_that_sets_what_is_there_is_not_an_edit() {
+    let path = || WirePath::top(0);
+    let mut violations = Vec::new();
+    for (label, cmd) in [
+        (
+            "picture: size",
+            Command::ResizeImage {
+                path: path(),
+                at: 1,
+                width_emu: 1_828_800,
+                height_emu: 914_400,
+                story: Vec::new(),
+            },
+        ),
+        (
+            "picture: position",
+            Command::MoveImage {
+                path: path(),
+                at: 1,
+                offset_h_emu: 457_200,
+                offset_v_emu: 228_600,
+                story: Vec::new(),
+            },
+        ),
+        (
+            "picture: wrap",
+            Command::SetImageWrap {
+                path: path(),
+                at: 1,
+                wrap: bridge::ImageWrapMode::TopAndBottom,
+                story: Vec::new(),
+            },
+        ),
+    ] {
+        let mut e = engine_with(floating_picture_doc());
+        /* The redo branch of `repeat_violation` types at the caret: keep it
+        after the picture so the picture's address holds. */
+        apply(
+            &mut e,
+            Command::SetSelection {
+                range: range(0, 4, 4),
+                caret: bpos_top(0, 4),
+            },
+        );
+        violations.extend(repeat_violation(&mut e, label, cmd));
+    }
+    assert_no_violations(violations);
+}
+
+/// "Link to Previous" set to the state the band is already in.
+#[test]
+fn a_header_link_no_op_is_not_an_edit() {
+    let mut e = engine_with(text_doc());
+    apply(
+        &mut e,
+        Command::EnterHeaderFooter {
+            page: 0,
+            area: HeaderFooterArea::Header,
+            slot: None,
+        },
+    );
+    apply(&mut e, insert("one"));
+    apply(&mut e, Command::ExitHeaderFooter);
+    apply(
+        &mut e,
+        Command::InsertSectionBreak {
+            at: bpos_top(0, 5),
+            kind: SectionBreakKind::NextPage,
+        },
+    );
+    apply(
+        &mut e,
+        Command::EnterHeaderFooter {
+            page: 1,
+            area: HeaderFooterArea::Header,
+            slot: None,
+        },
+    );
+    assert!(e.story_active(), "editing section 2's header");
+    /* A fresh section is born linked: linking it again changes nothing. */
+    let kept = history(&e);
+    let evt = apply(&mut e, Command::SetHeaderFooterLink { linked: true });
+    assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
+    assert_eq!(history(&e), kept, "linking a linked header");
+    assert!(e.story_active(), "and the header stays open");
+    /* Unlink is an edit once, then nothing. */
+    apply(&mut e, Command::SetHeaderFooterLink { linked: false });
+    assert!(e.mutation_seq > kept.seq, "unlinking forks the part");
+    let forked = history(&e);
+    apply(&mut e, Command::SetHeaderFooterLink { linked: false });
+    assert_eq!(history(&e), forked, "unlinking an unlinked header");
+}

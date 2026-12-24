@@ -1,0 +1,101 @@
+.nge-columns__presets {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: var(--nge-space-1);
+}
+
+.nge-columns__preset {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--nge-space-1);
+    padding: var(--nge-space-2) 0;
+    border: 1px solid transparent;
+    border-radius: var(--nge-radius-md);
+    background: transparent;
+    color: var(--nge-color-text);
+    font: 500 var(--nge-font-size-sm)/1 var(--nge-font-ui);
+    cursor: pointer;
+}
+
+.nge-columns__preset:hover:not([disabled]) {
+    background: var(--nge-color-surface-alt);
+}
+
+.nge-columns__preset[aria-pressed="true"] {
+    border-color: var(--nge-color-primary);
+    color: var(--nge-color-primary);
+}
+
+.nge-columns__preset:focus-visible {
+    outline: 2px solid var(--nge-color-primary);
+    outline-offset: 1px;
+}
+
+.nge-columns__preset[disabled] {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.nge-columns__count {
+    display: grid;
+    grid-template-columns: 1fr 96px;
+    align-items: center;
+    gap: var(--nge-space-3);
+}
+
+/* Three rows under the heading, as in Word; the rest scrolls. */
+.nge-columns__scroll {
+    height: 134px;
+    overflow-y: auto;
+    border: 1px solid var(--nge-color-border);
+    border-radius: var(--nge-radius-md);
+}
+
+.nge-columns__table {
+    width: 100%;
+    border-collapse: collapse;
+    font: 500 var(--nge-font-size-sm)/1.2 var(--nge-font-ui);
+}
+
+.nge-columns__table th {
+    font-weight: 500;
+    text-align: start;
+}
+
+.nge-columns__table thead th {
+    position: sticky;
+    top: 0;
+    padding: var(--nge-space-1) var(--nge-space-2);
+    background: var(--nge-color-surface-alt);
+    color: var(--nge-color-text-muted);
+    white-space: nowrap;
+}
+
+.nge-columns__table tbody th {
+    padding-inline-start: var(--nge-space-2);
+}
+
+.nge-columns__table td {
+    width: 92px;
+    padding: 2px var(--nge-space-1);
+}
+
+.nge-columns__table input[disabled] {
+    background: var(--nge-color-surface-alt);
+    color: var(--nge-color-text-muted);
+    cursor: not-allowed;
+}
+
+.nge-columns__checks {
+    display: grid;
+    gap: var(--nge-space-2);
+}
+
+.nge-columns__check {
+    display: flex;
+    align-items: center;
+    gap: var(--nge-space-2);
+    width: fit-content;
+    cursor: pointer;
+}

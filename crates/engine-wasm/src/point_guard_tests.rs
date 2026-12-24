@@ -200,28 +200,122 @@ fn margins_that_swallow_a_letter_page_are_refused_and_the_section_is_untouched()
 
 // ---- SetColumns -----------------------------------------------------------
 
+fn columns(count: u8, gutter_pt: f32, cols: Vec<BridgeColumn>) -> Command {
+    Command::SetColumns {
+        at: bpos_top(0, 0),
+        count,
+        gutter_pt,
+        cols,
+        separator: None,
+    }
+}
+
+fn col(width_pt: f32, space_pt: f32) -> BridgeColumn {
+    BridgeColumn { width_pt, space_pt }
+}
+
 #[test]
 fn set_columns_refuses_a_gutter_outside_zero_to_1584() {
     for bad in UNSIGNED_BAD {
         let mut e = engine_over("hello");
         let before = e.state_fingerprint_for_fuzzing();
-        let evt = e.apply_sync(Command::SetColumns {
-            at: bpos_top(0, 0),
-            count: 2,
-            gutter_pt: bad,
-        });
+        let evt = e.apply_sync(columns(2, bad, Vec::new()));
         assert_refused(&e, &evt, before, "SetColumns", "gutter_pt");
     }
     for ok in [0.0, 18.0, 36.0, 1584.0] {
         let mut e = engine_over("hello");
-        let evt = e.apply_sync(Command::SetColumns {
-            at: bpos_top(0, 0),
-            count: 2,
-            gutter_pt: ok,
-        });
+        let evt = e.apply_sync(columns(2, ok, Vec::new()));
         assert_accepted(&e, &evt, &format!("{ok}"));
         assert_eq!(e.undo.current().body_section.columns.gutter_pt, ok);
     }
+}
+
+/// Issue #729 — `SetColumns.count` took any `u8`: 255 columns two points
+/// wide, a count no other door (the reader's `<w:col>` list, a restored
+/// snapshot) keeps and Word cannot show. It is Word's 1 ..= 45, for the
+/// equal-width count and for the length of an explicit list alike.
+#[test]
+fn set_columns_refuses_a_column_count_outside_one_to_45() {
+    for bad in [0u8, 46, 100, 255] {
+        let mut e = engine_over("hello");
+        let before = e.state_fingerprint_for_fuzzing();
+        let evt = e.apply_sync(columns(bad, 0.0, Vec::new()));
+        assert_refused(&e, &evt, before, "SetColumns", "count");
+    }
+    for ok in [1u8, 2, 45] {
+        let mut e = engine_over("hello");
+        let evt = e.apply_sync(columns(ok, 0.0, Vec::new()));
+        /* One column is what the section has: accepted, not an edit. */
+        assert!(!matches!(evt, Event::Error { .. }), "{ok}: {evt:?}");
+        assert_eq!(e.undo.current().body_section.columns.count, ok);
+    }
+    let mut e = engine_over("hello");
+    let before = e.state_fingerprint_for_fuzzing();
+    let evt = e.apply_sync(columns(2, 0.0, vec![col(9.0, 1.0); 46]));
+    assert_refused(&e, &evt, before, "SetColumns", "cols (column count)");
+    let evt = e.apply_sync(columns(2, 0.0, vec![col(9.0, 1.0); 45]));
+    assert_accepted(&e, &evt, "45 explicit columns");
+    let stored = &e.undo.current().body_section.columns;
+    assert_eq!((stored.count, stored.cols.len()), (45, 45));
+}
+
+/// Issue #705 — every width and space of an explicit column list is held to
+/// the same 22 in, and a column of no width is none.
+#[test]
+fn set_columns_refuses_a_width_or_a_space_no_column_can_have() {
+    let mut cases: Vec<(BridgeColumn, &str)> = vec![(col(0.0, 36.0), "cols[1].width_pt")];
+    for bad in UNSIGNED_BAD {
+        cases.push((col(bad, 36.0), "cols[1].width_pt"));
+        cases.push((col(144.0, bad), "cols[1].space_pt"));
+    }
+    for (bad, field) in cases {
+        let mut e = engine_over("hello");
+        let before = e.state_fingerprint_for_fuzzing();
+        let evt = e.apply_sync(columns(
+            3,
+            36.0,
+            vec![col(144.0, 36.0), bad, col(100.0, 0.0)],
+        ));
+        assert_refused(&e, &evt, before, "SetColumns", field);
+    }
+    for ok in [col(0.05, 0.0), col(1584.0, 1584.0)] {
+        let mut e = engine_over("hello");
+        let evt = e.apply_sync(columns(
+            3,
+            36.0,
+            vec![col(144.0, 36.0), ok, col(100.0, 0.0)],
+        ));
+        assert_accepted(&e, &evt, &format!("{ok:?}"));
+        assert!(e.undo.current().body_section.columns.has_explicit_widths());
+    }
+}
+
+/// Issue #610 — the binding gutter counts: margins that fit a page without
+/// one are refused where the gutter leaves less than 0.1 in of text.
+#[test]
+fn margins_the_gutter_leaves_no_room_for_are_refused() {
+    let mut doc = DocumentTree::from_text("hello");
+    doc.body_section.geometry.gutter = 100.0;
+    // A4 595.3 wide: 250 + 250 leaves 95.3 pt, less than the gutter.
+    let mut e = engine_with(doc.clone());
+    let before = e.state_fingerprint_for_fuzzing();
+    let evt = e.apply_sync(margins(36.0, 250.0, 36.0, 250.0));
+    assert_refused(&e, &evt, before, "SetPageMargins", "left_pt + right_pt");
+    let Event::Error { message, .. } = evt else {
+        unreachable!("refused above");
+    };
+    assert!(message.contains("100 pt gutter"), "{message}");
+    let evt = e.apply_sync(margins(36.0, 240.0, 36.0, 240.0));
+    assert_accepted(&e, &evt, "240 + 240 + 100 leaves 15.3 pt");
+
+    // The same gutter at the top: the vertical pair carries it.
+    doc.settings.gutter_at_top = true;
+    let mut e = engine_with(doc);
+    let evt = e.apply_sync(margins(36.0, 250.0, 36.0, 250.0));
+    assert_accepted(&e, &evt, "the sides are free of the gutter");
+    let before = e.state_fingerprint_for_fuzzing();
+    let evt = e.apply_sync(margins(400.0, 72.0, 400.0, 72.0));
+    assert_refused(&e, &evt, before, "SetPageMargins", "top_pt + bottom_pt");
 }
 
 // ---- SetParagraphIndent ---------------------------------------------------

@@ -400,6 +400,9 @@ impl Walk<'_> {
                             '\t' => Some('\t'),
                             '\u{B}' | '\n' => Some(LINE_BREAK),
                             '\u{C}' => Some(PAGE_BREAK),
+                            /* A column break: a line break in the model,
+                            like the `.docx` reader's (`w:type="column"`). */
+                            '\u{E}' => Some(LINE_BREAK),
                             '\u{1E}' => Some('\u{2011}'),
                             '\u{1F}' => Some('\u{AD}'),
                             '\u{FFFE}' | '\u{FFFF}' => Some(REPLACEMENT),

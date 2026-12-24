@@ -41,7 +41,8 @@
 //! (grid columns, preferred widths, cell margins, row heights: `TWIPS`;
 //! the indent: `SIGNED_TWIPS`), the line-number distance and the list
 //! indents (numbering levels and the ones stamped on paragraphs). The
-//! byte offsets are `offset_repair`'s (#686).
+//! byte offsets are `offset_repair`'s (#686). Issue #639 - and the
+//! document's automatic tab grid (`DocumentSettings::default_tab_stop`).
 
 use crate::{
     Block, CellMargins, CellProperties, CellWidth, ColumnDef, ColumnSpec, DocumentTree,
@@ -61,6 +62,12 @@ const MAX_TWIPS: i32 = point_bounds::MAX_POINT_FIELD_TWIPS;
 /// Pull `v` into `lo..=hi`; `1` when it moved.
 fn clamp_i32(v: &mut i32, lo: i32, hi: i32) -> u32 {
     let c = (*v).clamp(lo, hi);
+    u32::from(std::mem::replace(v, c) != c)
+}
+
+/// [`clamp_i32`] for an unsigned measure's upper bound.
+fn clamp_max_u32(v: &mut u32, hi: u32) -> u32 {
+    let c = (*v).min(hi);
     u32::from(std::mem::replace(v, c) != c)
 }
 
@@ -250,6 +257,9 @@ fn repair_geometry(g: &mut PageGeometry) -> u32 {
             margin_left,
             header_offset,
             footer_offset,
+            gutter,
+            /* Issue #610 — the binding side: a flag. */
+            rtl_gutter: _,
         } = g;
         n += clamp_f32(width, point_bounds::MIN_PAGE_SIDE_PT, max, a4.width);
         n += clamp_f32(height, point_bounds::MIN_PAGE_SIDE_PT, max, a4.height);
@@ -263,6 +273,10 @@ fn repair_geometry(g: &mut PageGeometry) -> u32 {
         ] {
             n += clamp_f32(v, -max, max, default);
         }
+        /* Issue #610 — the reader's `w:gutter` is `TWIPS`. What it takes
+        of the text area is bounded where it is spent
+        (`PageGeometry::with_gutter_on`). */
+        n += clamp_f32(gutter, 0.0, max, 0.0);
     }
     /* What no single field shows: margins that together swallow the page
     (the reader's own repair, `DocxWarning::MeasureClamped`). */
@@ -278,7 +292,7 @@ fn repair_section(s: &mut SectionProps) -> u32 {
         title_pg: _,
         columns:
             ColumnSpec {
-                count: _,
+                count,
                 gutter_pt,
                 equal_width: _,
                 cols,
@@ -297,22 +311,27 @@ fn repair_section(s: &mut SectionProps) -> u32 {
         line_numbering,
         source_xml: _,
     } = s;
-    /* `columns.count` (the equal-width count): a `u8` every reader takes
-    through `.max(1)` and the paginator floors the column width at 0, so
-    any count lays out and terminates; the reader's `w:num` and
-    `SetColumns` accept 1..=255 too, so a restore-only cap would change a
-    document the other doors keep (issue #729 — #460 holds only the
-    EXPLICIT `<w:col>` list to `MAX_COLUMNS`, below). `page_num.start` is
-    a counter seed the reader takes as any `u32` too: `PageNumType::number`
-    saturates and `PageNumFormat::render` caps its letters (issue #732).
-    The note properties' `num_start` is seeded through `.max(1)` and
-    counted with `saturating_add`. */
+    /* `page_num.start` is a counter seed the reader takes as any `u32`:
+    `PageNumType::number` saturates and `PageNumFormat::render` caps its
+    letters (issue #732). The note properties' `num_start` is seeded through
+    `.max(1)` and counted with `saturating_add`. */
     let mut n = border_bounds::repair_page_borders(page_borders)
         + repair_geometry(geometry)
-        + clamp_f32(gutter_pt, 0.0, point_bounds::MAX_POINT_FIELD_PT, 0.0);
-    /* Issue #460 — explicit `<w:col>` widths / spaces: the gutter's bound,
-    and at most `MAX_COLUMNS` of them (Word's limit; the reader keeps no
-    more). */
+        + clamp_f32(
+            gutter_pt,
+            0.0,
+            point_bounds::MAX_POINT_FIELD_PT,
+            crate::DEFAULT_COLUMN_SPACE_PT,
+        );
+    /* Issue #729 — Word's column limit, for the equal-width count and the
+    explicit `<w:col>` list alike (`MAX_COLUMNS`, the bound every other
+    door holds). */
+    if !crate::column_count_in_bound(usize::from(*count)) {
+        *count = crate::clamp_column_count(u64::from(*count));
+        n += 1;
+    }
+    /* Issue #460 — explicit `<w:col>` widths / spaces: the gutter's
+    bound. */
     if cols.len() > crate::MAX_COLUMNS {
         cols.truncate(crate::MAX_COLUMNS);
         n += 1;
@@ -763,6 +782,12 @@ impl DocumentTree {
         for style in self.table_styles.values_mut() {
             n += repair_table_style(style);
         }
+        /* Issue #639 — the distance between automatic tab stops (the
+        reader's `TWIPS`). `0` stays: it reads as Word's default
+        (`DocumentSettings::default_tab_stop_twips`). */
+        if let Some(grid) = self.settings.default_tab_stop.as_mut() {
+            n += clamp_max_u32(grid, MAX_TWIPS as u32);
+        }
         n
     }
 }
@@ -835,6 +860,37 @@ mod tests {
         assert_eq!(doc.repair_bounds(), 0, "idempotent");
     }
 
+    /// Issue #729 — a restored section holds a column count Word can hold,
+    /// on the body section and on a section break's; issue #610 — and a
+    /// page gutter inside 0 ..= 22 in.
+    #[test]
+    fn a_column_count_and_a_page_gutter_are_held_to_words_limits() {
+        for (count, want) in [(0u8, 1u8), (1, 1), (45, 45), (46, 45), (255, 45)] {
+            let mut doc = DocumentTree::from_text("hello");
+            doc.body_section.columns.count = count;
+            let mut inner = SectionProps::default();
+            inner.columns.count = count;
+            doc.blocks[0]
+                .as_paragraph_mut()
+                .expect("paragraph")
+                .section_end = Some(Box::new(inner));
+            let repaired = doc.repair_bounds();
+            assert_eq!(repaired, if count == want { 0 } else { 2 }, "{count}");
+            assert_eq!(doc.body_section.columns.count, want);
+            let p = doc.blocks[0].as_paragraph().expect("paragraph");
+            assert_eq!(p.section_end.as_ref().expect("section").columns.count, want);
+            assert_eq!(crate::first_point_field_beyond_bound(&doc), None);
+            assert_eq!(doc.repair_bounds(), 0, "idempotent");
+        }
+        for (gutter, want) in [(f32::NAN, 0.0), (-5.0, 0.0), (1e30, 1584.0), (36.0, 36.0)] {
+            let mut doc = DocumentTree::from_text("hello");
+            doc.body_section.geometry.gutter = gutter;
+            doc.repair_bounds();
+            assert_eq!(doc.body_section.geometry.gutter, want, "{gutter}");
+            assert_eq!(crate::first_point_field_beyond_bound(&doc), None);
+        }
+    }
+
     /// Word keeps 64 tab stops per paragraph: a restored list longer than
     /// that keeps its first 64 (the reader's rule) and counts each stop it
     /// dropped.
@@ -858,6 +914,34 @@ mod tests {
         assert_eq!(p.props.tab_stops.len(), 64);
         assert_eq!(p.props.tab_stops[63].position_pt, 63.0, "the first 64");
         assert_eq!(doc.repair_bounds(), 0, "idempotent");
+    }
+
+    /// Issue #639 - the automatic tab grid is held to 22 in; a zero is no
+    /// measure to repair (it lays out as Word's 720 twips).
+    #[test]
+    fn the_automatic_tab_grid_is_repaired_and_never_zero_wide() {
+        let mut doc = DocumentTree::from_text("hello");
+        assert_eq!(doc.settings.default_tab_stop_twips(), 720, "absent");
+        for (stored, kept, effective, moved) in [
+            (0, 0, 720, 0),
+            (1, 1, 1, 0),
+            (360, 360, 360, 0),
+            (31_680, 31_680, 31_680, 0),
+            (31_681, 31_680, 31_680, 1),
+            (u32::MAX, 31_680, 31_680, 1),
+        ] {
+            doc.settings.default_tab_stop = Some(stored);
+            assert_eq!(doc.settings.default_tab_stop_twips(), effective, "{stored}");
+            assert_eq!(
+                crate::first_point_field_beyond_bound(&doc).is_some(),
+                moved == 1,
+                "{stored}"
+            );
+            assert_eq!(doc.repair_bounds(), moved, "{stored}");
+            assert_eq!(doc.settings.default_tab_stop, Some(kept), "{stored}");
+            assert_eq!(doc.settings.default_tab_stop_twips(), effective, "{stored}");
+            assert_eq!(crate::first_point_field_beyond_bound(&doc), None);
+        }
     }
 
     /// Issue #679 - the drawing, table, line-numbering and list-indent

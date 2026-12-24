@@ -12,7 +12,8 @@ use quick_xml::reader::Reader;
 
 #[derive(Debug, Clone, Default)]
 pub struct SettingsPart {
-    /// `<w:defaultTabStop w:val="N"/>` — twips. `None` when absent.
+    /// `<w:defaultTabStop w:val="N"/>` — twips. `None` when absent. Laid
+    /// out through `DocumentSettings::default_tab_stop_twips` (issue #639).
     pub default_tab_stop_twips: Option<u32>,
     /// `<w:evenAndOddHeaders/>` — Phase 2 audit. Toggle element; when
     /// `true`, even pages should render the `Even` header / footer
@@ -25,6 +26,9 @@ pub struct SettingsPart {
     /// Issue #354 — `<w:mirrorMargins/>`: left / right margins are
     /// inside / outside, swapped on even-numbered pages.
     pub mirror_margins: bool,
+    /// Issue #610 — `<w:gutterAtTop/>`: the binding gutter widens the top
+    /// margin, not a side one.
+    pub gutter_at_top: bool,
     /// Issue #80 — document-level `<w:footnotePr>` (position, number
     /// format / start / restart). The `<w:footnote w:id>` separator
     /// references inside it are not modelled (the stories carry their
@@ -153,6 +157,10 @@ pub fn parse_settings_xml(xml: &[u8]) -> Result<SettingsPart, DocxError> {
             }
             Event::Empty(e) | Event::Start(e) if e.name().as_ref() == b"w:mirrorMargins" => {
                 out.mirror_margins = toggle_attr(e.attributes());
+            }
+            /* Issue #610 — where the binding gutter goes. */
+            Event::Empty(e) | Event::Start(e) if e.name().as_ref() == b"w:gutterAtTop" => {
+                out.gutter_at_top = toggle_attr(e.attributes());
             }
             /* Issue #326 — the hyphenation settings. */
             Event::Empty(e) | Event::Start(e) if e.name().as_ref() == b"w:autoHyphenation" => {

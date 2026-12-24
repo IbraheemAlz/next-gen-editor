@@ -1,0 +1,380 @@
+//! THE greedy line filler: how much of a paragraph one line takes.
+//!
+//! Both composers of [`crate::paragraph`] fill their lines here — the plain
+//! one, line after line in the paragraph's column, and the float-wrap one
+//! (issue #82), segment after segment of a band — so a line breaks by the
+//! same rules beside a picture and away from it. The rules:
+//!
+//! * a line ends at a UAX #14 opportunity, and a segment (the text between
+//!   two of them) fits when its INK does: the white space it ends with
+//!   hangs past the margin (#702, [`segment_fits`]);
+//! * a U+00AD is a line end only when the hyphen it then draws fits too
+//!   (#335), and an overflowing word may hyphenate (#326);
+//! * a word longer than a whole line is cut inside, on a cluster boundary
+//!   (#703, [`char_break_fit_width`]);
+//! * a tab takes its REAL advance while the line is filled (#808), from the
+//!   one tab rule ([`crate::tabs`]): a line breaks in front of a tab whose
+//!   stop is out of reach, and a word that does not fit behind a tab takes
+//!   it along.
+//!
+//! Cost: every segment is measured once and its width added to the line's,
+//! so a paragraph costs O(breaks) measurements, not the O(breaks²) of
+//! measuring every growing prefix. The widths add up because an opportunity
+//! falls on a space, where no ligature, kerning or cursive join crosses it.
+//!
+//! Termination: every line takes at least one byte. It ends behind text it
+//! holds, behind a tab it holds, in front of a tab that is not its first
+//! byte, or inside a word past its first cluster.
+
+use crate::boxes::{LineBox, LineHyphen};
+use crate::hyphen::{
+    append_break_hyphen, auto_hyphen_point, break_hyphen_advance, ends_at_soft_hyphen,
+};
+use crate::paragraph::{
+    ParagraphConfig, build_line, char_break_fit_width, ink_end, measure_text, paragraph_bidi,
+    segment_fits,
+};
+use crate::tabs::{
+    LineFrame, PlacedTab, Reach, TabAt, TabRules, apply_placed_tabs, pen_at, tabs_of,
+};
+use std::cell::Cell;
+use text_pipeline::{ParagraphBidi, break_opportunities};
+
+/// One composed line before it is positioned: the shaped box, and how it
+/// was filled — what justification and alignment go by.
+#[derive(Debug, Clone)]
+pub(crate) struct ComposedLine {
+    pub line: LineBox,
+    /// The line WRAPPED: more text of its hard segment follows. Not the last
+    /// line of the text or one a soft break ends. Only such a line is
+    /// justified, and only its trailing white space hangs whole (#702).
+    pub broke: bool,
+    /// The width it was filled to, from its own leading edge.
+    pub width: f32,
+    /// Issue #808 — `width` reaches the trailing MARGIN: the line holds a
+    /// custom tab stop past the trailing indent.
+    pub to_margin: bool,
+    /// The last tab on the line: justification only stretches the text
+    /// behind it.
+    pub last_tab: Option<PlacedTab>,
+}
+
+/// What [`LineFiller::fill`] settled on for one line.
+#[derive(Debug, Clone)]
+pub(crate) struct LineFit {
+    /// The line's end (a paragraph byte).
+    pub end: usize,
+    hyphen: LineHyphen,
+    tabs: Vec<PlacedTab>,
+    width: f32,
+    to_margin: bool,
+}
+
+impl LineFit {
+    /// Everything up to `hi` on one line, whatever its width: what a caller
+    /// that must place the text falls back to. A line with its band to
+    /// itself always takes text, so nothing reaches it.
+    pub(crate) fn rest(hi: usize, frame: LineFrame) -> Self {
+        LineFit {
+            end: hi,
+            hyphen: LineHyphen::None,
+            tabs: Vec::new(),
+            width: frame.width,
+            to_margin: false,
+        }
+    }
+}
+
+/// The line being filled.
+struct Filling {
+    start: usize,
+    /// Everything in front of this byte is on the line …
+    placed: usize,
+    /// … and this wide. The aligned tab the line ends with so far counts
+    /// nothing: it gives way to its text.
+    advance: f32,
+    /// The last byte the line may end at.
+    last_fit: usize,
+    tabs: Vec<PlacedTab>,
+    frame: LineFrame,
+}
+
+impl Filling {
+    /// The line's width: a tab stop past the trailing indent takes the line
+    /// to the trailing margin.
+    fn width(&self) -> f32 {
+        self.tabs
+            .iter()
+            .fold(self.frame.width, |w, tab| w.max(tab.limit))
+    }
+
+    fn end(self, end: usize, hyphen: LineHyphen) -> LineFit {
+        debug_assert!(end > self.start, "a line takes at least one byte");
+        let width = self.width();
+        LineFit {
+            end,
+            hyphen,
+            width,
+            to_margin: width > self.frame.width,
+            tabs: self.tabs,
+        }
+    }
+}
+
+/// The filler of one paragraph: what every line of it is filled from,
+/// resolved once per composition.
+pub(crate) struct LineFiller<'c, 'a> {
+    pub cfg: &'c ParagraphConfig<'a>,
+    /// The paragraph's UAX #9 levels (#706).
+    pub bidi: ParagraphBidi,
+    /// UAX #14 opportunities over the whole text, ascending.
+    breaks: Vec<usize>,
+    /// Every tab of the text, ascending, and the stops they choose from.
+    tabs: Vec<TabAt>,
+    rules: TabRules<'a>,
+    /// The width of a line in the middle of the paragraph: what a word has
+    /// to fit in to be worth moving down whole.
+    whole_line: f32,
+    /// The last segment measured, `(from, to, advance)`. The one that
+    /// overflows a line opens the next one, which asks for it again.
+    measured: Cell<(usize, usize, f32)>,
+}
+
+impl<'c, 'a> LineFiller<'c, 'a> {
+    pub(crate) fn new(cfg: &'c ParagraphConfig<'a>, whole_line: f32) -> Self {
+        LineFiller {
+            cfg,
+            bidi: paragraph_bidi(cfg),
+            breaks: break_opportunities(cfg.text),
+            tabs: tabs_of(cfg.text, cfg.inline_objects),
+            rules: TabRules::of(cfg),
+            whole_line,
+            measured: Cell::new((0, 0, 0.0)),
+        }
+    }
+
+    /// Fill ONE line from `start`, never past `hi` (the end of the hard
+    /// segment). `whole` says the line has its band to itself: text that
+    /// fits nowhere is then cut to fit. `None` — only for a line cut short
+    /// by a float (`!whole`) — when not even its first word fits: the caller
+    /// tries the next segment or band. `previous` are the lines above when
+    /// the paragraph hyphenates automatically (the plain composer).
+    pub(crate) fn fill(
+        &self,
+        start: usize,
+        hi: usize,
+        frame: LineFrame,
+        whole: bool,
+        previous: Option<&[ComposedLine]>,
+    ) -> Option<LineFit> {
+        let mut f = Filling {
+            start,
+            placed: start,
+            advance: 0.0,
+            last_fit: start,
+            tabs: Vec::new(),
+            frame,
+        };
+        let mut width = frame.width;
+        let mut tabs = self.tabs[self.tabs.partition_point(|t| t.at < start)..]
+            .iter()
+            .copied()
+            .peekable();
+        /* The opportunities inside this line's text; its end is the last
+        one — a range cut by a soft break has no UAX #14 opportunity there
+        (the break comes after the separator), and its last word must wrap
+        at its space too. */
+        let first = self.breaks.partition_point(|&b| b <= start);
+        let segments = self.breaks[first..]
+            .iter()
+            .copied()
+            .take_while(|&b| b < hi)
+            .chain(std::iter::once(hi));
+        for b in segments {
+            while f.placed < b {
+                /* Issue #808 — a tab cuts its segment: the line may end on
+                either side of it, whatever UAX #14 says. */
+                let tab = tabs.next_if(|t| t.at < b);
+                let to = tab.map_or(b, |t| t.at);
+                if f.placed < to {
+                    let advance = self.measure(f.placed, to);
+                    if !segment_fits(self.cfg, width, f.advance, f.placed, to, advance) {
+                        return self.wrap(f, to, width, whole, previous);
+                    }
+                    f.advance += advance;
+                    f.placed = to;
+                    /* Issue #335 — a line may END right after a U+00AD only
+                    when the hyphen it then draws fits too; the text still
+                    continues past it at its natural (invisible) width. */
+                    if tab.is_some()
+                        || !ends_at_soft_hyphen(self.cfg.text, to)
+                        || f.advance + break_hyphen_advance(self.cfg, start, to) <= width
+                    {
+                        f.last_fit = to;
+                    }
+                }
+                let Some(tab) = tab else { continue };
+                let pen = self.pen(&f, tab);
+                let placed = match self.rules.reach(tab, pen, frame, width) {
+                    Reach::Stop(placed) => placed,
+                    /* No stop of this line is in reach: the tab starts the
+                    next one. */
+                    Reach::Beyond { .. } if tab.at > start => {
+                        return Some(f.end(tab.at, LineHyphen::None));
+                    }
+                    Reach::Beyond { alone } if whole => alone,
+                    Reach::Beyond { .. } => return None,
+                };
+                width = width.max(placed.limit);
+                f.advance = placed.text_from();
+                f.placed = tab.end;
+                f.last_fit = tab.end;
+                f.tabs.push(placed);
+            }
+        }
+        Some(f.end(hi, LineHyphen::None))
+    }
+
+    /// `f` is full: the text `[f.placed..to)` overflows it. Where does the
+    /// line end?
+    fn wrap(
+        &self,
+        f: Filling,
+        to: usize,
+        width: f32,
+        whole: bool,
+        previous: Option<&[ComposedLine]>,
+    ) -> Option<LineFit> {
+        let cfg = self.cfg;
+        /* Issue #326 — the overflowing word may hyphenate: the line ends
+        inside it with a drawn hyphen and the rest of the word opens the
+        next line. */
+        if let Some(previous) = previous
+            && let Some(hy) = cfg.hyphenation
+            && let Some(at) =
+                auto_hyphen_point(cfg, hy, previous, f.start, f.placed, to, f.advance, width)
+            && at > f.start
+        {
+            return Some(f.end(at, LineHyphen::Auto));
+        }
+        if let Some(tab) = f.tabs.last().copied()
+            && f.last_fit == tab.end
+        {
+            return self.wrap_behind_tab(f, tab, to, width, whole);
+        }
+        if f.last_fit > f.start {
+            /* Commit whatever fit so far. */
+            let end = f.last_fit;
+            let hyphen = if ends_at_soft_hyphen(cfg.text, end) {
+                LineHyphen::Soft
+            } else {
+                LineHyphen::None
+            };
+            return Some(f.end(end, hyphen));
+        }
+        if !whole {
+            return None;
+        }
+        /* Not even the first piece fits on a fresh line. Force a break
+        inside it so the word wraps instead of overflowing the page (CSS
+        `overflow-wrap: anywhere`). */
+        let end = char_break_fit_width(cfg, &self.bidi, f.start, to, width);
+        Some(f.end(end, LineHyphen::None))
+    }
+
+    /// Issue #808 — the first word behind `tab`, which ends at `to`, does
+    /// not fit. Rule 4 of [`crate::tabs`].
+    fn wrap_behind_tab(
+        &self,
+        mut f: Filling,
+        tab: PlacedTab,
+        to: usize,
+        width: f32,
+        whole: bool,
+    ) -> Option<LineFit> {
+        let word = self.measure(tab.end, ink_end(self.cfg.text, tab.end, to));
+        if whole && word > self.whole_line {
+            /* No line holds the word, so it is cut anyway: right here, when
+            the line has room for a cluster of it. */
+            let room = width - tab.text_from();
+            let end = char_break_fit_width(self.cfg, &self.bidi, tab.end, to, room);
+            if self.measure(tab.end, end) <= room {
+                return Some(f.end(end, LineHyphen::None));
+            }
+        }
+        if tab.at > f.start {
+            f.tabs.pop();
+            return Some(f.end(tab.at, LineHyphen::None));
+        }
+        whole.then(|| f.end(tab.end, LineHyphen::None))
+    }
+
+    /// Where the tab `tab` starts on the line `f`, everything in front of it
+    /// being placed.
+    fn pen(&self, f: &Filling, tab: TabAt) -> f32 {
+        let last = f.tabs.last();
+        if last.map_or(f.start, |t| t.end) == tab.at && last.is_none_or(|t| !t.is_aligned()) {
+            /* Nothing in between. */
+            return f.advance;
+        }
+        let from = last.map_or(f.start, |t| t.at);
+        let piece = build_line(self.cfg, &self.bidi, from, tab.end);
+        pen_at(&piece, last, tab.at, self.cfg.text, self.cfg.base_direction)
+    }
+
+    /// The advance of `text[from..to)` ([`measure_text`]).
+    fn measure(&self, from: usize, to: usize) -> f32 {
+        let (f, t, advance) = self.measured.get();
+        if (f, t) == (from, to) {
+            return advance;
+        }
+        let advance = measure_text(
+            self.cfg.fonts,
+            &self.cfg.text[from..to],
+            from as u32,
+            self.cfg.spans,
+            self.cfg.base_direction,
+            self.cfg.inline_objects,
+        );
+        self.measured.set((from, to, advance));
+        advance
+    }
+
+    /// Shape the line `[start..fit.end)` the filler settled on: its hyphen
+    /// drawn, its tabs at their stops. `wrapped`: [`ComposedLine::broke`],
+    /// which the composer knows — a fragment (#460) may end where a line of
+    /// the whole paragraph wrapped.
+    pub(crate) fn line(&self, start: usize, fit: LineFit, wrapped: bool) -> ComposedLine {
+        let mut line = build_line(self.cfg, &self.bidi, start, fit.end);
+        if !fit.hyphen.is_none() {
+            append_break_hyphen(&mut line, self.cfg.fonts, fit.end, fit.hyphen);
+        }
+        apply_placed_tabs(
+            &mut line,
+            self.cfg.text,
+            &fit.tabs,
+            wrapped,
+            self.cfg.base_direction,
+        );
+        ComposedLine {
+            line,
+            broke: wrapped,
+            width: fit.width,
+            to_margin: fit.to_margin,
+            last_tab: fit.tabs.last().copied(),
+        }
+    }
+
+    /// The zero-width line of an empty hard segment (doubled separators, a
+    /// soft break at the very start / end) at byte `at`: the caret rests on
+    /// it.
+    pub(crate) fn blank_line(&self, at: usize, frame: LineFrame) -> ComposedLine {
+        ComposedLine {
+            line: build_line(self.cfg, &self.bidi, at, at),
+            broke: false,
+            width: frame.width,
+            to_margin: false,
+            last_tab: None,
+        }
+    }
+}
