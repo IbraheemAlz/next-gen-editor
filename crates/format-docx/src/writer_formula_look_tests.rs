@@ -51,6 +51,8 @@ fn saved(archive: &DocxArchive, doc: &DocumentTree) -> String {
 }
 
 const S20: &str = "<w:sz w:val=\"40\"/><w:szCs w:val=\"40\"/>";
+const S16: &str = "<w:sz w:val=\"32\"/><w:szCs w:val=\"32\"/>";
+/// The size of the text around the formulas.
 const S14: &str = "<w:sz w:val=\"28\"/><w:szCs w:val=\"28\"/>";
 const IN_RED: &str = "<w:color w:val=\"FF0000\"/>";
 
@@ -104,14 +106,15 @@ fn a_size_and_a_colour_go_into_every_part() {
         ..SpanStyle::default()
     };
     let accent = "<w:color w:val=\"4472C4\" w:themeColor=\"accent1\"/>";
-    let red_14 = format!("{IN_RED}{S14}");
+    let red_16 = format!("{IN_RED}{S16}");
     let accent_20 = format!("{accent}{S20}");
     let cases = [
-        ([""; 4], sized(14.0), [S14; 4]),
+        ([""; 4], sized(16.0), [S16; 4]),
+        /* Back to the size of the text: every part has to say it. */
         ([S20; 4], sized(14.0), [S14; 4]),
         ([S20, "", S14, S20], sized(14.0), [S14; 4]),
         /* The colours of the parts stay when only the size is set. */
-        ([IN_RED, "", "", ""], sized(14.0), [&red_14, S14, S14, S14]),
+        ([IN_RED, "", "", ""], sized(16.0), [&red_16, S16, S16, S16]),
         ([S20; 4], in_theme, [&accent_20; 4]),
     ];
     for (from, look, to) in cases {
@@ -128,6 +131,11 @@ fn a_size_and_a_colour_go_into_every_part() {
         let once_more = saved(&again, &typed);
         assert!(once_more.contains(&fraction(to)), "{once_more}");
     }
+    /* Of a formula that says none it is nothing to say (issue #1199). */
+    let source = page(&fraction([""; 4]));
+    let archive = read_docx(&source).expect("read");
+    let doc = archive.document.apply_style(at(2), at(5), sized(14.0));
+    assert_eq!(saved(&archive, &doc), document_xml_of(&source));
 }
 
 /// Clear Formatting takes the sizes and colours of the parts too.

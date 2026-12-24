@@ -15,7 +15,7 @@ import type {
     PageVerticalAlignment,
     SectionPart,
 } from '@nge/core';
-import { tn } from './language';
+import { t, tn } from './language';
 import { sectionMargins, type Margins } from './marginPresets';
 import { sameLength } from './measure';
 import { laid, samePaper, upright, type Paper } from './pageSizes';
@@ -187,16 +187,84 @@ function shownParts(setup: PageSetup): PageSetupPatch {
     };
 }
 
-/** What Apply sends. The whole document gets what the user changed, and each
- *  section keeps the rest of its own; with nothing changed "Whole document"
- *  can only mean what the dialog shows. */
+/** What Apply sends. The whole document, or the part of it that is chosen,
+ *  gets what the user changed, and each section keeps the rest of its own;
+ *  with nothing changed the choice can only mean what the dialog shows. */
 export function pageSetupPatch(
     found: PageSetup,
     draft: PageSetup,
     applyTo: PageSetupScope,
 ): PageSetupPatch | undefined {
     const changed = changedParts(found, draft);
-    return applyTo === 'WholeDocument'
-        ? { ...(changed ?? shownParts(draft)), applyTo }
-        : changed;
+    return applyTo === 'Selection' ? changed : { ...(changed ?? shownParts(draft)), applyTo };
+}
+
+/** Where the dialog was opened. */
+export interface ApplyPlace {
+    /** The sections of the document, and those the selection touches. */
+    sections: number;
+    touched: number;
+    /** Something is selected. */
+    selected: boolean;
+    inTable: boolean;
+}
+
+export interface ApplyChoice {
+    scope: PageSetupScope;
+    label: string;
+    disabled?: boolean;
+}
+
+/** Word's "Apply to" (issues #998 / #1076): the sections there are, a part of
+ *  the text, all of it. With one section the first is the last. */
+export function applyChoices(place: ApplyPlace): ApplyChoice[] {
+    const { sections, touched, selected, inTable } = place;
+    const all = t('Whole document');
+    const some = t(touched > 1 ? 'Selected sections' : 'This section');
+    return [
+        { scope: 'Selection', label: sections > 1 ? some : all },
+        selected
+            ? { scope: 'SelectedText', label: t('Selected text') }
+            : {
+                  scope: 'ThisPointForward',
+                  label: t(
+                      inTable
+                          ? 'This point forward (not inside a table)'
+                          : 'This point forward',
+                  ),
+                  disabled: inTable,
+              },
+        ...(sections > 1 ? [{ scope: 'WholeDocument', label: all } as const] : []),
+    ];
+}
+
+/** What the choice does, in words. */
+export function applyHint(
+    scope: PageSetupScope,
+    sections: number,
+    changed: boolean,
+): string | undefined {
+    switch (scope) {
+        case 'Selection':
+            return undefined;
+        case 'WholeDocument':
+            return t(
+                changed
+                    ? 'All {n} sections get what you changed here and keep the rest.'
+                    : 'All {n} sections get the page setup shown here.',
+                { n: sections },
+            );
+        case 'ThisPointForward':
+            return t(
+                changed
+                    ? 'Everything from the cursor on gets what you changed here. It starts on a new page.'
+                    : 'Everything from the cursor on gets the page setup shown here. It starts on a new page.',
+            );
+        case 'SelectedText':
+            return t(
+                changed
+                    ? 'The selected text gets what you changed here. It is put on pages of its own.'
+                    : 'The selected text gets the page setup shown here. It is put on pages of its own.',
+            );
+    }
 }

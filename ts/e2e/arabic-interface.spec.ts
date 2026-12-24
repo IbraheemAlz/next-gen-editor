@@ -206,10 +206,11 @@ for (const width of [1280, 1475]) {
         await walk.look('table');
         await walk.doors(ribbon, 'table');
         const inCell = (await page.locator('.caret').boundingBox())!;
-        await walk.door(
-            () => page.mouse.click(inCell.x + 4, inCell.y + 4, { button: 'right' }),
-            'right click in a table',
-        );
+        await walk.door(async () => {
+            await page.mouse.click(inCell.x + 4, inCell.y + 4, { button: 'right' });
+            /* It asks the engine what is there, and opens with the answer. */
+            await expect(page.getByRole('menu')).toBeVisible();
+        }, 'right click in a table');
         await page.keyboard.press('ControlOrMeta+End');
         await insertPng(page, '#2060c0', { width: 60, height: 40 });
         await clickRect(page, (await waitForImages(page, 1))[0]!.rect);
@@ -255,6 +256,21 @@ test('what opens from the page, and what the editor answers, is Arabic too', asy
     const walk = new Walk(page);
     const text = input(page);
     await page.keyboard.insertText('كلمة أولى وكلمة ثانية');
+
+    /* It asks for selected text. */
+    await page.keyboard.press('ControlOrMeta+a');
+    await told(page);
+    await tab(page, ar('Insert')).click();
+    await button(page, ar('Insert table')).click();
+    await page.getByRole('menuitem', { name: ar('Convert Text to Table...') }).click();
+    const convert = page.getByRole('dialog', { name: ar('Convert Text to Table') });
+    await convert.getByRole('combobox', { name: ar('Separate text at') }).selectOption('OTHER');
+    await walk.look('text to table');
+    await convert.getByRole('button', { name: ar('OK') }).click();
+    await expect(convert.getByRole('alert')).not.toBeEmpty();
+    await walk.look('no character to separate the text with');
+    await convert.getByRole('button', { name: ar('Cancel') }).click();
+    await expect(convert).toHaveCount(0);
 
     await page.keyboard.press('ControlOrMeta+h');
     const pane = page.locator('.nge-navigation');

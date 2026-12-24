@@ -5,8 +5,11 @@
 //!
 //! A record that does not fit the bytes around it ends the list it is in.
 
+use std::collections::BTreeMap;
 use std::io::Read;
 
+use crate::budget::Budget;
+use crate::error::DocError;
 use crate::le::{slice, u16_at, u32_at};
 
 /// The record types (`recType`).
@@ -17,14 +20,20 @@ pub(crate) mod kind {
     pub(crate) const GROUP: u16 = 0xF003;
     pub(crate) const SHAPE: u16 = 0xF004;
     pub(crate) const STORED_BLIP: u16 = 0xF007;
+    /// The units the members of a group are placed in.
+    pub(crate) const SPACE: u16 = 0xF009;
     pub(crate) const SHAPE_ID: u16 = 0xF00A;
     pub(crate) const PROPS: u16 = 0xF00B;
+    /// Where a member stands in its group.
+    pub(crate) const PLACE: u16 = 0xF00F;
     pub(crate) const PROPS_2: u16 = 0xF121;
     pub(crate) const PROPS_3: u16 = 0xF122;
 }
 
 /// A picture unpacked from the file is at most this large.
 const MAX_UNPACKED: usize = 32 << 20;
+/// Groups inside each other are read as deep as this.
+const MAX_GROUPS: usize = 32;
 
 /// A record ([MS-ODRAW] 2.2.1).
 #[derive(Debug, Clone, Copy)]
@@ -69,10 +78,16 @@ fn i32_at(b: &[u8], at: usize) -> Option<i32> {
     u32_at(b, at).map(|v| v as i32)
 }
 
-/// The property tables of a shape (2.2.9 `FOPT`, 2.2.10, 2.2.11), the last
-/// word on a property first.
+/// The property tables of a shape (2.2.9 `FOPT`, 2.2.10, 2.2.11): the value
+/// and the data of each property. A later table has the last word.
 #[derive(Debug, Default)]
-pub(crate) struct Props<'b>(Vec<(u16, i32, &'b [u8])>);
+pub(crate) struct Props<'b>(BTreeMap<u16, (i32, &'b [u8])>);
+
+/// `true` for the last property of each set, which holds its boolean ones
+/// (2.3): a bit counts only when the one 16 places above it says so.
+fn holds_flags(id: u16) -> bool {
+    id & 0x3F == 0x3F
+}
 
 impl<'b> Props<'b> {
     /// Read `table`: as many 6-byte entries as its instance says, then the
@@ -91,22 +106,26 @@ impl<'b> Props<'b> {
                 let len = data_len(id, op, behind).min(behind.len());
                 (data, behind) = behind.split_at(len);
             }
-            self.0.push((id, op, data));
+            let own = self.0.entry(id).or_insert((0, &[]));
+            if holds_flags(id) {
+                /* The bits this table says nothing about stay. */
+                let said = op as u32 >> 16;
+                let said = said << 16 | said;
+                own.0 = (own.0 as u32 & !said | op as u32 & said) as i32;
+            } else {
+                *own = (op, data);
+            }
         }
-    }
-
-    fn find(&self, id: u16) -> Option<&(u16, i32, &'b [u8])> {
-        self.0.iter().rev().find(|(i, ..)| *i == id)
     }
 
     /// The value of property `id`, when the shape has it.
     pub(crate) fn get(&self, id: u16) -> Option<i32> {
-        self.find(id).map(|(_, value, _)| *value)
+        self.0.get(&id).map(|(value, _)| *value)
     }
 
     /// The data of property `id`.
     pub(crate) fn data(&self, id: u16) -> &'b [u8] {
-        self.find(id).map_or(&[], |(_, _, data)| *data)
+        self.0.get(&id).map_or(&[], |(_, data)| *data)
     }
 
     /// The text of property `id`: UTF-16 up to a NUL.
@@ -121,14 +140,10 @@ impl<'b> Props<'b> {
         (!text.is_empty()).then_some(text)
     }
 
-    /// Bit `bit` of the boolean property `id`. It counts only when the bit 16
-    /// places above it says so.
+    /// Bit `bit` of the boolean property `id`.
     pub(crate) fn flag(&self, id: u16, bit: u8) -> Option<bool> {
-        let tables = self.0.iter().rev().filter(|(i, ..)| *i == id);
-        tables
-            .map(|(_, value, _)| *value as u32)
-            .find(|v| v >> (bit + 16) & 1 == 1)
-            .map(|v| v >> bit & 1 == 1)
+        let value = self.get(id)? as u32;
+        (value >> (bit + 16) & 1 == 1).then_some(value >> bit & 1 == 1)
     }
 }
 
@@ -184,35 +199,80 @@ pub(crate) mod flag {
     pub(crate) const FLIP_V: u32 = 0x0080;
 }
 
-/// A shape. A group is what its first member says, the group itself; the
-/// others are not read.
+/// A shape, or a group of them, which is what its first record says.
 #[derive(Debug, Default)]
 pub(crate) struct Node<'b> {
     /// `spid`: what the rest of the file calls it by.
     pub(crate) id: u32,
+    /// What it looks like (2.4.24 `MSOSPT`).
+    pub(crate) form: u16,
     flags: u32,
     pub(crate) props: Props<'b>,
+    /// Left, top, right, bottom in the units of the group it is in.
+    pub(crate) place: [i32; 4],
+    /// Of a group: the box that its own members are placed in, in their units.
+    pub(crate) space: [i32; 4],
+    /// The shapes of a group, the lowest first.
+    pub(crate) members: Vec<Node<'b>>,
+    /// It is a group.
+    pub(crate) is_group: bool,
+    /// How many members are not among [`Self::members`]: groups too deep.
+    pub(crate) left_out: u32,
 }
 
 impl<'b> Node<'b> {
+    /// The shape alone: a group without its members.
     pub(crate) fn read(record: &Record<'b>) -> Option<Node<'b>> {
         let shape = match record.kind {
             kind::SHAPE => *record,
             kind::GROUP => record.child(kind::SHAPE)?,
             _ => return None,
         };
-        let mut node = Node::default();
+        let sides = |b: &[u8]| {
+            let side = |i: usize| i32_at(b, 4 * i);
+            Some([side(0)?, side(1)?, side(2)?, side(3)?])
+        };
+        let mut node = Node {
+            is_group: record.kind == kind::GROUP,
+            ..Node::default()
+        };
         for r in shape.children() {
             match r.kind {
                 kind::SHAPE_ID => {
+                    node.form = r.instance;
                     node.id = u32_at(r.body, 0)?;
                     node.flags = u32_at(r.body, 4)?;
                 }
                 kind::PROPS | kind::PROPS_2 | kind::PROPS_3 => node.props.add(&r),
+                kind::SPACE => node.space = sides(r.body)?,
+                kind::PLACE => node.place = sides(r.body)?,
                 _ => {}
             }
         }
         Some(node)
+    }
+
+    /// The shape with everything in it, paid for.
+    fn read_all(
+        record: &Record<'b>,
+        depth: usize,
+        budget: &mut Budget,
+    ) -> Result<Option<Node<'b>>, DocError> {
+        budget.object()?;
+        let Some(mut node) = Node::read(record) else {
+            return Ok(None);
+        };
+        /* The first record is the group itself. */
+        for r in record.children().skip(1).take_while(|_| node.is_group) {
+            if depth >= MAX_GROUPS {
+                node.left_out += 1;
+                continue;
+            }
+            let member = Node::read_all(&r, depth + 1, budget)?;
+            node.members
+                .extend(member.filter(|m| !m.has(flag::DELETED)));
+        }
+        Ok(Some(node))
     }
 
     pub(crate) fn has(&self, flag: u32) -> bool {
@@ -221,14 +281,20 @@ impl<'b> Node<'b> {
 }
 
 /// The shapes of a drawing (2.2.13 `OfficeArtDgContainer`), the lowest first.
-pub(crate) fn shapes<'b>(drawing: &Record<'b>) -> impl Iterator<Item = Node<'b>> + use<'b> {
+pub(crate) fn shapes<'b>(
+    drawing: &Record<'b>,
+    budget: &mut Budget,
+) -> Result<Vec<Node<'b>>, DocError> {
     let all = drawing
         .child(kind::GROUP)
         .filter(|_| drawing.kind == kind::DRAWING);
-    /* The first one is the drawing itself. */
-    let shapes = all.into_iter().flat_map(|r| r.children().skip(1));
-    let nodes = shapes.filter_map(|r| Node::read(&r));
-    nodes.filter(|n| !n.has(flag::DELETED))
+    /* The outermost group is the drawing itself. */
+    let mut nodes = Vec::new();
+    for r in all.into_iter().flat_map(|r| r.children().skip(1)) {
+        let node = Node::read_all(&r, 1, budget)?;
+        nodes.extend(node.filter(|n| !n.has(flag::DELETED)));
+    }
+    Ok(nodes)
 }
 
 /// A picture (2.2.23 `OfficeArtBlip`): what it is, and its bytes in the file.
@@ -494,12 +560,56 @@ mod tests {
         let all = [shape(1, 5), shape(2, 0x40), shape(3, 8), group].concat();
         let drawing = record(0, kind::DRAWING, &record(0, kind::GROUP, &all));
         let (drawing, _) = Record::first(&drawing).expect("whole");
-        let found: Vec<_> = shapes(&drawing).map(|n| (n.id, n.flags)).collect();
+        let mut budget = Budget::new(0, 0, 0);
+        let nodes = shapes(&drawing, &mut budget).expect("paid for");
+        let found: Vec<_> = nodes.iter().map(|n| (n.id, n.flags)).collect();
         assert_eq!(
             found,
             [(2, flag::FLIP_H), (5, 1)],
             "the deleted one is gone"
         );
+        let members: Vec<_> = nodes[1].members.iter().map(|n| n.id).collect();
+        assert_eq!((members, nodes[1].left_out), (vec![6], 0));
+    }
+
+    /// Groups inside each other without end: read as deep as the bound, and
+    /// what is deeper is counted.
+    #[test]
+    fn groups_are_read_as_deep_as_the_bound() {
+        let shape = record(1, kind::SHAPE_ID, &[5, 0, 0, 0, 1, 0, 0, 0]);
+        let shape = record(0, kind::SHAPE, &shape);
+        let mut group = shape.clone();
+        for _ in 0..5_000 {
+            group = record(0, kind::GROUP, &[shape.clone(), group].concat());
+        }
+        let drawing = record(0, kind::DRAWING, &group);
+        let (drawing, _) = Record::first(&drawing).expect("whole");
+        let mut budget = Budget::new(0, 0, 0);
+        let nodes = shapes(&drawing, &mut budget).expect("paid for");
+        let mut at = &nodes[0];
+        let mut depth = 1;
+        while let Some(member) = at.members.first() {
+            (at, depth) = (member, depth + 1);
+        }
+        assert_eq!((depth, at.left_out), (MAX_GROUPS, 1));
+    }
+
+    /// A bit that a later table says nothing about keeps what an earlier one
+    /// said.
+    #[test]
+    fn flags_of_several_tables_are_put_together() {
+        let table = |value: u32| [&0x01FFu16.to_le_bytes()[..], &value.to_le_bytes()].concat();
+        let mut props = Props::default();
+        for value in [0x0018_0018, 0x0008_0000] {
+            props.add(&Record {
+                instance: 1,
+                kind: kind::PROPS,
+                body: &table(value).leak()[..],
+            });
+        }
+        assert_eq!(props.flag(0x01FF, 3), Some(false));
+        assert_eq!(props.flag(0x01FF, 4), Some(true));
+        assert_eq!(props.flag(0x01FF, 5), None);
     }
 
     #[test]

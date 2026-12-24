@@ -446,6 +446,7 @@ fn suppressing_writes_the_paragraphs_own_element_only_where_it_says_something() 
     /* Under a style that suppresses them, "count again" is the explicit
     off, and going back is saying nothing. */
     let mut styled = sections(1);
+    styled.style_defaults.suppress_line_numbers = Some(true);
     if let Some(p) = styled.blocks[0].as_paragraph_mut() {
         p.props.suppress_line_numbers = Some(true);
     }

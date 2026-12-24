@@ -2,10 +2,12 @@
  * AlignmentButtons — left, center, right, justify, and the reading direction
  * of the paragraph.
  *
- * The engine's alignment is logical (`Start` / `End`), a button and its key
+ * The document's alignment is logical (`Start` / `End`), a button and its key
  * (Ctrl+L / Ctrl+R) are a side of the PAGE: the left one is `Start` in a
- * left-to-right paragraph and `End` in a right-to-left one. So the buttons
- * keep their places in a mirrored shell too.
+ * left-to-right paragraph and `End` in a right-to-left one. The engine decides
+ * that for each paragraph (issue #1200: one selection can hold both), and says
+ * at which side all of them stand. So the buttons keep their places in a
+ * mirrored shell too.
  */
 import { For, type Component } from 'solid-js';
 import {
@@ -22,36 +24,25 @@ import { protectionGate } from './protectionGate';
 import './AlignmentButtons.css';
 
 interface Place {
+    side: Alignment;
     title: string;
     icon: IconName;
     shortcut: FormatShortcutId;
-    /** What it is in a left-to-right paragraph, and in a right-to-left one. */
-    value: (rtl: boolean) => Alignment;
 }
 
 const PLACES: readonly Place[] = [
-    {
-        title: 'Align left',
-        icon: 'align-start',
-        shortcut: 'align-left',
-        value: (rtl) => (rtl ? 'End' : 'Start'),
-    },
-    { title: 'Center', icon: 'align-center', shortcut: 'align-center', value: () => 'Center' },
-    {
-        title: 'Align right',
-        icon: 'align-end',
-        shortcut: 'align-right',
-        value: (rtl) => (rtl ? 'Start' : 'End'),
-    },
-    { title: 'Justify', icon: 'align-justify', shortcut: 'align-justify', value: () => 'Justify' },
+    { side: 'Left', title: 'Align left', icon: 'align-start', shortcut: 'align-left' },
+    { side: 'Center', title: 'Center', icon: 'align-center', shortcut: 'align-center' },
+    { side: 'Right', title: 'Align right', icon: 'align-end', shortcut: 'align-right' },
+    { side: 'Justify', title: 'Justify', icon: 'align-justify', shortcut: 'align-justify' },
 ];
 
-/** Accessible names say what the paragraph gets, whichever way it reads. */
-const NAMES: Partial<Record<Alignment, string>> = {
-    Start: 'Align start',
-    Center: 'Align center',
-    End: 'Align end',
-    Justify: 'Justify',
+/** The accessible name says what the paragraphs get, whichever way they read;
+ *  where some read one way and some the other, it is the side of the page. */
+const nameOf = ({ side, title }: Place, direction: Direction | undefined): string => {
+    if (side === 'Center') return t('Align center');
+    if (side === 'Justify' || direction === undefined) return t(title);
+    return (side === 'Left') === (direction === 'Ltr') ? t('Align start') : t('Align end');
 };
 
 const DIRECTIONS: readonly { value: Direction; label: string; icon: IconName }[] = [
@@ -65,24 +56,22 @@ export const AlignmentButtons: Component = () => {
     const ready = () => state.selection() !== undefined;
     /* Issue #449 - refused by every protection mode. */
     const gate = protectionGate(state, 'setParagraphAlign');
-    const rtl = () => state.paragraphDirection() === 'Rtl';
 
     return (
         <div class="nge-align" dir="ltr" role="group" aria-label={t('Paragraph alignment')}>
             <For each={PLACES}>
                 {(place) => {
-                    const value = () => place.value(rtl());
-                    const on = () => state.paragraphAlignment() === value();
+                    const on = () => state.paragraphSpacing().align === place.side;
                     return (
                         <button
                             class="nge-btn nge-btn--icon nge-align__btn"
                             type="button"
-                            aria-label={t(NAMES[value()] ?? place.title)}
+                            aria-label={nameOf(place, state.paragraphDirection())}
                             aria-pressed={on()}
                             data-active={on()}
                             title={gate.title(withShortcut(t(place.title), place.shortcut))}
                             disabled={!ready() || gate.locked()}
-                            onClick={() => void cmd.setParagraphAlign(value())}
+                            onClick={() => void cmd.setParagraphAlign(place.side)}
                         >
                             <Icon name={place.icon} />
                         </button>

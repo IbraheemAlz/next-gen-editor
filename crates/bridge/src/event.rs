@@ -396,6 +396,12 @@ pub enum Event {
         /// index-aligned with `page_tops`; the footer mirror of
         /// `page_content_tops`.
         page_content_bottoms: Vec<f32>,
+        /// Issue #602 — where a drawing of a page's header or footer reaches
+        /// into the body and is what a reader sees there: such a point belongs
+        /// to that band, like one above `page_content_tops`. Additive; empty
+        /// for nearly every document.
+        #[serde(default)]
+        band_drawings: Vec<BandDrawing>,
         /// Issue #87 — every degradation the layout self-defense applied
         /// while producing this paint (empty on a nominal paint). The
         /// pixels are on screen either way; this is how telemetry and QA
@@ -607,6 +613,11 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         page_marks: Option<BridgePageMarks>,
+        /// Issue #1215 — the document divides words at the ends of its lines
+        /// (`<w:autoHyphenation/>`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[tsify(optional)]
+        auto_hyphenation: bool,
         /// Issue #387 — the command this event answers moved the caret
         /// by keyboard or programmatically (navigation, typing, an edit,
         /// undo / redo — `bridge::CommandMeta::reveals_caret`), so the
@@ -719,23 +730,28 @@ pub enum Event {
         at: LogicalPos,
         text: String,
         target_range: Option<LogicalRange>,
-        /// Issue #571 (clean-room cursor memo §10) — the selection this
-        /// composition REPLACES: composing over a selection inside one
-        /// paragraph anchors at its start (`at`) and the preview no longer
-        /// shows the selected text (review mode strikes it, as the commit
-        /// will). The engine's selection itself is unchanged until the
-        /// commit, so an empty or cancelled commit restores it. `None` for
-        /// a composition at a collapsed caret.
+        /// Issues #571 / #633 (clean-room cursor memo §10) — the selection
+        /// this composition REPLACES, over paragraphs and cells alike: it
+        /// starts at `at`, and the page no longer shows the selected text
+        /// (review mode strikes it, as the commit will); the shell hides the
+        /// highlight until the next `SelectionChanged`. The engine's
+        /// selection itself is unchanged until the commit, so an empty or
+        /// cancelled commit restores it. `None` for a composition at a
+        /// collapsed caret.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         replaces: Option<LogicalRange>,
-        /// Issue #571 — while `replaces` is set, the caret rect (device px,
-        /// the `SelectionChanged.caret` contract) at the composition anchor,
-        /// where the preview starts; the shell draws its caret there and
-        /// hides the selection highlight until the next `SelectionChanged`.
+        /// Where the composed text begins on the page (device px, the
+        /// `SelectionChanged.caret` contract): the windows of an input method
+        /// open there. `None` once the selection moved away while composing.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         caret: Option<Rect>,
+        /// Issue #132 — the caret behind the composed text, where the shell
+        /// draws it while composing. There whenever `caret` is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        caret_behind: Option<Rect>,
     },
 
     /* Editing feedback */
@@ -915,6 +931,14 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         fields: Option<crate::TextFieldsReport>,
+    },
+    /// Issue #1214 — reply to [`crate::Command::GetParagraphProperties`].
+    ParagraphProperties {
+        /// What the selected paragraphs show.
+        values: crate::ParagraphValues,
+        /// What they would show without values of their own: their style's
+        /// (the indents of a list item: its list's).
+        style: crate::ParagraphValues,
     },
     /// Issue #1221 — reply to [`crate::Command::GetNumbering`]: what the
     /// list menus show as chosen.
@@ -1995,6 +2019,15 @@ pub struct BridgeParagraphSpacing {
     pub start_pt: Option<f32>,
     #[serde(default)]
     pub end_pt: Option<f32>,
+    /// Issue #1200 — the side of the page all of them stand at: `Left`,
+    /// `Right`, `Center` or `Justify`, never `Start` / `End`.
+    #[serde(default)]
+    pub align: Option<Alignment>,
+    /// Issue #1200 — the indents from the left and the right margin.
+    #[serde(default)]
+    pub left_pt: Option<f32>,
+    #[serde(default)]
+    pub right_pt: Option<f32>,
 }
 
 /// Issue #70 — which band SLOT a story edits, mirroring the page role
@@ -2257,6 +2290,20 @@ pub struct AttrsMixed {
     #[serde(default)]
     #[tsify(optional)]
     pub hidden: Option<bool>,
+    /// Issue #308 — `true`: part of the selection is superscript, another
+    /// part is not. So are the three below.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub superscript: Option<bool>,
+    #[serde(default)]
+    #[tsify(optional)]
+    pub subscript: Option<bool>,
+    #[serde(default)]
+    #[tsify(optional)]
+    pub caps: Option<bool>,
+    #[serde(default)]
+    #[tsify(optional)]
+    pub small_caps: Option<bool>,
 }
 
 /// Issue #423 — where a script slot's resolved family came from (the
@@ -2504,6 +2551,15 @@ pub enum LayoutDegradeReason {
     /// line may hold (Arabic text at a character scale of a few percent); the
     /// room they were to fill stays white.
     KashidaCapped,
+}
+
+/// Issue #602 — a place in the body's part of page `page` that belongs to its
+/// header or footer. `rect` is page-local, in device px.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq)]
+pub struct BandDrawing {
+    pub page: u32,
+    pub area: HeaderFooterArea,
+    pub rect: Rect,
 }
 
 /// Issue #87 — one degradation note on `Event::Painted`. `page` is the

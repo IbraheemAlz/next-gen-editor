@@ -21,7 +21,9 @@ use crate::schema::breaks::BreakKind;
 use crate::schema::change_tag;
 use crate::schema::ct_pbdr::{PbdrLogical, apply_pbdr_edge};
 use crate::schema::ct_ppr::{apply_ppr, ppr_child_is_modeled, ppr_child_is_read_only};
-use crate::schema::ct_rpr::{apply_rpr, attr_val, mark_rpr_style, rpr_child_is_modeled};
+use crate::schema::ct_rpr::{
+    apply_rpr, attr_val, mark_rpr_style, rpr_child_is_modeled, rpr_child_is_read,
+};
 use crate::schema::ct_tabs::TabsReader;
 use crate::schema::drawing::scan_drawing;
 use crate::schema::grab_bag::{
@@ -1033,15 +1035,17 @@ pub(crate) fn misplaced_block(block: &str, at: usize, place: BlockPlace) -> Docx
 }
 
 /// Issue #275 — a legacy check box or drop-down list joins the paragraph's
-/// text as one object, in the formatting of its last run. Out of line: the
-/// walk's frame recurses once per nested table.
+/// text as one object, in the formatting of its last run; that run's tracked
+/// formatting change is the object's (issue #1014). Out of line: the walk's
+/// frame recurses once per nested table.
 #[inline(never)]
 fn push_form_field(
     (field, source): (engine::form_field::FormField, Vec<u8>),
-    style: SpanStyle,
+    (style, change): (SpanStyle, Option<engine::Revision>),
     para_text: &mut String,
     objects: &mut Vec<engine::InlineObject>,
     spans: &mut Vec<StyleRun>,
+    revisions: &mut Vec<engine::Revision>,
 ) {
     let start = para_text.len() as u32;
     para_text.push('\u{FFFC}');
@@ -1053,6 +1057,11 @@ fn push_form_field(
         source_xml: Some(source),
         drawing: None,
     });
+    revisions.extend(change.map(|change| engine::Revision {
+        start,
+        end,
+        ..change
+    }));
     if style != SpanStyle::default() {
         spans.push(StyleRun { start, end, style });
     }
@@ -2941,10 +2950,7 @@ pub(crate) fn parse_document_xml_with_events(
                                         &e, &frag, &ns,
                                     ));
                             }
-                            /* Issue #326 — `<w:lang>` is also read
-                            (hyphenation); the bag stays the writer's
-                            source. */
-                            if n == b"w:lang" {
+                            if rpr_child_is_read(n) {
                                 apply_rpr(n, &e, &mut direct_rpr);
                             }
                             stash(&mut direct_rpr.grab_bag, frag, &ns);
@@ -3650,10 +3656,7 @@ pub(crate) fn parse_document_xml_with_events(
                                         &e, &frag, &ns,
                                     ));
                             }
-                            /* Issue #326 — `<w:lang>` is also read
-                            (hyphenation); the bag stays the writer's
-                            source. */
-                            if n == b"w:lang" {
+                            if rpr_child_is_read(n) {
                                 apply_rpr(n, &e, &mut direct_rpr);
                             }
                             stash(&mut direct_rpr.grab_bag, frag, &ns);
@@ -4200,10 +4203,11 @@ pub(crate) fn parse_document_xml_with_events(
                                 style.char_style = r_style_id.clone();
                                 push_form_field(
                                     (field, source),
-                                    style,
+                                    (style, run_format_change.take()),
                                     &mut para_text,
                                     &mut para_inline_objects,
                                     &mut spans,
+                                    &mut para_revisions,
                                 );
                             }
                             /* Issue #120 — keep `prev_pos` current (the

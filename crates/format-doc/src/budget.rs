@@ -83,7 +83,7 @@ impl Budget {
             paragraphs: Allowance::new(MAX_PARAGRAPHS as u64, "the number of paragraphs"),
             runs: Allowance::new(MAX_RUNS, "the number of differently formatted runs of text"),
             work: Allowance::new(work, "the formatting to read (bytes of property modifiers)"),
-            pictures: Allowance::new(MAX_PICTURE_BYTES, "the pictures (bytes)"),
+            pictures: Allowance::new(MAX_PICTURE_BYTES, "the pictures and drawings (bytes)"),
         }
     }
 
@@ -99,6 +99,12 @@ impl Budget {
         self.runs.spend(1)
     }
 
+    /// An object in the text, or a shape of a drawing, is kept with what it is
+    /// and where it stands: as much as a run.
+    pub(crate) fn object(&mut self) -> Result<(), DocError> {
+        self.runs.spend(1)
+    }
+
     /// A tracked change is kept with its author's name and the formatting it
     /// changed: as much as a run, and more under a long name.
     pub(crate) fn change(&mut self, author: &str) -> Result<(), DocError> {
@@ -107,6 +113,13 @@ impl Budget {
 
     pub(crate) fn picture(&mut self, bytes: usize) -> Result<(), DocError> {
         self.pictures.spend(bytes as u64)
+    }
+
+    /// `bytes` of a shape (its outline, its names) are taken over into the
+    /// document. Two halves of a point become two whole numbers of the model,
+    /// and a quotation mark in a name six characters.
+    pub(crate) fn copied(&mut self, bytes: usize) -> Result<(), DocError> {
+        self.pictures.spend(4 * bytes as u64)
     }
 
     /// The property list `grpprl` was looked up and is read once.

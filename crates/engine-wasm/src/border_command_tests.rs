@@ -299,6 +299,7 @@ fn border_changes_are_recorded_and_taken_back() {
         size_eighth_pt: 24,
         space_pt: Some(20),
         color: None,
+        shadow: None,
     });
     one(
         BorderEdges {

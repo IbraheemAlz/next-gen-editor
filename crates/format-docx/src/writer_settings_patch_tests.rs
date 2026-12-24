@@ -264,6 +264,25 @@ fn a_minted_part_names_the_compatibility_mode() {
     assert!(build_settings_xml(&alone).is_some());
 }
 
+/// Issue #1083 - an imported `.doc` that is protected is written protected, at
+/// the element's place in the schema order. (With a password's hash:
+/// `a_new_protection_stands_where_word_puts_it`.)
+#[test]
+fn a_minted_part_keeps_the_protection() {
+    let mut s = settings(true, false, false);
+    s.default_tab_stop = Some(708);
+    s.protection = protected(ProtectionEdit::Forms, None).protection;
+    let xml = build_settings_xml(&s).expect("minted");
+    assert!(
+        xml.contains(
+            "<w:trackRevisions/><w:documentProtection w:edit=\"forms\" w:enforcement=\"1\"/>\
+             <w:defaultTabStop "
+        ),
+        "{xml}"
+    );
+    assert_eq!(reread(&xml), s.protection);
+}
+
 /// Issue #873 - a document that never had a package (an imported `.doc`) says
 /// everything its layout goes by: read back, nothing is missing.
 #[test]

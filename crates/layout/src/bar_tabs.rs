@@ -63,6 +63,7 @@ pub(crate) fn bar_lines(
                 side: BorderSide::Left,
                 line: [centre, y0, centre, y1],
                 meets: [None, None],
+                trail: BorderSide::Right,
             }
         })
         .collect()

@@ -19,21 +19,22 @@ use engine::drawing::{
 };
 use engine::{FloatAnchor, TextBoxStory};
 
-const NAMESPACES: &str = " xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"\
+pub(crate) const NAMESPACES: &str = " xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"\
      \u{20}xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\"\
      \u{20}xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"\
      \u{20}xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"\
      \u{20}xmlns:wp14=\"http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing\"\
      \u{20}xmlns:wps=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\"\
      \u{20}xmlns:wpg=\"http://schemas.microsoft.com/office/word/2010/wordprocessingGroup\"";
-const SHAPE_URI: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
+pub(crate) const SHAPE_URI: &str =
+    "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
 const GROUP_URI: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup";
 
 /// See the module docs. `size` is the object's (its shapes are stretched to
 /// it, as on the page), `own` its text when it is a text box. `None` when
 /// there is nothing to write: the labelled frame of something that is not
 /// understood.
-pub(super) fn drawing_xml(
+pub(crate) fn drawing_xml(
     drawing: &Drawing,
     size: (i64, i64),
     anchor: Option<&FloatAnchor>,
@@ -173,7 +174,7 @@ impl Shapes<'_> {
 }
 
 /// `true` for the shapes that join two points.
-fn is_connector(geometry: &ShapeGeometry) -> bool {
+pub(crate) fn is_connector(geometry: &ShapeGeometry) -> bool {
     const JOINING: [&str; 4] = [
         "line",
         "straightConnector",

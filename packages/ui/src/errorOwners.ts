@@ -38,6 +38,9 @@ const SHOWN_BY_THEIR_CONTROL: ReadonlySet<string> = new Set([
     'LOAD_FONT',
     /* Issue #657 - `ParagraphBordersDialog` says why in the box. */
     'SET_PARAGRAPH_BORDERS',
+    /* Issue #920 - `ConvertDialog` says why under its boxes. */
+    'CONVERT_TEXT_TO_TABLE',
+    'CONVERT_TABLE_TO_TEXT',
     /* Issue #1024 - a click on a picture that is gone by then: the page has
        taken it away, there is nothing to say. */
     'SELECT_OBJECT',

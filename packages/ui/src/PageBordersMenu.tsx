@@ -1,12 +1,13 @@
 /**
  * PageBordersMenu — Word's Layout > Page Borders (issue #865): the sides,
- * the weight, style and colour of the line, the pages that have it, and
- * "Remove Page Border" (`Command::SetPageBorders`).
+ * a shadow (issue #1170), the weight, style and colour of the line, the pages
+ * that have it, and "Remove Page Border" (`Command::SetPageBorders`).
  *
- * Every choice is one command and shows on the page at once: a weight, a
- * style, a colour or a choice of pages on a page without a border draws the
- * box with it. What is checked is read back from the engine. The sides are
- * the page's own, so the buttons do not mirror in a right-to-left document.
+ * Every choice is one command and shows on the page at once: a shadow, a
+ * weight, a style, a colour or a choice of pages on a page without a border
+ * draws the box with it. What is checked is read back from the engine. The
+ * sides are the page's own, so the buttons do not mirror in a right-to-left
+ * document.
  *
  * The borders belong to the section ("This section": every one the selection
  * touches, issue #998); with Track Changes on the change is recorded with it
@@ -50,7 +51,7 @@ const LineSample: Component<{ style: string; pt: number }> = (props) => (
 );
 
 /** An item that opens a list of its own. */
-const Submenu: Component<{ label: string; menu: MenuController; children: JSX.Element }> = (
+export const Submenu: Component<{ label: string; menu: MenuController; children: JSX.Element }> = (
     props,
 ) => (
     <li role="none" class="nge-menu__anchor">
@@ -122,6 +123,17 @@ export const PageBordersMenu: Component = () => {
                                     }
                                 >
                                     <PageBordersIcon sides={BOX} />
+                                </button>
+                                <button
+                                    role="menuitemcheckbox"
+                                    aria-checked={v().shadow}
+                                    class="nge-layout-menu__tile"
+                                    type="button"
+                                    aria-label={t('Shadow')}
+                                    title={t('Shadow')}
+                                    onClick={() => void send({ shadow: !v().shadow })}
+                                >
+                                    <PageBordersIcon sides={BOX} shadow />
                                 </button>
                                 <For each={PAGE_SIDES}>
                                     {(side) => (

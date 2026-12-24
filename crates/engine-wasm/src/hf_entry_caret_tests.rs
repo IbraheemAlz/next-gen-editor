@@ -252,7 +252,6 @@ fn the_empty_band_is_a_screen_editing_band_only() {
         .build_pages_of(
             e.undo.current().clone(),
             e.scale(),
-            false,
             None,
             FieldMode::Resolved,
             BandScope::Saved,
