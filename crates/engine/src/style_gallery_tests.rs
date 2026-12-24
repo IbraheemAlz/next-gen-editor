@@ -34,6 +34,21 @@ const DEEP_HEADINGS: [&str; 6] = [
     "Heading4", "Heading5", "Heading6", "Heading7", "Heading8", "Heading9",
 ];
 
+/// The Quick Styles a document without a style of its own offers, in Word's
+/// order (issue #1016: No Spacing, the quotes and List Paragraph).
+const QUICK: [&str; 10] = [
+    "Normal",
+    "NoSpacing",
+    "Heading1",
+    "Heading2",
+    "Heading3",
+    "Title",
+    "Subtitle",
+    "Quote",
+    "IntenseQuote",
+    "ListParagraph",
+];
+
 /// `head`, then [`DEEP_HEADINGS`], then `tail`.
 fn with_deep<'a>(head: &[&'a str], tail: &[&'a str]) -> Vec<&'a str> {
     head.iter()
@@ -128,9 +143,19 @@ fn quick_styles_lead_in_priority_order_and_hidden_ones_are_not_listed() {
             &[
                 /* Quick: the default first, then priority (ties by name),
                 a style with no priority and no built-in name at 99. */
-                "Normal", "Heading1", "Heading2",
+                "Normal",
                 /* Not defined by the file: offered latent (rule 5). */
-                "Heading3", "Title", "Subtitle", "Quote",
+                "NoSpacing",
+                "Heading1",
+                "Heading2",
+                /* Latent. */
+                "Heading3",
+                "Title",
+                "Subtitle",
+                "Quote",
+                /* Latent. */
+                "IntenseQuote",
+                "ListParagraph",
                 "MyStyle",
                 /* More: the latent Heading 4–9 (priority 9) first. */
             ],
@@ -143,8 +168,8 @@ fn quick_styles_lead_in_priority_order_and_hidden_ones_are_not_listed() {
         )
     );
     let quick: Vec<bool> = gallery.iter().map(|e| e.quick).collect();
-    assert_eq!(quick.iter().filter(|q| **q).count(), 8);
-    assert!(quick[..8].iter().all(|q| *q) && quick[8..].iter().all(|q| !q));
+    assert_eq!(quick.iter().filter(|q| **q).count(), 11);
+    assert!(quick[..11].iter().all(|q| *q) && quick[11..].iter().all(|q| !q));
     let latent: Vec<&str> = gallery
         .iter()
         .filter(|e| e.latent)
@@ -152,7 +177,10 @@ fn quick_styles_lead_in_priority_order_and_hidden_ones_are_not_listed() {
         .collect();
     assert_eq!(
         latent,
-        with_deep(&["Heading3"], &[]),
+        with_deep(
+            &["NoSpacing", "Heading3", "IntenseQuote", "ListParagraph"],
+            &[]
+        ),
         "every other built-in is defined"
     );
     assert_eq!(
@@ -236,24 +264,17 @@ fn an_engine_authored_document_offers_the_latent_built_ins() {
     materialize is offered latent, Normal standing in as the default;
     Heading 4–9 under "More styles". */
     let gallery = DocumentTree::from_text("seed").style_gallery();
-    assert_eq!(
-        ids(&gallery),
-        with_deep(
-            &[
-                "Normal", "Heading1", "Heading2", "Heading3", "Title", "Subtitle"
-            ],
-            &[]
-        )
-    );
+    assert_eq!(ids(&gallery), with_deep(&QUICK, &[]));
     assert!(gallery.iter().all(|e| e.latent));
-    assert!(gallery[..6].iter().all(|e| e.quick));
-    assert!(gallery[6..].iter().all(|e| !e.quick));
-    assert_eq!(gallery[6].name, "Heading 4");
+    assert!(gallery[..10].iter().all(|e| e.quick));
+    assert!(gallery[10..].iter().all(|e| !e.quick));
+    assert_eq!(gallery[10].name, "Heading 4");
     assert!(gallery[0].is_default);
-    assert_eq!(gallery[1].name, "Heading 1");
+    assert_eq!(gallery[1].name, "No Spacing");
+    assert_eq!(gallery[2].name, "Heading 1");
     /* #785 — a latent entry previews the definition applying it
     materializes: Heading 1 at 20 pt in the accent colour. */
-    let h1 = gallery[1]
+    let h1 = gallery[2]
         .preview
         .as_ref()
         .expect("a latent built-in previews");
@@ -286,15 +307,7 @@ fn a_materialized_built_in_stays_in_the_quick_section() {
     let gallery = d.style_gallery();
     let h2 = gallery.iter().find(|e| e.id == "Heading2").unwrap();
     assert!(h2.quick && !h2.latent);
-    assert_eq!(
-        ids(&gallery),
-        with_deep(
-            &[
-                "Normal", "Heading1", "Heading2", "Heading3", "Title", "Subtitle"
-            ],
-            &[]
-        )
-    );
+    assert_eq!(ids(&gallery), with_deep(&QUICK, &[]));
 }
 
 #[test]
@@ -396,14 +409,8 @@ fn a_default_style_under_another_name_stands_for_normal() {
     standard.is_default = true;
     insert(&mut d, standard);
     let gallery = d.style_gallery();
-    assert_eq!(
-        ids(&gallery),
-        with_deep(
-            &[
-                "Standard", "Heading1", "Heading2", "Heading3", "Title", "Subtitle"
-            ],
-            &[]
-        )
-    );
+    let mut standard_first = QUICK;
+    standard_first[0] = "Standard";
+    assert_eq!(ids(&gallery), with_deep(&standard_first, &[]));
     assert_eq!(gallery.iter().filter(|e| e.is_default).count(), 1);
 }

@@ -39,19 +39,19 @@
 use crate::boxes::StyleSpan;
 use text_pipeline::{FontStack, LoadedFont, Script};
 
-/// The face, size and font id one piece of `span` shapes with — the
-/// complex-script twins for an RTL / complex paragraph — exactly as the
+/// The face, size and font id one piece of `span` shapes with, exactly as the
 /// line builder resolves a run (`StyleSpan::face_for` + `FontStack::resolve`).
+/// `complex`: the mark is marked right-to-left (of text without runs, the
+/// paragraph reads from right to left).
 fn mark_face<'a>(
     fonts: &'a FontStack,
     span: &StyleSpan,
     complex: bool,
 ) -> Option<(&'a str, &'a LoadedFont, f32)> {
     let sf = span.face_for(complex);
-    /* An empty paragraph has no characters to classify: an RTL
-    paragraph's mark is complex script — Arabic, the same fallback the
-    engine's font-slot resolver uses for a run with no complex-script
-    character. */
+    /* An empty paragraph has no characters to classify: a mark that is
+    complex script is Arabic, the same fallback the engine's font-slot
+    resolver uses for a run with no complex-script character. */
     let script = if complex {
         Script::Arabic
     } else {
@@ -69,9 +69,8 @@ fn single_line(face: &LoadedFont, px: f32) -> f32 {
 
 /// Issue #370 — how tall a single line set in the paragraph `mark`'s face
 /// is relative to one set in the document default's `base` face (both resolved
-/// through `fonts`; `complex` selects the complex-script twins, as for an
-/// RTL paragraph). Exactly `1.0` when both resolve to the same face at
-/// the same size, or when either cannot be measured.
+/// through `fonts`; `complex` as in [`mark_face`]). Exactly `1.0` when both
+/// resolve to the same face at the same size, or when either cannot be measured.
 pub fn mark_line_ratio(
     fonts: &FontStack,
     base: &StyleSpan,
@@ -238,7 +237,6 @@ mod tests {
             bold: false,
             italic: false,
             font_family: None,
-            whole_span: false,
         });
         /* LTR: the Latin size (equal to the base) — no change. */
         assert_eq!(mark_line_ratio(&fonts, &span(12.0), &mark, false), 1.0);

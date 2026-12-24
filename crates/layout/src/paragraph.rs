@@ -19,16 +19,17 @@ use crate::check_box;
 use crate::glyph_fallback::{GapContext, ShapedText, fill_gaps, needs_filling};
 use crate::line_fill::{ComposedLine, LineFiller, LineFit, blank_lead};
 use crate::marker::{ListMarker, MarkerLead, ShapedMarker};
+use crate::probe::Probe;
 use crate::tabs::{LineFrame, PlacedTab, TabRules};
 use crate::watchdog::DegradeReason;
 use std::borrow::Cow;
 use std::mem::take;
 use text_pipeline::{
-    Alignment, FontStack, JustifyMode, ParagraphBidi, Script, ShapingDirection, SymbolFont,
-    grapheme_boundaries,
+    Alignment, FontStack, JustifyMode, ParagraphBidi, RunOrder, Script, ShapingDirection,
+    SymbolFont, grapheme_boundaries,
     justify::is_arabic_codepoint,
     justify_kashida::{JoinRole, KashidaPriority, join_role, kashida_point},
-    segment_by_script_class, shape_text,
+    segment_by_script_class, segment_by_script_class_in, shape_text,
 };
 
 /// Phase 7 — per-paragraph inline object metadata (image dimensions). The
@@ -608,10 +609,12 @@ fn layout_paragraph_in(
         } else {
             widths.offset(first_line_index)
         };
+        let order = cfg.spans.first().and_then(|mark| mark.fx.order);
+        let complex = order.map_or(rtl, |order| order != RunOrder::LeftToRight);
         let (baseline, height) = crate::mark::empty_line_extents(
             cfg.fonts,
             cfg.spans.first(),
-            rtl,
+            complex,
             cfg.line_height,
             cfg.line_height_exact,
         );
@@ -1230,14 +1233,16 @@ fn line_extents(
 /// single height is the largest `ascent + line gap` plus the largest
 /// `descent` among the line's runs (Word's rule, `text_pipeline::
 /// LineMetrics`; a run's [`VisualRun::metrics_font`] stands in for its
-/// face), an inline image raising the ascent; a line with no text run
-/// takes [`FontLinePitch::empty`]. Issue #463 — the paragraph's `last`
+/// face); a line with no text run takes [`FontLinePitch::empty`]. Issue #463 — the paragraph's `last`
 /// line also holds the paragraph mark ([`FontLinePitch::empty`] folded
 /// into the maxima, as Word sizes it), and nothing else floors a line:
 /// no document default, so 8 pt text gets an 8 pt line. The line is
 /// `multiple ×` that, at least [`FontLinePitch::at_least`], and the extra
 /// (or missing) space goes ABOVE the text, as in Word: the baseline sits
-/// one descent above the line's bottom.
+/// one descent above the line's bottom. Issue #932 — a picture stands on the
+/// baseline and gets the room it needs, no more: line spacing stretches the
+/// text of a line, not the pictures in it (measured on Word's pages: a
+/// 170 pt chart in 278/240 lines takes 173 pt, not 200).
 ///
 /// `number` is the list item's on this line. Its faces count like the text's
 /// (issue #886).
@@ -1290,11 +1295,16 @@ fn font_line_extents(
             }
         }
     }
-    let ascent = ascent.max(inline_image_h);
     let single = ascent + descent;
     /* Issue #855 — a raised or lowered run makes room on top of that. */
     let (above, below) = crate::char_fx::growth(&raised, (ascent, descent));
+    let picture = if inline_image_h > 0.0 {
+        inline_image_h + descent + below
+    } else {
+        0.0
+    };
     let total = (single * pitch.multiple + above + below)
+        .max(picture)
         .max(pitch.at_least)
         .max(0.0);
     let line_ascent = (total - descent - below).max(0.0);
@@ -1514,7 +1524,8 @@ pub(crate) fn ink_end(text: &str, from: usize, to: usize) -> usize {
 /// margin: only the segment's INK has to fit. The common case — the whole
 /// segment fits — measures nothing more.
 pub(crate) fn segment_fits(
-    cfg: &ParagraphConfig<'_>,
+    probe: &Probe<'_, '_>,
+    line_start: usize,
     max_width: f32,
     line_width: f32,
     seg_from: usize,
@@ -1524,7 +1535,7 @@ pub(crate) fn segment_fits(
     if line_width + seg_width <= max_width {
         return true;
     }
-    let ink = ink_end(cfg.text, seg_from, b);
+    let ink = ink_end(probe.cfg.text, seg_from, b);
     if ink == b {
         return false;
     }
@@ -1532,15 +1543,7 @@ pub(crate) fn segment_fits(
         /* Nothing but white space: the line's ink does not grow. */
         return true;
     }
-    let ink_width = measure_text(
-        cfg.fonts,
-        &cfg.text[seg_from..ink],
-        seg_from as u32,
-        cfg.spans,
-        cfg.base_direction,
-        cfg.inline_objects,
-    );
-    line_width + ink_width <= max_width
+    line_width + probe.advance(line_start, seg_from..ink) <= max_width
 }
 
 /// Issue #702 — `(ink end, advance)` of the white space `line` ends with:
@@ -1587,19 +1590,28 @@ fn hanging_advance(line: &LineBox, text: &str, broke: bool, avail: f32) -> f32 {
 
 /// Issue #706 — the UAX #9 levels of the paragraph, resolved once per
 /// composition; every line of it is reordered from them
-/// ([`ParagraphBidi::line`]). A `<w:cr/>` (U+000D) is the model's LINE
-/// break, exactly like U+2028: it is classified as the white space U+2028
-/// is (same byte length, so every offset holds), not as the class-B
+/// ([`ParagraphBidi::line`]). Text that comes from runs is ordered by what
+/// they say ([`SpanFx::order`], issues #852 / #959). A `<w:cr/>` (U+000D) is the
+/// model's LINE break, exactly like U+2028: it is classified as the white space
+/// U+2028 is (same byte length, so every offset holds), not as the class-B
 /// paragraph separator that would end the embeddings and the W / N rules.
 pub(crate) fn paragraph_bidi(cfg: &ParagraphConfig<'_>) -> ParagraphBidi {
     const BREAKS: [char; 2] = [
         engine::run_content::CARRIAGE_RETURN,
         engine::text_input::COLUMN_BREAK,
     ];
-    if cfg.text.contains(BREAKS) {
-        ParagraphBidi::new(&cfg.text.replace(BREAKS, " "), cfg.base_direction)
-    } else {
-        ParagraphBidi::new(cfg.text, cfg.base_direction)
+    let text = match cfg.text.contains(BREAKS) {
+        true => Cow::Owned(cfg.text.replace(BREAKS, " ")),
+        false => Cow::Borrowed(cfg.text),
+    };
+    let runs: Vec<(std::ops::Range<usize>, RunOrder)> = cfg
+        .spans
+        .iter()
+        .filter_map(|s| Some((s.start as usize..s.end as usize, s.fx.order?)))
+        .collect();
+    match runs.is_empty() {
+        true => ParagraphBidi::new(&text, cfg.base_direction),
+        false => ParagraphBidi::of_runs(&text, cfg.base_direction, &runs),
     }
 }
 
@@ -1622,13 +1634,17 @@ pub(crate) fn paragraph_bidi(cfg: &ParagraphConfig<'_>) -> ParagraphBidi {
 /// glyph — followed only by white space) takes the whole segment: the
 /// white space hangs on the overflowing line (#702) instead of opening
 /// the next one.
+///
+/// `line_start` is where the line starts: `start`, but for a word cut behind
+/// a tab.
 pub(crate) fn char_break_fit_width(
-    cfg: &ParagraphConfig<'_>,
-    bidi: &ParagraphBidi,
+    probe: &Probe<'_, '_>,
+    line_start: usize,
     start: usize,
     hard_end: usize,
     max_width: f32,
 ) -> usize {
+    let cfg = probe.cfg;
     let mut fit: Option<usize> = None;
     let mut first: Option<usize> = None;
     let mut overflow_at = hard_end;
@@ -1638,15 +1654,7 @@ pub(crate) fn char_break_fit_width(
             break;
         }
         first.get_or_insert(at);
-        let w = measure_text(
-            cfg.fonts,
-            &cfg.text[start..at],
-            start as u32,
-            cfg.spans,
-            cfg.base_direction,
-            cfg.inline_objects,
-        );
-        if w <= max_width {
+        if probe.advance(line_start, start..at) <= max_width {
             fit = Some(at);
         } else {
             overflow_at = at;
@@ -1658,7 +1666,7 @@ pub(crate) fn char_break_fit_width(
         .take(FORCED_BREAK_LOOKAHEAD)
         .last()
         .unwrap_or(0);
-    let stops = forced_break_stops(cfg, bidi, start, overflow_at + lookahead);
+    let stops = forced_break_stops(cfg, &probe.bidi, start, overflow_at + lookahead);
     let at = fit
         .and_then(|f| stops.iter().rev().find(|&&s| s <= f).copied())
         .or(stops.first().copied())
@@ -1745,17 +1753,18 @@ struct Piece<'o> {
 /// Cut `stretch` (paragraph byte `abs` onwards) into [`Piece`]s, logical
 /// order, at every script-class change, style-span boundary and own-piece
 /// object. A piece is a unit of FORMATTING; [`shape_stretch`] decides
-/// which pieces share a shaping buffer.
+/// which pieces share a shaping buffer. `lead`: [`shape_stretch`]'s.
 fn plan_pieces<'o>(
     fonts: &FontStack,
     stretch: &str,
     abs: u32,
     spans: &[StyleSpan],
     objects: &'o [InlineObjectInfo],
+    lead: Option<(Script, bool)>,
 ) -> Vec<Piece<'o>> {
     let boxes = check_box::next_drawn(stretch, |_| false).is_some();
     let mut out = Vec::new();
-    for (srange, script, complex) in segment_by_script_class(stretch) {
+    for (srange, script, complex) in segment_by_script_class_in(stretch, lead) {
         let mut cursor = abs + srange.start as u32;
         let seg_end = abs + srange.end as u32;
         while cursor < seg_end {
@@ -1865,6 +1874,9 @@ enum ShapedPiece<'f, 'o> {
 /// character the piece's face does not map comes from another loaded face,
 /// else paints the visible stand-in; it never stays an empty gap
 /// ([`crate::glyph_fallback`]).
+///
+/// `lead` is the script class of the neutral characters the stretch starts
+/// with when it is cut out of a longer one (issue #997, [`crate::probe`]).
 fn shape_stretch<'f, 'o>(
     fonts: &'f FontStack,
     stretch: &str,
@@ -1872,8 +1884,9 @@ fn shape_stretch<'f, 'o>(
     spans: &[StyleSpan],
     objects: &'o [InlineObjectInfo],
     direction: ShapingDirection,
+    lead: Option<(Script, bool)>,
 ) -> Vec<ShapedPiece<'f, 'o>> {
-    let pieces = plan_pieces(fonts, stretch, abs, spans, objects);
+    let pieces = plan_pieces(fonts, stretch, abs, spans, objects, lead);
     let resolved: Vec<Option<(text_pipeline::Resolved<'f>, f32)>> = pieces
         .iter()
         .map(|p| {
@@ -2152,6 +2165,7 @@ pub(crate) fn build_line(
             cfg.spans,
             cfg.inline_objects,
             brun.direction,
+            None,
         );
         if matches!(brun.direction, ShapingDirection::Rtl) {
             shaped.reverse();
@@ -2789,7 +2803,8 @@ fn style_at(spans: &[StyleSpan], offset: u32) -> Option<StyleSpan> {
 /// the paragraph. Shapes through [`shape_stretch`], exactly as
 /// [`build_line`] does (issue #701: one buffer per stretch that shares face
 /// and size, context across the rest), so a fitted candidate measures
-/// consistently with the line eventually built.
+/// consistently with the line eventually built. Asked through
+/// [`crate::probe::Probe`], which knows the line around it (`lead`).
 pub(crate) fn measure_text(
     fonts: &FontStack,
     text: &str,
@@ -2797,9 +2812,19 @@ pub(crate) fn measure_text(
     spans: &[StyleSpan],
     direction: ShapingDirection,
     inline_objects: &[InlineObjectInfo],
+    lead: Option<(Script, bool)>,
 ) -> f32 {
     let mut total = 0.0_f32;
-    for unit in shape_stretch(fonts, text, abs_start, spans, inline_objects, direction) {
+    let shaped = shape_stretch(
+        fonts,
+        text,
+        abs_start,
+        spans,
+        inline_objects,
+        direction,
+        lead,
+    );
+    for unit in shaped {
         match unit {
             /* Issue #80 — a note marker measures what its piece will
             shape. Issue #357 — a symbol measures its Unicode equivalent
@@ -3889,7 +3914,7 @@ mod tests {
         }
     }
 
-    /* ---- issues #359 / #104 / #249: complex-script twins ---------- */
+    /* ---- a span with a complex-script set (a chart's label) -------- */
 
     fn latin_arabic_stack() -> FontStack {
         use std::collections::HashMap;
@@ -3915,7 +3940,7 @@ mod tests {
         FontStack::from_faces(faces, "latin")
     }
 
-    fn twin_span(len: u32, whole_span: bool) -> StyleSpan {
+    fn twin_span(len: u32) -> StyleSpan {
         StyleSpan {
             start: 0,
             end: len,
@@ -3938,17 +3963,16 @@ mod tests {
             bold: true,
             italic: false,
             font_family: None,
-            whole_span,
         })
     }
 
-    fn twin_layout(text: &str, whole_span: bool) -> ParagraphBox {
+    fn twin_layout(text: &str) -> ParagraphBox {
         let fonts = latin_arabic_stack();
         layout_paragraph(ParagraphConfig {
             text,
             fonts: &fonts,
             inline_objects: &[],
-            spans: &[twin_span(text.len() as u32, whole_span)],
+            spans: &[twin_span(text.len() as u32)],
             base_direction: ShapingDirection::Ltr,
             max_width: 1000.0,
             line_height: 30.0,
@@ -3974,7 +3998,7 @@ mod tests {
     #[test]
     fn complex_script_pieces_take_the_span_twins() {
         let text = "ab 12 \u{0628}\u{0628}";
-        let para = twin_layout(text, false);
+        let para = twin_layout(text);
         let runs: Vec<_> = para.lines.iter().flat_map(|l| l.runs.iter()).collect();
         assert_eq!(runs.len(), 2, "{runs:?}");
         for r in &runs {
@@ -3983,28 +4007,19 @@ mod tests {
             assert_eq!(r.attrs.px_size, if cs { 20.0 } else { 10.0 }, "{piece:?}");
             assert_eq!(r.attrs.faux_bold, cs, "{piece:?}");
         }
-        /* `whole_span` (`<w:rtl/>` / `<w:cs/>`): every piece takes the
-        twins, the Latin letters included. */
-        let forced = twin_layout(text, true);
-        for r in forced.lines.iter().flat_map(|l| l.runs.iter()) {
-            assert_eq!(r.attrs.px_size, 20.0);
-            assert!(r.attrs.faux_bold);
-        }
-        assert!(forced.lines[0].width > para.lines[0].width);
     }
 
     /// A twin set equal to the Latin set is dropped: the nominal path
     /// carries no `cs` and lays out exactly as before the twins existed.
     #[test]
     fn equal_twins_collapse_to_the_latin_set() {
-        let span = twin_span(4, false);
+        let span = twin_span(4);
         let same = crate::boxes::ComplexScriptAttrs {
             px_size: span.px_size,
             baseline_shift_px: span.baseline_shift_px,
             bold: span.bold,
             italic: span.italic,
             font_family: span.font_family.clone(),
-            whole_span: true,
         };
         assert!(span.with_cs(same).cs.is_none());
     }
@@ -4122,7 +4137,7 @@ mod tests {
         StyleSpan {
             font_family: family.map(str::to_string),
             px_size: px,
-            ..twin_span(len, false)
+            ..twin_span(len)
         }
         .with_cs(crate::boxes::ComplexScriptAttrs {
             px_size: px,
@@ -4130,7 +4145,6 @@ mod tests {
             bold: false,
             italic: false,
             font_family: family.map(str::to_string),
-            whole_span: false,
         })
     }
 

@@ -1827,7 +1827,13 @@ fn gen_field_command(u: &mut Unstructured) -> Option<Command> {
         _ => Command::InsertField {
             at: Some(pos(u)),
             kind: *u
-                .choose(&[FieldKind::Page, FieldKind::NumPages, FieldKind::Date])
+                .choose(&[
+                    FieldKind::Page,
+                    FieldKind::NumPages,
+                    FieldKind::Date,
+                    FieldKind::LongDate,
+                    FieldKind::HijriDate,
+                ])
                 .ok()?,
         },
     })

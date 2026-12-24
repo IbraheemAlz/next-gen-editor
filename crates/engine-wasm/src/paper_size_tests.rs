@@ -124,7 +124,7 @@ fn saved_page_size(e: &mut Engine) -> String {
 }
 
 /// `<w:pgSz>` says the new sides and how they lie; the printer's code of the
-/// old sheet (`w:code`) goes with it.
+/// old sheet (`w:code`) goes and comes back with it.
 #[test]
 fn the_file_says_the_new_paper() {
     const LETTER: &str = r#"<w:pgSz w:w="12240" w:h="15840" w:code="1"/>"#;
@@ -150,7 +150,7 @@ fn the_file_says_the_new_paper() {
     apply(&mut e, on(612.0, 792.0));
     assert_eq!(
         saved_page_size(&mut e),
-        r#"<w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/>"#
+        r#"<w:pgSz w:w="15840" w:h="12240" w:orient="landscape" w:code="1"/>"#
     );
 }
 

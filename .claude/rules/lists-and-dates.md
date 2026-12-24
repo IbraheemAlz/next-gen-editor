@@ -20,7 +20,8 @@ paths:
   or a series is a table (`counter_sets`), words are rules (`number_words.txt`: CLDR's, cut). Past the largest number
   Word writes in a format, and for a token nobody knows, it is decimal.
 - **HTML counts by element, a document by list (#888):** `html_list_read` makes the outermost `<ol>` / `<ul>` a list,
-  the ones inside it its levels, and restarts the list wherever its count would differ from the page's.
+  the ones inside it its levels, and restarts the list wherever its count would differ from the page's. The marker is
+  the merged CSS's, or what the page draws in its place (`li:before`, `html_css::DRAWN_MARKER`: Google Docs' pages).
 - A new property of a level goes into: the reader, `writer_numbering::level_xml`, the layout key, `bounds_repair`.
   roundtrip 260-262 hold `numbering.xml` to "changes only where it must".
 - **A day is KEPT Gregorian; `DateCalendar::date` alone says which day of another calendar it is (#827).** `\h` is the

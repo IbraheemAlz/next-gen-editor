@@ -37,6 +37,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bounds_repair::{repair_para_props, repair_span_style_sizes};
 use crate::clear_format::{paragraph_look_fragments, repainted_run};
+use crate::text_ground::NO_COLOR;
 use crate::{
     BlockPath, CharAdvanced, DocumentTree, FormatReview, LogicalPos, ParaProperties, Paragraph,
     RangeTarget, SpanStyle, StyleCascade, UnderlineStyle, VertAlign, mutate_format_in_top,
@@ -140,14 +141,14 @@ fn spelled(defaults: &SpanStyle, style: SpanStyle) -> SpanStyle {
     s.advanced.position_half_pt.get_or_insert(0);
     s.underline.get_or_insert(UnderlineStyle::None);
     s.vert_align.get_or_insert(VertAlign::Baseline);
-    if s.shading().is_none() {
-        s.bg_color = Some([0; 4]);
-    }
+    s.highlight.get_or_insert(NO_COLOR);
+    s.bg_color.get_or_insert(NO_COLOR);
     if s.color.is_none() && s.color_theme.is_none() {
         s.color = Some([0, 0, 0, 255]);
     }
     s.char_style = None;
     s.lang = None;
+    s.rtl = None;
     s.grab_bag = None;
     s
 }
@@ -202,6 +203,7 @@ fn direct_formatting(source: &CopiedText, base: &SpanStyle) -> SpanStyle {
         underline: field!(underline),
         strike: field!(strike),
         bg_color: field!(bg_color),
+        highlight: field!(highlight),
         font_family,
         raw_font_family,
         font_theme,
@@ -219,6 +221,7 @@ fn direct_formatting(source: &CopiedText, base: &SpanStyle) -> SpanStyle {
         },
         grab_bag: own.grab_bag.clone(),
         lang: None,
+        rtl: None,
     }
 }
 

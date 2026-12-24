@@ -1,7 +1,7 @@
 //! Issue #782 — DATE / TIME names in the language of the field result.
 
 use super::*;
-use crate::{Block, DateCalendar, DocumentTheme, DocumentTree, FieldEnv, GrabBag, Lang, StyleRun};
+use crate::{Block, DateCalendar, DocumentTheme, DocumentTree, FieldEnv, Lang, StyleRun};
 
 const DATE: &str = "DATE \\@ \"dddd d MMMM yyyy\"";
 
@@ -56,10 +56,12 @@ fn restamped(d: &DocumentTree) -> String {
     out.nth_paragraph(0).expect("paragraph").text.clone()
 }
 
-/// `<w:rtl/>` in the run's grab bag, as the reader leaves it.
-fn rtl(mut style: SpanStyle) -> SpanStyle {
-    GrabBag::push_into(&mut style.grab_bag, b"<w:rtl/>".to_vec());
-    style
+/// `style` with `<w:rtl/>`.
+fn rtl(style: SpanStyle) -> SpanStyle {
+    SpanStyle {
+        rtl: Some(true),
+        ..style
+    }
 }
 
 /// The acceptance row: an `ar-SA` run writes Arabic names and ASCII digits;

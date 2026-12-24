@@ -100,7 +100,7 @@ export const FontPickers: Component = () => {
     const fromTheme = () => slotFromTheme(state.fontSource(), slotKey());
     /* Issue #329 — the face standing in for the resolved family, when the
        engine substitutes it (`undefined` otherwise). */
-    const substitute = createMemo(() => {
+    const standIn = createMemo(() => {
         if (state.fontSource()?.[slotKey()] !== 'Substituted') return undefined;
         const slot = slotKey() === 'complex_script' ? 'ComplexScript' : 'Latin';
         const key = (n: string) => n.trim().toLowerCase().replace(/[\s_-]+/g, ' ');
@@ -109,6 +109,11 @@ export const FontPickers: Component = () => {
             .find((s) => s.slot === slot && key(s.family) === key(resolvedName()));
         return found?.substitute ?? 'substituted';
     });
+    /* Issue #932 — the font of the program's own new documents is not called
+       replaced: its letters are as wide here as in Word. The tooltip says
+       what draws it. (A theme that names it is somebody else's document.) */
+    const ownFont = () => !fromTheme() && registry.documentFont()?.id === currentFamily();
+    const substitute = () => (ownFont() ? undefined : standIn());
     const inRegistry = () => registry.fonts().some((f) => f.id === currentFamily());
     /* Issue #773 — a selection holding several sizes / families shows a
        BLANK box (Word), never the first character's value: entering that
@@ -211,7 +216,9 @@ export const FontPickers: Component = () => {
                             ? `${resolvedName()} — ${fromTheme() ? 'from the document theme, ' : ''}not installed; laid out with ${substitute()}`
                             : fromTheme()
                               ? `${resolvedName()} — from the document theme`
-                              : 'Font family')
+                              : standIn()
+                                ? `${resolvedName()} — drawn with ${standIn()}`
+                                : 'Font family')
                     }
                     data-nge-command="APPLY_FORMATTING"
                     onChange={(e) => void applyFamily(e.currentTarget.value)}

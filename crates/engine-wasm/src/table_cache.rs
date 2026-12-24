@@ -323,7 +323,7 @@ pub(crate) fn table_content_key(
     table: &engine::Table,
     depth: u32,
 ) -> (u64, bool) {
-    let memo = (node_addr(table), depth);
+    let memo = (node_addr(table), depth, tl.sctx.ground);
     if let Some(&hit) = tl.content_keys.get(&memo) {
         return hit;
     }
@@ -348,6 +348,8 @@ pub(crate) fn table_content_key(
     document's (`<w:doNotUseHTMLParagraphAutoSpacing/>`), and this cache
     outlives a document. */
     (tl.sctx.gap_rule() as u8).hash(&mut h);
+    /* Issue #1019 — what shows through a cell without shading. */
+    automatic_text_color(tl.sctx.ground).hash(&mut h);
     font_id.hash(&mut h);
     matches!(base_direction, ShapingDirection::Rtl).hash(&mut h);
     px_size.to_bits().hash(&mut h);
@@ -493,7 +495,12 @@ pub(crate) fn cell_blocks_key(
     blocks: &[engine::Block],
     depth: u32,
 ) -> (u64, bool) {
-    let memo = (blocks.as_ptr() as usize, blocks.len(), depth);
+    let memo = (
+        blocks.as_ptr() as usize,
+        blocks.len(),
+        depth,
+        tl.sctx.ground,
+    );
     if let Some(&hit) = tl.cell_keys.get(&memo) {
         return hit;
     }

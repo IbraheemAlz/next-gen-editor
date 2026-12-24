@@ -29,8 +29,8 @@
 //! the chain, exactly like a `.docx` style's `<w:pPr>` / `<w:rPr>`.
 
 use engine::{
-    Alignment, ColumnDef, ColumnSpec, GrabBag, LineHeight, MAX_COLUMNS, MAX_POINT_FIELD_TWIPS,
-    PageGeometry, ParaProperties, SectionType, SpanStyle, TextDirection, UnderlineStyle, VertAlign,
+    Alignment, ColumnDef, ColumnSpec, LineHeight, MAX_COLUMNS, MAX_POINT_FIELD_TWIPS, PageGeometry,
+    ParaProperties, SectionType, SpanStyle, TextDirection, UnderlineStyle, VertAlign,
     clamp_column_count, fit_margins_to_text_area,
 };
 
@@ -193,7 +193,8 @@ const T_ITALIC_CS: usize = 4;
 const T_CAPS: usize = 5;
 const T_SMALL_CAPS: usize = 6;
 const T_VANISH: usize = 7;
-const TOGGLED: usize = 8;
+const T_RTL: usize = 8;
+const TOGGLED: usize = 9;
 
 /// The engine slot of toggled property `i`.
 fn toggled(s: &mut SpanStyle, i: usize) -> &mut Option<bool> {
@@ -205,6 +206,7 @@ fn toggled(s: &mut SpanStyle, i: usize) -> &mut Option<bool> {
         T_ITALIC_CS => &mut s.italic_cs,
         T_CAPS => &mut s.caps,
         T_VANISH => &mut s.vanish,
+        T_RTL => &mut s.rtl,
         _ => &mut s.small_caps,
     }
 }
@@ -223,9 +225,6 @@ pub(crate) struct CharProps {
     style: SpanStyle,
     /// The last ToggleOperand of each toggled property ([`toggled`]).
     toggles: [Option<Toggle>; TOGGLED],
-    /// `sprmCFBiDi`: kept as the `<w:rtl/>` grab-bag fragment the model
-    /// knows (`SpanStyle::forces_complex_script`).
-    rtl: Option<Toggle>,
     /// `sprmCIstd`: the character style (an `istd` into the STSH).
     pub(crate) istd: Option<u16>,
     /// `sprmCRgFtc0` (ASCII) / `sprmCRgFtc2` (other, high-ANSI) /
@@ -250,7 +249,7 @@ impl CharProps {
             C_F_CAPS => self.toggles[T_CAPS] = toggle,
             C_F_SMALL_CAPS => self.toggles[T_SMALL_CAPS] = toggle,
             C_F_VANISH => self.toggles[T_VANISH] = toggle,
-            C_F_BIDI => self.rtl = toggle,
+            C_F_BIDI => self.toggles[T_RTL] = toggle,
             /* Kul (2.9.135), mapped by meaning onto the variants the
             renderer draws — the same folding the .docx reader applies to
             `w:u/@w:val`. */
@@ -271,9 +270,13 @@ impl CharProps {
                     s.color = (*auto != 0xFF).then_some([*r, *g, *b, 255]);
                 }
             }
-            /* sprmCHighlight: an Ico, 0 = no highlight (the `.docx`
-            reader's `<w:highlight>` lands on `bg_color` too). */
-            C_HIGHLIGHT => s.bg_color = ico_rgb(p.operand.first().copied().unwrap_or(0)),
+            /* sprmCHighlight: an Ico, 0 = no highlight. */
+            C_HIGHLIGHT => {
+                s.highlight = match p.operand.first().copied().unwrap_or(0) {
+                    0 => Some(engine::text_ground::NO_COLOR),
+                    ico => ico_rgb(ico),
+                }
+            }
             /* sprmCIss: 0 normal, 1 superscript, 2 subscript. */
             C_ISS => {
                 s.vert_align = Some(match p.operand.first().copied() {
@@ -353,11 +356,6 @@ impl CharProps {
         }
         if let Some(fam) = self.ftc_bi.and_then(|f| fonts.family(f)) {
             own.font_family_cs = Some(fam);
-        }
-        /* The flag rides a grab-bag fragment, and bags never cascade: a
-        style's value is "off" here. */
-        if self.rtl.and_then(|t| t.resolve(None, false)) == Some(true) {
-            GrabBag::push_into(&mut own.grab_bag, b"<w:rtl/>".to_vec());
         }
         base.clone().merged_with(own)
     }

@@ -477,15 +477,18 @@ fn read_docx_scoped(
     canonical_sibling_parts(&mut other_entries, &part_names, &mut warnings);
 
     /* Phase 3 — `word/styles.xml` rides the pass-through but feeds the
-    cascade resolver. Absent or malformed → empty table (all paragraphs
-    just see direct formatting; behaviour matches pre-Phase-3). */
-    let style_table: StyleTable = match other_entries
+    cascade resolver. A part that cannot be read says nothing; a package
+    without one has the look Word gives it (issue #932). */
+    let styles_part = other_entries
         .iter()
         .find(|(n, _)| *n == part_names.styles)
-        .map(|(_, b)| parse_styles_xml(b))
-    {
-        Some(Ok(t)) => t,
-        _ => StyleTable::default(),
+        .map(|(_, b)| b.as_slice());
+    let style_table: StyleTable = match styles_part {
+        Some(xml) => match parse_styles_xml(xml) {
+            Ok(table) => table,
+            Err(_) => parse_styles_xml(b"")?,
+        },
+        None => StyleTable::of_no_part(),
     };
     let resolver = StyleResolver::new(&style_table);
     /* Issues #536 / #530 — a block the walk meets where no block may stand

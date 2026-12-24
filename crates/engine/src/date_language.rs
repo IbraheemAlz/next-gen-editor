@@ -443,9 +443,9 @@ impl StyleCascade<'_> {
     /// the run` ([`Self::run`], [`Self::text_style`]) and then the theme's
     /// `<w:themeFontLang>`.
     ///
-    /// `w:bidi` applies when the run is complex-script — it carries
-    /// `<w:rtl/>` / `<w:cs/>`, or (a run the editor authored carries
-    /// neither) the result's letters are Arabic, Hebrew, Hindi or Thai, a
+    /// `w:bidi` applies when the run is complex-script: it or its
+    /// paragraph style says `<w:rtl/>` / `<w:cs/>`, or (a file may mark
+    /// nothing) the result's letters are Arabic, Hebrew, Hindi or Thai, a
     /// result without letters taking the script of the text beside it, and a
     /// paragraph without letters its direction — else `w:val`. Complex-script
     /// text no level gives a `w:bidi` is Arabic (Word's own default complex-
@@ -475,9 +475,9 @@ impl StyleCascade<'_> {
             .find(|r| r.start <= field.start && field.start < r.end)
             .map(|r| &r.style);
         let base = cascade.run(run_defaults, para.style_id.as_deref());
-        let lang = cascade.text_style(&base, own).lang.unwrap_or_default();
+        let style = cascade.text_style(&base, own);
         let script = script_around(&para.text, field.start..field.end);
-        let complex = own.is_some_and(SpanStyle::forces_complex_script)
+        let complex = style.forces_complex_script()
             || match script {
                 Some(s) => s != Script::Other,
                 None => {
@@ -487,6 +487,7 @@ impl StyleCascade<'_> {
                         == Some(TextDirection::Rtl)
                 }
             };
+        let lang = style.lang.unwrap_or_default();
         spoken(*lang, theme_lang, complex, script)
     }
 
@@ -500,13 +501,12 @@ impl StyleCascade<'_> {
         p: &Paragraph,
     ) -> DateLanguage {
         let cascade = self.in_table_cell(None);
-        let style = p.style_id.as_deref();
-        let own = p.mark_style.as_deref();
-        let base = cascade.run(run_defaults, style);
-        let lang = cascade.text_style(&base, own).lang.unwrap_or_default();
-        let direction = p.props.direction.or_else(|| cascade.direction(style));
-        let complex = own.is_some_and(SpanStyle::forces_complex_script)
-            || direction == Some(TextDirection::Rtl);
+        let style_id = p.style_id.as_deref();
+        let base = cascade.run(run_defaults, style_id);
+        let mark = cascade.text_style(&base, p.mark_style.as_deref());
+        let direction = p.props.direction.or_else(|| cascade.direction(style_id));
+        let complex = mark.forces_complex_script() || direction == Some(TextDirection::Rtl);
+        let lang = mark.lang.unwrap_or_default();
         spoken(*lang, theme_lang, complex, None)
     }
 }

@@ -16,7 +16,7 @@
 //! colour (with its theme binding), the font (every slot: name, theme
 //! binding, complex-script name), caps, small caps, super / subscript and
 //! the character spacing, scale and position (issue #855).
-//! Never touched: the highlight (`bg_color` — Word keeps a highlight), the
+//! Never touched: the colours behind the text (Word keeps a highlight), the
 //! language, the grab bag (`<w:rtl/>`, `<w:cs/>`, unmodeled children) and
 //! the CHARACTER STYLE a run names: what that gives the text is no direct
 //! formatting (a span does not hold it, issue #801), so it neither counts

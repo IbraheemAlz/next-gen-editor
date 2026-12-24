@@ -38,6 +38,7 @@ use crate::schema::source_markup::{
 };
 use crate::schema::wp_anchor::{emit_anchor_open, emit_effect_extent};
 use engine::char_styles::{CharacterStyle, DEFAULT_CHARACTER_STYLE, builtin_character_style};
+use engine::text_ground::highlight_name;
 use engine::{
     Alignment, Block, BorderStroke, CellBorders, CellWidth, DocumentTree, Field, FontFamily,
     Hyperlink, InlineKind, InlineObject, LineHeight, ParaProperties, Paragraph, PathStep, Revision,
@@ -293,9 +294,8 @@ impl PrChildren {
 }
 
 /// Emit a `<w:rPr>` block for `style`, or nothing when it is the default.
-/// Children follow the CT_RPr schema order (rFonts, b, i, strike, color, u,
-/// shd). A background colour is written as `<w:shd w:fill>` — that carries
-/// arbitrary hex, where `<w:highlight>` is limited to a named palette.
+/// Children follow the CT_RPr schema order (rFonts, b, i, strike, color,
+/// highlight, u, shd).
 /// Issue #84 — grab-bag fragments (`<w:lang>`, `<w:fitText>`, …)
 /// interleave at their own schema rank.
 fn emit_rpr(style: &SpanStyle, out: &mut String) {
@@ -412,6 +412,7 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
         ("w:smallCaps", style.small_caps),
         ("w:strike", style.strike),
         ("w:vanish", style.vanish),
+        ("w:rtl", style.rtl),
     ] {
         match value {
             Some(true) => ch.push(rank(name.as_bytes()), format!("<{name}/>")),
@@ -471,6 +472,14 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
     measure("w:spacing", advanced.spacing_twips.map(i64::from));
     measure("w:w", advanced.scale_pct.map(i64::from));
     measure("w:position", advanced.position_half_pt.map(i64::from));
+    /* Issue #1026 — by its name; "none" for a colour that has none. */
+    if let Some(highlight) = style.highlight {
+        let name = highlight_name(highlight).unwrap_or("none");
+        ch.push(
+            rank(b"w:highlight"),
+            format!("<w:highlight w:val=\"{name}\"/>"),
+        );
+    }
     /* `<w:u w:val="…"/>` — emit only when the variant is visible. The
     explicit `none` round-trips when the engine carries it (overrides an
     inherited underline); a sticky `Some(None)` is rare but legal. */
@@ -486,8 +495,8 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
         ch.push(rank(b"w:u"), format!("<w:u w:val=\"{v}\"/>"));
     }
     if style.bg_color.is_some() {
-        /* "No highlight" is `auto`: a file has no transparent black. */
-        let fill = style.shading().map_or("auto".to_owned(), |[r, g, b, _]| {
+        /* "None" is `auto`: a file has no transparent black. */
+        let fill = style.fill().map_or("auto".to_owned(), |[r, g, b, _]| {
             format!("{r:02X}{g:02X}{b:02X}")
         });
         ch.push(
@@ -1474,13 +1483,12 @@ impl Drop for InheritedPropsScope {
     }
 }
 
-/// Publish `doc`'s style cascades for this write. Only when the written
-/// file carries `styles.xml` (`styles_travel`): without the style table
-/// an inherited value exists nowhere else in the file, so the resolved
-/// value stays baked on the paragraph (an engine-authored
-/// `build_minimal_docx` package without a dirty style table).
-fn publish_inherited_props(doc: &DocumentTree, styles_travel: bool) -> InheritedPropsScope {
-    let table = styles_travel.then(|| {
+/// Publish `doc`'s style cascades for this write. Only when a reader of the
+/// written file finds them (`defaults_read_back`: in its `styles.xml`, or in
+/// the look a reader gives a file without one, issue #932): otherwise the
+/// resolved value stays baked on the paragraph.
+fn publish_inherited_props(doc: &DocumentTree, defaults_read_back: bool) -> InheritedPropsScope {
+    let table = defaults_read_back.then(|| {
         /* Issue #556 — a paragraph naming no style (or one the table
         lacks) is formatted with the default paragraph style. */
         let cascade = doc.style_cascade();
@@ -5319,17 +5327,23 @@ fn write_docx_raw(
         the part only when there is none (or it cannot be followed).
         Issue #627 — a package made from the tree alone (a `.doc` import,
         a document typed here) defines the styles its paragraphs and runs
-        name, edited or not. */
+        name, edited or not. Issue #932 — and says its look: a reader gives
+        a package without the part Word's own
+        ([`engine::word_defaults::without_a_styles_part`]). */
         let source = archive
             .other_entries
             .iter()
             .find(|(n, _)| n == names.styles.as_str())
             .map(|(_, b)| b.as_slice())
             .or_else(|| of_source(crate::opc::archive::STYLES_XML));
+        let look_without_part = engine::word_defaults::without_a_styles_part();
         let new_package_names_styles = || {
             source.is_none()
                 && !source_bytes_trusted()
-                && (!doc.styles.is_empty() || !character_styles_to_write(doc).is_empty())
+                && (!doc.styles.is_empty()
+                    || !character_styles_to_write(doc).is_empty()
+                    || doc.style_defaults != look_without_part.0
+                    || doc.style_run_defaults != look_without_part.1)
         };
         let styles_bytes: Option<Vec<u8>> = if doc.styles_dirty || new_package_names_styles() {
             Some(
@@ -5346,8 +5360,12 @@ fn write_docx_raw(
             .any(|(n, _)| n == names.styles.as_str());
         /* Issue #202 — paragraphs only inheriting their direction keep it
         on styles.xml, not as a direct `<w:bidi/>`. */
-        let _inherited_props =
-            publish_inherited_props(doc, styles_already_present || styles_bytes.is_some());
+        let _inherited_props = publish_inherited_props(
+            doc,
+            styles_already_present
+                || styles_bytes.is_some()
+                || doc.style_defaults == look_without_part.0,
+        );
         /* Issues #74 / #354 — the settings toggles the engine owns
         (`evenAndOddHeaders`, `trackRevisions`, `mirrorMargins`) are
         patched into `word/settings.xml` IN PLACE, and only those whose
@@ -6687,7 +6705,8 @@ mod tests {
             changed: Vec::new(),
             mark_style: None,
         };
-        let doc = DocumentTree::from_rich_paragraphs([para]);
+        let mut doc = DocumentTree::from_rich_paragraphs([para]);
+        engine::word_defaults::complete_run_defaults(&mut doc.style_run_defaults);
         let bytes = build_minimal_docx(&doc).expect("build");
         let parsed = read_docx(&bytes).expect("read");
         // Resolves to the Custom face — not parked in `raw_font_family`.
@@ -6750,7 +6769,8 @@ mod tests {
             changed: Vec::new(),
             mark_style: None,
         };
-        let doc = DocumentTree::from_rich_paragraphs([para]);
+        let mut doc = DocumentTree::from_rich_paragraphs([para]);
+        engine::word_defaults::complete_run_defaults(&mut doc.style_run_defaults);
         let bytes = build_minimal_docx(&doc).expect("build");
         let parsed = read_docx(&bytes).expect("read");
         // The reader reconstructs the same Custom face, trailing space intact.
@@ -11757,15 +11777,23 @@ mod tests {
         assert_eq!(out, xml.replacen(" underlined<", " underlinedZZ<", 1));
     }
 
-    /// Issues #199 / #106 — a minimal package ships no `styles.xml`, so the
-    /// recorded source pPr / rPr bytes are not reused there: the resolved
-    /// properties are baked instead (the docDefaults spacing appears).
+    /// Issues #199 / #106 — a minimal package does not have the source's
+    /// style part, so the recorded pPr / rPr bytes are not reused there.
     #[test]
     fn minimal_package_regenerates_instead_of_reusing_source_ppr() {
         let (_, archive) = markup_archive();
         let edited = archive.document.insert_text(at(0, 0), "Z");
-        let out = document_xml_of(&build_minimal_docx(&edited).expect("minimal"));
-        assert!(out.contains("<w:spacing"), "{out}");
+        let bytes = build_minimal_docx(&edited).expect("minimal");
+        let out = document_xml_of(&bytes);
+        /* Issue #932 — the package says the document's defaults itself:
+        nothing of them is baked onto the paragraph. */
+        assert!(!out.contains("<w:spacing"), "{out}");
+        let back = read_docx(&bytes).expect("re-read").document;
+        assert_eq!(back.style_defaults, edited.style_defaults);
+        assert_eq!(
+            back.nth_paragraph(0).unwrap().props.spacing.after_twips,
+            200
+        );
         /* The attributes still ride (no styles involved). */
         assert!(out.contains(r#"w:rsidR="00A1B2C3""#), "{out}");
     }

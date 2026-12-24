@@ -107,6 +107,25 @@ fn shell_default_is_the_ts_boot_config() {
     assert_eq!(cfg.font_id, latin);
 }
 
+/// Issue #932 — the font a new document names is the one the shell lists as
+/// the program's own, and it is drawn with a face as wide as Word's.
+#[test]
+fn the_shell_knows_the_font_of_a_new_document() {
+    use text_pipeline::substitution::{ScriptClass, substitution_for};
+    let fonts = include_str!("../../../ts/public/fonts.json");
+    let declared = fonts.split("\"document_font\":").nth(1).expect("a row");
+    let ours = engine::word_defaults::NEW_DOCUMENT_FONT;
+    assert_eq!(quoted_after(declared, "\"label\":"), ours);
+    let drawn = substitution_for(ours, ScriptClass::Latin).expect("a stand-in");
+    assert!(drawn.metric_compatible);
+    let id = quoted_after(declared, "\"drawn_with\":");
+    let face = fonts
+        .split(&format!("\"id\": \"{id}\""))
+        .nth(1)
+        .expect("a face of the shell");
+    assert_eq!(quoted_after(face, "\"label\":"), drawn.substitutes[0]);
+}
+
 #[cfg(feature = "fuzz-native")]
 #[test]
 fn new_headless_lays_out_with_the_shell_default() {

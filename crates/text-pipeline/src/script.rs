@@ -111,9 +111,18 @@ pub fn complex_script_tag(c: char) -> Option<&'static str> {
 /// cut here. Script-neutral characters absorb exactly as in
 /// [`segment_by_script`]; an all-neutral text is one non-complex run.
 pub fn segment_by_script_class(text: &str) -> Vec<(Range<usize>, Script, bool)> {
+    segment_by_script_class_in(text, None)
+}
+
+/// [`segment_by_script_class`] for a piece cut out of a longer run: `lead`
+/// is what the neutral characters it starts with belong to there.
+pub fn segment_by_script_class_in(
+    text: &str,
+    lead: Option<(Script, bool)>,
+) -> Vec<(Range<usize>, Script, bool)> {
     let mut runs: Vec<(Range<usize>, Script, bool)> = Vec::new();
     let mut run_start = 0_usize;
-    let mut run_key: Option<(Script, bool)> = None;
+    let mut run_key = lead;
     for (i, c) in text.char_indices() {
         let s = script_of(c);
         if s == Script::Common {
@@ -123,7 +132,9 @@ pub fn segment_by_script_class(text: &str) -> Vec<(Range<usize>, Script, bool)> 
         match run_key {
             None => run_key = Some(key),
             Some(cur) if cur != key => {
-                runs.push((run_start..i, cur.0, cur.1));
+                if run_start < i {
+                    runs.push((run_start..i, cur.0, cur.1));
+                }
                 run_start = i;
                 run_key = Some(key);
             }

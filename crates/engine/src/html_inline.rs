@@ -28,6 +28,12 @@ pub trait InlineWriter {
         None
     }
 
+    /// The colour to write for text of this `look` that names none (issue
+    /// #1019); `None`: the reader's own.
+    fn ink(&self, _look: &SpanStyle) -> Option<[u8; 4]> {
+        None
+    }
+
     /// What is written at single places of the text of `p`, by offset.
     fn places(&self, _p: &Paragraph) -> Vec<(u32, String)> {
         Vec::new()
@@ -99,6 +105,7 @@ pub fn push_inline(
             own: covering
                 .map(|r| &r.style)
                 .filter(|_| matches!(looks[run], Cow::Owned(_))),
+            ink: writer.ink(look),
         };
         let in_link = open.iter().any(|(_, close)| *close == "</a>");
         let mut from = lo;

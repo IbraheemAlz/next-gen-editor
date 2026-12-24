@@ -573,11 +573,14 @@ fn a_removed_highlight_leaves_no_black_bar() {
     };
     select(&mut e, (0, 0), (0, 6));
     let (shown, html, xml) = highlight(&mut e, [255, 255, 0, 255]);
-    assert!(shown.is_some() && html.contains("background-color") && xml.contains("FFFF00"));
+    assert!(shown.is_some() && html.contains("background-color"));
+    assert!(xml.contains(r#"<w:highlight w:val="yellow"/>"#), "{xml}");
+    assert!(!xml.contains("<w:shd"), "{xml}");
     let (shown, html, xml) = highlight(&mut e, [0, 0, 0, 0]);
     assert!(shown.is_none());
     assert!(!html.contains("background-color"), "{html}");
     assert!(!xml.contains(r#"w:fill="000000""#), "{xml}");
+    assert!(xml.contains(r#"<w:highlight w:val="none"/>"#), "{xml}");
     assert!(xml.contains(r#"w:fill="auto""#), "{xml}");
     let pages = e.build_pages(1.0, false, None).expect("lays out").0;
     for block in pages.iter().flat_map(|p| &p.blocks) {

@@ -42,12 +42,14 @@
 //!   formatting, images and nested boxes).
 
 use engine::html::{
-    CellContent, InlineWriter, OpenLists, TableHtml, escape_attr_into, escape_text_into, list_tag,
-    number_attributes, paragraph_direction, push_attr, push_direction, push_inline, push_table,
-    push_text, safe_link_target,
+    CellContent, InlineWriter, OpenLists, TableHtml, color_to_hex, escape_attr_into,
+    escape_text_into, list_tag, number_attributes, paragraph_direction, push_attr, push_direction,
+    push_inline, push_table, push_text, safe_link_target,
 };
+use engine::text_ground::automatic_text_color;
 use engine::{
-    Block, DocumentTree, InlineKind, InlineObject, Paragraph, ParagraphLink, Table, TextDirection,
+    Block, DocumentTree, InlineKind, InlineObject, Paragraph, ParagraphLink, SpanStyle, Table,
+    TextDirection,
 };
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -148,6 +150,8 @@ struct Media<'a> {
     rtl: Cell<bool>,
     /// They stand in a link, and HTML has none in another.
     in_link: Cell<bool>,
+    /// Issue #1019 — the shading of the cell they stand in.
+    ground: Cell<Option<[u8; 4]>>,
 }
 
 impl<'a> Media<'a> {
@@ -163,7 +167,15 @@ impl<'a> Media<'a> {
             markers,
             rtl: Cell::new(rtl),
             in_link: Cell::new(false),
+            ground: Cell::new(None),
         }
+    }
+
+    /// Issue #1019 — the colour text without one has on `fill`, where it is
+    /// another than around it.
+    fn ink_on(&self, fill: Option<[u8; 4]>) -> Option<[u8; 4]> {
+        let ink = automatic_text_color(fill.or(self.ground.get()));
+        (ink != automatic_text_color(self.ground.get())).then_some(ink)
     }
 }
 
@@ -394,6 +406,11 @@ impl InlineWriter for Inline<'_, '_> {
         Some(attributes)
     }
 
+    fn ink(&self, look: &SpanStyle) -> Option<[u8; 4]> {
+        let named = look.resolve_color(self.0.doc.theme.as_deref());
+        named.map_or_else(|| self.0.ink_on(look.fill()), |_| None)
+    }
+
     fn places(&self, p: &Paragraph) -> Vec<(u32, String)> {
         let place = |(name, at): (String, u32)| {
             let mut open = String::from("<a");
@@ -600,7 +617,17 @@ fn emit_table(t: &Table, media: &Media<'_>, out: &mut String) {
     };
     let mut content = |cell: CellContent<'_>, out: &mut String| {
         media.rtl.set(cell.rtl);
+        let ink = media.ink_on(cell.shading);
+        if let Some(ink) = ink {
+            out.push_str(&format!("<div style=\"color:{}\">", color_to_hex(ink)));
+        }
+        let outside = media.ground.get();
+        media.ground.set(cell.shading.or(outside));
         emit_blocks(cell.blocks, media, out);
+        media.ground.set(outside);
+        if ink.is_some() {
+            out.push_str("</div>");
+        }
     };
     push_table(t, how, &mut content, out);
     media.rtl.set(around);
@@ -1561,6 +1588,58 @@ mod tests {
             "the box's own formatting must survive, not just its bare text: {html}"
         );
         assert!(html.contains("</aside>"));
+    }
+
+    /// Issue #1019 — text without a colour is white on a dark cell and black
+    /// again on a light one inside it, as on the page.
+    #[test]
+    fn text_without_a_colour_shows_on_a_dark_cell() {
+        let text = |style: SpanStyle| {
+            Block::Paragraph(Paragraph {
+                text: "x".into(),
+                spans: vec![StyleRun {
+                    start: 0,
+                    end: 1,
+                    style,
+                }],
+                ..Default::default()
+            })
+        };
+        let cell = |shading, blocks| TableCell {
+            blocks,
+            props: CellProperties {
+                shading,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let table = |cells| {
+            Block::Table(Table {
+                rows: vec![TableRow {
+                    cells,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+        };
+        let filled = |bg_color| SpanStyle {
+            bg_color,
+            ..Default::default()
+        };
+        let (dark, light) = (Some([0, 0, 0, 255]), Some([255, 255, 255, 255]));
+        let inner = table(vec![cell(light, vec![text(SpanStyle::default())])]);
+        let html = to_html_fragment(&doc_with(vec![table(vec![
+            cell(dark, vec![text(filled(light)), inner]),
+            cell(None, vec![text(filled(dark))]),
+        ])]));
+        for part in [
+            "<div style=\"color:#ffffff\">",
+            "<div style=\"color:#000000\">",
+            "color:#000000;background-color:#ffffff;",
+            "color:#ffffff;background-color:#000000;",
+        ] {
+            assert_eq!(html.matches(part).count(), 1, "{part} in {html}");
+        }
     }
 
     #[test]

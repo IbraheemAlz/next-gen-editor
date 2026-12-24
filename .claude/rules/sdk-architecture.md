@@ -292,7 +292,7 @@ references the issue by number or title.
 When unsure, copy the existing shape:
 
 - **Ribbon button with a list:** `UnderlineStyleDropdown.tsx`,
-  `PageMenus.tsx`; **with a box of controls:** `SymbolPicker.tsx`,
+  `OrientationMenu.tsx`; **with a box of controls:** `SymbolPicker.tsx`,
   `WordCountButton.tsx` (`createPopover.ts`).
 - **A group of ribbon buttons:** `ParagraphControls.tsx`,
   `ReviewControls.tsx`; its place is `EditorRibbon.tsx`.

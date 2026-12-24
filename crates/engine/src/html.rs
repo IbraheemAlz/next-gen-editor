@@ -70,7 +70,8 @@ fn family_from_name(s: &str) -> Option<FontFamily> {
 
 /* ---- colour helpers ---------------------------------------------------- */
 
-pub(crate) fn color_to_hex(c: [u8; 4]) -> String {
+/// `#rrggbb`.
+pub fn color_to_hex(c: [u8; 4]) -> String {
     format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
 }
 
@@ -467,6 +468,7 @@ fn emit_paragraph_content(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
             WrittenRun {
                 look: &look,
                 own: named,
+                ink: None,
             },
             blank,
             out,

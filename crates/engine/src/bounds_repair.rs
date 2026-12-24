@@ -105,6 +105,9 @@ fn repair_size(size: &mut Option<f32>) -> u32 {
 /// A run / mark / style size pair pulled into Word's `1..=1638` pt; the
 /// number of values moved.
 pub fn repair_span_style_sizes(style: &mut SpanStyle) -> u32 {
+    /* Issue #852 — no repair, so not counted: an older snapshot holds the
+    run's direction in the grab bag. */
+    style.lift_rtl();
     /* Issue #679 — exhaustive: a new run property does not compile until
     it is classified here. The two sizes and the spacing / scale /
     position are measures. */
@@ -119,6 +122,7 @@ pub fn repair_span_style_sizes(style: &mut SpanStyle) -> u32 {
         underline: _,
         strike: _,
         bg_color: _,
+        highlight: _,
         font_family: _,
         font_family_cs: _,
         char_style: _,
@@ -127,6 +131,7 @@ pub fn repair_span_style_sizes(style: &mut SpanStyle) -> u32 {
         vert_align: _,
         vanish: _,
         advanced,
+        rtl: _,
         raw_font_family: _,
         font_theme: _,
         grab_bag: _,

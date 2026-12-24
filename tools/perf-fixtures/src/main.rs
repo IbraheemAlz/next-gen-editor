@@ -25,7 +25,7 @@
 //! `cargo run -p perf-fixtures --release`. The output is deterministic, so
 //! a no-op run leaves the working tree clean.
 
-use engine::{Block, DocumentTree, Paragraph, Table, TableCell, TableRow};
+use engine::{Block, DocumentTree, FontFamily, Paragraph, SpanStyle, Table, TableCell, TableRow};
 use format_docx::read_docx;
 use format_docx::writer::build_minimal_docx;
 use std::fs;
@@ -73,11 +73,25 @@ fn main() {
     write_engine_anchor();
 }
 
+/// `doc` saying the look [`PARAS_PER_PAGE`] was calibrated with (24 pt, the
+/// editor's own default faces). Issue #932 - a file that names no size is
+/// laid out at Word's, not at the layout config's.
+fn as_calibrated(mut doc: DocumentTree) -> DocumentTree {
+    doc.style_run_defaults = SpanStyle {
+        font_size: Some(24.0),
+        font_size_cs: Some(24.0),
+        font_family: Some(FontFamily::LiberationSans),
+        font_family_cs: Some(FontFamily::Amiri),
+        ..SpanStyle::default()
+    };
+    doc
+}
+
 /// `count` filler paragraphs as a minimal `.docx`. Sanity: the file must
 /// parse back, or the harness's `LOAD_DOCX` fails.
 fn filler_docx(count: usize, label: &str) -> Vec<u8> {
     let texts = (0..count).map(|i| format!("Paragraph {i:05}. {FILLER}"));
-    let doc = DocumentTree::from_paragraphs(texts);
+    let doc = as_calibrated(DocumentTree::from_paragraphs(texts));
     let bytes = build_minimal_docx(&doc).expect("build .docx");
     let parsed = read_docx(&bytes).expect("re-read generated .docx");
     assert_eq!(
@@ -98,8 +112,8 @@ const ENGINE_ANCHOR_PARAGRAPHS: usize = 1000;
 /// of the widow-control and bridge tests). Those tests used to read
 /// `tests/perf/50p.docx`, which made every re-calibration of the perf
 /// fixture a re-pin of unrelated layout anchors. The anchor has its own
-/// file now, byte-identical to the pre-#476 `50p.docx` (same text, same
-/// writer), so no pin moved. Regenerating it must leave the file unchanged.
+/// file now with the text of the pre-#476 `50p.docx`, so no pin moved.
+/// Regenerating it must leave the file unchanged.
 fn write_engine_anchor() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../crates/engine-wasm/tests/fixtures/long_single_section.docx");
@@ -189,7 +203,7 @@ fn write_table_fixture(out_dir: &Path) {
         doc.blocks
             .push_back(para(format!("Between towers {tag:03}. {FILLER}")));
     }
-    let bytes = build_minimal_docx(&doc).expect("build tables .docx");
+    let bytes = build_minimal_docx(&as_calibrated(doc)).expect("build tables .docx");
 
     let parsed = read_docx(&bytes).expect("re-read generated tables .docx");
     let blocks: Vec<Block> = parsed.document.blocks.iter().cloned().collect();

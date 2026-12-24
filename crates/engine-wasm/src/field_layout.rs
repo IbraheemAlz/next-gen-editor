@@ -298,6 +298,7 @@ pub(crate) fn reshape_table_fields(
             continue;
         };
         for (ci, (cell, source_cell)) in row.cells.iter_mut().zip(&source_row.cells).enumerate() {
+            let sctx = sctx.on(cell.shading);
             let layer = layers.as_ref().and_then(|l| l.layer(ri, ci));
             let first = cell.content_offset as usize;
             for (inner, source_block) in cell

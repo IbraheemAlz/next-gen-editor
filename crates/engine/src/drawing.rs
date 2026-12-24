@@ -107,6 +107,17 @@ pub struct Shape {
     pub own_story: bool,
 }
 
+impl Shape {
+    /// Issue #1019 — the one colour text in the shape stands on. A gradient
+    /// and a picture are none (not measured in Word).
+    pub fn ground(&self) -> Option<[u8; 4]> {
+        match self.fill {
+            ShapeFill::Solid(color) => Some(color),
+            _ => None,
+        }
+    }
+}
+
 /// Where a shape stands: a box, mirrored and then turned about its centre.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[serde(default)]

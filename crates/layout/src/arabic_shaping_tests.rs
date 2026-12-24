@@ -379,7 +379,7 @@ fn line_with(fonts: &FontStack, text: &str, spans: &[StyleSpan]) -> LineBox {
 }
 
 fn measured(fonts: &FontStack, text: &str, spans: &[StyleSpan]) -> f32 {
-    measure_text(fonts, text, 0, spans, ShapingDirection::Rtl, &[])
+    measure_text(fonts, text, 0, spans, ShapingDirection::Rtl, &[], None)
 }
 
 /// The colour each source byte is painted in.

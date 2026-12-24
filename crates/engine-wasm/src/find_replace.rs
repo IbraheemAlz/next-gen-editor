@@ -789,7 +789,7 @@ impl Engine {
             Some(at) => self.settle_live_story(replaced.doc, at),
             None => (replaced.doc, None),
         };
-        self.undo.push(doc);
+        self.push_edit(doc);
         if let Some((anchor, caret)) = prompt.or_else(|| caret.map(|c| (c.clone(), c))) {
             self.put_selection(anchor, caret);
         }

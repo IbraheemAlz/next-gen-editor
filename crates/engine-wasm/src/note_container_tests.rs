@@ -344,7 +344,7 @@ const PINNED_NOTE_HEADER: u64 = 0xdbcff6082e7ee87c;
 fn endnote_references_paint_only_in_the_trailing_band() {
     let bytes = include_bytes!("../../format-docx/tests/fixtures/footnotes_endnotes.docx");
     let archive = format_docx::read_docx(bytes).expect("fixture");
-    let engine = tests::test_engine_with_doc(archive.document);
+    let engine = tests::test_engine_with_doc(tests::with_config_look(archive.document));
     let (pages, _, _, info) = engine.build_pages(1.0, false, None).expect("layout");
     assert!(info.degradations.is_empty(), "{:?}", info.degradations);
     let kinds = |band: fn(&PageBox) -> &layout::NoteBand| -> Vec<engine::NoteKind> {

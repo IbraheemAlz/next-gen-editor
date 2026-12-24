@@ -8293,6 +8293,7 @@ mod tests {
                 inline: true,
                 note_anchors: vec![(fn_anchor(3), "3".to_string())],
                 text_color: None,
+                ground: None,
             })),
             drawing: None,
         }));

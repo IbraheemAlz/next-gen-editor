@@ -309,11 +309,12 @@ pub use review_view::{ReviewLens, ReviewView};
 #[cfg(test)]
 mod review_view_tests;
 mod revisions;
+/// Issue #715 — a section re-addressed across one Undo / Redo.
+mod run_direction;
 /// Issue #967 — a tracked change of a section's page setup.
 mod section_change;
 #[cfg(test)]
 mod section_change_tests;
-/// Issue #715 — a section re-addressed across one Undo / Redo.
 mod section_history;
 pub use section_history::section_after_history_step;
 mod section_scope;
@@ -377,7 +378,7 @@ mod table_style_tests;
 pub use table_style::{
     CellFormat, FoldedTableStyle, RegionSet, TableCellLayer, TableFormat, TableLook, TableRegion,
     TableStyle, TableStylePart, applied_table_style, fold_table_style, resolve_cell_borders,
-    resolve_cell_layer, resolve_table_format, resolve_table_layers,
+    resolve_cell_layer, resolve_cell_shading, resolve_table_format, resolve_table_layers,
 };
 mod text_remap;
 mod tracked;
@@ -496,12 +497,15 @@ pub mod run_content;
 pub mod snapshot;
 /// Issue #467 — the input boundary's text normalisation (one table for
 /// every door text enters the model by).
+pub mod text_ground;
 pub mod text_input;
 pub mod theme;
 
 pub mod toc;
 /// Issue #860 — the text watermark of the headers.
 pub mod watermark;
+/// Issue #932 - what a document that does not say looks like, and a new one.
+pub mod word_defaults;
 /// Epic #555 rows 20 / 22, issue #598 — the ONE word model (double-click,
 /// drag by words, Ctrl+arrows, Ctrl+Backspace / Delete).
 pub mod words;
@@ -3092,15 +3096,13 @@ impl DocumentEnvelope {
 /// bold / italic / underline / strikethrough flags, a background (highlight)
 /// colour, and a font family. All are carried through layout and render.
 ///
-/// Issues #359 / #104 / #249 — OOXML formats every character with ONE of
-/// two property sets chosen by its script class: the Latin slots
-/// (`font_size` = `<w:sz>`, …) or their complex-script twins
-/// (`font_size_cs` = `<w:szCs>`, …) for Arabic / Hebrew / Thai / …
-/// characters ([`text_pipeline`'s `is_complex_script`]) and for every
-/// character of a run flagged `<w:rtl/>` / `<w:cs/>`
-/// ([`Self::forces_complex_script`]). The twins cascade independently,
-/// exactly like Word: a run with `<w:sz w:val="22"/><w:szCs
-/// w:val="28"/>` lays its Latin text out at 11 pt and its Arabic at 14 pt.
+/// Issues #359 / #104 / #249 / #852 — a run is formatted with ONE of two
+/// property sets: the Latin slots (`font_size` = `<w:sz>`, …), or their
+/// complex-script twins (`font_size_cs` = `<w:szCs>`, …) when it is marked
+/// `<w:rtl/>` or `<w:cs/>` ([`Self::forces_complex_script`]). The twins
+/// cascade independently, exactly like Word: under `<w:sz w:val="22"/>
+/// <w:szCs w:val="28"/>` an unmarked run is 11 pt and a marked one 14 pt,
+/// whatever script their letters are in.
 /// Engine-authored formatting writes both slots
 /// ([`Self::with_cs_twins`]) unless the caller names one.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
@@ -3126,7 +3128,12 @@ pub struct SpanStyle {
     pub italic_cs: Option<bool>,
     pub underline: Option<UnderlineStyle>,
     pub strike: Option<bool>,
+    /// `<w:shd>` of the run (`crate::text_ground`).
     pub bg_color: Option<[u8; 4]>,
+    /// Issue #1026 — `<w:highlight>`, on top of [`Self::bg_color`]
+    /// (`crate::text_ground`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<[u8; 4]>,
     pub font_family: Option<FontFamily>,
     /// Issue #249 — `<w:rFonts w:cs>`: the complex-script twin of
     /// [`Self::font_family`] (which holds `w:ascii` / `w:hAnsi`). Arabic
@@ -3170,6 +3177,15 @@ pub struct SpanStyle {
     /// snapshots while unset.
     #[serde(skip_serializing_if = "CharAdvanced::is_unset")]
     pub advanced: CharAdvanced,
+    /// Issue #852 — `<w:rtl/>`: the run's text reads from right to left. It
+    /// picks the property set the text is formatted with
+    /// ([`Self::forces_complex_script`]) and the order it stands in on a
+    /// mixed line (`text_pipeline::RunOrder`). Folds like [`Self::bold`],
+    /// but for a CHARACTER style: Word ignores the element there
+    /// ([`StyleCascade::text_style`]). What typed and pasted text says is
+    /// decided by [`run_direction`]. Absent from snapshots while unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rtl: Option<bool>,
     /// Audit gap A.M2 — verbatim font family name from `<w:rFonts w:ascii>`
     /// when the engine cannot resolve it to a loaded face. Round-tripped
     /// back into the writer so a save preserves the author's
@@ -3228,6 +3244,17 @@ pub struct Lang {
 }
 
 impl Lang {
+    /// Issue #852 — complex-script text of this language is in Hebrew
+    /// letters (Hebrew under its two codes, Yiddish).
+    pub fn is_hebrew(&self) -> bool {
+        self.bidi.as_deref().is_some_and(|tag| {
+            let language = tag.split(['-', '_']).next().unwrap_or("");
+            ["he", "iw", "yi"]
+                .iter()
+                .any(|code| language.eq_ignore_ascii_case(code))
+        })
+    }
+
     /// `patch`'s set attributes over `base`'s (`None` when neither names
     /// anything).
     pub fn merged_with(base: Option<Box<Lang>>, patch: Option<Box<Lang>>) -> Option<Box<Lang>> {
@@ -3365,20 +3392,62 @@ impl SpanStyle {
         }
     }
 
-    /// The colour behind the text. "No highlight" is a fully transparent
-    /// one: it covers what a style says, and paints nothing.
-    pub fn shading(&self) -> Option<[u8; 4]> {
-        self.bg_color.filter(|&[_, _, _, alpha]| alpha != 0)
+    /// Issues #359 / #852 — whether the run's text is formatted with the
+    /// complex-script twins: `<w:rtl/>` or `<w:cs/>` (which rides the grab
+    /// bag) says so for EVERY character of the run, Latin digits and
+    /// punctuation included (ECMA-376 Part 1 §17.3.2.7 / §17.3.2.30). And
+    /// nothing else does: Word formats Arabic, Hebrew or Thai text in a run
+    /// without either with the LATIN set (measured on its pages,
+    /// 2026-12-24).
+    pub fn forces_complex_script(&self) -> bool {
+        self.rtl == Some(true)
+            || GrabBag::fragments_of(&self.grab_bag)
+                .iter()
+                .any(|f| toggle_fragment_on(f, b"w:cs"))
     }
 
-    /// Issue #359 — `true` when the run carries `<w:rtl/>` or `<w:cs/>`
-    /// (both ride the grab bag): OOXML then formats EVERY character of the
-    /// run — Latin digits and punctuation included — with the
-    /// complex-script twins (ECMA-376 Part 1 §17.3.2.7 / §17.3.2.30).
-    pub fn forces_complex_script(&self) -> bool {
-        GrabBag::fragments_of(&self.grab_bag)
-            .iter()
-            .any(|f| toggle_fragment_on(f, b"w:rtl") || toggle_fragment_on(f, b"w:cs"))
+    /// Issue #852 — this style with the set its text shows in the Latin
+    /// slots, where a reader looks: [`Self::complex_script_view`] of a run
+    /// marked so ([`Self::forces_complex_script`]), itself otherwise.
+    pub fn shown_set(self) -> SpanStyle {
+        match self.forces_complex_script() {
+            true => self.complex_script_view(),
+            false => self,
+        }
+    }
+
+    /// Issue #852 — how the run's text is ordered on a mixed line.
+    pub fn run_order(&self) -> text_pipeline::RunOrder {
+        use text_pipeline::RunOrder;
+        match self.rtl {
+            Some(true) if self.lang.as_deref().is_some_and(Lang::is_hebrew) => {
+                RunOrder::RightToLeftHebrew
+            }
+            Some(true) => RunOrder::RightToLeft,
+            _ => RunOrder::LeftToRight,
+        }
+    }
+
+    /// Issue #852 — `<w:rtl/>` out of the grab bag and onto [`Self::rtl`]:
+    /// where a snapshot from before the field holds it.
+    pub fn lift_rtl(&mut self) {
+        let Some(bag) = self.grab_bag.as_deref_mut() else {
+            return;
+        };
+        let is_rtl = |f: &[u8]| {
+            f.strip_prefix(b"<w:rtl")
+                .and_then(|rest| rest.first())
+                .is_some_and(|c| matches!(c, b'/' | b'>') || c.is_ascii_whitespace())
+        };
+        bag.fragments.retain(|f| {
+            if is_rtl(f) {
+                self.rtl = Some(toggle_fragment_on(f, b"w:rtl"));
+            }
+            !is_rtl(f)
+        });
+        if bag.is_empty() {
+            self.grab_bag = None;
+        }
     }
 
     /// Overlay `patch`'s set fields onto `self`.
@@ -3430,6 +3499,7 @@ impl SpanStyle {
             underline: patch.underline.or(self.underline),
             strike: patch.strike.or(self.strike),
             bg_color: patch.bg_color.or(self.bg_color),
+            highlight: patch.highlight.or(self.highlight),
             font_family,
             font_family_cs: patch.font_family_cs.or(self.font_family_cs),
             /* Issue #801 — an empty id in a patch says "in none". */
@@ -3439,6 +3509,7 @@ impl SpanStyle {
             vert_align: patch.vert_align.or(self.vert_align),
             vanish: patch.vanish.or(self.vanish),
             advanced: self.advanced.merged_with(patch.advanced),
+            rtl: patch.rtl.or(self.rtl),
             raw_font_family,
             font_theme,
             /* Issue #84 — same "set field wins" rule as every slot above:
@@ -5806,7 +5877,7 @@ impl Paragraph {
     /// does ([`DocumentTree::insert_text`], which this is the paragraph half
     /// of): the text continues the formatting before it, and every overlay
     /// moves by its own rule. The caller marks the paragraph dirty.
-    pub(crate) fn insert_inheriting(
+    pub fn insert_inheriting(
         &mut self,
         off: u32,
         text: &str,
@@ -10976,13 +11047,22 @@ impl DocumentTree {
         ) {
             half.run = half.run.clone().merged_with(patch);
         }
-        let mut styles = self.styles.clone();
-        styles.insert(style_id.to_string(), def);
-        /* Re-resolve every paragraph's cascaded para props against the
-        mutated table (the run half folds at span-materialize time, so
-        it re-cascades for free). Recomputing unstyled paragraphs too
-        is a harmless idempotent fold — cheaper than chain-membership
-        bookkeeping and immune to basedOn re-parenting edge cases. */
+        let mut next = Self {
+            char_styles,
+            styles_dirty: true,
+            ..self.clone()
+        };
+        next.styles.insert(style_id.to_string(), def);
+        Some(next.with_styles_applied())
+    }
+
+    /// Every paragraph of the body, the headers and the footers resolved
+    /// again against the style table and the document defaults (the run half
+    /// folds at span-materialize time, so it re-cascades for free).
+    /// Recomputing unstyled paragraphs too is a harmless idempotent fold —
+    /// cheaper than chain-membership bookkeeping and immune to basedOn
+    /// re-parenting edge cases.
+    pub(crate) fn with_styles_applied(mut self) -> Self {
         fn recompute_block(b: &mut Block, cascade: &StyleCascade<'_>, defaults: &ParaProperties) {
             match b {
                 Block::Paragraph(p) => cascade.recompute(p, defaults),
@@ -10999,12 +11079,11 @@ impl DocumentTree {
         }
         /* Issue #556 — the default paragraph style looked up once for
         the whole sweep (unstyled paragraphs re-cascade through it). */
-        let cascade = StyleCascade::new(&styles);
-        let mut blocks = self.blocks.clone();
-        for i in 0..blocks.len() {
-            let mut b = blocks[i].clone();
+        let cascade = StyleCascade::new(&self.styles);
+        for i in 0..self.blocks.len() {
+            let mut b = self.blocks[i].clone();
             recompute_block(&mut b, &cascade, &self.style_defaults);
-            blocks.set(i, b);
+            self.blocks.set(i, b);
         }
         /* Design review B5 — header/footer paragraphs carry the SAME
         baked cascade; skipping them left band paragraphs styled with
@@ -11012,30 +11091,14 @@ impl DocumentTree {
         every part; dirty tracking is untouched (a pure cascade
         recompute does not change the part's serialized styling —
         `pStyle` stays; the writer re-resolves at emission). */
-        let mut headers = self.headers.clone();
-        for part in headers.values_mut() {
+        for part in self.headers.values_mut().chain(self.footers.values_mut()) {
             for b in part.iter_mut() {
                 recompute_block(b, &cascade, &self.style_defaults);
             }
         }
-        let mut footers = self.footers.clone();
-        for part in footers.values_mut() {
-            for b in part.iter_mut() {
-                recompute_block(b, &cascade, &self.style_defaults);
-            }
-        }
-        let next = Self {
-            blocks,
-            headers,
-            footers,
-            styles,
-            char_styles,
-            styles_dirty: true,
-            ..self.clone()
-        };
         /* Issue #630 — a re-cascade can bind / unbind lists (a style's
         `<w:numPr>`): re-stamp the markers. */
-        Some(next.with_list_markers_refreshed())
+        self.with_list_markers_refreshed()
     }
 
     /// Sprint 11 (#13) — replace `<w:pPr><w:tabs>` on every paragraph
@@ -11279,16 +11342,23 @@ impl DocumentTree {
         `<w:numPr>`, so a later restyle keeps it. A paragraph already in
         the list (through its own `<w:numPr>` or its style's) is left as
         it is (#690). */
-        let cascade = self.style_cascade();
-        let changed = mutate_changed_paragraphs_in_top(&mut blocks, &paths, |_, para| {
+        let target_of = |para: &Paragraph| ListItem {
             /* Issue #1004 — an item keeps its level, so a nested list stays
             nested when its kind changes. */
-            let target = ListItem {
-                num_id,
-                ilvl: para.list_item.map_or(0, |item| item.ilvl),
-            };
+            num_id,
+            ilvl: para.list_item.map_or(0, |item| item.ilvl),
+        };
+        let (styled, list_style) =
+            self.with_list_paragraph_style(&paths, |para| para.list_item != Some(target_of(para)));
+        let cascade = styled.style_cascade();
+        let changed = mutate_changed_paragraphs_in_top(&mut blocks, &paths, |_, para| {
+            let target = target_of(para);
             if para.list_item == Some(target) {
                 return false;
+            }
+            if self.is_unstyled(para) {
+                para.style_id.clone_from(&list_style);
+                cascade.recompute(para, &self.style_defaults);
             }
             cascade.bind_list(para, &self.style_defaults, Some(target));
             /* resolved_marker is re-stamped by the document-wide
@@ -11321,14 +11391,14 @@ impl DocumentTree {
             comment_ranges: self.comment_ranges.clone(),
             deleted_comments: self.deleted_comments.clone(),
             settings: self.settings.clone(),
-            styles: self.styles.clone(),
+            styles: styled.styles.clone(),
             table_styles: self.table_styles.clone(),
             style_defaults: self.style_defaults.clone(),
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
             default_char_style: self.default_char_style.clone(),
-            char_styles: self.char_styles.clone(),
-            styles_dirty: self.styles_dirty,
+            char_styles: styled.char_styles.clone(),
+            styles_dirty: styled.styles_dirty,
             numbering: next_numbering,
             hf_dirty: self.hf_dirty.clone(),
             hf_copied_from: self.hf_copied_from.clone(),
@@ -11462,6 +11532,10 @@ impl DocumentTree {
         let changed = mutate_changed_paragraphs_in_top(&mut blocks, &paths, |_, para| {
             if para.list_item.is_none() {
                 return false;
+            }
+            if self.is_list_paragraph(para) {
+                para.style_id = None;
+                cascade.recompute(para, &self.style_defaults);
             }
             cascade.bind_list(para, &self.style_defaults, None);
             para.resolved_marker = None;
@@ -14634,15 +14708,22 @@ impl<'a> StyleCascade<'a> {
     /// `run_defaults → [table-style layer <w:rPr>] → applied style chain
     /// <w:rPr> (root → leaf)`: the `SpanStyle` a run of a `style_id`
     /// paragraph inherits before its own formatting (issues #29 / #356).
+    /// The paragraph style toggles the table style's on / off properties
+    /// (issue #913, [`char_styles`]).
     pub fn run(&self, run_defaults: &SpanStyle, style_id: Option<&str>) -> SpanStyle {
-        let mut out = run_defaults.clone();
-        if let Some(layer) = self.table_layer {
-            out = out.merged_with(layer.run.clone());
+        let chain = self.chain(style_id);
+        let over = |below: SpanStyle| {
+            let styles = chain.iter().rev();
+            styles.fold(below, |out, def| out.merged_with(def.run.clone()))
+        };
+        match self.table_layer {
+            Some(layer) => char_styles::over_level_below(
+                run_defaults.clone().merged_with(layer.run.clone()),
+                &over(SpanStyle::default()),
+                Some(run_defaults),
+            ),
+            None => over(run_defaults.clone()),
         }
-        for def in self.chain(style_id).iter().rev() {
-            out = out.merged_with(def.run.clone());
-        }
-        out
     }
 
     /// Issue #558 — the formatting of TEXT whose own run formatting is
@@ -16669,14 +16750,17 @@ mod tests {
     }
 
     #[test]
-    fn rtl_or_cs_in_the_bag_forces_complex_script() {
+    fn the_rtl_or_the_cs_of_a_run_forces_complex_script() {
         let mut s = SpanStyle::default();
         assert!(!s.forces_complex_script());
         GrabBag::push_into(&mut s.grab_bag, b"<w:lang w:val=\"en-US\"/>".to_vec());
         assert!(!s.forces_complex_script());
-        GrabBag::push_into(&mut s.grab_bag, b"<w:rtl w:val=\"0\"/>".to_vec());
+        s.rtl = Some(false);
         assert!(!s.forces_complex_script());
         GrabBag::push_into(&mut s.grab_bag, b"<w:cs/>".to_vec());
+        assert!(s.forces_complex_script());
+        s.grab_bag = None;
+        s.rtl = Some(true);
         assert!(s.forces_complex_script());
     }
 

@@ -28,9 +28,9 @@ fn gallery(e: &mut Engine) -> Vec<bridge::StyleGalleryEntry> {
 /// `styles_patch_docx`: `Normal` (default, qFormat), `Heading1`
 /// (`heading 1`, uiPriority 9, qFormat, 16 pt, a colour), the custom
 /// `Quote2` (`Zitat & Quelle`, no qFormat, italic). The menu lists the
-/// quick styles first — the latent `Heading 2` / `Heading 3` / `Title` /
-/// `Subtitle` among them — then "More": the latent `Heading 4`–`9` and the
-/// custom style.
+/// quick styles first — the latent `No Spacing`, `Heading 2` / `Heading 3`,
+/// `Title`, `Subtitle`, quotes and `List Paragraph` among them (#1016) — then
+/// "More": the latent `Heading 4`–`9` and the custom style.
 #[test]
 fn a_word_document_lists_its_styles_quick_first_with_display_names() {
     let doc = format_docx::read_docx(&styles_patch_docx())
@@ -46,11 +46,15 @@ fn a_word_document_lists_its_styles_quick_first_with_display_names() {
         listed,
         [
             ("Normal", "Normal", true, false),
+            ("NoSpacing", "No Spacing", true, true),
             ("Heading1", "Heading 1", true, false),
             ("Heading2", "Heading 2", true, true),
             ("Heading3", "Heading 3", true, true),
             ("Title", "Title", true, true),
             ("Subtitle", "Subtitle", true, true),
+            ("Quote", "Quote", true, true),
+            ("IntenseQuote", "Intense Quote", true, true),
+            ("ListParagraph", "List Paragraph", true, true),
             ("Heading4", "Heading 4", false, true),
             ("Heading5", "Heading 5", false, true),
             ("Heading6", "Heading 6", false, true),
@@ -61,14 +65,14 @@ fn a_word_document_lists_its_styles_quick_first_with_display_names() {
         ]
     );
     assert!(rows[0].is_default && rows.iter().skip(1).all(|r| !r.is_default));
-    let heading = rows[1].preview.as_ref().expect("a defined style previews");
+    let heading = rows[2].preview.as_ref().expect("a defined style previews");
     assert_eq!(heading.font_size_pt, Some(16.0));
     assert!(
         heading
             .color
             .is_some_and(|c| (c.r, c.g, c.b) == (0x2F, 0x54, 0x96))
     );
-    let quote = rows[12].preview.as_ref().expect("preview");
+    let quote = rows[16].preview.as_ref().expect("preview");
     assert!(quote.italic && !quote.bold && !quote.underline);
     assert_eq!(
         quote.font_size_pt,
@@ -76,7 +80,7 @@ fn a_word_document_lists_its_styles_quick_first_with_display_names() {
         "docDefaults' 22 half-points"
     );
     /* #785 — a latent entry previews Word's definition: Heading 2, 16 pt. */
-    let latent = rows[2].preview.as_ref().expect("a latent entry previews");
+    let latent = rows[3].preview.as_ref().expect("a latent entry previews");
     assert_eq!(latent.font_size_pt, Some(16.0));
 }
 
@@ -109,12 +113,26 @@ fn the_seeded_document_offers_the_latent_built_ins() {
     assert_eq!(
         ids,
         [
-            "Normal", "Heading1", "Heading2", "Heading3", "Title", "Subtitle", "Heading4",
-            "Heading5", "Heading6", "Heading7", "Heading8", "Heading9",
+            "Normal",
+            "NoSpacing",
+            "Heading1",
+            "Heading2",
+            "Heading3",
+            "Title",
+            "Subtitle",
+            "Quote",
+            "IntenseQuote",
+            "ListParagraph",
+            "Heading4",
+            "Heading5",
+            "Heading6",
+            "Heading7",
+            "Heading8",
+            "Heading9",
         ]
     );
     assert!(rows[0].is_default && rows.iter().all(|r| r.latent));
-    assert!(rows[..6].iter().all(|r| r.quick) && rows[6..].iter().all(|r| !r.quick));
+    assert!(rows[..10].iter().all(|r| r.quick) && rows[10..].iter().all(|r| !r.quick));
 }
 
 /// Issue #801 — the character styles ride the same reply, the default one

@@ -434,9 +434,10 @@ fn language_and_script_stay_and_the_unmodeled_look_is_carried() {
                     val: None,
                     bidi: Some("ar-SA".into()),
                 })),
+                rtl: Some(true),
                 grab_bag: bag(&[
                     b"<w:kern w:val=\"2\"/>",
-                    b"<w:rtl/>",
+                    b"<w:cs/>",
                     b"<w:lang w:bidi=\"ar-SA\"/>",
                 ]),
                 ..Default::default()
@@ -452,11 +453,12 @@ fn language_and_script_stay_and_the_unmodeled_look_is_carried() {
     assert_eq!(
         s.grab_bag,
         bag(&[
-            b"<w:rtl/>",
+            b"<w:cs/>",
             b"<w:lang w:bidi=\"ar-SA\"/>",
             b"<w:spacing w:val=\"40\"/>",
         ])
     );
+    assert_eq!(s.rtl, Some(true));
     assert_eq!(s.lang, para(&d, 1).style_at(0).lang);
 }
 
