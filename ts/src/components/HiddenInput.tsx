@@ -30,6 +30,7 @@ import {
     selectedImageForKeys,
     type SelectedImageForKeys,
 } from '../state/engine-store';
+import { followLinkAtCaret } from '../input/link-follow';
 import { editShortcut } from '../input/edit-shortcuts';
 import {
     isModifierOnly,
@@ -102,16 +103,17 @@ const TYPES_AT_CARET: ReadonlySet<Command['type']> = new Set([
 export function HiddenInput(props: { client: EngineClient; store: EngineStore }) {
     let ref: HTMLTextAreaElement | undefined;
 
-    /* Issue #846 — a selected picture is the shell's; the link dialog asks
-       the engine about its selection. */
+    /* Issue #846 — a selected picture is the shell's; the link dialog and
+       the key that follows a link ask the engine about its selection. */
     const linkDialog = linkDialogFor(props.client as unknown as EngineHandle);
-    linkDialog.beforeShow = () => {
+    const handOverPicture = (): void => {
         const img = selectedImageForKeys();
         if (!img || !storyMatches(img, activeStoryForKeys())) return;
         void props.client.dispatch(pictureSelection(img)).catch((err: unknown) => {
             console.error('select the picture failed', err);
         });
     };
+    linkDialog.beforeShow = handOverPicture;
     /* Issue #789 — Tab / Shift+Tab and PageUp / PageDown with a picture
        selected move the object selection / the view, never the caret. */
     const viewport = (): HTMLElement | null | undefined =>
@@ -288,6 +290,15 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
         if (shortcut === 'link') {
             e.preventDefault();
             linkDialog.show();
+            return;
+        }
+        if (shortcut === 'follow-link') {
+            e.preventDefault();
+            handOverPicture();
+            const explain = (): void => requestUi(props.client, 'link-card');
+            void followLinkAtCaret(props.client, explain).catch((err: unknown) =>
+                console.error('follow link failed', err),
+            );
             return;
         }
         const formats = headingShortcut(e) !== undefined || typeof shortcut === 'object';

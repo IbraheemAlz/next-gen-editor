@@ -37,6 +37,20 @@ const TABLE = [
 ] as const;
 
 describe('editShortcut', () => {
+    it('Alt+Enter follows a link, no other Enter does (#891)', () => {
+        expect(editShortcut(press('Enter', 'Enter', { altKey: true }))).toBe('follow-link');
+        expect(editShortcut(press('NumpadEnter', 'Enter', { altKey: true }))).toBe('follow-link');
+        for (const mods of [
+            {},
+            { shiftKey: true },
+            { altKey: true, shiftKey: true },
+            { altKey: true, ctrlKey: true },
+            { altKey: true, metaKey: true },
+        ]) {
+            expect(editShortcut(press('Enter', 'Enter', mods))).not.toBe('follow-link');
+        }
+    });
+
     for (const [code, key, shiftKey, what] of TABLE) {
         const name = typeof what === 'string' ? what : JSON.stringify(what);
         it(`${shiftKey ? 'Shift+' : ''}${code}: ${name}, with Ctrl or Cmd only`, () => {
