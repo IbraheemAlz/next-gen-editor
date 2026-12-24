@@ -84,6 +84,10 @@ pub fn render_canvas2d(
     ctx.begin_path();
     ctx.rect(clip.x0, clip.y0, clip.width(), clip.height());
     ctx.clip();
+    /* Issue #1179 — without it a browser reads four pixels of a picture for
+    each it paints, whatever lies between them: small letters in a screenshot
+    come out in pieces. */
+    js_sys::Reflect::set(ctx, &"imageSmoothingQuality".into(), &"high".into())?;
 
     /* Issue #169 — the active `PushClip` rects, intersected, so the images
     of text (which ignore the canvas clip) can be cut to them. A clip

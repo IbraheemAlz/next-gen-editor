@@ -102,9 +102,6 @@ mod live_fields;
 /// Issue #964 — where a command that names no place acts.
 mod live_place;
 mod mark_selection;
-/// Issue #506 - which media blobs still need a decoded bitmap (content
-/// fingerprints, so a re-minted key is decoded again).
-mod media_registry;
 mod missing_glyphs;
 mod mixed_look;
 mod note_nav;
@@ -117,6 +114,8 @@ mod open_error;
 mod page_facts;
 /// Issue #860 — the drawings of a text watermark and a horizontal line.
 mod page_marks;
+/// Issue #1179 — the bitmaps pictures are painted from.
+mod page_pictures;
 /// Issue #379 — the content-keyed table layout cache that survives
 /// between paints.
 mod paragraph_cache;
@@ -1580,11 +1579,18 @@ fn run_caret_extents(run: &layout::VisualRun, faces: &FaceMap) -> Option<(f32, f
 struct PageCanvas {
     ctx: OffscreenCanvasRenderingContext2d,
     painted: Option<(u64, render::scene::DisplayList)>,
+    /// Issue #1179 — a picture of the page has another bitmap now: it is
+    /// painted again, though the list is the same.
+    outdated: bool,
 }
 
 impl PageCanvas {
     fn new(ctx: OffscreenCanvasRenderingContext2d) -> Self {
-        Self { ctx, painted: None }
+        Self {
+            ctx,
+            painted: None,
+            outdated: false,
+        }
     }
 }
 
@@ -1698,16 +1704,9 @@ pub struct Engine {
     /// delta — that one is a full `Replace`, so a fresh engine after crash
     /// recovery hands the mirror a clean rebuild.
     a11y_cache: Option<a11y_memory::A11yMemory>,
-    /// Phase 7 — decoded inline-image cache keyed by archive relationship
-    /// id. The TS shell decodes every `word/media/*` blob into an
-    /// `ImageBitmap` after the document loads and installs the result
-    /// here via the direct wasm method [`Engine::register_image`]. The
-    /// Canvas2D backend looks each painted inline image up here; a miss
-    /// falls back to a placeholder. Issue #506 - each entry remembers the
-    /// fingerprint of the bytes it was decoded from
-    /// (`media_registry::fingerprint`), so [`Engine::pending_media_entries`]
-    /// can tell a stale bitmap (a re-minted key) from a current one.
-    image_cache: HashMap<String, RegisteredImage>,
+    /// Phase 7 / issue #1179 — what the painter draws pictures from
+    /// ([`page_pictures`]); one without a bitmap is a grey box meanwhile.
+    image_cache: page_pictures::Bitmaps<web_sys::ImageBitmap>,
     /// Last `render_document` output dimensions, cached so the worker
     /// can post a synthetic `Painted` side-channel after every mutating
     /// command without re-rendering. The TS shell drives the CSS
@@ -1935,7 +1934,7 @@ fn assemble_engine(
         document_name: None,
         field_code_view: false,
         a11y_cache: None,
-        image_cache: HashMap::new(),
+        image_cache: Default::default(),
         last_paint_dims: LastPaintDims::default(),
         lazy_layout: LazyLayoutState::default(),
         caret_affinity: CaretAffinity::default(),
@@ -1993,14 +1992,12 @@ impl Engine {
             .map_err(|e| JsValue::from_str(&format!("encode event: {e}")))
     }
 
-    /// Phase 7 — list every inline-image media blob the document carries,
-    /// keyed by media key (issue #188: the resolved target path for an
-    /// imported picture, the minted id for an inserted one — the same key
-    /// the display list's `DrawImage.media_key` names, issue #224). The TS
-    /// shell consumes this list once after `OpenDocx`, decodes each blob
-    /// into an `ImageBitmap` via the browser, and installs the result via
-    /// [`Engine::register_image`]. Returns an array of
-    /// `{ rel_id, mime, bytes }` objects.
+    /// Phase 7 — every picture file the document carries, keyed by media key
+    /// (issue #188: the resolved target path for an imported picture, the
+    /// minted id for an inserted one — the same key the display list's
+    /// `DrawImage.media_key` names, issue #224), as `{ rel_id, mime, bytes }`:
+    /// what the clipboard keeps of a copy (#837). What the pages paint is
+    /// decoded one at a time ([`Engine::wanted_pictures`]).
     pub fn media_entries(&self) -> Result<JsValue, JsValue> {
         let doc = self.undo.current();
         let entries: Vec<MediaEntryOut> = doc
@@ -2012,41 +2009,12 @@ impl Engine {
                 Some(MediaEntryOut {
                     rel_id,
                     mime,
-                    bytes,
+                    bytes: bytes.into_owned(),
                 })
             })
             .collect();
         serde_wasm_bindgen::to_value(&entries)
             .map_err(|e| JsValue::from_str(&format!("encode media entries: {e}")))
-    }
-
-    /// Issue #506 - the media blobs that still need a decoded bitmap:
-    /// nothing is cached under their key, or what is cached was decoded
-    /// from different bytes (a key the engine re-minted after an undone
-    /// insert). Same `{ rel_id, mime, bytes }` shape as
-    /// [`Engine::media_entries`] but only the pending ones, sorted by key -
-    /// an empty array on the common path, so the worker can ask after every
-    /// command that may have changed the document without copying a single
-    /// blob. The worker decodes each and hands it to
-    /// [`Engine::register_image`].
-    pub fn pending_media_entries(&self) -> Result<JsValue, JsValue> {
-        let doc = self.undo.current();
-        let pending = media_registry::pending_keys(&doc.media, |key| {
-            self.image_cache.get(key).map(|r| r.fingerprint)
-        });
-        let entries: Vec<MediaEntryOut> = pending
-            .into_iter()
-            .filter_map(|rel_id| {
-                let (mime, bytes) = foreign_pictures::browser_file(&doc.media, &rel_id)?;
-                Some(MediaEntryOut {
-                    rel_id,
-                    mime,
-                    bytes,
-                })
-            })
-            .collect();
-        serde_wasm_bindgen::to_value(&entries)
-            .map_err(|e| JsValue::from_str(&format!("encode pending media entries: {e}")))
     }
 
     /// Issue #85 — `Engine::snapshot()`: serialize the session (document
@@ -2078,29 +2046,6 @@ impl Engine {
         core::arch::wasm32::unreachable();
         #[cfg(not(target_arch = "wasm32"))]
         std::process::abort();
-    }
-
-    /// Phase 7 — install a decoded inline-image bitmap. Idempotent; later
-    /// registrations overwrite earlier ones (lets the worker re-decode on
-    /// DPR change without leaking).
-    pub fn register_image(&mut self, rel_id: String, bitmap: web_sys::ImageBitmap) {
-        /* Issue #506 - the bitmap was decoded from the blob the document
-        holds under `rel_id` right now (the worker decodes inside the
-        command's own queue task, so nothing edits the document between
-        `media_entries` / `pending_media_entries` and this call). */
-        let fingerprint = foreign_pictures::file_of(&self.undo.current().media, &rel_id)
-            .map_or(0, |b| media_registry::fingerprint(&b.data));
-        self.image_cache.insert(
-            rel_id,
-            RegisteredImage {
-                bitmap,
-                fingerprint,
-                washed: Default::default(),
-            },
-        );
-        /* Issue #497 — a page whose display list names this image paints
-        differently now, though its scene is unchanged. */
-        self.forget_painted_pages();
     }
 
     /// Phase 6c — multi-canvas DOM refactor. Register an `OffscreenCanvas`
@@ -2607,29 +2552,8 @@ struct CommentOut {
 
 /// Issue #506 - a decoded picture and the fingerprint of the blob bytes it
 /// was decoded from.
-struct RegisteredImage {
-    bitmap: web_sys::ImageBitmap,
-    fingerprint: u64,
-    /// Issue #1033 - the same in Word's washout, once a page shows it.
-    washed: std::cell::OnceCell<web_sys::ImageBitmap>,
-}
-
-impl RegisteredImage {
-    fn shown(&self, washout: bool) -> web_sys::ImageBitmap {
-        if !washout {
-            return self.bitmap.clone();
-        }
-        let washed = || {
-            let made = render::washout::washed_out(&self.bitmap);
-            made.unwrap_or_else(|_| self.bitmap.clone())
-        };
-        self.washed.get_or_init(washed).clone()
-    }
-}
-
 /// Serialization surface for [`Engine::media_entries`]. Mirrors
-/// `bridge::ImageBlob`'s on-wire shape but keyed by `rel_id` so the TS
-/// shell can route decoded bitmaps back via [`Engine::register_image`].
+/// `bridge::ImageBlob`'s on-wire shape but keyed by `rel_id`.
 #[derive(::serde::Serialize)]
 struct MediaEntryOut {
     rel_id: String,
@@ -16472,10 +16396,11 @@ impl Engine {
             let Some(Some(slot)) = self.page_ctxs.get_mut(idx) else {
                 continue;
             };
-            if slot
-                .painted
-                .as_ref()
-                .is_some_and(|(s, _)| *s == facts.stamp)
+            if !slot.outdated
+                && slot
+                    .painted
+                    .as_ref()
+                    .is_some_and(|(s, _)| *s == facts.stamp)
             {
                 continue;
             }
@@ -16490,7 +16415,8 @@ impl Engine {
             The display list is the renderer's sole input; what it reads
             besides (the font map, the decoded images) clears the record
             when it changes (`forget_painted_pages`). */
-            if canvas.width() == want_w
+            if !slot.outdated
+                && canvas.width() == want_w
                 && canvas.height() == want_h
                 && let Some((stamp, painted)) = slot.painted.as_mut()
                 && *painted == page_scene
@@ -16511,7 +16437,7 @@ impl Engine {
                 &page_scene,
                 &mut self.atlas,
                 |id| self.fonts.get(id).cloned(),
-                |rel, washout| image_cache.get(rel).map(|r| r.shown(washout)),
+                |rel, washout| image_cache.get(rel, washout),
                 clip_rect,
             ) {
                 return Err(Box::new(Event::error_kind(
@@ -16520,6 +16446,7 @@ impl Engine {
                 )));
             }
             slot.painted = Some((facts.stamp, page_scene));
+            slot.outdated = false;
         }
         /* Issue #1020 — what the pages on show are drawn without, a page
         that kept its pixels included. */
@@ -26417,7 +26344,7 @@ mod tests {
             document_name: None,
             field_code_view: false,
             a11y_cache: None,
-            image_cache: HashMap::new(),
+            image_cache: Default::default(),
             last_paint_dims: LastPaintDims::default(),
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
@@ -27311,7 +27238,7 @@ mod tests {
             document_name: None,
             field_code_view: false,
             a11y_cache: None,
-            image_cache: HashMap::new(),
+            image_cache: Default::default(),
             last_paint_dims: LastPaintDims::default(),
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
@@ -27389,7 +27316,7 @@ mod tests {
             document_name: None,
             field_code_view: false,
             a11y_cache: None,
-            image_cache: HashMap::new(),
+            image_cache: Default::default(),
             last_paint_dims: LastPaintDims::default(),
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
@@ -27458,7 +27385,7 @@ mod tests {
             document_name: None,
             field_code_view: false,
             a11y_cache: None,
-            image_cache: HashMap::new(),
+            image_cache: Default::default(),
             last_paint_dims: LastPaintDims::default(),
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
@@ -27610,7 +27537,7 @@ mod tests {
             document_name: None,
             field_code_view: false,
             a11y_cache: None,
-            image_cache: HashMap::new(),
+            image_cache: Default::default(),
             last_paint_dims: LastPaintDims::default(),
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
@@ -28348,7 +28275,7 @@ mod tests {
                 document_name: None,
                 field_code_view: false,
                 a11y_cache: None,
-                image_cache: HashMap::new(),
+                image_cache: Default::default(),
                 last_paint_dims: LastPaintDims::default(),
                 lazy_layout: LazyLayoutState::default(),
                 caret_affinity: CaretAffinity::default(),
@@ -32186,7 +32113,7 @@ mod tests {
             document_name: None,
             field_code_view: false,
             a11y_cache: None,
-            image_cache: HashMap::new(),
+            image_cache: Default::default(),
             last_paint_dims: LastPaintDims::default(),
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),

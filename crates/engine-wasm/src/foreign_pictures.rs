@@ -12,6 +12,7 @@ use engine::{ImageBlob, ImageFraming, InlineObject};
 use format_pdf::{ImageSkipReason, PdfWarning};
 use layout::metafile::{self, Metafile};
 use layout::{DrawingBox, DrawingImage, DrawingItem, Size, Transform};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -71,11 +72,11 @@ pub(crate) fn file_of<'a>(media: &'a Media, name: &str) -> Option<&'a ImageBlob>
 
 /// The type and the bytes the browser decodes for a name of [`bitmaps`];
 /// `None` where it could only fail.
-pub(crate) fn browser_file(media: &Media, name: &str) -> Option<(String, Vec<u8>)> {
+pub(crate) fn browser_file<'a>(media: &'a Media, name: &str) -> Option<(String, Cow<'a, [u8]>)> {
     let Some(blob) = media.get(name) else {
         let file = metafile::bitmap_file(media, name)?;
         let kind = engine::media::image_type(&file, "image/png")?;
-        return Some((kind.to_string(), file));
+        return Some((kind.to_string(), file.into()));
     };
     let as_it_is = || (blob.content_type.clone(), engine::stored_pixels(&blob.data));
     match source(blob) {
@@ -84,7 +85,7 @@ pub(crate) fn browser_file(media: &Media, name: &str) -> Option<(String, Vec<u8>
         Source::Bitmap => Some(as_it_is()),
         /* A file that breaks off is reported by the browser like any other. */
         Source::Converted => Some(match format_pdf::tiff_as_png(&blob.data) {
-            Some(png) => ("image/png".to_string(), png),
+            Some(png) => ("image/png".to_string(), png.into()),
             None => as_it_is(),
         }),
         Source::Played(_) | Source::Named(_) => None,

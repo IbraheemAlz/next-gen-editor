@@ -369,7 +369,7 @@ impl Engine {
                 .map(|framing| to_bridge_framing(&framing)),
             data: blob.filter(|_| data).map(|blob| bridge::PictureData {
                 mime: blob.content_type.clone(),
-                bytes: engine::stored_pixels(&blob.data),
+                bytes: engine::stored_pixels(&blob.data).into_owned(),
             }),
             decorative: alt.as_ref().and_then(|a| a.decorative),
             description: alt.map(|a| a.text),
@@ -377,18 +377,18 @@ impl Engine {
     }
 
     /// The size Insert > Picture gives the picture `key` at `path` of the
-    /// story `hops` lead to: `None` until the browser decoded it, for its
-    /// size in pixels is the browser's answer there too.
+    /// story `hops` lead to. A file whose header does not say how many pixels
+    /// it has is counted once the browser has decoded it.
     fn natural_picture_size(
         &self,
         key: &str,
         path: &EngineBlockPath,
         hops: Vec<(EngineBlockPath, u32)>,
     ) -> Option<PictureSize> {
-        let bitmap = &self.image_cache.get(key)?.bitmap;
         let doc = self.undo.current();
         let blob = doc.media.get(key)?;
-        let pixels = (bitmap.width(), bitmap.height());
+        let pixels =
+            engine::pixel_size(&blob.data).or_else(|| self.image_cache.whole_size(key))?;
         let part = StoryRef {
             root: self.picture_root(),
             boxes: hops,
