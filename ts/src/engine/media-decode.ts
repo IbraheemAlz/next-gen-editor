@@ -41,10 +41,16 @@ export interface MediaDecodePlan {
  *  for into the document: any command that may change the document
  *  (`INSERT_IMAGE`, a paste, an undo / redo that restores a picture, ...) or
  *  starts a new one (`OPEN_DOCUMENT`). A refused command (`ERROR`) changed
- *  nothing. Read-only commands - the per-pointermove `HIT_TEST` among them -
+ *  nothing; one that failed behind its edit did (`changed`, issue #674).
+ *  Read-only commands - the per-pointermove `HIT_TEST` among them -
  *  never reach the engine's media map, so they cost nothing here. */
-export function mediaDecodePlan(meta: MediaDecodeMeta, replyType: string): MediaDecodePlan {
-    const decode = (meta.mutates_doc || meta.new_document) && replyType !== 'ERROR';
+export function mediaDecodePlan(
+    meta: MediaDecodeMeta,
+    replyType: string,
+    changed: boolean,
+): MediaDecodePlan {
+    const decode =
+        (meta.mutates_doc || meta.new_document) && (replyType !== 'ERROR' || changed);
     return { decode, reset: decode && meta.new_document };
 }
 
@@ -90,6 +96,16 @@ export interface MediaDecoderIo<Bitmap> {
     warn(message: string, error: unknown): void;
 }
 
+/** Which picture `entry` is: its key, its length and a thousand or two of its
+ *  bytes. After an undone insert the engine gives the key to another picture,
+ *  which may be as long (issue #674). */
+function signOf({ rel_id, bytes }: MediaEntry): string {
+    const step = Math.max(1, Math.floor(bytes.length / 1024));
+    let hash = 0;
+    for (let i = 0; i < bytes.length; i += step) hash = (Math.imul(hash, 31) + bytes[i]!) | 0;
+    return `${rel_id}:${bytes.length}:${hash}`;
+}
+
 /** Decodes pending media entries one by one. A blob the browser cannot
  *  decode is reported ONCE and then left alone (the engine keeps listing it
  *  as pending - it has no bitmap - so without the memo every later command
@@ -110,7 +126,7 @@ export class MediaDecoder<Bitmap> {
     async run(entries: readonly MediaEntry[]): Promise<number> {
         let registered = 0;
         for (const entry of entries) {
-            const memo = `${entry.rel_id}:${entry.bytes.byteLength}`;
+            const memo = signOf(entry);
             if (this.failed.has(memo)) continue;
             try {
                 const blob = new Blob([entry.bytes as BlobPart], { type: entry.mime });

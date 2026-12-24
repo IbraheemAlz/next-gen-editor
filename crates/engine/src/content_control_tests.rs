@@ -309,7 +309,8 @@ fn a_control_is_found_at_every_level() {
                 ..RowSourceMarkup::default()
             })),
             ..TableRow::default()
-        }],
+        }]
+        .into(),
         ..Table::default()
     };
     let mut d = DocumentTree::from_text("");

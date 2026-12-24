@@ -63,6 +63,24 @@ describe('isJournalled', () => {
     });
 });
 
+describe('isJournalled', () => {
+    const kept = (type: string): boolean => isJournalled({ type } as Command);
+
+    it('keeps what a later command depends on, not what only reads', () => {
+        for (const type of ['INSERT_TEXT', 'MOVE_CARET', 'SET_ZOOM', 'PING']) {
+            expect(kept(type), type).toBe(true);
+        }
+        for (const type of ['HIT_TEST', 'REQUEST_PAINT', 'SNAPSHOT', 'RECOVER']) {
+            expect(kept(type), type).toBe(false);
+        }
+    });
+
+    it('keeps no font: the page gives every engine its fonts anew (#909)', () => {
+        expect(kept('LOAD_FONT')).toBe(false);
+        expect(kept('SET_FONT_PRIORITY')).toBe(false);
+    });
+});
+
 describe('journalEntry (#708)', () => {
     const restore = { type: 'RESTORE_SELECTION', state: new Uint8Array([7]) } as unknown as Command;
 

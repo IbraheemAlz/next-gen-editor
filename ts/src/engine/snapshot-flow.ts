@@ -27,6 +27,8 @@ import type { SnapshotPackage } from './event-log';
 export interface SnapshotState {
     /** Log position of the newest snapshot taken (0 = none). */
     lastSnapshotAt: number;
+    /** Issue #1071 - log position of the newest one tried, landed or not. */
+    lastTriedAt: number;
     /** Issue #212 / #314 - content key of the package the event log's
      *  `packages` store is KNOWN to hold (its write committed). */
     committedPackageHash: string | undefined;
@@ -43,11 +45,20 @@ export interface SnapshotState {
 export function newSnapshotState(): SnapshotState {
     return {
         lastSnapshotAt: 0,
+        lastTriedAt: 0,
         committedPackageHash: undefined,
         pendingPackage: undefined,
         pinNextSnapshot: false,
         aloneNextSnapshot: false,
     };
+}
+
+/** Whether a snapshot is due behind the command logged at `seq`: `every`
+ *  commands after the last TRY. A write that failed is repeated on a clock of
+ *  its own; counted from the last one that landed, a document too large for the
+ *  store was serialized again behind every single key (issue #1071). */
+export function snapshotDue(state: SnapshotState, seq: number, every: number): boolean {
+    return seq - Math.max(state.lastSnapshotAt, state.lastTriedAt) >= every;
 }
 
 /** The slice of the engine's reply this flow reads. */
@@ -121,6 +132,7 @@ export async function takeSnapshotFlow(
     deps: SnapshotFlowDeps,
 ): Promise<SnapshotOutcome> {
     if (!deps.hasEngine() || seq <= state.lastSnapshotAt) return 'skipped';
+    state.lastTriedAt = seq;
     const warn = deps.warn ?? (() => undefined);
     try {
         const alone = state.aloneNextSnapshot;

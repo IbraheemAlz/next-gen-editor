@@ -48,7 +48,8 @@ fn everywhere(pair: &dyn Fn() -> Vec<engine::Paragraph>) -> DocumentTree {
                 ..Default::default()
             }],
             ..Default::default()
-        }],
+        }]
+        .into(),
         dirty: true,
         ..Default::default()
     }));
@@ -758,7 +759,8 @@ fn row_doc(room: f32, sum: bool, cell: Vec<engine::Paragraph>) -> DocumentTree {
                     ..Default::default()
                 }],
                 ..Default::default()
-            }],
+            }]
+            .into(),
             dirty: true,
             ..Default::default()
         }),

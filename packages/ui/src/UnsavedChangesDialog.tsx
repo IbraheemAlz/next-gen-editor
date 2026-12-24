@@ -6,7 +6,8 @@
  * `Save` is the default (it has the focus, so Enter saves); Escape, × and a
  * click beside the box are Cancel. A save that fails is said in the box and
  * leaves the document where it is; when another place may take it (a full disk,
- * a file the browser may not change, issue #895), the box offers that too.
+ * a file the browser may not change, issue #895), the box offers that too. The
+ * keyboard is then in the box again: a disabled button loses the focus.
  */
 import { createEffect, on, Show, type Component } from 'solid-js';
 import { Dialog } from './Dialog';
@@ -32,12 +33,14 @@ export interface UnsavedChangesDialogProps {
 
 export const UnsavedChangesDialog: Component<UnsavedChangesDialogProps> = (props) => {
     let saveButton: HTMLButtonElement | undefined;
-    /* Greyed out during the save, it lost the focus. */
+    /* Greyed out during the save, it lost the focus. A question the save asked
+       may have it by now. */
     createEffect(
         on(
             () => props.saving,
             (saving, was) => {
-                if (was && !saving && props.reason !== undefined) saveButton?.focus();
+                const inBox = document.activeElement?.closest('[role="dialog"]');
+                if (was && !saving && !inBox && props.reason !== undefined) saveButton?.focus();
             },
         ),
     );

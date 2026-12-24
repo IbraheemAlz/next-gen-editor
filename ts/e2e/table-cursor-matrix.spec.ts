@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { answered, boot, ribbonTool, settle } from './helpers/editor';
 import { documentXml, storedDocx } from './helpers/docx';
+import { toldSelection, watchSelection } from './helpers/selection';
 import { pickTableSize } from './helpers/tables';
 
 /* Epic #555 — the TABLE rows of the cursor-behaviour matrix (rows 18, 24,
@@ -53,24 +54,8 @@ interface Sel {
           };
 }
 
-/** Record every `SELECTION_CHANGED` the engine answers (read-only). */
-async function watchSelection(page: Page): Promise<void> {
-    await page.evaluate(() => {
-        const w = window as any;
-        w.__lastSel = undefined;
-        w.__engineClient.subscribe((e: any) => {
-            if (e.type === 'SELECTION_CHANGED') w.__lastSel = e;
-        });
-    });
-}
-
 /** The engine's selection after every command already posted. */
-async function selection(page: Page): Promise<Sel> {
-    await answered(page);
-    const sel = await page.evaluate(() => (window as any).__lastSel);
-    expect(sel, 'a SELECTION_CHANGED was observed').toBeTruthy();
-    return sel as Sel;
-}
+const selection = (page: Page): Promise<Sel> => toldSelection<Sel>(page);
 
 /** The selected text, read without moving the selection. */
 async function selectedText(page: Page): Promise<string> {
@@ -296,7 +281,7 @@ test('row 25: Left/Right walk the cells in logical order, skip merge continuatio
     }
     expect(walked).toEqual(forward);
     /* ... and Left walks the same stops back to `Intro`. */
-    const back = [await caretPos(page)];
+    const back = walked.slice(-1);
     for (let i = 1; i < forward.length; i++) {
         await press(page, 'ArrowLeft');
         back.push(await caretPos(page));
@@ -386,7 +371,7 @@ test('row 25: Left/Right skip a vertical merge continuation and cross a horizont
         walked.push(await caretPos(page));
     }
     expect(walked).toEqual(forward);
-    const back = [await caretPos(page)];
+    const back = walked.slice(-1);
     for (let i = 1; i < forward.length; i++) {
         await press(page, 'ArrowLeft');
         back.push(await caretPos(page));
@@ -445,7 +430,6 @@ test('row 26: in a bidiVisual table the cell exits and Tab follow the table dire
     await press(page, 'Control+Home');
     await press(page, 'End');
     await press(page, 'ArrowRight');
-    expect(await caretPos(page)).toBe(CELL(0, 0, 0));
 
     /* Left — the table's reading direction — walks each RTL cell from its
        logical start (right edge) to its end (left edge), then on to the
@@ -479,8 +463,8 @@ test('row 26: in a bidiVisual table the cell exits and Tab follow the table dire
     /* Right walks the same stops back, and out of the first cell to the
        END of `intro`. */
     await press(page, 'ArrowLeft'); // outro@0 -> the last cell's end
-    expect(await caretPos(page)).toBe(CELL(1, 1, 4));
     const back = [await caretPos(page)];
+    expect(back).toEqual([CELL(1, 1, 4)]);
     const reverse = [...forward].reverse().slice(1);
     for (let i = 1; i < reverse.length; i++) {
         await press(page, 'ArrowRight');

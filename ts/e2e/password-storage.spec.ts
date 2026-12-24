@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { test, expect, type Page } from '@playwright/test';
 import { answerBoxes, useDisk } from './helpers/disk';
 import { documentXml, storedDocx } from './helpers/docx';
+import { copied } from './helpers/clipboard';
 import { boot, documentText, settle } from './helpers/editor';
 import {
     bootWithoutSnapshots,
@@ -11,6 +12,8 @@ import {
     logged,
     snapshotted,
 } from './helpers/event-log';
+import { waitForImages } from './helpers/images';
+import { MIB, heavyPng, insertPicture, keptPictures } from './helpers/large-pictures';
 import { replyTo } from './helpers/replies';
 
 /* Issue #446 - the event log is a copy of the document in the browser's
@@ -155,6 +158,16 @@ test('the password itself is not stored, nor encrypted either', async ({ page })
     expect(commands.filter((cmd) => cmd.includes('pass'))).toEqual([]);
 });
 
+/** File > Encrypt with password. */
+async function encrypt(page: Page, word: string): Promise<void> {
+    await fileMenu(page, /^Encrypt with password/);
+    const box = page.getByRole('dialog', { name: 'Encrypt Document' });
+    await box.getByLabel('Password', { exact: true }).fill(word);
+    await box.getByLabel('Reenter password').fill(word);
+    await page.keyboard.press('Enter');
+    await expect(box).toBeHidden();
+}
+
 test('a document that gets a password takes what was stored of it out', async ({ page }) => {
     await useDisk(page, { 'Report.docx': REPORT });
     await boot(page);
@@ -166,15 +179,11 @@ test('a document that gets a password takes what was stored of it out', async ({
     expect(await readable(page, needles)).toEqual([
         `commands: ${ENGINE}`,
         `commands: ${PACKAGE}`,
+        'meta: Zebra',
         ...plain,
     ]);
 
-    await fileMenu(page, /^Encrypt with password/);
-    const box = page.getByRole('dialog', { name: 'Encrypt Document' });
-    await box.getByLabel('Password', { exact: true }).fill('Sesame');
-    await box.getByLabel('Reenter password').fill('Sesame');
-    await page.keyboard.press('Enter');
-    await expect(box).toBeHidden();
+    await encrypt(page, 'Sesame');
     await expect.poll(() => readable(page, needles)).toEqual([]);
     await type(page, 'Okapi. ');
     expect(await readable(page, [...needles, 'Okapi'])).toEqual([]);
@@ -183,11 +192,58 @@ test('a document that gets a password takes what was stored of it out', async ({
 
     /* And back: a document without a password is stored as every other. */
     await fileMenu(page, /^Encrypt with password… On$/);
+    const box = page.getByRole('dialog', { name: 'Encrypt Document' });
     await box.getByRole('button', { name: 'Remove password' }).click();
     await expect(box).toBeHidden();
     await expect.poll(() => readable(page, needles)).toEqual(plain);
     expect(await crash(page)).toMatchObject({ restored: true, tailDropped: false });
     expect(await documentText(page)).toBe('Okapi. Zebra. The report');
+});
+
+test('the same where the browser cannot store a snapshot of it', async ({ page }) => {
+    /* As for a document that is too large for it (issue #1071). */
+    await bootWithoutSnapshots(page);
+    await logged(page, 1, async () => {
+        await page.locator('textarea[data-nge-hidden-input]').focus();
+        await page.keyboard.insertText('Zebra');
+        await settle(page);
+    });
+    expect(await readable(page, ['Zebra'])).toEqual(['commands: Zebra', 'meta: Zebra']);
+    await encrypt(page, 'Sesame');
+    await expect.poll(() => readable(page, ['Zebra'])).toEqual([]);
+    expect(await crash(page)).toMatchObject({ restored: true, tailDropped: false });
+    expect(await documentText(page)).toBe('Zebra');
+});
+
+test('a picture copied out of it is not kept where every tab can read it', async ({ page }) => {
+    test.setTimeout(120_000);
+    await boot(page);
+    await type(page, 'Zebra. ');
+    await insertPicture(page, heavyPng(160, 100, [0xd0, 0x20, 0x20], 17 * MIB));
+    await waitForImages(page, 1);
+    const copy = async (): Promise<string> => {
+        await page.locator('textarea[data-nge-hidden-input]').focus();
+        await page.keyboard.press('ControlOrMeta+a');
+        await settle(page);
+        const clip = await copied(page, () => page.keyboard.press('ControlOrMeta+c'));
+        return String(clip['text/html']);
+    };
+    expect(await copy()).toContain('data-nge-media="too-large"');
+    await expect.poll(() => keptPictures(page), 'as of every other document').toHaveLength(1);
+
+    await encrypt(page, 'Sesame');
+    await expect.poll(() => keptPictures(page), 'the one from before').toEqual([]);
+    await copy();
+    /* The page holds this lock until the copy is where it belongs. */
+    await page.waitForFunction(async () => {
+        const { held } = await navigator.locks.query();
+        return !held!.some((lock) => lock.name!.startsWith('nge-copy.'));
+    });
+    expect(await keptPictures(page), 'nor a new one').toEqual([]);
+    /* The document itself has it. */
+    await page.keyboard.press('ControlOrMeta+End');
+    await page.keyboard.press('ControlOrMeta+v');
+    await waitForImages(page, 2);
 });
 
 test('once its tab is closed nobody else is offered a document with a password', async ({

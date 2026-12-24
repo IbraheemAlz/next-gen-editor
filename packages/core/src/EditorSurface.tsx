@@ -26,7 +26,10 @@ import {
 import { useEngine } from './EngineProvider';
 import { createCaretReveal } from './createCaretReveal';
 import { createEditorState } from './createEditorState';
-import { deviceRatioFor, offsetInViewport } from './caretReveal';
+import { createZoomAnchor } from './createZoomAnchor';
+import { offsetInViewport, type ViewBox } from './caretReveal';
+import { surfaceCaretBox, surfacePages } from './surfaceMap';
+import type { Rect } from './types';
 
 export interface EditorSurfaceProps {
     /** Logical canvas size in CSS pixels. Backing store sizes itself
@@ -48,18 +51,24 @@ export interface EditorSurfaceProps {
      * into the layout config the first paint builds), so this is safe
      * regardless of when the host's own boot sequence calls `RenderPage`
      * / `OpenDocument` relative to `init()`. Omit to boot at the engine's
-     * default (100 %).
+     * default (100 %). Like the zoom a document opens with, and like a raw
+     * `SET_ZOOM`, it keeps no place in the view: there is none yet.
      */
     initialZoom?: number;
     /**
      * Issue #387 — the scrolling element the surface keeps the caret
      * visible in after keyboard navigation and typing (never after a
-     * pointer click). Defaults to the nearest `.editor-viewport` ancestor;
+     * pointer click), and in its place through a zoom (issue #622).
+     * Defaults to the nearest `.editor-viewport` ancestor;
      * a host without one (and without this prop) gets no auto-scroll.
      */
     viewport?: () => HTMLElement | undefined;
     /** Issue #387 — set `false` to opt out of the caret auto-scroll. */
     revealCaret?: boolean;
+    /** Issue #622 — `cmd.setZoom` keeps the caret, or the middle of the view,
+     *  where it is; `false` for a host with a `createZoomAnchor` of its own
+     *  (an engine has one, the last one mounted). Read once. */
+    anchorZoom?: boolean;
 }
 
 export const EditorSurface: Component<EditorSurfaceProps> = (props) => {
@@ -70,28 +79,27 @@ export const EditorSurface: Component<EditorSurfaceProps> = (props) => {
     let canvasEl: HTMLCanvasElement | undefined;
     let textareaEl: HTMLTextAreaElement | undefined;
 
-    /* Issue #387 — keep the caret inside the scrolling viewport after
-       keyboard navigation and typing. The surface is one canvas at its
-       top-left: the engine's device-px caret ÷ the zoom-aware device
-       ratio is the CSS offset inside it. */
-    createCaretReveal({
-        enabled: () => props.revealCaret !== false,
-        viewport: () =>
-            props.viewport?.() ??
-            rootEl?.closest<HTMLElement>('.editor-viewport') ??
-            undefined,
-        caretBox: (caret, viewport) => {
-            if (!rootEl) return undefined;
-            const ratio = deviceRatioFor(state.zoom(), window.devicePixelRatio || 1);
-            const origin = offsetInViewport(rootEl, viewport);
-            return {
-                top: origin.top + caret.y / ratio,
-                left: origin.left + caret.x / ratio,
-                width: Math.max(1, caret.w / ratio),
-                height: caret.h / ratio,
-            };
-        },
-    });
+    /* Issues #387, #622 — keep the caret inside the scrolling viewport after
+       keyboard navigation and typing, and where it is through a zoom. */
+    const viewport = (): HTMLElement | undefined =>
+        props.viewport?.() ?? rootEl?.closest<HTMLElement>('.editor-viewport') ?? undefined;
+    const caretBox = (caret: Rect, view: HTMLElement): ViewBox | undefined =>
+        rootEl &&
+        surfaceCaretBox(
+            offsetInViewport(rootEl, view),
+            caret,
+            state.zoom(),
+            window.devicePixelRatio || 1,
+        );
+    createCaretReveal({ enabled: () => props.revealCaret !== false, viewport, caretBox });
+    if (props.anchorZoom !== false) {
+        createZoomAnchor({
+            viewport,
+            caretBox,
+            pages: (view) =>
+                rootEl ? surfacePages(offsetInViewport(rootEl, view), rootEl.offsetHeight) : [],
+        });
+    }
 
     const mount = async (el: HTMLCanvasElement) => {
         canvasEl = el;

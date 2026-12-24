@@ -2,11 +2,11 @@
  * encrypted.
  *
  * The event log is a copy of the document: its text stands in the commands, in
- * the snapshots and in the source package. While the document has a password,
- * `event-log.ts` writes these three as boxes that only this tab opens (AES-GCM,
- * 256 bits). The key is random and stands in `sessionStorage`: a reload keeps
- * it, and it goes with the tab. Where the page may store nothing it lives in
- * the page's memory, and a reload loses it.
+ * the snapshots, in the source package and in its first words. While the
+ * document has a password, `event-log.ts` writes these as boxes that only this
+ * tab opens (AES-GCM, 256 bits). The key is random and stands in
+ * `sessionStorage`: a reload keeps it, and it goes with the tab. Where the page
+ * may store nothing it lives in the page's memory, and a reload loses it.
  *
  * What everybody can still see: that there is a log, when it was written, how
  * long its rows are, and the content key of the source package. And a browser
@@ -113,6 +113,14 @@ export async function unsealCommand(content: Command | Sealed): Promise<Command 
     if (!isSealed(content)) return content;
     const bytes = await unseal(content);
     return bytes && unpack(bytes);
+}
+
+export const sealText = (text: string): Promise<Sealed> => seal(new TextEncoder().encode(text));
+
+export async function unsealText(content: string | Sealed): Promise<string | undefined> {
+    if (typeof content === 'string') return content;
+    const bytes = await unseal(content);
+    return bytes && new TextDecoder().decode(bytes);
 }
 
 /** What stands in the JSON of a command for a value JSON has no form for: a
