@@ -43,7 +43,7 @@ test('Alt+= puts an equation in, typing builds it up, Escape leaves it', async (
     await expect(equationTab(page)).toBeVisible();
     await expect(page.locator('.nge-equation-frames__status')).toHaveText('Equation, empty');
 
-    await page.keyboard.type('x=(-b+-\\sqrt(b^2 -4ac) )/2a ');
+    await page.keyboard.type('x = (-b +- \\sqrt(b^2 - 4ac))/2a ');
     await reads(page, 'x=(-b±√(b^2-4ac))/2a');
     const xml = await savedXml(page);
     expect(xml).toMatch(/<m:oMath [^>]*>.*<m:f>.*<m:num>.*<m:rad>.*<\/m:rad>.*<\/m:num>.*<\/m:oMath>/);

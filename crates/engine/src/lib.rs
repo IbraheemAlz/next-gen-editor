@@ -509,6 +509,7 @@ mod html_text;
 pub mod math;
 /// Issue #898 — a line of text built up into a formula (UnicodeMath).
 mod math_build;
+pub mod math_class;
 /// Issue #898 — changing a formula: what each key does in one.
 pub mod math_edit;
 pub mod math_letters;

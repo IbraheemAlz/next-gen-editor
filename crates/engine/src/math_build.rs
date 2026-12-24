@@ -17,6 +17,7 @@ use crate::math::{
     BoxLines, FractionKind, LimitPlace, MAX_MATH_DEPTH, MAX_MATH_NODES, MathArg, MathBlockAlign,
     MathColumnAlign, MathGap, MathKind, MathOrigin,
 };
+use crate::math_class::{MathClass, class_of, drawn};
 use crate::math_names;
 use crate::math_tree::{Item, Look, MathTooLarge, Object, Row, Slot, is_mark};
 use std::rc::Rc;
@@ -133,6 +134,58 @@ pub(crate) fn ends_operand(c: char, before: Option<&Item>) -> bool {
     }
 }
 
+/// Would the page set a space itself where somebody types one, behind `front`
+/// and in front of `next`? Then Word takes the typed one away: both together
+/// are too wide a gap ([Murray Sargent, "User Spaces in Math
+/// Zones"](https://learn.microsoft.com/en-us/archive/blogs/murrays/user-spaces-in-math-zones)).
+pub(crate) fn page_sets_space(front: &[Item], next: Option<&Item>) -> bool {
+    use MathClass::*;
+    let class_at = |item: &Item| match item {
+        Item::Char(c, look) if !(look.run.literal || look.run.normal_text) => class_of(drawn(*c)),
+        _ => Ord,
+    };
+    let Some((last, before)) = front.split_last() else {
+        return false;
+    };
+    let before_it = before.last().map(class);
+    if before_it == Some(Class::Escape) || class(last) == Class::Escape {
+        return false;
+    }
+    match class_at(last) {
+        Rel => true,
+        /* With nothing to its left it is a sign. */
+        Bin => before
+            .last()
+            .is_some_and(|i| !matches!(class_at(i), Bin | Op | Rel | Open | Punct)),
+        /* `10, 100` are two numbers, `10,100` is one. */
+        Punct => before_it != Some(Class::Digit),
+        Op | Open => false,
+        Ord | Close | Inner => next.is_some_and(|i| matches!(class_at(i), Bin | Rel)),
+    }
+}
+
+/// `row` without the spaces the page sets itself. In quotes they are text.
+pub(crate) fn without_set_spaces(row: Row) -> Row {
+    let is_space = |item: &Item| class(item) == Class::Space;
+    let mut out = Row::with_capacity(row.len());
+    let mut quoted = false;
+    let mut items = row.into_iter().peekable();
+    while let Some(item) = items.next() {
+        let escaped = out.last().is_some_and(|i| class(i) == Class::Escape);
+        quoted ^= class(&item) == Class::Quote && !escaped;
+        if quoted || !is_space(&item) {
+            out.push(item);
+            continue;
+        }
+        let mut spaces = vec![item];
+        spaces.extend(std::iter::from_fn(|| items.next_if(is_space)));
+        if !page_sets_space(&out, items.peek()) {
+            out.extend(spaces);
+        }
+    }
+    out
+}
+
 /// Is `c` a closing bracket?
 pub(crate) fn is_closing(c: char) -> bool {
     class(&Item::Char(c, Rc::default())) == Class::Close
@@ -151,9 +204,16 @@ pub(crate) fn is_open(row: &[Item]) -> bool {
 pub(crate) fn expression_start(row: &[Item], end: usize) -> usize {
     let partners = partners(&row[..end]);
     let mut at = end;
-    while at > 0 {
-        let item = &row[at - 1];
+    let mut behind_space = None;
+    let start = loop {
+        let Some(item) = at.checked_sub(1).map(|i| &row[i]) else {
+            break 0;
+        };
         at = match class(item) {
+            Class::Space if behind_space.is_none() && at < end => {
+                behind_space = Some(at);
+                at - 1
+            }
             Class::Letter
             | Class::Digit
             | Class::Word
@@ -172,15 +232,15 @@ pub(crate) fn expression_start(row: &[Item], end: usize) -> usize {
             | Class::Apply => at - 1,
             Class::Close | Class::Bar => match partners[at - 1] {
                 Some(open) if open < at - 1 => open,
-                _ => return at,
+                _ => break at,
             },
             Class::Quote => match row[..at - 1].iter().rposition(|i| class(i) == Class::Quote) {
                 Some(open) => open,
-                None => return at,
+                None => break at,
             },
             /* `x^-1`, `3.14`. */
             Class::Operator => {
-                let Item::Char(c, _) = item else { return at };
+                let Item::Char(c, _) = item else { break at };
                 let before = at.checked_sub(2).map(|i| class(&row[i]));
                 match c {
                     '+' | '-' | '−' | '*' | '∗' | '±' | '∓'
@@ -189,13 +249,18 @@ pub(crate) fn expression_start(row: &[Item], end: usize) -> usize {
                         at - 1
                     }
                     '.' | ',' if before == Some(Class::Digit) && at < end => at - 1,
-                    _ => return at,
+                    _ => break at,
                 }
             }
-            Class::Open | Class::Space | Class::Escape | Class::Cell | Class::RowEnd => return at,
+            Class::Open | Class::Space | Class::Escape | Class::Cell | Class::RowEnd => break at,
         };
+    };
+    /* An expression ends at a space, but for `_a^b x`: scripts nothing stands
+    in front of belong to what is behind it. */
+    match behind_space {
+        Some(space) if !matches!(row.get(start).map(class), Some(Class::Script { .. })) => space,
+        _ => start,
     }
-    0
 }
 
 /// For every bracket the place of its partner, in one pass.
@@ -545,7 +610,8 @@ impl Parser {
             Class::Cover | Class::Frame => Part::plain(self.cover(class)?),
             Class::Quote => Part::plain(self.quoted()),
             Class::Escape => Part::plain(self.escaped()),
-            Class::Script { .. } | Class::Limit { .. } => {
+            Class::Script { .. } => return self.leading_scripts().map(Part::plain),
+            Class::Limit { .. } => {
                 let row = self.scripts(Row::new())?;
                 return Ok(Part::plain(row));
             }
@@ -825,6 +891,39 @@ impl Parser {
         ];
         let row = vec![self.make(MathKind::PreScripts, slots)?];
         self.scripts(row).map(Some)
+    }
+
+    /// `_a^b x`: with nothing in front of them, two scripts belong to what
+    /// stands behind them.
+    fn leading_scripts(&mut self) -> Result<Row, MathTooLarge> {
+        let mut made = Row::new();
+        match self.script_pair()? {
+            (None, None) => {}
+            (Some(sub), Some(sup)) => {
+                let mark = self.at;
+                self.at += usize::from(self.peek() == Some(Class::Space));
+                let base = match self.peek() {
+                    Some(Class::Letter) => self.letter().row,
+                    Some(
+                        Class::Digit | Class::Open | Class::Object | Class::Hole | Class::Word,
+                    ) => self.simple(false)?.row,
+                    _ => Row::new(),
+                };
+                made.push(if base.is_empty() {
+                    self.at = mark;
+                    self.scripted(base, Some(sub), Some(sup))?
+                } else {
+                    let slots = vec![
+                        Slot::new(MathArg::Sub, sub),
+                        Slot::new(MathArg::Sup, sup),
+                        Slot::new(MathArg::Base, base),
+                    ];
+                    self.make(MathKind::PreScripts, slots)?
+                });
+            }
+            (sub, sup) => made.push(self.scripted(Row::new(), sub, sup)?),
+        }
+        self.scripts(made)
     }
 
     /// `_a^b`, `^b_a`, or one of them.

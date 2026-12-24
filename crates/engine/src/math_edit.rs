@@ -15,7 +15,8 @@ use crate::math::{
     MAX_MATH_TEXT, MathArg, MathFormula, MathJustify, MathKind, MathOrigin, MathRun,
 };
 use crate::math_build::{
-    build, characters, ends_operand, expression_start, is_closing, is_open, literal, with_names,
+    build, characters, ends_operand, expression_start, is_closing, is_open, literal,
+    page_sets_space, with_names, without_set_spaces,
 };
 use crate::math_names;
 use crate::math_tree::{Item, Look, Object, Row, Slot, Tree, take_holes};
@@ -393,6 +394,20 @@ impl MathEditor {
             row[at - 1] = Item::Char(third, look);
             return Ok(false);
         }
+        /* `a + b`: the page sets the space beside an operator. */
+        let typed = Item::Char(c, look.clone());
+        let spaces = match c {
+            ' ' => 0,
+            _ => row[..at].iter().rev().take_while(|i| is_space(i)).count(),
+        };
+        if spaces > 0 && !quoted && page_sets_space(&row[..at - spaces], Some(&typed)) {
+            row.drain(at - spaces..at);
+            at -= spaces;
+            self.set_caret((path.clone(), at));
+        }
+        let Some(row) = self.tree.row_mut(&path) else {
+            return Ok(false);
+        };
         let mut built = false;
         if ends_operand(c, row[..at].last()) || quoted {
             let start = match quoted {
@@ -404,7 +419,10 @@ impl MathEditor {
                 part.push(Item::Char(c, look.clone()));
             }
             let result = build(part, true, c == ' ')?;
-            if result.objects > 0 {
+            /* `_a^b` waits for its base behind the space. */
+            let waits = c == ' '
+                && matches!(result.row.as_slice(), [Item::Object(o)] if o.lacks_its_base());
+            if result.objects > 0 && !waits {
                 let mut new = result.row;
                 let holes = take_holes(&mut new);
                 let len = new.len();
@@ -420,6 +438,15 @@ impl MathEditor {
                     return Ok(true);
                 }
             }
+        }
+        let MathPos { path, at } = &self.selection.caret;
+        let at = *at as usize;
+        if c == ' '
+            && !built
+            && let Some(row) = self.tree.row(path)
+            && page_sets_space(&row[..at], row.get(at))
+        {
+            return Ok(false);
         }
         let left = is_closing(c) && self.leave_to_close();
         /* The look where the caret is NOW: it may have gone into a slot. */
@@ -470,7 +497,8 @@ impl MathEditor {
             false => self.take_selected(),
         };
         let line = linear.replace(['\r', '\n', '\t', '\u{2028}', '\u{2029}'], " ");
-        let mut row = build(with_names(characters(&line, &look)), false, false)?.row;
+        let typed = without_set_spaces(with_names(characters(&line, &look)));
+        let mut row = build(typed, false, false)?.row;
         let holes = take_holes(&mut row);
         let MathPos { path, at } = self.selection.caret.clone();
         self.put(row);
@@ -848,6 +876,11 @@ fn is_placeholder(item: &Item) -> bool {
 /// line of its own and no object.
 fn is_typed(c: char) -> bool {
     !c.is_control() && !matches!(c, '\u{FFFC}' | '\u{2028}' | '\u{2029}')
+}
+
+/// A space between two parts of a formula, not one of a word in it.
+fn is_space(item: &Item) -> bool {
+    matches!(item, Item::Char(' ', look) if !look.run.normal_text)
 }
 
 fn is_quote(item: &Item) -> bool {

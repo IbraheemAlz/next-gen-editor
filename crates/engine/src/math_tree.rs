@@ -153,6 +153,14 @@ impl Object {
         self.slots.iter().all(|s| s.row.is_empty())
     }
 
+    /// Two scripts and nothing they belong to.
+    pub(crate) fn lacks_its_base(&self) -> bool {
+        let base = self.slot(MathArg::Base);
+        self.kind == MathKind::Scripts
+            && self.slots.len() == 3
+            && base.is_some_and(|b| b.row.is_empty())
+    }
+
     /// The row and column of slot `i` of a matrix.
     pub(crate) fn cell(&self, i: usize) -> Option<(usize, usize)> {
         let mut first = 0;

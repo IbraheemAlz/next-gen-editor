@@ -624,6 +624,57 @@ fn the_linear_text_is_read_back_as_the_same_formula() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The examples of Word's own help, "Linear format equations using UnicodeMath
+/// and LaTeX in Word", key by key.
+#[test]
+fn the_examples_of_word_s_help_are_typed() {
+    for (keys, wanted) in [
+        ("(abc)\\vec  ", "acc20d7[abc]‸"),
+        ("(abc)\\hat  ", "acc302[abc]‸"),
+        ("\\rect(a/b) ", "frame[frac[a|b]]‸"),
+        ("(a+b/c) ", "(..)[a+frac[b|c]]‸"),
+        ("{a+b/c} ", "{..}[a+frac[b|c]]‸"),
+        ("{a/b\\vbar x+y\\vbar } ", "{..}[frac[a|b]|x+y|]‸"),
+        ("a/(b+c) ", "frac[a|b+c]‸"),
+        ("_a^b x ", "pre[_a|^b|x]‸"),
+        ("lim_(n->\\infty) n", "func[under[lim|n→∞]|n‸]"),
+        ("(\\matrix(a&b@c&d)) ", "(..)[matrix[a|b/c|d]]‸"),
+        ("\\iint_(a=0)^\\infty  a", "nary∬[_a=0|^∞|a‸]"),
+        ("\\overbar(abc) ", "overbar[abc]‸"),
+        ("\\overbrace(a+b) ", "group⏞[a+b]‸"),
+        ("\\sqrt(5&a^2) ", "root[°5|scr[a|^2]]‸"),
+    ] {
+        assert_eq!(after(keys), wanted, "{keys}");
+    }
+}
+
+/// A space beside an operator, where the page sets one itself, is taken away;
+/// one that says something stays.
+#[test]
+fn spaces_beside_an_operator_are_the_page_s() {
+    assert_eq!(after("a + b"), "a+b‸");
+    assert_eq!(after("a^2 + b^2 = c^2 "), "scr[a|^2]+scr[b|^2]=scr[c|^2]‸");
+    assert_eq!(after("x  =  1"), "x=1‸");
+    assert_eq!(after("a >= b"), "a≥b‸");
+    assert_eq!(after("f(x, y)"), "f(x,y)‸");
+    assert_eq!(after("sin x + 1"), "func[sin|x+1‸]");
+    assert_eq!(after("10, 100"), "10, 100‸");
+    assert_eq!(after("a b"), "a b‸");
+    assert_eq!(after("= - b"), "=- b‸");
+    assert_eq!(after("\"if \"a + \"b + c\""), "'i'f' a+'b' '+' 'c‸");
+    /* In front of what stands there already. */
+    let mut editor = typed("a+b");
+    editor.step(false, false, false);
+    editor.step(false, false, false);
+    assert_eq!(editor.type_text(" "), Ok(false));
+    assert_eq!(show(&editor), "a‸+b");
+    /* In a line that comes as a whole. */
+    assert_eq!(built("E = mc^2"), "E=mscr[c|^2]");
+    assert_eq!(built("a  +  b, c"), "a+b,c");
+    assert_eq!(built("\"a = b\"x"), "'a' '=' 'bx");
+    assert_eq!(built("a \\+b"), "a +b");
+}
+
 /// The bracket in front of a function, a sum or a root closes behind it.
 #[test]
 fn a_bracket_closes_behind_the_object_it_was_opened_in_front_of() {
