@@ -147,10 +147,10 @@ export const CommentText: Component<{ comment: CommentSnapshot; edit: CommentEdi
                 </>
             }
         >
-            <div class="nge-cm__reply-draft" role="form" aria-label={name()}>
+            <div class="nge-cm__edit-draft" role="form" aria-label={name()}>
                 <textarea
                     ref={(el) => (box = el)}
-                    class="nge-cm__reply-textarea nge-cm__edit-box"
+                    class="nge-cm__edit-box"
                     aria-label={name()}
                     dir={draft() === '' ? undefined : 'auto'}
                     rows={3}
@@ -167,7 +167,7 @@ export const CommentText: Component<{ comment: CommentSnapshot; edit: CommentEdi
                         else props.edit.close(props.comment.id);
                     }}
                 />
-                <div class="nge-cm__reply-draft-actions">
+                <div class="nge-cm__edit-actions">
                     <button
                         class="nge-btn nge-cm__action"
                         type="button"
