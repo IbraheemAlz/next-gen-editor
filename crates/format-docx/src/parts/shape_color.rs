@@ -5,8 +5,8 @@
 use super::shape_tree::{Node, parse};
 use crate::schema::measure::{EMU_EXTENT, attr_crop_edge, attr_emu};
 use engine::drawing::{
-    ArrowHead, ArrowKind, ArrowSize, FULL_SCALE, GradientRun, ShapeFill, ShapeGradient, ShapeLine,
-    ShapeLineCap, ShapeLineJoin,
+    ArrowHead, ArrowKind, ArrowSize, FULL_SCALE, GradientRun, LineStripes, ShapeFill,
+    ShapeGradient, ShapeLine, ShapeLineCap, ShapeLineJoin,
 };
 use engine::{DocumentTheme, SchemeColor};
 use std::collections::HashMap;
@@ -311,6 +311,12 @@ impl ShapeTheme {
                 .unwrap_or_default(),
             head: pick("headEnd").and_then(arrow_head),
             tail: pick("tailEnd").and_then(arrow_head),
+            stripes: both
+                .iter()
+                .flatten()
+                .find_map(|l| l.attr("cmpd"))
+                .map(|token| LineStripes::from_token(&token))
+                .unwrap_or_default(),
         })
     }
 }

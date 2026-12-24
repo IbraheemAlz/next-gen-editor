@@ -432,6 +432,7 @@ impl Vml<'_> {
             },
             head: head("start"),
             tail: head("end"),
+            stripes: Default::default(),
         })
     }
 

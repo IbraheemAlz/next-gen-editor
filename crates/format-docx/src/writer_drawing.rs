@@ -326,6 +326,7 @@ fn line_xml(line: Option<&ShapeLine>, out: &mut String) {
         join,
         head,
         tail,
+        stripes,
     }) = line
     else {
         out.push_str("<a:ln><a:noFill/></a:ln>");
@@ -336,7 +337,11 @@ fn line_xml(line: Option<&ShapeLine>, out: &mut String) {
         ShapeLineCap::Round => "rnd",
         ShapeLineCap::Square => "sq",
     };
-    out.push_str(&format!("<a:ln w=\"{width_emu}\" cap=\"{name}\">"));
+    out.push_str(&format!("<a:ln w=\"{width_emu}\" cap=\"{name}\""));
+    if !stripes.is_one() {
+        out.push_str(&format!(" cmpd=\"{}\"", stripes.token()));
+    }
+    out.push('>');
     fill_xml(paint, "a:blipFill", out);
     if let Some(name) = preset_dash_name(dash, *cap) {
         out.push_str(&format!("<a:prstDash val=\"{name}\"/>"));

@@ -479,6 +479,7 @@ fn line(node: &Node<'_>) -> Option<ShapeLine> {
         },
         head: end(prop::START),
         tail: end(prop::END),
+        stripes: Default::default(),
     })
 }
 

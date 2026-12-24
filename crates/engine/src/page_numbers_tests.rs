@@ -513,6 +513,7 @@ fn text_box(at: u32, body: Vec<Block>) -> InlineObject {
         anchor: Some(Box::new(FloatAnchor::default())),
         source_xml: None,
         drawing: None,
+        look: None,
     }
 }
 

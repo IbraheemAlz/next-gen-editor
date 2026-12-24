@@ -217,6 +217,7 @@ fn object_naming(xml: &str) -> InlineObject {
         anchor: None,
         source_xml: Some(xml.as_bytes().to_vec()),
         drawing: None,
+        look: None,
     }
 }
 

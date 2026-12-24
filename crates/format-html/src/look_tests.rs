@@ -359,6 +359,7 @@ fn a_look_is_shown_in_a_cell_a_note_and_a_box() {
         anchor: None,
         source_xml: None,
         drawing: None,
+        look: None,
     };
     let title = |text: &str| Block::Paragraph(para(&doc, "Title", text, ParaProperties::default()));
     let mut host = para(
@@ -604,6 +605,7 @@ fn a_picture_stands_beside_the_text_with_its_border() {
         anchor: Some(Box::new(anchor)),
         source_xml: Some(line.into()),
         drawing: None,
+        look: None,
     };
     let exported = |picture: &InlineObject| {
         let paragraph = Paragraph {

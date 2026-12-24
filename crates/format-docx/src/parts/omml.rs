@@ -105,6 +105,7 @@ pub(crate) fn formula_object(at: u32, xml: &[u8], ns: &NamespaceScope) -> Option
         anchor: None,
         source_xml: Some(self_bound(xml, ns)),
         drawing: None,
+        look: None,
     })
 }
 

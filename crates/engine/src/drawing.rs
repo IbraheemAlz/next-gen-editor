@@ -356,6 +356,47 @@ pub struct ShapeLine {
     /// `<a:tailEnd>`: what stands at its end.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tail: Option<ArrowHead>,
+    #[serde(skip_serializing_if = "LineStripes::is_one")]
+    pub stripes: LineStripes,
+}
+
+/// Issue #1338 — `<a:ln cmpd>`: how many lines share the width of one, from
+/// the outside in.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum LineStripes {
+    #[default]
+    One,
+    Double,
+    ThickThin,
+    ThinThick,
+    Triple,
+}
+
+impl LineStripes {
+    pub fn is_one(&self) -> bool {
+        *self == LineStripes::One
+    }
+
+    /// `ST_CompoundLine`.
+    pub fn from_token(token: &str) -> Self {
+        match token {
+            "dbl" => LineStripes::Double,
+            "thickThin" => LineStripes::ThickThin,
+            "thinThick" => LineStripes::ThinThick,
+            "tri" => LineStripes::Triple,
+            _ => LineStripes::One,
+        }
+    }
+
+    pub fn token(self) -> &'static str {
+        match self {
+            LineStripes::One => "sng",
+            LineStripes::Double => "dbl",
+            LineStripes::ThickThin => "thickThin",
+            LineStripes::ThinThick => "thinThick",
+            LineStripes::Triple => "tri",
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -510,16 +551,7 @@ impl Drawing {
 
     /// Every media key the drawing paints from.
     pub fn media_keys(&self) -> impl Iterator<Item = &str> {
-        self.shapes.iter().flat_map(|s| {
-            let line = s.line.as_ref().map(|l| &l.paint);
-            [Some(&s.fill), line]
-                .into_iter()
-                .flatten()
-                .filter_map(|f| match f {
-                    ShapeFill::Picture { key, .. } => Some(key.as_str()),
-                    _ => None,
-                })
-        })
+        self.shapes.iter().flat_map(Shape::media_keys)
     }
 
     /// The stories of the shapes that carry text.
@@ -574,45 +606,63 @@ impl Drawing {
             shapes.truncate(MAX_SHAPES);
             n += 1;
         }
-        for shape in shapes {
-            let Shape {
-                frame,
-                geometry: _,
-                fill,
-                line,
-                text,
-                text_color: _,
-                own_story: _,
-            } = shape;
-            n += repair_frame(frame) + repair_fill(fill);
-            if let Some(ShapeLine {
-                width_emu,
-                paint,
-                dash,
-                cap: _,
-                join: _,
-                head: _,
-                tail: _,
-            }) = line
-            {
-                n += into_bound(width_emu, 0, MAX_DRAWING_EMU) + repair_fill(paint);
-                for d in dash {
-                    n += into_bound(d, 0, MAX_DASH);
-                }
-            }
-            if let Some(t) = text {
-                /* Its story's measures are the block walk's
-                (`bounds_repair`). */
-                let ShapeText {
-                    story: _,
-                    frame,
-                    turn,
-                } = t.as_mut();
-                n += frame.as_mut().map_or(0, repair_frame);
-                n += repair_turn(turn);
+        n + shapes.iter_mut().map(Shape::repair_bounds).sum::<u32>()
+    }
+}
+
+impl Shape {
+    /// [`Drawing::repair_bounds`] for one shape, also the look of a picture
+    /// ([`crate::InlineObject::look`]).
+    pub fn repair_bounds(&mut self) -> u32 {
+        let Shape {
+            frame,
+            geometry: _,
+            fill,
+            line,
+            text,
+            text_color: _,
+            own_story: _,
+        } = self;
+        let mut n = repair_frame(frame) + repair_fill(fill);
+        if let Some(ShapeLine {
+            width_emu,
+            paint,
+            dash,
+            cap: _,
+            join: _,
+            head: _,
+            tail: _,
+            stripes: _,
+        }) = line
+        {
+            n += into_bound(width_emu, 0, MAX_DRAWING_EMU) + repair_fill(paint);
+            for d in dash {
+                n += into_bound(d, 0, MAX_DASH);
             }
         }
+        if let Some(t) = text {
+            /* Its story's measures are the block walk's (`bounds_repair`). */
+            let ShapeText {
+                story: _,
+                frame,
+                turn,
+            } = t.as_mut();
+            n += frame.as_mut().map_or(0, repair_frame);
+            n += repair_turn(turn);
+        }
         n
+    }
+
+    /// The media keys it paints from.
+    pub fn media_keys(&self) -> impl Iterator<Item = &str> {
+        let line = self.line.as_ref().map(|l| &l.paint);
+        [Some(&self.fill), line]
+            .into_iter()
+            .flatten()
+            .filter_map(|f| match f {
+                ShapeFill::Picture { key, .. } => Some(key.as_str()),
+                _ => None,
+            })
     }
 }
 
@@ -679,17 +729,17 @@ fn into_bound(v: &mut i64, lo: i64, hi: i64) -> u32 {
 pub mod arc_option {
     use super::*;
 
-    pub fn serialize<S: Serializer>(
-        value: &Option<Arc<Drawing>>,
+    pub fn serialize<T: Serialize, S: Serializer>(
+        value: &Option<Arc<T>>,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         value.as_deref().serialize(serializer)
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(
+    pub fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
         deserializer: D,
-    ) -> Result<Option<Arc<Drawing>>, D::Error> {
-        Ok(Option::<Drawing>::deserialize(deserializer)?.map(Arc::new))
+    ) -> Result<Option<Arc<T>>, D::Error> {
+        Ok(Option::<T>::deserialize(deserializer)?.map(Arc::new))
     }
 }
 

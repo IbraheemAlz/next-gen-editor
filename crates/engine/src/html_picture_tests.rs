@@ -1,6 +1,7 @@
 //! Issue #1089 — what other programs are told about a picture.
 
 use super::picture_place;
+use crate::drawing::{LineStripes, Shape, ShapeFill, ShapeGeometry, ShapeLine};
 use crate::{
     Block, DocumentTree, FloatAlign, FloatAnchor, FloatOffset, HPosition, HRelativeFrom,
     InlineKind, InlineObject, Paragraph, WrapKind, WrapText,
@@ -9,7 +10,7 @@ use crate::{
 const INCH: i64 = 914_400;
 
 /// A picture two inches wide.
-fn picture(anchor: Option<FloatAnchor>, look: Option<&str>) -> InlineObject {
+fn picture(anchor: Option<FloatAnchor>, look: Option<Shape>) -> InlineObject {
     InlineObject {
         at: 0,
         kind: InlineKind::Image {
@@ -20,10 +21,9 @@ fn picture(anchor: Option<FloatAnchor>, look: Option<&str>) -> InlineObject {
             framing: Default::default(),
         },
         anchor: anchor.map(Box::new),
-        source_xml: look.map(|look| {
-            format!("<w:drawing><pic:spPr bwMode=\"auto\">{look}</pic:spPr></w:drawing>").into()
-        }),
+        source_xml: None,
         drawing: None,
+        look: look.map(std::sync::Arc::new),
     }
 }
 
@@ -85,36 +85,38 @@ fn between_the_lines_and_over_them() {
 
 #[test]
 fn a_border_has_its_width_colour_and_dashes() {
-    let border = |line: &str| css(&picture(None, Some(line))).1;
-    let red = "<a:solidFill><a:srgbClr val=\"C00000\"/></a:solidFill>";
-    assert_eq!(
-        border(&format!("<a:ln w=\"19050\">{red}</a:ln>")),
-        "border:2px solid #c00000"
-    );
-    assert_eq!(
-        border(&format!(
-            "<a:ln w=\"38100\" cap=\"sq\">{red}<a:prstDash val=\"lgDash\"/></a:ln>"
-        )),
-        "border:4px dashed #c00000"
-    );
-    assert_eq!(
-        border(&format!(
-            "<a:ln w=\"57150\" cmpd=\"thickThin\">{red}</a:ln>"
-        )),
-        "border:6px double #c00000"
-    );
-    /* A colour of the theme; none; a line that is not the picture's. */
-    let theme = "<a:ln><a:solidFill><a:schemeClr val=\"tx1\"/></a:solidFill></a:ln>";
-    assert_eq!(border(theme), "border:1px solid #000000");
-    assert_eq!(border("<a:ln><a:noFill/></a:ln>"), "");
-    assert_eq!(border("<a:ln w=\"9525\"/><a:effectLst/>"), "");
-    assert_eq!(border("<a:lnRef idx=\"1\"></a:lnRef>"), "");
-    /* The border of a picture in a group is not the group's. */
-    let mut group = picture(None, Some(&format!("<a:ln w=\"19050\">{red}</a:ln>")));
-    if let InlineKind::Image { rel_id, .. } = &mut group.kind {
-        rel_id.clear();
-    }
-    assert_eq!(css(&group), (None, String::new()));
+    let red = ShapeFill::Solid([0xC0, 0, 0, 255]);
+    let border = |line: ShapeLine| {
+        let look = Shape {
+            line: Some(line),
+            ..Shape::default()
+        };
+        css(&picture(None, Some(look))).1
+    };
+    let line = |width_emu| ShapeLine {
+        width_emu,
+        paint: red.clone(),
+        ..ShapeLine::default()
+    };
+    assert_eq!(border(line(19_050)), "border:2px solid #c00000");
+    let dashed = |dash: &[i64]| ShapeLine {
+        dash: dash.to_vec(),
+        ..line(38_100)
+    };
+    assert_eq!(border(dashed(&[8_000, 3_000])), "border:4px dashed #c00000");
+    assert_eq!(border(dashed(&[1_000, 1_000])), "border:4px dotted #c00000");
+    let frame = ShapeLine {
+        stripes: LineStripes::ThickThin,
+        ..line(57_150)
+    };
+    assert_eq!(border(frame), "border:6px double #c00000");
+    /* No line, and an outline that is no border. */
+    let round = Shape {
+        geometry: ShapeGeometry::preset("ellipse"),
+        ..Shape::default()
+    };
+    assert_eq!(css(&picture(None, Some(round))).1, "");
+    assert_eq!(border(ShapeLine::default()), "");
 }
 
 #[test]

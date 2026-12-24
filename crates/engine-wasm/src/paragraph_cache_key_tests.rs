@@ -100,6 +100,7 @@ fn base() -> engine::Paragraph {
         anchor: Some(Box::new(engine::FloatAnchor::default())),
         source_xml: None,
         drawing: None,
+        look: None,
     }];
     p
 }

@@ -48,6 +48,7 @@ fn square_wrapped_doc() -> DocumentTree {
             })),
             source_xml: None,
             drawing: None,
+            look: None,
         });
     }
     doc

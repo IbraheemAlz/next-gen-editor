@@ -190,10 +190,13 @@ fn hash_inline_object<H: Hasher>(io: &engine::InlineObject, h: &mut H) {
         // Verbatim source markup for the writer.
         source_xml: _,
         drawing,
+        look,
     } = io;
     at.hash(h);
-    /* Issue #856 — everything it paints is lowered onto the glyph. */
+    /* Issue #856 — everything it paints is lowered onto the glyph; so is
+    what a picture is shown in (#1338). */
     drawing.hash(h);
+    look.hash(h);
     match kind {
         engine::InlineKind::Image {
             rel_id,

@@ -336,3 +336,53 @@ pub fn bordered_picture_docx() -> Vec<u8> {
         &[("rId7", image.as_str(), "media/image1.png")],
     )
 }
+
+/// The outline of a picture nobody cut to a shape.
+pub const PICTURE_RECT: &str = "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>";
+
+/// `<pic:spPr>` of a picture with this `<a:ln>`, as Word writes one.
+pub fn border_look(line: &str) -> String {
+    format!("{PICTURE_RECT}{line}")
+}
+
+/// Issue #1338 — a page with the picture once for each of `looks`, a paragraph
+/// each: the attributes of its `<a:xfrm>` and what its `<pic:spPr>` says
+/// behind that, in Word's own markup.
+pub fn pictures_in_looks_docx(looks: &[(&str, &str)]) -> Vec<u8> {
+    let (cx, cy) = FRAMED_EXTENT;
+    let pictures: String = looks
+        .iter()
+        .enumerate()
+        .map(|(i, (turn, look))| {
+            let id = i + 1;
+            format!(
+                "<w:p><w:r><w:rPr><w:noProof/></w:rPr><w:drawing>\
+                 <wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">\
+                 <wp:extent cx=\"{cx}\" cy=\"{cy}\"/>\
+                 <wp:effectExtent l=\"76200\" t=\"76200\" r=\"76200\" b=\"76200\"/>\
+                 <wp:docPr id=\"{id}\" name=\"Picture {id}\" descr=\"A flag\"/>\
+                 <wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect=\"1\"/>\
+                 </wp:cNvGraphicFramePr>\
+                 <a:graphic><a:graphicData uri=\"{PIC_NS}\"><pic:pic>\
+                 <pic:nvPicPr><pic:cNvPr id=\"{id}\" name=\"flag.png\"/><pic:cNvPicPr/>\
+                 </pic:nvPicPr><pic:blipFill><a:blip r:embed=\"rId7\"><a:extLst>\
+                 <a:ext uri=\"{{28A0092B-C50C-407E-A947-70E740481C1C}}\"/></a:extLst></a:blip>\
+                 <a:stretch><a:fillRect/></a:stretch></pic:blipFill>\
+                 <pic:spPr bwMode=\"auto\"><a:xfrm{turn}><a:off x=\"0\" y=\"0\"/>\
+                 <a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm>{look}</pic:spPr>\
+                 </pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"
+            )
+        })
+        .collect();
+    let document = format!(
+        "<w:document xmlns:w=\"{W_NS}\" xmlns:r=\"{R_NS}\" xmlns:wp=\"{WP_NS}\" \
+         xmlns:a=\"{A_NS}\" xmlns:pic=\"{PIC_NS}\"><w:body>{pictures}</w:body></w:document>"
+    );
+    let png = flag_png();
+    let image = format!("{R_NS}/image");
+    super::docx_of(
+        &document,
+        &[("word/media/image1.png", png.as_slice())],
+        &[("rId7", image.as_str(), "media/image1.png")],
+    )
+}

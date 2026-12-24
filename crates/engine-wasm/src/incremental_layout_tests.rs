@@ -791,6 +791,7 @@ fn page_with_a_picture_above_its_paragraph(text: &str) -> [Block; 2] {
         })),
         source_xml: None,
         drawing: None,
+        look: None,
     });
     [Block::Paragraph(above), Block::Paragraph(below)]
 }

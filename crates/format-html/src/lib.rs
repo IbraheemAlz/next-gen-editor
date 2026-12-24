@@ -1202,6 +1202,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             }],
             ..Default::default()
         };
@@ -1245,6 +1246,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             }],
             ..Default::default()
         };
@@ -1278,6 +1280,7 @@ mod tests {
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         };
         let page = |object: InlineObject| {
             to_html_fragment(&doc_with(vec![Block::Paragraph(Paragraph {
@@ -1312,6 +1315,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             }],
             ..Default::default()
         };
@@ -1567,6 +1571,7 @@ mod tests {
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         }
     }
 
@@ -1580,6 +1585,7 @@ mod tests {
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         }
     }
 
@@ -1759,6 +1765,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             }],
             ..Default::default()
         };
@@ -1852,6 +1859,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             }],
             ..Default::default()
         };

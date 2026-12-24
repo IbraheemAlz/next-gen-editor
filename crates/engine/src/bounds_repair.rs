@@ -530,6 +530,7 @@ fn repair_object<'a>(io: &'a mut InlineObject, children: &mut Vec<&'a mut Block>
         anchor,
         source_xml: _,
         drawing,
+        look,
     } = io;
     let mut n = anchor.as_deref_mut().map_or(0, repair_anchor);
     /* Issue #856 — its shapes, and the text they carry. */
@@ -540,6 +541,11 @@ fn repair_object<'a>(io: &'a mut InlineObject, children: &mut Vec<&'a mut Block>
             n += repair_text_box_story(story);
             children.extend(story.body.iter_mut());
         }
+    }
+    /* Issue #1338 — a picture's border and outline; it holds no text. */
+    if let Some(look) = look {
+        let look = std::sync::Arc::make_mut(look);
+        n += look.repair_bounds() + u32::from(look.text.take().is_some());
     }
     match kind {
         InlineKind::Image {
@@ -1206,6 +1212,7 @@ mod tests {
             anchor: Some(Box::new(anchor)),
             source_xml: None,
             drawing: None,
+            look: None,
         });
         host.inline_objects.push(InlineObject {
             at: 3,
@@ -1224,6 +1231,7 @@ mod tests {
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         });
         let cell = TableCell {
             props: CellProperties {

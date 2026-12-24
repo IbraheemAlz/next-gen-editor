@@ -276,6 +276,7 @@ fn the_picture_stays_with_a_caption_below_it_in_its_section() {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             });
             p.section_end = Some(Box::default());
         })
@@ -343,6 +344,7 @@ fn a_text_box_counts_where_it_is_anchored() {
         anchor: None,
         source_xml: None,
         drawing: None,
+        look: None,
     });
     let doc = DocumentTree::from_rich_paragraphs(vec![
         with_field("Figure 9", 7..8, "SEQ Figure"),
