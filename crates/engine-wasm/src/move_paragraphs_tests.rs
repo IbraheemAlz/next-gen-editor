@@ -244,7 +244,7 @@ fn review_mode_records_a_row_and_refuses_a_paragraph() {
     let refused = matches!(
         &evt,
         Event::Error {
-            kind: ErrorKind::CannotTrackChange,
+            kind: Some(ErrorKind::CannotTrackChange),
             ..
         }
     );
