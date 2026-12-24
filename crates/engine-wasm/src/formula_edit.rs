@@ -1112,7 +1112,8 @@ fn bytes_of(doc: &DocumentTree, path: &EngineBlockPath, at: u32) -> Option<Vec<u
 }
 
 /// The selected text, when it can become an equation: words of one paragraph,
-/// no picture, note or field among them.
+/// no picture, note or field among them. What was deleted in review mode is no
+/// part of it, whether the page shows it or not.
 fn selected_words(
     doc: &DocumentTree,
     start: &BridgeLogicalPos,
@@ -1123,8 +1124,8 @@ fn selected_words(
     let plain = start.path == end.path
         && !p.inline_objects.iter().any(|o| lo <= o.at && o.at < hi)
         && !p.fields.iter().any(|f| f.start < hi && lo < f.end);
-    let text = p.text.get(lo as usize..hi as usize).filter(|_| plain)?;
-    Some(text.trim().to_owned())
+    let text = plain.then(|| p.live_text(lo, hi))?;
+    (!text.is_empty()).then(|| text.trim().to_owned())
 }
 
 /// Whether a caret can go into the formula at `at`: one that is marked as

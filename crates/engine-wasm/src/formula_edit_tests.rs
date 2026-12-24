@@ -612,6 +612,36 @@ fn selected_words_become_the_equation() {
     assert!(bytes(&e, 0).contains("<m:f>"));
 }
 
+/// Words that are deleted in review mode came back in the equation, where the
+/// page did not even show them.
+#[test]
+fn deleted_words_do_not_become_the_equation() {
+    let select = |e: &mut Engine, from: u32, to: u32| {
+        let range = BridgeLogicalRange {
+            start: bpos_top(0, from),
+            end: bpos_top(0, to),
+        };
+        let caret = range.end.clone();
+        ok(e, Command::SetSelection { range, caret });
+    };
+    for recorded in [false, true] {
+        let mut e = blank("let a/xb be");
+        ok(&mut e, Command::ToggleTrackChanges { enabled: true });
+        select(&mut e, 6, 7);
+        delete(&mut e, false);
+        ok(&mut e, Command::ToggleTrackChanges { enabled: recorded });
+        select(&mut e, 4, 8);
+        ok(&mut e, equation(""));
+        assert!(says(&e)[0].contains("[a/b]"), "{:?}", says(&e));
+        ok(&mut e, Command::Undo);
+
+        /* No words are left of these: the equation goes behind them. */
+        select(&mut e, 6, 7);
+        ok(&mut e, equation(""));
+        assert!(says(&e)[0].starts_with("let a/x["), "{:?}", says(&e));
+    }
+}
+
 #[test]
 fn an_equation_stands_where_it_is_put() {
     let mut e = blank("");

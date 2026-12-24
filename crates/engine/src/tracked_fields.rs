@@ -375,7 +375,7 @@ fn put_behind(
 
 impl Paragraph {
     /// The text of `[s, e)` nobody deleted in review mode.
-    pub(crate) fn live_text(&self, s: u32, e: u32) -> Cow<'_, str> {
+    pub fn live_text(&self, s: u32, e: u32) -> Cow<'_, str> {
         let (s, e) = (self.snap_offset(s), self.snap_offset(e));
         let piece = |a: u32, b: u32| self.text.get(a as usize..b as usize).unwrap_or("");
         match self.live_ranges(s, e).as_slice() {
