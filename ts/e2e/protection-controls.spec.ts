@@ -89,7 +89,7 @@ async function enabledControls(page: Page): Promise<string[]> {
                 if ((el as HTMLButtonElement).disabled) continue;
                 if (el.getAttribute('aria-disabled') === 'true') continue;
                 if (el.matches('[role="tab"], .nge-ribbon__others > button')) continue;
-                if (el.matches('.nge-ribbon__dots, .nge-ribbon__fold')) continue;
+                if (el.matches('.nge-ribbon__dots, .nge-ribbon__fold, .nge-ribbon__switch')) continue;
                 const name =
                     el.getAttribute('aria-label') ||
                     (el.textContent ?? '').trim() ||

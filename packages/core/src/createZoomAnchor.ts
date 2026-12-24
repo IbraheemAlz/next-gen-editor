@@ -18,10 +18,13 @@
  *     in the viewport;
  *  2. when the zoom's repaint lands (a `PAINTED` that reports page
  *     geometry, once the zoom differs from the one the anchor was taken at)
- *     scrolls so the anchor is back at the same viewport offset. The write
- *     is repeated one frame later (a timer where rAF is paused: a hidden
- *     tab): the page cards resize on the paint, and a late-settled layout
- *     must not leave a half-applied scroll.
+ *     scrolls so the anchor is back at the same viewport offset, and
+ *     sideways as little as it takes to have the caret in the window if it
+ *     was there before (issue #1149: on a page wider than the window an
+ *     Arabic line starts outside it). The write is repeated one frame
+ *     later (a timer where rAF is paused: a hidden tab): the page cards
+ *     resize on the paint, and a late-settled layout must not leave a
+ *     half-applied scroll.
  *
  * No caret moves on a zoom (`SET_ZOOM` is a `VIEW` command, never
  * `reveals_caret`), so the #387 / #557 caret reveal does not fire and
@@ -34,12 +37,13 @@
 import { createEffect, on, onCleanup, untrack } from 'solid-js';
 import { useEngine, type EngineHandle } from './EngineProvider';
 import { createEditorState } from './createEditorState';
-import type { ViewBox } from './caretReveal';
+import { revealScroll, type ViewBox } from './caretReveal';
 import type { Rect } from './types';
 import {
     anchoredScrollTop,
     captureAnchor,
     chooseAnchorPoint,
+    sameZoom,
     type PageSpan,
     type ZoomAnchor,
 } from './zoomAnchor';
@@ -64,6 +68,8 @@ export interface ZoomAnchorOptions {
  *  was looking at before the first request is still what they want kept. */
 interface Pending {
     readonly anchor: ZoomAnchor;
+    /** The whole caret was in the window, not only its height. */
+    readonly caretInView: boolean;
     /** The zoom whose page cards the DOM shows and the anchor was last
      *  placed against (the zoom the anchor was taken at, until a paint). */
     settledZoom: number;
@@ -76,10 +82,6 @@ interface Pending {
 /** A zoom request that never produces its zoom (clamped to the current
  *  one, refused, a trapped worker) leaves no anchor behind. */
 const PENDING_TTL_MS = 3000;
-/** Zooms closer than this are the same zoom (`createEditorState` rounds
- *  the zoom to four decimals). */
-const SAME_ZOOM = 1e-4;
-const same = (a: number, b: number): boolean => Math.abs(a - b) < SAME_ZOOM;
 
 const hosts = new WeakMap<EngineHandle, (target: number) => void>();
 
@@ -123,7 +125,7 @@ export function createZoomAnchor(opts: ZoomAnchorOptions): void {
             return;
         }
         const zoom = untrack(state.zoom);
-        if (same(target, zoom)) {
+        if (sameZoom(target, zoom)) {
             pending = undefined;
             return;
         }
@@ -132,7 +134,15 @@ export function createZoomAnchor(opts: ZoomAnchorOptions): void {
         const box = caret ? opts.caretBox(caret, viewport) : undefined;
         const point = chooseAnchorPoint(view, box);
         const anchor = captureAnchor(point.y, point.kind, view, opts.pages(viewport), zoom);
-        pending = anchor ? { anchor, settledZoom: zoom, target, at: now() } : undefined;
+        const right = viewport.scrollLeft + viewport.clientWidth;
+        const caretInView =
+            point.kind === 'caret' &&
+            box !== undefined &&
+            box.left + box.width > viewport.scrollLeft &&
+            box.left < right;
+        pending = anchor
+            ? { anchor, caretInView, settledZoom: zoom, target, at: now() }
+            : undefined;
     };
 
     /** Scroll so the anchor is back at its viewport offset against the
@@ -147,6 +157,10 @@ export function createZoomAnchor(opts: ZoomAnchorOptions): void {
         if (top !== undefined && Math.abs(top - viewport.scrollTop) >= 0.5) {
             viewport.scrollTop = top;
         }
+        const caret = p.caretInView ? untrack(state.caret) : undefined;
+        const box = caret && opts.caretBox(caret, viewport);
+        const to = box && revealScroll(viewport, box);
+        if (to) viewport.scrollLeft = to.left;
     };
 
     /** The second pass, a frame after a paint: the page cards resize on the
@@ -161,7 +175,7 @@ export function createZoomAnchor(opts: ZoomAnchorOptions): void {
             return;
         }
         place(p);
-        if (same(p.settledZoom, p.target)) pending = undefined;
+        if (sameZoom(p.settledZoom, p.target)) pending = undefined;
     };
 
     /* A repaint of the SAME document keeps `PAINTED.version` (it follows
@@ -180,7 +194,7 @@ export function createZoomAnchor(opts: ZoomAnchorOptions): void {
                 /* The repaint of an earlier command, or of the zoom the DOM
                    already shows: not a new zoom's paint. */
                 const zoom = untrack(state.zoom);
-                if (same(zoom, p.settledZoom)) return;
+                if (sameZoom(zoom, p.settledZoom)) return;
                 p.settledZoom = zoom;
                 p.at = now();
                 /* This event reaches the shell's own `PAINTED` handler too, in

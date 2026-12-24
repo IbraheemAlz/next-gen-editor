@@ -41,7 +41,8 @@ fn one_sided(bidi_visual: bool) -> Table {
         rows: vec![TableRow {
             cells: vec![cell],
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     }
 }

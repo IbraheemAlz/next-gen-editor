@@ -1,3 +1,5 @@
+import { interfaceLocale } from '@nge/core';
+
 /**
  * When a comment was written or a change was made, as the file says it.
  *
@@ -10,8 +12,6 @@
  * A file may name no date (Word 97 does not), and then there is nothing to
  * show (issue #1211). What is no date stands as the file has it.
  */
-import { interfaceLocale } from '@nge/core';
-
 export function reviewDate(iso: string, options: Intl.DateTimeFormatOptions): string {
     const ours = /\.\d{3}Z$/.test(iso);
     const at = new Date(ours ? iso : iso.replace(/(?:Z|[+-]\d\d:\d\d)$/, ''));

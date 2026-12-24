@@ -7,7 +7,12 @@
 //! bytes back, the VML picture or gradient a background may carry included.
 //! A changed one replaces the element by the plain colour (or drops it) and
 //! nothing else.
+//!
+//! Issue #938 — `w:themeColor` (with `w:themeTint` / `w:themeShade`) says which
+//! theme colour it is; `w:color` beside it is the value the last program saw,
+//! and the theme decides, as for the colour of text.
 
+use engine::{DocumentSettings, DocumentTheme, DocumentTree, ThemeColorRef};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
 use std::borrow::Cow;
@@ -18,19 +23,48 @@ pub(crate) fn read_color(root_to_body: &[u8]) -> Option<[u8; 3]> {
     scan(root_to_body)?.color
 }
 
-/// `<w:background>` as Word writes a plain colour.
-pub(crate) fn element([r, g, b]: [u8; 3]) -> String {
-    format!("<w:background w:color=\"{r:02X}{g:02X}{b:02X}\"/>")
+/// The page colour of a document whose theme is known by now: a reference is
+/// kept, and shown as this theme says it.
+pub(crate) fn refer_to_theme(doc: &mut DocumentTree) {
+    let Some(found) = scan(&doc.document_envelope.root_to_body) else {
+        return;
+    };
+    doc.settings.page_color = found.shown(doc.theme.as_deref());
+    doc.settings.page_color_theme = found.theme;
 }
 
-/// `root_to_body` with the page colour `live`: the source bytes when they
+/// `<w:background>` as Word writes a colour; empty without one.
+pub(crate) fn element(settings: &DocumentSettings) -> String {
+    let Some([r, g, b]) = settings.page_color else {
+        return String::new();
+    };
+    let mut out = format!("<w:background w:color=\"{r:02X}{g:02X}{b:02X}\"");
+    if let Some(theme) = &settings.page_color_theme {
+        crate::writer::push_theme_color(theme, &mut out);
+    }
+    out.push_str("/>");
+    out
+}
+
+/// `root_to_body` with the page colour of `live`: the source bytes when they
 /// say that already.
-pub(crate) fn patched(root_to_body: &[u8], live: Option<[u8; 3]>) -> Cow<'_, [u8]> {
+pub(crate) fn patched<'a>(
+    root_to_body: &'a [u8],
+    live: &DocumentSettings,
+    theme: Option<&DocumentTheme>,
+) -> Cow<'a, [u8]> {
     let found = scan(root_to_body);
-    if found.as_ref().and_then(|f| f.color) == live {
+    let says = match &found {
+        Some(f) => {
+            (f.color == live.page_color || f.shown(theme) == live.page_color)
+                && (live.page_color_theme.is_none() || live.page_color_theme == f.theme)
+        }
+        None => live.page_color.is_none(),
+    };
+    if says {
         return Cow::Borrowed(root_to_body);
     }
-    let new = live.map(element).unwrap_or_default();
+    let new = element(live);
     /* A document without one gets it right before the body. */
     let (start, end) = found.map_or((root_to_body.len(), root_to_body.len()), |f| f.range);
     let mut out = Vec::with_capacity(root_to_body.len() + new.len());
@@ -43,6 +77,30 @@ pub(crate) fn patched(root_to_body: &[u8], live: Option<[u8; 3]>) -> Cow<'_, [u8
 struct Found {
     range: (usize, usize),
     color: Option<[u8; 3]>,
+    theme: Option<ThemeColorRef>,
+}
+
+impl Found {
+    fn new(e: &BytesStart<'_>) -> Self {
+        Self {
+            range: (0, 0),
+            color: color_of(e),
+            theme: crate::parts::theme::theme_color_ref(e).map(|r| *r),
+        }
+    }
+
+    fn at(self, start: usize, end: usize) -> Self {
+        Self {
+            range: (start, end),
+            ..self
+        }
+    }
+
+    fn shown(&self, theme: Option<&DocumentTheme>) -> Option<[u8; 3]> {
+        let of_theme = theme.zip(self.theme.as_ref());
+        let of_theme = of_theme.and_then(|(t, r)| t.resolve_color(r));
+        of_theme.map(|[r, g, b, _]| [r, g, b]).or(self.color)
+    }
 }
 
 fn color_of(e: &BytesStart<'_>) -> Option<[u8; 3]> {
@@ -66,33 +124,25 @@ fn scan(fragment: &[u8]) -> Option<Found> {
     reader.config_mut().trim_text(false);
     let mut buf = Vec::new();
     let mut pos = 0usize;
-    let mut open: Option<(usize, Option<[u8; 3]>, usize)> = None;
+    let mut open: Option<(usize, Found, usize)> = None;
     loop {
         let ev = reader.read_event_into(&mut buf).ok()?;
         let end = usize::try_from(reader.buffer_position()).ok()?;
         match ev {
             Event::Eof => return None,
             Event::Empty(e) if open.is_none() && e.name().as_ref() == b"w:background" => {
-                return Some(Found {
-                    range: (pos, end),
-                    color: color_of(&e),
-                });
+                return Some(Found::new(&e).at(pos, end));
             }
             Event::Start(e) => match &mut open {
                 Some((_, _, depth)) => *depth += 1,
                 None if e.name().as_ref() == b"w:background" => {
-                    open = Some((pos, color_of(&e), 0));
+                    open = Some((pos, Found::new(&e), 0));
                 }
                 None => {}
             },
-            Event::End(_) => match &mut open {
-                Some((start, color, 0)) => {
-                    return Some(Found {
-                        range: (*start, end),
-                        color: *color,
-                    });
-                }
-                Some((_, _, depth)) => *depth -= 1,
+            Event::End(_) => match open.take() {
+                Some((start, found, 0)) => return Some(found.at(start, end)),
+                Some((start, found, depth)) => open = Some((start, found, depth - 1)),
                 None => {}
             },
             _ => {}
@@ -107,6 +157,14 @@ mod tests {
     use super::*;
 
     const YELLOW: [u8; 3] = [0xFF, 0xF2, 0xCC];
+
+    fn patched(root_to_body: &[u8], color: Option<[u8; 3]>) -> Cow<'_, [u8]> {
+        let live = DocumentSettings {
+            page_color: color,
+            ..Default::default()
+        };
+        super::patched(root_to_body, &live, None)
+    }
 
     #[test]
     fn reads_the_colour_and_keeps_the_bytes_that_say_it() {

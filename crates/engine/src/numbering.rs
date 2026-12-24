@@ -446,19 +446,22 @@ impl NumberingDefinitions {
     /// the same command picks the same ids in the live session and in a
     /// recovery replay of it. Always sets `self.dirty`.
     pub fn start_new_list(&mut self, kind: ListSynthesisKind) -> u32 {
-        let stock = stock_levels_for(kind);
-        let borrowed = match kind {
-            ListSynthesisKind::Number => None,
-            ListSynthesisKind::Bullet => self
-                .abstract_nums
-                .iter()
-                .filter(|(_, a)| a.levels == stock && !a.is_of_a_style())
-                .map(|(id, _)| *id)
-                .min(),
-        };
+        self.start_list_of(stock_levels_for(kind))
+    }
+
+    /// [`Self::start_new_list`] with levels of its own (issue #1063).
+    pub(crate) fn start_list_of(&mut self, levels: Vec<LvlDef>) -> u32 {
+        let counts = levels.iter().any(|l| l.num_fmt != NumFmt::Bullet);
+        let borrowed = (!counts)
+            .then(|| {
+                let alike = |a: &AbstractNum| a.levels == levels && !a.is_of_a_style();
+                let ids = self.abstract_nums.iter().filter(|(_, a)| alike(a));
+                ids.map(|(id, _)| *id).min()
+            })
+            .flatten();
         let abstract_num_id = borrowed.unwrap_or_else(|| {
             let id = self.next_abstract_id();
-            self.abstract_nums.insert(id, AbstractNum::new(id, stock));
+            self.abstract_nums.insert(id, AbstractNum::new(id, levels));
             id
         });
         self.add_num(abstract_num_id, Vec::new())
@@ -644,16 +647,36 @@ impl NumberingDefinitions {
         Some(id)
     }
 
-    /// Issue #888 — the number format of level `ilvl` in the definition of
-    /// `num_id`, a list just made: every list over it shows the change.
-    pub fn set_level_format(&mut self, num_id: u32, ilvl: u8, format: NumFmt) {
-        let definition = self
-            .num_instances
-            .get(&num_id)
-            .and_then(|num| self.abstract_nums.get_mut(&num.abstract_num_id));
-        let mut levels = definition.into_iter().flat_map(|a| a.levels.iter_mut());
-        if let Some(level) = levels.find(|l| l.ilvl == ilvl) {
-            level.num_fmt = format;
+    /// Issues #888 / #1063 — `level` in the definition of `num_id`, a list
+    /// just made: every list over it, its restarts, shows the change. Bullets
+    /// may stand in the definition of another list
+    /// ([`Self::start_new_list`]) and get their own first.
+    pub(crate) fn set_level(&mut self, num_id: u32, level: LvlDef) {
+        let Some(id) = self.num_instances.get(&num_id).map(|n| n.abstract_num_id) else {
+            return;
+        };
+        let Some(definition) = self.abstract_nums.get(&id) else {
+            return;
+        };
+        let bullets = definition
+            .levels
+            .iter()
+            .all(|l| l.num_fmt == NumFmt::Bullet);
+        let mut others = self.num_instances.values().filter(|n| n.num_id != num_id);
+        let mut own = id;
+        if bullets && others.any(|n| n.abstract_num_id == id) {
+            own = self.next_abstract_id();
+            let levels = definition.levels.clone();
+            self.abstract_nums
+                .insert(own, AbstractNum::new(own, levels));
+            if let Some(num) = self.num_instances.get_mut(&num_id) {
+                num.abstract_num_id = own;
+            }
+        }
+        let levels = self.abstract_nums.get_mut(&own).into_iter();
+        let mut levels = levels.flat_map(|a| a.levels.iter_mut());
+        if let Some(at) = levels.find(|l| l.ilvl == level.ilvl) {
+            *at = level;
             self.dirty = true;
         }
     }
@@ -758,6 +781,12 @@ fn stock_levels_for(kind: ListSynthesisKind) -> Vec<LvlDef> {
         ListSynthesisKind::Bullet => stock_bullet_levels(),
         ListSynthesisKind::Number => stock_number_levels(),
     }
+}
+
+/// Level `ilvl` of a new list.
+pub(crate) fn stock_level(kind: ListSynthesisKind, ilvl: u8) -> LvlDef {
+    let mut levels = stock_levels_for(kind);
+    levels.swap_remove(usize::from(ilvl.min(MAX_LEVEL)))
 }
 
 /// Word's stock bullet glyphs cycled across nine levels:

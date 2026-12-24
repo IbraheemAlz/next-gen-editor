@@ -63,6 +63,8 @@ mod fields;
 mod fkp;
 mod le;
 mod lists;
+#[cfg(test)]
+mod locked_field_tests;
 mod nfc;
 mod officeart;
 #[cfg(test)]

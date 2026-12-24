@@ -46,7 +46,7 @@ export interface CommentEdit {
 
 /** Once per column of comments; `refresh` asks for its list again. */
 export function createCommentEdit(
-    state: Pick<EditorState, 'protectionRefusal'>,
+    state: Pick<EditorState, 'protectionRefusal' | 'editingStory'>,
     refresh: () => Promise<void>,
 ): CommentEdit {
     const cmd = createEditorCommands();
@@ -181,10 +181,7 @@ export const CommentText: Component<{ comment: CommentSnapshot; edit: CommentEdi
                         class="nge-btn nge-btn--primary nge-cm__action"
                         type="button"
                         title={props.edit.gate.title(
-                            t('{what} ({keys})', {
-                                what: t('Save'),
-                                keys: `${onApple() ? '⌘' : 'Ctrl+'}Enter`,
-                            }),
+                            t('Save ({keys})', { keys: onApple() ? '⌘Enter' : 'Ctrl+Enter' }),
                         )}
                         disabled={(draft() ?? '').trim() === '' || props.edit.gate.locked()}
                         onClick={keep}

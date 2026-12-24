@@ -31,7 +31,8 @@ const AS_THEY_ARE: Readonly<Record<string, readonly string[]>> = {
         'Active renderer:',
         'Vello (WebGPU)',
         'Switch to',
-        'Restarts the engine in place; the document, the selection and the undo history are kept.',
+        'Restarts the engine in place; the document, the selection and the undo history are kept. ' +
+            'The next start uses the same renderer.',
         'Cross-origin isolated:',
         'yes',
         'no',
@@ -42,6 +43,8 @@ const AS_THEY_ARE: Readonly<Record<string, readonly string[]>> = {
     'packages/ui/src/SizeMenu.tsx': ['PAGE_SIZES'],
     'packages/ui/src/FileMenu.tsx': ['PDF_CONFORMANCES'],
     'packages/ui/src/CaptionDialog.tsx': ['NUMBERS'],
+    /* One letter on a button that says its word in Arabic. */
+    'packages/ui/src/ParagraphBorderEditor.tsx': ['MARKS'],
     /* The place of a change in the engine's own terms, for developers too. */
     'packages/ui/src/revisionLocation.ts': ['up to block', 'table depth'],
     /* These go into the document, and faces have one name everywhere. */

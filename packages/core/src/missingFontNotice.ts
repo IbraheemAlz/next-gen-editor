@@ -5,7 +5,7 @@
  *
  * Headless and pure: `@nge/ui`'s `RecoveryBanner` renders it.
  */
-import { t, tList } from './i18n';
+import { t, tList, tn } from './i18n';
 import type { RecoveryNotice } from './recovery';
 
 /** What people call the writing. The first match names a character. */
@@ -70,6 +70,34 @@ export function missingFontNotice(chars: string): RecoveryNotice | undefined {
         ),
         action: t(
             'Another application that has the font, such as Word, shows it in the saved file.',
+        ),
+    };
+}
+
+/** Issue #1135 - the fonts the editor starts with and has not got
+ *  (`FontRegistry.awaited()`); none for no names. */
+export function awaitedFontNotice(names: readonly string[]): RecoveryNotice | undefined {
+    if (names.length === 0) return undefined;
+    const list = tList(
+        names.map((name) => `“${name}”`),
+        'en',
+    );
+    return {
+        kind: 'awaited-font',
+        title: tn(
+            names.length,
+            'The font {names} could not be loaded',
+            'The fonts {names} could not be loaded',
+            { names: list },
+        ),
+        detail: t(
+            'Text is shown in another font for now, so lines and pages may break elsewhere. ' +
+                'The document itself is not changed.',
+        ),
+        action: tn(
+            names.length,
+            'The editor keeps asking for the font. Check your internet connection.',
+            'The editor keeps asking for the fonts. Check your internet connection.',
         ),
     };
 }

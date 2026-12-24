@@ -424,27 +424,16 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
             None => {}
         }
     }
-    if style.color.is_some() || style.color_theme.is_some() {
-        /* Issue #355 — `w:val` stays the cached RGB (`auto` when only the
-        theme half is known); the theme attributes follow as read. */
-        let mut s = match style.color {
+    if style.says_color() {
+        /* Issue #355 — `w:val` stays the cached RGB (`auto` for the automatic
+        colour and when only the theme half is known); the theme attributes
+        follow as read. */
+        let mut s = match style.named_color() {
             Some([r, g, b, _]) => format!("<w:color w:val=\"{r:02X}{g:02X}{b:02X}\""),
             None => String::from("<w:color w:val=\"auto\""),
         };
         if let Some(t) = style.color_theme.as_deref() {
-            for (attr, value) in [
-                ("w:themeColor", Some(&t.color)),
-                ("w:themeTint", t.tint.as_ref()),
-                ("w:themeShade", t.shade.as_ref()),
-            ] {
-                if let Some(v) = value {
-                    s.push(' ');
-                    s.push_str(attr);
-                    s.push_str("=\"");
-                    push_escaped_attr(v, &mut s);
-                    s.push('"');
-                }
-            }
+            push_theme_color(t, &mut s);
         }
         s.push_str("/>");
         ch.push(rank(b"w:color"), s);
@@ -618,6 +607,24 @@ fn push_text_element(text: &str, delete_kind: bool, src: Option<&SourceRun>, out
     out.push('>');
 }
 
+/// The attributes that say a colour is the theme's, as read (issue #355) or as
+/// picked in a palette (issue #938).
+pub(crate) fn push_theme_color(theme: &engine::ThemeColorRef, out: &mut String) {
+    for (attr, value) in [
+        ("w:themeColor", Some(&theme.color)),
+        ("w:themeTint", theme.tint.as_ref()),
+        ("w:themeShade", theme.shade.as_ref()),
+    ] {
+        if let Some(v) = value {
+            out.push(' ');
+            out.push_str(attr);
+            out.push_str("=\"");
+            push_escaped_attr(v, out);
+            out.push('"');
+        }
+    }
+}
+
 /// Escape `&` `<` `>` `"` for an XML attribute value. Quotes matter here
 /// (unlike character data) because attribute values are quote-delimited.
 ///
@@ -758,11 +765,13 @@ fn character_styles_to_write(doc: &DocumentTree) -> BTreeMap<String, Cow<'_, Cha
         {
             continue;
         }
-        let style = builtin_character_style(id, parent).unwrap_or_else(|| CharacterStyle {
-            id: id.to_owned(),
-            name: id.to_owned(),
-            ..CharacterStyle::default()
-        });
+        let style = doc
+            .builtin_char_style(id, parent)
+            .unwrap_or_else(|| CharacterStyle {
+                id: id.to_owned(),
+                name: id.to_owned(),
+                ..CharacterStyle::default()
+            });
         based_on_default |= style.based_on.is_some();
         out.insert(id.to_owned(), Cow::Owned(style));
     }
@@ -1175,9 +1184,9 @@ fn ppr_children(
     if let Some(a) = props.alignment {
         ch.push(rank(b"w:jc"), format!("<w:jc w:val=\"{}\"/>", jc_val(a)));
     }
-    /* Issue #81 — a style's `<w:outlineLvl>` (the TOC heading cascade).
-    Paragraph callers clear the field (their direct element rides the
-    grab bag; a style-inherited level must not be baked in). */
+    /* Issue #81 — `<w:outlineLvl>` (the TOC heading cascade): a style's, or
+    a paragraph's own where its bag does not spell it ([`keep_own_values`]:
+    an inherited level must not be baked in). */
     if let Some(l) = props.outline_level
         && !engine::GrabBag::fragments_of(&props.grab_bag)
             .iter()
@@ -1188,9 +1197,8 @@ fn ppr_children(
             format!("<w:outlineLvl w:val=\"{l}\"/>"),
         );
     }
-    /* Issue #95 — a style's `<w:widowControl>`; same contract as
-    `outlineLvl` above (paragraph callers clear it, the direct element
-    rides the grab bag). */
+    /* Issue #95 — `<w:widowControl>`; same contract as `outlineLvl`
+    above. */
     if let Some(on) = props.widow_control
         && !engine::GrabBag::fragments_of(&props.grab_bag)
             .iter()
@@ -1205,7 +1213,7 @@ fn ppr_children(
             },
         );
     }
-    /* Issue #818 — a style's `<w:contextualSpacing>`; same contract as
+    /* Issue #818 — `<w:contextualSpacing>`; same contract as
     `widowControl` above. */
     if let Some(on) = props.contextual_spacing
         && !engine::GrabBag::fragments_of(&props.grab_bag)
@@ -1221,7 +1229,7 @@ fn ppr_children(
             },
         );
     }
-    /* Issue #326 — a style's `<w:suppressAutoHyphens>`; same contract as
+    /* Issue #326 — `<w:suppressAutoHyphens>`; same contract as
     `widowControl` above. */
     if let Some(on) = props.suppress_auto_hyphens
         && !engine::GrabBag::fragments_of(&props.grab_bag)
@@ -1237,7 +1245,7 @@ fn ppr_children(
             },
         );
     }
-    /* Issue #487 — a style's `<w:suppressLineNumbers>`; same contract as
+    /* Issue #487 — `<w:suppressLineNumbers>`; same contract as
     `suppressAutoHyphens` above. */
     if let Some(on) = props.suppress_line_numbers
         && !engine::GrabBag::fragments_of(&props.grab_bag)
@@ -1263,6 +1271,18 @@ fn ppr_children(
     }
     ch.push_bag(&props.grab_bag, ppr_child_rank);
     ch
+}
+
+/// `props` with nothing inherited in the children the reader keeps as bytes
+/// ([`crate::schema::ct_ppr::ppr_child_is_read_only`]): what the paragraph
+/// says of them itself, `own`. Its bag spells it already where it was read
+/// from a file; a pasted paragraph has no bag (issue #1103).
+fn keep_own_values(props: &mut ParaProperties, own: &ParaProperties) {
+    props.outline_level = own.outline_level;
+    props.widow_control = own.widow_control;
+    props.contextual_spacing = own.contextual_spacing;
+    props.suppress_auto_hyphens = own.suppress_auto_hyphens;
+    props.suppress_line_numbers = own.suppress_line_numbers;
 }
 
 /// Serialize one paragraph. A span-free paragraph with default `props` emits
@@ -1291,30 +1311,12 @@ fn serialize_paragraph_body(para: &Paragraph, out: &mut String, hyperlink_rel_ma
     let body_from = out.len();
     let source_ppr = markup.and_then(|m| m.ppr.as_ref());
     let inherited_bidi = direction_is_inherited(para);
-    let props = if para.props.outline_level.is_some()
-        || para.props.widow_control.is_some()
-        || para.props.contextual_spacing.is_some()
-        || para.props.suppress_auto_hyphens.is_some()
-        || para.props.suppress_line_numbers.is_some()
-        || inherited_bidi
-    {
-        let mut p = para.props.clone();
-        p.outline_level = None;
-        p.widow_control = None;
-        /* Issue #818 — read-only likewise. */
-        p.contextual_spacing = None;
-        /* Issue #326 — read-only like the two above (the direct element
-        rides the grab bag; a style-inherited value is not baked in). */
-        p.suppress_auto_hyphens = None;
-        /* Issue #487 — read-only likewise. */
-        p.suppress_line_numbers = None;
-        if inherited_bidi {
-            p.direction = None;
-        }
-        std::borrow::Cow::Owned(p)
-    } else {
-        std::borrow::Cow::Borrowed(&para.props)
-    };
+    let mut own = para.props.clone();
+    keep_own_values(&mut own, &para.direct_overrides);
+    if inherited_bidi {
+        own.direction = None;
+    }
+    let props = std::borrow::Cow::Owned::<ParaProperties>(own);
     /* Issue #293 — the mark's rPr spells the modeled mark style. */
     let props = match with_mark_style(&props, para.mark_style.as_deref()) {
         Some(p) => std::borrow::Cow::Owned(p),
@@ -1631,7 +1633,7 @@ fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaPro
             // Issue #382 — direct only, like the bag; the `<w:pPrChange>`
             // element itself rides `grab_bag`.
             change: _,
-            // Read-only, cleared by `serialize_paragraph_body`.
+            // The paragraph's own already ([`keep_own_values`]).
             outline_level: _,
             widow_control: _,
             contextual_spacing: _,
@@ -1782,12 +1784,10 @@ fn splice_source_ppr(sp: &SourcePPr, para: &Paragraph, live: &ParaProperties) ->
         para.direct_list_binding(),
         para.section_end.as_deref(),
     );
-    rec.outline_level = None;
-    rec.widow_control = None;
-    rec.contextual_spacing = None;
-    /* Issue #326 — cleared on the live side too (read-only). */
-    rec.suppress_auto_hyphens = None;
-    rec.suppress_line_numbers = None;
+    keep_own_values(
+        &mut rec,
+        sp.direct.as_deref().unwrap_or(&Default::default()),
+    );
     /* The live direction was dropped as inherited from the style
     (issue #202): the same value recorded is inherited too. */
     if live.direction.is_none()
@@ -3070,7 +3070,7 @@ fn open_field<'a>(
         /* No source form, a changed instruction, or a simple field that
         would cross a wrapper: the standard complex form. */
         _ => {
-            emit_field_prologue(&f.instruction, in_del, out);
+            emit_field_prologue(f, in_del, out);
             None
         }
     }
@@ -3120,7 +3120,7 @@ fn emit_span_event(f: &Field, out: &mut String) {
             Some(s) if s.is_current(&f.instruction) && !s.open.is_empty() => {
                 push_utf8(&s.open, out)
             }
-            _ => emit_field_prologue(&f.instruction, false, out),
+            _ => emit_field_prologue(f, false, out),
         },
         Some(engine::FieldSpan::Tail) => match src {
             Some(s) if !s.close.is_empty() => push_utf8(&s.close, out),
@@ -3137,15 +3137,19 @@ fn emit_span_event(f: &Field, out: &mut String) {
 /// field for deletion). Each component lives in its own `<w:r>` because
 /// Word emits it that way and round-tripping a file with the prologue
 /// fused into one run would visibly drift on byte-stable harnesses.
-fn emit_field_prologue(instruction: &str, delete_kind: bool, out: &mut String) {
-    out.push_str("<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>");
+fn emit_field_prologue(f: &Field, delete_kind: bool, out: &mut String) {
+    out.push_str("<w:r><w:fldChar w:fldCharType=\"begin\"");
+    if f.is_locked() {
+        out.push_str(" w:fldLock=\"1\"");
+    }
+    out.push_str("/></w:r>");
     let tag = if delete_kind {
         "w:delInstrText"
     } else {
         "w:instrText"
     };
     out.push_str(&format!("<w:r><{tag} xml:space=\"preserve\">"));
-    push_escaped(instruction, out);
+    push_escaped(&f.instruction, out);
     out.push_str(&format!("</{tag}></w:r>"));
     out.push_str("<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>");
 }
@@ -4570,7 +4574,11 @@ fn build_document_xml_with_root(
             &bindings_used_by(&body, needs_wps),
         ));
         push_utf8(
-            &crate::page_background::patched(&envelope.root_to_body, doc.settings.page_color),
+            &crate::page_background::patched(
+                &envelope.root_to_body,
+                &doc.settings,
+                doc.theme.as_deref(),
+            ),
             &mut out,
         );
         push_utf8(&envelope.body_tag, &mut out);
@@ -4596,10 +4604,10 @@ fn build_document_xml_with_root(
             `<w:body>`; splice the carried declarations in there. */
             out.push_str(&header.replacen("><w:body>", &format!("{extra}><w:body>"), 1));
         }
-        if let Some(c) = doc.settings.page_color {
+        if doc.settings.page_color.is_some() {
             debug_assert!(out.ends_with("<w:body>"));
             out.truncate(out.len() - "<w:body>".len());
-            out.push_str(&crate::page_background::element(c));
+            out.push_str(&crate::page_background::element(&doc.settings));
             out.push_str("<w:body>");
         }
         out.push_str(&body);
@@ -10362,7 +10370,8 @@ mod tests {
             rows: vec![engine::TableRow {
                 cells: vec![cell],
                 ..Default::default()
-            }],
+            }]
+            .into(),
             dirty: true,
             ..Default::default()
         };
@@ -10661,7 +10670,7 @@ mod tests {
         let doc = parsed
             .document
             .insert_text(engine::LogicalPos::new(engine::BlockPath::top(4), 4), "Two");
-        let (doc, changed) = doc.regenerate_tocs(&|ord| Some((ord + 3).to_string()));
+        let (doc, changed) = doc.regenerate_tocs(&|at| Some((at.paragraph + 3).to_string()));
         assert!(changed);
         let entries: Vec<String> = (0..2)
             .map(|i| doc.nth_paragraph(i).unwrap().text.clone())
@@ -10700,7 +10709,7 @@ mod tests {
             "#_Toc222"
         );
         /* A second regeneration with the same numbers is a no-op. */
-        let (_, changed) = d2.regenerate_tocs(&|ord| Some((ord + 3).to_string()));
+        let (_, changed) = d2.regenerate_tocs(&|at| Some((at.paragraph + 3).to_string()));
         assert!(!changed, "a read-back regenerated TOC is already current");
     }
 
@@ -10727,7 +10736,7 @@ mod tests {
         let doc = &parsed.document;
         let r = &doc.toc_regions()[0];
         assert_eq!((r.first, r.last, r.tail_kept), (0, 2, true));
-        let (doc, changed) = doc.regenerate_tocs(&|ord| Some((ord + 1).to_string()));
+        let (doc, changed) = doc.regenerate_tocs(&|at| Some((at.paragraph + 1).to_string()));
         assert!(changed);
         let texts: Vec<String> = (0..doc.blocks.len() as u32)
             .map(|i| doc.nth_paragraph(i).unwrap().text.clone())
@@ -10764,7 +10773,7 @@ mod tests {
             d2.nth_paragraph(2).unwrap().style_id.as_deref(),
             Some("Heading1")
         );
-        let (_, again_changed) = d2.regenerate_tocs(&|ord| Some((ord + 1).to_string()));
+        let (_, again_changed) = d2.regenerate_tocs(&|at| Some((at.paragraph + 1).to_string()));
         assert!(!again_changed, "the saved TOC is current");
     }
 
@@ -11976,6 +11985,14 @@ mod table_toggle_tests;
 #[path = "writer_regen_tests.rs"]
 mod regen_tests;
 
+#[cfg(test)]
+#[path = "writer_toc_tests.rs"]
+mod toc_tests;
+
+#[cfg(test)]
+#[path = "writer_lock_tests.rs"]
+mod lock_tests;
+
 /// Issue #419 — per-child verified reuse inside a regenerated `<w:pPr>`.
 #[cfg(test)]
 #[path = "writer_ppr_splice_tests.rs"]
@@ -12072,3 +12089,8 @@ mod formula_tests;
 #[cfg(test)]
 #[path = "writer_link_tests.rs"]
 mod link_tests;
+
+/// Issue #1103 — a paragraph's own values that no source bytes say.
+#[cfg(test)]
+#[path = "writer_own_values_tests.rs"]
+mod own_values_tests;

@@ -12,7 +12,8 @@ import { test, expect } from '@playwright/test';
  *     HEADFUL=1 pnpm exec playwright test first-paint --headed
  *
  * It self-skips otherwise so the default (headless) e2e sweep stays
- * green and honest — a headless pass here would prove nothing.
+ * green and honest — a headless pass here would prove nothing. CI runs it
+ * in a window on a virtual screen (`ci.yml`, job `qa-harness`, issue #699).
  */
 
 const RELOADS = 10;

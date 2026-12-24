@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { boot, burst, ribbonTool, settle } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
 import { pixels } from './helpers/images';
+import { toldSelection, watchSelection } from './helpers/selection';
 import { pickTableSize } from './helpers/tables';
 
 /* The toolbar's Insert Table and Enter above a table, against Word for the
@@ -55,22 +56,10 @@ const at = (p: Pos): string =>
     p.path.steps.map((s) => (s.kind === 'BLOCK' ? `B${s.idx}` : `C${s.row},${s.col}`)).join('/') +
     `@${p.offset}`;
 
-async function watchSelection(page: Page): Promise<void> {
-    await page.evaluate(() => {
-        const w = window as any;
-        w.__lastSel = undefined;
-        w.__engineClient.subscribe((e: any) => {
-            if (e.type === 'SELECTION_CHANGED') w.__lastSel = e;
-        });
-    });
-}
-
 /** The engine's latest selection, after every command already posted. */
 async function lastSel(page: Page): Promise<Sel> {
     await settle(page);
-    const sel = await page.evaluate(() => (window as any).__lastSel);
-    expect(sel, 'a SELECTION_CHANGED was observed').toBeTruthy();
-    return sel as Sel;
+    return toldSelection<Sel>(page);
 }
 
 async function caretPos(page: Page): Promise<string> {
@@ -340,16 +329,21 @@ test('a table inserted from a right-to-left paragraph is right-to-left (#779)', 
     await press(page, 'End');
 
     await insertTable(page);
-    const first = (await lastSel(page)).caret.x;
-    expect(await caretPos(page)).toBe('B1/C0,0/B0@0');
+    const first = await lastSel(page);
+    expect(at(first.range.end)).toBe('B1/C0,0/B0@0');
     await press(page, 'Tab');
-    const second = (await lastSel(page)).caret.x;
-    expect(await caretPos(page)).toBe('B1/C0,1/B0@0');
-    expect(second, 'Tab moves LEFT: the first cell is on the right').toBeLessThan(first - 20);
+    const second = await lastSel(page);
+    expect(at(second.range.end)).toBe('B1/C0,1/B0@0');
+    expect(second.caret.x, 'Tab moves LEFT: the first cell is on the right').toBeLessThan(
+        first.caret.x - 20,
+    );
     await press(page, 'Tab', 2);
-    expect(await caretPos(page)).toBe('B1/C1,0/B0@0');
-    const wrapped = (await lastSel(page)).caret.x;
-    expect(Math.abs(wrapped - first), 'the next row starts on the right again').toBeLessThan(4);
+    const wrapped = await lastSel(page);
+    expect(at(wrapped.range.end)).toBe('B1/C1,0/B0@0');
+    expect(
+        Math.abs(wrapped.caret.x - first.caret.x),
+        'the next row starts on the right again',
+    ).toBeLessThan(4);
 
     const xml = await savedXml(page);
     expect(xml).toContain('<w:bidiVisual/>');
