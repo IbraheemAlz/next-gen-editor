@@ -431,3 +431,87 @@ fn the_pdf_strokes_one_box_for_a_group() {
         assert!(!tagged[open..at].contains("EMC"), "outside an artifact");
     }
 }
+
+/// Issue #822 — a shaded paragraph without borders is filled from its left
+/// indent to its right one, 1.5 pt outside the text, a hanging first line
+/// included; the spacing down to a shaded paragraph with the same indents
+/// is filled in the upper one's colour. The canvas and the PDF agree.
+#[test]
+fn shading_runs_from_indent_to_indent_and_over_the_gap() {
+    const YELLOW: [u8; 4] = [255, 255, 0, 255];
+    const GREEN: [u8; 4] = [0, 128, 0, 255];
+    let shaded = |text: &str, rgba, start: i32, hanging: i32| {
+        engine::Block::Paragraph(engine::Paragraph {
+            text: text.into(),
+            props: engine::ParaProperties {
+                shading: Some(rgba),
+                indent: engine::Indent {
+                    start_twips: start,
+                    end_twips: 720,
+                    hanging_twips: hanging,
+                    ..Default::default()
+                },
+                spacing: engine::Spacing {
+                    before_twips: 100,
+                    after_twips: 200,
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+    };
+    let engine = tests::test_engine_with_doc(doc_of(vec![
+        para("before", None),
+        shaded("upper", YELLOW, 720, 0),
+        shaded("lower", GREEN, 720, 0),
+        shaded("hanging", YELLOW, 720, 720),
+    ]));
+    let pages = pages_at(&engine, 2.0);
+    let page = &pages[0];
+    let fills = |rgba: [u8; 4]| -> Vec<Rect> {
+        render::scene::build_document_scene(&pages, 0.0)
+            .cmds
+            .into_iter()
+            .filter_map(|c| match c {
+                DisplayCmd::FillRect { rect, paint } if paint.solid_rgba8() == Some(rgba) => {
+                    Some(rect)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let near = |got: f64, want: f32| {
+        assert!((got - f64::from(want)).abs() < 0.01, "{got} vs {want}");
+    };
+    let (yellow, green) = (fills(YELLOW), fills(GREEN));
+    assert_eq!((yellow.len(), green.len()), (2, 1));
+    let (left, right) = (page.margins.left, page.size.width - page.margins.right);
+    /* 36 pt indents and 1.5 pt, two units to the point. */
+    near(yellow[0].x0, left + 72.0 - 3.0);
+    near(yellow[0].x1, right - 72.0 + 3.0);
+    near(yellow[1].x0, left - 3.0);
+    /* The gap (10 + 5 pt) is yellow, the one to other indents bare. */
+    let line = page.blocks[1].size().height;
+    near(yellow[0].height(), line + 30.0);
+    near(green[0].y0, yellow[0].y1 as f32);
+    near(green[0].height(), line);
+
+    let Event::PdfExported { bytes, .. } = engine.do_export_pdf(format_pdf::PdfProfile::Plain)
+    else {
+        panic!("export");
+    };
+    let content: String = format_pdf::test_support::content_streams(&bytes)
+        .iter()
+        .map(|s| String::from_utf8_lossy(s).into_owned())
+        .collect();
+    let rect = content
+        .find("1 1 0 rg\n")
+        .map(|at| &content[at + 9..])
+        .expect("the yellow fill");
+    let ops: Vec<f64> = rect
+        .split_whitespace()
+        .map_while(|t| t.parse().ok())
+        .collect();
+    near(ops[0], left / 2.0 + 36.0 - 1.5);
+    near(ops[2], (right - left) / 2.0 - 72.0 + 3.0);
+}

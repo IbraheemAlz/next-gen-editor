@@ -62,6 +62,37 @@ use text_pipeline::ShapingDirection;
 /// on borders; Word's dialog stops at 31, like page borders).
 const MAX_SPACE_PT: u16 = 31;
 
+/// How far the fill of a shaded paragraph without borders reaches outside
+/// its text area on both sides, in points (issue #822, measured in Word).
+const FILL_OUTSET_PT: f32 = 1.5;
+
+/// A paragraph's `<w:shd>` fill (issue #822): from its left indent to its
+/// right one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ParagraphFill {
+    pub rgba: [u8; 4],
+    /// How far inside the paragraph box's left / right side the text area
+    /// starts, in layout units ([`text_inset`]).
+    pub inset: [f32; 2],
+    /// Layout units per point.
+    pub scale: f32,
+}
+
+/// How far inside its box's left / right side the text area of a paragraph
+/// starts, laid out in `direction` with the indents `[start, end,
+/// first_line, hanging]`: at the start indent — at a hanging first line when
+/// that stands further out; a positive first-line indent lies inside it.
+pub fn text_inset(
+    direction: ShapingDirection,
+    [start, end, first_line, hanging]: [f32; 4],
+) -> [f32; 2] {
+    let lead = start - hanging.max(0.0) + first_line.min(0.0);
+    match direction {
+        ShapingDirection::Ltr => [lead, end],
+        ShapingDirection::Rtl => [end, lead],
+    }
+}
+
 /// How a bordered paragraph continues the box of the block right above it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BorderJoin {
@@ -135,22 +166,15 @@ impl ParagraphBorders {
         Some(b)
     }
 
-    /// [`Self::new`] for a paragraph laid out in `direction` with the
-    /// indents `[start, end, first_line, hanging]` (layout units): the text
-    /// area starts at the start indent — at a hanging first line when that
-    /// stands further out; a positive first-line indent lies inside it.
+    /// [`Self::new`] for a paragraph laid out in `direction` with
+    /// `indents` ([`text_inset`]).
     pub fn around_indents(
         strokes: &CellBorders,
         direction: ShapingDirection,
-        [start, end, first_line, hanging]: [f32; 4],
+        indents: [f32; 4],
         scale: f32,
     ) -> Option<Box<Self>> {
-        let lead = start - hanging.max(0.0) + first_line.min(0.0);
-        let inset = match direction {
-            ShapingDirection::Ltr => [lead, end],
-            ShapingDirection::Rtl => [end, lead],
-        };
-        Self::new(strokes, inset, scale)
+        Self::new(strokes, text_inset(direction, indents), scale)
     }
 
     fn space(&self, s: &BorderStroke) -> f32 {
@@ -541,12 +565,7 @@ pub fn paragraph_decor(
         return out;
     };
     let Some(b) = &head.borders else {
-        /* Shading alone: the paragraph's own rect. */
-        if let Some(rgba) = head.shading {
-            let (o, s) = (head.origin, head.size);
-            out.fills
-                .push(([o.x, o.y, o.x + s.width, o.y + s.height], rgba));
-        }
+        out.fills.extend(lone_fill(blocks, i, head, clip));
         return out;
     };
     if b.join != BorderJoin::None {
@@ -624,7 +643,9 @@ pub fn paragraph_decor(
     };
 
     for (k, p) in members.iter().enumerate() {
-        let Some(rgba) = p.shading else { continue };
+        let Some(ParagraphFill { rgba, .. }) = p.shading else {
+            continue;
+        };
         let y0 = if k == 0 { y_t } else { p.origin.y };
         let y1 = members.get(k + 1).map_or(y_b, |n| n.origin.y);
         out.fills.push(([x_l, y0, x_r, y1], rgba));
@@ -664,6 +685,39 @@ pub fn paragraph_decor(
         }
     }
     out
+}
+
+/// Issue #822 — the fill of `blocks[i]`, the shaded paragraph `p` without
+/// borders: from indent to indent. The spacing down to a shaded paragraph
+/// with the same indents right under it is filled too, in THIS paragraph's
+/// colour; under any other neighbour it stays bare.
+fn lone_fill(
+    blocks: &[LayoutBlock],
+    i: usize,
+    p: &ParagraphBox,
+    clip: Option<(f32, f32)>,
+) -> Option<([f32; 4], [u8; 4])> {
+    let f = p.shading?;
+    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+    let out = FILL_OUTSET_PT * f.scale;
+    let mut x0 = p.origin.x + f.inset[0] - out;
+    let mut x1 = p.origin.x + p.size.width - f.inset[1] + out;
+    if let Some((left, right)) = clip {
+        (x0, x1) = (x0.max(left), x1.min(right));
+    }
+    let mut y1 = p.origin.y + p.size.height;
+    if let Some(LayoutBlock::Paragraph(n)) = blocks.get(i + 1)
+        && n.borders.is_none()
+        && let Some(g) = n.shading
+        && near(n.origin.x, p.origin.x)
+        && near(n.size.width, p.size.width)
+        && near(g.inset[0], f.inset[0])
+        && near(g.inset[1], f.inset[1])
+    {
+        /* Never upward: the next column starts at the top again. */
+        y1 = y1.max(n.origin.y);
+    }
+    (x1 > x0).then_some(([x0, p.origin.y, x1, y1], f.rgba))
 }
 
 #[cfg(test)]

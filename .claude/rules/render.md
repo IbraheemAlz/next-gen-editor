@@ -664,6 +664,12 @@ hard failure so CI catches a new loop instead of a silent recovery.
   paragraph), `para_border::cut_apart` (two members: cells, notes, balanced
   columns), the paginator at the first block of a column or page
   (`opens_column`). Only a paragraph's LAST line needs `closing_room()`.
+- **Shading without borders runs from indent to indent (#822, measured):**
+  1.5 pt outside the text area (`layout::text_inset`, the borders' rule: a
+  hanging first line counts, a first-line indent does not), clipped to the
+  cell. The spacing down to a shaded paragraph with EQUAL indents is filled
+  in the upper one's colour. `ParagraphFill` carries it; with borders the
+  fill is the border box.
 - **The box is painted by its FIRST member**: `layout::paragraph_decor(blocks,
   i, units, clip)` gives scene and PDF the same fills and edges; `clip` is
   the cell's box (`TableCellBox::decor_clip`: a side line past the cell edge

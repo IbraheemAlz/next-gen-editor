@@ -72,6 +72,14 @@ fn bare(lines: usize, id: u32) -> ParagraphBox {
     }
 }
 
+fn fill(rgba: [u8; 4], inset: [f32; 2]) -> Option<ParagraphFill> {
+    Some(ParagraphFill {
+        rgba,
+        inset,
+        scale: 1.0,
+    })
+}
+
 fn para(lines: usize, id: u32, strokes: &CellBorders) -> ParagraphBox {
     let mut p = bare(lines, id);
     p.set_borders(ParagraphBorders::new(strokes, [0.0; 2], 1.0));
@@ -197,7 +205,7 @@ fn a_lone_rule_spans_exactly_the_text_width() {
 fn identical_neighbours_paint_one_box_with_their_spacing_inside() {
     let mut paras: Vec<ParagraphBox> = (1..=3).map(|i| para(1, i, &boxed())).collect();
     for p in &mut paras {
-        p.shading = Some([1, 2, 3, 255]);
+        p.shading = fill([1, 2, 3, 255], [0.0; 2]);
     }
     let blocks = stack(paras, 10.0);
     /* 6 + line, 10, line, 10, line + 6: no border room between members. */
@@ -634,4 +642,85 @@ fn a_balance_that_cannot_fit_leaves_the_joined_boxes_as_they_flowed() {
     let blocks = &balanced[0].blocks;
     assert_eq!(blocks.len(), 4);
     assert_eq!(edges(blocks, 1).len(), 6, "one box, two rules");
+}
+
+/* ------------------------------------------------------------------ */
+/* Shading without borders (issue #822)                                */
+/* ------------------------------------------------------------------ */
+
+const YELLOW: [u8; 4] = [255, 255, 0, 255];
+const GREEN: [u8; 4] = [0, 255, 0, 255];
+
+fn shaded(id: u32, rgba: [u8; 4], inset: [f32; 2]) -> ParagraphBox {
+    ParagraphBox {
+        shading: fill(rgba, inset),
+        ..bare(1, id)
+    }
+}
+
+type Fills = Vec<([f32; 4], [u8; 4])>;
+
+fn fills(blocks: &[LayoutBlock], clip: Option<(f32, f32)>) -> Fills {
+    (0..blocks.len())
+        .flat_map(|i| paragraph_decor(blocks, i, BorderUnits::PDF, clip).fills)
+        .collect()
+}
+
+#[test]
+fn a_fill_runs_from_indent_to_indent() {
+    let blocks = [block(shaded(1, YELLOW, [36.0, 20.0]))];
+    assert_eq!(
+        fills(&blocks, None),
+        [([34.5, 0.0, WIDTH - 18.5, LINE], YELLOW)]
+    );
+    /* In a cell it ends at the cell's edge. */
+    let blocks = [block(shaded(1, YELLOW, [0.0; 2]))];
+    assert_eq!(
+        fills(&blocks, Some((-1.0, WIDTH + 9.0))),
+        [([-1.0, 0.0, WIDTH + 1.5, LINE], YELLOW)]
+    );
+    /* A hanging first line starts the fill, a first-line indent does not
+    move it; right-to-left the start is on the right. */
+    let ltr = ShapingDirection::Ltr;
+    assert_eq!(text_inset(ltr, [36.0, 9.0, 0.0, 36.0]), [0.0, 9.0]);
+    assert_eq!(text_inset(ltr, [36.0, 9.0, 18.0, 0.0]), [36.0, 9.0]);
+    let rtl = ShapingDirection::Rtl;
+    assert_eq!(text_inset(rtl, [36.0, 9.0, 0.0, 0.0]), [9.0, 36.0]);
+}
+
+/// The spacing between two shaded paragraphs belongs to the upper one when
+/// their indents are the same; else it stays bare.
+#[test]
+fn the_upper_paragraph_fills_the_gap_between_equal_indents() {
+    let two = |inset: [f32; 2]| {
+        let blocks = stack(
+            vec![shaded(1, YELLOW, [36.0; 2]), shaded(2, GREEN, inset)],
+            10.0,
+        );
+        fills(&blocks, None)
+            .into_iter()
+            .map(|(r, c)| (r[1], r[3], c))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        two([36.0; 2]),
+        [(0.0, 30.0, YELLOW), (30.0, 50.0, GREEN)],
+        "filled in the upper colour"
+    );
+    assert_eq!(two([0.0, 36.0]), [(0.0, 20.0, YELLOW), (30.0, 50.0, GREEN)]);
+    /* A plain or a bordered paragraph in between, or below. */
+    let blocks = stack(vec![shaded(1, YELLOW, [0.0; 2]), bare(1, 2)], 10.0);
+    assert_eq!(fills(&blocks, None)[0].0[3], 20.0);
+    let mut boxed_below = para(1, 2, &boxed());
+    boxed_below.shading = fill(GREEN, [0.0; 2]);
+    let blocks = stack(vec![shaded(1, YELLOW, [0.0; 2]), boxed_below], 10.0);
+    assert_eq!(fills(&blocks, None)[0].0[3], 20.0);
+    /* At a column break nothing lies under it. */
+    let mut blocks = stack(
+        vec![shaded(1, YELLOW, [0.0; 2]), shaded(2, GREEN, [0.0; 2])],
+        10.0,
+    );
+    blocks[0].set_origin(Point { x: 0.0, y: 100.0 });
+    blocks[1].set_origin(Point { x: 500.0, y: 0.0 });
+    assert_eq!(fills(&blocks, None)[0].0[3], 120.0);
 }

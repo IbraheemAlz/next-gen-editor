@@ -5060,7 +5060,11 @@ mod tests {
         let LayoutBlock::Paragraph(para) = &mut page.blocks[0] else {
             unreachable!("fixture emits one paragraph block");
         };
-        para.shading = Some([0xE8, 0xF0, 0xFF, 0xFF]);
+        para.shading = Some(layout::ParagraphFill {
+            rgba: [0xE8, 0xF0, 0xFF, 0xFF],
+            inset: [0.0; 2],
+            scale: 1.0,
+        });
         para.set_borders(layout::ParagraphBorders::new(
             &engine::default_word_borders(),
             [0.0; 2],

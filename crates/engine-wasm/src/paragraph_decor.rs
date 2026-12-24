@@ -34,7 +34,22 @@ use std::hash::{Hash, Hasher};
 /// review mark.
 pub(crate) fn stamp_paragraph_decor(pb: &mut ParagraphBox, para: &engine::Paragraph, scale: f32) {
     pb.set_borders(borders_of(para, pb.direction, scale));
-    stamp_fill_and_mark(pb, para);
+    stamp_fill_and_mark(pb, para, scale);
+}
+
+/// The `<w:shd>` fill of `para`, from indent to indent (issue #822).
+fn fill_of(
+    para: &engine::Paragraph,
+    direction: ShapingDirection,
+    scale: f32,
+) -> Option<layout::ParagraphFill> {
+    let rgba = para.props.shading?;
+    let indents: [f32; 4] = effective_layout_indents(para, scale).into();
+    Some(layout::ParagraphFill {
+        rgba,
+        inset: layout::text_inset(direction, indents),
+        scale,
+    })
 }
 
 /// The `<w:pBdr>` of `para` around the text area its resolved indents
@@ -50,9 +65,9 @@ fn borders_of(
 }
 
 /// The paint-only half of [`stamp_paragraph_decor`].
-pub(crate) fn stamp_fill_and_mark(pb: &mut ParagraphBox, para: &engine::Paragraph) {
+pub(crate) fn stamp_fill_and_mark(pb: &mut ParagraphBox, para: &engine::Paragraph, scale: f32) {
     /* Sprint 6 (UI Edition) — `<w:shd>` paragraph shading. */
-    pb.shading = para.props.shading;
+    pb.shading = fill_of(para, pb.direction, scale);
     /* Issue #262 — the pilcrow of a tracked mark. */
     pb.review_mark = review_mark_color(para);
 }
@@ -77,7 +92,9 @@ pub(crate) fn decor_matches(pb: &ParagraphBox, para: &engine::Paragraph, scale: 
         (Some(a), Some(b)) => a.strokes == b.strokes && a.inset == b.inset && a.scale == b.scale,
         _ => false,
     };
-    same_borders && pb.shading == para.props.shading && pb.review_mark == review_mark_color(para)
+    same_borders
+        && pb.shading == fill_of(para, pb.direction, scale)
+        && pb.review_mark == review_mark_color(para)
 }
 
 /// Whether two adjoining body blocks may end up in one border box

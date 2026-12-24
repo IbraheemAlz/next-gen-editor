@@ -757,9 +757,9 @@ pub struct ParagraphBox {
     pub borders: Option<Box<crate::ParagraphBorders>>,
     /// Sprint 6 (UI Edition) — `<w:pPr><w:shd>` paragraph shading.
     /// Painted by [`crate::paragraph_decor`] under the borders: the
-    /// border box of a bordered paragraph, else the paragraph's own rect.
+    /// border box of a bordered paragraph, else from indent to indent.
     /// `None` ⇒ no shading.
-    pub shading: Option<[u8; 4]>,
+    pub shading: Option<crate::ParagraphFill>,
     /// Issue #87 — `<w:keepNext/>`: keep this paragraph's last line on
     /// the same page as the next block's first line. The paginator
     /// honours it as an *optional* constraint: a chain of keep-next

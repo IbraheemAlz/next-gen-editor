@@ -5130,6 +5130,7 @@ fn transplant_reshaped_paragraph(
     placed: &mut ParagraphBox,
     fresh: ParagraphBox,
     source: &engine::Paragraph,
+    scale: f32,
 ) {
     let ParagraphBox {
         /* The re-shaped content. */
@@ -5157,7 +5158,7 @@ fn transplant_reshaped_paragraph(
     placed.direction = direction;
     placed.marker = marker;
     placed.set_borders(borders);
-    paragraph_decor::stamp_fill_and_mark(placed, source);
+    paragraph_decor::stamp_fill_and_mark(placed, source, scale);
 }
 
 #[allow(clippy::too_many_arguments)]

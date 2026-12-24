@@ -59,7 +59,8 @@ pub use paginate::{
     split_paragraph_at_line,
 };
 pub use para_border::{
-    BorderJoin, DecorEdge, ParagraphBorders, ParagraphDecor, join_stacked, paragraph_decor,
+    BorderJoin, DecorEdge, ParagraphBorders, ParagraphDecor, ParagraphFill, join_stacked,
+    paragraph_decor, text_inset,
 };
 pub use paragraph::{
     FontLinePitch, InlineObjectInfo, ParagraphConfig, WrappedParagraph, layout_paragraph,
