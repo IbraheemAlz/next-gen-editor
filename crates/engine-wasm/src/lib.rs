@@ -37144,6 +37144,10 @@ mod next_style_tests;
 #[cfg(test)]
 mod format_commands_tests;
 
+/// Issue #905 — Clear Formatting and the Format Painter at a bare caret.
+#[cfg(test)]
+mod caret_format_tests;
+
 #[cfg(test)]
 mod complex_script_tests;
 

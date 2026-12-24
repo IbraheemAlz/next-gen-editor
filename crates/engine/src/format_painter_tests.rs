@@ -515,12 +515,12 @@ fn a_whole_paragraph_carries_its_paragraph_formatting() {
     let painted = paint(&d, &copied, target(1, 0, 7, true));
     assert_eq!(para(&painted, 1).style_id, None);
     assert_eq!(para(&painted, 1).list_item, None);
-    /* A caret never carries the paragraph. */
+    /* A bare caret is in the paragraph, not beside a word of it (issue
+    #905): what the whole paragraph gives. */
     let caret = d
         .copy_caret_formatting(&pos(0, 2), SpanStyle::default(), &defaults())
         .expect("copied");
-    assert!(!caret.has_paragraph());
-    assert_eq!(caret, copied);
+    assert_eq!(caret, copy(&d, target(0, 0, 5, true)));
 }
 
 /// A right-to-left STYLE painted onto a left-to-right paragraph gives its

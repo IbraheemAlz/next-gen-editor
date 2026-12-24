@@ -1560,22 +1560,26 @@ pub enum Command {
     /// engine's LIVE selection: Clear All Formatting (the toolbar), Ctrl+Space
     /// (characters) and Ctrl+Q (paragraphs). The rules (what goes, what
     /// stays, when a paragraph is included) are `engine::ClearScope`'s. A
-    /// bare caret: `All` / `Paragraph` act on its paragraph, `Character`
-    /// arms the next text typed. One undo step; nothing changed, none.
+    /// bare caret (issue #905): `Paragraph` resets its paragraph, `All`
+    /// also clears the word it touches, `Character` changes no text; behind
+    /// `All` and `Character` the next text typed is plain. One undo step;
+    /// nothing changed, none.
     /// Replies `SelectionChanged`; no selection is a typed `Event::Error`.
     ClearFormatting {
         scope: ClearFormattingScope,
     },
     /// Issue #847 — the Format Painter's pick-up (Ctrl+Alt+C): remember the
-    /// formatting of the live selection, or of the text a bare caret would
-    /// type (`engine::CopiedFormat`). Changes no document. Kept by the
-    /// engine (logged, and in every snapshot, so a recovery still has it)
-    /// until the next one or a new document. Replies `SelectionChanged`.
+    /// formatting of the live selection, or of a bare caret's paragraph and
+    /// the text typed there (`engine::CopiedFormat`). Changes no document.
+    /// Kept by the engine (logged, and in every snapshot, so a recovery
+    /// still has it) until the next one or a new document. Replies
+    /// `SelectionChanged`.
     CopyFormatting,
     /// Issue #847 — paint the copied formatting onto the live selection
     /// (the painter's drop, Ctrl+Alt+V); a bare caret paints the word it
-    /// stands in or touches. One undo step; nothing copied, or nothing
-    /// changed: none. Replies `SelectionChanged`.
+    /// stands in or touches, and its paragraph when one was copied. One
+    /// undo step; nothing copied, or nothing changed: none. Replies
+    /// `SelectionChanged`.
     PasteFormatting,
     /// Issue #847 — Change Case on the live selection, or on the word a bare
     /// caret stands in (`engine::LetterCase`). One undo step; formatting,

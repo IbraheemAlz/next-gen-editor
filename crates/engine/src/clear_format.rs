@@ -16,8 +16,9 @@
 //! paragraph is included when the selection holds its mark, or — the way
 //! people select a paragraph — its whole text
 //! ([`RangeTarget::includes_paragraph`]). A partly selected paragraph
-//! loses its characters' formatting only. The caller turns a bare caret
-//! into its whole paragraph.
+//! loses its characters' formatting only. For a bare caret the caller hands
+//! on the paragraph's mark with the word the caret touches (issue #905: Word
+//! for the web resets the paragraph and clears that word alone).
 //!
 //! # What goes, what stays
 //!
@@ -451,7 +452,7 @@ fn takes_default_style(para: &Paragraph, cascade: &StyleCascade<'_>) -> bool {
 
 impl DocumentTree {
     /// Issue #847 — clear the formatting of `targets` (a linear range's, a
-    /// cell rectangle's, or a bare caret's whole paragraph) as `scope` says
+    /// cell rectangle's, or what a bare caret stands for) as `scope` says
     /// (module docs), recording it as `review` says. `None` when nothing
     /// changed: no undo step, nothing dirtied.
     pub fn try_clear_formatting(

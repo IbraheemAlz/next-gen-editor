@@ -91,8 +91,10 @@ impl Engine {
         self.selection_changed()
     }
 
-    /// `Command::ClearFormatting`. A bare caret: its whole paragraph for the
-    /// button and Ctrl+Q; Ctrl+Space arms the paragraph style's look.
+    /// `Command::ClearFormatting`. A bare caret (issue #905, Word for the
+    /// web): the button resets its paragraph, and of the characters the word
+    /// it touches; Ctrl+Q resets the paragraph; Ctrl+Space, and the button
+    /// too, let what is typed next start plain.
     pub(crate) fn do_clear_formatting(&mut self, scope: bridge::ClearFormattingScope) -> Event {
         use bridge::ClearFormattingScope as S;
         let Some((start, end)) = self.live_span() else {
@@ -102,13 +104,14 @@ impl Engine {
             return self.story_vanished();
         };
         let collapsed = start == end;
-        if collapsed && scope == S::Character {
-            return self.arm_plain_typing(&start);
+        if collapsed && scope != S::Paragraph {
+            self.arm_plain_typing(&start);
         }
-        let targets = if collapsed {
-            whole_paragraph(&doc, &start)
-        } else {
-            self.format_targets_in(&doc, &start, &end)
+        let targets = match scope {
+            _ if !collapsed => self.format_targets_in(&doc, &start, &end),
+            S::Character => return self.selection_changed(),
+            S::All => paragraph_with_word(&doc, &start),
+            S::Paragraph => whole_paragraph(&doc, &start),
         };
         let (scope, said) = match scope {
             S::All => (engine::ClearScope::All, "Formatting cleared"),
@@ -122,9 +125,9 @@ impl Engine {
         self.commit_format(changed, said)
     }
 
-    /// Ctrl+Space at the bare caret `at`: what is typed next starts from
+    /// Clearing at the bare caret `at`: what is typed next starts from
     /// nothing (issue #902). Where typing already does, nothing is armed.
-    fn arm_plain_typing(&mut self, at: &BridgeLogicalPos) -> Event {
+    fn arm_plain_typing(&mut self, at: &BridgeLogicalPos) {
         let own = self.caret_style(at, true).direct;
         let mut armed = self.pending_format.clone().unwrap_or_default();
         armed.arm_plain();
@@ -132,7 +135,6 @@ impl Engine {
         if self.caret_style(at, true).direct == own {
             self.pending_format = before;
         }
-        self.selection_changed()
     }
 
     /// `Command::CopyFormatting`.
@@ -359,17 +361,34 @@ fn whole_paragraph(doc: &DocumentTree, at: &BridgeLogicalPos) -> Vec<RangeTarget
         .collect()
 }
 
-/// The word a bare caret at `at` stands in or touches.
+/// The word a bare caret at `at` stands in or touches: a word a reader sees,
+/// the hidden text at its ends left out.
 fn word_at_caret(doc: &DocumentTree, at: &BridgeLogicalPos) -> Option<RangeTarget> {
     let path = bridge_to_engine_path(at.path.clone());
     let para = doc.paragraph_at_path(&path)?;
-    let (lo, hi) = engine::words::bare_word_at(&para.text, at.offset as usize)?;
+    let seen = doc.hidden_text().visible_at(doc, &path, para);
+    let (lo, hi) = engine::words::bare_word_at(&seen.text, seen.to_visible(at.offset) as usize)?;
+    let (lo, hi) = (
+        seen.to_stored(lo as u32, SeamSide::After),
+        seen.to_stored(hi as u32, SeamSide::Before),
+    );
     Some(RangeTarget {
         path,
-        lo: lo as u32,
-        hi: hi as u32,
+        lo,
+        hi,
         mark: false,
     })
+}
+
+/// What Clear All Formatting is about at a bare caret (issue #905): the
+/// paragraph, through its mark, and of its characters the word there.
+fn paragraph_with_word(doc: &DocumentTree, at: &BridgeLogicalPos) -> Vec<RangeTarget> {
+    let word = word_at_caret(doc, at).map_or((at.offset, at.offset), |w| (w.lo, w.hi));
+    let mut paragraph = whole_paragraph(doc, at);
+    for target in &mut paragraph {
+        (target.lo, target.hi) = word;
+    }
+    paragraph
 }
 
 /// What a bare caret paints: its word; between words the paragraph, when

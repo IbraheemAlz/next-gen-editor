@@ -7,8 +7,9 @@
 //! selection includes a paragraph ([`RangeTarget::includes_paragraph`], "If
 //! you want to copy text and paragraph formatting, select an entire
 //! paragraph, including the paragraph mark") — that paragraph's style, its
-//! direct properties, its list and its mark. A bare caret copies the
-//! formatting typing there would produce, never the paragraph's.
+//! direct properties, its list and its mark. A bare caret copies its
+//! paragraph too (issue #905: Word for the web and Google Docs), and of the
+//! text the formatting typing there would produce.
 //!
 //! Both halves come from ONE paragraph, the first one a reader sees selected:
 //! an empty one gives its mark's formatting, not the next one's text, and one
@@ -293,25 +294,36 @@ impl DocumentTree {
         let own = first.map_or_else(|| mark.clone(), |at| para.style_at(at));
         Some(CopiedFormat {
             text: self.copied_text(&from.path, para, own, defaults),
-            paragraph: from.includes_paragraph(para).then(|| {
-                let mut props = para.direct_overrides.clone();
-                props.change = None;
-                props.list_item = para.direct_list_binding();
-                let look = paragraph_look_fragments(&props.grab_bag);
-                props.grab_bag =
-                    (!look.is_empty()).then(|| Box::new(crate::GrabBag { fragments: look }));
-                Box::new(CopiedParagraph {
-                    style_id: para.style_id.clone(),
-                    props,
-                    mark: self.copied_text(&from.path, para, mark, defaults),
-                })
-            }),
+            paragraph: from
+                .includes_paragraph(para)
+                .then(|| self.copied_paragraph(&from.path, para, mark, defaults)),
         })
     }
 
-    /// Issue #847 — the formatting a bare caret at `at` copies: `own`, the
-    /// run formatting typing there produces (the caller overlays armed
-    /// formatting on [`Paragraph::typing_style_at`]).
+    /// The paragraph half of a copy out of `para` at `path`, whose mark has
+    /// the run formatting `mark` (module docs).
+    fn copied_paragraph(
+        &self,
+        path: &BlockPath,
+        para: &Paragraph,
+        mark: SpanStyle,
+        defaults: &SpanStyle,
+    ) -> Box<CopiedParagraph> {
+        let mut props = para.direct_overrides.clone();
+        props.change = None;
+        props.list_item = para.direct_list_binding();
+        let look = paragraph_look_fragments(&props.grab_bag);
+        props.grab_bag = (!look.is_empty()).then(|| Box::new(crate::GrabBag { fragments: look }));
+        Box::new(CopiedParagraph {
+            style_id: para.style_id.clone(),
+            props,
+            mark: self.copied_text(path, para, mark, defaults),
+        })
+    }
+
+    /// Issues #847 / #905 — the formatting a bare caret at `at` copies: its
+    /// paragraph's, and `own`, the run formatting typing there produces (the
+    /// caller overlays armed formatting on [`Paragraph::typing_style_at`]).
     pub fn copy_caret_formatting(
         &self,
         at: &LogicalPos,
@@ -319,9 +331,10 @@ impl DocumentTree {
         defaults: &SpanStyle,
     ) -> Option<CopiedFormat> {
         let para = self.paragraph_at_path(&at.path)?;
+        let mark = para.mark_style.as_deref().cloned().unwrap_or_default();
         Some(CopiedFormat {
             text: self.copied_text(&at.path, para, own, defaults),
-            paragraph: None,
+            paragraph: Some(self.copied_paragraph(&at.path, para, mark, defaults)),
         })
     }
 

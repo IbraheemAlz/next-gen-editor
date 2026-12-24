@@ -27,8 +27,8 @@ use crate::stories::StoryRef;
 use crate::text_remap::TextEdit;
 use crate::{
     Block, BlockPath, CellMove, DocumentTree, Paragraph, PathStep, Revision, RevisionKind,
-    SpanStyle, StyleRun, delete_block_at_path, envelope, mutate_paragraph_in_top,
-    parent_container_len, replace_block_in_top,
+    delete_block_at_path, envelope, mutate_paragraph_in_top, parent_container_len,
+    replace_block_in_top,
 };
 
 impl DocumentTree {
@@ -769,8 +769,9 @@ fn resolve_text_revisions(
     }
     for r in revs.iter().filter(|r| r.kind == RevisionKind::FormatChange) {
         if !accept {
+            /* Equal neighbours join again: a run is cut as it was. */
             if let Some(prev) = &r.prev_attrs {
-                restyle(para, r.start, r.end, prev);
+                *para = para.set_style(r.start, r.end, prev.clone());
             }
         } else {
             drop_format_change_records(para, r.start, r.end);
@@ -874,44 +875,6 @@ fn drop_format_change_records(para: &mut Paragraph, s: u32, e: u32) {
     if s < e && recorded {
         *para = para.restyle_with(s, e, |style| style.for_typing());
     }
-}
-
-/// Give bytes `[s, e)` of `para` the style `style` (a rejected
-/// formatting change restores the recorded one).
-pub(crate) fn restyle(para: &mut Paragraph, s: u32, e: u32, style: &SpanStyle) {
-    let (s, e) = (para.snap_offset(s), para.snap_offset(e));
-    if s >= e {
-        return;
-    }
-    let mut spans = Vec::with_capacity(para.spans.len() + 2);
-    for r in &para.spans {
-        if r.end <= s || r.start >= e {
-            spans.push(r.clone());
-            continue;
-        }
-        if r.start < s {
-            spans.push(StyleRun {
-                end: s,
-                ..r.clone()
-            });
-        }
-        if r.end > e {
-            spans.push(StyleRun {
-                start: e,
-                ..r.clone()
-            });
-        }
-    }
-    if *style != SpanStyle::default() {
-        spans.push(StyleRun {
-            start: s,
-            end: e,
-            style: style.clone(),
-        });
-    }
-    spans.sort_by_key(|r| r.start);
-    para.spans = spans;
-    para.dirty = true;
 }
 
 /// The moves one resolution pass resolved: whether any, and their
