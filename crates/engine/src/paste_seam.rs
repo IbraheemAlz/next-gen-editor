@@ -1,13 +1,22 @@
-//! Where pasted text meets the paragraph it goes into (issues #1114 / #373).
+//! Where pasted text meets the paragraph it goes into (issues #1114 / #373 /
+//! #1107 / #1120).
 //!
 //! The look of a paragraph — its style, its list, where it stands, which way
 //! it runs, how its mark is formatted — belongs to its mark, and a paste
 //! brings no mark for the text it ends in. So text of the target that its mark
 //! still ends keeps the target's look, whatever was put in front of it. A
 //! paragraph that says nothing has no look worth keeping: it takes the one of
-//! what comes into it.
+//! what comes into it, which review mode records like a command's.
+//!
+//! What stands in the target beside its text (runs, bookmarks, content
+//! controls) makes room for a paste as it does for typing.
 
-use crate::{DocumentTree, Paragraph};
+use crate::para_change::is_mark_rpr_fragment;
+use crate::tracked::mark_change;
+use crate::tracked_format::Look;
+use crate::{
+    Block, DocumentTree, Paragraph, ReviewStamp, RevisionKind, SourceMarkup, StyleCascade,
+};
 
 impl Paragraph {
     /// The characters a reader is left with once every tracked deletion is
@@ -50,83 +59,166 @@ impl Paragraph {
         self
     }
 
-    /// `self`, what stands in front of a paste of several paragraphs, with
-    /// the first of them, `pasted`, behind it.
-    pub(crate) fn before_paste(&self, pasted: &Paragraph) -> Paragraph {
-        let joined = self.concat(pasted);
-        if self.says_something() {
-            joined
-        } else {
-            joined.with_look_of(pasted)
-        }
-    }
-
-    /// The attributes and the `<w:pPr>` the file gives `source` are `self`'s.
-    fn with_source_of(mut self, source: &Paragraph) -> Paragraph {
-        if let Some(own) = self.source_markup.as_deref_mut()
-            && let Some(of) = source.source_markup.as_deref()
-        {
-            own.attrs.clone_from(&of.attrs);
-            own.ppr.clone_from(&of.ppr);
-        }
-        self
+    /// What the file says of it with `len` bytes put in at `at`: a run goes
+    /// on, an empty content control takes them in, as when they are typed.
+    fn markup_with_room(&self, at: u32, len: u32) -> Option<Box<SourceMarkup>> {
+        let mut markup = self.source_markup.clone();
+        SourceMarkup::note_insert(&mut markup, self.text.len() as u32, at, len);
+        markup
     }
 }
 
-/// The paragraph whose mark ends a paste.
-#[derive(Clone, Copy)]
-pub(crate) struct PasteSeam<'a> {
-    /// It, as it was.
+/// What stands in the place of a paragraph something was pasted into.
+pub(crate) struct Pasted {
+    pub(crate) blocks: Vec<Block>,
+    /// Where the paste ends in the last of them.
+    pub(crate) caret: u32,
+}
+
+/// A paste into `target`.
+struct Seam<'a> {
+    doc: &'a DocumentTree,
+    cascade: StyleCascade<'a>,
     target: &'a Paragraph,
-    /// What its mark still ends.
-    rest: &'a Paragraph,
-    /// Whose attributes in the file it goes on with.
-    source: &'a Paragraph,
+    review: Option<ReviewStamp<'a>>,
 }
 
-impl<'a> PasteSeam<'a> {
-    /// The paste stays inside `target`.
-    pub(crate) fn whole(target: &'a Paragraph) -> Self {
-        Self::rest(target, target)
+impl Seam<'_> {
+    /// `piece`, a part of the target with what was pasted, `pasted`, beside
+    /// `own`, the text of the target in it.
+    fn dressed(&self, piece: Paragraph, own: &Paragraph, pasted: &Paragraph) -> Paragraph {
+        if own.says_something() {
+            return self.settled(piece.with_look_of(self.target));
+        }
+        let mut out = piece.with_look_of(pasted);
+        /* The mark is the target's: what the file says of it beyond its
+        look stays, and its look is stated, or the file's would count. */
+        let bag = self.target.direct_overrides.grab_bag.as_deref();
+        let of_mark = bag.and_then(|b| b.fragments.iter().find(|f| is_mark_rpr_fragment(f)));
+        if let Some(of_mark) = of_mark {
+            for props in [&mut out.props, &mut out.direct_overrides] {
+                let bag = props.grab_bag.get_or_insert_default();
+                bag.fragments.retain(|f| !is_mark_rpr_fragment(f));
+                bag.fragments.push(of_mark.clone());
+            }
+            out.mark_style.get_or_insert_default();
+        }
+        self.settled(out)
     }
 
-    /// The paste parts `target` into `head`, which goes on in the first
-    /// pasted paragraph, and `rest`. Without a head all of it is the rest.
-    pub(crate) fn cut(target: &'a Paragraph, head: &Paragraph, rest: &'a Paragraph) -> Self {
-        PasteSeam {
-            source: if head.text.is_empty() { target } else { rest },
-            ..Self::rest(target, rest)
+    /// `out`, which stands for the target, with its new look recorded and
+    /// what the file recorded of it read through the style it has now.
+    fn settled(&self, mut out: Paragraph) -> Paragraph {
+        let defaults = &self.doc.style_defaults;
+        self.cascade.recompute_recorded(&mut out, defaults);
+        if let Some(stamp) = self.review {
+            let run_defaults = &self.doc.style_run_defaults;
+            let look = Look::new(&self.cascade, run_defaults, out.style_id.as_deref());
+            out.settle_replaced_look(self.target, stamp, &look);
         }
+        out
     }
 
-    /// The paste stands between `rest` and a head of its own.
-    pub(crate) fn rest(target: &'a Paragraph, rest: &'a Paragraph) -> Self {
-        PasteSeam {
-            target,
-            rest,
-            source: rest,
+    /// The target with `pasted` put in at `at`.
+    fn inside(&self, at: u32, pasted: &Paragraph) -> Paragraph {
+        let (head, tail) = self.target.split_at(at);
+        let mut out = head.concat(pasted).concat(&tail);
+        out.source_markup = self.target.markup_with_room(at, pasted.text.len() as u32);
+        self.dressed(out, self.target, pasted)
+    }
+
+    /// `head`, what stands in front of the paste, with the first pasted
+    /// paragraph behind it: with nothing in front it is that paragraph.
+    fn first(&self, head: &Paragraph, pasted: &Paragraph) -> Paragraph {
+        let at = head.text.len() as u32;
+        let mut out = head.concat(pasted);
+        out.source_markup = head.markup_with_room(at, pasted.text.len() as u32);
+        if at > 0 {
+            return self.dressed(out, head, pasted);
         }
+        if let Some(markup) = out.source_markup.as_deref_mut() {
+            markup.attrs.clear();
+            markup.ppr = None;
+        }
+        out.with_look_of(pasted)
+    }
+
+    /// The last pasted paragraph with `rest` behind it, all that the target's
+    /// mark still ends. It goes on as `known` in the file.
+    fn last(&self, pasted: &Paragraph, rest: &Paragraph, known: &Paragraph) -> Paragraph {
+        let mut out = pasted.concat(rest);
+        if let Some(own) = out.source_markup.as_deref_mut()
+            && let Some(known) = known.source_markup.as_deref()
+        {
+            own.attrs.clone_from(&known.attrs);
+            own.ppr.clone_from(&known.ppr);
+        }
+        self.dressed(out, rest, pasted)
     }
 }
 
 impl DocumentTree {
-    /// `piece`, the last paragraph of a paste, `pasted`, joined with what
-    /// `seam` ends: it looks like that paragraph while anything of it is there
-    /// to be read, else like what was pasted.
-    pub(crate) fn end_of_paste(
+    /// What stands in the place of `target` with `pasted` put in at `at`:
+    /// with `whole` all of the target stays behind it. `review` marks the
+    /// paragraphs the paste makes as inserted (its text is stamped already)
+    /// and records what becomes of the target's look.
+    pub(crate) fn pasted_into(
         &self,
-        piece: Paragraph,
-        pasted: &Paragraph,
-        seam: PasteSeam<'_>,
-    ) -> Paragraph {
-        let look = if seam.rest.says_something() {
-            seam.target
-        } else {
-            pasted
+        target: &Paragraph,
+        at: u32,
+        pasted: &[Block],
+        whole: bool,
+        review: Option<ReviewStamp<'_>>,
+    ) -> Pasted {
+        let seam = Seam {
+            doc: self,
+            cascade: self.style_cascade(),
+            target,
+            review,
         };
-        let mut out = piece.with_look_of(look).with_source_of(seam.source);
-        self.style_cascade()
-            .recompute_recorded(&mut out, &self.style_defaults);
-        out
+        if let [Block::Paragraph(only)] = pasted {
+            return Pasted {
+                blocks: vec![Block::Paragraph(seam.inside(at, only))],
+                caret: at + only.text.len() as u32,
+            };
+        }
+        let mut middle = pasted;
+        let mut blocks = Vec::with_capacity(pasted.len() + 2);
+        let mut rest = target.clone();
+        let mut whole = whole;
+        if !whole {
+            let head;
+            (head, rest) = target.split_at(at);
+            if let [Block::Paragraph(first), more @ ..] = middle {
+                middle = more;
+                whole = head.text.is_empty();
+                blocks.push(Block::Paragraph(seam.first(&head, first)));
+            } else {
+                blocks.push(Block::Paragraph(head));
+            }
+        }
+        let last = match middle {
+            [more @ .., Block::Paragraph(last)] => {
+                middle = more;
+                Some(last)
+            }
+            _ => None,
+        };
+        blocks.extend(middle.iter().cloned());
+        if let Some(stamp) = review {
+            for made in blocks.iter_mut().filter_map(Block::as_paragraph_mut) {
+                let mark = mark_change(RevisionKind::Insert, stamp.author, stamp.date);
+                made.mark_revisions.insert(0, mark);
+            }
+        }
+        /* With nothing of it in front, the target goes on behind. */
+        let known = if whole { target.clone() } else { rest.clone() };
+        let caret = last.map_or(0, |p| p.text.len() as u32);
+        let rest = match last {
+            Some(last) => seam.last(last, &rest, &known),
+            None => rest,
+        };
+        blocks.push(Block::Paragraph(rest));
+        Pasted { blocks, caret }
     }
 }

@@ -135,7 +135,7 @@ pub use columns::{
 mod paragraph_run;
 /// Issues #1114 / #373 — where pasted text meets the paragraph it goes into.
 mod paste_seam;
-use paste_seam::PasteSeam;
+use paste_seam::Pasted;
 #[cfg(test)]
 mod paste_seam_tests;
 pub use paragraph_run::{ParagraphRun, RunRefusal, TextSeparator, text_fields};
@@ -12689,34 +12689,12 @@ impl DocumentTree {
     /// path may ever transplant a section break, regardless of which
     /// producer built the fragment.
     pub fn insert_rich(&self, at: LogicalPos, paras: &[Paragraph]) -> (Self, LogicalPos) {
-        let (mut out, caret) = self.insert_rich_unmapped(at.clone(), paras);
-        /* Issue #252 — comment anchors follow the text around the paste:
-        the target splits at the paste point, the fragment's middle
-        paragraphs land between the halves, and its first / last
-        paragraphs are spliced onto the head / tail (the source markup
-        rode `split_at` / `concat`). */
-        let Some((target, at_snap)) = self.rich_paste_target(&at) else {
-            return (out, caret);
-        };
-        match paras {
-            [] => {}
-            [only] => out.remap_text_edit(&target, at_snap, 0, only.text.len() as u32),
-            [first, .., last] => {
-                let n = paras.len() as u32;
-                out.remap_paragraph_split(&target, at_snap);
-                let (container, idx) = split_block_path(&target);
-                out.remap_block_splice(&container, idx + 1, 0, n - 2);
-                let tail = block_path_in(&container, idx + n - 1);
-                out.remap_text_edit(&tail, 0, 0, last.text.len() as u32);
-                out.remap_text_edit(&target, at_snap, 0, first.text.len() as u32);
-            }
-        }
-        (out, caret)
+        let blocks: Vec<Block> = paras.iter().cloned().map(Block::Paragraph).collect();
+        self.insert_rich_blocks(at, &blocks)
     }
 
     /// Issue #252 — the paragraph a rich paste at `at` lands in and the
-    /// snapped paste offset (the same resolution `insert_rich_unmapped`
-    /// applies); `None` when no paragraph is addressable.
+    /// snapped paste offset; `None` when no paragraph is addressable.
     fn rich_paste_target(&self, at: &LogicalPos) -> Option<(BlockPath, u32)> {
         let target = if self.paragraph_at_path(&at.path).is_some() {
             at.path.clone()
@@ -12725,143 +12703,6 @@ impl DocumentTree {
         };
         let p = self.paragraph_at_path(&target)?;
         Some((target.clone(), p.snap_offset(at.offset)))
-    }
-
-    fn insert_rich_unmapped(&self, at: LogicalPos, paras: &[Paragraph]) -> (Self, LogicalPos) {
-        if paras.is_empty() {
-            return (self.clone(), at.clone());
-        }
-        let paras: Vec<Paragraph> = paras
-            .iter()
-            .map(|p| strip_section_marker(p.clone()))
-            .collect();
-        let paras: &[Paragraph] = &paras;
-        let mut blocks = self.blocks.clone();
-        if self.paragraph_count() == 0 {
-            blocks.push_back(Block::Paragraph(self.new_paragraph()));
-        }
-        let target_path = if self.paragraph_at_path(&at.path).is_some() {
-            at.path.clone()
-        } else {
-            self.path_to_last_top_paragraph()
-                .unwrap_or(BlockPath::top(0))
-        };
-        let Some(target_para) = self
-            .paragraph_at_path(&target_path)
-            .cloned()
-            .or_else(|| Some(self.new_paragraph()))
-        else {
-            return (self.clone(), at.clone());
-        };
-        let (head, tail) = target_para.split_at(at.offset);
-        if paras.len() == 1 {
-            let caret = LogicalPos {
-                path: target_path.clone(),
-                offset: (head.text.len() + paras[0].text.len()) as u32,
-            };
-            let piece = head.concat(&paras[0]).concat(&tail);
-            let whole = PasteSeam::whole(&target_para);
-            replace_block_in_top(
-                &mut blocks,
-                &target_path,
-                Block::Paragraph(self.end_of_paste(piece, &paras[0], whole)),
-            );
-            return (
-                Self {
-                    blocks,
-                    body_section: self.body_section.clone(),
-                    headers: self.headers.clone(),
-                    footers: self.footers.clone(),
-                    media: self.media.clone(),
-                    footnote_stories: self.footnote_stories.clone(),
-                    endnote_stories: self.endnote_stories.clone(),
-                    footnote_props: self.footnote_props,
-                    endnote_props: self.endnote_props,
-                    notes_dirty: self.notes_dirty.clone(),
-                    comment_defs: self.comment_defs.clone(),
-                    comment_ranges: self.comment_ranges.clone(),
-                    deleted_comments: self.deleted_comments.clone(),
-                    settings: self.settings.clone(),
-                    styles: self.styles.clone(),
-                    table_styles: self.table_styles.clone(),
-                    style_defaults: self.style_defaults.clone(),
-                    style_run_defaults: self.style_run_defaults.clone(),
-                    line_number_style: self.line_number_style.clone(),
-                    default_char_style: self.default_char_style.clone(),
-                    char_styles: self.char_styles.clone(),
-                    styles_dirty: self.styles_dirty,
-                    numbering: self.numbering.clone(),
-                    hf_dirty: self.hf_dirty.clone(),
-                    hf_copied_from: self.hf_copied_from.clone(),
-                    settings_dirty: self.settings_dirty,
-                    document_root_attrs: self.document_root_attrs.clone(),
-                    part_root_attrs: self.part_root_attrs.clone(),
-                    document_envelope: self.document_envelope.clone(),
-                    source_package: self.source_package.clone(),
-                    theme: self.theme.clone(),
-                    charts: self.charts.clone(),
-                }
-                .with_list_markers_refreshed(),
-                caret,
-            );
-        }
-        let lastp = &paras[paras.len() - 1];
-        let first = head.before_paste(&paras[0]);
-        replace_block_in_top(&mut blocks, &target_path, Block::Paragraph(first));
-        let mut last_path = target_path.clone();
-        for p in &paras[1..paras.len() - 1] {
-            insert_block_after_path_in_top(&mut blocks, &last_path, Block::Paragraph(p.clone()));
-            last_path = bump_last_block_index(&last_path);
-        }
-        let cut = PasteSeam::cut(&target_para, &head, &tail);
-        insert_block_after_path_in_top(
-            &mut blocks,
-            &last_path,
-            Block::Paragraph(self.end_of_paste(lastp.concat(&tail), lastp, cut)),
-        );
-        let final_path = bump_last_block_index(&last_path);
-        let caret = LogicalPos {
-            path: final_path,
-            offset: lastp.text.len() as u32,
-        };
-        (
-            Self {
-                blocks,
-                body_section: self.body_section.clone(),
-                headers: self.headers.clone(),
-                footers: self.footers.clone(),
-                media: self.media.clone(),
-                footnote_stories: self.footnote_stories.clone(),
-                endnote_stories: self.endnote_stories.clone(),
-                footnote_props: self.footnote_props,
-                endnote_props: self.endnote_props,
-                notes_dirty: self.notes_dirty.clone(),
-                comment_defs: self.comment_defs.clone(),
-                comment_ranges: self.comment_ranges.clone(),
-                deleted_comments: self.deleted_comments.clone(),
-                settings: self.settings.clone(),
-                styles: self.styles.clone(),
-                table_styles: self.table_styles.clone(),
-                style_defaults: self.style_defaults.clone(),
-                style_run_defaults: self.style_run_defaults.clone(),
-                line_number_style: self.line_number_style.clone(),
-                default_char_style: self.default_char_style.clone(),
-                char_styles: self.char_styles.clone(),
-                styles_dirty: self.styles_dirty,
-                numbering: self.numbering.clone(),
-                hf_dirty: self.hf_dirty.clone(),
-                hf_copied_from: self.hf_copied_from.clone(),
-                settings_dirty: self.settings_dirty,
-                document_root_attrs: self.document_root_attrs.clone(),
-                part_root_attrs: self.part_root_attrs.clone(),
-                document_envelope: self.document_envelope.clone(),
-                source_package: self.source_package.clone(),
-                theme: self.theme.clone(),
-                charts: self.charts.clone(),
-            }
-            .with_list_markers_refreshed(),
-            caret,
-        )
     }
 
     /// Like [`Self::insert_rich`] but accepts pre-styled blocks — the
@@ -12875,49 +12716,80 @@ impl DocumentTree {
     /// of a paragraph, goes ABOVE that paragraph ([`Self::
     /// paste_goes_above`]): no empty head is left in front of the table.
     pub fn insert_rich_blocks(&self, at: LogicalPos, blocks_in: &[Block]) -> (Self, LogicalPos) {
+        self.paste_blocks(at, blocks_in, None)
+    }
+
+    /// [`Self::insert_rich_blocks`], with `review` as `review`'s insertion
+    /// ([`Self::tracked_insert_rich_blocks`]).
+    pub(crate) fn paste_blocks(
+        &self,
+        at: LogicalPos,
+        blocks_in: &[Block],
+        review: Option<ReviewStamp<'_>>,
+    ) -> (Self, LogicalPos) {
+        if blocks_in.is_empty() {
+            return (self.clone(), at);
+        }
+        let Some((target, offset)) = self.rich_paste_target(&at) else {
+            /* No paragraph to go into: the paste gets one. */
+            let mut base = self.clone();
+            let at = LogicalPos::new(BlockPath::top(base.blocks.len() as u32), 0);
+            base.blocks
+                .push_back(Block::Paragraph(self.new_paragraph()));
+            return base.paste_blocks(at, blocks_in, review);
+        };
+        let Some(into) = self.paragraph_at_path(&target) else {
+            return (self.clone(), at);
+        };
         /* Issue #378 — the paste door of the nesting bound: a fragment
         whose tables would nest past `MAX_TABLE_NESTING` cells at `at` is
-        flattened to the room left there (the caret's cells count; a
-        fallback target is shallower, so this never under-flattens). */
-        let fitted = crate::nesting::fit_fragment_at(blocks_in, &at.path);
-        let blocks_in: &[Block] = &fitted;
-        /* The all-paragraph shape delegates to `insert_rich`, which
-        remaps the anchors itself. */
-        if blocks_in.iter().all(|b| matches!(b, Block::Paragraph(_))) {
-            return self.insert_rich_blocks_unmapped(at, blocks_in);
+        flattened to the room left there (the caret's cells count). Phase 3
+        (#40) — no paste may transplant a section break. */
+        let fitted = crate::nesting::fit_fragment_at(blocks_in, &target);
+        let new_text = |b: &Block| match b {
+            Block::Paragraph(p) => Block::Paragraph(strip_section_marker(p.clone())),
+            table => table.clone(),
+        };
+        let mut pasted: Vec<Block> = fitted.iter().map(new_text).collect();
+        if let Some(r) = review {
+            for block in &mut pasted {
+                *block = tracked::stamp_inserted(block, r.author, r.date);
+            }
         }
-        let (mut out, caret) = self.insert_rich_blocks_unmapped(at.clone(), blocks_in);
-        /* Issue #252 — see `insert_rich`: split at the paste point, the
-        blocks between the head and the tail are inserted, a leading /
-        trailing fragment paragraph is spliced onto the head / tail. */
-        let Some((target, at_snap)) = self.rich_paste_target(&at) else {
-            return (out, caret);
-        };
-        let n = blocks_in.len() as u32;
-        let first_para = blocks_in.first().and_then(Block::as_paragraph);
-        let last_para = if n >= 2 {
-            blocks_in.last().and_then(Block::as_paragraph)
-        } else {
-            None
-        };
-        let between = u32::from(first_para.is_none())
-            + n.saturating_sub(2)
-            + u32::from(n >= 2 && last_para.is_none());
+        let above = self.paste_goes_above(&target, offset, &pasted);
+        let Pasted { blocks, caret } = self.pasted_into(into, offset, &pasted, above, review);
         let (container, idx) = split_block_path(&target);
-        /* Issue #617 — with no head left, the whole target slides down. */
-        let slot = if self.paste_goes_above(&target, at_snap, blocks_in) {
-            idx
-        } else {
-            out.remap_paragraph_split(&target, at_snap);
-            idx + 1
-        };
-        out.remap_block_splice(&container, slot, 0, between);
-        if let Some(last) = last_para {
-            let tail = block_path_in(&container, slot + between);
-            out.remap_text_edit(&tail, 0, 0, last.text.len() as u32);
+        let last = idx + blocks.len() as u32 - 1;
+        let caret = LogicalPos::new(block_path_in(&container, last), caret);
+        let mut out = self.clone();
+        if splice_block_in_top(&mut out.blocks, &target, blocks).is_none() {
+            return (self.clone(), at);
         }
-        if let Some(first) = first_para {
-            out.remap_text_edit(&target, at_snap, 0, first.text.len() as u32);
+        let mut out = out.with_list_markers_refreshed();
+        /* Issue #252 — comment anchors follow the text around the paste:
+        the target splits at the paste point, the blocks between its halves
+        are inserted, and a first / last pasted paragraph is spliced onto
+        the head / tail. */
+        let len = |b: Option<&Block>| {
+            let p = b.and_then(Block::as_paragraph);
+            p.map_or(0, |p| p.text.len() as u32)
+        };
+        if let [Block::Paragraph(only)] = &pasted[..] {
+            out.remap_text_edit(&target, offset, 0, only.text.len() as u32);
+            return (out, caret);
+        }
+        /* Issue #617 — with no head left, the whole target slides down. */
+        if above {
+            out.remap_block_splice(&container, idx, 0, last - idx);
+        } else {
+            out.remap_paragraph_split(&target, offset);
+            out.remap_block_splice(&container, idx + 1, 0, last - idx - 1);
+        }
+        if pasted.len() >= 2 {
+            out.remap_text_edit(&caret.path, 0, 0, len(pasted.last()));
+        }
+        if !above {
+            out.remap_text_edit(&target, offset, 0, len(pasted.first()));
         }
         (out, caret)
     }
@@ -12944,155 +12816,6 @@ impl DocumentTree {
                     Some(Block::Table(_))
                 )
             })
-    }
-
-    fn insert_rich_blocks_unmapped(
-        &self,
-        at: LogicalPos,
-        blocks_in: &[Block],
-    ) -> (Self, LogicalPos) {
-        if blocks_in.is_empty() {
-            return (self.clone(), at.clone());
-        }
-        /* Phase 3 (#40) — same defensive marker strip as `insert_rich`:
-        no paste path may transplant a section break. */
-        let blocks_in: Vec<Block> = blocks_in
-            .iter()
-            .map(|b| match b {
-                Block::Paragraph(p) => Block::Paragraph(strip_section_marker(p.clone())),
-                other => other.clone(),
-            })
-            .collect();
-        let blocks_in: &[Block] = &blocks_in;
-        /* When the input is all paragraphs, defer to the existing
-        paragraph-only insert — it merges head+first and last+tail
-        intra-paragraph so consecutive `\n`-joined paragraphs splice
-        with no inter-paragraph break. */
-        if blocks_in.iter().all(|b| matches!(b, Block::Paragraph(_))) {
-            let paras: Vec<Paragraph> = blocks_in
-                .iter()
-                .filter_map(|b| b.as_paragraph().cloned())
-                .collect();
-            return self.insert_rich(at, &paras);
-        }
-        let mut blocks = self.blocks.clone();
-        if self.paragraph_count() == 0 {
-            blocks.push_back(Block::Paragraph(self.new_paragraph()));
-        }
-        let target_path = if self.paragraph_at_path(&at.path).is_some() {
-            at.path.clone()
-        } else {
-            self.path_to_last_top_paragraph()
-                .unwrap_or(BlockPath::top(0))
-        };
-        let Some(target_para) = self.paragraph_at_path(&target_path).cloned() else {
-            return (self.clone(), at.clone());
-        };
-        /* Issue #617 — above the target, the target stays whole (its
-        markers at offset 0 would stay with a head). */
-        let at_snap = target_para.snap_offset(at.offset);
-        let above = self.paste_goes_above(&target_path, at_snap, blocks_in);
-        let (head, tail) = if above {
-            (self.new_paragraph(), target_para.clone())
-        } else {
-            target_para.split_at(at_snap)
-        };
-        /* The first block is a paragraph the head joins, or the head stands
-        alone, with what the file says of the target. */
-        let cut = match &blocks_in[0] {
-            Block::Paragraph(_) => PasteSeam::cut(&target_para, &head, &tail),
-            _ => PasteSeam::rest(&target_para, &tail),
-        };
-        /* Replace the target paragraph with the head + first input
-        block (merged inline if that first block is a paragraph; else
-        head stays its own paragraph and the input block follows — or,
-        issue #617, an opening table takes the place of an empty head). */
-        let (first_replace, first_in_place) = match &blocks_in[0] {
-            Block::Paragraph(p) => (Block::Paragraph(head.before_paste(p)), true),
-            table if above => (table.clone(), true),
-            _ => (Block::Paragraph(head), false),
-        };
-        replace_block_in_top(&mut blocks, &target_path, first_replace);
-        let mut after_path = target_path.clone();
-        if !first_in_place {
-            insert_block_after_path_in_top(&mut blocks, &after_path, blocks_in[0].clone());
-            after_path = bump_last_block_index(&after_path);
-        }
-        /* Middle blocks (everything between the first and last input
-        block) splice in verbatim. */
-        let last_idx = blocks_in.len() - 1;
-        for b in blocks_in.get(1..last_idx).unwrap_or(&[]) {
-            insert_block_after_path_in_top(&mut blocks, &after_path, b.clone());
-            after_path = bump_last_block_index(&after_path);
-        }
-        /* Last input block + the target's tail. When both are
-        paragraphs, merge them inline (the typical Word paste shape).
-        When the last input is a table, the tail becomes its own
-        trailing paragraph below the table. */
-        let (last_block, caret_offset) = match (blocks_in.get(last_idx), last_idx == 0) {
-            (Some(Block::Paragraph(p)), _) => {
-                let last = self.end_of_paste(p.concat(&tail), p, cut);
-                (Block::Paragraph(last), p.text.len() as u32)
-            }
-            (Some(Block::Table(t)), false) => {
-                /* Splice the table, then append the tail as a fresh
-                paragraph BELOW it so the caret has a logical home. */
-                insert_block_after_path_in_top(&mut blocks, &after_path, Block::Table(t.clone()));
-                after_path = bump_last_block_index(&after_path);
-                (Block::Paragraph(tail.clone()), 0)
-            }
-            _ => (Block::Paragraph(tail.clone()), 0),
-        };
-        /* Splice the final block. When the last input block was a
-        table, `last_block` is the synthesised trailing paragraph the
-        match above produced and `after_path` already points to that
-        table; otherwise `after_path` still points to the merged
-        head+first paragraph (or the last middle block) and we
-        append the merged last+tail behind it. */
-        insert_block_after_path_in_top(&mut blocks, &after_path, last_block);
-        after_path = bump_last_block_index(&after_path);
-        let caret = LogicalPos {
-            path: after_path,
-            offset: caret_offset,
-        };
-        (
-            Self {
-                blocks,
-                body_section: self.body_section.clone(),
-                headers: self.headers.clone(),
-                footers: self.footers.clone(),
-                media: self.media.clone(),
-                footnote_stories: self.footnote_stories.clone(),
-                endnote_stories: self.endnote_stories.clone(),
-                footnote_props: self.footnote_props,
-                endnote_props: self.endnote_props,
-                notes_dirty: self.notes_dirty.clone(),
-                comment_defs: self.comment_defs.clone(),
-                comment_ranges: self.comment_ranges.clone(),
-                deleted_comments: self.deleted_comments.clone(),
-                settings: self.settings.clone(),
-                styles: self.styles.clone(),
-                table_styles: self.table_styles.clone(),
-                style_defaults: self.style_defaults.clone(),
-                style_run_defaults: self.style_run_defaults.clone(),
-                line_number_style: self.line_number_style.clone(),
-                default_char_style: self.default_char_style.clone(),
-                char_styles: self.char_styles.clone(),
-                styles_dirty: self.styles_dirty,
-                numbering: self.numbering.clone(),
-                hf_dirty: self.hf_dirty.clone(),
-                hf_copied_from: self.hf_copied_from.clone(),
-                settings_dirty: self.settings_dirty,
-                document_root_attrs: self.document_root_attrs.clone(),
-                part_root_attrs: self.part_root_attrs.clone(),
-                document_envelope: self.document_envelope.clone(),
-                source_package: self.source_package.clone(),
-                theme: self.theme.clone(),
-                charts: self.charts.clone(),
-            }
-            .with_list_markers_refreshed(),
-            caret,
-        )
     }
 
     /// Extract the text of the logical range `[start, end)` — every
@@ -15482,6 +15205,53 @@ fn replace_block_in_vec(
     };
     let cell = t.rows.get_mut(row as usize)?.cells.get_mut(col as usize)?;
     replace_block_in_vec(&mut cell.blocks, &steps[2..], replacement)?;
+    t.dirty = true;
+    t.source_xml = None;
+    Some(())
+}
+
+/// Put `with` in the place of the block at `path`: a table on the way is
+/// copied once, however many blocks there are.
+fn splice_block_in_top(top: &mut Vector<Block>, path: &BlockPath, with: Vec<Block>) -> Option<()> {
+    let (PathStep::Block(n), inner) = path.steps.split_first()? else {
+        return None;
+    };
+    let n = *n as usize;
+    let here = top.get(n)?;
+    if inner.is_empty() {
+        let mut with = with.into_iter();
+        top.set(n, with.next()?);
+        for (i, block) in with.enumerate() {
+            top.insert(n + 1 + i, block);
+        }
+        return Some(());
+    }
+    let mut table = here.clone();
+    splice_block_in_table(&mut table, inner, with)?;
+    top.set(n, table);
+    Some(())
+}
+
+/// [`splice_block_in_top`] below the table `steps` lead through.
+fn splice_block_in_table(table: &mut Block, steps: &[PathStep], with: Vec<Block>) -> Option<()> {
+    let [PathStep::Cell { row, col }, PathStep::Block(n), inner @ ..] = steps else {
+        return None;
+    };
+    let Block::Table(t) = table else {
+        return None;
+    };
+    let cell = t
+        .rows
+        .get_mut(*row as usize)?
+        .cells
+        .get_mut(*col as usize)?;
+    let n = *n as usize;
+    let here = cell.blocks.get_mut(n)?;
+    if inner.is_empty() {
+        cell.blocks.splice(n..=n, with);
+    } else {
+        splice_block_in_table(here, inner, with)?;
+    }
     t.dirty = true;
     t.source_xml = None;
     Some(())

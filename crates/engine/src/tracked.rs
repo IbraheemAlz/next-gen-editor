@@ -409,58 +409,7 @@ impl DocumentTree {
         author: &str,
         date: &str,
     ) -> (Self, LogicalPos) {
-        /* Issue #378 — fitted to the nesting bound FIRST (as
-        `insert_rich_blocks` would), so the marks counted below are the
-        blocks actually pasted. */
-        let fitted = crate::nesting::fit_fragment_at(blocks_in, &at.path);
-        let blocks_in: &[Block] = &fitted;
-        let stamped: Vec<Block> = blocks_in
-            .iter()
-            .map(|b| stamp_inserted(b, author, date))
-            .collect();
-        let target = self.rich_paste_target(&at);
-        let above = target
-            .as_ref()
-            .is_some_and(|(t, at)| self.paste_goes_above(t, *at, blocks_in));
-        let (mut out, caret) = self.insert_rich_blocks(at, &stamped);
-        let Some((PathStep::Block(idx), container)) =
-            target.as_ref().and_then(|(t, _)| t.steps.split_last())
-        else {
-            return (out, caret);
-        };
-        /* The created marks, by their block index in the container (the
-        layout `insert_rich_blocks` builds): the head at `idx`, the
-        opening table (when the paste opens with one) after it, then the
-        middle blocks; the last pasted block ends at the original mark.
-        Issue #617 — a table that goes above the target takes the head's
-        place, so there is no head and no mark of one. */
-        let n = blocks_in.len();
-        let opens_with_paragraph = matches!(blocks_in.first(), Some(Block::Paragraph(_)));
-        let mut created = Vec::new();
-        if !above && (n >= 2 || !opens_with_paragraph) {
-            created.push(*idx);
-        }
-        let first_middle = idx + 1 + u32::from(!opens_with_paragraph && !above);
-        let middles = blocks_in.get(1..n.saturating_sub(1)).unwrap_or(&[]);
-        created.extend(
-            (first_middle..)
-                .zip(middles)
-                .filter(|(_, b)| matches!(b, Block::Paragraph(_)))
-                .map(|(k, _)| k),
-        );
-        let mut blocks = out.blocks.clone();
-        for i in created {
-            let _ = mutate_paragraph_in_top(&mut blocks, &child(container, i), |p| {
-                p.mark_revisions = vec![mark_change(RevisionKind::Insert, author, date)];
-            });
-        }
-        if let Some(was) = target.as_ref().and_then(|(t, _)| self.paragraph_at_path(t)) {
-            let _ = mutate_paragraph_in_top(&mut blocks, &caret.path, |p| {
-                p.settle_replaced_props(was, ReviewStamp { author, date });
-            });
-        }
-        out.blocks = blocks;
-        (out, caret)
+        self.paste_blocks(at, blocks_in, Some(ReviewStamp { author, date }))
     }
 
     /// Sprint 14 (#14) / issues #298 / #365 — a deletion with review mode

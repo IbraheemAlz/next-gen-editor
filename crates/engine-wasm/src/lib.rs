@@ -37039,6 +37039,10 @@ mod paste_beside_text_tests;
 /// Issue #1084 — text with its look pasted into a story (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod paste_in_story_tests;
+/// Issue #1107 — the look a reviewed paste gives a paragraph is recorded
+/// (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod paste_look_review_tests;
 /// Issues #616 / #614 / #613 - a paste that leaves pictures behind says
 /// why; a pasted picture replaces the selection (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
