@@ -242,24 +242,84 @@ impl DocumentTree {
             .map(|t| t.blocks.into_iter().collect())
     }
 
-    /// A tree rooted in `blocks` that edits like this document: the styles,
-    /// document defaults and numbering a cascade or a list marker reads
-    /// ride along, and what a link looks like (issue #846: its style, and
-    /// the theme a new one takes its colour from); the parts, media, notes
-    /// and comments of the document stay behind (no path of theirs means
-    /// anything here).
+    /// A tree rooted in `blocks` that edits like this document: what the
+    /// stories of a document share rides along ([`Self::take_shared`]); the
+    /// parts, media, notes and comments of the document stay behind (no path
+    /// of theirs means anything here).
     pub fn rooted_in(&self, blocks: Vec<Block>) -> Self {
         let mut tree = DocumentTree::from_blocks(blocks);
-        tree.styles = self.styles.clone();
-        tree.style_defaults = self.style_defaults.clone();
-        tree.style_run_defaults = self.style_run_defaults.clone();
-        /* Issue #558 — the default character style is the run cascade's
-        too (the caret read-back of story text). */
-        tree.default_char_style = self.default_char_style.clone();
-        tree.link_styles = self.link_styles.clone();
-        tree.theme = self.theme.clone();
-        tree.numbering = self.numbering.clone();
+        tree.take_shared(self);
         tree
+    }
+
+    /// Take from `from` what all stories of a document share. The ONE list
+    /// for both directions of a story edit: out to the story's own tree
+    /// ([`Self::rooted_in`]), and back with what the edit added to it
+    /// ([`Self::with_story_edit`]): the style of the table it inserted, the
+    /// list definition it made. A part that is missing on one of the two ways
+    /// is lost for the whole document, so the list is exhaustive: a new field
+    /// of the document does not compile until it says where it belongs.
+    fn take_shared(&mut self, from: &DocumentTree) {
+        let DocumentTree {
+            styles,
+            table_styles,
+            link_styles,
+            styles_dirty,
+            style_defaults,
+            style_run_defaults,
+            default_char_style,
+            numbering,
+            theme,
+            charts,
+            settings,
+            /* The document's own; a story edit does not touch it. */
+            blocks: _,
+            body_section: _,
+            headers: _,
+            footers: _,
+            media: _,
+            footnote_stories: _,
+            endnote_stories: _,
+            footnote_props: _,
+            endnote_props: _,
+            notes_dirty: _,
+            comment_defs: _,
+            comment_ranges: _,
+            deleted_comments: _,
+            hf_dirty: _,
+            settings_dirty: _,
+            document_root_attrs: _,
+            part_root_attrs: _,
+            document_envelope: _,
+            source_package: _,
+            line_number_style: _,
+        } = from;
+        self.styles = styles.clone();
+        self.table_styles = table_styles.clone();
+        self.link_styles = link_styles.clone();
+        self.styles_dirty = *styles_dirty;
+        self.style_defaults = style_defaults.clone();
+        self.style_run_defaults = style_run_defaults.clone();
+        self.default_char_style = default_char_style.clone();
+        self.numbering = numbering.clone();
+        self.theme = theme.clone();
+        self.charts = charts.clone();
+        self.settings = settings.clone();
+    }
+
+    /// This document with the story at `at` as `edited`, a changed copy of
+    /// its tree ([`Self::story_tree`]), left it: the blocks go back into
+    /// their part (at least one paragraph, so the caret keeps a home and a
+    /// `<w:hdr>` stays valid), and what the edit added to the shared parts
+    /// reaches the document. `None` when the story is gone.
+    pub fn with_story_edit(&self, at: &StoryRef, edited: &DocumentTree) -> Option<Self> {
+        let mut blocks: Vec<Block> = edited.blocks.iter().cloned().collect();
+        if blocks.is_empty() {
+            blocks.push(Block::Paragraph(edited.new_paragraph()));
+        }
+        let mut out = self.with_story_blocks(at, blocks)?;
+        out.take_shared(edited);
+        Some(out)
     }
 
     /// The story at `at` as a tree of its own ([`Self::rooted_in`]); `None`

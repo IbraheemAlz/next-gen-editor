@@ -259,7 +259,7 @@ mod link_style;
 mod link_tests;
 mod links;
 pub use link_style::{LINK_COLOR, LinkStyle};
-pub use links::{LinkEdit, LinkScope, ParagraphLink, openable_url};
+pub use links::{LinkEdit, LinkScope, ParagraphLink, TOP_OF_DOCUMENT, openable_url};
 /* Issues #846 / #850 - headings in document order, and bookmarks. */
 mod outline;
 #[cfg(test)]

@@ -58,6 +58,22 @@ impl ShapeContext<'_> {
     }
 
     fn shape(&self, shape: &Shape, items: &mut Vec<DrawingItem>) {
+        /* The story of a text box is laid out, clicked and typed into upright
+        (issue #166), so its shape is drawn upright too: turned alone it would
+        leave the text standing outside it. */
+        let upright;
+        let shape = if shape.own_story && shape.frame.rotation != 0 {
+            upright = Shape {
+                frame: ShapeFrame {
+                    rotation: 0,
+                    ..shape.frame
+                },
+                ..shape.clone()
+            };
+            &upright
+        } else {
+            shape
+        };
         let ShapePaint {
             items: paths, text, ..
         } = paint_shape(shape, self.px());
@@ -181,6 +197,25 @@ impl ShapeContext<'_> {
             },
             items,
         );
+    }
+}
+
+/// How far the one shape a drawing consists of is turned, degrees clockwise:
+/// what its outline, its handles and a click on it turn by, as for a picture
+/// (issue #191). 0 for a group, whose members turn by themselves.
+pub(crate) fn turn_degrees(drawing: &Drawing) -> f32 {
+    match drawing.shapes.as_slice() {
+        [only]
+            if (
+                only.frame.x_emu,
+                only.frame.y_emu,
+                only.frame.width_emu,
+                only.frame.height_emu,
+            ) == (0, 0, drawing.width_emu, drawing.height_emu) =>
+        {
+            only.frame.framing().degrees() as f32
+        }
+        _ => 0.0,
     }
 }
 

@@ -19,7 +19,10 @@
 //!
 //! The longest word is read off the paragraph laid out with its own
 //! formatting ([`content_widths`]): a small font must not hold a column
-//! above the width Word gave it.
+//! above the width Word gave it. It is laid out on a line wider than any
+//! page, so what takes the room a line has left (a display formula, a
+//! horizontal line, a positional tab) must not count
+//! ([`asked_line_width`]).
 
 use super::*;
 
@@ -247,7 +250,7 @@ fn content_columns(
     depth: u32,
 ) -> (Vec<f32>, Vec<f32>) {
     let (mut floor, mut natural) = (vec![0.0_f32; n], vec![0.0_f32; n]);
-    let styled = engine::resolve_table_layers(table, tl.sctx.table_styles);
+    let styled = tl.styled(table);
     let mut spanning: Vec<(usize, usize, f32, f32)> = Vec::new();
     for (ri, row) in table.rows.iter().enumerate() {
         let mut at = 0usize;
@@ -258,13 +261,12 @@ fn content_columns(
             if matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
                 continue;
             }
-            let eff = engine::CellMargins::resolve_edges(
-                cell.props.cell_margins.as_ref(),
-                &table.props.cell_margins,
-            );
-            let pad = twips_to_layout_px(eff.left_twips + eff.right_twips, tl.scale);
-            let (word, line) =
-                content_widths(tl, &cell.blocks, band, depth + 1, styled.layer(ri, ci));
+            /* Issue #875 — what the layout takes from the cell's width: the
+            margins, or the half of a border that is thicker. */
+            let pad = styled.rooms.padding(table, (ri, ci), tl.scale);
+            let pad = pad.start + pad.end;
+            let layer = styled.format.layer(ri, ci);
+            let (word, line) = content_widths(tl, &cell.blocks, band, depth + 1, layer);
             if span == 1 {
                 if start < n {
                     floor[start] = floor[start].max(word + pad);
@@ -321,7 +323,7 @@ fn content_widths(
                     sctx,
                     tl.cache,
                 );
-                let (w, l) = unwrapped_widths(&p.text, &laid);
+                let (w, l) = unwrapped_widths(&p, &sctx.hidden.visible(&p), &laid);
                 if l > 0.0 {
                     word = word.max(w + indent);
                     line = line.max(l + indent + first.max(0.0));
@@ -332,8 +334,9 @@ fn content_widths(
                     .max(measure_unbreakable_width_at(tl, std::slice::from_ref(block), depth).0);
                 if depth < MAX_TABLE_LAYOUT_DEPTH {
                     let columns = table_columns(tl, t, band, depth, GridRole::Floor);
+                    let rooms = &tl.styled(t).rooms;
                     line = line
-                        .max(table_width_of(&columns, band))
+                        .max(table_width_of(&columns, rooms.inside(band)) + rooms.outside_width())
                         .max(table_asked_width(tl, t, depth));
                 }
                 line = line.max(word);
@@ -343,31 +346,73 @@ fn content_widths(
     (word, line)
 }
 
+/// How much of the advance of `run`'s glyph at byte `at` of `p` is room its
+/// line had left, not room it needs: a horizontal line (issue #860) and a
+/// positional tab are as wide as the line lets them be, a display formula
+/// (issue #858) stands in the middle of it.
+fn line_filling(p: &engine::Paragraph, run: &layout::VisualRun, at: u32, advance: f32) -> f32 {
+    if let Some(math) = &run.math {
+        return math.slack;
+    }
+    let fills = p.inline_objects.iter().any(|o| {
+        o.at == at
+            && matches!(
+                o.kind,
+                engine::InlineKind::HorizontalLine(_) | engine::InlineKind::PositionalTab { .. }
+            )
+    });
+    if fills { advance } else { 0.0 }
+}
+
+/// How wide `line` of `p` asks to be: its width without the room it only
+/// had left for something ([`line_filling`]).
+pub(crate) fn asked_line_width(p: &engine::Paragraph, line: &layout::LineBox) -> f32 {
+    if p.inline_objects.is_empty() {
+        return line.width - formula::line_slack(line);
+    }
+    let filled: f32 = line
+        .runs
+        .iter()
+        .flat_map(|r| r.glyphs.iter().map(move |g| (r, g)))
+        .map(|(r, g)| line_filling(p, r, r.source_range.start + g.cluster, g.x_advance))
+        .sum();
+    line.width - filled
+}
+
 /// The longest stretch between two break opportunities (its trailing white
-/// space hangs, issue #702) and the widest line of a paragraph laid out
-/// without wrapping.
-fn unwrapped_widths(text: &str, laid: &ParagraphBox) -> (f32, f32) {
-    let stops = text_pipeline::break_opportunities(text);
+/// space hangs, issue #702) and the widest line of paragraph `p` laid out
+/// without wrapping. `seen` is what shows of its text (issue #857).
+fn unwrapped_widths(
+    p: &engine::Paragraph,
+    seen: &engine::VisibleText<'_>,
+    laid: &ParagraphBox,
+) -> (f32, f32) {
+    let stops = text_pipeline::break_opportunities(&seen.text);
     let mut segments = vec![0.0_f32; stops.len() + 1];
     let mut line_width = 0.0_f32;
     for line in &laid.lines {
         let mut ink = 0.0_f32;
         for run in &line.runs {
             for g in &run.glyphs {
-                let at = (run.source_range.start + g.cluster) as usize;
-                let space = text
-                    .get(at..)
-                    .and_then(|t| t.chars().next())
-                    .is_some_and(char::is_whitespace);
-                if space {
+                let at = run.source_range.start + g.cluster;
+                let c = p.text.get(at as usize..).and_then(|t| t.chars().next());
+                if c.is_some_and(char::is_whitespace) {
                     continue;
                 }
-                let segment = stops.partition_point(|&s| s <= at);
-                segments[segment] += g.x_advance;
-                ink += g.x_advance;
+                let mut asked = g.x_advance;
+                if c == Some('\u{FFFC}') || run.math.is_some() {
+                    asked -= line_filling(p, run, at, g.x_advance);
+                }
+                let segment = stops.partition_point(|&s| s <= seen.to_visible(at) as usize);
+                segments[segment] += asked;
+                ink += asked;
             }
         }
-        line_width = line_width.max(ink).max(line.width);
+        line_width = line_width.max(ink).max(asked_line_width(p, line));
     }
     (segments.into_iter().fold(0.0, f32::max), line_width)
 }
+
+#[cfg(test)]
+#[path = "table_widths_tests.rs"]
+mod tests;

@@ -82,6 +82,8 @@ pub(crate) struct GapContext<'f, 's> {
     pub(crate) italic: bool,
     /// `<w:caps/>`: the glyphs are those of the upper-cased text.
     pub(crate) caps: bool,
+    /// Spaced letters: no ligature ([`crate::char_fx::stands_apart`]).
+    pub(crate) apart: bool,
 }
 
 /// Whether [`fill_gaps`] has anything to look at in `source`: some glyph is
@@ -230,10 +232,16 @@ impl GapContext<'_, '_> {
         );
         let raw = &self.stretch[lo..hi];
         let (text, map) = transform_for_shape(raw, self.caps, false);
+        let whole = 0..text.len() as u32;
         let context = ShapeContext {
             pre: &self.stretch[..lo],
             post: &self.stretch[hi..],
             mark_clusters: false,
+            no_ligatures: if self.apart {
+                std::slice::from_ref(&whole)
+            } else {
+                &[]
+            },
         };
         let shaped = shape_text_in_context(face, &text, self.direction, self.px_size, context);
         let mut glyphs = shaped.glyphs;

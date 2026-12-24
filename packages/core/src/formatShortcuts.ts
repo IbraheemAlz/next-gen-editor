@@ -4,17 +4,18 @@
  * writes its key into its tooltip with {@link withShortcut}, so the two
  * never disagree. The table with its sources is UX_BEHAVIOR_SPEC §IX.
  *
- * Rows are matched on `KeyboardEvent.code`, the physical key (an Arabic
- * layout reports another letter), through `shortcutChord` (AltGr types a
- * character, it is never a shortcut). Two presses stay the browser's even
- * though their physical key is in the table: a layout's own `+` and `-`
- * keys (German has them where US has `]` and `/`) zoom the page.
+ * Rows are matched on `shortcutCode` (the Latin letter the press types, else
+ * the physical key: an Arabic layout types another letter) and
+ * `shortcutChord` (AltGr types a character, it is never a shortcut). Two
+ * presses stay the browser's even though their physical key is in the
+ * table: a layout's own `+` and `-` keys (German has them where US has `]`
+ * and `/`) zoom the page.
  *
  * A row's `run` is the engine command to post as it is: none carries a
  * position, so the engine acts on its LIVE selection and a key pressed
  * right after typing needs no state of the shell's.
  */
-import { shortcutChord, typesAltGrCharacter, type ChordKeyEvent } from './keyChord';
+import { shortcutChord, shortcutCode, typesAltGrCharacter, type ChordKeyEvent } from './keyChord';
 import type { Command, FormattingToggle, SelectionFormat } from './types';
 
 /** The subset of `KeyboardEvent` the table reads. */
@@ -141,9 +142,10 @@ export function formatShortcut(
     apple = onApple(),
 ): FormatShortcutAction | undefined {
     if (isLayoutZoomKey(e)) return undefined;
+    const pressed = shortcutCode(e);
     for (const id of FORMAT_SHORTCUT_IDS) {
         const row = ROWS[id];
-        if (row.keys.some(([mods, code]) => code === e.code && holds(mods, e, apple))) {
+        if (row.keys.some(([mods, code]) => code === pressed && holds(mods, e, apple))) {
             return row.run;
         }
     }

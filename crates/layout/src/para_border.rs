@@ -839,7 +839,8 @@ impl Steps {
 /// Issue #822 — what `blocks[i]`, a shaded paragraph without borders, fills:
 /// from indent to indent. The spacing down to a shaded paragraph with the
 /// same indents right under it is filled too, in THIS paragraph's colour;
-/// under any other neighbour it stays bare.
+/// under any other neighbour it stays bare. Issue #857 — a hidden paragraph
+/// between the two is no neighbour.
 fn lone_fill(blocks: &[LayoutBlock], i: usize, clip: Option<(f32, f32)>) -> Option<[f32; 4]> {
     let p = blocks.get(i)?.as_paragraph()?;
     let f = p.shading?;
@@ -851,7 +852,8 @@ fn lone_fill(blocks: &[LayoutBlock], i: usize, clip: Option<(f32, f32)>) -> Opti
         (x0, x1) = (x0.max(left), x1.min(right));
     }
     let mut y1 = p.origin.y + p.size.height;
-    if let Some(LayoutBlock::Paragraph(n)) = blocks.get(i + 1)
+    let below = blocks[i + 1..].iter().find(|b| !b.is_collapsed());
+    if let Some(LayoutBlock::Paragraph(n)) = below
         && n.borders.is_none()
         && let Some(g) = n.shading
         && near(n.origin.x, p.origin.x)

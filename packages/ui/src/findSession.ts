@@ -131,6 +131,9 @@ export const ROWS = 100;
 /** How long the document has to rest before its matches are counted again. */
 export const SETTLE_MS = 200;
 
+/** The first row of the part of the list that shows `match`. */
+const pageOf = (match: number): number => Math.floor(match / ROWS) * ROWS;
+
 const NO_OPTIONS: FindOptions = {
     matchCase: false,
     wholeWords: false,
@@ -157,8 +160,6 @@ export function createFindSession(deps: FindSessionDeps): FindSession {
     /* The text changed and its first match has not been asked for. */
     let moveWanted = false;
     let firstRow = 0;
-    /* The query the listed rows answer. */
-    let listed = '';
     let drawing = false;
     let drawWanted = false;
     /* Commands of ours that move the selection or edit, not answered yet:
@@ -230,34 +231,39 @@ export function createFindSession(deps: FindSessionDeps): FindSession {
         searching = true;
         void quietly(port.find(q, firstRow, ROWS)).then((evt) => {
             searching = false;
-            if (evt?.type === 'FIND_RESULTS' && at === asked) found(evt, JSON.stringify(q));
+            if (evt?.type === 'FIND_RESULTS' && at === asked) found(evt);
             search();
         });
         draw();
     };
 
-    const found = (evt: Extract<Event, { type: 'FIND_RESULTS' }>, of: string): void => {
+    const listFrom = (row: number): void => {
+        if (row === firstRow) return;
+        firstRow = row;
+        searchWanted = true;
+    };
+
+    const found = (evt: Extract<Event, { type: 'FIND_RESULTS' }>): void => {
+        if (evt.count > 0 && evt.first_row >= evt.count) {
+            /* There are fewer matches now than the list was scrolled past
+               (an undo, another document): the reply has no rows. */
+            listFrom(pageOf(evt.count - 1));
+            return;
+        }
         const before = results();
+        /* The same rows: the list keeps its elements (and its focus). Told by
+           what they say: Alt+F9 changes them and no revision. */
         const same =
-            before !== undefined &&
-            listed === of &&
-            before.revision === evt.document_revision &&
-            before.firstRow === evt.first_row;
-        listed = of;
+            before !== undefined && JSON.stringify(before.rows) === JSON.stringify(evt.rows);
         setResults({
             count: evt.count,
             current: evt.current,
             firstRow: evt.first_row,
-            /* The same rows: the list keeps its elements (and its focus). */
             rows: same ? before.rows : evt.rows,
             revision: evt.document_revision,
         });
         if (evt.current !== undefined && evt.current !== before?.current) {
-            const page = Math.floor(evt.current / ROWS) * ROWS;
-            if (page !== firstRow) {
-                firstRow = page;
-                searchWanted = true;
-            }
+            listFrom(pageOf(evt.current));
         }
     };
 

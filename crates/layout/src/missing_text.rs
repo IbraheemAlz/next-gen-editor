@@ -57,9 +57,12 @@ pub(crate) fn note_undrawn(text: &str, face: &LoadedFont) {
     note_text(text, |c| face.covers(c) && !face.is_color());
 }
 
-/// Name the characters of `cluster`, an emoji no loaded colour face has.
+/// Name the characters of `cluster`, an emoji no loaded colour face has. The
+/// digit of a keycap is not one of them: every text face has it, and a shell
+/// that looks it up among its emoji and symbols faces finds none.
 pub(crate) fn note_emoji(cluster: &str) {
-    MISSING.with_borrow_mut(|m| m.emoji.extend(cluster.chars().filter(|&c| needs_glyph(c))));
+    let named = cluster.chars().filter(|&c| c > '\u{7e}' && needs_glyph(c));
+    MISSING.with_borrow_mut(|m| m.emoji.extend(named));
 }
 
 /// Name what no face of `fonts` draws of a text that is not laid out yet (a

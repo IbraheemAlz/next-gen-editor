@@ -338,3 +338,64 @@ fn the_pdf_draws_the_shapes() {
         assert!(text.matches(" c\n").count() > 30, "{profile:?}: curves");
     }
 }
+
+/// One red shape of `cx` x `cy` EMU turned by `rot`, in line with the text;
+/// with `text` it is a text box.
+fn turned_shape(preset: &str, rot: i64, (cx, cy): (i64, i64), text: &str) -> String {
+    let story = match text {
+        "" => String::new(),
+        t => format!(
+            "<wps:txbx><w:txbxContent><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:txbxContent></wps:txbx>"
+        ),
+    };
+    document(&format!(
+        "<w:p><w:r><w:drawing><wp:inline><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><a:graphic>\
+         <a:graphicData uri=\"s\"><wps:wsp><wps:cNvSpPr/><wps:spPr><a:xfrm rot=\"{rot}\">\
+         <a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"{preset}\"/>\
+         <a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></wps:spPr>{story}<wps:bodyPr/></wps:wsp>\
+         </a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"
+    ))
+}
+
+/// A turned shape answers with its angle, so its outline, its handles and a
+/// click follow what is painted, as for a picture (issue #191).
+#[test]
+fn a_turned_shape_says_how_far_it_is_turned() {
+    let arrow = turned_shape("rightArrow", 5_400_000, (3_657_600, 914_400), "");
+    let mut e = open(&docx_of(&arrow, &[], &[]));
+    let all = rects(&mut e);
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].rotation_deg, 90.0);
+    assert!(all[0].rect.w > all[0].rect.h, "the frame before the turn");
+    let (_, r) = &painted(&scene(&e))[0];
+    assert!(near(r.width(), 72.0) && near(r.height(), 288.0), "{r:?}");
+
+    let upright = turned_shape("rightArrow", 0, (3_657_600, 914_400), "");
+    let mut e = open(&docx_of(&upright, &[], &[]));
+    assert_eq!(rects(&mut e)[0].rotation_deg, 0.0);
+}
+
+/// The text of a text box does not turn yet (issue #166): its outline waits
+/// for it, or the text would stand outside.
+#[test]
+fn a_turned_text_box_keeps_its_text_inside_its_outline() {
+    let label = turned_shape("rect", 16_200_000, (1_828_800, 457_200), "Chapter");
+    let cmds = scene(&open(&docx_of(&label, &[], &[])));
+    let (_, r) = painted(&cmds)
+        .into_iter()
+        .find(|(i, _)| solid(i) == Some([255, 0, 0, 255]))
+        .expect("the outline");
+    assert!(near(r.width(), 144.0) && near(r.height(), 36.0), "{r:?}");
+    let glyphs: Vec<kurbo::Point> = cmds
+        .iter()
+        .filter_map(|c| match c {
+            DisplayCmd::DrawGlyphRun(run) => Some(run),
+            _ => None,
+        })
+        .flat_map(|run| run.glyphs.iter().map(|g| kurbo::Point::new(g.x, g.y)))
+        .collect();
+    assert!(
+        !glyphs.is_empty() && glyphs.iter().all(|p| r.contains(*p)),
+        "{glyphs:?} in {r:?}"
+    );
+}

@@ -1179,15 +1179,17 @@ impl StoryTarget {
     }
 }
 
-/// `real` with the edited story `at` holding `blocks`, dirty for the
-/// writer (stray section markers stripped); `real` unchanged when the
+/// `real` with the story `at` as `edited`, a changed copy of its tree
+/// ([`Engine::story_doc`]), left it: its blocks, dirty for the writer, and
+/// the styles and list definitions the edit made. The ONE way back for every
+/// story edit ([`DocumentTree::with_story_edit`]). `real` unchanged when the
 /// story is gone — every caller has just read it.
 fn write_story(
     real: &DocumentTree,
     at: &engine::StoryRef,
-    blocks: Vec<engine::Block>,
+    edited: &DocumentTree,
 ) -> DocumentTree {
-    real.with_story_blocks(at, blocks)
+    real.with_story_edit(at, edited)
         .unwrap_or_else(|| real.clone())
 }
 
@@ -7035,7 +7037,7 @@ fn cell_natural_width(
                 )
                 .lines
                 .iter()
-                .map(|l| l.width - formula::line_slack(l))
+                .map(|l| table_widths::asked_line_width(&p, l))
                 .fold(0.0_f32, f32::max)
             }
             engine::Block::Table(t) if depth >= MAX_TABLE_LAYOUT_DEPTH => {
@@ -16852,6 +16854,10 @@ impl Engine {
             {
                 im.width_emu = *width_emu;
                 im.height_emu = *height_emu;
+                /* Issue #856 — a shape carries its turn in its own frame. */
+                if let Some(d) = io.drawing.as_deref() {
+                    im.rotation_deg = shape_layout::turn_degrees(d);
+                }
                 /* Issue #82 — the wrap picker's checked state. */
                 im.wrap = io.anchor.as_deref().map(image_wrap_mode);
             } else if let Some(io) = io
@@ -18851,11 +18857,9 @@ impl Engine {
     that is the SAME recorders as the body's, run on the story tree.
     =========================================================== */
 
-    /// Merge a mutated story tree back into the real document: extract
-    /// its blocks into the active part (marking it dirty for the
-    /// writer), push ONE undo snapshot, collapse the caret, repaint.
-    /// Issue #72 — blocks travel whole: a table inserted in the story
-    /// tree lands in the part instead of being silently dropped.
+    /// Merge a mutated story tree back into the real document
+    /// ([`write_story`]), push ONE undo snapshot, collapse the caret,
+    /// repaint.
     fn commit_story_edit(&mut self, mutated: &DocumentTree, caret: BridgeLogicalPos) -> Event {
         let Some(target) = self.active_story.part() else {
             return Event::error_kind(
@@ -18863,16 +18867,7 @@ impl Engine {
                 "commit_story_edit outside a story",
             );
         };
-        let mut blocks: Vec<engine::Block> = mutated.blocks.iter().cloned().collect();
-        if blocks.is_empty() {
-            /* The band always keeps one paragraph so the caret has a
-            home and the part stays a valid `<w:hdr>/<w:ftr>`. */
-            blocks.push(engine::Block::Paragraph(mutated.new_paragraph()));
-        }
-        let real = self.undo.current();
-        /* `with_updated_*_part` strips any stray `section_end` marker —
-        a part can never masquerade as a section-boundary carrier. */
-        let new_real = write_story(real, &target, blocks);
+        let new_real = write_story(self.undo.current(), &target, mutated);
         self.undo.push(new_real);
         let caret = self.with_selection_doc(|d| clamp_pos(d, caret));
         self.caret_affinity = CaretAffinity::default();
@@ -19092,12 +19087,7 @@ impl Engine {
             /* Keep the selection (a formatting change should not collapse
             it) — commit manually rather than through commit_story_edit. */
             let target = self.active_story.part().expect("guarded by caller");
-            let mut blocks: Vec<engine::Block> = new_doc.blocks.iter().cloned().collect();
-            if blocks.is_empty() {
-                blocks.push(engine::Block::Paragraph(new_doc.new_paragraph()));
-            }
-            let real = self.undo.current();
-            let new_real = write_story(real, &target, blocks);
+            let new_real = write_story(self.undo.current(), &target, new_doc);
             self.undo.push(new_real);
         }
         let kind = self
@@ -20599,11 +20589,10 @@ impl Engine {
     }
 
     /// Issue #72 — the generic story transaction: run a pure
-    /// `DocumentTree` mutation against the synthetic story tree, carry
-    /// doc-wide resources back (numbering always; styles monotonic-OR
-    /// per design review B5), merge the blocks into the part, ONE undo
-    /// push. `preserve_selection` keeps the current range (formatting-
-    /// style commands); `false` collapses to `caret`.
+    /// `DocumentTree` mutation against the synthetic story tree, fold it
+    /// back into the document ([`write_story`]), ONE undo push.
+    /// `preserve_selection` keeps the current range (formatting-style
+    /// commands); `false` collapses to `caret`.
     fn story_mutate(
         &mut self,
         f: impl FnOnce(&DocumentTree) -> DocumentTree,
@@ -20632,24 +20621,7 @@ impl Engine {
         let Some(mutated) = f(&temp) else {
             return self.selection_changed();
         };
-        let mut blocks: Vec<engine::Block> = mutated.blocks.iter().cloned().collect();
-        if blocks.is_empty() {
-            blocks.push(engine::Block::Paragraph(mutated.new_paragraph()));
-        }
-        let real = self.undo.current();
-        let mut new_real = write_story(real, &target, blocks);
-        /* Carry back doc-wide resources the mutation may have touched.
-        numbering: ToggleList mints num ids on the story tree's CLONE —
-        losing them dangles every new list_item (#72's documented
-        hazard). styles/styles_dirty: monotonic OR — a plain overwrite
-        would un-dirty an earlier body ModifyStyle and silently drop it
-        from the next save (design review B5). */
-        new_real.numbering = mutated.numbering.clone();
-        new_real.styles = mutated.styles.clone();
-        /* Issue #864 — Insert Table and the style gallery define table
-        styles. */
-        new_real.table_styles = mutated.table_styles.clone();
-        new_real.styles_dirty |= mutated.styles_dirty;
+        let new_real = write_story(self.undo.current(), &target, &mutated);
         self.undo.push(new_real);
         if preserve_selection {
             if let Some(sel) = self.selection.clone() {

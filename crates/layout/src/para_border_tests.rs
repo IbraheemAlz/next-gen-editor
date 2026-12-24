@@ -716,6 +716,20 @@ fn the_upper_paragraph_fills_the_gap_between_equal_indents() {
     boxed_below.shading = fill(GREEN, [0.0; 2]);
     let blocks = stack(vec![shaded(1, YELLOW, [0.0; 2]), boxed_below], 10.0);
     assert_eq!(fills(&blocks, None)[0].0[3], 20.0);
+    /* Hidden paragraphs in between are not there (issue #857). */
+    let hidden = || block(ParagraphBox::collapsed(WIDTH, ShapingDirection::Ltr));
+    let mut blocks = stack(
+        vec![shaded(1, YELLOW, [0.0; 2]), shaded(2, GREEN, [0.0; 2])],
+        10.0,
+    );
+    blocks.splice(1..1, [hidden(), hidden()]);
+    assert_eq!(
+        fills(&blocks, None)
+            .iter()
+            .map(|(r, c)| (r[1], r[3], *c))
+            .collect::<Vec<_>>(),
+        [(0.0, 30.0, YELLOW), (30.0, 50.0, GREEN)]
+    );
     /* At a column break nothing lies under it. */
     let mut blocks = stack(
         vec![shaded(1, YELLOW, [0.0; 2]), shaded(2, GREEN, [0.0; 2])],

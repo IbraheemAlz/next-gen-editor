@@ -1,9 +1,10 @@
 //! Issue #855 — character spacing and scale (`<w:spacing>`, `<w:w>`), put
 //! into the advances of text that is already shaped.
 //!
-//! Both change where glyphs stand, never which glyphs they are: Arabic
-//! letters keep their joined shapes and are pulled apart with real gaps, as
-//! Word prints them. The line builder and the width probe take their glyphs
+//! Both change where glyphs stand, never which glyphs they are (but for a
+//! Latin ligature, [`stands_apart`]): Arabic letters keep their joined
+//! shapes and are pulled apart with real gaps, as Word prints them. The line
+//! builder and the width probe take their glyphs
 //! from the same place (`shape_stretch`), so a line breaks, justifies and
 //! places its caret by the same advances.
 
@@ -44,6 +45,15 @@ pub(crate) fn space_and_scale(
             last.x_advance += spacing;
         }
     }
+}
+
+/// Whether the letters of text with the effects `fx` stand apart: a ligature
+/// would keep some of them together and take their spacing, so the optional
+/// ones are off (`text_pipeline::ShapeContext::no_ligatures`). Not in the
+/// complex scripts: there `liga` holds what the script needs (shadda with
+/// kasra, the word Allah), and the letters keep their joined shapes.
+pub(crate) fn stands_apart(fx: &SpanFx, complex: bool) -> bool {
+    fx.spacing_px != 0.0 && !complex
 }
 
 /// How much a line grows above and below for the runs `<w:position>` moves

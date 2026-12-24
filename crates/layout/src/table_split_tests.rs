@@ -101,6 +101,7 @@ fn row(cells: Vec<TableCellBox>) -> TableRowBox {
         cant_split: false,
         source_row: 0,
         exact_height: false,
+        border_above: 0.0,
         border_below: 0.0,
         closed: false,
     }

@@ -204,9 +204,9 @@ impl Engine {
     }
 
     /// Commit `edited`, a changed copy of the tree the selection addresses, as
-    /// one undo step; in a story its blocks go back into their part of `base`
-    /// with the link style they use. `caret` collapses the selection there;
-    /// `None` keeps it (no text moved).
+    /// one undo step; in a story it goes back into its part of `base`
+    /// ([`write_story`]). `caret` collapses the selection there; `None` keeps
+    /// it (no text moved).
     fn commit_link_edit(
         &mut self,
         base: &DocumentTree,
@@ -215,13 +215,7 @@ impl Engine {
     ) -> Event {
         let doc = match self.active_story.part() {
             None => edited,
-            Some(part) => {
-                let blocks = edited.blocks.iter().cloned().collect();
-                let mut doc = write_story(base, &part, blocks);
-                doc.link_styles = edited.link_styles;
-                doc.styles_dirty |= edited.styles_dirty;
-                doc
-            }
+            Some(part) => write_story(base, &part, &edited),
         };
         self.undo.push(doc);
         if let Some(at) = caret {
@@ -250,7 +244,9 @@ fn link_place(
 ) -> Option<(DocumentTree, String, String)> {
     match place {
         bridge::DocumentPlace::Bookmark { name } => {
-            doc.anchor_place(&name)?;
+            /* The link says the name as the bookmark does: found here in any
+            case, it must be found by every other reader of the file too. */
+            let (_, name) = doc.anchor(&name)?;
             Some((doc, name.clone(), name))
         }
         bridge::DocumentPlace::Heading { path } => {

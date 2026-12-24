@@ -72,7 +72,7 @@ pub(crate) fn document_font_substitutions(
 /// Every paragraph of `doc` a page can show: the body (table cells included),
 /// the header / footer stories, the note stories. Text-box stories are not
 /// walked.
-pub(crate) fn visit_document(
+fn visit_document(
     doc: &DocumentTree,
     visit: &mut impl FnMut(&engine::Paragraph, Option<&engine::TableCellLayer>),
 ) {

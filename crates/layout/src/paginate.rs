@@ -5749,6 +5749,7 @@ mod tests {
                 cant_split: false,
                 source_row: out_rows.len() as u32,
                 exact_height: false,
+                border_above: 0.0,
                 border_below: 0.0,
                 closed: false,
             });
@@ -7330,6 +7331,7 @@ mod tests {
             cant_split: false,
             source_row: 0,
             exact_height: false,
+            border_above: 0.0,
             border_below: 0.0,
             closed: false,
         }
@@ -7666,6 +7668,7 @@ mod tests {
             cant_split: false,
             source_row: 0,
             exact_height: false,
+            border_above: 0.0,
             border_below: 0.0,
             closed: false,
         }
@@ -7858,6 +7861,7 @@ mod tests {
             cant_split: false,
             source_row: 0,
             exact_height: false,
+            border_above: 0.0,
             border_below: 0.0,
             closed: false,
         }

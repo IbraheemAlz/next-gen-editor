@@ -26,6 +26,9 @@ export interface ChordKeyEvent {
     readonly key: string;
     /** The physical key (`KeyboardEvent.code`). */
     readonly code?: string | undefined;
+    /** `KeyboardEvent.keyCode`: 65 - 90 name the Latin letter the keyboard
+     *  layout gives the key, also where it types another script. */
+    readonly keyCode?: number | undefined;
     readonly ctrlKey: boolean;
     readonly metaKey: boolean;
     readonly altKey: boolean;
@@ -39,12 +42,15 @@ export type ShortcutChord = 'none' | 'ctrl' | 'ctrl-alt';
  *  character, not an AltGr one. */
 const AZERTY_DIGIT_ROW = 'à&é"\'(-è_ç';
 
-/** Whether `key` is what the physical key `code` types without AltGr. Keys
- *  other than letters and digits carry no name to compare with, so their
- *  character counts as their own. */
+const LATIN_LETTER = /^[a-z]$/i;
+
+/** Whether `key` is what the physical key `code` types without AltGr. A
+ *  Latin letter always is, wherever the layout has it (AltGr adds other
+ *  characters). Keys other than letters and digits carry no name to compare
+ *  with, so their character counts as their own. */
 function isOwnCharacter(code: string | undefined, key: string): boolean {
-    const letter = /^Key([A-Z])$/.exec(code ?? '')?.[1];
-    if (letter !== undefined) return key.toUpperCase() === letter;
+    if (LATIN_LETTER.test(key)) return true;
+    if (/^Key[A-Z]$/.test(code ?? '')) return false;
     const digit = /^Digit(\d)$/.exec(code ?? '')?.[1];
     if (digit !== undefined) return key === digit || key === AZERTY_DIGIT_ROW[Number(digit)];
     return true;
@@ -64,13 +70,18 @@ export function typesAltGrCharacter(e: ChordKeyEvent): boolean {
     return Array.from(e.key).length === 1 && !isOwnCharacter(e.code, e.key);
 }
 
-/** The key a shortcut table looks up, as a `KeyboardEvent.code`: the Latin
- *  letter the press types, wherever the layout has it (Ctrl+Z is `KeyY` on a
- *  German keyboard, Ctrl+A is `KeyQ` on a French one), else the physical key
- *  (an Arabic layout types no Latin letter at all). Never compare `code`
- *  with a letter key yourself. */
-export function shortcutCode(e: Pick<ChordKeyEvent, 'key' | 'code'>): string {
-    return /^[a-z]$/i.test(e.key) ? `Key${e.key.toUpperCase()}` : (e.code ?? '');
+/** The key a shortcut table looks up, spelled as a `KeyboardEvent.code`
+ *  (issue #971): the Latin letter the press types, wherever the layout has
+ *  it. Ctrl+Z is the physical key `KeyY` on a German keyboard, Ctrl+A is
+ *  `KeyQ` on a French one and Ctrl+C `KeyI` on Dvorak. A press that types no
+ *  Latin letter is the letter its layout names the key by (an Arabic AZERTY
+ *  keyboard), else the physical key. Never compare `code` with a letter key
+ *  yourself. */
+export function shortcutCode(e: Pick<ChordKeyEvent, 'key' | 'code' | 'keyCode'>): string {
+    const letter = LATIN_LETTER.test(e.key) ? e.key : String.fromCharCode(e.keyCode ?? 0);
+    /* Capitals only: 97 - 122 are the number pad and the function keys. */
+    if (LATIN_LETTER.test(e.key) || /^[A-Z]$/.test(letter)) return `Key${letter.toUpperCase()}`;
+    return e.code ?? '';
 }
 
 /** The shortcut chord this press holds (see the module docs). */

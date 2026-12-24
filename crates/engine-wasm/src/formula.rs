@@ -20,6 +20,11 @@ pub(crate) fn take_face_wanted() -> bool {
     FACE_WANTED.take()
 }
 
+/// The document holds a formula and no loaded face is made for formulas.
+pub(crate) fn want_face() {
+    FACE_WANTED.set(true);
+}
+
 /// `formula`, which stands in `para`, laid out `max_width` wide.
 #[inline(never)]
 pub(crate) fn set_formula(
@@ -32,7 +37,7 @@ pub(crate) fn set_formula(
     sctx: StyleContext,
 ) -> Arc<MathBox> {
     if fonts.math_face().is_none() {
-        FACE_WANTED.set(true);
+        want_face();
     }
     let base = sctx.run_base(para.style_id.as_deref());
     let style = sctx.text_style(&base, None);

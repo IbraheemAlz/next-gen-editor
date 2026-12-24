@@ -19,7 +19,7 @@ use crate::parts::textbox::vml_color;
 use crate::schema::drawing::vml_length_emu;
 use crate::schema::measure::vml_angle;
 use engine::horizontal_line::{HorizontalLine, HorizontalLineAlign, HorizontalLineWidth};
-use engine::watermark::{MAX_WATERMARK_CHARS, Watermark};
+use engine::watermark::{MAX_WATERMARK_CHARS, TEXT_WATERMARK_NAME, Watermark};
 use engine::{
     FloatAlign, FloatAnchor, FloatOffset, HRelativeFrom, InlineKind, InlineObject, VRelativeFrom,
 };
@@ -87,6 +87,8 @@ struct Shape {
     style: Vec<(String, String)>,
     color: [u8; 3],
     alpha: u8,
+    /// Named like Word's own watermark.
+    watermark: bool,
 }
 
 /// The watermark or the line `fragment` (one `<w:pict>`) is.
@@ -110,6 +112,8 @@ pub(crate) fn read(fragment: &[u8]) -> Option<PageVml> {
                         style: style_of(&e),
                         color: [r, g, b],
                         alpha: 255,
+                        watermark: attr(&e, b"id")
+                            .is_some_and(|id| id.contains(TEXT_WATERMARK_NAME)),
                     });
                 }
                 b"v:fill" => {
@@ -157,6 +161,7 @@ fn watermark(s: &Shape, text: &str, font: &[(String, String)]) -> Option<PageVml
         rotation: get(&s.style, "rotation")
             .map(|v| vml_angle(v, || "v:shape/@style rotation".to_string()))
             .unwrap_or(0),
+        word_art: !s.watermark,
     };
     Some(PageVml::Watermark(w, Box::new(anchor(&s.style))))
 }
@@ -303,6 +308,11 @@ fn watermark_element(w: &Watermark, id: u32) -> String {
             pt_free((f64::from(a) / 255.0 * 100.0).round() / 100.0)
         )
     };
+    let name = if w.word_art {
+        "WordArt"
+    } else {
+        TEXT_WATERMARK_NAME
+    };
     let mut font = format!("font-family:\"{}\";font-size:1pt", w.font);
     if w.bold {
         font.push_str(";font-weight:bold");
@@ -311,7 +321,7 @@ fn watermark_element(w: &Watermark, id: u32) -> String {
         font.push_str(";font-style:italic");
     }
     format!(
-        "<w:pict{NS}>{TEXT_PATH_TYPE}<v:shape id=\"PowerPlusWaterMarkObject{id}\" \
+        "<w:pict{NS}>{TEXT_PATH_TYPE}<v:shape id=\"{name}{id}\" \
 o:spid=\"_x0000_s{}\" type=\"#_x0000_t136\" style=\"position:absolute;margin-left:0;\
 margin-top:0;width:{}pt;height:{}pt;{rotation}z-index:-251658240;\
 mso-position-horizontal:center;mso-position-horizontal-relative:margin;\

@@ -2000,6 +2000,7 @@ fn shape_stretch<'f, 'o>(
                     bold: sf.bold,
                     italic: sf.italic,
                     caps: piece.span.caps_transform,
+                    apart: crate::char_fx::stands_apart(&piece.span.fx, piece.complex),
                 };
                 let text = ShapedText {
                     resolved,
@@ -2095,10 +2096,22 @@ fn shape_group(
             .next()
             .is_some_and(text_pipeline::continues_cluster)
     });
+    /* Issue #855 — the bytes of `text` whose letters stand apart. */
+    let in_text = |byte: u32| {
+        let src = byte - abs - g_start as u32;
+        map.as_deref()
+            .map_or(src, |m| m.partition_point(|&s| s < src) as u32)
+    };
+    let apart: Vec<std::ops::Range<u32>> = members
+        .iter()
+        .filter(|p| crate::char_fx::stands_apart(&p.span.fx, p.complex))
+        .map(|p| in_text(p.range.start)..in_text(p.range.end))
+        .collect();
     let context = text_pipeline::ShapeContext {
         pre: &stretch[..g_start],
         post: &stretch[g_end..],
         mark_clusters: seam_in_grapheme,
+        no_ligatures: &apart,
     };
     let mut shaped = text_pipeline::shape_text_in_context(face, &text, direction, px_size, context);
     /* Source cluster of every glyph, relative to the group start. */

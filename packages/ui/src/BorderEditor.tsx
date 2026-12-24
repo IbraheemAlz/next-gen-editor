@@ -16,8 +16,8 @@ import {
     type BridgeBorderStroke,
     type BridgeBorderStyle,
     type BridgeCellBorders,
-    type Color,
 } from '@nge/core';
+import { fromHex } from './pagePalette';
 import './BorderEditor.css';
 
 const BORDER_STYLES: BridgeBorderStyle[] = [
@@ -35,19 +35,6 @@ const MAX_BORDER_EIGHTH_PT = 48;
 
 type Edge = 'top' | 'right' | 'bottom' | 'left';
 const EDGES: Edge[] = ['top', 'right', 'bottom', 'left'];
-
-export function hexToColor(hex: string): Color | undefined {
-    const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
-    if (!m) return undefined;
-    const v = parseInt(m[1]!, 16);
-    return { r: (v >> 16) & 0xff, g: (v >> 8) & 0xff, b: v & 0xff, a: 255 };
-}
-
-export function colorToHex(c: Color | undefined): string {
-    if (!c) return '';
-    const hh = (n: number) => n.toString(16).padStart(2, '0');
-    return `#${hh(c.r)}${hh(c.g)}${hh(c.b)}`;
-}
 
 export interface BorderEditorProps {
     value: BridgeCellBorders;
@@ -67,7 +54,7 @@ export const BorderEditor: Component<BorderEditorProps> = (props) => {
     const pen = (): BridgeBorderStroke => ({
         style: penStyle(),
         size_eighth_pt: penWidthEighth(),
-        color: hexToColor(penColorHex()),
+        color: fromHex(penColorHex()),
     });
 
     const edgeOn = (edge: Edge): boolean => props.value[edge] !== undefined;
