@@ -42,6 +42,7 @@ import {
 import {
     createEditorCommands,
     createEditorState,
+    interfaceLocale,
     useEngine,
     type BlockPath,
     type CommentSnapshot,
@@ -51,6 +52,7 @@ import {
 import { commentFocusFor } from './commentFocus';
 import { createDocumentRows, createRowsInFlight } from './documentRows';
 import { Icon } from './icons';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 import { reviewPaneFor } from './reviewPane';
 import { activeCommentId, comparePos } from './commentConnector';
@@ -78,7 +80,7 @@ function fmtDate(iso: string): string {
     if (!iso) return '–';
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return iso;
-    return d.toLocaleDateString(undefined, {
+    return d.toLocaleDateString(interfaceLocale(), {
         month: 'short',
         day: 'numeric',
         year: 'numeric',
@@ -277,25 +279,25 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
     });
 
     return (
-        <aside class="nge-cm" aria-label="Comments">
+        <aside class="nge-cm" aria-label={t('Comments')}>
             <header class="nge-cm__head">
-                <h3 class="nge-cm__title">{props.title ?? 'Comments'}</h3>
+                <h3 class="nge-cm__title">{props.title ?? t('Comments')}</h3>
                 <span class="nge-cm__count">{rows()?.length}</span>
             </header>
             <Show when={error()}>
                 <div class="nge-cm__error" role="alert">{error()}</div>
             </Show>
             <Show when={rows()?.length === 0}>
-                <div class="nge-cm__empty">No comments in this document.</div>
+                <div class="nge-cm__empty">{t('No comments in this document.')}</div>
             </Show>
             <Show when={threads().length > 0}>
                 <ul class="nge-cm__list" ref={(el) => (listEl = el)}>
                     <For each={threads()}>
-                        {(t) => (
+                        {(thread) => (
                             <li
-                                class={`nge-cm__card ${t.root.resolved ? 'nge-cm__card--resolved' : ''} ${activeId() === t.root.id ? 'nge-cm__card--active' : ''}`}
-                                data-comment-id={t.root.id}
-                                data-anchor={describePos(anchorOf(t.root).start)}
+                                class={`nge-cm__card ${thread.root.resolved ? 'nge-cm__card--resolved' : ''} ${activeId() === thread.root.id ? 'nge-cm__card--active' : ''}`}
+                                data-comment-id={thread.root.id}
+                                data-anchor={describePos(anchorOf(thread.root).start)}
                                 onClick={(e) => {
                                     /* Issue #465 - a click on the card itself
                                        selects its text and reveals it, like
@@ -307,41 +309,41 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                         el.closest('button, textarea, input, a')
                                     )
                                         return;
-                                    void goTo(t.root);
+                                    void goTo(thread.root);
                                 }}
                             >
                                 <div class="nge-cm__card-head">
                                     <div
                                         class="nge-cm__avatar"
                                         aria-hidden="true"
-                                        title={t.root.author || 'Anonymous'}
+                                        title={thread.root.author || t('Anonymous')}
                                     >
-                                        {authorInitials(t.root.author)}
+                                        {authorInitials(thread.root.author)}
                                     </div>
                                     <div class="nge-cm__byline">
                                         <span class="nge-cm__author">
-                                            {t.root.author || 'Anonymous'}
+                                            {thread.root.author || t('Anonymous')}
                                         </span>
-                                        <time class="nge-cm__date">{fmtDate(t.root.date)}</time>
+                                        <time class="nge-cm__date">{fmtDate(thread.root.date)}</time>
                                     </div>
                                 </div>
                                 <p class="nge-cm__text" dir="auto">
-                                    {t.root.text}
+                                    {thread.root.text}
                                 </p>
                                 <div class="nge-cm__loc">
                                     <button
                                         class="nge-cm__goto"
                                         type="button"
-                                        aria-label="Go to comment"
-                                        title="Select the commented text"
-                                        onClick={() => void goTo(t.root)}
+                                        aria-label={t('Go to comment')}
+                                        title={t('Select the commented text')}
+                                        onClick={() => void goTo(thread.root)}
                                     >
-                                        Show in the document
+                                        {t('Show in the document')}
                                     </button>
                                 </div>
-                                <Show when={t.replies.length > 0}>
+                                <Show when={thread.replies.length > 0}>
                                     <ul class="nge-cm__replies">
-                                        <For each={t.replies}>
+                                        <For each={thread.replies}>
                                             {(r) => (
                                                 <li
                                                     class="nge-cm__reply"
@@ -351,13 +353,13 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                                         <div
                                                             class="nge-cm__avatar nge-cm__avatar--reply"
                                                             aria-hidden="true"
-                                                            title={r.author || 'Anonymous'}
+                                                            title={r.author || t('Anonymous')}
                                                         >
                                                             {authorInitials(r.author)}
                                                         </div>
                                                         <div class="nge-cm__byline">
                                                             <span class="nge-cm__author">
-                                                                {r.author || 'Anonymous'}
+                                                                {r.author || t('Anonymous')}
                                                             </span>
                                                             <time class="nge-cm__date">
                                                                 {fmtDate(r.date)}
@@ -376,47 +378,47 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                     <button
                                         class="nge-btn nge-cm__action"
                                         type="button"
-                                        aria-label="Reply to comment"
-                                        aria-expanded={replyFor() === t.root.id}
+                                        aria-label={t('Reply to comment')}
+                                        aria-expanded={replyFor() === thread.root.id}
                                         disabled={replyGate.locked()}
-                                        title={replyGate.title('Reply')}
-                                        onClick={() => toggleReplyDraft(t.root.id)}
+                                        title={replyGate.title(t('Reply'))}
+                                        onClick={() => toggleReplyDraft(thread.root.id)}
                                     >
-                                        Reply
+                                        {t('Reply')}
                                     </button>
                                     <button
                                         class="nge-btn nge-cm__action"
                                         type="button"
-                                        aria-label={t.root.resolved ? 'Reopen comment' : 'Resolve comment'}
+                                        aria-label={t(thread.root.resolved ? 'Reopen comment' : 'Resolve comment')}
                                         disabled={resolveGate.locked()}
-                                        title={resolveGate.title(t.root.resolved ? 'Reopen' : 'Resolve')}
-                                        onClick={() => void toggleResolved(t.root)}
+                                        title={resolveGate.title(t(thread.root.resolved ? 'Reopen' : 'Resolve'))}
+                                        onClick={() => void toggleResolved(thread.root)}
                                     >
-                                        {t.root.resolved ? 'Reopen' : 'Resolve'}
+                                        {t(thread.root.resolved ? 'Reopen' : 'Resolve')}
                                     </button>
                                     <button
                                         class="nge-btn nge-cm__action nge-cm__action--danger"
                                         type="button"
-                                        aria-label="Delete comment"
-                                        disabled={deleteGate.locked() || deleting.has(t.root.id)}
-                                        title={deleteGate.title('Delete comment (removes its replies too)')}
-                                        onClick={() => void remove(t.root.id)}
+                                        aria-label={t('Delete comment')}
+                                        disabled={deleteGate.locked() || deleting.has(thread.root.id)}
+                                        title={deleteGate.title(t('Delete comment (removes its replies too)'))}
+                                        onClick={() => void remove(thread.root.id)}
                                     >
                                         <Icon name="comment-delete" size={16} />
-                                        Delete
+                                        {t('Delete')}
                                     </button>
                                 </div>
-                                <Show when={replyFor() === t.root.id}>
+                                <Show when={replyFor() === thread.root.id}>
                                     <div
                                         class="nge-cm__reply-draft"
                                         role="form"
-                                        aria-label="Reply to comment"
+                                        aria-label={t('Reply to comment')}
                                     >
                                         <textarea
                                             ref={(el) => (replyTextareaEl = el)}
                                             class="nge-cm__reply-textarea"
                                             dir={replyText() === '' ? undefined : 'auto'}
-                                            placeholder="Reply…"
+                                            placeholder={t('Reply…')}
                                             rows={2}
                                             value={replyText()}
                                             onInput={(e) => setReplyText(e.currentTarget.value)}
@@ -425,17 +427,17 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                             <button
                                                 class="nge-btn nge-cm__action"
                                                 type="button"
-                                                onClick={() => toggleReplyDraft(t.root.id)}
+                                                onClick={() => toggleReplyDraft(thread.root.id)}
                                             >
-                                                Cancel
+                                                {t('Cancel')}
                                             </button>
                                             <button
                                                 class="nge-btn nge-btn--primary nge-cm__action"
                                                 type="button"
                                                 disabled={replyText().trim() === '' || replyGate.locked()}
-                                                onClick={() => void submitReply(t.root.id)}
+                                                onClick={() => void submitReply(thread.root.id)}
                                             >
-                                                Reply
+                                                {t('Reply')}
                                             </button>
                                         </div>
                                     </div>

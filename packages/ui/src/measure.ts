@@ -8,6 +8,7 @@
  * user EDITED the field. Re-reading the text on OK turned a 70.9 pt margin
  * into the 0.98 in it was shown as, an edit nobody made (issue #812).
  */
+import { t } from './language';
 
 /** The units the dialogs offer. */
 export type MeasureUnit = 'in' | 'pt';
@@ -36,11 +37,12 @@ export function measureText(value: number, unit: FieldUnit): string {
     return String(round2(value / PT_PER[unit]));
 }
 
-const SUFFIX: Record<FieldUnit, string> = { in: '"', pt: ' pt', '%': '%', '°': '°' };
+const SUFFIX: Record<Exclude<FieldUnit, 'pt'>, string> = { in: '"', '%': '%', '°': '°' };
 
 /** A value in a sentence: `1.83"` / `131.76 pt` / `45°`. */
 export function measureLabel(value: number, unit: FieldUnit): string {
-    return `${measureText(value, unit)}${SUFFIX[unit]}`;
+    const text = measureText(value, unit);
+    return unit === 'pt' ? t('{n} pt', { n: text }) : `${text}${SUFFIX[unit]}`;
 }
 
 /** The value a typed text stands for (points, for a length), or `undefined`
