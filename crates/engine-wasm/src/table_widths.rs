@@ -336,6 +336,33 @@ pub(crate) fn asked_line_width(p: &engine::Paragraph, line: &layout::LineBox) ->
     line.width - filled
 }
 
+/// The numbers of notes among what shows of `p` (issue #857).
+fn note_marks<'a>(
+    p: &'a engine::Paragraph,
+    seen: &'a engine::VisibleText<'_>,
+) -> impl Iterator<Item = layout::NoteMark> + 'a {
+    use engine::InlineKind::{EndnoteRef, FootnoteRef, NoteSelfRef};
+    p.inline_objects.iter().filter_map(|o| {
+        let own_mark_follows = match o.kind {
+            FootnoteRef {
+                custom_mark_follows,
+                ..
+            }
+            | EndnoteRef {
+                custom_mark_follows,
+                ..
+            } => custom_mark_follows,
+            NoteSelfRef { .. } => false,
+            _ => return None,
+        };
+        let at = seen.to_visible(o.at);
+        (at != seen.to_visible(o.at + 1)).then_some(layout::NoteMark {
+            at: at as usize,
+            own_mark_follows,
+        })
+    })
+}
+
 /// The longest stretch between two break opportunities (its trailing white
 /// space hangs, issue #702) and the widest line of paragraph `p` laid out
 /// without wrapping. `seen` is what shows of its text (issue #857).
@@ -344,7 +371,7 @@ fn unwrapped_widths(
     seen: &engine::VisibleText<'_>,
     laid: &ParagraphBox,
 ) -> (f32, f32) {
-    let stops = text_pipeline::break_opportunities(&seen.text);
+    let stops = layout::line_opportunities(&seen.text, note_marks(p, seen));
     let mut segments = vec![0.0_f32; stops.len() + 1];
     let mut line_width = 0.0_f32;
     for line in &laid.lines {

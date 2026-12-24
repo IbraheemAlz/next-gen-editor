@@ -35,13 +35,14 @@
 //! none is a paragraph's first, when it only has room for the item's number.
 
 use crate::boxes::{LineBox, LineHyphen};
-use crate::break_rules::takes_by_squeezing;
+use crate::break_rules::{NoteMark, line_opportunities, takes_by_squeezing};
 use crate::hyphen::{
     append_break_hyphen, auto_hyphen_point, break_hyphen_advance, ends_at_soft_hyphen,
 };
 use crate::marker::MarkerLead;
 use crate::paragraph::{
-    InlineObjectInfoKind, ParagraphConfig, build_line, char_break_fit_width, ink_end, segment_fits,
+    InlineObjectInfo, InlineObjectInfoKind, ParagraphConfig, build_line, char_break_fit_width,
+    ink_end, segment_fits,
 };
 use crate::probe::Probe;
 use crate::tabs::{
@@ -49,7 +50,7 @@ use crate::tabs::{
 };
 use std::ops::Range;
 use std::sync::Arc;
-use text_pipeline::{Alignment, break_opportunities};
+use text_pipeline::Alignment;
 
 /// One composed line before it is positioned: the shaped box, and how it
 /// was filled — what justification and alignment go by.
@@ -183,7 +184,8 @@ pub(crate) struct LineFiller<'c, 'a> {
     pub cfg: &'c ParagraphConfig<'a>,
     /// The paragraph's order (#706) and the widths of its text.
     probe: Probe<'c, 'a>,
-    /// UAX #14 opportunities over the whole text, ascending.
+    /// Where a line may end, over the whole text, ascending
+    /// ([`line_opportunities`]).
     breaks: Vec<usize>,
     /// Every tab of the text, ascending, and the stops they choose from.
     tabs: Vec<TabAt>,
@@ -198,7 +200,7 @@ impl<'c, 'a> LineFiller<'c, 'a> {
         LineFiller {
             cfg,
             probe: Probe::new(cfg),
-            breaks: break_opportunities(cfg.text),
+            breaks: line_opportunities(cfg.text, cfg.inline_objects.iter().filter_map(note_mark)),
             tabs: tabs_of(cfg.text, cfg.inline_objects),
             rules: TabRules::of(cfg, number),
             displays: displays_of(cfg),
@@ -522,6 +524,17 @@ pub(crate) fn blank_lead(rules: &TabRules<'_>, frame: LineFrame) -> f32 {
     match rules.leading(0, frame) {
         Some(Reach::Stop(tab) | Reach::Beyond { alone: tab }) => tab.alone().min(frame.width),
         None => 0.0,
+    }
+}
+
+/// The number of a note, as far as line breaking goes.
+fn note_mark(o: &InlineObjectInfo) -> Option<NoteMark> {
+    match &o.kind {
+        InlineObjectInfoKind::NoteMarker { text, anchor } => Some(NoteMark {
+            at: o.at as usize,
+            own_mark_follows: text.is_empty() && anchor.is_some(),
+        }),
+        _ => None,
     }
 }
 

@@ -1,10 +1,13 @@
 //! Issue #1241 — a justified line squeezes its spaces to take one more word:
 //! Word's own line ends (its PDF of `tools/layout-compare`, `make_probes.py`,
-//! `justify`), in points.
+//! `justify`), in points. And the number of a note stays with its word.
 
 use crate::boxes::{LineBox, ParagraphBox, StyleSpan};
 use crate::break_rules::takes_by_squeezing;
-use crate::paragraph::{ParagraphConfig, layout_paragraph, layout_paragraph_fragment};
+use crate::paragraph::{
+    InlineObjectInfo, InlineObjectInfoKind, ParagraphConfig, layout_paragraph,
+    layout_paragraph_fragment,
+};
 use crate::tabs::{DEFAULT_TAB_GRID_PT, TabKind};
 use crate::{BreakRules, WrapCutout, layout_paragraph_wrapped};
 use std::collections::HashMap;
@@ -300,5 +303,60 @@ fn every_composer_squeezes() {
     assert_eq!(
         part.lines[0].width.to_bits(),
         whole.lines[0].width.to_bits()
+    );
+}
+
+/// The lines of `text`, `#` for the number `mark` of a note at each of its
+/// object characters.
+fn lines_with_notes(text: &str, width: f32, mark: &str, alignment: Alignment) -> Vec<String> {
+    let anchor = engine::NoteAnchor {
+        kind: engine::NoteKind::Footnote,
+        id: 2,
+    };
+    let note = |(at, _)| InlineObjectInfo {
+        at: at as u32,
+        width_px: 0.0,
+        height_px: 0.0,
+        kind: InlineObjectInfoKind::NoteMarker {
+            text: mark.to_owned(),
+            anchor: Some(anchor),
+        },
+    };
+    let notes: Vec<InlineObjectInfo> = text.match_indices('\u{FFFC}').map(note).collect();
+    let (fonts, spans) = (stack(), spans(text));
+    let p = layout_paragraph(ParagraphConfig {
+        inline_objects: &notes,
+        alignment,
+        ..cfg(text, width, &fonts, &spans, LTR)
+    });
+    let shown = lines(&p, text);
+    shown.iter().map(|l| l.replace('\u{FFFC}', "#")).collect()
+}
+
+/// The number of a note is a character of the word in front of it: both stand
+/// on one line. The first case is a line of Word's own page.
+#[test]
+fn the_number_of_a_note_stays_with_its_word() {
+    let text = "answered all three at once, and it did so with a severity that surprised even its \
+                supporters.\u{FFFC} Such a reading has its limits, because the letters that \
+                survive are those that somebody had a reason to keep.";
+    let page = lines_with_notes(text, 425.15, "12", Alignment::Justify);
+    assert!(page[0].ends_with("even its supporters.#"), "{page:?}");
+    assert!(page[1].starts_with("Such a reading"), "{page:?}");
+
+    let left = |text: &str, width: f32, mark: &str| {
+        lines_with_notes(text, width, mark, Alignment::Start).join("|")
+    };
+    let two = wide("aaaa bbbb!", LTR) + 1.0;
+    assert_eq!(left("aaaa bbbb!\u{FFFC} cc", two, "1"), "aaaa|bbbb!# cc");
+    assert_eq!(left("aaaa bbbb! cc", two, "1"), "aaaa bbbb!|cc");
+    /* Behind a space the line may end. */
+    assert_eq!(left("aaaa bbbb! \u{FFFC} cc", two, "1"), "aaaa bbbb!|# cc");
+    /* The author's own mark is text behind an empty number. */
+    assert_eq!(left("aaaa bbbb!\u{FFFC}* cc", two, ""), "aaaa|bbbb!#* cc");
+    /* A word no line can hold is cut as ever. */
+    assert_eq!(
+        left("bbbb!\u{FFFC}", two / 3.0, "1").replace('|', ""),
+        "bbbb!#"
     );
 }

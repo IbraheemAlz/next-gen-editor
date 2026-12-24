@@ -173,6 +173,28 @@ fn a_column_as_wide_as_a_word_never_cuts_it() {
     assert!(cut.is_empty(), "{} words were cut: {cut:?}", cut.len());
 }
 
+/// The number of a note counts to its word: a line never ends between them, so
+/// the column has room for both.
+#[test]
+fn a_column_has_room_for_a_word_and_the_number_of_its_note() {
+    let note = "<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr>\
+                <w:footnoteReference w:id=\"2\"/></w:r>";
+    let (plain, noted) = (text("supporters"), format!("{}{note}", text("supporters")));
+    let t = lay_out(&table(
+        "",
+        &[(Width::Twips(20), &[&plain]), (Width::Twips(20), &[&noted])],
+    ));
+    let [plain, noted] = &t.rows[0].cells[..] else {
+        panic!("two cells")
+    };
+    assert_eq!((lines(plain), lines(noted)), (1, 1));
+    assert!(
+        noted.size.width > plain.size.width + 3.0,
+        "{:?}",
+        noted.size
+    );
+}
+
 /// A blank inside hidden text parts no word of what shows.
 #[test]
 fn hidden_text_breaks_no_word() {

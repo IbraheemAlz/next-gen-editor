@@ -87,7 +87,7 @@ pub use boxes::{
     TabLeaderKind, TableBox, TableCellBox, TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph,
     VisualRun, WrapSide, stacked_height,
 };
-pub use break_rules::{BreakRules, INERT_BREAK};
+pub use break_rules::{BreakRules, INERT_BREAK, NoteMark, line_opportunities};
 pub use cell_diagonal::CellDiagonal;
 pub use check_box::{CheckBoxShape, CheckMark, check_mark, without_drawn_boxes};
 pub use column_flow::{ColumnReflow, refit_fragment};

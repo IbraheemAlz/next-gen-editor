@@ -2,6 +2,7 @@
 //! container-dependent half of line composition ([`crate::paragraph`]).
 
 use crate::boxes::LineBox;
+use crate::paragraph::SENTINEL_LEN;
 
 /// How the composer treats the break characters of a paragraph's text. The
 /// default is Word's own behaviour for a body paragraph.
@@ -59,6 +60,38 @@ fn ends_at_soft_break(line: &LineBox, text: &str) -> bool {
     text.get(end..)
         .and_then(|rest| rest.chars().next())
         .is_some_and(|c| c == '\u{2028}' || c == engine::run_content::CARRIAGE_RETURN)
+}
+
+/// The number of a note in a text, as far as line breaking goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoteMark {
+    /// Its character (U+FFFC) in the text.
+    pub at: usize,
+    /// It shows nothing itself: the author's own mark is the text behind it.
+    pub own_mark_follows: bool,
+}
+
+/// Where a line of `text` may end: UAX #14, but never between a word and the
+/// number of a note behind it. The number is a character of its word to Word,
+/// and goes on to the next line with it (measured in its PDF); UAX #14 sees an
+/// object there, beside which a line may always end. `notes` in the order they
+/// stand in.
+pub fn line_opportunities(text: &str, notes: impl IntoIterator<Item = NoteMark>) -> Vec<usize> {
+    let mut breaks = text_pipeline::break_opportunities(text);
+    let mut glued = Vec::new();
+    for note in notes {
+        let front = text.get(..note.at).and_then(|t| t.chars().next_back());
+        if front.is_some_and(|c| !c.is_whitespace() && c != '\u{200B}') {
+            glued.push(note.at);
+        }
+        if note.own_mark_follows {
+            glued.push(note.at + SENTINEL_LEN as usize);
+        }
+    }
+    if !glued.is_empty() {
+        breaks.retain(|b| *b == text.len() || glued.binary_search(b).is_err());
+    }
+    breaks
 }
 
 /// Issue #256 — the stand-in for a break character that does nothing where

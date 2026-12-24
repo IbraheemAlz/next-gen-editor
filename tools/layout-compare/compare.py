@@ -57,9 +57,9 @@ def words(pdf):
             now.text += text
             now.x0, now.x1 = min(now.x0, g.x0), max(now.x1, g.x1)
             now.fonts.add(g.font)
-            if text[-1] in '-–—/':
+            if text[-1] in '-–—/' or now.text.endswith('....'):
                 now = None
-    return out
+    return [w for w in out if w.text.strip('.')]  # the dots a tab leads with are no words
 
 
 def number_lines(ws):

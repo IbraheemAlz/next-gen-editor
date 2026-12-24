@@ -493,12 +493,12 @@ fn layout_paragraph_in(
     if cfg.alignment == Alignment::Justify {
         let last = composed.len().saturating_sub(1);
         for (i, line) in composed.iter_mut().enumerate() {
-            /* Issue #460 — a fragment's last line is the paragraph's last
-            only when the fragment ends the paragraph. */
             if line.squeezed {
                 squeeze_line(&mut line.line, line.width - line.lead, &cfg, line.last_tab);
                 continue;
             }
+            /* Issue #460 — a fragment's last line is the paragraph's last
+            only when the fragment ends the paragraph. */
             if i == last && ends_paragraph {
                 continue;
             }
