@@ -38,7 +38,7 @@ pub(crate) fn restore_charts(history: &mut [DocumentTree]) {
         &parts,
         |name| {
             let package = package.as_ref().and_then(|p| p.entry(name));
-            package.or_else(|| pasted.get(name).map(Vec::as_slice))
+            package.or_else(|| pasted.get(name).map(|data| &data[..]))
         },
         theme.as_deref(),
     );

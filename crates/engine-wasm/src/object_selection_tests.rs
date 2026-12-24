@@ -8,7 +8,7 @@ use super::text_box_history_tests::point_in_box;
 use super::*;
 use bridge::{
     CaptionNumber, Color, CommandKind, ErrorKind, FieldKind, HeaderFooterArea as Area, ImageBlob,
-    ListKind, ReferenceContent, TocSwitches,
+    ImageFit, ListKind, ReferenceContent, TocSwitches,
 };
 
 const LEN: u32 = OBJECT_LEN as u32;
@@ -22,7 +22,7 @@ fn ok(e: &mut Engine, cmd: Command) -> Event {
 fn png() -> engine::ImageBlob {
     engine::ImageBlob {
         content_type: "image/png".into(),
-        data: format_pdf::test_images::png_rgba(2, 2, &[200; 16]),
+        data: format_pdf::test_images::png_rgba(2, 2, &[200; 16]).into(),
     }
 }
 
@@ -225,12 +225,13 @@ fn inserts() -> Vec<Command> {
         Command::InsertImage {
             at: None,
             image: ImageBlob {
-                bytes: png().data,
+                bytes: png().data.to_vec(),
                 mime: "image/png".into(),
                 width: 8,
                 height: 8,
             },
             fit: ImageFit::Original,
+            more: Vec::new(),
         },
         Command::InsertPageBreak { at: None },
         Command::InsertSectionBreak {
@@ -298,7 +299,7 @@ fn what_is_put_in_goes_behind_the_selected_picture() {
         }
     }
     /* What goes into a cell or a story at all. */
-    let everywhere = [0, 1, 5, 10, 12, 13].map(|i| inserts()[i].kind().name());
+    let everywhere = [0, 1, 2, 5, 10, 12, 13].map(|i| inserts()[i].kind().name());
     for (name, insert) in refused {
         assert!(name != "body" && !everywhere.contains(&insert), "{insert}");
     }
@@ -534,6 +535,7 @@ fn a_picture_just_put_in_is_selected() {
                 at: Some(bpos_top(0, 0)),
                 image,
                 fit: ImageFit::Original,
+                more: Vec::new(),
             },
         ]
     });

@@ -214,7 +214,7 @@ impl Arriving<'_, '_> {
         match self.paster.target.media.get(entry) {
             Some(blob) => {
                 let content_type = Some(blob.content_type.as_str());
-                self.out.add(entry, blob.data.clone(), content_type);
+                self.out.add(entry, blob.data.to_vec(), content_type);
             }
             None => self.paster.source.add_with_all(entry, &mut self.out),
         }
@@ -222,8 +222,10 @@ impl Arriving<'_, '_> {
 
     fn add_new(&mut self, entry: &str, content_type: &str, data: Vec<u8>) {
         self.out.add(entry, data.clone(), Some(content_type));
-        let content_type = content_type.to_string();
-        let blob = ImageBlob { content_type, data };
+        let blob = ImageBlob {
+            content_type: content_type.to_string(),
+            data: data.into(),
+        };
         self.new.push((entry.to_string(), blob));
     }
 
@@ -277,7 +279,7 @@ impl Arriving<'_, '_> {
                 rels,
                 ImageBlob {
                     content_type: RELS_CONTENT_TYPE.into(),
-                    data: xml.into_owned(),
+                    data: xml.into_owned().into(),
                 },
             ));
         }

@@ -14,7 +14,8 @@ import {
     shortcutChord,
     type EngineHandle,
 } from '@nge/core';
-import { linkDialogFor } from '@nge/ui';
+import { linkDialogFor, pictureToolsFor } from '@nge/ui';
+import { nudgedOffset } from '@nge/ui/picture-model';
 import type { EngineClient } from '../engine/engine-client';
 import type { Command, MoveDirection } from '../engine/types';
 import type { EngineStore } from '../state/engine-store';
@@ -90,7 +91,9 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
 
     const linkDialog = linkDialogFor(props.client as unknown as EngineHandle);
     /* Issue #789 — Tab / Shift+Tab and PageUp / PageDown with a picture
-       selected go to the next one / move the view, never the caret. */
+       selected go to the next one / move the view, never the caret; the
+       arrows move a floating one (issue #853). */
+    const pictureTools = pictureToolsFor(props.client);
     const viewport = (): HTMLElement | null | undefined =>
         ref?.closest<HTMLElement>('.editor-viewport');
     const pictureView: PictureView = {
@@ -108,6 +111,11 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
             if (!v) return;
             const page = Math.max(v.clientHeight - PAGE_SCROLL_OVERLAP_PX, v.clientHeight / 2);
             v.scrollTop += forward ? page : -page;
+        },
+        nudge: (dx, dy, fine) => {
+            const p = pictureTools.picture();
+            if (!p?.floating) return;
+            void pictureTools.change({ offset: nudgedOffset(p.offset, dx, dy, fine) });
         },
     };
 

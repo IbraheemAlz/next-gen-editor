@@ -67,6 +67,9 @@ export function docxPackage(p: {
     settings?: string;
     /** … and a `word/styles.xml` part. */
     styles?: string;
+    /** Any other part (`word/footnotes.xml`), on the same terms, with the
+     *  content type it is declared under and its own relationships. */
+    parts?: Array<{ name: string; type: string; xml: string; rels?: Rel[] }>;
 }): Uint8Array {
     const rels = (rows: Rel[]): string =>
         `${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
@@ -94,6 +97,9 @@ export function docxPackage(p: {
                     (p.styles
                         ? '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
                         : '') +
+                    (p.parts ?? [])
+                        .map((x) => `<Override PartName="/${x.name}" ContentType="${x.type}"/>`)
+                        .join('') +
                     '</Types>',
             ),
         ],
@@ -108,6 +114,16 @@ export function docxPackage(p: {
     if (p.numbering) entries.push(['word/numbering.xml', text(p.numbering)]);
     if (p.settings) entries.push(['word/settings.xml', text(p.settings)]);
     if (p.styles) entries.push(['word/styles.xml', text(p.styles)]);
+    for (const part of p.parts ?? []) {
+        entries.push([part.name, text(part.xml)]);
+        const at = part.name.lastIndexOf('/') + 1;
+        if (part.rels) {
+            entries.push([
+                `${part.name.slice(0, at)}_rels/${part.name.slice(at)}.rels`,
+                text(rels(part.rels)),
+            ]);
+        }
+    }
     for (const m of p.media ?? []) entries.push(m);
     const eocd = new Uint8Array(22);
     new DataView(eocd.buffer).setUint32(0, 0x06054b50, true);

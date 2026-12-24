@@ -34,6 +34,7 @@ fn insert_picture(e: &mut Engine, offset: u32) {
                 height: 30,
             },
             fit: bridge::ImageFit::FitWidth,
+            more: Vec::new(),
         },
     );
 }

@@ -1307,7 +1307,7 @@ fn register_part_media(
         main part, which is `word/media/` unless the main part moved. */
         if !(entry.starts_with("media/") || entry.contains("/media/")) {
             continue;
-        }
+        };
         if !media.contains_key(&entry) {
             let Some(bytes) = entries
                 .iter()
@@ -1320,7 +1320,7 @@ fn register_part_media(
                 entry.clone(),
                 ImageBlob {
                     content_type: guess_image_mime(&entry).to_string(),
-                    data: bytes,
+                    data: bytes.into(),
                 },
             );
         }

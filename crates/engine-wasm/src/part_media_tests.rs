@@ -118,8 +118,8 @@ fn each_part_paints_its_own_picture_on_canvas_and_in_pdf() {
 
 /// The engine-wasm UI save path keeps the package byte-identical (the
 /// pictures' part-local ids are written back unchanged), and a reread
-/// resolves the same blobs; the package-less minimal writer re-keys the
-/// colliding ids into one `document.xml.rels` without losing a picture.
+/// resolves the same blobs; the package-less minimal writer gives each part
+/// its own rows again, and the header comes along.
 #[test]
 fn part_scoped_pictures_survive_both_save_paths() {
     let doc = fixture_doc();
@@ -141,8 +141,8 @@ fn part_scoped_pictures_survive_both_save_paths() {
     let body: Vec<engine::Block> = back.blocks.iter().cloned().collect();
     let key = first_image_key(&body).expect("body picture");
     assert_eq!(back.media[&key].data, body_jpeg());
-    assert!(
-        back.media.values().any(|b| b.data == header_jpeg()),
-        "the header's blob is still in the package"
-    );
+    let sections = back.effective_sections();
+    let rid = sections[0].header_refs.default.as_ref().expect("a header");
+    let key = first_image_key(&back.headers[rid]).expect("header picture");
+    assert_eq!(back.media[&key].data, header_jpeg());
 }

@@ -18,6 +18,10 @@
     "./paste-notes": {
       "types": "./src/pasteNotes.ts",
       "import": "./src/pasteNotes.ts"
+    },
+    "./picture-files": {
+      "types": "./src/pictureFiles.ts",
+      "import": "./src/pictureFiles.ts"
     }
   },
   "files": [

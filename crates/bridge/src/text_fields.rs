@@ -322,6 +322,21 @@ impl TextSlots for ImageBlob {
     }
 }
 
+/// `InsertImage.more`: as `image`.
+impl TextSlots for Vec<crate::ImageBlob> {
+    fn visit_text(
+        &mut self,
+        path: &'static str,
+        class: TextClass,
+        f: &mut TextVisitor<'_>,
+    ) -> ControlFlow<()> {
+        for image in self {
+            image.visit_text(path, class, f)?;
+        }
+        ControlFlow::Continue(())
+    }
+}
+
 /// `GoToPlace.place` and, inside a [`LinkAddress`], what becomes the link's
 /// `w:anchor`: the declaration's class applies.
 impl TextSlots for DocumentPlace {

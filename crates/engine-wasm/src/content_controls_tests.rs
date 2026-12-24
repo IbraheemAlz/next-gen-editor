@@ -1143,7 +1143,8 @@ fn picture(i: usize, at: usize) -> Command {
             width: 4,
             height: 4,
         },
-        fit: ImageFit::Original,
+        fit: bridge::ImageFit::Original,
+        more: Vec::new(),
     }
 }
 

@@ -60,7 +60,6 @@ import type {
     MarkupView,
     ReadWarning,
     SaveNote,
-    PictureNotPasted,
     ProtectionMode,
     RecoveryReport,
     Rect,
@@ -71,6 +70,7 @@ import type {
     TableStyleTile,
     TextAttrs,
 } from './types';
+import type { PictureLeftOut } from './pasteNotes';
 
 /** Issue #864 — the table style gallery (`Event::TableStyleGallery`). */
 export interface TableStyleGallery {
@@ -483,7 +483,7 @@ export interface EditorState {
      * (`@nge/ui` `RecoveryBanner`; feed entries to
      * `describePictureNotPasted()`). Shared like `zoom`.
      */
-    lastPasteNotes: Accessor<PictureNotPasted[]>;
+    lastPasteNotes: Accessor<PictureLeftOut[]>;
     /**
      * Issue #426 - every previous session still waiting for a decision
      * (the archive ring, newest first); `previousSession` is the first.
@@ -605,7 +605,7 @@ interface ViewState {
     openWarnings: Accessor<ReadWarning[]>;
     lastSaveNotes: Accessor<SaveNote[]>;
     lastExportNotes: Accessor<ExportNote[]>;
-    lastPasteNotes: Accessor<PictureNotPasted[]>;
+    lastPasteNotes: Accessor<PictureLeftOut[]>;
     clearOpenWarnings: () => void;
     previousSessions: Accessor<PreviousSessionInfo[]>;
     fontSubstitutions: Accessor<FontSubstitution[]>;
@@ -614,6 +614,8 @@ interface ViewState {
     documentRevision: Accessor<number>;
     tableProperties: Accessor<TablePropertiesReport | undefined>;
     tableStyleGallery: Accessor<TableStyleGallery | undefined>;
+    /** The newest `SELECTION_CHANGED` (not a signal). */
+    lastSelectionChanged: () => Event | undefined;
 }
 
 const viewStates = new WeakMap<EngineHandle, ViewState>();
@@ -690,7 +692,7 @@ function viewStateFor(engine: EngineHandle): ViewState {
         const [lastExportNotes, setLastExportNotes] = createSignal<ExportNote[]>([]);
         /* Issue #616 - the last paste's left-behind pictures (engine reply
            or the client's own picture paste); a new document drops them. */
-        const [lastPasteNotes, setLastPasteNotes] = createSignal<PictureNotPasted[]>([]);
+        const [lastPasteNotes, setLastPasteNotes] = createSignal<PictureLeftOut[]>([]);
         engine.onPasteNotes?.((notes) => {
             if (notes.length > 0) setLastPasteNotes([...notes]);
         });
@@ -775,8 +777,10 @@ function viewStateFor(engine: EngineHandle): ViewState {
         const [tableStyleGallery, setTableStyleGallery] = createSignal<
             TableStyleGallery | undefined
         >(undefined);
+        let lastSelectionChanged: Event | undefined;
         engine.subscribe((evt: Event) => {
             if (evt.type === 'SELECTION_CHANGED') {
+                lastSelectionChanged = evt;
                 const revision = evt.page_revision ?? evt.document_revision;
                 if (revision !== engineRevision) setDocumentRevision((n) => n + 1);
                 engineRevision = revision;
@@ -940,6 +944,7 @@ function viewStateFor(engine: EngineHandle): ViewState {
             documentRevision,
             tableProperties,
             tableStyleGallery,
+            lastSelectionChanged: () => lastSelectionChanged,
         };
     });
     viewStates.set(engine, state);
@@ -1013,7 +1018,7 @@ export function createEditorState(): EditorState {
 
     /** Issue #557 — the caret the previous `SELECTION_CHANGED` left. */
     let lastPlacement: CaretPlacement | undefined;
-    const unsubscribe = engine.subscribe((evt: Event) => {
+    const follow = (evt: Event): void => {
         switch (evt.type) {
             case 'SELECTION_CHANGED': {
                 setSelection(evt.range);
@@ -1105,9 +1110,14 @@ export function createEditorState(): EditorState {
             default:
                 break;
         }
-    });
-
-    onCleanup(unsubscribe);
+    };
+    /* A control that appears later (a menu, the bar of a selected picture)
+       starts from what the engine said last: a protected document locks it at
+       once, not from the next keystroke on. No caret moved, nothing to
+       reveal. */
+    const known = view.lastSelectionChanged();
+    if (known?.type === 'SELECTION_CHANGED') follow({ ...known, reveal_caret: false });
+    onCleanup(engine.subscribe(follow));
 
     return {
         selection,

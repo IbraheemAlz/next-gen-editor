@@ -30,6 +30,7 @@ import {
     CommentsRail,
     DevHud,
     ErrorToast,
+    focusEditorInput,
     LinkCard,
     NavigationPane,
     OpenWarningsBanner,
@@ -47,6 +48,7 @@ import {
 import type { EngineClient } from './engine/engine-client';
 import { devHooksEnabled } from './dev-hooks';
 import { EditorRibbon } from './components/EditorRibbon';
+import { dropPictures } from './input/picture-drop';
 import type { ImageRectCss } from './state/engine-store';
 
 export interface SdkShelfProps {
@@ -99,7 +101,15 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
           <TelemetryProvider config={props.telemetry}>
             <div class="nge-root nge-shell" inert={!ready()}>
                 <header class="nge-shell__topbar">
-                    <EditorRibbon selectedObject={() => props.selectedObject?.()} />
+                    <EditorRibbon
+                        selectedObject={() => props.selectedObject?.()}
+                        onDropPictures={(files, drop) =>
+                            /* A failed worker has its own overlay. */
+                            void dropPictures(props.client, files, drop)
+                                .catch(() => undefined)
+                                .then(focusEditorInput)
+                        }
+                    />
                 </header>
                 <Show when={rulerShown()}>
                     <div class="nge-shell__ruler">

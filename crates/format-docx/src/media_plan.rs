@@ -16,12 +16,19 @@
 //!   `r:id` never looks like that. The part is the package's, or one the
 //!   paste brought (`DocumentTree::media`, under that name without the `/`).
 //!
-//! Each gets the id its own story part has for it, else a Word-shaped `rIdN`
-//! above the highest `rIdN` of EVERY `.rels` part of the package (one id that
-//! is free in all scopes at once). A reference the package already declares
-//! where it stands is left as it is, so imported pictures keep their ids and
-//! their parts byte-identical. The writer puts the ids into a copy of the
-//! tree ([`MediaPlan::applied_to`]), then splices the rows and the parts.
+//! A reference the package already declares where it stands is left as it is,
+//! so imported pictures keep their ids and their parts byte-identical. The
+//! others get a row in their own story part. Each keeps its id when that is
+//! one of Word's and the part has no other use for it, so that markup which
+//! is replayed still says the truth; else it gets the id its part has for the
+//! picture, else a Word-shaped `rIdN` above the highest `rIdN` of EVERY
+//! `.rels` part of the package (one id that is free in all scopes at once).
+//! The writer puts the ids into a copy of the tree
+//! ([`MediaPlan::applied_to`]), then splices the rows and the parts.
+//!
+//! A save WITHOUT the source package (a document made here, a recovered one
+//! whose package was lost, a fragment for the clipboard) is planned the same
+//! way: no part has rows, so every picture gets one where it stands.
 //!
 //! Unreferenced media (a picture inserted then deleted) is not written.
 
@@ -30,6 +37,7 @@ use crate::opc::part_names::{PartNames, rels_entry_name};
 use crate::opc::relationships::{Relationship, TargetMode, parse_relationships};
 use crate::opc::rows::{NewType, RelIds};
 use engine::drawing::{Drawing, ShapeFill};
+use engine::media::SharedBytes;
 use engine::{Block, DocumentTree, ImageBlob, InlineKind, InlineObject};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -89,13 +97,31 @@ pub(crate) enum Reference {
     Named(String),
 }
 
+impl Reference {
+    /// The relationship id it says, whatever that means where it stands.
+    fn own_id(&self) -> Option<&String> {
+        match self {
+            Reference::Key(id) | Reference::Picture { rel_id: id, .. } => Some(id),
+            Reference::Named(_) => None,
+        }
+    }
+
+    /// The part it means, or its key in `DocumentTree::media`.
+    fn part_or_key(&self) -> &String {
+        match self {
+            Reference::Key(name) | Reference::Named(name) => name,
+            Reference::Picture { part, .. } => part,
+        }
+    }
+}
+
 /// One part the package does not hold yet.
 #[derive(Debug, Clone)]
 pub(crate) struct NewPart {
     /// Archive entry name, `word/media/imageK.<ext>`.
     pub entry_name: String,
     kind: PartKind,
-    pub data: Vec<u8>,
+    pub data: SharedBytes,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,6 +213,7 @@ pub(crate) fn media_extension_and_type(content_type: &str) -> (&'static str, &'s
         "image/png" => ("png", "image/png"),
         "image/jpeg" | "image/jpg" => ("jpeg", "image/jpeg"),
         "image/gif" => ("gif", "image/gif"),
+        "image/webp" => ("webp", "image/webp"),
         "image/bmp" => ("bmp", "image/bmp"),
         "image/tiff" => ("tiff", "image/tiff"),
         "image/x-emf" | "image/emf" => ("emf", "image/x-emf"),
@@ -223,9 +250,11 @@ fn names_in(xml: &[u8]) -> Vec<(Range<usize>, String)> {
     out
 }
 
-/// `xml` with the ids of `ids` where it names a part. Not a byte longer or
-/// shorter: what is behind stays where the ranges of a text box have it.
-fn with_ids(xml: &mut [u8], ids: &BTreeMap<Reference, String>) {
+/// `xml` with the ids of `ids` where it names a part; whether it did. Not a
+/// byte longer or shorter: what is behind stays where the ranges of a text box
+/// have it.
+fn with_ids(xml: &mut [u8], ids: &BTreeMap<Reference, String>) -> bool {
+    let mut any = false;
     for (range, part) in names_in(xml) {
         let Some(id) = ids.get(&Reference::Named(part)) else {
             continue;
@@ -236,11 +265,14 @@ fn with_ids(xml: &mut [u8], ids: &BTreeMap<Reference, String>) {
             place.fill(b' ');
             place[..id.len()].copy_from_slice(id.as_bytes());
             place[id.len()] = b'"';
+            any = true;
         }
     }
+    any
 }
 
-/// Every reference in `blocks`, table cells and text boxes included.
+/// Every reference in `blocks`: in table cells and in the texts of boxes and
+/// shapes too, which belong to the part they are in.
 fn collect<'a>(blocks: impl Iterator<Item = &'a Block>, out: &mut BTreeSet<Reference>) {
     let mut open: Vec<&Block> = blocks.collect();
     let named = |xml: &[u8], out: &mut BTreeSet<Reference>| {
@@ -264,13 +296,12 @@ fn collect<'a>(blocks: impl Iterator<Item = &'a Block>, out: &mut BTreeSet<Refer
                         }
                         InlineKind::TextBox { story, .. } => {
                             named(story.source_xml.as_deref().unwrap_or("").as_bytes(), out);
-                            open.extend(&story.body);
                         }
                         _ => {}
                     }
+                    open.extend(io.stories().flat_map(|story| &story.body));
                     if let Some(drawing) = minted_drawing(io) {
                         out.extend(drawing.media_keys().map(|key| Reference::Key(key.into())));
-                        open.extend(drawing.stories().flat_map(|story| &story.body));
                     }
                     named(io.source_xml.as_deref().unwrap_or_default(), out);
                 }
@@ -321,16 +352,19 @@ fn references_by_part(doc: &DocumentTree) -> Vec<(StoryPart, BTreeSet<Reference>
     out
 }
 
-/// The parts `doc` names in the bytes of its objects.
-pub(crate) fn parts_named_in(doc: &DocumentTree) -> BTreeSet<String> {
-    let found = references_by_part(doc).into_iter().flat_map(|(_, r)| r);
-    found
-        .filter_map(|r| match r {
-            Reference::Named(part) => Some([rels_entry_name(&part), part]),
-            _ => None,
-        })
-        .flatten()
-        .collect()
+/// What the pictures of `doc` weigh in the package a save writes: the ones it
+/// shows, and every one that came with its file (those parts are written back
+/// whatever became of the text).
+pub fn saved_media_bytes(doc: &DocumentTree) -> u64 {
+    let found = references_by_part(doc);
+    let shown: HashSet<&String> = found
+        .iter()
+        .flat_map(|(_, found)| found)
+        .map(Reference::part_or_key)
+        .collect();
+    let written = |key: &String| key.contains('/') || shown.contains(key);
+    let blobs = doc.media.iter().filter(|(key, _)| written(key));
+    blobs.map(|(_, blob)| blob.data.len() as u64).sum()
 }
 
 /// The parts of a package by name, and what leads where.
@@ -482,6 +516,10 @@ pub(crate) fn plan_new_media(
             }
         }
     }
+    /* And every id a section or a reference says already: it may keep it. */
+    let stories = || doc.headers.keys().chain(doc.footers.keys());
+    let said = referring.iter().flat_map(|(_, found)| found);
+    taken_ids.extend(stories().chain(said.filter_map(Reference::own_id)).cloned());
     let mut rel_ids = RelIds::new(taken_ids);
     let taken: HashSet<String> = entries
         .iter()
@@ -503,7 +541,7 @@ pub(crate) fn plan_new_media(
         let (_, entry) = rows.iter().find(|(r, _)| r.id == key)?;
         let there = entry.as_deref().and_then(|e| package.part(e));
         let same = match (doc.media.get(key), there) {
-            (Some(blob), Some(bytes)) => blob.data == bytes,
+            (Some(blob), Some(bytes)) => *blob.data == *bytes,
             _ => true,
         };
         same.then(|| entry.clone())
@@ -514,13 +552,22 @@ pub(crate) fn plan_new_media(
     let mut entry_of: HashMap<String, Option<(String, String)>> = HashMap::new();
     let mut id_of: HashMap<String, String> = HashMap::new();
     for (part, found) in referring {
+        /* A header the engine copied starts with the rows of its model. */
+        let rows_of = |part: &StoryPart| Some(package.rows_of(&part.entry(names, &main_rows)?));
         let rows = match &part {
             StoryPart::Body => main_rows.clone(),
-            _ => part
-                .entry(names, &main_rows)
-                .map(|entry| package.rows_of(&entry))
-                .unwrap_or_default(),
+            StoryPart::Header(rid) | StoryPart::Footer(rid) => {
+                let copied = doc.copied_from(rid).map(str::to_string);
+                let mut parts = std::iter::once(rid.clone()).chain(copied);
+                let rows = parts.find_map(|rid| rows_of(&StoryPart::Header(rid)));
+                rows.unwrap_or_default()
+            }
+            _ => rows_of(&part).unwrap_or_default(),
         };
+        let mut used: HashSet<String> = rows.iter().map(|(r, _)| r.id.clone()).collect();
+        if part == StoryPart::Body {
+            used.extend(stories().cloned());
+        }
         for reference in found {
             /* It says what it means where it stands. */
             let stands = match &reference {
@@ -533,15 +580,13 @@ pub(crate) fn plan_new_media(
             if stands {
                 continue;
             }
-            let part_or_key = match &reference {
-                /* A package built around the keys declares them in the main
-                part alone. */
-                Reference::Key(id) => {
-                    let entry = key_row(&main_rows, id).flatten();
-                    &entry.unwrap_or_else(|| id.clone())
-                }
-                Reference::Picture { part, .. } | Reference::Named(part) => part,
+            /* A package built around the keys declares them in the main part
+            alone. */
+            let declared = match &reference {
+                Reference::Key(id) => key_row(&main_rows, id).flatten(),
+                _ => None,
             };
+            let part_or_key = declared.as_ref().unwrap_or(reference.part_or_key());
             let place = entry_of.entry(part_or_key.clone()).or_insert_with(|| {
                 if package.holds(part_or_key) {
                     let rel_type = match leads_to.get(part_or_key) {
@@ -567,7 +612,7 @@ pub(crate) fn plan_new_media(
                     if package.holds_all(&rels.data) {
                         plan.parts.push(rels);
                     } else {
-                        data = without_workbook(&data);
+                        data = without_workbook(&data).into();
                     }
                 }
                 plan.parts.push(NewPart {
@@ -580,37 +625,46 @@ pub(crate) fn plan_new_media(
             let Some((entry, rel_type)) = place else {
                 continue;
             };
-            let id = match rows.iter().find(|(_, e)| e.as_ref() == Some(entry)) {
-                Some((row, _)) => row.id.clone(),
-                None => {
-                    let id = id_of
-                        .entry(entry.clone())
-                        .or_insert_with(|| rel_ids.mint())
-                        .clone();
-                    let row = PlannedRow {
+            let planned = plan.rows.entry(part.clone()).or_default();
+            let own = reference
+                .own_id()
+                .filter(|id| RelIds::is_word_shaped(id) && !used.contains(*id));
+            let there = rows.iter().find(|(_, e)| e.as_ref() == Some(entry));
+            let there = there.map(|(row, _)| &row.id);
+            let there = there.or(planned.iter().find(|r| r.entry == *entry).map(|r| &r.id));
+            let id = match (own, there) {
+                (None, Some(id)) => id.clone(),
+                (own, _) => {
+                    let mint = || rel_ids.mint();
+                    let id = match own {
+                        Some(id) => id.clone(),
+                        None => id_of.entry(entry.clone()).or_insert_with(mint).clone(),
+                    };
+                    used.insert(id.clone());
+                    planned.push(PlannedRow {
                         id: id.clone(),
                         rel_type: rel_type.clone(),
                         entry: entry.clone(),
-                    };
-                    let planned = plan.rows.entry(part.clone()).or_default();
-                    if !planned.contains(&row) {
-                        planned.push(row);
-                    }
+                    });
                     id
                 }
             };
-            plan.ids
-                .entry(part.clone())
-                .or_default()
-                .insert(reference, id);
+            if reference.own_id() != Some(&id) {
+                let ids = plan.ids.entry(part.clone()).or_default();
+                ids.insert(reference, id);
+            }
         }
     }
+    plan.rows.retain(|_, rows| !rows.is_empty());
     plan
 }
 
-/// Put the ids of `ids` into `blocks`.
-fn put_ids(blocks: &mut [Block], ids: &BTreeMap<Reference, String>) {
+/// Put the ids of `ids` into `blocks`; whether one changed. What holds a
+/// changed one is written from the model: its source bytes say another id.
+fn put_ids(blocks: &mut [Block], ids: &BTreeMap<Reference, String>) -> bool {
+    let mut any = false;
     for b in blocks {
+        let mut here = false;
         match b {
             Block::Paragraph(p) => {
                 for io in &mut p.inline_objects {
@@ -628,15 +682,21 @@ fn put_ids(blocks: &mut [Block], ids: &BTreeMap<Reference, String>) {
                             };
                             if let Some(id) = ids.get(&reference) {
                                 rel_id.clone_from(id);
+                                here = true;
                             }
                         }
                         InlineKind::TextBox { story, .. } => {
-                            put_ids(&mut story.body, ids);
+                            let inside = put_ids(&mut story.body, ids);
+                            let mut named = false;
                             if let Some(xml) = story.source_xml.take() {
                                 let mut bytes = xml.into_bytes();
-                                with_ids(&mut bytes, ids);
+                                named = with_ids(&mut bytes, ids);
                                 story.source_xml = String::from_utf8(bytes).ok();
                             }
+                            /* A pasted box says in its own bytes what it
+                            shows, and has just been told. */
+                            story.dirty |= inside && !named;
+                            here |= inside || named;
                         }
                         _ => {}
                     }
@@ -647,24 +707,29 @@ fn put_ids(blocks: &mut [Block], ids: &BTreeMap<Reference, String>) {
                                 && let Some(id) = ids.get(&Reference::Key(key.clone()))
                             {
                                 key.clone_from(id);
+                                here = true;
                             }
                         }
                         for story in drawing.stories_mut() {
-                            put_ids(&mut story.body, ids);
+                            here |= put_ids(&mut story.body, ids);
                         }
                     }
                     if let Some(xml) = io.source_xml.as_mut() {
-                        with_ids(xml, ids);
+                        here |= with_ids(xml, ids);
                     }
                 }
+                p.dirty |= here;
             }
             Block::Table(t) => {
                 for cell in t.rows.iter_mut().flat_map(|r| &mut r.cells) {
-                    put_ids(&mut cell.blocks, ids);
+                    here |= put_ids(&mut cell.blocks, ids);
                 }
+                t.dirty |= here;
             }
         }
+        any |= here;
     }
+    any
 }
 
 impl MediaPlan {
@@ -702,12 +767,12 @@ impl MediaPlan {
                 }
                 StoryPart::Footnotes => {
                     for story in out.footnote_stories.values_mut() {
-                        put_ids(&mut story.body, ids);
+                        story.dirty |= put_ids(&mut story.body, ids);
                     }
                 }
                 StoryPart::Endnotes => {
                     for story in out.endnote_stories.values_mut() {
-                        put_ids(&mut story.body, ids);
+                        story.dirty |= put_ids(&mut story.body, ids);
                     }
                 }
             }
@@ -734,146 +799,219 @@ mod tests {
         s.into_bytes()
     }
 
-    fn doc_with_images(ids: &[&str]) -> DocumentTree {
-        let mut doc = DocumentTree::from_paragraphs(["pic".to_string()]);
-        for id in ids {
-            doc.media.insert(
-                (*id).to_string(),
-                ImageBlob {
-                    content_type: "image/png".into(),
-                    data: vec![1, 2, 3],
-                },
-            );
-            doc = with_image(&doc, id);
+    fn blob(data: &[u8]) -> ImageBlob {
+        ImageBlob {
+            content_type: "image/png".into(),
+            data: data.to_vec().into(),
         }
+    }
+
+    /// A document whose first paragraph shows pictures of these ids and keys.
+    fn doc_with(pictures: &[(&str, Option<&str>)]) -> DocumentTree {
+        let mut doc = DocumentTree::from_paragraphs(["pic".to_string()]);
+        for &(id, key) in pictures {
+            let key = key.unwrap_or(id).to_string();
+            doc.media.insert(key.clone(), blob(key.as_bytes()));
+        }
+        doc.blocks = [Block::Paragraph(shows(pictures))].into_iter().collect();
         doc
     }
 
-    fn with_image(doc: &DocumentTree, id: &str) -> DocumentTree {
-        let mut d = doc.clone();
-        let mut blocks: Vec<Block> = d.blocks.iter().cloned().collect();
-        if let Some(Block::Paragraph(p)) = blocks.first_mut() {
-            p.inline_objects.push(engine::InlineObject {
-                at: 0,
-                kind: InlineKind::Image {
-                    rel_id: id.to_string(),
-                    width_emu: 10,
-                    height_emu: 10,
-                    media_key: None,
-                    framing: Default::default(),
-                },
-                anchor: None,
-                source_xml: None,
-                drawing: None,
-            });
+    fn shows(pictures: &[(&str, Option<&str>)]) -> engine::Paragraph {
+        engine::Paragraph {
+            text: "\u{FFFC}".repeat(pictures.len()),
+            inline_objects: pictures
+                .iter()
+                .enumerate()
+                .map(|(i, (id, key))| engine::InlineObject {
+                    at: i as u32 * 3,
+                    kind: InlineKind::Image {
+                        rel_id: id.to_string(),
+                        width_emu: 10,
+                        height_emu: 10,
+                        media_key: key.map(str::to_string),
+                        framing: Default::default(),
+                    },
+                    anchor: None,
+                    source_xml: None,
+                    drawing: None,
+                })
+                .collect(),
+            ..Default::default()
         }
-        d.blocks = blocks.into_iter().collect();
-        d
+    }
+
+    /// The rows a part gets: an id and the part it leads to.
+    fn rows(plan: &MediaPlan, part: &StoryPart) -> Vec<(String, String)> {
+        let rows = plan.rows.get(part).into_iter().flatten();
+        rows.inspect(|r| assert_eq!(r.rel_type, IMAGE_REL_TYPE))
+            .map(|r| (r.id.clone(), r.entry.clone()))
+            .collect()
+    }
+
+    fn led(rows: &[(&str, &str)]) -> Vec<(String, String)> {
+        let rows = rows.iter();
+        rows.map(|(id, entry)| (id.to_string(), entry.to_string()))
+            .collect()
+    }
+
+    /// The relationship ids of the pictures of the first paragraph.
+    fn ids<'a>(blocks: impl IntoIterator<Item = &'a Block>) -> Vec<String> {
+        let first = blocks.into_iter().next().and_then(Block::as_paragraph);
+        let objects = &first.expect("a paragraph").inline_objects;
+        let id = |io: &engine::InlineObject| match &io.kind {
+            InlineKind::Image { rel_id, .. } => rel_id.clone(),
+            _ => String::new(),
+        };
+        objects.iter().map(id).collect()
+    }
+
+    /// A package with two pictures of the body and one of its header, which
+    /// is `rId1` of the body and calls its picture `rId3` too.
+    fn package() -> Vec<(String, Vec<u8>)> {
+        vec![
+            (
+                PartNames::default().main_rels,
+                rels(&[
+                    ("rId1", "header1.xml"),
+                    ("rId3", "media/image1.png"),
+                    ("rId7", "media/image2.png"),
+                ]),
+            ),
+            (
+                "word/_rels/header1.xml.rels".to_string(),
+                rels(&[("rId3", "media/image9.png"), ("rId12", "media/image4.png")]),
+            ),
+            ("word/header1.xml".to_string(), vec![0]),
+            ("word/media/image1.png".to_string(), vec![0]),
+            ("word/media/image2.png".to_string(), vec![0]),
+            ("word/media/image9.png".to_string(), vec![0]),
+        ]
+    }
+
+    const FIRST: &str = "word/media/image1.png";
+    const NINTH: &str = "word/media/image9.png";
+
+    fn plan(entries: &[(String, Vec<u8>)], doc: &DocumentTree) -> MediaPlan {
+        plan_new_media(entries, doc, &PartNames::default())
     }
 
     #[test]
     fn plans_ids_above_every_rels_part_and_media_names_above_existing() {
-        let entries = vec![
-            (
-                PartNames::default().main_rels,
-                rels(&[("rId3", "media/image1.png"), ("rId7", "media/image2.png")]),
-            ),
-            (
-                "word/_rels/header1.xml.rels".to_string(),
-                rels(&[("rId12", "media/image9.png")]),
-            ),
-            ("word/media/image1.png".to_string(), vec![1, 2, 3]),
-            ("word/media/image2.png".to_string(), vec![0]),
-            ("word/media/image9.png".to_string(), vec![0]),
-        ];
-        /* `rId3` is imported (a document rel) — never planned. */
-        let doc = doc_with_images(&["rId3", "nge_img_1"]);
-        let plan = plan_new_media(&entries, &doc, &PartNames::default());
-        let [part] = plan.parts.as_slice() else {
-            panic!("{plan:?}");
-        };
-        assert_eq!(part.entry_name, "word/media/image10.png");
-        let row = PlannedRow {
-            id: "rId13".into(),
-            rel_type: IMAGE_REL_TYPE.into(),
-            entry: "word/media/image10.png".into(),
-        };
-        assert_eq!(plan.rows, BTreeMap::from([(StoryPart::Body, vec![row])]));
+        /* `rId3` came with the document (a snapshot from before #188). */
+        let mut doc = doc_with(&[("rId3", None), ("nge_img_1", None)]);
+        doc.media.insert("rId3".into(), blob(&[0]));
+        let plan = plan(&package(), &doc);
+        let new: Vec<&str> = plan.parts.iter().map(|m| m.entry_name.as_str()).collect();
+        assert_eq!(new, ["word/media/image10.png"]);
         assert_eq!(
-            target_from("word/document.xml", &part.entry_name),
+            rows(&plan, &StoryPart::Body),
+            led(&[("rId13", "word/media/image10.png")])
+        );
+        assert_eq!(
+            target_from("word/document.xml", new[0]),
             "media/image10.png"
         );
+        let out = plan.applied_to(&doc);
+        assert_eq!(ids(&out.blocks), ["rId3", "rId13"]);
+        let first = out.blocks.iter().next().and_then(Block::as_paragraph);
+        assert!(first.is_some_and(|p| p.dirty), "its bytes say another id");
+    }
 
-        let ids = references_by_part(&plan.applied_to(&doc)).swap_remove(0).1;
+    /// Issue #188 - what the part's own rels lead to needs nothing.
+    #[test]
+    fn pictures_that_came_with_the_file_are_not_planned() {
+        let mut doc = doc_with(&[("rId3", Some(FIRST)), ("rId3", Some(FIRST))]);
+        doc.media.insert(NINTH.into(), blob(b"9"));
+        let header = shows(&[("rId3", Some(NINTH))]);
+        doc.headers
+            .insert("rId1".into(), vec![Block::Paragraph(header)]);
+        doc.body_section.header_refs.default = Some("rId1".into());
+        let plan = plan(&package(), &doc);
+        assert!(plan.rows.is_empty() && plan.parts.is_empty(), "{plan:?}");
+        assert!(matches!(plan.applied_to(&doc), Cow::Borrowed(_)));
+    }
+
+    /// Copied from the body into the header and the other way: the id it had
+    /// there means another picture here, or none.
+    #[test]
+    fn a_picture_copied_into_another_story_gets_a_row_there() {
+        let mut doc = doc_with(&[("rId3", Some(FIRST)), ("rId3", Some(NINTH))]);
+        let header = shows(&[
+            ("rId3", Some(NINTH)),
+            ("rId3", Some(FIRST)),
+            ("rId7", Some("word/media/image2.png")),
+        ]);
+        doc.media.insert("word/media/image2.png".into(), blob(b"2"));
+        doc.headers
+            .insert("rId1".into(), vec![Block::Paragraph(header)]);
+        doc.body_section.header_refs.default = Some("rId1".into());
+        let plan = plan(&package(), &doc);
+        assert!(plan.parts.is_empty(), "the files are there");
+        assert_eq!(rows(&plan, &StoryPart::Body), led(&[("rId13", NINTH)]));
         assert_eq!(
-            ids,
-            BTreeSet::from(["rId3", "rId13"].map(|id| Reference::Key(id.to_string())))
+            rows(&plan, &StoryPart::Header("rId1".into())),
+            led(&[("rId14", FIRST), ("rId7", "word/media/image2.png")])
         );
+        let out = plan.applied_to(&doc);
+        assert_eq!(ids(&out.blocks), ["rId3", "rId13"]);
+        assert_eq!(ids(&out.headers["rId1"]), ["rId3", "rId14", "rId7"]);
     }
 
-    /// Issue #188 — a picture the reader resolved against its own part's
-    /// rels (`media_key` set, media keyed by target path) already has its
-    /// relationship and part: never planned, even when its part-local
-    /// `rel_id` is absent from `document.xml.rels`.
+    /// The copy of a header starts with the rows of the header it is a copy
+    /// of; only what was put into it is planned.
     #[test]
-    fn reader_resolved_pictures_are_not_planned() {
-        let entries = vec![
-            (
-                PartNames::default().main_rels,
-                rels(&[("rId3", "media/image1.png")]),
-            ),
-            (
-                "word/_rels/header1.xml.rels".to_string(),
-                rels(&[("rId12", "media/image2.png")]),
-            ),
-            ("word/media/image2.png".to_string(), vec![0]),
-        ];
-        let mut doc = DocumentTree::from_paragraphs(["pic".to_string()]);
-        doc.media.insert(
-            "word/media/image2.png".into(),
-            ImageBlob {
-                content_type: "image/png".into(),
-                data: vec![0],
-            },
+    fn a_copied_header_has_the_rows_of_its_model() {
+        let mut doc = doc_with(&[]);
+        doc.media.insert(NINTH.into(), blob(b"9"));
+        doc.media.insert("nge_img_1".into(), blob(b"new"));
+        let header = shows(&[("rId3", Some(NINTH))]);
+        doc.headers
+            .insert("rId1".into(), vec![Block::Paragraph(header)]);
+        doc.body_section.header_refs.default = Some("rId1".into());
+        let (mut doc, rid) = doc.with_copied_part(true, "rId1");
+        doc.body_section.header_refs.default = Some(rid.clone());
+        let part = StoryPart::Header(rid.clone());
+        assert!(rows(&plan(&package(), &doc), &part).is_empty());
+        let header = shows(&[("rId3", Some(NINTH)), ("nge_img_1", None)]);
+        doc.headers
+            .insert(rid.clone(), vec![Block::Paragraph(header)]);
+        let plan = plan(&package(), &doc);
+        let new = led(&[("rId13", "word/media/image10.png")]);
+        assert_eq!(rows(&plan, &part), new);
+        assert_eq!(ids(&plan.applied_to(&doc).headers[&rid]), ["rId3", "rId13"]);
+    }
+
+    /// Without its package a document keeps every id its markup spells, each
+    /// a row of the part it stands in, and one file per picture.
+    #[test]
+    fn without_the_package_every_part_gets_its_own_rows() {
+        let mut doc = doc_with(&[("rId3", Some(FIRST)), ("rId5", Some(FIRST))]);
+        doc.media.insert(NINTH.into(), blob(b"9"));
+        let header = shows(&[("rId3", Some(NINTH))]);
+        doc.headers
+            .insert("rId1".into(), vec![Block::Paragraph(header)]);
+        doc.body_section.header_refs.default = Some("rId1".into());
+        let plan = plan(&[], &doc);
+        assert_eq!(plan.parts.len(), 2);
+        assert_eq!(
+            rows(&plan, &StoryPart::Body),
+            led(&[
+                ("rId3", "word/media/image1.png"),
+                ("rId5", "word/media/image1.png")
+            ])
         );
-        let mut blocks: Vec<Block> = doc.blocks.iter().cloned().collect();
-        if let Some(Block::Paragraph(p)) = blocks.first_mut() {
-            p.inline_objects.push(engine::InlineObject {
-                at: 0,
-                kind: InlineKind::Image {
-                    rel_id: "rId12".into(),
-                    width_emu: 10,
-                    height_emu: 10,
-                    media_key: Some("word/media/image2.png".into()),
-                    framing: Default::default(),
-                },
-                anchor: None,
-                source_xml: None,
-                drawing: None,
-            });
-        }
-        doc.blocks = blocks.into_iter().collect();
-        assert!(
-            plan_new_media(&entries, &doc, &PartNames::default())
-                .parts
-                .is_empty()
+        assert_eq!(
+            rows(&plan, &StoryPart::Header("rId1".into())),
+            led(&[("rId3", "word/media/image2.png")])
         );
+        assert!(matches!(plan.applied_to(&doc), Cow::Borrowed(_)));
     }
 
     #[test]
-    fn unreferenced_media_is_not_planned() {
+    fn a_picture_nothing_shows_is_not_planned() {
         let mut doc = DocumentTree::from_paragraphs(["x".to_string()]);
-        doc.media.insert(
-            "nge_img_1".into(),
-            ImageBlob {
-                content_type: "image/gif".into(),
-                data: vec![0],
-            },
-        );
-        assert!(
-            plan_new_media(&[], &doc, &PartNames::default())
-                .parts
-                .is_empty()
-        );
+        doc.media.insert("nge_img_1".into(), blob(&[0]));
+        assert!(plan(&[], &doc).parts.is_empty());
     }
 }

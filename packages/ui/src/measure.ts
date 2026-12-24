@@ -12,12 +12,16 @@
 /** The units the dialogs offer. */
 export type MeasureUnit = 'in' | 'pt';
 
+/** What the number in a field counts: a length, held in points, or a share or
+ *  an angle, held as it is shown. */
+export type FieldUnit = MeasureUnit | '%' | '°';
+
 export const PT_PER_INCH = 72;
 
-export const PT_PER: Record<MeasureUnit, number> = { in: PT_PER_INCH, pt: 1 };
+export const PT_PER: Record<FieldUnit, number> = { in: PT_PER_INCH, pt: 1, '%': 1, '°': 1 };
 
 /** The arrow keys' and the spin buttons' step, in the unit. */
-export const MEASURE_STEP: Record<MeasureUnit, number> = { in: 0.1, pt: 1 };
+export const MEASURE_STEP: Record<FieldUnit, number> = { in: 0.1, pt: 1, '%': 1, '°': 1 };
 
 const round2 = (v: number): number => Math.round(v * 100) / 100;
 
@@ -28,21 +32,24 @@ export function sameLength(a: number, b: number): boolean {
 }
 
 /** What a field shows: two decimals at most, no trailing zeros. */
-export function measureText(pt: number, unit: MeasureUnit): string {
-    return String(round2(pt / PT_PER[unit]));
+export function measureText(value: number, unit: FieldUnit): string {
+    return String(round2(value / PT_PER[unit]));
 }
 
-/** A length in a sentence: `1.83"` / `131.76 pt`. */
-export function measureLabel(pt: number, unit: MeasureUnit): string {
-    return unit === 'in' ? `${measureText(pt, unit)}"` : `${measureText(pt, unit)} pt`;
+const SUFFIX: Record<FieldUnit, string> = { in: '"', pt: ' pt', '%': '%', '°': '°' };
+
+/** A value in a sentence: `1.83"` / `131.76 pt` / `45°`. */
+export function measureLabel(value: number, unit: FieldUnit): string {
+    return `${measureText(value, unit)}${SUFFIX[unit]}`;
 }
 
-/** The points a typed text stands for, or `undefined` when it is no number
- *  or lies outside `min ..= max` (points). The bounds are compared as they
- *  are SHOWN: a field whose largest value reads 2.17 takes a typed 2.17. */
+/** The value a typed text stands for (points, for a length), or `undefined`
+ *  when it is no number or lies outside `min ..= max`. The bounds are compared
+ *  as they are SHOWN: a field whose largest value reads 2.17 takes a typed
+ *  2.17. */
 export function readMeasure(
     text: string,
-    unit: MeasureUnit,
+    unit: FieldUnit,
     min: number,
     max: number,
 ): number | undefined {
