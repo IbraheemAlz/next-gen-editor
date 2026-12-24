@@ -330,9 +330,12 @@ impl DocumentTree {
         let start = tree.paragraph_at_path(&at.path)?.snap_offset(at.offset);
         let place = LogicalPos::new(at.path.clone(), start);
         let filled = match review {
-            Some(s) => tree.tracked_insert_text(place, &shown, s.author.into(), s.date.into()),
-            None => tree.insert_text(place, &shown),
+            Some(s) => {
+                tree.tracked_insert_text(place.clone(), &shown, s.author.into(), s.date.into())
+            }
+            None => tree.insert_text(place.clone(), &shown),
         };
+        let filled = filled.with_shown_text(&place, shown.len());
         let end = start + shown.len() as u32;
         let filled = filled.with_paragraph(&at.path, |p| {
             p.fields.push(Field {

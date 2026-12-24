@@ -32,8 +32,8 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::{
-    Block, BlockPath, DocumentTree, InlineKind, LinkStyle, Paragraph, PathStep, RangeTarget,
-    SpanStyle, StyleCascade, Table, TableCellLayer, TableFormat, TableStyle,
+    Block, BlockPath, DocumentTree, InlineKind, LinkStyle, LogicalPos, Paragraph, PathStep,
+    RangeTarget, SpanStyle, StyleCascade, Table, TableCellLayer, TableFormat, TableStyle,
     mutate_paragraph_in_top, resolve_table_layers,
 };
 
@@ -195,6 +195,33 @@ impl DocumentTree {
             &self.style_run_defaults,
             &self.table_styles,
         )
+    }
+
+    /// Text just put at `at` (`len` bytes) shows, also where the text beside
+    /// it is hidden: it takes the formatting of the visible text there
+    /// ([`HiddenText::typing_style`]). Every door that puts text in asks it.
+    pub fn with_shown_text(self, at: &LogicalPos, len: usize) -> DocumentTree {
+        let end = at.offset.saturating_add(len as u32);
+        let style = self.paragraph_at_path(&at.path).and_then(|p| {
+            let hidden = self.hidden_text();
+            let hides = hidden
+                .visible_at(&self, &at.path, p)
+                .hidden()
+                .iter()
+                .any(|&(lo, hi)| lo < end && hi > at.offset);
+            hides.then(|| {
+                let layer = self.table_layer_at(&at.path);
+                hidden.in_table_cell(layer.as_ref()).typing_style(
+                    &p.delete_text(at.offset, end),
+                    at.offset,
+                    &self.link_styles,
+                )
+            })
+        });
+        match style {
+            Some(style) => self.set_span_style(at.clone(), end, style),
+            None => self,
+        }
     }
 
     /// Issue #857 — this tree with the mark of the paragraph at `path`

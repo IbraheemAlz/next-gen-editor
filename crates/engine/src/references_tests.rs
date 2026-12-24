@@ -231,3 +231,35 @@ fn a_recorded_reference_is_rejected_whole() {
     assert_eq!(para(&back, 0).text, "see .");
     assert!(para(&back, 0).fields.is_empty());
 }
+
+/// Hidden text in front of the caret does not hide the reference put there,
+/// and a note's mark keeps its raised look.
+#[test]
+fn a_reference_beside_hidden_text_shows() {
+    let hidden = SpanStyle {
+        vanish: Some(true),
+        ..SpanStyle::default()
+    };
+    let doc = doc_of(&["see secret", "target"]).set_span_style(at(0, 4), 10, hidden);
+    let raised = Some(VertAlign::Superscript);
+    for (content, look) in [
+        (ReferenceContent::Text, None),
+        (ReferenceContent::NoteMark, raised),
+    ] {
+        let (marked, name) = doc
+            .with_reference_mark(&at(1, 0), ReferenceContent::Text)
+            .expect("a target");
+        let (out, caret) = marked
+            .with_reference_field(
+                (&StoryRef::body(), &at(0, 10)),
+                &name,
+                (content, false),
+                &env(&doc),
+                None,
+            )
+            .expect("in text");
+        let line = para(&out, 0);
+        assert_eq!(out.hidden_text().ranges(line), [(4, 10)], "{content:?}");
+        assert_eq!(line.style_at(caret.offset - 1).vert_align, look);
+    }
+}
