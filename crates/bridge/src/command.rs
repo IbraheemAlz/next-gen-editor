@@ -294,7 +294,9 @@ pub enum Command {
     /// sentinel byte offset the image occupies in its paragraph (its
     /// `InlineObject.at`). Dimensions are EMU (914400/inch) — the model's
     /// native unit, threaded straight to the writer. Drives the canvas
-    /// resize handles and the numeric size control.
+    /// resize handles and the numeric size control. Issue #191 — of a turned
+    /// picture they are its UNROTATED frame's; its crop, rotation and mirror
+    /// stay as they are.
     ResizeImage {
         path: BlockPath,
         at: u32,
@@ -1419,9 +1421,7 @@ pub struct BridgeTabStop {
     pub leader: Option<BridgeTabLeader>,
 }
 
-/// Sprint 11 (#13) — wire shape for `engine::TabKind`. `Decimal` is
-/// round-tripped but renders as `Left` today (proper measure-then-
-/// place pass deferred — see BACKLOG / out-of-scope §11).
+/// Sprint 11 (#13) — wire shape for `engine::TabKind`.
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum BridgeTabKind {
@@ -1433,6 +1433,9 @@ pub enum BridgeTabKind {
     /// `<w:clear>` — explicit "no tab at this position", used to
     /// defeat an inherited tab stop from the style cascade.
     Clear,
+    /// Issue #808 — a bar tab: a vertical rule, not a stop. Carried so an
+    /// edit of the paragraph's other stops keeps it.
+    Bar,
 }
 
 /// Issue #145 — wire shape for `engine::TabLeader` (`<w:tab w:leader>`

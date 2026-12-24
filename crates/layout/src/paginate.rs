@@ -4018,6 +4018,7 @@ mod tests {
             inline_footnote_marker: None,
             inline_note_anchor: None,
             inline_object_height: 0.0,
+            inline_picture: None,
             float: float.map(Box::new),
             leader: None,
         };
@@ -4032,6 +4033,7 @@ mod tests {
                         rel_id: "rId9".into(),
                         width: 100.0,
                         height: 50.0,
+                        framing: engine::ImageFraming::default(),
                         spec,
                         wrap: crate::boxes::FloatWrap::default(),
                         text_box: None,
@@ -5639,6 +5641,7 @@ mod tests {
             inline_footnote_marker: Some(anchor.id.to_string()),
             inline_note_anchor: Some(anchor),
             inline_object_height: 0.0,
+            inline_picture: None,
             float: None,
             leader: None,
         };
@@ -7932,6 +7935,7 @@ mod tests {
             rel_id: String::new(),
             width: 100.0,
             height: 40.0,
+            framing: engine::ImageFraming::default(),
             spec: crate::boxes::FloatSpec {
                 h_frame: engine::HRelativeFrom::Character,
                 h_offset: crate::boxes::FloatOffsetPx::Px(0.0),

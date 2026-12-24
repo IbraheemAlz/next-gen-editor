@@ -70,6 +70,14 @@ pub use emu_bounds::{
     MAX_DRAWING_EMU, clamp_extent_emu, clamp_offset_emu, first_image_beyond_bound,
     fit_extent_within_bound,
 };
+/// Issue #191 - a picture's crop rectangle, rotation and flips.
+mod image_framing;
+pub use image_framing::{
+    CROP_FULL, CropWindow, FULL_TURN, ImageCrop, ImageFraming, MAX_CROP, MIN_CROP,
+};
+/// Issue #191 - the HTML of a cropped / turned picture (clipboard, export).
+mod image_framing_html;
+pub use image_framing_html::FramedImg;
 /// Issue #720 - a picture's natural size (declared density) and the
 /// scale-down-only fit into the text area it lands in.
 mod image_natural;
@@ -1422,6 +1430,14 @@ pub struct DocumentSettings {
     /// yet); absent from snapshots while off.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub mirror_margins: bool,
+    /// Issue #639 — `<w:defaultTabStop w:val>` (ECMA-376 §17.15.1.25),
+    /// twips: the distance between the automatic tab stops, the ones a tab
+    /// goes to once it is past every custom stop of its paragraph. `None`
+    /// = the element is absent. Read it through
+    /// [`Self::default_tab_stop_twips`], never raw. Read-only ingest (the
+    /// part passes through); absent from snapshots while unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_tab_stop: Option<u32>,
     /// Issue #610 — `<w:gutterAtTop/>` (§17.15.1.49): the sections' gutter
     /// is at the top of the page. Read-only ingest like
     /// [`Self::mirror_margins`]; [`Self::gutter_on_top`] is the rule.
@@ -1446,6 +1462,24 @@ impl DocumentSettings {
         self.hyphenation_zone
             .unwrap_or(Self::DEFAULT_HYPHENATION_ZONE)
     }
+
+    /// Issue #639 — the automatic tab stops of a document whose settings
+    /// name no `<w:defaultTabStop>`: every 720 twips (½ inch), ECMA-376
+    /// §17.15.1.25.
+    pub const DEFAULT_TAB_STOP: u32 = 720;
+
+    /// Issue #639 — THE distance between automatic tab stops, in twips:
+    /// the document's own when it is a usable grid, else Word's default.
+    /// A zero-wide grid holds no stop at all, so it reads as unset; the
+    /// upper bound is Word's own for a tab position, 22 in
+    /// ([`point_bounds::MAX_POINT_FIELD_TWIPS`]). Always in
+    /// `1..=31_680`: a caller may divide by it.
+    pub fn default_tab_stop_twips(&self) -> u32 {
+        self.default_tab_stop
+            .filter(|&t| t > 0)
+            .unwrap_or(Self::DEFAULT_TAB_STOP)
+            .min(point_bounds::MAX_POINT_FIELD_TWIPS as u32)
+    }
 }
 
 impl Default for DocumentSettings {
@@ -1462,6 +1496,7 @@ impl Default for DocumentSettings {
             protection: None,
             track_revisions: false,
             mirror_margins: false,
+            default_tab_stop: None,
             gutter_at_top: false,
         }
     }
@@ -3038,12 +3073,19 @@ pub enum InlineKind {
     /// targets share one blob. `None` ⇒ `rel_id` doubles as the media key
     /// (engine-inserted pictures, pre-#188 snapshots). Read it through
     /// [`InlineKind::image_media_key`].
+    ///
+    /// Issue #191 — `framing` is the picture's crop, rotation and flips
+    /// inside its frame. `width_emu` / `height_emu` stay the size of the
+    /// UNROTATED frame; layout reserves [`ImageFraming::bounds`]. A resize
+    /// changes the frame only, so crop and rotation survive it.
     Image {
         rel_id: String,
         width_emu: i64,
         height_emu: i64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         media_key: Option<String>,
+        #[serde(default, skip_serializing_if = "ImageFraming::is_identity")]
+        framing: ImageFraming,
     },
     /// `<w:footnoteReference w:id="N"/>` — Phase 8a / issue #80. `id` is
     /// the OOXML footnote id (a key into
@@ -3280,9 +3322,11 @@ pub struct InlineObject {
     /// from, verbatim: the whole `<w:drawing>`, `<mc:AlternateContent>`
     /// (DrawingML choice + VML fallback), `<w:pict>` or `<w:object>`.
     /// The `.docx` writer re-emits it byte-for-byte while it still
-    /// describes the object (same picture, extent and anchor — verified
-    /// against a re-scan at write time) and regenerates from the typed
-    /// fields only once the object was resized or moved. It is the ONLY
+    /// describes the object (same picture, extent, framing and anchor —
+    /// verified against a re-scan at write time). Issue #191 — of a resized
+    /// or dragged picture only the numbers that changed are re-written in it;
+    /// an edit that cannot be expressed that way (another wrap mode)
+    /// regenerates the element from the typed fields. It is the ONLY
     /// representation of a text box, shape, chart, SmartArt or OLE object
     /// (`InlineKind::Image` with an empty `rel_id`): the extent is
     /// modeled so layout reserves the box, the content is not (text
@@ -4083,6 +4127,9 @@ pub enum TabKind {
     /// `<w:clear>` — explicit "no tab at this position", used to defeat
     /// an inherited tab stop from the style cascade.
     Clear,
+    /// Issue #808 — `bar`: no stop at all but a vertical rule at this
+    /// position (ECMA-376 §17.18.84). A tab never goes to it.
+    Bar,
 }
 
 /// alignment / indent / spacing / direction / line-height subset.
@@ -10821,6 +10868,7 @@ impl DocumentTree {
                     width_emu,
                     height_emu,
                     media_key: None,
+                    framing: Default::default(),
                 },
             ));
         });
@@ -15763,6 +15811,7 @@ mod tests {
                     width_emu: 0,
                     height_emu: 0,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,
@@ -15784,6 +15833,7 @@ mod tests {
                     width_emu: 914_400,
                     height_emu: 914_400,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,
@@ -15814,6 +15864,7 @@ mod tests {
                     width_emu: 100,
                     height_emu: 100,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,
@@ -15851,6 +15902,7 @@ mod tests {
                     width_emu: 914_400,
                     height_emu: 914_400,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: Some(Box::new(anchor)),
                 source_xml: None,
@@ -15935,6 +15987,7 @@ mod tests {
                     width_emu: 100,
                     height_emu: 100,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,
@@ -16042,6 +16095,7 @@ mod tests {
                 width_emu: 1,
                 height_emu: 2,
                 media_key: None,
+                framing: Default::default(),
             },
             anchor: Some(Box::new(FloatAnchor {
                 wrap: WrapKind::Square,
@@ -16070,6 +16124,7 @@ mod tests {
                         width_emu: 1,
                         height_emu: 1,
                         media_key: None,
+                        framing: Default::default(),
                     },
                     anchor: None,
                     source_xml: None,
@@ -16081,6 +16136,7 @@ mod tests {
                         width_emu: 1,
                         height_emu: 1,
                         media_key: None,
+                        framing: Default::default(),
                     },
                     anchor: None,
                     source_xml: None,
@@ -16107,6 +16163,7 @@ mod tests {
                     width_emu: 1,
                     height_emu: 1,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,
@@ -16760,6 +16817,7 @@ mod tests {
                     width_emu: 100,
                     height_emu: 100,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,
@@ -20103,6 +20161,7 @@ mod image_label_tests {
                 width_emu: 914_400,
                 height_emu: 914_400,
                 media_key: None,
+                framing: Default::default(),
             },
             anchor: anchor_doc_pr.map(|x| {
                 Box::new(FloatAnchor {

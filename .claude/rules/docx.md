@@ -218,6 +218,20 @@ paths:
   falls back to the extent rectangle, the source element stays verbatim) —
   never a partial polygon. A NEW command field carrying a drawing extent or
   offset must be added to `emu_guard::check_command`.
+- **Crop, rotation and mirror of a picture (issue #191).** `<a:srcRect>` and
+  `<a:xfrm rot flipH flipV>` (VML: `croptop` … and the style's `rotation` /
+  `flip`) read into `InlineKind::Image::framing` (`engine::ImageFraming`,
+  additive; absent = whole and upright). `width_emu` / `height_emu` are the
+  UNROTATED frame, what `<wp:extent>` says; a producer that wrote the turned
+  frame's bounding box there is recognised by the picture's own `<a:ext>`
+  (`DrawingScan::extent_is_bounds`) and keeps its spelling. Angles are 60 000ths
+  of a degree, CLOCKWISE (`ST_Angle`), folded into one turn; the mirror comes
+  before the turn. Crop edges are 1000ths of a percent (Strict `"12.5%"` too), a
+  negative one is PADDING (an unpainted margin), held to -10 000 % ..= 100 %
+  with `DocxWarning::CropClamped`; garbage is `InvalidMeasure` and reads as 0.
+  `measure::attr_crop_edge` / `attr_angle` read them, `repair_bounds` holds a
+  restored one, `first_image_beyond_bound` scans it. A picture inside a group,
+  canvas or shape has no framing of its own.
 - **Font sizes (issue #501).** Word holds a character at 1 pt .. 1638 pt
   (`<w:sz w:val>` 2..=3276 half-points): `engine::MIN_FONT_SIZE_PT` /
   `MAX_FONT_SIZE_PT` are the ONE pair. The reader's `<w:sz>` / `<w:szCs>`
@@ -317,10 +331,11 @@ paths:
   row heights: `TWIPS`; the indent: `SIGNED_TWIPS` — scanned by
   `first_point_field_beyond_bound`; the `.doc` importer clamps a grid column
   to 22 in too), the line-number distance and the list indents (numbering
-  levels + `Paragraph::resolved_list_indent`). Not bounded, by design:
-  `grid_span` (every consumer reads `.max(1)`), the equal-width column count
-  (every door takes 1..=255 — #729; #460 holds only the explicit `<w:col>`
-  list to `MAX_COLUMNS`, repaired + scanned with its widths / spaces), `pgNumType w:start` (#732: any `u32`; `PageNumType::number`, the ONE page-number rule, saturates and letters past `MAX_LETTER_COUNTER` are decimal), a drop cap (derived from
+  levels + `Paragraph::resolved_list_indent`). The
+  column count is held to Word's 1..=45 (`MAX_COLUMNS`, #729) at every door —
+  reader, `SetColumns`, `.doc` import, snapshot restore, this scan — like the
+  explicit `<w:col>` list (#460, with its widths / spaces). Not bounded, by
+  design: `grid_span` (every consumer reads `.max(1)`), `pgNumType w:start` (#732: any `u32`; `PageNumType::number`, the ONE page-number rule, saturates and letters past `MAX_LETTER_COUNTER` are decimal), a drop cap (derived from
   the grab bag, clamped there). `snapshot_decode` asserts the picture scan
   after a restore and `Engine::check_history_for_fuzzing` (every undo-window
   entry holds every scan) right after it.
@@ -640,9 +655,17 @@ the writer replays:
   (`InlineObject::source_xml` — `<w:drawing>`, `<mc:AlternateContent>`,
   `<w:pict>`, `<w:object>`; `schema::drawing::scan_drawing` lowers them)
   are re-emitted only while a re-parse of the bytes still yields the live
-  typed fields; a page-setup change or a resize / drag regenerates. An
-  object with no picture (shape, chart, OLE) has no regeneration and is
-  ALWAYS written from its bytes — never dropped. Text boxes are stories
+  typed fields; a page-setup change regenerates. Issue #191 — a resized or
+  dragged picture's `<w:drawing>` is PATCHED (`schema::drawing_patch`): only
+  `<wp:extent>`, the picture's `<a:ext>`, the rotation's share of
+  `<wp:effectExtent>`, a relative `<wp14:sizeRelH>` / `V` the new size
+  replaces, and the positions change, so crop, rotation, alternative text,
+  outline and effects keep their bytes; the patch is verified by the same
+  re-scan, and what it cannot express (a wrap change, #869; VML) regenerates
+  from the typed fields, `framing` included. Harness: `tools/roundtrip` step 95
+  (`framed_pictures.docx`). An object with no picture (shape, chart, OLE) has
+  no regeneration and is ALWAYS written from its bytes — never dropped. Text
+  boxes are stories
   (`InlineKind::TextBox`, issue #83) and splice through `parts::textbox`.
 - **Markup compatibility (issue #351).** `mc:AlternateContent` reads ONE
   branch at every level — the first `mc:Choice` whose `Requires` prefixes
@@ -1210,6 +1233,11 @@ stamps it back (`saved_track_revisions`: under `trackedChanges` protection
 the document's own value is kept). A new owned toggle is one `TOGGLES` row.
 Harness: `tools/roundtrip` step 65 (`track_revisions.docx`,
 `mirror_margins.docx`).
+`<w:defaultTabStop>` (#639) is no toggle: it is read into
+`DocumentSettings::default_tab_stop` and passes through with the part
+(`default_tab_stop.docx`); only a part minted for a package that has none
+writes it. A `<w:tab w:val="bar">` is `TabKind::Bar`: read, written back,
+never a stop.
 
 ## `styles.xml` is patched, not regenerated (issue #371)
 

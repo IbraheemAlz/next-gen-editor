@@ -209,6 +209,11 @@
 "<pic:pic>"
 "<a:blip r:embed=\""
 "<a:ext cx=\""
+"<a:srcRect l=\""
+" t=\"-25000\""
+"<a:xfrm rot=\""
+" flipH=\"1\""
+"<wp:effectExtent l=\""
 "<w:pict>"
 "<v:shape"
 

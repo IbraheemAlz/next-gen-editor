@@ -489,13 +489,22 @@ fn scan_blocks<'a>(blocks: impl IntoIterator<Item = &'a Block>, depth: u32) -> O
 /// section's geometry and the style table. Issue #679 — also every table
 /// measure (grid, indent, preferred widths, cell margins, row heights),
 /// the line-number distance and the list indents (numbering levels and
-/// the ones stamped on paragraphs): what `repair_bounds` repairs.
+/// the ones stamped on paragraphs): what `repair_bounds` repairs. Issue
+/// #639 — and the document's automatic tab grid.
 pub fn first_point_field_beyond_bound(doc: &DocumentTree) -> Option<String> {
     if let Some(why) = scan_section(&doc.body_section) {
         return Some(format!("body section: {why}"));
     }
     if let Some(why) = scan_props(&doc.style_defaults) {
         return Some(format!("document defaults: {why}"));
+    }
+    /* Issue #639 — the distance between automatic tab stops. */
+    if let Some(grid) = doc.settings.default_tab_stop
+        && grid > MAX_POINT_FIELD_TWIPS as u32
+    {
+        return Some(format!(
+            "default tab stop {grid} twips is outside 0..={MAX_POINT_FIELD_TWIPS}"
+        ));
     }
     let mut style_ids: Vec<&String> = doc.styles.keys().collect();
     style_ids.sort();
