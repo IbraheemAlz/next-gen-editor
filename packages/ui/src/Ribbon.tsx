@@ -692,7 +692,11 @@ export const RibbonGroup: ParentComponent<RibbonGroupProps> = (props) => {
         const place = () => keepInWindow(box);
         place();
         const onPointerDown = (e: PointerEvent) => {
-            if (e.target instanceof Node && !root.contains(e.target)) row.setOpened(undefined);
+            /* A control of the same group beside the box is outside too: the
+               colours that open from it would lie under the box. */
+            const at = e.target;
+            if (!(at instanceof Node) || box.contains(at) || trigger()?.contains(at)) return;
+            row.setOpened(undefined);
         };
         const onKey = (e: KeyboardEvent) => {
             if (e.key !== 'Escape' || e.isComposing) return;
