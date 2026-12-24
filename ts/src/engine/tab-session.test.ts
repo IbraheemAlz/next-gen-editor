@@ -496,6 +496,7 @@ describe('closed tabs, seen by one that runs (#443)', () => {
     });
 
     it('makeRoom: the session of this very tab pushes nobody out either', async () => {
+        const self = await claim(newPage());
         for (const text of ['old 1', 'old 2', 'old 3', 'mine']) {
             await unsavedLog(log.PRIMARY_DB, text);
             await tabs.makeRoom();
@@ -503,8 +504,6 @@ describe('closed tabs, seen by one that runs (#443)', () => {
             vi.setSystemTime(Date.now() + 1000);
         }
         expect(await offered()).toEqual(['mine', 'old 3', 'old 2']);
-        const self = { token: 'me', db: log.PRIMARY_DB };
-        vi.setSystemTime(Date.now() + tabs.TAB_LEAVE_GRACE_MS);
         expect(await tabs.waitingSessions(self)).toBe(1);
     });
 

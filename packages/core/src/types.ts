@@ -225,6 +225,9 @@ export interface EngineClientLike {
      * method and the Settings menu shows the active renderer only.
      */
     setRenderer?(kind: 'vello' | 'canvas2d'): Promise<void>;
+    /** Issue #444 - what was chosen with it, and a change feed for that. */
+    readonly rendererChoice?: RendererChoice;
+    onRendererChoice?(fn: (choice: RendererChoice) => void): () => void;
     /**
      * Issue #330 - optional in-place engine restart for the crash overlay:
      * `restartInPlace` re-spawns the engine from the event log (joining a
@@ -337,6 +340,19 @@ export interface FileSave {
     written(): void;
 }
 
+/** Issue #444 - the renderer somebody chose, and what became of it. */
+export interface RendererChoice {
+    /** Kept across reloads; `undefined`: nobody chose one. */
+    chosen: 'vello' | 'canvas2d' | undefined;
+    /** Issue #331 - why the GPU renderer does not draw though it was chosen: it
+     *  had failed again and again before this page started, or the browser has
+     *  no graphics adapter for it. */
+    fallback?: 'failed-before' | 'no-adapter' | undefined;
+    /** Issue #271 - the browser's storage is blocked, so a closed tab cannot be
+     *  told from a crashed one: only the crashes of this page count. */
+    exitsUnknown?: boolean | undefined;
+}
+
 /** Issue #1022 - see `EngineClientLike.setSessionAside`. */
 export interface SessionAside {
     offer(): Promise<void>;
@@ -399,6 +415,9 @@ export interface RecoveryReport {
     rendererDowngrade: RendererDowngrade | undefined;
     /** THIS recovery tripped the downgrade (later recoveries re-send it). */
     rendererDowngraded: boolean;
+    /** Issue #331 - somebody just asked for the GPU renderer, and the browser
+     *  has no graphics adapter for it. */
+    rendererUnavailable?: boolean;
     /** Newer snapshots skipped because they would not restore. */
     snapshotFallbacks: number;
     /** Nothing restored and the log was pruned: the document is lost. */

@@ -18,7 +18,7 @@ import type {
     Event,
     RendererDowngrade,
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
-import type { FileSave, RevisionSnapshot, SessionAside } from '@nge/core';
+import type { FileSave, RendererChoice, RevisionSnapshot, SessionAside } from '@nge/core';
 import { commandMeta } from '@nge/core/command-meta';
 import type { PictureLeftOut } from '@nge/core/paste-notes';
 import { clockFor } from './render-clock';
@@ -36,11 +36,13 @@ import {
     loadCleanMarker,
     writeCleanMarker,
     loadLogSession,
+    loadRendererPref,
     loadRendererStreak,
     emptyRecoveryLog,
     loadRecoveryLog,
     newId,
     restoreArchive,
+    saveRendererPref,
     saveRendererStreak,
     type ArchiveInfo,
     type LogStart,
@@ -221,6 +223,9 @@ export interface RecoveryInfo {
      * recovery of the session; only the first one is news to the user).
      */
     rendererDowngraded: boolean;
+    /** Issue #331 — somebody just asked for the GPU renderer, and the browser
+     *  has no graphics adapter for it. */
+    rendererUnavailable: boolean;
     /** Issue #315 — when the restored base snapshot was persisted (ms
      *  since the epoch); `undefined` when none was restored or the row
      *  predates the timestamp. Lets the shell say since when edits were
@@ -383,13 +388,17 @@ export const CRASH_LOOP_DECAY_MS = 24 * 60 * 60 * 1000;
  *  survive; the next boot reads and removes it. */
 const CLEAN_EXIT_KEY = 'nge.renderer.clean-exit';
 
-function takeCleanExitToken(): string | undefined {
+/** `null`: nobody can tell (issue #271). A storage that is blocked, or takes
+ *  nothing, did not take the token of the last `pagehide` either. */
+function takeCleanExitToken(): string | null | undefined {
     try {
-        const token = globalThis.localStorage?.getItem(CLEAN_EXIT_KEY) ?? undefined;
-        globalThis.localStorage?.removeItem(CLEAN_EXIT_KEY);
+        const store = globalThis.localStorage;
+        const token = store.getItem(CLEAN_EXIT_KEY) ?? undefined;
+        store.setItem(CLEAN_EXIT_KEY, '-');
+        store.removeItem(CLEAN_EXIT_KEY);
         return token;
     } catch {
-        return undefined;
+        return null;
     }
 }
 
@@ -398,13 +407,14 @@ function takeCleanExitToken(): string | undefined {
  * resume counting from and, once it reached `VELLO_TRAP_LIMIT`, the
  * downgrade to boot with (Canvas2D, no GPU probe). A record still marked
  * `live` belongs to a generation that neither proved stable nor shut
- * down cleanly — it died with its tab — and counts as one more failure.
+ * down cleanly — it died with its tab — and counts as one more failure,
+ * unless nobody can tell how it ended (`cleanExitToken` `null`, #271).
  * `record` is the folded record to write back (`null` = delete it).
  */
 export function crashLoopBootPolicy(
     persisted: RendererStreak | undefined,
     now: number,
-    cleanExitToken?: string,
+    cleanExitToken?: string | null,
 ): {
     streak: number;
     downgrade: RendererDowngrade | undefined;
@@ -419,6 +429,7 @@ export function crashLoopBootPolicy(
        ⇒ it died with its tab. */
     const died =
         persisted.live &&
+        cleanExitToken !== null &&
         (persisted.token === undefined || persisted.token !== cleanExitToken);
     const count = persisted.count + (died ? 1 : 0);
     const record: RendererStreak | undefined = persisted.live
@@ -576,10 +587,11 @@ export class EngineClient {
             ? 'vello'
             : undefined;
     /** Issue #233 — the GPU renderer runs only where somebody chose it in
-     *  Settings (`setRenderer('vello')`, for the rest of the session) or the
+     *  Settings (`setRenderer('vello')`, kept across reloads since #444) or the
      *  test hook stands in for it: it draws the first page of a document and
      *  no pictures, so a browser that merely OFFERS WebGPU must not get it. */
-    private gpuChosen = this.mockBackend === 'vello';
+    private choice: RendererChoice = { chosen: this.mockBackend };
+    private choiceListeners = new Set<(choice: RendererChoice) => void>();
     /** Issue #428 - tears down the pending-reload watch of
      *  `prepareCarryOver`. */
     private cancelCarryOverWatch: (() => void) | undefined;
@@ -608,7 +620,7 @@ export class EngineClient {
                 try {
                     globalThis.localStorage?.setItem(CLEAN_EXIT_KEY, this.liveToken);
                 } catch {
-                    /* storage blocked: the next boot counts one failure */
+                    /* storage blocked: the next boot cannot tell (#271) */
                 }
             }
         });
@@ -731,19 +743,24 @@ export class EngineClient {
            Canvas2D without probing the GPU. An unreadable log is no
            streak. */
         const cleanExit = takeCleanExitToken();
-        const policy = crashLoopBootPolicy(
-            await loadRendererStreak().catch(() => undefined),
-            Date.now(),
-            cleanExit,
-        );
+        const [streak, chosen] = await Promise.all([
+            loadRendererStreak().catch(() => undefined),
+            loadRendererPref().catch(() => undefined),
+        ]);
+        const policy = crashLoopBootPolicy(streak, Date.now(), cleanExit);
+        this.setChoice({
+            chosen: chosen ?? this.choice.chosen,
+            exitsUnknown: cleanExit === null,
+        });
         this.velloTrapStreak = policy.streak;
         if (policy.record === null) {
             void clearRendererStreak().catch(() => undefined);
         } else if (policy.record) {
             void saveRendererStreak(policy.record).catch(() => undefined);
         }
-        if (policy.downgrade) {
+        if (policy.downgrade && this.choice.chosen === 'vello') {
             this.setDowngrade(policy.downgrade);
+            this.setChoice({ fallback: 'failed-before' });
             console.warn(
                 `[boot] ${policy.downgrade.consecutive_traps} consecutive Vello failures ` +
                     'persisted (< 24 h) — booting on Canvas2D without probing the GPU',
@@ -804,6 +821,7 @@ export class EngineClient {
         this.workerIsolated = r.crossOriginIsolated === true;
         this.activeRenderer = r.renderer ?? 'canvas2d';
         this.bootProbed = r.probed === true;
+        this.noteProbe();
         this.noteGenerationStart();
         this.armStableTimer();
         if (r.logOpen) this.offerUnreadSession();
@@ -1105,7 +1123,30 @@ export class EngineClient {
     /** Whether the next generation probes for it: chosen (#233), and not
      *  given up after a crash loop (#99, #240). */
     private get probesGpu(): boolean {
-        return this.gpuChosen && this.downgrade === undefined;
+        return this.choice.chosen === 'vello' && this.downgrade === undefined;
+    }
+
+    /** Issue #444 - what somebody chose, and what became of it. */
+    get rendererChoice(): RendererChoice {
+        return this.choice;
+    }
+
+    onRendererChoice(fn: (choice: RendererChoice) => void): () => void {
+        this.choiceListeners.add(fn);
+        return () => {
+            this.choiceListeners.delete(fn);
+        };
+    }
+
+    private setChoice(change: Partial<RendererChoice>): void {
+        this.choice = { ...this.choice, ...change };
+        for (const fn of this.choiceListeners) fn(this.choice);
+    }
+
+    /** Issue #331 - a generation came up: did the chosen renderer? */
+    private noteProbe(): void {
+        if (!this.bootProbed) return;
+        this.setChoice({ fallback: this.activeRenderer === 'vello' ? undefined : 'no-adapter' });
     }
 
     /** Issue #240 — observe the crash-loop downgrade (set at boot from the
@@ -1134,8 +1175,8 @@ export class EngineClient {
      * retry generation traps on Vello again, the ordinary #99 streak
      * counts it from zero.
      */
-    async retryGpuRenderer(): Promise<void> {
-        await this.switchRendererInPlace('vello');
+    retryGpuRenderer(): Promise<void> {
+        return this.setRenderer('vello');
     }
 
     /**
@@ -1143,10 +1184,10 @@ export class EngineClient {
      * in-place retire-respawn path as {@link retryGpuRenderer} (#270): the
      * document, selection, undo window and zoom survive, nothing reloads.
      * `'vello'` lifts any downgrade and probes for the GPU (an adapter-
-     * less machine lands on Canvas2D, reported by `renderer`); `'canvas2d'`
-     * goes back to the renderer every session starts with (#233). A no-op
-     * while a recovery / retirement is already running. Session-scoped:
-     * a page reload starts on Canvas2D again.
+     * less machine lands on Canvas2D, reported by `rendererChoice`);
+     * `'canvas2d'` goes back to the renderer of everybody who chose none
+     * (#233). A no-op while a recovery / retirement is already running. The
+     * next page starts with the same choice (#444).
      */
     async setRenderer(kind: 'vello' | 'canvas2d'): Promise<void> {
         const done = await this.switchRendererInPlace(kind);
@@ -1163,8 +1204,11 @@ export class EngineClient {
         const generation = this.generations;
         let retired: WorkerReply;
         try {
-            this.gpuChosen = kind === 'vello';
-            if (this.gpuChosen) {
+            this.setChoice({ chosen: kind, fallback: undefined });
+            await saveRendererPref(kind).catch((e: unknown) =>
+                console.warn('[recovery] the chosen renderer is not kept', e),
+            );
+            if (kind === 'vello') {
                 await clearRendererStreak().catch((e: unknown) =>
                     console.warn('[recovery] renderer streak not cleared', e),
                 );
@@ -1176,7 +1220,7 @@ export class EngineClient {
                 this.streakLive = false;
                 this.setDowngrade(undefined);
             }
-            retired = await this.send({ type: 'RETIRE', keepUnlogged: false });
+            retired = await this.retireWorker();
         } finally {
             this.retiring = false;
         }
@@ -1653,6 +1697,7 @@ export class EngineClient {
         this.activeRenderer = r.renderer ?? 'canvas2d';
         if (r.crossOriginIsolated !== undefined) this.workerIsolated = r.crossOriginIsolated;
         this.bootProbed = this.probesGpu;
+        this.noteProbe();
         const recovered = r.evt?.type === 'RECOVERED' ? r.evt : undefined;
         const deviceScale = recovered?.device_scale;
         /* Issue #906 — a new engine: only what the log brought back. */
@@ -1672,6 +1717,8 @@ export class EngineClient {
             pinnedBase: r.pinnedBase === true,
             tailDropped: r.tailDropped === true,
             rendererDowngraded: downgradedNow && recovered?.renderer_downgrade !== undefined,
+            rendererUnavailable:
+                cause === 'renderer-retry' && this.choice.fallback === 'no-adapter',
             baseSnapshotAt: r.restored === true ? r.baseTakenAt : undefined,
             journalGap: r.journalGap ?? 0,
             boundsRepaired: r.boundsRepaired ?? 0,
