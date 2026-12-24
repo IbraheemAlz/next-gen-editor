@@ -7649,22 +7649,45 @@ impl Table {
     /// Every other cell spans `1` plus the cells it covers — a `Continue`
     /// with nothing above to continue reads as the start of its own merge.
     pub fn row_spans(&self) -> Vec<Vec<u32>> {
-        /* Issue #484 x #716 — derived from [`Self::cell_region`] (the same
-        run rule as `check_merge_rect`), so the clipboard / export / a11y /
-        PDF readings and the grid addressing can never disagree. */
-        self.rows
-            .iter()
-            .enumerate()
-            .map(|(r, row)| {
-                (0..row.cells.len())
-                    .map(|c| match self.cell_region(r as u32, c as u32) {
-                        Some(g) if g.top == r as u32 => g.bottom - g.top + 1,
-                        Some(_) => 0,
-                        None => 1,
-                    })
-                    .collect()
-            })
-            .collect()
+        let owners = self.merge_owners();
+        let mut spans: Vec<Vec<u32>> = owners.iter().map(|row| vec![0; row.len()]).collect();
+        for &(row, cell) in owners.iter().flatten() {
+            spans[row as usize][cell] += 1;
+        }
+        spans
+    }
+
+    /// Issue #1145 — for every cell, indexed like `rows[r].cells[c]`, the
+    /// first cell of the vertical merge it is in, as `(row, cell index)`; a
+    /// cell in none is its own. The run rule of [`Self::cell_region`] for a
+    /// whole table in one pass over it: asked cell by cell, a merge of 30,000
+    /// rows is walked 30,000 times.
+    pub(crate) fn merge_owners(&self) -> Vec<Vec<(u32, usize)>> {
+        let mut owners: Vec<Vec<(u32, usize)>> = Vec::with_capacity(self.rows.len());
+        /* The merges the row above is in, by the grid column they start at. */
+        let mut above: Vec<(usize, (u32, usize))> = Vec::new();
+        for (r, row) in self.rows.iter().enumerate() {
+            let mut open = Vec::with_capacity(above.len());
+            let mut upper = above.iter().peekable();
+            let of_row = row_extents(row).map(|(i, start, _)| {
+                let own = (r as u32, i);
+                let role = row.cells[i].props.v_merge;
+                if role == VMergeRole::None {
+                    return own;
+                }
+                while upper.next_if(|(col, _)| *col < start).is_some() {}
+                let goes_on = upper.peek().filter(|(col, _)| *col == start);
+                let first = match goes_on {
+                    Some((_, first)) if role == VMergeRole::Continue => *first,
+                    _ => own,
+                };
+                open.push((start, first));
+                first
+            });
+            owners.push(of_row.collect());
+            above = open;
+        }
+        owners
     }
 
     /// Would adding `add_rows` rows and `add_cols` columns keep this table

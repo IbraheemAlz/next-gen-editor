@@ -263,3 +263,17 @@ fn a_large_paste_copies_the_table_a_few_times_not_once_per_cell() {
     }
     assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
 }
+
+/// Issue #1145 — 30,000 copied rows merged into one cell: the cell each of
+/// them lands in is found in one pass, not by a walk up the merge per row.
+#[test]
+fn a_tall_merged_cell_is_pasted_in_one_pass() {
+    let mut source = cells("n", 2, 1);
+    source.rows[0].cells[0].props.v_merge = VMergeRole::Restart;
+    source.rows[1].cells[0].props.v_merge = VMergeRole::Continue;
+    let covered = source.rows[1].clone();
+    source.rows.resize(30_000, covered);
+    let (out, _) = paste(&doc("o", 1, 1), (0, 0), &source);
+    let spans = table(&out).row_spans();
+    assert_eq!((spans.len(), spans[0][0]), (30_000, 30_000));
+}

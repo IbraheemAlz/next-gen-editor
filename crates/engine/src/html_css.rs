@@ -25,8 +25,13 @@ const MAX_DECLARATIONS: usize = 1 << 18;
 const MAX_PROPERTIES: usize = 48;
 /// The longest value kept: a font list, not a picture.
 const MAX_VALUE: usize = 256;
+/// The longest name kept, with room for Word's.
+const MAX_NAME: usize = 64;
 /// Class names looked at per element.
 const MAX_CLASSES: usize = 16;
+/// How many bytes of the page's rules one element gets, the strongest of
+/// them: a few letters of markup ask for them, and every reader looks at all.
+const MAX_FROM_RULES: usize = 8 << 10;
 
 /// A property of our own, for a list or one of its items: the `content` that
 /// stands in front of the items by a rule like `.x > li:before { content:
@@ -220,20 +225,22 @@ impl Sheet {
     }
 
     fn keep(&mut self, selectors: &str, block: &str) {
-        let start = self.order;
-        let mut declared: Vec<Kept> = Vec::new();
+        /* What the block says, a property once: every selector in front of it
+        costs that much, however long the block is. */
+        let mut said = Rule::default();
         for d in parse(block) {
             self.order += 1;
-            if d.value.len() <= MAX_VALUE {
-                declared.push(Kept {
+            if d.name.len() <= MAX_NAME && d.value.len() <= MAX_VALUE {
+                said.keep(&Kept {
                     name: d.name.as_ref().into(),
                     value: d.value.into(),
                     important: d.important,
-                    order: start + declared.len(),
+                    order: self.order,
                 });
             }
         }
-        let drawn = declared.iter().rfind(|d| &*d.name == "content");
+        let declared = said.0;
+        let drawn = declared.iter().find(|d| &*d.name == "content");
         let drawn = drawn.map(|d| Kept {
             name: DRAWN_MARKER.into(),
             ..d.clone()
@@ -290,6 +297,13 @@ impl Sheet {
             return own;
         }
         found.sort_unstable_by_key(|(weight, d)| (*weight, d.order));
+        let mut room = MAX_FROM_RULES;
+        let past = found.iter().rposition(|(_, d)| {
+            let left = room.checked_sub(d.name.len() + d.value.len() + 2);
+            room = left.unwrap_or(0);
+            left.is_none()
+        });
+        let found = &found[past.map_or(0, |at| at + 1)..];
         let mut css = String::new();
         let mut push = |name: &str, value: &str| {
             css.push_str(name);
