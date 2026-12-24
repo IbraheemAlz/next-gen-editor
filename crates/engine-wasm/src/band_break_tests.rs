@@ -5,16 +5,23 @@
 use super::*;
 use bridge::{ErrorKind, HeaderFooterArea as Area, SectionBreakKind};
 
-const PAGE: (Command, &str, &str) = (
+const PAGE: (Command, char, &str) = (
     Command::InsertPageBreak { at: None },
-    "a\u{c}b",
+    '\u{c}',
     "<w:br w:type=\"page\"/>",
 );
-const COLUMN: (Command, &str, &str) = (
+const COLUMN: (Command, char, &str) = (
     Command::InsertColumnBreak,
-    "a\u{e}b",
+    '\u{e}',
     "<w:br w:type=\"column\"/>",
 );
+
+/// "ab" with `sign` at `place`.
+fn ab_with(sign: char, place: u32) -> String {
+    let mut text = "ab".to_owned();
+    text.insert(place as usize, sign);
+    text
+}
 
 fn apply(e: &mut Engine, cmd: Command) -> Event {
     use std::task::{Context, Poll, Waker};
@@ -44,13 +51,17 @@ fn enter(e: &mut Engine, area: Area) {
     );
 }
 
-fn caret_to(e: &mut Engine, offset: u32) -> Event {
-    let caret = bpos_top(0, offset);
+fn select(e: &mut Engine, from: u32, to: u32) -> Event {
+    let caret = bpos_top(0, to);
     let range = BridgeLogicalRange {
-        start: caret.clone(),
+        start: bpos_top(0, from),
         end: caret.clone(),
     };
     run(e, Command::SetSelection { range, caret })
+}
+
+fn caret_to(e: &mut Engine, offset: u32) -> Event {
+    select(e, offset, offset)
 }
 
 /// "body" with "ab" in the `area` that is open, the caret between the letters.
@@ -98,23 +109,27 @@ fn part(package: &[u8], name: &str) -> String {
     std::io::read_to_string(entry).expect("utf-8")
 }
 
+/// Between two letters, and behind the last one, where one goes on typing.
 #[test]
 fn a_break_in_a_band_starts_a_line_there() {
-    for (area, name) in [
+    let bands = [
         (Area::Header, "word/header1.xml"),
         (Area::Footer, "word/footer1.xml"),
-    ] {
-        for (cmd, text, br) in [PAGE, COLUMN] {
+    ];
+    for (area, name) in bands {
+        for ((cmd, sign, br), place) in [(PAGE, 1), (PAGE, 2), (COLUMN, 1), (COLUMN, 2)] {
+            let text = ab_with(sign, place);
             let mut e = between_two_letters(area);
+            caret_to(&mut e, place);
             let pages = pages_of(&e);
             let depth = e.undo.depth();
             let below = top_of_caret(&run(&mut e, cmd));
             assert_eq!(pages_of(&e), pages);
-            assert_eq!(story_texts(&e), [text]);
-            assert_eq!(e.selection.as_ref().unwrap().caret, bpos_top(0, 2));
+            assert_eq!(story_texts(&e), [text.as_str()]);
+            assert_eq!(e.selection.as_ref().unwrap().caret, bpos_top(0, place + 1));
             assert_eq!(e.undo.depth(), depth + 1);
             /* A footer grows upwards: the line above is where it is now. */
-            let above = top_of_caret(&caret_to(&mut e, 1));
+            let above = top_of_caret(&caret_to(&mut e, place));
             assert!(below > above + 5.0, "{text:?}: {above} to {below}");
 
             /* The file says it, and opened again it looks the same. */
@@ -133,8 +148,8 @@ fn a_break_in_a_band_starts_a_line_there() {
             };
             run(&mut again, open);
             enter(&mut again, area);
-            assert_eq!(story_texts(&again), [text]);
-            assert_eq!(top_of_caret(&caret_to(&mut again, 2)), below);
+            assert_eq!(story_texts(&again), [text.as_str()]);
+            assert_eq!(top_of_caret(&caret_to(&mut again, place + 1)), below);
 
             run(&mut e, Command::Undo);
             assert_eq!(story_texts(&e), ["ab"], "one step");
@@ -142,14 +157,27 @@ fn a_break_in_a_band_starts_a_line_there() {
     }
 }
 
+/// What is selected makes room for it, as for a letter.
+#[test]
+fn it_is_typed_over_a_selection() {
+    for (cmd, sign, _) in [PAGE, COLUMN] {
+        let mut e = between_two_letters(Area::Header);
+        select(&mut e, 1, 2);
+        run(&mut e, cmd);
+        assert_eq!(story_texts(&e), [format!("a{sign}")]);
+        run(&mut e, Command::Undo);
+        assert_eq!(story_texts(&e), ["ab"]);
+    }
+}
+
 /// Review mode records it like a letter.
 #[test]
 fn it_is_recorded_and_rejected() {
-    for (cmd, text, _) in [PAGE, COLUMN] {
+    for (cmd, sign, _) in [PAGE, COLUMN] {
         let mut e = between_two_letters(Area::Header);
         run(&mut e, Command::ToggleTrackChanges { enabled: true });
         run(&mut e, cmd);
-        assert_eq!(story_texts(&e), [text]);
+        assert_eq!(story_texts(&e), [ab_with(sign, 1)]);
         run(&mut e, Command::RejectAllRevisions);
         assert_eq!(story_texts(&e), ["ab"]);
     }

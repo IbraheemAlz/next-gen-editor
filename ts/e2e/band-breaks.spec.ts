@@ -1,10 +1,21 @@
 import { expect, test, type Page } from '@playwright/test';
-import { book, caretAt, clickPage, keys, oneStep, para, parts, start } from './helpers/combo-pages';
+import {
+    book,
+    caretAt,
+    clickPage,
+    keys,
+    oneStep,
+    para,
+    parts,
+    start,
+    type,
+} from './helpers/combo-pages';
 import { openTab, ribbonTool } from './helpers/editor';
 
 /* Issue #1302 - with a header or footer open, Layout > Breaks has Page and
- * Column, as in Word for the web, and Ctrl+Enter works there: the text behind
- * the break goes on in the next line, no page begins. Real clicks and keys. */
+ * Column, as in Word for the web, and the keys of the two work there: the text
+ * behind the break goes on in the next line, no page begins. Real clicks and
+ * keys. */
 
 test.use({ viewport: { width: 1500, height: 1300 } });
 
@@ -16,6 +27,7 @@ async function entry(page: Page, name: RegExp) {
 }
 
 const text = { default: 'ab' };
+const MIDDLE = ['Home', 'ArrowRight'];
 for (const { area, y, band: mine } of [
     { area: 'header', y: 60, band: { headers: text } },
     { area: 'footer', y: 1000, band: { footers: text } },
@@ -26,13 +38,14 @@ for (const { area, y, band: mine } of [
         const band = page.locator('.story-band');
         await expect(band).toHaveCount(1);
 
-        const breaks: Array<[string, () => Promise<unknown>]> = [
-            ['page', async () => (await entry(page, /^Page Break/)).click()],
-            ['page', () => page.keyboard.press('Control+Enter')],
-            ['column', async () => (await entry(page, /^Column Break/)).click()],
+        const breaks: Array<[string, string[], () => Promise<unknown>]> = [
+            ['page', MIDDLE, async () => (await entry(page, /^Page Break/)).click()],
+            ['column', MIDDLE, async () => (await entry(page, /^Column Break/)).click()],
+            ['page', ['End'], () => page.keyboard.press('Control+Enter')],
+            ['column', ['End'], () => page.keyboard.press('Control+Shift+Enter')],
         ];
-        for (const [kind, insert] of breaks) {
-            await keys(page, 'Home', 'ArrowRight');
+        for (const [kind, place, insert] of breaks) {
+            await keys(page, ...place);
             await oneStep(page, insert, kind);
             const below = (await caretAt(page))!;
             await expect(band, `the ${area} is still open`).toHaveCount(1);
@@ -45,7 +58,16 @@ for (const { area, y, band: mine } of [
             const above = (await caretAt(page))!;
             expect([above.page, below.page]).toEqual([0, 0]);
             expect(below.y, 'the caret was a line lower').toBeGreaterThan(above.y + 5);
-            await keys(page, 'Control+z');
+
+            /* What is typed next stands in the new line. */
+            await keys(page, 'ArrowRight');
+            await type(page, 'c');
+            expect((await caretAt(page))!.y).toBe(below.y);
+            expect((await parts(page))[`word/${area}1.xml`]).toMatch(
+                new RegExp(`<w:br w:type="${kind}"/>(<[^>]+>)*c`),
+            );
+            await keys(page, 'Control+z', 'Control+z');
+            expect((await parts(page))[`word/${area}1.xml`]).not.toContain('<w:br');
         }
 
         /* A section begins in the body alone, and the entry says so. */
