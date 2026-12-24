@@ -184,7 +184,13 @@ export type {
 export type { RecoveryNotice, RecoveryNoticeKind, RecoveryNoticeOptions } from './recovery';
 
 /* Issue #485 - the writer's save report (`lastSaveNotes()`), worded. */
-export { describeSaveNote, saveNoteCount, saveNoteKind, saveNotices } from './saveNotes';
+export {
+    describeSaveNote,
+    isSaveRepair,
+    saveNoteCount,
+    saveNoteKind,
+    saveNotices,
+} from './saveNotes';
 
 /* Issue #190 - what a PDF export or a print left out (`lastExportNotes()`), worded. */
 export { describeExportNote, exportNotices, isMissingFromExport } from './exportNotes';
@@ -207,6 +213,7 @@ export {
     readPictures,
     type PictureFiles,
 } from './pictureFiles';
+export { isWordFormat, WORD_FILES, wordFormatOf, type WordFormat } from './wordFiles';
 
 /* Issue #861 - text no font here has (`FontRegistry.unavailable()`), and
    #1135 - a font that did not come (`FontRegistry.awaited()`), worded. */
@@ -225,9 +232,13 @@ export type { LayoutCacheFigures, LayoutCacheStats } from './layoutCaches';
 /* Issue #406 — the reader's warning report for the open document. */
 export {
     READ_WARNING_LABELS,
+    openFacts,
+    openIssues,
     openWarningCount,
     openWarningSummary,
     describeReadWarning,
+    readAsWritten,
+    type OpenFact,
 } from './openWarnings';
 
 export type {

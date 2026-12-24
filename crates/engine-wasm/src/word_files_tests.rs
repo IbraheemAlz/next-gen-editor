@@ -37,18 +37,27 @@ fn open(bytes: &[u8], format: DocFormat) -> (Engine, Vec<ReadWarningKind>) {
 
 fn parts(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("a package");
+    let count = zip.len();
     let part = |i| {
         let mut entry = zip.by_index(i).expect("an entry");
         let mut data = Vec::new();
         std::io::Read::read_to_end(&mut entry, &mut data).expect("its bytes");
         (entry.name().to_owned(), data)
     };
-    (0..zip.len()).map(part).collect()
+    (0..count).map(part).collect()
 }
 
 fn save(e: &mut Engine, format: DocFormat) -> (BTreeMap<String, Vec<u8>>, Vec<SaveNote>) {
     match apply(e, Command::SaveDocument { format }) {
-        Event::DocumentSaved { bytes, notes, .. } => (parts(&bytes), notes),
+        Event::DocumentSaved {
+            bytes,
+            notes,
+            format: said,
+            ..
+        } => {
+            assert_eq!(said, format);
+            (parts(&bytes), notes)
+        }
         other => panic!("{other:?}"),
     }
 }

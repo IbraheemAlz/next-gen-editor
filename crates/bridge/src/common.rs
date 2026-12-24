@@ -400,10 +400,11 @@ pub enum ImageWrapMode {
 ///
 /// Issue #1193 — the four kinds of Word file are one format, so each opens
 /// whatever its name says; a save writes the kind it is asked for.
-#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(rename_all = "snake_case")]
 pub enum DocFormat {
+    #[default]
     Docx,
     Pdf,
     PlainText,

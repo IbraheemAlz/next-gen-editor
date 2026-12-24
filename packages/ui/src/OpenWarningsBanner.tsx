@@ -14,6 +14,10 @@
  * so in the summary (`openWarningSummary`) and lists each class of content
  * the importer does not model yet (`LegacyContentNotImported`).
  *
+ * Issues #1193 / #1197 — what the file IS stands above that, each with what it
+ * means for the work on it (`openFacts`): it is digitally signed, until a save
+ * takes the signature out; it has macros, which never run here.
+ *
  * A clean open shows nothing. Dismissing hides the banner for THIS open's
  * report; the next open with warnings shows it again. `role="status"`:
  * informational, not an alert — the document is open and editable.
@@ -22,6 +26,8 @@ import { createMemo, createSignal, For, Show, type Component } from 'solid-js';
 import {
     createEditorState,
     describeReadWarning,
+    openFacts,
+    openIssues,
     openWarningCount,
     openWarningSummary,
     type ReadWarning,
@@ -35,7 +41,13 @@ export const OpenWarningsBanner: Component = () => {
     const [dismissed, setDismissed] = createSignal<ReadWarning[] | undefined>(undefined);
     const warnings = createMemo(() => state.openWarnings());
     const count = createMemo(() => openWarningCount(warnings()));
-    const visible = createMemo(() => count() > 0 && dismissed() !== warnings());
+    const unsigned = () => state.lastSaveNotes().some((n) => n.type === 'SIGNATURE_REMOVED');
+    const facts = createMemo(() =>
+        openFacts(warnings()).filter((f) => f.kind !== 'DigitallySigned' || !unsigned()),
+    );
+    const visible = createMemo(
+        () => (count() > 0 || facts().length > 0) && dismissed() !== warnings(),
+    );
 
     return (
         <Show when={visible()}>
@@ -49,31 +61,45 @@ export const OpenWarningsBanner: Component = () => {
                     i
                 </span>
                 <div class="nge-open-warnings__body">
-                    <strong class="nge-open-warnings__title">
-                        Opened with {count()} {count() === 1 ? 'issue' : 'issues'}
-                    </strong>
-                    <p class="nge-open-warnings__summary">{openWarningSummary(warnings())}</p>
-                    <details class="nge-open-warnings__details">
-                        <summary class="nge-open-warnings__toggle">Details</summary>
-                        <ul class="nge-open-warnings__list">
-                            <For each={warnings()}>
-                                {(w) => (
-                                    <li
-                                        class="nge-open-warnings__item"
-                                        data-kind={w.kind}
-                                        title={w.kind}
-                                    >
-                                        {describeReadWarning(w)}
-                                    </li>
-                                )}
-                            </For>
-                        </ul>
-                    </details>
+                    <For each={facts()}>
+                        {(fact) => (
+                            <div class="nge-open-warnings__fact" data-kind={fact.kind}>
+                                <strong class="nge-open-warnings__title">{fact.title}</strong>
+                                <p class="nge-open-warnings__summary">{fact.detail}</p>
+                            </div>
+                        )}
+                    </For>
+                    <Show when={count() > 0}>
+                        <strong class="nge-open-warnings__title">
+                            Opened with {count()} {count() === 1 ? 'issue' : 'issues'}
+                        </strong>
+                        <p class="nge-open-warnings__summary">
+                            {openWarningSummary(openIssues(warnings()))}
+                        </p>
+                        <details class="nge-open-warnings__details">
+                            <summary class="nge-open-warnings__toggle">Details</summary>
+                            <ul class="nge-open-warnings__list">
+                                <For each={openIssues(warnings())}>
+                                    {(w) => (
+                                        <li
+                                            class="nge-open-warnings__item"
+                                            data-kind={w.kind}
+                                            title={w.kind}
+                                        >
+                                            {describeReadWarning(w)}
+                                        </li>
+                                    )}
+                                </For>
+                            </ul>
+                        </details>
+                    </Show>
                 </div>
                 <button
                     class="nge-btn nge-open-warnings__dismiss"
                     type="button"
-                    aria-label="Dismiss open issues notice"
+                    aria-label={
+                        count() > 0 ? 'Dismiss open issues notice' : 'Dismiss notice about the file'
+                    }
                     onClick={() => setDismissed(() => warnings())}
                 >
                     Dismiss

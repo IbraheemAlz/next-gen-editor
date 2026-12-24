@@ -12195,9 +12195,13 @@ impl Engine {
             },
             Command::SaveDocument { format } => match format {
                 DocFormat::Docx => self.save_docx_bytes("SaveDocument"),
-                DocFormat::Dotx => self.save_word_file("SaveDocument", WordFile::Template),
-                DocFormat::Docm => self.save_word_file("SaveDocument", WordFile::MacroDocument),
-                DocFormat::Dotm => self.save_word_file("SaveDocument", WordFile::MacroTemplate),
+                DocFormat::Dotx => self.save_word_file("SaveDocument", format, WordFile::Template),
+                DocFormat::Docm => {
+                    self.save_word_file("SaveDocument", format, WordFile::MacroDocument)
+                }
+                DocFormat::Dotm => {
+                    self.save_word_file("SaveDocument", format, WordFile::MacroTemplate)
+                }
                 DocFormat::Pdf => Event::error_kind(
                     bridge::ErrorKind::UnsupportedHere,
                     "SaveDocument: use ExportPdf for PDF output",
@@ -24567,11 +24571,12 @@ impl Engine {
     /// Sprint 3 (UI Edition) — shared body for the legacy `SaveDocx`
     /// and the new `SaveDocument { format: Docx }` commands.
     fn save_docx_bytes(&self, origin: &'static str) -> Event {
-        self.save_word_file(origin, WordFile::Document)
+        self.save_word_file(origin, DocFormat::Docx, WordFile::Document)
     }
 
-    /// Issue #1193 — the document as a file of the kind `kind`.
-    fn save_word_file(&self, origin: &'static str, kind: WordFile) -> Event {
+    /// Issue #1193 — the document as a file of the kind `kind`, which the
+    /// bridge calls `format`.
+    fn save_word_file(&self, origin: &'static str, format: DocFormat, kind: WordFile) -> Event {
         if let Some(refused) = self.refuse_unprotected_save(origin) {
             return refused;
         }
@@ -24585,7 +24590,12 @@ impl Engine {
                 save that replaced characters or clamped markup is never
                 indistinguishable from a faithful one. */
                 let notes = save_report::bridge_save_notes(&notes);
-                Event::DocumentSaved { bytes, size, notes }
+                Event::DocumentSaved {
+                    bytes,
+                    size,
+                    notes,
+                    format,
+                }
             }
             Err(e) => Event::error_kind(bridge::ErrorKind::Internal, format!("{origin}: {e}")),
         }
@@ -24649,6 +24659,7 @@ impl Engine {
             bytes,
             size,
             notes: Vec::new(),
+            format: DocFormat::Html,
         }
     }
 
@@ -24666,6 +24677,7 @@ impl Engine {
             bytes,
             size,
             notes: Vec::new(),
+            format: DocFormat::PlainText,
         }
     }
 

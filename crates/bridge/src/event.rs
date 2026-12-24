@@ -135,6 +135,11 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[tsify(optional)]
         notes: Vec<SaveNote>,
+        /// Issue #1193 - what the bytes are: which of Word's files, or an
+        /// export. Whoever hands them out names the file after it. An older
+        /// payload is a `.docx`.
+        #[serde(default)]
+        format: DocFormat,
     },
     Error {
         message: String,
@@ -2963,6 +2968,7 @@ mod a11y_note_wire_tests {
             bytes: vec![1, 2],
             size: 2,
             notes: vec![],
+            format: DocFormat::Docx,
         })
         .unwrap();
         assert!(clean.get("notes").is_none(), "{clean}");
@@ -2972,7 +2978,10 @@ mod a11y_note_wire_tests {
             "size": 2,
         }))
         .unwrap();
-        assert!(matches!(old, Event::DocumentSaved { notes, .. } if notes.is_empty()));
+        assert!(
+            matches!(old, Event::DocumentSaved { notes, format: DocFormat::Docx, .. }
+            if notes.is_empty())
+        );
         let repaired = serde_json::to_value(Event::DocumentSaved {
             bytes: vec![],
             size: 0,
@@ -2984,6 +2993,7 @@ mod a11y_note_wire_tests {
                 SaveNote::SignatureRemoved,
                 SaveNote::BindingsRemoved { count: 4 },
             ],
+            format: DocFormat::Dotx,
         })
         .unwrap();
         assert_eq!(
@@ -2997,6 +3007,7 @@ mod a11y_note_wire_tests {
                 { "type": "BINDINGS_REMOVED", "count": 4 },
             ])
         );
+        assert_eq!(repaired["format"], "dotx");
         let back: Event = serde_json::from_value(repaired).unwrap();
         let Event::DocumentSaved { notes, .. } = back else {
             panic!("not a DocumentSaved");

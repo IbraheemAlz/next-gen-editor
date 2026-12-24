@@ -94,11 +94,15 @@ import type {
 } from './types';
 import type { LiveCommand } from './facadeMap';
 import { insertPictures } from './pictureFiles';
+import { wordFormatOf } from './wordFiles';
 
-/** Issue #339 — the `DocFormat` a file opens as, from its name: `.txt` →
- *  `plain_text`, `.html` / `.htm` / `.xhtml` → `html`, anything else (and no
- *  name) → `docx`. PDF is an export-only format and never inferred. */
+/** Issue #339 — the `DocFormat` a file opens as, from its name: Word's four
+ *  endings (issue #1193, `wordFiles.ts`), `.txt` → `plain_text`, `.html` /
+ *  `.htm` / `.xhtml` → `html`, anything else (and no name) → `docx`. PDF is an
+ *  export-only format and never inferred. */
 export function docFormatForFileName(name: string | undefined): DocFormat {
+    const word = wordFormatOf(name);
+    if (word !== undefined) return word;
     const ext = name?.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1];
     switch (ext) {
         case 'txt':

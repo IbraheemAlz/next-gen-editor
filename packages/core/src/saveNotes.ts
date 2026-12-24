@@ -112,15 +112,17 @@ function leftOut(n: SaveNote): RecoveryNotice | undefined {
     }
 }
 
+/** The file is not quite the document on the screen: the user should look. */
+export const isSaveRepair = (n: SaveNote): boolean => leftOut(n) === undefined;
+
 /**
  * The notices a save report warrants; `[]` for a clean save (and for an
  * empty report): one for the repairs, a line per kind in the order the engine
  * sent, and one for each thing the file could not keep.
  */
 export function saveNotices(notes: readonly SaveNote[]): RecoveryNotice[] {
-    const news = notes.map(leftOut);
-    const repairs = notes.filter((_, i) => news[i] === undefined);
-    const notices = news.filter((n) => n !== undefined);
+    const repairs = notes.filter(isSaveRepair);
+    const notices = notes.map(leftOut).filter((n) => n !== undefined);
     if (repairs.length === 0) return notices;
     return [
         {

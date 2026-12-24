@@ -16,7 +16,8 @@
  *     needs an "Engine pending" badge. Issue #567 — so is a legacy `.doc`
  *     (a read-only import; what it does not carry over is listed by the
  *     open-warnings banner, and a save writes a new `.docx`).
- *   - **Save** (`Ctrl/Cmd+S`) → `Command::SaveDocument { format: Docx }`,
+ *   - **Save** (`Ctrl/Cmd+S`) → `Command::SaveDocument`, as the kind of
+ *     Word's the file is (issue #1193: a template, a file with macros),
  *     into the file the document came from (issue #895, `saveFlow.ts`): in
  *     Chrome and Edge the document counts as saved once that file is
  *     written. A file somebody else changed meanwhile is never replaced
@@ -92,9 +93,11 @@ import {
     createEditorCommands,
     createEditorState,
     looksLikePicture,
+    readAsWritten,
     recoveredWhole,
     useEngine,
     useFontRegistry,
+    wordFormatOf,
     type Event,
     type PdfConformance,
 } from '@nge/core';
@@ -236,6 +239,8 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         const name = docName() ?? props.defaultFilename ?? 'document';
         return name.replace(/\.[^.]+$/, '');
     };
+    /* Issue #1193 - which of Word's files the document is. */
+    const wordFormat = () => wordFormatOf(docName()) ?? 'docx';
 
     const saves = createDocumentSaves({
         save: (format) => cmd.saveDocument(format),
@@ -248,10 +253,10 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
     const boxes: FileBoxes =
         engine.saveForFile === undefined ? {} : fileBoxes(window as BoxHost);
     const saving = createSaveFlow({
-        forFile: () => engine.saveForFile!(),
+        forFile: (name) => engine.saveForFile!(wordFormatOf(name)),
         askPlace: boxes.askPlace,
-        download: () => cmd.saveDocument('docx'),
-        suggestedName: () => `${stem()}.docx`,
+        download: () => cmd.saveDocument(wordFormat()),
+        suggestedName: () => `${stem()}.${wordFormat()}`,
         onFile: setDocName,
         onHold: openFilesFor(engine).hold,
         onSlow: setSlowSave,
@@ -297,7 +302,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
             switch (evt.type) {
                 case 'DOCUMENT_SAVED':
                     if (engine.isForFile?.(evt)) break;
-                    if (saves.onSaved(evt.bytes)) engine.savedAsDownload?.();
+                    if (saves.onSaved(evt)) engine.savedAsDownload?.();
                     break;
                 /* An open or a close, this menu's or the host's. What this
                    menu opened gets its name back in `openFile`. */
@@ -422,7 +427,10 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                  * task: no other document can be in the window yet. */
                 if (evt.type !== 'ERROR') {
                     setDocName(file.name);
-                    saving.replaced(ours, known);
+                    /* A save must not take the place of a file that is not
+                     * all here: it asks for a name of its own. */
+                    if (readAsWritten(evt)) saving.replaced(ours, known);
+                    else saving.replaced();
                 }
                 return evt;
             } finally {

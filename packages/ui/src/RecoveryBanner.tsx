@@ -48,6 +48,7 @@ import {
     createSignal,
     createUniqueId,
     For,
+    on,
     Show,
     type Component,
 } from 'solid-js';
@@ -135,6 +136,15 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
     /* Issue #485 - a repaired save is dismissed per save: the notes array
        is replaced by every save, so the next repaired save shows again. */
     const [saveDismissed, setSaveDismissed] = createSignal<SaveNote[] | undefined>(undefined);
+    /* Issues #1190 / #1193 / #1197 - what the file cannot keep (macros, a
+       signature) is so again at every save: news once, until another document
+       is open. A repair asks for something and comes back. */
+    const [heard, setHeard] = createSignal<readonly string[]>([]);
+    createEffect(on(state.openWarnings, () => setHeard([]), { defer: true }));
+    const saveNews = () =>
+        saveNotices(state.lastSaveNotes()).filter(
+            (n) => n.lines !== undefined || !heard().includes(n.title),
+        );
     /* Issue #616 - dismissed per paste report (every report is a new
        array, so the next paste that leaves pictures behind shows again). */
     const [pasteDismissed, setPasteDismissed] = createSignal<PictureLeftOut[] | undefined>(
@@ -187,8 +197,7 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
             newestPrevious() > previousDismissed()
                 ? previousSessionNotice(state.previousSessions(), options)
                 : [];
-        const saved =
-            saveDismissed() === state.lastSaveNotes() ? [] : saveNotices(state.lastSaveNotes());
+        const saved = saveDismissed() === state.lastSaveNotes() ? [] : saveNews();
         const pasted =
             pasteDismissed() === state.lastPasteNotes() ? [] : pasteNotices(state.lastPasteNotes());
         const exported =
@@ -321,6 +330,7 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                         setDismissed(() => state.lastRecovery());
                         setRendererDismissed(() => state.rendererChoice());
                         setCheckpointDismissed(true);
+                        setHeard((all) => [...all, ...saveNews().map((n) => n.title)]);
                         setSaveDismissed(() => state.lastSaveNotes());
                         setPasteDismissed(() => state.lastPasteNotes());
                         awaitedFont.dismiss();
