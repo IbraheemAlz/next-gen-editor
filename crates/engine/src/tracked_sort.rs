@@ -22,6 +22,12 @@ use crate::{
     SortKey, SortRefusal, SourceMarker, SourceMarkup, Table, TableRow, mutate_block_in_top,
 };
 
+/// The row is deleted already.
+pub(crate) fn gone(row: &TableRow) -> bool {
+    let mut marks = row.props.revisions.iter();
+    marks.any(|m| m.kind == RevisionKind::Delete)
+}
+
 /// Where a row of the sorted table comes from, by its index before the sort.
 enum Place {
     /// It did not move.
@@ -42,17 +48,27 @@ impl DocumentTree {
         header: bool,
         review: ReviewStamp<'_>,
     ) -> Result<Option<Self>, SortRefusal> {
-        let gone = |r: &TableRow| {
-            let mut marks = r.props.revisions.iter();
-            marks.any(|m| m.kind == RevisionKind::Delete)
+        let sorted = self.sorted_rows(table_path, rows, keys, header, |r| !gone(r))?;
+        let Some((_, sorted)) = sorted else {
+            return Ok(None);
         };
+        let (out, _) = self.tracked_rows_in_order(table_path, sorted, review)?;
+        Ok(Some(out))
+    }
+
+    /// The rows of the table at `table_path` in the order `sorted` says (it
+    /// leaves out those that are deleted already), recorded as `review`'s, and
+    /// where each row stands now: the new one of a row that went.
+    pub(crate) fn tracked_rows_in_order(
+        &self,
+        table_path: &BlockPath,
+        SortedRows { range, order }: SortedRows,
+        review: ReviewStamp<'_>,
+    ) -> Result<(Self, Vec<u32>), SortRefusal> {
+        let t = self.table_at_path(table_path).ok_or(SortRefusal::NoTable)?;
         let own = |r: &TableRow| {
             let mut marks = r.props.revisions.iter();
             !gone(r) && marks.any(|m| m.kind == RevisionKind::Insert && m.author == review.author)
-        };
-        let sorted = self.sorted_rows(table_path, rows, keys, header, |r| !gone(r))?;
-        let Some((t, SortedRows { range, order })) = sorted else {
-            return Ok(None);
         };
         if !shared_envelopes(t.rows.iter()).is_empty() {
             return Err(SortRefusal::Untrackable);
@@ -94,6 +110,7 @@ impl DocumentTree {
         }
 
         let mut moved: Vec<u32> = (0..t.rows.len() as u32).collect();
+        let mut lands = moved.clone();
         let mut fresh = Vec::with_capacity(places.len());
         for (place, now) in places.iter().zip(*range.start() as u32..) {
             let (r, row) = match *place {
@@ -107,11 +124,16 @@ impl DocumentTree {
             if !copy {
                 moved[r] = now;
             }
+            if !matches!(place, Place::Left(r) if !gone(&t.rows[*r])) {
+                lands[r] = now;
+            }
             fresh.push(row.ok_or(SortRefusal::Untrackable)?);
         }
         let more = (fresh.len() - range.clone().count()) as u32;
-        for now in &mut moved[*range.end() + 1..] {
-            *now += more;
+        for now in [&mut moved, &mut lands] {
+            for now in &mut now[*range.end() + 1..] {
+                *now += more;
+            }
         }
         let mut blocks = self.blocks.clone();
         mutate_block_in_top(&mut blocks, table_path, |block| {
@@ -124,7 +146,7 @@ impl DocumentTree {
         .ok_or(SortRefusal::NoTable)?;
         let mut out = self.with_blocks(blocks);
         out.move_comments_with_rows(table_path, &moved);
-        Ok(Some(out.with_list_markers_refreshed()))
+        Ok((out.with_list_markers_refreshed(), lands))
     }
 
     /// Per row of the table at `table`: a comment that starts or ends in the

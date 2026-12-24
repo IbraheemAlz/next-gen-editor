@@ -90,6 +90,7 @@ mod changed_stories;
 mod chart;
 mod chart_commands;
 mod column_breaks;
+mod whole_results;
 use chart::{chart_description, chart_key, chart_picture, restore_charts};
 mod comment_edit;
 /// Issue #1163 — what is drawn over commented text.
@@ -228,6 +229,8 @@ mod foreign_pictures;
 /// the formatting keys.
 mod format_commands;
 mod formula;
+/// Issue #1240 — paragraphs and rows past what stands beside them.
+mod move_paragraphs;
 mod own_style_commands;
 #[cfg(test)]
 mod own_style_commands_tests;
@@ -2363,6 +2366,14 @@ impl Engine {
     /// in the command's journal row.
     pub fn review_clock(&self) -> Option<String> {
         self.review.clock.read()
+    }
+
+    /// Issue #1350 — whether the command that just ran read the clock in force
+    /// (`SetRenderDate`) without bringing one: it corrected a date that says
+    /// today's by itself. The worker keeps the clock in the command's journal
+    /// row.
+    pub fn read_clock(&self) -> bool {
+        self.edit_read_clock()
     }
 
     /// Issue #557 — the live selection as the `Event::SelectionChanged` a
@@ -11967,6 +11978,8 @@ impl Engine {
         let cmd = self.resolve_tab_key(cmd);
         let cmd = self.resolve_enter_on_box(cmd);
         let cmd = self.resolve_step_out(cmd);
+        /* Issue #1350 — what one corrects is what one sees. */
+        let cmd = self.with_what_is_shown(cmd);
         /* Issue #893 — a keystroke that ends an address makes it a link, in
         a step of its own. */
         let address = self.address_ended_by(&cmd);
@@ -12564,7 +12577,9 @@ impl Engine {
             Command::CloseDocument { defaults } => self.do_close_document(defaults),
             Command::DeleteRange { range } => self.do_delete_range(range),
             Command::ReplaceRange { range, text } => self.do_replace_range(range, text),
-            Command::ApplyFormatting { range, attrs } => self.apply_formatting(range, attrs),
+            Command::ApplyFormatting { range, attrs } => {
+                self.apply_formatting("ApplyFormatting", range, &[attrs])
+            }
             Command::ApplyCharacterStyle { range, style_id } => {
                 self.do_apply_character_style(range, style_id)
             }
@@ -12940,6 +12955,10 @@ impl Engine {
             Command::SetPageColor { color, theme } => self.do_set_page_color(color, theme),
             Command::SetWatermark { watermark } => self.do_set_watermark(watermark),
             Command::SetCaretReading { on, passed } => self.do_set_caret_reading(on, passed),
+            Command::ApplyFormattingPatches { patches } => {
+                self.apply_formatting("ApplyFormattingPatches", None, &patches)
+            }
+            Command::MoveParagraphs { up } => self.do_move_paragraphs(up),
             Command::SetPictureWatermark {
                 image,
                 scale,
@@ -13467,15 +13486,22 @@ impl Engine {
         }
     }
 
+    /// `Command::ApplyFormatting` and (issue #1345) `ApplyFormattingPatches`:
+    /// `patches` as one, the later laid over the earlier.
     fn apply_formatting(
         &mut self,
+        cmd: &str,
         range: Option<BridgeLogicalRange>,
-        attrs: TextAttrsPatch,
+        patches: &[TextAttrsPatch],
     ) -> Event {
         let default_size = self.layout_cfg.as_ref().map_or(16.0, |c| c.px_size);
-        let (family, slot) = self.picked_font(attrs.font_family.as_deref(), attrs.font_slot);
-        let patch = patch_to_span_style(&attrs, family, slot);
-        self.format_text("ApplyFormatting", range, patch, |range| {
+        let style = |attrs: &TextAttrsPatch| {
+            let (family, slot) = self.picked_font(attrs.font_family.as_deref(), attrs.font_slot);
+            patch_to_span_style(attrs, family, slot)
+        };
+        let patch = patches.iter().map(style).reduce(SpanStyle::merged_with);
+        self.format_text(cmd, range, patch.unwrap_or_default(), |range| {
+            let attrs = patches.first().cloned().unwrap_or_default();
             Event::FormattingChanged {
                 range,
                 attrs: resolved_attrs(&attrs, default_size),
@@ -13723,7 +13749,7 @@ impl Engine {
                 }
             }
         }
-        self.apply_formatting(None, patch)
+        self.apply_formatting("ApplyFormatting", None, &[patch])
     }
 
     fn do_undo(&mut self) -> Event {
@@ -17486,8 +17512,13 @@ impl Engine {
     /// A document whose fields are all current is left untouched (no
     /// undo entry, nothing dirtied).
     fn do_update_fields(&mut self) -> Event {
+        /* Issue #1351 — a result Enter has cut is one again, in the same step. */
+        let joined = self.join_cut_results();
+        if joined {
+            self.undo.coalesce_next_push();
+        }
         let (new_doc, changed) = self.restamped_document(true);
-        if !changed {
+        if !changed && !joined {
             self.announce(AnnouncementPriority::Polite, "Fields are up to date");
             return self.selection_changed();
         }
@@ -39795,6 +39826,10 @@ mod formula_look_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod formula_change_tests;
 
+/// Issue #1345 — values for two script sets are one change.
+#[cfg(test)]
+mod formatting_patches_tests;
+
 /// What review mode records of a command, and what a decision makes of it.
 #[cfg(test)]
 mod review_record_tests;
@@ -39810,6 +39845,9 @@ mod review_section_tests;
 /// ... of a sorted table (issue #1095).
 #[cfg(test)]
 mod review_sort_tests;
+
+#[cfg(test)]
+mod move_paragraphs_tests;
 
 /// ... of fields brought up to date and of field codes (issue #1095).
 #[cfg(test)]

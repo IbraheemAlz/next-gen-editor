@@ -2589,6 +2589,8 @@ export const ARABIC: Words = {
     },
     'The editor keeps asking for the font. Check your internet connection.':
         'يواصل المحرر طلب الخط. تحقق من اتصالك بالإنترنت.',
+    'The font “{name}” could not be loaded. Check your internet connection, or choose another font.':
+        'تعذّر تحميل الخط «{name}». تحقق من اتصالك بالإنترنت، أو اختر خطًا آخر.',
     'The editor keeps asking for the fonts. Check your internet connection.': {
         one: 'يواصل المحرر طلب الخط. تحقق من اتصالك بالإنترنت.',
         two: 'يواصل المحرر طلب الخطين. تحقق من اتصالك بالإنترنت.',
@@ -2865,6 +2867,8 @@ export const ENGINE_ARABIC: Words = {
     'Speech bubble inserted': 'تم إدراج فقاعة كلام',
     'Table sorted': 'تم فرز الجدول',
     'Paragraphs sorted': 'تم فرز الفقرات',
+    'Moved up': 'تم النقل إلى الأعلى',
+    'Moved down': 'تم النقل إلى الأسفل',
     'Text converted to a table, {rows} rows by {columns} columns':
         'تم تحويل النص إلى جدول، عدد الصفوف {rows} وعدد الأعمدة {columns}',
     'Table converted to text': 'تم تحويل الجدول إلى نص',

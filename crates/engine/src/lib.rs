@@ -101,6 +101,8 @@ mod bookmarks;
 pub use bookmarks::{
     BookmarkNameError, BookmarkRange, MAX_BOOKMARK_NAME_CHARS, bookmarks_of, check_bookmark_name,
 };
+/// Issue #1240 — paragraphs and rows past what stands beside them.
+mod block_move;
 /// Issue #866 — captions and the `SEQ` fields that number them.
 mod captions;
 /// Issue #1249 — where places stand after an edit that moved blocks or cells.
@@ -238,6 +240,7 @@ mod direct_format;
 pub use direct_borders::{BorderEdges, BordersApart};
 /// Issue #1133 — a paragraph mark in the result of a field.
 mod cut_fields;
+pub use cut_fields::JoinedResult;
 #[cfg(test)]
 mod direct_borders_tests;
 #[cfg(test)]

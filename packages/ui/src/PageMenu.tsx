@@ -301,7 +301,7 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
     const cannotCut = reason(protectionGate(state, 'deleteAtCaret'));
     const cannotPaste = reason(protectionGate(state, 'pasteHtml', 'pastePlain'));
     const cannotFormat = reason(
-        protectionGate(state, 'setFontFamily', 'setFontSize', 'setSlotFormat'),
+        protectionGate(state, 'setFontFamily', 'setFontSize', 'setSlotFormats'),
     );
     const cannotLink = reason(protectionGate(state, 'setLink'));
     const cannotUnlink = reason(protectionGate(state, 'removeLink'));

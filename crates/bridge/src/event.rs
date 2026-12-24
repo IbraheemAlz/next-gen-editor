@@ -2442,6 +2442,18 @@ pub struct AttrsMixed {
     #[serde(default)]
     #[tsify(optional)]
     pub language: Option<bool>,
+    /// Issue #1344 — the selection holds text of more than one character
+    /// scale: the Font dialog's box is empty. So are the two below, for the
+    /// spacing and the position.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub scale: Option<bool>,
+    #[serde(default)]
+    #[tsify(optional)]
+    pub spacing: Option<bool>,
+    #[serde(default)]
+    #[tsify(optional)]
+    pub position: Option<bool>,
 }
 
 /// Issue #423 — where a script slot's resolved family came from (the

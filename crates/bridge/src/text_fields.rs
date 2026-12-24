@@ -302,6 +302,21 @@ impl TextSlots for TextAttrsPatch {
     }
 }
 
+/// `ApplyFormattingPatches.patches` (issue #1345).
+impl TextSlots for Vec<TextAttrsPatch> {
+    fn visit_text(
+        &mut self,
+        path: &'static str,
+        class: TextClass,
+        f: &mut TextVisitor<'_>,
+    ) -> ControlFlow<()> {
+        for patch in self {
+            patch.visit_text(path, class, f)?;
+        }
+        ControlFlow::Continue(())
+    }
+}
+
 impl TextSlots for BridgeSpanStylePatch {
     fn visit_text(
         &mut self,

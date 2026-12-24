@@ -48,7 +48,7 @@ import { newSnapshotState, snapshotDue, takeSnapshotFlow } from './snapshot-flow
 import { FirstWords } from './first-words';
 import { countJournalGap, pickRecoveryBase } from './recovery-plan';
 import { engineDied } from './engine-death';
-import { isJournalled, journalEntry, recordedAt, replayOf } from './journal-safe';
+import { isJournalled, journalEntry, readAt, recordedAt, replayOf } from './journal-safe';
 import {
     passwordIdNow,
     recoveredPasswordId,
@@ -2175,6 +2175,8 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
         const logged = refusedText === undefined && isJournalled(msg.cmd, evt.type !== 'ERROR');
         /* Issue #831 - when it recorded its changes, for the row on both sides. */
         const recorded = large ? undefined : ran.review_clock();
+        /* Issue #1350 - the clock an edit of a date read, for its row. */
+        const read = !large && ran.read_clock() ? clockInForce : undefined;
         self.postMessage({
             id: msg.id,
             ok: true,
@@ -2203,15 +2205,19 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
                now: nothing else has reached the engine since the reply).
                Issue #751 - the clock it read goes in front of it. */
             const entry = (): Command =>
-                recordedAt(
-                    journalEntry(
-                        msg.cmd,
-                        evt.type !== 'ERROR',
-                        (cmd, ok) => engine!.journal_entry(cmd, ok) as Command,
+                readAt(
+                    recordedAt(
+                        journalEntry(
+                            msg.cmd,
+                            evt.type !== 'ERROR',
+                            (cmd, ok) => engine!.journal_entry(cmd, ok) as Command,
+                        ),
+                        recorded,
                     ),
-                    recorded,
+                    read,
                 );
-            const resolved = commandMeta(msg.cmd.type).journal !== 'as_sent';
+            const resolved =
+                commandMeta(msg.cmd.type).journal !== 'as_sent' || read !== undefined;
             /* Issue #446 - only a password the document really has: one that a
                file did not need opens nothing in a replay. */
             const keeping: RowKeeping =
