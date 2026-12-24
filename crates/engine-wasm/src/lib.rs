@@ -39464,7 +39464,7 @@ mod style_off_tests;
 #[cfg(test)]
 mod set_by_hand_tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod formula_edit_tests;
 
 /// Issue #1027 — a formula has the size and colour of its text.

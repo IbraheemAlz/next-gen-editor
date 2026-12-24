@@ -207,17 +207,17 @@ test('a second list has its own place and leaves the first one alone', async ({ 
     await caret(page, 5, 0);
     await (await ribbonTool(page, 'References', 'Table of Contents')).click();
     await settle(page);
+    /* The caret is behind it. (Reading the lines selects them all.) */
+    await page.keyboard.type('x');
+    await settle(page);
     expect(await lines(page)).toEqual([
         ...both.slice(0, 4),
         'Two',
         'One\t1',
         'Two\t1',
-        'words',
+        'xwords',
         'Figure 1: Boats',
     ]);
-    await page.keyboard.type('x');
-    await settle(page);
-    expect((await lines(page))[7]).toBe('xwords');
     await press(page, 'F9');
     expect((await lines(page)).slice(0, 3)).toEqual(['One\t1', 'Two\t1', 'Figure 1: Boats\t1']);
 });
