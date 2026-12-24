@@ -444,14 +444,14 @@ fn several_paragraphs_leave_nothing_of_a_control_outside() {
 }
 
 /// The same with review mode on: accepted it is what it is without, rejected
-/// the package that was there before. (What is struck over the end of a control
-/// is one deletion here and two in a file, so that place is left out.)
+/// the package that was there before. One place is left out: any deletion over
+/// the end of a control is one here and two in a file.
 #[test]
 fn several_paragraphs_go_through_a_control_in_review_mode() {
     for (in_header, way) in [(false, Way::Plain), (false, Way::Rich), (true, Way::Rich)] {
         let source = source(in_header);
         /* The prompt that comes back is the one Word would show (above). */
-        let over_an_end = (NESTED, (0, 8));
+        let over_an_end = (TOWN, (9, 14));
         let mut places = THROUGH.to_vec();
         places.retain(|(line, at, _)| *line != NOTE && (*line, *at) != over_an_end);
         for (line, at, _) in places {
