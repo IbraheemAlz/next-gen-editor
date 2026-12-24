@@ -544,7 +544,7 @@ Every command of this section is one undo step (none when nothing changes), work
 
 ### X.4 — Page counter and Go to page (issue #850)
 
-- The status bar shows the page in view: "Page 3 of 12", or "Page 3 of 14+" while the rest of a long document is not laid out yet.
+- The status bar names the page the caret stands on as long as the caret's line is in the window, else the page that shows the most of itself: "Page 3 of 12", or "Page 3 of 14+" while the rest of a long document is not laid out yet.
 - A click opens a small box with that number selected. Enter puts the caret on the first line of the page typed and shows it from its top; focus goes back to the document. Arabic and Persian digits are read too.
 - Pages are counted from the start of the document, whatever number a section prints.
 - What is no page number, or a page the document does not have, is refused in the box and moves nothing. `[INVARIANT]`

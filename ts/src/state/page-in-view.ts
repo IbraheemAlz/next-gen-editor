@@ -1,13 +1,13 @@
 /* Issue #850 - which page is the user looking at?
  *
- * The status bar's "Page 3 of 12" follows the view, as Word's does: the
- * page that shows the most of itself. When several show equally much (a
- * small zoom fits whole pages) it is the caret's page if that is one of
- * them, so "go to page 12" at 25 % reads 12 and not the page above it, else
- * the first.
+ * The status bar's "Page 3 of 12" names the caret's page as long as its line
+ * can be seen: whoever writes the first words of page 2 is on page 2, however
+ * much of page 1 still stands above them. Scrolled away from the caret it is
+ * the page that shows the most of itself, the first of several that show
+ * equally much (a small zoom fits whole pages).
  *
- * `pageShownMost` is pure and unit-tested; `createPageInView` feeds it from
- * the shell's viewport, at most once a frame. */
+ * `pageAt` is pure and unit-tested; `createPageInView` feeds it from the
+ * shell's viewport, at most once a frame. */
 import { createEffect, createSignal, on, onCleanup, onMount, type Accessor } from 'solid-js';
 import { offsetInViewport, pageIndexAt } from '@nge/core';
 import type { EngineStore } from './engine-store';
@@ -21,30 +21,32 @@ export interface PageExtent {
 /** Two pages show "equally much" within this many CSS px. */
 const TIE_PX = 1;
 
-/** The index of the page that shows the most of itself in
- *  `[viewTop, viewTop + viewHeight)`; `caretIndex` breaks a tie. `undefined`
- *  when no page is in view. */
-export function pageShownMost(
+/** The caret's line in the viewport's scroll content (CSS px), and its page. */
+export interface CaretLine extends PageExtent {
+    page: number;
+}
+
+/** How much of `it` shows in `[viewTop, viewTop + viewHeight)`. */
+const shown = (it: PageExtent, viewTop: number, viewHeight: number): number =>
+    Math.min(it.top + it.height, viewTop + viewHeight) - Math.max(it.top, viewTop);
+
+/** The index of the page the user is at. `undefined` when none is in view. */
+export function pageAt(
     pages: readonly PageExtent[],
     viewTop: number,
     viewHeight: number,
-    caretIndex?: number,
+    caret?: CaretLine,
 ): number | undefined {
-    const bottom = viewTop + viewHeight;
+    if (caret && shown(caret, viewTop, viewHeight) > 0) return caret.page;
     let best: number | undefined;
     let most = 0;
-    let caretShows = 0;
     pages.forEach((page, index) => {
-        const shows = Math.min(page.top + page.height, bottom) - Math.max(page.top, viewTop);
-        if (index === caretIndex) caretShows = shows;
+        const shows = shown(page, viewTop, viewHeight);
         if (shows > most + (best === undefined ? 0 : TIE_PX)) {
             best = index;
             most = shows;
         }
     });
-    if (best !== undefined && caretIndex !== undefined && caretShows >= most - TIE_PX) {
-        return caretIndex;
-    }
     return best;
 }
 
@@ -64,17 +66,20 @@ export function createPageInView(
         if (!view || !stack || !geometry) return;
         const base = offsetInViewport(stack, view).top;
         const caret = store.caret();
-        const shown = pageShownMost(
+        /* The store's caret is in CSS px, the geometry in device px. */
+        const onPage = caret && pageIndexAt(geometry, caret.y * geometry.ratio);
+        const at = pageAt(
             geometry.tops.map((top, i) => ({
                 top: base + top / geometry.ratio,
                 height: (geometry.heights[i] ?? 0) / geometry.ratio,
             })),
             view.scrollTop,
             view.clientHeight,
-            /* The store's caret is in CSS px, the geometry in device px. */
-            caret ? pageIndexAt(geometry, caret.y * geometry.ratio) : undefined,
+            caret && onPage != null
+                ? { page: onPage, top: base + caret.y, height: caret.h }
+                : undefined,
         );
-        setPage(shown === undefined ? undefined : shown + 1);
+        setPage(at === undefined ? undefined : at + 1);
     };
     const schedule = () => {
         frame ??= requestAnimationFrame(measure);
