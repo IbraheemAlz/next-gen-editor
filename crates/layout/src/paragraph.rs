@@ -1338,6 +1338,11 @@ pub(crate) fn ink_end(text: &str, from: usize, to: usize) -> usize {
     from + text[from..to].trim_end_matches(is_hanging_space).len()
 }
 
+/// A line holds text that is this much wider than it (layout units). Both
+/// widths are sums of single-precision numbers, added up in another order: a
+/// table column made exactly as wide as its longest word cut the word.
+const FIT_SLACK: f32 = 0.01;
+
 /// Issue #702 — does the segment `[seg_from..b]` (natural width
 /// `seg_width`) fit on a line already holding `line_width`? The white space
 /// the segment ends with would end the line, where it hangs past the
@@ -1352,7 +1357,8 @@ pub(crate) fn segment_fits(
     b: usize,
     seg_width: f32,
 ) -> bool {
-    if line_width + seg_width <= max_width {
+    let room = max_width + FIT_SLACK;
+    if line_width + seg_width <= room {
         return true;
     }
     let ink = ink_end(probe.cfg.text, seg_from, b);
@@ -1363,7 +1369,7 @@ pub(crate) fn segment_fits(
         /* Nothing but white space: the line's ink does not grow. */
         return true;
     }
-    line_width + probe.advance(line_start, seg_from..ink) <= max_width
+    line_width + probe.advance(line_start, seg_from..ink) <= room
 }
 
 /// Issue #702 — `(ink end, advance)` of the white space `line` ends with:

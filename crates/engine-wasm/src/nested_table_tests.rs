@@ -210,7 +210,7 @@ fn rows_of_towers(rows: usize) -> engine::Table {
 /// Issue #924 — level 5, a fixed-layout table that says nothing about its
 /// two columns, shares its 199.79 pt in whole twips (was
 /// `0x8b9904289fa97a0d`); no line moved.
-const PINNED_MIXED_TOWER_7: u64 = 0xe62bdbbee6f758b9;
+const PINNED_MIXED_TOWER_7: u64 = 0x989e666b5baf579e;
 const PINNED_PLAIN_TOWER_9: u64 = 0xa85fb93315b4310d;
 const PINNED_ROWS_OF_TOWERS_40: u64 = 0x3f1f2bc701da8122;
 
