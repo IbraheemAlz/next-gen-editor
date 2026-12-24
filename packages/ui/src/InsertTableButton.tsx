@@ -31,8 +31,10 @@ const squareId = ({ cols, rows }: TableSize) => `${cols}x${rows}`;
 export const InsertTableButton: Component = () => {
     const cmd = createEditorCommands();
     const state = createEditorState();
-    /* Issue #449 - every protection mode refuses both commands. */
-    const gate = protectionGate(state, 'insertTableAtCaret', 'convertTextToTable');
+    const gate = protectionGate(state, 'insertTableAtCaret');
+    /* A new table is a recorded change, text made into one is not: the row has
+     * a gate of its own. */
+    const convertGate = protectionGate(state, 'convertTextToTable');
     const ready = createMemo(() => state.selection() !== undefined && !gate.locked());
 
     const menu = createMenu();
@@ -63,6 +65,8 @@ export const InsertTableButton: Component = () => {
     };
 
     const notConverted = () => {
+        const refused = convertGate.refusal();
+        if (refused !== undefined) return refused.title;
         const text = state.selectionKind()?.kind === 'LINEAR' && state.selectionWords() !== undefined;
         return text ? untrackedReason(state) : t('Select the text to convert first');
     };
