@@ -8,7 +8,7 @@ paths:
   - "crates/engine-wasm/src/clipboard_*.rs"
   - "crates/engine-wasm/src/*link*.rs"
   - "crates/engine-wasm/src/pdf_semantics.rs"
-  - "packages/ui/src/{Link*,linkPlace,linkModel}*"
+  - "packages/ui/src/{Link,link}*"
   - "ts/src/input/{clipboard,clipboard-cache,own-copy,paste-plan,link-follow}.ts"
   - "ts/e2e/{clipboard,paste,links,link-keys,typed-links,a11y-links}*.spec.ts"
 ---
@@ -18,10 +18,10 @@ paths:
 - **One writer, one reader, one module per matter** (`engine/src/html*.rs`): `html_css` (the ONE answer to what
   CSS an element gets), `html_text` (white space, `<br>`), `html_run`, `html_para`, `html_list`, `html_table` +
   `html_grid`, `html_field`, `html_object`, `html_hidden`. Whoever adds a property adds it to both directions.
-- **HTML that comes in is untrusted.** Every reader has its bounds beside it (sheet, nesting, spans, fields 500 and
-  2048 bytes of code, objects 500) and looks at a byte a fixed number of times. Addresses go through
-  `safe_link_target`, a field code through the allow-list `html_field::PASTED`: nothing that reads a file, runs,
-  asks or fetches is pasted as a field, only as its text.
+- **HTML that comes in is untrusted.** Every reader has its bounds beside it (sheet, nesting, spans, a field's code
+  2048 bytes, objects 500 and 64 MiB of them unpacked) and looks at a byte a fixed number of times. Addresses go
+  through `safe_link_target`, a field code through the allow-list `html_field::PASTED`: nothing that reads a file,
+  runs, asks or fetches is pasted as a field, only as its text.
 - **Three audiences, three texts.** Other programs get CSS they know, our reader the same markup plus `data-nge-*`,
   a text field the plain text (a line break is a new line, no U+FFFC). Chrome keeps `data-nge-*`, `mso-*`,
   comments and empty spans on all four clipboard paths; the async ones turn `href="#x"` into an address of the

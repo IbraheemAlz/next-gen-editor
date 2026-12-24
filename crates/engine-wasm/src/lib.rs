@@ -37248,12 +37248,13 @@ mod paper_size_tests;
 /* Issues #998 / #974 - the sections a page setup command is for. */
 #[cfg(test)]
 mod page_setup_scope_tests;
+/// Issues #1017 / #1018 — links in every story of a PDF, and to a bookmark in
+/// front of a table, a row or a cell.
+#[cfg(test)]
+mod pdf_link_tests;
 /// Issue #360 — PDF outline / links / XMP / tagging, end to end.
 #[cfg(test)]
 mod pdf_semantics_tests;
-
-#[cfg(test)]
-mod pdf_link_tests;
 /// Issue #460 — uneven `<w:cols>`, the line between and RTL sections, end
 /// to end.
 #[cfg(test)]
