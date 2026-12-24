@@ -16,7 +16,7 @@
 //! - **XML shape** — the nesting depth and element count of every XML part
 //!   the reader walks ([`check_xml_part`]), so a 5000-deep content-control
 //!   chain or a multi-million-element part is refused before the typed
-//!   walk starts.
+//!   walk starts; and the attributes of one tag ([`MAX_XML_ATTRIBUTES`]).
 //!
 //! Every overflow is the typed [`DocxError::PackageTooLarge`], which the
 //! engine answers as `Event::Error { kind: PackageTooLarge }` — a refused
@@ -27,12 +27,29 @@
 
 use crate::error::DocxError;
 use crate::parts::table::MAX_TABLE_NESTING_DEPTH;
-use quick_xml::events::Event;
+use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
 use std::io::{Cursor, Read};
 use zip::ZipArchive;
 
 const MIB: u64 = 1024 * 1024;
+
+/// Issue #1393 — most attributes one tag of a walked part may hold. The XML
+/// parser compares each name with all before it in the tag, so a tag costs the
+/// square of their number: a million of them never ended. The fullest tag there
+/// is is the root of a part: Word declares about 40 names there, and the repair
+/// binds up to 256 more (`well_formed::MAX_UNBOUND_PREFIXES`).
+pub(crate) const MAX_XML_ATTRIBUTES: usize = 512;
+
+/// Whether `tag` holds more than [`MAX_XML_ATTRIBUTES`]: read once, from the
+/// front, no name compared with another.
+pub(crate) fn has_too_many_attributes(tag: &BytesStart<'_>) -> bool {
+    /* The shortest attribute is `a=""`. */
+    tag.len() > 4 * MAX_XML_ATTRIBUTES
+        && (tag.attributes().with_checks(false))
+            .nth(MAX_XML_ATTRIBUTES)
+            .is_some()
+}
 
 /// Issue #348 — the resource bounds of one package read. See the module
 /// docs; [`PackageLimits::default`] is sized to the 256 MiB worker budget.
@@ -83,6 +100,8 @@ pub enum PackageLimit {
     XmlDepth,
     /// An XML part holds more than `max_xml_elements` elements.
     XmlElements,
+    /// A tag of an XML part holds more than [`MAX_XML_ATTRIBUTES`].
+    XmlAttributes,
 }
 
 impl std::fmt::Display for PackageLimit {
@@ -93,6 +112,7 @@ impl std::fmt::Display for PackageLimit {
             PackageLimit::Entries => "entry count",
             PackageLimit::XmlDepth => "XML nesting depth",
             PackageLimit::XmlElements => "XML element count",
+            PackageLimit::XmlAttributes => "XML attribute count of one tag",
         })
     }
 }
@@ -176,8 +196,8 @@ pub(crate) fn is_walked_xml_part(name: &str) -> bool {
     xml && !data_only
 }
 
-/// Issue #348 — the XML shape bounds of one part: element nesting depth
-/// and element count. A table nested past `MAX_TABLE_NESTING_DEPTH` is kept
+/// Issue #348 — the XML shape bounds of one part: element nesting depth,
+/// element count and the attributes of a tag. A table nested past `MAX_TABLE_NESTING_DEPTH` is kept
 /// as opaque bytes (issue #111) and never walked structurally, so the
 /// depth inside it does not count (its elements still do). Malformed XML
 /// is not this check's business — it stops scanning and leaves the verdict
@@ -191,6 +211,8 @@ pub(crate) fn check_xml_part(
     let config = reader.config_mut();
     config.trim_text(false);
     config.check_end_names = false;
+    /* The repair reads on behind an end tag that closes nothing. */
+    config.allow_unmatched_ends = true;
     let mut buf = Vec::new();
     /* `(is a w:tbl)` per open element: the table depth decides whether
     the walk is still structural. */
@@ -205,6 +227,15 @@ pub(crate) fn check_xml_part(
             Ok(Event::Eof) | Err(_) => break,
             Ok(ev) => ev,
         };
+        if let Event::Start(e) | Event::Empty(e) = &event
+            && has_too_many_attributes(e)
+        {
+            return Err(too_large(
+                PackageLimit::XmlAttributes,
+                MAX_XML_ATTRIBUTES as u64,
+                Some(name),
+            ));
+        }
         match event {
             Event::Start(e) => {
                 elements += 1;

@@ -16,13 +16,20 @@ use crate::opc::relationships::{TargetMode, parse_relationships};
 use engine::SourcePackage;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
+use std::collections::HashSet;
 
 /// The most font files read from one document: sixteen families of four.
 pub const MAX_EMBEDDED_FONTS: usize = 64;
 /// The most bytes of them, all together.
 pub const MAX_EMBEDDED_FONT_BYTES: usize = 64 * 1024 * 1024;
-/// The most rows of the table whose names are kept.
+/// The most rows of the table that are read: Word writes about twenty, and the
+/// largest font folders hold some hundred families (issue #1395).
 const MAX_LISTED_FONTS: usize = 1000;
+/// The most other names of one font, and the most characters of a name: Word
+/// writes one or two, and Windows knows none longer than 31. Each file of the
+/// font carries them all.
+const MAX_OTHER_NAMES: usize = 16;
+const MAX_NAME_CHARS: usize = 255;
 
 /// A font file of the document.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,7 +44,8 @@ pub struct EmbeddedFont {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EmbeddedFonts {
     pub fonts: Vec<EmbeddedFont>,
-    /// The families with a file that is not there or past the bounds.
+    /// The families with a file that is not there or past the bounds, each
+    /// once.
     pub left_out: Vec<String>,
     /// The names of all fonts in the table, as the document spells them.
     pub listed: Vec<String>,
@@ -64,8 +72,7 @@ pub fn embedded_fonts(package: &SourcePackage) -> EmbeddedFonts {
     let table = PartNames::font_table_name(&get);
     let mut out = EmbeddedFonts::default();
     let rows = get(&table).map(font_rows).unwrap_or_default();
-    let names = rows.iter().take(MAX_LISTED_FONTS);
-    out.listed = names.map(|row| row.name.clone()).collect();
+    out.listed = rows.iter().map(|row| row.name.clone()).collect();
     if rows.iter().all(|row| row.files.is_empty()) {
         return out;
     }
@@ -79,13 +86,15 @@ pub fn embedded_fonts(package: &SourcePackage) -> EmbeddedFonts {
         let places = target_candidates(&table, &rel.target).ok()?;
         places.iter().find_map(|name| get(name))
     };
+    let families: HashSet<&str> = rows.iter().map(|row| &*row.name).collect();
+    let mut left_out = HashSet::new();
     let mut room = MAX_EMBEDDED_FONT_BYTES;
     for row in &rows {
         for file in &row.files {
             let data = part(&file.id)
                 .filter(|data| out.fonts.len() < MAX_EMBEDDED_FONTS && data.len() <= room);
             let Some(data) = data else {
-                if !out.left_out.contains(&row.name) {
+                if left_out.insert(&*row.name) {
                     out.left_out.push(row.name.clone());
                 }
                 continue;
@@ -93,7 +102,7 @@ pub fn embedded_fonts(package: &SourcePackage) -> EmbeddedFonts {
             room -= data.len();
             /* Another name that is a font of the table itself is that font's. */
             let others = row.others.iter();
-            let others = others.filter(|other| rows.iter().all(|r| r.name != **other));
+            let others = others.filter(|other| !families.contains(&***other));
             out.fonts.push(EmbeddedFont {
                 names: std::iter::once(&row.name).chain(others).cloned().collect(),
                 bold: file.bold,
@@ -105,7 +114,9 @@ pub fn embedded_fonts(package: &SourcePackage) -> EmbeddedFonts {
     out
 }
 
-/// The rows of a font table; those of what can be read of a damaged one.
+/// The first [`MAX_LISTED_FONTS`] rows of a font table; those of what can be
+/// read of a damaged one. A row has one file for a place, as in Word. Text in a
+/// font of a later row is told of like text in any font that is not here.
 fn font_rows(xml: &[u8]) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
     let mut reader = Reader::from_reader(xml);
@@ -120,16 +131,29 @@ fn font_rows(xml: &[u8]) -> Vec<Row> {
         };
         let local = e.local_name();
         if local.as_ref() == b"font" {
+            if rows.len() == MAX_LISTED_FONTS {
+                break;
+            }
             rows.push(Row {
-                name: attr(&e, b"name").unwrap_or_default(),
+                name: attr(&e, b"name")
+                    .map(|name| name.chars().take(MAX_NAME_CHARS).collect())
+                    .unwrap_or_default(),
                 ..Row::default()
             });
         } else if let Some(row) = rows.last_mut() {
             if local.as_ref() == b"altName" {
                 let names = attr(&e, b"val").unwrap_or_default();
-                let names = names.split(',').map(str::trim).filter(|n| !n.is_empty());
-                row.others.extend(names.map(String::from));
+                let names = names
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty() && n.chars().nth(MAX_NAME_CHARS).is_none());
+                let room = MAX_OTHER_NAMES.saturating_sub(row.others.len());
+                row.others.extend(names.take(room).map(String::from));
             } else if let Some((bold, italic)) = place(local.as_ref())
+                && !row
+                    .files
+                    .iter()
+                    .any(|f| (f.bold, f.italic) == (bold, italic))
                 && let Some(id) = attr(&e, b"id")
             {
                 row.files.push(File {
