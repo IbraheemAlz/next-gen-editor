@@ -55,6 +55,33 @@ const look = (page: Page): Promise<Shown> =>
         return shown;
     });
 
+/** A page that stayed blank: what it shows, whether the page and the engine still
+ *  answer, and whether another frame, or an edit, brings the letters. */
+async function whyBlank(page: Page): Promise<Record<string, unknown>> {
+    const before = await look(page);
+    const alive = await page.evaluate(async () => {
+        const from = performance.now();
+        let frames = 0;
+        const count = () => requestAnimationFrame(() => (frames++, count()));
+        count();
+        const answer = (window as any).__dispatch({ type: 'REQUEST_STATS' });
+        const late = new Promise((r) => setTimeout(r, 1_000, undefined));
+        const engine = await Promise.race([answer.then(() => performance.now() - from), late]);
+        await late;
+        const { visibilityState } = document;
+        return { engine, frames, visibilityState, focus: document.hasFocus() };
+    });
+    const after = async (cmd: object): Promise<number> => {
+        await page.evaluate((c) => void (window as any).__dispatch(c), cmd);
+        await page.waitForTimeout(700);
+        return (await look(page)).ink;
+    };
+    const viewport = { x: 0, y: 0, w: 0, h: 0 };
+    const paint = await after({ type: 'REQUEST_PAINT', viewport, dirty: undefined });
+    const edit = await after({ type: 'INSERT_TEXT', at: undefined, text: 'x' });
+    return { ...before, ...alive, inkAfterPaint: paint, inkAfterEdit: edit };
+}
+
 test.describe('first paint stays visible (#54)', () => {
     test.skip(
         !process.env.HEADFUL,
@@ -63,30 +90,42 @@ test.describe('first paint stays visible (#54)', () => {
 
     test(`seed text visible on ${RELOADS}/${RELOADS} fresh loads, no interaction`, async ({
         page,
+        browser,
     }) => {
-        test.setTimeout(180_000);
+        test.setTimeout(170_000);
         const said: string[] = [];
         page.on('console', (line) => said.push(`${line.type()}: ${line.text()}`));
+        page.on('response', (r) => r.status() >= 400 && said.push(`${r.status()}: ${r.url()}`));
+        const blank: string[] = [];
         for (let i = 1; i <= RELOADS; i++) {
             said.length = 0;
             await page.goto('/');
             await page.waitForFunction(() => (window as any).__paintIdle === true, undefined, {
                 timeout: 20_000,
             });
+            const painted = await page.evaluate(() => Math.round(performance.now()));
             /* The worker answers when it has painted; the browser shows that
                frame when the worker rests, a moment later while it still
                reads fonts. A page that stays blank is the fault. */
-            let shown: Shown | undefined;
-            await expect
-                .poll(async () => (shown = await look(page)).ink, { timeout: 5_000 })
-                .toBeGreaterThan(500)
-                .catch(async () => {
-                    /* It fails where nobody can look (issue #699): say what was
-                       there, a page without letters or no page at all. */
-                    await page.screenshot({ path: test.info().outputPath('screen.png') });
-                    const saw = JSON.stringify({ ...shown, later: await look(page) });
-                    throw new Error(`load ${i} of ${RELOADS} shows ${saw}\n${said.join('\n')}`);
-                });
+            const shows = expect
+                .poll(async () => (await look(page)).ink, { timeout: 5_000 })
+                .toBeGreaterThan(500);
+            if (await shows.then(() => false, () => true)) {
+                const saw = JSON.stringify({ painted, ...(await whyBlank(page)) });
+                blank.push(`load ${i} of ${RELOADS} ${saw}`, ...said.map((line) => `    ${line}`));
+                await page.screenshot({ path: test.info().outputPath(`load-${i}.png`) });
+            }
         }
+        if (blank.length === 0) return;
+        /* It fails where nobody can look (issue #699): which loads, what was
+           there, what brings the letters, and what the browser draws with. */
+        await page.goto('chrome://gpu').catch(() => undefined);
+        await page.waitForTimeout(2_000);
+        const gpu = await page
+            .evaluate(() => document.querySelector('info-view')?.shadowRoot?.textContent)
+            .catch(() => undefined);
+        const report = gpu?.slice(gpu.indexOf('Graphics Feature Status')) ?? 'chrome://gpu is silent';
+        blank.push(`Chrome ${browser.version()}`, report.replace(/\s+/g, ' ').slice(0, 4_000));
+        throw new Error(`the first page stays blank\n${blank.join('\n')}`);
     });
 });
