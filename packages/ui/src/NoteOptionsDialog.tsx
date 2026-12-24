@@ -26,6 +26,7 @@ import {
     sameNumbering,
     START_AT,
     withRestart,
+    type NoteCounts,
     type NoteOptionsDraft,
 } from './noteOptionsModel';
 import './OptionsForm.css';
@@ -33,8 +34,9 @@ import './OptionsForm.css';
 export interface NoteOptionsDialogProps {
     open: boolean;
     onClose: () => void;
-    /** "Convert…": the dialog that does it takes the place of this one. */
-    onConvert: () => void;
+    /** "Convert…": the dialog that does it takes the place of this one and
+     *  begins with the notes that this one found. */
+    onConvert: (has: NoteCounts) => void;
 }
 
 export const NoteOptionsDialog: Component<NoteOptionsDialogProps> = (props) => {
@@ -107,7 +109,7 @@ export const NoteOptionsDialog: Component<NoteOptionsDialogProps> = (props) => {
                                 : 'There are no notes in this document',
                         )}
                         disabled={!canConvert()}
-                        onClick={() => props.onConvert()}
+                        onClick={() => props.onConvert(has())}
                     >
                         {t('Convert…')}
                     </button>

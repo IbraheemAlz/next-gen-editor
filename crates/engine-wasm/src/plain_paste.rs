@@ -71,7 +71,8 @@ impl Engine {
         let at = to_engine_pos(first.clone());
         /* Issue #1120 — the first line belongs to the control it begins. */
         let base = doc.with_room_in_its_control(base.into_owned(), (&from, &to), &at);
-        let (pasted, caret) = base.paste_lines(at, text, Some(look), review);
+        let (pasted, caret) = base.paste_lines(at.clone(), text, Some(look), review);
+        let pasted = self.with_prompt_at(doc, pasted, &at);
         let caret = to_bridge_pos(caret);
         let Some((line, direction)) = direction else {
             return Ok((pasted, caret));

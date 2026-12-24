@@ -278,6 +278,11 @@ impl PartNames {
         })
     }
 
+    /// Issue #935: the main part's own name, as [`Self::settings_name`].
+    pub(crate) fn main_name<'d>(get: &dyn Fn(&str) -> Option<&'d [u8]>) -> String {
+        Self::of_retained(get, "", |names| names.main)
+    }
+
     /// The part the main part's `rel_type` relationship names, else the one at
     /// its fixed place. The main part is not in a retained package, but its
     /// relationships are: they say which it is.

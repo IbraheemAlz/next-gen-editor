@@ -784,6 +784,17 @@ pub fn export_pdf_document(
     options: PdfExportOptions,
     out: &mut Vec<u8>,
 ) -> Result<PdfExportReport, String> {
+    /* Issue #935 — what lies over the page colour stays away with it. */
+    let mut bare = Vec::new();
+    let pages = if options.page_background || pages.iter().all(|p| p.decor.fill.is_none()) {
+        pages
+    } else {
+        bare.extend_from_slice(pages);
+        for page in &mut bare {
+            page.decor.fill = None;
+        }
+        &bare
+    };
     let profile = options.profile;
     let pdfa = matches!(profile, PdfProfile::A1b | PdfProfile::A2u | PdfProfile::Ua1);
     let pdfx = profile == PdfProfile::X3;
@@ -1602,8 +1613,8 @@ fn page_image_rels<'a>(page: &'a PageBox, drawn: &mut Vec<&'a str>) -> Vec<Cow<'
 }
 
 /// Issue #856 — visit every drawing [`build_page_content`] can paint on
-/// `page`: at a glyph of any story, as a visible float, as the shape of a
-/// text box — and the drawings inside the text of those.
+/// `page`: over the page colour, at a glyph of any story, as a visible float,
+/// as the shape of a text box — and the drawings inside the text of those.
 fn for_each_drawing<'a>(page: &'a PageBox, visit: &mut dyn FnMut(&'a DrawingBox)) {
     fn tree<'a>(d: &'a DrawingBox, visit: &mut dyn FnMut(&'a DrawingBox)) {
         visit(d);
@@ -1628,6 +1639,9 @@ fn for_each_drawing<'a>(page: &'a PageBox, visit: &mut dyn FnMut(&'a DrawingBox)
                 in_floats(&tb.floats, visit);
             }
         }
+    }
+    if let Some(fill) = page.decor.fill.as_deref() {
+        tree(fill, visit);
     }
     for_each_paragraph(&page.blocks, &mut |p| in_paragraph(p, visit));
     for hf in [&page.header, &page.footer].into_iter().flatten() {
@@ -1730,6 +1744,12 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
             c.fill_nonzero();
             c.restore_state();
         });
+    }
+    /* Issue #935 — what the document has over it. */
+    if let Some(fill) = page.decor.fill.as_deref() {
+        artifact_begin(&mut content, res, ArtifactKind::Decoration);
+        drawing::emit_drawing(&mut content, page_h, fill, 0.0, 0.0, res);
+        artifact_end(&mut content, res);
     }
     /* Issue #1009 — the header and the footer whole, then the body:
     `FloatLayer`, as in scene.rs. */

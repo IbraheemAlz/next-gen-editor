@@ -1,21 +1,32 @@
 //! Issues #1298 / #1299 — `Command::NewStyle` and `Command::UpdateStyle`: a
 //! style of the user's own made from the live selection, and a style brought
 //! to match it. The rules are the model's (`engine/src/own_styles.rs`); this
-//! says which text a bare caret means and commits.
+//! says which text a bare caret means and commits. `Command::DeleteStyle`
+//! (issue #1300) is `engine/src/style_family.rs`.
 
-use bridge::{Command, ErrorKind, Event};
-use engine::{DocumentTree, NewStyle, RangeTarget, SpanStyle, StyleKind, StyleRefusal};
+use bridge::{AnnouncementPriority, Command, ErrorKind, Event};
+use engine::{
+    DocumentTree, NewStyle, RangeTarget, SpanStyle, StyleKind, StyleRefusal, style_display_name,
+};
 
 use crate::format_commands::{Span, no_selection, whole_paragraph, word_at_caret};
-use crate::{Engine, bridge_to_engine_path};
+use crate::{Engine, bridge_to_engine_path, full_page_rect};
 
-fn refused(command: &str, why: StyleRefusal) -> Event {
+pub(crate) fn refused(command: &str, why: StyleRefusal) -> Event {
     let (kind, message) = match why {
         StyleRefusal::BadName => (ErrorKind::StyleNameInvalid, "no name for a style".into()),
         StyleRefusal::NameTaken => (ErrorKind::StyleNameTaken, "the name is taken".into()),
         StyleRefusal::NoSuchStyle(id) => {
             (ErrorKind::NoSuchTarget, format!("unknown style id {id}"))
         }
+        StyleRefusal::Circle => (
+            ErrorKind::InvalidArgument,
+            "a style cannot be based on itself".into(),
+        ),
+        StyleRefusal::BuiltIn => (
+            ErrorKind::InvalidArgument,
+            "only a style of one's own can be deleted".into(),
+        ),
     };
     Event::error_kind(kind, format!("{command}: {message}"))
 }
@@ -167,6 +178,41 @@ impl Engine {
                 self.commit_format(Some(made), &format!("Style {} created", name.trim()))
             }
         }
+    }
+
+    /// `Command::DeleteStyle`.
+    pub(crate) fn do_delete_style(&mut self, id: &str) -> Event {
+        let doc = self.undo.current();
+        let of_paragraphs = doc.styles.get(id).map(|style| &style.name);
+        let name = of_paragraphs.or_else(|| Some(&doc.char_styles.get(id)?.name));
+        let name = style_display_name(id, name.map_or("", String::as_str));
+        let left = match doc.try_delete_style(id) {
+            Ok(left) => left,
+            Err(why) => return refused("DeleteStyle", why),
+        };
+        /* What is typed next is in no style that is gone. */
+        let gone =
+            |id: &str| doc.char_styles.contains_key(id) && !left.char_styles.contains_key(id);
+        let armed = self.pending_format.as_ref();
+        let armed = armed.and_then(|armed| armed.patch.char_style.as_deref());
+        if armed.is_some_and(gone) {
+            self.pending_format = None;
+        }
+        self.commit_styles(Some(left), format!("Style {name} deleted"))
+    }
+
+    /// The document with other definitions of styles, which show wherever it
+    /// uses them; `None`: they say all of it already (issue #812).
+    pub(crate) fn commit_styles(&mut self, changed: Option<DocumentTree>, said: String) -> Event {
+        if !self.push_edit_if_changed(changed) {
+            return self.selection_changed();
+        }
+        self.dirty.invalidate(full_page_rect(self.scale()));
+        if let Err(e) = self.maybe_repaint_result() {
+            return *e;
+        }
+        self.announce(AnnouncementPriority::Polite, said);
+        self.selection_changed()
     }
 
     /// `Command::UpdateStyle`.

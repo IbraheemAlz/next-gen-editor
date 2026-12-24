@@ -615,6 +615,76 @@ fn notes_that_change_places_keep_what_they_show() {
     }
 }
 
+/// Issue #1237 — the file a picture showed before another one took its place
+/// goes into neither part, what else that picture's markup names goes along.
+#[test]
+fn a_converted_note_leaves_a_replaced_file_behind() {
+    const LINK: &str = "https://on-the-picture.example/";
+    const HOVER: &str = "https://hover.example/";
+    for kind in KINDS {
+        let mut source = with_an_own_note(kind);
+        let mut patch = |name: String, from: &str, to: &str| {
+            let xml = String::from_utf8(source[&name].clone()).expect("utf-8");
+            assert_eq!(xml.matches(from).count(), 1, "{xml}");
+            source.insert(name, xml.replace(from, to).into_bytes());
+        };
+        let name = "<wp:docPr id=\"1\" name=\"Picture\"";
+        let links = "<a:hlinkClick r:id=\"rId2\"/><a:hlinkHover r:id=\"rId4\"/>";
+        let linked = format!("{name}>{links}</wp:docPr>");
+        patch(notes_part(kind), &format!("{name}/>"), &linked);
+        patch(notes_rels(kind), "https://secret.example/", LINK);
+        let end = "</Relationships>";
+        let hover = format!(
+            "<Relationship Id=\"rId4\" Type=\"{REL}/hyperlink\" Target=\"{HOVER}\" \
+             TargetMode=\"External\"/>{end}"
+        );
+        patch(notes_rels(kind), end, &hover);
+        let mut doc = read(&zipped(&source));
+        let stories = match kind {
+            NoteKind::Footnote => &mut doc.footnote_stories,
+            NoteKind::Endnote => &mut doc.endnote_stories,
+        };
+        let body = &mut stories.get_mut(&2).expect("the note").body;
+        let alone = DocumentTree {
+            blocks: body.iter().cloned().collect(),
+            ..Default::default()
+        };
+        let place = engine::BlockPath::top(0);
+        let note = alone.paragraph_at_path(&place).expect("its text");
+        let picture = note.inline_objects.iter().find(|o| o.is_picture());
+        let new = engine::NewPicture {
+            blob: engine::ImageBlob {
+                content_type: "image/png".into(),
+                data: b"other".to_vec().into(),
+            },
+            natural_emu: (9, 9),
+            page_height_emu: None,
+        };
+        let alone = alone.try_replace_picture_at(&place, picture.expect("it").at, new);
+        let alone = alone.expect("replaced");
+        *body = alone.blocks.iter().cloned().collect();
+        for (key, blob) in alone.media.iter() {
+            doc.media.insert(key.clone(), blob.clone());
+        }
+
+        let saved = save(&converted(&doc, &[(kind, 2)]));
+        let left = parts(&saved);
+        assert!(!left.contains_key(PICTURE), "{kind:?}: {:?}", left.keys());
+        let again = read(&saved);
+        let shown = shows(&again, kind.other(), "secret");
+        assert_eq!(again.media[&shown[0]].data, b"other".to_vec());
+        assert_eq!(shown[1..], [CHART, LINK, LINK]);
+        let rels = text_of(&saved, &notes_rels(kind.other()));
+        let notes = text_of(&saved, &notes_part(kind.other()));
+        for (name, address) in [("hlinkClick", LINK), ("hlinkHover", HOVER)] {
+            let row = rels.split("<Relationship ").find(|r| r.contains(address));
+            let id = row.and_then(|row| row.split('"').nth(1)).expect("a row");
+            let link = format!("<a:{name} r:id=\"{id}\"/>");
+            assert!(notes.contains(&link), "{link}: {notes}");
+        }
+    }
+}
+
 /// A document made here has a part for its converted note alone, with the
 /// styles of its kind.
 #[test]
@@ -638,5 +708,41 @@ fn a_converted_note_of_a_new_document_has_a_part_of_its_own() {
         let again = read(&saved);
         assert_eq!(again.note_stories(other)[&1].body.len(), 1);
         assert_eq!(save(&again), saved, "a second save changes nothing");
+    }
+}
+
+/// A picture put into the note since is named by a key of the document, which
+/// a row of the file may have for an id.
+#[test]
+fn a_new_picture_in_a_converted_note_stays_the_new_one() {
+    for kind in KINDS {
+        let other = kind.other();
+        let mut doc = read(&zipped(&with_an_own_note(kind)));
+        let blob = ImageBlob {
+            content_type: "image/png".into(),
+            data: b"new".to_vec().into(),
+        };
+        doc.media.insert("rId3".into(), blob);
+        let mut body = doc.note_stories(kind)[&2].body.clone();
+        let p = match &mut body[0] {
+            engine::Block::Paragraph(p) => p,
+            engine::Block::Table(_) => panic!("text"),
+        };
+        for object in &mut p.inline_objects {
+            if let InlineKind::Image {
+                rel_id, media_key, ..
+            } = &mut object.kind
+                && media_key.as_deref() == Some(PICTURE)
+            {
+                (*rel_id, *media_key) = ("rId3".into(), None);
+                object.source_xml = None;
+            }
+        }
+        (p.dirty, p.source_xml) = (true, None);
+        let doc = doc.with_updated_note_story(kind, 2, body);
+        let again = read(&save(&converted(&doc, &[(kind, 2)])));
+        let shown = shows(&again, other, "secret");
+        assert_eq!(&shown[1..], &SECRET_SHOWN[1..]);
+        assert_eq!(again.media[&shown[0]].data, b"new".to_vec());
     }
 }

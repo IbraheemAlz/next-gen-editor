@@ -6,7 +6,8 @@
 // `SectionProps`, every measure held to Word's page bounds; the text columns
 // (their own widths, the line between), the section direction and the gutter
 // (issue #729); the title page, the page numbering, the line numbers, the page
-// borders and the numbering of the notes (issues #578, #873). See
+// borders and the numbering of the notes (issues #578, #873); the chapter in
+// front of the page number (issue #1194). See
 // THIRD-PARTY-NOTICES.md at the repository root.
 
 //! The properties of a section ([MS-DOC] 2.6.4 Section Properties): the sprms
@@ -14,10 +15,11 @@
 //! is read into, with the same bounds.
 
 use engine::{
-    ColumnDef, ColumnSpec, LineNumberRestart, LineNumbering, MAX_COLUMNS, MAX_POINT_FIELD_TWIPS,
-    NoteNumRestart, NotePosition, PageBorderDisplay, PageBorderOffset, PageBorders, PageGeometry,
-    PageNumFormat, PageNumType, PageVAlign, RevisionKind, SectionChange, SectionProps, SectionType,
-    clamp_column_count, fit_margins_to_text_area,
+    ChapterSeparator, ColumnDef, ColumnSpec, InChapter, LineNumberRestart, LineNumbering,
+    MAX_COLUMNS, MAX_POINT_FIELD_TWIPS, NoteNumRestart, NotePosition, PageBorderDisplay,
+    PageBorderOffset, PageBorders, PageGeometry, PageNumFormat, PageNumType, PageVAlign,
+    RevisionKind, SectionChange, SectionProps, SectionType, clamp_column_count,
+    fit_margins_to_text_area,
 };
 
 use crate::borders::{page_brc, page_brc80};
@@ -27,6 +29,8 @@ use crate::props::{bool8, i16_of, u16_of};
 use crate::revisions::{Authors, Change};
 use crate::sprm::Prl;
 
+const S_CNS_PGN: u16 = 0x3000;
+const S_HEADING_PGN: u16 = 0x3001;
 const S_BKC: u16 = 0x3009;
 const S_DYA_HDR_TOP: u16 = 0xB017;
 const S_DYA_HDR_BOTTOM: u16 = 0xB018;
@@ -85,6 +89,10 @@ pub(crate) struct Sep {
     /// The first page number, used when the section restarts.
     page_start: u32,
     page_format: PageNumFormat,
+    /// Issue #1194 — the heading its chapters begin with, 0 for none, and what
+    /// stands behind their number.
+    chapter_level: u8,
+    chapter_sep: ChapterSeparator,
     /// Every how many lines a number stands; 0 is no line numbers.
     line_mod: u16,
     lines: LineNumbering,
@@ -109,6 +117,8 @@ impl Default for Sep {
             page_restart: false,
             page_start: 0,
             page_format: PageNumFormat::default(),
+            chapter_level: 0,
+            chapter_sep: ChapterSeparator::default(),
             line_mod: 0,
             lines: LineNumbering {
                 count_by: 1,
@@ -199,6 +209,17 @@ impl Sep {
             | S_DXA_COL_SPACING => self.column_sprm(p),
             S_NFC_PGN => {
                 self.page_format = PageNumFormat::from_token(nfc::token(byte().unwrap_or(0)));
+            }
+            S_HEADING_PGN => self.chapter_level = byte().unwrap_or(0),
+            /* CNS (2.9.34). */
+            S_CNS_PGN => {
+                self.chapter_sep = match byte() {
+                    Some(1) => ChapterSeparator::Period,
+                    Some(2) => ChapterSeparator::Colon,
+                    Some(3) => ChapterSeparator::EmDash,
+                    Some(4) => ChapterSeparator::EnDash,
+                    _ => ChapterSeparator::Hyphen,
+                };
             }
             S_F_PGN_RESTART => self.page_restart = bool8(p).unwrap_or(self.page_restart),
             S_PGN_START97 => self.page_start = u16_of(p).map_or(self.page_start, u32::from),
@@ -368,6 +389,10 @@ impl Sep {
         props.page_num = PageNumType {
             start: self.page_restart.then_some(self.page_start),
             format: self.page_format,
+            chapter: (1..=9).contains(&self.chapter_level).then_some(InChapter {
+                level: self.chapter_level,
+                separator: self.chapter_sep,
+            }),
         };
         props.line_numbering = (self.line_mod > 0).then(|| LineNumbering {
             count_by: u32::from(self.line_mod).min(LineNumbering::MAX_COUNT_BY),

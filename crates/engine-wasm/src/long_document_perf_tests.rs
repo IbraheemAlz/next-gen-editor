@@ -263,10 +263,11 @@ fn profile_long_document_parts() {
                 std::hint::black_box(doc.effective_sections());
             }),
         );
+        let sections = doc.effective_sections();
         row(
             "  page_texts::Asked::of",
             best(&mut || {
-                std::hint::black_box(page_texts::Asked::of(&doc, None).total);
+                std::hint::black_box(page_texts::Asked::of(&doc, &sections, None).total);
             }),
         );
         {
