@@ -299,10 +299,14 @@ impl CommentPlan {
                     }
                     return;
                 }
-                /* Issue #858 — so does a formula, wherever it stands. */
+                /* Issues #275 / #858 — so may the runs of a legacy form field
+                and a formula, wherever they stand. */
                 for o in &p.inline_objects {
-                    if let engine::InlineKind::Math { .. } = o.kind
-                        && let Some(src) = o.source_xml.as_deref()
+                    if matches!(
+                        o.kind,
+                        engine::InlineKind::FormField { .. } | engine::InlineKind::Math { .. }
+                    ) && let Some(src) = o.source_xml.as_deref()
+                        && mentions_comment(src)
                     {
                         scan_fragment(src, present);
                     }

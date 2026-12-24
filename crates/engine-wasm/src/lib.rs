@@ -61,6 +61,7 @@ mod cell_breaks;
 mod chart;
 mod column_breaks;
 use chart::{chart_description, chart_key, chart_picture, restore_charts};
+mod content_controls;
 mod error_reply;
 /// Issue #190 — what a PDF export left out, on the wire.
 mod export_report;
@@ -3543,6 +3544,27 @@ fn build_inline_object_infos(
                     text: engine::run_content::symbol_char(font, char).to_string(),
                 },
             },
+            /* Issue #275 — a legacy form field: a drawn box, or the text of
+            the chosen entry. */
+            engine::InlineKind::FormField { field } => layout::paragraph::InlineObjectInfo {
+                at: obj.at,
+                width_px: 0.0,
+                height_px: 0.0,
+                kind: match field {
+                    engine::form_field::FormField::CheckBox {
+                        checked,
+                        size_half_pt,
+                    } => layout::paragraph::InlineObjectInfoKind::FormBox {
+                        checked: *checked,
+                        size_px: size_half_pt.map(|h| h as f32 / 2.0 * scale),
+                    },
+                    engine::form_field::FormField::DropDown { .. } => {
+                        layout::paragraph::InlineObjectInfoKind::FormText {
+                            text: field.shown_text(),
+                        }
+                    }
+                },
+            },
             engine::InlineKind::PositionalTab {
                 alignment,
                 relative_to,
@@ -4501,9 +4523,10 @@ fn composition_layout_spans(
 /// The own formatting the commit of the composition `c` gives its text
 /// ([`Engine::typed_over`] does the same steps on the document): at `off` of
 /// `base`, `para` with the replaced text `[off, end)` taken out, that text's
-/// (#276, #571), else what typing there produces;
-/// outside a link neither has the link's look (#846), beside hidden text
-/// neither is hidden (#857), and formatting armed for typing goes over it.
+/// (#276, #571), over a prompt that of the control's own text (#862), else
+/// what typing there produces; outside a link neither has the link's look
+/// (#846), beside hidden text neither is hidden (#857), and formatting armed
+/// for typing goes over it.
 fn composition_style(
     para: &engine::Paragraph,
     base: &engine::Paragraph,
@@ -4514,8 +4537,10 @@ fn composition_style(
 ) -> engine::SpanStyle {
     let none = engine::CharacterStyles::new();
     let styles = sctx.cascade.character_styles().unwrap_or(&none);
+    let prompt = end.and_then(|end| content_controls::prompt_text_style(para, off, end));
     let style = match end {
         None => para.typing_style_beside_links(off, styles),
+        Some(_) if prompt.is_some() => prompt.unwrap_or_default(),
         Some(_) if base.typing_joins_link(off) => para.style_at(off),
         Some(_) => para.unlinked_style_at(off, styles),
     };
@@ -4574,6 +4599,9 @@ fn composition_preview<'a>(
     let end = replaced_end
         .filter(|&e| e > off && para.text.get(off as usize..e as usize).is_some())
         .map(|e| {
+            if engine::content_control::prompt_control(para, off, e).is_some() {
+                return e;
+            }
             engine::words::typing_replace_end(&para.text, off as usize, e as usize, &c.text) as u32
         })
         .filter(|&e| e > off);
@@ -10217,6 +10245,13 @@ fn replaced_text_style(
     if start == end {
         return None;
     }
+    /* Issue #862 — not the placeholder's look. */
+    if let Some(own) = content_controls::placeholder_replacement_style(doc, start, end) {
+        return Some(ReplacedStyle {
+            in_link: own.clone(),
+            outside: own,
+        });
+    }
     let p = doc.paragraph_at_path(&bridge_to_engine_path(start.path.clone()))?;
     ((start.offset as usize) < p.text.len()).then(|| ReplacedStyle {
         in_link: p.style_at(start.offset),
@@ -10304,7 +10339,11 @@ fn typing_replace_end(
     end: BridgeLogicalPos,
     typed: &str,
 ) -> BridgeLogicalPos {
-    if start.path != end.path {
+    if start.path != end.path
+        || doc
+            .placeholder_at(&to_engine_pos(start.clone()), &to_engine_pos(end.clone()))
+            .is_some()
+    {
         return end;
     }
     let Some(para) = doc.paragraph_at_path(&bridge_to_engine_path(end.path.clone())) else {
@@ -10816,6 +10855,12 @@ fn a11y_inline_marks(
             engine::InlineKind::PositionalTab { .. } => marks.push(A11ySentinelMark {
                 at: io.at,
                 text: "\t".to_string(),
+                note_ref: None,
+                object: None,
+            }),
+            engine::InlineKind::FormField { field } => marks.push(A11ySentinelMark {
+                at: io.at,
+                text: field.shown_text(),
                 note_ref: None,
                 object: None,
             }),
@@ -11354,6 +11399,13 @@ impl Engine {
         let Some(sel) = self.selection.as_ref() else {
             return cmd;
         };
+        /* Issue #448 — in a protected form it goes to the next field. */
+        if let Some(range) = self.next_form_stop(!shift) {
+            return Command::SetSelection {
+                caret: range.end.clone(),
+                range,
+            };
+        }
         let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
         let collapsed = start == end;
         let in_cell = sel
@@ -11666,6 +11718,10 @@ impl Engine {
         (`protection_gate.rs`): refuses what the mode does not allow, and
         performs the form-field edits the generic handlers cannot. */
         if let Some(handled) = self.protection_gate(&cmd) {
+            return handled;
+        }
+        /* Issue #862 — content controls: locks, placeholders, a check box. */
+        if let Some(handled) = self.control_gate(&cmd) {
             return handled;
         }
         if cmd.meta().new_document {
@@ -12234,6 +12290,7 @@ impl Engine {
                     mirror_margins,
                 },
             ),
+            Command::SetControlValue { at, value } => self.do_set_control_value(at, value),
             // Issue #865 — Layout > Page Borders and Line Numbers.
             Command::SetPageBorders { at, borders, pages } => {
                 self.do_set_page_borders(at, borders, pages)
@@ -17518,13 +17575,25 @@ impl Engine {
         };
         /* Epic #555 — drawn on the line that was clicked. */
         self.caret_line_hint = hint;
-        self.do_set_selection(
+        /* Issue #862 — a click on a check box or a placeholder takes it
+        whole, on whichever half of a character it lands. */
+        let point = match self.page_point_to_document(page_idx, at) {
+            Ok(p) => p,
+            Err(e) => return *e,
+        };
+        let object = match self.document_geometry() {
+            Ok(geom) => self.clicked_object(&geom, &pos, point),
+            Err(e) => return *e,
+        };
+        let (start, end) = object.unwrap_or_else(|| (pos.clone(), pos));
+        let reply = self.do_set_selection(
             BridgeLogicalRange {
-                start: pos.clone(),
-                end: pos.clone(),
+                start,
+                end: end.clone(),
             },
-            pos,
-        )
+            end,
+        );
+        Self::mark_control_click(reply, point)
     }
 
     /// Issue #64 — `Command::ExtendSelectionToPoint`: hit-test + extend
@@ -17540,6 +17609,11 @@ impl Engine {
             Err(e) => return *e,
         };
         self.caret_line_hint = hint;
+        /* Issue #862 — a click on a check box selects it; the pointer moving
+        a little before the button comes up leaves it so. */
+        if self.press_stays_on_object(&pos, page_idx, at) {
+            return self.selection_changed();
+        }
         self.do_extend_selection(pos)
     }
 
@@ -17570,11 +17644,15 @@ impl Engine {
         let echo = self
             .live_placed_ends()
             .is_some_and(|p| p.shown.0 == anchor && p.shown.1 == caret);
-        let (shown_anchor, shown_caret) =
-            self.with_selection_doc(|d| snap_selection_ends(d, &anchor, &caret));
+        /* Issue #862 — a placeholder is selected whole. */
+        let (shown_anchor, shown_caret) = self.with_selection_doc(|d| {
+            let (a, c) = snap_selection_ends(d, &anchor, &caret);
+            content_controls::widen_over_placeholders(d, a, c)
+        });
         if !echo {
-            self.placed_ends =
-                (shown_anchor != anchor || shown_caret != caret).then(|| PlacedEnds {
+            self.placed_ends = (anchor != caret
+                && (shown_anchor != anchor || shown_caret != caret))
+                .then(|| PlacedEnds {
                     shown: (shown_anchor.clone(), shown_caret.clone()),
                     revision: self.undo.revision(),
                     story: self.active_story.clone(),
@@ -18198,6 +18276,16 @@ impl Engine {
             return self.selection_changed();
         }
         self.pending_format = None;
+        /* Issue #862 — an arrow stops ON a check box, where Space ticks it. */
+        if !extend
+            && matches!(direction, MoveDirection::Left | MoveDirection::Right)
+            && let Some((start, end)) = self.check_box_between(&sel.caret, &new_caret)
+        {
+            self.caret_affinity = CaretAffinity::default();
+            self.caret_line_hint = LineHint::Following;
+            self.store_selection(start, end, None);
+            return self.selection_changed();
+        }
         /* Issue #570 (memo §3) — after each Shift press, a selection whose
         ends sit in different fields grows to cover them whole: the focus
         in the direction of travel, the anchor away from it. */
@@ -18404,6 +18492,7 @@ impl Engine {
             selection_words: (start != end).then(|| {
                 self.with_selection_doc(|d| d.words_in(&self.format_targets_in(d, &start, &end)))
             }),
+            control: self.control_state(&geom),
         }
     }
 
@@ -19378,10 +19467,24 @@ impl Engine {
 
     /// Commit a document edit: push undo, collapse the caret at `caret`,
     /// invalidate + repaint, then emit `SelectionChanged`.
+    /// Issue #862 — a content control the edit emptied shows its placeholder
+    /// again in the same step ([`Self::settle_controls`]).
     fn commit_edit(&mut self, new_doc: DocumentTree, caret: BridgeLogicalPos) -> Event {
+        let (new_doc, placed) = self.settle_controls(self.undo.current(), new_doc, &caret);
+        let (anchor, caret) = placed.unwrap_or_else(|| (caret.clone(), caret));
+        self.commit_edit_at(new_doc, anchor, caret)
+    }
+
+    /// [`Self::commit_edit`] with a selection of its own, `new_doc` as it is.
+    fn commit_edit_at(
+        &mut self,
+        new_doc: DocumentTree,
+        anchor: BridgeLogicalPos,
+        caret: BridgeLogicalPos,
+    ) -> Event {
         self.undo.push(new_doc);
+        let anchor = clamp_pos(self.undo.current(), anchor);
         let caret = clamp_pos(self.undo.current(), caret);
-        let anchor = caret.clone();
         /* Audit gap B.M4 — a content edit (type, paste, delete) is a
         non-arrow caret motion; reset affinity so the post-edit caret
         rect at a fresh seam picks the leading slot. */
@@ -19411,6 +19514,22 @@ impl Engine {
     /// ([`write_story`]), push ONE undo snapshot, collapse the caret,
     /// repaint.
     fn commit_story_edit(&mut self, mutated: &DocumentTree, caret: BridgeLogicalPos) -> Event {
+        /* Issue #862 — as in the body. */
+        let (mutated, placed) = match self.story_doc() {
+            Some(old) => self.settle_controls(&old, mutated.clone(), &caret),
+            None => (mutated.clone(), None),
+        };
+        let (anchor, caret) = placed.unwrap_or_else(|| (caret.clone(), caret));
+        self.commit_story_edit_at(&mutated, anchor, caret)
+    }
+
+    /// [`Self::commit_story_edit`] with a selection of its own.
+    fn commit_story_edit_at(
+        &mut self,
+        mutated: &DocumentTree,
+        anchor: BridgeLogicalPos,
+        caret: BridgeLogicalPos,
+    ) -> Event {
         let Some(target) = self.active_story.part() else {
             return Event::error_kind(
                 bridge::ErrorKind::Internal,
@@ -19419,10 +19538,11 @@ impl Engine {
         };
         let new_real = write_story(self.undo.current(), &target, mutated);
         self.undo.push(new_real);
-        let caret = self.with_selection_doc(|d| clamp_pos(d, caret));
+        let (anchor, caret) =
+            self.with_selection_doc(|d| (clamp_pos(d, anchor), clamp_pos(d, caret)));
         self.caret_affinity = CaretAffinity::default();
         self.selection = Some(SelectionState {
-            anchor: caret.clone(),
+            anchor,
             caret,
             ideal_x: None,
             kind: SelectionKind::Linear,
@@ -21607,6 +21727,10 @@ impl Engine {
         end: &BridgeLogicalPos,
         rows: RowDelete,
     ) -> (DocumentTree, BridgeLogicalPos) {
+        /* Issue #862 — what replaces a placeholder stays in its control. */
+        if let Some(cleared) = content_controls::clear_placeholder(doc, start, end) {
+            return cleared;
+        }
         let content_span = is_cell_content_span(doc, start, end);
         if let Some(CellRect {
             table,
@@ -21762,6 +21886,16 @@ impl Engine {
         end: &BridgeLogicalPos,
         rows: RowDelete,
     ) -> Result<engine::TrackedDeletion, Box<Event>> {
+        /* Issue #862 — a placeholder is no text of the document: it goes
+        unrecorded. */
+        if let Some((doc, at)) = content_controls::clear_placeholder(doc, start, end) {
+            let at = to_engine_pos(at);
+            return Ok(engine::TrackedDeletion {
+                doc,
+                start: at.clone(),
+                end: at,
+            });
+        }
         let (author, date) = (&self.review_author, self.current_review_date());
         if let Some(rect) = self.cell_rect_for(start, end) {
             let marked = match content_span_cell(doc, start, end) {
@@ -21804,13 +21938,9 @@ impl Engine {
         forward: bool,
         by_word: bool,
     ) -> Option<FieldDeleteStep> {
-        Self::delete_target_in(
-            self.undo.current(),
-            self.field_code_view,
-            caret,
-            forward,
-            by_word,
-        )
+        self.with_selection_doc(|d| {
+            Self::delete_target_in(d, self.field_code_view, caret, forward, by_word)
+        })
     }
 
     fn delete_target_raw(
@@ -21819,7 +21949,7 @@ impl Engine {
         forward: bool,
         by_word: bool,
     ) -> Option<(BridgeLogicalPos, BridgeLogicalPos)> {
-        Self::delete_target_raw_in(self.undo.current(), caret, forward, by_word)
+        self.with_selection_doc(|d| Self::delete_target_raw_in(d, caret, forward, by_word))
     }
 
     /// Issue #565 — [`Self::delete_target`] against an explicit tree, so
@@ -21889,6 +22019,11 @@ impl Engine {
         let start_path = bridge_to_engine_path(start.path.clone());
         let end_path = bridge_to_engine_path(end.path.clone());
         if engine::same_parent(&start_path, &end_path) {
+            /* Issue #862 — the edge of a content control holds text back as
+            a cell's does. */
+            if doc.step_stops_at_control(&start_path, &end_path) {
+                return CollapsedDelete::Nothing;
+            }
             return CollapsedDelete::Range(start, end);
         }
         if !forward {
@@ -22728,11 +22863,17 @@ impl Engine {
         }
         let rows = self.row_delete_for_key(doc, start, &end, true);
         if self.tracking_changes {
-            self.tracked_delete_rows(cmd, doc, start, &end, rows)
-                .map(|t| (t.doc, to_bridge_pos(t.start)))
-        } else {
-            Ok(self.delete_range_in(doc, start, &end, rows))
+            return self
+                .tracked_delete_rows(cmd, doc, start, &end, rows)
+                .map(|t| (t.doc, to_bridge_pos(t.start)));
         }
+        /* Issue #862 — text over the edge of a content control goes in on
+        the side the range starts on. */
+        let (from, to) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
+        if let Some(kept) = doc.delete_range_for_text(&from, &to) {
+            return Ok((kept, start.clone()));
+        }
+        Ok(self.delete_range_in(doc, start, &end, rows))
     }
 
     /// `Command::PasteHtml` (Backlog #12) — parse HTML into styled paragraphs
@@ -24311,14 +24452,17 @@ impl Engine {
             base.insert_inline_image_at(pos, engine_blob, w_emu, h_emu)
         };
         let new_doc = hidden_view::shown_insertion(new_doc, &at, OBJECT_LEN);
-        self.undo.push(new_doc);
         const SENTINEL_LEN: u32 = '\u{FFFC}'.len_utf8() as u32;
+        let behind = BridgeLogicalPos {
+            path: ins_path.clone(),
+            offset: ins_off + SENTINEL_LEN,
+        };
+        /* Issue #862 — as after typing in a content control. */
+        let (new_doc, _) = self.settle_live_story(new_doc, &behind);
+        self.undo.push(new_doc);
         if replacing {
             /* The replaced range is gone: the caret follows the picture. */
-            let caret = BridgeLogicalPos {
-                path: ins_path,
-                offset: ins_off + SENTINEL_LEN,
-            };
+            let caret = behind;
             self.selection = Some(SelectionState {
                 anchor: caret.clone(),
                 caret,
@@ -36183,7 +36327,7 @@ mod snapshot_tests {
                     before: vec![engine::BodyFragment::Verbatim {
                         xml: b"<w:bookmarkStart w:id=\"90\" w:name=\"a\x01b\"/>".to_vec(),
                     }],
-                    after: Vec::new(),
+                    ..Default::default()
                 }));
             }
             other => panic!("block 4 is not a paragraph: {other:?}"),
@@ -37430,6 +37574,9 @@ mod font_readback_tests;
 #[cfg(test)]
 mod document_lifecycle_tests;
 
+/// Issue #862 — content controls: values, placeholders, locks.
+#[cfg(test)]
+mod content_controls_tests;
 /// Issue #906 — a document opened before the shell's fonts and layout
 /// config arrived.
 #[cfg(test)]

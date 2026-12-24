@@ -978,6 +978,24 @@ hard failure so CI catches a new loop instead of a silent recovery.
   by the back end (`canvas2d_path::Painted`). A new coloured background either
   makes a `Ground` or registers itself there.
 
+## Drawn check boxes (issues #862 / #275)
+
+- `layout::check_box` is the ONE description of a drawn box (side, place
+  under the baseline, stroke, mark): a legacy form field's
+  (`InlineObjectInfoKind::FormBox`: 0.8 of the text's size or of its own
+  `w:size`, at the pen) and a box character (U+2610 to U+2612 and their
+  like) the run's OWN face lacks, in a full-width cell. Such a run holds one
+  glyph of id 0 with an advance and says the character in `reads_as`;
+  `VisualRun::check_box_at` gives the lines to the scene
+  (`push_check_box`) and to the PDF (`emit_check_box`, no missing glyph).
+  Another loaded face never draws it and none is fetched for it
+  (`without_drawn_boxes`): one `✔` elsewhere must not restyle every check
+  box. U+25A1 (the stand-in) and a box with U+FE0F (an emoji) are no drawn
+  boxes.
+- A legacy list is its chosen entry shaped as ONE caret object
+  (`InlineObjectInfoKind::FormText`). `build_line` and `measure_text` size
+  both through the same helpers.
+
 ## Picture frames (issue #191)
 
 - **The model, `ImageRect.rect` and every painter speak of the UNROTATED
