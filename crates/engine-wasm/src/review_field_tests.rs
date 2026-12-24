@@ -506,18 +506,15 @@ fn a_deleted_table_of_contents_goes_whole() {
         let source = contents(&listed, &headings, end);
         let tree = open(&source);
         let r = tree.undo.stored().toc_regions().remove(0);
-        for command in [Command::DeleteRange {
-            range: BridgeLogicalRange {
+        println!("{end:?}");
+        check(&source, &|e| {
+            let range = BridgeLogicalRange {
                 start: bpos_top(r.first, 0),
                 end: bpos_top(r.last, r.tail_end),
-            },
-        }] {
-            println!("{end:?} {command:?}");
-            check(&source, &|e| {
-                let evt = apply(e, command.clone());
-                assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
-            });
-        }
+            };
+            let evt = apply(e, Command::DeleteRange { range });
+            assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+        });
     }
 }
 
