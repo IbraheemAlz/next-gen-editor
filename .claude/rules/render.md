@@ -1028,9 +1028,15 @@ hard failure so CI catches a new loop instead of a silent recovery.
 - Inline, a sum and an integral keep their limits beside them whatever
   `m:limLoc` says, and a fraction is script size; `m:limLow` stays below. That
   is Word's picture (reading view, 2026-12-24).
-- **The face for formulas is no text face.** A face with a `MATH` table is out
-  of the per-script tables and of every fallback walk
-  (`FontStack::math_face`); `fonts.json` names it under `math`. It loads for
+- **The face for formulas serves ordinary text last (issue #1029).** A face
+  with a `MATH` table (`FontStack::math_face`; `fonts.json` names it under
+  `math`) is no script's default and ends the fallback chain: text gets from
+  it what no text face has (a plain `∈`, `⇒` or `ℝ`), so nothing another
+  face draws changes when a formula brings it. It and the colour faces are
+  faces of LAST RESORT (`LoadedFont::is_last_resort`): what only they draw is
+  still named to the shell, which fetches a text face that has it, or a page
+  would depend on which face was loaded first. It loads for such a
+  character (its `on_demand` row) or for
   the first formula of a document, on whatever page it stands: opening the
   document notes it (`formula::want_face`, `Engine::take_math_font_wanted`),
   and so does laying one out in the text faces. The worker posts
