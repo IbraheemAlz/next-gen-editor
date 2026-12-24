@@ -313,6 +313,109 @@ fn a_letter_under_a_logo_costs_its_pages() {
     }
 }
 
+/// The pages of `doc`, and how many paragraphs of headers and footers were laid
+/// out for them. Without `cache` every one that is asked for is, as it was
+/// before issue #1383. `times` layouts, the last one is answered.
+fn with_bands_counted(doc: &DocumentTree, cache: bool, times: usize) -> (Vec<PageBox>, usize) {
+    let e = crate::tests::test_engine_with_doc(doc.clone());
+    if !cache {
+        e.layout_cache.borrow_mut().paragraphs =
+            crate::paragraph_cache::ParagraphCache::with_limits(0, 1);
+    }
+    let mut last = (Vec::new(), 0);
+    for _ in 0..times {
+        BAND_PARAGRAPHS_SET.set(0);
+        let (pages, ..) = e.build_pages(1.0, false, None).expect("layout");
+        last = (pages, BAND_PARAGRAPHS_SET.get());
+    }
+    last
+}
+
+fn assert_same_pages(a: &[PageBox], b: &[PageBox], what: &str) {
+    assert_eq!(a.len(), b.len(), "{what}: pages");
+    for (i, (a, b)) in a.iter().zip(b).enumerate() {
+        assert!(
+            crate::incremental_layout::same_page(a, b),
+            "{what}: page {i}"
+        );
+    }
+}
+
+/// Issue #1383 — a page's letterhead is laid out once. Whoever lays out the
+/// same pages again takes it out of the cache, its number and the text beside
+/// the logo included.
+#[test]
+fn a_letterhead_is_laid_out_once() {
+    let header = paragraph("", &[LOGO.run(), words(6), field("PAGE")]);
+    let footer = paragraph("", &[words(1), field("NUMPAGES")]);
+    let body = paragraph("", &[words(6)]).repeat(60);
+    let doc = open(&body, &header, &footer).undo.current().clone();
+    let (pages, anew) = with_bands_counted(&doc, true, 2);
+    let (without, each_time) = with_bands_counted(&doc, false, 2);
+    assert!(pages.len() > 4, "{} pages", pages.len());
+    assert_same_pages(&pages, &without, "a letterhead");
+    /* The header without and beside its logo, and the footer. */
+    assert!(each_time >= 3 * pages.len(), "{each_time} without a cache");
+    assert_eq!(anew, 0, "of {each_time}");
+}
+
+/// Issue #1383 — what the cache holds for a header or footer is what is laid
+/// out: in sections of other widths, beside other logos, with the numbers and
+/// titles of other pages in it. One layout alone asks for them again and again.
+#[test]
+fn headers_out_of_the_cache_are_the_ones_laid_out() {
+    use crate::varied_documents::{Rng, With, varied_document};
+    let with = With {
+        bands: true,
+        drawings: true,
+        sections: true,
+        fields: true,
+        ..With::default()
+    };
+    let (mut anew, mut each_time) = (0, 0);
+    for seed in 1..=8 {
+        let doc = varied_document(&mut Rng::new(seed), 10, with);
+        let (pages, kept) = with_bands_counted(&doc, true, 1);
+        let (without, all) = with_bands_counted(&doc, false, 1);
+        assert_same_pages(&pages, &without, &format!("seed {seed}"));
+        anew += kept;
+        each_time += all;
+    }
+    assert!(
+        each_time > 60 && anew * 3 < each_time * 2,
+        "{anew} of {each_time}"
+    );
+}
+
+/// Issue #1383 — the same words, equally wide, in the header and in the body.
+/// Only the body is hyphenated: neither is given the lines of the other.
+#[test]
+fn a_header_is_not_given_the_hyphenated_lines_of_the_body() {
+    let text = "administration of international responsibilities ".repeat(12);
+    let run = format!(
+        "<w:r><w:rPr><w:lang w:val=\"en-US\"/></w:rPr><w:t xml:space=\"preserve\">{text}</w:t></w:r>"
+    );
+    let same = paragraph("", &[run]);
+    let mut doc = open(&same, &same, "").undo.current().clone();
+    doc.settings.auto_hyphenation = true;
+    let (pages, _) = with_bands_counted(&doc, true, 2);
+    let (without, _) = with_bands_counted(&doc, false, 2);
+    assert_same_pages(&pages, &without, "the same words twice");
+    let in_a_word = |blocks: &[LayoutBlock]| {
+        let LayoutBlock::Paragraph(p) = &blocks[0] else {
+            panic!("a paragraph");
+        };
+        assert!(p.lines.len() > 3, "{} lines", p.lines.len());
+        let starts = p.lines.iter().map(|l| l.source_start as usize);
+        starts
+            .filter(|at| *at > 0 && !text[..*at].ends_with(' '))
+            .count()
+    };
+    let header = pages[0].header.as_ref().expect("a header");
+    assert_eq!(in_a_word(&header.blocks), 0, "words broken in the header");
+    assert!(in_a_word(&pages[0].blocks) > 0, "the body is hyphenated");
+}
+
 /// A header's object stands at one place of all its pages. Every pass of the
 /// layout finds it there again while the text behind it settles page by page:
 /// that is no object that swings.
