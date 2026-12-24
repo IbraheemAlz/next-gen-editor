@@ -17,16 +17,17 @@
 //! `Title` 28 pt, condensed by 0.5 pt; `Subtitle` 14 pt `#595959`; and, read
 //! off a file it saved (issue #1016, 2026-12-24), `No Spacing`, `List
 //! Paragraph`, `Quote` and `Intense Quote` (the desktop program's template
-//! gives the last one two rules and `No Spacing` single lines). The theme fonts and the
-//! theme-colour bindings of Word's definitions are not reproduced (an
-//! engine-authored document has no theme): the headings take the body
-//! font. A style the table already defines is never touched. Each comes
+//! gives the last one two rules and `No Spacing` single lines). Their colours
+//! are places of the theme, and headings and titles name its heading fonts
+//! (issue #795); a document without a theme gets Office's colours and keeps the
+//! body font ([`settle`]). A style the table already defines is never touched. Each comes
 //! with its linked character half (`Heading1Char`, issue #801,
 //! [`crate::char_styles`]).
 
 use crate::{
-    Alignment, DocumentTree, Indent, LineHeight, ParaProperties, ParagraphStyle, SpanStyle,
-    StyleCascade, TabKind, TabLeader, TabStop,
+    Alignment, DocumentTheme, DocumentTree, FontBinding, Indent, LineHeight, ParaProperties,
+    ParagraphStyle, RunFontBindings, SpanStyle, StyleCascade, TabKind, TabLeader, TabStop,
+    ThemeColorRef,
 };
 
 /// Word's built-in paragraph-style ids a style menu offers before a
@@ -56,20 +57,101 @@ pub const BUILTIN_PARAGRAPH_STYLES: [&str; 16] = [
 /// ([`DocumentTree::toggle_list_on_range_joining`]).
 pub const LIST_PARAGRAPH: &str = "ListParagraph";
 
-const ACCENT: [u8; 4] = [0x0F, 0x47, 0x61, 0xFF];
-const GREY_MID: [u8; 4] = [0x59, 0x59, 0x59, 0xFF];
-const GREY_DARK: [u8; 4] = [0x27, 0x27, 0x27, 0xFF];
-const GREY_QUOTE: [u8; 4] = [0x40, 0x40, 0x40, 0xFF];
-const TEXT_2: [u8; 4] = [0x0E, 0x28, 0x41, 0xFF];
+/// A colour of Word's definitions: a place of the theme (`w:themeColor`, with
+/// its tint or shade), and what it is in Office's own theme.
+#[derive(Clone, Copy)]
+pub(crate) struct Tone {
+    slot: &'static str,
+    tint: Option<&'static str>,
+    shade: Option<&'static str>,
+    office: [u8; 3],
+}
 
-fn run(size_pt: Option<f32>, color: Option<[u8; 4]>, italic: bool) -> SpanStyle {
+impl Tone {
+    const fn grey(tint: &'static str, level: u8) -> Self {
+        Self {
+            slot: "text1",
+            tint: Some(tint),
+            shade: None,
+            office: [level; 3],
+        }
+    }
+
+    /// `run` in this colour.
+    pub(crate) fn on(self, run: SpanStyle) -> SpanStyle {
+        let [r, g, b] = self.office;
+        SpanStyle {
+            color: Some([r, g, b, 0xFF]),
+            color_theme: Some(Box::new(ThemeColorRef {
+                color: self.slot.into(),
+                tint: self.tint.map(Into::into),
+                shade: self.shade.map(Into::into),
+            })),
+            ..run
+        }
+    }
+}
+
+pub(crate) const ACCENT: Tone = Tone {
+    slot: "accent1",
+    tint: None,
+    shade: Some("BF"),
+    office: [0x0F, 0x47, 0x61],
+};
+const GREY_MID: Tone = Tone::grey("A6", 0x59);
+const GREY_DARK: Tone = Tone::grey("D8", 0x27);
+pub(crate) const GREY_QUOTE: Tone = Tone::grey("BF", 0x40);
+pub(crate) const GREY_REFERENCE: Tone = Tone::grey("A5", 0x5A);
+const TEXT_2: Tone = Tone {
+    slot: "text2",
+    tint: None,
+    shade: None,
+    office: [0x0E, 0x28, 0x41],
+};
+
+/// `run` in the theme's heading fonts. Word gives the `latin` one to the title
+/// and the first two headings only (measured in Word for the web, 2026-12-24):
+/// from the third heading on, Latin text stays in the body font.
+fn in_heading_fonts(run: SpanStyle, latin: bool) -> SpanStyle {
+    let bound = |font: &str| Some(FontBinding::Theme(font.into()));
+    let latin = || latin.then(|| "majorHAnsi".to_owned());
     SpanStyle {
+        font_theme: latin(),
+        font_bindings: Some(Box::new(RunFontBindings {
+            ascii: latin().map(FontBinding::Theme),
+            h_ansi: latin().map(FontBinding::Theme),
+            east_asia: bound("majorEastAsia"),
+            cs: bound("majorBidi"),
+        })),
+        ..run
+    }
+}
+
+/// What the run formatting of one of Word's definitions says in a document
+/// with `theme` (issue #795): beside each reference the colour that theme
+/// gives, for a reader without theme support. A document without a theme has
+/// nothing to refer to: Office's colours, and no fonts. (A link's colour stays
+/// a reference, #846.)
+pub(crate) fn settle(run: &mut SpanStyle, theme: Option<&DocumentTheme>) {
+    run.color = run.resolve_color(theme);
+    if theme.is_none() {
+        run.font_bindings = None;
+        run.font_theme = None;
+        run.color_theme = run.color_theme.take().filter(|c| c.color == "hyperlink");
+    }
+}
+
+fn run(size_pt: Option<f32>, tone: Option<Tone>, italic: bool) -> SpanStyle {
+    let plain = SpanStyle {
         font_size: size_pt,
         font_size_cs: size_pt,
-        color,
         italic: italic.then_some(true),
         italic_cs: italic.then_some(true),
         ..Default::default()
+    };
+    match tone {
+        Some(tone) => tone.on(plain),
+        None => plain,
     }
 }
 
@@ -126,7 +208,7 @@ pub fn builtin_paragraph_style(id: &str, normal: &str) -> Option<ParagraphStyle>
                 outline_level: Some(level - 1),
                 ..spaced(before, after)
             },
-            run(size, Some(color), italic),
+            in_heading_fonts(run(size, Some(color), italic), level <= 2),
         )
     };
     let (name, para, run) = match id {
@@ -174,13 +256,14 @@ pub fn builtin_paragraph_style(id: &str, normal: &str) -> Option<ParagraphStyle>
                     spacing_twips: Some(-10),
                     ..Default::default()
                 },
-                ..run(Some(28.0), None, false)
+                ..in_heading_fonts(run(Some(28.0), None, false), true)
             },
         ),
         "Subtitle" => (
             "Subtitle".to_owned(),
-            spaced(0, 160),
-            run(Some(14.0), Some(GREY_MID), false),
+            /* No gaps of its own: the document's defaults decide. */
+            ParaProperties::default(),
+            in_heading_fonts(run(Some(14.0), Some(GREY_MID), false), false),
         ),
         /* Issue #866 — what Insert Caption and a table of figures use. */
         "Caption" => (
@@ -243,6 +326,14 @@ pub fn builtin_paragraph_style(id: &str, normal: &str) -> Option<ParagraphStyle>
 }
 
 impl DocumentTree {
+    /// Word's definition of the paragraph style `id` as THIS document gets it
+    /// ([`builtin_paragraph_style`], [`settle`]).
+    pub(crate) fn builtin_style(&self, id: &str, normal: &str) -> Option<ParagraphStyle> {
+        let mut def = builtin_paragraph_style(id, normal)?;
+        settle(&mut def.run, self.theme.as_deref());
+        Some(def)
+    }
+
     /// The style of this document that the id `id` (a built-in's: `Heading1`,
     /// `Normal`) names: `id` itself, when the table defines it, else the
     /// style carrying Word's built-in NAME for it — Word stores built-in
@@ -280,7 +371,7 @@ impl DocumentTree {
         let cascade = StyleCascade::new(&self.styles);
         let existing_default = cascade.default_style().map(|s| s.id.clone());
         let normal = existing_default.clone().unwrap_or_else(|| "Normal".into());
-        let Some(def) = builtin_paragraph_style(id, &normal) else {
+        let Some(def) = self.builtin_style(id, &normal) else {
             return (self.clone(), id.to_owned());
         };
         let mut out = self.clone();

@@ -763,7 +763,8 @@ The `tools/roundtrip/` harness asserts:
   bag and the run's character style stay), and a Word built-in style the table
   lacks (`Heading1`–`9`, `Title`, `Subtitle`, `Normal`) is materialized from
   Word's definition first (issue #785, `engine::builtin_styles`,
-  `styles_dirty`). The writer re-emits the bag fragment while
+  `styles_dirty`), bound to the document's theme where it has one (#795: a new
+  definition is a `Tone` or `in_heading_fonts`, never an RGB). The writer re-emits the bag fragment while
   `mark_rpr_style(fragment) == mark_style` (also a condition of the
   verified pPr passthrough), else regenerates it from `mark_style` keeping
   the fragment's unmodeled children (`unmodeled_rpr_children`) and the

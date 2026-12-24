@@ -757,11 +757,13 @@ fn character_styles_to_write(doc: &DocumentTree) -> BTreeMap<String, Cow<'_, Cha
         {
             continue;
         }
-        let style = builtin_character_style(id, parent).unwrap_or_else(|| CharacterStyle {
-            id: id.to_owned(),
-            name: id.to_owned(),
-            ..CharacterStyle::default()
-        });
+        let style = doc
+            .builtin_char_style(id, parent)
+            .unwrap_or_else(|| CharacterStyle {
+                id: id.to_owned(),
+                name: id.to_owned(),
+                ..CharacterStyle::default()
+            });
         based_on_default |= style.based_on.is_some();
         out.insert(id.to_owned(), Cow::Owned(style));
     }

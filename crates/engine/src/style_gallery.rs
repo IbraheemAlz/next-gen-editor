@@ -58,7 +58,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::builtin_styles::{BUILTIN_PARAGRAPH_STYLES, builtin_paragraph_style};
+use crate::builtin_styles::BUILTIN_PARAGRAPH_STYLES;
 use crate::char_styles::{DEFAULT_CHARACTER_STYLE, OFFERED_CHARACTER_STYLES};
 use crate::{DocumentTree, SpanStyle};
 
@@ -357,7 +357,7 @@ impl DocumentTree {
                     .any(|s| s.name.eq_ignore_ascii_case(&name) && used.contains(s.id.as_str()))
         };
         for &id in BUILTIN_PARAGRAPH_STYLES.iter() {
-            let Some(def) = builtin_paragraph_style(id, normal) else {
+            let Some(def) = self.builtin_style(id, normal) else {
                 continue;
             };
             if let Some(own) = self.style_answering_to(id) {

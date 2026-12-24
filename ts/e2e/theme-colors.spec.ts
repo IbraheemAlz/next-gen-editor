@@ -6,7 +6,8 @@ import { openThroughFileMenu, partXml, saveThroughFileMenu } from './helpers/rev
 import { block, caretRectAt, client, p } from './helpers/tables';
 
 /* Issue #938 - the palettes show the colours of the document's own theme, and
- * what is picked there refers to it. */
+ * what is picked there refers to it. Issue #795 - so does a style Word knows
+ * and the document gets only now. */
 
 const INPUT = 'textarea[data-nge-hidden-input]';
 const THEME = {
@@ -23,6 +24,8 @@ const THEME = {
 };
 
 function themedDocx(): Uint8Array {
+    const font = (name: string) =>
+        `<a:latin typeface="${name}"/><a:ea typeface=""/><a:cs typeface=""/>`;
     const colours = Object.entries(THEME)
         .map(([slot, hex]) => `<a:${slot}><a:srgbClr val="${hex}"/></a:${slot}>`)
         .join('');
@@ -35,7 +38,9 @@ function themedDocx(): Uint8Array {
                 type: 'application/vnd.openxmlformats-officedocument.theme+xml',
                 xml:
                     `${XML}<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Own">` +
-                    `<a:themeElements><a:clrScheme name="Own">${colours}</a:clrScheme></a:themeElements></a:theme>`,
+                    `<a:themeElements><a:clrScheme name="Own">${colours}</a:clrScheme>` +
+                    `<a:fontScheme name="Own"><a:majorFont>${font('Georgia')}</a:majorFont>` +
+                    `<a:minorFont>${font('Arial')}</a:minorFont></a:fontScheme></a:themeElements></a:theme>`,
             },
         ],
     });
@@ -153,4 +158,28 @@ test('the page colour, and a document with another theme or none', async ({ page
     await menu.getByRole('menuitemradio', { name: 'Dark Teal, Accent 1', exact: true }).click();
     await settle(page);
     expect(await xml(page)).toContain('<w:background w:color="156082"/>');
+});
+
+test('a heading from the style menu is in the font and the colour of the theme', async ({ page }) => {
+    await boot(page);
+    await open(page, themedDocx(), 'second');
+    await (await ribbonTool(page, 'Home', /^Paragraph style/)).click();
+    await page.getByRole('menuitemradio', { name: 'Heading 1', exact: true }).click();
+    await settle(page);
+    const font = await ribbonTool(page, 'Home', 'Font family', 'combobox');
+    await expect(font.locator('option:checked')).toHaveText('Georgia');
+    const bar = (await ribbonTool(page, 'Home', 'Text colour')).locator('.nge-color__bar');
+    const accent = await background(bar);
+
+    const saved = await saveThroughFileMenu(page);
+    const styles = partXml(saved, 'word/styles.xml');
+    const heading = /<w:style [^>]*w:styleId="Heading1">.*?<\/w:style>/s.exec(styles)?.[0] ?? '';
+    expect(heading).toContain('w:asciiTheme="majorHAnsi"');
+    const color = /<w:color w:val="(\w{6})" w:themeColor="accent1" w:themeShade="BF"\/>/.exec(heading);
+    const rgb = [0, 2, 4].map((at) => parseInt(color![1]!.slice(at, at + 2), 16));
+    expect(accent).toBe(`rgb(${rgb.join(', ')})`);
+    /* The text says only which style it is in. */
+    expect(partXml(saved, 'word/document.xml')).toContain(
+        '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t',
+    );
 });
