@@ -1,6 +1,6 @@
 import { createRoot, createSignal } from 'solid-js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { UNFRAMED, type Framing } from '@nge/ui/picture-model';
+import { DEGREE, UNFRAMED, type Framing } from '@nge/ui/picture-model';
 import type { PictureChange, ToolPicture } from '@nge/ui/picture-tools';
 import { CROP_HANDLES, dragWindow, type CropLimits } from '../input/picture-crop';
 import { createCropMode, type CropMode, type PicturePlace } from './picture-crop-mode';
@@ -47,6 +47,7 @@ describe('createCropMode', () => {
             const [selected, setSelected] = createSignal<ToolPicture | undefined>(picture());
             const [place, setPlace] = createSignal<PicturePlace>({
                 frame: { x: 100, y: 50, w: 200, h: 100 },
+                degrees: 0,
                 emuPerPx: 9_144,
             });
             select = setSelected;
@@ -100,7 +101,7 @@ describe('createCropMode', () => {
             },
         ]);
         /* The page moves on; what is shown of the crop does not. */
-        put({ frame: { x: 0, y: 0, w: 1, h: 1 }, emuPerPx: 1 });
+        put({ frame: { x: 0, y: 0, w: 1, h: 1 }, degrees: 0, emuPerPx: 1 });
         expect(mode.session()!.closing()).toBe(true);
         expect(mode.session()!.place()!.frame).toEqual({ x: 100, y: 50, w: 200, h: 100 });
         await sent[0]!.answer();
@@ -154,10 +155,20 @@ describe('createCropMode', () => {
     it('stays on the picture while the zoom changes', () => {
         mode.start();
         drag('w', 0.5, 0);
-        put({ frame: { x: 200, y: 100, w: 400, h: 200 }, emuPerPx: 4_572 });
+        put({ frame: { x: 200, y: 100, w: 400, h: 200 }, degrees: 0, emuPerPx: 4_572 });
         expect(mode.session()!.place()!.frame.w).toBe(400);
         mode.finish();
         expect(sent[0]!.change.size).toEqual({ width_emu: 914_400, height_emu: 914_400 });
+    });
+
+    it('lies on the picture as it is seen, which turned text turns as well', () => {
+        put({ frame: { x: 100, y: 50, w: 200, h: 100 }, degrees: 300, emuPerPx: 9_144 });
+        select(picture({}, { rotation: 30 * DEGREE }));
+        mode.start();
+        expect(mode.session()!.degrees).toBe(300);
+        drag('e', -0.5, 0);
+        mode.finish();
+        expect(sent[0]!.change.framing).toMatchObject({ rotation: 30 * DEGREE, crop_right: 50_000 });
     });
 
     it('crops only what has a picture file', () => {

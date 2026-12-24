@@ -24,11 +24,12 @@ import { appendStoredEntry, zipEntries } from './zip-append';
  *
  * `framed_pictures.docx` with a border around two of its flags: the cropped one
  * in the line, and the floating one (tilted by 30 degrees, mirrored), which is
- * cropped the same way. Whoever sees a cropped one sees red and blue up to
- * every edge; the green corner and the yellow band are what the crop hides. */
+ * cropped the same way. A cropped flag is red and blue up to every edge; the
+ * green corner and the yellow band are what the crop hides. */
 
 test.use({ viewport: { width: 1280, height: 1400 } });
 
+const DEGREE = 60_000;
 const PURPLE = [192, 0, 192];
 const BORDER_EMU = 76_200;
 const BORDER =
@@ -39,48 +40,47 @@ const RECT = '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>';
 const IN_LINE = 1;
 const FLOATING = 4;
 
-const source = (): string[] => drawings(new TextDecoder().decode(document()));
+const PARTS = zipEntries(new Uint8Array(readFileSync(FIXTURE)));
 
 /** The fixture's `word/document.xml` with both borders and both crops. */
-function document(): Uint8Array {
-    const xml = new TextDecoder().decode(
-        zipEntries(new Uint8Array(readFileSync(FIXTURE))).get('word/document.xml')!(),
-    );
-    const flags = drawings(xml);
-    const bordered = flags.map((flag, i) => {
-        if (i !== IN_LINE && i !== FLOATING) return flag;
-        return flag.replace('<a:srcRect/>', CROP).replace(RECT, `${RECT}${BORDER}`);
-    });
-    return new TextEncoder().encode(flags.reduce((all, flag, i) => all.replace(flag, bordered[i]!), xml));
-}
+const DOCUMENT = ((): string => {
+    const xml = new TextDecoder().decode(PARTS.get('word/document.xml')!());
+    return drawings(xml).reduce((all, flag, i) => {
+        if (i !== IN_LINE && i !== FLOATING) return all;
+        const cropped = flag.replace('<a:srcRect/>', CROP);
+        return all.replace(flag, cropped.replace(RECT, `${RECT}${BORDER}`));
+    }, xml);
+})();
 
-function file(): Uint8Array {
+/** The same with the paragraph of the cropped flag in a cell whose text runs
+ *  up. */
+const IN_TURNED_TEXT = DOCUMENT.replace(
+    /<w:p><w:r><w:t xml:space="preserve">Cropped .*?<\/w:p>/s,
+    (paragraph) =>
+        '<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/></w:tblPr>' +
+        '<w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>' +
+        '<w:tr><w:trPr><w:trHeight w:val="3400"/></w:trPr><w:tc><w:tcPr>' +
+        '<w:tcW w:w="4000" w:type="dxa"/><w:textDirection w:val="btLr"/></w:tcPr>' +
+        `${paragraph}</w:tc></w:tr></w:tbl>`,
+);
+
+async function opened(page: Page, xml: string): Promise<Framed[]> {
     let zip: Uint8Array = new Uint8Array(22);
     new DataView(zip.buffer).setUint32(0, 0x06054b50, true);
-    for (const [name, read] of zipEntries(new Uint8Array(readFileSync(FIXTURE)))) {
-        zip = appendStoredEntry(zip, name, name === 'word/document.xml' ? document() : read());
+    for (const [name, read] of PARTS) {
+        const document = name === 'word/document.xml';
+        zip = appendStoredEntry(zip, name, document ? new TextEncoder().encode(xml) : read());
     }
-    return zip;
+    await boot(page);
+    await openDocx(page, 'bordered.docx', zip);
+    const pictures = await framed(page);
+    await settle(page);
+    return pictures;
 }
 
 type Seen = Parameters<typeof expectColours>[2];
 
-/** The border, the same width on every side of picture `img`. */
-function border(img: Framed): Seen {
-    const [dx, dy] = [BORDER_EMU / 2 / img.width_emu, BORDER_EMU / 2 / img.height_emu];
-    return [
-        [-dx, 0.5, PURPLE, 'the border on its left'],
-        [1 + dx, 0.5, PURPLE, 'the border on its right'],
-        [0.5, -dy, PURPLE, 'the border above it'],
-        [0.5, 1 + dy, PURPLE, 'the border below it'],
-    ];
-}
-
-/** Picture `i` shows its part of the flag, in its border. */
-async function shows(page: Page, i: number, part: Seen): Promise<void> {
-    await expectColours(page, i, [...part, ...border((await framed(page))[i]!)]);
-}
-
+/** What the crop of the file leaves of the flag … */
 const HALVES: Seen = [
     [0.06, 0.1, RED, 'its corner'],
     [0.42, 0.5, RED, 'left of the middle'],
@@ -88,11 +88,34 @@ const HALVES: Seen = [
     [0.25, 0.95, RED, 'its lower left edge'],
     [0.75, 0.95, BLUE, 'its lower right edge'],
 ];
+/** … and without another eighth of it on the right. */
+const THIRDS: Seen = [
+    [0.06, 0.1, RED, 'its corner'],
+    [0.6, 0.5, RED, 'left of the middle of the flag'],
+    [0.74, 0.5, BLUE, 'right of it'],
+    [0.3, 0.95, RED, 'its lower left edge'],
+    [0.9, 0.95, BLUE, 'its lower right edge'],
+];
 const mirrored = (part: Seen): Seen => part.map(([x, y, colour, what]) => [1 - x, y, colour, what]);
 
-const turn = async (page: Page, i: number): Promise<number> => (await framed(page))[i]!.rotation_deg;
+/** Picture `i` shows `part` of the flag, and its border on every side. */
+async function shows(page: Page, i: number, part: Seen): Promise<void> {
+    const { width_emu, height_emu } = (await framed(page))[i]!;
+    const [dx, dy] = [BORDER_EMU / 2 / width_emu, BORDER_EMU / 2 / height_emu];
+    await expectColours(page, i, [
+        ...part,
+        [-dx, 0.5, PURPLE, 'the border on its left'],
+        [1 + dx, 0.5, PURPLE, 'the border on its right'],
+        [0.5, -dy, PURPLE, 'the border above it'],
+        [0.5, 1 + dy, PURPLE, 'the border below it'],
+    ]);
+}
 
-/** Drags the turn handle to `deg`, in steps of 15 degrees. */
+/** How far picture `i` is turned as it is seen, whole degrees. */
+const turn = async (page: Page, i: number): Promise<number> =>
+    Math.round((await framed(page))[i]!.rotation_deg);
+
+/** Drags the turn handle until the picture is seen turned by `deg`. */
 async function turnTo(page: Page, i: number, deg: number): Promise<void> {
     const box = (await page.locator('.image-handles').boundingBox())!;
     const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
@@ -103,69 +126,62 @@ async function turnTo(page: Page, i: number, deg: number): Promise<void> {
     await expect.poll(() => turn(page, i)).toBe(deg);
 }
 
-async function opened(page: Page): Promise<Framed[]> {
-    await boot(page);
-    await openDocx(page, 'bordered.docx', file());
-    const before = await framed(page);
-    await settle(page);
-    return before;
+/** Crops a quarter of the frame off the picture's own right side. */
+async function cropRight(page: Page, i: number): Promise<Framed> {
+    const was = (await framed(page))[i]!;
+    const dpr = await page.evaluate(() => window.devicePixelRatio || 1);
+    const [quarter, a] = [was.rect.w / dpr / 4, (was.rotation_deg * Math.PI) / 180];
+    await startCrop(page);
+    await pull(page, handle('e'), -quarter * Math.cos(a), -quarter * Math.sin(a));
+    await page.keyboard.press('Enter');
+    await expect(cropLayer(page)).toHaveCount(0);
+    const now = (await framed(page))[i]!;
+    share(now.framing?.crop_right, 37_500);
+    const { crop_right } = now.framing!;
+    expect(now.framing, 'nothing else about it').toEqual({ ...was.framing, crop_right });
+    expect(now.width_emu / FRAME.w).toBeCloseTo(0.75, 1);
+    expect(now.height_emu).toBe(FRAME.h);
+    await shows(page, i, THIRDS);
+    return now;
+}
+
+/** The saved file has picture `i` turned by `deg`, with both crops and its
+ *  border, and all the others as they were. */
+async function savedWith(page: Page, i: number, deg: number, xml: string): Promise<void> {
+    const { crop_right } = (await framed(page))[i]!.framing!;
+    const saved = drawings(await saveXml(page));
+    expect(saved[i]).toContain(`<a:srcRect l="25000" r="${crop_right}" b="15000"/>`);
+    expect(saved[i]).toContain(`<a:xfrm rot="${deg * DEGREE}"`);
+    expect(saved[i]).toContain(`${RECT}${BORDER}`);
+    const others = (all: string[]): string[] => all.filter((_, n) => n !== i);
+    expect(others(saved)).toEqual(others(drawings(xml)));
 }
 
 test('a picture with a border keeps its crop when it is turned, and both when it is cropped again', async ({
     page,
 }) => {
     test.setTimeout(60_000);
-    const before = (await opened(page))[IN_LINE]!;
+    const before = (await opened(page, DOCUMENT))[IN_LINE]!;
     await shows(page, IN_LINE, HALVES);
 
-    /* The handle, then the ribbon. */
+    /* The handle, then the ribbon, then the black handles. */
     await select(page, IN_LINE);
     await turnTo(page, IN_LINE, 45);
     await shows(page, IN_LINE, HALVES);
     await (await tool(page, 'Rotate right 90°')).click();
     await expect.poll(() => turn(page, IN_LINE)).toBe(135);
     await shows(page, IN_LINE, HALVES);
-
-    /* A quarter of the frame off its own right side: an eighth of the flag. */
-    const dpr = await page.evaluate(() => window.devicePixelRatio || 1);
-    const [quarter, a] = [before.rect.w / dpr / 4, (135 * Math.PI) / 180];
-    await startCrop(page);
-    await pull(page, handle('e'), -quarter * Math.cos(a), -quarter * Math.sin(a));
-    await page.keyboard.press('Enter');
-    await expect(cropLayer(page)).toHaveCount(0);
-    const after = (await framed(page))[IN_LINE]!;
-    share(after.framing?.crop_right, 37_500);
-    expect(after.framing).toMatchObject({ crop_left: 25_000, crop_top: 0, crop_bottom: 15_000 });
-    expect(after.rotation_deg).toBe(135);
-    expect(after.width_emu / FRAME.w).toBeCloseTo(0.75, 1);
-    expect(after.height_emu).toBe(FRAME.h);
-    /* Two thirds red, one third blue. */
-    await shows(page, IN_LINE, [
-        [0.06, 0.1, RED, 'its corner'],
-        [0.6, 0.5, RED, 'left of the middle of the flag'],
-        [0.74, 0.5, BLUE, 'right of it'],
-        [0.3, 0.95, RED, 'its lower left edge'],
-        [0.9, 0.95, BLUE, 'its lower right edge'],
-    ]);
-
-    /* The file says the same, and nothing about the other pictures. */
-    const saved = drawings(await saveXml(page));
-    const { crop_right } = after.framing!;
-    expect(saved[IN_LINE]).toContain(`<a:srcRect l="25000" r="${crop_right}" b="15000"/>`);
-    expect(saved[IN_LINE]).toContain('<a:xfrm rot="8100000">');
-    expect(saved[IN_LINE]).toContain(`${RECT}${BORDER}`);
-    const others = (all: string[]): string[] => all.filter((_, i) => i !== IN_LINE);
-    expect(others(saved)).toEqual(others(source()));
+    await cropRight(page, IN_LINE);
+    await savedWith(page, IN_LINE, 135, DOCUMENT);
 
     /* Three steps, undone one by one. */
-    for (const [deg, right] of [
-        [135, 25_000],
-        [45, 25_000],
-        [0, 25_000],
-    ]) {
+    const state = async (): Promise<unknown> => {
+        const { rotation_deg, framing } = (await framed(page))[IN_LINE]!;
+        return [Math.round(rotation_deg), framing?.crop_right];
+    };
+    for (const deg of [135, 45, 0]) {
         await page.keyboard.press('Control+z');
-        await expect.poll(() => turn(page, IN_LINE)).toBe(deg);
-        expect((await framed(page))[IN_LINE]!.framing?.crop_right).toBe(right);
+        await expect.poll(state).toEqual([deg, 25_000]);
     }
     expect((await framed(page))[IN_LINE]).toEqual(before);
     await shows(page, IN_LINE, HALVES);
@@ -173,8 +189,8 @@ test('a picture with a border keeps its crop when it is turned, and both when it
 
 test('so does one that floats, tilted and mirrored', async ({ page }) => {
     test.setTimeout(60_000);
-    const before = (await opened(page))[FLOATING]!;
-    expect(before).toMatchObject({ rotation_deg: 30, floating: true });
+    await opened(page, DOCUMENT);
+    expect(await turn(page, FLOATING)).toBe(30);
     await shows(page, FLOATING, mirrored(HALVES));
 
     await select(page, FLOATING);
@@ -183,9 +199,20 @@ test('so does one that floats, tilted and mirrored', async ({ page }) => {
     await (await tool(page, 'Rotate left 90°')).click();
     await expect.poll(() => turn(page, FLOATING)).toBe(330);
     await shows(page, FLOATING, mirrored(HALVES));
+    await savedWith(page, FLOATING, 330, DOCUMENT);
+});
 
-    const saved = drawings(await saveXml(page))[FLOATING]!;
-    expect(saved).toContain(CROP);
-    expect(saved).toContain('rot="19800000"');
-    expect(saved).toContain(`${RECT}${BORDER}`);
+test('and one in text that runs up, which turns it as well', async ({ page }) => {
+    test.setTimeout(60_000);
+    await opened(page, IN_TURNED_TEXT);
+    expect(await turn(page, IN_LINE), 'as it is seen').toBe(270);
+    await shows(page, IN_LINE, HALVES);
+
+    /* An eighth of a turn from there is an eighth of a turn of its own. */
+    await select(page, IN_LINE);
+    await turnTo(page, IN_LINE, 315);
+    expect((await framed(page))[IN_LINE]!.framing?.rotation).toBe(45 * DEGREE);
+    await shows(page, IN_LINE, HALVES);
+    await cropRight(page, IN_LINE);
+    await savedWith(page, IN_LINE, 45, IN_TURNED_TEXT);
 });

@@ -39762,6 +39762,10 @@ mod picture_insert_tests;
 #[cfg(test)]
 mod picture_replace_tests;
 
+/* Issue #1338 - a picture with a border in text that runs up or down. */
+#[cfg(test)]
+mod picture_turned_text_tests;
+
 /* Issue #1097 - a photo stands the way it was held. */
 #[cfg(test)]
 mod photo_upright_tests;
