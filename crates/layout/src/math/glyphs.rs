@@ -6,7 +6,7 @@ use super::atoms::drawn;
 use super::setter::Piece;
 use super::{MathBase, MathGlyph, MathGlyphRun};
 use crate::glyph_fallback::{GapContext, ShapedText, fill_gaps, needs_filling};
-use crate::missing_text::note_text;
+use crate::missing_text::{note_text, text_face};
 use engine::math::MathAlphabet;
 use engine::math_letters::{is_symbol_letter, styled_letter};
 use std::cell::Cell;
@@ -222,10 +222,9 @@ impl<'a> Faces<'a> {
                     true => family_cs.or(self.family_cs),
                     false => family.or(self.family),
                 };
-                let Some(resolved) = own.or_else(|| {
-                    self.fonts
-                        .resolve_detailed(script, family, look.bold, italic)
-                }) else {
+                let Some(resolved) =
+                    own.or_else(|| text_face(self.fonts, script, family, look.bold, italic))
+                else {
                     continue;
                 };
                 let shaped = ShapedText {

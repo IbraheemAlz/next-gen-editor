@@ -4961,7 +4961,13 @@ fn mark_line_metrics(
         true => text_pipeline::Script::Arabic,
         false => text_pipeline::Script::Latin,
     };
-    let r = fonts.resolve_detailed(script, face.family.as_deref(), face.bold, face.italic)?;
+    let r = layout::text_face(
+        fonts,
+        script,
+        face.family.as_deref(),
+        face.bold,
+        face.italic,
+    )?;
     let measured = r.metrics_id.and_then(|id| fonts.face(id)).unwrap_or(r.face);
     Some((
         measured.line_metrics(),
@@ -19700,7 +19706,8 @@ impl Engine {
 
     /// Issue #423 — the face layout shapes `script` text with when the run
     /// names no family for it (`FontStack::resolve` with no family): the
-    /// `Default` source's family id. The layout config's root face when
+    /// `Default` source's family id (its regular face, whichever file the
+    /// weight and slant come from: #474). The layout config's root face when
     /// the stack cannot answer; empty before the first `RenderPage`.
     /// `stack` caches the font stack across the two slots of one read-back.
     fn default_face_for(
@@ -19716,10 +19723,11 @@ impl Engine {
         if self.fonts.is_empty() {
             return cfg.font_id.clone();
         }
+        let stack = stack.get_or_init(|| self.font_stack(&cfg.font_id));
         stack
-            .get_or_init(|| self.font_stack(&cfg.font_id))
             .resolve(script, None, bold, italic)
-            .map_or_else(|| cfg.font_id.clone(), |(id, _, _)| id.clone())
+            .map_or(&*cfg.font_id, |(id, _, _)| stack.regular_face(id))
+            .to_string()
     }
 
     /// Commit a document edit: push undo, collapse the caret at `caret`,
@@ -37109,6 +37117,11 @@ mod symbol_font_tests;
 /// Issues #861 / #790 / #763 — no typed or opened character is blank.
 #[cfg(test)]
 mod visible_text_tests;
+
+/// Issue #474 — which bold and italic files a document asks for, and a page
+/// set with them.
+#[cfg(test)]
+mod style_faces_tests;
 
 /// Issue #210 — the real `DocumentTree::regenerate_tocs` (#81) → layout →
 /// `format_pdf::export_pdf` path, end to end (not the #144 acceptance

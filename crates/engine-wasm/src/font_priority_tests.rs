@@ -268,9 +268,10 @@ fn bold_and_italic_latin_with_no_family_stay_in_liberation_sans() {
     for run in laid_out_runs(&e) {
         assert_eq!(run, ("liberation-bold".to_string(), false, true));
     }
+    /* Issue #474 — what the pickers know is the family, not the file. */
     let stack = std::cell::OnceCell::new();
     assert_eq!(
         e.default_face_for(&stack, text_pipeline::Script::Latin, true, false),
-        "liberation-bold"
+        "liberation"
     );
 }

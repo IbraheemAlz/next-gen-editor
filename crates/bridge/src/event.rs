@@ -1039,6 +1039,12 @@ pub enum Event {
         text: String,
         /// Meant as colour emoji: a colour face is wanted.
         emoji: String,
+        /// Issue #474 - the bold and italic text whose family has no such
+        /// file loaded: it is painted thickened or slanted, in letters of
+        /// another width. Additive: skipped on the wire when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        styles: Vec<MissingStyle>,
     },
 
     /// Issue #858 — the document holds a formula, on whatever page, and no
@@ -2126,6 +2132,16 @@ pub struct FontSubstitution {
     /// (same advance widths, so line breaks follow the original); `false`
     /// for a closest-style pick (every Arabic row).
     pub metric_compatible: bool,
+}
+
+/// Issue #474 — a weight and slant the document asks of a family and no loaded
+/// face of it has ([`Event::MissingGlyphs`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct MissingStyle {
+    /// The loaded id of the family's regular face (`"liberation-serif"`).
+    pub font_id: String,
+    pub bold: bool,
+    pub italic: bool,
 }
 
 /// Issue #423 — [`FontSource`] per script slot.

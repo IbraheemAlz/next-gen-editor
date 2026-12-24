@@ -1,9 +1,10 @@
 //! Issue #707 — font variants synthesized at test time.
 //!
-//! Only `-Regular` files ship (`ts/public/fonts/`), and no font binary may be
-//! committed (the `format-pdf` `cff_test_font` precedent), so a test that
-//! needs a bold or italic FILE derives one from a shipped face by patching
-//! the fields the engine classifies faces by: `OS/2.usWeightClass` (the
+//! Few families ship their bold and italic files (`ts/public/fonts.json`
+//! `styles`), and no font is committed for a test (the `format-pdf`
+//! `cff_test_font` precedent), so a test that needs a certain weight or a
+//! family it can name derives one from a shipped face by patching the fields
+//! the engine classifies faces by: `OS/2.usWeightClass` (the
 //! weight, [`crate::LoadedFont::weight`]) and the `OS/2.fsSelection` italic
 //! bit ([`crate::LoadedFont::is_italic`]). Outlines and the `name` table stay
 //! as they are, so the variant belongs to its source's family — or, derived

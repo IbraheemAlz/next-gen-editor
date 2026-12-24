@@ -24,6 +24,8 @@ pub mod math_font;
 pub mod normalize;
 pub mod script;
 pub mod shape;
+#[cfg(test)]
+mod style_file_tests;
 pub mod substitution;
 pub mod symbol_fonts;
 /// Issue #707 — bold / italic variants of the shipped faces, synthesized for

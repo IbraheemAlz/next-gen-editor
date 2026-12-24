@@ -189,7 +189,7 @@ fn load_symbols(e: &mut Engine) {
 
 fn reported(e: &mut Engine) -> Option<(String, String)> {
     e.missing_glyphs_event().map(|evt| match evt {
-        Event::MissingGlyphs { text, emoji } => (text, emoji),
+        Event::MissingGlyphs { text, emoji, .. } => (text, emoji),
         other => panic!("{other:?}"),
     })
 }

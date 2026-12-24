@@ -82,6 +82,7 @@ export type {
     AttrsMixed,
     FontSource,
     FontSubstitution,
+    MissingStyle,
     BridgeFontSources,
     BridgeSlotFormat,
     BridgeSlotFormats,

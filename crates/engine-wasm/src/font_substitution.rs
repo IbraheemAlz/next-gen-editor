@@ -11,8 +11,11 @@
 //! `FamilyMatch::Substituted` answer is one (family, slot) entry.
 
 use super::*;
+use layout::boxes::SpanFace;
 use std::collections::BTreeMap;
-use text_pipeline::{FamilyMatch, ScriptClass, Substitution, family_key, segment_by_script_class};
+use text_pipeline::{
+    FamilyMatch, Script, ScriptClass, Substitution, family_key, segment_by_script_class,
+};
 
 impl Engine {
     /// Issue #329 — the substitutions layout makes for the current
@@ -29,18 +32,42 @@ impl Engine {
 }
 
 /// Issue #329 — the (family, script slot) substitutions `stack` makes for
-/// the text of `doc`: the body (table cells included, nested tables down
-/// to [`MAX_TABLE_LAYOUT_DEPTH`]), every header / footer story and every
-/// footnote / endnote story. Text-box stories are not walked.
+/// the text of `doc`.
 pub(crate) fn document_font_substitutions(
     doc: &DocumentTree,
     stack: &FontStack,
 ) -> Vec<bridge::FontSubstitution> {
-    let sctx = StyleContext::of(doc);
     let mut found: BTreeMap<(u8, String), bridge::FontSubstitution> = BTreeMap::new();
+    visit_document_faces(doc, &mut |script, face| {
+        let Some(family) = face.font_family else {
+            return;
+        };
+        let Some(r) = stack.resolve_family(family, script, face.bold, face.italic) else {
+            return;
+        };
+        let FamilyMatch::Substituted(row) = r.matched else {
+            return;
+        };
+        let slot_order = matches!(row.class, ScriptClass::ComplexScript) as u8;
+        found
+            .entry((slot_order, row.family.to_string()))
+            .or_insert_with(|| substitution_entry(row, stack.regular_face(r.id), r.face));
+    });
+    found.into_values().collect()
+}
+
+/// Every piece of text a page of `doc` can show, as the script it is shaped
+/// in and the face its run names: of the body (table cells included, nested
+/// tables down to [`MAX_TABLE_LAYOUT_DEPTH`]), of every header / footer, of
+/// every footnote / endnote and of the text boxes and shapes in them.
+pub(crate) fn visit_document_faces(
+    doc: &DocumentTree,
+    visit: &mut impl FnMut(Script, SpanFace<'_>),
+) {
+    let sctx = StyleContext::of(doc);
     /* Issue #356 — a table cell's paragraphs resolve their fonts under
     the cell's table-style layer, as layout shapes them. */
-    let mut visit = |para: &engine::Paragraph, layer: Option<&engine::TableCellLayer>| {
+    let mut each = |para: &engine::Paragraph, layer: Option<&engine::TableCellLayer>| {
         let sctx = sctx.in_cell(layer);
         let spans = build_style_spans(para, sctx, 11.0, 1.0);
         let pieces = spans
@@ -62,28 +89,15 @@ pub(crate) fn document_font_substitutions(
                     })
             });
         for (script, face) in pieces {
-            let Some(family) = face.font_family else {
-                continue;
-            };
-            let Some(r) = stack.resolve_family(family, script, face.bold, face.italic) else {
-                continue;
-            };
-            let FamilyMatch::Substituted(row) = r.matched else {
-                continue;
-            };
-            let slot_order = matches!(row.class, ScriptClass::ComplexScript) as u8;
-            found
-                .entry((slot_order, row.family.to_string()))
-                .or_insert_with(|| substitution_entry(row, r.id, r.face));
+            visit(script, face);
         }
     };
-    visit_document(doc, &mut visit);
-    found.into_values().collect()
+    visit_document(doc, &mut each);
 }
 
 /// Every paragraph of `doc` a page can show: the body (table cells included),
-/// the header / footer stories, the note stories. Text-box stories are not
-/// walked.
+/// the header / footer stories, the note stories, and the stories of the text
+/// boxes and shapes anchored in them.
 fn visit_document(
     doc: &DocumentTree,
     visit: &mut impl FnMut(&engine::Paragraph, Option<&engine::TableCellLayer>),
@@ -105,7 +119,8 @@ fn visit_document(
     }
 }
 
-/// The wire entry for a substitution `row` served by the loaded face `id`.
+/// The wire entry for a substitution `row` served by the family of the
+/// loaded face `id`.
 fn substitution_entry(row: &Substitution, id: &str, face: &LoadedFont) -> bridge::FontSubstitution {
     /* The row's own spelling of the substitute that matched (by id or by
     the face's `name`-table family), else the face's first family name. */
@@ -133,9 +148,10 @@ fn substitution_entry(row: &Substitution, id: &str, face: &LoadedFont) -> bridge
 }
 
 /// Depth-first visit of every paragraph in `blocks`, descending into table
-/// cells (bounded like table layout, issue #318). Issue #356 — each
-/// paragraph comes with the table-style layer of its innermost cell
-/// (`layer` for `blocks` themselves; a nested table resolves its own).
+/// cells and text boxes (bounded like table layout, issue #318). Issue #356
+/// — each paragraph comes with the table-style layer of its innermost cell
+/// (`layer` for `blocks` themselves; a nested table resolves its own, a text
+/// box takes none from the cell it is anchored in).
 fn visit_blocks<'a>(
     blocks: impl Iterator<Item = &'a engine::Block>,
     depth: u32,
@@ -145,7 +161,14 @@ fn visit_blocks<'a>(
 ) {
     for block in blocks {
         match block {
-            engine::Block::Paragraph(p) => f(p, layer),
+            engine::Block::Paragraph(p) => {
+                f(p, layer);
+                if depth < MAX_TABLE_LAYOUT_DEPTH {
+                    for story in p.inline_objects.iter().flat_map(|o| o.stories()) {
+                        visit_blocks(story.body.iter(), depth + 1, styles, None, f);
+                    }
+                }
+            }
             engine::Block::Table(t) if depth < MAX_TABLE_LAYOUT_DEPTH => {
                 let format = engine::resolve_table_layers(t, styles);
                 for (ri, row) in t.rows.iter().enumerate() {

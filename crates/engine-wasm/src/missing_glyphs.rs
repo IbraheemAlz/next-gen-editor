@@ -1,18 +1,21 @@
-//! Issues #861 / #763 — tell the shell which characters no loaded face draws.
+//! Issues #861 / #763 / #474 — tell the shell what no loaded face draws: a
+//! character, or the bold / italic of a family.
 //!
-//! The symbols and emoji faces are not loaded at boot. The layout names
-//! every character it had to paint as the visible stand-in
-//! (`layout::take_missing_text`); the worker drains the new ones after each
-//! command and broadcasts them as `Event::MissingGlyphs`. The shell's font
-//! registry then loads the manifest face that declares them and repaints, or
-//! tells the user that no font has them.
+//! The symbols and emoji faces are not loaded at boot, nor any bold or italic
+//! file. The layout names every character it had to paint as the visible
+//! stand-in, and every style it made up (`layout::take_missing_text`); the
+//! worker drains the new ones after each command and broadcasts them as
+//! `Event::MissingGlyphs`. The shell's font registry then loads the manifest
+//! face that declares them and repaints, or tells the user that no font has
+//! them.
 //!
-//! A character is reported ONCE per set of loaded faces and per document: a
+//! Each is reported ONCE per set of loaded faces and per document: a
 //! paragraph re-shaped on every keystroke must not repeat it, a face that
 //! arrived without the glyph must (the shell then tries its next candidate),
 //! and so must the next document.
 
 use crate::Engine;
+use crate::font_substitution::visit_document_faces;
 use bridge::Event;
 use engine::InlineKind;
 use engine::math::{MathFormula, MathKind};
@@ -54,13 +57,17 @@ impl Engine {
         let primary = self.layout_cfg.as_ref().map_or("", |c| c.font_id.as_str());
         let stack = self.font_stack(primary);
         let mut seen = HashSet::new();
-        self.undo
-            .current()
-            .without_hidden_text()
-            .for_each_paragraph_anywhere(&mut |para| note_paragraph(para, &stack, &mut seen));
+        let doc = self.undo.current().without_hidden_text();
+        doc.for_each_paragraph_anywhere(&mut |para| note_paragraph(para, &stack, &mut seen));
+        /* Issue #474 — its bold and italic text. */
+        visit_document_faces(&doc, &mut |script, face| {
+            if face.bold || face.italic {
+                layout::text_face(&stack, script, face.font_family, face.bold, face.italic);
+            }
+        });
     }
 
-    /// The characters named since the last call that were not reported yet.
+    /// What was named since the last call and not reported yet.
     pub(crate) fn missing_glyphs_event(&mut self) -> Option<Event> {
         self.read_document_glyphs();
         let named = layout::take_missing_text();
@@ -74,7 +81,22 @@ impl Engine {
         };
         let text = fresh(named.text, false);
         let emoji = fresh(named.emoji, true);
-        (!text.is_empty() || !emoji.is_empty()).then_some(Event::MissingGlyphs { text, emoji })
+        let styles: Vec<bridge::MissingStyle> = named
+            .styles
+            .into_iter()
+            .filter(|s| self.reported_missing.styles.insert(s.clone()))
+            .map(|s| bridge::MissingStyle {
+                font_id: s.face,
+                bold: s.bold,
+                italic: s.italic,
+            })
+            .collect();
+        let any = !text.is_empty() || !emoji.is_empty() || !styles.is_empty();
+        any.then_some(Event::MissingGlyphs {
+            text,
+            emoji,
+            styles,
+        })
     }
 }
 

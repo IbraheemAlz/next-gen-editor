@@ -1034,6 +1034,10 @@ impl FontStack {
             members.retain(|(_, face)| fits(face));
             members
         };
+        let regular = |members: &[(&FontId, &LoadedFont)]| {
+            let plain = |face: &LoadedFont| !face.is_bold() && !face.is_italic();
+            members.iter().any(|(_, face)| plain(face))
+        };
         let mut first: Option<&FontId> = None;
         for id in self.walk_order(script) {
             let Some((id, face)) = self.faces.get_key_value(id) else {
@@ -1043,13 +1047,15 @@ impl FontStack {
                 continue;
             }
             let members = family(id);
-            if members
-                .iter()
-                .any(|(_, face)| !face.is_bold() && !face.is_italic())
-            {
+            if regular(&members) {
                 return closest_style(members, bold, italic);
             }
-            first.get_or_insert(id);
+            /* Issue #474 — a bold or italic file comes and goes with the text
+            that asks for it: what it has and its family's regular face lacks
+            is drawn by none of them, or a page would depend on the others. */
+            if first.is_none() && !regular(&self.family_members(id, script)) {
+                first = Some(id);
+            }
         }
         closest_style(family(first?), bold, italic)
     }
@@ -1185,7 +1191,8 @@ impl FontStack {
     /// (the primary face first). A script with no declared priority keeps
     /// the pre-#490 answer (the primary face when it covers, else the
     /// first covering face by id); a glyph only one face has comes from
-    /// that face whatever the order.
+    /// that face whatever the order. The face of a family is its regular one
+    /// ([`Self::regular_face`]).
     ///
     /// Issue #68: `resolve` picks a face by script only and never checks
     /// glyph coverage, so a direction-derived Arabic face can be selected
@@ -1195,16 +1202,15 @@ impl FontStack {
     /// used to walk the id-sorted chain alone, so a bullet could come from
     /// Amiri beside Liberation text.
     pub fn resolve_covering(&self, ch: char) -> Option<(&FontId, &LoadedFont)> {
-        let find = |color: bool| {
-            self.walk_order(script_of(ch))
-                .filter_map(|id| self.faces.get_key_value(id))
-                .find(|(_, face)| face.is_color() == color && face.covers(ch))
-        };
-        /* Issue #861 — a list marker takes the text's colour while any face
-        can draw it that way. */
-        find(false)
-            .or_else(|| find(true))
-            .map(|(key, face)| (key, face.as_ref()))
+        self.walk_families(script_of(ch), false, false, |face| face.covers(ch))
+    }
+
+    /// Issue #474 — the regular face of the family `id` belongs to, else the
+    /// loaded one nearest to it: what a shell knows the family by, whichever
+    /// of its files a run is drawn with.
+    pub fn regular_face<'a>(&'a self, id: &'a str) -> &'a str {
+        closest_style(self.family_members(id, Script::Common), false, false)
+            .map_or(id, |(id, _)| id)
     }
 }
 

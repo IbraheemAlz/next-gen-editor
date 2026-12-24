@@ -19,6 +19,7 @@ use crate::check_box;
 use crate::glyph_fallback::{GapContext, ShapedText, fill_gaps, needs_filling};
 use crate::line_fill::{ComposedLine, LineFiller, LineFit, blank_lead};
 use crate::marker::{ListMarker, MarkerLead, ShapedMarker};
+use crate::missing_text::text_face;
 use crate::probe::Probe;
 use crate::tabs::{LineFrame, PlacedTab, TabRules};
 use crate::watchdog::DegradeReason;
@@ -1905,9 +1906,7 @@ fn shape_stretch<'f, 'o>(
         .iter()
         .map(|p| {
             let sf = p.span.face_for(p.complex);
-            fonts
-                .resolve_detailed(p.script, sf.font_family, sf.bold, sf.italic)
-                .map(|r| (r, sf.px_size))
+            text_face(fonts, p.script, sf.font_family, sf.bold, sf.italic).map(|r| (r, sf.px_size))
         })
         .collect();
     /* The shaping inputs of a text piece: script class (one buffer never
