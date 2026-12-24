@@ -601,16 +601,42 @@ impl Engine {
         }
     }
 
-    /// Whether an edit inside a run-level control of a protected form is the
-    /// control gate's to answer, not an ordinary fill-in.
-    pub(crate) fn control_decides(&self, doc: &DocumentTree, target: &TextTarget) -> bool {
-        let (s, e) = (
-            to_engine_pos(target.start.clone()),
-            to_engine_pos(target.end.clone()),
-        );
-        doc.placeholder_at(&s, &e).is_some()
-            || self.check_box_at(&target.start, &target.end).is_some()
-            || doc.control_refusal(&s, &e, inserts(&target.edit)).is_some()
+    /// Text typed (committed, pasted) over the beginning of a run-level
+    /// control's content stays in the control: text inserted AT the opener
+    /// would land in front of it (the travel rule of issue #245), so it goes
+    /// in behind the old text, which is then taken out. In review mode the
+    /// old text stays and the new one follows it anyway.
+    fn replace_from_opener(
+        &mut self,
+        cmd: &Command,
+        doc: &DocumentTree,
+        target: &TextTarget,
+    ) -> Option<Event> {
+        let (start, end) = (&target.start, &target.end);
+        let (s, e) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
+        let from_opener = !self.tracking_changes
+            && !target.text.is_empty()
+            && !target.text.contains('\n')
+            && s.path == e.path
+            && s.offset < e.offset
+            && doc
+                .content_controls_at(&s, &e)
+                .iter()
+                .any(|c| c.is_run_level() && !c.control.placeholder && c.start == s && c.end != e);
+        if !from_opener {
+            return None;
+        }
+        let out = doc.insert_text(e.clone(), &target.text).delete_range(s, e);
+        /* Issue #512 audit: `start` comes out of `text_intent`, which builds
+        it from the live selection or a clamped position, never from a raw
+        wire offset, so the add cannot wrap. */
+        let caret = BridgeLogicalPos {
+            path: start.path.clone(),
+            offset: start.offset + target.text.len() as u32,
+        };
+        Some(self.perform_form_edit(cmd, |engine| {
+            engine.commit_in_selection_doc(out, caret.clone(), caret)
+        }))
     }
 
     /// Whether `[start, end]` reaches into locked content without covering
@@ -627,12 +653,10 @@ impl Engine {
         if matches!(cmd, Command::SetControlValue { .. }) {
             return None;
         }
-        let TextIntent::Edit(TextTarget {
-            start, end, edit, ..
-        }) = self.text_intent(cmd)
-        else {
+        let TextIntent::Edit(target) = self.text_intent(cmd) else {
             return None;
         };
+        let (start, end) = (target.start.clone(), target.end.clone());
         let name = cmd.kind().name();
         let (s, e) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
         let doc = self.selection_doc();
@@ -689,8 +713,10 @@ impl Engine {
             }
             _ => {}
         }
-        let why = doc.control_refusal(&s, &e, inserts(&edit))?;
-        Some(self.refuse_control_edit(name, Some(cmd), why))
+        match doc.control_refusal(&s, &e, inserts(&target.edit)) {
+            Some(why) => Some(self.refuse_control_edit(name, Some(cmd), why)),
+            None => self.replace_from_opener(cmd, &doc, &target),
+        }
     }
 
     /// Backspace / Delete on the selected placeholder (or box) of `c`.

@@ -45,7 +45,7 @@ pub(crate) struct TextTarget {
     pub(crate) end: BridgeLogicalPos,
     pub(crate) edit: FormEdit,
     /// The text inserted at `start` (`""` for a pure deletion).
-    text: String,
+    pub(crate) text: String,
     /// For a collapsed-caret deletion: the range BEFORE the atomic-field
     /// widening (`delete_target_raw`) — a text form field's result is
     /// edited a character at a time, never deleted whole.
@@ -231,35 +231,9 @@ impl Engine {
                 e.fill_text_field(&doc, &target.start, &target.end, field, &target.text)
             })),
             /* Issue #862 — the control gate, right behind this one, knows
-            placeholders, check boxes and what a control does not take. */
-            Some(FormRegion::RunSdt { .. }) if self.control_decides(&doc, &target) => None,
-            Some(FormRegion::RunSdt { open, .. }) => {
-                let replaces_from_opener = !target.text.is_empty()
-                    && target.start.offset == open
-                    && target.start.offset < target.end.offset;
-                if replaces_from_opener {
-                    /* Text inserted AT the opener lands before the control
-                    (issue #245 travel rule): insert at the end of the
-                    replaced range — inside — then remove the old text. */
-                    let at_end = doc.insert_text(to_engine_pos(target.end.clone()), &target.text);
-                    let new_doc = at_end.delete_range(
-                        to_engine_pos(target.start.clone()),
-                        to_engine_pos(target.end.clone()),
-                    );
-                    /* Issue #512 audit: `target.start` comes out of
-                    `text_intent`, which only builds it from the live
-                    selection (every store clamped), `clamp_pos` or
-                    `resolve_edit_range` / `resolve_edit_pos` - never a raw
-                    wire offset - so the add cannot wrap. */
-                    let caret = BridgeLogicalPos {
-                        path: target.start.path.clone(),
-                        offset: target.start.offset + target.text.len() as u32,
-                    };
-                    Some(self.perform_form_edit(cmd, |e| e.commit_edit(new_doc, caret)))
-                } else {
-                    None
-                }
-            }
+            placeholders, check boxes, what a control does not take and how
+            text replaces the beginning of its content. */
+            Some(FormRegion::RunSdt { .. }) => None,
         }
     }
 
@@ -271,7 +245,11 @@ impl Engine {
     /// [`Engine::commit_composition_with`] (issue #663: over the selection
     /// it started with; a selection moved while composing stays where it
     /// went).
-    fn perform_form_edit(&mut self, cmd: &Command, edit: impl FnOnce(&mut Self) -> Event) -> Event {
+    pub(crate) fn perform_form_edit(
+        &mut self,
+        cmd: &Command,
+        edit: impl FnOnce(&mut Self) -> Event,
+    ) -> Event {
         if matches!(cmd, Command::EndComposition { .. })
             && let Some(c) = self.take_composition()
         {
@@ -327,6 +305,9 @@ impl Engine {
         };
         let typing = |at: BridgeLogicalPos, text: &str| {
             let (start, end) = selection_or(at);
+            /* A double-clicked word keeps the space behind it (#598): the
+            edit may stop inside a control the selection leaves. */
+            let end = self.with_selection_doc(|d| typing_replace_end(d, &start, end, text));
             TextIntent::Edit(TextTarget {
                 start,
                 end,

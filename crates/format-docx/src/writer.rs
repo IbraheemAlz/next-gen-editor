@@ -2237,7 +2237,10 @@ fn emit_styled_runs_with_objects(
         if let Some(obj) = obj_at.get(&lo)
             && object_leaf.is_none()
         {
-            emit_inline_object(obj, &style_at(lo), src, out, hyperlink_rel_map);
+            match form_field_xml(obj, in_del) {
+                Some(runs) => out.push_str(&runs),
+                None => emit_inline_object(obj, &style_at(lo), src, out, hyperlink_rel_map),
+            }
             /* Skip to the byte after the anchor's UTF-8 length — the
             object consumes the full anchor character. The cut set
             already placed a boundary at `lo + OBJECT_REPLACE_UTF8.len()`,
@@ -3157,12 +3160,11 @@ fn emit_inline_object(
             out.push_str(elem);
             out.push_str("/></w:r>");
         }
-        /* Issue #275 — a legacy form field: its own runs, `begin` to `end`.
-        Its bytes always travel with it; what it shows is the last resort. */
-        InlineKind::FormField { field } => match obj.source_xml.as_deref() {
-            Some(bytes) => out.push_str(&String::from_utf8_lossy(bytes)),
-            None => serialize_run_kind(&field.shown_text(), style, false, out),
-        },
+        /* Issue #275 — a legacy form field without its runs
+        (`form_field_xml`) is at least what it shows. */
+        InlineKind::FormField { field } => {
+            serialize_run_kind(&field.shown_text(), style, false, out)
+        }
         /* Issue #357 — run-content leaves (the window walk normally
         writes them inside their source run, see `object_leaf_xml`). */
         InlineKind::Symbol { .. } | InlineKind::PositionalTab { .. } => {
@@ -3173,6 +3175,26 @@ fn emit_inline_object(
             }
         }
     }
+}
+
+/// Issue #275 — the runs of a legacy form field, `begin` to `end`, as they
+/// came. Only the element of its code follows the place: `<w:delInstrText>`
+/// in a tracked deletion, `<w:instrText>` anywhere else (§17.16.13).
+fn form_field_xml(obj: &InlineObject, in_del: bool) -> Option<String> {
+    let (InlineKind::FormField { .. }, Some(source)) = (&obj.kind, obj.source_xml.as_deref())
+    else {
+        return None;
+    };
+    let runs = String::from_utf8_lossy(source);
+    let (from, to) = if in_del {
+        ("w:instrText", "w:delInstrText")
+    } else {
+        ("w:delInstrText", "w:instrText")
+    };
+    Some(
+        runs.replace(&format!("<{from}"), &format!("<{to}"))
+            .replace(&format!("</{from}>"), &format!("</{to}>")),
+    )
 }
 
 /// Issue #357 — the run-content element an inline object that is a mere

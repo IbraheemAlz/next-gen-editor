@@ -513,6 +513,31 @@ fn locks_refuse_with_a_reason() {
     assert_eq!(text(&e, line::LOCKED), "");
 }
 
+/// Text typed over the beginning of a control's content stays in it, in the
+/// body, over a double-clicked word, and as one undo step.
+#[test]
+fn the_first_word_of_a_control_is_replaced_inside_it() {
+    let mut e = open("");
+    let source = saved(&mut e);
+    let (at, word) = ("Quiet: ".len(), "no ".len());
+    let depth = e.undo.depth();
+    select(&mut e, line::QUIET, at, at + word);
+    let c = control(&type_text(&mut e, "a"));
+    assert_eq!(c.range.start.offset, at as u32);
+    type_text(&mut e, "ny");
+    assert_eq!(text(&e, line::QUIET), "Quiet: any frame at all.");
+    assert_eq!(e.undo.depth(), depth + 1);
+    assert_eq!(
+        saved(&mut e),
+        source.replacen("no frame at all", "any frame at all", 1)
+    );
+    /* The whole content, with what is behind it: the control stays. */
+    let c = control(&select(&mut e, line::COMBO, 6, 12));
+    assert_eq!(c.range.end.offset, 12);
+    let c = control(&type_text(&mut e, "Small"));
+    assert_eq!((c.range.start.offset, c.range.end.offset), (6, 11));
+}
+
 /// A temporary control goes with its first edit; the text stays, ordinary.
 #[test]
 fn a_temporary_control_goes_with_the_first_character() {

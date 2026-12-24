@@ -211,6 +211,41 @@ fn form_field_in_a_table_cell_survives_a_cell_edit() {
     assert!(out.contains(">Zcell<"), "{out}");
 }
 
+/// Issue #275 — a tracked deletion over a form field: its code is spelled
+/// `<w:delInstrText>` there, reads back as the same field, and is itself
+/// again when the deletion is rejected.
+#[test]
+fn a_deleted_form_field_says_so_in_its_code() {
+    let (xml, archive) = open(&checkbox_paragraph());
+    let box_at = "unchecked: ".len();
+    let deleted = archive.document.tracked_delete_range(
+        at(0, box_at),
+        at(0, box_at + 3),
+        "A".into(),
+        "2026-12-24T00:00:00Z".into(),
+    );
+    let bytes = write_docx(&archive, &deleted).expect("write");
+    crate::check_document_xml_well_formed(&bytes).expect("well-formed");
+    let out = document_xml_of(&bytes);
+    let runs = CHECKBOX.replace("w:instrText", "w:delInstrText");
+    assert!(out.contains(&runs) && !out.contains(CHECKBOX), "{out}");
+    let back = read_docx(&bytes).expect("re-read");
+    let p = back.document.nth_paragraph(0).unwrap();
+    assert!(matches!(
+        p.inline_objects[0].kind,
+        InlineKind::FormField { .. }
+    ));
+    assert_eq!(
+        (p.revisions[0].start, p.revisions[0].end),
+        (box_at as u32, box_at as u32 + 3)
+    );
+    let rejected = back
+        .document
+        .reject_revision_at(0, box_at as u32, box_at as u32 + 3);
+    let saved = write_docx(&back, &rejected).expect("write");
+    assert_eq!(document_xml_of(&saved), xml);
+}
+
 /// A text field with no result: nothing to draw, so it stays markup.
 const EMPTY_TEXT: &str = concat!(
     r#"<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="Text1"/><w:enabled/><w:textInput/></w:ffData></w:fldChar></w:r>"#,
