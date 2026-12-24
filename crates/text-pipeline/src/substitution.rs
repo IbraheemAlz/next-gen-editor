@@ -97,7 +97,13 @@ pub struct Substitution {
 ///
 /// Facts, each from two public listings of the files that agree (Georgia and
 /// Tahoma: Capsize's `systemFonts.json`, MIT, and Wine's own Tahoma among
-/// them). Arabic Typesetting is not here: only one listing.
+/// them).
+///
+/// Issue #1288 — the rows behind them are measured: read off the lines of
+/// Word's own PDF (24 December 2026, three lines of 24 pt in each family,
+/// `fonts` of `tools/layout-compare/make_probes.py`), which also has the six
+/// above as they stand here. Most of these families have no substitute: see
+/// [`published_family`].
 const PUBLISHED: &[(&str, i32, i32)] = &[
     ("Cambria", 1946, 455),
     ("Georgia", 1878, 449),
@@ -105,6 +111,24 @@ const PUBLISHED: &[(&str, i32, i32)] = &[
     ("Simplified Arabic", 2416, 979),
     ("Traditional Arabic", 2036, 1025),
     ("Sakkal Majalla", 1810, 1050),
+    ("Aptos", 1923, 577),
+    ("Aptos Display", 1923, 577),
+    ("Verdana", 2059, 430),
+    ("Trebuchet MS", 1923, 455),
+    ("Garamond", 1765, 539),
+    ("Book Antiqua", 1967, 578),
+    ("Palatino Linotype", 2150, 613),
+    ("Century Gothic", 2059, 451),
+    ("Franklin Gothic Book", 1877, 445),
+    ("Gill Sans MT", 1903, 472),
+    ("Candara", 1950, 550),
+    ("Corbel", 1950, 550),
+    ("Constantia", 1950, 550),
+    ("Consolas", 1884, 514),
+    ("Symbol", 2059, 450),
+    ("Wingdings", 1841, 432),
+    ("Arabic Typesetting", 1435, 899),
+    ("Dubai", 2312, 1145),
 ];
 
 /// The line metrics [`PUBLISHED`] has for `family`, spelled as there.
@@ -118,6 +142,22 @@ pub fn published_line_metrics(family: &str) -> Option<LineMetrics> {
             descent,
             line_gap: 0,
         })
+}
+
+/// Issue #1288 — the family of [`PUBLISHED`] whose lines text of `class` in
+/// `family` has while no loaded face stands in for it. It shows in the
+/// script's default face, and its lines are as high as in its own font all
+/// the same: a page in Aptos or Verdana ends where Word's does, and a line
+/// behind Word's bullet (`Symbol`) is as high as there.
+pub fn published_family(family: &str, class: ScriptClass) -> Option<&'static str> {
+    let measured = match substitution_for(family, class) {
+        Some(row) => row.metrics_from?,
+        /* None of them has Arabic letters: those are another font's. */
+        None if class == ScriptClass::Latin => family,
+        None => return None,
+    };
+    let mut names = PUBLISHED.iter().map(|&(name, ..)| name);
+    names.find(|name| same_family(name, measured))
 }
 
 const NASKH: &[&str] = &["Noto Naskh Arabic", "Amiri"];
@@ -191,7 +231,12 @@ pub static SUBSTITUTIONS: &[Substitution] = &[
         TRADITIONAL,
         Some("Traditional Arabic"),
     ),
-    arabic("Arabic Typesetting", TRADITIONAL, None),
+    arabic(
+        "Arabic Typesetting",
+        TRADITIONAL,
+        Some("Arabic Typesetting"),
+    ),
+    arabic("Dubai", NASKH, Some("Dubai")),
     /* Latin-named faces in Arabic runs: Office's theme complex-script
     fonts (Arial body, Times New Roman headings) and the UI faces. The
     Latin clones above carry no Arabic glyphs; the line metrics come from
@@ -202,9 +247,27 @@ pub static SUBSTITUTIONS: &[Substitution] = &[
     arabic("Tahoma", NASKH, Some("Tahoma")),
     arabic("Segoe UI", NASKH, Some("Selawik")),
     arabic("Calibri", NASKH, Some("Carlito")),
-    arabic("Cambria", NASKH, Some("Cambria")),
-    arabic("Cambria Math", NASKH, Some("Cambria")),
+    arabic("Cambria", NASKH, Some("Liberation Serif")),
+    arabic("Cambria Math", NASKH, Some("Liberation Serif")),
     arabic("Courier New", NASKH, Some("Liberation Mono")),
+    /* Issue #1288 — families without Arabic letters: Word sets them in Arial,
+    Times New Roman or Courier New, and the line is as high as in that one
+    (measured, as [`PUBLISHED`]). */
+    arabic("Aptos", NASKH, Some("Liberation Sans")),
+    arabic("Aptos Display", NASKH, Some("Liberation Sans")),
+    arabic("Verdana", NASKH, Some("Liberation Sans")),
+    arabic("Trebuchet MS", NASKH, Some("Liberation Sans")),
+    arabic("Century Gothic", NASKH, Some("Liberation Sans")),
+    arabic("Franklin Gothic Book", NASKH, Some("Liberation Sans")),
+    arabic("Gill Sans MT", NASKH, Some("Liberation Sans")),
+    arabic("Candara", NASKH, Some("Liberation Sans")),
+    arabic("Corbel", NASKH, Some("Liberation Sans")),
+    arabic("Garamond", NASKH, Some("Liberation Serif")),
+    arabic("Book Antiqua", NASKH, Some("Liberation Serif")),
+    arabic("Palatino Linotype", NASKH, Some("Liberation Serif")),
+    arabic("Constantia", NASKH, Some("Liberation Serif")),
+    arabic("Georgia", NASKH, Some("Liberation Serif")),
+    arabic("Consolas", NASKH, Some("Liberation Mono")),
 ];
 
 /// Normalize a font family name (or a slugged resolution id) to its
@@ -464,7 +527,7 @@ mod tests {
             ("Georgia", Script::Latin, 1.1362),
             ("Calibri", Script::Latin, 1.2207),
             ("Segoe UI", Script::Latin, 1.3301),
-            ("Cambria", Script::Arabic, 1.1724),
+            ("Cambria", Script::Arabic, 1.1499),
             ("Tahoma", Script::Arabic, 1.2070),
             ("Arial", Script::Arabic, 1.1499),
             ("Simplified Arabic", Script::Arabic, 1.6577),

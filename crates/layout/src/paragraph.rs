@@ -293,12 +293,13 @@ fn symbol_face<'f>(
 /// Issues #763 / #790 — the face whose metrics a symbol or note mark drawn
 /// in `drawn` takes (`VisualRun::metrics_font`): the run's own, so a glyph
 /// borrowed from another face never moves a line. `None` when it draws in
-/// the run's own face.
+/// the run's own face and the document names no other.
 fn borrowed_metrics(
     own: &text_pipeline::Resolved<'_>,
     drawn: &text_pipeline::FontId,
 ) -> Option<text_pipeline::FontId> {
-    (own.id != drawn).then(|| own.metrics_id.unwrap_or(own.id).to_string())
+    let named = own.metrics_id.or((own.id != drawn).then_some(own.id));
+    named.map(str::to_string)
 }
 
 /// Issue #730 — the symbol font (Symbol, Wingdings, Wingdings 2 / 3) a

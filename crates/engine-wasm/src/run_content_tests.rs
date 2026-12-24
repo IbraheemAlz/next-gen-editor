@@ -294,8 +294,9 @@ fn run_content_elements_render() {
 }
 
 /// Recorded on this change via `--nocapture` (issue #357). Issue #329 —
-/// Word's font-derived line pitch moved it from `0xfe0dec40a0164d8c`.
-const PINNED_RUN_CONTENT: u64 = 0x0a9c13b6475a08dc;
+/// Word's font-derived line pitch moved it from `0xfe0dec40a0164d8c`. #1288 —
+/// a run in Symbol or Wingdings has that font's line.
+const PINNED_RUN_CONTENT: u64 = 0xbde390c3d63f8460;
 
 /// The mirror reads a symbol as its Unicode equivalent and a positional
 /// tab as a tab — never the U+FFFC placeholder; the override's controls

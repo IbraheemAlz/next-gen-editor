@@ -3,6 +3,8 @@
 
 use super::*;
 
+#[path = "font_height_tests.rs"]
+mod font_height;
 #[path = "note_mark_tests.rs"]
 mod note_mark;
 #[path = "typography_tests.rs"]
@@ -137,7 +139,13 @@ fn a_file_that_says_no_size_looks_and_reads_as_in_word() {
             10.0,
             10.0 * LINE,
         ),
-        (docx_with_styles(body, font), "Verdana", 10.0, 10.0 * LINE),
+        /* Verdana's own line, whoever draws it (#1288). */
+        (
+            docx_with_styles(body, font),
+            "Verdana",
+            10.0,
+            10.0 * 2489.0 / 2048.0,
+        ),
         (
             docx_with_body(body),
             "Calibri",

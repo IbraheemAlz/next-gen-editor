@@ -567,13 +567,13 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   sides, `atLeast` adds above, `exact` has its baseline at four fifths. The
   paragraph mark and white space count only on a line without text, a list
   number with its ascent alone; a picture alone takes a line of its run at
-  least. A substituted run whose
-  row names `metrics_from` is as high as in the font the document names
-  (`VisualRun::metrics_font`): that font's clone, or its own published
-  numbers where no shipped face measures like it (Cambria, Georgia, Tahoma,
-  three Arabic families: `substitution::PUBLISHED`, #474, two sources each,
-  none measured in Word). Ask `FontStack::line_metrics(id)`, never the face
-  behind the id. Only `exact` is absolute. The configured
+  least. A run is as high as in the font the document names
+  (`VisualRun::metrics_font`): that font's clone (`metrics_from`), or its own
+  numbers where no shipped face measures like it (`substitution::PUBLISHED`,
+  #474 / #1288, read off Word's lines), which count without any stand-in too
+  (`published_family`: text in Aptos, Word's bullet in Symbol). Ask
+  `FontStack::line_metrics(id)`, never the face behind the id. Only `exact`
+  is absolute. The configured
   `RenderConfig::line_height` sets no line's pitch any more (it is the
   nominal fallback when no face can be measured), so a document typed
   here lays out identically after `SaveDocx` + reopen (pinned by the

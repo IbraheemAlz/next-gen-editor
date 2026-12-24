@@ -453,6 +453,7 @@ pub(crate) fn paragraph_layout_key(
         hash_span_style(&sctx.marker_look(para, &run_base), &mut h);
         let level = sctx.list_level(para);
         level.map(|l| (l.suffix, l.align)).hash(&mut h);
+        sctx.marker_symbol_font(para).hash(&mut h);
     }
     /* Issue #558 — the default character style sits between that base
     and every run naming no character style: what such text starts from.

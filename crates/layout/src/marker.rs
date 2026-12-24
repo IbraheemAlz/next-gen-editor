@@ -43,6 +43,11 @@ pub struct ListMarker {
     pub spans: Vec<StyleSpan>,
     pub suffix: LvlSuffix,
     pub align: LvlAlign,
+    /// Issue #1288 — the font whose lines the number has
+    /// ([`text_pipeline::FontStack::line_metrics`]) where that is not the one
+    /// it is drawn in: Word's bullet is a letter of `Symbol`, read here
+    /// through that font's table and drawn in the text's.
+    pub lines_of: Option<&'static str>,
 }
 
 impl From<String> for ListMarker {
@@ -98,7 +103,12 @@ impl ShapedMarker {
             hyphenation: None,
             ..*cfg
         };
-        let line = build_line(&own, &paragraph_bidi(&own), 0, marker.text.len());
+        let mut line = build_line(&own, &paragraph_bidi(&own), 0, marker.text.len());
+        if let Some(font) = marker.lines_of {
+            for run in &mut line.runs {
+                run.metrics_font = Some(font.to_string());
+            }
+        }
         let space = match (marker.suffix, spans.last()) {
             (LvlSuffix::Space, Some(last)) => {
                 let blank = StyleSpan {
@@ -178,10 +188,15 @@ fn look(cfg: &ParagraphConfig<'_>, marker: &ListMarker) -> Vec<StyleSpan> {
     let Some((arabic, ..)) = cfg.fonts.resolve(Script::Arabic, None, false, false) else {
         return spans;
     };
+    /* One whose measures are known is a font too (#1288). */
     let named = |family: &Option<String>| {
         let family = family.as_deref();
-        let found = |f| cfg.fonts.resolve_family(f, Script::Common, false, false);
-        family.and_then(found).is_some()
+        let found = |f| {
+            cfg.fonts
+                .resolve_detailed(Script::Common, Some(f), false, false)
+        };
+        let known = |r: text_pipeline::Resolved| r.matched.is_some() || r.metrics_id.is_some();
+        family.and_then(found).is_some_and(known)
     };
     for span in &mut spans {
         let twin = span.cs.as_mut().map(|cs| &mut cs.font_family);
