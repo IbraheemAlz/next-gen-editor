@@ -239,10 +239,21 @@ impl Bench {
         cache: &std::cell::RefCell<LayoutCache>,
         table: &engine::Table,
     ) -> (TableBox, usize) {
+        self.lay_out_in(450.0, kept, cache, table)
+    }
+
+    /// The same in a column `width` wide.
+    fn lay_out_in(
+        &self,
+        width: f32,
+        kept: &mut KeptTables,
+        cache: &std::cell::RefCell<LayoutCache>,
+        table: &engine::Table,
+    ) -> (TableBox, usize) {
         let mut cache = cache.borrow_mut();
         let mut tl = TableLayout::new(&self.fonts, &self.cfg, 1.0, empty_sctx(), &mut cache);
         ROWS_LAID_OUT.with(|n| n.set(0));
-        let laid = kept.lay_out(&mut tl, table, 450.0, &mut 7);
+        let laid = kept.lay_out(&mut tl, table, width, &mut 7);
         (laid, ROWS_LAID_OUT.with(std::cell::Cell::get))
     }
 }
@@ -392,32 +403,44 @@ fn the_versions_of_a_long_table_weigh_no_more_than_they_may() {
     }
 }
 
-/// Issue #1411 — nothing of a document's own tables goes, whatever they weigh:
-/// a line more in front of them moves all of them, and none is laid out as a
-/// whole for it. What a command left behind does go.
+/// Issues #1071 / #1411 — nothing of a document's own tables goes, however many
+/// or heavy they are: a line more in front of them moves all of them, and none
+/// is laid out as a whole for it. What a command left behind goes.
 #[test]
-fn several_heavy_tables_of_one_document_are_all_taken_over() {
+fn all_long_tables_of_one_document_are_taken_over() {
     let bench = Bench::new();
-    let cache = new_layout_cache();
-    let mut tables: Vec<engine::Table> = (0..4).map(version).collect();
-    let mut kept = KeptTables::weighing(1);
-    for layout in 0..3 {
-        kept = kept.next_layout(&document_of(&tables));
-        for (i, table) in tables.iter().enumerate() {
-            let (_, rows) = bench.lay_out(&mut kept, &cache, table);
-            let whole = rows >= table.rows.len();
-            assert_eq!(whole, layout == 0, "layout {layout}, table {i}: {rows}");
+    for (most, count) in [(1, 4), (usize::MAX, 20)] {
+        let cache = new_layout_cache();
+        let mut kept = KeptTables::weighing(most);
+        let mut tables: Vec<engine::Table> = (0..count).map(version).collect();
+        for layout in 0..3 {
+            kept = kept.next_layout(&document_of(&tables));
+            for (i, table) in tables.iter().enumerate() {
+                let (_, rows) = bench.lay_out(&mut kept, &cache, table);
+                let whole = rows >= table.rows.len();
+                assert_eq!(
+                    whole,
+                    layout == 0,
+                    "layout {layout}, {i} of {count}: {rows}"
+                );
+            }
+        }
+
+        /* Every row of one is another one; then all stand in a column of
+        another width. */
+        tables[1] = version(99);
+        for width in [450.0, 300.0] {
+            kept = kept.next_layout(&document_of(&tables));
+            let mut all = 0;
+            for table in &tables {
+                let (laid, _) = bench.lay_out_in(width, &mut kept, &cache, table);
+                all += laid
+                    .rows
+                    .iter()
+                    .map(table_cache::row_box_bytes)
+                    .sum::<usize>();
+            }
+            assert_eq!(kept.bytes(), all, "{count} tables, {width} wide");
         }
     }
-
-    /* Every row of one is another one. */
-    tables[1] = version(9);
-    kept = kept.next_layout(&document_of(&tables));
-    let weight = |laid: TableBox| -> usize {
-        let rows = laid.rows.iter();
-        rows.map(table_cache::row_box_bytes).sum()
-    };
-    let laid = |table| weight(bench.lay_out(&mut kept, &cache, table).0);
-    let all: usize = tables.iter().map(laid).sum();
-    assert_eq!(kept.bytes(), all);
 }

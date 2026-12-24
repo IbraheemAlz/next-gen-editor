@@ -23,22 +23,22 @@
 
 use super::table_cache::{row_box_bytes, with_captured_notes};
 use super::*;
+use std::collections::VecDeque;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
 /// A table with fewer rows is laid out as a whole, through the caches.
 const KEPT_ROWS: usize = 32;
-/// So many tables are kept, those laid out last.
+/// Past so many versions of tables, or past so much that they weigh together
+/// (issue #1411), those go that a command has left behind: one that changes
+/// every row finds nothing to take over in the last version.
 const KEPT_TABLES: usize = 16;
-/// And so much they weigh together (issue #1411), before those go that a
-/// command has left behind: one that changes every row finds nothing to take
-/// over in the last version.
 const KEPT_BYTES: usize = 128 * 1024 * 1024;
 
 pub(crate) struct KeptTables {
     /// The one laid out last comes first.
-    tables: Vec<KeptTable>,
+    tables: VecDeque<KeptTable>,
     /// What is being laid out ([`Self::next_layout`]), until it was asked for
     /// its tables ([`Self::find_left`]).
     doc: Option<DocumentTree>,
@@ -185,10 +185,10 @@ pub(crate) fn number_rows(table: &mut TableBox, next_id: &mut u32) {
 }
 
 impl KeptTables {
-    /// None so far; together they are to weigh `most_bytes` at most.
+    /// None so far. Past `most_bytes` those go that are left behind.
     pub(crate) fn weighing(most_bytes: usize) -> Self {
         Self {
-            tables: Vec::new(),
+            tables: VecDeque::new(),
             doc: None,
             most_bytes,
         }
@@ -205,24 +205,30 @@ impl KeptTables {
         self.tables.iter().map(|t| t.bytes).sum()
     }
 
-    /// Keep `table`. While all weigh too much, those that were left behind go,
-    /// the oldest first. The last version of a table the document has stays,
-    /// whatever it weighs: its cells are those on the pages, so little would be
-    /// won, and each of several long tables would be laid out as a whole again
-    /// for every line typed in front of them.
-    fn keep(&mut self, table: KeptTable) {
-        if self.bytes() + table.bytes > self.most_bytes
+    /// Whether there are more versions than there is room for.
+    fn is_full(&self) -> bool {
+        self.tables.len() > KEPT_TABLES || self.bytes() > self.most_bytes
+    }
+
+    /// Keep `table`, the first version of its rows in a column so wide. While
+    /// there are too many, those that were left behind go, the oldest first.
+    /// The last version of a table the document has stays, however many it has
+    /// and whatever they weigh: their cells are those on the pages, so little
+    /// would be won, and a line typed in front of them would lay each of them
+    /// out as a whole.
+    fn keep_new(&mut self, tl: &mut TableLayout<'_, '_>, table: KeptTable) {
+        for other in &mut self.tables {
+            let width = other.available_width_px.to_bits();
+            let moved = width != table.available_width_px.to_bits();
+            other.left |= moved && same_table(&other.table, &table.table);
+        }
+        self.tables.push_front(table);
+        if self.is_full()
             && let Some(doc) = self.doc.take()
         {
-            self.find_left(&doc);
+            self.find_left(tl, &doc);
         }
-        /* The same rows in a column of another width. */
-        for other in &mut self.tables {
-            other.left |= same_table(&other.table, &table.table);
-        }
-        self.tables.insert(0, table);
-        self.tables.truncate(KEPT_TABLES);
-        while self.bytes() > self.most_bytes
+        while self.is_full()
             && let Some(oldest) = self.tables.iter().rposition(|t| t.left)
         {
             self.tables.remove(oldest);
@@ -230,13 +236,15 @@ impl KeptTables {
     }
 
     /// Mark what no table of `doc` takes its rows from. This walks over all
-    /// blocks: once a layout, and only where all weigh too much.
-    fn find_left(&mut self, doc: &DocumentTree) {
+    /// blocks: once a layout, and only when a table was laid out as a whole.
+    fn find_left(&mut self, tl: &mut TableLayout<'_, '_>, doc: &DocumentTree) {
         for kept in &mut self.tables {
             kept.left = true;
         }
         let tables = doc.blocks.iter().filter_map(engine::Block::as_table);
         for table in tables.filter(|t| Self::wants(t)) {
+            let shown = tl.shown(table);
+            let table = shown.as_deref().map_or(table, |(seen, _)| seen);
             let mut kept = self.tables.iter_mut();
             if let Some(last) = kept.find(|k| k.left && same_table(&k.table, table)) {
                 last.left = false;
@@ -262,6 +270,7 @@ impl KeptTables {
         let shown = tl.shown(table);
         let table = shown.as_deref().map_or(table, |(seen, _)| seen);
         let last = self.take(table, available_width_px);
+        let is_new = last.is_none();
         let ((kept, mut laid), notes) = with_captured_notes(|| {
             let renewed = last.and_then(|last| last.renew(tl, table));
             renewed.unwrap_or_else(|| KeptTable::new(tl, table, available_width_px))
@@ -278,18 +287,23 @@ impl KeptTables {
         } else if notes.is_empty() {
             /* What a layout has to say is said by every one of them: such a
             table is laid out in full. */
-            self.keep(kept);
+            if is_new {
+                self.keep_new(tl, kept);
+            } else {
+                self.tables.push_front(kept);
+            }
         }
         laid
     }
 
-    /// The version of `table` laid out last.
+    /// The last version of `table`. The flow comes to the tables in the order
+    /// it came to them last time, so it is one of the oldest.
     fn take(&mut self, table: &engine::Table, available_width_px: f32) -> Option<KeptTable> {
-        let at = self.tables.iter().position(|k| {
+        let at = self.tables.iter().rposition(|k| {
             k.available_width_px.to_bits() == available_width_px.to_bits()
                 && same_table(&k.table, table)
         })?;
-        Some(self.tables.remove(at))
+        self.tables.remove(at)
     }
 }
 
