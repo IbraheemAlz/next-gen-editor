@@ -1641,9 +1641,9 @@ pub struct NoteBand {
     pub continuation: bool,
     /// Issue #928 — the separator over it.
     pub separator: NoteSeparator,
-    /// Issue #722 — the columns notes stand in: entries `first_block ..` up to
-    /// the next region's, or to the end or an entry as wide as its section.
-    /// `y` counts from the band's top.
+    /// Issue #722 — the columns notes stand in, none for notes as wide as the
+    /// text: `first_block` is the first entry in them, `top` and `bottom` count
+    /// from the band's top.
     pub columns: Vec<ColumnRegion>,
 }
 

@@ -15419,6 +15419,7 @@ impl Engine {
                 .resolved_note_props(engine::NoteKind::Endnote, Some(section))
                 .position;
             if endnote_pos == engine::NotePosition::SectEnd
+                && !doc.endnote_stories.is_empty()
                 && let Some(pag) = paginator.as_mut()
             {
                 let entries = endnote_entries_for(
@@ -15454,7 +15455,10 @@ impl Engine {
         every endnote not collected at a section end trails the body.
         A culled (viewport) build never reaches the document end, so
         it never places them — the full layout does. */
-        if !culled && let Some(pag) = paginator.as_mut() {
+        if !culled
+            && !doc.endnote_stories.is_empty()
+            && let Some(pag) = paginator.as_mut()
+        {
             let text_width = sections
                 .last()
                 .map_or(engine::PageGeometry::a4().content_width(), |s| {

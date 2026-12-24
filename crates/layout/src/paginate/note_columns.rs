@@ -226,6 +226,7 @@ impl<'r> Paginator<'r> {
                 }
             }
         }
+        pieces.extend(placed);
         let shown = pieces.iter().map(|p| &p.laid).filter(|b| !b.is_collapsed());
         let (text, whole) = shown.fold((0.0_f32, 0.0_f32), |(text, whole), b| {
             (text.max(bottom(b)), whole.max(bottom(b) + stored_gaps(b).1))
@@ -272,7 +273,7 @@ impl<'r> Paginator<'r> {
             (fits, set.whole.min(*room).max(set.text))
         };
         let mut fresh = fresh.into_iter();
-        while let Some(c) = fresh.next() {
+        for c in fresh.by_ref() {
             /* Far too long to try. */
             let long = blocks_height(&c.blocks) > 2.0 * room * columns.count() as f32;
             let whole = (!long).then(|| with(&out.notes, &c.blocks));

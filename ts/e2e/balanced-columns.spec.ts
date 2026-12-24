@@ -31,7 +31,7 @@ test('a paragraph over two even columns is one paragraph to the user', async ({ 
     await page.locator(INPUT).focus();
     await page.keyboard.press('Control+a');
     const words = Array.from({ length: 60 }, (_, i) => `word${String(i).padStart(3, '0')}`);
-    await page.keyboard.type(words.join(' '));
+    await page.keyboard.insertText(words.join(' '));
     await settle(page);
     /* The columns end here; what follows is a section of its own. */
     await pick(page, 'Insert break', /Continuous/);
