@@ -792,6 +792,9 @@ command_meta! {
     // Issue #896 - the description may have several lines; the engine writes
     // them as character references (`engine::object_props`).
     SetImageAltText { .. } => M::FORMAT ; (text: T::Body),
+    // Issue #898.
+    InsertEquation { .. } => M::EDIT.inserts() ; (linear: T::Line),
+    SetEquationLayout { .. } => M::FORMAT ; (),
     // Issue #1064 - DeleteRow / DeleteColumn over the engine's live selection.
     DeleteTableSelection { .. } => M::EDIT ; (),
     // Issue #921 - over the live selection, like the row sort.
@@ -1094,7 +1097,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 177;
+    const EXPECTED_VARIANT_COUNT: usize = 179;
 
     #[test]
     fn command_meta_is_exhaustive() {

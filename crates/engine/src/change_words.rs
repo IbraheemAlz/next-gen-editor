@@ -32,11 +32,12 @@ use crate::{
 const MAX_CHARS: usize = 301;
 
 /// What a changed stretch can hold that is no text.
-pub const HELD: [&str; 12] = [
+pub const HELD: [&str; 13] = [
     "picture",
     "chart",
     "shape",
     "text-box",
+    "equation",
     "horizontal-line",
     "watermark",
     "page-break",
@@ -297,6 +298,7 @@ fn object(o: &InlineObject) -> &'static str {
         InlineKind::Image { .. } if o.drawing.is_some() => "shape",
         InlineKind::Image { .. } => "picture",
         InlineKind::TextBox { .. } => "text-box",
+        InlineKind::Math { .. } => "equation",
         InlineKind::HorizontalLine(_) => "horizontal-line",
         InlineKind::Watermark(_) => "watermark",
         InlineKind::PositionalTab { .. } => "tab",
@@ -304,8 +306,7 @@ fn object(o: &InlineObject) -> &'static str {
         | InlineKind::EndnoteRef { .. }
         | InlineKind::NoteSelfRef { .. }
         | InlineKind::Symbol { .. }
-        | InlineKind::FormField { .. }
-        | InlineKind::Math { .. } => "object",
+        | InlineKind::FormField { .. } => "object",
     }
 }
 

@@ -1060,26 +1060,36 @@ fn paint_line(
         is centred ~one quarter em above it (≈ x-height / 2). */
         let underline_visible = run.attrs.underline.is_visible();
         if (underline_visible || run.attrs.strike) && run_x1 > run_x0 {
-            let px = run.attrs.px_size as f64;
-            let thickness = (px * 0.06).max(1.0);
-            if underline_visible {
-                let top = baseline + px * 0.10;
-                push_underline_pattern(
-                    cmds,
-                    run.attrs.underline,
-                    run_x0,
-                    run_x1,
-                    top,
-                    thickness,
-                    text_color,
-                );
-            }
-            if run.attrs.strike {
-                let mid = baseline - px * 0.25;
+            let thickness = |px: f64| (px * 0.06).max(1.0);
+            let under = |cmds: &mut Vec<DisplayCmd>, x0, x1, top, px| {
+                let style = run.attrs.underline;
+                push_underline_pattern(cmds, style, x0, x1, top, thickness(px), text_color);
+            };
+            let through = |cmds: &mut Vec<DisplayCmd>, x0, x1, mid, px| {
+                let half = thickness(px) / 2.0;
                 cmds.push(DisplayCmd::FillRect {
-                    rect: Rect::new(run_x0, mid - thickness / 2.0, run_x1, mid + thickness / 2.0),
+                    rect: Rect::new(x0, mid - half, x1, mid + half),
                     paint: Paint::solid(text_color),
                 });
+            };
+            /* Issue #899 — those of a formula follow its lines and parts. */
+            if let Some(math) = &run.math {
+                let at = |x: f32| run_x0 + f64::from(x);
+                let y = |s: &layout::math::MathStroke| run_baseline + f64::from(s.y);
+                for s in math.underlines().filter(|_| underline_visible) {
+                    under(cmds, at(s.x0), at(s.x1), y(&s), f64::from(s.px_size));
+                }
+                for s in math.strikes().filter(|_| run.attrs.strike) {
+                    through(cmds, at(s.x0), at(s.x1), y(&s), f64::from(s.px_size));
+                }
+                continue;
+            }
+            let px = run.attrs.px_size as f64;
+            if underline_visible {
+                under(cmds, run_x0, run_x1, baseline + px * 0.10, px);
+            }
+            if run.attrs.strike {
+                through(cmds, run_x0, run_x1, baseline - px * 0.25, px);
             }
         }
     }

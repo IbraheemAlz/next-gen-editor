@@ -32,6 +32,9 @@ import {
     editedBand,
     EditingModeMenu,
     EmojiPicker,
+    EquationButton,
+    EquationLayoutMenu,
+    EquationStructures,
     FieldAtCaret,
     FieldButtons,
     FieldCodesButton,
@@ -223,6 +226,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                     <PageNumbersMenu />
                 </RibbonGroup>
                 <RibbonGroup label="Symbols" icon={<Icon name="symbol" />} keep={3}>
+                    <EquationButton />
                     <SymbolPicker />
                     <EmojiPicker />
                 </RibbonGroup>
@@ -386,6 +390,18 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                     more={<PictureSizeButton />}
                 >
                     <PictureSizeBoxes />
+                </RibbonGroup>
+            </RibbonTab>
+
+            <RibbonTab label="Equation" when={state.equation() !== undefined}>
+                <RibbonGroup label="Symbols" icon={<Icon name="symbol" />} keep={1}>
+                    <SymbolPicker />
+                </RibbonGroup>
+                <RibbonGroup label="Structures" icon={<Icon name="equation" />} keep={2}>
+                    <EquationStructures />
+                </RibbonGroup>
+                <RibbonGroup label="Layout" icon={<Icon name="align-center" />}>
+                    <EquationLayoutMenu />
                 </RibbonGroup>
             </RibbonTab>
 

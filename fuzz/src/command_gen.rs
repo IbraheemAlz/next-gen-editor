@@ -2098,6 +2098,105 @@ fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
     })
 }
 
+/// Issue #898 - an equation is made and worked in: text that builds up, half
+/// of a structure, signs in any order, and the keys inside.
+fn gen_equation_command(u: &mut Unstructured) -> Option<Command> {
+    let linear = |u: &mut Unstructured| {
+        if u.ratio(1, 2).unwrap_or(false) {
+            let signs = [
+                "a",
+                "x",
+                "1",
+                " ",
+                "+",
+                "-",
+                ",",
+                "^",
+                "_",
+                "/",
+                "(",
+                ")",
+                "[",
+                "|",
+                "\"",
+                "\\",
+                "&",
+                "@",
+                "!",
+                "\u{221A}",
+                "\u{2211}",
+                "\u{25A0}(",
+                "\u{2588}(",
+                "\u{2592}",
+                "\u{2B1A}",
+                "\u{2534}",
+                "\u{AF}",
+                "\u{302}",
+                "\u{3016}",
+                "\u{3017}",
+                "sin ",
+                "lim",
+            ];
+            let mut text = String::new();
+            for _ in 0..=small(u, 9) {
+                text.push_str(u.choose(&signs).ok()?);
+            }
+            return Some(text);
+        }
+        let texts = [
+            "",
+            "x^2 ",
+            "a_1^b ",
+            "(a+b)/c ",
+            "\\sqrt(x) ",
+            "\\sum_(i=1)^n ",
+            "\u{25A0}(\u{2B1A}&\u{2B1A}@\u{2B1A}&\u{2B1A})",
+            "\u{2B1A}/\u{2B1A}",
+            "\u{2588}(a&=b@c)",
+            "((((",
+            "^_/",
+            " ",
+            "\u{2028}",
+            "\u{645}\u{301}\u{1D465}",
+        ];
+        Some((*u.choose(&texts).ok()?).to_string())
+    };
+    Some(match small(u, 9) {
+        0 | 1 => Command::InsertEquation {
+            linear: linear(u)?,
+            replace: u.ratio(1, 4).unwrap_or(false),
+        },
+        2..=4 => Command::InsertText {
+            at: None,
+            text: linear(u)?,
+        },
+        5 | 6 => Command::MoveCaret {
+            direction: *u
+                .choose(&[
+                    MoveDirection::Left,
+                    MoveDirection::Right,
+                    MoveDirection::Up,
+                    MoveDirection::Down,
+                    MoveDirection::LineHome,
+                    MoveDirection::LineEnd,
+                    MoveDirection::NextCell,
+                    MoveDirection::PrevCell,
+                    MoveDirection::OutOfEquation,
+                ])
+                .ok()?,
+            extend: u.ratio(1, 3).unwrap_or(false),
+        },
+        7 | 8 => Command::DeleteAtCaret {
+            forward: u.ratio(1, 2).unwrap_or(false),
+            by_word: u.ratio(1, 4).unwrap_or(false),
+        },
+        _ => Command::SetEquationLayout {
+            display: u.ratio(1, 2).unwrap_or(false),
+            align: u.arbitrary().ok()?,
+        },
+    })
+}
+
 /// Issue #206 — an image command's text-box story chain: mostly the body
 /// (empty), sometimes one or two small hops (a real box at `(0, 0)` is
 /// the common authored shape) and rarely a chain past the nesting cap, so
@@ -2132,6 +2231,7 @@ fn story_chain(u: &mut Unstructured) -> Vec<TextBoxHop> {
 /// - ~5% page / paragraph point commands (`gen_measure_command`, issue
 ///   #503): margins, tab stops, style paragraph patches at Word's bound.
 /// - ~4% bookmarks and references (`gen_reference_command`, issue #866).
+/// - ~4% equations and the keys in them (`gen_equation_command`, issue #898).
 /// - ~24% blind `Command::arbitrary` — full wire-schema breadth, including
 ///   variants the curated generator never touches (`LoadDocx`, `Recover`,
 ///   `SaveDocument`, viewport / zoom / IME commands, …) and out-of-range
@@ -2175,6 +2275,7 @@ pub fn gen_command_sequence(u: &mut Unstructured, max_len: usize) -> Vec<Command
             67..=71 => gen_measure_command(u),
             72..=76 => gen_table_command(u),
             77..=80 => gen_reference_command(u),
+            81..=84 => gen_equation_command(u),
             // Blind, full-schema coverage — `Arbitrary::arbitrary` only
             // consumes what it needs from `u`, so the byte stream still has
             // entropy left for further loop iterations afterward.
@@ -2510,6 +2611,8 @@ classify_variants! {
     SetImageFraming { .. } => true, // gen_image_command (#853)
     GetPictureDetails { .. } => false,
     SetImageAltText { .. } => true, // gen_image_command (#896)
+    InsertEquation { .. } => true, // gen_equation_command (#898)
+    SetEquationLayout { .. } => true, // gen_equation_command (#898)
     DeleteTableSelection { .. } => true, // gen_table_command (#1064)
     SortParagraphs { .. } => true, // gen_table_command (#921)
     GetTextFields { .. } => false,
@@ -3319,7 +3422,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 177;
+        const EXPECTED_VARIANT_COUNT: usize = 179;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

@@ -76,7 +76,7 @@ pub fn highlight_name([r, g, b, a]: [u8; 4]) -> Option<&'static str> {
 }
 
 /// `color` where it paints something.
-fn painted(color: Option<[u8; 4]>) -> Option<[u8; 4]> {
+pub(crate) fn painted(color: Option<[u8; 4]>) -> Option<[u8; 4]> {
     color.filter(|&[_, _, _, alpha]| alpha != 0)
 }
 

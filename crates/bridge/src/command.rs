@@ -1950,6 +1950,29 @@ pub enum Command {
         #[serde(default)]
         story: Vec<TextBoxHop>,
     },
+    /// Issue #898 — Word's Insert > Equation. `linear` is the equation in
+    /// UnicodeMath, the linear form of Word (Unicode Technical Note #28), built
+    /// up at once: `(a+b)/c`, `\sqrt(x)`; `⬚` is an argument still to be
+    /// written; empty = an equation to type into. It takes the place of the
+    /// selection, on a line of its own when its paragraph holds nothing else,
+    /// and the caret stands in it. With the caret already in an equation
+    /// ([`crate::SelectionKind::Equation`]) `linear` goes in there, around the
+    /// selected part of it; `replace` puts it in the place of everything the
+    /// equation says. One undo step, recorded in review mode.
+    InsertEquation {
+        #[serde(default)]
+        linear: String,
+        #[serde(default)]
+        replace: bool,
+    },
+    /// Issue #898 — the equation the selection is in (or covers) in the text
+    /// or on a line of its own, there at the left, in the middle or at the
+    /// right. One undo step, none when it stands so already.
+    SetEquationLayout {
+        display: bool,
+        #[serde(default)]
+        align: crate::EquationAlign,
+    },
     /// Issue #1064 — Word's "Delete Rows" / "Delete Columns": every row (grid
     /// column) of the innermost table the selection touches goes, in one
     /// undo step; the engine knows the selection, so nothing is passed. With
@@ -3059,6 +3082,9 @@ pub enum MoveDirection {
     /// NEXT paragraph in document order; in the story's last paragraph, to
     /// its end. With `extend` both select paragraph-wise.
     ParagraphDown,
+    /// Issue #898 — Escape in an equation: the caret goes behind it. Anywhere
+    /// else it stays where it is.
+    OutOfEquation,
 }
 
 #[cfg(test)]

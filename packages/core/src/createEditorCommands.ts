@@ -61,6 +61,7 @@ import type {
     PageNumberPlace,
     Color,
     BorderEdges,
+    EquationAlign,
     BridgeCellBorders,
     TablePropertiesPatch,
     TableAutoFit,
@@ -475,6 +476,15 @@ export interface EditorCommands {
      *  screen reader then passes it over. One undo step, none when it says
      *  so already. */
     setImageAltText(picture: PictureAddress, text: string, decorative?: boolean): Promise<Event>;
+    /** Issue #898 — an equation at the caret, what `linear` (Unicode's plain
+     *  form of mathematics, `⬚` an empty place) says built up in it; without
+     *  it an empty one, or one of the selected words. With the caret in an
+     *  equation the structure goes in there, `replace`: in place of all that
+     *  is in it. */
+    insertEquation(linear?: string, replace?: boolean): Promise<Event>;
+    /** Issue #898 — the selected equation, or the one the caret is in, on a
+     *  line of its own (`display`) or in the line of the text. */
+    setEquationLayout(display: boolean, align?: EquationAlign): Promise<Event>;
 
     /** Issues #850 / #846 — every heading of the document in order (path,
      *  level, text, number) and every bookmark, wherever it is (`hidden`:
@@ -1266,6 +1276,10 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 decorative,
                 story: picture.story ?? [],
             }),
+        insertEquation: (linear = '', replace = false) =>
+            dispatch({ type: 'INSERT_EQUATION', linear, replace }),
+        setEquationLayout: (display, align = 'CenterGroup') =>
+            dispatch({ type: 'SET_EQUATION_LAYOUT', display, align }),
         getDocumentOutline: () => dispatch({ type: 'GET_DOCUMENT_OUTLINE' }),
         setLink: (target, text) =>
             dispatch({

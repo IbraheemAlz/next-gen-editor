@@ -20,6 +20,7 @@ import {
     ChangeBars,
     CommentHighlights,
     ContentControls,
+    EquationFrame,
     FindHighlights,
     focusEditorInput,
 } from '@nge/ui';
@@ -577,6 +578,7 @@ export function App() {
                             <ChangeBars pageIdx={0} />
                             {/* Issue #862 — the control the caret is in. */}
                             <ContentControls pageIdx={0} />
+                            <EquationFrame pageIdx={0} />
                             <PageSelectionOverlay store={store} pageIdx={0} />
                             <CaretOverlay store={store} pageIdx={0} />
                             <ImageHandlesOverlay

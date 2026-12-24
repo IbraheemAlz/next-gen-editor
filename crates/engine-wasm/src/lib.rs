@@ -79,6 +79,8 @@ mod export_report;
 /// Issues #126 / #782 — field overlays on laid-out paragraphs, cells
 /// included: the one builder and the box ↔ model walks.
 mod field_layout;
+/// Issue #898 — the caret in a formula, and what the keys do there.
+mod formula_edit;
 /// Issue #922 — line geometry of the pages a question is about.
 mod geometry_window;
 /// Epic #555 row 2 — caret stops on grapheme cluster boundaries only.
@@ -1516,6 +1518,8 @@ struct RunGeom {
     /// caret is as tall as the text, not the line box. `None` when the
     /// face is not loaded (the caret then spans the line box).
     caret: Option<(f32, f32)>,
+    /// Issue #898 — the formula the run is, as it is set, and its left edge.
+    formula: Option<(Arc<layout::math::MathBox>, f32)>,
 }
 
 /// Issue #557 — the engine's loaded faces by id (`Engine::fonts`, the map
@@ -1845,6 +1849,10 @@ pub struct Engine {
     /// Issues #47 / #67 — how the page shows tracked changes
     /// ([`review_view`]). A view: no history, nothing a save writes.
     review: review_view::ReviewPage,
+    /// Issue #898 — what was just typed into a formula and completes a
+    /// structure there ([`formula_edit`]), and how many characters of it are in
+    /// the formula: built up in the next step.
+    equation_builds: Option<(String, usize)>,
 }
 
 /// Issue #615 — see [`Engine::placed_ends`].
@@ -1925,6 +1933,7 @@ fn assemble_engine(
         layout_audit: std::rc::Rc::default(),
         placed_ends: None,
         review: Default::default(),
+        equation_builds: None,
     }
 }
 
@@ -3325,12 +3334,17 @@ const REVISION_MOVE_COLOR: [u8; 4] = [0x6A, 0x1B, 0x9A, 0xFF];
 /// as deleted). Issue #372 — a mark FORMATTING change tints nothing,
 /// like a text one (the overlay below skips `FormatChange`).
 fn review_mark_color(para: &engine::Paragraph) -> Option<[u8; 4]> {
-    para.mark_revisions.iter().rev().find_map(|r| match r.kind {
+    let mut latest = para.mark_revisions.iter().rev();
+    latest.find_map(|r| revision_color(r.kind))
+}
+
+fn revision_color(kind: engine::RevisionKind) -> Option<[u8; 4]> {
+    match kind {
         engine::RevisionKind::Insert => Some(REVISION_INSERT_COLOR),
         engine::RevisionKind::Delete => Some(REVISION_DELETE_COLOR),
         engine::RevisionKind::MoveFrom | engine::RevisionKind::MoveTo => Some(REVISION_MOVE_COLOR),
         engine::RevisionKind::FormatChange => None,
-    })
+    }
 }
 
 /// Give `span` the colour of an overlay, unless its run names one of its own;
@@ -3839,7 +3853,8 @@ fn build_inline_object_infos(
                 },
             },
             engine::InlineKind::Math { formula } => {
-                let set = formula::set_formula(formula, para, fonts, cfg, scale, max_width, sctx);
+                let placed = (&**formula, obj.at);
+                let set = formula::set_formula(placed, para, fonts, cfg, scale, max_width, sctx);
                 layout::paragraph::InlineObjectInfo {
                     at: obj.at,
                     width_px: set.width,
@@ -8209,6 +8224,7 @@ fn build_line_run_geom(line: &LineBox, line_abs_x: f32, faces: &FaceMap) -> Vec<
             src_end: run.source_range.end,
             slots,
             caret: run_caret_extents(run, faces),
+            formula: run.math.clone().map(|math| (math, run_start_x)),
         });
         pen += run_advance;
     }
@@ -10388,7 +10404,9 @@ fn replaced_text_style(
         });
     }
     let p = doc.paragraph_at_path(&bridge_to_engine_path(start.path.clone()))?;
-    ((start.offset as usize) < p.text.len()).then(|| ReplacedStyle {
+    /* Issue #898 — a formula says nothing about text. */
+    let text = (start.offset as usize) < p.text.len() && !p.is_formula(start.offset);
+    text.then(|| ReplacedStyle {
         in_link: p.style_at(start.offset),
         outside: p.unlinked_style_at(start.offset, &doc.char_styles),
     })
@@ -11622,6 +11640,18 @@ impl Engine {
                 range,
             };
         }
+        let next_cell = Command::MoveCaret {
+            direction: if shift {
+                MoveDirection::PrevCell
+            } else {
+                MoveDirection::NextCell
+            },
+            extend: false,
+        };
+        /* Issue #898 — in a formula, to the next part to fill in. */
+        if self.in_equation() {
+            return next_cell;
+        }
         let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
         let collapsed = start == end;
         let in_cell = sel
@@ -11647,14 +11677,6 @@ impl Engine {
         let level_range = BridgeLogicalRange {
             start: start.clone(),
             end,
-        };
-        let next_cell = Command::MoveCaret {
-            direction: if shift {
-                MoveDirection::PrevCell
-            } else {
-                MoveDirection::NextCell
-            },
-            extend: false,
         };
         if at_item_start {
             if !shift {
@@ -11718,6 +11740,11 @@ impl Engine {
         let address = self.address_ended_by(&cmd);
         let revision = self.undo.revision();
         let evt = self.apply_one(cmd).await;
+        /* Issue #898 — so does the structure that typing in a formula
+        completes. */
+        if let Some(typed) = self.equation_builds.take() {
+            return self.build_up_typed(typed, evt);
+        }
         match address {
             Some(address) if self.undo.revision() != revision => {
                 self.link_typed_address(address, evt)
@@ -12013,6 +12040,9 @@ impl Engine {
 
     /// The handler of `cmd`, past every gate.
     async fn run_command(&mut self, cmd: Command) -> Event {
+        if let Some(evt) = self.equation_command(&cmd) {
+            return evt;
+        }
         match cmd {
             Command::Ping => Event::Pong,
             /* Issue #664 — answered above, before the gates. */
@@ -12293,9 +12323,24 @@ impl Engine {
             Command::SetSelection { range, caret } => self.do_set_selection(range, caret),
             Command::ExtendSelection { to, .. } => self.do_extend_selection(to),
             Command::SelectAll => self.do_select_all(),
+            Command::MoveCaret {
+                direction: MoveDirection::OutOfEquation,
+                ..
+            } => self.selection_changed(),
             /* Issue #462 — a move past the lazy band grows it first. */
             Command::MoveCaret { direction, extend } => {
-                self.do_move_caret_reaching(direction, extend)
+                let before = self.selection.clone();
+                let evt = self.do_move_caret_reaching(direction, extend);
+                match extend {
+                    true => evt,
+                    false => self.enter_crossed_equation(before, direction, evt),
+                }
+            }
+            Command::InsertEquation { linear, replace } => {
+                self.do_insert_equation(&linear, replace)
+            }
+            Command::SetEquationLayout { display, align } => {
+                self.do_set_equation_layout(display, align)
             }
             Command::BeginComposition { at } => self.do_begin_composition(at),
             Command::UpdateComposition { text, target_range } => {
@@ -18125,10 +18170,15 @@ impl Engine {
             Ok(p) => p,
             Err(e) => return *e,
         };
-        let object = match self.document_geometry() {
-            Ok(geom) => self.clicked_object(&geom, &pos, point),
+        let geom = match self.document_geometry() {
+            Ok(geom) => geom,
             Err(e) => return *e,
         };
+        let object = self.clicked_object(&geom, &pos, point);
+        /* Issue #898 — a click on a formula goes into it. */
+        if object.is_none() && self.press_in_equation(&geom, point) {
+            return self.selection_changed();
+        }
         let (start, end) = object.unwrap_or_else(|| (pos.clone(), pos));
         let reply = self.do_set_selection(
             BridgeLogicalRange {
@@ -18148,6 +18198,10 @@ impl Engine {
     /// Extension never switches stories — the moving end stays in the
     /// document the anchor lives in (`do_extend_selection` clamps there).
     fn do_extend_selection_to_point(&mut self, page_idx: u32, at: BridgePoint) -> Event {
+        /* Issue #898 — a drag inside a formula selects a part of it. */
+        if let Some(evt) = self.drag_in_equation(page_idx, at) {
+            return evt;
+        }
         let hit = self.page_point_to_document(page_idx, at).and_then(|at| {
             let geom = self.geometry_at_point(at)?;
             let on_mark = mark_selection::is_on_mark(&geom, at.x, at.y);
@@ -18377,6 +18431,11 @@ impl Engine {
             Ok(p) => p,
             Err(e) => return *e,
         };
+        if unit == SelectionUnit::Word
+            && let Some(evt) = self.double_click_in_equation(from, to)
+        {
+            return evt;
+        }
         let unit_at = |at| Ok(self.unit_range_at(&self.geometry_at_point(at)?, at, unit));
         let ((first_lo, first_hi), (lo, hi)) = match (unit_at(from), unit_at(to)) {
             (Ok(first), Ok(last)) => (first, last),
@@ -18659,6 +18718,8 @@ impl Engine {
             MoveDirection::ParagraphDown => (step_paragraph(&doc, sel.caret.clone(), true), None),
             MoveDirection::DocHome => (story_edge_pos(&doc, false), None),
             MoveDirection::DocEnd => (story_edge_pos(&doc, true), None),
+            /* Answered before: the caret is in no formula here. */
+            MoveDirection::OutOfEquation => (sel.caret.clone(), None),
             MoveDirection::NextCell | MoveDirection::PrevCell => {
                 /* Issue #76 — resolve against the tree the caret
                 addresses (story tables included), then apply a row
@@ -18984,6 +19045,7 @@ impl Engine {
             }
             /* The handles show it. */
             SelectionKind::Object { .. } => Vec::new(),
+            SelectionKind::Equation { .. } => self.equation_rects(&geom),
         };
         /* Issue #552 — the DOCUMENT's default direction. */
         let direction = match self.document_direction() {
@@ -19014,17 +19076,19 @@ impl Engine {
                 start: start.clone(),
                 end: end.clone(),
             },
-            caret: caret_rect_geom(
-                &geom,
-                &self.with_selection_doc(|d| {
-                    CaretWalk::of(d).drawn(&geom, &sel.caret, self.caret_line_hint)
-                }),
-                fallback,
-                CARET_WIDTH * scale,
-                self.caret_affinity,
-                self.caret_line_hint,
-                |path| self.caret_mark_extents(path),
-            ),
+            caret: self.equation_caret_rect(&geom).unwrap_or_else(|| {
+                caret_rect_geom(
+                    &geom,
+                    &self.with_selection_doc(|d| {
+                        CaretWalk::of(d).drawn(&geom, &sel.caret, self.caret_line_hint)
+                    }),
+                    fallback,
+                    CARET_WIDTH * scale,
+                    self.caret_affinity,
+                    self.caret_line_hint,
+                    |path| self.caret_mark_extents(path),
+                )
+            }),
             direction,
             rects,
             /* A collapsed caret reflects any armed pending style; a real
@@ -19077,16 +19141,19 @@ impl Engine {
             replaced: None,
             link_at_caret: self.link_at_caret(&geom, &sel),
             /* Issue #788 — counted only while text is selected. */
-            selection_words: (start != end && !matches!(sel.kind, SelectionKind::Object { .. }))
-                .then(|| {
-                    self.with_selection_doc(|d| {
-                        d.words_in(&self.format_targets_in(d, &start, &end))
-                    })
-                }),
+            selection_words: (start != end
+                && !matches!(
+                    sel.kind,
+                    SelectionKind::Object { .. } | SelectionKind::Equation { .. }
+                ))
+            .then(|| {
+                self.with_selection_doc(|d| d.words_in(&self.format_targets_in(d, &start, &end)))
+            }),
             control: self.control_state(&geom),
             markup_view: self.markup_view(),
             has_changes: self.has_changes(),
             page_revision: self.page_revision(),
+            equation: self.equation_state(&geom, &start, &end),
         }
     }
 
@@ -20162,6 +20229,16 @@ impl Engine {
         anchor: BridgeLogicalPos,
         caret: BridgeLogicalPos,
     ) -> Event {
+        self.commit_edit_as(new_doc, anchor, caret, SelectionKind::Linear)
+    }
+
+    fn commit_edit_as(
+        &mut self,
+        new_doc: DocumentTree,
+        anchor: BridgeLogicalPos,
+        caret: BridgeLogicalPos,
+        kind: SelectionKind,
+    ) -> Event {
         self.push_edit(new_doc);
         let anchor = clamp_pos(self.undo.current(), anchor);
         let caret = clamp_pos(self.undo.current(), caret);
@@ -20173,7 +20250,7 @@ impl Engine {
             anchor,
             caret,
             ideal_x: None,
-            kind: SelectionKind::Linear,
+            kind,
         });
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -20210,6 +20287,16 @@ impl Engine {
         anchor: BridgeLogicalPos,
         caret: BridgeLogicalPos,
     ) -> Event {
+        self.commit_story_edit_as(mutated, anchor, caret, SelectionKind::Linear)
+    }
+
+    fn commit_story_edit_as(
+        &mut self,
+        mutated: &DocumentTree,
+        anchor: BridgeLogicalPos,
+        caret: BridgeLogicalPos,
+        kind: SelectionKind,
+    ) -> Event {
         let Some(target) = self.active_story.part() else {
             return Event::error_kind(
                 bridge::ErrorKind::Internal,
@@ -20225,7 +20312,7 @@ impl Engine {
             anchor,
             caret,
             ideal_x: None,
-            kind: SelectionKind::Linear,
+            kind,
         });
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -21979,6 +22066,10 @@ impl Engine {
     /// replace any non-empty selection with `text`, then place the caret
     /// after it.
     fn do_insert_text_interactive(&mut self, at: BridgeLogicalPos, text: String) -> Event {
+        /* Issue #898 — composed in a formula. */
+        if let Some(place) = self.equation_caret() {
+            return self.type_in_equation(place, &text);
+        }
         self.put_over_selection(at, &|engine, doc, start, end| {
             let armed = engine.pending_format.clone();
             let (new_doc, start) = engine.typed_over(doc, start, end, &text, armed)?;
@@ -22937,7 +23028,10 @@ impl Engine {
         };
         let (anchor, caret) =
             self.with_selection_doc(|d| (clamp_pos(d, anchor), clamp_pos(d, caret)));
-        let kind = self.with_selection_doc(|d| derive_selection_kind(d, &anchor, &caret));
+        let kind = match c.origin.selection.as_ref().map(|s| &s.kind) {
+            Some(kind @ SelectionKind::Equation { .. }) => kind.clone(),
+            _ => self.with_selection_doc(|d| derive_selection_kind(d, &anchor, &caret)),
+        };
         Some(SelectionState {
             anchor,
             caret,
@@ -23178,6 +23272,12 @@ impl Engine {
         let (anchor, caret) =
             self.with_selection_doc(|doc| (clamp_pos(doc, sel.anchor), clamp_pos(doc, sel.caret)));
         self.store_selection(anchor, caret, None);
+        if matches!(sel.kind, SelectionKind::Equation { .. })
+            && let Some(now) = self.selection.as_mut()
+        {
+            now.kind = sel.kind;
+            self.check_equation();
+        }
     }
 
     /// Re-emit selection after an undo/redo, clamping the caret into the
@@ -23286,6 +23386,23 @@ impl Engine {
         paragraphs are headings (numbering and styles are document-level
         too). */
         let block_slice = doc.slice_targets(&targets);
+        /* Issue #914 — what the copy leaves out, for the paste of a cut. */
+        let whole = doc.slice_with_hidden(&targets, &block_slice);
+        self.clipboard_payload(plain, block_slice, whole, range, include_docx)
+    }
+
+    /// The flavours of a copy: `blocks` of the story being edited, `whole`
+    /// with the hidden text that stays behind.
+    fn clipboard_payload(
+        &self,
+        plain: String,
+        block_slice: Vec<engine::Block>,
+        whole: Option<Vec<engine::Block>>,
+        range: Option<BridgeLogicalRange>,
+        include_docx: bool,
+    ) -> Event {
+        let source = self.undo.current();
+        let labels = || self.painted_note_markers(source);
         /* Issue #968 — a shape, a chart, a text box, a form field as the
         `.docx` markup of the story they stand in. */
         let from = self.active_story.package_part();
@@ -23294,8 +23411,6 @@ impl Engine {
         let notes = source.copied_notes(&block_slice, false);
         let engine::html::ClipboardHtml { html, media } =
             engine::html::to_clipboard_html_with(&block_slice, source, &objects, &notes, &labels);
-        /* Issue #914 — what the copy leaves out, for the paste of a cut. */
-        let whole = doc.slice_with_hidden(&targets, &block_slice);
         let all = whole.as_deref().unwrap_or(&block_slice);
         let all_notes = source.copied_notes(all, true);
         let hides = whole.is_some() || engine::html::CopiedNote::say_more(&all_notes, &notes);
@@ -26233,6 +26348,7 @@ mod tests {
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             review: Default::default(),
+            equation_builds: None,
         };
         let cmd_js = serde_wasm_bindgen::to_value(&Command::Ping).expect("encode ping");
         let evt_js = engine
@@ -26360,6 +26476,7 @@ mod tests {
                 CaretSlot { x: 40.0, byte: 4 },
             ],
             caret: None,
+            formula: None,
         };
         /* RTL run: byte order is the reverse of x order. */
         let rtl = RunGeom {
@@ -26373,6 +26490,7 @@ mod tests {
                 CaretSlot { x: 50.0, byte: 8 },
             ],
             caret: None,
+            formula: None,
         };
         let line = LineGeom {
             path: BridgeBlockPath::top(0),
@@ -26419,6 +26537,7 @@ mod tests {
                 CaretSlot { x: 40.0, byte: 4 },
             ],
             caret: None,
+            formula: None,
         };
         let line = LineGeom {
             path: BridgeBlockPath::top(0),
@@ -27119,6 +27238,7 @@ mod tests {
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             review: Default::default(),
+            equation_builds: None,
         };
         e.do_move_caret(MoveDirection::DocHome, false);
         assert_eq!(e.selection.as_ref().unwrap().caret.offset, 0);
@@ -27195,6 +27315,7 @@ mod tests {
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             review: Default::default(),
+            equation_builds: None,
         };
         e.do_move_caret(MoveDirection::Right, false);
         /* RTL flip: visual-Right is logical-backward, so 4 → 2. */
@@ -27262,6 +27383,7 @@ mod tests {
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             review: Default::default(),
+            equation_builds: None,
         };
         e.do_move_caret(MoveDirection::Left, false);
         /* RTL flip: visual-Left is logical-forward, so 4 → 6. */
@@ -27411,6 +27533,7 @@ mod tests {
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             review: Default::default(),
+            equation_builds: None,
         };
         e.do_delete_at_caret(false, true);
         /* "done" deleted → "isn't " remains. The whitespace-classifier
@@ -28141,6 +28264,7 @@ mod tests {
                 layout_audit: std::rc::Rc::default(),
                 placed_ends: None,
                 review: Default::default(),
+                equation_builds: None,
             }
         }
 
@@ -31978,6 +32102,7 @@ mod tests {
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             review: Default::default(),
+            equation_builds: None,
         }
     }
 
@@ -39140,6 +39265,17 @@ mod live_place_tests;
 /// Issues #1024 / #903 — what every command does with a picture selected.
 #[cfg(test)]
 mod object_selection_tests;
+
+#[cfg(test)]
+mod formula_edit_tests;
+
+/// Issue #1027 — a formula has the size and colour of its text.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod formula_look_tests;
+
+/// Issue #899 — a formula in review mode, and one too wide for its column.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod formula_change_tests;
 
 /// What review mode records of a command, and what a decision makes of it.
 #[cfg(test)]

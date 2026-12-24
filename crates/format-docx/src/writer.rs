@@ -425,18 +425,7 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
         }
     }
     if style.says_color() {
-        /* Issue #355 — `w:val` stays the cached RGB (`auto` for the automatic
-        colour and when only the theme half is known); the theme attributes
-        follow as read. */
-        let mut s = match style.named_color() {
-            Some([r, g, b, _]) => format!("<w:color w:val=\"{r:02X}{g:02X}{b:02X}\""),
-            None => String::from("<w:color w:val=\"auto\""),
-        };
-        if let Some(t) = style.color_theme.as_deref() {
-            push_theme_color(t, &mut s);
-        }
-        s.push_str("/>");
-        ch.push(rank(b"w:color"), s);
+        ch.push(rank(b"w:color"), color_xml(style));
     }
     /* `<w:sz>` / `<w:szCs>` — Word's half-point encoding; round to nearest.
     Issue #359 — each slot writes its own element: a source run with only
@@ -515,6 +504,24 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
     }
     ch.push_bag(&style.grab_bag, rpr_child_rank);
     ch
+}
+
+/// `<w:color>` of `style`, nothing when it says none. Issue #355 — `w:val`
+/// stays the cached RGB (`auto` for the automatic colour and when only the
+/// theme half is known); the theme attributes follow as read.
+pub(crate) fn color_xml(style: &SpanStyle) -> String {
+    if !style.says_color() {
+        return String::new();
+    }
+    let mut s = match style.named_color() {
+        Some([r, g, b, _]) => format!("<w:color w:val=\"{r:02X}{g:02X}{b:02X}\""),
+        None => String::from("<w:color w:val=\"auto\""),
+    };
+    if let Some(t) = style.color_theme.as_deref() {
+        push_theme_color(t, &mut s);
+    }
+    s.push_str("/>");
+    s
 }
 
 /// Serialize one run: `<w:r>[<w:rPr>…]<w:t xml:space="preserve">…</w:t></w:r>`.
@@ -3376,7 +3383,7 @@ fn emit_inline_object(
         /* Issue #858 — a formula stands between the runs, and is always
         written from its own bytes. */
         InlineKind::Math { formula } => {
-            let xml = omml::formula_xml(obj.source_xml.as_deref(), formula, style.vanish);
+            let xml = omml::formula_xml(obj.source_xml.as_deref(), formula, style);
             /* Issue #325 — one from the clipboard declares its namespaces
             itself, in the spelling of no particular package. */
             push_utf8(&mint_root(xml.into_owned()), out);
@@ -12084,6 +12091,16 @@ mod spacing_zero_tests;
 #[cfg(test)]
 #[path = "writer_formula_tests.rs"]
 mod formula_tests;
+
+/// Issue #1027 — the size and colour of a formula.
+#[cfg(test)]
+#[path = "writer_formula_look_tests.rs"]
+mod formula_look_tests;
+
+/// Issue #899 — a formula put in or deleted in review mode.
+#[cfg(test)]
+#[path = "writer_formula_change_tests.rs"]
+mod formula_change_tests;
 
 /// Issues #285 / #164 — links and the relationships of the part they are in.
 #[cfg(test)]

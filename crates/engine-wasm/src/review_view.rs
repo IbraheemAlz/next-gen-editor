@@ -526,7 +526,10 @@ impl Engine {
         if anchor == caret {
             return SelectionKind::Linear;
         }
-        if matches!(was, SelectionKind::Object { .. }) {
+        if matches!(
+            was,
+            SelectionKind::Object { .. } | SelectionKind::Equation { .. }
+        ) {
             return was.clone();
         }
         let doc = self.undo.current();

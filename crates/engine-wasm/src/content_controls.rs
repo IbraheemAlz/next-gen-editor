@@ -622,7 +622,8 @@ impl Engine {
         let at = match cmd {
             Command::InsertHorizontalLine
             | Command::InsertReference { .. }
-            | Command::InsertColumnBreak => return selected(),
+            | Command::InsertColumnBreak
+            | Command::InsertEquation { .. } => return selected(),
             Command::InsertPageBreak { at } => match (selected()?, at) {
                 ((start, end), Some(at)) if start == end => at.clone(),
                 (range, _) => return Some(range),
@@ -849,6 +850,22 @@ impl Engine {
             self.commit_story_edit_at(&doc, anchor, caret)
         } else {
             self.commit_edit_at(doc, anchor, caret)
+        }
+    }
+
+    /// Store an edit of the document the selection is in, as one undo step,
+    /// with the selection it leaves.
+    pub(crate) fn commit_selecting(&mut self, doc: DocumentTree, sel: SelectionState) -> Event {
+        let SelectionState {
+            anchor,
+            caret,
+            kind,
+            ..
+        } = sel;
+        if self.story_active() {
+            self.commit_story_edit_as(&doc, anchor, caret, kind)
+        } else {
+            self.commit_edit_as(doc, anchor, caret, kind)
         }
     }
 

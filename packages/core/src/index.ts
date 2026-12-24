@@ -297,6 +297,8 @@ export type {
     ControlDay,
     ControlValue,
     ControlAppearance,
+    EquationState,
+    EquationAlign,
     BridgeHfRole,
     FieldKind,
     TocSwitches,

@@ -35,8 +35,9 @@
 //!
 //! The characters objects are anchored on (pictures, text boxes, note
 //! references and marks) are skipped — a note number keeps its
-//! superscript; a symbol (`<w:sym>`) is a character and is cleared. Links,
-//! fields, comments and bookmarks are ranges over the text and are never
+//! superscript; a symbol (`<w:sym>`) is a character and is cleared, and a
+//! formula loses its size and colour (issue #1027). Links, fields,
+//! comments and bookmarks are ranges over the text and are never
 //! touched: a link loses its blue underline (the `Hyperlink` character
 //! style), not its address.
 //!
@@ -186,11 +187,21 @@ pub(crate) fn repainted_run(target: &SpanStyle, look: &SpanStyle) -> SpanStyle {
 impl Paragraph {
     /// The byte extents of the characters that are OBJECTS, not text: every
     /// inline object's sentinel but a symbol's (`<w:sym>` draws one glyph:
-    /// a character). Clearing and painting formatting skip them.
+    /// a character). The Format Painter copies no formatting from them.
     pub(crate) fn object_extents(&self) -> Vec<(u32, u32)> {
+        self.extents_of(|kind| !matches!(kind, InlineKind::Symbol { .. }))
+    }
+
+    /// The objects clearing and painting formatting skip: a formula has a size
+    /// and a colour as text has (issue #1027).
+    pub(crate) fn unwritten_extents(&self) -> Vec<(u32, u32)> {
+        self.extents_of(|kind| !matches!(kind, InlineKind::Symbol { .. } | InlineKind::Math { .. }))
+    }
+
+    fn extents_of(&self, counts: impl Fn(&InlineKind) -> bool) -> Vec<(u32, u32)> {
         self.inline_objects
             .iter()
-            .filter(|o| !matches!(o.kind, InlineKind::Symbol { .. }))
+            .filter(|o| counts(&o.kind))
             .map(|o| {
                 let len = self
                     .text
@@ -205,15 +216,17 @@ impl Paragraph {
     /// The paragraph with the bytes `[lo, hi)` cleared, object characters
     /// left alone (module docs).
     fn with_cleared_text(&self, lo: u32, hi: u32) -> Paragraph {
-        let objects = self.object_extents();
+        let objects = self.unwritten_extents();
         let edges: Vec<u32> = objects.iter().flat_map(|&(a, b)| [a, b]).collect();
-        self.restyle_pieces(lo, hi, &edges, |at, style| {
+        let mut cleared = self.restyle_pieces(lo, hi, &edges, |at, style| {
             if objects.iter().any(|&(a, b)| a <= at && at < b) {
                 style
             } else {
                 cleared_run(&style)
             }
-        })
+        });
+        cleared.plain_formulas(lo, hi);
+        cleared
     }
 
     /// The paragraph MARK cleared: its modeled formatting

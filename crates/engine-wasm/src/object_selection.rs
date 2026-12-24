@@ -120,7 +120,9 @@ impl Engine {
     /// does a paste, when the object is selected only because it was just put
     /// in (issue #789: two pictures pasted in a row are two pictures).
     pub(super) fn object_before(&mut self, cmd: &Command) -> ObjectBefore {
-        let object = self.object_is_selected();
+        /* Issue #898 — so is the formula the caret is in, of what it does not
+        take itself. */
+        let object = self.object_is_selected() || self.in_equation() && !formula_edit::takes(cmd);
         let selected = self.selection.clone().filter(|_| object);
         let pastes = matches!(cmd, Command::PastePlain { .. } | Command::PasteHtml { .. });
         let goes_behind = |s: &SelectionState| {
@@ -175,13 +177,16 @@ impl Engine {
         let kept = kept.filter(|_| meta.mutates_doc || !meta.moves_selection);
         if let Some(sel) = self.selection.as_mut() {
             sel.kind = match (&sel.kind, kept) {
-                (SelectionKind::TableCells { .. }, _) => sel.kind.clone(),
+                (SelectionKind::TableCells { .. } | SelectionKind::Equation { .. }, _) => {
+                    sel.kind.clone()
+                }
                 _ if undone => SelectionKind::Object { inserted: false },
                 (SelectionKind::Linear, Some(kept)) => kept,
                 _ => sel.kind.clone(),
             };
         }
         self.check_object();
+        self.check_equation();
         /* The reply described the selection as the handler left it. */
         if let Event::SelectionChanged {
             selection_kind,
@@ -196,6 +201,9 @@ impl Engine {
             if matches!(sel.kind, SelectionKind::Object { .. }) {
                 rects.clear();
                 *selection_words = None;
+            }
+            if self.in_equation() {
+                *evt = self.selection_changed();
             }
         }
     }

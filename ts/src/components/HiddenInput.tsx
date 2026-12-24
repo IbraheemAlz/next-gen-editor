@@ -23,6 +23,7 @@ import type { EngineStore } from '../state/engine-store';
 import {
     activeStoryForKeys,
     editingStoryForPointer,
+    equationForKeys,
     fieldCodeViewForKeys,
     sameImageAddr,
     selectImage,
@@ -279,6 +280,16 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
                 e.preventDefault();
                 return;
             }
+        }
+
+        /* Issue #898 — Escape leaves the equation the caret is in, before it
+           leaves the header that holds it. In the body also when the page
+           does not know yet: the engine leaves none when there is none. */
+        const equation = e.key === 'Escape' && equationForKeys();
+        if (equation || (equation === undefined && !editingStoryForPointer())) {
+            e.preventDefault();
+            void post({ type: 'MOVE_CARET', direction: 'OutOfEquation', extend: false });
+            return;
         }
 
         /* Phase 3 (#39) — Esc leaves header/footer editing (Word

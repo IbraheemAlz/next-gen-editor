@@ -139,6 +139,10 @@ pub struct LogicalRange {
 /// put in goes behind it and formatting is its paragraph's. `inserted`: it is
 /// selected because it was just put in, not by the user, so a paste goes
 /// behind it too instead of replacing it (issue #789).
+///
+/// `Equation` (issue #898) is a caret (`anchor` = `caret`) or a selected part
+/// INSIDE an equation, whose character the range covers: typing, the keys and
+/// the clipboard act on the equation's content.
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
@@ -156,6 +160,46 @@ pub enum SelectionKind {
         #[serde(default)]
         inserted: bool,
     },
+    Equation {
+        anchor: EquationPos,
+        caret: EquationPos,
+    },
+}
+
+/// Issue #898 — a place in an equation. `path` leads to a row: the line, then
+/// for each object on the way its item in the row and the argument of it that
+/// is entered. `at` counts the items of the row in front of the place: a
+/// character each, an object (a fraction, a root) as one.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct EquationPos {
+    pub path: Vec<u32>,
+    pub at: u32,
+}
+
+/// Issue #898 — where an equation on a line of its own stands (`<m:jc>`).
+/// `CenterGroup`, what Word starts with, centres its lines as one block.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum EquationAlign {
+    #[default]
+    CenterGroup,
+    Center,
+    Left,
+    Right,
+}
+
+/// Issue #898 — the equation the selection is in, or that it covers and
+/// nothing else.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq)]
+pub struct EquationState {
+    /// Its frame, one per line it stands on (document device px).
+    pub rects: Vec<Rect>,
+    /// What it reads as, in linear form; empty while nothing is typed.
+    pub text: String,
+    /// It stands on a line of its own.
+    pub display: bool,
+    pub align: EquationAlign,
 }
 
 /// Axis-aligned rectangle in CSS pixels.

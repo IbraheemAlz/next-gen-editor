@@ -5,7 +5,7 @@ use super::story_tab_tests::{apply, engine_with};
 use super::*;
 use format_docx::test_fixtures::formulas as omml;
 
-fn with_fonts(mut e: Engine) -> Engine {
+pub(super) fn with_fonts(mut e: Engine) -> Engine {
     for (id, bytes) in [
         (
             "test-arabic",
@@ -22,7 +22,7 @@ fn with_fonts(mut e: Engine) -> Engine {
     e
 }
 
-fn open(body: &str) -> Engine {
+pub(super) fn open(body: &str) -> Engine {
     open_in(with_fonts(engine_with(DocumentTree::from_text(""))), body)
 }
 
@@ -120,22 +120,20 @@ fn a_display_formula_has_its_own_line() {
     assert!((inline - display).abs() < 1.0, "{inline} and {display}");
 }
 
-/// The caret steps over it, a key deletes it, Undo brings it back.
+/// A key behind it deletes it, Undo brings it back.
 #[test]
 fn it_is_one_character_to_the_editor() {
     let mut e = open(&format!(
         "<w:p><w:r><w:t>a</w:t></w:r>{}<w:r><w:t>b</w:t></w:r></w:p>",
         omml::inline(&omml::quadratic())
     ));
-    let caret = |e: &Engine| e.selection.as_ref().expect("a caret").caret.offset;
-    let right = Command::MoveCaret {
-        direction: MoveDirection::Right,
-        extend: false,
+    let behind = bpos_top(0, 4);
+    let range = BridgeLogicalRange {
+        start: behind.clone(),
+        end: behind.clone(),
     };
-    apply(&mut e, right.clone());
-    assert_eq!(caret(&e), 1);
-    apply(&mut e, right);
-    assert_eq!(caret(&e), 4, "over the whole formula");
+    let caret = behind;
+    apply(&mut e, Command::SetSelection { range, caret });
     apply(
         &mut e,
         Command::DeleteAtCaret {
