@@ -61,7 +61,7 @@ pub(crate) fn for_text(doc: &DocumentTree, targets: &[RangeTarget], patch: &mut 
 /// `caret_script_tag`.
 pub(crate) fn slot_at(para: &Paragraph, offset: u32, caret: bool) -> Option<LangSlot> {
     let text = para.text.as_str();
-    let (before, after) = text.split_at(text.floor_char_boundary(offset as usize));
+    let (before, after) = text.split_at(para.snap_offset(offset) as usize);
     let mut back = before.chars().rev().take(crate::SCRIPT_TAG_SCAN);
     let mut on = after.chars().take(crate::SCRIPT_TAG_SCAN);
     if caret {
