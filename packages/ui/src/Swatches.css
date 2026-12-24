@@ -1,0 +1,29 @@
+/*
+ * Swatches — sibling stylesheet: the row of colours of a dialog.
+ */
+
+.nge-swatches {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--nge-space-1);
+}
+
+.nge-swatches__color {
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 1px solid var(--nge-color-border);
+    border-radius: var(--nge-radius-sm);
+    cursor: pointer;
+}
+
+.nge-swatches__color:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+
+.nge-swatches__color[data-active="true"],
+.nge-swatches__color:focus-visible {
+    outline: 2px solid var(--nge-color-primary);
+    outline-offset: 1px;
+}

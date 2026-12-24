@@ -82,6 +82,11 @@ export function openStyle(style: StyleReport): StyleForm {
             scale: silent?.scale ? undefined : effects.scale,
             spacing: silent?.spacing ? undefined : effects.spacing,
             position: silent?.position ? undefined : effects.position,
+            double_strike: silent?.double_strike ? undefined : effects.double_strike,
+            line: silent?.underline_color ? undefined : effects.line,
+            mark: silent?.emphasis ? undefined : effects.mark,
+            kerning: silent?.kerning ? undefined : effects.kerning,
+            ligatures: silent?.ligatures ? undefined : effects.ligatures,
         },
         paragraph: style.paragraph && openForm(style.paragraph),
         based_on: style.based_on?.id ?? '',
@@ -92,6 +97,7 @@ export function openStyle(style: StyleReport): StyleForm {
 /** The check boxes for the letters, in the order of Word's. */
 export const LETTER_BOXES = [
     { box: 'strike', label: 'Strikethrough' },
+    { box: 'double_strike', label: 'Double strikethrough' },
     { box: 'Superscript', label: 'Superscript' },
     { box: 'Subscript', label: 'Subscript' },
     { box: 'small_caps', label: 'Small caps' },
@@ -99,15 +105,18 @@ export const LETTER_BOXES = [
 ] as const;
 export type LetterBox = (typeof LETTER_BOXES)[number]['box'];
 
-type Letters = Pick<StyleForm, 'strike' | 'caps' | 'small_caps' | 'script'>;
+type Letters = Pick<StyleForm, 'strike' | 'caps' | 'small_caps' | 'script' | 'effects'>;
 
 export const isTicked = (form: Letters, box: LetterBox): boolean | undefined =>
     box === 'Superscript' || box === 'Subscript'
         ? form.script && form.script === box
-        : form[box];
+        : box === 'double_strike'
+          ? form.effects.double_strike
+          : form[box];
 
-/** What a click on `box` says: raised and lowered are one value, and capitals
- *  are either all large or small ones too. */
+/** What a click on `box` says: raised and lowered are one value, one line goes
+ *  through the text or two, and capitals are either all large or small ones
+ *  too. */
 export function tick(form: Letters, box: LetterBox, on: boolean): Partial<Letters> {
     switch (box) {
         case 'Superscript':
@@ -118,7 +127,17 @@ export function tick(form: Letters, box: LetterBox, on: boolean): Partial<Letter
         case 'small_caps':
             return { small_caps: on, ...(on && form.caps ? { caps: false } : {}) };
         case 'strike':
-            return { strike: on };
+            return {
+                strike: on,
+                ...(on && form.effects.double_strike
+                    ? { effects: { ...form.effects, double_strike: false } }
+                    : {}),
+            };
+        case 'double_strike':
+            return {
+                effects: { ...form.effects, double_strike: on },
+                ...(on && form.strike ? { strike: false } : {}),
+            };
     }
 }
 
@@ -143,9 +162,16 @@ export const withNow = (styles: readonly Choice[], now: Choice | undefined): Cho
 /** What `now` says: a value taken back to "as in the paragraph" is the plain
  *  one, a style has no way to say nothing any more. */
 function plain(was: EffectsDraft, now: EffectsDraft): EffectsDraft {
-    const or = <K extends 'scale' | 'spacing' | 'position'>(key: K): EffectsDraft[K] =>
+    const or = <K extends keyof EffectsDraft>(key: K): EffectsDraft[K] =>
         now[key] === undefined && was[key] !== undefined ? NO_EFFECTS[key] : now[key];
-    return { ...now, scale: or('scale'), spacing: or('spacing'), position: or('position') };
+    return {
+        ...now,
+        scale: or('scale'),
+        spacing: or('spacing'),
+        position: or('position'),
+        mark: or('mark'),
+        ligatures: or('ligatures'),
+    };
 }
 
 const NOTHING: BridgeSpanStylePatch = {

@@ -100,11 +100,16 @@ paths:
   table style, a paragraph style and a character style toggle each other (`char_styles::over_level_below`); an explicit off in a
   style leaves the value below, one `basedOn` chain does not toggle itself, docDefaults' on stays, the run's own is absolute.
 
+- **What is drawn at letters (#1208 / #912) is `SpanStyle::letters`** (`engine/src/letter_look.rs`): the colour of the line under
+  them, a double strike, outline / shadow / emboss / imprint, the box, the emphasis mark. The names of every kind of line
+  (`w:val`, `.doc`, Word's HTML, the web's) are the one table `KINDS`. Rules that hold in the cascade, not in
+  the buttons: one line through text or two, relief or contour, never both; no line, no colour of a line. Kerning and ligatures
+  are `SpanStyle::typography`; parts of them nobody can set here (`w14:numForm`, `stylisticSets`, `cntxtAlts`) are laid out and kept.
+
 - **A style of one's own (#1298 / #1299) is made from the LOOK of the text, never from its runs** (`engine/src/own_styles.rs`,
   `NewStyle` / `UpdateStyle`). Property by property (`UNITS`; a test holds the table to `SpanStyle`: a new field gets a row): of
   the characters what all the text a reader sees agrees on, of the paragraph all it says itself. Language, script direction,
-  hidden text and the highlight are no look and stay with the text; "Update" leaves the paragraph's direction out too. What is
-  only read (kerning, ligatures) gets no row: a definition cannot say ligatures, and page and file would part.
+  hidden text and the highlight are no look and stay with the text; "Update" leaves the paragraph's direction out too.
   - **The text the look is from looks the same afterwards, to the letter** (`settled`): what the style gives goes from the text,
     what it cannot give here stays (bold in a style of bold text switches it off, a table's style may lie between). All other
     text of an updated style follows it.

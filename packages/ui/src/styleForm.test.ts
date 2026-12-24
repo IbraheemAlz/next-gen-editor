@@ -86,6 +86,11 @@ const strong = {
         small_caps: true,
         script: true,
         behind: true,
+        double_strike: true,
+        underline_color: true,
+        emphasis: true,
+        kerning: true,
+        ligatures: true,
     },
 } as unknown as StyleReport;
 
@@ -171,13 +176,13 @@ describe('the boxes of "Edit style" (issue #1348)', () => {
     it('say lines, capitals, height and the colour behind (issue #1375)', () => {
         const form = openStyle(heading);
         expect([form.behind, form.underline]).toEqual(['#ffff00', 'Double']);
-        expect(ticks(form)).toEqual([false, false, false, true, false]);
+        expect(ticks(form)).toEqual([false, false, false, false, true, false]);
         const bare = { ...heading, attrs: { ...heading.attrs, bg_color: undefined } };
         expect(openStyle(bare as StyleReport).behind).toBe(NO_COLOR);
         /* A character style that says nothing of them. */
         const silent = openStyle(strong);
         expect([silent.behind, silent.underline]).toEqual([undefined, undefined]);
-        expect(ticks(silent)).toEqual(Array(5).fill(undefined));
+        expect(ticks(silent)).toEqual(Array(6).fill(undefined));
 
         const click = (style: StyleReport, box: LetterBox, on: boolean) =>
             sent(style, tick(openStyle(style), box, on));
@@ -191,8 +196,15 @@ describe('the boxes of "Edit style" (issue #1348)', () => {
         expect(click(strong, 'strike', false)).toEqual(only({ strike: false }));
         const raised = { ...form, ...tick(form, 'Superscript', true) };
         expect(ticks({ ...raised, ...tick(raised, 'Subscript', true) })).toEqual([
-            false, false, true, true, false,
+            false, false, false, true, true, false,
         ]);
+        /* One line goes through the text or two (issue #1208). */
+        const twice = { effects: { double_strike: true } };
+        expect(click(heading, 'double_strike', true)).toEqual(only(twice));
+        const struck = { ...heading, attrs: { ...heading.attrs, strike: true } } as StyleReport;
+        expect(click(struck, 'double_strike', true)).toEqual(only({ strike: false, ...twice }));
+        const once = { ...form, ...tick(form, 'double_strike', true) };
+        expect(ticks({ ...once, ...tick(once, 'strike', true) }).slice(0, 2)).toEqual([true, false]);
 
         expect(sent(heading, { behind: NO_COLOR, underline: 'None' })).toEqual(
             only({ bg_color: { r: 0, g: 0, b: 0, a: 0 }, underline: 'None' }),
@@ -200,6 +212,27 @@ describe('the boxes of "Edit style" (issue #1348)', () => {
         expect(sent(strong, { behind: '#00ff00', underline: 'Wavy' })).toEqual(
             only({ bg_color: { r: 0, g: 255, b: 0, a: 255 }, underline: 'Wavy' }),
         );
+    });
+
+    /* Issues #1208 / #912. */
+    it('say the colour of the line, marks, kerning and ligatures', () => {
+        const { effects } = openStyle(heading);
+        expect(effects).toMatchObject({ line: 'automatic', mark: 'None', kerning: 0 });
+        const none = openStyle(strong).effects;
+        expect([none.line, none.mark, none.kerning, none.ligatures]).toEqual(
+            Array(4).fill(undefined),
+        );
+        const marked = { effects: { ...effects, mark: 'Dot', kerning: 8 } as const };
+        expect(sent(heading, marked)).toEqual({
+            run_props: { effects: { emphasis: 'Dot', kerning_from_pt: 8 }, font_slot: 'Both' },
+        });
+        expect(sent(strong, { effects: { ...none, mark: 'None' } })).toEqual({
+            run_props: { effects: { emphasis: 'None' }, font_slot: 'Both' },
+        });
+        expect(refused(heading, { effects: { ...effects, kerning: 0.2 } })).toEqual([
+            expect.stringContaining('Kerning'),
+            undefined,
+        ]);
     });
 
     it('name a font by its name, in both sets with one value', () => {

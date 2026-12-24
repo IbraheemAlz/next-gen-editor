@@ -28,10 +28,10 @@
  * engine's live selection; a collapsed caret arms the formatting for the next
  * keystroke. An `Event::Error` reply is shown inline and the dialog stays open.
  *
- * Issues #857 / #855 — below them, for text of every script: the Hidden
- * box and Word's "Advanced" values the engine lays out (scale, spacing,
- * position; `FontEffectsSection`). Issue #1344 - over text that does not
- * agree on one of them its box is empty too.
+ * Issues #857 / #855 / #1208 / #912 — below them, for text of every script:
+ * lines, marks, the Hidden box and Word's "Advanced" values
+ * (`FontEffectsSection`). Issue #1344 - over text that does not agree on one
+ * of them its box is empty too.
  *
  * Modal via the shared `<Dialog>` primitive (solid-js/web `<Portal>`).
  * Every control carries `data-nge-command="APPLY_FORMATTING_PATCHES"` (the
@@ -56,7 +56,7 @@ import {
 import { Dialog } from './Dialog';
 import { createAnswer } from './dialogAnswer';
 import { effectsPatch, effectsProblem, effectsSeed, NO_EFFECTS } from './fontEffects';
-import { FontEffectsSection } from './FontEffectsSection';
+import { FontEffectsSection, type TextLinesDraft } from './FontEffectsSection';
 import {
     MAX_PT,
     MIN_PT,
@@ -144,6 +144,9 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
     });
     const [effects, setEffects] = createSignal(NO_EFFECTS);
     const [effectsWere, setEffectsWere] = createSignal(NO_EFFECTS);
+    const NO_LINES: TextLinesDraft = { underline: 'None', strike: false };
+    const [lines, setLines] = createSignal(NO_LINES);
+    const [linesWere, setLinesWere] = createSignal(NO_LINES);
     const { problem, say, busy, send } = createAnswer(() => props.onClose());
 
     const seedOf = (key: SlotKey): SlotSeed => {
@@ -166,9 +169,16 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
             setSeeds(next);
             setDrafts('latin', { ...next.latin });
             setDrafts('complex_script', { ...next.complex_script });
-            const shown = effectsSeed(state.attrsAtCaret(), state.attrsMixed());
+            const [attrs, mixed] = [state.attrsAtCaret(), state.attrsMixed()];
+            const shown = effectsSeed(attrs, mixed);
             setEffectsWere(shown);
             setEffects(shown);
+            const drawn: TextLinesDraft = {
+                underline: mixed?.underline ? undefined : (attrs?.underline ?? 'None'),
+                strike: mixed?.strike ? undefined : attrs?.strike === true,
+            };
+            setLinesWere(drawn);
+            setLines(drawn);
             say('');
         });
     });
@@ -177,10 +187,16 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
 
     const changes = () => {
         const of = (key: SlotKey) => slotPatch(seeds()[key], drafts[key]);
+        const { underline, strike } = lines();
+        const were = linesWere();
         return slotFormats(
             of('latin'),
             of('complex_script'),
             effectsPatch(effectsWere(), effects()),
+            {
+                ...(underline !== undefined && underline !== were.underline ? { underline } : {}),
+                ...(strike !== undefined && strike !== were.strike ? { strike } : {}),
+            },
         );
     };
 
@@ -265,7 +281,10 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
                 </div>
                 <FontEffectsSection
                     draft={effects()}
+                    opened={effectsWere()}
                     onChange={(patch) => setEffects((e) => ({ ...e, ...patch }))}
+                    lines={lines()}
+                    onLines={(patch) => setLines((l) => ({ ...l, ...patch }))}
                 />
                 <Show when={problem()}>
                     <div class="nge-form__hint nge-font-dialog__error" role="alert">
