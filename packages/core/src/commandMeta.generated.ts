@@ -187,12 +187,12 @@ export const COMMAND_META: { readonly [K in CommandType]: CommandMeta } = {
     ACCEPT_ALL_REVISIONS: { variant: 'AcceptAllRevisions', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'resolve', reach: 'outside', reads_clock: false },
     REJECT_ALL_REVISIONS: { variant: 'RejectAllRevisions', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'resolve', reach: 'outside', reads_clock: false },
     INSERT_COMMENT: { variant: 'InsertComment', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'body_only', status: { kind: 'implemented' }, protection: 'comment', reach: 'outside', reads_clock: false },
-    DELETE_COMMENT: { variant: 'DeleteComment', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'body_only', status: { kind: 'implemented' }, protection: 'comment', reach: 'outside', reads_clock: false },
+    DELETE_COMMENT: { variant: 'DeleteComment', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'comment', reach: 'outside', reads_clock: false },
     SET_TAB_STOPS: { variant: 'SetTabStops', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'paragraphs', reads_clock: false },
     SET_REVIEW_IDENTITY: { variant: 'SetReviewIdentity', mutates_doc: false, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reach: 'outside', reads_clock: false },
     APPLY_STYLE: { variant: 'ApplyStyle', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'paragraphs', reads_clock: false },
-    RESOLVE_COMMENT: { variant: 'ResolveComment', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'body_only', status: { kind: 'implemented' }, protection: 'comment', reach: 'outside', reads_clock: false },
-    REPLY_TO_COMMENT: { variant: 'ReplyToComment', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'body_only', status: { kind: 'implemented' }, protection: 'comment', reach: 'outside', reads_clock: false },
+    RESOLVE_COMMENT: { variant: 'ResolveComment', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'comment', reach: 'outside', reads_clock: false },
+    REPLY_TO_COMMENT: { variant: 'ReplyToComment', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'comment', reach: 'outside', reads_clock: false },
     MODIFY_STYLE: { variant: 'ModifyStyle', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'outside', reads_clock: false },
     SET_FONT_PRIORITY: { variant: 'SetFontPriority', mutates_doc: false, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reach: 'outside', reads_clock: false },
     SELECT_UNITS_IN_PAGE: { variant: 'SelectUnitsInPage', mutates_doc: false, moves_selection: true, logged: true, journal: 'resolved', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reach: 'outside', reads_clock: false },
@@ -250,6 +250,9 @@ export const COMMAND_META: { readonly [K in CommandType]: CommandMeta } = {
     SORT_PARAGRAPHS: { variant: 'SortParagraphs', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'paragraphs', reads_clock: false },
     GET_TEXT_FIELDS: { variant: 'GetTextFields', mutates_doc: false, moves_selection: false, logged: false, journal: 'as_sent', read_only: true, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reach: 'outside', reads_clock: false },
     GO_TO_NOTE: { variant: 'GoToNote', mutates_doc: false, moves_selection: true, logged: true, journal: 'resolved', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reach: 'outside', reads_clock: false },
+    GET_THEME_COLORS: { variant: 'GetThemeColors', mutates_doc: false, moves_selection: false, logged: false, journal: 'as_sent', read_only: true, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reach: 'outside', reads_clock: false },
+    SET_TEXT_THEME_COLOR: { variant: 'SetTextThemeColor', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'formatting', reach: 'characters', reads_clock: false },
+    EDIT_COMMENT: { variant: 'EditComment', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'comment', reach: 'outside', reads_clock: false },
 };
 
 /** Issue #345 — the protection classes each enforced mode admits
@@ -267,8 +270,8 @@ export const PROTECTION_ADMITS: { readonly [mode: string]: readonly ProtectionCl
  *  being edited (`bridge::ProtectionClass::admitted_in_story_by`). */
 export const PROTECTION_ADMITS_IN_STORY: { readonly [mode: string]: readonly ProtectionClass[] } = {
     readOnly: ['exempt'],
-    comments: ['exempt'],
-    trackedChanges: ['exempt', 'text', 'formatting', 'review_toggle'],
+    comments: ['exempt', 'comment'],
+    trackedChanges: ['exempt', 'comment', 'text', 'formatting', 'review_toggle'],
     forms: ['exempt'],
 };
 

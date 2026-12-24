@@ -1,0 +1,38 @@
+/* What the editor of a paragraph's borders has beside the cell editor's parts
+ * (`BorderEditor.css`). */
+.nge-borders__edge--between {
+    grid-column: 2;
+    grid-row: 2;
+}
+
+/* The selected paragraphs differ there. */
+.nge-borders__edge[aria-pressed='mixed'] {
+    border-style: dashed;
+    background: repeating-linear-gradient(
+        45deg,
+        var(--nge-color-surface) 0 3px,
+        var(--nge-color-border) 3px 6px
+    );
+}
+
+/* "From text": the box of a line stands beside its name, two in a row. */
+.nge-borders__space {
+    display: grid;
+    grid-template-columns: max-content 72px max-content 72px;
+    align-items: center;
+    gap: var(--nge-space-2) var(--nge-space-3);
+    flex: 1 1 100%;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+.nge-borders__space > legend {
+    padding: 0 0 var(--nge-space-1);
+}
+
+/* No line, no distance. */
+.nge-borders__space input:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}

@@ -286,7 +286,9 @@ test("#426: a closed tab's unsaved session is offered to the next tab that boots
     expect(await documentText(a)).not.toContain('orphaned tab words');
 });
 
-test('#426: an undecided offer survives a newer unsaved session (ring of 3)', async ({ page }) => {
+test('#426: an undecided offer survives newer unsaved sessions, of which three are offered', async ({
+    page,
+}) => {
     test.setTimeout(120_000);
     watchDialogs(page);
     await boot(page);
@@ -298,13 +300,14 @@ test('#426: an undecided offer survives a newer unsaved session (ring of 3)', as
     await reloaded(page);
     await expect(page.locator(ROWS)).toHaveCount(2);
 
-    /* A third and fourth session: the ring keeps the newest three. */
+    /* A third and fourth session: the newest three are offered. */
     await typeInto(page, 'third unsaved session');
     await reloaded(page);
     await expect(page.locator(ROWS)).toHaveCount(3);
     await typeInto(page, 'fourth unsaved session');
     await reloaded(page);
     await expect(page.locator(ROWS)).toHaveCount(3);
+    await expect(page.locator(BANNER)).toContainText('An older one is kept, too');
 
     /* Rows are newest first: the last row is the oldest survivor, "second". */
     await page.locator(ROWS).last().locator('.nge-recovery-banner__recover').click();
@@ -312,8 +315,13 @@ test('#426: an undecided offer survives a newer unsaved session (ring of 3)', as
         'second unsaved session',
     );
     expect(await documentText(page)).not.toContain('first unsaved session');
-    /* The other two stay offered. */
-    await expect(page.locator(ROWS)).toHaveCount(2);
+    /* The other two stay offered, and the one that waited joins them (#443). */
+    await expect(page.locator(ROWS)).toHaveCount(3);
+    await expect(page.locator(BANNER)).not.toContainText('kept, too');
+    await page.locator(ROWS).last().locator('.nge-recovery-banner__recover').click();
+    await expect.poll(() => textOrEmpty(page), { timeout: 30_000 }).toContain(
+        'first unsaved session',
+    );
 });
 
 test('#426: a dismissed (seen) entry is evicted before an undecided one', async ({ page }) => {

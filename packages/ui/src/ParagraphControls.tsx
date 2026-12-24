@@ -13,10 +13,11 @@ import {
     withShortcut,
     type FormatShortcutId,
 } from '@nge/core';
-import { ColorButton, TEXT_SWATCHES } from './ColorPickers';
+import { ColorButton } from './ColorPickers';
 import { createMenu } from './createMenu';
 import { Chevron, Icon } from './icons';
 import { PT_PER_INCH } from './measure';
+import { toHex } from './pagePalette';
 import { protectionGate } from './protectionGate';
 import { MAX_SPACING_PT, SPACING_STEP_PT } from './spacingPt';
 import { ToolbarNumber } from './ToolbarNumber';
@@ -159,13 +160,12 @@ export const ParagraphShadingButton: Component = () => {
         <ColorButton
             label="Paragraph shading colour"
             icon="shading"
-            swatches={TEXT_SWATCHES}
             color={last()}
             clearLabel="No colour"
             gate={gate}
-            onPick={([r, g, b], hex) => {
-                setLast(hex);
-                void cmd.setParagraphShading({ r, g, b, a: 255 });
+            onPick={(color) => {
+                setLast(toHex(color));
+                void cmd.setParagraphShading(color);
             }}
             onClear={() => {
                 setLast(undefined);

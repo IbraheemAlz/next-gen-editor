@@ -193,7 +193,7 @@ pub(crate) fn attr_range(tag: &str, name: &str) -> Option<Range<usize>> {
 }
 
 /// Attribute `name` of `tag` as its source spells it.
-pub(super) fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+pub(crate) fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     tag.get(attr_range(tag, name)?)
 }
 
@@ -213,7 +213,7 @@ pub(super) fn foreign_attrs(tag: &str) -> String {
 
 /// `tag` with attribute `name` set to `value` (nothing in it to escape), its
 /// spelling and place kept; appended when the tag does not have it.
-pub(super) fn with_attr(tag: &str, name: &str, value: &str) -> String {
+pub(crate) fn with_attr(tag: &str, name: &str, value: &str) -> String {
     let mut out = tag.to_string();
     let found = attributes(tag).find(|a| a.name == name).map(|a| a.value);
     match found {
@@ -234,7 +234,7 @@ pub(super) fn with_attr(tag: &str, name: &str, value: &str) -> String {
 }
 
 /// `tag` without attribute `name`.
-pub(super) fn without_attr(tag: &str, name: &str) -> String {
+pub(crate) fn without_attr(tag: &str, name: &str) -> String {
     let mut out = tag.to_string();
     let found = attributes(tag).find(|a| a.name == name).map(|a| a.whole);
     if let Some(r) = found {

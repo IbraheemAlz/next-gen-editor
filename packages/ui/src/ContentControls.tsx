@@ -357,7 +357,7 @@ export const ContentControls: Component<ContentControlsProps> = (props) => {
                             )}
                         </For>
                         <Show when={list()?.items.length === 0}>
-                            <li role="none" class="nge-content-control__none">
+                            <li role="none" class="nge-content-control__none" dir="auto">
                                 The list has no items.
                             </li>
                         </Show>

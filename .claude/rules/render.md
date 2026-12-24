@@ -522,10 +522,20 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
 
 ## Canvas2D backend
 
-- **`put_image_data` ignores the canvas clip path** (and the transform), per
-  the Canvas2D spec. Glyphs are blitted with `put_image_data`, so `ctx.clip()`
-  does **not** skip off-region glyphs — cull glyph runs by a bounding-box test
-  in the Rust loop instead. The clip only bounds `fill_rect` / `stroke_rect`.
+- **Text is ONE image per run, over whatever is there (issue #900,
+  `render/src/canvas2d_text.rs`).** `put_image_data` REPLACES every pixel of
+  its rectangle and knows neither the clip nor the transform. Written letter by
+  letter, each letter wiped the ink of the one before where their boxes
+  overlap, and in Arabic one letter stands inside the box of the next ("لا" had
+  no alef, for months, in the reference pictures too). So `merge_run` adds up
+  the masks of a run, cut to the clip, and `Painted` keeps an account of
+  everything on the canvas: on bare paper and on one even colour the image is
+  written as it is, over anything else (an underline, a picture, the run
+  before, the edge of a highlight) it is blended (`Stamp`). Whatever draws on
+  the canvas tells `Painted`; the scene needs to know nothing about it. A
+  line's highlights are painted before all of its letters. The proof is
+  `letters_on_canvas_tests` (browser): every pixel of every mask is there. A
+  reference picture proves nothing about one word: 2 % of a page is a paragraph.
 - **A lost 2D context repaints on restore (issue #502).** A page canvas
   whose context is lost and restored comes back blank, and the #497
   per-canvas display-list memo would skip an unchanged page forever. The
@@ -971,17 +981,9 @@ hard failure so CI catches a new loop instead of a silent recovery.
   is dropped). Beside a float the outline and the fill follow the shortened
   lines, no side line there (`para_border::Steps`, #823). Never stroke a
   `ParagraphBox` rect.
-- **The scene says what a run lands on (issue #936): `render::ground`.** The
-  glyph blit replaces a glyph's whole box, so on anything but bare paper the
-  letters would stand in white boxes. `Ground` goes down the containers with
-  the painter (`scene::Host::ground`) and answers per run: one even colour
-  (`GlyphRun::bg_color`: the highlight, else the paragraph's shading, else its
-  cell's, else the text box's fill), mixed into the masks; or no single colour
-  (`GlyphRun::composite`: over a text box behind the text, in a box without a
-  fill, a word that leaves its cell), drawn with the canvas's own blending;
-  or paper, the plain blit. Pictures, drawings and a coloured page are noticed
-  by the back end (`canvas2d_path::Painted`). A new coloured background either
-  makes a `Ground` or registers itself there.
+- **What text lands on is noticed by the back end** (`canvas2d_text::Painted`,
+  #900, above). `render::ground` (#936: `GlyphRun::{bg_color, composite}`) said
+  it from the scene before; no painter reads that any more, and it goes (#1248).
 
 ## Drawn check boxes (issues #862 / #275)
 
@@ -1074,9 +1076,8 @@ hard failure so CI catches a new loop instead of a silent recovery.
   (`broadcastWantedFaces`), and the font registry loads it and repaints like
   any other face the document needs, so an export waits for it.
 - **Glyphs of a formula stand inside each other's boxes** (a root's degree, a
-  limit), and `put_image_data` replaces every pixel of a glyph's box: a formula
-  run has `GlyphRun::overlaps`, and Canvas2D fills its outlines. Ordinary text
-  still blits (#900).
+  limit), at every size: a formula run has `GlyphRun::overlaps`, and Canvas2D
+  fills its outlines instead of merging masks (#900).
 - Letters outside the mathematical alphabets (words, Arabic) shape as text,
   joined, upright, in the paragraph's families. What their face lacks comes
   from the gap filler of ordinary text (`glyph_fallback::fill_gaps`, which asks
