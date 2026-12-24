@@ -40,8 +40,11 @@ use std::sync::Arc;
 
 mod flow_point;
 mod note_columns;
+mod table_rest;
 pub use flow_point::{FlowPoint, renumber_paragraphs};
 use note_columns::NoRoom;
+#[cfg(test)]
+pub(crate) use table_rest::WHOLE_TABLES;
 
 #[path = "column_balance.rs"]
 mod column_balance;
@@ -500,6 +503,9 @@ pub struct Paginator<'r> {
     /// forced breaks are pieces of ONE block, and two heads of equal line
     /// count must not read as the same content re-placed (churn).
     fingerprint_base: u64,
+    /// Issue #796 — of the table in the flow: the rows behind those the page
+    /// can reach.
+    rest: table_rest::TableRest,
     /// Issue #87 — stage (c): hard cap on emitted pages.
     page_cap: usize,
     /// Set once the cap is hit; every later block is appended to the
@@ -580,6 +586,7 @@ impl<'r> Paginator<'r> {
             fields_frozen: false,
             watchdog: Watchdog::default(),
             fingerprint_base: 0,
+            rest: Default::default(),
             page_cap: DEFAULT_PAGE_CAP,
             capped: false,
             band_notes_seeded: false,
@@ -1447,12 +1454,13 @@ impl<'r> Paginator<'r> {
     /// own re-pushes count (issue #666).
     fn flow_block(
         &mut self,
-        block: LayoutBlock,
+        mut block: LayoutBlock,
         before: f32,
         after: f32,
         observe_first: bool,
         observe: bool,
     ) {
+        let rest_before = self.table_comes(&mut block);
         let mut next = Some(Repush {
             block,
             before,
@@ -1467,7 +1475,15 @@ impl<'r> Paginator<'r> {
         {
             next = self.place_step(block, before, after, count, observe);
             count = observe;
+            if let Some(Repush {
+                block: LayoutBlock::Table(t),
+                ..
+            }) = &mut next
+            {
+                self.next_rows(t);
+            }
         }
+        self.table_done(rest_before);
         if std::mem::take(&mut self.cut_goes_on)
             && let Some(cut) = self.cur_cuts.last_mut()
         {
@@ -1532,6 +1548,7 @@ impl<'r> Paginator<'r> {
         /* Issue #87 stage (c) — past the page cap nothing breaks pages
         any more: append atomically and accept the state. */
         if self.capped {
+            let block = self.with_rest(block);
             self.place_atomic(block, after);
             return None;
         }
@@ -1542,6 +1559,7 @@ impl<'r> Paginator<'r> {
         let stage = if count {
             let mut fp = BlockFingerprint::of(&block, self.cur_blocks.is_empty());
             fp.units = fp.units.saturating_add(self.fingerprint_base);
+            fp.units = fp.units.saturating_add(self.rest.units());
             self.watchdog.observe(fp)
         } else {
             self.watchdog.stage()
@@ -1549,6 +1567,7 @@ impl<'r> Paginator<'r> {
         if stage >= DegradeStage::Freeze {
             let page = self.cur_page_index();
             self.watchdog.note(DegradeReason::FrozenPlacement, page);
+            let block = self.with_rest(block);
             self.place_atomic(block, after);
             return None;
         }
@@ -3301,6 +3320,32 @@ impl<'r> Paginator<'r> {
         }
     }
 
+    /// [`Self::for_each_paragraph_in_block`] for the paragraphs that hold a
+    /// field. The cells of a row without one stay shared (issue #1071).
+    fn for_each_field_paragraph(block: &mut LayoutBlock, f: &mut impl FnMut(&mut ParagraphBox)) {
+        fn has_fields(block: &LayoutBlock) -> bool {
+            match block {
+                LayoutBlock::Paragraph(p) => !p.fields.is_empty(),
+                LayoutBlock::Table(t) => t.rows.iter().any(row_has_fields),
+            }
+        }
+        fn row_has_fields(row: &TableRowBox) -> bool {
+            let mut blocks = row.cells.iter().flat_map(|c| &c.content);
+            blocks.any(has_fields)
+        }
+        match block {
+            LayoutBlock::Paragraph(p) if p.fields.is_empty() => {}
+            LayoutBlock::Paragraph(p) => f(p),
+            LayoutBlock::Table(t) => {
+                for row in t.rows.iter_mut().filter(|r| row_has_fields(r)) {
+                    for inner in row.cells.iter_mut().flat_map(|c| &mut c.content) {
+                        Self::for_each_field_paragraph(inner, f);
+                    }
+                }
+            }
+        }
+    }
+
     fn flush_page(&mut self) {
         self.turn_page(false);
     }
@@ -3417,7 +3462,7 @@ impl<'r> Paginator<'r> {
         /* Issue #77 — the field-code view freezes every field. */
         if !self.fields_frozen {
             for block in blocks.iter_mut() {
-                Self::for_each_paragraph_in_block(block, &mut evaluate);
+                Self::for_each_field_paragraph(block, &mut evaluate);
             }
             for hf in [header.as_mut(), footer.as_mut()].into_iter().flatten() {
                 hf.for_each_paragraph_mut(&mut evaluate);
@@ -3611,7 +3656,7 @@ pub fn stamp_page_count(pages: &mut [PageBox], total: u32) {
     };
     for page in pages {
         for block in page.blocks.iter_mut() {
-            Paginator::for_each_paragraph_in_block(block, &mut stamp);
+            Paginator::for_each_field_paragraph(block, &mut stamp);
         }
         for hf in [page.header.as_mut(), page.footer.as_mut()]
             .into_iter()

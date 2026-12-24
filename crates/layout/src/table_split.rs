@@ -348,18 +348,21 @@ pub fn restack_rows(rows: &mut [TableRowBox]) -> f32 {
 /// but strictly loses lines, so a legitimate multi-page row never reads
 /// as churn.
 pub(crate) fn table_progress_units(rows: &[TableRowBox]) -> u64 {
-    let mut lines = 0u64;
-    for r in rows {
-        for c in &r.cells {
-            if matches!(c.v_merge, engine::VMergeRole::Continue) {
-                continue;
-            }
+    let lines: u64 = rows.iter().map(row_lines).sum();
+    ((rows.len() as u64) << 32) | (lines & 0xffff_ffff)
+}
+
+/// The lines of the paragraphs in a row's cells.
+pub(crate) fn row_lines(row: &TableRowBox) -> u64 {
+    let mut lines = 0;
+    for c in &row.cells {
+        if !matches!(c.v_merge, engine::VMergeRole::Continue) {
             crate::boxes::for_each_paragraph_in_blocks(&c.content, &mut |p| {
                 lines += p.lines.len() as u64;
             });
         }
     }
-    ((rows.len() as u64) << 32) | (lines & 0xffff_ffff)
+    lines
 }
 
 /// Issue #155 — an upper bound on the distinct cuts [`split_row_in_cells`]

@@ -62,6 +62,8 @@ pub mod table_bidi;
 pub mod table_border;
 mod table_merge;
 pub mod table_place;
+#[cfg(test)]
+mod table_rest_tests;
 mod table_split;
 #[cfg(test)]
 mod table_split_tests;
