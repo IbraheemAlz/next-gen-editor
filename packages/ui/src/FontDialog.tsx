@@ -20,9 +20,9 @@
  * mark (`fontSlots.ts`).
  *
  * Apply: per slot, only the fields the user changed go out, as ONE
- * `APPLY_FORMATTING` with that slot (`cmd.setSlotFormat`) — at most two
- * undo steps, and a mixed selection keeps every attribute nobody
- * touched. A changed family is loaded just in time first
+ * `APPLY_FORMATTING` with that slot (`cmd.setSlotFormat`), or one for
+ * both when both are given the same — at most two undo steps, and a mixed
+ * selection keeps every attribute nobody touched. A changed family is loaded just in time first
  * (`registry.ensureFont`). The range is the engine's live selection; a
  * collapsed caret arms the formatting for the next keystroke. An
  * `Event::Error` reply is shown inline and the dialog stays open.
@@ -36,17 +36,25 @@
  * Every control carries `data-nge-command="APPLY_FORMATTING"` (the
  * issue #342 parity matrix) and `data-nge-font-slot` for tests.
  */
-import { createEffect, createSignal, For, Show, untrack, type Component } from 'solid-js';
+import {
+    createEffect,
+    createSignal,
+    createUniqueId,
+    For,
+    Show,
+    untrack,
+    type Component,
+} from 'solid-js';
 import { createStore } from 'solid-js/store';
 import {
     createEditorCommands,
     createEditorState,
-    tError,
     useFontRegistry,
     type FontSlot,
     type SlotFormatPatch,
 } from '@nge/core';
 import { Dialog } from './Dialog';
+import { refusalText } from './ErrorToast';
 import { effectsPatch, effectsProblem, effectsSeed, NO_EFFECTS } from './fontEffects';
 import { FontEffectsSection } from './FontEffectsSection';
 import {
@@ -54,6 +62,7 @@ import {
     MIN_PT,
     roundPt,
     sizeProblem,
+    slotCommands,
     slotPatch,
     slotSeed,
     type SlotDraft,
@@ -120,6 +129,7 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
     const cmd = createEditorCommands();
     const state = createEditorState();
     const registry = useFontRegistry();
+    const form = createUniqueId();
 
     const [drafts, setDrafts] = createStore<Record<SlotKey, SlotDraft>>({
         latin: { ...EMPTY },
@@ -188,15 +198,14 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
         setBusy(true);
         setError(null);
         try {
-            for (const { key, slot } of SLOTS) {
-                const patch = patchFor(key);
+            for (const [slot, patch] of slotCommands(patchFor('latin'), patchFor('complex_script'))) {
                 if (Object.keys(patch).length === 0) continue;
                 if (patch.fontFamily !== undefined) {
                     await registry.ensureFont(patch.fontFamily);
                     patch.fontFamily = registry.nameOf(patch.fontFamily);
                 }
                 const evt = await cmd.setSlotFormat(slot, patch);
-                if (evt.type === 'ERROR') throw new Error(tError(evt.message));
+                if (evt.type === 'ERROR') throw new Error(refusalText(evt));
             }
             props.onClose();
         } catch (e) {
@@ -222,10 +231,10 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
-                        type="button"
+                        type="submit"
+                        form={form}
                         disabled={busy()}
                         data-nge-command="APPLY_FORMATTING"
-                        onClick={() => void apply()}
                     >
                         {t('Apply')}
                     </button>
@@ -233,7 +242,9 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
             }
         >
             <form
+                id={form}
                 class="nge-form nge-font-dialog"
+                noValidate
                 onSubmit={(e) => {
                     e.preventDefault();
                     void apply();

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { typedDecimal } from './typedNumber';
+import { plainNumber, typedDecimal } from './typedNumber';
 
 describe('typedDecimal', () => {
     it('reads the decimal marks and digits people type', () => {
@@ -16,6 +16,10 @@ describe('typedDecimal', () => {
         ] as const) {
             expect(typedDecimal(typed), typed).toBe(value);
         }
+    });
+
+    it('gives a number box the keys it takes', () => {
+        expect(['٣', '۳', '٫', '٤٢', 'x'].map(plainNumber)).toEqual(['3', '3', '.', '42', 'x']);
     });
 
     it('does not guess what is no plain number', () => {

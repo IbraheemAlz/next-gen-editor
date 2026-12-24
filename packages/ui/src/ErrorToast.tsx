@@ -34,7 +34,7 @@ import {
     type ErrorEventLike,
     type ErrorKind,
 } from '@nge/core';
-import { isShownByItsControl } from './errorOwners';
+import { isShownByItsControl, saysItself, unlessSaid } from './errorOwners';
 import './ErrorToast.css';
 
 /** `ErrorKind` -> the user-facing sentence (what happened + what to do).
@@ -147,8 +147,10 @@ const ownWords = (error: { message: string }): string =>
 
 /** What a surface that stays open on a refusal (a dialog) says about it: the
  *  toast's sentence, else the engine's own. What is in the way
- *  (`UnsupportedHere`) only the engine's own says, where it has the words. */
+ *  (`UnsupportedHere`) only the engine's own says, where it has the words.
+ *  Nobody else says it then. */
 export function refusalText(error: { kind?: ErrorKind | undefined; message: string }): string {
+    saysItself(error);
     const own = ownWords(error);
     const said = tEngine(own);
     if (error.kind === 'UnsupportedHere' && (interfaceLanguage() === 'en' || said !== own)) {
@@ -184,15 +186,18 @@ export const ErrorToast: Component<ErrorToastProps> = (props) => {
     const [message, setMessage] = createSignal<string | undefined>(undefined);
     let timer: ReturnType<typeof setTimeout> | undefined;
 
-    createEffect(() => {
-        const text = toastMessageFor(state.lastError(), { ...ERROR_TOAST_COPY, ...props.copy });
-        if (text === undefined) return;
+    const say = (text: string) => {
         setMessage(text);
         if (timer !== undefined) clearTimeout(timer);
         timer = setTimeout(() => {
             timer = undefined;
             setMessage(undefined);
         }, props.durationMs ?? 4000);
+    };
+    createEffect(() => {
+        const error = state.lastError();
+        const text = toastMessageFor(error, { ...ERROR_TOAST_COPY, ...props.copy });
+        if (error !== undefined && text !== undefined) unlessSaid(error, () => say(text));
     });
     onCleanup(() => {
         if (timer !== undefined) clearTimeout(timer);

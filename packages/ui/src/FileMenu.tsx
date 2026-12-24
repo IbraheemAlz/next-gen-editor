@@ -110,7 +110,7 @@ import { Dialog } from './Dialog';
 import { documentNameFor } from './documentName';
 import { createDocumentSaves, type ExportFormat } from './documentSaves';
 import { downloadBlob, triggerDownload } from './download';
-import { isShownByItsControl } from './errorOwners';
+import { unlessSaid } from './errorOwners';
 import { toastMessageFor } from './ErrorToast';
 import {
     asItIsNow,
@@ -363,14 +363,14 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                        — so does an encrypted package opened through the API
                        (an open from File → Open prompts for the password
                        instead, and its errors belong to that dialog). */
-                    if (isShownByItsControl(evt) || toastMessageFor(evt) !== undefined) break;
+                    if (toastMessageFor(evt) !== undefined) break;
                     if (
                         dialogOwnsErrors &&
                         (evt.kind === 'EncryptedDocument' || evt.kind === 'WrongPassword')
                     ) {
                         break;
                     }
-                    showError(openErrorMessage(evt.kind, evt.message));
+                    unlessSaid(evt, () => showError(openErrorMessage(evt.kind, evt.message)));
                     break;
             }
         });
