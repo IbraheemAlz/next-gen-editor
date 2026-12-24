@@ -485,6 +485,22 @@ pub(super) fn apply_patches(mirror: &mut Vec<A11yNode>, patches: Vec<A11yPatch>)
                 }
             }
             A11yPatch::Update { index, node } => mirror[index as usize] = node,
+            A11yPatch::Rows {
+                index,
+                from,
+                removed,
+                rows,
+            } => {
+                let A11yNode::Table(t) = &mut mirror[index as usize] else {
+                    panic!("rows for a node that is no table");
+                };
+                let (from, by) = (from as usize, rows.len() as i64 - i64::from(removed));
+                let behind = from + rows.len();
+                t.rows.splice(from..from + removed as usize, rows);
+                for cell in t.rows[behind..].iter_mut().flat_map(|r| &mut r.cells) {
+                    cell.row = (i64::from(cell.row) + by) as u32;
+                }
+            }
             A11yPatch::Insert { index, node } => mirror.insert(index as usize, node),
             A11yPatch::Remove { index } => drop(mirror.remove(index as usize)),
             A11yPatch::Relabel { index, markers } => {

@@ -11214,17 +11214,31 @@ fn build_a11y_table(
     scope: A11yScope<'_>,
     path: &str,
 ) -> A11yTable {
+    A11yTable {
+        block_index,
+        rows: a11y_rows(t, 0..t.rows.len(), dirs, scope, path),
+    }
+}
+
+/// The rows `range` of the mirror of table `t`, which stands at `path`.
+fn a11y_rows(
+    t: &engine::Table,
+    range: std::ops::Range<usize>,
+    dirs: A11yDirs<'_>,
+    scope: A11yScope<'_>,
+    path: &str,
+) -> Vec<A11yRow> {
     /* Issue #356 — each cell's paragraphs read their table-style layer. */
     let styled = scope
         .sctx
-        .map(|s| engine::resolve_table_layers(t, s.table_styles));
+        .map(|s| engine::resolve_row_layers(t, s.table_styles, range.clone()));
     /* Issue #484 — every cell's region on the GRID (`Table::cell_region`):
     a Restart cell's row span is its vMerge run, matched by grid column
     (a cell index drifts once a row holds a `gridSpan` cell), and `col` is
     its first grid column. Continue cells are skipped from the DOM — the
     Restart cell carries the span. */
-    let mut rows: Vec<A11yRow> = Vec::with_capacity(t.rows.len());
-    for (r, row) in t.rows.iter().enumerate() {
+    let mut rows: Vec<A11yRow> = Vec::with_capacity(range.len());
+    for (r, row) in range.clone().zip(t.rows.range(range)) {
         let mut out_cells: Vec<A11yCell> = Vec::with_capacity(row.cells.len());
         for (c, cell) in row.cells.iter().enumerate() {
             /* Continue rows are visually owned by the Restart above —
@@ -11273,7 +11287,7 @@ fn build_a11y_table(
         }
         rows.push(A11yRow { cells: out_cells });
     }
-    A11yTable { block_index, rows }
+    rows
 }
 
 /// Bridge `TextAttrsPatch` → engine `SpanStyle`. Shared by the body
@@ -37263,6 +37277,9 @@ mod a11y_note_tests;
 /// accessibility mirror, and the size of the deltas that carry them.
 #[cfg(test)]
 mod a11y_semantics_tests;
+/// Issue #1071 — the rows of a table an edit sends the mirror.
+#[cfg(test)]
+mod a11y_table_rows_tests;
 
 #[cfg(test)]
 mod a11y_object_tests;

@@ -410,7 +410,8 @@ mod table_style_tests;
 pub use table_style::{
     CellFormat, FoldedTableStyle, RegionSet, TableCellLayer, TableFormat, TableLook, TableRegion,
     TableStyle, TableStylePart, applied_table_style, fold_table_style, resolve_cell_borders,
-    resolve_cell_layer, resolve_cell_shading, resolve_table_format, resolve_table_layers,
+    resolve_cell_layer, resolve_cell_shading, resolve_row_layers, resolve_table_format,
+    resolve_table_layers,
 };
 mod text_remap;
 mod tracked;

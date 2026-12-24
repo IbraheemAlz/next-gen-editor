@@ -1,7 +1,7 @@
 //! The accessibility mirror's list semantics (issue #758) and its
 //! incremental delta (Backlog #10).
 
-use bridge::{A11yListItem, A11yNode, A11yParagraph, A11yPatch};
+use bridge::{A11yCell, A11yListItem, A11yNode, A11yParagraph, A11yPatch, A11yRow};
 
 /// Issue #758 — the list facts of `p` for the mirror: its list, its level
 /// and the marker the page paints (`resolved_marker`, symbol-font codes
@@ -80,6 +80,38 @@ fn same_but_marker(a: &A11yNode, b: &A11yNode) -> bool {
         && *runs == b.runs
 }
 
+/// Issue #1071 — the rows that make `old`, the rows of the table at `index`
+/// from row `first` on, the rows `new`. `None` when they have none in common.
+pub(crate) fn changed_rows(
+    index: u32,
+    first: usize,
+    old: &[A11yRow],
+    new: &[A11yRow],
+) -> Option<A11yPatch> {
+    let most = old.len().min(new.len());
+    let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let by = new.len() as i64 - old.len() as i64;
+    let moved = |a: &A11yCell| A11yCell {
+        row: (i64::from(a.row) + by) as u32,
+        ..a.clone()
+    };
+    let same = |(a, b): &(&A11yRow, &A11yRow)| match by {
+        0 => a == b,
+        _ => {
+            let cells = a.cells.iter().map(moved);
+            a.cells.len() == b.cells.len() && cells.eq(b.cells.iter().cloned())
+        }
+    };
+    let tail = old.iter().rev().zip(new.iter().rev());
+    let tail = tail.take(most - head).take_while(same).count();
+    (head + tail > 0).then(|| A11yPatch::Rows {
+        index,
+        from: (first + head) as u32,
+        removed: (old.len() - head - tail) as u32,
+        rows: new[head..new.len() - tail].to_vec(),
+    })
+}
+
 /// Diff two accessibility node lists into the minimal patch set (Backlog
 /// #10).
 ///
@@ -141,10 +173,16 @@ pub(crate) fn diff_a11y(prev: &[A11yNode], next: &[A11yNode]) -> Vec<A11yPatch> 
     for (old, new) in pairs {
         let (was, node) = (&prev[old], &next[new]);
         if !same_but_marker(was, node) {
-            updates.push(A11yPatch::Update {
+            let rows = match (was, node) {
+                (A11yNode::Table(a), A11yNode::Table(b)) if a.block_index == b.block_index => {
+                    changed_rows(old as u32, 0, &a.rows, &b.rows)
+                }
+                _ => None,
+            };
+            updates.push(rows.unwrap_or_else(|| A11yPatch::Update {
                 index: old as u32,
                 node: node.clone(),
-            });
+            }));
             continue;
         }
         let Some(marker) = marker_of(node).filter(|m| marker_of(was) != Some(m)) else {
@@ -192,6 +230,7 @@ pub(crate) fn diff_a11y_behind(at: usize, prev: &[A11yNode], next: &[A11yNode]) 
             A11yPatch::Replace { .. } => {}
             A11yPatch::Shift { index, .. }
             | A11yPatch::Update { index, .. }
+            | A11yPatch::Rows { index, .. }
             | A11yPatch::Insert { index, .. }
             | A11yPatch::Remove { index }
             | A11yPatch::Relabel { index, .. } => *index += at as u32,

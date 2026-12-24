@@ -1022,11 +1022,20 @@ pub fn resolve_cell_borders(
 /// the text formatting (the cached-layout key, the accessibility mirror).
 /// Same rules, same layers; everything else is left at its default.
 pub fn resolve_table_layers(table: &Table, styles: &HashMap<String, TableStyle>) -> TableFormat {
+    resolve_row_layers(table, styles, 0..table.rows.len())
+}
+
+/// [`resolve_table_layers`] for `rows` alone: the others say nothing.
+pub fn resolve_row_layers(
+    table: &Table,
+    styles: &HashMap<String, TableStyle>,
+    range: std::ops::Range<usize>,
+) -> TableFormat {
     let scope = TableStyleScope::new(table, styles);
     let mut layers: Vec<TableCellLayer> = Vec::new();
     let mut layer_of: HashMap<RegionSet, usize> = HashMap::new();
-    let mut rows: Vec<Vec<CellFormat>> = Vec::with_capacity(table.rows.len());
-    for (ri, row) in table.rows.iter().enumerate() {
+    let mut rows: Vec<Vec<CellFormat>> = vec![Vec::new(); range.start];
+    for (ri, row) in range.clone().zip(table.rows.range(range)) {
         let mut out = Vec::with_capacity(row.cells.len());
         let sides = row_sides(row);
         for (_, col, span) in row.grid_extents() {

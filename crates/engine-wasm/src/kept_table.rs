@@ -123,7 +123,7 @@ fn continues_merge(row: Option<&engine::TableRow>) -> bool {
 
 /// Whether the table's formatting has the same to say about two versions of a
 /// row.
-fn same_shape(a: &engine::TableRow, b: &engine::TableRow) -> bool {
+pub(crate) fn same_shape(a: &engine::TableRow, b: &engine::TableRow) -> bool {
     let cells = a.cells.iter().zip(&b.cells);
     a.props == b.props
         && a.cells.len() == b.cells.len()
