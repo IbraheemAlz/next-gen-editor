@@ -432,6 +432,7 @@ fn paragraph_look(p: &Paragraph, was: &ParaPropsChange, out: &mut Vec<&'static s
         now.keep_next != before.keep_next
             || now.keep_lines != before.keep_lines
             || now.page_break_before != before.page_break_before
+            || now.page_break_before_off != before.page_break_before_off
             || now.widow_control != before.widow_control,
         "line-and-page-breaks",
     );

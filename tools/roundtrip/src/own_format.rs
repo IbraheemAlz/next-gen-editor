@@ -1,12 +1,15 @@
-//! Steps 240 / 241 — a paragraph's `<w:pPr>` says what the paragraph itself
-//! says (issues #841 / #840): editing its style or giving it another one
-//! writes none of the style's values into it, and its own
-//! `<w:widowControl>` is read and kept.
+//! Steps 240 / 241 / 330 — a paragraph's `<w:pPr>` says what the paragraph
+//! itself says (issues #841 / #840 / #217): editing its style, giving it
+//! another one or changing one of its properties writes none of the style's
+//! values into it, and its own `<w:widowControl>` is read and kept.
 
 use super::{assert_document_xml_well_formed, entry_bytes, extract_doc_xml, read_docx};
 use anyhow::{Context, Result, bail};
-use engine::{Alignment, BlockPath, DocumentTree, LogicalPos, ParaProperties, Spacing};
-use format_docx::test_fixtures::{docx_with_body, styles_patch_docx};
+use engine::{
+    Alignment, BlockPath, CellBorders, DocumentTree, LogicalPos, ParaProperties, Spacing, TabKind,
+    TabStopPatch,
+};
+use format_docx::test_fixtures::{docx_with_body, docx_with_styles, styles_patch_docx};
 use format_docx::{DocxArchive, write_docx};
 
 fn at(block: u32) -> LogicalPos {
@@ -111,5 +114,66 @@ pub(super) fn run_widow_control_roundtrip() -> Result<()> {
         .replace("<w:t>Loose", "<w:t>xLoose");
     check("step 241", &archive, &edited, &want)?;
     println!("[roundtrip] step 241 OK — a paragraph's own widowControl is read and kept");
+    Ok(())
+}
+
+/// Step 330 (#217 / #431 / #1073) — tab stops, borders and shading beside
+/// those of the style: the paragraph gains the one thing that changed, or the
+/// mark that takes the style's away.
+pub(super) fn run_own_parts_roundtrip() -> Result<()> {
+    let styles = "<w:style w:type=\"paragraph\" w:styleId=\"Header\"><w:name w:val=\"header\"/><w:pPr>\
+         <w:pBdr><w:top w:val=\"single\" w:sz=\"4\" w:space=\"1\" w:color=\"FF0000\"/>\
+         <w:bottom w:val=\"single\" w:sz=\"4\" w:space=\"1\" w:color=\"0000FF\"/></w:pBdr>\
+         <w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"FFFF00\"/>\
+         <w:tabs><w:tab w:val=\"center\" w:pos=\"4680\"/><w:tab w:val=\"right\" w:pos=\"9360\"/></w:tabs>\
+         </w:pPr></w:style>";
+    let own = "<w:pStyle w:val=\"Header\"/>";
+    let fixture = docx_with_styles(
+        &format!("<w:p><w:pPr>{own}</w:pPr><w:r><w:t>Left</w:t></w:r></w:p>"),
+        styles,
+    );
+    let archive = read_docx(&fixture).context("step 330: read")?;
+    let doc = &archive.document;
+    let Some(p) = doc.nth_paragraph(0) else {
+        bail!("step 330: no paragraph");
+    };
+    if p.props.tab_stops.len() != 2 || !p.direct_overrides.tab_stops.is_empty() {
+        bail!("step 330: the style's stops: {:?}", p.props.tab_stops);
+    }
+    let stop = |position_pt, kind| TabStopPatch {
+        position_pt,
+        kind,
+        leader: None,
+    };
+    let more = vec![stop(100.0, TabKind::Left), stop(234.0, TabKind::Center)];
+    let borders = p
+        .props
+        .borders
+        .clone()
+        .map(|b| CellBorders { bottom: None, ..b });
+    let cases = [
+        (
+            "a stop added, one taken away",
+            doc.set_tab_stops(at(0), at(0), more),
+            "<w:tabs><w:tab w:val=\"left\" w:pos=\"2000\"/>\
+             <w:tab w:val=\"clear\" w:pos=\"9360\"/></w:tabs>",
+        ),
+        (
+            "a line taken away",
+            doc.set_paragraph_borders(at(0), at(0), borders),
+            "<w:pBdr><w:bottom w:val=\"none\" w:sz=\"0\"/></w:pBdr>",
+        ),
+        (
+            "the colour taken away",
+            doc.set_paragraph_shading(at(0), at(0), None),
+            "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"auto\"/>",
+        ),
+    ];
+    let source = doc_xml(&fixture)?;
+    for (what, edited, gained) in cases {
+        let want = source.replace(own, &format!("{own}{gained}"));
+        check(&format!("step 330 ({what})"), &archive, &edited, &want)?;
+    }
+    println!("[roundtrip] step 330 OK — a paragraph says only what its style does not");
     Ok(())
 }

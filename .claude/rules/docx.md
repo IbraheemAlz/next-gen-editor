@@ -458,12 +458,24 @@ paths:
   stays; `props.borders` is the cascade's answer. So `ApplyStyle` /
   `ModifyStyle` keep them and the writer has them; the picker's read-back
   reports painted edges only.
+- **What a paragraph says itself is decided in the model (issues #217 /
+  #431).** `direct_overrides` is the truth, and `writer::own_props` turns it
+  into what the file says, for a spliced (both sides of the comparison), a
+  regenerated and a minted paragraph alike. A command that sets a value to
+  what shows under the paragraph (its style; in a cell over the table's)
+  leaves it to the style, as Word stores a difference: every paragraph
+  command goes through `DocumentTree::try_format_paragraphs`
+  (`engine/src/own_values.rs`), never through `mutate_format_in_top`. "None"
+  over a style's value is said out loud: `BorderStyle::None` (an edge),
+  `NO_COLOR` (the fill, `w:fill="auto"`; read it through
+  `ParaProperties::fill()`), `page_break_before_off`. Harness:
+  `tools/roundtrip` step 330.
 - **Paragraph spacing cascades per gap, zeros included (issue #623).**
   `w:before` / `w:after` each come from the last level that NAMES them
   (§17.3.1.33), and an explicit `"0"` names one: the reader records it
   (`ParaProperties::set_space_before` / `set_space_after` →
   `spacing_zero`, serialized only when set), `merged_with` folds each gap
-  on its own, the writer spells a named zero, `without_inherited` leaves
+  on its own, the writer spells a named zero, `writer::own_props` leaves
   each inherited gap out on its own. "Table Grid", "No Spacing" and every
   Word heading rely on it. Set a gap through the setters, never by
   assigning `spacing.after_twips = 0`. The automatic gaps
@@ -601,7 +613,7 @@ paths:
   byte-neutral: a regenerated `<w:pPr>` with no source to splice leaves
   out every field the paragraph only INHERITS — equal to its style
   cascade (docDefaults → its applied style's chain) and not set in
-  `direct_overrides` (`writer::without_inherited`, issue #560: the #431
+  `direct_overrides` (`writer::own_props`, issue #560: the #431
   rule for every link of the cascade, the docDefaults included; inside
   `write_docx` only) — and `build_styles_xml` keeps `w:default="1"`.
   Harness: `tools/roundtrip` step 64 (`default_style_rtl.docx`);
@@ -765,12 +777,18 @@ The `tools/roundtrip/` harness asserts:
 - Bags never cascade (`merged_with` keeps the patch's bag, else the
   receiver's); style definitions carry none. Adjacent spans coalesce only
   when the whole `SpanStyle` — bag included — is equal.
-- The writer synthesizes the part root but re-declares the source root's
-  attributes (`DocxArchive::document_root_attrs`), so root-bound foreign
-  prefixes (`w14:`, `mc:`) stay well-formed on passthrough AND regenerated
-  content. A fragment relying on a prefix bound only on an intermediate
-  ancestor is dropped at capture (`grab_bag::bound_by_root`) rather than
-  written unbound.
+- **A part written again keeps everything around its blocks (issues #112 /
+  #136):** what stands in front of the root, its start tag, its end tag and what
+  follows. For the main part that is the `DocumentEnvelope`, for a header or a
+  footer `part_edit`'s `PartLayout::envelope` of the source part, or of the one a
+  "Link to Previous" copy was made of. `writer_roots.rs` `complete` is the ONE
+  place that adds to a root: a binding for a prefix the content uses and nobody
+  binds, as another root of the document binds it, else as it is known; no save
+  is refused for a name. Without the source part the root is made here, with the
+  attributes the tree recorded (`document_root_attrs`, `part_root_attrs`).
+  Harness: `tools/roundtrip` step 336. A fragment relying on a prefix bound only
+  on an intermediate ancestor is dropped at capture (`grab_bag::bound_by_root`)
+  rather than written unbound.
 - **Two save paths (issues #100 / #134).** The live editor (engine-wasm
   `SaveDocx` / `SaveDocument`) has no `DocxArchive`; it calls
   `format_docx::save_docx(&DocumentTree)`. A tree read from `.docx`
@@ -781,9 +799,9 @@ The `tools/roundtrip/` harness asserts:
   through `write_docx` — siblings byte-identical, new pictures get media
   parts + rels + content-type defaults (#135, `media_plan.rs`). Only an
   engine-authored tree (no package) falls back to `build_minimal_docx`. So the reader ALSO records the
-  roots on the tree: `DocumentTree::document_root_attrs` (document + header/
-  footer roots) and `DocumentTree::part_root_attrs` (per-entry, e.g. note
-  parts whose root binds prefixes the document root does not). Any part a
+  roots on the tree: `DocumentTree::document_root_attrs` (the document's) and
+  `DocumentTree::part_root_attrs` (a note part's by its entry, a header's or a
+  footer's by its relationship id, where they say something else). Any part a
   writer regenerates from the tree alone must re-declare the matching
   entry. `check_document_xml_well_formed` / `check_part_xml_well_formed`
   are namespace-aware: an unbound prefix fails the guard.
@@ -965,6 +983,18 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   permission / move ranges, an empty `<w:fldSimple/>`, text-less runs with
   only unmodeled content, pretty-print whitespace) re-emit at their
   (remapped) text offset between runs.
+- **What a run holds behind its text stays in the run (issues #450 / #458):**
+  `MarkerRole::Inside`, the start tag of a further `<w:t>` or an element the
+  reader does not know (`<w:pgNum/>`). Only the writer of that run writes it
+  (`run_content`); whoever walks markers BETWEEN runs asks
+  `MarkerRole::stands_between_runs`. A hyphen keeps its spelling, letter or
+  element, one by one (`MarkerRole::Break`, #871); a typed one is always an
+  element. A phonetic guide (`<w:ruby>`,
+  `schema/ruby.rs`) is a wrapper around its word: the word is the paragraph's
+  text, the small text only bytes (#1189); it goes with the last letter of the
+  word, and a link over a part of the word ends it. Harness:
+  `tools/roundtrip` steps 331 to 334 (`kept_markup.rs`), engine-wasm
+  `kept_markup_tests`.
 - **Comment anchors (issue #243)** are *verified* markers
   (`SourceMarker::comment`, `schema::comment_anchors`): a
   `<w:commentRangeStart/End/>` replays verbatim only where the tree-level
@@ -1044,7 +1074,12 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   end` run range (balanced, root-bound), replacing the markers captured
   inside it (name bookmark, text-less runs). Kept out of the field model.
   A field nested in another field's *instruction* is never a span of its
-  own (only the enclosing field's span may keep it). Content markers are
+  own (only the enclosing field's span may keep it). Issue #466: field code
+  that no field of the model writes (it goes on behind a cell paragraph, lies
+  across an `mc:AlternateContent`, has no name, never ends) is kept run by run
+  in the same way: `run_field_code` keeps every such run at once,
+  `drop_field_code` takes it back when a field that writes it is made.
+  Content markers are
   Tier 3: when the offsets go stale they are still written, at the offset
   clamped to the text, and `write_docx_with_notes` reports
   `WriteNote::StaleMarkupClamped` (verbatim markers stay dropped).
@@ -1086,13 +1121,16 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   its runs as paragraph content; its wrapper rides as a marker pair —
   `MarkerRole::Open { id, close_xml }` (`<w:sdt>…<w:sdtContent>`, the
   `sdtPr` subtree skipped whole by the parser) and `MarkerRole::Close
-  { id }` (`</w:sdtContent>…</w:sdt>`), `id` = the source byte offset. An
-  insertion at the closer's offset lands inside the control. The writer
+  { id }` (`</w:sdtContent>…</w:sdt>`), `id` = the source byte offset. Text
+  typed at the closer's offset lands inside a content control and outside any
+  other wrapper (`content_control::markers_before_insertion`), which goes with
+  the last of its text (custom XML stays, empty). The writer
   (`positioned_markers`) pairs them with a stack (an orphaned closer is
   dropped, an opener that lost its closer — a split — closes with
   `close_xml` at the paragraph end) and checks every pair against the
-  wrappers it regenerates (hyperlinks, `ins` / `del`, local fields,
-  `nests_with`): a pair that would cross one is widened to a fixpoint and
+  wrappers it regenerates (`writer_wrapper_sides.rs`, #272 / #458): a tracked
+  change that crosses it is cut in two at its edge; one that would cross a link
+  or a local field is widened to a fixpoint and
   the markers are emitted in a constructed order, noted as
   `WriteNote::InlineWrapperWidened`. Row / cell-level `sdt` inside a
   regenerated table ride the table markup (#248, below).
@@ -1186,6 +1224,13 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   the run (`parts::format_change`: `prev_attrs` = the recorded rPr) —
   the element still rides the grab bag; accepting drops it
   (`SpanStyle::for_typing`), rejecting restores `prev_attrs`.
+- **The start tag of a tracked change is the source's (issue #306).** The model
+  holds kind, id, author, date and move name; a tag that says more
+  (`w16du:dateUtc`) or spells it otherwise is kept in `SourceMarkup::changes`.
+  `writer::change_tags` is the one place that opens a change: it finds the tag
+  by what the model holds, for every piece an edit cut the change into and for
+  the changes of a mark; only the id of a second piece is new. Harness:
+  `tools/roundtrip` step 335.
 - **Tracked formatting made in the editor (issue #381).** With review
   mode on, `ApplyFormatting` goes through
   `DocumentTree::tracked_apply_style_targets` (engine `tracked_format.rs`):
@@ -1480,7 +1525,8 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
     interleaves the markers by slot (`emit_boundaries`), clamped to what
     is there — a `<w:proofErr/>` before `</w:hyperlink>` stays inside the
     link, an edit that moved a marker can never make it cross a wrapper.
-    Content-control openers / closers always sit between.
+    The openers and closers of wrappers have slots too: one that begins or
+    ends where a link, a change or a field does stays on its side of it.
   - `_Toc*` bookmarks keep their source position as *verified* markers
     (`SourceMarker::toc_bookmark`): replayed while the paragraph still owns
     the bookmark (then it does not wrap the content there), dropped

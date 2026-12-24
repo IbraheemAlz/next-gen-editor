@@ -1618,6 +1618,14 @@ How markers travel around a control.
 
 /// The marker index range `(opener, closer)` of every `<w:sdt>` pair.
 fn pairs(markers: &[SourceMarker]) -> Vec<(usize, usize)> {
+    let mut out = wrapper_pairs(markers);
+    out.retain(|&(o, _)| is_control(&markers[o].xml));
+    out
+}
+
+/// The same of every wrapper around text: the smart tags, custom XML
+/// elements and `mc:AlternateContent` too.
+fn wrapper_pairs(markers: &[SourceMarker]) -> Vec<(usize, usize)> {
     let mut stack: Vec<(u32, usize)> = Vec::new();
     let mut out = Vec::new();
     for (i, mk) in markers.iter().enumerate() {
@@ -1626,9 +1634,7 @@ fn pairs(markers: &[SourceMarker]) -> Vec<(usize, usize)> {
             MarkerRole::Close { id } => {
                 if let Some(k) = stack.iter().rposition(|(j, _)| j == id) {
                     let (_, o) = stack.remove(k);
-                    if is_control(&markers[o].xml) {
-                        out.push((o, i));
-                    }
+                    out.push((o, i));
                 }
             }
             _ => {}
@@ -1642,21 +1648,57 @@ fn pairs(markers: &[SourceMarker]) -> Vec<(usize, usize)> {
 ///
 /// - an EMPTY control at `off` takes the text in (its opener stays);
 /// - behind a control whose content cannot be continued there
-///   ([`ContentControl::continues_at_end`]) its closer stays.
+///   ([`ContentControl::continues_at_end`]) and behind a phonetic guide,
+///   which belongs to one word, the closer stays;
+/// - what stands in a link, a tracked change or a field that ends at `off`
+///   stays in it, for the text goes behind that end (issue #272).
 ///
 /// `0`: every marker at `off` slides right, the general rule of #245.
 pub(crate) fn markers_before_insertion(markers: &[SourceMarker], off: u32) -> usize {
+    before_an_end(markers, off).max(before_control_text(markers, off))
+}
+
+/// The markers in a link, a change or a field that ends at `off`. The end of
+/// a control that takes the text in goes with the text all the same, and
+/// what is behind it too.
+fn before_an_end(markers: &[SourceMarker], off: u32) -> usize {
+    let goes_on = |closer: usize| {
+        pairs(markers)
+            .into_iter()
+            .find(|&(_, c)| c == closer)
+            .and_then(|(o, _)| ContentControl::parse(&markers[o].xml))
+            .is_some_and(|c| c.continues_at_end())
+    };
+    let mut stay = 0;
+    let beside = |m: &SourceMarker| m.at == off && m.role.stands_between_runs();
+    for (i, m) in markers.iter().enumerate().filter(|(_, m)| beside(m)) {
+        let closer = matches!(m.role, MarkerRole::Close { .. });
+        if m.closes_after == 0 || (closer && goes_on(i)) {
+            break;
+        }
+        stay = i + 1;
+    }
+    stay
+}
+
+/// The markers in front of the text an empty control takes in, or behind
+/// which a control ends that takes none.
+fn before_control_text(markers: &[SourceMarker], off: u32) -> usize {
     if !markers
         .iter()
         .any(|m| m.at == off && matches!(m.role, MarkerRole::Close { .. }))
     {
         return 0;
     }
-    let at_off: Vec<(usize, usize)> = pairs(markers)
+    let at_off: Vec<(usize, usize)> = wrapper_pairs(markers)
         .into_iter()
         .filter(|&(_, c)| markers[c].at == off)
         .collect();
-    let parsed = |o: usize| ContentControl::parse(&markers[o].xml);
+    let parsed = |o: usize| {
+        Some(&markers[o].xml)
+            .filter(|xml| is_control(xml))
+            .and_then(|xml| ContentControl::parse(xml))
+    };
     if let Some(o) = at_off
         .iter()
         .filter(|&&(o, _)| markers[o].at == off)
@@ -1668,17 +1710,41 @@ pub(crate) fn markers_before_insertion(markers: &[SourceMarker], off: u32) -> us
     }
     at_off
         .iter()
-        .filter(|&&(o, _)| parsed(o).is_some_and(|c| !c.continues_at_end()))
+        .filter(|&&(o, _)| {
+            is_phonetic_guide(&markers[o].xml) || parsed(o).is_some_and(|c| !c.continues_at_end())
+        })
         .map(|&(_, c)| c + 1)
         .max()
         .unwrap_or(0)
 }
 
-/// Bytes `[s, e)` are being removed: a control the range covers together
-/// with something around it goes too, and one whose placeholder (or whose
-/// check box) is the range itself. An empty control goes only when the
-/// range reaches past it on both sides.
-pub(crate) fn drop_covered_controls(markers: &mut Vec<SourceMarker>, s: u32, e: u32) {
+/// Whether `open_xml` starts a phonetic guide (issue #450): the run that
+/// holds the `<w:ruby>`, the only wrapper that is a run.
+pub fn is_phonetic_guide(open_xml: &[u8]) -> bool {
+    open_xml.starts_with(b"<w:r")
+        && open_xml
+            .get(4)
+            .is_some_and(|&c| c == b'>' || is_xml_space(c))
+}
+
+/// Whether the wrapper that starts with `open_xml` goes with the last of its
+/// text. A control stays and shows its placeholder; a custom XML element
+/// stays, its document type may ask for one without a value. Of a smart tag
+/// or a phonetic guide nothing is left to say, and an `mc:AlternateContent`
+/// would keep the text in the branch for older readers.
+fn goes_with_its_text(open_xml: &[u8]) -> bool {
+    if is_control(open_xml) {
+        return ContentControl::parse(open_xml)
+            .is_some_and(|k| k.placeholder || !k.has_placeholder());
+    }
+    !open_xml.starts_with(b"<w:customXml")
+}
+
+/// Bytes `[s, e)` are being removed: a wrapper the range covers together
+/// with something around it goes too, and one that
+/// [`goes_with_its_text`] when the range is just that. An empty one goes
+/// only when the range reaches past it on both sides.
+pub(crate) fn drop_covered_wrappers(markers: &mut Vec<SourceMarker>, s: u32, e: u32) {
     if !markers
         .iter()
         .any(|m| m.at >= s && m.at <= e && matches!(m.role, MarkerRole::Close { .. }))
@@ -1686,17 +1752,13 @@ pub(crate) fn drop_covered_controls(markers: &mut Vec<SourceMarker>, s: u32, e: 
         return;
     }
     let mut gone: Vec<usize> = Vec::new();
-    for (o, c) in pairs(markers) {
+    for (o, c) in wrapper_pairs(markers) {
         let (a, b) = (markers[o].at, markers[c].at);
         let covered = s <= a && b <= e;
         let drop = if a == b {
             s < a && b < e
         } else {
-            covered
-                && (s < a
-                    || b < e
-                    || ContentControl::parse(&markers[o].xml)
-                        .is_some_and(|k| k.placeholder || !k.has_placeholder()))
+            covered && (s < a || b < e || goes_with_its_text(&markers[o].xml))
         };
         if drop {
             gone.extend([o, c]);

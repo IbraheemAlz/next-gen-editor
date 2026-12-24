@@ -122,17 +122,17 @@ fn typing_after_a_style_edit_changes_the_text_only() {
 #[test]
 fn a_change_of_the_paragraph_is_written_after_a_style_edit() {
     let (archive, xml) = open();
-    /* The quote's style is centred. The user centres the first heading
-    itself, and makes the quote's style left-aligned afterwards. */
+    /* The quote's style is centred. The user makes it left-aligned and
+    centres the paragraph itself. */
     let doc = archive
         .document
         .set_paragraph_style(at(3, 0), at(3, 0), Some("Quoted".into()));
-    let doc = doc.set_alignment(at(3, 0), at(3, 0), Alignment::Center);
     let left = ParaProperties {
         alignment: Some(Alignment::Start),
         ..Default::default()
     };
     let doc = doc.modify_style("Quoted", Some(left), None, None, None);
+    let doc = doc.set_alignment(at(3, 0), at(3, 0), Alignment::Center);
     assert_eq!(props(&doc, 3).alignment, Some(Alignment::Center));
     let (out, reopened) = save(&archive, &doc);
     assert_eq!(props(&reopened, 3), props(&doc, 3));

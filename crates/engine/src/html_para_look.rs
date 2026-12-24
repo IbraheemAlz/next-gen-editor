@@ -25,6 +25,7 @@ use crate::html_grid::{declared_borders, four, parse_border};
 use crate::html_run::Css;
 use crate::html_table::{align_token, border_css, entries, push_lines_css, read_align};
 use crate::html_tags::attr;
+use crate::text_ground::NO_COLOR;
 use crate::{
     BorderStroke, BorderStyle, CellBorders, Indent, LineHeight, ParaProperties, Paragraph, TabKind,
     TabLeader, TabStop,
@@ -126,7 +127,7 @@ pub(crate) fn push_look(p: &Paragraph, shown: &ParaProperties, at: Standing, out
             css.push("mso-border-between", &border_css(between, true));
         }
     }
-    if let Some(shade) = shown.shading {
+    if let Some(shade) = shown.fill() {
         css.push("background-color", &color_to_hex(shade));
     }
     for (on, name, value) in [
@@ -200,7 +201,11 @@ fn own_list(direct: &ParaProperties, rtl: bool) -> String {
         ("auto-after", auto(direct.auto_spacing.after)),
         ("keep-next", auto(direct.keep_next)),
         ("keep-lines", auto(direct.keep_lines)),
-        ("page-break", direct.page_break_before.then_some(1)),
+        (
+            "page-break",
+            (direct.page_break_before || direct.page_break_before_off)
+                .then_some(i32::from(direct.page_break_before)),
+        ),
     ] {
         if let Some(value) = value {
             list.push(name, &value.to_string());
@@ -214,8 +219,10 @@ fn own_list(direct: &ParaProperties, rtl: bool) -> String {
         };
         list.push("line", &format!("{rule} {twips}"));
     }
-    if let Some(shade) = direct.shading {
-        list.push("shading", &color_to_hex(shade));
+    if direct.shading.is_some() {
+        /* "None" too, over the colour of the style. */
+        let fill = direct.fill().map(color_to_hex);
+        list.push("shading", fill.as_deref().unwrap_or("none"));
     }
     let edges = direct.clone().oriented_borders(rtl).borders;
     for (name, edge) in EDGES.iter().zip(edges.iter().flat_map(edges_of)) {
@@ -327,7 +334,10 @@ fn own_properties(list: &str) -> ParaProperties {
             ("auto-after", _) => p.auto_spacing.after = flag,
             ("keep-next", _) => p.keep_next = flag,
             ("keep-lines", _) => p.keep_lines = flag,
-            ("page-break", _) => p.page_break_before = flag == Some(true),
+            ("page-break", _) => {
+                p.page_break_before = flag == Some(true);
+                p.page_break_before_off = flag == Some(false);
+            }
             ("line", _) => {
                 let (rule, twips) = v.split_once(' ').unwrap_or_default();
                 p.line_height = twips.parse().ok().and_then(|twips| match rule {
@@ -337,7 +347,12 @@ fn own_properties(list: &str) -> ParaProperties {
                     _ => None,
                 });
             }
-            ("shading", _) => p.shading = css_color_value(v).flatten(),
+            ("shading", _) => {
+                p.shading = match v {
+                    "none" => Some(NO_COLOR),
+                    _ => css_color_value(v).flatten(),
+                }
+            }
             ("tabs", _) => {
                 let tabs = v.split(',').take(MAX_TABS).filter_map(|tab| {
                     let mut words = tab.split_ascii_whitespace();

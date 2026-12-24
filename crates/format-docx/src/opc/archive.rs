@@ -936,6 +936,19 @@ fn read_docx_scoped(
     carry the root bindings too, or every Word paragraph's `w14:paraId`
     is written unbound. */
     document.document_root_attrs = document_root_attrs.clone().into();
+    /* Issue #136 — and those of a header or a footer whose root says something
+    else than the document's: a recovered session can have lost its package. */
+    for rid in document.headers.keys().chain(document.footers.keys()) {
+        let Some(target) = rels.get(rid) else {
+            continue;
+        };
+        let entry = resolve_in_package(&other_entries, &part_names.main, target);
+        let part = other_entries.iter().find(|(n, _)| *n == entry);
+        let own = part.map(|(_, bytes)| root_attributes(bytes));
+        if let Some(own) = own.filter(|own| own.iter().any(|a| !document_root_attrs.contains(a))) {
+            document.part_root_attrs.insert(rid.clone(), own);
+        }
+    }
     /* Issue #134 — the live editor keeps only the tree, so the tree also
     carries the source package: the UI save path (`writer::save_docx`)
     re-emits every sibling part through `write_docx` instead of

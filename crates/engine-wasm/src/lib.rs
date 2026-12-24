@@ -38897,6 +38897,16 @@ mod review_random_tests;
 #[cfg(test)]
 mod varied_documents;
 
+/// Issues #151 / #272 / #450 / #458 / #466 — markup beside an edit.
+#[cfg(test)]
+mod kept_markup_tests;
+/// Issues #217 / #431 — what an edited paragraph says of its own in the file.
+#[cfg(test)]
+mod own_formatting_tests;
+/// Issue #136 — the root of an edited header or footer.
+#[cfg(test)]
+mod part_root_tests;
+
 #[cfg(test)]
 mod geometry_window_tests;
 
