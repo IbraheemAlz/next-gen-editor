@@ -65,6 +65,8 @@ mod backspace;
 mod backspace_tests;
 mod block_remap;
 pub mod chart;
+pub mod content_control;
+pub mod control_date;
 pub use block_remap::CellMove;
 /// Issue #801 — character styles (`<w:rStyle>`): the table, the built-in
 /// ones, the toggle rule, linked halves.
@@ -84,6 +86,11 @@ mod references;
 pub use references::{ReferenceContent, ReferenceEnv, ReferenceKind, ReferenceTarget};
 /// Issue #459 - the 22-inch bound on drawing extents and offsets.
 mod emu_bounds;
+/// Issue #862 — a control around blocks or rows outlives an edit that removes
+/// its first or last one.
+mod envelope;
+#[cfg(test)]
+mod envelope_tests;
 pub use emu_bounds::{
     MAX_DRAWING_EMU, clamp_extent_emu, clamp_offset_emu, first_image_beyond_bound,
     fit_extent_within_bound,
@@ -152,6 +159,7 @@ pub mod fields;
 pub mod find;
 #[cfg(test)]
 mod find_tests;
+pub mod form_field;
 pub use change_case::{CaseChange, LetterCase};
 /// Issue #847 — the Format Painter's copy and paste of formatting.
 mod format_painter;
@@ -2413,6 +2421,12 @@ pub struct SourceMarker {
     /// closed at the paragraph end as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub toc_bookmark: Option<String>,
+    /// Issue #862 — on a content control's opener: the text the control
+    /// showed as its placeholder before it was filled. Brought back when
+    /// the control is emptied and the document names no placeholder part.
+    /// Skipped when `None`, so an older snapshot encodes unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
 }
 
 /// Issue #384 — serde skip helper for [`SourceMarker`]'s slot counters.
@@ -2431,6 +2445,7 @@ impl SourceMarker {
             closes_after: 0,
             opens_before: 0,
             toc_bookmark: None,
+            placeholder: None,
         }
     }
 }
@@ -2579,7 +2594,10 @@ impl SourceMarkup {
                 r.end += len;
             }
         }
-        bookmarks::make_room(&mut m.markers, off, len);
+        /* Issue #862 — an empty content control takes the text in, one that
+        cannot be typed into at its end stays in front of it. */
+        let stay = content_control::markers_before_insertion(&m.markers, off);
+        bookmarks::make_room(&mut m.markers, stay, off, len);
         m.text_len += len;
     }
 
@@ -2615,6 +2633,8 @@ impl SourceMarkup {
         }
         m.runs.retain(|r| r.start < r.end);
         bookmarks::drop_emptied(&mut m.markers, s, e);
+        /* Issue #862 — a content control removed with its surroundings. */
+        content_control::drop_covered_controls(&mut m.markers, s, e);
         for mk in &mut m.markers {
             mk.at = map(mk.at);
         }
@@ -2808,11 +2828,32 @@ pub enum BodyFragment {
 pub struct BodyPassthrough {
     pub before: Vec<BodyFragment>,
     pub after: Vec<BodyFragment>,
+    /// Issue #862 — per content control opened in `before` (by envelope
+    /// id): the placeholder text it showed before it was filled, see
+    /// [`SourceMarker::placeholder`]. Skipped when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub placeholders: Vec<(u32, String)>,
 }
 
 impl BodyPassthrough {
     pub fn is_empty(&self) -> bool {
         self.before.is_empty() && self.after.is_empty()
+    }
+
+    /// Issue #862 — the kept placeholder text of envelope `id`.
+    pub fn placeholder_of(&self, id: u32) -> Option<&str> {
+        self.placeholders
+            .iter()
+            .find(|(i, _)| *i == id)
+            .map(|(_, t)| t.as_str())
+    }
+
+    /// Issue #862 — keep (or, `None`, forget) envelope `id`'s placeholder.
+    pub fn set_placeholder(&mut self, id: u32, text: Option<String>) {
+        self.placeholders.retain(|(i, _)| *i != id);
+        if let Some(text) = text {
+            self.placeholders.push((id, text));
+        }
     }
 
     /// The `before` half only (for the left side of a split).
@@ -2821,6 +2862,7 @@ impl BodyPassthrough {
             Box::new(Self {
                 before: b.before.clone(),
                 after: Vec::new(),
+                placeholders: b.placeholders.clone(),
             })
         })
     }
@@ -2831,6 +2873,7 @@ impl BodyPassthrough {
             Box::new(Self {
                 before: Vec::new(),
                 after: b.after.clone(),
+                placeholders: Vec::new(),
             })
         })
     }
@@ -2853,7 +2896,18 @@ impl BodyPassthrough {
         );
         let mut after = head.as_deref().map(|b| b.after.clone()).unwrap_or_default();
         after.extend(tail.as_deref().map(|b| b.after.clone()).unwrap_or_default());
-        (!before.is_empty() || !after.is_empty()).then(|| Box::new(Self { before, after }))
+        let placeholders = [head, tail]
+            .into_iter()
+            .filter_map(|b| b.as_deref())
+            .flat_map(|b| b.placeholders.iter().cloned())
+            .collect();
+        (!before.is_empty() || !after.is_empty()).then(|| {
+            Box::new(Self {
+                before,
+                after,
+                placeholders,
+            })
+        })
     }
 }
 
@@ -3374,6 +3428,10 @@ pub enum InlineKind {
         relative_to: run_content::PTabRelativeTo,
         leader: run_content::PTabLeader,
     },
+    /// Issue #275 — a legacy form field with no text of its own: a check
+    /// box or a drop-down list. The field's runs are
+    /// [`InlineObject::source_xml`].
+    FormField { field: form_field::FormField },
     /// Issue #858 — an Office Math formula (`<m:oMath>` /
     /// `<m:oMathPara>`): what layout typesets and a screen reader reads.
     /// The object's `source_xml` is the formula as the file spells it, and
@@ -5863,11 +5921,11 @@ impl Paragraph {
 
     /// Issue #730 — [`Self::displayed_slice`] with every `<w:sym>` anchor
     /// in the range read as its Unicode character too (a clipboard's plain
-    /// text), and (issue #858) every formula as its linear text. Issue #579
-    /// — a picture's U+FFFC sentinel is left out unless `keep_pictures`
-    /// (the other objects' sentinels stay as stored). ONE pass: the edits
-    /// move bytes, so they cannot be applied one after the other over
-    /// stored offsets.
+    /// text), every form field as what it shows (#275) and every formula as
+    /// its linear text (#858). Issue #579 — a picture's U+FFFC sentinel is
+    /// left out unless `keep_pictures` (the other objects' sentinels stay as
+    /// stored). ONE pass: the edits move bytes, so they cannot be applied one
+    /// after the other over stored offsets.
     pub fn displayed_slice_with_symbols(
         &self,
         lo: usize,
@@ -5884,6 +5942,7 @@ impl Paragraph {
                     InlineKind::Symbol { font, char } => {
                         Some((at, run_content::symbol_char(font, char).to_string()))
                     }
+                    InlineKind::FormField { field } => Some((at, field.shown_text())),
                     InlineKind::Math { formula } => Some((at, formula.linear_text())),
                     InlineKind::Image { .. }
                     | InlineKind::HorizontalLine(_)
@@ -7285,6 +7344,13 @@ fn days_in_month(year: i32, month: u32) -> u32 {
     }
 }
 
+/// Issue #862 — a real calendar day in `1..=9999`.
+pub fn is_valid_date(year: i32, month: u32, day: u32) -> bool {
+    (1..=9999).contains(&year)
+        && (1..=12).contains(&month)
+        && (1..=days_in_month(year, month)).contains(&day)
+}
+
 /// Validate a `Command::SetRenderDate` payload — issue #187. `hour` /
 /// `minute` (and, issue #695, `second`) are the optional TIME half
 /// (`SetRenderDate`'s "both or neither" contract is enforced by the
@@ -7694,7 +7760,9 @@ impl Table {
             return;
         }
         let handed = self.merges_starting_in_row(r);
-        let mut gone = self.rows.remove(r);
+        let Some(mut gone) = envelope::remove_handing_over(&mut self.rows, r) else {
+            return;
+        };
         for (i, j) in handed {
             let merged = std::mem::take(&mut gone.cells[i]);
             let start = self
@@ -12087,6 +12155,22 @@ impl DocumentTree {
             .and_then(|b| b.as_paragraph())
             .map(|p| p.split_at(end.offset).1)
             .unwrap_or_default();
+        /* Issue #862 — text does not cross the edge of a content control, and
+        a control outlives its first and last paragraph. */
+        let len = |k: u32| {
+            let p = container.get(k as usize).and_then(Block::as_paragraph);
+            p.map_or(0, |p| p.text.len() as u32)
+        };
+        let cut = envelope::Cut::new((s_snap, len(sp_idx)), (e_snap, len(ep_idx)));
+        let siblings = envelope::Blocks::Slice(&container);
+        let joined = match envelope::seam(siblings, sp_idx as usize, ep_idx as usize, cut) {
+            Some(envelope::Seam::Two { a, b }) => {
+                return self.delete_beside_edge(&start.path, ep_idx, (s_snap, e_snap), (a, b));
+            }
+            Some(envelope::Seam::One(joined)) => Some(joined),
+            None => None,
+        };
+        let last_went = joined.as_ref().is_some_and(|j| j.last_went);
         /* Issue #70 (design review B1) — this branch DROPS section
         markers: `sp`'s own marker (its paragraph mark is the one being
         deleted; `tail`-wins concat discards it) and any marker on the
@@ -12097,28 +12181,27 @@ impl DocumentTree {
         blank bands document-wide on save. Fold the dropped markers'
         ref slots in document order (later provider wins — exactly what
         the forward fold saw just before the next terminal)… */
-        let mut dropped_h = HeaderFooterRefs::default();
-        let mut dropped_f = HeaderFooterRefs::default();
         let top_level = start.path.steps.len() == 1;
-        if top_level {
-            let mut fold = |p: &Paragraph| {
-                if let Some(props) = &p.section_end {
-                    /* later marker's Some slots override earlier's */
-                    let mut h = props.header_refs.clone();
-                    let mut f = props.footer_refs.clone();
-                    h.inherit_missing_from(&dropped_h);
-                    f.inherit_missing_from(&dropped_f);
-                    dropped_h = h;
-                    dropped_f = f;
-                }
-            };
-            for idx in existing_siblings(container.len(), sp_idx, u64::from(ep_idx)) {
-                if let Some(p) = container.get(idx as usize).and_then(|b| b.as_paragraph()) {
-                    fold(p);
-                }
-            }
+        let (dropped_h, dropped_f) = if top_level {
+            let from = sp_idx + u32::from(last_went);
+            let gone = existing_siblings(container.len(), from, u64::from(ep_idx));
+            dropped_section_refs(gone.filter_map(|idx| container.get(idx as usize)))
+        } else {
+            Default::default()
+        };
+        let first = container
+            .get(sp_idx as usize)
+            .and_then(Block::as_paragraph)
+            .filter(|_| last_went);
+        let mut merged = match first {
+            Some(first) => first
+                .delete_text(s_snap, first.text.len() as u32)
+                .with_line_behind(&tail),
+            None => head.concat(&tail),
+        };
+        if let Some(joined) = &joined {
+            merged.body_xml = joined.body_xml.clone();
         }
-        let merged = head.concat(&tail);
         let mut blocks = self.blocks.clone();
         let parent = start.path.parent();
         /* Drop every block strictly after sp up to and including ep,
@@ -12132,8 +12215,11 @@ impl DocumentTree {
             let child = parent.clone().push(PathStep::Block(idx));
             delete_block_at_path(&mut blocks, &child);
         }
-        let sp_path = parent.push(PathStep::Block(sp_idx));
+        let sp_path = parent.clone().push(PathStep::Block(sp_idx));
         replace_block_in_top(&mut blocks, &sp_path, Block::Paragraph(merged));
+        if let Some(joined) = &joined {
+            joined.hand_over(&mut blocks, &parent.steps, sp_idx as usize);
+        }
         /* …then backfill them into the covering section's NEW terminal
         (the first marker at/after the merge point — possibly `merged`
         itself — else `body_section`) wherever that terminal's slot is
@@ -12255,10 +12341,15 @@ impl DocumentTree {
         let target = self.next_table_first_paragraph(para)?;
         let tail = self.paragraph_at_path(&target)?;
         let shift = head.text.len() as u32;
+        /* The envelopes around it are its container's, not the cell's. */
+        let head = Paragraph {
+            body_xml: None,
+            ..head.clone()
+        };
         let merged = head.concat(tail);
         let mut blocks = self.blocks.clone();
         replace_block_in_top(&mut blocks, &target, Block::Paragraph(merged))?;
-        delete_block_at_path(&mut blocks, para)?;
+        envelope::remove_block(&mut blocks, para)?;
         /* The table now sits at the paragraph's index. */
         let mut joined = target;
         joined.steps[container.len()] = PathStep::Block(*idx);
@@ -13109,7 +13200,7 @@ impl DocumentTree {
         let mut blocks = self.blocks.clone();
         let removed = idx < blocks.len() && matches!(blocks[idx], Block::Table(_));
         if removed {
-            blocks.remove(idx);
+            envelope::remove_handing_over(&mut blocks, idx);
         }
         let mut out = Self {
             blocks,
@@ -13165,10 +13256,11 @@ impl DocumentTree {
         let refill_paragraph = self.new_paragraph();
         let mut blocks = self.blocks.clone();
         let refilled = mutate_cell_blocks_in_top(&mut blocks, container, |cell| {
-            cell.remove(idx);
+            let gone = envelope::remove_handing_over(cell, idx);
             let refill = cell.is_empty();
-            if refill {
-                cell.push(Block::Paragraph(refill_paragraph.clone()));
+            if let (true, Some(gone)) = (refill, gone) {
+                let fresh = Block::Paragraph(refill_paragraph.clone());
+                cell.push(envelope::in_place_of(&gone, fresh));
             }
             refill
         });
@@ -14152,6 +14244,7 @@ fn push_paragraph_plain(p: &Paragraph, out: &mut String) {
             positional tab to a tab. */
             InlineKind::Symbol { font, char } => out.push(run_content::symbol_char(font, char)),
             InlineKind::PositionalTab { .. } => out.push('\t'),
+            InlineKind::FormField { field } => out.push_str(&field.shown_text()),
             InlineKind::Math { formula } => out.push_str(&formula.linear_text()),
             /* Issue #860 — decoration: no words of the text. */
             InlineKind::Watermark(_) | InlineKind::HorizontalLine(_) => {}
@@ -15015,6 +15108,7 @@ fn walk_block_note_refs(
                     InlineKind::Image { .. }
                     | InlineKind::NoteSelfRef { .. }
                     | InlineKind::Symbol { .. }
+                    | InlineKind::FormField { .. }
                     | InlineKind::PositionalTab { .. }
                     | InlineKind::Math { .. }
                     | InlineKind::Watermark(_)
@@ -16017,7 +16111,26 @@ fn mutate_format_in_top(
     })
 }
 
-/// Delete the block at `path` from its parent container.
+/// Issue #70 — the header / footer parts the section breaks among `gone` named,
+/// folded in document order (a later break's part wins).
+fn dropped_section_refs<'a>(
+    gone: impl Iterator<Item = &'a Block>,
+) -> (HeaderFooterRefs, HeaderFooterRefs) {
+    let mut dropped = (HeaderFooterRefs::default(), HeaderFooterRefs::default());
+    for props in gone
+        .filter_map(Block::as_paragraph)
+        .filter_map(|p| p.section_end.as_deref())
+    {
+        let (mut h, mut f) = (props.header_refs.clone(), props.footer_refs.clone());
+        h.inherit_missing_from(&dropped.0);
+        f.inherit_missing_from(&dropped.1);
+        dropped = (h, f);
+    }
+    dropped
+}
+
+/// Remove the block at `path` and nothing else: the caller sees to the
+/// envelopes around it ([`envelope::remove_block`] does both).
 fn delete_block_at_path(top: &mut Vector<Block>, path: &BlockPath) -> Option<()> {
     let first = path.steps.first()?;
     let PathStep::Block(n) = first else {

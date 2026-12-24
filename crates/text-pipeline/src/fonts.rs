@@ -248,6 +248,8 @@ pub struct LoadedFont {
     italic: bool,
     /// Issue #861 — the glyphs are colour pictures ([`Self::is_color`]).
     color: bool,
+    /// Issue #858 — a face for formulas ([`Self::has_math_table`]).
+    math: bool,
 }
 
 /// Issue #329 — identifies the face (id, units per em, family names);
@@ -288,6 +290,8 @@ impl LoadedFont {
                 .table(rustybuzz::ttf_parser::Tag::from_bytes(tag))
                 .is_some()
         });
+        let math = rb_face.tables().math;
+        let math = math.is_some_and(|table| table.constants.is_some());
         Ok(Self {
             id,
             data,
@@ -298,6 +302,7 @@ impl LoadedFont {
             weight: attributes.weight().0,
             italic: !matches!(attributes.style(), swash::Style::Normal),
             color,
+            math,
         })
     }
 
@@ -308,6 +313,20 @@ impl LoadedFont {
     /// no other face has the character.
     pub fn is_color(&self) -> bool {
         self.color
+    }
+
+    /// Issue #858 — is this a font made for formulas (a usable `MATH` table)?
+    pub fn has_math_table(&self) -> bool {
+        self.math
+    }
+
+    /// Issues #861 / #1029 — a face ordinary text takes a character from only
+    /// while no other loaded face has it: one for formulas, then a colour
+    /// one. The shell is still told about such a character, because a text
+    /// face it has not fetched yet may draw it: which face a page is painted
+    /// in must not depend on which one was loaded first.
+    pub fn is_last_resort(&self) -> bool {
+        self.color || self.math
     }
 
     /// Issue #329 — the family names the face's `name` table declares
@@ -646,7 +665,9 @@ impl FontStack {
     /// fallback chain so a script with no dedicated face still resolves.
     pub fn from_faces(faces: HashMap<FontId, Arc<LoadedFont>>, primary: &str) -> Self {
         /* Issue #858 — a font for formulas is loaded when a document has
-        one: it must never change what ordinary text falls back to. */
+        one: it must never change what other faces draw. So it is no
+        script's default and ends the fallback chain (#1029): text gets only
+        what no text face has from it, a plain `∈` or `ℝ`. */
         let text_faces = |ids: Vec<FontId>| {
             let (math, text): (Vec<_>, Vec<_>) = ids
                 .into_iter()
@@ -687,6 +708,11 @@ impl FontStack {
             .collect();
         others.sort();
         fallback_chain.extend(others);
+        for id in &math {
+            if !fallback_chain.contains(id) {
+                fallback_chain.push(id.clone());
+            }
+        }
         /* Issue #329 — the family-name index. */
         let mut by_family: HashMap<String, Vec<FontId>> = HashMap::new();
         /* Issue #861 — never a colour face: it maps digits and spaces too,
