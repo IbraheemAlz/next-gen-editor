@@ -39,6 +39,21 @@ export function onFrame(r: FrameRect, degrees: number, x: number, y: number): bo
     return Math.abs(p.dx) <= r.w / 2 + px && Math.abs(p.dy) <= r.h / 2 + py;
 }
 
+/** How far from a text box's edge a press still takes hold of its border, CSS
+ *  px on either side. */
+export const BORDER_REACH = 4;
+
+/** Issue #167 — which part of a text box is under the point: the border, which
+ *  takes hold of the box, or the inside, which is its text's. A small box keeps
+ *  half of its width and height for the text. */
+export function boxPart(r: FrameRect, x: number, y: number): 'border' | 'inside' | undefined {
+    const within = (outX: number, outY: number): boolean =>
+        x >= r.x - outX && x <= r.x + r.w + outX && y >= r.y - outY && y <= r.y + r.h + outY;
+    if (!within(BORDER_REACH, BORDER_REACH)) return undefined;
+    const [inX, inY] = [Math.min(BORDER_REACH, r.w / 4), Math.min(BORDER_REACH, r.h / 4)];
+    return within(-inX, -inY) ? 'inside' : 'border';
+}
+
 /** The turned frame's bounding box - what the layout reserves and what the
  *  picture's toolbar sits on. */
 export function frameBounds(r: FrameRect, degrees: number): FrameRect {

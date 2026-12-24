@@ -69,6 +69,21 @@ export async function eventLog(page: Page): Promise<EventLog> {
     );
 }
 
+/** Does `act` and waits until the `rows` commands it sends, or a snapshot behind
+ *  them, are in the log. A row of a document with a password is encrypted before
+ *  its transaction starts, so {@link eventLog} does not wait for it. */
+export async function logged(page: Page, rows: number, act: () => Promise<void>): Promise<void> {
+    const newest = async () => {
+        const { commands, snapshots } = await eventLog(page);
+        return Math.max(0, ...commands, ...snapshots);
+    };
+    const before = await newest();
+    await act();
+    await expect
+        .poll(newest, { message: 'the browser has stored what was typed' })
+        .toBeGreaterThanOrEqual(before + rows);
+}
+
 /** What the client says about a recovery (`RecoveryInfo`). */
 export type Recovery = Record<string, any>;
 
@@ -85,6 +100,44 @@ export async function crash(page: Page): Promise<Recovery> {
         timeout: 30_000,
     });
     return page.evaluate(() => (window as any).__engineClient.lastRecovery);
+}
+
+/** Runs `code` in every worker of the engine before its own script: what the
+ *  browser is to be like. Before the page is opened. */
+export async function beforeWorker(page: Page, code: string): Promise<void> {
+    await page.route('**/*engine.worker*', async (route) => {
+        const response = await route.fetch();
+        await route.fulfill({ response, body: `${code}\n${await response.text()}` });
+    });
+}
+
+/** The engine that is started after the next crash does not come until the answer
+ *  is called: what a test does meanwhile does not depend on a machine's speed. */
+export async function holdNextEngine(page: Page): Promise<() => Promise<void>> {
+    await page.evaluate(() => {
+        const w = window as any;
+        const client = w.__engineClient;
+        const recover = client.recover.bind(client);
+        const engine = new Promise<void>((resolve) => (w.__letTheEngineCome = resolve));
+        client.recover = (canvas: OffscreenCanvas) => engine.then(() => recover(canvas));
+        w.__recovered = false;
+    });
+    return async () => {
+        await page.evaluate(() => (window as any).__letTheEngineCome());
+        await page.waitForFunction(() => (window as any).__recovered === true);
+    };
+}
+
+/** Answers the next question of the browser with Cancel, and resolves with its
+ *  type (`beforeunload`: whether the page may go). In a handler: the click that
+ *  leads to it does not return before it is answered. */
+export function cancelNextQuestion(page: Page): Promise<string> {
+    return new Promise((resolve) => {
+        page.once('dialog', (question) => {
+            void question.dismiss();
+            resolve(question.type());
+        });
+    });
 }
 
 /** The worker the engine runs in. */

@@ -101,7 +101,7 @@ export function changeOf(p: ToolPicture, d: PictureSizeDraft): PictureChange {
         d.crop[side] === was.crop[side]
             ? p.framing[`crop_${side}`]
             : Math.round(d.crop[side] * PERCENT) + 0;
-    if (p.hasFile) {
+    if (p.canTurn) {
         change.framing = {
             ...p.framing,
             crop_left: crop('left'),
@@ -112,11 +112,15 @@ export function changeOf(p: ToolPicture, d: PictureSizeDraft): PictureChange {
                 d.degrees === was.degrees ? p.framing.rotation : inOneTurn(d.degrees * DEGREE),
         };
     }
+    const sized = d.width !== was.width || d.height !== was.height;
+    /* A flat line has no height; a size that is set has one. */
+    const side = (emu: number, now: number, before: number): number =>
+        heldSide(now === before ? emu : now * EMU_PER_PT);
     const size: PictureSize = {
-        width_emu: d.width === was.width ? p.size.width_emu : heldSide(d.width * EMU_PER_PT),
-        height_emu: d.height === was.height ? p.size.height_emu : heldSide(d.height * EMU_PER_PT),
+        width_emu: side(p.size.width_emu, d.width, was.width),
+        height_emu: side(p.size.height_emu, d.height, was.height),
     };
-    change.size = size;
+    change.size = sized ? size : p.size;
     if (p.floating) {
         const h = d.horizontal === was.horizontal ? undefined : Math.round(d.horizontal * EMU_PER_PT);
         const v = d.vertical === was.vertical ? undefined : Math.round(d.vertical * EMU_PER_PT);

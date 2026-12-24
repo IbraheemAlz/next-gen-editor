@@ -45,13 +45,15 @@ fn main() {
         let mut engine = engine_wasm::Engine::new_headless(engine::DocumentTree::from_text(&text));
         let mut log = Vec::new();
         for cmd in engine_fuzz::command_gen::gen_command_sequence(&mut u, 64) {
-            /* A session that leaves its document has nothing to save. */
+            /* A session that leaves its document has nothing to save, and the
+            file of one with a password is no package to look into. */
             if matches!(
                 cmd,
                 Command::CloseDocument { .. }
                     | Command::OpenDocument { .. }
                     | Command::LoadDocx { .. }
                     | Command::Recover { .. }
+                    | Command::SetDocumentPassword { .. }
             ) {
                 continue;
             }

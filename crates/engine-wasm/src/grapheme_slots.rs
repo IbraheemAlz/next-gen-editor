@@ -209,6 +209,7 @@ mod tests {
                 .map(|&(x, byte)| CaretSlot { x, byte })
                 .collect(),
             caret: None,
+            formula: None,
         }
     }
 

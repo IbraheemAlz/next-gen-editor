@@ -147,8 +147,8 @@ fn highlight_rtl_language_and_character_styles_stay() {
         bg_color: Some([255, 255, 0, 255]),
         grab_bag: Some(Box::new(rtl.clone())),
         lang: Some(Box::new(Lang {
-            val: None,
             bidi: Some("ar-SA".into()),
+            ..Default::default()
         })),
         ..Default::default()
     };

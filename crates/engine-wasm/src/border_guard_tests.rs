@@ -273,7 +273,7 @@ fn the_first_bad_edge_is_named() {
         left: Some(pen(BridgeBorderStyle::Single, 4)),
         bottom: Some(pen(BridgeBorderStyle::Single, 4000)),
         right: Some(pen(BridgeBorderStyle::Single, 4000)),
-        between: None,
+        ..BridgeCellBorders::default()
     }));
     assert_refused(
         &e,

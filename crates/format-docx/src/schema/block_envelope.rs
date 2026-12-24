@@ -27,6 +27,7 @@
 //! the container, a closer whose opener was lost is skipped, and a
 //! duplicated opener (a split paragraph) opens once.
 
+use crate::writer::lost_row_in;
 use engine::{Block, BodyFragment, BodyPassthrough, TableCell, TableRow};
 
 /// Anything a [`BlockEnvelopes`] tracker attaches passthrough markup to:
@@ -61,8 +62,22 @@ impl PassthroughSlot for TableCell {
     }
 }
 
-/// One block-level container (`<w:sdt>` / `<w:customXml>`) the reader is
-/// currently inside.
+/// A part of an envelope element: walked through, or a property of it. Its
+/// bytes are the envelope's.
+pub fn is_envelope_part(qname: &[u8]) -> bool {
+    matches!(
+        qname,
+        b"w:sdtPr"
+            | b"w:sdtEndPr"
+            | b"w:sdtContent"
+            | b"w:customXmlPr"
+            | b"mc:Choice"
+            | b"mc:Fallback"
+    )
+}
+
+/// One block-level container (`<w:sdt>`, `<w:customXml>`, an element nobody
+/// knows) the reader is currently inside.
 #[derive(Debug)]
 struct OpenContainer {
     id: u32,
@@ -114,9 +129,8 @@ impl BlockEnvelopes {
 
     /// An envelope element opened at byte offset `start`.
     pub fn open_container(&mut self, start: usize) {
-        if let Some(parent) = self.stack.last_mut() {
-            parent.first_block_start.get_or_insert(start);
-        }
+        /* For the containers around it, it is a block. */
+        self.note_block_start(start);
         let id = self.next_id;
         self.next_id += 1;
         let placeholder = self.pending.len();
@@ -219,7 +233,9 @@ impl BlockEnvelopes {
             bytes. */
             self.pending.truncate(top.pending_at_last_end);
         }
-        if let Some(parent) = self.stack.last_mut() {
+        /* An empty one is markup of the container around it, not a block: at
+        its end it lies in the closer's bytes. */
+        if inner_blocks && let Some(parent) = self.stack.last_mut() {
             parent.last_block_end = Some(end);
             parent.pending_at_last_end = self.pending.len();
         }
@@ -332,6 +348,9 @@ impl EnvelopeStack {
     pub fn emit(&mut self, fragments: &[BodyFragment], out: &mut String) {
         for f in fragments {
             match f {
+                /* The part an `<w:altChunk r:id>` names went with the
+                source package. */
+                BodyFragment::Verbatim { xml } if lost_row_in(xml) => {}
                 BodyFragment::Verbatim { xml } => push_bytes(xml, out),
                 BodyFragment::Open {
                     id,

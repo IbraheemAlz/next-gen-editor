@@ -62,7 +62,41 @@ fn cell(rng: &mut Rng) -> engine::TableCell {
     if rng.chance(10) {
         cell.props.v_align = engine::VerticalAlign::Center;
     }
+    if rng.chance(10) {
+        cell.props.text = text_flow(rng);
+    }
     cell
+}
+
+/// Issue #1061 — turned text, text that may not wrap, text that fills its cell.
+fn text_flow(rng: &mut Rng) -> engine::CellTextFlow {
+    let mut flow = engine::CellTextFlow::default();
+    match rng.below(4) {
+        0 => flow.direction = Some(engine::CellTextDirection::BtLr),
+        1 => flow.direction = Some(engine::CellTextDirection::TbRl),
+        2 => flow.no_wrap = Some(true),
+        _ => flow.fit = Some(true),
+    }
+    flow
+}
+
+/// Issue #915 — a row that takes no room.
+fn hidden_row(cols: usize) -> engine::TableRow {
+    let mark = engine::SpanStyle {
+        vanish: Some(true),
+        ..Default::default()
+    };
+    let cell = engine::TableCell {
+        blocks: vec![engine::Block::Paragraph(engine::Paragraph {
+            mark_style: Some(Box::new(mark)),
+            ..Default::default()
+        })],
+        ..Default::default()
+    };
+    engine::TableRow {
+        cells: vec![cell; cols],
+        ..Default::default()
+    }
 }
 
 fn row(rng: &mut Rng, cols: usize) -> engine::TableRow {
@@ -113,7 +147,7 @@ fn merge(rng: &mut Rng, table: &mut engine::Table) {
 fn edit(rng: &mut Rng, table: &mut engine::Table) -> &'static str {
     let r = rng.below(table.rows.len());
     let cols = table.rows[0].cells.len();
-    match rng.below(12) {
+    match rng.below(15) {
         0..=5 => {
             let cells = &mut table.rows[r].cells;
             let cell = rng.below(cells.len());
@@ -147,6 +181,25 @@ fn edit(rng: &mut Rng, table: &mut engine::Table) -> &'static str {
             let twips = 300 + 200 * rng.below(4) as i32;
             table.rows[r].props.height = Some(engine::RowHeight::AtLeast { twips });
             "a height"
+        }
+        12 => {
+            let cell = rng.below(table.rows[r].cells.len());
+            table.rows[r].cells[cell].props.text = text_flow(rng);
+            "the way text runs"
+        }
+        13 => {
+            let places = [
+                None,
+                Some(EngineAlignment::Center),
+                Some(EngineAlignment::End),
+            ];
+            table.rows[r].props.alignment = *rng.pick(&places);
+            "the place of a row"
+        }
+        14 if rng.chance(50) => {
+            table.rows.insert(r, hidden_row(cols));
+            table.heal_orphan_continuations();
+            "a row that hides"
         }
         11 if rng.chance(30) => {
             table.props.bidi_visual = !table.props.bidi_visual;

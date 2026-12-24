@@ -522,8 +522,7 @@ fn pdfa1b_and_x3_flatten_alpha_and_carry_no_soft_mask() {
 }
 
 /// `page-marks` F8: on a coloured page the paper shows through a picture's
-/// clear pixels, not a white box; a washed-out one shows it too, though its
-/// `/Decode` pales every sample.
+/// clear pixels, not a white box; a washed-out one shows it too, however dark.
 #[test]
 fn a_flattened_picture_on_a_coloured_page_shows_the_page() {
     const PAPER: [u8; 3] = [250, 230, 190];
@@ -548,21 +547,60 @@ fn a_flattened_picture_on_a_coloured_page_shows_the_page() {
         let objs = objects(&pdf);
         [0, 1].map(|nth| {
             let img = base_image(&objs, 1, 1, nth);
-            let pale = img.dict.contains("/Decode");
-            let shown = inflate(img.stream.as_ref().unwrap())
-                .into_iter()
-                .map(|v| match pale {
-                    true => 0.3 * f32::from(v) + 0.7 * 255.0,
-                    false => f32::from(v),
-                });
-            (pale, shown.map(|v| v.round() as u8).collect::<Vec<u8>>())
+            assert!(!img.dict.contains("/Decode"));
+            inflate(img.stream.as_ref().unwrap())
         })
     };
     for profile in [PdfProfile::A1b, PdfProfile::X3] {
-        let on = clear_pixels(profile, true);
-        assert_eq!(on, [(false, PAPER.to_vec()), (true, PAPER.to_vec())]);
-        let off = clear_pixels(profile, false);
-        assert_eq!(off, [(false, vec![255; 3]), (true, vec![255; 3])]);
+        assert_eq!(clear_pixels(profile, true), [PAPER; 2]);
+        assert_eq!(clear_pixels(profile, false), [[255; 3]; 2]);
+    }
+}
+
+/// Issue #1033 — Word's washout in a PDF: the samples of a picture we pack are
+/// the colours Word shows, a JPEG keeps its bytes and is paled by its
+/// `/Decode`; both are image objects beside the picture as it is.
+#[test]
+fn a_washed_out_picture_has_the_colours_of_word() {
+    let stack = liberation_stack();
+    let mut m = media();
+    let file = [
+        0, 0, 0, 255, 0xC0, 0, 0, 255, 0x1F, 0x77, 0xB4, 255, 0, 0, 0, 128,
+    ];
+    m.get_mut("rIdPng").unwrap().data = make_png(4, 1, png::ColorType::Rgba, &file).into();
+    let mut page = image_page(&stack);
+    for (i, key) in ["rIdPng", "rIdJpg"].into_iter().enumerate() {
+        let mut f = page.floats[1].clone();
+        f.rel_id = key.into();
+        f.framing.washout = true;
+        f.origin.y += 60.0 * i as f32;
+        page.floats.push(f);
+    }
+    let pale = [205, 205, 205, 255, 205, 205, 0xD6, 0xF0, 255];
+    for profile in [PdfProfile::A2u, PdfProfile::A1b] {
+        let mut pdf = Vec::new();
+        let page = std::slice::from_ref(&page);
+        export_pdf_with_media(page, &stack, &[TEXT], &m, profile, &mut pdf).expect("export");
+        let objs = objects(&pdf);
+        let samples = |nth| inflate(base_image(&objs, 4, 1, nth).stream.as_ref().unwrap());
+        assert_ne!(samples(0)[..9], pale);
+        assert_eq!(samples(1)[..9], pale);
+        let half = if profile == PdfProfile::A2u { 205 } else { 230 };
+        assert_eq!(samples(1)[9..], [half; 3], "{profile:?}");
+        let jpegs = images(&objs).into_iter();
+        let jpegs: Vec<_> = jpegs.filter(|o| o.dict.contains("/DCTDecode")).collect();
+        let paled = "/Decode [0.8039216 1.1039217 0.8039216 1.1039217 0.8039216 1.1039217]";
+        let decoded: Vec<_> = jpegs.iter().filter(|o| o.dict.contains(paled)).collect();
+        assert_eq!(
+            decoded.len(),
+            1,
+            "{:?}",
+            jpegs.iter().map(|o| &o.dict).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            decoded[0].stream.as_deref(),
+            Some(m["rIdJpg"].data.as_slice())
+        );
     }
 }
 
@@ -1509,8 +1547,9 @@ fn a_turned_inline_picture_paints_in_the_box_the_line_reserves() {
 
 /// The `tools/pdf-validate --native` document of framed pictures: an inline
 /// PNG lying on its side, a cropped float behind the text and, in front of
-/// it, one cropped, mirrored and tilted. The stack, the page, its media and
-/// its text.
+/// it, one cropped, mirrored and tilted; both are washed out, the JPEG through
+/// a `/Decode` that ends above 1 (issue #1033). The stack, the page, its media
+/// and its text.
 pub(super) fn framed_pictures_fixture()
 -> (FontStack, PageBox, HashMap<String, ImageBlob>, &'static str) {
     let stack = liberation_stack();
@@ -1522,12 +1561,13 @@ pub(super) fn framed_pictures_fixture()
         bottom: -20_000,
     };
     page.floats[0].framing.crop = crop;
+    page.floats[0].framing.washout = true;
     page.floats[1].framing = engine::ImageFraming {
         crop,
         rotation: 1_800_000,
         flip_h: true,
         flip_v: false,
-        washout: false,
+        washout: true,
     };
     let LayoutBlock::Paragraph(para) = &mut page.blocks[0] else {
         unreachable!()

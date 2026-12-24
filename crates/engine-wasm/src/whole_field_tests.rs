@@ -251,10 +251,7 @@ fn a_deletion_that_is_accepted_takes_the_field() {
             ok(&mut e, delete);
             assert_eq!(fields(&mut e), 4, "{place:?}: only marked");
             ok(&mut e, Command::AcceptAllRevisions);
-            /* In a cell the ends of the field are markup, which stays at the
-            edge of what goes: a shorter list. */
-            let whole = usize::from(place == Place::Cell);
-            assert_eq!(fields(&mut e), numbers + whole, "{place:?} {from:?}");
+            assert_eq!(fields(&mut e), numbers, "{place:?} {from:?}");
             ok(&mut e, Command::Undo);
             ok(&mut e, Command::RejectAllRevisions);
             assert_eq!(place.texts(&e), LIST);
