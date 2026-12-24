@@ -829,3 +829,96 @@ fn a_deleted_formula_is_passed_over() {
     press(&mut e, MoveDirection::Right);
     assert!(e.in_equation());
 }
+
+/// What was sent, said when the test fails.
+#[derive(Default)]
+struct Sent(Vec<Command>);
+
+impl Drop for Sent {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("{:#?}", self.0);
+        }
+    }
+}
+
+/// Any keys, clicks and undos in any order, through layout, writer and reader:
+/// the caret always has a place on the page, in a formula inside its frame,
+/// and what is saved opens as the same text. After a change to any of them let
+/// it run longer: `NGE_KEY_ROUNDS=2000`.
+#[test]
+fn any_keys_end_in_a_document_that_opens_as_it_was() {
+    const KEYS: [&str; 48] = [
+        "a", "x", "n", "1", "2", " ", " ", " ", "+", "-", "=", "<", ",", ".", "!", "\"", "^", "^",
+        "_", "_", "/", "/", "\\", "(", ")", "(", ")", "[", "]", "|", "&", "@", "√", "∑", "∫", "■(",
+        "█(", "⬚", "┴", "¯", "\u{302}", "س", "é", "😀", "sin ", "lim", "\\alpha ", "\u{2028}",
+    ];
+    const WAYS: [MoveDirection; 9] = [
+        MoveDirection::Left,
+        MoveDirection::Right,
+        MoveDirection::Up,
+        MoveDirection::Down,
+        MoveDirection::LineHome,
+        MoveDirection::LineEnd,
+        MoveDirection::NextCell,
+        MoveDirection::PrevCell,
+        MoveDirection::OutOfEquation,
+    ];
+    let rounds = std::env::var("NGE_KEY_ROUNDS").map_or(12, |n| n.parse().expect("a number"));
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut below = move |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    for _ in 0..rounds {
+        let mut e = blank("ab");
+        let mut sent = Sent::default();
+        for _ in 0..40 {
+            let (forward, by_word) = (below(2) == 0, below(4) == 0);
+            let cmd = match below(20) {
+                0..=8 => Command::InsertText {
+                    at: None,
+                    text: KEYS[below(KEYS.len())].into(),
+                },
+                9..=11 => Command::InsertEquation {
+                    linear: (0..below(7)).map(|_| KEYS[below(KEYS.len())]).collect(),
+                    replace: by_word,
+                },
+                12 | 13 => Command::DeleteAtCaret { forward, by_word },
+                14 | 15 => Command::MoveCaret {
+                    direction: WAYS[below(WAYS.len())],
+                    extend: by_word,
+                },
+                16 => Command::PlaceCaretAtPoint {
+                    page: 0,
+                    at: BridgePoint {
+                        x: below(600) as f32,
+                        y: below(200) as f32,
+                    },
+                },
+                17 => Command::SplitParagraph { at: None },
+                18 => Command::Undo,
+                _ => Command::Redo,
+            };
+            sent.0.push(cmd.clone());
+            apply(&mut e, cmd);
+            let caret = caret_rect(&mut e);
+            assert!(caret.x.is_finite() && caret.y.is_finite() && caret.h > 0.0);
+            let Some(equation) = state(&mut e).filter(|_| e.in_equation()) else {
+                continue;
+            };
+            let middle = caret.y + caret.h / 2.0;
+            assert!(
+                equation.rects.iter().any(|r| {
+                    let near = |v: f32, lo: f32, size: f32| lo - 1.0 <= v && v <= lo + size + 1.0;
+                    near(caret.x, r.x, r.w) && near(middle, r.y, r.h)
+                }),
+                "{caret:?} in {:?}",
+                equation.rects
+            );
+        }
+        assert_eq!(says(&reopened(&e)), says(&e));
+    }
+}

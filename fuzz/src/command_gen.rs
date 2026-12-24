@@ -2091,9 +2091,50 @@ fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
 }
 
 /// Issue #898 - an equation is made and worked in: text that builds up, half
-/// of a structure, text nothing can be built of, and the keys inside.
+/// of a structure, signs in any order, and the keys inside.
 fn gen_equation_command(u: &mut Unstructured) -> Option<Command> {
     let linear = |u: &mut Unstructured| {
+        if u.ratio(1, 2).unwrap_or(false) {
+            let signs = [
+                "a",
+                "x",
+                "1",
+                " ",
+                "+",
+                "-",
+                ",",
+                "^",
+                "_",
+                "/",
+                "(",
+                ")",
+                "[",
+                "|",
+                "\"",
+                "\\",
+                "&",
+                "@",
+                "!",
+                "\u{221A}",
+                "\u{2211}",
+                "\u{25A0}(",
+                "\u{2588}(",
+                "\u{2592}",
+                "\u{2B1A}",
+                "\u{2534}",
+                "\u{AF}",
+                "\u{302}",
+                "\u{3016}",
+                "\u{3017}",
+                "sin ",
+                "lim",
+            ];
+            let mut text = String::new();
+            for _ in 0..=small(u, 9) {
+                text.push_str(u.choose(&signs).ok()?);
+            }
+            return Some(text);
+        }
         let texts = [
             "",
             "x^2 ",
