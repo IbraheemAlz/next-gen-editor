@@ -9359,7 +9359,7 @@ enum CollapsedDelete {
     /// Issue #865 — the key would join a drop cap's letter and its text: the
     /// letter goes back into the text, nothing is deleted
     /// ([`DocumentTree::drop_cap_joined_at`]).
-    PutLetterBack(engine::DropCapSite),
+    PutLetterBack(Box<engine::DropCapSite>),
 }
 
 /// Walk the document's paragraphs in linear order (depth-first into
@@ -21702,7 +21702,7 @@ impl Engine {
             }
         }
         if let Some(site) = doc.drop_cap_joined_at(&to_engine_pos(caret.clone()), forward) {
-            return CollapsedDelete::PutLetterBack(site);
+            return CollapsedDelete::PutLetterBack(Box::new(site));
         }
         let (start, end) = match Self::delete_target_in(doc, code_view, caret, forward, by_word) {
             None => return CollapsedDelete::Nothing,
