@@ -33,12 +33,15 @@ const OPENED_BY: Record<string, string> = {
     'InsertTableDialog.tsx': 'InsertTableButton.tsx',
     'LineNumbersDialog.tsx': 'LineNumbersMenu.tsx',
     'LinkDialog.tsx': 'LinkButton.tsx',
+    'ListStartBox.tsx': 'ListFormatMenus.tsx',
     'PageNumberingDialog.tsx': 'PageNumbersMenu.tsx',
     'PageSetupDialog.tsx': 'LayoutControls.tsx',
     'ParagraphBordersDialog.tsx': 'LayoutControls.tsx',
     'SortDialog.tsx': 'SortButton.tsx',
     'StyleEditDialog.tsx': 'StylesDropdown.tsx',
     'TablePropertiesDialog.tsx': 'TableLayoutButton.tsx',
+    'TableToTextDialog.tsx': 'TableLayoutButton.tsx',
+    'TextToTableDialog.tsx': 'InsertTableButton.tsx',
 };
 
 /** The facade members a component calls through `cmd.<member>(`. */

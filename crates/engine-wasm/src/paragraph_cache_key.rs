@@ -52,6 +52,7 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
         vert_align,
         vanish,
         advanced,
+        typography,
         rtl,
         raw_font_family,
         font_theme,
@@ -84,6 +85,7 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
     vert_align.as_ref().map(std::mem::discriminant).hash(h);
     vanish.hash(h);
     advanced.hash(h);
+    typography.hash(h);
     rtl.hash(h);
     let lang = lang.as_deref();
     lang.and_then(|l| l.bidi.as_deref()).hash(h);
@@ -451,6 +453,7 @@ pub(crate) fn paragraph_layout_key(
         hash_span_style(&sctx.marker_look(para, &run_base), &mut h);
         let level = sctx.list_level(para);
         level.map(|l| (l.suffix, l.align)).hash(&mut h);
+        sctx.marker_symbol_font(para).hash(&mut h);
     }
     /* Issue #558 — the default character style sits between that base
     and every run naming no character style: what such text starts from.
@@ -555,7 +558,8 @@ pub(crate) fn paragraph_layout_key(
 
     /* Phase 7 — hyperlinks change the span overlay; an internal
     (`#anchor`) link renders in the run's own look, so the target's
-    internal-ness is an input, not only the range. */
+    internal-ness is an input, not only the range. So does the link of an
+    object itself (issue #894). */
     (hyperlinks.len() as u64).hash(&mut h);
     for hl in hyperlinks {
         let engine::Hyperlink {
@@ -564,10 +568,11 @@ pub(crate) fn paragraph_layout_key(
             target,
             // Verbatim `<w:hyperlink>` attributes for the writer.
             attrs: _,
+            in_drawing,
         } = hl;
         start.hash(&mut h);
         end.hash(&mut h);
-        target.starts_with('#').hash(&mut h);
+        (target.starts_with('#') || *in_drawing).hash(&mut h);
     }
     /* Phase 8b / issues #247, #307 — revisions overlay the spans, and each
     kind paints differently (Insert / Delete / Move* / FormatChange): the

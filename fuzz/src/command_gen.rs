@@ -1675,7 +1675,7 @@ fn gen_table_command(u: &mut Unstructured) -> Option<Command> {
             percent: unsigned_points_or_hostile(u, 100),
         },
     };
-    Some(match small(u, 8) {
+    Some(match small(u, 10) {
         6 => Command::DeleteTableSelection {
             axis: *u.choose(&[TableAxis::Rows, TableAxis::Columns]).ok()?,
         },
@@ -1748,6 +1748,13 @@ fn gen_table_command(u: &mut Unstructured) -> Option<Command> {
                 .collect(),
             separator: u.arbitrary().unwrap_or_default(),
             header: some(u),
+        },
+        8 => Command::ConvertTextToTable {
+            separator: u.arbitrary().unwrap_or_default(),
+            columns: small(u, 65),
+        },
+        9 => Command::ConvertTableToText {
+            separator: u.arbitrary().unwrap_or_default(),
         },
         _ => Command::SetTableProperties {
             table_path,
@@ -1978,6 +1985,87 @@ fn gen_note_command(u: &mut Unstructured) -> Option<Command> {
         1 => Command::InsertEndnote { at: Some(pos(u)) },
         2 => Command::GoToNote,
         _ => Command::ExitHeaderFooter,
+    })
+}
+
+/// Issues #1221 / #1223 — the format of a list over the live selection or a
+/// curated range: what the menus offer, and what the command refuses.
+fn gen_list_command(u: &mut Unstructured) -> Option<Command> {
+    use bridge::{HeadingNumbers, ListFormat, ListNumbering, ListScheme};
+    let place = |u: &mut Unstructured| u.ratio(1, 2).unwrap_or(false).then(|| range(u));
+    let word = |u: &mut Unstructured, of: &[&str]| -> Option<String> {
+        Some((*u.choose(of).ok()?).to_owned())
+    };
+    Some(match small(u, 11) {
+        0 => Command::GetNumbering,
+        1 => Command::SetListNumbering {
+            at: None,
+            mode: *u
+                .choose(&[
+                    ListNumbering::Restart,
+                    ListNumbering::Continue,
+                    ListNumbering::StartAt { value: 0 },
+                    ListNumbering::StartAt { value: 32_767 },
+                    ListNumbering::StartAt { value: u32::MAX },
+                ])
+                .ok()?,
+        },
+        10 => Command::SetHeadingNumbers { numbers: None },
+        11 => Command::SetHeadingNumbers {
+            numbers: Some(HeadingNumbers {
+                word: word(
+                    u,
+                    &[
+                        "",
+                        "Chapter",
+                        "\u{627}\u{644}\u{641}\u{635}\u{644}",
+                        " ",
+                        "%2",
+                        "%",
+                    ],
+                )?,
+                arabic_digits: bool::arbitrary(u).ok()?,
+            }),
+        },
+        2 => Command::ChangeListLevel {
+            range: place(u),
+            delta: *u.choose(&[1, -1, i8::MAX, i8::MIN]).ok()?,
+        },
+        3 | 4 => Command::SetListFormat {
+            range: place(u),
+            format: ListFormat::Levels {
+                scheme: ListScheme::arbitrary(u).ok()?,
+            },
+        },
+        5 => Command::SetListFormat {
+            range: place(u),
+            format: ListFormat::Bullet {
+                text: word(u, &["•", "–", "✓", "%1", "", "\u{F0B7}"])?,
+            },
+        },
+        _ => Command::SetListFormat {
+            range: place(u),
+            format: ListFormat::Number {
+                format: word(
+                    u,
+                    &[
+                        "decimal",
+                        "lowerRoman",
+                        "arabicAlpha",
+                        "custom",
+                        "bullet",
+                        "?",
+                    ],
+                )?,
+                pattern: match small(u, 2) {
+                    0 => Some("\u{661}, \u{662}, \u{663}, ...".to_owned()),
+                    1 => Some("001, 002, ...".to_owned()),
+                    _ => None,
+                },
+                before: word(u, &["", "(", "%1", "%", "Chapter "])?,
+                after: word(u, &["", ".", ")", " -", "%2"])?,
+            },
+        },
     })
 }
 
@@ -2294,6 +2382,7 @@ pub fn gen_command_sequence(u: &mut Unstructured, max_len: usize) -> Vec<Command
             72..=76 => gen_table_command(u),
             77..=80 => gen_reference_command(u),
             81..=84 => gen_equation_command(u),
+            85..=87 => gen_list_command(u),
             // Blind, full-schema coverage — `Arbitrary::arbitrary` only
             // consumes what it needs from `u`, so the byte stream still has
             // entropy left for further loop iterations afterward.
@@ -2553,9 +2642,9 @@ classify_variants! {
     SetDropCap { .. } => true,          // gen_page_decor_command (#865)
     SetPageSetup { .. } => true, // gen_measure_command (#874)
     ToggleList { .. } => true, // gen_targeted_command
-    ChangeListLevel { .. } => false,
+    ChangeListLevel { .. } => true, // gen_list_command (#1221)
     ShiftListIndent { .. } => false,
-    SetListNumbering { .. } => false,
+    SetListNumbering { .. } => true, // gen_list_command (#1221)
     SetParagraphIndent { .. } => true, // gen_targeted_command
     SetLineSpacing { .. } => true,         // gen_targeted_command
     SetParagraphSpacing { .. } => true,    // gen_measure_command (#815)
@@ -2642,6 +2731,12 @@ classify_variants! {
     EditComment { .. } => false,
     SetDocumentPassword { .. } => false,
     SetPictureWatermark { .. } => true, // gen_image_command (#934)
+    SetListFormat { .. } => true, // gen_list_command (#1221)
+    GetNumbering => true, // gen_list_command (#1221)
+    SetHeadingNumbers { .. } => true, // gen_list_command (#1224)
+    SetFormattingMarks { .. } => false, // #1261 - the blind draw reaches it
+    ConvertTextToTable { .. } => true, // gen_table_command (#920)
+    ConvertTableToText { .. } => true, // gen_table_command (#920)
 }
 
 thread_local! {
@@ -3444,7 +3539,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 183;
+        const EXPECTED_VARIANT_COUNT: usize = 189;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

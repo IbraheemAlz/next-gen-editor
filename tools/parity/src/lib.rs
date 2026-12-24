@@ -789,6 +789,7 @@ fn story_name(s: StoryPolicy) -> &'static str {
     match s {
         StoryPolicy::Allowed => "allowed",
         StoryPolicy::BodyOnly => "body only",
+        StoryPolicy::BodyAndBands => "body, header, footer",
         StoryPolicy::ExitsStory => "exits story",
     }
 }

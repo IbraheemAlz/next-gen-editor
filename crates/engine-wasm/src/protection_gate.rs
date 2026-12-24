@@ -94,44 +94,6 @@ impl Engine {
         }
     }
 
-    /// What `cmd` needs the protection to allow: its class in
-    /// `bridge::meta`, except for the one selection move that may be an
-    /// edit. Issue #745 — `MoveCaret { NextCell }` (what Tab becomes in a
-    /// cell) appends a row when it leaves a table's last cell, and is then
-    /// held to `InsertRow`'s class; every other cell step stays exempt.
-    pub(crate) fn protection_class(&self, cmd: &Command) -> ProtectionClass {
-        let appends_row = matches!(
-            cmd,
-            Command::MoveCaret {
-                direction: MoveDirection::NextCell,
-                ..
-            }
-        ) && self.selection.as_ref().is_some_and(|sel| {
-            let step = self.with_selection_doc(|d| cell_tab_step(d, &sel.anchor, &sel.caret, true));
-            matches!(step, CellTabStep::AppendRowAndMoveTo { .. })
-        });
-        if appends_row {
-            return bridge::CommandKind::InsertRow.meta().protection;
-        }
-        /* Issues #847 / #848 — what touches characters only is run
-        formatting, like Bold. */
-        use bridge::SelectionFormat as F;
-        let characters_only = match cmd {
-            Command::ClearFormatting { scope } => *scope == bridge::ClearFormattingScope::Character,
-            Command::PasteFormatting => !self.paints_paragraphs(),
-            Command::FormatSelection { op } => matches!(
-                op,
-                F::FontLarger | F::FontSmaller | F::FontPointUp | F::FontPointDown
-            ),
-            _ => false,
-        };
-        if characters_only {
-            ProtectionClass::Formatting
-        } else {
-            cmd.meta().protection
-        }
-    }
-
     /// Issue #47 — the page of the Original view is what the document was
     /// before its changes: there is no place in it to type to. `Some`: `cmd`
     /// would, and is refused.

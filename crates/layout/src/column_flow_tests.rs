@@ -72,6 +72,7 @@ fn word_paragraph(id: u32, range: Range<usize>, width: f32) -> ParagraphBox {
             },
             baseline: LINE_H * 0.8,
             height: LINE_H,
+            spare: 0.0,
             width: (end - at) as f32 * WORD_W,
             runs: vec![crate::boxes::VisualRun {
                 glyphs: Vec::new(),
@@ -120,6 +121,7 @@ fn word_paragraph(id: u32, range: Range<usize>, width: f32) -> ParagraphBox {
         keep_next: false,
         flow: ParaFlow::default(),
         review_mark: None,
+        source: None,
     }
 }
 

@@ -740,14 +740,16 @@ fn wrap_fixtures_are_pinned_by_geometry_fingerprint() {
 /// float paragraph's first line now holds one more (`Rtl/None`: bytes
 /// 0..171 -> 0..180) and every line after it moves; the LTR face's never
 /// crossed a fit.
+/// Re-pinned for issue #1241: a justified line squeezes its spaces to take one
+/// more word.
 const PINNED: &[(&str, u64)] = &[
     ("Ltr/None", 5280054008363808751),
-    ("Ltr/Square", 5078290680320167718),
+    ("Ltr/Square", 8736208001118124706),
     ("Ltr/TopAndBottom", 7456247194598618380),
-    ("Ltr/Tight", 11905508354945762726),
-    ("Ltr/Through", 11905508354945762726),
+    ("Ltr/Tight", 5648265585734395371),
+    ("Ltr/Through", 5648265585734395371),
     ("Rtl/None", 10496448418135543046),
-    ("Rtl/Square", 10122634748630249800),
+    ("Rtl/Square", 8738307090528889100),
     ("Rtl/TopAndBottom", 9794430722499814182),
     ("Rtl/Tight", 935815928319610281),
     ("Rtl/Through", 935815928319610281),

@@ -14,6 +14,7 @@ paths:
   invocation at the tier tolerance; single-case mode is preserved. The §3
   200-doc tier corpus is not populated, so the farm runs the real Phase-3
   goldens under `tools/visual-diff/golden/`.
+- **Pages and lines against Word's own PDF:** `tools/layout-compare` (README there).
 - **Memory snapshot (D5.2).** `tools/memory-profile/run.mjs` loads each
   `tests/perf/{50,100,250,500}p.docx` and checks the engine WASM heap + JS
   heap against the §5 budgets and, since issue #476, against measured
@@ -38,7 +39,7 @@ paths:
   §6 contract values: insert p95 on a shared box spreads 5-13 ms between
   identical runs, too wide to pin tighter.
 - **Fuzzing (D5.5, scaled up by issue #90).** `fuzz/` is a cargo-fuzz crate
-  in its **own workspace** with six structure-aware targets, all
+  in its **own workspace** with structure-aware targets, all
   compile-checked on stable via `cargo check --manifest-path fuzz/Cargo.toml`
   (`cargo +nightly fuzz run` is the nightly flow, `.github/workflows/
   fuzz-nightly.yml`, ≥ 30 min/target with `-fork=4` so one already-known
@@ -81,12 +82,15 @@ paths:
     answer `Recovered`. Seeds (`corpus/snapshot_decode/`, v1 FNV + v2
     `sha256-` detached packages, hostile envelopes) come from
     `examples/regen-seeds`.
+  - `html_reader` (issue #1145) — `fuzz/src/html_gen.rs` builds pasted HTML
+    from pieces that repeat up to 5,000 times, so that the readers' bounds
+    are reached; a seed that is markup is read as it stands.
   - `layout_paginate` (new) — `fuzz/src/layout_gen.rs` builds random
     paragraph/table/section trees straight into the paginator; a page-count
     bound stands in for a termination watchdog (`Engine::
     layout_page_count_for_fuzzing`).
   - `fuzz/examples/smoke.rs` is a stable-only driver (no nightly needed)
-    proving all six work: `systemd-run --user --scope -p MemoryMax=16G
+    proving all of them work: `systemd-run --user --scope -p MemoryMax=16G
     --quiet -- cargo run --manifest-path fuzz/Cargo.toml --example smoke
     --release` — always under the cap (issue #422, see "Bash / agent
     ergonomics"); it prints `smoke: peak RSS …` (keep it < 4 GB) and
@@ -98,7 +102,7 @@ paths:
     consumption changes) rather than hand-tuned raw bytes; regenerate them
     with `cargo run --manifest-path fuzz/Cargo.toml --example regen-seeds`,
     and `cargo test --manifest-path fuzz/Cargo.toml` (now also in `ci.yml`'s
-    `rust-native` job) fails loudly if they go stale.
+    `rust-lint` job) fails loudly if they go stale.
   - Bounded post-processing (`fuzz-nightly.yml`): crash minimization has a
     per-job budget (`minimize_budget_secs`, default 900 s; <= 180 s per
     artifact, crash/leak/oom only — `timeout-*` is never tmin'd; past the budget `.min` = the

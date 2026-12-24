@@ -60,21 +60,27 @@ pub struct ShapeContext<'a> {
     /// them or across their edges, as CSS asks for `letter-spacing`. A
     /// required one (`rlig`: lam-alef) always forms.
     pub no_ligatures: &'a [Range<u32>],
+    /// Issue #912 — byte ranges of the BUFFER whose pairs of letters are not
+    /// kerned.
+    pub no_kerning: &'a [Range<u32>],
 }
 
-/// The optional ligatures, off in every one of `ranges`. The fields are set
+/// What `context` switches off in a buffer of `len` bytes. The fields are set
 /// by hand: rustybuzz 0.20's `Feature::new` stores the end of `a..b` as
 /// `b - 1` and its shaper then asks `cluster < end`, so the last character
-/// would keep its ligatures.
-fn without_ligatures(ranges: &[Range<u32>]) -> Vec<Feature> {
+/// would keep its ligatures. A whole buffer is said with the open range, for
+/// which the shaper leaves the lookups out.
+fn switched_off(context: &ShapeContext<'_>, len: u32) -> Vec<Feature> {
     let off = |tag: &[u8; 4], r: &Range<u32>| Feature {
         tag: Tag::from_bytes(tag),
         value: 0,
         start: r.start,
-        end: r.end,
+        end: if r.end < len { r.end } else { u32::MAX },
     };
-    let both = |r| [off(b"liga", r), off(b"clig", r)];
-    ranges.iter().flat_map(both).collect()
+    let ligatures = |r| [off(b"liga", r), off(b"clig", r)];
+    let joined = context.no_ligatures.iter().flat_map(ligatures);
+    let kerned = context.no_kerning.iter().map(|r| off(b"kern", r));
+    joined.chain(kerned).collect()
 }
 
 /// Issue #701 — `true` when `c` continues the grapheme cluster before it
@@ -134,7 +140,8 @@ pub fn shape_text_in_context(
     });
     /* Infer script + language from the input codepoints unless caller has set them. */
     buffer.guess_segment_properties();
-    let glyph_buf = rustybuzz::shape(face, &without_ligatures(context.no_ligatures), buffer);
+    let features = switched_off(&context, text.len() as u32);
+    let glyph_buf = rustybuzz::shape(face, &features, buffer);
     let infos = glyph_buf.glyph_infos();
     let positions = glyph_buf.glyph_positions();
 

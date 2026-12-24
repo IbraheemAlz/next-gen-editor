@@ -176,3 +176,61 @@ fn an_impossible_paper_is_refused() {
         assert_eq!((page(&mut e), e.undo.depth()), (before, depth));
     }
 }
+
+/// Issue #1332 — other paper takes the line one works at below the pages laid
+/// out so far: they reach down to it again, and the answer says where it
+/// stands. A caret nobody has seen yet (Select All) lays out nothing.
+#[test]
+fn the_line_one_works_at_is_found_again_on_other_paper() {
+    let mut e = letter_engine();
+    let mut doc = e.undo.current().clone();
+    for i in 0..2_000 {
+        let text = format!("line {i}");
+        doc.blocks
+            .push_back(engine::Block::Paragraph(engine::Paragraph {
+                text,
+                ..Default::default()
+            }));
+    }
+    e.undo = UndoStack::new(doc, 100);
+    e.lazy_layout.min_target_y = INITIAL_COLD_OPEN_BUDGET_PT;
+    let put = |e: &mut Engine, block: u32| {
+        let caret = bpos_top(block, 3);
+        e.selection = Some(SelectionState {
+            anchor: caret.clone(),
+            caret: caret.clone(),
+            ideal_x: None,
+            kind: SelectionKind::Linear,
+        });
+        caret
+    };
+    let turned = |orientation| Command::SetPageOrientation {
+        at: None,
+        orientation,
+    };
+    let caret = put(&mut e, 275);
+    e.lazy_nav_reach_pos(&caret).expect("laid out to the caret");
+    for cmd in [
+        on(419.5, 595.3),
+        turned(BridgePageOrientation::Landscape),
+        turned(BridgePageOrientation::Portrait),
+        on(300.0, 300.0),
+    ] {
+        let Event::SelectionChanged { caret: told, .. } = apply(&mut e, cmd.clone()) else {
+            panic!("{cmd:?}");
+        };
+        let geom = e.document_geometry().expect("lines");
+        let line = caret_line(&geom, &caret, LineHint::Following);
+        let line = line.unwrap_or_else(|| panic!("{cmd:?}: the caret's page is not laid out"));
+        assert!(
+            (line.y_top..line.y_top + line.height).contains(&told.y),
+            "{cmd:?}: {} is not on the line at {}",
+            told.y,
+            line.y_top
+        );
+    }
+    put(&mut e, 2_000);
+    apply(&mut e, on(612.0, 792.0));
+    let laid = e.layout_snapshot.borrow();
+    assert!(!laid.as_ref().expect("a layout").info.is_full_layout);
+}

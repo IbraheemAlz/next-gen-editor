@@ -17,13 +17,10 @@ fn select(e: &mut Engine, start: BridgeLogicalPos, end: BridgeLogicalPos) {
     ok(e, Command::SetSelection { range, caret });
 }
 
-/// Select everything between two paragraphs around it.
+/// Ctrl+A: the last paragraph's mark too, and with it the shapes anchored there
+/// (issue #1105).
 fn select_all(e: &mut Engine) {
-    let blocks = &e.undo.current().blocks;
-    let last = blocks.len() as u32 - 1;
-    let end = blocks[last as usize].as_paragraph().expect("a paragraph");
-    let end = bpos_top(last, end.text.len() as u32);
-    select(e, bpos_top(0, 0), end);
+    ok(e, Command::SelectAll);
 }
 
 /// The document the copy of the selection is for another program.
@@ -76,7 +73,9 @@ fn a_new_table_has_its_lines_in_the_fragment() {
     let look = |doc: &DocumentTree| {
         let p = doc.blocks[0].as_paragraph().expect("the heading");
         let at = to_engine_pos(bpos_top(0, 2)).path;
-        let base = doc.run_cascade_at(&at, p.style_id.as_deref());
+        let mut base = doc.run_cascade_at(&at, p.style_id.as_deref());
+        /* Elements the reader only keeps stay in the part it read. */
+        base.grab_bag = None;
         (p.style_id.clone(), format!("{base:?} {:?}", p.props))
     };
     /* The page names no font, a package made from it names the shown one. */

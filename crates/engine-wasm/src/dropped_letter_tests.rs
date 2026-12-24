@@ -196,8 +196,26 @@ fn a_letter_stands_whole_on_its_page() {
     }
 }
 
-/// A click and the arrow keys reach every line beside the letter, whose
-/// paragraph it is does not matter.
+/// The extra space of a line spacing hangs over the end of the page: a letter
+/// stays beside lines whose text has room there.
+#[test]
+fn a_letter_beside_spaced_lines_needs_the_room_of_their_text() {
+    let filler = text("", "filler");
+    let fits = paragraphs(&pages_of(&open(&filler.repeat(60), ""))[0]).len();
+    /* Three lines of 27.6 pt; the last one's text takes half of that. */
+    let spaced = text("", &LONG.repeat(2)).replace("w:line=\"240\"", "w:line=\"480\"");
+    for (room, stays) in [(4, false), (5, true), (6, true)] {
+        let body = filler.repeat(fits - room) + &letter("drop", 3, false) + &spaced;
+        let pages = pages_of(&open(&body, ""));
+        let all = paragraphs(&pages[0]);
+        let at = all.iter().position(|p| p.dropped_letter().is_some());
+        assert_eq!(at.is_some(), stays, "room for {room} single lines");
+        if let Some(i) = at {
+            assert_eq!(all[i + 1].lines.len(), 3);
+        }
+    }
+}
+
 #[test]
 fn a_paragraph_without_room_beside_the_letter_moves_on() {
     let filler = text("", "filler");
@@ -227,6 +245,8 @@ fn a_paragraph_without_room_beside_the_letter_moves_on() {
     }
 }
 
+/// A click reaches every line beside the letter, whose paragraph it is does
+/// not matter.
 #[test]
 fn a_line_of_the_next_paragraph_beside_the_letter_is_clicked() {
     for rtl in [false, true] {

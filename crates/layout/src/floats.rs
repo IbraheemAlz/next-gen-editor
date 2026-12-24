@@ -545,6 +545,7 @@ mod tests {
             origin: Point { x: 0.0, y: 0.0 },
             baseline: 12.0,
             height: 16.0,
+            spare: 0.0,
             width: 20.0,
             runs: vec![VisualRun {
                 glyphs: vec![
@@ -585,6 +586,7 @@ mod tests {
             keep_next: false,
             flow: crate::boxes::ParaFlow::default(),
             review_mark: None,
+            source: None,
         }
     }
 

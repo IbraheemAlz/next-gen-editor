@@ -466,14 +466,24 @@ pub enum ImageWrapMode {
 }
 
 /// Document container format.
-#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug)]
+///
+/// Issue #1193 — the four kinds of Word file are one format, so each opens
+/// whatever its name says; a save writes the kind it is asked for.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(rename_all = "snake_case")]
 pub enum DocFormat {
+    #[default]
     Docx,
     Pdf,
     PlainText,
     Html,
+    /// A template.
+    Dotx,
+    /// A document that may hold macros (kept, never run).
+    Docm,
+    /// A template that may hold macros.
+    Dotm,
 }
 
 /// 8-bit-per-channel RGBA color.
@@ -535,6 +545,20 @@ pub struct BridgeWatermark {
     pub semitransparent: bool,
     /// Bottom left to top right; `false` is horizontal.
     pub diagonal: bool,
+}
+
+/// Issue #1261 — what `Command::SetFormattingMarks` writes on the dotted line
+/// of a break; an empty name leaves the dots alone.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(default)]
+pub struct FormattingMarkNames {
+    pub page: String,
+    pub column: String,
+    pub section_next_page: String,
+    pub section_continuous: String,
+    pub section_even_page: String,
+    pub section_odd_page: String,
 }
 
 /// Issue #860 — what decorates every page (`SelectionChanged.page_marks`).
@@ -879,8 +903,14 @@ pub struct ControlState {
     pub block: bool,
     /// The content is the placeholder.
     pub placeholder: bool,
-    /// The content cannot be edited.
+    /// The content cannot be edited: by the control's own lock, or by that of
+    /// a control around it.
     pub content_locked: bool,
+    /// Issue #1045 — neither can the table the selection is in: such a
+    /// control is around the table.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[tsify(optional)]
+    pub table_locked: bool,
     /// The control cannot be deleted.
     pub control_locked: bool,
     pub appearance: ControlAppearance,

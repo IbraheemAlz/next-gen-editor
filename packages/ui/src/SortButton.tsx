@@ -7,8 +7,10 @@ import { createSignal, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
 import { createTableTools } from './createTableTools';
 import { Icon } from './icons';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 import { untrackedReason } from './reviewGate';
+import { readFields } from './SeparatorSelect';
 import { SortDialog } from './SortDialog';
 import type { SortTarget } from './sortForm';
 
@@ -28,13 +30,14 @@ export const SortButton: Component = () => {
     };
     const why = () => {
         if (state.selection() === undefined) return undefined;
-        if (!tools.inTable() && !overSeveral()) return 'Sort: select the paragraphs to sort first';
+        if (!tools.inTable() && !overSeveral()) {
+            return t('Sort: select the paragraphs to sort first');
+        }
         return untrackedReason(state);
     };
     const open = async () => {
         const cells = state.selectionKind()?.kind === 'TABLE_CELLS';
-        const evt = cells ? undefined : await cmd.getTextFields();
-        const fields = evt?.type === 'TEXT_FIELDS' ? evt.fields : undefined;
+        const fields = cells ? undefined : await readFields(cmd);
         if (fields && fields.paragraphs > 1) {
             setTarget({ of: 'paragraphs', fields });
             return;
@@ -47,8 +50,8 @@ export const SortButton: Component = () => {
             <button
                 class="nge-btn nge-btn--icon"
                 type="button"
-                aria-label="Sort"
-                title={gate.title(why() ?? 'Sort the selected paragraphs or the rows of the table')}
+                aria-label={t('Sort')}
+                title={gate.title(why() ?? t('Sort the selected paragraphs or the rows of the table'))}
                 disabled={state.selection() === undefined || gate.locked() || why() !== undefined}
                 onClick={() => void open()}
             >

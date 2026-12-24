@@ -156,13 +156,19 @@ pub enum DegradeReason {
     /// Issue #669 — the continuous-section column balance found no
     /// arrangement of the section's blocks whose columns all end on the
     /// page (a block taller than the page's room, already clipped by the
-    /// flow): the flow's own (unbalanced) placement was kept.
+    /// flow): the flow's own (unbalanced) placement was kept. Issue #1056 —
+    /// likewise when a page's columns could not be filled again above the
+    /// notes that came with a later one.
     ColumnBalanceFallback,
     /// Issue #1020 — the dashed, wavy and striped borders of a page need
     /// more pieces than [`crate::PatternBudget::PAGE`] (a crafted table with
     /// thousands of rows): the rest of them were drawn as solid lines. The
     /// painter's note, not the paginator's.
     BorderPatternCapped,
+    /// Issue #1159 — a justified line asks for more Kashida strokes than a
+    /// line may hold (Arabic text at a character scale of a few percent):
+    /// the room they were to fill stays white.
+    KashidaCapped,
 }
 
 impl DegradeReason {
@@ -192,6 +198,7 @@ impl DegradeReason {
             DegradeReason::FloatWrapCapped => "FLOAT_WRAP_CAPPED",
             DegradeReason::ColumnBalanceFallback => "COLUMN_BALANCE_FALLBACK",
             DegradeReason::BorderPatternCapped => "BORDER_PATTERN_CAPPED",
+            DegradeReason::KashidaCapped => "KASHIDA_CAPPED",
         }
     }
 }
@@ -794,6 +801,11 @@ fn hash_note_band(h: &mut impl Hasher, band: &NoteBand) {
             hash_f32(h, y1);
         }
     }
+    /* Issue #1183 — nothing for a band without text in between. */
+    for (entry, _) in &band.reopened {
+        0x1183_u64.hash(h);
+        entry.hash(h);
+    }
 }
 
 fn hash_note_entry(h: &mut impl Hasher, f: &FootnoteEntry) {
@@ -864,6 +876,11 @@ fn hash_paragraph(h: &mut impl Hasher, p: &ParagraphBox, first: u32) {
                 hash_f32(h, s.x1);
             }
             l.segment.hash(h);
+        }
+        /* The part of the height a page may end in joins ONLY when there is
+        one, so single-spaced pinned values are unchanged. */
+        if l.spare != 0.0 {
+            hash_f32(h, l.spare);
         }
         /* Issues #335 / #326 — the break-hyphen flag joins the
         fingerprint ONLY when set, so every unhyphenated pinned value is
@@ -1090,6 +1107,7 @@ mod tests {
                     },
                     baseline: 8.0,
                     height: 10.0,
+                    spare: 0.0,
                     width: 100.0,
                     runs: Default::default(),
                     alignment: Alignment::Start,
@@ -1110,6 +1128,7 @@ mod tests {
             keep_next: false,
             flow: crate::boxes::ParaFlow::default(),
             review_mark: None,
+            source: None,
         })
     }
 

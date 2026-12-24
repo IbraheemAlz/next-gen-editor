@@ -11,13 +11,14 @@ import type {
     TextFieldsReport,
     TextSeparator,
 } from '@nge/core';
+import { t } from './language';
 
 export type SortTarget =
     | { of: 'rows'; table: TablePropertiesReport }
     | { of: 'paragraphs'; fields: TextFieldsReport };
 
-/** What stands between the fields of a line, as the dialog's list has it. */
-export type SeparatorKind = 'TAB' | 'COMMA' | 'OTHER';
+/** What stands between the fields of a line, as a dialog's list has it. */
+export type SeparatorKind = TextSeparator['kind'];
 
 /** "Sort by" / "Then by": `by` is one of [`sortChoices`]. */
 export interface SortLine {
@@ -31,7 +32,30 @@ export const NO_KEY = -1;
 /** The whole paragraph. Fields and columns are counted from 0. */
 export const WHOLE_PARAGRAPH = -2;
 
-export const SORT_LINES = ['Sort by', 'Then by', 'Then by'] as const;
+/** The lines of the dialog, and the names of the three boxes of each. */
+export const SORT_LINES = [
+    {
+        label: 'Sort by',
+        column: 'Sort by column',
+        field: 'Sort by field',
+        kind: 'Sort by type',
+        order: 'Sort by order',
+    },
+    {
+        label: 'Then by',
+        column: 'Then by column',
+        field: 'Then by field',
+        kind: 'Then by type',
+        order: 'Then by order',
+    },
+    {
+        label: 'Then by',
+        column: 'Then by column 2',
+        field: 'Then by field 2',
+        kind: 'Then by type 2',
+        order: 'Then by order 2',
+    },
+] as const;
 
 export function firstLines(target: SortTarget): SortLine[] {
     const first = target.of === 'rows' ? target.table.from_col : WHOLE_PARAGRAPH;
@@ -57,6 +81,7 @@ export function separatorOf(kind: SeparatorKind, other: string): TextSeparator |
 
 /** How many fields the paragraphs have with this separator. */
 export function fieldCount(fields: TextFieldsReport, kind: SeparatorKind): number {
+    if (kind === 'PARAGRAPH') return 1;
     if (kind === 'TAB') return fields.tabs;
     return kind === 'COMMA' ? fields.commas : (fields.other ?? 1);
 }
@@ -67,11 +92,11 @@ export function sortChoices(
     separator: SeparatorKind,
 ): { by: number; name: string }[] {
     const named = (name: string, count: number) =>
-        Array.from({ length: count }, (_, by) => ({ by, name: `${name} ${by + 1}` }));
-    if (target.of === 'rows') return named('Column', target.table.column_count);
+        Array.from({ length: count }, (_, by) => ({ by, name: t(name, { n: by + 1 }) }));
+    if (target.of === 'rows') return named('Column {n}', target.table.column_count);
     return [
-        { by: WHOLE_PARAGRAPH, name: 'Paragraphs' },
-        ...named('Field', fieldCount(target.fields, separator)),
+        { by: WHOLE_PARAGRAPH, name: t('Paragraphs') },
+        ...named('Field {n}', fieldCount(target.fields, separator)),
     ];
 }
 

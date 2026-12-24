@@ -14,17 +14,12 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
-  rust-native:
-    name: Native (fmt + clippy + test)
+  # Beside `rust-native`, not in it: together they took 25 of its 30 minutes
+  # (2026-12-24).
+  rust-lint:
+    name: Native (fmt + clippy + fuzz crate)
     runs-on: ubuntu-24.04
-    # Issue #287 — explicit cap now that the job also runs the release-
-    # profile shape-regression + roundtrip harnesses (~45 s warm).
     timeout-minutes: 30
-    # Issue #342 — `issues: read` lets the parity step ask `gh` whether the
-    # issues the command gaps cite are still open.
-    permissions:
-      contents: read
-      issues: read
     steps:
       - uses: actions/checkout@v6
 
@@ -51,6 +46,36 @@ jobs:
       # not reach the fuzz crate, so its lints were never gated.
       - name: cargo clippy (fuzz crate)
         run: cargo clippy --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
+
+      # D5.5 (issue #90) / issue #229 — `fuzz/` is its own workspace, so the
+      # `cargo test --workspace` of `rust-native` does not reach it (a stale
+      # corpus seed once went unnoticed). `cargo check` first, the D5.5
+      # compile-only gate, then the crate's own tests.
+      - name: cargo check fuzz crate
+        run: cargo check --manifest-path fuzz/Cargo.toml
+
+      - name: cargo test fuzz crate
+        run: cargo test --manifest-path fuzz/Cargo.toml
+
+  rust-native:
+    name: Native (tests)
+    runs-on: ubuntu-24.04
+    # Issue #287 — explicit cap now that the job also runs the release-
+    # profile shape-regression + roundtrip harnesses (~45 s warm).
+    timeout-minutes: 30
+    # Issue #342 — `issues: read` lets the parity step ask `gh` whether the
+    # issues the command gaps cite are still open.
+    permissions:
+      contents: read
+      issues: read
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Rust toolchain (from rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@v2
 
       - name: cargo test
         run: cargo test --workspace --release
@@ -121,20 +146,6 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      # D5.5 (issue #90) / issue #229 — `fuzz/` is its own workspace (its
-      # own `[workspace]` in `fuzz/Cargo.toml`) so it's excluded from the
-      # `cargo test --workspace` above; without an explicit step here
-      # nothing in CI ever compiled or ran it, which is exactly how #229's
-      # regression (a stale corpus seed) went undetected. `cargo check`
-      # first — the D5.5 compile-only gate — then the fuzz crate's own
-      # `cargo test`, in the same job so a fuzz-crate break surfaces
-      # alongside the rest of native CI, not in a separate silent lane.
-      - name: cargo check fuzz crate
-        run: cargo check --manifest-path fuzz/Cargo.toml
-
-      - name: cargo test fuzz crate
-        run: cargo test --manifest-path fuzz/Cargo.toml
-
   wasm:
     name: WASM build + size budget
     runs-on: ubuntu-24.04
@@ -200,15 +211,21 @@ jobs:
           retention-days: 1
 
   e2e:
-    name: Playwright e2e suite
+    name: Playwright e2e suite (${{ matrix.part }}/4)
     needs: wasm
     runs-on: ubuntu-24.04
-    # Issue #230 — 680 tests took one Playwright worker 19 of these 20 minutes
-    # (2026-12-24); playwright.config.ts now gives CI three (`workers`).
+    strategy:
+      # Each part names its own failures.
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    # Three Playwright workers (`workers` in playwright.config.ts) run about 50
+    # tests a minute here: 1 235 of them did not fit into these 20 minutes
+    # (2026-12-24), so four runners share the suite.
     # No Rust toolchain / wasm-pack build in this job (the `wasm` job's
     # artifact is reused below). The cap exists to catch a server that never
-    # comes up or a hung spec, not to bound the suite: when the suite comes
-    # near it again, split the run (`--shard`) instead of raising it.
+    # comes up or a hung spec, not to bound the suite: when a part comes near
+    # it, add another one instead of raising it.
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
@@ -262,6 +279,7 @@ jobs:
       # Issue #1052 - vitest and Playwright strip the types without looking at
       # them. This reads them all: `packages/`, `ts/src` and `ts/e2e`.
       - name: Check TypeScript types
+        if: matrix.part == 1
         run: pnpm -r tsc
 
       # Issue #332 - the TypeScript unit tests (vitest, node environment,
@@ -269,6 +287,7 @@ jobs:
       # trap handling, recoveryNotices, dev-hook gating. Seconds, no browser
       # and no wasm; failing here saves the minute of Playwright below.
       - name: Run TypeScript unit tests
+        if: matrix.part == 1
         run: pnpm -r test
 
       - name: Run Playwright e2e suite
@@ -276,7 +295,7 @@ jobs:
         env:
           CI: 'true'
           PLAYWRIGHT_JSON_OUTPUT_FILE: test-results/report.json
-        run: cd ts && pnpm exec playwright test --reporter=line,json
+        run: cd ts && pnpm exec playwright test --shard=${{ matrix.part }}/4 --reporter=line,json
 
       # Issue #699 - with the one retry (`retries` in playwright.config.ts) a
       # race that is lost now and then ends green. The job stays green, the
@@ -289,7 +308,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-test-results
+          name: playwright-test-results-${{ matrix.part }}
           path: ts/test-results/
           if-no-files-found: ignore
           retention-days: 7

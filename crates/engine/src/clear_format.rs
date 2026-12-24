@@ -16,8 +16,9 @@
 //! paragraph is included when the selection holds its mark, or — the way
 //! people select a paragraph — its whole text
 //! ([`RangeTarget::includes_paragraph`]). A partly selected paragraph
-//! loses its characters' formatting only. The caller turns a bare caret
-//! into its whole paragraph.
+//! loses its characters' formatting only. For a bare caret the caller hands
+//! on the paragraph's mark with the word the caret touches (issue #905: Word
+//! for the web resets the paragraph and clears that word alone).
 //!
 //! # What goes, what stays
 //!
@@ -253,14 +254,52 @@ impl Paragraph {
         clear_mark_fragment(&mut self.props.grab_bag);
     }
 
+    /// `direct` as properties of this paragraph: its attachments stay, the
+    /// unmodeled `<w:pPr>` children that are no formatting and a recorded
+    /// change.
+    pub(crate) fn attached_to(&self, direct: ParaProperties) -> ParaProperties {
+        let own = &self.direct_overrides;
+        ParaProperties {
+            change: own.change.clone(),
+            grab_bag: with_look(
+                &own.grab_bag,
+                KEPT_PARAGRAPH_CHILDREN,
+                paragraph_look_fragments(&direct.grab_bag),
+            ),
+            ..direct
+        }
+    }
+
+    /// The paragraph in the style `style_id` with the direct properties
+    /// `direct` and nothing of its own beside them. The caller re-stamps the
+    /// list markers ([`DocumentTree::with_list_markers_refreshed`]).
+    pub(crate) fn take_properties(
+        &mut self,
+        cascade: &StyleCascade<'_>,
+        defaults: &ParaProperties,
+        style_id: Option<String>,
+        direct: ParaProperties,
+    ) {
+        /* `recompute` reads the paragraph's own list binding off the state
+        it is handed: settle the resolved side first, or the old list would
+        come back as the paragraph's own (as in `para_change::reject`). */
+        self.props = cascade.resolve(defaults, style_id.as_deref(), &direct);
+        self.list_item = self.props.list_binding();
+        self.direct_overrides = direct;
+        self.style_id = style_id;
+        cascade.recompute(self, defaults);
+        if self.list_item.is_none() {
+            self.resolved_marker = None;
+            self.resolved_list_indent = None;
+        }
+    }
+
     /// Give the paragraph the style `style_id` and the direct properties
     /// `direct` (Clear Formatting, the Format Painter), its attachments kept
-    /// — the unmodeled `<w:pPr>` children that are no formatting and a
-    /// recorded change — and its DIRECTION too: whatever the new style says,
-    /// a paragraph is never turned around (`<w:bidi/>` is spelled directly
-    /// where the style would). One that already is so is not touched. The
-    /// caller re-stamps the list markers
-    /// ([`DocumentTree::with_list_markers_refreshed`]).
+    /// ([`Self::attached_to`]) and its DIRECTION too: whatever the new style
+    /// says, a paragraph is never turned around (`<w:bidi/>` is spelled
+    /// directly where the style would). One that already is so is not
+    /// touched. The caller re-stamps the list markers.
     pub(crate) fn restate_properties(
         &mut self,
         cascade: &StyleCascade<'_>,
@@ -269,16 +308,10 @@ impl Paragraph {
         direct: ParaProperties,
     ) {
         let own = &self.direct_overrides;
-        let mut direct = ParaProperties {
+        let mut direct = self.attached_to(ParaProperties {
             direction: own.direction,
-            change: own.change.clone(),
-            grab_bag: with_look(
-                &own.grab_bag,
-                KEPT_PARAGRAPH_CHILDREN,
-                paragraph_look_fragments(&direct.grab_bag),
-            ),
             ..direct
-        };
+        });
         if direct.list_item == self.direct_list_binding()
             && style_id == self.style_id
             && direct
@@ -291,23 +324,11 @@ impl Paragraph {
         }
         let ltr = TextDirection::Ltr;
         let direction = self.props.direction.unwrap_or(ltr);
-        let mut props = cascade.resolve(defaults, style_id.as_deref(), &direct);
+        let props = cascade.resolve(defaults, style_id.as_deref(), &direct);
         if props.direction.unwrap_or(ltr) != direction {
             direct.direction = Some(direction);
-            props = cascade.resolve(defaults, style_id.as_deref(), &direct);
         }
-        /* `recompute` reads the paragraph's own list binding off the state
-        it is handed: settle the resolved side first, or the old list would
-        come back as the paragraph's own (as in `para_change::reject`). */
-        self.list_item = props.list_binding();
-        self.props = props;
-        self.direct_overrides = direct;
-        self.style_id = style_id;
-        cascade.recompute(self, defaults);
-        if self.list_item.is_none() {
-            self.resolved_marker = None;
-            self.resolved_list_indent = None;
-        }
+        self.take_properties(cascade, defaults, style_id, direct);
     }
 }
 
@@ -445,7 +466,7 @@ fn takes_default_style(para: &Paragraph, cascade: &StyleCascade<'_>) -> bool {
 
 impl DocumentTree {
     /// Issue #847 — clear the formatting of `targets` (a linear range's, a
-    /// cell rectangle's, or a bare caret's whole paragraph) as `scope` says
+    /// cell rectangle's, or what a bare caret stands for) as `scope` says
     /// (module docs), recording it as `review` says. `None` when nothing
     /// changed: no undo step, nothing dirtied.
     pub fn try_clear_formatting(

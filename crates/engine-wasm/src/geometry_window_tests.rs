@@ -8,12 +8,16 @@ use crate::tests::test_engine_with_doc;
 use crate::varied_documents::{Rng, With, varied_document};
 use lazy_nav::line_at_depth;
 
-/// The seeds of a test; `SEEDS=200` tries that many from there.
-fn more(seeds: std::ops::Range<u64>) -> std::ops::Range<u64> {
+/// The seeds of a test: `SEEDS=200` tries that many from the first of `seeds`
+/// on; else it is these, and those that `found` something once.
+fn more(seeds: std::ops::Range<u64>, found: &[u64]) -> Vec<u64> {
     let many = std::env::var("SEEDS")
         .ok()
         .and_then(|n| n.parse::<u64>().ok());
-    seeds.start..many.map_or(seeds.end, |n| seeds.start + n)
+    match many {
+        Some(many) => (seeds.start..seeds.start + many).collect(),
+        None => seeds.chain(found.iter().copied()).collect(),
+    }
 }
 
 /// A random document, laid out to its end.
@@ -45,16 +49,8 @@ fn all_of(line: Option<&LineGeom>) -> String {
 
 #[test]
 fn a_caret_finds_the_same_line_in_its_pages_as_in_all() {
-    for seed in more(0..2) {
-        /* [`reachable_at_x`] takes a table cell for as wide as its parts are
-        apart: with a row cut between two columns, or a header row repeated
-        in both, the lines of the other pages are in the way. */
-        let with = With {
-            columns: seed % 2 == 0,
-            tables: seed % 2 == 1,
-            ..With::EVERYTHING
-        };
-        let (mut e, mut rng) = laid_out(seed, with);
+    for seed in more(0..2, &[]) {
+        let (mut e, mut rng) = laid_out(seed, With::EVERYTHING);
         let all = e.document_geometry().expect("all lines");
         for _ in 0..10 {
             let caret = stop(&mut rng, &all);
@@ -100,7 +96,7 @@ fn a_caret_finds_the_same_line_in_its_pages_as_in_all() {
 
 #[test]
 fn a_point_finds_the_same_place_in_its_pages_as_in_all() {
-    for seed in more(10..12) {
+    for seed in more(10..12, &[]) {
         let (e, mut rng) = laid_out(seed, With::EVERYTHING);
         let all = e.document_geometry().expect("all lines");
         let depth = all.iter().fold(0.0_f32, |d, l| d.max(l.y_top)) + 400.0;
@@ -126,7 +122,7 @@ fn a_point_finds_the_same_place_in_its_pages_as_in_all() {
 
 #[test]
 fn a_selection_is_drawn_from_its_pages_as_from_all() {
-    for seed in more(20..22) {
+    for seed in more(20..22, &[71]) {
         let (e, mut rng) = laid_out(seed, With::EVERYTHING);
         let all = e.document_geometry().expect("all lines");
         let mut comment_lines = None;
@@ -172,9 +168,12 @@ fn a_selection_is_drawn_from_its_pages_as_from_all() {
                 };
                 assert_eq!(cells(&near), cells(&all), "seed {seed}: {sel:?}");
             }
-            let drawn = e
-                .lines_of_comment(&start.path, &end.path, &mut comment_lines)
-                .expect("lines");
+            let pages = {
+                let snap = e.layout_snapshot.borrow();
+                let snap = snap.as_ref().expect("laid out");
+                snap.whole(snap.pages_of(&start.path, &end.path).unwrap_or(0..0))
+            };
+            let drawn = e.lines_on(pages, &mut comment_lines).expect("lines");
             assert_eq!(
                 selection_rects_geom(drawn, &start, &end).len(),
                 selection_rects_geom(&all, &start, &end).len(),
@@ -205,7 +204,7 @@ fn page_start_of_all(all: &[LineGeom], in_front: usize) -> Option<BridgeLogicalP
 
 #[test]
 fn a_page_starts_where_all_lines_say() {
-    for seed in more(26..27) {
+    for seed in more(26..27, &[35]) {
         let (e, _) = laid_out(seed, With::EVERYTHING);
         let all = e.document_geometry().expect("all lines");
         let pages = e
@@ -253,4 +252,53 @@ fn a_caret_in_a_long_document_reads_few_lines() {
         .geometry_beside_caret(&bpos_top(800, 3), None, false)
         .expect("lines");
     assert!(below.len() < 240, "{} lines for one Down", below.len());
+}
+
+/// Issue #1144 — so do a press and every step of a drag, however many pages
+/// are laid out.
+#[test]
+fn a_press_and_a_drag_read_the_pages_around_the_point() {
+    let read = |pages: u32| {
+        let text = |i: u32| {
+            engine::Block::Paragraph(engine::Paragraph {
+                text: format!("Page {i} of a long document"),
+                props: engine::ParaProperties {
+                    page_break_before: i > 0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        };
+        let mut e = test_engine_with_doc(DocumentTree {
+            blocks: (0..pages).map(text).collect(),
+            ..Default::default()
+        });
+        e.lazy_layout.min_target_y = 1.0e9;
+        e.document_geometry().expect("every page laid out");
+        let page = pages * 4 / 5;
+        let at = |x| BridgePoint { x, y: 170.0 };
+        [
+            Command::PlaceCaretAtPoint {
+                page,
+                at: at(200.0),
+            },
+            Command::ExtendSelectionToPoint {
+                page,
+                at: at(400.0),
+            },
+            Command::ExtendSelectionToPoint {
+                page: page + 1,
+                at: at(300.0),
+            },
+        ]
+        .map(|cmd| {
+            geometry_window::PAGES_READ.set(0);
+            let reply = shared_page_tests::apply(&mut e, cmd);
+            assert!(matches!(reply, Event::SelectionChanged { .. }), "{reply:?}");
+            geometry_window::PAGES_READ.get()
+        })
+    };
+    let long = read(100);
+    assert_eq!(long, read(20));
+    assert!(long.iter().all(|&n| n <= 8), "{long:?}");
 }

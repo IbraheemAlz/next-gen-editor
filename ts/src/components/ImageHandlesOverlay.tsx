@@ -20,6 +20,8 @@
  *   - One small button, "Layout options", stands outside its upper right
  *     corner, as in Word; every other tool is on the ribbon's Picture tab. It
  *     goes while something is dragged or cropped.
+ *   - With the formatting marks shown (issue #1261), a floating object has a
+ *     small anchor beside the paragraph it belongs to.
  *
  * Issue #191 — `rect` is the picture's UNROTATED frame: outline, handles and
  * body layer turn with it (one CSS rotation about the centre), and a drag is
@@ -28,8 +30,8 @@
  * Issue #206 — a picture inside a text box carries its `story` chain; every
  * command hands it back. */
 import { For, Show, createSignal, onCleanup } from 'solid-js';
-import { createEditorState } from '@nge/core';
-import { LayoutOptionsButton } from '@nge/ui';
+import { createEditorState, t } from '@nge/core';
+import { formattingMarksShown, Icon, LayoutOptionsButton } from '@nge/ui';
 import { DEGREE, inOneTurn } from '@nge/ui/picture-model';
 import { pictureToolsFor } from '@nge/ui/picture-tools';
 import type { EngineClient } from '../engine/engine-client';
@@ -46,6 +48,7 @@ import {
 } from '../input/picture-frame';
 import { holdBeside } from '../input/text-over';
 import { sameImageAddr, type EngineStore, type ImageRectCss } from '../state/engine-store';
+import { ANCHOR, anchorPlace } from '../state/object-anchor';
 import type { CropMode } from '../state/picture-crop-mode';
 import { onGrab } from '../state/object-grab';
 import { emuPerPx, pictureKey } from '../state/picture-desk';
@@ -177,10 +180,23 @@ export function ImageHandlesOverlay(props: {
         return im && !im.textBox ? holdBeside(im.rect, im.rotationDeg, im.textOver) : undefined;
     };
 
+    /** Where the anchor stands: the caret of an object that is selected is in
+     *  the paragraph the object belongs to. */
+    const anchorAt = (): { x: number; y: number } | undefined => {
+        if (!formattingMarksShown() || !selected()?.floating || props.crop.session()) return undefined;
+        const line = props.store.caret();
+        const area = editorState.sectionGeometry();
+        if (!line || !area || !onPage(props.store, props.pageIdx, line)) return undefined;
+        const rtl = editorState.paragraphDirection() === 'Rtl';
+        return anchorPlace(area, onThisPage(line), rtl, props.store.pageCardCss(props.pageIdx).w);
+    };
+
+    /* Only the main button drags. On Linux and Mac the page's menu is there
+       while the right one is still down, and the pointer moves on to it. */
     /** `slop`: the travel that is still no drag. */
     const startMove = (e: PointerEvent, slop = 0): void => {
         const im = selected();
-        if (!im || !im.floating || refusal() !== undefined) return;
+        if (e.button !== 0 || !im || !im.floating || refusal() !== undefined) return;
         const per = emuPerPx(im);
         const offset = (ev: PointerEvent) => ({
             dx: ev.clientX - e.clientX,
@@ -222,7 +238,7 @@ export function ImageHandlesOverlay(props: {
     const startResize = (handle: HandleDef, e: PointerEvent): void => {
         own(e);
         const im = selected();
-        if (!im || refusal() !== undefined) return;
+        if (e.button !== 0 || !im || refusal() !== undefined) return;
         const { w, h } = im.rect;
         const degrees = im.rotationDeg;
         const aspect = h / Math.max(1, w);
@@ -286,7 +302,7 @@ export function ImageHandlesOverlay(props: {
     const startTurn = (e: PointerEvent): void => {
         const im = selected();
         const frame = (e.currentTarget as HTMLElement).parentElement?.getBoundingClientRect();
-        if (!im || !frame || refusal() !== undefined) return;
+        if (e.button !== 0 || !im || !frame || refusal() !== undefined) return;
         own(e);
         const centre = { x: frame.left + frame.width / 2, y: frame.top + frame.height / 2 };
         const seen = (ev: PointerEvent) => ({
@@ -317,6 +333,17 @@ export function ImageHandlesOverlay(props: {
     return (
         <>
             <CropOverlay mode={props.crop} store={props.store} pageIdx={props.pageIdx} />
+            <Show when={anchorAt()}>
+                {(at) => (
+                    <div
+                        class="object-anchor"
+                        aria-hidden="true"
+                        style={boxStyle({ ...at(), w: ANCHOR, h: ANCHOR })}
+                    >
+                        <Icon name="anchor" />
+                    </div>
+                )}
+            </Show>
             <Show when={optionsAt()}>
                 {(at) => (
                     <div
@@ -344,9 +371,11 @@ export function ImageHandlesOverlay(props: {
                                     classList={{ 'image-body-drag--border': selected()?.textBox }}
                                     title={
                                         refusal()?.title ??
-                                        (selected()?.textBox
-                                            ? 'Drag to move the text box'
-                                            : 'Drag to reposition the floating image')
+                                        t(
+                                            selected()?.textBox
+                                                ? 'Drag to move the text box'
+                                                : 'Drag to reposition the floating image',
+                                        )
                                     }
                                     style={{ 'clip-path': hold() }}
                                     onPointerDown={(e) => {
@@ -358,7 +387,7 @@ export function ImageHandlesOverlay(props: {
                             <Show when={selected()?.canTurn && refusal() === undefined}>
                                 <div
                                     class="image-rotate"
-                                    title="Drag to rotate. Hold Shift for steps of 15°."
+                                    title={t('Drag to rotate. Hold Shift for steps of 15°.')}
                                     onPointerDown={startTurn}
                                 />
                             </Show>

@@ -15,11 +15,18 @@
 
 use super::*;
 use lazy_nav::{depth_dist, reachable_line_at_depth};
+use line_columns::LineColumn;
 use std::ops::Range;
 
 /// Lines whose distances differ by less than this count as equally far
-/// ([`vertical_target`] lets the sticky column decide between them).
+/// ([`next_line`] lets the sticky x decide between them).
 const EQUALLY_FAR_PX: f32 = 1.0;
+
+#[cfg(test)]
+thread_local! {
+    /// How many pages were flattened into lines, one read twice counted twice.
+    pub(super) static PAGES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 impl Engine {
     /// The caret stops of every line of the active story.
@@ -110,7 +117,8 @@ impl Engine {
         if cur.turn.is_some() {
             return Ok(around);
         }
-        let ideal = ideal_x.unwrap_or_else(|| slot_x_for_byte(cur, caret.offset));
+        let ideal =
+            ideal_x.unwrap_or_else(|| slot_x_for_byte(cur, cut_lines::drawn_at(cur, caret)));
         let from = cur.y_top;
         self.geometry_around(
             /* The caret's own page is always among them. */
@@ -120,14 +128,14 @@ impl Engine {
             },
             |lines| {
                 let cur = caret_line(lines, caret, hint)?;
-                let to = vertical_target(lines, cur, ideal, going_up)?;
-                /* The way out of a table looks at both sides. */
-                let dy = if going_up {
-                    from - to.top()
-                } else {
-                    to.top() - from
-                };
-                (dy > 0.0).then_some(dy)
+                /* Not the way out of a table: it looks at both sides. */
+                let to = next_line(lines, cur, ideal, going_up)?;
+                /* The columns of the caret's page come before any other
+                page, wherever on it they end. */
+                Some(match to.column.page() == cur.column.page() {
+                    true => 0.0,
+                    false => (to.top() - from).abs(),
+                })
             },
         )
     }
@@ -148,6 +156,22 @@ impl Engine {
             },
             |lines| reachable_line_at_depth(lines, y, from, ideal, down).map(|l| depth_dist(l, y)),
         )
+    }
+
+    /// Whether no line reaches down (up) to the depth `y`: all of them end
+    /// above it, or begin below it.
+    pub(super) fn is_past_the_text(&self, y: f32, down: bool) -> Result<bool, Box<Event>> {
+        let misses = |(top, bottom): (f32, f32)| if down { bottom <= y } else { top > y };
+        if let Some(lines) = self.story_lines()? {
+            let reach = |l: &LineGeom| (l.top(), l.bottom());
+            return Ok(lines.iter().map(reach).all(misses));
+        }
+        self.ensure_layout_snapshot(self.scale(), false, self.band_target())?;
+        let gap = render::scene::PAGE_GAP_PT * self.scale();
+        let snap = self.layout_snapshot.borrow();
+        let snap = snap.as_ref().expect("ensure_layout_snapshot filled it");
+        let with_lines = |(top, bottom): &(f32, f32)| top <= bottom;
+        Ok(snap.reaches(gap).filter(with_lines).all(misses))
     }
 
     /// What `find` finds among the body lines of page `idx` and of the pages
@@ -234,37 +258,6 @@ impl Engine {
         }
     }
 
-    /// The lines a comment from `start` to `end` is drawn on; `near` keeps them
-    /// for the next comment. `None` when it is on no laid-out page.
-    pub(super) fn lines_of_comment<'a>(
-        &self,
-        start: &BridgeBlockPath,
-        end: &BridgeBlockPath,
-        near: &'a mut Option<(Range<usize>, Vec<LineGeom>)>,
-    ) -> Option<&'a [LineGeom]> {
-        self.ensure_layout_snapshot(self.scale(), false, self.band_target())
-            .ok()?;
-        let pages = {
-            let snap = self.layout_snapshot.borrow();
-            let snap = snap.as_ref()?;
-            snap.pages_of(start, end).map(|p| snap.whole(p))
-        }
-        .unwrap_or(0..0);
-        let within = |(have, _): &(Range<usize>, Vec<LineGeom>)| {
-            pages.is_empty() || (have.start <= pages.start && pages.end <= have.end)
-        };
-        if !near.as_ref().is_some_and(within) {
-            let doc = self.undo.current();
-            let mut lines = self.body_lines(|_| Some(pages.clone())).ok()?;
-            hidden_view::give_hidden_bytes_to_lines(&mut lines, doc, self.field_code_view);
-            if self.field_code_view {
-                lines = geometry_to_source_offsets_in(lines, doc);
-            }
-            *near = Some((pages, lines));
-        }
-        near.as_ref().map(|(_, lines)| lines.as_slice())
-    }
-
     /// How deep the band has to be laid out for the lines a caret or a click
     /// asks for. Audit gap C.H1 — the high-water mark of any caret motion or
     /// scroll so far; the pointer commands and the keyboard navigation raise
@@ -291,38 +284,42 @@ impl Engine {
         for (i, page) in snap.pages.iter().enumerate().take(pages.end) {
             if i >= pages.start {
                 let paths = snap.page_paths.get(i).map_or(&[][..], Vec::as_slice);
-                self.page_lines(page, paths, page_top, &mut lines);
+                self.page_lines((i, page), paths, page_top, &mut lines);
             }
             page_top += page.size.height + gap;
         }
         Ok(lines)
     }
 
-    /// The body lines of `page`, whose top edge is at `page_top`.
+    /// The body lines of `page`, the `idx`-th, whose top edge is at `page_top`.
     fn page_lines(
         &self,
-        page: &PageBox,
+        (idx, page): (usize, &PageBox),
         paths: &[EngineBlockPath],
         page_top: f32,
         out: &mut Vec<LineGeom>,
     ) {
+        #[cfg(test)]
+        PAGES_READ.set(PAGES_READ.get() + 1);
         let content_x = page.margins.left;
         let content_y = page_top + page.margins.top;
         /* Issue #572 — the spacing each block owns (memo §2). */
         let claims = block_hit_claims(&page.blocks, None);
         for (i, (layout_block, path)) in page.blocks.iter().zip(paths).enumerate() {
+            let first = out.len();
+            let column = page.column_of(i);
             match layout_block {
                 LayoutBlock::Paragraph(para_box) => {
                     /* The hit rectangle is the paragraph's COLUMN —
                     issue #460: THE column band the page's column
-                    regions give block `i` (`PageBox::column_band_of`,
+                    regions give block `i` (`PageBox::column_of`,
                     the paginator's own `ColumnLayout`), the page's
                     text area when the section has one column. Two
                     columns' lines share `y_top`; with a page-wide
                     rectangle the first-emitted column took every
                     click (memo §2: the column by x, split at the
                     middle of the gap). */
-                    let band = page.column_band_of(i);
+                    let band = column.band;
                     collect_paragraph_line_geom(
                         para_box,
                         &LineFrame {
@@ -332,6 +329,7 @@ impl Engine {
                             width: band.width,
                             claim: claims.get(i).copied().unwrap_or(NO_CLAIM),
                             cells: &[],
+                            blanks: &[],
                         },
                         &engine_to_bridge_path(path.clone()),
                         &self.fonts,
@@ -342,12 +340,17 @@ impl Engine {
                     collect_table_line_geom(
                         table_box,
                         path.last_block_index().unwrap_or(0),
-                        content_x + table_box.origin.x,
-                        content_y + table_box.origin.y,
-                        &self.fonts,
+                        (
+                            content_x + table_box.origin.x,
+                            content_y + table_box.origin.y,
+                        ),
+                        TableLines::of(&self.fonts),
                         out,
                     );
                 }
+            }
+            for line in &mut out[first..] {
+                line.column = LineColumn::new(idx, column, content_x);
             }
         }
     }

@@ -55,6 +55,7 @@ import type {
     LogicalPos,
     LogicalRange,
     MarkupView,
+    FormattingMarkNames,
     Rect,
     BlockPath,
     BridgeWatermark,
@@ -80,6 +81,8 @@ import type {
     FieldKind,
     TocSwitches,
     ListKind,
+    HeadingNumbers,
+    ListFormat,
     ListNumbering,
     BridgeStyleProperties,
     BridgeColumn,
@@ -97,11 +100,15 @@ import type {
 } from './types';
 import type { LiveCommand } from './facadeMap';
 import { insertPictures, PICTURE_FIT } from './pictureFiles';
+import { wordFormatOf } from './wordFiles';
 
-/** Issue #339 — the `DocFormat` a file opens as, from its name: `.txt` →
- *  `plain_text`, `.html` / `.htm` / `.xhtml` → `html`, anything else (and no
- *  name) → `docx`. PDF is an export-only format and never inferred. */
+/** Issue #339 — the `DocFormat` a file opens as, from its name: Word's four
+ *  endings (issue #1193, `wordFiles.ts`), `.txt` → `plain_text`, `.html` /
+ *  `.htm` / `.xhtml` → `html`, anything else (and no name) → `docx`. PDF is an
+ *  export-only format and never inferred. */
 export function docFormatForFileName(name: string | undefined): DocFormat {
+    const word = wordFormatOf(name);
+    if (word !== undefined) return word;
     const ext = name?.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1];
     switch (ext) {
         case 'txt':
@@ -207,8 +214,10 @@ export interface PageSetupPatch {
     /** Issue #1080 — Word's Layout > "Vertical alignment": where the text
      *  stands between the top and the bottom margin of a page. */
     verticalAlignment?: PageVerticalAlignment;
-    /** Issue #998 — Word's "Apply to": the sections the selection touches
-     *  (default), or the whole document. */
+    /** Issues #998 / #1076 — Word's "Apply to": the sections the selection
+     *  touches (default), the whole document, all from the caret on, or the
+     *  selected text. The last two get the section breaks they need in the
+     *  same undo step. */
     applyTo?: PageSetupScope;
 }
 
@@ -665,6 +674,12 @@ export interface EditorCommands {
     /** Issue #921 — how many paragraphs the selection reaches and how many
      *  fields they have; answers `TEXT_FIELDS`. */
     getTextFields(other?: string): Promise<Event>;
+    /** Issue #920 — make the selected text a table of `columns` columns, its
+     *  fields cut at `separator`; the table is selected afterwards. */
+    convertTextToTable(separator: TextSeparator, columns: number): Promise<Event>;
+    /** Issue #920 — make the selected rows text, with only the caret in the
+     *  table all of them; `separator` stands between the cells of a row. */
+    convertTableToText(separator: TextSeparator): Promise<Event>;
 
     /* Layout authoring (Sprint 2 UI Edition — shipped with the
      * matching Rust bridge additions in `crates/bridge/src/command.rs`
@@ -735,6 +750,11 @@ export interface EditorCommands {
     /** Issue #77 — Alt+F9: paint `{ INSTRUCTION }` codes in place of
      *  results. Pure display state; `state.fieldCodeView()` mirrors it. */
     setFieldCodeView(enabled: boolean): Promise<Event>;
+    /** Issue #1261 — paint the formatting marks (spaces, tabs, paragraph ends,
+     *  breaks) on the pages, or stop. `names` is what the lines of the breaks
+     *  say. The screen's alone: no document, copy or export has them, and a new
+     *  engine has to be told again. */
+    setFormattingMarks(enabled: boolean, names: FormattingMarkNames): Promise<Event>;
     /** Issue #77 — replace the code of the field the caret addresses
      *  (`state.fieldAtCaret()`); the cached result stays until the next
      *  update (Word parity). `at` defaults to the live caret; pass
@@ -809,9 +829,22 @@ export interface EditorCommands {
     /** Issue #744 — Word's "Restart at 1" (`'Restart'`) / "Continue
      *  Numbering" (`'Continue'`) on the list item at `at` (default: the
      *  caret): it and the rest of its list move to a fresh numbering
-     *  instance, or join the closest previous list of the same kind. A
-     *  request that changes nothing takes no undo step. */
+     *  instance, or join the closest previous list of the same kind.
+     *  Issue #1222 — `{ StartAt: { value } }`: at any number from 0 to 32767.
+     *  A request that changes nothing takes no undo step. */
     setListNumbering(mode: ListNumbering, at?: LogicalPos): Promise<Event>;
+    /** Issues #1221 / #1223 — the bullet, the number format or the levels of
+     *  the lists the selection reaches: a list changes whole, on the level of
+     *  the item, and paragraphs in none become one. A format that is there
+     *  already takes no undo step. */
+    setListFormat(format: ListFormat, range?: LogicalRange): Promise<Event>;
+    /** Issue #1221 — the format the caret's item has, and how the headings
+     *  number themselves; answers `NUMBERING`. */
+    getNumbering(): Promise<Event>;
+    /** Issue #1224 — number the headings (`1`, `1.1`, `1.1.1`; with a word in
+     *  front of those of the first level), or take their numbers off:
+     *  `undefined`. It is the heading STYLES that change. */
+    setHeadingNumbers(numbers: HeadingNumbers | undefined): Promise<Event>;
 
     /* Paragraph formatting (Sprint 6 UI Edition). Units are points. */
     /** The indents of the selected paragraphs; a side left out stays what each
@@ -1150,8 +1183,10 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
            scrolls (`createZoomAnchor`) remembers what the user looks at
            before the page cards resize, and puts it back after the repaint. */
         setZoom: (scale) => {
-            if (!holdThroughZoom(engine, scale)) beginZoomAnchor(engine, scale);
-            return dispatch({ type: 'SET_ZOOM', scale });
+            const answered = holdThroughZoom(engine, scale) ?? beginZoomAnchor(engine, scale);
+            const reply = dispatch({ type: 'SET_ZOOM', scale });
+            if (answered) void reply.then(answered, answered);
+            return reply;
         },
         setDeviceScale: (scale) => dispatch({ type: 'SET_DEVICE_SCALE', scale }),
         setViewport: (rect) => dispatch({ type: 'SET_VIEWPORT', rect }),
@@ -1410,6 +1445,10 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             dispatch({ type: 'SORT_PARAGRAPHS', keys, separator, header }),
         getTextFields: (other) =>
             dispatch({ type: 'GET_TEXT_FIELDS', ...(other === undefined ? {} : { other }) }),
+        convertTextToTable: (separator, columns) =>
+            dispatch({ type: 'CONVERT_TEXT_TO_TABLE', separator, columns }),
+        convertTableToText: (separator) =>
+            dispatch({ type: 'CONVERT_TABLE_TO_TEXT', separator }),
 
         setColumns: (at, count, gutter_pt, options) =>
             setPaper({ type: 'SET_COLUMNS', at, count, gutter_pt, ...options }),
@@ -1447,6 +1486,8 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         updateFields: () => dispatch({ type: 'UPDATE_FIELDS' }),
         setFieldCodeView: (enabled) =>
             dispatch({ type: 'SET_FIELD_CODE_VIEW', enabled }),
+        setFormattingMarks: (enabled, names) =>
+            dispatch({ type: 'SET_FORMATTING_MARKS', enabled, names }),
         setFieldInstruction: (instruction, at) =>
             dispatch({
                 type: 'SET_FIELD_INSTRUCTION',
@@ -1513,6 +1554,18 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 type: 'SET_LIST_NUMBERING',
                 ...placed(at),
                 mode,
+            }),
+        setListFormat: (format, range) =>
+            dispatch({
+                type: 'SET_LIST_FORMAT',
+                ...over(range),
+                format,
+            }),
+        getNumbering: () => dispatch({ type: 'GET_NUMBERING' }),
+        setHeadingNumbers: (numbers) =>
+            dispatch({
+                type: 'SET_HEADING_NUMBERS',
+                ...(numbers === undefined ? {} : { numbers }),
             }),
 
         setParagraphIndent: ({ startPt, endPt, firstLinePt }, range) =>

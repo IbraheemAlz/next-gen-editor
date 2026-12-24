@@ -1212,6 +1212,7 @@ export function createEditorState(): EditorState {
                     mode: protection(),
                     inStory: editingStory() !== undefined,
                     contentLocked: contentControl()?.content_locked === true,
+                    tableLocked: contentControl()?.table_locked === true,
                     original: markupView() === 'ORIGINAL',
                 },
                 ...methods,

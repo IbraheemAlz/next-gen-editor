@@ -16,6 +16,7 @@ import { createMenu } from './createMenu';
 import { drawnEquation, STRUCTURES, type GalleryGroup } from './equationGallery';
 import { focusEditorInput } from './focus';
 import { Chevron, Icon } from './icons';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 import './Equation.css';
 
@@ -36,13 +37,13 @@ const Structure: Component<{ group: GalleryGroup }> = (props) => {
             <button
                 class="nge-btn"
                 type="button"
-                aria-label={props.group.name}
-                title={gate.title(props.group.title)}
+                aria-label={t(props.group.name)}
+                title={gate.title(t(props.group.title))}
                 disabled={gate.locked()}
                 {...menu.trigger}
             >
                 <span class="nge-equation__icon">{drawnEquation(props.group.look)}</span>
-                <span class="nge-btn__word">{props.group.name}</span>
+                <span class="nge-btn__word">{t(props.group.name)}</span>
                 <Chevron />
             </button>
             <Show when={menu.open()}>
@@ -59,7 +60,7 @@ const Structure: Component<{ group: GalleryGroup }> = (props) => {
                                     <span class="nge-equation__sample">
                                         {drawnEquation(item.look)}
                                     </span>
-                                    <span>{item.name}</span>
+                                    <span>{t(item.name)}</span>
                                 </button>
                             </li>
                         )}
@@ -110,12 +111,12 @@ export const EquationLayoutMenu: Component = () => {
         <ul class="nge-menu" {...menu.list}>
             <Row
                 on={!now().display}
-                label="In the line of the text"
+                label={t('In the line of the text')}
                 onChoose={() => place(false, now().align)}
             />
             <Row
                 on={now().display}
-                label="On a line of its own"
+                label={t('On a line of its own')}
                 onChoose={() => place(true, now().align)}
             />
             <Show when={now().display}>
@@ -124,7 +125,7 @@ export const EquationLayoutMenu: Component = () => {
                     {(a) => (
                         <Row
                             on={now().align === a.id}
-                            label={a.label}
+                            label={t(a.label)}
                             onChoose={() => place(true, a.id)}
                         />
                     )}
@@ -138,13 +139,13 @@ export const EquationLayoutMenu: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                aria-label="Place the equation"
-                title={gate.title('In the line of the text, or on a line of its own')}
+                aria-label={t('Place the equation')}
+                title={gate.title(t('In the line of the text, or on a line of its own'))}
                 disabled={gate.locked()}
                 {...menu.trigger}
             >
                 <Icon name="align-center" />
-                <span class="nge-btn__word">Place</span>
+                <span class="nge-btn__word">{t('Place')}</span>
                 <Chevron />
             </button>
             <Show when={menu.open() ? state.equation() : undefined}>{(now) => rows(now)}</Show>
