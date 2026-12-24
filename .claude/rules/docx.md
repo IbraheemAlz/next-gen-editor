@@ -2159,6 +2159,13 @@ Moved to `.claude/rules/doc-import.md`.
   without the part gets none. `Engine::saving` (`engine-wasm/src/file_says.rs`) decides that a
   save has something new; without a change since the last one, or with a clock
   that does not say its `utc_offset`, nothing is written.
+- Made here is what `note_made` says, never "has no package": an old `.doc`, a
+  text and HTML have none either, and somebody else made them at another time.
+  About that the new file is silent, and AUTHOR keeps the name it shows.
+- CREATEDATE, SAVEDATE and PRINTDATE show it on the page (#1068). A save paints
+  nothing itself, its clock is not the page's: SAVEDATE is painted when the
+  shell puts the page's clock back (`Engine::saving`), and only where a field
+  shows a time of the file does a new one lay anything out.
 - The name is the one given for comments and changes, never "You": nobody named
   is written as nobody, also over the name of whoever saved it before.
 

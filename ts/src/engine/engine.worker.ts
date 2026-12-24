@@ -2311,6 +2311,9 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
                 if (evt.type !== 'PAINTED') {
                     broadcastPaintDims();
                 }
+                /* Issue #1068 - a save shows its own date (SAVEDATE), and what
+                   stands behind it on its line may have moved, the caret too. */
+                if (evt.type === 'DOCUMENT_SAVED') broadcastSelection();
                 /* Issue #387 — a zoom / expand repaint moves every rect. */
                 broadcastPageMarks();
                 /* Issue #237 — the text is what it was, but footnotes that

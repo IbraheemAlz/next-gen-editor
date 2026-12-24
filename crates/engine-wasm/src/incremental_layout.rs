@@ -439,7 +439,8 @@ impl Inputs {
             cfg,
             scale,
             fonts,
-            fields,
+            /* Compared in `same_fields`. */
+            fields: _,
             active_empty_part,
             /* Fields in a block or in one of the parts compared below. */
             asked: _,
@@ -447,11 +448,22 @@ impl Inputs {
         *scale == other.scale
             && *fonts == other.fonts
             && *cfg == other.cfg
-            && *fields == other.fields
+            && self.same_fields(other)
             && *active_empty_part == other.active_empty_part
             && *markers == other.markers
             && *notes_once == other.notes_once
             && same_rules(doc, &other.doc)
+    }
+
+    /// Whether the fields are told the same in both. Every save moves a time of
+    /// the file (issue #1068): that counts only where a field shows one.
+    fn same_fields(&self, other: &Self) -> bool {
+        let but_for_the_file = || {
+            let file = other.fields.file;
+            let env = self.fields.clone();
+            engine::FieldEnv { file, ..env } == other.fields
+        };
+        self.fields == other.fields || (but_for_the_file() && !self.doc.shows_file_times())
     }
 
     /// The height of the tallest page.
