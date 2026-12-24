@@ -73,6 +73,8 @@ const FORMAT: Readonly<Record<FormatShortcutId, readonly [FormatGroup, string]>>
     'column-break': ['insert', 'Column break'],
     equation: ['insert', 'Equation'],
     'new-comment': ['insert', 'New comment'],
+    footnote: ['insert', 'Footnote'],
+    endnote: ['insert', 'Endnote'],
     'formatting-marks': ['window', 'Show or hide the formatting marks'],
 };
 

@@ -473,6 +473,7 @@ Document them here so they aren't lost; pick them up when a user requests them.
 | Ctrl+Shift+Enter | in a table: cut above this row (Split Table, #1356); elsewhere a column break (#871) | Win; web not measured |
 | Alt+Shift+Up / Down (no key on a Mac) | the selected paragraphs, or the rows of the table they are in, past what stands beside them (issue #1240) | Win; web not measured |
 | Ctrl+Alt+M | a new comment on the selected words (#1280); where one is refused, the reason | web (its right-click menu, 2026-12-24) |
+| Ctrl+Alt+F / Ctrl+Alt+D (Mac: Cmd+Option+F / E) | a footnote / an endnote at the caret, which goes into it (#1380); where one is refused, the reason | Win, macOS Word; not in the web list |
 
 - A key is the Latin letter the layout has there, else the physical key (#971): Ctrl+Z is Undo on a German keyboard too, Ctrl+A is Select all on a French one, and every key works on an Arabic layout. An AltGr character is always typed (#678).
 - **The browser's own action is prevented for every row** while the document has the focus, also when the command does nothing (a protected document) - Ctrl+L, Ctrl+D, Ctrl+R, Ctrl+J, Ctrl+E and Ctrl+1 / 2 / 5 are all browser shortcuts. A text box of the page keeps its keys.
@@ -480,6 +481,7 @@ Document them here so they aren't lost; pick them up when a user requests them.
 - **Tab never takes the place of whole paragraphs** (#1109; Word for the web and Google Docs, 2026-12-24). Over a selection that reaches several paragraphs, or one whole one (a triple-click; Home, Shift+End), Tab and Shift+Tab move the paragraphs one indent step, the text and the selection stay. A PART of one paragraph gives way to a tab character; a list item changes its level, a cell goes to the next one.
 - **Which of these keys Word for the web has** (tried 2026-12-24): Ctrl+M, Ctrl+Shift+M, Ctrl+Q, Shift+F3 and Ctrl+Shift+> work there too; Ctrl+1 / 2 / 5 and Ctrl+Shift+Space do nothing.
 - **Ctrl+Shift+N opens a private window in Chrome** before the page sees the key (an installed app's window delivers it): Ctrl+Alt+0 is the key that always works, and the one the style menu shows.
+- **Ctrl+Alt+D is the system's on Ubuntu** (it shows the desktop), and Cmd+Option+D on a Mac (the Dock): the page never sees either. On a Mac the endnote has E, as in Word there.
 - **Zoom has no key of ours.** Word for the web leaves Ctrl+Plus / Ctrl+Minus / Ctrl+0 to the browser's own zoom; so do we (the zoom buttons and Fit width stay). Ctrl+= and Ctrl+Shift+= are the exception: Word's subscript and superscript. Windows Word moved subscript to Ctrl+Shift+- in 2024 only to free Ctrl+= for a zoom it does not have on the web. A layout with `+` / `-` on other physical keys (German) keeps them for the browser too.
 - Not bound here: Ctrl+F / H / K / P (find, replace, link, print), Ctrl+Shift+D (the Dev HUD).
 
