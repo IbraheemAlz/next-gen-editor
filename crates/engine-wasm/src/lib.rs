@@ -3499,15 +3499,18 @@ fn build_inline_object_infos(
 ) -> Vec<layout::paragraph::InlineObjectInfo> {
     /* Issue #856 — an object that is no picture but shapes. */
     let drawing_of = |obj: &engine::InlineObject, width_emu: i64, height_emu: i64| {
-        obj.drawing.as_deref().map(|d| {
+        obj.drawing.as_ref().map(|d| {
             let shapes = shape_layout::ShapeContext {
                 fonts,
                 cfg,
                 scale,
                 sctx,
+                fields: None,
             };
-            let d = shape_layout::shown(d, &obj.kind);
-            Arc::new(shapes.drawing(&d, width_emu, height_emu))
+            let shown = shape_layout::shown(d, &obj.kind);
+            let mut drawn = shapes.drawing(&shown, width_emu, height_emu);
+            drawn.live = shape_layout::live(d, width_emu, height_emu);
+            Arc::new(drawn)
         })
     };
     para.inline_objects
@@ -14541,12 +14544,6 @@ impl Engine {
         let Some(cfg) = self.layout_cfg.clone() else {
             return Vec::new();
         };
-        if !pages[unframed.clone()]
-            .iter()
-            .any(|p| p.floats.iter().any(|f| f.text_box.is_some()))
-        {
-            return Vec::new();
-        }
         let sctx = StyleContext::of(doc).with_note_markers(note_markers);
         let mut cache = self.layout_cache.borrow_mut();
         let active = self.active_text_box();
@@ -14601,6 +14598,16 @@ impl Engine {
                     n.page = pi as u32;
                     n
                 }));
+            }
+            if let Some(fields) = &fields {
+                let shapes = shape_layout::ShapeContext {
+                    fonts,
+                    cfg: &cfg,
+                    scale,
+                    sctx,
+                    fields: Some(fields),
+                };
+                shape_layout::show_values(page, &shapes);
             }
         }
         notes

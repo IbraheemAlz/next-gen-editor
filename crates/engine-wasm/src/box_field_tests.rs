@@ -161,3 +161,101 @@ fn a_new_page_counts_in_every_box() {
         assert!(said.contains(&format!("Page {n} of 12!")), "{n}: {said:?}");
     }
 }
+
+/// What the texts inside the drawings of `page` paint: in line in a band or
+/// the body, and floating.
+fn drawn(page: &PageBox) -> Vec<String> {
+    let mut found: Vec<std::sync::Arc<layout::DrawingBox>> = Vec::new();
+    let mut inline = |p: &ParagraphBox| {
+        for glyph in p.lines.iter().flat_map(|l| &l.runs).flat_map(|r| &r.glyphs) {
+            if let Some(layout::InlinePicture::Drawing(d)) = &glyph.inline_picture {
+                found.push(d.clone());
+            }
+        }
+    };
+    layout::boxes::for_each_paragraph_in_blocks(&page.blocks, &mut inline);
+    for band in [&page.header, &page.footer].into_iter().flatten() {
+        band.for_each_paragraph(&mut inline);
+    }
+    found.extend(page.floats.iter().filter_map(|f| f.drawing.clone()));
+    let mut out = Vec::new();
+    for item in found.iter().flat_map(|d| &d.items) {
+        let layout::DrawingItem::Text(text) = item else {
+            continue;
+        };
+        for block in &text.blocks {
+            let p = block.as_paragraph().expect("text");
+            let source = engine::Paragraph {
+                text: text.texts[p.source_paragraph_id as usize].clone(),
+                ..Default::default()
+            };
+            out.push(painted_lines(p, &source).concat());
+        }
+    }
+    out
+}
+
+/// The texts of a group of shapes, in line in the header and floating over
+/// the body: every page its own, and none of the pages shares a drawing.
+#[test]
+fn a_group_of_shapes_says_the_number_of_its_page() {
+    let shape = |text: &str| engine::drawing::Shape {
+        frame: engine::drawing::ShapeFrame {
+            width_emu: 3 * 914_400,
+            height_emu: 914_400,
+            ..Default::default()
+        },
+        text: Some(Box::new(engine::drawing::ShapeText {
+            story: engine::TextBoxStory {
+                body: vec![engine::Block::Paragraph(with_fields(text))],
+                ..Default::default()
+            },
+            frame: Default::default(),
+            turn: 0,
+        })),
+        ..Default::default()
+    };
+    let group = |text: &str, anchor: Option<engine::FloatAnchor>| {
+        let mut p = with_fields("group");
+        let at = p.text.len() as u32;
+        p.text.push('\u{FFFC}');
+        p.inline_objects.push(engine::InlineObject {
+            at,
+            kind: engine::InlineKind::Image {
+                rel_id: String::new(),
+                width_emu: 3 * 914_400,
+                height_emu: 914_400,
+                media_key: None,
+                framing: Default::default(),
+            },
+            anchor: anchor.map(Box::new),
+            source_xml: None,
+            drawing: Some(std::sync::Arc::new(engine::drawing::Drawing {
+                width_emu: 3 * 914_400,
+                height_emu: 914_400,
+                shapes: vec![shape(text)],
+                ..Default::default()
+            })),
+        });
+        engine::Block::Paragraph(p)
+    };
+    let mut doc = DocumentTree::from_text(&"\u{000C}".repeat(10));
+    let floating = engine::FloatAnchor::default();
+    doc.blocks
+        .push_back(group("p. {PAGE|9}", Some(floating.clone())));
+    let header = group("{PAGE|9} / {NUMPAGES|9}.", None);
+    let doc = doc
+        .with_updated_header_part("ngeHdr1006", vec![header])
+        .set_section_hf_ref_at(
+            engine::LogicalPos::new(engine::BlockPath::top(0), 0),
+            true,
+            engine::HeaderFooterRole::Default,
+            Some("ngeHdr1006"),
+        );
+    let pages = screen(&tests::test_engine_with_doc(doc));
+    for (n, page) in (1..).zip(&pages) {
+        let mut expected = vec![format!("{n} / 11.")];
+        expected.extend((n == 11).then(|| "p. 11".to_string()));
+        assert_eq!(drawn(page), expected);
+    }
+}
