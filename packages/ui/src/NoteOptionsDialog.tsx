@@ -17,6 +17,7 @@ import { Dialog } from './Dialog';
 import { createAnswer } from './dialogAnswer';
 import { focusEditorInput } from './focus';
 import { t } from './language';
+import { CountField } from './NumberField';
 import {
     NOTE_SORTS,
     noteFormats,
@@ -178,16 +179,14 @@ export const NoteOptionsDialog: Component<NoteOptionsDialogProps> = (props) => {
                     <label class="nge-form__label" for={`${id}-start`}>
                         {t('Start at')}
                     </label>
-                    <input
+                    <CountField
                         id={`${id}-start`}
                         class="nge-form__input"
-                        type="number"
                         min={START_AT.min}
                         max={START_AT.max}
-                        step={1}
                         disabled={draft().restart !== 'Continuous'}
                         value={draft().start}
-                        onInput={(e) => show({ ...draft(), start: e.currentTarget.value })}
+                        onText={(start) => show({ ...draft(), start })}
                     />
                     <div
                         class="nge-options__group"

@@ -31,3 +31,17 @@ export function bindNumber(
         if (el && !Object.is(numberIn(el.value), wanted)) el.value = numberText(wanted);
     });
 }
+
+/** The same for a box whose dialog keeps the text and reads it at OK: a minus
+ *  sign written back was wiped, and -5 became 5. `show` writes the box. */
+export function bindText<B extends { value: string }>(
+    box: () => B | undefined,
+    text: Accessor<string>,
+    show: (box: B, text: string) => void,
+): void {
+    createEffect(() => {
+        const wanted = text();
+        const el = box();
+        if (el && el.value !== wanted) show(el, wanted);
+    });
+}

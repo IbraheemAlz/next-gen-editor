@@ -46,6 +46,7 @@ import { t } from './language';
 import { ColumnsIcon } from './layoutIcons';
 import { measureLabel } from './measure';
 import { MeasureField } from './MeasureField';
+import { showNumber } from './numberKeys';
 import './ColumnsDialog.css';
 
 export interface ColumnsDialogProps {
@@ -124,7 +125,7 @@ export const ColumnsDialog: Component<ColumnsDialogProps> = (props) => {
                 refuse(t('Enter a number of columns from 1 to {most}.', { most: mostColumns() }));
             }
         }
-        input.value = String(count());
+        showNumber(input, String(count()));
     };
 
     const rows = (): (Row | undefined)[] =>
@@ -254,6 +255,7 @@ export const ColumnsDialog: Component<ColumnsDialogProps> = (props) => {
                         id={`${id}-count`}
                         class="nge-form__input"
                         type="number"
+                        data-nge-typed=""
                         min={1}
                         max={Math.max(count(), mostColumns())}
                         step={1}
