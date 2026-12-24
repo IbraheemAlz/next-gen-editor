@@ -619,7 +619,8 @@ paths:
   `<w:pPr>`, so it lays out now as it does after save + reopen. Never
   mint an engine paragraph from `Paragraph::default()` (the bare
   `default_table_cell()` is for trees without a style table); Enter keeps
-  `split_at`'s copy (+ `<w:next>`, #277). The writer leaves the inherited
+  `split_at`'s copy, and behind a heading begins the style's `<w:next>` with
+  nothing of the heading's own (#294, below). The writer leaves the inherited
   values out (above), so a minted paragraph is written as before.
   Harness: step 64e / 67e; engine-wasm `minted_paragraph_tests`
   (fingerprint equal across `SaveDocx` + reopen); e2e
@@ -745,8 +746,14 @@ The `tools/roundtrip/` harness asserts:
   Issue #777 — Enter resets ONLY `vertAlign`: the new paragraph's mark
   after Enter at a paragraph's end (`Paragraph::enter_mark`) and the
   formatting armed for typing (engine-wasm `pending_after_enter`) drop
-  superscript / subscript and keep everything else. Applying a paragraph style — `ApplyStyle`, or Enter's `<w:next>` switch —
-  resets the text to it (issue #747, `Paragraph::reset_direct_formatting_for_style`:
+  superscript / subscript and keep everything else. Enter at the END of a
+  paragraph whose style names another `<w:next>` (a heading) is no such
+  continuation: `Paragraph::begin_in_style` (`engine/src/next_style.rs`, issue
+  #294, measured in Word and Google Docs) keeps the heading's own direction and
+  own list binding and nothing else, and nothing armed goes along; every split
+  (Enter, page and section break, Insert Table) comes through
+  `split_paragraph_at`. `ApplyStyle`
+  resets the text to the style (issue #747, `Paragraph::reset_direct_formatting_for_style`:
   a direct property more than half the characters carry, the mark counted
   as one, goes from every run and the mark; highlight, language, the grab
   bag and the run's character style stay), and a Word built-in style the table
@@ -943,7 +950,9 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   spelling, an unchanged `*Chars` and an explicit `"0"` that is still 0); `<w:pBdr>` splices edge by edge,
   `<w:tabs>` stop by stop (keyed by `w:pos`); a removed child goes, a new
   one is inserted at its rank; whitespace stays with the child it
-  precedes. A section-mark paragraph's pPr is recorded too (never
+  precedes. Both sides are what the paragraph says ITSELF (`said_itself`,
+  issues #431 / #294): a value it no longer says takes its child out, the
+  style's own value is not left there instead. A section-mark paragraph's pPr is recorded too (never
   replayed whole: `source_ppr_is_current` refuses bytes holding a
   `<w:sectPr>`), the `<w:sectPr>` child always the live one — a split's
   left half drops it. Modeled for this: `BorderStroke::space_pt` /

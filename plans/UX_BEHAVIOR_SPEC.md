@@ -484,6 +484,13 @@ Document them here so they aren't lost; pick them up when a user requests them.
 - **Shift+F3** goes lowercase → capitalized → UPPERCASE. "Capitalized" is Sentence case when the selection holds the end of a sentence, else Capitalize Each Word. The "Aa" menu sets one of the five cases. A bare caret changes its word.
 - Unicode's full mapping: `ß` → `SS`, a word-final sigma is `ς`, Turkish and Azerbaijani text (by its language) pairs `i` / `İ` and `ı` / `I`; formatting, links and comments keep their extents when a letter changes length, and the selection stays on the same letters. Scripts without case (Arabic) are never touched. A field's result and text recorded as deleted stay.
 
+### IX.5 — Enter behind a heading (issue #294)
+
+`[DONE]` Measured in Word for the web and in Google Docs (2026-12-24), which agree:
+- Enter at the end of a paragraph whose style names the style of the next one (a heading, the title: Normal) begins the new paragraph in that style and takes NOTHING of the heading's own formatting along: no alignment, indent, spacing, border, shading or tab stop, no size, colour, weight, highlight or character style, and nothing that was armed for typing. The page or section behind a break at that place begins the same way.
+- Two things are no look of the heading and stay: its direction (behind a right-to-left heading the text goes on from right to left), and the list the heading was put into itself (the new paragraph is its next item, as in Google Docs; Word drops the number). A list that only the heading's STYLE gives stays behind with the style.
+- A paragraph whose style names no other one (body text, a list item, a quote) goes on as it was, formatting and all, and so do both halves of a split anywhere but at the end.
+
 Every command of this section is one undo step (none when nothing changes), works on a range, a cell rectangle and in every story, is recorded in review mode, and is refused where the document's protection says so.
 
 ---

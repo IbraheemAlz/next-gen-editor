@@ -22,6 +22,7 @@
 use std::fmt;
 
 use crate::text_remap::TextEdit;
+use crate::tracked_format::Look;
 use crate::{
     Block, BlockPath, DocumentTree, ImageBlob, LogicalPos, Paragraph, PathStep, ReviewStamp,
     Revision, RevisionKind, RowDelete, SourceMarkup, SpanStyle, bump_last_block_index,
@@ -304,15 +305,22 @@ impl DocumentTree {
             None
         };
         let original = self.paragraph_at_path(&at.path).cloned();
-        let mut out = self.split_paragraph(at);
+        let mut out = self.split_paragraph_at(at, true);
         if let Some(path) = target {
             /* Issue #677 — the original mark's paragraph (the right half)
-            records the next-style switch, if any. */
+            records the next-style switch, if any; the one half of an empty
+            paragraph that a rejection leaves, what its mark lost too (issue
+            #294: a size, a superscript). */
             let right_path = bump_last_block_index(&path);
-            let review = Some(ReviewStamp { author, date });
+            let review = ReviewStamp { author, date };
+            let cascade = self.style_cascade();
             let right = original.as_ref().and_then(|original| {
                 let mut right = out.paragraph_at_path(&right_path)?.clone();
-                right.settle_props_change(original, review).then_some(right)
+                let style = right.style_id.clone();
+                let look = Look::new(&cascade, &self.style_run_defaults, style.as_deref());
+                let props = right.settle_props_change(original, Some(review));
+                let mark = right.settle_run_changes(original, review, &look);
+                (props || mark).then_some(right)
             });
             /* The new mark looks like the old one, and what is pending about
             that look is pending here too: a rejection finds the first one

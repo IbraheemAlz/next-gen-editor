@@ -10223,16 +10223,27 @@ fn paragraph_is_empty(doc: &DocumentTree, at: &BridgeLogicalPos) -> bool {
         .is_some_and(|p| p.text.is_empty())
 }
 
-/// Issue #777 — Enter resets superscript / subscript only (Word for the
-/// web): it drops them from the formatting armed for typing, as
-/// `Paragraph::split_at` does from the new paragraph's mark, and the rest
-/// of the armed formatting keeps riding into the new paragraph (as before
-/// #777). `None` when nothing else stays armed.
-fn pending_after_enter(mut pending: Option<TypingFormat>) -> Option<TypingFormat> {
-    if let Some(p) = &mut pending {
-        p.patch.vert_align = None;
-    }
-    pending.filter(|p| *p != TypingFormat::default())
+/// A paragraph split in two, as Enter splits it
+/// ([`Engine::split_paragraph_of`]).
+struct SplitParagraph {
+    doc: DocumentTree,
+    /// The second half.
+    tail: EngineBlockPath,
+    /// The second half begins in the style that follows the first one's
+    /// (issue #294).
+    new_style: bool,
+}
+
+/// What stays armed for typing behind an Enter. Issue #777 — superscript /
+/// subscript does not (Word for the web), as `Paragraph::split_at` drops it
+/// from the new paragraph's mark; the rest rides into the new paragraph.
+/// Issue #294 — nothing does where that begins in a style of its own
+/// (`new_style`), as nothing of the heading's text goes along. `None` when
+/// nothing stays armed.
+fn pending_after_enter(pending: Option<TypingFormat>, new_style: bool) -> Option<TypingFormat> {
+    let mut pending = pending.filter(|_| !new_style)?;
+    pending.patch.vert_align = None;
+    (pending != TypingFormat::default()).then_some(pending)
 }
 
 /// Issue #276 — apply [`replaced_text_style`]'s result to the `len` bytes
@@ -19872,24 +19883,8 @@ impl Engine {
             Ok(r) => r,
             Err(e) => return *e,
         };
-        let new_doc = if self.tracking_changes {
-            base.tracked_split_paragraph(
-                to_engine_pos(split_at.clone()),
-                &self.review_author,
-                &self.current_review_date(),
-            )
-        } else {
-            base.split_paragraph(to_engine_pos(split_at.clone()))
-        };
-        let new_doc = hidden_view::shown_split(new_doc, &base, &split_at.path);
-        let next_path = engine::bump_last_block_index(&bridge_to_engine_path(split_at.path));
-        let caret = BridgeLogicalPos {
-            path: engine_to_bridge_path(next_path),
-            offset: 0,
-        };
-        /* Issue #777 — as in the body. */
-        self.pending_format = pending_after_enter(self.pending_format.take());
-        self.commit_story_edit(&new_doc, caret)
+        let split = self.split_paragraph_of(&base, &split_at);
+        self.commit_split(split)
     }
 
     /// Story `DeleteAtCaret` — selection delete, or one grapheme / word
@@ -21929,34 +21924,42 @@ impl Engine {
             }
             None => (self.undo.current().clone(), at),
         };
-        let new_doc = self.split_paragraph_of(&base, &split_at);
-        let next_path = engine::bump_last_block_index(&bridge_to_engine_path(split_at.path));
-        self.commit_split(new_doc, next_path)
+        let split = self.split_paragraph_of(&base, &split_at);
+        self.commit_split(split)
     }
 
-    /// `base` with the paragraph at `at` split there, as Enter splits it.
-    fn split_paragraph_of(&self, base: &DocumentTree, at: &BridgeLogicalPos) -> DocumentTree {
+    /// The paragraph at `at` of `base` split there, as Enter splits it.
+    fn split_paragraph_of(&self, base: &DocumentTree, at: &BridgeLogicalPos) -> SplitParagraph {
+        let pos = to_engine_pos(at.clone());
+        let tail = engine::bump_last_block_index(&pos.path);
+        let new_style = base.next_style_at(&pos).is_some();
         /* Issue #301 — with review mode on, the new paragraph mark is a
         tracked insertion (reject merges the halves back). */
-        let new_doc = if self.tracking_changes {
+        let doc = if self.tracking_changes {
             let date = self.current_review_date();
-            base.tracked_split_paragraph(to_engine_pos(at.clone()), &self.review_author, &date)
+            base.tracked_split_paragraph(pos, &self.review_author, &date)
         } else {
-            base.split_paragraph(to_engine_pos(at.clone()))
+            base.split_paragraph(pos)
         };
-        hidden_view::shown_split(new_doc, base, &at.path)
+        SplitParagraph {
+            doc: hidden_view::shown_split(doc, base, &at.path),
+            tail,
+            new_style,
+        }
     }
 
-    /// Commit a split, the caret at the start of its second half, `tail`.
-    fn commit_split(&mut self, new_doc: DocumentTree, tail: EngineBlockPath) -> Event {
+    /// Commit a split, of the body or of the open story, the caret at the
+    /// start of its second half.
+    fn commit_split(&mut self, split: SplitParagraph) -> Event {
         let caret = BridgeLogicalPos {
-            path: engine_to_bridge_path(tail),
+            path: engine_to_bridge_path(split.tail),
             offset: 0,
         };
-        /* Issue #777 — armed superscript / subscript does not ride the
-        Enter; the rest of the armed formatting does. */
-        self.pending_format = pending_after_enter(self.pending_format.take());
-        self.commit_edit(new_doc, caret)
+        self.pending_format = pending_after_enter(self.pending_format.take(), split.new_style);
+        if self.story_active() {
+            return self.commit_story_edit(&split.doc, caret);
+        }
+        self.commit_edit(split.doc, caret)
     }
 
     /// `Command::DeleteAtCaret` — delete the selection if non-empty, else one
@@ -37131,6 +37134,10 @@ mod toggle_formatting_tests;
 /// Oracle epic #733 — issues #777 / #747 / #748 / #785 / #773.
 #[cfg(test)]
 mod oracle_format_tests;
+
+/// Issue #294 — Enter at the end of a heading.
+#[cfg(test)]
+mod next_style_tests;
 
 /// Issues #847 / #848 — Clear Formatting, Format Painter, Change Case, the
 /// formatting keys.
