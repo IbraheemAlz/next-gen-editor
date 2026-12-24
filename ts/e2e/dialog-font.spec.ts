@@ -23,12 +23,9 @@ async function openAndSelect(page: Page): Promise<void> {
     await page.keyboard.press('Control+a');
 }
 
-/** OK, and the engine stops inside the `nth` command it gets from it. */
-async function okStops(page: Page, nth: number): Promise<void> {
-    await page.evaluate(
-        (n) => (window as any).__engineClient.armTrap(n, { inside: true }),
-        nth,
-    );
+/** OK, and the engine stops inside the command it gets from it. */
+async function okStops(page: Page): Promise<void> {
+    await page.evaluate(() => (window as any).__engineClient.armTrap(1, { inside: true }));
     await okOf(page).click();
     await expect(modal(page).getByRole('alert')).toHaveText(
         'Nothing was changed because the editor restarted. Try again.',
@@ -49,7 +46,7 @@ test('the Font dialog gives the text a font whose file does not come', async ({ 
     await latin('family').selectOption('cairo');
     await latin('size').fill('20');
 
-    await okStops(page, 1);
+    await okStops(page);
     await okOf(page).click();
     await expectBackInText(page);
 
@@ -75,9 +72,8 @@ test('Drop Cap says that its font does not come, and drops the letter when it do
         'The font “Cairo” could not be loaded. Check your internet connection, or choose another font.',
     );
 
-    /* The first command brings the font, the second drops the letter. */
     await page.unroute(CAIRO);
-    await okStops(page, 2);
+    await okStops(page);
     await okOf(page).click();
     await expectBackInText(page);
     const xml = await saved(page);

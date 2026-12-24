@@ -102,10 +102,12 @@ export const DropCapDialog: Component<DropCapDialogProps> = (props) => {
             await registry.ensureFont(font);
             return true;
         } catch {
+            /* As the list calls it. */
+            const listed = registry.fonts().find((f) => f.id === font);
             say(
                 t(
                     'The font “{name}” could not be loaded. Check your internet connection, or choose another font.',
-                    { name: registry.nameOf(font) },
+                    { name: listed?.label ?? registry.nameOf(font) },
                 ),
             );
             return false;
