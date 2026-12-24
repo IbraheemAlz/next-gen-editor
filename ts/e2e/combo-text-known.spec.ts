@@ -4,6 +4,7 @@ import {
     arabic,
     everyWay,
     field,
+    FOOTNOTE,
     formField,
     heading,
     HEADER,
@@ -251,6 +252,17 @@ test.fixme('plain text pasted in the header takes the bold just picked, as in th
     await keys('"one ', 'Control+b')(page);
     await firePaste(page, { 'text/plain': 'two' });
     expect((await said(page)).header1).toEqual(['P: "one "<b bCs>"two"']);
+});
+
+test.fixme('a note and the text behind it undone and redone: one writes on in the text (#1259)', async ({
+    page,
+}) => {
+    await boot(page);
+    await FOOTNOTE.enter(page);
+    await keys('"A note', 'Escape', 'Control+End', '" and on')(page);
+    const six = (key: string): string[] => Array<string>(6).fill(key);
+    await keys(...six('Control+z'), ...six('Control+y'), '"!')(page);
+    expect((await said(page)).document!.at(-1)).toBe('P: "After and on!"');
 });
 
 test.fixme('a text box is not saved as a "Picture" (#1108)', async ({ page }) => {
