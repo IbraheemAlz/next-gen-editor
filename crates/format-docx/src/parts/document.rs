@@ -465,6 +465,37 @@ fn close_open_field_code(
     markup.close_field_spans(first + 1, xml, end, ns);
 }
 
+/// Issue #1177 — the fields still open where the story ends: the `end` of one
+/// stands in another paragraph of its table cell (each is read as a story of
+/// its own), beyond the edge of a table, or nowhere. The model does not hold
+/// such a field, so the runs that begin it stay with their paragraph as
+/// markup, as the one that ends it does ([`FieldCap::absorb`]).
+fn keep_open_fields(stack: &[FieldBuilder], blocks: &mut [Block], xml: &[u8], ns: &NamespaceScope) {
+    for field in stack.iter().rev() {
+        let (Some((start, end, mend)), Some((block, false))) = (field.prologue, field.cached_block)
+        else {
+            continue;
+        };
+        let open = xml.get(start..end);
+        let open = open.filter(|o| is_balanced_fragment(o) && bound_by_root(o, ns));
+        let (Some(open), Some(Block::Paragraph(p))) = (open, blocks.get_mut(block)) else {
+            continue;
+        };
+        let text_len = p.text.len() as u32;
+        let markup = p.source_markup.get_or_insert_with(|| {
+            Box::new(engine::SourceMarkup {
+                text_len,
+                ..Default::default()
+            })
+        });
+        /* The markup between those runs is in their bytes. */
+        let last = markup.markers.len();
+        let inside = field.marker_mark.min(last)..mend.min(last);
+        let begin = engine::SourceMarker::verbatim(field.begin_at, open.to_vec());
+        markup.markers.splice(inside, [begin]);
+    }
+}
+
 /// Issue #351 — where an `<mc:AlternateContent>` the body walker tracks
 /// lives: between blocks (its envelope rides the selected branch's first /
 /// last block, like a block-level `<w:sdt>`) or inside a paragraph (its
@@ -4049,6 +4080,8 @@ pub(crate) fn parse_document_xml_with_events(
         prev_pos = reader.buffer_position() as usize;
         buf.clear();
     }
+
+    keep_open_fields(&field_stack, &mut out_blocks, xml, &ns);
 
     /* Phase 6 — close out any unsectioned trailing blocks. A document with
     no `<w:sectPr>` at all (rare — the spec requires at least one, but the

@@ -207,3 +207,23 @@ fn the_field_is_closed_after_a_tracked_change_beside_its_end() {
         assert_eq!(texts(&updated)[..3], ["One\t1", "Two\t1", text], "{what}");
     }
 }
+
+/// Issue #1177 — a field the file never closes: an edit in its paragraph keeps
+/// the runs that begin it, like all markup the model does not hold.
+#[test]
+fn a_field_that_is_never_closed_survives_an_edit() {
+    let mark = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+    let before = "<w:r><w:t>See</w:t></w:r><w:proofErr w:type=\"spellStart\"/>";
+    let old = "<w:r><w:t>Old</w:t></w:r>";
+    let (xml, archive) = open(&format!(
+        "<w:p>{before}{}{CODE}{}{old}</w:p>",
+        mark("begin"),
+        mark("separate")
+    ));
+    for (at, was, is) in [(1, ">See<", ">SXee<"), (5, ">Old<", ">OlXd<")] {
+        let at = LogicalPos::new(BlockPath::top(0), at);
+        let edited = archive.document.insert_text(at, "X");
+        let bytes = write_docx(&archive, &edited).expect("write");
+        assert_eq!(document_xml_of(&bytes), xml.replace(was, is));
+    }
+}

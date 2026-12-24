@@ -29,7 +29,6 @@
 //! Word writes it.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use text_pipeline::{ShapingDirection, TypedKind, TypedMark, first_strong_direction, typed_marks};
 
 use crate::tracked_format::Look;
@@ -323,20 +322,10 @@ impl Edit<'_> {
 
     fn body(&self, was: &Vector<Block>, now: &Vector<Block>) -> Option<Vector<Block>> {
         /* A tree and its edit share the blocks the edit did not reach. */
-        if was.ptr_eq(now) {
-            return None;
-        }
-        let same = |(a, b): &(&Arc<Block>, &Arc<Block>)| Arc::ptr_eq(a, b);
-        let front = was.iter_shared().zip(now.iter_shared());
-        let head = front.take_while(same).count();
-        let back = was.iter_shared().rev().zip(now.iter_shared().rev());
-        let tail = back.take_while(same).count();
-        let tail = tail.min(was.len().min(now.len()) - head);
-        let middle = |blocks: &Vector<Block>| (head, blocks.len() - head - tail);
-        let (skip, take) = middle(was);
-        let was: Vec<&Block> = was.iter().skip(skip).take(take).collect();
-        let (skip, take) = middle(now);
-        let middle: Vec<&Block> = now.iter().skip(skip).take(take).collect();
+        let (old, new) = was.changed(now);
+        let head = new.start;
+        let was: Vec<&Block> = was.iter_from(old.start).take(old.len()).collect();
+        let middle: Vec<&Block> = now.iter_from(head).take(new.len()).collect();
 
         let plan = self.blocks(&was, &middle);
         if plan.is_empty() {

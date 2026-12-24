@@ -132,3 +132,42 @@ test('it is still updated after tracked typing where it ends', async ({ page }) 
     const marks = (kind: string) => xml.split(`fldCharType="${kind}"`).length;
     expect(marks('end')).toBe(marks('begin'));
 });
+
+/* Issue #1177 — for Word everything behind a `begin` without an `end` is the
+ * result of that field, and an update there replaces it. */
+test('a deletion over one end of the list leaves text, and no half field', async ({ page }) => {
+    await boot(page);
+    await open(page, [text('above'), heading('One', 1), heading('Two', 1)].join(''));
+    await caret(page, 1, 0);
+    await (await ribbonTool(page, 'References', 'Table of Contents')).click();
+    await settle(page);
+
+    /** The saved fields; the characters of each are there. */
+    const fields = async () => {
+        const xml = await savedPart(page, 'word/document.xml');
+        const marks = (kind: string) => xml.split(`fldCharType="${kind}"`).length;
+        expect(marks('separate')).toBe(marks('begin'));
+        expect(marks('end')).toBe(marks('begin'));
+        return Array.from(xml.matchAll(/<w:instrText[^>]*> *(\w+)/g), (code) => code[1]);
+    };
+    const whole = ['above', 'One\t1', 'Two\t1', 'One', 'Two'];
+    const expectList = async () => {
+        expect(await lines(page)).toEqual(whole);
+        expect(await fields()).toEqual(['TOC', 'PAGEREF', 'PAGEREF']);
+    };
+    await expectList();
+    for (const over of [
+        /* Its last entry and the text below. */
+        { from: [2, 3], steps: 4, left: ['above', 'One\t1', 'Twone', 'Two'], numbers: 1 },
+        /* The text above and its first entry. */
+        { from: [0, 4], steps: 3, left: ['abovne\t1', 'Two\t1', 'One', 'Two'], numbers: 2 },
+    ]) {
+        await caret(page, over.from[0]!, over.from[1]!);
+        for (let i = 0; i < over.steps; i++) await press(page, 'Shift+ArrowRight');
+        await press(page, 'Delete');
+        expect(await lines(page)).toEqual(over.left);
+        expect(await fields()).toEqual(Array(over.numbers).fill('PAGEREF'));
+        await press(page, 'Control+z');
+        await expectList();
+    }
+});

@@ -23589,6 +23589,7 @@ impl Engine {
         };
         self.selection = moved(self.selection.take(), &story);
         self.stashed_body_selection = moved(self.stashed_body_selection.take(), &body);
+        let new_doc = new_doc.with_whole_fields(self.undo.current());
         self.undo.push(new_doc);
         self.settle_story_after_resolution(&before, history.as_ref());
         self.reclamp_selection();
@@ -37303,6 +37304,10 @@ mod visible_text_tests;
 /// test's `layout_paragraph`-simulated TOC-entry-shaped paragraph).
 #[cfg(test)]
 mod toc_pdf_export_tests;
+
+/// Issue #1177 — a list that is a field and the edits that reach its ends.
+#[cfg(test)]
+mod whole_field_tests;
 
 /// Issue #1006 — page numbers inside text boxes.
 #[cfg(test)]

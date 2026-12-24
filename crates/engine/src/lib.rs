@@ -569,6 +569,8 @@ mod tc_fields;
 pub mod toc;
 /// Issue #860 — the text watermark of the headers.
 pub mod watermark;
+/// Issue #1177 — a field over several paragraphs is whole, or it is text.
+mod whole_fields;
 /// Issue #932 - what a document that does not say looks like, and a new one.
 pub mod word_defaults;
 /// Epic #555 rows 20 / 22, issue #598 — the ONE word model (double-click,
@@ -12313,16 +12315,13 @@ impl DocumentTree {
                 .map_or(0, |p| p.snap_offset(off))
         };
         let (s_snap, e_snap) = (snap_in(sp_idx, start.offset), snap_in(ep_idx, end.offset));
-        let head = container
-            .get(sp_idx as usize)
-            .and_then(|b| b.as_paragraph())
-            .map(|p| p.split_at(start.offset).0)
-            .unwrap_or_default();
-        let tail = container
-            .get(ep_idx as usize)
-            .and_then(|b| b.as_paragraph())
-            .map(|p| p.split_at(end.offset).1)
-            .unwrap_or_default();
+        let nothing = Paragraph::default();
+        let at = |idx: u32| container.get(idx as usize).and_then(|b| b.as_paragraph());
+        let (first, last) = (at(sp_idx), at(ep_idx));
+        let (head, tail) = whole_fields::beside_gap(
+            (first.unwrap_or(&nothing), start.offset),
+            (last.unwrap_or(&nothing), end.offset),
+        );
         /* Issue #862 — text does not cross the edge of a content control, and
         a control outlives its first and last paragraph. */
         let len = |k: u32| {
