@@ -12082,7 +12082,7 @@ impl DocumentTree {
     /// answers whether it changed it. `None` when it did not (or there is
     /// no picture): the paragraph keeps its source bytes and the caller
     /// pushes no undo step.
-    fn try_edit_picture_at(
+    pub fn try_edit_picture_at(
         &self,
         path: &BlockPath,
         at: u32,

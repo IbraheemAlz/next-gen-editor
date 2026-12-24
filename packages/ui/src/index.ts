@@ -57,6 +57,7 @@ export {
     RotateMenu,
     WrapTextMenu,
 } from './PictureTabTools';
+export { ShapeFillMenu, ShapeOutlineMenu, TextMarginsButton } from './ShapeLookTools';
 export { AltTextDialog } from './AltTextDialog';
 export type { AltTextDialogProps } from './AltTextDialog';
 export { PictureSizeDialog } from './PictureSizeDialog';

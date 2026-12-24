@@ -52,6 +52,9 @@ mod restored_settings;
 pub mod schema;
 #[cfg(test)]
 mod schema_required_tests;
+pub mod shape_look;
+#[cfg(test)]
+mod shape_look_tests;
 pub mod style_resolver;
 #[cfg(test)]
 mod style_tabs_tests;

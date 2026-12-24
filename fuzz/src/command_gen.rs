@@ -46,8 +46,8 @@ use bridge::{
     BridgeTabKind, BridgeTabStop, Command, Direction, DocumentPlace, FieldKind, HeaderFooterArea,
     ImageBlob, ImageFit, ImageWrapMode, InsertSide, LineNumberingPatch, ListKind, LogicalPos,
     LogicalRange, MoveDirection, PageBordersPatch, PageOrientation, PaperSize, PictureFraming,
-    PictureOffset, PictureSize, SectionBreakKind, SelectionModifier, TablePropertiesPatch,
-    TextAttrsPatch, TextBoxHop, UnderlineStyle,
+    PictureOffset, PictureSize, SectionBreakKind, SelectionModifier, ShapeInsets, ShapeLookPatch,
+    TablePropertiesPatch, TextAttrsPatch, TextBoxHop, UnderlineStyle,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -1988,7 +1988,7 @@ fn gen_note_command(u: &mut Unstructured) -> Option<Command> {
 /// path + byte offset — curated so it actually hits an image often,
 /// with every wrap mode, instead of only the blind half's reject path.
 fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
-    Some(match small(u, 6) {
+    Some(match small(u, 7) {
         0 => Command::InsertImage {
             at: Some(pos(u)),
             image: ImageBlob {
@@ -2072,6 +2072,30 @@ fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
             },
             text: text(u),
             decorative: u.ratio(1, 2).unwrap_or(false),
+            story: story_chain(u),
+        },
+        /* Issue #1304 - a shape made here or read from a file, painted again
+        and again: its markup is written anew each time. */
+        7 => Command::SetShapeLook {
+            path: BlockPath::top(small(u, 3)),
+            at: if u.ratio(1, 2).unwrap_or(true) {
+                0
+            } else {
+                small(u, 40)
+            },
+            look: ShapeLookPatch {
+                outline_width_emu: u
+                    .ratio(1, 2)
+                    .unwrap_or(false)
+                    .then(|| emu_or_hostile(u, 100_000)),
+                insets: u.ratio(1, 2).unwrap_or(false).then(|| ShapeInsets {
+                    left_emu: emu_or_hostile(u, 200_000),
+                    top_emu: small_i64(u, 200_000).abs(),
+                    right_emu: small_i64(u, 200_000).abs(),
+                    bottom_emu: small_i64(u, 200_000).abs(),
+                }),
+                ..ShapeLookPatch::arbitrary(u).ok()?
+            },
             story: story_chain(u),
         },
         /* Issue #934 - in every header, often in place of the last one. */
@@ -2642,6 +2666,7 @@ classify_variants! {
     EditComment { .. } => false,
     SetDocumentPassword { .. } => false,
     SetPictureWatermark { .. } => true, // gen_image_command (#934)
+    SetShapeLook { .. } => true, // gen_image_command (#1304)
 }
 
 thread_local! {
@@ -3444,7 +3469,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 183;
+        const EXPECTED_VARIANT_COUNT: usize = 184;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

@@ -11,6 +11,7 @@ use crate::common::{
 };
 use crate::password::Password;
 use crate::review::{ChangeTarget, MarkupView};
+use crate::shape::ShapeLookPatch;
 use crate::table::{
     CellMarginSides, ParagraphSortKey, TableAlignment, TableAutoFit, TableAxis, TableCellsPatch,
     TableColumnsPatch, TableRowsPatch, TableSortKey, TableStyleOptions, TableWidth, TextSeparator,
@@ -2071,6 +2072,21 @@ pub enum Command {
         scale: Option<f32>,
         /// Pale, so that the text on it can be read.
         washout: bool,
+    },
+    /// Issue #1304 — paint the shape or the text box anchored at `(path, at)`:
+    /// its area, its outline, the space between its edge and its text, and
+    /// (#1254) whether it is as high as its text. What `look` leaves out stays
+    /// as the file has it. One undo step, none when it looks like that
+    /// already. Refused with `UnsupportedHere` for a group and for what the
+    /// shape has no place for (a line has no area), with `NoSuchTarget` where
+    /// no shape stands. [`crate::ImageRect::look`] reads it back.
+    SetShapeLook {
+        path: BlockPath,
+        at: u32,
+        look: ShapeLookPatch,
+        /// The story `path` is rooted in (`ImageRect.story`).
+        #[serde(default)]
+        story: Vec<TextBoxHop>,
     },
 }
 

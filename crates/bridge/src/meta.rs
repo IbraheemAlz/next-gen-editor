@@ -828,6 +828,8 @@ command_meta! {
     // without the password (`ts/src/engine/journal-safe.ts`).
     SetDocumentPassword { .. } => M::VIEW.stored() ; (),
     SetPictureWatermark { .. } => M::FORMAT ; (image: T::Nested),
+    // Issue #1304 - like every picture command: the story is named.
+    SetShapeLook { .. } => M::FORMAT ; (),
 }
 
 impl CommandKind {
@@ -1121,7 +1123,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 183;
+    const EXPECTED_VARIANT_COUNT: usize = 184;
 
     #[test]
     fn command_meta_is_exhaustive() {

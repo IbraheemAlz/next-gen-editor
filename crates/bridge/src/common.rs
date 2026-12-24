@@ -349,6 +349,11 @@ pub struct ImageRect {
     /// until its text can turn (#166), no turn.
     #[serde(default)]
     pub text_box: bool,
+    /// Issue #1304 — how it is painted; absent for what
+    /// `Command::SetShapeLook` cannot paint: a picture, a chart, a group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub look: Option<crate::ShapeLook>,
 }
 
 /// Issue #853 — how a picture sits in its frame (`<a:srcRect>`, `<a:xfrm rot

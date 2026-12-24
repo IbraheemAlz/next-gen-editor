@@ -33,7 +33,7 @@ const GROUP_URI: &str = "http://schemas.microsoft.com/office/word/2010/wordproce
 /// it, as on the page), `own` its text when it is a text box. `None` when
 /// there is nothing to write: the labelled frame of something that is not
 /// understood.
-pub(super) fn drawing_xml(
+pub(crate) fn drawing_xml(
     drawing: &Drawing,
     size: (i64, i64),
     anchor: Option<&FloatAnchor>,
@@ -173,7 +173,7 @@ impl Shapes<'_> {
 }
 
 /// `true` for the shapes that join two points.
-fn is_connector(geometry: &ShapeGeometry) -> bool {
+pub(crate) fn is_connector(geometry: &ShapeGeometry) -> bool {
     const JOINING: [&str; 4] = [
         "line",
         "straightConnector",

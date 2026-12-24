@@ -28,7 +28,7 @@
 //! added to [`check_command`].
 
 use crate::picture_commands::to_engine_framing;
-use bridge::{Command, ErrorKind, Event};
+use bridge::{Command, ErrorKind, Event, ShapeLookPatch, TextBoxFit};
 use engine::MAX_DRAWING_EMU;
 
 /// A refused field: its name and value, and the range it had to lie in.
@@ -81,8 +81,36 @@ fn first_refused(cmd: &Command) -> Option<Refused> {
         }
         Command::SetImageWrap { place: Some(p), .. } => offset("place.h_emu", p.h_emu.unwrap_or(0))
             .or_else(|| offset("place.v_emu", p.v_emu.unwrap_or(0))),
+        Command::SetShapeLook { look, .. } => refused_look(look),
         _ => None,
     }
+}
+
+/// Issue #1304 - the lengths of a shape's look: the weight of a line
+/// (`ST_LineWidth` ends at the same 22 in), the distance of the text from the
+/// edge (none below zero here), the height of a box.
+fn refused_look(look: &ShapeLookPatch) -> Option<Refused> {
+    let inset = |field, value| {
+        (!(0..=MAX_DRAWING_EMU).contains(&value)).then_some(Refused {
+            field,
+            value,
+            min: 0,
+        })
+    };
+    let height = match look.fit {
+        Some(TextBoxFit::Fixed { height_emu }) => height_emu,
+        _ => 1,
+    };
+    let weight = look.outline_width_emu.unwrap_or(1);
+    extent("look.outline_width_emu", weight)
+        .or_else(|| extent("look.fit.height_emu", height))
+        .or_else(|| {
+            let i = look.insets?;
+            inset("look.insets.left_emu", i.left_emu)
+                .or_else(|| inset("look.insets.top_emu", i.top_emu))
+                .or_else(|| inset("look.insets.right_emu", i.right_emu))
+                .or_else(|| inset("look.insets.bottom_emu", i.bottom_emu))
+        })
 }
 
 /// Why no picture may be framed like this; `None` when it may.

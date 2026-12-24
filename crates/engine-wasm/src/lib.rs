@@ -147,6 +147,7 @@ mod run_marks;
 mod save_report;
 mod section_start;
 mod shape_layout;
+mod shape_look_commands;
 mod text_box_fit;
 mod text_box_object;
 mod text_effects;
@@ -8973,6 +8974,7 @@ fn collect_paragraph_image_rects(
                         band: None,
                         line: false,
                         text_box: false,
+                        look: None,
                     });
                 }
                 pen += g.x_advance;
@@ -9022,6 +9024,7 @@ fn float_image_rect(
         band: None,
         line: false,
         text_box: false,
+        look: None,
     }
 }
 
@@ -12582,6 +12585,12 @@ impl Engine {
                 decorative,
                 story,
             } => self.do_set_image_alt_text(path, at, &text, decorative, &story),
+            Command::SetShapeLook {
+                path,
+                at,
+                look,
+                story,
+            } => self.do_set_shape_look(path, at, look, &story),
             Command::SetSelection { range, caret } => self.do_set_selection(range, caret),
             Command::ExtendSelection { to, .. } => self.do_extend_selection(to),
             Command::SelectAll => self.do_select_all(),
@@ -18218,6 +18227,7 @@ impl Engine {
                 im.width_emu = *width_emu;
                 im.height_emu = *height_emu;
                 im.text_box = matches!(io.kind, engine::InlineKind::TextBox { .. });
+                im.look = shape_look_commands::shown_look(io);
                 /* Issue #163 — a box that fits its text is as high as it is
                 laid out. */
                 if io.fits_its_text() {
@@ -38058,6 +38068,10 @@ mod text_box_history_tests;
 /// Issue #162 — the text boxes of a header or footer while it is edited.
 #[cfg(test)]
 mod band_boxes_tests;
+/// Issue #1304 — a shape or a text box is filled, outlined, given margins and
+/// fitted to its text, everywhere one stands.
+#[cfg(test)]
+mod shape_look_commands_tests;
 /// Issue #163 — a text box that is as high as its text.
 #[cfg(test)]
 mod text_box_fit_tests;
