@@ -164,6 +164,43 @@ export interface ColumnOptions {
 }
 
 /**
+ * Issues #874 / #610 — what `EditorCommands.setPageSetup` changes. Every
+ * part is optional; one left out stays as it is.
+ */
+export interface PageSetupPatch {
+    orientation?: PageOrientation;
+    /** Word's "Section direction" (see `setSectionDirection`). */
+    direction?: Direction;
+    /** All four, in points. In a document with mirrored margins `left` is
+     *  the inside margin and `right` the outside one. */
+    margins?: { top: number; right: number; bottom: number; left: number };
+    /** Word's "Multiple pages: Mirror margins" — of the whole DOCUMENT; the
+     *  other parts are those of one section. Read back on
+     *  `sectionGeometry().mirror_margins`. */
+    mirrorMargins?: boolean;
+}
+
+/** Only the parts `setup` names go on the wire. */
+function pageSetupCommand(at: LogicalPos, setup: PageSetupPatch): Command {
+    const { orientation, direction, margins, mirrorMargins } = setup;
+    return {
+        type: 'SET_PAGE_SETUP',
+        at,
+        ...(orientation !== undefined && { orientation }),
+        ...(direction !== undefined && { direction }),
+        ...(margins && {
+            margins: {
+                top_pt: margins.top,
+                right_pt: margins.right,
+                bottom_pt: margins.bottom,
+                left_pt: margins.left,
+            },
+        }),
+        ...(mirrorMargins !== undefined && { mirror_margins: mirrorMargins }),
+    };
+}
+
+/**
  * Issue #420 — the per-slot formatting `EditorCommands.setSlotFormat`
  * writes: every field optional, only the present ones are applied.
  * `fontFamily` is a font-registry id (`FontRegistry.fonts()[n].id`).
@@ -730,6 +767,12 @@ export interface EditorCommands {
      *  paragraph changes direction (that is `setParagraphDirection`). */
     setSectionDirection(at: LogicalPos, direction: Direction): Promise<Event>;
     setSectionDirectionAtCaret(direction: Direction): Promise<Event>;
+    /** Issues #874 / #610 — everything a visit to Word's Page Setup changes,
+     *  as ONE change of the document and one undo step (the setters above
+     *  take one each). All of it or nothing: an `ERROR` (`OutOfRange`: the
+     *  margins leave no text on the page as it will lie) changed nothing. */
+    setPageSetup(at: LogicalPos, setup: PageSetupPatch): Promise<Event>;
+    setPageSetupAtCaret(setup: PageSetupPatch): Promise<Event>;
 
     /* I/O */
     /** Open a document byte buffer (passed zero-copy as a Transferable).
@@ -1306,6 +1349,8 @@ function build(
                 at: currentCaret(),
                 direction,
             }),
+        setPageSetup: (at, setup) => dispatch(pageSetupCommand(at, setup)),
+        setPageSetupAtCaret: (setup) => dispatch(pageSetupCommand(currentCaret(), setup)),
 
         clearParagraphBorders: (range) =>
             dispatch({

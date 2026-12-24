@@ -206,7 +206,8 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   re-introduce a per-direction slot swap for list indents.
 - **A page's margins have ONE per-page resolution (issue #354).**
   `layout::Margins::for_page(page_number, mirror)`: under
-  `<w:mirrorMargins/>` (`DocumentSettings::mirror_margins`,
+  `<w:mirrorMargins/>` (`DocumentSettings::mirror_margins`, switched by
+  `Command::SetPageSetup`, issue #610;
   `Paginator::with_mirror_margins`) an even-NUMBERED page (the
   formatted number, `pgNumType` restart included — the even / odd band
   parity) swaps its section's left / right margins. It is applied where

@@ -91,6 +91,7 @@ export type {
     BridgeSectionGeometry,
     BridgeColumn,
     BridgeWatermark,
+    BridgePageMargins,
     BridgeCellProperties,
     TableCellAddress,
     BridgeParaPropertiesPatch,

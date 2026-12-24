@@ -150,6 +150,41 @@ struct RenderConfig {
     zoom: f32,
 }
 
+impl RenderConfig {
+    /// The config the wire fields of `RenderPage` / `SetLayoutConfig` spell
+    /// (an unknown direction reads as LTR, an unknown alignment as start),
+    /// at 100 % zoom. The device scale has the ceiling `SetDeviceScale`
+    /// gives it.
+    fn from_wire(
+        font_id: String,
+        base_direction: &str,
+        px_size: f32,
+        line_height: f32,
+        align: &str,
+        device_pixel_ratio: Option<f32>,
+    ) -> Self {
+        let base_scale = device_pixel_ratio.unwrap_or(1.0).clamp(1.0, 8.0);
+        Self {
+            font_id,
+            base_direction: match base_direction.to_ascii_uppercase().as_str() {
+                "RTL" => ShapingDirection::Rtl,
+                _ => ShapingDirection::Ltr,
+            },
+            px_size,
+            line_height,
+            alignment: match align.to_ascii_uppercase().as_str() {
+                "JUSTIFY" => Alignment::Justify,
+                "END" => Alignment::End,
+                "CENTER" => Alignment::Center,
+                _ => Alignment::Start,
+            },
+            scale: base_scale,
+            base_scale,
+            zoom: 1.0,
+        }
+    }
+}
+
 /// Issue #498 - the editor shell's boot layout config, the values
 /// `ts/src/App.tsx` sends in its boot `RENDER_PAGE`: 24 px text on 36 px
 /// lines (logical; the line pitch itself is the font-derived one since
@@ -1125,7 +1160,8 @@ enum StoryTarget {
     /// frame (`text_box_geometry`). Entered by clicking into the box or by
     /// `InsertTextBox`; left by a click outside every box or
     /// `ExitHeaderFooter`. Body edits are gated while it is active, so
-    /// `(host, at)` cannot shift under it; undo re-validates it.
+    /// only an Undo / Redo of one made before moves `(host, at)`, and that
+    /// re-addresses it ([`Engine::follow_text_box`], issue #787).
     TextBox {
         host: EngineBlockPath,
         at: u32,
@@ -1177,6 +1213,17 @@ impl StoryTarget {
             },
         })
     }
+}
+
+/// What it takes to re-address the open story once a history step (or a
+/// review decision) has swapped the tree: read off the tree it leaves
+/// ([`Engine::story_history`]).
+enum StoryHistory {
+    /// A header / footer: the sections, one of which owns it (issue #715).
+    Sections(Vec<engine::Section>),
+    /// A text box: the tree, which shares its blocks with the undo stack's
+    /// (issue #787).
+    Tree(Box<DocumentTree>),
 }
 
 /// `real` with the edited story `at` holding `blocks`, dirty for the
@@ -11505,25 +11552,14 @@ impl Engine {
                 align,
                 device_pixel_ratio,
             } => {
-                let base_scale = device_pixel_ratio.unwrap_or(1.0).max(1.0);
-                let cfg = RenderConfig {
+                let cfg = RenderConfig::from_wire(
                     font_id,
-                    base_direction: match base_direction.to_ascii_uppercase().as_str() {
-                        "RTL" => ShapingDirection::Rtl,
-                        _ => ShapingDirection::Ltr,
-                    },
+                    &base_direction,
                     px_size,
                     line_height,
-                    alignment: match align.to_ascii_uppercase().as_str() {
-                        "JUSTIFY" => Alignment::Justify,
-                        "END" => Alignment::End,
-                        "CENTER" => Alignment::Center,
-                        _ => Alignment::Start,
-                    },
-                    scale: base_scale,
-                    base_scale,
-                    zoom: 1.0,
-                };
+                    &align,
+                    device_pixel_ratio,
+                );
                 self.render_page(text, cfg)
             }
 
@@ -11714,6 +11750,24 @@ impl Engine {
             // ZoomControls component over a stubbed dispatch).
             Command::SetZoom { scale } => self.do_set_zoom(scale),
             Command::SetDeviceScale { scale } => self.do_set_device_scale(scale),
+            Command::SetLayoutConfig {
+                font_id,
+                base_direction,
+                px_size,
+                line_height,
+                align,
+                device_pixel_ratio,
+            } => {
+                let cfg = RenderConfig::from_wire(
+                    font_id,
+                    &base_direction,
+                    px_size,
+                    line_height,
+                    &align,
+                    device_pixel_ratio,
+                );
+                self.do_set_layout_config(cfg)
+            }
             Command::RequestPaint { viewport, dirty } => self.do_request_paint(viewport, dirty),
             Command::ExpandLayout { target_y } => self.do_expand_layout(target_y),
             Command::UnloadFont { .. } => phase3_stub("UnloadFont"),
@@ -11919,13 +11973,56 @@ impl Engine {
                 right_pt,
                 bottom_pt,
                 left_pt,
-            } => self.do_set_page_margins(at, top_pt, right_pt, bottom_pt, left_pt),
-            Command::SetPageOrientation { at, orientation } => {
-                self.do_set_page_orientation(at, orientation)
-            }
-            Command::SetSectionDirection { at, direction } => {
-                self.do_set_section_direction(at, direction)
-            }
+            } => self.do_set_page_setup(
+                "SetPageMargins",
+                at,
+                engine::PageSetupChange {
+                    margins: Some(engine::PageMargins {
+                        top: top_pt,
+                        right: right_pt,
+                        bottom: bottom_pt,
+                        left: left_pt,
+                    }),
+                    ..Default::default()
+                },
+            ),
+            Command::SetPageOrientation { at, orientation } => self.do_set_page_setup(
+                "SetPageOrientation",
+                at,
+                engine::PageSetupChange {
+                    landscape: Some(orientation == BridgePageOrientation::Landscape),
+                    ..Default::default()
+                },
+            ),
+            Command::SetSectionDirection { at, direction } => self.do_set_page_setup(
+                "SetSectionDirection",
+                at,
+                engine::PageSetupChange {
+                    rtl: Some(direction == Direction::Rtl),
+                    ..Default::default()
+                },
+            ),
+            Command::SetPageSetup {
+                at,
+                orientation,
+                direction,
+                margins,
+                mirror_margins,
+            } => self.do_set_page_setup(
+                "SetPageSetup",
+                at,
+                engine::PageSetupChange {
+                    landscape: orientation.map(|o| o == BridgePageOrientation::Landscape),
+                    rtl: direction.map(|d| d == Direction::Rtl),
+                    margins: margins.map(|m| engine::PageMargins {
+                        top: m.top_pt,
+                        right: m.right_pt,
+                        bottom: m.bottom_pt,
+                        left: m.left_pt,
+                    }),
+                    mirror_margins,
+                },
+            ),
 
             // Sprint 5 (UI Edition) — list toggle. Off path mutates
             // the model; Bullet / Number return Error until the
@@ -12141,16 +12238,15 @@ impl Engine {
         }
     }
 
-    /// Reset the document + undo stack to a single paragraph of `text`, cache
-    /// `cfg` so subsequent InsertText/Undo/Redo commands repaint without
-    /// re-specifying params, then paint the first frame.
-    fn render_page(&mut self, text: String, mut cfg: RenderConfig) -> Event {
-        self.install_undo_stack(UndoStack::new(seeded_document(&text), 100));
-        /* Issue #239 — a `SetZoom` / `SetDeviceScale` sent before this,
-        the engine's first `RenderPage`, had no layout config to fold into
-        and was stashed as pending (see `do_set_zoom` / `do_set_device_scale`).
-        Compose it into the fresh config now instead of dropping it, so
-        `scale = base_scale × zoom` holds from the very first paint. */
+    /// The engine's layout config from here on, with whatever the shell set
+    /// ahead of it folded in.
+    ///
+    /// Issue #239 — a `SetZoom` / `SetDeviceScale` sent before the engine's
+    /// first config had none to fold into and was stashed as pending (see
+    /// `do_set_zoom` / `do_set_device_scale`). Compose it in now instead of
+    /// dropping it, so `scale = base_scale × zoom` holds from the very first
+    /// paint.
+    fn install_layout_config(&mut self, mut cfg: RenderConfig) {
         if let Some(base) = self.pending_base_scale.take() {
             cfg.base_scale = base;
         }
@@ -12159,6 +12255,36 @@ impl Engine {
         }
         cfg.scale = compose_paint_scale(cfg.base_scale, cfg.zoom);
         self.layout_cfg = Some(cfg);
+    }
+
+    /// Issue #906 — `Command::SetLayoutConfig`: lay out and paint the
+    /// document the engine already holds under `cfg`. The document, its
+    /// undo history, the caret and the active story are not touched; only
+    /// the user zoom is taken over from a config that is there already
+    /// (`SetZoom` owns that factor).
+    fn do_set_layout_config(&mut self, mut cfg: RenderConfig) -> Event {
+        if let Some(current) = &self.layout_cfg {
+            cfg.zoom = current.zoom;
+        }
+        self.install_layout_config(cfg);
+        self.layout_cache.get_mut().clear();
+        self.invalidate_layout_snapshot();
+        self.dirty.invalidate(full_page_rect(self.scale()));
+        if let Err(e) = self.maybe_repaint_result() {
+            return *e;
+        }
+        if self.selection.is_none() {
+            return Event::Pong;
+        }
+        self.selection_changed()
+    }
+
+    /// Reset the document + undo stack to a single paragraph of `text`, cache
+    /// `cfg` so subsequent InsertText/Undo/Redo commands repaint without
+    /// re-specifying params, then paint the first frame.
+    fn render_page(&mut self, text: String, cfg: RenderConfig) -> Event {
+        self.install_undo_stack(UndoStack::new(seeded_document(&text), 100));
+        self.install_layout_config(cfg);
         /* A RenderPage reset is a fresh document; a surviving selection
         or IME preview from the previous session would be load-bearing
         for the issue-#53 live-caret insert path (and could splice
@@ -12449,9 +12575,9 @@ impl Engine {
     }
 
     fn do_undo(&mut self) -> Event {
-        /* Issue #715 — the open band's section, read off the tree the
-        step is taken from. */
-        let history = self.story_history_sections();
+        /* Issues #715 / #787 — where the open story is, read off the tree
+        the step is taken from. */
+        let history = self.story_history();
         /* Epic #555 row 35 — Undo restores the caret from before the
         step it takes back. */
         let step = self.undo.current_step();
@@ -12464,7 +12590,7 @@ impl Engine {
         laid out under the same content and misses the rest. Pinned by
         `paragraph_cache_key_tests::undo_and_redo_of_a_tab_kind_change_…`;
         a stale entry after undo means a field missing from the key. */
-        self.story_validity_guard(history.as_deref());
+        self.story_validity_guard(history.as_ref());
         /* Issue #117 — re-clamp BEFORE repainting: the tree has already
         been swapped, so a failing repaint (early return below) must not
         leave the selection pointing into the previous tree. */
@@ -12476,17 +12602,72 @@ impl Engine {
         self.after_history_change()
     }
 
-    /// Issue #715 — the sections of the tree an Undo / Redo (or, issue #368,
-    /// a review decision: [`Self::settle_story_after_resolution`]) is about
-    /// to leave, while a header / footer story is open: the guard maps the
-    /// story's section through the step ([`Self::story_validity_guard`]).
-    /// `None` in every other story state (nothing to map).
-    fn story_history_sections(&self) -> Option<Vec<engine::Section>> {
-        matches!(
-            self.active_story,
-            StoryTarget::Header { .. } | StoryTarget::Footer { .. }
-        )
-        .then(|| self.with_cached_sections(<[engine::Section]>::to_vec))
+    /// Issues #715 / #787 — what the guard needs of the tree an Undo / Redo
+    /// (or, issue #368, a review decision:
+    /// [`Self::settle_story_after_resolution`]) is about to leave, to map the
+    /// open story through the step ([`Self::story_validity_guard`]). `None`
+    /// when there is nothing to map: the body, or a note, which has an id.
+    fn story_history(&self) -> Option<StoryHistory> {
+        match &self.active_story {
+            StoryTarget::Header { .. } | StoryTarget::Footer { .. } => Some(
+                StoryHistory::Sections(self.with_cached_sections(<[engine::Section]>::to_vec)),
+            ),
+            StoryTarget::TextBox { .. } => {
+                Some(StoryHistory::Tree(Box::new(self.undo.current().clone())))
+            }
+            StoryTarget::Body | StoryTarget::Note { .. } => None,
+        }
+    }
+
+    /// Issue #787 — re-address the open text-box story, a box nested in
+    /// another one's story too, once a history step has swapped `before` for
+    /// the current tree. `false` when the step took the box away.
+    fn follow_text_box(&mut self, before: &DocumentTree) -> bool {
+        let Some(story) = self.active_story.part() else {
+            return false;
+        };
+        let after = self.undo.current();
+        let mut hops = engine::text_box_after_history_step(before, after, &story.boxes)
+            .unwrap_or_default()
+            .into_iter();
+        let Some((new_host, new_at)) = hops.next() else {
+            return false;
+        };
+        let new_page = self.text_box_page(&new_host, new_at);
+        if let StoryTarget::TextBox {
+            host,
+            at,
+            page,
+            section_block,
+            inner,
+        } = &mut self.active_story
+        {
+            *page = new_page.unwrap_or(*page);
+            *section_block = lazy_nav::top_block_of(&new_host).unwrap_or(0);
+            (*host, *at, *inner) = (new_host, new_at, hops.next());
+        }
+        true
+    }
+
+    /// The page the body text box at `(host, at)` is laid out on; `None`
+    /// past the lazy band, or without a layout (a replay). Display state
+    /// (`editing_story.page`), like [`Self::anchor_page_of`].
+    fn text_box_page(&self, host: &EngineBlockPath, at: u32) -> Option<u32> {
+        let _display = self.display_scope();
+        let target_y = Some(self.lazy_layout.min_target_y * self.scale());
+        self.ensure_layout_snapshot(self.scale(), false, target_y)
+            .ok()?;
+        let snap_cell = self.layout_snapshot.borrow();
+        let snap = snap_cell.as_ref()?;
+        let shows = |(page, paths): (&PageBox, &Vec<EngineBlockPath>)| {
+            page.floats.iter().any(|f| {
+                f.text_box.is_some()
+                    && f.at == at
+                    && float_host_path(paths, f).as_ref() == Some(host)
+            })
+        };
+        let mut pages = snap.pages.iter().zip(&snap.page_paths);
+        pages.position(shows).map(|p| p as u32)
     }
 
     /// Phase 3 (#39) / design review B4 — undo/redo can invalidate the
@@ -12508,11 +12689,12 @@ impl Engine {
     /// ([`engine::section_after_history_step`]) and its band anchor
     /// (page, role, block) re-derived from the new layout
     /// ([`Self::band_anchor_in_section`], issue #717 item 3: the stored
-    /// page could name another section's page or none at all). A note
-    /// story's reference block is re-read from the note itself. `None`
-    /// (a restored snapshot: story and tree were stored together) only
-    /// re-validates.
-    fn story_validity_guard(&mut self, history: Option<&[engine::Section]>) {
+    /// page could name another section's page or none at all). A text box is
+    /// followed to where its anchor went ([`Self::follow_text_box`], issue
+    /// #787), and a note story's reference block is re-read from the note
+    /// itself. `None` (a restored snapshot: story and tree were stored
+    /// together) only re-validates.
+    fn story_validity_guard(&mut self, history: Option<&StoryHistory>) {
         if !self.story_active() {
             return;
         }
@@ -12522,7 +12704,11 @@ impl Engine {
                 /* Issue #80 / #83 — the note (text box) either still
                 exists (clamp the selection to its story) or was undone
                 away (exit). */
-                if self.story_blocks().is_none() {
+                let gone = match history {
+                    Some(StoryHistory::Tree(before)) => !self.follow_text_box(before),
+                    _ => false,
+                };
+                if gone || self.story_blocks().is_none() {
                     self.exit_story_to_body();
                     return;
                 }
@@ -12561,7 +12747,7 @@ impl Engine {
             } => (false, *section_block, *page, *role),
         };
         let (section_idx, page, role, section_block) = match history {
-            Some(before) => {
+            Some(StoryHistory::Sections(before)) => {
                 let old = before
                     .iter()
                     .position(|s| s.start_block <= section_block && section_block < s.end_block)
@@ -12572,7 +12758,7 @@ impl Engine {
                 let (page, role, block) = self.band_anchor_in_section(section_idx, page, role);
                 (section_idx, page, role, block)
             }
-            None => {
+            _ => {
                 let block_count = self.undo.current().block_count();
                 let section_block = section_block.min(block_count.saturating_sub(1));
                 (
@@ -12769,6 +12955,9 @@ impl Engine {
             /* Replayed events are not observable: the shell rebuilds its
             mirrors (selection, a11y tree, paint dims) after recovery. */
             let meta = cmd.meta();
+            /* Issue #906 — a replayed layout config keeps the user zoom of
+            the one it replaces, which the replay holds stashed. */
+            let keeps_zoom = matches!(cmd, Command::SetLayoutConfig { .. });
             let state_before = self.replay_state_key();
             let audit_before = self.layout_audit.counts();
             let reply = Box::pin(self.apply(cmd)).await;
@@ -12801,7 +12990,10 @@ impl Engine {
             }
             /* A replayed `RenderPage` re-seeds the config; keep it stashed
             so the next replayed edit does not paint without fonts. */
-            if let Some(cfg) = self.layout_cfg.take() {
+            if let Some(mut cfg) = self.layout_cfg.take() {
+                if keeps_zoom && let Some(replaced) = &stashed_cfg {
+                    cfg.zoom = replaced.zoom;
+                }
                 stashed_cfg = Some(cfg);
             }
         }
@@ -12836,6 +13028,7 @@ impl Engine {
             refused_commands,
             layout_dependent_commands,
             skipped_commands,
+            document_restored: snapshot_restored || tail_replaced_document,
         }
     }
 
@@ -13326,14 +13519,14 @@ impl Engine {
     }
 
     fn do_redo(&mut self) -> Event {
-        /* Issue #715 — see `do_undo`. */
-        let history = self.story_history_sections();
+        /* Issues #715 / #787 — see `do_undo`. */
+        let history = self.story_history();
         /* Epic #555 row 35 — Redo restores the caret the step left. */
         if self.undo.redo() {
             self.restore_undo_caret(self.undo.current_step(), true);
         }
         /* Issue #346 — no cache clear: see `do_undo`. */
-        self.story_validity_guard(history.as_deref());
+        self.story_validity_guard(history.as_ref());
         /* Issue #117 — re-clamp BEFORE repainting: the tree has already
         been swapped, so a failing repaint (early return below) must not
         leave the selection pointing into the previous tree. */
@@ -18106,6 +18299,7 @@ impl Engine {
             /* Issue #74 — checkbox state for the story-mode toolbar. */
             title_pg: section.title_pg,
             even_odd_headers: self.undo.current().settings.even_and_odd_headers,
+            mirror_margins: self.undo.current().settings.mirror_margins,
         })
     }
 
@@ -22522,9 +22716,9 @@ impl Engine {
     /// clamped back into its (possibly merged / shortened) paragraphs.
     fn commit_resolved_revisions(&mut self, new_doc: DocumentTree, announcement: &str) -> Event {
         let before = self.undo.current().story_refs();
-        let sections = self.story_history_sections();
+        let history = self.story_history();
         self.undo.push(new_doc);
-        self.settle_story_after_resolution(&before, sections.as_deref());
+        self.settle_story_after_resolution(&before, history.as_ref());
         self.reclamp_selection();
         self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
@@ -23176,43 +23370,32 @@ impl Engine {
         self.selection_changed()
     }
 
-    /// `Command::SetPageMargins` (Sprint 4 UI Edition) — set the
-    /// page margins (pt) on the section containing `at`.
-    fn do_set_page_margins(
+    /// Issues #874 / #610 — `Command::SetPageSetup`, and the commands that
+    /// set one part of it alone (`SetPageMargins`, `SetPageOrientation`,
+    /// `SetSectionDirection`): every part named is made together, or none.
+    /// `command` is the wire name a refusal starts with.
+    ///
+    /// Issue #503 - what no single field shows (the guard bounded each
+    /// margin to 0..=1584): the pair on one axis must leave at least 0.1 in
+    /// of text area on THIS section's page as it will lie, its binding
+    /// gutter (#610) included.
+    fn do_set_page_setup(
         &mut self,
+        command: &str,
         at: BridgeLogicalPos,
-        top_pt: f32,
-        right_pt: f32,
-        bottom_pt: f32,
-        left_pt: f32,
+        change: engine::PageSetupChange,
     ) -> Event {
-        /* Issue #503 - what no single field shows (the guard bounded each
-        margin to 0..=1584): the pair on one axis must leave at least 0.1 in
-        of text area on THIS section's page, its binding gutter (#610)
-        included. */
-        let pos = to_engine_pos(at);
-        let doc = self.undo.current();
-        if let Err(axis) = doc.section_margins_fit_at(&pos, top_pt, right_pt, bottom_pt, left_pt) {
-            let page = doc.section_geometry_at(&pos);
-            let gutter = if page.gutter > 0.0 {
-                format!(" with a {} pt gutter", page.gutter)
-            } else {
-                String::new()
-            };
-            return Event::error_kind(
+        match self
+            .undo
+            .current()
+            .try_set_page_setup_at(&to_engine_pos(at), &change)
+        {
+            Ok(new_doc) => self.commit_page_setup(new_doc),
+            Err(no_room) => Event::error_kind(
                 bridge::ErrorKind::OutOfRange,
-                format!(
-                    "SetPageMargins: {} swallows the page - the margins must leave at least \
-                     {} pt (0.1 in) of text area on a {} x {} pt page{gutter}",
-                    axis.fields(),
-                    engine::MIN_TEXT_AREA_PT,
-                    page.width,
-                    page.height
-                ),
-            );
+                format!("{command}: {no_room}"),
+            ),
         }
-        let new_doc = doc.try_set_section_margins_at(pos, top_pt, right_pt, bottom_pt, left_pt);
-        self.commit_page_setup(new_doc)
     }
 
     /// Issue #812 — commit what one page-setup command (margins,
@@ -23230,32 +23413,6 @@ impl Engine {
             return *e;
         }
         self.selection_changed()
-    }
-
-    /// `Command::SetPageOrientation` (Sprint 4 UI Edition) — flip
-    /// the orientation of the section containing `at`. No-op when
-    /// the page already matches the requested orientation.
-    fn do_set_page_orientation(
-        &mut self,
-        at: BridgeLogicalPos,
-        orientation: bridge::PageOrientation,
-    ) -> Event {
-        let landscape = matches!(orientation, bridge::PageOrientation::Landscape);
-        let new_doc = self
-            .undo
-            .current()
-            .try_set_section_orientation_at(to_engine_pos(at), landscape);
-        self.commit_page_setup(new_doc)
-    }
-
-    /// `Command::SetSectionDirection` (issue #705) — Word's "Section
-    /// direction": the section's columns run right to left (`<w:bidi/>`).
-    fn do_set_section_direction(&mut self, at: BridgeLogicalPos, direction: Direction) -> Event {
-        let new_doc = self
-            .undo
-            .current()
-            .try_set_section_direction_at(to_engine_pos(at), matches!(direction, Direction::Rtl));
-        self.commit_page_setup(new_doc)
     }
 
     /// Issue #51 / #338 / #339 — install `doc` as a brand-new document:
@@ -35102,10 +35259,11 @@ mod snapshot_tests {
                 refused_commands,
                 layout_dependent_commands,
                 skipped_commands,
+                document_restored,
             } => {
                 assert_eq!(applied_commands, 2);
                 assert_eq!((layout_dependent_commands, skipped_commands), (0, 0));
-                assert!(snapshot_restored);
+                assert!(snapshot_restored && document_restored);
                 assert!(!package_lost, "an engine-authored document has no package");
                 assert_eq!((bounds_repaired, refused_commands), (0, 0));
                 assert_eq!(renderer, "canvas2d");
@@ -36877,6 +37035,9 @@ mod story_tab_tests;
 mod tab_append_row_tests;
 #[cfg(test)]
 mod tab_key_tests;
+/// Issue #787 — and inside an open text box, the box.
+#[cfg(test)]
+mod text_box_history_tests;
 /// Issue #804 — a picture inserted or deleted in review mode.
 #[cfg(test)]
 mod tracked_picture_tests;
@@ -36916,6 +37077,10 @@ mod font_readback_tests;
 #[cfg(test)]
 mod document_lifecycle_tests;
 
+/// Issue #906 — a document opened before the shell's fonts and layout
+/// config arrived.
+#[cfg(test)]
+mod early_open_tests;
 /// Issues #190 / #849 — `EXPORT_PDF`'s notes, and the plain PDF a print is.
 #[cfg(test)]
 mod export_report_tests;

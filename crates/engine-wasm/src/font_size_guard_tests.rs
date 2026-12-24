@@ -185,6 +185,14 @@ fn the_harness_px_size_fields_share_the_bound() {
                 align: "start".into(),
                 device_pixel_ratio: None,
             },
+            Command::SetLayoutConfig {
+                font_id: "fuzz-latin".into(),
+                base_direction: "ltr".into(),
+                px_size: bad,
+                line_height: 26.0,
+                align: "start".into(),
+                device_pixel_ratio: None,
+            },
             Command::RasterizeGlyph {
                 font_id: "fuzz-latin".into(),
                 ch: "a".into(),

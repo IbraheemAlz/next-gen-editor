@@ -6,7 +6,7 @@
 //! FINITE number of points (`1e33` for a margin, `f32::MAX` for an indent).
 //! Word holds each to 22 in (1584 pt); `point_guard::check_command` (run by
 //! `apply_command` right after the font-size guard) refuses a value outside
-//! with `OutOfRange` naming the command and the field, `do_set_page_margins`
+//! with `OutOfRange` naming the command and the field, `do_set_page_setup`
 //! refuses margins that swallow the section's page, and the #341 invariant
 //! holds: the document, selection, story and undo depth are untouched.
 //!

@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 use tsify_next::Tsify;
 
 use crate::common::{
-    Alignment, BlockPath, BridgeColumn, BridgeWatermark, Color, Direction, DocFormat, FontPriority,
-    ImageWrapMode, LogicalPos, LogicalRange, Point, Rect, RendererDowngrade, TextBoxHop,
-    UnderlineStyle, VerticalScript,
+    Alignment, BlockPath, BridgeColumn, BridgePageMargins, BridgeWatermark, Color, Direction,
+    DocFormat, FontPriority, ImageWrapMode, LogicalPos, LogicalRange, Point, Rect,
+    RendererDowngrade, TextBoxHop, UnderlineStyle, VerticalScript,
 };
 use crate::table::{
     TableAlignment, TableAutoFit, TableAxis, TableCellsPatch, TableColumnsPatch, TableRowsPatch,
@@ -410,6 +410,26 @@ pub enum Command {
     /// same pre-`RenderPage` queuing as `SetZoom`.
     SetDeviceScale {
         scale: f32,
+    },
+    /// Issue #906 — give the document the engine ALREADY holds a layout
+    /// config: `RenderPage` without its page. A document opened while the
+    /// shell was still loading its fonts is parsed and installed, but an
+    /// engine without a layout config lays out and paints nothing; the
+    /// shell used to end its boot with `RenderPage`, which installed the
+    /// config AND the start page over the opened document. The fields are
+    /// `RenderPage`'s; a queued `SetZoom` / `SetDeviceScale` is folded in
+    /// the same way (issue #239), and an engine that has a config already
+    /// keeps its user zoom. Not a document change (`CommandMeta`: a view
+    /// command), so it neither starts a session nor touches the
+    /// unsaved-changes state. Answers `SelectionChanged` (`Pong` when there
+    /// is no caret yet).
+    SetLayoutConfig {
+        font_id: String,
+        base_direction: String,
+        px_size: f32,
+        line_height: f32,
+        align: String,
+        device_pixel_ratio: Option<f32>,
     },
     RequestPaint {
         viewport: Rect,
@@ -926,6 +946,31 @@ pub enum Command {
     SetSectionDirection {
         at: LogicalPos,
         direction: Direction,
+    },
+    /// Issues #874 / #610 — Word's Page Setup > OK: everything the user
+    /// changed there as ONE change of the document, one undo step. A part
+    /// left out (or already so) stays as it is; when every part is, there
+    /// is no step. `orientation`, `direction` and `margins` are those of
+    /// the section containing `at`, each as in the command that sets it
+    /// alone. Refused as a whole (`OutOfRange`) when the margins leave no
+    /// text area on the page as it will lie.
+    SetPageSetup {
+        at: LogicalPos,
+        #[serde(default)]
+        #[tsify(optional)]
+        orientation: Option<PageOrientation>,
+        #[serde(default)]
+        #[tsify(optional)]
+        direction: Option<Direction>,
+        #[serde(default)]
+        #[tsify(optional)]
+        margins: Option<BridgePageMargins>,
+        /// Word's "Multiple pages: Mirror margins" (settings.xml
+        /// `<w:mirrorMargins/>`), of the whole DOCUMENT: `left_pt` /
+        /// `right_pt` of every section are its inside / outside margins.
+        #[serde(default)]
+        #[tsify(optional)]
+        mirror_margins: Option<bool>,
     },
     /// Sprint 5 (UI Edition) — toggle list membership on every
     /// paragraph the range spans. `Off` clears `list_item`;

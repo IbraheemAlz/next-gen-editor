@@ -40,14 +40,15 @@ fn quoted_after<'a>(src: &'a str, key: &str) -> &'a str {
     &body[..body.find(quote).expect("closing quote")]
 }
 
-/// The shell's boot `RENDER_PAGE` block (the only `type: 'RENDER_PAGE'`
-/// literal in `App.tsx`), cut at its closing `});`.
+/// The shell's boot `RENDER_PAGE` block (the only `type: 'RENDER_PAGE',`
+/// literal in `App.tsx`; its layout fields are also what the boot sends for
+/// a document that is already open, issue #906), cut at its closing `};`.
 fn boot_render_page(app: &str) -> &str {
     let at = app
-        .find("type: 'RENDER_PAGE'")
+        .find("type: 'RENDER_PAGE',")
         .expect("App.tsx dispatches the boot RENDER_PAGE");
     let rest = &app[at..];
-    &rest[..rest.find("});").expect("end of the boot dispatch")]
+    &rest[..rest.find("};").expect("end of the boot command")]
 }
 
 #[test]

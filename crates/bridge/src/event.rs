@@ -249,6 +249,15 @@ pub enum Event {
         /// lost; the Dev HUD shows the count.
         #[serde(default)]
         skipped_commands: u32,
+        /// Issue #906 — the recovered engine holds the session's document:
+        /// the base snapshot restored, or a replayed open / load / close /
+        /// start page took effect. Together with an absent `device_scale`
+        /// it is the session of a document opened while the shell was still
+        /// loading its fonts (nothing had given the engine a layout config
+        /// yet): the shell then sends `SetLayoutConfig`, never the
+        /// `RenderPage` start page, which would replace the document.
+        #[serde(default)]
+        document_restored: bool,
     },
     /// Reply to `Command::Snapshot` (issue #85): the versioned snapshot
     /// envelope (`engine::snapshot`, magic + format version + payload).
@@ -1709,6 +1718,11 @@ pub struct BridgeSectionGeometry {
     /// Issue #74 — the DOCUMENT-wide `<w:evenAndOddHeaders/>` state
     /// (settings.xml; rides section geometry for checkbox convenience).
     pub even_odd_headers: bool,
+    /// Issue #610 — the DOCUMENT-wide `<w:mirrorMargins/>` state:
+    /// `margin_left_pt` / `margin_right_pt` are the inside / outside
+    /// margins, and an even page has them the other way round. Additive.
+    #[serde(default)]
+    pub mirror_margins: bool,
 }
 
 /// Sprint 10 — wire shape for the active cell's shading + per-edge

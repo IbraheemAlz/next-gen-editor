@@ -595,6 +595,7 @@ fn print_variant_coverage() {
         "SetColumns",
         "SetSectionDirection",
         "SetPageMargins",
+        "SetPageSetup",
         "SetTabStops",
         "ModifyStyle",
         "EnterHeaderFooter",

@@ -209,8 +209,10 @@ mod list_edit_tests;
 #[cfg(test)]
 mod minted_paragraph_tests;
 mod nesting;
+mod page_setup;
 #[cfg(test)]
 mod page_setup_tests;
+pub use page_setup::{NoTextArea, PageMargins, PageSetupChange};
 #[cfg(test)]
 mod para_border_cascade_tests;
 mod para_change;
@@ -239,6 +241,11 @@ mod revisions;
 /// Issue #715 — a section re-addressed across one Undo / Redo.
 mod section_history;
 pub use section_history::section_after_history_step;
+/// Issue #787 — a text box re-addressed across one Undo / Redo.
+mod text_box_history;
+#[cfg(test)]
+mod text_box_history_tests;
+pub use text_box_history::text_box_after_history_step;
 #[cfg(test)]
 mod row_snap_tests;
 #[cfg(test)]
@@ -1445,8 +1452,9 @@ pub struct DocumentSettings {
     /// Issue #354 — `<w:mirrorMargins/>` (§17.15.1.57): every section's
     /// left / right margins are its INSIDE / OUTSIDE margins, so an
     /// even-numbered page lays out with them swapped
-    /// (`layout::page_margins`). Read-only ingest (no command sets it
-    /// yet); absent from snapshots while off.
+    /// (`layout::page_margins`). Page Setup sets it (issue #610,
+    /// [`DocumentTree::try_with_mirror_margins`]); absent from snapshots
+    /// while off.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub mirror_margins: bool,
     /// Issue #603 — `<w:compat><w:doNotExpandShiftReturn/>` (§17.15.3.4): a
@@ -1472,8 +1480,8 @@ pub struct DocumentSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_tab_stop: Option<u32>,
     /// Issue #610 — `<w:gutterAtTop/>` (§17.15.1.49): the sections' gutter
-    /// is at the top of the page. Read-only ingest like
-    /// [`Self::mirror_margins`]; [`Self::gutter_on_top`] is the rule.
+    /// is at the top of the page. Read-only ingest;
+    /// [`Self::gutter_on_top`] is the rule.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub gutter_at_top: bool,
     /// Issue #860 — `<w:displayBackgroundShape/>` (§17.15.1.25): the page
@@ -9691,47 +9699,11 @@ impl DocumentTree {
         self.section_props_at(pos).1.geometry
     }
 
-    /// Issue #503 / #610 — [`margins_leave_text_area`] of these margins on
-    /// the page of the section containing `pos`, its binding gutter counted
-    /// with the margin it widens (Word refuses a margin the gutter leaves no
-    /// room for).
-    pub fn section_margins_fit_at(
-        &self,
-        pos: &LogicalPos,
-        top_pt: f32,
-        right_pt: f32,
-        bottom_pt: f32,
-        left_pt: f32,
-    ) -> Result<(), TextAreaAxis> {
-        let page = self.section_geometry_at(pos);
-        let side = Section {
-            geometry: page,
-            gutter_at_top: self.settings.gutter_on_top(),
-            ..Section::default()
-        }
-        .gutter_side();
-        let gutter = |on: GutterSide| if side == on { page.gutter } else { 0.0 };
-        margins_leave_text_area(
-            page.width,
-            page.height,
-            top_pt + gutter(GutterSide::Top),
-            right_pt + gutter(GutterSide::Right),
-            bottom_pt,
-            left_pt + gutter(GutterSide::Left),
-        )
-    }
-
     /// Issue #610 — the width of the text area `geometry` gives a section of
     /// this document: between its margins, the binding gutter taken off
     /// ([`Section::page_geometry`]).
     pub fn text_width_of(&self, geometry: PageGeometry) -> f32 {
-        Section {
-            geometry,
-            gutter_at_top: self.settings.gutter_on_top(),
-            ..Section::default()
-        }
-        .page_geometry()
-        .content_width()
+        self.settings.text_width_of(geometry)
     }
 
     /// The properties of the section covering `pos`, in their STORAGE home:
@@ -10092,9 +10064,13 @@ impl DocumentTree {
     /// section covering `pos` (its columns run right to left; no paragraph
     /// changes direction). `None` when it already has it.
     pub fn try_set_section_direction_at(&self, pos: LogicalPos, rtl: bool) -> Option<Self> {
-        self.try_update_section_props_at(&pos, |props| {
-            props.bidi = rtl;
-        })
+        self.with_page_setup_at(
+            &pos,
+            &PageSetupChange {
+                rtl: Some(rtl),
+                ..PageSetupChange::default()
+            },
+        )
     }
 
     /// Sprint 2 (UI Edition) — set `ParaProperties.page_break_before`
@@ -11310,12 +11286,18 @@ impl DocumentTree {
         bottom_pt: f32,
         left_pt: f32,
     ) -> Option<Self> {
-        self.try_set_section_page_at(pos, |g| {
-            g.margin_top = top_pt.max(0.0);
-            g.margin_right = right_pt.max(0.0);
-            g.margin_bottom = bottom_pt.max(0.0);
-            g.margin_left = left_pt.max(0.0);
-        })
+        self.with_page_setup_at(
+            &pos,
+            &PageSetupChange {
+                margins: Some(PageMargins {
+                    top: top_pt,
+                    right: right_pt,
+                    bottom: bottom_pt,
+                    left: left_pt,
+                }),
+                ..PageSetupChange::default()
+            },
+        )
     }
 
     /// Sprint 4 (UI Edition) — force the orientation of the section
@@ -11331,31 +11313,13 @@ impl DocumentTree {
     /// Issue #812 — [`Self::set_section_orientation_at`], `None` when the
     /// page already lies that way.
     pub fn try_set_section_orientation_at(&self, pos: LogicalPos, landscape: bool) -> Option<Self> {
-        self.try_set_section_page_at(pos, |g| {
-            if landscape != (g.width > g.height) {
-                std::mem::swap(&mut g.width, &mut g.height);
-            }
-        })
-    }
-
-    /// A page-setup change of the section covering `pos`. Issue #705 — when
-    /// it moves the text area's width, the section's explicit column widths
-    /// are stored rescaled to it ([`ColumnSpec::fit_to`]): the columns keep
-    /// their proportions on screen (THE resolution has always fitted them)
-    /// and the saved `<w:col w:w>` list keeps adding up to the text width.
-    fn try_set_section_page_at(
-        &self,
-        pos: LogicalPos,
-        f: impl FnOnce(&mut PageGeometry),
-    ) -> Option<Self> {
-        self.try_update_section_props_at(&pos, |props| {
-            let before = self.text_width_of(props.geometry);
-            f(&mut props.geometry);
-            let after = self.text_width_of(props.geometry);
-            if after.to_bits() != before.to_bits() {
-                props.columns.fit_to(after);
-            }
-        })
+        self.with_page_setup_at(
+            &pos,
+            &PageSetupChange {
+                landscape: Some(landscape),
+                ..PageSetupChange::default()
+            },
+        )
     }
 
     /// Sprint 3 (UI Edition) — insert a brand-new inline image at

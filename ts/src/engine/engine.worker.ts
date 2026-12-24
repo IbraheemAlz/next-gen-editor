@@ -468,6 +468,9 @@ async function repaintAllPages(): Promise<void> {
         viewport: { x: 0, y: 0, w: 0, h: 0 },
         dirty: undefined,
     });
+    /* Issue #906 — a document opened before the shell sent its layout
+       config: nothing can paint yet, and the config's own paint shows it. */
+    if (evt.type === 'ERROR' && evt.kind === 'NotReady') return;
     notePaintVersion(evt);
     self.postMessage({ evt });
 }
@@ -1730,11 +1733,12 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
         const renderer = recovered?.renderer ?? probed;
         const restored = recovered?.snapshot_restored === true;
         /* Issue #97 — the engine holds a live session when a snapshot was
-           restored OR the replayed tail re-seeded one (it carried the boot
-           RENDER_PAGE → a layout config, reported as `device_scale`). The
-           shell then keeps it instead of re-seeding, so it needs the same
-           media re-decode + a11y rebuild as a snapshot restore. */
-        const sessionRestored = restored || recovered?.device_scale !== undefined;
+           restored OR the replayed tail brought a document of its own (the
+           boot RENDER_PAGE, an open: issue #906, with or without a layout
+           config). The shell then keeps it instead of re-seeding, so it
+           needs the same media re-decode + a11y rebuild as a snapshot
+           restore. */
+        const sessionRestored = recovered?.document_restored === true;
         /* Phase 7 — a restored document may carry inline images whose
            bitmaps died with the old worker; decode them again. */
         if (sessionRestored) {

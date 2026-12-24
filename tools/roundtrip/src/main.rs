@@ -510,6 +510,10 @@ fn run_default() -> Result<()> {
     /* Steps 205 – 208 — issues #859 / #949: charts are read and saved
     unchanged, a resized one in its numbers. */
     charts::run_charts_roundtrip()?;
+    /* Steps 250 / 251 — issues #610 / #874: mirrored margins switched in
+    Page Setup; everything it can change, in one visit. */
+    settings_toggles::run_mirror_margins_roundtrip()?;
+    page_setup::run_page_setup_roundtrip()?;
 
     println!("\nPASS");
     Ok(())

@@ -42,10 +42,11 @@
 use arbitrary::{Arbitrary, Unstructured};
 use bridge::{
     Alignment, BlockPath, BridgeBorderStroke, BridgeBorderStyle, BridgeCellBorders, BridgeColumn,
-    BridgeParaPropertiesPatch, BridgeStyleProperties, BridgeTabKind, BridgeTabStop, Command,
-    Direction, FieldKind, HeaderFooterArea, ImageBlob, ImageFit, ImageWrapMode, InsertSide,
-    ListKind, LogicalPos, LogicalRange, MoveDirection, SectionBreakKind, SelectionModifier,
-    TablePropertiesPatch, TextAttrsPatch, TextBoxHop, UnderlineStyle,
+    BridgePageMargins, BridgeParaPropertiesPatch, BridgeStyleProperties, BridgeTabKind,
+    BridgeTabStop, Command, Direction, FieldKind, HeaderFooterArea, ImageBlob, ImageFit,
+    ImageWrapMode, InsertSide, ListKind, LogicalPos, LogicalRange, MoveDirection, PageOrientation,
+    SectionBreakKind, SelectionModifier, TablePropertiesPatch, TextAttrsPatch, TextBoxHop,
+    UnderlineStyle,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -1446,8 +1447,10 @@ fn gen_columns_command(u: &mut Unstructured) -> Command {
 /// exercised, and every accepted value is held to the model invariant.
 /// Residue: `SetCellBorders` / `SetParagraphBorders` with stroke widths at
 /// Word's 2..=48 edges, and tab-stop lists around Word's 64.
+/// Issue #874: `SetPageSetup`, any of its parts together.
 fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
-    Some(match small(u, 5) {
+    let some = |u: &mut Unstructured| u.ratio(1, 2).unwrap_or(false);
+    Some(match small(u, 6) {
         4 => Command::SetParagraphSpacing {
             range: range(u),
             before_pt: maybe_gap(u),
@@ -1462,6 +1465,20 @@ fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
         3 => Command::SetParagraphBorders {
             range: range(u),
             borders: hostile_borders(u),
+        },
+        5 => Command::SetPageSetup {
+            at: pos(u),
+            orientation: some(u)
+                .then(|| PageOrientation::arbitrary(u).ok())
+                .flatten(),
+            direction: some(u).then(|| Direction::arbitrary(u).ok()).flatten(),
+            margins: some(u).then(|| BridgePageMargins {
+                top_pt: unsigned_points_or_hostile(u, 120),
+                right_pt: unsigned_points_or_hostile(u, 120),
+                bottom_pt: unsigned_points_or_hostile(u, 120),
+                left_pt: unsigned_points_or_hostile(u, 120),
+            }),
+            mirror_margins: some(u).then(|| some(u)),
         },
         0 => Command::SetPageMargins {
             at: pos(u),
@@ -1499,7 +1516,6 @@ fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
             }
         }
         _ => {
-            let some = |u: &mut Unstructured| u.ratio(1, 2).unwrap_or(false);
             let indent_start_pt = some(u).then(|| points_or_hostile(u, 200));
             let indent_end_pt = some(u).then(|| points_or_hostile(u, 200));
             let first_line_pt = some(u).then(|| points_or_hostile(u, 200));
@@ -2084,6 +2100,7 @@ classify_variants! {
     SetViewport { .. } => false,
     SetZoom { .. } => true, // gen_targeted_command (#177/#186)
     SetDeviceScale { .. } => true, // gen_targeted_command (#177/#186)
+    SetLayoutConfig { .. } => false, // #906 — RENDER_PAGE without its page, blind-only like it
     RequestPaint { .. } => false,
     ExpandLayout { .. } => false,
     UnloadFont { .. } => false,
@@ -2139,6 +2156,7 @@ classify_variants! {
     SetPageMargins { .. } => true, // gen_measure_command (#503)
     SetPageOrientation { .. } => false,
     SetSectionDirection { .. } => true, // gen_columns_command (#705)
+    SetPageSetup { .. } => true, // gen_measure_command (#874)
     ToggleList { .. } => true, // gen_targeted_command
     ChangeListLevel { .. } => false,
     ShiftListIndent { .. } => false,
@@ -2997,7 +3015,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 144;
+        const EXPECTED_VARIANT_COUNT: usize = 146;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

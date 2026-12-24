@@ -41,6 +41,7 @@ export {
 export type {
     ColumnOptions,
     EditorCommands,
+    PageSetupPatch,
     ParagraphStyleId,
     SlotFormatPatch,
 } from './createEditorCommands';
@@ -291,6 +292,7 @@ export type {
     BridgeSectionGeometry,
     BridgeColumn,
     BridgeWatermark,
+    BridgePageMargins,
     BridgeCellProperties,
     TableCellAddress,
     BridgeTabStop,

@@ -79,12 +79,12 @@ impl Engine {
     /// re-addressed the way an Undo re-addresses them
     /// ([`Self::story_validity_guard`], issue #715); otherwise the caret
     /// goes back to the body, never into another story's text. `before` and
-    /// `sections`: the stories and ([`Self::story_history_sections`]) the
-    /// sections ahead of the decision.
+    /// `history`: the stories ahead of the decision, and what
+    /// [`Self::story_history`] read there.
     pub(crate) fn settle_story_after_resolution(
         &mut self,
         before: &[StoryRef],
-        sections: Option<&[engine::Section]>,
+        history: Option<&StoryHistory>,
     ) {
         let Some(at) = self.active_story.part() else {
             return;
@@ -98,7 +98,7 @@ impl Engine {
         }
         let moved = !at.boxes.is_empty() && boxes(before) != boxes(&now);
         if !moved && now.contains(&at) {
-            self.story_validity_guard(sections);
+            self.story_validity_guard(history);
             if self.active_story.part().as_ref() == Some(&at) {
                 return;
             }
