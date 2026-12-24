@@ -3,6 +3,7 @@ import { boot, documentText, openTab, settle } from './helpers/editor';
 import { dispatch } from './helpers/images';
 import {
     decide,
+    decideAll,
     openThroughFileMenu,
     partXml,
     reviewRows,
@@ -33,6 +34,8 @@ const WHAT: {
     markup: RegExp;
     /** A part of the package that is there only because of it. */
     part?: string;
+    /** What the review pane calls it, one row each: `Inserted`. */
+    kinds?: string[];
 }[] = [
     {
         name: 'a footnote',
@@ -80,10 +83,12 @@ const WHAT: {
             await page.getByRole('menuitem', { name: /^Page break/i }).click();
         },
         markup: /<w:br w:type="page"\/>/,
+        /* It stands in a paragraph of its own (#1041). */
+        kinds: ['Paragraph split', 'Inserted', 'Paragraph split'],
     },
 ];
 
-for (const { name, insert, markup, part } of WHAT) {
+for (const { name, insert, markup, part, kinds = ['Inserted'] } of WHAT) {
     test(`${name} is listed, saved as an insertion and gone when rejected (#830)`, async ({
         page,
     }) => {
@@ -94,19 +99,28 @@ for (const { name, insert, markup, part } of WHAT) {
         await insert(page);
         await settle(page);
         const rows = reviewRows(page);
-        await expect(rows).toHaveCount(1);
-        await expect(rows.first()).toContainText('Inserted');
+        const listed = () => expect(rows.locator('.nge-tc__kind')).toHaveText(kinds);
+        /* One row with its own button, several in one step with the toolbar's. */
+        const decideIt = async (what: 'Accept' | 'Reject'): Promise<void> => {
+            if (kinds.length > 1) {
+                await openTab(page, 'Review');
+                await decideAll(page, what);
+            } else {
+                await decide(rows.first(), what);
+            }
+            await expect(rows).toHaveCount(0);
+        };
+        await listed();
 
         /* Rejected, nothing of it is left; one step brings it back. */
         const reject = async (): Promise<Buffer> => {
-            await decide(rows.first(), 'Reject');
-            await expect(rows).toHaveCount(0);
+            await decideIt('Reject');
             expect(await documentText(page)).toBe('one two');
             const without = await saveThroughFileMenu(page);
             expect(partXml(without, 'word/document.xml')).not.toMatch(markup);
             await page.locator('textarea[data-nge-hidden-input]').focus();
             await page.keyboard.press('Control+z');
-            await expect(rows).toHaveCount(1);
+            await listed();
             return without;
         };
         const without = await reject();
@@ -118,12 +132,11 @@ for (const { name, insert, markup, part } of WHAT) {
         expect(inserted?.[0]).toMatch(markup);
         if (part) expect(partXml(saved, part)).toMatch(/<w:(foot|end)note w:id="1"/);
         await openThroughFileMenu(page, saved);
-        await expect(rows).toHaveCount(1);
+        await listed();
         const again = await reject();
         if (part) expect(partXml(again, part)).not.toMatch(/<w:(foot|end)note w:id="1"/);
 
-        await decide(rows.first(), 'Accept');
-        await expect(rows).toHaveCount(0);
+        await decideIt('Accept');
         const kept = partXml(await saveThroughFileMenu(page), 'word/document.xml');
         expect(kept).toMatch(markup);
         expect(kept).not.toContain('<w:ins ');
