@@ -83,7 +83,11 @@ fn text_boxes_in<'a>(blocks: &[&'a Block]) -> Vec<(BlockPath, u32, &'a [Block])>
 
 /// `at` with its blocks, then every text box inside it (each followed by
 /// the boxes inside THAT one, down to the model's nesting bound).
-fn push_story<'a>(at: StoryRef, blocks: Vec<&'a Block>, out: &mut Vec<(StoryRef, Vec<&'a Block>)>) {
+pub(crate) fn push_story<'a>(
+    at: StoryRef,
+    blocks: Vec<&'a Block>,
+    out: &mut Vec<(StoryRef, Vec<&'a Block>)>,
+) {
     let inner = if (at.boxes.len() as u32) < MAX_TEXT_BOX_NESTING {
         text_boxes_in(&blocks)
     } else {

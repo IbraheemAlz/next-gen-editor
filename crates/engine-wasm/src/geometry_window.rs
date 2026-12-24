@@ -21,6 +21,12 @@ use std::ops::Range;
 /// ([`vertical_target`] lets the sticky column decide between them).
 const EQUALLY_FAR_PX: f32 = 1.0;
 
+#[cfg(test)]
+thread_local! {
+    /// How many pages were flattened into lines, one read twice counted twice.
+    pub(super) static PAGES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Engine {
     /// The caret stops of every line of the active story.
     pub(super) fn document_geometry(&self) -> Result<Vec<LineGeom>, Box<Event>> {
@@ -234,37 +240,6 @@ impl Engine {
         }
     }
 
-    /// The lines a comment from `start` to `end` is drawn on; `near` keeps them
-    /// for the next comment. `None` when it is on no laid-out page.
-    pub(super) fn lines_of_comment<'a>(
-        &self,
-        start: &BridgeBlockPath,
-        end: &BridgeBlockPath,
-        near: &'a mut Option<(Range<usize>, Vec<LineGeom>)>,
-    ) -> Option<&'a [LineGeom]> {
-        self.ensure_layout_snapshot(self.scale(), false, self.band_target())
-            .ok()?;
-        let pages = {
-            let snap = self.layout_snapshot.borrow();
-            let snap = snap.as_ref()?;
-            snap.pages_of(start, end).map(|p| snap.whole(p))
-        }
-        .unwrap_or(0..0);
-        let within = |(have, _): &(Range<usize>, Vec<LineGeom>)| {
-            pages.is_empty() || (have.start <= pages.start && pages.end <= have.end)
-        };
-        if !near.as_ref().is_some_and(within) {
-            let doc = self.undo.current();
-            let mut lines = self.body_lines(|_| Some(pages.clone())).ok()?;
-            hidden_view::give_hidden_bytes_to_lines(&mut lines, doc, self.field_code_view);
-            if self.field_code_view {
-                lines = geometry_to_source_offsets_in(lines, doc);
-            }
-            *near = Some((pages, lines));
-        }
-        near.as_ref().map(|(_, lines)| lines.as_slice())
-    }
-
     /// How deep the band has to be laid out for the lines a caret or a click
     /// asks for. Audit gap C.H1 — the high-water mark of any caret motion or
     /// scroll so far; the pointer commands and the keyboard navigation raise
@@ -306,6 +281,8 @@ impl Engine {
         page_top: f32,
         out: &mut Vec<LineGeom>,
     ) {
+        #[cfg(test)]
+        PAGES_READ.set(PAGES_READ.get() + 1);
         let content_x = page.margins.left;
         let content_y = page_top + page.margins.top;
         /* Issue #572 — the spacing each block owns (memo §2). */

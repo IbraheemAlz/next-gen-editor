@@ -30,6 +30,10 @@ paths:
   2048 bytes, objects 500 and 64 MiB of them unpacked) and looks at a byte a fixed number of times. Addresses go
   through `safe_link_target`, a field code through the allow-list `html_field::PASTED`: nothing that reads a file,
   runs, asks or fetches is pasted as a field, only as its text.
+- **A budget that is used up ends its loop (#1145):** what waited for it is given up (merges end, a style is not read
+  again), never asked for once more. What a paste may add or have read again is ONE amount for its text and all its
+  notes (`HtmlTarget::{fill, again}`), and a whole table's merges are read by `Table::merge_owners`, not cell by cell.
+  The fuzz target `html_reader` makes such markup.
 - **Three audiences, three texts.** Other programs get CSS they know, our reader the same markup plus `data-nge-*`,
   a text field the plain text (a line break is a new line, no U+FFFC). Chrome keeps `data-nge-*`, `mso-*`,
   comments and empty spans on all four clipboard paths; the async ones turn `href="#x"` into an address of the
