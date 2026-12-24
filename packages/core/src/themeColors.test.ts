@@ -7,9 +7,11 @@ import type { Command, Event, ThemeSwatch } from './types';
 function engine() {
     const posted: string[] = [];
     const listeners: ((e: Event) => void)[] = [];
+    const up = { yes: true };
     const handle = {
         dispatch: (cmd: Command) => {
             posted.push(cmd.type);
+            if (!up.yes) return Promise.reject(new Error('the engine is not there yet'));
             return Promise.resolve({ type: 'PONG' } as unknown as Event);
         },
         subscribe: (listener: (e: Event) => void) => {
@@ -18,7 +20,7 @@ function engine() {
         },
     } as unknown as EngineHandle;
     const say = (evt: unknown) => listeners.forEach((l) => l(evt as Event));
-    return { handle, posted, say };
+    return { handle, posted, say, up };
 }
 
 const swatch = (r: number): ThemeSwatch => ({
@@ -51,5 +53,21 @@ describe('themeColorsOf', () => {
         say({ type: 'DOCUMENT_CLOSED' });
         say({ type: 'RECOVERED' });
         expect(posted).toHaveLength(4);
+    });
+
+    it('an ask the engine was not there for is made again at its first word', async () => {
+        const { handle, posted, say, up } = engine();
+        up.yes = false;
+        const colors = themeColorsOf(handle);
+        await Promise.resolve();
+        expect(posted).toHaveLength(1);
+        up.yes = true;
+        say({ type: 'PAINTED' });
+        expect(posted).toHaveLength(2);
+        say({ type: 'THEME_COLORS', swatches: [swatch(1)] });
+        expect(colors()).toEqual([swatch(1)]);
+        await Promise.resolve();
+        say({ type: 'PAINTED' });
+        expect(posted).toHaveLength(2);
     });
 });
