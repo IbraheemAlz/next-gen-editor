@@ -76,6 +76,7 @@ const TABLE: readonly (readonly [FormatShortcutId, string, string, string, unkno
     ['optional-hyphen', 'Minus', 'CA', 'Ctrl+Alt+-', insert('\u00ad')],
     ['page-break', 'Enter', 'C', 'Ctrl+Enter', { type: 'INSERT_PAGE_BREAK' }],
     ['column-break', 'Enter', 'CS', 'Ctrl+Shift+Enter', { type: 'INSERT_COLUMN_BREAK' }],
+    ['formatting-marks', 'KeyP', 'CS', 'Ctrl+Shift+P', 'formatting-marks'],
 ];
 
 describe('formatShortcut', () => {

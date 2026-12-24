@@ -5,7 +5,7 @@
  *     Solid, so the golden screenshot is the bare engine canvas.
  *   - otherwise → mount the Solid editor app on #root. */
 import { render } from 'solid-js/web';
-import { startRuler, startTheme } from '@nge/ui';
+import { startFormattingMarks, startRuler, startTheme } from '@nge/ui';
 import { App } from './App';
 import type { FontRegistry } from '@nge/core';
 import type { Command, Event } from './engine/types';
@@ -67,6 +67,7 @@ if (testCase === '') {
     /* Issue #863 — before the first picture, so nothing flickers. */
     startTheme();
     startRuler();
+    startFormattingMarks();
     render(() => <App />, root);
 } else {
     /* Visual-diff harness — dynamically imported so it never weighs down the

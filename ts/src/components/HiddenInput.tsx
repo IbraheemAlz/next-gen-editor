@@ -475,6 +475,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
                 void post({ type: 'REDO' });
                 break;
             case 'font-dialog':
+            case 'formatting-marks':
                 requestUi(props.client, shortcut);
                 break;
             default:

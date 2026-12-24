@@ -17,6 +17,8 @@
  *   - One small button, "Layout options", stands outside its upper right
  *     corner, as in Word; every other tool is on the ribbon's Picture tab. It
  *     goes while something is dragged or cropped.
+ *   - With the formatting marks shown (issue #1261), a floating object has a
+ *     small anchor beside the paragraph it belongs to.
  *
  * Issue #191 — `rect` is the picture's UNROTATED frame: outline, handles and
  * body layer turn with it (one CSS rotation about the centre), and a drag is
@@ -26,7 +28,7 @@
  * command hands it back. */
 import { For, Show, createSignal } from 'solid-js';
 import { createEditorState } from '@nge/core';
-import { LayoutOptionsButton } from '@nge/ui';
+import { formattingMarksShown, Icon, LayoutOptionsButton } from '@nge/ui';
 import { DEGREE, inOneTurn } from '@nge/ui/picture-model';
 import { pictureToolsFor } from '@nge/ui/picture-tools';
 import type { EngineClient } from '../engine/engine-client';
@@ -42,6 +44,7 @@ import {
     type FrameRect,
 } from '../input/picture-frame';
 import { sameImageAddr, type EngineStore, type ImageRectCss } from '../state/engine-store';
+import { ANCHOR, anchorPlace } from '../state/object-anchor';
 import type { CropMode } from '../state/picture-crop-mode';
 import { emuPerPx, pictureKey } from '../state/picture-desk';
 import { CropOverlay } from './CropOverlay';
@@ -156,6 +159,17 @@ export function ImageHandlesOverlay(props: {
         return beside <= last
             ? { x: beside, y: seen.y }
             : { x: last, y: seen.y - OPTIONS - OPTIONS_GAP };
+    };
+
+    /** Where the anchor stands: the caret of an object that is selected is in
+     *  the paragraph the object belongs to. */
+    const anchorAt = (): { x: number; y: number } | undefined => {
+        if (!formattingMarksShown() || !selected()?.floating || props.crop.session()) return undefined;
+        const line = props.store.caret();
+        const area = editorState.sectionGeometry();
+        if (!line || !area || !onPage(props.store, props.pageIdx, line)) return undefined;
+        const rtl = editorState.paragraphDirection() === 'Rtl';
+        return anchorPlace(area, onThisPage(line), rtl, props.store.pageCardCss(props.pageIdx).w);
     };
 
     const startMove = (e: PointerEvent): void => {
@@ -291,6 +305,17 @@ export function ImageHandlesOverlay(props: {
     return (
         <>
             <CropOverlay mode={props.crop} store={props.store} pageIdx={props.pageIdx} />
+            <Show when={anchorAt()}>
+                {(at) => (
+                    <div
+                        class="object-anchor"
+                        aria-hidden="true"
+                        style={boxStyle({ ...at(), w: ANCHOR, h: ANCHOR })}
+                    >
+                        <Icon name="anchor" />
+                    </div>
+                )}
+            </Show>
             <Show when={optionsAt()}>
                 {(at) => (
                     <div

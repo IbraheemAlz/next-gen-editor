@@ -54,6 +54,10 @@ describe('isJournalled', () => {
         expect(kept('LOAD_FONT')).toBe(false);
         expect(kept('SET_FONT_PRIORITY')).toBe(false);
     });
+
+    it('keeps no switch of the marks: the page tells every engine (#1261)', () => {
+        expect(kept('SET_FORMATTING_MARKS')).toBe(false);
+    });
 });
 
 describe('journalEntry (#708)', () => {

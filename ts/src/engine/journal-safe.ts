@@ -34,7 +34,11 @@ export function journalSafe(cmd: Command): Command {
 /** Issue #909 - what the page tells every engine anew, the one after a crash too
  *  (`setupEngine`), and no document holds. A row of each put the font files into
  *  the browser's storage: 3 MB per session, 11 for the first emoji. */
-const TOLD_ANEW: ReadonlySet<Command['type']> = new Set(['LOAD_FONT', 'SET_FONT_PRIORITY']);
+const TOLD_ANEW: ReadonlySet<Command['type']> = new Set([
+    'LOAD_FONT',
+    'SET_FONT_PRIORITY',
+    'SET_FORMATTING_MARKS',
+]);
 
 /**
  * Whether the log keeps a command the engine has run. Recovery replays the tail,

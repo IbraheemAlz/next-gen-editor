@@ -17,11 +17,13 @@ import { HiddenInput } from './components/HiddenInput';
 import { CaretReveal } from './components/CaretReveal';
 import { ZoomAnchor } from './components/ZoomAnchor';
 import {
+    BREAK_NAMES,
     ChangeBars,
     CommentHighlights,
     ContentControls,
     FindHighlights,
     focusEditorInput,
+    formattingMarksShown,
 } from '@nge/ui';
 import { SdkShelf } from './sdk-bridge';
 import { AccessibilityTree } from './components/AccessibilityTree';
@@ -143,6 +145,14 @@ async function setupEngine(client: EngineClient, fonts: FontRegistry): Promise<s
        `liberation`) won Latin text. Recovery wipes the engine's font setup
        along with its font map, so this runs on every (re)boot. */
     await fonts.applyScriptDefaults();
+    /* Issue #1261 — the browser keeps the switch, no engine does. */
+    if (formattingMarksShown()) {
+        await client.dispatch({
+            type: 'SET_FORMATTING_MARKS',
+            enabled: true,
+            names: BREAK_NAMES,
+        });
+    }
     if (client.lastRecovery?.layoutRestored) {
         const repaint = await client.dispatch({
             type: 'SET_DEVICE_SCALE',

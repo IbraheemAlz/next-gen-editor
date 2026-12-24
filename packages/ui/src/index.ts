@@ -35,7 +35,14 @@ export { DevHud } from './DevHud';
 export type { DevHudProps } from './DevHud';
 
 export { FullSizeButton, ZoomControls, ZoomMenu } from './ZoomControls';
-export { RulerButton, rulerShown, startRuler, ThemeMenu } from './ViewControls';
+export {
+    FormattingMarksButton,
+    RulerButton,
+    rulerShown,
+    startRuler,
+    ThemeMenu,
+} from './ViewControls';
+export { BREAK_NAMES, formattingMarksShown, startFormattingMarks } from './formattingMarks';
 export { WordCountButton } from './WordCountButton';
 export { ClipboardButton } from './ClipboardButton';
 
