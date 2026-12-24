@@ -63,6 +63,8 @@ const ICONS = {
     /* Paragraphs */
     bullets: `${ITEMS}M3.3 5a.9.9 0 1 0 1.8 0a.9.9 0 1 0-1.8 0M3.3 10a.9.9 0 1 0 1.8 0a.9.9 0 1 0-1.8 0M3.3 15a.9.9 0 1 0 1.8 0a.9.9 0 1 0-1.8 0`,
     numbering: `${ITEMS}M3.3 4.1l1.2-.8v3.4M3.2 9.2c.1-.6.5-.9 1.1-.9.6 0 1.1.4 1.1.9 0 .9-1.6 1.2-2.2 2.4h2.3M3.2 13.3h2.1l-1.1 1.3c.8 0 1.3.4 1.3 1s-.5 1-1.2 1c-.5 0-1-.2-1.2-.6`,
+    'heading-numbers':
+        'M8.5 5H17M11.5 10H17M15 15H17M3 4.1l1.2-.8v3.4M3 9.1l1.2-.8v3.4M6 11.6h.01M7.3 9.1l1.2-.8v3.4M3 14.1l1.2-.8v3.4M6 16.6h.01M7.3 14.1l1.2-.8v3.4M10.3 16.6h.01M11.6 14.1l1.2-.8v3.4',
     'list-remove': `${ITEMS}M2.7 8.4l3.1 3.2M5.8 8.4l-3.1 3.2`,
     outdent: 'M3 4h14M10 8h7M10 12h7M3 16h14M6.3 7.3 3.3 10l3 2.7',
     indent: 'M3 4h14M10 8h7M10 12h7M3 16h14M3.7 7.3l3 2.7-3 2.7',
@@ -136,6 +138,8 @@ const ICONS = {
 
     /* View */
     ruler: 'M3 6.5h14a.5.5 0 0 1 .5.5v6a.5.5 0 0 1-.5.5H3a.5.5 0 0 1-.5-.5V7a.5.5 0 0 1 .5-.5zM5.5 6.5v3M8.5 6.5v2M11.5 6.5v3M14.5 6.5v2',
+    'formatting-marks': 'M15 3.5H8.25a3.75 3.75 0 0 0 0 7.5H9.5M9.5 3.5v13M13 3.5v13',
+    anchor: 'M10 6a1.75 1.75 0 1 0 0-3.5A1.75 1.75 0 0 0 10 6zM10 6v11.5M6.5 9h7M3.5 11.5c.3 3.5 3 6 6.5 6s6.2-2.5 6.5-6',
     navigation: 'M4 3.5h12a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1zM8.5 3.5v13M5 6.7h1.5M5 9.2h1.5M5 11.7h1.5',
     'dark-mode': 'M16.7 12.3A7 7 0 0 1 7.7 3.3a7 7 0 1 0 9 9z',
     'light-mode': 'M10 6.7a3.3 3.3 0 1 0 0 6.6a3.3 3.3 0 0 0 0-6.6zM10 2v1.7M10 16.3V18M2 10h1.7M16.3 10H18M4.3 4.3l1.2 1.2M14.5 14.5l1.2 1.2M4.3 15.7l1.2-1.2M14.5 5.5l1.2-1.2',
@@ -169,6 +173,7 @@ const ICONS = {
     /* Tables */
     'table-design': `${GRID}M3 7.7h14M7.7 7.7V17M11 14.5l3.8-3.8 1.2 1.2-3.8 3.8-1.6.4z`,
     'table-layout': `${GRID}M3 7.7h14M10 7.7V17M5.3 12.3h2.4M12.3 12.3h2.4`,
+    'text-line': 'M2.5 14.5 6 5.5l3.5 9M3.8 11.3h4.4M11.8 10h5.7M15.2 7.7l2.3 2.3-2.3 2.3',
     'row-above': 'M3 10.5h14v6H3zM10 10.5v6M10 2.5V8M7.3 5.2h5.4',
     'row-below': 'M3 3.5h14v6H3zM10 3.5v6M10 12v5.5M7.3 14.8h5.4',
     'column-left': 'M10.5 3h6v14h-6zM10.5 10h6M2.5 10H8M5.2 7.3v5.4',
@@ -181,7 +186,8 @@ const ICONS = {
 export type IconName = keyof typeof ICONS;
 
 /** They read from the start of the line to its end: turned round where the
- *  shell runs from right to left. Letters, pages and pictures are not. */
+ *  shell runs from right to left. Letters, pages, pictures and what is called
+ *  left or right are not. */
 const MIRRORED: ReadonlySet<IconName> = new Set<IconName>([
     'undo',
     'redo',
@@ -189,8 +195,6 @@ const MIRRORED: ReadonlySet<IconName> = new Set<IconName>([
     'list-remove',
     'outdent',
     'indent',
-    'indent-left',
-    'indent-right',
     'line-spacing',
     'contents',
     'figures',

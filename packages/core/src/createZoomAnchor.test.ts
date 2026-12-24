@@ -25,6 +25,11 @@ vi.mock('./EngineProvider', () => ({
     useEngine: () => current.engine,
     useDocumentDefaults: () => undefined,
 }));
+/* Here and not in `mount`: the first test would load the whole package within
+ * its own time limit. */
+const { createEditorCommands } = await import('./createEditorCommands');
+const { createEditorState } = await import('./createEditorState');
+const { createZoomAnchor } = await import('./createZoomAnchor');
 
 const newEngine = (): FakeEngine => {
     const engine: FakeEngine = {
@@ -151,9 +156,6 @@ afterEach(() => {
 
 /** Mount the anchor over `h` and return the facade + state. */
 async function mount(h: HostModel, opts: { anchor?: boolean } = {}) {
-    const { createEditorCommands } = await import('./createEditorCommands');
-    const { createEditorState } = await import('./createEditorState');
-    const { createZoomAnchor } = await import('./createZoomAnchor');
     let disposeRoot: () => void = () => {};
     const api = createRoot((dispose) => {
         disposeRoot = dispose;

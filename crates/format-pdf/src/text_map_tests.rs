@@ -382,13 +382,18 @@ const EMOJI: &str = "Hi \u{1F600} \u{1F44D}\u{1F3FD} \u{2764}\u{FE0F} \
 /// The `tools/pdf-validate --native` emoji document: one line, and its text.
 pub(super) fn emoji_fixture() -> (FontStack, PageBox, Vec<&'static str>) {
     let mut faces: HashMap<String, Arc<LoadedFont>> = HashMap::new();
-    for (id, file) in [
-        ("liberation", "../../ts/fonts/LiberationSans-Regular.ttf"),
-        ("noto-emoji", "../../ts/public/fonts/NotoColorEmoji.ttf"),
-    ] {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
-        let face = LoadedFont::parse(id.into(), std::fs::read(path).expect("font file"));
-        faces.insert(id.into(), Arc::new(face.expect("parse font")));
+    let latin = "../../ts/fonts/LiberationSans-Regular.ttf";
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(latin);
+    let latin = (
+        "liberation".to_string(),
+        std::fs::read(path).expect("font file"),
+    );
+    for (id, bytes) in text_pipeline::test_fonts::emoji_faces()
+        .into_iter()
+        .chain([latin])
+    {
+        let face = LoadedFont::parse(id.clone(), bytes).expect("parse font");
+        faces.insert(id, Arc::new(face));
     }
     let stack = FontStack::from_faces(faces, "liberation");
     let page = page(&stack, &[Para::ltr(EMOJI)]);

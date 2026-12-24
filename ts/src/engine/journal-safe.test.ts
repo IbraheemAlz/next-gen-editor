@@ -36,6 +36,31 @@ describe('journalSafe (#345)', () => {
         const typing = { type: 'INSERT_TEXT', text: 'pass' } as unknown as Command;
         expect(journalSafe(typing)).toBe(typing);
     });
+
+    it('of a new password it says only that there is one (#445)', () => {
+        const set: Command = { type: 'SET_DOCUMENT_PASSWORD', password: 'pass' };
+        expect(journalSafe(set)).toEqual({ type: 'SET_DOCUMENT_PASSWORD', withheld: true });
+        /* An empty one removes the password: nothing is withheld. */
+        const removed: Command = { type: 'SET_DOCUMENT_PASSWORD' };
+        expect(journalSafe({ ...removed, password: '' })).toEqual(removed);
+        expect(journalSafe(removed)).toBe(removed);
+    });
+});
+
+describe('isJournalled', () => {
+    it('is what `bridge::meta` says, refused or not', () => {
+        for (const ok of [true, false]) {
+            expect(isJournalled({ type: 'PING' }, ok)).toBe(true);
+            expect(isJournalled({ type: 'INSERT_TEXT', text: 'x' } as Command, ok)).toBe(true);
+            expect(isJournalled({ type: 'REQUEST_STATS' }, ok)).toBe(false);
+        }
+    });
+
+    it('but for a password the engine did not take (#445)', () => {
+        const set: Command = { type: 'SET_DOCUMENT_PASSWORD', password: 'x'.repeat(256) };
+        expect(isJournalled(set, true)).toBe(true);
+        expect(isJournalled(set, false)).toBe(false);
+    });
 });
 
 describe('isJournalled', () => {
@@ -53,6 +78,10 @@ describe('isJournalled', () => {
     it('keeps no font: the page gives every engine its fonts anew (#909)', () => {
         expect(kept('LOAD_FONT')).toBe(false);
         expect(kept('SET_FONT_PRIORITY')).toBe(false);
+    });
+
+    it('keeps no switch of the marks: the page tells every engine (#1261)', () => {
+        expect(kept('SET_FORMATTING_MARKS')).toBe(false);
     });
 });
 
@@ -89,6 +118,14 @@ describe('journalEntry (#708)', () => {
         const resolve = vi.fn(() => restore);
         journalEntry(click, false, resolve);
         expect(resolve).toHaveBeenCalledWith(click, false);
+    });
+
+    it('asks the engine for the name of a font (#430)', () => {
+        const format = (font_family: string) =>
+            ({ type: 'APPLY_FORMATTING', attrs: { font_family } }) as unknown as Command;
+        expect(commandMeta('APPLY_FORMATTING').journal).toBe('named');
+        const named = format('HP Simplified');
+        expect(journalEntry(format('house'), true, () => named)).toBe(named);
     });
 
     it('journals every other logged command as sent, without asking the engine', () => {

@@ -6,7 +6,7 @@
  * `VITE_NGE_DEV_HOOKS=1` builds (`dev-hooks.ts`); live validation against
  * a built bundle needs that flag too. Document state lives in the engine (§9) —
  * App holds only UI signals. */
-import { createEffect, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
+import { batch, createEffect, createSignal, For, onCleanup, onMount, Show, untrack } from 'solid-js';
 import { EditorCanvas } from './components/EditorCanvas';
 import { ExtraPageCanvas } from './components/ExtraPageCanvas';
 import { CaretOverlay } from './components/CaretOverlay';
@@ -17,15 +17,19 @@ import { HiddenInput } from './components/HiddenInput';
 import { CaretReveal } from './components/CaretReveal';
 import { ZoomAnchor } from './components/ZoomAnchor';
 import {
+    breakNames,
     ChangeBars,
     CommentHighlights,
     ContentControls,
+    EquationFrame,
     FindHighlights,
     focusEditorInput,
+    formattingMarksShown,
 } from '@nge/ui';
 import { SdkShelf } from './sdk-bridge';
 import { AccessibilityTree } from './components/AccessibilityTree';
 import { Announcements } from './components/Announcements';
+import { declareEmojiFaces } from './emojiFaces';
 import { EngineClient, type RecoveryCause } from './engine/engine-client';
 import { onDocumentSwap } from './state/document-swap';
 import {
@@ -49,6 +53,7 @@ import {
     createFontRegistry,
     createTelemetryConfig,
     formatPainterFor,
+    t,
     type FontRegistry,
 } from '@nge/core';
 import type { Command, Event } from './engine/types';
@@ -143,6 +148,14 @@ async function setupEngine(client: EngineClient, fonts: FontRegistry): Promise<s
        `liberation`) won Latin text. Recovery wipes the engine's font setup
        along with its font map, so this runs on every (re)boot. */
     await fonts.applyScriptDefaults();
+    /* Issue #1261 — the browser keeps the switch, no engine does. */
+    if (formattingMarksShown()) {
+        await client.dispatch({
+            type: 'SET_FORMATTING_MARKS',
+            enabled: true,
+            names: breakNames(),
+        });
+    }
     if (client.lastRecovery?.layoutRestored) {
         const repaint = await client.dispatch({
             type: 'SET_DEVICE_SCALE',
@@ -228,7 +241,7 @@ function UiErrorBanner(props: { store: EngineStore }) {
     return (
         <Show when={props.store.uiError()}>
             <div class="ui-error-banner" role="alert" dir="auto">
-                {props.store.uiError()}
+                {t(props.store.uiError() ?? '')}
             </div>
         </Show>
     );
@@ -264,6 +277,7 @@ export function App() {
             return;
         }
         setFailure(undefined);
+        focusEditorInput();
         void client.restartInPlace();
     };
     /* Traps with no start that got through between them. */
@@ -278,17 +292,37 @@ export function App() {
     let firstReady = true;
     let viewportEl: HTMLDivElement | undefined;
 
+    /* Issue #98 — a crash closes the box of an answer to a comment. The rest of
+       the answer is not for the document: it went over the text the comment is
+       about, which is still selected. So a key that is nobody's (#1155) waits
+       until something has the focus again. */
+    let answering = false;
+    /* Somebody's effect may be what moves the focus: `booting` is not its. */
+    const onFocusIn = (): void => {
+        if (!untrack(booting)) answering = false;
+    };
+    document.addEventListener('focusin', onFocusIn);
+    onCleanup(() => document.removeEventListener('focusin', onFocusIn));
+
     /* EngineClient.onTrap calls this after rejecting in-flight requests.
        Bumping the generation remounts EditorCanvas → fresh canvas → recover(). */
     const onCrash = (cause: RecoveryCause): void => {
         if (cause !== 'trap') diedStarting = 0;
         else diedStarting = booting() ? diedStarting + 1 : 1;
-        setFailure(undefined);
-        setBooting(true);
-        /* Issue #1135 - an engine that dies in every start is not started for
-           ever: the crash overlay says what can be done. */
-        if (diedStarting <= DEATHS_IN_A_ROW) setCanvasGen((g) => g + 1);
+        answering ||=
+            document.activeElement?.matches('textarea:not([data-nge-hidden-input])') ?? false;
+        /* Issue #98 — in one step: a shell that is `inert` for a moment has
+           lost the focus of whoever is typing. */
+        batch(() => {
+            setFailure(undefined);
+            setBooting(true);
+            /* Issue #1135 - an engine that dies in every start is not started for
+               ever: the crash overlay says what can be done. */
+            if (diedStarting <= DEATHS_IN_A_ROW) setCanvasGen((g) => g + 1);
+        });
     };
+    /* A start that failed has the keyboard: "Try again". */
+    const restarting = (): boolean => booting() && canvasGen() > 0 && !failure();
 
     const client = new EngineClient('interactive', onCrash);
     const dispatch = (cmd: Command): Promise<Event> => client.dispatch(cmd);
@@ -318,6 +352,9 @@ export function App() {
        loaded by either path is cached once. Manifest: public/fonts.json. */
     const fontRegistry = createFontRegistry(client);
     installDevHook('__fontRegistry', fontRegistry);
+    createEffect(() => {
+        if (fontRegistry.manifestReady()) void fontRegistry.loadManifest().then(declareEmojiFaces);
+    });
 
     /* Issue #86 — D5.7 telemetry opt-in flag, shared with `SettingsMenu`
        (via `TelemetryProvider`, wired in `SdkShelf`) and the collector
@@ -434,9 +471,9 @@ export function App() {
         setBooting(false);
         /* The hidden input could not take the focus while the shell was
            inert behind the loading screen. */
-        if (!document.activeElement || document.activeElement === document.body) {
-            focusEditorInput();
-        }
+        const nowhere = !document.activeElement || document.activeElement === document.body;
+        answering &&= nowhere;
+        if (nowhere && !answering) focusEditorInput();
         /* Issue #54 — the boot paint presents while the opaque
            `.boot-overlay` still covers the canvas, and WebGPU may
            legitimately drop an occluded frame (wgpu documents
@@ -500,6 +537,7 @@ export function App() {
                 telemetry={telemetryConfig}
                 telemetryEndpoint={telemetryEndpoint}
                 engineReady={() => !booting()}
+                engineRestarting={restarting}
                 startFailed={() => failure() !== undefined}
                 onRevealCaret={revealCaret}
                 selectedObject={selectedObject}
@@ -577,6 +615,7 @@ export function App() {
                             <ChangeBars pageIdx={0} />
                             {/* Issue #862 — the control the caret is in. */}
                             <ContentControls pageIdx={0} />
+                            <EquationFrame pageIdx={0} />
                             <PageSelectionOverlay store={store} pageIdx={0} />
                             <CaretOverlay store={store} pageIdx={0} />
                             <ImageHandlesOverlay
@@ -586,7 +625,12 @@ export function App() {
                                 pageIdx={0}
                             />
                             <StoryModeOverlay store={store} pageIdx={0} />
-                            <HiddenInput client={client} store={store} />
+                            <HiddenInput
+                                client={client}
+                                store={store}
+                                engineReady={!booting()}
+                                takesStrayKeys={() => !answering}
+                            />
                         </div>
                         {/* Extra pages live under a `booting` boundary: a
                             crash flips `booting` true, disposing them; the
@@ -618,11 +662,17 @@ export function App() {
             <UiErrorBanner store={store} />
             <Show when={booting() && !failure()}>
                 <div class="boot-overlay" role="status" dir="auto">
-                    <p>Loading editor…</p>
+                    <p>
+                        {t(
+                            restarting()
+                                ? 'Restoring your document… You can go on typing.'
+                                : 'Loading editor…',
+                        )}
+                    </p>
                     <Show when={slow()}>
-                        <p>This is taking longer than usual. Check your internet connection.</p>
+                        <p>{t('This is taking longer than usual. Check your internet connection.')}</p>
                         <button type="button" onClick={startAgain}>
-                            Try again
+                            {t('Try again')}
                         </button>
                     </Show>
                 </div>
@@ -630,18 +680,20 @@ export function App() {
             <Show when={failure()}>
                 {(failed) => (
                     <div class="boot-overlay boot-overlay--failed" role="alert" dir="auto">
-                        <p>The editor could not be loaded. Check your internet connection and try again.</p>
+                        <p>{t('The editor could not be loaded. Check your internet connection and try again.')}</p>
                         <p>
-                            {client.holdsDocument
-                                ? 'Your document is kept.'
-                                : 'Text you had not saved is kept and will be offered to you.'}
+                            {t(
+                                client.holdsDocument
+                                    ? 'Your document is kept.'
+                                    : 'Text you had not saved is kept and will be offered to you.',
+                            )}
                         </p>
                         <button
                             type="button"
                             ref={(el) => queueMicrotask(() => el.focus())}
                             onClick={() => failed().again()}
                         >
-                            Try again
+                            {t('Try again')}
                         </button>
                     </div>
                 )}

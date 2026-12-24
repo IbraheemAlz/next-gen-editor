@@ -69,10 +69,6 @@ paths:
   `SortTable` (`engine/src/table_sort.rs`: the documented collation, numbers,
   dates; repeating header rows never move) refuses cells merged across rows;
   comments go with their rows, and one over several covers them afterwards too.
-  A cell's borders are the ones it SHOWS (`engine::resolve_cell_borders`): the
-  read-back reports them, and `SetCellBorders` stores only what differs from the
-  table's own lines, an edge switched off as an explicit removal
-  (`direct_borders::cell_borders_showing`, the #432 rule).
   Table property changes are not tracked in review mode yet (#660). e2e:
   `table-tools.spec.ts`.
 - **Selected cells are highlighted whole (#1130):** `CellBoxes` gives each cell's box once per page, in whole device
@@ -83,6 +79,40 @@ paths:
   `engine/src/table_paste.rs`, asked by `Engine::paste_over_cells` before the
   ordinary paste): only a fragment that is one table and nothing beside it.
   **Cell Properties is one `TableCellsPatch`**, margins included (#1023, #919).
+- **A command that adds or takes cells says where the caret goes (#1104):**
+  `Engine::commit_table_edit(table, doc, place)`, in the body and every story.
+  `place` comes from the model (`caret_in_grid`: the new row, the new column, the
+  merged cell; `delete_table_lines`: what took the place of the deleted lines).
+  Never let the selection fall back: a merge once left everything from the table
+  to the end of the document selected. The fallback of a lost position is the
+  nearest one (`DocumentTree::nearest_position`, asked by `clamp_pos`), never the
+  end of the document. Every deletion (`DeleteTable`, `DeleteRow`, `DeleteColumn`
+  too) runs through `Engine::delete_table_lines`; a section that held only the
+  table keeps an empty paragraph. Deleted columns send the caret to the first
+  row and leave the view alone (`deletes_columns`). e2e: `table-caret-place.spec.ts`.
+- **Text a row of an exact height has no room for (#255)** is laid out below the
+  cell and not painted. `cut_lines` marks its lines (`LineGeom::cut_by`): no
+  click, vertical key or selection rectangle meets them, and a caret on one is
+  drawn at the end of the last line that shows (`caret_line`). Left, Right and
+  typing still walk that text. e2e: `exact-row-caret.spec.ts`.
+- **The fill and the lines of cells are ONE module, `engine/src/cell_look.rs`
+  (#954 / #955 / #1067)**, whichever command asks. The line between two cells
+  belongs to both, so a changed side is written on the facing side of the cells
+  across it as well; a merged cell that reaches past the changed ones keeps its
+  line, cells that stand apart (`tblCellSpacing`) are on their own. What already
+  looks right is not stored; a line switched off is an explicit removal (#432),
+  "No Color" (`NO_COLOR`, `w:fill="auto"`) only where a style would paint. In
+  `TableCellsPatch.borders` an absent line stays, in the older
+  `SET_CELL_BORDERS` an absent side is no line. Left and right in the dialog
+  and the menu are the PAGE's (`turned()` in `cellPropertiesForm.ts`).
+- **Turned, unwrapped and fitted text (#1061)** is laid out upright and turned
+  (`engine-wasm/src/cell_flow.rs`). Whoever reads a `LineGeom` asks its methods
+  (`turned_lines.rs`), never `y_top` / `start_x`: the line may run up or down.
+- **A row may differ from its table (#1062)**: table < `<w:tblPrEx>` / `<w:jc>`
+  of the row (`engine/src/row_exceptions.rs`) < regions of the style < cell.
+- **A row nothing of which shows (#915)** is left out of the layout
+  (`HiddenText::shown_table`): find a row by `TableRowBox::source_row`, never by
+  the place of its box.
 - **Sort of paragraphs and of rows share `table_sort.rs` (#921);**
   `paragraph_run.rs` says which paragraphs a selection reaches and what their
   fields are. Whether a table has a heading row is asked of what its style draws

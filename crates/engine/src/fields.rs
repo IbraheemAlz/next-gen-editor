@@ -1413,10 +1413,13 @@ impl DocumentTree {
             /* From the tree edited so far: a text box inside this story may
             have changed. */
             let base = out.as_ref().unwrap_or(self);
-            let Some(blocks) = base.story_blocks(&story) else {
-                continue;
+            let blocks: Vector<Block> = match story.is_body() {
+                true => base.blocks.clone(),
+                false => match base.story_blocks(&story) {
+                    Some(blocks) => blocks.into(),
+                    None => continue,
+                },
             };
-            let blocks: Vector<Block> = blocks.into_iter().collect();
             let mut edits = Vec::new();
             let Some(changed) = restamp_blocks(
                 &blocks,
@@ -1433,16 +1436,16 @@ impl DocumentTree {
             ) else {
                 continue;
             };
-            let Some(mut next) = base.with_story_blocks(&story, changed.into_iter().collect())
-            else {
-                continue;
-            };
             if story.is_body() {
+                let mut next = base.with_blocks(changed);
                 for (path, edit) in &edits {
                     next.remap_text_edit_record(path, *edit);
                 }
+                out = Some(next);
+            } else if let Some(next) = base.with_story_blocks(&story, changed.into_iter().collect())
+            {
+                out = Some(next);
             }
-            out = Some(next);
         }
         out
     }
@@ -1470,22 +1473,29 @@ fn restamp_blocks(
     resolve: &mut impl FnMut(&BlockPath, usize, &Field, &Paragraph) -> Option<String>,
     edits: &mut Vec<(BlockPath, TextEdit)>,
 ) -> Option<Vector<Block>> {
-    let mut steps = Vec::new();
-    restamp_block_list(blocks.iter(), &mut steps, 0, resolve, edits)
-        .map(|v| v.into_iter().collect())
+    let changed = restamp_block_list(blocks.iter(), &mut Vec::new(), 0, resolve, edits);
+    if changed.is_empty() {
+        return None;
+    }
+    /* The others stay the very same blocks. */
+    let mut out = blocks.clone();
+    for (at, block) in changed {
+        out.set(at, block);
+    }
+    Some(out)
 }
 
-/// [`restamp_blocks`] over one block list (`steps` = the path into it).
+/// The blocks of one block list that change, with their places (`steps` = the
+/// path into it).
 fn restamp_block_list<'a>(
     blocks: impl Iterator<Item = &'a Block>,
     steps: &mut Vec<PathStep>,
     depth: u32,
     resolve: &mut impl FnMut(&BlockPath, usize, &Field, &Paragraph) -> Option<String>,
     edits: &mut Vec<(BlockPath, TextEdit)>,
-) -> Option<Vec<Block>> {
-    let blocks: Vec<&Block> = blocks.collect();
-    let mut out: Option<Vec<Block>> = None;
-    for (bi, block) in blocks.iter().enumerate() {
+) -> Vec<(usize, Block)> {
+    let mut out = Vec::new();
+    for (bi, block) in blocks.enumerate() {
         steps.push(PathStep::Block(bi as u32));
         let changed = match block {
             Block::Paragraph(p) => {
@@ -1500,10 +1510,7 @@ fn restamp_block_list<'a>(
             Block::Table(_) => None,
         };
         steps.pop();
-        if let Some(nb) = changed {
-            let v = out.get_or_insert_with(|| blocks.iter().map(|b| (*b).clone()).collect());
-            v[bi] = nb;
-        }
+        out.extend(changed.map(|block| (bi, block)));
     }
     out
 }
@@ -1526,8 +1533,8 @@ fn restamp_table(
             });
             let changed = restamp_block_list(cell.blocks.iter(), steps, depth + 1, resolve, edits);
             steps.pop();
-            if let Some(blocks) = changed {
-                table.get_or_insert_with(|| t.clone()).rows[ri].cells[ci].blocks = blocks;
+            for (at, block) in changed {
+                table.get_or_insert_with(|| t.clone()).rows[ri].cells[ci].blocks[at] = block;
             }
         }
     }
@@ -1640,7 +1647,94 @@ fn for_each_paragraph_deep_slice(blocks: &[Block], f: &mut impl FnMut(BlockPath,
     crate::for_each_paragraph_nested(blocks.iter(), &mut |path, p| f(path, p));
 }
 
+impl Field {
+    /// Where this end of a field over several paragraphs stands; `None`: a
+    /// field within its paragraph.
+    pub fn place(&self) -> Option<u32> {
+        Some(match self.span? {
+            crate::FieldSpan::Head => self.start,
+            crate::FieldSpan::Tail => self.end,
+        })
+    }
+
+    /// This end, standing at `place`.
+    pub(crate) fn moved_to(self, place: u32) -> Field {
+        let start = match self.span {
+            Some(crate::FieldSpan::Tail) => 0,
+            _ => place,
+        };
+        Field {
+            start,
+            end: place,
+            ..self
+        }
+    }
+}
+
+/// `fields` by where each begins, an end of one over several paragraphs by
+/// where it stands. The order of two at one place says something and stays
+/// ([`Paragraph::field_ends`]).
+pub(crate) fn sort_fields(fields: &mut [Field]) {
+    crate::sort::by_key(fields, |f| f.place().unwrap_or(f.start));
+}
+
 impl Paragraph {
+    /// The ends of fields over several paragraphs, `(where, index)`, in
+    /// document order. Issue #1171 — of two at one place the one that comes
+    /// first in `fields` comes first: a list may begin where another ends.
+    pub fn field_ends(&self) -> Vec<(u32, usize)> {
+        let ends = self.fields.iter().enumerate();
+        let mut ends: Vec<_> = ends.filter_map(|(i, f)| Some((f.place()?, i))).collect();
+        crate::sort::natural(&mut ends);
+        ends
+    }
+
+    /// Where text at the byte `at` stands among the ends there, as an index in
+    /// `fields`: behind the ends, in front of the first beginning.
+    pub(crate) fn slot_for_text(&self, at: u32) -> usize {
+        let begins = |f: &Field| f.span == Some(crate::FieldSpan::Head) && f.start == at;
+        let begin = self.fields.iter().position(begins);
+        begin.unwrap_or(self.fields.len())
+    }
+
+    /// `len` bytes, text or an object, went in at `at`: the fields follow.
+    pub(crate) fn make_room_in_fields(&mut self, at: u32, len: u32) {
+        let slot = self.slot_for_text(at);
+        for (i, f) in self.fields.iter_mut().enumerate() {
+            /* Issue #984 — the end of a multi-paragraph field is a point,
+            and text typed at it follows it: below the entries of a table of
+            contents it is the document's own. */
+            if f.span == Some(crate::FieldSpan::Tail) {
+                if f.end > at || f.end == at && i >= slot {
+                    f.end += len;
+                }
+            } else if f.start >= at {
+                f.start += len;
+                f.end += len;
+            } else if f.end > at {
+                f.end += len;
+            }
+        }
+    }
+
+    /// Of the fields that begin at the byte `at` and do not end there, the one
+    /// around the others.
+    pub fn outer_head(&self, at: u32) -> Option<usize> {
+        let here = |f: &Field, span| f.span == Some(span) && f.place() == Some(at);
+        let ended = |f| here(f, crate::FieldSpan::Tail);
+        let behind = self.fields.iter().rposition(ended).map_or(0, |i| i + 1);
+        let begun = |f| here(f, crate::FieldSpan::Head);
+        let first = self.fields[behind..].iter().position(begun);
+        first.map(|i| behind + i)
+    }
+
+    /// Adds the beginning of a field whose end a reader has just found: it is
+    /// around those that began at the same place and ended before.
+    pub fn add_outer_head(&mut self, head: Field) {
+        let at = self.outer_head(head.start).unwrap_or(self.fields.len());
+        self.fields.insert(at, head);
+    }
+
     /// Issue #1205 — the local fields whose value is worked out, by index:
     /// not one that is locked, and none in the result of a locked one, which
     /// stays as it is (ECMA-376 §17.16.18).

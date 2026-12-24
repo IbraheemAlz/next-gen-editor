@@ -8,7 +8,7 @@
 # Run (nightly, see .github/workflows/fuzz-nightly.yml):
 #   cargo +nightly fuzz run <target> -- -max_total_time=1800
 #
-# Six structure-aware targets (`src/lib.rs` holds the generators + the
+# Structure-aware targets (`src/lib.rs` holds the generators + the
 # `run_*` bodies each `fuzz_targets/*.rs` wraps in a `fuzz_target!`):
 #   - docx_reader:      schema-shaped WML in a minimal OPC package -> read_docx
 #   - docx_roundtrip:   read -> write -> read must be stable, never panic
@@ -25,11 +25,16 @@
 #                       every input also as a splice over a built image (NOT
 #                       structure-aware yet); an import holds the model's
 #                       bounds / text / span rules and saves as a clean .docx
+#   - html_reader (issue #1145): pasted HTML / a `.html` file, piece by piece
+#                       with repeats that reach the readers' bounds
 #   - format_pdf_image_decode (issue #227): raw bytes -> format_pdf::
 #                       prepare_image for every enabled decoder (PNG/JPEG/
 #                       GIF/WebP/BMP/TIFF, sniffing decides); asserts the
 #                       typed-skip contract (no panic, bounded allocation,
 #                       a successful decode is XObject-ready)
+#   - metafile_play (issue #1082): EMF and WMF files, raw and as records behind
+#                       a good header -> layout::metafile::read; what is played
+#                       is finite and inside the player's limits
 #
 # `examples/smoke.rs` is a stable-only driver (no libFuzzer/nightly needed)
 # that feeds deterministic pseudo-random inputs + the committed `corpus/`
@@ -126,8 +131,22 @@ doc = false
 bench = false
 
 [[bin]]
+name = "html_reader"
+path = "fuzz_targets/html_reader.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "format_pdf_image_decode"
 path = "fuzz_targets/format_pdf_image_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "metafile_play"
+path = "fuzz_targets/metafile_play.rs"
 test = false
 doc = false
 bench = false

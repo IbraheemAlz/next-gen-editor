@@ -303,6 +303,7 @@ pub(crate) fn band_block_to_source(
             let splices = resolved_splices(sp, &pb.fields);
             to_source_offsets(&mut fb.lines, sp, &spliced(sp, &splices).text, &splices);
             fb.fields.clone_from(&pb.fields);
+            fb.source.clone_from(&pb.source);
         }
         (LayoutBlock::Table(ft), LayoutBlock::Table(pt), engine::Block::Table(t)) => {
             for (fr, pr) in ft.rows.iter_mut().zip(&pt.rows) {
@@ -468,7 +469,7 @@ pub(crate) fn reshape_placed_paragraph(
         let same_height = (fresh.text_height() - pb.text_height()).abs() < 0.5;
         if fresh.lines.len() == pb.lines.len() && same_height {
             to_source_offsets(&mut fresh.lines, source, &live.text, &splices);
-            transplant_reshaped_paragraph(pb, fresh, source, relay.scale);
+            transplant_reshaped_paragraph(pb, fresh, source, sctx.theme, relay.scale);
             return;
         }
     }

@@ -62,7 +62,7 @@ use std::collections::{HashMap, HashSet};
 /// markers are document order — see [`to_html_with_note_markers`] for a
 /// caller with a live layout snapshot.
 pub fn to_html(doc: &DocumentTree) -> String {
-    to_html_with_note_markers(doc, &doc.note_markers())
+    to_html_with_note_markers(doc, &doc.note_markers(), &[])
 }
 
 /// [`to_html`], with a caller-supplied override for the footnote/endnote
@@ -72,10 +72,13 @@ pub fn to_html(doc: &DocumentTree) -> String {
 /// (`DocumentTree::note_markers`); a caller that holds a layout snapshot
 /// — engine-wasm's `painted_note_markers` — passes the PAINTED per-page
 /// label instead (the number a footnote actually carries on the page it
-/// lands on, for an each-page-restart numbering scheme).
+/// lands on, for an each-page-restart numbering scheme). `order`: the notes in
+/// the order they count on those pages, empty where it is the document's
+/// ([`DocumentTree::notes_in_order`]).
 pub fn to_html_with_note_markers(
     doc: &DocumentTree,
     note_markers: &HashMap<engine::NoteAnchor, String>,
+    order: &[engine::NoteAnchor],
 ) -> String {
     let mut out = String::with_capacity(1024);
     let rtl = doc.style_cascade().direction(None) == Some(TextDirection::Rtl);
@@ -84,7 +87,7 @@ pub fn to_html_with_note_markers(
          <title>Document</title></head><body dir=\"",
     );
     out.push_str(if rtl { "rtl\">" } else { "ltr\">" });
-    emit_document_body(doc, note_markers, rtl, &mut out);
+    emit_document_body(doc, note_markers, order, rtl, &mut out);
     out.push_str("</body></html>");
     out
 }
@@ -105,7 +108,7 @@ pub fn to_html_fragment_with_note_markers(
     note_markers: &HashMap<engine::NoteAnchor, String>,
 ) -> String {
     let mut out = String::with_capacity(512);
-    emit_document_body(doc, note_markers, false, &mut out);
+    emit_document_body(doc, note_markers, &[], false, &mut out);
     out
 }
 
@@ -117,6 +120,7 @@ pub fn to_html_fragment_with_note_markers(
 fn emit_document_body(
     doc: &DocumentTree,
     note_markers: &HashMap<engine::NoteAnchor, String>,
+    order: &[engine::NoteAnchor],
     rtl: bool,
     out: &mut String,
 ) {
@@ -125,7 +129,7 @@ fn emit_document_body(
     let media = Media::new(doc, note_markers, rtl);
     emit_hf_band("header", doc, &doc.headers, |s| &s.header_refs, &media, out);
     media.story(&doc.blocks_slice(), out);
-    emit_trailing_notes(doc, &media, out);
+    emit_trailing_notes(doc, order, &media, out);
     emit_hf_band("footer", doc, &doc.footers, |s| &s.footer_refs, &media, out);
 }
 
@@ -281,21 +285,21 @@ fn emit_hf_band(
 /// trailing region: each footnote an `<aside role="doc-footnote">`,
 /// every endnote an `<li>` filed into one trailing
 /// `<section role="doc-endnotes">` (DPUB-ARIA 1.1's replacement for the
-/// deprecated `doc-endnote` role) — in document order of first
-/// reference, deduplicated (a note referenced more than once is written
-/// once). Each region opens with its visible marker (`<sup>…</sup>`,
+/// deprecated `doc-endnote` role) — in the `order` they count, each once.
+/// Each region opens with its visible marker (`<sup>…</sup>`,
 /// from `media.markers`) since — unlike the visually-hidden a11y mirror —
 /// an exported file has no on-canvas number to fall back on.
-fn emit_trailing_notes(doc: &DocumentTree, media: &Media<'_>, out: &mut String) {
+fn emit_trailing_notes(
+    doc: &DocumentTree,
+    order: &[engine::NoteAnchor],
+    media: &Media<'_>,
+    out: &mut String,
+) {
     if doc.footnote_stories.is_empty() && doc.endnote_stories.is_empty() {
         return;
     }
-    let mut seen: std::collections::HashSet<engine::NoteAnchor> = std::collections::HashSet::new();
     let mut endnotes = String::new();
-    for r in doc.note_references() {
-        if !seen.insert(r.anchor) {
-            continue;
-        }
+    for r in doc.notes_in_order(doc.hidden_text(), order) {
         let Some(story) = doc.note_story(r.anchor) else {
             continue;
         };
@@ -450,8 +454,9 @@ impl InlineWriter for Inline<'_, '_> {
     }
 
     fn ink(&self, look: &SpanStyle) -> Option<[u8; 4]> {
-        let named = look.resolve_color(self.0.doc.theme.as_deref());
-        named.map_or_else(|| self.0.ink_on(look.fill()), |_| None)
+        let theme = self.0.doc.theme.as_deref();
+        let named = look.resolve_color(theme);
+        named.map_or_else(|| self.0.ink_on(look.fill(theme)), |_| None)
     }
 
     fn places(&self, _: &Paragraph) -> Vec<(u32, String)> {
@@ -623,9 +628,20 @@ fn emit_image(
     out.push_str("<img alt=\"");
     escape_attr_into(alt, out);
     out.push('"');
-    if let Some(f) = framed {
+    /* Issue #1097 — a browser turns a photo by itself; what is shown here is
+    the stored picture in its frame. */
+    let as_stored = media
+        .blobs
+        .get(rel_id)
+        .and_then(|blob| engine::browser_style(&blob.data));
+    let style: Vec<&str> = framed
+        .iter()
+        .map(|f| f.style.as_str())
+        .chain(as_stored)
+        .collect();
+    if !style.is_empty() {
         out.push_str(" style=\"");
-        escape_attr_into(&f.style, out);
+        escape_attr_into(&style.join(";"), out);
         out.push('"');
     }
     if w_px > 0 {

@@ -184,8 +184,8 @@ test('Watermark puts a text behind every page and takes it away again', async ({
     await expect(list.getByRole('menuitemradio', { name: 'DRAFT' })).toHaveAttribute('aria-checked', 'true');
     await list.getByRole('menuitem', { name: 'Custom Watermark…' }).click();
     const dialog = page.getByRole('dialog', { name: 'Watermark' });
-    await expect(dialog.getByLabel('Text')).toHaveValue('DRAFT');
-    await dialog.getByLabel('Text').fill('نسخة أولى');
+    await expect(dialog.getByLabel('Text', { exact: true })).toHaveValue('DRAFT');
+    await dialog.getByLabel('Text', { exact: true }).fill('نسخة أولى');
     await dialog.getByLabel('Font').selectOption('Arial');
     await dialog.getByLabel('Color').fill('#c00000');
     await dialog.getByLabel('Semitransparent').uncheck();

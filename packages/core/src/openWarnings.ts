@@ -12,6 +12,7 @@
  * renders these, and a host with its own chrome can render them however
  * it likes.
  */
+import { t, tn } from './i18n';
 import type { ReadWarning, ReadWarningKind } from './types';
 
 /** One sentence per warning class: what happened and what it means. */
@@ -54,19 +55,22 @@ export function openWarningCount(warnings: readonly ReadWarning[]): number {
  *  any other degraded open keeps the #406 wording. */
 export function openWarningSummary(warnings: readonly ReadWarning[]): string {
     if (warnings.some((w) => w.kind === 'LegacyContentNotImported')) {
-        return (
+        return t(
             'This document was imported from the Word 97-2003 (.doc) format. ' +
-            'Content that is not supported yet is listed below; saving writes a .docx file.'
+                'Content that is not supported yet is listed below; saving writes a .docx file.',
         );
     }
     if (warnings.length > 0 && warnings.every((w) => w.kind === 'PictureNotLoaded')) {
-        const n = openWarningCount(warnings);
-        return (
-            `${n} ${n === 1 ? 'picture was' : 'pictures were'} not loaded; the text is complete. ` +
-            'Add a missing picture with Insert \u2192 Image.'
+        const missing = tn(
+            openWarningCount(warnings),
+            '1 picture was not loaded; the text is complete.',
+            '{n} pictures were not loaded; the text is complete.',
         );
+        return `${missing} ${t('Add a missing picture with Insert \u2192 Image.')}`;
     }
-    return 'Some values in this file could not be read as written and were corrected or ignored.';
+    return t(
+        'Some values in this file could not be read as written and were corrected or ignored.',
+    );
 }
 
 /**
@@ -75,7 +79,7 @@ export function openWarningSummary(warnings: readonly ReadWarning[]): string {
  * named one, and the repeat count.
  */
 export function describeReadWarning(w: ReadWarning): string {
-    const label = READ_WARNING_LABELS[w.kind] ?? w.kind;
+    const label = t(READ_WARNING_LABELS[w.kind] ?? w.kind);
     const where = w.part ? ` [${w.part}]` : '';
     const detail = w.detail ? ` (${w.detail})` : '';
     const times = (w.count ?? 1) > 1 ? ` ×${w.count}` : '';

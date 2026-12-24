@@ -42,7 +42,7 @@
 //! snapped to exactly zero so full-width tables keep a bit-identical
 //! origin (pinned geometry fingerprints).
 
-use crate::boxes::TableBox;
+use crate::boxes::{TableBox, TableRowBox};
 use engine::Alignment;
 
 /// Offsets below this magnitude (layout units) are float noise from the
@@ -105,6 +105,40 @@ pub fn place_table(
     let dx = resolve_table_placement(alignment, indent, bidi_visual, band_width, width, outside);
     table.placement_dx = dx;
     table.origin.x = dx;
+}
+
+/// Issue #1062 — stand `row` of `table` at a place of its own in the band
+/// the table was placed in: in the middle or at the far edge by its own
+/// cells, else as far from the leading edge as `indent` says.
+pub fn place_row(
+    (table_dx, table_width): (f32, f32),
+    row: &mut TableRowBox,
+    alignment: Alignment,
+    indent: f32,
+    bidi_visual: bool,
+    band_width: f32,
+    outside: [f32; 2],
+) {
+    let left = row.cells.iter().map(|c| c.origin.x);
+    let right = row.cells.iter().map(|c| c.origin.x + c.size.width);
+    let cells = (
+        left.fold(f32::INFINITY, f32::min),
+        right.fold(f32::NEG_INFINITY, f32::max),
+    );
+    let by_cells = matches!(alignment, Alignment::Center | Alignment::End);
+    let (from, width) = match cells {
+        (left, right) if by_cells && left < right => (left, right - left),
+        _ => (0.0, table_width),
+    };
+    let dx = resolve_table_placement(
+        Some(alignment),
+        indent,
+        bidi_visual,
+        band_width,
+        width,
+        outside,
+    );
+    row.origin.x = dx - from - table_dx;
 }
 
 #[cfg(test)]
@@ -241,6 +275,7 @@ mod tests {
             keep_next: false,
             flow: crate::boxes::ParaFlow::default(),
             review_mark: None,
+            source: None,
         }
     }
 

@@ -13,6 +13,7 @@ import {
     onUiRequest,
     requestUi,
     shortcutChord,
+    t,
     type EngineHandle,
 } from '@nge/core';
 import { linkDialogFor, pictureToolsFor } from '@nge/ui';
@@ -23,6 +24,7 @@ import type { EngineStore } from '../state/engine-store';
 import {
     activeStoryForKeys,
     editingStoryForPointer,
+    equationForKeys,
     fieldCodeViewForKeys,
     sameImageAddr,
     selectImage,
@@ -44,6 +46,7 @@ import {
     PasteTooLargeError,
     ClipboardWriteError,
     CutNotDeletedError,
+    asCut,
     copy,
     cut,
     isEmptyPayload,
@@ -63,13 +66,28 @@ const PAGE_SCROLL_OVERLAP_PX = 40;
  *  Chrome on a Mac sends it by way of its menu; Safari sends none. */
 const PASTE_EVENT_MS = 300;
 
-export function HiddenInput(props: { client: EngineClient; store: EngineStore }) {
+/** Keys that lead from one control to the next, or say nothing alone. */
+const MOVES_FOCUS: ReadonlySet<string> = new Set(['Tab', 'Shift', 'Alt', 'AltGraph', 'Escape']);
+
+export function HiddenInput(props: {
+    client: EngineClient;
+    store: EngineStore;
+    /** There is an engine, and it has its fonts and pages. */
+    engineReady: boolean;
+    /** Whether a key that is nobody's belongs to the document (#1155). */
+    takesStrayKeys: () => boolean;
+}) {
     let ref: HTMLTextAreaElement | undefined;
 
     /* Issue #675 — every command of a key goes through here, so that none
        overtakes a paste that is still reading its data. */
     const order = createPostOrder();
     const post = (cmd: Command): Promise<Event> => order.run(() => props.client.dispatch(cmd));
+    /* Issue #98 — nobody stops typing because the engine crashed: the keys wait
+       for the next one, and its caret stands where the last one's stood. */
+    createEffect(() => (props.engineReady ? order.release() : order.hold()));
+    props.client.typedAhead = () => order.typedAhead;
+    onCleanup(() => (props.client.typedAhead = () => false));
 
     const linkDialog = linkDialogFor(props.client as unknown as EngineHandle);
     /* Issue #789 — Tab / Shift+Tab and PageUp / PageDown with a picture
@@ -166,8 +184,17 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
         const a = document.activeElement;
         if (!a || a === document.body || a === ref) focus();
     };
+    /* Issue #1155 — the button that had the focus went with its notice, its card
+       or its row: a key that is nobody's belongs to the document. What moves the
+       focus on from there stays the browser's. */
+    const onStrayKey = (e: KeyboardEvent): void => {
+        if (e.target !== document.body || MOVES_FOCUS.has(e.key)) return;
+        if (!props.takesStrayKeys()) return;
+        if (document.querySelector('[aria-modal="true"]') === null) focus();
+    };
     onMount(() => {
         focus();
+        document.addEventListener('keydown', onStrayKey, true);
         /* In the capture phase: a box may stop a press at itself. */
         document.addEventListener('pointerdown', onPointerDown, true);
         document.addEventListener('pointercancel', onPointerCancel);
@@ -175,6 +202,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
         window.addEventListener('focus', onWindowFocus);
     });
     onCleanup(() => {
+        document.removeEventListener('keydown', onStrayKey, true);
         document.removeEventListener('pointerdown', onPointerDown, true);
         document.removeEventListener('pointercancel', onPointerCancel);
         document.removeEventListener('pointerup', onPointerUp);
@@ -281,18 +309,16 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
             }
         }
 
-        /* Phase 3 (#39) — Esc leaves header/footer editing (Word
-           parity). Lives HERE, not on a second window-level listener:
-           HiddenInput already owns every editing-adjacent key, and
-           Dialog.tsx's own Escape handler doesn't stopPropagation — a
-           global listener would double-fire when a dialog closes while
-           a story is active. */
-        if (e.key === 'Escape' && editingStoryForPointer()) {
+        /* Escape goes one step out of what the caret is in: an equation (issue
+           #898), the text of a text box and then the box (#167), a note, back to
+           its reference (#133), a header or footer (#39). The engine says which:
+           the page may not have heard yet that the note is there. Lives HERE,
+           not on a second window-level listener: Dialog.tsx's own Escape handler
+           doesn't stopPropagation, so a global one would leave the header, too,
+           when a dialog closes. */
+        if (e.key === 'Escape' && (equationForKeys() !== false || editingStoryForPointer())) {
             e.preventDefault();
-            /* Issue #133 — from a note back to its reference. */
-            const area = editingStoryForPointer()?.area;
-            const inNote = area === 'Footnote' || area === 'Endnote';
-            void post({ type: inNote ? 'GO_TO_NOTE' : 'EXIT_HEADER_FOOTER' });
+            void post({ type: 'STEP_OUT' });
             return;
         }
 
@@ -475,6 +501,8 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
                 void post({ type: 'REDO' });
                 break;
             case 'font-dialog':
+            case 'formatting-marks':
+            case 'new-comment':
                 requestUi(props.client, shortcut);
                 break;
             default:
@@ -525,9 +553,10 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
                must not be blamed on clipboard permissions. */
             props.store.setUiError(
                 err instanceof ClipboardWriteError
-                    ? 'Copy failed — the browser blocked clipboard access. ' +
-                          'Click the document and try again.'
-                    : 'Copy failed — the editor could not read the selection.',
+                    ? t(
+                          'Copy failed — the browser blocked clipboard access. Click the document and try again.',
+                      )
+                    : t('Copy failed — the editor could not read the selection.'),
             );
         });
     };
@@ -543,12 +572,14 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
                AFTER a successful write — stay vague. */
             props.store.setUiError(
                 err instanceof ClipboardWriteError
-                    ? 'Cut failed — the browser blocked clipboard access. ' +
-                          'Nothing was deleted; click the document and try again.'
+                    ? t(
+                          'Cut failed — the browser blocked clipboard access. Nothing was deleted; click the document and try again.',
+                      )
                     : err instanceof CutNotDeletedError
-                      ? 'Cut only copied — the selection changed before the cut text ' +
-                        'could be removed. It is on the clipboard and still in the document.'
-                      : 'Cut failed — an editor error occurred.',
+                      ? t(
+                            'Cut only copied — the selection changed before the cut text could be removed. It is on the clipboard and still in the document.',
+                        )
+                      : t('Cut failed — an editor error occurred.'),
             );
         };
         /* Issue #57 — cache hit: the synchronous write already succeeded
@@ -558,11 +589,11 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
            that was just written. */
         const hit = order.waiting ? undefined : prefetch.take();
         if (hit && isEmptyPayload(hit)) return;
-        if (hit && e && writeSync(props.client, e, hit)) {
+        if (hit && e && writeSync(props.client, e, asCut(hit))) {
             props.client
                 .dispatch({ type: 'DELETE_AT_CARET', forward: false, by_word: false })
                 .catch(() => {
-                    props.store.setUiError('Cut failed — an editor error occurred.');
+                    props.store.setUiError(t('Cut failed — an editor error occurred.'));
                 });
             return;
         }
@@ -593,7 +624,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
             ...opts,
             onUnformatted: () =>
                 props.store.setUiError(
-                    'Only the text was pasted — the copy is too large to keep its formatting.',
+                    t('Only the text was pasted — the copy is too large to keep its formatting.'),
                 ),
             beforePicture: () =>
                 void place.run(async () => {
@@ -621,11 +652,16 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
             .catch((err: unknown) => {
                 props.store.setUiError(
                     err instanceof ClipboardReadError
-                        ? 'Paste failed — the browser did not let the page read the clipboard. ' +
-                              `Allow it, or press ${onApple() ? '⌘V' : 'Ctrl+V'} in the document.`
-                        : err instanceof PasteTooLargeError
-                          ? 'Paste failed — the copy is too large. Copy it in smaller parts.'
-                          : 'Paste failed — an editor error occurred.',
+                        ? t(
+                              'Paste failed — the browser did not let the page read the clipboard. ' +
+                                  'Allow it, or press {keys} in the document.',
+                              { keys: onApple() ? '⌘V' : 'Ctrl+V' },
+                          )
+                        : t(
+                              err instanceof PasteTooLargeError
+                                  ? 'Paste failed — the copy is too large. Copy it in smaller parts.'
+                                  : 'Paste failed — an editor error occurred.',
+                          ),
                 );
             })
             .finally(() => place.leave());
@@ -674,7 +710,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
                component rendered separately, not this one-shot input
                buffer (cleared on every keystroke). `aria-label` gives
                AT a one-word identifier instead of "edit, blank". */
-            aria-label="editor input"
+            aria-label={t('editor input')}
             /* Focus hand-back hook — `@nge/ui`'s focusEditorInput()
                (Ruler drag-end, Dialog close, comment-draft close) targets
                `textarea[data-nge-hidden-input]` to return typing focus to

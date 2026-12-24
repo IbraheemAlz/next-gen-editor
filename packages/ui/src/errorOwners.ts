@@ -20,6 +20,8 @@ const SHOWN_BY_THEIR_CONTROL: ReadonlySet<string> = new Set([
     /* Issue #895 - so does a save: the File menu's banner, or the box that
        asks about unsaved changes. */
     'SAVE_DOCUMENT',
+    /* Issue #445 - `FilePasswordDialog` says why in the box. */
+    'SET_DOCUMENT_PASSWORD',
     /* Issue #866 - the dialogs of the References menu say why in the box. */
     'ADD_BOOKMARK',
     'DELETE_BOOKMARK',
@@ -28,6 +30,9 @@ const SHOWN_BY_THEIR_CONTROL: ReadonlySet<string> = new Set([
     'INSERT_REFERENCE',
     /* Issue #896 - `AltTextDialog` says why under its boxes. */
     'SET_IMAGE_ALT_TEXT',
+    /* Issue #454 - a font the engine cannot read: nobody asked for it by a
+       command, and the bar under the ribbon names it (`missingFontNotice`). */
+    'LOAD_FONT',
     /* Issue #657 - `ParagraphBordersDialog` says why in the box. */
     'SET_PARAGRAPH_BORDERS',
     /* Issue #1024 - a click on a picture that is gone by then: the page has

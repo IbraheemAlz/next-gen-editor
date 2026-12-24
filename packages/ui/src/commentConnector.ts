@@ -88,12 +88,23 @@ export function caretInComment(caret: LogicalPos, range: LogicalRange): boolean 
 }
 
 /** The active comment for a selection: the innermost (latest-starting)
- *  comment whose range holds the selection's start. */
+ *  comment whose range holds the selection's start. `pressed`, the comment
+ *  whose highlight was clicked last, goes first, and also while the caret is
+ *  behind its last letter, where a click on that letter's far half puts it
+ *  (issue #465). */
 export function activeCommentId(
     selection: LogicalRange | undefined,
     comments: readonly { id: number; range: LogicalRange }[],
+    pressed: number | null = null,
 ): number | null {
     if (!selection) return null;
+    const on = comments.find((c) => c.id === pressed);
+    if (
+        on &&
+        comparePos(selection.start, on.range.start) >= 0 &&
+        comparePos(selection.start, on.range.end) <= 0
+    )
+        return on.id;
     let best: { id: number; range: LogicalRange } | undefined;
     for (const c of comments) {
         if (!caretInComment(selection.start, c.range)) continue;

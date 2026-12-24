@@ -49,6 +49,7 @@ export interface CachedClipboardPayload {
     plain: string;
     html: string;
     own_html?: string | undefined;
+    cut_html?: string | undefined;
 }
 
 export interface ClipboardPrefetchStats {
@@ -82,9 +83,11 @@ const isCollapsed = (a: LogicalPos, b: LogicalPos): boolean => posKey(a) === pos
  *  (story-mode ranges are story-relative, so the same numbers can name
  *  different text in the body and in a header). `null`: nothing to keep warm.
  *  That goes for a selected picture too (issue #1024): its copy carries the
- *  picture itself, which the synchronous write cannot. */
+ *  picture itself, which the synchronous write cannot; and for a caret in an
+ *  equation (issue #898), whose range is the whole equation. */
 function selectionKey(ev: Extract<Event, { type: 'SELECTION_CHANGED' }>): string | null {
-    if (isCollapsed(ev.range.start, ev.range.end) || ev.selection_kind?.kind === 'OBJECT') {
+    const kind = ev.selection_kind?.kind;
+    if (isCollapsed(ev.range.start, ev.range.end) || kind === 'OBJECT' || kind === 'EQUATION') {
         return null;
     }
     const story = ev.editing_story ? JSON.stringify(ev.editing_story) : 'body';
@@ -158,7 +161,8 @@ export function createClipboardPrefetch(
             .dispatch(cmd)
             .then((evt) => {
                 if (!matches(stamp) || evt.type !== 'CLIPBOARD_PAYLOAD') return;
-                entry = { ...stamp, plain: evt.plain, html: evt.html, own_html: evt.own_html };
+                const { plain, html, own_html, cut_html } = evt;
+                entry = { ...stamp, plain, html, own_html, cut_html };
             })
             .catch(() => {
                 /* Non-fatal: a failed prefetch only means the next copy
@@ -225,7 +229,8 @@ export function createClipboardPrefetch(
                 enabled && entry !== null && matches(entry) && client.writesInFlight === 0;
             if (hit && entry) {
                 counters.hits += 1;
-                return { plain: entry.plain, html: entry.html, own_html: entry.own_html };
+                const { plain, html, own_html, cut_html } = entry;
+                return { plain, html, own_html, cut_html };
             }
             counters.misses += 1;
             return null;

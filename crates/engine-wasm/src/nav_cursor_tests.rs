@@ -501,7 +501,7 @@ fn reachable_lines_follow_the_cell_under_x() {
         .find(|l| label(&at(l.path.steps.clone(), 0)) == "c00")
         .expect("cell (0, 0) line");
     let x = c00.hit_left + 1.0;
-    let reach = reachable_at_x(&geom, x);
+    let reach = reachable_at_x(&geom, |_| x);
     for (l, ok) in geom.iter().zip(&reach) {
         let name = label(&at(l.path.steps.clone(), 0));
         let expect = !name.ends_with('1');

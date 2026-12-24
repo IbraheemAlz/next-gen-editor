@@ -992,8 +992,51 @@ pub(crate) fn search_walls(p: &Paragraph) -> Vec<(u32, u32)> {
     out
 }
 
+/// Which part of a list of blocks or cells a walk is asked about (issue
+/// #1144): the steps left to its first and its last place, none where the
+/// list lies on this side of it whole.
+#[derive(Clone, Copy, Default)]
+struct Reach<'p> {
+    from: &'p [PathStep],
+    to: &'p [PathStep],
+}
+
+impl<'p> Reach<'p> {
+    fn between(start: &'p LogicalPos, end: &'p LogicalPos) -> Self {
+        Self {
+            from: &start.path.steps,
+            to: &end.path.steps,
+        }
+    }
+
+    /// The part inside the block or cell `at`; `None` when it is outside.
+    fn into(self, at: PathStep) -> Option<Self> {
+        let place = |step: PathStep| match step {
+            PathStep::Block(n) => (n, 0),
+            PathStep::Cell { row, col } => (row, col),
+        };
+        let left = |steps: &'p [PathStep], outside: std::cmp::Ordering| {
+            let Some((first, rest)) = steps.split_first() else {
+                return Some(steps);
+            };
+            match place(at).cmp(&place(*first)) {
+                std::cmp::Ordering::Equal => Some(rest),
+                order => (order != outside).then_some(&[][..]),
+            }
+        };
+        Some(Self {
+            from: left(self.from, std::cmp::Ordering::Less)?,
+            to: left(self.to, std::cmp::Ordering::Greater)?,
+        })
+    }
+}
+
+/// The controls of `blocks` that can hold a place of `reach`: all that are
+/// around blocks, rows or cells there, and those inside a paragraph it
+/// touches. A key asks for one place: the cells of other tables are not read.
 fn walk<'a>(
     blocks: impl Iterator<Item = &'a Block>,
+    reach: Reach<'_>,
     steps: &mut Vec<PathStep>,
     out: &mut Vec<Found<'a>>,
 ) {
@@ -1001,8 +1044,13 @@ fn walk<'a>(
     let mut last: Option<(usize, &'a Block)> = None;
     for (i, block) in blocks.enumerate() {
         let bx = block.body_xml();
+        let inside = reach.into(PathStep::Block(i as u32));
         /* Every keystroke walks the document: a block without markup of
         its own costs no allocation. */
+        if bx.is_none() && inside.is_none() {
+            last = Some((i, block));
+            continue;
+        }
         if bx.is_none()
             && let Block::Paragraph(p) = block
             && p.source_markup
@@ -1026,9 +1074,10 @@ fn walk<'a>(
                 fragment: k,
             },
         );
-        match block {
-            Block::Paragraph(p) => run_controls(p, &here, out),
-            Block::Table(t) => walk_table(t, steps, out),
+        match (block, inside) {
+            (Block::Paragraph(p), Some(_)) => run_controls(p, &here, out),
+            (Block::Table(t), Some(reach)) => walk_table(t, reach, steps, out),
+            _ => {}
         }
         close_fragments(bx, &mut stack, out, &|| last_pos(block, &mut here.clone()));
         steps.pop();
@@ -1049,7 +1098,20 @@ fn walk<'a>(
     }
 }
 
-fn walk_table<'a>(t: &'a Table, steps: &mut Vec<PathStep>, out: &mut Vec<Found<'a>>) {
+#[cfg(test)]
+thread_local! {
+    /// The tables whose rows were read for controls.
+    static TABLES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn walk_table<'a>(
+    t: &'a Table,
+    reach: Reach<'_>,
+    steps: &mut Vec<PathStep>,
+    out: &mut Vec<Found<'a>>,
+) {
+    #[cfg(test)]
+    TABLES_READ.set(TABLES_READ.get() + 1);
     let table = steps.clone();
     let cell_pos = |row: usize, cell: usize, last: bool| -> LogicalPos {
         let mut s = table.clone();
@@ -1082,8 +1144,14 @@ fn walk_table<'a>(t: &'a Table, steps: &mut Vec<PathStep>, out: &mut Vec<Found<'
                 fragment: k,
             }
         });
+        let row_of = |step: Option<&PathStep>| match step {
+            Some(PathStep::Cell { row, .. }) => Some(*row as usize),
+            _ => None,
+        };
+        let read = row_of(reach.from.first()).is_none_or(|from| from <= r)
+            && row_of(reach.to.first()).is_none_or(|to| r <= to);
         let mut cells: OpenStack = Vec::new();
-        for (c, cell) in row.cells.iter().enumerate() {
+        for (c, cell) in row.cells.iter().enumerate().take_while(|_| read) {
             let cbx = cell
                 .source_markup
                 .as_deref()
@@ -1098,12 +1166,15 @@ fn walk_table<'a>(t: &'a Table, steps: &mut Vec<PathStep>, out: &mut Vec<Found<'
                     fragment: k,
                 }
             });
-            steps.push(PathStep::Cell {
+            let step = PathStep::Cell {
                 row: r as u32,
                 col: c as u32,
-            });
-            walk(cell.blocks.iter(), steps, out);
-            steps.pop();
+            };
+            if let Some(reach) = reach.into(step) {
+                steps.push(step);
+                walk(cell.blocks.iter(), reach, steps, out);
+                steps.pop();
+            }
             close_fragments(cbx, &mut cells, out, &|| cell_pos(r, c, true));
         }
         close_fragments(bx, &mut rows, out, &|| {
@@ -1161,8 +1232,18 @@ impl DocumentTree {
     /// one before those inside it).
     pub fn content_controls(&self) -> Vec<PlacedControl> {
         let mut found = Vec::new();
-        walk(self.blocks.iter(), &mut Vec::new(), &mut found);
+        let all = Reach::default();
+        walk(self.blocks.iter(), all, &mut Vec::new(), &mut found);
         found.into_iter().filter_map(Found::place).collect()
+    }
+
+    /// Those of them whose content `[start, end]` touches, not parsed yet.
+    fn controls_touching(&self, start: &LogicalPos, end: &LogicalPos) -> Vec<Found<'_>> {
+        let mut found = Vec::new();
+        let reach = Reach::between(start, end);
+        walk(self.blocks.iter(), reach, &mut Vec::new(), &mut found);
+        found.retain(|f| at_or_before(&f.start, end) && at_or_before(start, &f.end));
+        found
     }
 
     /// The controls whose content `[start, end]` holds (both boundaries of
@@ -1170,9 +1251,8 @@ impl DocumentTree {
     /// that meet at a collapsed position, the one in front comes first:
     /// text typed there continues it.
     pub fn content_controls_at(&self, start: &LogicalPos, end: &LogicalPos) -> Vec<PlacedControl> {
-        let mut found = Vec::new();
-        walk(self.blocks.iter(), &mut Vec::new(), &mut found);
-        let mut out: Vec<PlacedControl> = found
+        let mut out: Vec<PlacedControl> = self
+            .controls_touching(start, end)
             .into_iter()
             .filter(|f| at_or_before(&f.start, start) && at_or_before(end, &f.end))
             .filter_map(Found::place)
@@ -1214,12 +1294,10 @@ impl DocumentTree {
         let inside = |c: &PlacedControl, p: &LogicalPos| {
             c.start != *p && c.end != *p && at_or_before(&c.start, p) && at_or_before(p, &c.end)
         };
-        let mut found = Vec::new();
-        walk(self.blocks.iter(), &mut Vec::new(), &mut found);
         let (mut s, mut e) = (start.clone(), end.clone());
-        for c in found
+        for c in self
+            .controls_touching(start, end)
             .into_iter()
-            .filter(|f| at_or_before(&f.start, end) && at_or_before(start, &f.end))
             .filter_map(Found::place)
             .filter(|c| c.control.placeholder)
         {
@@ -1259,11 +1337,9 @@ impl DocumentTree {
         end: &LogicalPos,
         inserts: bool,
     ) -> Option<ControlRefusal> {
-        let mut found = Vec::new();
-        walk(self.blocks.iter(), &mut Vec::new(), &mut found);
-        let controls: Vec<PlacedControl> = found
+        let controls: Vec<PlacedControl> = self
+            .controls_touching(start, end)
             .into_iter()
-            .filter(|f| at_or_before(&f.start, end) && at_or_before(start, &f.end))
             .filter_map(Found::place)
             .collect();
         /* Innermost first: the control that is hit says why. */
@@ -1607,6 +1683,14 @@ How markers travel around a control.
 
 /// The marker index range `(opener, closer)` of every `<w:sdt>` pair.
 fn pairs(markers: &[SourceMarker]) -> Vec<(usize, usize)> {
+    let mut out = wrapper_pairs(markers);
+    out.retain(|&(o, _)| is_control(&markers[o].xml));
+    out
+}
+
+/// The same of every wrapper around text: the smart tags, custom XML
+/// elements and `mc:AlternateContent` too.
+fn wrapper_pairs(markers: &[SourceMarker]) -> Vec<(usize, usize)> {
     let mut stack: Vec<(u32, usize)> = Vec::new();
     let mut out = Vec::new();
     for (i, mk) in markers.iter().enumerate() {
@@ -1615,9 +1699,7 @@ fn pairs(markers: &[SourceMarker]) -> Vec<(usize, usize)> {
             MarkerRole::Close { id } => {
                 if let Some(k) = stack.iter().rposition(|(j, _)| j == id) {
                     let (_, o) = stack.remove(k);
-                    if is_control(&markers[o].xml) {
-                        out.push((o, i));
-                    }
+                    out.push((o, i));
                 }
             }
             _ => {}
@@ -1631,21 +1713,57 @@ fn pairs(markers: &[SourceMarker]) -> Vec<(usize, usize)> {
 ///
 /// - an EMPTY control at `off` takes the text in (its opener stays);
 /// - behind a control whose content cannot be continued there
-///   ([`ContentControl::continues_at_end`]) its closer stays.
+///   ([`ContentControl::continues_at_end`]) and behind a phonetic guide,
+///   which belongs to one word, the closer stays;
+/// - what stands in a link, a tracked change or a field that ends at `off`
+///   stays in it, for the text goes behind that end (issue #272).
 ///
 /// `0`: every marker at `off` slides right, the general rule of #245.
 pub(crate) fn markers_before_insertion(markers: &[SourceMarker], off: u32) -> usize {
+    before_an_end(markers, off).max(before_control_text(markers, off))
+}
+
+/// The markers in a link, a change or a field that ends at `off`. The end of
+/// a control that takes the text in goes with the text all the same, and
+/// what is behind it too.
+fn before_an_end(markers: &[SourceMarker], off: u32) -> usize {
+    let goes_on = |closer: usize| {
+        pairs(markers)
+            .into_iter()
+            .find(|&(_, c)| c == closer)
+            .and_then(|(o, _)| ContentControl::parse(&markers[o].xml))
+            .is_some_and(|c| c.continues_at_end())
+    };
+    let mut stay = 0;
+    let beside = |m: &SourceMarker| m.at == off && m.role.stands_between_runs();
+    for (i, m) in markers.iter().enumerate().filter(|(_, m)| beside(m)) {
+        let closer = matches!(m.role, MarkerRole::Close { .. });
+        if m.closes_after == 0 || (closer && goes_on(i)) {
+            break;
+        }
+        stay = i + 1;
+    }
+    stay
+}
+
+/// The markers in front of the text an empty control takes in, or behind
+/// which a control ends that takes none.
+fn before_control_text(markers: &[SourceMarker], off: u32) -> usize {
     if !markers
         .iter()
         .any(|m| m.at == off && matches!(m.role, MarkerRole::Close { .. }))
     {
         return 0;
     }
-    let at_off: Vec<(usize, usize)> = pairs(markers)
+    let at_off: Vec<(usize, usize)> = wrapper_pairs(markers)
         .into_iter()
         .filter(|&(_, c)| markers[c].at == off)
         .collect();
-    let parsed = |o: usize| ContentControl::parse(&markers[o].xml);
+    let parsed = |o: usize| {
+        Some(&markers[o].xml)
+            .filter(|xml| is_control(xml))
+            .and_then(|xml| ContentControl::parse(xml))
+    };
     if let Some(o) = at_off
         .iter()
         .filter(|&&(o, _)| markers[o].at == off)
@@ -1657,17 +1775,41 @@ pub(crate) fn markers_before_insertion(markers: &[SourceMarker], off: u32) -> us
     }
     at_off
         .iter()
-        .filter(|&&(o, _)| parsed(o).is_some_and(|c| !c.continues_at_end()))
+        .filter(|&&(o, _)| {
+            is_phonetic_guide(&markers[o].xml) || parsed(o).is_some_and(|c| !c.continues_at_end())
+        })
         .map(|&(_, c)| c + 1)
         .max()
         .unwrap_or(0)
 }
 
-/// Bytes `[s, e)` are being removed: a control the range covers together
-/// with something around it goes too, and one whose placeholder (or whose
-/// check box) is the range itself. An empty control goes only when the
-/// range reaches past it on both sides.
-pub(crate) fn drop_covered_controls(markers: &mut Vec<SourceMarker>, s: u32, e: u32) {
+/// Whether `open_xml` starts a phonetic guide (issue #450): the run that
+/// holds the `<w:ruby>`, the only wrapper that is a run.
+pub fn is_phonetic_guide(open_xml: &[u8]) -> bool {
+    open_xml.starts_with(b"<w:r")
+        && open_xml
+            .get(4)
+            .is_some_and(|&c| c == b'>' || is_xml_space(c))
+}
+
+/// Whether the wrapper that starts with `open_xml` goes with the last of its
+/// text. A control stays and shows its placeholder; a custom XML element
+/// stays, its document type may ask for one without a value. Of a smart tag
+/// or a phonetic guide nothing is left to say, and an `mc:AlternateContent`
+/// would keep the text in the branch for older readers.
+fn goes_with_its_text(open_xml: &[u8]) -> bool {
+    if is_control(open_xml) {
+        return ContentControl::parse(open_xml)
+            .is_some_and(|k| k.placeholder || !k.has_placeholder());
+    }
+    !open_xml.starts_with(b"<w:customXml")
+}
+
+/// Bytes `[s, e)` are being removed: a wrapper the range covers together
+/// with something around it goes too, and one that
+/// [`goes_with_its_text`] when the range is just that. An empty one goes
+/// only when the range reaches past it on both sides.
+pub(crate) fn drop_covered_wrappers(markers: &mut Vec<SourceMarker>, s: u32, e: u32) {
     if !markers
         .iter()
         .any(|m| m.at >= s && m.at <= e && matches!(m.role, MarkerRole::Close { .. }))
@@ -1675,17 +1817,13 @@ pub(crate) fn drop_covered_controls(markers: &mut Vec<SourceMarker>, s: u32, e: 
         return;
     }
     let mut gone: Vec<usize> = Vec::new();
-    for (o, c) in pairs(markers) {
+    for (o, c) in wrapper_pairs(markers) {
         let (a, b) = (markers[o].at, markers[c].at);
         let covered = s <= a && b <= e;
         let drop = if a == b {
             s < a && b < e
         } else {
-            covered
-                && (s < a
-                    || b < e
-                    || ContentControl::parse(&markers[o].xml)
-                        .is_some_and(|k| k.placeholder || !k.has_placeholder()))
+            covered && (s < a || b < e || goes_with_its_text(&markers[o].xml))
         };
         if drop {
             gone.extend([o, c]);

@@ -5,10 +5,11 @@ use tsify_next::Tsify;
 
 use crate::common::{
     Alignment, BlockPath, BridgeColumn, BridgePageMargins, BridgeWatermark, Color, ControlValue,
-    Direction, DocFormat, FontPriority, ImageWrapMode, LogicalPos, LogicalRange, PaperSize,
-    PictureFraming, PictureOffset, PictureSize, Point, Rect, RendererDowngrade, TextBoxHop,
-    ThemeColor, UnderlineStyle, VerticalScript,
+    Direction, DocFormat, FontPriority, FormattingMarkNames, ImageWrapMode, LogicalPos,
+    LogicalRange, PaperSize, PictureFraming, PictureOffset, PictureSize, Point, Rect,
+    RendererDowngrade, TextBoxHop, ThemeColor, UnderlineStyle, VerticalScript,
 };
+use crate::password::Password;
 use crate::review::{ChangeTarget, MarkupView};
 use crate::table::{
     CellMarginSides, ParagraphSortKey, TableAlignment, TableAutoFit, TableAxis, TableCellsPatch,
@@ -219,17 +220,17 @@ pub enum Command {
         #[serde(default)]
         #[tsify(optional)]
         limits: Option<PackageLimitsOverride>,
-        /// Issue #345 — the password of an encrypted (MS-OFFCRYPTO agile or
-        /// standard) `.docx`. Without one an encrypted package answers
-        /// `Event::Error { kind: EncryptedDocument }`; a wrong one `kind:
-        /// WrongPassword`. Ignored for a plain package and the text
-        /// formats. Additive (`None` = the pre-#345 shape) and NEVER
+        /// Issue #345 — the password of an encrypted `.docx` (MS-OFFCRYPTO
+        /// agile or standard) or `.doc` (issue #582). Without one such a file
+        /// answers `Event::Error { kind: EncryptedDocument }`; a wrong one
+        /// `kind: WrongPassword`. Ignored for a file without a password and
+        /// the text formats. Additive (`None` = the pre-#345 shape) and NEVER
         /// journaled: the worker strips it before the command reaches the
-        /// event log. Opening decrypts in memory only — a later save writes
-        /// an unencrypted package.
+        /// event log. A later save writes the file with it again (issue
+        /// #445, [`crate::Event::DocumentPassword`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
-        password: Option<String>,
+        password: Option<Password>,
     },
     SaveDocument {
         format: DocFormat,
@@ -845,12 +846,23 @@ pub enum Command {
     /// displays the First-role band (blank until one is authored).
     SetTitlePage {
         enabled: bool,
+        /// Issue #750 — with a header or footer open, the band its page
+        /// shows after the switch. Only the layout can tell: absent from a
+        /// live dispatch, filled in by the event log, as in
+        /// [`Command::EnterHeaderFooter`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        slot: Option<HeaderFooterSlot>,
     },
     /// Issue #74 — document-wide `<w:evenAndOddHeaders/>` toggle
     /// (settings.xml). Even-NUMBERED pages then display Even-role
     /// bands (blank until authored).
     SetEvenOddHeaders {
         enabled: bool,
+        /// As in [`Command::SetTitlePage`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        slot: Option<HeaderFooterSlot>,
     },
     /// Issue #43 — author a dynamic field at `at` (body paragraph or
     /// header/footer story; rejected with `Event::Error` inside table
@@ -883,9 +895,10 @@ pub enum Command {
         #[tsify(optional)]
         at: Option<LogicalPos>,
     },
-    /// Issue #83 — insert a floating text box anchored at `at` (a body
-    /// paragraph; rejected with `Event::Error` inside table cells and
-    /// while a story is being edited). `width_emu` × `height_emu` is the
+    /// Issue #83 — insert a floating text box anchored at `at` (a paragraph
+    /// of the body or of a table's cell; rejected with `Event::Error` in a
+    /// table inside a table and while a story is being edited).
+    /// `width_emu` × `height_emu` is the
     /// shape extent (914400 EMU per inch). The box gets Word's "Draw Text
     /// Box" defaults — white fill, 0.75 pt black outline, square wrap,
     /// column / paragraph-relative at zero offset — and the engine ENTERS
@@ -1452,8 +1465,12 @@ pub enum Command {
     ///   inserts a tab character inside an item's text, also after a
     ///   Shift+Enter line break), Shift+Tab → `ChangeListLevel { delta:
     ///   -1 }`;
-    /// - otherwise Tab → `InsertText "\t"` at the caret (replacing a
-    ///   selection); Shift+Tab does nothing and answers the selection.
+    /// - otherwise, a selection over several paragraphs, or over one whole
+    ///   one: `FormatSelection { IndentMore | IndentLess }` (issue #1109:
+    ///   the paragraphs move, their text stays);
+    /// - otherwise Tab → `InsertText "\t"` at the caret (replacing the part
+    ///   of one paragraph that is selected); Shift+Tab does nothing and
+    ///   answers the selection.
     ///
     /// Replies what the resolved command replies.
     TabKey {
@@ -1571,22 +1588,26 @@ pub enum Command {
     /// engine's LIVE selection: Clear All Formatting (the toolbar), Ctrl+Space
     /// (characters) and Ctrl+Q (paragraphs). The rules (what goes, what
     /// stays, when a paragraph is included) are `engine::ClearScope`'s. A
-    /// bare caret: `All` / `Paragraph` act on its paragraph, `Character`
-    /// arms the next text typed. One undo step; nothing changed, none.
+    /// bare caret (issue #905): `Paragraph` resets its paragraph, `All`
+    /// also clears the word it touches, `Character` changes no text; behind
+    /// `All` and `Character` the next text typed is plain. One undo step;
+    /// nothing changed, none.
     /// Replies `SelectionChanged`; no selection is a typed `Event::Error`.
     ClearFormatting {
         scope: ClearFormattingScope,
     },
     /// Issue #847 — the Format Painter's pick-up (Ctrl+Alt+C): remember the
-    /// formatting of the live selection, or of the text a bare caret would
-    /// type (`engine::CopiedFormat`). Changes no document. Kept by the
-    /// engine (logged, and in every snapshot, so a recovery still has it)
-    /// until the next one or a new document. Replies `SelectionChanged`.
+    /// formatting of the live selection, or of a bare caret's paragraph and
+    /// the text typed there (`engine::CopiedFormat`). Changes no document.
+    /// Kept by the engine (logged, and in every snapshot, so a recovery
+    /// still has it) until the next one or a new document. Replies
+    /// `SelectionChanged`.
     CopyFormatting,
     /// Issue #847 — paint the copied formatting onto the live selection
     /// (the painter's drop, Ctrl+Alt+V); a bare caret paints the word it
-    /// stands in or touches. One undo step; nothing copied, or nothing
-    /// changed: none. Replies `SelectionChanged`.
+    /// stands in or touches, and its paragraph when one was copied. One
+    /// undo step; nothing copied, or nothing changed: none. Replies
+    /// `SelectionChanged`.
     PasteFormatting,
     /// Issue #847 — Change Case on the live selection, or on the word a bare
     /// caret stands in (`engine::LetterCase`). One undo step; formatting,
@@ -1901,10 +1922,11 @@ pub enum Command {
     /// go along because a crop makes the frame smaller by what it cuts, and
     /// what is left of a floating picture stays where it is: one crop, one
     /// resize by a corner, one dialog is one command and one undo step (none
-    /// when nothing changes). Refused with `OutOfRange` for a value no
-    /// document may hold and for a crop that leaves nothing of the picture,
-    /// with `NoSuchTarget` where no picture stands: a shape, a chart or a
-    /// line has no framing of its own.
+    /// when nothing changes). A shape, a line and a group are turned and
+    /// mirrored by it too (issue #1099, [`ImageRect::can_turn`]); only a
+    /// picture is cropped. Refused with `OutOfRange` for a value no document
+    /// may hold and for a crop that leaves nothing of the picture, with
+    /// `NoSuchTarget` where nothing stands that has such a framing to set.
     SetImageFraming {
         path: BlockPath,
         at: u32,
@@ -1950,6 +1972,29 @@ pub enum Command {
         #[serde(default)]
         story: Vec<TextBoxHop>,
     },
+    /// Issue #898 — Word's Insert > Equation. `linear` is the equation in
+    /// UnicodeMath, the linear form of Word (Unicode Technical Note #28), built
+    /// up at once: `(a+b)/c`, `\sqrt(x)`; `⬚` is an argument still to be
+    /// written; empty = an equation to type into. It takes the place of the
+    /// selection, on a line of its own when its paragraph holds nothing else,
+    /// and the caret stands in it. With the caret already in an equation
+    /// ([`crate::SelectionKind::Equation`]) `linear` goes in there, around the
+    /// selected part of it; `replace` puts it in the place of everything the
+    /// equation says. One undo step, recorded in review mode.
+    InsertEquation {
+        #[serde(default)]
+        linear: String,
+        #[serde(default)]
+        replace: bool,
+    },
+    /// Issue #898 — the equation the selection is in (or covers) in the text
+    /// or on a line of its own, there at the left, in the middle or at the
+    /// right. One undo step, none when it stands so already.
+    SetEquationLayout {
+        display: bool,
+        #[serde(default)]
+        align: crate::EquationAlign,
+    },
     /// Issue #1064 — Word's "Delete Rows" / "Delete Columns": every row (grid
     /// column) of the innermost table the selection touches goes, in one
     /// undo step; the engine knows the selection, so nothing is passed. With
@@ -1987,6 +2032,17 @@ pub enum Command {
     /// its note, and from a note back behind its reference; the view follows.
     /// Answers `SelectionChanged`; anywhere else nothing moves.
     GoToNote,
+    /// Issue #167 — Escape: one step outwards. From an equation to the text
+    /// behind it; from the text of a text box to the box as an object
+    /// ([`crate::SelectionKind::Object`], in the story it stands in); from a
+    /// selected object to the caret in front of it; from a header or footer
+    /// to the body; from a note behind its reference, the view with it. In
+    /// the body's text nothing happens. The engine says which: its selection
+    /// is the live one.
+    StepOut,
+    /// Issue #167 — the way back in: a selected text box gives its text the
+    /// caret, at the end. Nothing happens when none is selected.
+    StepIn,
     /// Issue #938 — the theme colours a palette offers for this document. A
     /// pure read; replies `Event::ThemeColors`.
     GetThemeColors,
@@ -2005,6 +2061,77 @@ pub enum Command {
     EditComment {
         id: u32,
         text: String,
+    },
+    /// Issue #445 — Word's "Encrypt with Password": the next save writes the
+    /// file with this password, with none (or an empty one) a file everybody
+    /// can read. The document has unsaved changes until then; no undo step.
+    /// Replies [`crate::Event::DocumentPassword`]; `OutOfRange` for one that
+    /// is too long.
+    SetDocumentPassword {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        password: Option<Password>,
+        /// A password was given and is not told here: what the journal keeps
+        /// of this command. The engine knows from it that the file must not
+        /// be written without one ([`crate::FilePasswordState::Forgotten`]).
+        #[serde(default)]
+        #[tsify(optional)]
+        withheld: bool,
+    },
+    /// Issue #934 — put a picture behind every page, in place of the
+    /// watermark there is (`SetWatermark` takes it away again). One undo
+    /// step, none for the picture that is there already. Replies
+    /// [`crate::Event::SelectionChanged`], `page_marks` with it.
+    SetPictureWatermark {
+        image: ImageBlob,
+        /// How large it stands, 1 being its own size (0.01 to 10); absent: as
+        /// large as the page's margins allow.
+        #[serde(default)]
+        #[tsify(optional)]
+        scale: Option<f32>,
+        /// Pale, so that the text on it can be read.
+        washout: bool,
+    },
+    /// Issues #1221 / #1223 — give the list of every selected item the format
+    /// `format`: a marker for the level of the outermost selected item, or
+    /// markers for all levels. A bare caret changes the whole list, a
+    /// selection its items alone, which leave for a list of their own; no
+    /// other list changes, one over the same definition included. These items
+    /// and a paragraph in no list join the neighbouring list that shows this
+    /// format already, else a new one ([`Command::ToggleList`]'s rule). One
+    /// undo step, none when all of it is so already. Refused with
+    /// `InvalidArgument`: an unknown number format, a marker that is empty or
+    /// longer than Word's 31 characters, a `%1` in the text around the number.
+    SetListFormat {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        range: Option<LogicalRange>,
+        format: ListFormat,
+    },
+    /// Issue #1221 — the format of the list the caret is in, for the menus
+    /// that offer them. A pure read; replies [`crate::Event::Numbering`].
+    GetNumbering,
+    /// Issue #1224 — number the headings, `1`, `1.1`, `1.1.1`, or take their
+    /// numbers off (`numbers` absent). The heading STYLES get them, so every
+    /// heading has its own, one made later too, and a change is no tracked
+    /// one, as with [`Command::ModifyStyle`]. One undo step, none when it is so
+    /// already. A word longer than Word's level text, or with a `%1` in it, is
+    /// refused with `InvalidArgument`.
+    SetHeadingNumbers {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        numbers: Option<HeadingNumbers>,
+    },
+    /// Issue #1261 — the formatting marks (a dot in every space, the end of a
+    /// paragraph, the name of a break) on the pages of the screen or off
+    /// them. They are paint: no letter moves, and nothing of it is in the
+    /// document, its file or an export. The shell tells every engine anew.
+    /// Answers `SelectionChanged`.
+    SetFormattingMarks {
+        enabled: bool,
+        /// What the page calls the breaks, in the language of the shell.
+        #[serde(default)]
+        names: FormattingMarkNames,
     },
 }
 
@@ -2170,6 +2297,9 @@ pub enum DocumentPlace {
     Bookmark { name: String },
     /// A heading ([`crate::OutlineHeading::path`]).
     Heading { path: BlockPath },
+    /// Issue #264 — the text comment `id` is about, in the body or in a
+    /// header, footer, note or text box. No link can point there.
+    Comment { id: u32 },
 }
 
 /// Issue #846 — where a link goes ([`Command::SetLink`]).
@@ -2183,7 +2313,8 @@ pub enum LinkAddress {
     Place { place: DocumentPlace },
 }
 
-/// Issue #708 — the band a [`Command::EnterHeaderFooter`] resolved to:
+/// Issue #708 — the band a [`Command::EnterHeaderFooter`], or a switch of
+/// the open band's kind of page ([`Command::SetTitlePage`]), resolved to:
 /// the top-level block that owns the page's section (any block of the
 /// section) and the page's slot role. Layout-free input for the replay.
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
@@ -2247,6 +2378,11 @@ pub struct TablePropertiesPatch {
 /// Wire shape for `engine::CellBorders` — per-edge strokes for one
 /// cell or paragraph. Phase 5 PR 3b: cell-level only; the `inside_*` edges
 /// apply only at table level and have no wire path yet.
+///
+/// In [`Command::SetCellBorders`] a side that is absent has no line; in
+/// [`crate::TableCellsPatch`] it stays as it is and a stroke of style `None`
+/// takes the line away, and [`crate::TablePropertiesReport`] says so in the
+/// same words, an absent one being a line the cells do not share.
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct BridgeCellBorders {
@@ -2254,6 +2390,16 @@ pub struct BridgeCellBorders {
     pub left: Option<BridgeBorderStroke>,
     pub bottom: Option<BridgeBorderStroke>,
     pub right: Option<BridgeBorderStroke>,
+    /// Issue #1067 — `<w:tl2br>`: from the top left corner to the bottom
+    /// right one. Absent in a command: it stays as it is, also in
+    /// [`Command::SetCellBorders`]. Cells only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub tl2br: Option<BridgeBorderStroke>,
+    /// `<w:tr2bl>`: from the top right corner to the bottom left one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub tr2bl: Option<BridgeBorderStroke>,
     /// Issue #824 — the line between two paragraphs in one box
     /// (`<w:between>`). Paragraphs only: a cell and a page have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2478,6 +2624,87 @@ pub enum ListNumbering {
     /// definition, or both bulleted / both decimal): the item and the rest
     /// of its list are rebound to that list's numId.
     Continue,
+    /// Issue #1222 — as `Restart`, with the number `value` at the item, 0 to
+    /// 32767; any other is refused with `OutOfRange`.
+    StartAt { value: u32 },
+}
+
+/// Issue #1224 — how the headings number themselves
+/// ([`Command::SetHeadingNumbers`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct HeadingNumbers {
+    /// What stands in front of the number of a Heading 1, `Chapter`; empty for
+    /// nothing. The deeper ones have none.
+    #[serde(default)]
+    pub word: String,
+    /// In the digits Arabic text is written with, `١`.
+    #[serde(default)]
+    pub arabic_digits: bool,
+}
+
+/// Issue #1224 — what the headings show ([`crate::Event::Numbering`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum HeadingNumbering {
+    /// No numbers.
+    #[default]
+    Off,
+    /// Those [`Command::SetHeadingNumbers`] gives.
+    Own { numbers: HeadingNumbers },
+    /// Numbers of the document's own.
+    Other,
+}
+
+/// Issue #1221 — a list format: what [`Command::SetListFormat`] gives, and
+/// what [`crate::Event::Numbering`] says the caret's item has.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ListFormat {
+    /// The same sign in front of every item.
+    Bullet { text: String },
+    /// `before`, the item's number, `after`: `(1)`.
+    Number {
+        /// A `w:numFmt` value (`decimal`, `arabicAlpha`), or `custom` for the
+        /// one `pattern` says.
+        format: String,
+        /// A `w:format` pattern, its first numbers: `١, ٢, ٣, ...`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        pattern: Option<String>,
+        before: String,
+        after: String,
+    },
+    /// The markers of all nine levels.
+    Levels { scheme: ListScheme },
+}
+
+/// Issue #1221 — a format of the document's lists ([`crate::Event::Numbering`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct ListFormatInUse {
+    pub format: ListFormat,
+    /// What its first three items show.
+    pub first: Vec<String>,
+}
+
+/// Issue #1223 — the markers of a list's levels, by its first three.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ListScheme {
+    /// `1.` `1.1.` `1.1.1.`
+    Outline,
+    /// `1)` `a)` `i)`
+    Brackets,
+    /// `❖` `➢` `▪`
+    Signs,
+    /// `١.` `١.١.` `١.١.١.`
+    ArabicOutline,
+    /// `١)` `أ)` `(١)`
+    Arabic,
 }
 
 /// Sprint 4 (UI Edition) — page orientation enum for
@@ -2827,6 +3054,12 @@ pub struct BridgeSpanStylePatch {
     pub font_family: Option<String>,
     pub caps: Option<bool>,
     pub small_caps: Option<bool>,
+    /// Issue #430 — which script slot `font_size` / `bold` / `italic` /
+    /// `font_family` write ([`TextAttrsPatch::font_slot`]'s rule); absent =
+    /// [`FontSlot::Both`].
+    #[serde(default)]
+    #[tsify(optional)]
+    pub font_slot: Option<FontSlot>,
     /// Issue #917 — as [`TextAttrsPatch::effects`]: hidden text, character
     /// spacing, scale and position.
     #[serde(default)]
@@ -2884,6 +3117,10 @@ pub enum FontSlot {
     /// The complex-script set only — the `cs_only` flag (Word's Font
     /// dialog, "Complex scripts").
     ComplexScript,
+    /// Issue #415 — [`FontSlot::Both`], and the font for East Asian text too
+    /// (`w:eastAsia`). A font without a slot is taken so when it is loaded and
+    /// has East Asian letters, as in Word; the journal says it in this way.
+    All,
 }
 
 /// unchanged. The resolved counterpart is [`crate::TextAttrs`].
@@ -2958,9 +3195,10 @@ pub enum ImageFit {
     Original,
     /// The natural size, shrunk to the width of the text column at the
     /// insertion point - the section's column, or the table cell's content
-    /// width - keeping the aspect ratio. The UI default.
+    /// width - keeping the aspect ratio.
     FitWidth,
-    /// As `FitWidth`, and also no taller than the page's text area.
+    /// As `FitWidth`, and also no taller than the page's text area. The UI
+    /// default.
     FitPage,
 }
 
@@ -3059,6 +3297,9 @@ pub enum MoveDirection {
     /// NEXT paragraph in document order; in the story's last paragraph, to
     /// its end. With `extend` both select paragraph-wise.
     ParagraphDown,
+    /// Issue #898 — Escape in an equation: the caret goes behind it. Anywhere
+    /// else it stays where it is.
+    OutOfEquation,
 }
 
 #[cfg(test)]

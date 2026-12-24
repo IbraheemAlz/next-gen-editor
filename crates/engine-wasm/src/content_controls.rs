@@ -388,28 +388,30 @@ impl Engine {
                     xs().fold(f32::NEG_INFINITY, f32::max),
                 )
             };
-            let left = lines
-                .iter()
-                .map(|l| edges(l).0)
-                .fold(f32::INFINITY, f32::min);
-            let right = lines
-                .iter()
+            /* Issue #1061 — lines of turned text have edges of their own. */
+            let upright = || lines.iter().filter(|l| l.turn.is_none());
+            let left = upright().map(|l| edges(l).0).fold(f32::INFINITY, f32::min);
+            let right = upright()
                 .map(|l| edges(l).1)
                 .fold(f32::NEG_INFINITY, f32::max);
             return lines
                 .iter()
                 .map(|l| {
+                    let (left, right) = match l.turn {
+                        None => (left, right),
+                        Some(_) => edges(l),
+                    };
                     let (x0, x1) = if l.rtl {
                         (l.hit_left, right.max(l.hit_left))
                     } else {
                         (left, (l.hit_left + l.hit_width).max(left))
                     };
-                    BridgeRect {
+                    l.on_page(BridgeRect {
                         x: x0,
                         y: l.y_top,
                         w: x1 - x0,
                         h: l.height,
-                    }
+                    })
                 })
                 .collect();
         }
@@ -431,41 +433,55 @@ impl Engine {
     /// `pos` takes as a whole: a check box or a placeholder. Behind the
     /// text of a paragraph that ends with a placeholder the click means
     /// the placeholder too.
+    ///
+    /// Issue #1144 — the text says whether there is one at all, and only then
+    /// the lines around `point` are read.
     pub(crate) fn clicked_object(
         &self,
-        geom: &[LineGeom],
         pos: &BridgeLogicalPos,
         point: BridgePoint,
     ) -> Option<(BridgeLogicalPos, BridgeLogicalPos)> {
         let at = to_engine_pos(pos.clone());
-        let hit = |s: &EnginePos, e: &EnginePos| {
-            selection_rects_geom(geom, &to_bridge_pos(s.clone()), &to_bridge_pos(e.clone()))
-                .iter()
-                .any(|r| contains(r, point))
-        };
         /* Issue #448 — an old check box or list of a protected form. */
-        let field = self
-            .with_selection_doc(|d| d.form_fields_beside(&at))
+        let fields = self.with_selection_doc(|d| d.form_fields_beside(&at));
+        let fields = fields
             .into_iter()
-            .find(|f| hit(&f.start, &f.end) && self.form_fields_live(&f.start));
-        if let Some(f) = field {
-            return Some((to_bridge_pos(f.start), to_bridge_pos(f.end)));
-        }
-        self.with_selection_doc(|d| {
-            d.content_controls_at(&at, &at).into_iter().find(|c| {
+            .filter(|f| self.form_fields_live(&f.start))
+            .map(|f| (f.start, f.end, false));
+        let controls = self.with_selection_doc(|d| {
+            let len = d.paragraph_at_path(&at.path).map(|p| p.text.len() as u32);
+            let mut found = d.content_controls_at(&at, &at);
+            found.retain(|c| {
                 let object =
                     c.control.placeholder || matches!(c.control.kind, ControlKind::CheckBox { .. });
-                if !object || c.is_empty() || !c.is_inline() {
-                    return false;
-                }
-                let ends_paragraph = c.control.placeholder
-                    && c.end == at
-                    && d.paragraph_at_path(&at.path)
-                        .is_some_and(|p| p.text.len() as u32 == at.offset);
-                ends_paragraph || hit(&c.start, &c.end)
+                object && !c.is_empty() && c.is_inline()
+            });
+            found
+                .into_iter()
+                .map(|c| {
+                    let ends_paragraph =
+                        c.control.placeholder && c.end == at && len == Some(at.offset);
+                    (c.start, c.end, ends_paragraph)
+                })
+                .collect::<Vec<_>>()
+        });
+        let objects: Vec<_> = fields
+            .chain(controls)
+            .map(|(start, end, sure)| (to_bridge_pos(start), to_bridge_pos(end), sure))
+            .collect();
+        if objects.is_empty() {
+            return None;
+        }
+        let geom = self.geometry_at_point(point).ok()?;
+        objects
+            .into_iter()
+            .find(|(start, end, sure)| {
+                *sure
+                    || selection_rects_geom(&geom, start, end)
+                        .iter()
+                        .any(|r| contains(r, point))
             })
-        })
-        .map(|c| (to_bridge_pos(c.start), to_bridge_pos(c.end)))
+            .map(|(start, end, _)| (start, end))
     }
 
     /// Whether a drag that selected a check box or a placeholder with its
@@ -479,15 +495,9 @@ impl Engine {
         let Ok(point) = self.page_point_to_document(page_idx, at) else {
             return false;
         };
-        let Ok(geom) = self.document_geometry() else {
-            return false;
-        };
-        let Some(object) = self.clicked_object(&geom, pos, point) else {
-            return false;
-        };
-        self.selection
-            .as_ref()
-            .is_some_and(|s| ordered(s.anchor.clone(), s.caret.clone()) == object)
+        let object = self.clicked_object(pos, point);
+        let selected = self.selection.as_ref();
+        object.is_some() && object == selected.map(|s| ordered(s.anchor.clone(), s.caret.clone()))
     }
 
     /// Say in the reply to a click whether it hit the control's content.
@@ -622,7 +632,8 @@ impl Engine {
         let at = match cmd {
             Command::InsertHorizontalLine
             | Command::InsertReference { .. }
-            | Command::InsertColumnBreak => return selected(),
+            | Command::InsertColumnBreak
+            | Command::InsertEquation { .. } => return selected(),
             Command::InsertPageBreak { at } => match (selected()?, at) {
                 ((start, end), Some(at)) if start == end => at.clone(),
                 (range, _) => return Some(range),
@@ -852,6 +863,22 @@ impl Engine {
         }
     }
 
+    /// Store an edit of the document the selection is in, as one undo step,
+    /// with the selection it leaves.
+    pub(crate) fn commit_selecting(&mut self, doc: DocumentTree, sel: SelectionState) -> Event {
+        let SelectionState {
+            anchor,
+            caret,
+            kind,
+            ..
+        } = sel;
+        if self.story_active() {
+            self.commit_story_edit_as(&doc, anchor, caret, kind)
+        } else {
+            self.commit_edit_as(doc, anchor, caret, kind)
+        }
+    }
+
     /// What the emptied control `c` shows: the glossary entry it names,
     /// else what it showed when the document was opened, else Word's text
     /// for its kind.
@@ -1052,7 +1079,8 @@ impl Engine {
                         .map(String::from)
                         .unwrap_or_default();
                     if glyph.font != other.font || !own_text {
-                        content.style.font_family = parse_font_family(&glyph.font);
+                        content.style.font_family =
+                            EngineFontFamily::from_display_name(&glyph.font);
                     }
                 }
                 doc.with_control_content(&c, &content, |xml| {

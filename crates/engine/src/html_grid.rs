@@ -17,16 +17,16 @@ use crate::html_tags::{attr, raw_attr};
 use crate::point_bounds::MAX_POINT_FIELD_TWIPS;
 use crate::{
     Alignment, Block, BorderStroke, BorderStyle, CellBorders, CellMargins, CellProperties,
-    CellWidth, DocumentTree, Paragraph, ResolvedCellMargins, RowHeight, RowProperties, Table,
-    TableCell, TableLayout, TableProperties, TableRow, TextDirection, VMergeRole, VerticalAlign,
-    html_table,
+    CellTextFlow, CellWidth, DocumentTree, Paragraph, ResolvedCellMargins, RowHeight,
+    RowProperties, Table, TableCell, TableLayout, TableProperties, TableRow, TextDirection,
+    VMergeRole, VerticalAlign, html_table,
 };
 use std::cell::Cell;
 use std::rc::Rc;
 
 const MAX_COLS: usize = crate::MAX_TABLE_COLS as usize;
-/// Cells that only stand under a merge or fill a gap, in one paste: a few
-/// bytes of markup ask for a row of them.
+/// Cells that only stand under a merge or fill a gap, in one paste and the
+/// notes it brings: a few bytes of markup ask for a row of them.
 const MAX_FILLED: usize = 1 << 16;
 const WHITE: [u8; 4] = [255; 4];
 
@@ -203,7 +203,6 @@ impl TableBuild {
         css: &str,
         looks: (Look, ParaLook),
         side: Option<CssAlign>,
-        fill: Fill,
         target: &HtmlTarget<'_>,
     ) -> Self {
         let rtl = looks.1.dir.flatten() == Some(TextDirection::Rtl);
@@ -265,7 +264,7 @@ impl TableBuild {
             spans: Vec::new(),
             wide: 0,
             cell: None,
-            fill,
+            fill: target.fill.clone(),
             room: target.text_width(),
         }
     }
@@ -439,6 +438,10 @@ impl TableBuild {
                 .or(row.v_align)
                 .unwrap_or_default(),
             width: Width::declared(body, css).map(Width::model),
+            text: CellTextFlow::from_css(
+                |name| value_of(css, name).map(str::to_string),
+                raw_attr(body, "nowrap").is_some(),
+            ),
             ..CellProperties::default()
         };
         if let Some(list) = attr(body, "data-nge-cell") {

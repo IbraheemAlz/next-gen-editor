@@ -129,7 +129,7 @@ test.fixme('nor when only the last word in front of the Enter was bold (#1158)',
     expect(await said(page)).toEqual(before);
 });
 
-test.fixme('a changed indent and line spacing, saved and rejected, leave nothing of the style on the lines (#1204)', async ({
+test('a changed indent and line spacing, saved and rejected, leave nothing of the style on the lines (#1204)', async ({
     page,
 }) => {
     await boot(page);
@@ -164,7 +164,7 @@ test.fixme('italic switched off again is no formatting, so a style can still mak
     expect((await said(page)).document).toEqual(['P: "one "<i iCs>"two"<>" three"']);
 });
 
-test.fixme('Tab over several selected paragraphs indents them (#1109)', async ({ page }) => {
+test('Tab over several selected paragraphs indents them (#1109)', async ({ page }) => {
     await boot(page);
     await openBody(page, para('one') + para('two') + para('three'));
     await keys('Shift+ArrowDown', 'Shift+End', 'Tab')(page);

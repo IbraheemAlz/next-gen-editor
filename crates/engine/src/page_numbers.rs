@@ -336,7 +336,7 @@ fn settled(band: &Vector<Block>, at: &LogicalPos) -> LogicalPos {
 /// Whether `a` says and shows what `b` does, the numbers aside.
 fn same_line(a: &Paragraph, b: &Paragraph) -> bool {
     let line = |p: &Paragraph| {
-        let mut fields: Vec<&Field> = p.fields.iter().collect();
+        let mut fields: Vec<&Field> = p.fields.iter().filter(|f| f.is_local()).collect();
         crate::sort::by_key(&mut fields, |f| f.start);
         let mut text = p.text.clone();
         for f in fields.iter().rev() {
@@ -546,7 +546,7 @@ impl DocumentTree {
                 p.text.trim().is_empty()
                     && p.inline_objects.is_empty()
                     && p.list_item.is_none()
-                    && p.props.shading.is_none()
+                    && p.props.shade(self.theme.as_deref()).is_none()
                     && !p.props.borders.as_ref().is_some_and(draws)
             }
             Block::Table(t) => {

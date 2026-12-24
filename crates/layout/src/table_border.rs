@@ -162,7 +162,7 @@ impl TableRowBox {
                 .content
                 .first()
                 .map_or(0.0, |b| b.origin().y - b.flow_spacing().0);
-            if self.exact_height && lead > 0.0 {
+            if self.exact_height && lead > 0.0 && c.turn.is_none() {
                 for b in &mut c.content {
                     let Point { x, y } = b.origin();
                     let y = y - more.min(lead);

@@ -12,7 +12,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Command, Event, LogicalRange } from '../engine/types';
 import type { SentWrites } from '../engine/engine-client';
-import { ClipboardWriteError, CutNotDeletedError, cut, paste, planCutDelete } from './clipboard';
+import {
+    ClipboardWriteError,
+    CutNotDeletedError,
+    copy,
+    cut,
+    paste,
+    planCutDelete,
+} from './clipboard';
+import { wholeCopy } from './own-copy';
 
 const pos = (block: number, offset: number) => ({
     path: { steps: [{ kind: 'BLOCK', idx: block }] },
@@ -60,6 +68,7 @@ class FakeClient {
 
 let client: FakeClient;
 let written: string[];
+let writtenHtml: string[];
 /** Runs while the (stubbed) clipboard write is pending. */
 let duringWrite: () => void;
 let blockWrites: boolean;
@@ -67,6 +76,7 @@ let blockWrites: boolean;
 beforeEach(() => {
     client = new FakeClient();
     written = [];
+    writtenHtml = [];
     duringWrite = () => undefined;
     blockWrites = false;
     vi.stubGlobal('document', {
@@ -89,8 +99,10 @@ beforeEach(() => {
     };
     vi.stubGlobal('navigator', {
         clipboard: {
-            write: async (items: Array<{ items: Record<string, Blob> }>) =>
-                write(await items[0]!.items['text/plain']!.text()),
+            write: async (items: Array<{ items: Record<string, Blob> }>) => {
+                writtenHtml.push(await items[0]!.items['text/html']!.text());
+                await write(await items[0]!.items['text/plain']!.text());
+            },
             writeText: write,
         },
     });
@@ -162,6 +174,17 @@ describe('cut()', () => {
         expect(client.deletes()).toEqual([]);
     });
 
+    it('a cut of whole paragraphs keeps the last mark for its paste, a copy does not (#1195)', async () => {
+        client.payload.cut_html = '<p>bravo</p><p></p>';
+        await copy(client);
+        await cut(client);
+        /* The clipboard holds the same words for everyone else. */
+        expect(written).toEqual(['bravo', 'bravo']);
+        expect(writtenHtml[0]).toBe('<p>bravo</p>');
+        expect(writtenHtml[1]).toMatch(/^<p data-nge-copy="[^"]+">bravo<\/p>$/);
+        expect(wholeCopy(writtenHtml[1]!)).toBe('<p>bravo</p><p></p>');
+    });
+
     it('an empty selection copies and deletes nothing', async () => {
         /* An empty selection answers an empty plain text AND HTML (a
            picture-only copy has an empty plain text but is a copy, #579). */
@@ -228,7 +251,7 @@ describe('paste() answers the reply to its command', () => {
         );
         vi.unstubAllGlobals();
         const image = { bytes, mime: 'image/png', width: 4, height: 3 };
-        expect(sent).toEqual(['before', { type: 'INSERT_IMAGE', image, fit: 'FitWidth' }]);
+        expect(sent).toEqual(['before', { type: 'INSERT_IMAGE', image, fit: 'FitPage' }]);
         expect(reply).toEqual({ type: 'SELECTION_CHANGED' });
     });
 
