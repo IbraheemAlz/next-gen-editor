@@ -1781,6 +1781,12 @@ export const ARABIC: Words = {
     'Page numbers': 'أرقام الصفحات',
     Options: 'خيارات',
     Close: 'إغلاق',
+
+    /* Printing. */
+    'The document could not be printed because the editor restarted. Try again.':
+        'تعذّرت طباعة المستند لأن المحرر أُعيد تشغيله. حاول مرة أخرى.',
+    'The document could not be printed: {why}': 'تعذّرت طباعة المستند: {why}',
+    'The document could not be printed. Try again.': 'تعذّرت طباعة المستند. حاول مرة أخرى.',
 };
 
 /** What the engine says to screen readers, with `{places}` for what it puts
