@@ -74,6 +74,8 @@ mod export_report;
 /// included: the one builder and the box ↔ model walks.
 mod field_layout;
 /// Issue #922 — line geometry of the pages a question is about.
+/// Issue #1105 — floating objects between letters that are deleted.
+mod floating_delete;
 mod geometry_window;
 /// Epic #555 row 2 — caret stops on grapheme cluster boundaries only.
 mod grapheme_slots;
@@ -16388,9 +16390,7 @@ impl Engine {
         }
         /* Issue #489 — Select All / a triple-click / a cell selection
         include the last paragraph's mark too. */
-        let end_mark = self
-            .live_mark_selection()
-            .is_some_and(|(s, e)| s == start && e == end);
+        let end_mark = self.includes_its_mark(start, end);
         doc.range_targets_with_end_mark(
             &to_engine_pos(start.clone()),
             &to_engine_pos(end.clone()),
@@ -16405,6 +16405,13 @@ impl Engine {
         let sel = self.selection.as_ref()?;
         let marked = self.mark_selection.as_ref()?;
         (ordered(sel.anchor.clone(), sel.caret.clone()) == *marked).then_some(marked)
+    }
+
+    /// Whether `[start, end]` is the live selection and holds the mark of
+    /// its last paragraph.
+    fn includes_its_mark(&self, start: &BridgeLogicalPos, end: &BridgeLogicalPos) -> bool {
+        self.live_mark_selection()
+            .is_some_and(|(s, e)| s == start && e == end)
     }
 
     /// Issue #489 — the selection just set (Select All, a triple-click
@@ -22030,9 +22037,7 @@ impl Engine {
         end: &BridgeLogicalPos,
         forward: bool,
     ) -> RowDelete {
-        let whole_story = self
-            .live_mark_selection()
-            .is_some_and(|(s, e)| s == start && e == end)
+        let whole_story = self.includes_its_mark(start, end)
             && *start == story_edge_pos(doc, false)
             && *end == story_edge_pos(doc, true);
         if whole_story {
@@ -22083,12 +22088,33 @@ impl Engine {
         } else {
             rows
         };
-        let (out, caret) = doc.delete_range_at(
-            to_engine_pos(start.clone()),
-            to_engine_pos(end.clone()),
-            rows,
-        );
-        (out, to_bridge_pos(caret))
+        self.delete_pieces(doc, start, end, |doc, lo, hi| {
+            doc.delete_range_at(lo, hi, rows)
+        })
+    }
+
+    /// Issue #1105 — `take` over what a deletion of `[start, end]` takes: a
+    /// floating object between the letters stays. From the end back, so that
+    /// no piece moves the ones before it; the caret goes where `start` is
+    /// then.
+    fn delete_pieces(
+        &self,
+        doc: &DocumentTree,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+        take: impl Fn(&DocumentTree, EnginePos, EnginePos) -> (DocumentTree, EnginePos),
+    ) -> (DocumentTree, BridgeLogicalPos) {
+        let pieces = floating_delete::pieces(doc, start, end, self.includes_its_mark(start, end));
+        let (mut out, mut caret) = (doc.clone(), start.clone());
+        for (lo, hi) in pieces.into_iter().rev() {
+            let first = lo == *start;
+            let (next, at) = take(&out, to_engine_pos(lo), to_engine_pos(hi));
+            out = next;
+            if first {
+                caret = to_bridge_pos(at);
+            }
+        }
+        (out, caret)
     }
 
     /// Issue #757 — the table a Backspace over `[start, end]` deletes: the
@@ -22241,21 +22267,46 @@ impl Engine {
                 return Ok(marked);
             }
         }
-        doc.try_tracked_delete_range_rows(
-            to_engine_pos(start.clone()),
-            to_engine_pos(end.clone()),
-            author,
-            &date,
-            rows,
-        )
-        .map_err(|e| {
-            /* Issue #364 - typed, so the shell shows a visible refusal. */
-            Box::new(Event::Error {
-                message: format!("{cmd}: {e}"),
-                kind: Some(bridge::ErrorKind::TrackedDeletionRefused),
-                command: None,
-            })
-        })
+        /* Issue #1105 — a floating object between the letters is not marked.
+        In reading order: where a piece ends says where the next one is, for
+        the reviewer's own insertions go at once. */
+        let pieces = floating_delete::pieces(doc, start, end, self.includes_its_mark(start, end));
+        let mut out = engine::TrackedDeletion {
+            doc: doc.clone(),
+            start: to_engine_pos(start.clone()),
+            end: to_engine_pos(end.clone()),
+        };
+        let mut before: Option<EnginePos> = None;
+        for (lo, hi) in pieces {
+            let first = lo == *start;
+            let ends = [lo, hi.clone()].map(to_engine_pos);
+            let [lo, to] = ends.map(|pos| match &before {
+                Some(was) if was.path == pos.path => EnginePos {
+                    path: out.end.path.clone(),
+                    offset: out.end.offset + pos.offset - was.offset,
+                },
+                _ => pos,
+            });
+            let done = out
+                .doc
+                .try_tracked_delete_range_rows(lo, to, author, &date, rows)
+                .map_err(|e| {
+                    /* Issue #364 - typed, so the shell shows a visible
+                    refusal. */
+                    Box::new(Event::Error {
+                        message: format!("{cmd}: {e}"),
+                        kind: Some(bridge::ErrorKind::TrackedDeletionRefused),
+                        command: None,
+                    })
+                })?;
+            out.doc = done.doc;
+            out.end = done.end;
+            if first {
+                out.start = done.start;
+            }
+            before = Some(to_engine_pos(hi));
+        }
+        Ok(out)
     }
 
     /// What a collapsed-caret delete does. `None` at the matching document
@@ -22927,7 +22978,16 @@ impl Engine {
         /* Issue #72 — read through `selection_doc()` so a copy issued
         from inside a story serializes the story's paragraphs (not the
         body's). */
-        let doc = self.selection_doc();
+        let mut doc = self.selection_doc();
+        let mut end = end;
+        /* Issue #1105 — the copy holds what a cut takes: a floating object
+        that stays in its paragraph would stand there twice after a paste. */
+        let with_mark = self.includes_its_mark(&start, &end);
+        if linear
+            && let Some(letters) = floating_delete::without_staying(&doc, &start, &end, with_mark)
+        {
+            (doc, end) = letters;
+        }
         /* Issue #561 — the plain text walks every paragraph the selection
         reaches, the paragraphs formatting would act on (#509): across
         cells, rows and nested tables, a `TABLE_CELLS` rectangle by its
@@ -23118,7 +23178,13 @@ impl Engine {
         /* Issue #862 — text over the edge of a content control goes in on
         the side the range starts on. */
         let (from, to) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
-        if let Some(kept) = doc.delete_range_for_text(&from, &to) {
+        if doc.delete_range_for_text(&from, &to).is_some() {
+            let (kept, _) = self.delete_pieces(doc, start, &end, |doc, lo, hi| {
+                match doc.delete_range_for_text(&lo, &hi) {
+                    Some(kept) => (kept, lo),
+                    None => doc.delete_range_at(lo, hi, rows),
+                }
+            });
             return Ok((kept, start.clone()));
         }
         Ok(self.delete_range_in(doc, start, &end, rows))
@@ -38696,6 +38762,10 @@ mod picture_wrap_tests;
 /* Issue #987 - the keys step over a floating object. */
 #[cfg(test)]
 mod floating_steps_tests;
+
+/* Issue #1105 - one between selected letters stays. */
+#[cfg(test)]
+mod floating_delete_tests;
 
 #[cfg(test)]
 mod picture_insert_tests;
