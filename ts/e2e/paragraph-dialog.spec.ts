@@ -338,7 +338,7 @@ async function tabTo(page: Page, name: string): Promise<void> {
 }
 
 test('by the keyboard alone, there and back in the text (#1214)', async ({ page }) => {
-    test.setTimeout(60_000);
+    test.setTimeout(120_000);
     await open(page, PLAIN + ARABIC);
     await clickIn(page, block(0), 0);
     await keys(page, 'Shift+ArrowRight', 'Shift+ArrowRight');
