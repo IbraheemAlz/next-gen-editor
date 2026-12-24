@@ -36,6 +36,7 @@ const OPENED_BY: Record<string, string> = {
     'LinkDialog.tsx': 'LinkButton.tsx',
     'ListStartBox.tsx': 'ListFormatMenus.tsx',
     'NewStyleDialog.tsx': 'StylesDropdown.tsx',
+    'NoteOptionsDialog.tsx': 'NoteOptionsButton.tsx',
     'PageNumberingDialog.tsx': 'PageNumbersMenu.tsx',
     'PageSetupDialog.tsx': 'LayoutControls.tsx',
     'ParagraphBordersDialog.tsx': 'LayoutControls.tsx',

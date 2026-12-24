@@ -56,19 +56,26 @@ export function readMeasure(
     min: number,
     max: number,
 ): number | undefined {
-    const typed = text.trim() === '' ? Number.NaN : Number(text);
+    const typed =
+        unit === 'in' || unit === 'pt'
+            ? typedLength(text, unit)
+            : typedDecimal(text.replace(SIGN_BEHIND, ''));
     if (!Number.isFinite(typed)) return undefined;
-    const shown = round2(typed);
+    const shown = round2(typed / PT_PER[unit]);
     if (shown < round2(min / PT_PER[unit]) || shown > round2(max / PT_PER[unit])) {
         return undefined;
     }
-    return Math.min(max, Math.max(min, typed * PT_PER[unit]));
+    return Math.min(max, Math.max(min, typed));
 }
+
+/** Behind a share or an angle. */
+const SIGN_BEHIND = /\s*[%\u066A°]\s*$/;
 
 /** Points per unit a length may be typed in, as in Word's boxes; the Arabic
  *  names are the Arabic Word's. */
 const TYPED_UNITS: Readonly<Record<string, number>> = {
     pt: 1,
+    pi: 12,
     in: PT_PER_INCH,
     '"': PT_PER_INCH,
     cm: PT_PER_INCH / 2.54,
@@ -97,7 +104,7 @@ export function typedPoints(
     min: number,
     max: number,
 ): number | undefined {
-    const typed = Number.parseFloat(text.trim().replace(',', '.'));
+    const typed = typedLength(text, unit);
     if (!Number.isFinite(typed)) return undefined;
-    return Math.round(Math.min(max, Math.max(min, typed * PT_PER[unit])) * 20) / 20;
+    return Math.round(Math.min(max, Math.max(min, typed)) * 20) / 20;
 }

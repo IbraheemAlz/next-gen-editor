@@ -133,6 +133,11 @@ const SAMPLES: &[(At, &str)] = &[
     (INTRO, r#""SET_LINE_NUMBERING","numbering":{}"#),
     (
         INTRO,
+        r#""SET_NOTE_NUMBERING","endnotes":false,"whole_document":false,
+           "numbering":{"format":"lowerRoman","start_at":3,"restart":"Continuous"}"#,
+    ),
+    (
+        INTRO,
         r#""SET_PAGE_SETUP","orientation":"Landscape","vertical_alignment":"Center""#,
     ),
     (

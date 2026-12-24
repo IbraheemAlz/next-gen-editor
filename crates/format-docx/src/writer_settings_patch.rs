@@ -24,6 +24,10 @@
 //! - turned OFF → every occurrence is removed (`w:val="0"` would also do,
 //!   Word drops the element).
 //!
+//! How the notes are numbered (`<w:footnotePr>` / `<w:endnotePr>`, issue
+//! #1339) goes by the same comparison, child by child: which stories are the
+//! separators stays what the source says.
+//!
 //! A package without a settings part gets one ([`build_settings_xml`])
 //! only when the document has something to say in it: a toggle that is on,
 //! a tab grid of its own (`<w:defaultTabStop>`, issue #639), the Word
@@ -32,8 +36,8 @@
 //! (issues #873 / #1083); the writer adds its content-type override and document
 //! relationship the way it adds every other part it mints.
 
-use super::part_edit::{Edit, scan};
-use crate::parts::footnotes::emit_note_pr;
+use super::part_edit::{Child, Edit, scan};
+use crate::parts::footnotes::{emit_note_pr, note_pr_children};
 use crate::parts::settings::{SettingsPart, parse_settings_xml};
 use engine::{DocumentProtection, DocumentSettings, NoteProps};
 
@@ -184,11 +188,43 @@ const TOGGLES: [Toggle; 5] = [
     },
 ];
 
-/// Issue #354 — the patched `settings.xml` for the live `settings`, or
+/// The elements that say how the footnotes and the endnotes are numbered.
+const NOTE_PROPS: [&str; 2] = ["w:footnotePr", "w:endnotePr"];
+
+/// The `<w:footnotePr>` / `<w:endnotePr>` element `xml`, which reads as
+/// `source`, made to say `live`.
+fn patch_note_pr(xml: &[u8], qname: &str, source: &NoteProps, live: &NoteProps) -> Option<String> {
+    let layout = scan(xml, qname.as_bytes())?;
+    let place = |child: &Child| match child.qname.as_slice() {
+        b"w:pos" => 0,
+        b"w:numFmt" | b"mc:AlternateContent" => 1,
+        b"w:numStart" => 2,
+        b"w:numRestart" => 3,
+        _ => 4,
+    };
+    let mut edits = Vec::new();
+    let (source, live) = (note_pr_children(source), note_pr_children(live));
+    for (n, (was, is)) in source.iter().zip(live).enumerate() {
+        if *was != is {
+            let before = layout.children.iter().rposition(|c| place(c) < n);
+            edits.push(layout.insert_after(before, is));
+            let old = layout.children.iter().filter(|c| place(c) == n);
+            edits.extend(old.map(|c| Edit::replace(c, String::new())));
+        }
+    }
+    String::from_utf8(layout.apply(xml, edits)?).ok()
+}
+
+/// Issue #354 — the patched `settings.xml` for the live `settings` and the
+/// live `notes` (the footnotes', then the endnotes'), or
 /// `None` when every owned setting still reads as the source part says
 /// (the passthrough keeps the bytes) or the part cannot be patched (it
 /// is then kept as it is — the reader saw the same unreadable part).
-pub(super) fn patch_settings_xml(xml: &[u8], settings: &DocumentSettings) -> Option<Vec<u8>> {
+pub(super) fn patch_settings_xml(
+    xml: &[u8],
+    settings: &DocumentSettings,
+    notes: [&NoteProps; 2],
+) -> Option<Vec<u8>> {
     let source = parse_settings_xml(xml).ok()?;
     /* What stands in the part from now on: an element, or nothing. */
     let mut changed: Vec<(&str, Option<String>)> = TOGGLES
@@ -204,10 +240,20 @@ pub(super) fn patch_settings_xml(xml: &[u8], settings: &DocumentSettings) -> Opt
         let element = settings.protection.as_ref();
         changed.push((PROTECTION, element.map(|p| protection_xml(p, strict))));
     }
-    if changed.is_empty() {
+    let sources = [&source.footnote_props, &source.endnote_props];
+    if changed.is_empty() && notes == sources {
         return None;
     }
     let layout = scan(xml, b"w:settings")?;
+    let insert = |qname: &str, element: String| {
+        /* After the last child the schema ranks before this one. */
+        let own = rank(qname.as_bytes()).unwrap_or(0);
+        let before = layout
+            .children
+            .iter()
+            .rposition(|c| rank(&c.qname).is_some_and(|r| r < own));
+        layout.insert_after(before, element)
+    };
     let mut edits: Vec<Edit> = Vec::new();
     for (qname, element) in changed {
         /* Every source occurrence goes (an off spelling when turning on). */
@@ -218,16 +264,25 @@ pub(super) fn patch_settings_xml(xml: &[u8], settings: &DocumentSettings) -> Opt
                 .filter(|c| c.qname == qname.as_bytes())
                 .map(|c| Edit::replace(c, String::new())),
         );
-        let Some(element) = element else {
+        edits.extend(element.map(|element| insert(qname, element)));
+    }
+    for (qname, (live, source)) in NOTE_PROPS.into_iter().zip(notes.into_iter().zip(sources)) {
+        if live == source {
             continue;
-        };
-        /* After the last child the schema ranks before this one. */
-        let own = rank(qname.as_bytes()).unwrap_or(0);
-        let before = layout
-            .children
-            .iter()
-            .rposition(|c| rank(&c.qname).is_some_and(|r| r < own));
-        edits.push(layout.insert_after(before, element));
+        }
+        /* Of several the reader takes the last. */
+        let mut children = layout.children.iter();
+        edits.push(match children.rfind(|c| c.qname == qname.as_bytes()) {
+            Some(child) => {
+                let element = xml.get(child.start..child.end)?;
+                Edit::replace(child, patch_note_pr(element, qname, source, live)?)
+            }
+            None => {
+                let mut element = String::new();
+                emit_note_pr(qname, live, &mut element);
+                insert(qname, element)
+            }
+        });
     }
     layout.apply(xml, edits)
 }
@@ -332,7 +387,7 @@ pub(super) fn build_settings_xml(
         super::push_escaped_attr(&sign.to_string(), &mut val);
         children.push((qname, format!("<{qname} w:val=\"{val}\"/>")));
     }
-    for (qname, props) in ["w:footnotePr", "w:endnotePr"].into_iter().zip(notes) {
+    for (qname, props) in NOTE_PROPS.into_iter().zip(notes) {
         if !props.is_empty() {
             let mut xml = String::new();
             emit_note_pr(qname, props, &mut xml);

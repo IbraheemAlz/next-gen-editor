@@ -72,6 +72,10 @@
 //!   package its larger parts; the bytes stand once beside them
 //!   ([`crate::snapshot_parts`]). In an older one every undo step holds the
 //!   bytes themselves, and the package refers to those of the current step.
+//! * **v8** (issue #1339) — the pattern a note's number is written by
+//!   (`NoteProps::num_pattern`) and a command that changes how notes are
+//!   numbered. Older builds read a pattern as 1, 2, 3 and kept its bytes: the
+//!   same function reads the numbering back from them.
 //!
 //! ## Untrusted input — declared lengths are checked first (issue #422)
 //!
@@ -115,7 +119,7 @@ use serde::{Serialize, Serializer};
 /// MessagePack decoder as if it were a document.
 pub const MAGIC: [u8; 4] = *b"NGES";
 /// Format version this build writes.
-pub const FORMAT_VERSION: u8 = 7;
+pub const FORMAT_VERSION: u8 = 8;
 /// Oldest format version this build can still read.
 pub const MIN_SUPPORTED_VERSION: u8 = 1;
 /// Bytes preceding the payload: `MAGIC` + the version byte.
@@ -1243,6 +1247,7 @@ mod tests {
                         instruction: "FILENAME".into(),
                         open: br#"<w:fldSimple w:instr=" FILENAME ">"#.to_vec(),
                         close: b"</w:fldSimple>".to_vec(),
+                        by_hand: true,
                     })),
                 }],
                 ..p

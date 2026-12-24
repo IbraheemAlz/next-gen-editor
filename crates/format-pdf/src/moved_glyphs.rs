@@ -16,22 +16,48 @@
 //! or the glyph's own). The ink stays where it was, the code stands at the pen,
 //! on the baseline. A CFF program has no such glyphs, and a face that is embedded
 //! whole gets none: there everything is written at the place of its ink.
+//!
+//! In the same way a right-to-left letter that several glyphs draw gets ONE that
+//! draws them all ([`joined`]): the lam of لك in Amiri, the Arabic face of a new
+//! document, or a letter with a stroke that fills the line. An `/ActualText` says
+//! what such glyphs mean, but Firefox does not read it, and cuts the line there:
+//! the pieces were copied in the wrong order. A joiner and a no-break space, which
+//! the glyph of the space draws, are such letters too.
+//!
+//! And a letter that has much more or less room on the line than of its own gets
+//! one with that room: spaced out text, or the ز in front of a ي and the ك whose
+//! arm lies over the letter before it, in Amiri. Every reader takes the gap for a
+//! space ("وزير" was not found), and Firefox cuts the line where the next letter
+//! begins far inside this one ("شركة").
 
 use crate::font_program::{Outlines, be16, be32, sfnt_table, with_tables};
-use crate::text_map::UnicodeMap;
+use crate::text_map::{Cluster, Piece, UnicodeMap, is_vowel_sign, shows};
 use crate::{FAUX_ITALIC_SHEAR, FontObj};
 use layout::{PositionedGlyph, VisualRun};
+use rustybuzz::ttf_parser::GlyphId;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use text_pipeline::LoadedFont;
+use text_pipeline::{LoadedFont, ShapingDirection};
 
-/// A glyph that is drawn beside the pen: how far, in font units (to the right,
-/// up), and whether it takes its own room on the line or none.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// A glyph the embedded program gets.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Moved {
-    glyph: u16,
-    by: [i16; 2],
-    takes_room: bool,
+    /// What it draws: glyphs of the face, and how far each stands from the pen
+    /// in font units (to the right, up). Never empty.
+    parts: Vec<(u16, [i16; 2])>,
+    room: Room,
+    /// The character it reads as; `None` for what its one part does.
+    reads: Option<char>,
+}
+
+/// The room a glyph takes on the line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Room {
+    None,
+    /// As much as its one part.
+    Own,
+    /// This much, in font units.
+    Wide(u16),
 }
 
 /// The moved glyphs of one face: their ids follow the face's own.
@@ -42,6 +68,35 @@ pub(crate) struct MovedGlyphs {
     off: bool,
 }
 
+/// How far a glyph `right` and `up` from the pen (px) is from it in font units;
+/// `None` for one too far away.
+fn way(run: &VisualRun, face: &LoadedFont, [right, up]: [f32; 2]) -> Option<[i16; 2]> {
+    let em = f32::from(face.units_per_em()) / run.attrs.px_size;
+    let up = up * em;
+    let slant = if run.attrs.faux_italic {
+        FAUX_ITALIC_SHEAR
+    } else {
+        0.0
+    };
+    let right = right * em / run.attrs.fx.x_scale - slant * up;
+    let units = |v: f32| {
+        let v = v.round();
+        (v.abs() <= f32::from(i16::MAX)).then_some(v as i16)
+    };
+    Some([units(right)?, units(up)?])
+}
+
+/// The room `wide` pixels are, in font units.
+fn room_of(run: &VisualRun, face: &LoadedFont, wide: f32) -> Option<Room> {
+    let em = f32::from(face.units_per_em()) / run.attrs.px_size;
+    let units = (wide * em / run.attrs.fx.x_scale).round();
+    match units {
+        _ if units <= 0.0 => Some(Room::None),
+        _ if units <= f32::from(i16::MAX) => Some(Room::Wide(units as u16)),
+        _ => None,
+    }
+}
+
 /// The code to show `glyph` of `run` with at the pen, on the baseline; `None`
 /// for one that stands there already, or that `face` cannot have moved.
 pub(crate) fn code(
@@ -50,40 +105,104 @@ pub(crate) fn code(
     face: &LoadedFont,
     fo: &FontObj,
 ) -> Option<u16> {
-    let takes_room = glyph.x_advance != 0.0;
-    if (takes_room && glyph.y_offset == 0.0) || fo.moved.borrow().off {
+    let (file, id) = (face.face_rustybuzz(), GlyphId(glyph.id));
+    let own = file.glyph_hor_advance(id).unwrap_or(0);
+    /* Kerning as Latin text has it is nothing to a reader. */
+    let em = face.units_per_em();
+    let usual = own.saturating_sub(em / 6)..=own.saturating_add(em / 20);
+    let room = match room_of(run, face, glyph.x_advance)? {
+        Room::Wide(wide) if usual.contains(&wide) => Room::Own,
+        room => room,
+    };
+    if (room == Room::Own && glyph.y_offset == 0.0) || fo.moved.borrow().off {
         return None;
     }
-    let em = f32::from(face.units_per_em()) / run.attrs.px_size;
-    let up = glyph.y_offset * em;
-    let slant = if run.attrs.faux_italic {
-        FAUX_ITALIC_SHEAR
-    } else {
-        0.0
+    let by = way(run, face, [glyph.x_offset, glyph.y_offset])?;
+    /* Nothing to draw: a joiner has no width, and a space may be as wide as it
+    likes. */
+    let empty = || file.glyph_bounding_box(id).is_none();
+    let as_it_is = match room {
+        Room::None => by == [0, 0] && own == 0 && empty(),
+        Room::Own => by == [0, 0],
+        Room::Wide(_) => empty(),
     };
-    let right = glyph.x_offset * em / run.attrs.fx.x_scale - slant * up;
-    let units = |v: f32| {
-        let v = v.round();
-        (v.abs() <= f32::from(i16::MAX)).then_some(v as i16)
-    };
+    if as_it_is {
+        return None;
+    }
     let moved = Moved {
-        glyph: glyph.id,
-        by: [units(right)?, units(up)?],
-        takes_room,
+        parts: vec![(glyph.id, by)],
+        room,
+        reads: None,
     };
-    /* Nothing to draw and no width: a joiner. */
-    let as_it_is = || {
-        let (own, id) = (
-            face.face_rustybuzz(),
-            rustybuzz::ttf_parser::GlyphId(glyph.id),
-        );
-        own.glyph_hor_advance(id).unwrap_or(0) == 0 && own.glyph_bounding_box(id).is_none()
-    };
-    if moved.by == [0, 0] && (takes_room || as_it_is()) {
-        return None;
-    }
     let id = fo.moved.borrow_mut().id_of(moved, face)?;
     Some(fo.show_code(id))
+}
+
+/// Cluster `c` of a right-to-left `run`, whose glyphs do not spell it, as codes
+/// that do, from left to right: its vowel signs, then one code that draws all the
+/// rest and reads as the letter. `None` where that cannot be: it is more than one
+/// letter, or `face` cannot have such a glyph.
+pub(crate) fn joined(
+    run: &VisualRun,
+    c: &Cluster<'_>,
+    face: &LoadedFont,
+    fo: &FontObj,
+    decodes: Option<&UnicodeMap>,
+) -> Option<Vec<Piece>> {
+    if run.direction != ShapingDirection::Rtl || fo.moved.borrow().off {
+        return None;
+    }
+    let mut letters: Vec<char> = c.text.as_deref()?.chars().collect();
+    let (mut pieces, mut parts) = (Vec::new(), Vec::new());
+    let (mut pen, mut stands_for) = (0.0, None);
+    for glyph in &run.glyphs[c.glyphs.clone()] {
+        let at = pen + glyph.x_offset;
+        pen += glyph.x_advance;
+        if !shows(glyph) {
+            continue;
+        }
+        let sign = decodes
+            .and_then(|map| map.get(&glyph.id))
+            .filter(|read| glyph.x_advance == 0.0 && read.iter().all(|&c| is_vowel_sign(c)));
+        let Some(sign) = sign else {
+            parts.push((glyph.id, way(run, face, [at, glyph.y_offset])?));
+            stands_for.get_or_insert(glyph);
+            continue;
+        };
+        for read in sign {
+            let place = letters.iter().position(|c| c == read)?;
+            letters.remove(place);
+        }
+        pieces.push(Piece::of(PositionedGlyph {
+            x_offset: at,
+            ..glyph.clone()
+        }));
+    }
+    let &[letter] = letters.as_slice() else {
+        return None;
+    };
+    let glyph = stands_for?;
+    let room = match room_of(run, face, pen)? {
+        /* A space may be as wide as the line needs it. */
+        Room::Wide(_) if parts == [(glyph.id, [0, 0])] => Room::Own,
+        room => room,
+    };
+    let moved = Moved {
+        parts,
+        room,
+        reads: Some(letter),
+    };
+    let id = fo.moved.borrow_mut().id_of(moved, face)?;
+    pieces.push(Piece {
+        code: Some(fo.show_code(id)),
+        ..Piece::of(PositionedGlyph {
+            x_advance: pen,
+            x_offset: 0.0,
+            y_offset: 0.0,
+            ..glyph.clone()
+        })
+    });
+    Some(pieces)
 }
 
 impl MovedGlyphs {
@@ -123,7 +242,7 @@ impl MovedGlyphs {
         if id == u16::MAX {
             return None;
         }
-        self.ids.insert(moved, id);
+        self.ids.insert(moved.clone(), id);
         self.in_order.push(moved);
         Some(id)
     }
@@ -137,7 +256,8 @@ impl MovedGlyphs {
         Cow::Owned(format!("{id}{:?}", self.in_order))
     }
 
-    /// `map` with the moved glyphs: each reads like the one it is made of.
+    /// `map` with the moved glyphs: each reads like the one it is made of, or as
+    /// it says.
     pub(crate) fn decodes<'a>(&self, map: Option<&'a UnicodeMap>) -> Option<Cow<'a, UnicodeMap>> {
         let map = map?;
         if self.in_order.is_empty() {
@@ -145,8 +265,9 @@ impl MovedGlyphs {
         }
         let mut all = map.clone();
         for (moved, &id) in &self.ids {
-            if let Some(text) = map.get(&moved.glyph) {
-                all.insert(id, text.clone());
+            let own = || map.get(&moved.parts[0].0).cloned();
+            if let Some(text) = moved.reads.map(|c| vec![c]).or_else(own) {
+                all.insert(id, text);
             }
         }
         Some(Cow::Owned(all))
@@ -155,11 +276,14 @@ impl MovedGlyphs {
     /// The advances of the face, `own` (1000 units to the em), with those of the
     /// moved glyphs.
     pub(crate) fn widths(&self, mut own: Vec<f32>, units_per_em: u16) -> Vec<f32> {
-        let least = f32::from(least_room(units_per_em)) * 1000.0 / f32::from(units_per_em);
+        let em1000 = |units: u16| f32::from(units) * 1000.0 / f32::from(units_per_em);
         for moved in &self.in_order {
-            let glyph = usize::from(moved.glyph);
-            let wide = own.get(glyph).copied().unwrap_or(0.0);
-            own.push(if moved.takes_room { wide } else { least });
+            let part = usize::from(moved.parts[0].0);
+            own.push(match moved.room {
+                Room::None => em1000(least_room(units_per_em)),
+                Room::Own => own.get(part).copied().unwrap_or(0.0),
+                Room::Wide(units) => em1000(units),
+            });
         }
         own
     }
@@ -241,32 +365,44 @@ fn with_composites(data: &[u8], list: &[Moved]) -> Option<Vec<u8>> {
     let mut glyphs = glyf.get(..*places.last()? as usize)?.to_vec();
     let mut starts = places.clone();
     let mut metrics: Vec<[u16; 2]> = (0..own).map(metric).collect::<Option<_>>()?;
+    let mut most_parts = 1;
     for moved in list {
         glyphs.resize(glyphs.len().next_multiple_of(4), 0);
         *starts.last_mut()? = u32::try_from(glyphs.len()).ok()?;
-        let source = outline(moved.glyph)?;
-        let [right, up] = moved.by;
-        let mut bearing = 0;
-        if !source.is_empty() {
+        let mut parts: Vec<[i16; 3]> = Vec::with_capacity(moved.parts.len() + 1);
+        let mut edges: Option<[i16; 4]> = None;
+        for &(glyph, [right, up]) in &moved.parts {
+            let source = outline(glyph)?;
+            if source.is_empty() {
+                continue;
+            }
             let edge = |at: usize, by: i16| (be16(source, at)? as i16).checked_add(by);
             let [x0, y0] = [edge(2, right)?, edge(4, up)?];
             let [x1, y1] = [edge(6, right)?, edge(8, up)?];
+            let [a, b, c, d] = edges.unwrap_or([x0, y0, x1, y1]);
+            edges = Some([x0.min(a), y0.min(b), x1.max(c), y1.max(d)]);
+            parts.push([glyph as i16, right, up]);
+        }
+        let mut bearing = 0;
+        if let Some([x0, y0, x1, y1]) = edges {
             bearing = x0 as u16;
             let reach = reach([y0, y1], units_per_em);
             let to = |edge: i16| reach.unwrap_or(edge);
+            parts.extend(reach.map(|y| [point as i16, x0, y]));
+            most_parts = most_parts.max(u16::try_from(parts.len()).ok()?);
             let mut words = vec![-1, x0, y0.min(to(y0)), x1, y1.max(to(y1))];
-            words.extend([MOVED_COMPONENT, moved.glyph as i16, right, up]);
-            if let Some(y) = reach {
-                words[5] |= MORE_COMPONENTS;
-                words.extend([MOVED_COMPONENT, point as i16, x0, y]);
+            for (left, part) in (0..parts.len()).rev().zip(&parts) {
+                let more = if left > 0 { MORE_COMPONENTS } else { 0 };
+                words.push(MOVED_COMPONENT | more);
+                words.extend(part);
             }
             glyphs.extend(words.into_iter().flat_map(i16::to_be_bytes));
         }
         starts.push(u32::try_from(glyphs.len()).ok()?);
-        let advance = if moved.takes_room {
-            metric(moved.glyph)?[0]
-        } else {
-            least_room(units_per_em)
+        let advance = match moved.room {
+            Room::None => least_room(units_per_em),
+            Room::Own => metric(moved.parts[0].0)?[0],
+            Room::Wide(units) => units,
         };
         metrics.push([advance, bearing]);
     }
@@ -283,11 +419,15 @@ fn with_composites(data: &[u8], list: &[Moved]) -> Option<Vec<u8>> {
     };
     put(&mut head, 50, 1)?;
     put(&mut hhea, 34, count)?;
-    /* What a rasterizer makes room for: the point, and one more level of
-    components. */
-    let most = |a: usize, b: usize| Some(be16(&maxp, a)?.max(be16(&maxp, b)?).saturating_add(1));
+    /* What a rasterizer makes room for: the parts, the point, and one more level
+    of components. */
+    let most = |a: usize, b: usize| {
+        let one = be16(&maxp, a)?.max(be16(&maxp, b)?);
+        Some(one.saturating_mul(most_parts).saturating_add(1))
+    };
     let (points, contours) = (most(6, 14)?, most(8, 16)?);
-    let (elements, depth) = (be16(&maxp, 28)?.max(2), be16(&maxp, 30)?.saturating_add(1));
+    let elements = be16(&maxp, 28)?.max(most_parts).max(2);
+    let depth = be16(&maxp, 30)?.saturating_add(1);
     for (at, value) in [
         (4, count),
         (14, points),

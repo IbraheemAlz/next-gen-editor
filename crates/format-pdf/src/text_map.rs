@@ -41,8 +41,11 @@
 //!   … EMC` marked-content sequence (ISO 32000-1 §14.9.4), which replaces
 //!   the decoded glyphs in a reader's extraction (poppler's `pdftotext`,
 //!   which `tools/pdf-validate` runs, honours it). Copy, search and a
-//!   screen reader then get exactly the source text: `تَ` after `بَ`, a
-//!   real U+2010, Kashida-justified Arabic without its tatweels.
+//!   screen reader then get exactly the source text: a real U+2010, `fi`
+//!   where the text has U+FB01. Firefox does not know it and cuts the line
+//!   there, which puts right-to-left text in the wrong order: a letter of
+//!   such text gets ONE code instead (`moved_glyphs::joined`), its
+//!   tatweels and all.
 //!
 //! A SYMBOL run (issue #764: a `<w:sym>`, or one code of a run set in
 //! Symbol / Wingdings that no loaded face answers to) draws the Unicode
@@ -159,6 +162,26 @@ pub(crate) struct Cluster<'a> {
     /// A note reference (issue #80): its continuation glyphs are
     /// `synthetic` only for the caret, they are the marker's characters.
     note_marker: bool,
+}
+
+/// One code of a cluster that is not written glyph for glyph.
+pub(crate) struct Piece {
+    /// Where it stands and what it takes.
+    pub(crate) glyph: PositionedGlyph,
+    /// Invisible, and so many times as wide as the glyph is.
+    pub(crate) narrow: Option<f32>,
+    /// The code, where it is not the glyph's own.
+    pub(crate) code: Option<u16>,
+}
+
+impl Piece {
+    pub(crate) fn of(glyph: PositionedGlyph) -> Self {
+        Self {
+            glyph,
+            narrow: None,
+            code: None,
+        }
+    }
 }
 
 impl<'a> Cluster<'a> {
@@ -631,8 +654,8 @@ fn add_leader_mappings(run: &VisualRun, fonts: &FontStack, map: &mut UnicodeMap)
 /// source cluster of its own), so the cluster harvest skips it. Map every
 /// synthetic occurrence of the face's Tatweel glyph to `'\u{0640}'` — the
 /// character the glyph draws, which PDF/A's every-glyph-maps rule needs.
-/// Issue #680: the elongated cluster's `/ActualText` keeps it out of the
-/// extracted text, which is the source text without tatweels.
+/// Issue #680: it is not in the extracted text, which is the source text: it
+/// is part of its letter's code, or under its cluster's `/ActualText`.
 fn add_kashida_mappings(run: &VisualRun, fonts: &FontStack, map: &mut UnicodeMap) {
     let Some(face) = fonts.face(&run.font) else {
         return;
