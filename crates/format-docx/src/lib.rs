@@ -34,6 +34,8 @@ pub mod parts;
 /// Issue #191 — crop, rotation and flips through read, save, resize, drag.
 #[cfg(test)]
 mod picture_framing_tests;
+#[cfg(test)]
+mod picture_parts_tests;
 pub mod reader;
 #[cfg(test)]
 mod reader_block_placement_tests;

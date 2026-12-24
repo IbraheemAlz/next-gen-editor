@@ -590,6 +590,8 @@ pub(crate) fn plan_new_media(
             let place = entry_of.entry(part_or_key.clone()).or_insert_with(|| {
                 if package.holds(part_or_key) {
                     let rel_type = match leads_to.get(part_or_key) {
+                        /* Issue #223 — no other relationship shows one. */
+                        _ if matches!(reference, Reference::Picture { .. }) => IMAGE_REL_TYPE,
                         Some(rel_type) => rel_type,
                         None if part_or_key.ends_with(".xml") => CHART_REL_TYPE,
                         None => IMAGE_REL_TYPE,

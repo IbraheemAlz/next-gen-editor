@@ -295,6 +295,19 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| s.to_string())
 }
 
+/// `name` with `%XX` for every byte that cannot stand in the path of a URI.
+fn percent_encode(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for b in name.bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~!$&'()*+,;=:@".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 /// Resolve a relationship `target` against `source_part` (the part whose
 /// rels file holds it; `""` for the package root) per OPC §9.3. `.` and
 /// empty segments vanish, `..` pops, a leading `/` is package-absolute,
@@ -324,13 +337,18 @@ pub fn resolve_part_target(source_part: &str, target: &str) -> Result<String, Do
 }
 
 /// The archive entry names a `target` may denote, best first: the
-/// percent-decoded resolution, then (when different) the literal one.
+/// percent-decoded resolution, then (when different) the literal one, then
+/// (issue #223) the escaped one: .NET's packages write a part's name as it is
+/// into the relationship and escaped into the archive.
 pub fn target_candidates(source_part: &str, target: &str) -> Result<Vec<String>, DocxError> {
     let decoded = resolve_part_target(source_part, &percent_decode(target))?;
     let literal = resolve_part_target(source_part, target)?;
+    let escaped = percent_encode(&decoded);
     let mut out = vec![decoded];
-    if out[0] != literal {
-        out.push(literal);
+    for name in [literal, escaped] {
+        if !out.contains(&name) {
+            out.push(name);
+        }
     }
     Ok(out)
 }
@@ -385,6 +403,14 @@ mod tests {
         assert_eq!(
             target_candidates("word/document.xml", "my%20styles.xml").unwrap(),
             vec!["word/my styles.xml", "word/my%20styles.xml"]
+        );
+        /* Issue #223 — and the other way round. */
+        assert_eq!(
+            target_candidates("word/document.xml", "media/صورة 1.png").unwrap(),
+            vec![
+                "word/media/صورة 1.png",
+                "word/media/%D8%B5%D9%88%D8%B1%D8%A9%201.png"
+            ]
         );
         assert_eq!(percent_decode("100%"), "100%");
         assert_eq!(percent_decode("%zz"), "%zz");

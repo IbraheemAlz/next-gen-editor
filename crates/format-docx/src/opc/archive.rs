@@ -9,6 +9,7 @@
 //! model can never drift, because we re-emit them as raw bytes.
 
 use crate::error::{DocxError, DocxWarning};
+use crate::media_plan::{IMAGE_REL_TYPE, Package};
 use crate::opc::limits::{
     PackageLimits, check_xml_part, is_walked_xml_part, read_entry_bounded, read_package_entries,
 };
@@ -23,6 +24,7 @@ use crate::parts::header::parse_header_xml;
 use crate::parts::numbering::{link_list_styles, parse_numbering_xml};
 use crate::parts::rels::{parse_rels_xml, resolve_target};
 use crate::parts::styles::{StyleTable, parse_styles_xml};
+use crate::schema::family::same_uri;
 use crate::style_resolver::StyleResolver;
 use engine::numbering::resolve_story_markers;
 use engine::{DocumentTree, ImageBlob};
@@ -612,17 +614,16 @@ fn read_docx_scoped(
       or resolve them, leaving raw `rId` strings as targets. Resolve
       against the part-local table; unresolved links drop, exactly the
       body semantics. */
-    /* Phase 7 / issue #188 — image blobs out of `word/media/`, keyed by
-    the resolved TARGET entry name (`word/media/image2.png`), never by
-    the bare relationship id: rel ids are scoped per part, so a header's
-    `rId5` and the body's `rId5` may name different pictures. Each part
-    registers its own rels (body here, header / footer below, notes
-    further down) and every picture is stamped with the media key its
-    part-local `r:embed` resolves to (`InlineKind::Image::media_key`). The
-    relationship `Type` would be the canonical filter (`.../image`), but
-    the pass is lenient — any rel resolving into `word/media/` counts. */
+    /* Phase 7 / issue #188 — image blobs, keyed by the resolved TARGET entry
+    name (`word/media/image2.png`), never by the bare relationship id: rel
+    ids are scoped per part, so a header's `rId5` and the body's `rId5` may
+    name different pictures. Each part registers its own rels (body here,
+    header / footer below, notes further down) and every picture is stamped
+    with the media key its part-local `r:embed` resolves to
+    (`InlineKind::Image::media_key`). */
+    let package = Package::of_entries(&other_entries);
     let mut media: HashMap<String, ImageBlob> = HashMap::new();
-    let body_media_keys = register_part_media(&other_entries, &part_names.main, &rels, &mut media);
+    let body_media_keys = register_part_media(&package, &part_names.main, &mut media);
     for (rid, blocks) in headers.iter_mut().chain(footers.iter_mut()) {
         if !numbering.num_instances.is_empty() {
             resolve_story_markers(blocks, &numbering, no_language);
@@ -637,7 +638,7 @@ fn read_docx_scoped(
                 .unwrap_or_default();
             resolve_hyperlinks(blocks, &part_rels);
             /* Issue #188 / #78 — part-local picture rels. */
-            let keys = register_part_media(&other_entries, &entry, &part_rels, &mut media);
+            let keys = register_part_media(&package, &entry, &mut media);
             stamp_media_keys(blocks, &keys);
             crate::parts::chart::stamp_part_charts(blocks, &other_entries, &entry, &part_rels);
         }
@@ -776,7 +777,7 @@ fn read_docx_scoped(
             .and_then(|(_, b)| parse_rels_xml(b).ok())
             .unwrap_or_default();
         /* Issue #188 — note pictures resolve against the note part's rels. */
-        let note_media_keys = register_part_media(&other_entries, entry, &part_rels, &mut media);
+        let note_media_keys = register_part_media(&package, entry, &mut media);
         let mut stories: HashMap<i32, engine::NoteStory> = HashMap::with_capacity(part.notes.len());
         for mut story in part.notes {
             if !numbering.num_instances.is_empty() {
@@ -1130,11 +1131,8 @@ fn normalise_part(
     }
 }
 
-/// Guess a MIME type from a `word/media/*` archive entry name. The OOXML
-/// spec routes media discovery through the rels `Type` attribute; this
-/// helper is the fallback for archives that drop the `Type` (or for
-/// future formats the parser does not catalogue yet). Defaults to
-/// `application/octet-stream` so the renderer's `createImageBitmap` can
+/// Guess a picture's MIME type from the name of its archive entry. Defaults
+/// to `application/octet-stream` so the renderer's `createImageBitmap` can
 /// still try.
 fn guess_image_mime(entry: &str) -> &'static str {
     let lower = entry.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
@@ -1187,37 +1185,34 @@ fn lower_shapes(
 ) {
     use crate::parts::shape::{DiagramPart, MAX_READ_AGAIN, PartScope, lower_part};
     /* What every part costs the first time, and what may be read again. */
-    let package: usize = entries.iter().map(|(_, b)| b.len()).sum();
-    let again = std::cell::Cell::new(MAX_READ_AGAIN + package);
-    let bytes_of = |name: &str| {
-        entries
-            .iter()
-            .find_map(|(n, b)| (n == name).then_some(b.as_slice()))
-    };
+    let size: usize = entries.iter().map(|(_, b)| b.len()).sum();
+    let again = std::cell::Cell::new(MAX_READ_AGAIN + size);
+    let package = Package::of_entries(entries);
     let rels_of = |part: &str| -> HashMap<String, String> {
-        bytes_of(&part_rels_entry_name(part))
+        package
+            .part(&part_rels_entry_name(part))
             .and_then(|b| parse_rels_xml(b).ok())
             .unwrap_or_default()
     };
     let theme = crate::parts::shape_color::ShapeTheme::read(
         document.theme.as_deref(),
-        bytes_of(&part_names.theme),
+        package.part(&part_names.theme),
     );
     let mut media = std::mem::take(&mut document.media);
     /* Every story of one part at a time: its pictures are looked up once,
     and a VML shape type is known to the stories after the one it is in. */
     type Stories<'b> = Vec<&'b mut [engine::Block]>;
     let mut lower = |stories: Stories<'_>, part: &str, rels: &HashMap<String, String>| {
-        let keys = register_part_media(entries, part, rels, &mut media);
+        let keys = register_part_media(&package, part, &mut media);
         let extra = std::cell::RefCell::new(&mut media);
         /* The data model of a diagram names the drawing Word saved for it
         by a relationship of the part the diagram is IN. */
         let diagram = |rid: &str| -> Option<DiagramPart> {
-            let data = bytes_of(&resolve_in_package(entries, part, rels.get(rid)?))?;
+            let data = package.part(&resolve_in_package(entries, part, rels.get(rid)?))?;
             let drawing = crate::parts::shape::diagram_drawing(data)?;
             let entry = resolve_in_package(entries, part, rels.get(&drawing)?);
-            let xml = bytes_of(&entry)?.to_vec();
-            let media = register_part_media(entries, &entry, &rels_of(&entry), *extra.borrow_mut());
+            let xml = package.part(&entry)?.to_vec();
+            let media = register_part_media(&package, &entry, *extra.borrow_mut());
             Some(DiagramPart { xml, media })
         };
         lower_part(
@@ -1286,45 +1281,30 @@ pub(crate) fn media_entry(
     if exists(&legacy) { legacy } else { entry }
 }
 
-/// Issue #188 — register every picture relationship of ONE part (`rels`
-/// is that part's own rels table, `source_part` its entry name) into
-/// `media`, keyed by the resolved target entry name, and return the
-/// part-local `rel id → media key` map. Identical targets reached from
-/// different parts (or under different ids) share one blob. Lenient
-/// like the pre-#188 pass: any relationship whose target resolves into
-/// `word/media/` and exists in the archive counts as a picture.
+/// Issue #188 — register every picture `source_part` relates to into `media`,
+/// keyed by the entry its relationship leads to, and return the part-local
+/// `rel id → media key` map. One entry reached from different parts (or under
+/// different ids) is one blob.
+///
+/// Issue #223 — a picture is what an IMAGE relationship leads to, wherever the
+/// part lies: an embedded object, a film or a sound in `word/media/` is none.
 fn register_part_media(
-    entries: &[(String, Vec<u8>)],
+    package: &Package<'_>,
     source_part: &str,
-    rels: &HashMap<String, String>,
     media: &mut HashMap<String, ImageBlob>,
 ) -> HashMap<String, String> {
     let mut keys: HashMap<String, String> = HashMap::new();
-    let exists = |name: &str| entries.iter().any(|(n, _)| n == name);
-    for (rid, target) in rels {
-        let entry = media_entry(&exists, source_part, target);
-        /* Issue #353 — media live in a `media/` directory next to the
-        main part, which is `word/media/` unless the main part moved. */
-        if !(entry.starts_with("media/") || entry.contains("/media/")) {
-            continue;
+    for (row, entry) in package.rows_of(source_part) {
+        if let Some(entry) = entry
+            && same_uri(&row.rel_type, IMAGE_REL_TYPE)
+            && let Some(bytes) = package.part(&entry)
+        {
+            media.entry(entry.clone()).or_insert_with(|| ImageBlob {
+                content_type: guess_image_mime(&entry).to_string(),
+                data: bytes.to_vec().into(),
+            });
+            keys.insert(row.id, entry);
         }
-        if !media.contains_key(&entry) {
-            let Some(bytes) = entries
-                .iter()
-                .find(|(n, _)| n == &entry)
-                .map(|(_, b)| b.clone())
-            else {
-                continue;
-            };
-            media.insert(
-                entry.clone(),
-                ImageBlob {
-                    content_type: guess_image_mime(&entry).to_string(),
-                    data: bytes.into(),
-                },
-            );
-        }
-        keys.insert(rid.clone(), entry);
     }
     keys
 }
