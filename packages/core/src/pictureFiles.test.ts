@@ -76,6 +76,24 @@ describe('reading them', () => {
         ]);
     });
 
+    it('asks the browser only for a picture whose file is not whole', async () => {
+        const asked: number[] = [];
+        vi.stubGlobal('createImageBitmap', async (blob: Blob) => {
+            asked.push(blob.size);
+            throw new Error('decode');
+        });
+        const frame = [0xff, 0xc0, 0, 11, 8, 0, 30, 0, 40, 1, 1, 0x11, 0];
+        const scan = [0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0, 1, 2, 3];
+        const whole = Uint8Array.from([0xff, 0xd8, ...frame, ...scan, 0xff, 0xd9]);
+        const { pictures, leftOut } = await readPictures([
+            file('whole.jpg', whole),
+            file('cut-off.jpg', whole.slice(0, -1)),
+        ]);
+        expect(pictures).toEqual([{ bytes: whole, mime: 'image/jpeg', width: 40, height: 30 }]);
+        expect(leftOut).toEqual([{ reason: 'NO_DATA', count: 1, files: ['cut-off.jpg'] }]);
+        expect(asked).toEqual([whole.length - 1]);
+    });
+
     it('refuses more than go in at once as a whole, unread', async () => {
         const half = huge('half.png', MAX_DOCUMENT_PICTURE_BYTES / 2);
         const heavy = await readPictures([half, half, huge('one.png', 1)]);
