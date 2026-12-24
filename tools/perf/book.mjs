@@ -117,7 +117,7 @@ export function watch() {
             while (waiting.size > 0) await new Promise((done) => setTimeout(done, 4));
             await frame();
             await frame();
-            if (waiting.size === 0) return performance.now() - (w.since ?? performance.now());
+            if (waiting.size === 0) return w.since === undefined ? 0 : performance.now() - w.since;
         }
     };
     w.begin = () => {
