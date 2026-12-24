@@ -90,6 +90,8 @@ test('Arabic text by a character of one’s own, in fewer columns', async ({ pag
     /* No tab, no comma: a paragraph a cell. */
     await expect(dialog.getByLabel('Separate text at')).toHaveValue('PARAGRAPH');
     await dialog.getByLabel('Separate text at').selectOption('OTHER');
+    const list = await dialog.getByLabel('Separate text at').boundingBox();
+    expect(list?.width, 'the choice stays readable beside its box').toBeGreaterThan(80);
     await dialog.getByRole('button', { name: 'OK' }).click();
     await expect(dialog.getByRole('alert')).toHaveText(/Type the character/);
     await dialog.getByLabel('Other separator').pressSequentially('؛');
