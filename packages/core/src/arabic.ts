@@ -721,6 +721,11 @@ export const ARABIC: Words = {
     },
     Details: 'التفاصيل',
     'Dismiss open issues notice': 'إخفاء الإشعار بمشكلات الفتح',
+    'Dismiss notice about the file': 'إخفاء الإشعار عن الملف',
+    'This document is digitally signed': 'هذا المستند موقّع رقميًا',
+    'Saving a change removes the signature.': 'حفظ أي تغيير يزيل التوقيع.',
+    'This document has macros': 'يحتوي هذا المستند على وحدات ماكرو',
+    'They stay in the file. They do not run here.': 'تبقى في الملف، ولا تُشغَّل هنا.',
     'A table is nested too deeply to edit; it is kept as-is and saved unchanged.':
         'أحد الجداول متداخل بعمق لا يسمح بتحريره؛ تُرك كما هو ويُحفظ من دون تغيير.',
     'A measurement could not be read; the default value is used instead.':
@@ -1994,6 +1999,9 @@ export const ARABIC: Words = {
     'Don’t save': 'عدم الحفظ',
     Documents: 'المستندات',
     'Word document': 'مستند Word',
+    'Word macro-enabled document': 'مستند Word ممكّن بماكرو',
+    'Word template': 'قالب Word',
+    'Word macro-enabled template': 'قالب Word ممكّن بماكرو',
 
     /* What saving says */
     'The document could not be saved because the editor restarted. Try again.':
@@ -2194,11 +2202,19 @@ export const ARABIC: Words = {
 
     /* What a save left out */
     'The macros are not in the saved copy.': 'وحدات الماكرو غير موجودة في النسخة المحفوظة.',
+    'A .docx or .dotx file cannot hold macros. The file you opened still has them.':
+        'لا يمكن لملف ‎.docx أو ‎.dotx أن يضم وحدات ماكرو. والملف الذي فتحته ما زال يحتوي عليها.',
     'The digital signature was removed because the document was changed.':
         'أُزيل التوقيع الرقمي لأن المستند تغيّر.',
     'It vouched for the document as it was signed.': 'كان يخص المستند كما كان عند توقيعه.',
     'What you typed is saved. Word would have put the old text back.':
         'ما كتبته محفوظ. ولولا ذلك لأعاد Word النص القديم.',
+    '{n} fields you changed are no longer filled in from the document’s properties or data.': {
+        one: 'لم يعد حقل واحد غيّرته يُملأ من خصائص المستند أو بياناته.',
+        two: 'لم يعد حقلان غيّرتهما يُملآن من خصائص المستند أو بياناته.',
+        few: 'لم تعد {n} حقول غيّرتها تُملأ من خصائص المستند أو بياناته.',
+        other: 'لم يعد {n} حقلًا غيّرته يُملأ من خصائص المستند أو بياناته.',
+    },
 
     /* Equations */
     Equation: 'معادلة',
