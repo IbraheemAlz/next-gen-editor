@@ -34,14 +34,18 @@ import {
     markArchiveSeen,
     setActiveLogDb,
     loadCleanMarker,
+    writeCleanMarker,
+    loadLogSession,
     loadRendererPref,
     loadRendererStreak,
+    emptyRecoveryLog,
     loadRecoveryLog,
+    newId,
     restoreArchive,
     saveRendererPref,
     saveRendererStreak,
     type ArchiveInfo,
-    type RecoveryLog,
+    type LogStart,
     type RendererStreak,
 } from './event-log';
 import { foldDownload, foldReply, foldWritten, type CleanMark } from './clean-state';
@@ -54,6 +58,8 @@ import {
     type Sweeper,
     type TabSession,
 } from './tab-session';
+import { whileWriting } from './copy-store';
+import { namedPictures } from './large-copy';
 import { devHooksEnabled } from '../dev-hooks';
 
 type WorkerReply = LogNote & {
@@ -65,8 +71,16 @@ type WorkerReply = LogNote & {
      *  by the worker around the dispatch. The unsaved-changes fold's input
      *  (`nextCleanState`); absent from a worker that does not report it. */
     documentChanged?: boolean;
+    /** Issue #837 - a paste's reply: the pictures its HTML only named and
+     *  nobody has any more, or that this document has no room for. */
+    leftOut?: PictureLeftOut[];
     /** Issue #1022 - SET_ASIDE reply: the archive entry just made. */
     aside?: string;
+    /** Issue #1128 - INIT / RECOVER reply: the event log takes what this
+     *  session writes. */
+    logOpen?: boolean;
+    /** Issue #1128 - RETIRE reply: the worker stays, see `keepUnlogged`. */
+    unlogged?: boolean;
     error?: string;
     trap?: boolean;
     /** Worker-context cross-origin isolation, reported in the INIT reply. */
@@ -301,37 +315,46 @@ const CARRY_OVER_MAX_AGE_MS = 2 * 60 * 1000;
 /** Issue #330 — how long a planned retirement may take before the
  *  worker is declared unresponsive and terminated anyway. */
 const RETIRE_TIMEOUT_MS = 3000;
+/** Issue #1135 - how long "Reload engine" goes along with a recovery whose
+ *  files have not come before it begins again. */
+const RECOVERY_PATIENCE_MS = 5000;
 /** Issue #428 - how long a prepared carry-over reload may take to start
  *  (`pagehide`) before the page is declared still alive and the unload
  *  guard re-armed. */
 const CARRY_OVER_WATCH_MS = 20_000;
 
-function writeCarryOver(documentId: string): void {
+/** Why "Recover" did nothing: the banner says it. */
+const NOT_SET_ASIDE =
+    'The current document could not be set aside, so the previous one was not ' +
+    'recovered (the browser storage may be full). Save your work first.';
+
+function writeCarryOver(documentId: string, session: string | undefined): void {
     try {
         globalThis.sessionStorage?.setItem(
             CARRY_OVER_KEY,
-            JSON.stringify({ documentId, at: Date.now() }),
+            JSON.stringify({ documentId, at: Date.now(), session }),
         );
     } catch {
         /* storage blocked: the reload starts a fresh session */
     }
 }
 
-/** Issue #330 — read AND remove the carry-over token: honoured once. */
-function takeCarryOver(documentId: string): boolean {
+/** Issue #330 — read AND remove the carry-over token: honoured once. It names
+ *  the session to go on with (issue #1128). */
+function takeCarryOver(documentId: string): { session?: string } | undefined {
     try {
         const raw = globalThis.sessionStorage?.getItem(CARRY_OVER_KEY);
         globalThis.sessionStorage?.removeItem(CARRY_OVER_KEY);
-        if (!raw) return false;
-        const t = JSON.parse(raw) as { documentId?: unknown; at?: unknown };
-        return (
+        if (!raw) return undefined;
+        const t = JSON.parse(raw) as { documentId?: unknown; at?: unknown; session?: string };
+        const holds =
             t.documentId === documentId &&
             typeof t.at === 'number' &&
             Date.now() - t.at >= 0 &&
-            Date.now() - t.at < CARRY_OVER_MAX_AGE_MS
-        );
+            Date.now() - t.at < CARRY_OVER_MAX_AGE_MS;
+        return holds ? t : undefined;
     } catch {
-        return false;
+        return undefined;
     }
 }
 
@@ -450,6 +473,9 @@ export class EngineClient {
     /** Issue #98 - the rows of the event log that may not be stored yet: what
      *  a crash would take with it. */
     private readonly tail = new LogTail();
+    /** Issue #837 - the requests the worker answers when the browser is done, not
+     *  in their turn. */
+    private outOfTurn = new Set<number>();
     private pendingWrites = 0;
     /** Issue #260 — request ids of in-flight write commands (`isWrite`). */
     private writeIds = new Set<number>();
@@ -469,7 +495,7 @@ export class EngineClient {
      *  the message that starts the engine (`undefined`: not preparing). */
     private heldCommands: Array<() => void> | undefined;
     private documentId: string;
-    private onCrash: () => void;
+    private onCrash: (cause: RecoveryCause) => void;
     private recovering = false;
     private workerIsolated = false;
     private activeRenderer = 'canvas2d';
@@ -522,11 +548,27 @@ export class EngineClient {
     /** Issue #426 - the event-log database this tab owns
      *  (`tab-session.ts`); sent to every worker generation. */
     private logDb: string = PRIMARY_DB;
+    /* Issue #1128 - the session this page writes into it. `undefined`: the one
+       it holds, which a recovery at the start goes on with. */
+    private logSession: string | undefined;
+    /* The log could not be looked into: nobody knows yet what it holds. */
+    private logUnread = false;
     /** Issue #330 — set from the moment the shell is asked to remount a
      *  canvas and call `recover()` until that recovery settles. Lets
      *  "Reload engine" join a recovery already under way instead of
      *  starting a second one. */
-    private recoveryPending: { promise: Promise<void>; settle: () => void } | undefined;
+    private recoveryPending:
+        | { promise: Promise<void>; settle: () => void; since: number }
+        | undefined;
+    /** Issue #1135 - this worker has its files (`{ up: true }`): from here on
+     *  an error of it is a crash, and what takes long is work. */
+    private engineUp = false;
+    /** Issue #1135 - why this worker never ran: its own file did not come. */
+    private unstarted: string | undefined;
+    /** Issue #1135 - see `restartable`. */
+    private logIsOurs = false;
+    /** Issue #1135 - `recover()` calls: the newest one has the live canvas. */
+    private recoveryTurn = 0;
     /** Issue #240 — the persisted streak currently marks a live Vello
      *  generation (cleared on a clean `pagehide`). */
     private streakLive = false;
@@ -561,9 +603,10 @@ export class EngineClient {
      *                   retry. The handler must create a fresh `<canvas>`,
      *                   transfer it, and call `recover()` —
      *                   `transferControlToOffscreen()` is one-shot, so the
-     *                   old surface cannot be reused.
+     *                   old surface cannot be reused. Any cause but `trap`
+     *                   is somebody's wish.
      */
-    constructor(documentId: string, onCrash: () => void) {
+    constructor(documentId: string, onCrash: (cause: RecoveryCause) => void) {
         this.documentId = documentId;
         this.onCrash = onCrash;
         this.spawn();
@@ -627,8 +670,33 @@ export class EngineClient {
         this.worker = new Worker(new URL('./engine.worker.ts', import.meta.url), {
             type: 'module',
         });
+        this.engineUp = false;
+        this.unstarted = undefined;
         this.worker.onmessage = (ev) => this.handle(ev.data);
-        this.worker.onerror = (e) => this.onWorkerError(e);
+        this.worker.onerror = (e) =>
+            this.engineUp ? this.onWorkerError(e) : this.onNeverStarted(e);
+    }
+
+    /** Issue #1135 - the worker's file could not be fetched. Nothing has run,
+     *  so there is nothing to recover from, and the next worker would only ask
+     *  for the same file, without end. `init()` / `recover()` fail instead. */
+    private onNeverStarted(e: ErrorEvent): void {
+        if (this.recovering) return;
+        const error = e.message || 'the engine worker could not be loaded';
+        console.error('[boot] the engine worker did not start:', error);
+        this.unstarted = error;
+        this.worker.terminate();
+        this.tail.died(this.inflightCommands.values(), undefined, false);
+        for (const resolve of this.pending.values()) resolve({ ok: false, error });
+        this.pending.clear();
+        this.abandonWrites();
+    }
+
+    /** Issue #1135 - whether a start that failed can be repeated in this page
+     *  (`restartInPlace`): the event log is this session's. Before that it is
+     *  the last session's, which only a new page sets aside and offers. */
+    get restartable(): boolean {
+        return this.logIsOurs;
     }
 
     /** Start the engine on `canvas`. Issue #906 — it first settles which
@@ -701,10 +769,12 @@ export class EngineClient {
         /* Issue #330 - a reload that carries the document: recover from the
            log instead of starting a session (INIT clears it). Only when the
            log actually holds something; an empty one is a normal boot. */
-        if (takeCarryOver(this.documentId)) {
+        const carried = takeCarryOver(this.documentId);
+        if (carried) {
             const log = await loadRecoveryLog().catch(() => undefined);
             if (
                 log &&
+                (carried.session ?? log.session) === log.session &&
                 (log.commands.length > 0 || log.candidates.some((c) => c.snapshot.length > 0))
             ) {
                 /* Issue #388 - the carried log keeps its own marker. */
@@ -738,6 +808,7 @@ export class EngineClient {
                 canvas,
                 documentId: this.documentId,
                 logDb: this.logDb,
+                log: this.newLog(),
                 ...(this.mockBackend ? { mockBackend: this.mockBackend } : {}),
                 ...(this.probesGpu ? { probeGpu: true } : {}),
             },
@@ -746,12 +817,40 @@ export class EngineClient {
         this.releaseHeldCommands();
         const r = await started;
         if (!r.ok) throw new Error(r.error);
+        this.logIsOurs = true;
         this.workerIsolated = r.crossOriginIsolated === true;
         this.activeRenderer = r.renderer ?? 'canvas2d';
         this.bootProbed = r.probed === true;
         this.noteProbe();
         this.noteGenerationStart();
         this.armStableTimer();
+        if (r.logOpen) this.offerUnreadSession();
+    }
+
+    /** Issue #1128 - the log is opened for a session of its own: what it holds
+     *  until then is another one's, or this one's before it could not be read. */
+    private newLog(): LogStart {
+        const session = newId();
+        this.logSession = session;
+        return { session, unread: this.logUnread };
+    }
+
+    /** Issue #1128 - whether the log of `session` is the one this page writes. One
+     *  that could not be opened for it is another session's, whose document must
+     *  never come back in the place of this one. */
+    private isOurs(session: string | undefined): boolean {
+        return (this.logSession ?? session) === session;
+    }
+
+    /** Issue #1128 - the worker has the log now, and has set aside what it held:
+     *  edits nobody could look at when the page started. */
+    private offerUnreadSession(): void {
+        if (!this.logUnread) return;
+        this.logUnread = false;
+        void listArchive().then(
+            (sessions) => this.setPrevious(sessions),
+            () => undefined,
+        );
     }
 
     /** Issue #388 - copy the previous generation's log into the archive
@@ -762,18 +861,16 @@ export class EngineClient {
      *  whose owning tab is gone): a live tab's log is never touched.
      *  Issue #646 - resolves `false` when the log holds unsaved edits that
      *  could NOT be set aside: the caller must not start a new session over
-     *  it. A log that cannot even be inspected degrades to the pre-#388
-     *  behaviour (nothing is known to be at risk). */
+     *  it. Issue #1128 - a log that cannot even be inspected is the worker's
+     *  to set aside, once it can be opened. */
     private async stashPreviousSession(): Promise<boolean> {
-        let status: Awaited<ReturnType<typeof inspectActiveLog>>;
-        try {
-            status = await inspectActiveLog();
-        } catch (e: unknown) {
+        const status = await inspectActiveLog().catch((e: unknown) => {
             console.warn('[recovery] the previous session could not be inspected', e);
-            return true;
-        }
+            return undefined;
+        });
+        this.logUnread = status === undefined;
         let setAside = true;
-        if (status.clean === false && status.hasContent) {
+        if (status?.clean === false && status.hasContent) {
             try {
                 await makeRoom().catch((e: unknown) =>
                     console.warn('[recovery] an older offer gives way to this session', e),
@@ -867,11 +964,12 @@ export class EngineClient {
         const generation = this.generations;
         let retired: WorkerReply;
         try {
-            retired = await this.retireWorker();
+            retired = await this.retireWorker(!this.mark.clean || this.writesInFlight > 0);
         } finally {
             this.retiring = false;
         }
         if (this.generations !== generation || retired.trap || this.recovering) return;
+        if (retired.unlogged) throw new Error(NOT_SET_ASIDE);
         if (!retired.ok) {
             console.warn('[recovery] session restore: the worker did not retire cleanly', retired.error);
         }
@@ -893,10 +991,7 @@ export class EngineClient {
                 if (unsaved) {
                     this.handOver('engine-reload');
                     await done;
-                    throw new Error(
-                        'The current document could not be set aside, so the previous one was not ' +
-                            'recovered (the browser storage may be full). Save your work first.',
-                    );
+                    throw new Error(NOT_SET_ASIDE);
                 }
             }
         }
@@ -915,6 +1010,7 @@ export class EngineClient {
         await this.publishArchive();
         void done.then(() => this.sweeper?.look());
         this.mark = { clean: false };
+        this.logSession = undefined;
         this.tail.reset(false);
         this.handOver('session-restore');
         return done;
@@ -922,8 +1018,12 @@ export class EngineClient {
 
     /** Issue #98 - write what the worker could not, once it is gone. */
     private async storeTail(): Promise<void> {
+        if (this.tail.held.length === 0) return;
         try {
+            /* The rows of another session count from 1 as well (#1128). */
+            if (!this.isOurs(await loadLogSession())) return;
             for (const { seq, cmd } of this.tail.held) await appendCommand(seq, cmd);
+            if (!this.mark.clean) await writeCleanMarker(false);
         } catch (e: unknown) {
             console.warn('[recovery] the newest changes could not be stored', e);
         }
@@ -1140,7 +1240,24 @@ export class EngineClient {
         if (this.recoveryPending) return;
         let settle!: () => void;
         const promise = new Promise<void>((r) => (settle = r));
-        this.recoveryPending = { promise, settle };
+        this.recoveryPending = { promise, settle, since: Date.now() };
+    }
+
+    /** Issue #1135 - whether the recovery under way gets nowhere: it has had
+     *  `RECOVERY_PATIENCE_MS`, and the files of the engine are not there. */
+    private async recoveryHangs(): Promise<boolean> {
+        const pending = this.recoveryPending;
+        if (!pending) return false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const patience = new Promise<void>((resolve) => {
+            const left = pending.since + RECOVERY_PATIENCE_MS - Date.now();
+            timer = setTimeout(resolve, Math.max(0, left));
+        });
+        await Promise.race([pending.promise, patience]);
+        clearTimeout(timer);
+        if (this.recoveryPending !== pending || this.engineUp) return false;
+        pending.since = Date.now();
+        return true;
     }
 
     /**
@@ -1153,21 +1270,26 @@ export class EngineClient {
      * like a crash recovery. A worker that does not answer the retirement
      * within `RETIRE_TIMEOUT_MS` is terminated anyway: the log already
      * holds everything it acknowledged. Resolves once the recovery
-     * settles.
+     * settles. Issue #1135 - a recovery that waits for files that do not come
+     * is given up and begun again.
      */
     async restartInPlace(): Promise<void> {
-        if (this.recoveryPending) return this.recoveryPending.promise;
+        const under = this.recoveryPending?.promise;
+        const hangs = await this.recoveryHangs();
+        if (under && !hangs) return under;
         if (this.retiring) return;
         this.retiring = true;
         const generation = this.generations;
         let retired: WorkerReply;
         try {
-            retired = await this.retireWorker();
+            retired = hangs
+                ? { ok: false, error: 'the engine did not start' }
+                : await this.retireWorker();
         } finally {
             this.retiring = false;
         }
         const joined = this.recoveryPending as { promise: Promise<void> } | undefined;
-        if (joined) return joined.promise;
+        if (joined && !hangs) return joined.promise;
         if (this.generations !== generation || retired.trap) return;
         if (!retired.ok) {
             console.warn('[recovery] engine reload: the worker did not retire cleanly', retired.error);
@@ -1178,8 +1300,10 @@ export class EngineClient {
         return done;
     }
 
-    /** Retire the live worker (RETIRE), bounded by `RETIRE_TIMEOUT_MS`. */
-    private retireWorker(): Promise<WorkerReply> {
+    /** Retire the live worker (RETIRE), bounded by `RETIRE_TIMEOUT_MS`.
+     *  `keepUnlogged` (issue #1128): it stays, and says `unlogged`, when it has
+     *  edits the event log did not take. */
+    private retireWorker(keepUnlogged = false): Promise<WorkerReply> {
         let timer: ReturnType<typeof setTimeout> | undefined;
         const timeout = new Promise<WorkerReply>((resolve) => {
             timer = setTimeout(
@@ -1187,7 +1311,7 @@ export class EngineClient {
                 RETIRE_TIMEOUT_MS,
             );
         });
-        return Promise.race([this.send({ type: 'RETIRE' }), timeout]).finally(() => {
+        return Promise.race([this.send({ type: 'RETIRE', keepUnlogged }), timeout]).finally(() => {
             if (timer !== undefined) clearTimeout(timer);
         });
     }
@@ -1207,8 +1331,10 @@ export class EngineClient {
      *  a command. */
     private haltWorker(retired: boolean): void {
         this.worker.terminate();
+        const fatal = retired ? undefined : this.firstWaiting;
+        this.tail.died(this.inflightCommands.values(), fatal, this.engineUp);
+        this.engineUp = false;
         this.recovering = true;
-        this.tail.died(this.inflightCommands.values(), retired ? undefined : this.firstWaiting);
         for (const resolve of this.pending.values()) {
             resolve({ ok: false, error: 'engine worker restarted in place' });
         }
@@ -1221,7 +1347,7 @@ export class EngineClient {
      *  fresh canvas -> `recover()`). */
     private handOver(cause: RecoveryCause): void {
         this.pendingCause = cause;
-        this.onCrash();
+        this.onCrash(cause);
     }
 
     /**
@@ -1243,14 +1369,15 @@ export class EngineClient {
             } finally {
                 this.retiring = false;
             }
-            /* Issue #98 - this page is about to go, and its rows with it. */
-            await this.storeTail();
             restart = () => {
                 if (this.recovering || this.generations !== generation) return;
                 this.respawnAfterRetire('engine-reload', retired.ok);
             };
         }
-        writeCarryOver(this.documentId);
+        /* Issue #98 - this page is about to go, and its rows with it: also while an
+           engine is coming up that would write them, or never comes up. */
+        await this.storeTail();
+        writeCarryOver(this.documentId, this.logSession);
         this.carryOverPrepared = true;
         this.watchCarryOver(restart);
     }
@@ -1338,6 +1465,14 @@ export class EngineClient {
         for (const fn of this.pasteNoteListeners) fn(notes);
     }
 
+    /** Issue #837 - `html` is on the clipboard as the copy `copy`: this browser
+     *  keeps the pictures it only names, in place of those of the copy before. */
+    keepPictures(copy: string, html: string): void {
+        const pictures = namedPictures(html);
+        const kept = this.send({ type: 'KEEP_PICTURES', copy, at: Date.now(), pictures });
+        void whileWriting(copy, kept).catch(() => undefined);
+    }
+
     /** Issue #333 — observe checkpoint health changes. */
     onCheckpointStatus(fn: (s: CheckpointStatus) => void): () => void {
         this.checkpointListeners.add(fn);
@@ -1384,6 +1519,7 @@ export class EngineClient {
         };
         if (evt.last_error !== undefined) next.lastError = evt.last_error;
         this.setCheckpoint(next);
+        if (evt.failures === 0) this.offerUnreadSession();
     }
 
     /** Worker generations spawned so far (1 = boot; +1 per recovery). */
@@ -1474,21 +1610,20 @@ export class EngineClient {
            starts the next one as a plain `trap`. */
         const cause = this.pendingCause;
         this.pendingCause = 'trap';
+        this.logIsOurs = true;
+        const turn = ++this.recoveryTurn;
         /* An event-log read failure (IndexedDB rejection / corruption) must
            not strand a dead client — respawn with an empty log instead. */
-        const stored = await loadRecoveryLog().catch((e: unknown) => {
+        const found = await loadRecoveryLog().catch((e: unknown) => {
             console.error('event log unreadable; recovering without it', e);
+            this.logUnread = true;
             return undefined;
         });
-        const recoveryLog: RecoveryLog = stored ?? {
-            candidates: [{ seq: 0, snapshot: new Uint8Array(0) }],
-            commands: [],
-            /* Issue #653 - behind every row that may still be stored: no
-               session has logged a command per millisecond since 1970. */
-            lastSeq: Date.now(),
-            logComplete: false,
-            journalGapSeqs: [],
-        };
+        /* Issue #1135 - begun again meanwhile, on a newer canvas. */
+        if (turn !== this.recoveryTurn) throw new Error('a newer recovery took over');
+        const stored = found && this.isOurs(found.session) ? found : undefined;
+        if (stored) this.logSession = stored.session;
+        const recoveryLog = stored ?? emptyRecoveryLog();
         /* Issue #98 - and what only this page has: the rows that were on their
            way into the storage, the commands the engine never came to. Where
            nothing is stored at all, a page that holds every row since the start
@@ -1523,7 +1658,9 @@ export class EngineClient {
             {
                 type: 'RECOVER',
                 canvas,
+                documentId: this.documentId,
                 logDb: this.logDb,
+                ...(stored ? {} : { log: this.newLog() }),
                 candidates: recoveryLog.candidates,
                 commands: tail.commands,
                 lastSeq: tail.lastSeq,
@@ -1552,6 +1689,8 @@ export class EngineClient {
         );
         this.releaseHeldCommands();
         const r = await answered;
+        /* Issue #98 - no engine writes them now, and the user may load the page anew. */
+        if (!r.ok && !this.engineUp) void this.storeTail();
         if (!r.ok) throw new Error(r.error);
         this.tail.handedOver(tail);
         if (tail.unsaved) this.mark = { clean: false };
@@ -1610,6 +1749,7 @@ export class EngineClient {
             );
         }
         this.armStableTimer();
+        if (r.logOpen) this.offerUnreadSession();
         /* Issue #315 — after `lastRecovery` is final. */
         const info = this.lastRecoveryInfo;
         for (const fn of this.recoveryListeners) fn(info);
@@ -1696,10 +1836,17 @@ export class EngineClient {
     }
 
     async dispatch(cmd: Command, transfer: Transferable[] = []): Promise<Event> {
-        /* Issue #98 - a picture is copied over, not handed over: this page keeps
-           it until it is stored, or a crash in between would take it. */
-        const keep = cmd.type === 'INSERT_IMAGE';
-        return (await this.post(cmd, keep ? [] : transfer)).evt!;
+        return (await this.post(cmd, this.keeps(cmd) ? [] : transfer)).evt!;
+    }
+
+    /** Issue #98 - what is copied over to the worker, not handed over: this page
+     *  keeps it until it is stored, or a crash in between would take it. A
+     *  document only while the browser stores nothing (#1128), and none that a
+     *  password opens: the page does not keep that. */
+    private keeps(cmd: Command): boolean {
+        if (cmd.type === 'INSERT_IMAGE') return true;
+        const storesNothing = this.checkpoint.failures > 0;
+        return cmd.type === 'OPEN_DOCUMENT' && cmd.password === undefined && storesNothing;
     }
 
     /**
@@ -1777,6 +1924,10 @@ export class EngineClient {
             r.documentChanged,
             forFile ? r.id : undefined,
         );
+        /* Issue #837 - one report, behind the reply's own. */
+        if (r.leftOut && r.evt?.type === 'SELECTION_CHANGED') {
+            this.reportPasteNotes([...(r.evt.pictures_not_pasted ?? []), ...r.leftOut]);
+        }
         return r;
     }
 
@@ -1864,8 +2015,8 @@ export class EngineClient {
     /** Issue #98 - the command a worker died in that could not say so: the first
      *  one waiting, unless it is a request of another kind that waits first. */
     private get firstWaiting(): 'first' | undefined {
-        const first = this.pending.keys().next();
-        return !first.done && this.inflightCommands.has(first.value) ? 'first' : undefined;
+        const first = [...this.pending.keys()].find((id) => !this.outOfTurn.has(id));
+        return first !== undefined && this.inflightCommands.has(first) ? 'first' : undefined;
     }
 
     private abandonWrites(): void {
@@ -1992,6 +2143,9 @@ export class EngineClient {
     }
 
     private send(payload: any, transfer: Transferable[] = [], write = false) {
+        if (this.unstarted !== undefined) {
+            return Promise.resolve<WorkerReply>({ ok: false, error: this.unstarted });
+        }
         if (this.recovering) {
             /* The worker is dead and the respawn has not completed yet — a
                postMessage would hang forever. Settle immediately instead. */
@@ -2013,6 +2167,7 @@ export class EngineClient {
                 const id = this.nextId++;
                 this.pending.set(id, resolve);
                 if (write) this.writeIds.add(id);
+                if (payload.type === 'KEEP_PICTURES') this.outOfTurn.add(id);
                 if (payload.cmd !== undefined) {
                     this.inflightCommands.set(id, {
                         cmd: payload.cmd,
@@ -2029,6 +2184,7 @@ export class EngineClient {
     }
 
     private handle(msg: any): void {
+        if (msg.up) this.engineUp = true;
         /* Issue #390 — the worker's unsolicited `Event::CheckpointState`
            (id-less, like the a11y delta): fold it into the client's own
            health view, then fan it out to subscribers like any event. */
@@ -2044,6 +2200,7 @@ export class EngineClient {
         const cb = this.pending.get(msg.id);
         if (cb) {
             this.pending.delete(msg.id);
+            this.outOfTurn.delete(msg.id);
             cb(msg);
         }
         /* Issue #506 - (command, reply) observers first, then the fan-out. */
@@ -2074,6 +2231,7 @@ export class EngineClient {
      */
     private onTrap(stack: string, fatal: SentCommand | 'first' | undefined): void {
         if (this.recovering) return;
+        this.engineUp = false;
         this.recovering = true;
         /* Issue #653 - one that raised an error lives on, and would write its
            rows and snapshots into the log of the worker that follows it. */
@@ -2107,6 +2265,6 @@ export class EngineClient {
         const trapEvt: Event = { type: 'TRAP', stack };
         this.subscribers.forEach((s) => s(trapEvt));
         this.markRecoveryPending();
-        this.onCrash();
+        this.onCrash('trap');
     }
 }

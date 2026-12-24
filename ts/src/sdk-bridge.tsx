@@ -75,6 +75,10 @@ export interface SdkShelfProps {
     /** Issue #98 — the engine starts AGAIN, after a crash: the keyboard stays
      *  where it is, and what is typed waits (`HiddenInput`). */
     engineRestarting?: () => boolean;
+    /** Issue #1135 — the engine could not be started (again): the host's own
+     *  screen says so, in place of the crash overlay, which says that the
+     *  document is being restored. */
+    startFailed?: () => boolean;
     /** Issue #254 — scroll the engine caret into view (the comments rail
      *  just moved the selection onto a comment's text). The host owns the
      *  scrolling viewport. */
@@ -144,7 +148,9 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
                 {/* Issue #846 - what a clicked link leads to. */}
                 <LinkCard />
                 <DevHud pollMs={1000} />
-                <TrapOverlay />
+                <Show when={!props.startFailed?.()}>
+                    <TrapOverlay />
+                </Show>
                 {/* Issue #315 — a degraded crash recovery says what was
                     lost and what to do; a normal one stays silent. */}
                 <RecoveryBanner />

@@ -67,6 +67,9 @@ paths:
   blocks name come along (`opc::brought`), nothing else.
 - **A picture's key is a part name or a minted key, never a relationship id** (`media_plan`): the same `rIdN`
   means another picture in another part, so a moved picture stays the picture it was.
+- **A picture the clipboard has no room for stays in this browser (#837).** Its `<img>` names the copy; `copy-store.ts`
+  (IndexedDB `nge-clipboard`) keeps one copy, 112 MiB and a day at most. The paste brings the bytes in the worker, in
+  its own turn (`large-paste.ts`), so what is typed next stays behind it and the event log has the bytes, not a name.
 - **An opened page says what it lacks:** `HtmlDocument::skipped` -> `DocumentLoaded.warnings`.
 - **A typed address** becomes a link when a sign that cannot go on with it follows (`link_typed.rs` is the rule,
   `typed_links.rs` the step): one typed character or Enter asks, a paste never does. The keystroke and the link are

@@ -23,6 +23,7 @@ import { commandMeta } from '@nge/core/command-meta';
 import { JOURNAL_BACKLOG_MAX } from './checkpoint-retry';
 import type { LoggedCommand, RecoveryLog } from './event-log';
 import { isJournalled, journalEntry } from './journal-safe';
+import { namesPictures } from './large-copy';
 import { journalRows, type RenderClock } from './render-clock';
 import type { Command } from './types';
 
@@ -147,7 +148,7 @@ const changesDocument = (sent: SentCommand): boolean => commandMeta(sent.cmd.typ
 /** The rows of `sent` as the worker spells them. What was resolved against the
  *  layout stands as sent: a replay reports it (`layoutDependentCommands`). */
 const rowsOf = ({ cmd, clock }: SentCommand): Command[] =>
-    journalRows(journalEntry(cmd, true, (asSent) => asSent), clock);
+    journalRows([journalEntry(cmd, true, (asSent) => asSent)], clock);
 
 /** What the next worker recovers from ({@link LogTail.handOver}). */
 export interface Handover {
@@ -179,6 +180,8 @@ export class LogTail {
     /** The first of them may be the one the engine died in: nobody said. */
     private firstIsFatal = false;
     private lost = 0;
+    /** These three as they were before the last hand-over. */
+    private before: { unrun: SentCommand[]; firstIsFatal: boolean; lost: number } | undefined;
 
     constructor(
         private readonly rowsMax = HELD_ROWS_MAX,
@@ -193,6 +196,7 @@ export class LogTail {
         this.whole = fresh;
         this.unrun = [];
         this.firstIsFatal = false;
+        this.before = undefined;
     }
 
     /** The rows held, for whoever writes them (`EngineClient.storeTail`). */
@@ -221,8 +225,24 @@ export class LogTail {
 
     /** The worker is gone. `waiting`: the commands it never answered. `fatal`:
      *  the one it died in; `'first'`: nobody could say, so it is the first it had
-     *  not run; `undefined`: none, it was stopped between two commands. */
-    died(waiting: Iterable<SentCommand>, fatal: SentCommand | 'first' | undefined): void {
+     *  not run; `undefined`: none, it was stopped between two commands. `ran`:
+     *  its files had come. One that never ran (#1135) has tried nothing of what it
+     *  was handed: that is still to be handed over, and what waited behind it. */
+    died(
+        waiting: Iterable<SentCommand>,
+        fatal: SentCommand | 'first' | undefined,
+        ran = true,
+    ): void {
+        if (!ran && this.before) {
+            this.unrun = this.before.unrun;
+            this.firstIsFatal = this.before.firstIsFatal;
+            this.lost = this.before.lost;
+        }
+        this.before = undefined;
+        if (!ran) {
+            this.unrun.push(...waiting);
+            return;
+        }
         this.unrun = [...waiting];
         this.firstIsFatal = fatal === 'first';
         if (typeof fatal === 'object' && changesDocument(fatal)) this.lost += 1;
@@ -234,6 +254,7 @@ export class LogTail {
      *  stand in for a storage that cannot be read. */
     handOver(log: RecoveryLog, readable = true): Handover {
         const queue = this.unrun.splice(0);
+        this.before = { unrun: [...queue], firstIsFatal: this.firstIsFatal, lost: this.lost };
         let unsaved = false;
         if (readable) {
             /* Terminated from outside, a worker may have run (and logged)
@@ -248,13 +269,16 @@ export class LogTail {
 
         const rows = new Map(log.commands.map((row) => [row.seq, row.cmd]));
         const unstored: number[] = [];
+        let gone = false;
         let blind = false;
         let unspelled = 0;
         for (const [seq, cmd] of this.rows) {
             if (rows.has(seq)) continue;
             /* A document whose bytes the dead worker took, before it was stored:
-               what was typed in it does not belong in the one before it. */
-            blind ||= cmd === undefined;
+               what was typed in it does not belong in the one before it. Nor is
+               there a way past a paste whose pictures only that worker had. */
+            gone ||= cmd === undefined;
+            blind ||= cmd === undefined || namesPictures(cmd);
             if (blind || cmd === undefined) {
                 if (cmd && changesDocument({ cmd })) unspelled += 1;
                 continue;
@@ -272,6 +296,7 @@ export class LogTail {
         while (queue.length > 0 && !blind) {
             const meta = commandMeta(queue[0]!.cmd.type);
             if (meta.journal === 'resolved' || meta.new_document) break;
+            if (namesPictures(queue[0]!.cmd)) break; // A replay has not got them.
             const sent = queue.shift()!;
             if (!isJournalled(sent.cmd)) continue;
             for (const cmd of rowsOf(sent)) resumed.push({ seq: ++lastSeq, cmd });
@@ -290,14 +315,18 @@ export class LogTail {
             resumed,
             lost,
             unsaved: unsaved || changes > 0,
-            whole: this.whole,
+            whole: this.whole && !gone,
         };
     }
 
-    /** The next worker has it all, and writes what is not stored. */
-    handedOver({ lastSeq, resumed }: Handover): void {
+    /** The next worker has it all, and writes what is not stored. A row that
+     *  could not be handed over is gone: what is typed now does not hang on it. */
+    handedOver({ commands, lastSeq, resumed }: Handover): void {
+        this.before = undefined;
         this.lost = 0;
         this.newest = lastSeq;
+        const there = new Set(commands.map((row) => row.seq));
+        for (const seq of this.rows.keys()) if (!there.has(seq)) this.drop(seq);
         for (const { seq, cmd } of resumed) this.hold(seq, cmd);
     }
 
@@ -319,11 +348,15 @@ export class LogTail {
         this.bytes += weigh(cmd);
     }
 
+    private drop(seq: number): void {
+        this.bytes -= weigh(this.rows.get(seq));
+        this.rows.delete(seq);
+    }
+
     private release(upTo: number): void {
-        for (const [seq, cmd] of this.rows) {
+        for (const seq of this.rows.keys()) {
             if (seq > upTo) continue;
-            this.rows.delete(seq);
-            this.bytes -= weigh(cmd);
+            this.drop(seq);
             this.whole = false;
         }
     }

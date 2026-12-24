@@ -573,6 +573,41 @@ impl TableFormat {
         self.spacing.get(row).copied().unwrap_or(0)
     }
 
+    /// Issue #1071 — whether the two say the same about the table itself.
+    pub fn same_table(&self, other: &Self) -> bool {
+        let Self {
+            rows: _,
+            layers: _,
+            frame,
+            spacing,
+            row_formats: _,
+            props,
+        } = self;
+        *frame == other.frame
+            && *props == other.props
+            && spacing.is_empty() == other.spacing.is_empty()
+    }
+
+    /// Whether row `row` and its cells get the same as row `at` of `other`.
+    pub fn same_row(&self, row: usize, other: &Self, at: usize) -> bool {
+        let (Some(a), Some(b)) = (self.rows.get(row), other.rows.get(at)) else {
+            return false;
+        };
+        let cells = a.iter().zip(b).enumerate();
+        self.row(row) == other.row(at)
+            && self.spacing(row) == other.spacing(at)
+            && a.len() == b.len()
+            && cells.into_iter().all(|(i, (a, b))| {
+                /* The layers are counted per table. */
+                let layer = b.layer;
+                *a == CellFormat {
+                    layer: a.layer,
+                    ..b.clone()
+                } && (self.layers.get(a.layer) == other.layers.get(layer)
+                    || self.layer(row, i) == other.layer(at, i))
+            })
+    }
+
     /// The paragraph / run layer of cell `(row, cell)`; `None` when the
     /// table's style gives that cell's paragraphs nothing.
     pub fn layer(&self, row: usize, cell: usize) -> Option<&TableCellLayer> {
@@ -997,11 +1032,20 @@ pub fn resolve_cell_borders(
 /// the text formatting (the cached-layout key, the accessibility mirror).
 /// Same rules, same layers; everything else is left at its default.
 pub fn resolve_table_layers(table: &Table, styles: &HashMap<String, TableStyle>) -> TableFormat {
+    resolve_row_layers(table, styles, 0..table.rows.len())
+}
+
+/// [`resolve_table_layers`] for `rows` alone: the others say nothing.
+pub fn resolve_row_layers(
+    table: &Table,
+    styles: &HashMap<String, TableStyle>,
+    range: std::ops::Range<usize>,
+) -> TableFormat {
     let scope = TableStyleScope::new(table, styles);
     let mut layers: Vec<TableCellLayer> = Vec::new();
     let mut layer_of: HashMap<RegionSet, usize> = HashMap::new();
-    let mut rows: Vec<Vec<CellFormat>> = Vec::with_capacity(table.rows.len());
-    for (ri, row) in table.rows.iter().enumerate() {
+    let mut rows: Vec<Vec<CellFormat>> = vec![Vec::new(); range.start];
+    for (ri, row) in range.clone().zip(table.rows.range(range)) {
         let mut out = Vec::with_capacity(row.cells.len());
         let sides = row_sides(row);
         for (_, col, span) in row.grid_extents() {

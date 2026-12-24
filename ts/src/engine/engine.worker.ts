@@ -2,6 +2,7 @@
 
 import init, { Engine, detect_backend } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 import type {
+    A11yPatch,
     Command,
     Event,
     RendererDowngrade,
@@ -9,12 +10,13 @@ import type {
 import { commandMeta } from '@nge/core/command-meta';
 import { MediaDecoder, mediaDecodePlan, runMediaPass, type MediaEntry } from './media-decode';
 import {
-    openEventLog,
+    startLog,
     setActiveLogDb,
     appendCommand,
     archiveLog,
     persistSnapshot,
     writeCleanMarker,
+    writeFirstWords,
     loadCleanMarker,
     writeJournalGap,
     clearJournalGap,
@@ -27,14 +29,25 @@ import {
     createSnapshotRetry,
     realTimers,
 } from './checkpoint-retry';
-import { newSnapshotState, takeSnapshotFlow } from './snapshot-flow';
+import { newSnapshotState, snapshotDue, takeSnapshotFlow } from './snapshot-flow';
+import { FirstWords } from './first-words';
 import { countJournalGap, pickRecoveryBase } from './recovery-plan';
 import { engineDied } from './engine-death';
 import { isJournalled, journalEntry } from './journal-safe';
 import { createRowLedger } from './log-tail';
 import { clockAfter, journalRows, renderClock, type RenderClock } from './render-clock';
 import { CanvasContextWatcher, forcedEvents, type ForcedPhase } from './canvas-context';
-import type { LoggedCommand, RecoveryCandidate } from './event-log';
+import {
+    forgetCopies,
+    forgetOldCopies,
+    keepCopy,
+    keptPictures,
+    writtenCopy,
+} from './copy-store';
+import { namesPictures, type NamedPicture } from './large-copy';
+import { pasteNamedPictures, picturesOf, type LargePasteIo } from './large-paste';
+import { latestMark, openedOnce } from './session-log';
+import type { LoggedCommand, LogStart, RecoveryCandidate } from './event-log';
 /* Fonts are imported as Vite `?url` assets, NOT fetched from absolute
    `/fonts/...` paths. Absolute paths break under a deploy subpath (e.g.
    GitHub Pages /next-gen-editor/); `?url` imports are hashed + base-aware. */
@@ -105,6 +118,8 @@ type ClientInitMsg = {
     documentId: string;
     /** Issue #426 - the event-log database this tab owns (`tab-session.ts`). */
     logDb?: string;
+    /** Issue #1128 - the log is opened for this session. */
+    log: LogStart;
     /** Issue #99 — DEV-only backend mock (see `probeBackend`). */
     mockBackend?: 'vello';
     /** Issue #233 — somebody chose the GPU renderer: probe for it. Absent
@@ -117,6 +132,10 @@ type ClientRecoverMsg = {
     canvas: OffscreenCanvas;
     /** Issue #426 - the event-log database this tab owns. */
     logDb?: string;
+    documentId: string;
+    /** Issue #1128 - the log is still to be opened. Absent: it is the one this
+     *  recovery reads, and goes on. */
+    log?: LogStart;
     /** Issue #241 — bases to try, newest snapshot first, ending with the
      *  snapshot-less log base (see `event-log.ts` `loadRecoveryLog`). */
     candidates: RecoveryCandidate[];
@@ -157,6 +176,15 @@ type SaveWrittenMsg = { id: number; type: 'SAVE_WRITTEN'; save: number };
 /* Issue #1022 - copy this session into the archive ring: another document is
    about to take its place, and all that was saved of it is a download. */
 type SetAsideMsg = { id: number; type: 'SET_ASIDE' };
+/* Issue #837 - the copy `copy` is on the clipboard: keep the pictures its HTML
+   only names. The reply says that they are written, or that they cannot be. */
+type KeepPicturesMsg = {
+    id: number;
+    type: 'KEEP_PICTURES';
+    copy: string;
+    at: number;
+    pictures: NamedPicture[];
+};
 /* Phase 8a — side-channel snapshot request. The reply carries the array
    the engine's `comments_snapshot()` wasm method returns; the TS shell
    feeds it into the comments sidebar signal. */
@@ -200,7 +228,13 @@ type ForceContextLossMsg = { id: number; type: 'FORCE_CONTEXT_LOSS'; idx: number
    finish everything already queued, snapshot the log head, flush the
    event log, reply, close. The client then respawns a generation that
    recovers from the log — the document survives, unlike a reload. */
-type RetireMsg = { id: number; type: 'RETIRE' };
+type RetireMsg = {
+    id: number;
+    type: 'RETIRE';
+    /** Issue #1128 - stay, when the log did not take every edit: they are
+     *  nowhere else. */
+    keepUnlogged: boolean;
+};
 
 type Msg =
     | InitMsg
@@ -218,6 +252,7 @@ type Msg =
     | ForceContextLossMsg
     | SaveWrittenMsg
     | SetAsideMsg
+    | KeepPicturesMsg
     | RetireMsg;
 
 const LATIN_ID = 'liberation-sans';
@@ -279,14 +314,41 @@ const snapshotRetry = createSnapshotRetry({
 });
 const journal = createJournalRetry<Command>({
     timers: realTimers,
+    open: () => logIsOurs(),
     write: storeRow,
-    recordGap: writeJournalGap,
-    clearGap: clearJournalGap,
+    recordGap: inLog(writeJournalGap),
+    clearGap: inLog(clearJournalGap),
     onHealth: (failures) => postCheckpointState(failures),
     onError: (m) => {
         lastCheckpointError = m;
     },
 });
+/* Issue #1128 - nothing goes into the log before it is this session's: it may
+   still hold another one, whose rows count from 1 as well. */
+let logIsOurs: () => Promise<void> = () => Promise.resolve();
+
+function inLog<A extends unknown[]>(
+    write: (...args: A) => Promise<void>,
+): (...args: A) => Promise<void> {
+    return (...args) => logIsOurs().then(() => write(...args));
+}
+
+/** Opens the log. When that fails the journal tries again in its own time, and
+ *  tells the shell; so does whatever is written meanwhile. */
+async function openLog(documentId: string, start: LogStart): Promise<boolean> {
+    logIsOurs = openedOnce(async () => {
+        await startLog(documentId, start);
+        writeMarks();
+    });
+    try {
+        await logIsOurs();
+        return true;
+    } catch (e: unknown) {
+        console.warn('[worker] the event log could not be opened', e);
+        journal.noteOpenFailed(e);
+        return false;
+    }
+}
 /* Issue #390 - the latest failure's message, carried on the event. */
 let lastCheckpointError: string | undefined;
 let idleSnapshotTimer: ReturnType<typeof setTimeout> | undefined;
@@ -316,6 +378,16 @@ const snap = newSnapshotState();
    `bridge::meta` (`CommandMeta.new_document`: OPEN_DOCUMENT, LOAD_DOCX,
    RENDER_PAGE, CLOSE_DOCUMENT), not a hand-kept list. */
 const startsNewDocument = (cmd: Command): boolean => commandMeta(cmd.type).new_document;
+
+/* Issue #837 - the copies on their way to the store, one behind the other. */
+let copyWrites: Promise<unknown> = Promise.resolve();
+const SWEEP_COPIES_MS = 60 * 60 * 1000;
+
+/** Issue #837 - no copy outlives its day by much, also in a tab nobody reloads. */
+function sweepCopies(): void {
+    void forgetOldCopies(Date.now()).catch(() => undefined);
+    setTimeout(sweepCopies, SWEEP_COPIES_MS);
+}
 
 /* Issue #96 — every OffscreenCanvas this worker generation was handed, by
    page index (0 = the INIT / RECOVER surface). Only the DEV paint probe
@@ -1623,6 +1695,8 @@ async function handleClientInit(msg: ClientInitMsg): Promise<void> {
                 import.meta.url,
             ),
         });
+        /* Issue #1135 - the files are here: an error from now on is a crash. */
+        self.postMessage({ up: true });
         /* Pick the renderer once, before the canvas takes a context:
            transferControlToOffscreen is one-shot, so this choice is permanent
            for the canvas (Backlog #4). Issue #233 — Canvas2D, unless the
@@ -1637,7 +1711,8 @@ async function handleClientInit(msg: ClientInitMsg): Promise<void> {
         pageSurfaces.set(0, msg.canvas);
         watchSurface(0, msg.canvas);
         if (msg.logDb) setActiveLogDb(msg.logDb);
-        await openEventLog(msg.documentId);
+        sweepCopies();
+        const logOpen = await openLog(msg.documentId, msg.log);
         cleanMark = { clean: true };
         snap.committedPackageHash = undefined;
         snap.pendingPackage = undefined;
@@ -1658,6 +1733,7 @@ async function handleClientInit(msg: ClientInitMsg): Promise<void> {
             crossOriginIsolated: self.crossOriginIsolated,
             renderer,
             probed,
+            logOpen,
         });
     } catch (e: unknown) {
         replyError(msg.id, e);
@@ -1674,7 +1750,9 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
                 import.meta.url,
             ),
         });
+        self.postMessage({ up: true });
         if (msg.logDb) setActiveLogDb(msg.logDb);
+        sweepCopies();
         /* Issue #66 — pick the backend exactly as INIT does. The fresh
            canvas has taken no context yet, so Vello is available again
            whenever the GPU is. The engine reports what it ACTUALLY paints
@@ -1697,8 +1775,11 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
         logSequence = msg.lastSeq;
         ledger.start(msg.lastSeq);
         trapAfterCommands = null;
+        const logOpen = msg.log === undefined || (await openLog(msg.documentId, msg.log));
         /* Issue #388 - the recovered log keeps its own marker. */
-        cleanMark = { clean: (await loadCleanMarker().catch(() => undefined)) !== false };
+        cleanMark = {
+            clean: !logOpen || (await loadCleanMarker().catch(() => undefined)) !== false,
+        };
         /* Issue #85 — base snapshot + replayed tail, inside the engine.
            Issue #241 — the candidates are tried newest first: a snapshot
            that does not restore (unreadable row) falls back to the next
@@ -1798,6 +1879,7 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
             renderer,
             /* Issue #330 - a boot that recovers (carry-over) never saw INIT's reply. */
             crossOriginIsolated: self.crossOriginIsolated,
+            logOpen,
             restored,
             appliedCommands: recovered?.applied_commands ?? 0,
             snapshotFallbacks,
@@ -1835,6 +1917,7 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
             const delta = await dispatch({ type: 'REQUEST_ACCESSIBILITY_DELTA' });
             if (delta.type === 'ACCESSIBILITY_TREE_DELTA') {
                 self.postMessage({ evt: delta });
+                noteFirstWords(delta.patches);
                 /* Issue #194 — the replace covers every replayed edit. */
                 broadcastPageSeq = engine.page_text_seq();
                 /* Issue #231 — same idea for the geometry counter: whatever
@@ -1864,6 +1947,31 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
 function dieInCommand(): Promise<never> {
     queueMicrotask(() => engine!.debug_force_trap());
     return new Promise(() => undefined);
+}
+
+/** Issue #837 - what a paste with pictures the clipboard only names asks of this
+ *  worker. `log` gets the commands it runs, for the event log. */
+function largePasteIo(running: Engine, log: Command[]): LargePasteIo {
+    const resolve = (cmd: Command, ok: boolean) => running.journal_entry(cmd, ok) as Command;
+    return {
+        run: async (cmd) => {
+            const evt = await dispatch(cmd);
+            log.push(journalEntry(cmd, evt.type !== 'ERROR', resolve));
+            /* Only the paste is news. */
+            if (cmd.type !== 'PASTE_HTML') running.drain_announcements();
+            return evt;
+        },
+        media: () => running.media_entries() as MediaEntry[],
+        freshMedia: () => running.pending_media_entries() as MediaEntry[],
+        selection: () => running.selection_event() as Event,
+        /* What the log keeps of a command that depends on the layout: the
+           selection it left. */
+        selectionAgain: () => resolve({ type: 'GO_TO_PAGE', page: 0 }, false),
+        kept: async (copy) => {
+            await writtenCopy(copy);
+            return keptPictures(copy, Date.now());
+        },
+    };
 }
 
 async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
@@ -1901,7 +2009,12 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
         if (trapInside && isJournalled(msg.cmd) && --trapAfterCommands! <= 0) {
             await dieInCommand();
         }
-        const evt = refusedText ?? (await dispatch(msg.cmd));
+        const pasted: Command[] = [];
+        const large =
+            refusedText === undefined && namesPictures(msg.cmd)
+                ? await pasteNamedPictures(msg.cmd.html, largePasteIo(ran, pasted))
+                : undefined;
+        const evt = refusedText ?? large?.evt ?? (await dispatch(msg.cmd));
         const documentChanged = ran.document_mutation_seq() !== revisionBefore;
         const elapsed = performance.now() - t0;
         notePaintVersion(evt);
@@ -1926,8 +2039,9 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
             elapsed,
             documentChanged,
             ...(msg.forFile ? { forFile: true } : {}),
-            /* Issue #98 - the number of the row written below. */
-            ...(logged ? { row: logSequence + (clock === undefined ? 1 : 2) } : {}),
+            ...(large && large.leftOut.length > 0 ? { leftOut: large.leftOut } : {}),
+            /* Issue #98 - the number of the last row written below. */
+            ...(logged ? { row: logSequence + (clock ? 1 : 0) + (large ? pasted.length : 1) } : {}),
             ...ledger.news(),
         });
         answering = undefined;
@@ -1944,14 +2058,17 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
                journalled as what it resolved to (the engine's answer, read
                now: nothing else has reached the engine since the reply).
                Issue #751 - the clock it read goes in front of it. */
-            const entry = journalEntry(
-                msg.cmd,
-                evt.type !== 'ERROR',
-                (cmd, ok) => engine!.journal_entry(cmd, ok) as Command,
-            );
+            const entry = (): Command =>
+                journalEntry(
+                    msg.cmd,
+                    evt.type !== 'ERROR',
+                    (cmd, ok) => engine!.journal_entry(cmd, ok) as Command,
+                );
             const resolved = commandMeta(msg.cmd.type).journal === 'resolved';
             let seq = logSequence;
-            for (const row of journalRows(entry, clock)) seq = logCommand(row, resolved);
+            for (const row of journalRows(large ? pasted : [entry()], clock)) {
+                seq = logCommand(row, resolved);
+            }
             /* Issue #268 — a new document: its first snapshot is pinned. */
             if (startsNewDocument(msg.cmd) && evt.type !== 'ERROR') {
                 snap.pinNextSnapshot = true;
@@ -1960,7 +2077,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
                command's queue task, reply already posted) so its bytes
                describe exactly the state after `seq`: a command queued
                behind us cannot slip in between and get replayed twice. */
-            if (seq - snap.lastSnapshotAt >= SNAPSHOT_EVERY) {
+            if (snapshotDue(snap, seq, SNAPSHOT_EVERY)) {
                 await takeSnapshot(seq);
             }
             armIdleSnapshot();
@@ -2011,6 +2128,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
             broadcastPageSeq = pageSeq;
             const delta = await dispatch({ type: 'REQUEST_ACCESSIBILITY_DELTA' } as Command);
             self.postMessage({ evt: delta });
+            if (delta.type === 'ACCESSIBILITY_TREE_DELTA') noteFirstWords(delta.patches);
             /* Bug-fix sprint after Phase 8b — every mutating command rendered
                the document but never emitted `Painted`, so the TS shell's
                `documentHeight` signal stuck at 0 and a multi-page document
@@ -2286,10 +2404,36 @@ function noteCleanMark(next: CleanMark): void {
     const { clean } = cleanMark;
     cleanMark = next;
     if (next.clean === clean) return;
-    const write = writeCleanMarker(next.clean).catch((e: unknown) =>
-        console.warn('[worker] clean marker not persisted', e),
+    noteWrite(cleanMarker.write(next.clean));
+}
+
+const cleanMarker = latestMark(inLog(writeCleanMarker));
+const wordsMark = latestMark(inLog(writeFirstWords));
+
+/** A mark on its way to the log. One that does not arrive is written again with
+ *  the next, or when the log works again (`writeMarks`). */
+function noteWrite(mark: Promise<void>): void {
+    const write = mark.catch((e: unknown) =>
+        console.warn('[worker] a mark of the session is not in the log', e),
     );
     pendingLogWrites = pendingLogWrites.then(() => write);
+}
+
+function writeMarks(): void {
+    noteWrite(cleanMarker.again());
+    noteWrite(wordsMark.again());
+}
+
+/* Issue #1156 - by its first words the recovery bar names this document, should
+   the page go away without a save. */
+const firstWords = new FirstWords();
+let notedWords: string | undefined;
+
+function noteFirstWords(patches: readonly A11yPatch[]): void {
+    const words = firstWords.apply(patches);
+    if (words === notedWords) return;
+    notedWords = words;
+    noteWrite(wordsMark.write(words));
 }
 
 /**
@@ -2307,7 +2451,7 @@ function logCommand(cmd: Command, resolved: boolean): number {
 
 /** Issue #98 — a row in the storage is one the page need not keep. */
 async function storeRow(seq: number, cmd: Command): Promise<void> {
-    await appendCommand(seq, cmd);
+    await inLog(appendCommand)(seq, cmd);
     ledger.written(seq);
 }
 
@@ -2346,7 +2490,7 @@ async function takeSnapshot(seq: number): Promise<void> {
                 ...(known !== undefined ? { known_package_hash: known } : {}),
             }),
         persist: async (at, ...rest) => {
-            await persistSnapshot(at, ...rest);
+            await inLog(persistSnapshot)(at, ...rest);
             ledger.covered(at);
         },
         retry: snapshotRetry,
@@ -2361,6 +2505,7 @@ async function takeSnapshot(seq: number): Promise<void> {
  *  `Event::CheckpointState` (id-less, unsolicited, like the a11y delta).
  *  Every event with `failures > 0` reports exactly one failed attempt. */
 function postCheckpointState(failures: number): void {
+    if (failures === 0) writeMarks();
     self.postMessage({
         evt: buildCheckpointState({
             snapshotWarned: snapshotRetry.warned,
@@ -2570,6 +2715,28 @@ self.onmessage = (ev: MessageEvent<Msg>): void => {
         return;
     }
 
+    /* Issue #837 - the pictures are taken in their turn, from the document they
+       were copied from; writing them holds nobody up. */
+    if (msg.type === 'KEEP_PICTURES') {
+        void enqueue(async () => {
+            try {
+                const media = msg.pictures.length > 0 ? engine?.media_entries() : [];
+                const kept = picturesOf(msg.pictures, (media ?? []) as MediaEntry[]);
+                copyWrites = copyWrites
+                    .then(() =>
+                        kept.length > 0 ? keepCopy(msg.copy, msg.at, kept) : forgetCopies(msg.at),
+                    )
+                    .catch((e: unknown) => {
+                        console.warn('[clipboard] the pictures of the copy are not kept', e);
+                    })
+                    .then(() => self.postMessage({ id: msg.id, ok: true }));
+            } catch (e: unknown) {
+                replyError(msg.id, e);
+            }
+        });
+        return;
+    }
+
     /* Issue #1022 - queued, so the copy holds every command sent before. */
     if (msg.type === 'SET_ASIDE') {
         void enqueue(async () => {
@@ -2577,6 +2744,7 @@ self.onmessage = (ev: MessageEvent<Msg>): void => {
                 /* As for a retirement: what is still on its way to the log. */
                 await pendingLogWrites;
                 if (journal.size > 0) await journal.drain();
+                await logIsOurs();
                 const aside = await archiveLog(undefined, { replaced: true });
                 self.postMessage({ id: msg.id, ok: true, aside });
             } catch (e: unknown) {
@@ -2630,6 +2798,12 @@ self.onmessage = (ev: MessageEvent<Msg>): void => {
                retry, so a planned restart does not leave a gap the store
                would have accepted by now. */
             if (journal.size > 0) await journal.drain();
+            if (msg.keepUnlogged && journal.size > 0) {
+                armIdleSnapshot();
+                const error = 'the event log did not take every edit';
+                self.postMessage({ id: msg.id, ok: false, unlogged: true, error });
+                return;
+            }
             self.postMessage({ id: msg.id, ok: true, ...ledger.news() });
             self.close();
         });

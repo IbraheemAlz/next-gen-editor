@@ -142,3 +142,24 @@ describe('createEditorState().lastPasteNotes (#616)', () => {
         dispose();
     });
 });
+
+/* Issue #837 - this browser keeps such a picture beside the clipboard. */
+describe('a picture the clipboard had no room for', () => {
+    it('says that it is not here, and what brings it back', () => {
+        expect(describePictureNotPasted({ reason: 'NOT_KEPT', count: 1 })).toBe(
+            '1 picture is too large for the clipboard, and this browser has no copy of it. ' +
+                'Copy it again in this browser, then paste.',
+        );
+        expect(describePictureNotPasted({ reason: 'NOT_KEPT', count: 2 })).toBe(
+            '2 pictures are too large for the clipboard, and this browser has no copy of them. ' +
+                'Copy them again in this browser, then paste.',
+        );
+    });
+
+    it('says when the document has no room for it', () => {
+        expect(describePictureNotPasted({ reason: 'NO_ROOM', count: 3 })).toBe(
+            '3 pictures would make the document too large to be opened again ' +
+                '(all its pictures together may have 112 MiB).',
+        );
+    });
+});

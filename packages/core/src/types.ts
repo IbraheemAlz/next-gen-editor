@@ -374,6 +374,9 @@ export interface PreviousSessionInfo {
     /** Issue #1022 - no unsaved edits: a document that another one replaced
      *  after it was saved as a download. Offered once. */
     replaced?: boolean;
+    /** Issue #1156 - the first words of its document (60 characters at most);
+     *  '' = it has no text. Absent when an older version kept it. */
+    firstWords?: string;
     /** Issue #653 - how many sessions nobody had decided on were given up for
      *  this one: only the latest are kept. */
     gaveWay?: number;

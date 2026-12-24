@@ -30,6 +30,7 @@ const log = (last: number, cmds: Command[] = []): RecoveryLog => ({
     lastSeq: last,
     logComplete: true,
     journalGapSeqs: [],
+    session: 'mine',
 });
 
 /** A page of a new session in which `texts` were typed and answered. */
@@ -201,10 +202,60 @@ describe('the tail the page keeps', () => {
         tail.died([sent('c')], undefined);
         const next = tail.handOver(log(0));
         expect(texts(next.commands), 'b and c belong into the document that is gone').toBe('a');
-        expect(next.lost).toBe(2);
+        expect(next).toMatchObject({ lost: 2, whole: false });
         /* The dying worker had it. */
         tail.heard({ rows: [{ seq: 2, cmd: open }] });
         expect(texts(tail.handOver(log(0)).commands)).toBe('a<OPEN_DOCUMENT>b');
+    });
+
+    /* Issue #837 - the log gets the steps of the worker, with the pictures. */
+    it('hands over again what went to a worker that never ran (#1135)', () => {
+        const tail = typed('a');
+        tail.died([sent('b'), sent('c'), sent('d')], 'first');
+        /* 'b' was run and stored, its answer never came: the engine died in 'c'. */
+        const stored = log(2, [type('a'), type('b')]);
+        const first = tail.handOver(stored);
+        expect(texts(first.commands)).toBe('abd');
+        expect(first.lost).toBe(1);
+        /* Its files do not come; somebody asks for the next one. */
+        tail.died([sent('e')], undefined, false);
+        tail.died([], undefined, false);
+        const second = tail.handOver(stored);
+        expect(texts(second.commands)).toBe('abde');
+        expect(second.lost).toBe(1);
+        /* One that ran and died has had its try. */
+        tail.died([], undefined);
+        const third = tail.handOver(stored);
+        expect(texts(third.commands)).toBe('ab');
+        expect(third.lost).toBe(3);
+    });
+
+    it('cannot repeat a paste whose pictures only the worker had', () => {
+        const paste = {
+            type: 'PASTE_HTML',
+            html: '<img src="" data-rel-id="r1" data-nge-media="too-large">',
+        } as unknown as Command;
+        const tail = typed('a');
+        tail.answered({ cmd: paste }, 5);
+        tail.answered(sent('b'), 6);
+        tail.died([], undefined);
+        const steps = [type('a'), ...Array<Command>(4).fill(type('.'))];
+        expect(texts(tail.handOver(log(5, steps)).commands), 'they are stored').toBe('a....b');
+        const next = tail.handOver(log(0), false);
+        expect(texts(next.commands), 'what follows belongs behind it').toBe('a');
+        expect(next).toMatchObject({ lost: 2, lastSeq: 6, whole: true });
+        /* The next engine goes on without them. */
+        tail.handedOver(next);
+        tail.answered(sent('c'), 7);
+        const again = tail.handOver(log(0), false);
+        expect(texts(again.commands)).toBe('ac');
+        expect(again.lost).toBe(0);
+
+        const waiting = typed('a');
+        waiting.died([sent('b'), { cmd: paste }, sent('c')], undefined);
+        const resumed = waiting.handOver(log(0));
+        expect(texts(resumed.commands)).toBe('ab');
+        expect(resumed.lost).toBe(2);
     });
 
     it('is the whole document where nothing can be stored', () => {

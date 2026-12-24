@@ -192,7 +192,8 @@ fn a_note_keeps_all_its_paragraphs_and_tables() {
                 ..Default::default()
             }],
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     }));
     body.push(Block::Paragraph(plain("Last")));

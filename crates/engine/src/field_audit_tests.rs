@@ -34,7 +34,8 @@ fn table(blocks: Vec<Block>) -> Block {
                 ..Default::default()
             }],
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     })
 }
