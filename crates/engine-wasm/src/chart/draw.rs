@@ -97,6 +97,7 @@ pub(super) fn drawn(spec: &ChartSpec, size: Size, u: f32, fonts: &FontStack) -> 
         size,
         items: p.items,
         key,
+        live: None,
     });
     MEMO_TABLE.with_borrow_mut(|m| {
         if m.len() >= MEMO {

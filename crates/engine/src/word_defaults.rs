@@ -39,7 +39,7 @@ const UNNAMED_FONT: &str = "Times New Roman";
 const UNNAMED_SIZE_PT: f32 = 10.0;
 
 /// Word's own new document: 12 pt, 278/240 lines, 8 pt after a paragraph.
-const NEW_SIZE_PT: f32 = 12.0;
+pub(crate) const NEW_SIZE_PT: f32 = 12.0;
 const NEW_LINE_TWIPS: i32 = 278;
 const NEW_AFTER_TWIPS: i32 = 160;
 

@@ -68,18 +68,18 @@ test('a list made and restyled here has the same numbers when it is opened again
     /* Only the text: Word leaves the number as it is. */
     const text = await textStart(page, 0);
     const inside = await client(page, text.x + 6, text.y + text.h / 2);
-    const pick = async (hex: string): Promise<void> => {
+    const pick = async (name: string): Promise<void> => {
         await page.getByRole('button', { name: 'Text colour' }).click();
-        await page.getByRole('gridcell', { name: hex }).click();
+        await page.getByRole('radio', { name, exact: true }).click();
         await settle(page);
     };
     await page.mouse.dblclick(inside.x, inside.y);
-    await pick('#ff0000');
+    await pick('Red');
     expect(await looks(2)).toEqual(['black', 'black']);
 
     /* The whole item, its mark included: the number goes along. */
     await tripleClick(page, 1);
-    await pick('#ff0000');
+    await pick('Red');
     expect(await looks(2)).toEqual(['black', 'red']);
 
     /* Enter hands the look on to the next item. */

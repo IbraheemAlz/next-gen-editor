@@ -83,17 +83,24 @@ paths:
   a rectangle. The last paragraph's mark is covered too when the selection includes
   it: Select All, a triple-click or a drag by paragraphs (`SelectParagraphAt`,
   `SelectUnitsInPage { unit: Paragraph }` — both through `select_unit_range`), a
-  cell selection (`SelectCellAt`). The model has no caret position after a mark,
+  cell selection (`SelectCellAt`), and, over a paragraph from its first letter on, a
+  drag or Shift+click that ends behind the text, Shift+End and Ctrl+Shift+End (#608,
+  `mark_selection.rs`: half a mark's width, not measured in Word). The model has no
+  caret position after a mark,
   so those commands record it (`Engine::mark_selection`, dropped by `apply` once the selection
   changes) and `format_targets_in` asks `range_targets_with_end_mark`. A range
-  that stops at the last character leaves the mark. The mark's face sizes the last
+  that stops at the last character leaves the mark. A mark selected ALONE (Select All in
+  an empty document, a triple-click on an empty line: start == end) takes formatting at
+  once; only at a bare caret does it wait for the text: a command that arms at a caret asks
+  `Engine::holds_mark_alone` first. The mark's face sizes the last
   line (`mark_line_metrics`), so "Ctrl+A -> 8 pt" shrinks every line, and an
   emptied paragraph types with it (#293). Readers (`attrs_mixed_over`,
   `range_flags`) still sample a mark only for a paragraph with no text. Review
   mode records the mark's change too (issue #372: one `FormatChange` per mark in
   `mark_revisions`, written as the mark's `<w:rPrChange>` — see `docx.md`). The
   writer adds the mark's `<w:rPr>` as a pure insertion (`tools/roundtrip` step 66).
-  e2e: `mark-format.spec.ts` reads line heights off the selection overlay. List
+  e2e: `mark-format.spec.ts` and `mark-selection.spec.ts` read line heights off the
+  selection overlay. List
   markers are stamped over the same deep walk (`visit_rendered_paragraphs` /
   `rendered_paragraphs_mut`, also the `.docx` reader's `resolve_markers_blocks`):
   a numId counts in document order through cells; a marker stamp is derived state
@@ -139,3 +146,10 @@ paths:
   only its own cells' text, whichever key (#618, `tracked_delete_cell_rect`).
   Spec: UX_BEHAVIOR_SPEC §IV.3 / §IV.10 / §IV.11.
 - **A floating object is stepped over like hidden text (issue #987).** `CaretWalk::steps` is the text of a paragraph without the places of its floating objects; the arrows, Backspace / Delete (`collapsed_delete_plan`), whole words and the ends of a selection inside one paragraph read it. The caret rests in FRONT of such an object (`before_floats`), so Home and an arrow leave it at one place. The object goes when it is selected itself, or with its paragraph's mark. Native: `floating_steps_tests.rs`; e2e: `floating-object-keys.spec.ts`.
+
+# A finger on the page (issue #1137)
+
+- **A touch means nothing yet when it comes down:** the browser may take it for scrolling (`pointercancel`, never a `pointerup`). `pointer.ts` acts on the browser's `click` (a tap, the code of a mouse press) and `input/finger.ts` on a finger that rests half a second: it takes the word and sends the `contextmenu` event itself, because iOS and Linux have none and Windows sends it on release. A pen is a mouse.
+- **A drag belongs to one pointer** and ends with its `pointerup`, `pointercancel` or `lostpointercapture`, or at a move without the button. The mouse events behind a tap are the browser's imitation: `mousedown` there is prevented, or it takes the keys from the text.
+- **A place is counted from the page it is on (#1178).** Pages are centred over each other, a landscape one begins further left. The page a drag began on holds the pointer, so `dragPlace` looks up the page under it and names that one; inside a header, a note or a text box it stays on the page of the press.
+- Specs: `fingerOf(page)` (`ts/e2e/helpers/finger.ts`) sends real touches; the spec needs `test.use({ hasTouch: true })`.
