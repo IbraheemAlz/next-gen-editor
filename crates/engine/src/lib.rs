@@ -90,7 +90,7 @@ pub use captions::{Caption, CaptionLabel};
 mod comment_text;
 #[cfg(test)]
 mod comment_text_tests;
-pub use comment_text::comment_paragraphs;
+pub use comment_text::{WordChange, comment_paragraphs};
 mod references;
 pub use references::{ReferenceContent, ReferenceEnv, ReferenceKind, ReferenceTarget};
 /// Issue #459 - the 22-inch bound on drawing extents and offsets.
@@ -994,25 +994,12 @@ pub struct CommentDef {
     pub author: String,
     pub date: String,
     pub paragraphs: Vec<String>,
-    /// Sprint 9 — round-tripped through `word/commentsExtended.xml`.
-    /// The reader populates from `<w15:commentEx w15:done="1"/>`; the
-    /// writer regenerates `commentsExtended.xml` when ANY comment
-    /// carries `resolved = true`, otherwise the OPC passthrough keeps
-    /// the original part byte-identical.
+    /// The comment is resolved: `w15:done` of its row in
+    /// `word/commentsExtended.xml`.
     pub resolved: bool,
-    /// Sprint 9 — `w14:paraId` of this comment's first paragraph as
-    /// captured by the comments.xml reader. `<w15:commentEx>` keys its
-    /// entries by this id; without one, a synthesized comment cannot
-    /// round-trip its resolved bit. Engine-minted comments leave this
-    /// `None` until the comments.xml writer learns to mint paraIds —
-    /// tracked as Core Engine tech-debt.
-    pub first_para_id: Option<String>,
     /// Issue #27 — threaded replies. `Some(id)` marks this comment as
     /// a reply to the comment with that `w:id`; `None` marks a
-    /// top-level comment. Round-trips through
-    /// `word/commentsExtended.xml` `<w15:commentEx w15:paraIdParent>`
-    /// (the reader maps the parent paraId back to its comment id via
-    /// `first_para_id`).
+    /// top-level comment (`w15:paraIdParent` of its row).
     pub parent_id: Option<u32>,
     /// Issue #1180 — the text was changed here, so a save writes it into
     /// the comment the file has. Unset, the file's comment stays as it is,
@@ -10622,7 +10609,6 @@ impl DocumentTree {
                 /* Engine-minted comments have no paraId yet — their
                 resolved state survives only in-memory until the
                 comments.xml writer learns to mint paraIds. */
-                first_para_id: None,
                 parent_id: None,
                 edited: false,
             },
@@ -10704,7 +10690,6 @@ impl DocumentTree {
                 resolved: false,
                 /* Engine-minted replies have no paraId yet — the
                 comments.xml writer mints one at save time. */
-                first_para_id: None,
                 parent_id: Some(parent_id),
                 edited: false,
             },
@@ -20688,7 +20673,6 @@ mod tests {
         assert_eq!(def.paragraphs, vec!["reply body".to_string()]);
         assert_eq!(def.author, "Bob");
         assert!(!def.resolved);
-        assert!(def.first_para_id.is_none());
         /* The reply's range is a clone of the parent's span. */
         let pr = doc
             .comment_ranges
