@@ -29,7 +29,9 @@ const OPENED_BY: Record<string, string> = {
     'FontDialog.tsx': 'FontPickers.tsx',
     'PageSetupDialog.tsx': 'LayoutControls.tsx',
     'ParagraphBordersDialog.tsx': 'LayoutControls.tsx',
+    'SortTableDialog.tsx': 'TableLayoutButton.tsx',
     'StyleEditDialog.tsx': 'StylesDropdown.tsx',
+    'TablePropertiesDialog.tsx': 'TableLayoutButton.tsx',
 };
 
 /** The facade members a component calls through `cmd.<member>(`. */

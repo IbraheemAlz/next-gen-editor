@@ -48,7 +48,10 @@ export const SortTableDialog: Component<SortTableDialogProps> = (props) => {
                 descending: false,
             })),
         );
-        setHeader(t.header_rows > 0 || t.style_options.header_row);
+        /* A first row that repeats, or that the table's style draws as a
+         * heading ("Table Grid" draws none), is a heading. */
+        const styled = t.style_id !== undefined && t.style_id !== 'TableGrid';
+        setHeader(t.header_rows > 0 || (styled && t.style_options.header_row === true));
         setError(undefined);
     });
 

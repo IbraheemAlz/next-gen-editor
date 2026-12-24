@@ -98,8 +98,8 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
         <label class="nge-form__inline">
             <input
                 type="checkbox"
+                ref={(el) => createEffect(() => (el.indeterminate = p.value === ''))}
                 checked={p.value === 'yes'}
-                prop:indeterminate={p.value === ''}
                 onChange={(e) => p.onChange(e.currentTarget.checked ? 'yes' : 'no')}
             />
             {p.label}

@@ -324,6 +324,7 @@ fn distributed_columns_and_rows_look_even_and_replay_the_same() {
     let live = table(&e);
     let mut replayed = assemble_engine(None, None);
     replayed.undo = UndoStack::new(start, 100);
+    replayed.selection = e.selection.clone();
     for cmd in journal {
         run(&mut replayed, cmd);
     }

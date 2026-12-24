@@ -3,7 +3,7 @@
  * breaks, distribute, AutoFit, the nine-button cell alignment, Sort and
  * Table Properties, for the table the selection is in.
  */
-import { createSignal, For, Show, type Component } from 'solid-js';
+import { createEffect, createSignal, For, Show, type Component } from 'solid-js';
 import {
     createEditorCommands,
     createEditorState,
@@ -40,11 +40,10 @@ export const TableLayoutButton: Component = () => {
     );
     const table = () => state.tableProperties();
 
-    /** The menu shows the table's values, so it opens once they are read. */
-    const toggle = async () => {
-        if (!menu.open()) await tools.read();
-        menu.toggle();
-    };
+    /* The menu shows the table's values: ask when it opens. */
+    createEffect(() => {
+        if (menu.open()) void tools.read();
+    });
     const run = (action: () => Promise<void>) => {
         menu.close();
         void action();
@@ -100,7 +99,6 @@ export const TableLayoutButton: Component = () => {
                         : 'Table layout: place the cursor in a table first',
                 )}
                 {...menu.trigger}
-                onClick={() => void toggle()}
             >
                 Table layout
             </button>

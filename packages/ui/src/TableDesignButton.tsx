@@ -76,6 +76,11 @@ export const TableDesignButton: Component = () => {
         await refresh();
         if (!table()) return;
         setOpen(true);
+        const box = panel?.getBoundingClientRect();
+        if (panel && box) {
+            const over = Math.max(0, box.right - window.innerWidth) + Math.min(0, box.left);
+            panel.style.translate = `${-over}px`;
+        }
         const tile =
             panel?.querySelector<HTMLElement>('.nge-tdesign__tile[aria-pressed="true"]') ??
             panel?.querySelector<HTMLElement>('.nge-tdesign__tile');
