@@ -1,5 +1,5 @@
-import { statSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, watch } from 'node:fs';
+import { dirname, join, parse } from 'node:path';
 import { test, expect, type Page } from '@playwright/test';
 import { clipboardFlavours, clipboardText, copied, firePaste } from './helpers/clipboard';
 import { documentXml, storedDocx } from './helpers/docx';
@@ -194,15 +194,26 @@ test('scrollViewportTo proves that the view stayed, up as well as down', async (
     }
 });
 
-/* Chrome syncs a download to the disk in the desktop's Downloads folder before
- * it hands it over: 20 to 60 s on a busy disk, past every test's budget
- * (issue #1043). `playwright.config.ts` gives it a folder in memory. */
+/* Chrome writes a download into the desktop's Downloads folder, syncs it to the
+ * disk and moves it to Playwright's folder, from where it goes with the page. On
+ * a busy disk that was 20 to 60 s for the save and up to 17 s for closing the
+ * page (issue #1043). `playwright.config.ts` makes both one folder in memory. */
 test('a save does not wait for the disk', async ({ page }) => {
     test.skip(process.platform !== 'linux', 'the folder is set the Linux way (xdg-user-dirs)');
-    const desktop = test.info().project.use.launchOptions?.env?.['XDG_CONFIG_HOME'];
-    const downloads = join(String(desktop), 'downloads');
+    const desktop = String(test.info().project.use.launchOptions?.env?.['XDG_CONFIG_HOME']);
+    const [, downloads = ''] = /^XDG_DOWNLOAD_DIR="(.+)"$/m.exec(
+        readFileSync(join(desktop, 'user-dirs.dirs'), 'utf8'),
+    )!;
+    expect(dirname(downloads)).toBe(desktop);
     await boot(page);
-    const before = statSync(downloads).mtimeMs;
+    const written = new Set<string>();
+    const watcher = watch(downloads, (_, name) => written.add(String(name)));
+    const download = page.waitForEvent('download');
     expect((await saveFile(page)).subarray(0, 2).toString()).toBe('PK');
-    expect(statSync(downloads).mtimeMs, `nothing was written to ${downloads}`).toBeGreaterThan(before);
+    const { dir, base } = parse(await (await download).path());
+    expect(dir, 'where Playwright keeps it').toBe(downloads);
+    /* A save of another run beside this one can show up here as well. */
+    const parts = () => [...written].filter((name) => !name.startsWith(base));
+    await expect.poll(parts, 'where Chrome writes it first').not.toEqual([]);
+    watcher.close();
 });
