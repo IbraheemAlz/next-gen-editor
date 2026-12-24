@@ -751,6 +751,18 @@ fn every_column_command_keeps_a_merged_table_square() {
                     row,
                     col,
                 });
+                for (columns, rows) in [(2, 1), (1, 2), (3, 2)] {
+                    out.push(Command::SplitCells {
+                        table_path: t.clone(),
+                        from_row: row,
+                        from_col: col,
+                        to_row: row,
+                        to_col: col,
+                        columns,
+                        rows,
+                        merge_first: false,
+                    });
+                }
                 out.push(shade(t.clone(), row, col));
             }
         }

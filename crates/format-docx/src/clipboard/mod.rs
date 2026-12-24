@@ -8,6 +8,11 @@
 //! workbook) stays behind; a note in its place says which part it was, so that
 //! a paste into the same document finds it there. A picture that is an `<img>`
 //! of the copy stays behind too (issue #1089): the `<img>` has it.
+//!
+//! The address of a picture that is only linked is on a disk or a server of
+//! whoever wrote the document: it is in the copy that never leaves the page
+//! and in no other, and a paste takes one the document has already (issue
+//! #1236).
 
 mod filter;
 mod paste;
@@ -32,8 +37,9 @@ use engine::html_object::ObjectWriter;
 use engine::media::MAX_CLIPBOARD_MEDIA_BYTES;
 use engine::{DocumentTree, Field, InlineKind, InlineObject, NoteKind};
 use filter::{Markup, Place, filtered};
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 
 /// What ends a content control.
 const CONTROL_END: &str = "</w:sdtContent></w:sdt>";
@@ -79,7 +85,10 @@ pub struct ObjectCopier<'a> {
     source: Source<'a>,
     /// The start tag their markup stands under.
     root: String,
+    /// The copy stays in the page: it may say what nobody else must know.
     hidden: bool,
+    /// An address stayed behind.
+    withheld: Rc<Cell<bool>>,
     shape_types: OnceCell<HashMap<&'a str, &'a str>>,
 }
 
@@ -90,6 +99,7 @@ impl<'a> ObjectCopier<'a> {
             source: Source::new(doc.source_package.as_deref(), from),
             root: root_tag(doc),
             hidden: false,
+            withheld: Rc::default(),
             shape_types: OnceCell::new(),
         }
     }
@@ -98,6 +108,12 @@ impl<'a> ObjectCopier<'a> {
     pub fn with_hidden_text(mut self) -> Self {
         self.hidden = true;
         self
+    }
+
+    /// Whether the address of a linked picture stayed behind, which a copy
+    /// [`Self::with_hidden_text`] has.
+    pub fn withheld_an_address(&self) -> bool {
+        self.withheld.get()
     }
 
     /// The main part around `runs` that leaves, and what goes with it but the
@@ -230,7 +246,8 @@ impl ObjectWriter for ObjectCopier<'_> {
     fn object(&self, object: &InlineObject) -> Option<Vec<u8>> {
         /* Issue #225 — an address of a file stays here, and a picture that is
         only linked is nothing else. */
-        if object.external_picture().is_some() {
+        if object.external_picture().is_some() && !self.hidden {
+            self.withheld.set(true);
             return None;
         }
         let shown = match &object.kind {
@@ -271,9 +288,10 @@ impl ObjectWriter for ObjectCopier<'_> {
             NoteKind::Footnote => StoryPart::Footnotes,
             NoteKind::Endnote => StoryPart::Endnotes,
         };
-        let hidden = self.hidden;
+        let (hidden, withheld) = (self.hidden, Rc::clone(&self.withheld));
         Box::new(ObjectCopier {
             hidden,
+            withheld,
             ..ObjectCopier::new(self.doc, &part)
         })
     }
@@ -372,6 +390,21 @@ impl Leaving<'_, '_> {
 
 impl Place for Leaving<'_, '_> {
     fn relationship(&mut self, id: &str) -> Option<String> {
+        if let Some(row) = self.copier.source.linked_picture(id) {
+            if !self.copier.hidden {
+                self.copier.withheld.set(true);
+                return None;
+            }
+            if !self.out.has_id(id) {
+                self.out.rows.push(Row {
+                    id: id.to_string(),
+                    rel_type: row.rel_type.clone(),
+                    entry: None,
+                    address: row.target.clone(),
+                });
+            }
+            return Some(id.to_string());
+        }
         let mut open = vec![id.to_string()];
         while let Some(next) = open.pop() {
             if self.out.has_id(&next) {

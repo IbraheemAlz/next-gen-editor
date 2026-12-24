@@ -88,9 +88,11 @@
 //! `/SMask`) and PDF/X-3:2003 (which forbids transparency) composite every
 //! pixel onto opaque white instead. No per-image ICC profile is embedded —
 //! samples are `DeviceRGB` / `DeviceGray` under the document's sRGB output
-//! intent; a CMYK JPEG is embedded only in plain output. EMF / WMF (and GIF /
-//! WebP with their feature off) and corrupt or oversized images are skipped
-//! with a [`PdfWarning`].
+//! intent. A picture in the four inks of a printing house is `DeviceCMYK` in
+//! plain output only, where no output intent forbids it; the other profiles
+//! name the inks and how they look as `DeviceRGB` (`Inks`), its samples stay
+//! as they are. EMF / WMF (and GIF / WebP with their feature off) and corrupt
+//! or oversized images are skipped with a [`PdfWarning`].
 //!
 //! # Document semantics (issue #360)
 //!
@@ -920,13 +922,11 @@ pub fn export_pdf_document(
         }
         let how = (alpha_mode, washed);
         let prepared = match blob {
-            Some(b) => budget.encode(&b.data, &b.content_type, how, !conformant),
+            Some(b) => budget.encode(&b.data, &b.content_type, how),
             /* Issue #1082 — a bitmap inside a metafile is made here, and the
             file of it dropped again. */
             None => match layout::metafile::bitmap_file(media, rel) {
-                Some(file) => budget
-                    .encode(&file, "", how, !conformant)
-                    .map(EncodedImage::into_owned),
+                Some(file) => budget.encode(&file, "", how).map(EncodedImage::into_owned),
                 None => Err(ImageSkipReason::MissingMedia),
             },
         };
@@ -963,7 +963,7 @@ pub fn export_pdf_document(
         let (false, Some(glyph)) = (color_names.contains_key(key), picture) else {
             continue;
         };
-        let Ok(img) = image::prepare(glyph.png, "image/png", alpha_mode, !conformant) else {
+        let Ok(img) = image::prepare(glyph.png, "image/png", alpha_mode) else {
             continue;
         };
         let img = encode_image(img, glyph.png);
@@ -980,6 +980,12 @@ pub fn export_pdf_document(
             img,
         });
     }
+
+    let four_inks = xobjs.iter().any(|x| x.img.color == ImageColor::Cmyk);
+    let inks = (conformant && four_inks).then(|| Inks {
+        space: alloc(),
+        light: alloc(),
+    });
 
     /* Build every page's content stream first — the digest in PDF/A `/ID`
     is keyed on the concatenated uncompressed content so split exports
@@ -1306,7 +1312,10 @@ pub fn export_pdf_document(
     /* Issue #710 — each image's streams are freed as soon as they are
     in the file. */
     for x in xobjs {
-        write_image_xobject(&mut pdf, &x);
+        write_image_xobject(&mut pdf, &x, inks.as_ref());
+    }
+    if let Some(inks) = inks {
+        inks.write(&mut pdf);
     }
 
     let page_ids: Vec<Ref> = page_refs.iter().map(|(p, _)| *p).collect();
@@ -1443,14 +1452,13 @@ impl ImageBudget {
         file: &'a [u8],
         content_type: &str,
         (alpha, washed): (AlphaMode, bool),
-        allow_cmyk: bool,
     ) -> Result<EncodedImage<'a>, ImageSkipReason> {
         let over = |budget| Err(ImageSkipReason::ExportBudgetExhausted { budget });
         let img = if washed {
-            let whole = image::prepare(file, content_type, AlphaMode::SoftMask, allow_cmyk)?;
+            let whole = image::prepare(file, content_type, AlphaMode::SoftMask)?;
             image::washed_out(whole, alpha)?
         } else {
-            image::prepare(file, content_type, alpha, allow_cmyk)?
+            image::prepare(file, content_type, alpha)?
         };
         if img.encoding == ImageEncoding::Raw {
             self.pixels += u64::from(img.width) * u64::from(img.height);
@@ -1488,10 +1496,38 @@ fn encode_image(img: PreparedImage, source: &[u8]) -> EncodedImage<'_> {
     }
 }
 
+/// Issue #192 — the four inks of a printing house in a file whose output intent
+/// is sRGB, which has no `DeviceCMYK`: a `DeviceN` space that says how they look
+/// as `DeviceRGB`.
+struct Inks {
+    space: Ref,
+    light: Ref,
+}
+
+/// What `cyan magenta yellow black` leave of red, green and blue: `(1 - ink) *
+/// (1 - black)`, as the browser shows them.
+const LIGHT_OF_INKS: &[u8] = b"{1 exch sub \
+    exch 1 index mul 1 index exch sub 4 1 roll \
+    exch 1 index mul 1 index exch sub 4 1 roll \
+    exch 1 index mul 1 index exch sub 4 1 roll pop}";
+
+impl Inks {
+    fn write(&self, pdf: &mut Pdf) {
+        let names = [&b"Cyan"[..], b"Magenta", b"Yellow", b"Black"].map(Name);
+        let mut space = pdf.color_space(self.space).device_n(names);
+        space.alternate_color_space().device_rgb();
+        space.tint_ref(self.light);
+        drop(space);
+        let mut light = pdf.post_script_function(self.light, LIGHT_OF_INKS);
+        light.domain([0.0, 1.0].repeat(4));
+        light.range([0.0, 1.0].repeat(3));
+    }
+}
+
 /// Issue #121 — write an image XObject (+ its `/SMask`). 8 bits per
 /// component throughout; no `/Interpolate`, `/Alternates` or `/OPI`
 /// (all forbidden or discouraged in PDF/A).
-fn write_image_xobject(pdf: &mut Pdf, x: &ImageObj<'_>) {
+fn write_image_xobject(pdf: &mut Pdf, x: &ImageObj<'_>, inks: Option<&Inks>) {
     let img = &x.img;
     {
         let mut xo = pdf.image_xobject(x.id, &img.data);
@@ -1501,7 +1537,12 @@ fn write_image_xobject(pdf: &mut Pdf, x: &ImageObj<'_>) {
         match img.color {
             ImageColor::Gray => xo.color_space().device_gray(),
             ImageColor::Rgb => xo.color_space().device_rgb(),
-            ImageColor::Cmyk => xo.color_space().device_cmyk(),
+            ImageColor::Cmyk => match inks {
+                Some(inks) => {
+                    xo.pair(Name(b"ColorSpace"), inks.space);
+                }
+                None => xo.color_space().device_cmyk(),
+            },
         }
         xo.bits_per_component(8);
         if x.washed && img.filter == Filter::DctDecode {
@@ -5277,6 +5318,16 @@ mod tests {
             )
             .expect("write font-size sidecar");
             eprintln!("wrote {}", dir.join("text-layer.pdf").display());
+            /* Issue #192 — a photo in the four inks of a printing house. */
+            let path = dir.join("four-inks.pdf");
+            std::fs::write(&path, image_export_tests::four_inks(profile))
+                .unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
+            std::fs::write(
+                dir.join("four-inks.font-sizes.json"),
+                sizes_of(&["liberation"]),
+            )
+            .expect("write font-size sidecar");
+            eprintln!("wrote {}", path.display());
             /* Issue #856 — every paint of a drawing: colours, alpha,
             gradients, a fading one, dashes, turned text, a picture. */
             let path = dir.join("drawings.pdf");

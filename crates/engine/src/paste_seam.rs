@@ -236,6 +236,9 @@ impl Seam<'_> {
     /// the paste in it: with nothing in front it is the first pasted one.
     fn begun(&self, mut out: Paragraph, own: &Paragraph, pasted: &Paragraph) -> Paragraph {
         if !own.text.is_empty() {
+            if self.review.is_some() {
+                out.mark_revisions.extend(self.target.pending_mark_look());
+            }
             return self.dressed(out, own, pasted);
         }
         if let Some(markup) = out.source_markup.as_deref_mut() {

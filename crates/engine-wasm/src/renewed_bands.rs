@@ -216,6 +216,7 @@ impl NewBands<'_> {
             scale: self.scale(),
             cache: &mut cache,
             live: &self.inputs.live,
+            note: None,
             wanted: Vec::new(),
         };
         reshape_band(page, header, sctx, &mut relay);

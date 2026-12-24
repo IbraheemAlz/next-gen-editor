@@ -1922,7 +1922,8 @@ pub enum Command {
     /// column break (U+000E, saved as `<w:br w:type="column"/>`) at the
     /// caret, in place of the selection. The text behind it goes on at the
     /// top of the next column (the next page from the last one), in the same
-    /// paragraph. Rejected inside a table cell like the page break.
+    /// paragraph. With the selection in a table it is [`Command::SplitTable`],
+    /// as that key is in Word (issue #1356).
     InsertColumnBreak,
     /// Issue #1050 — Word's Insert > Page Numbers: the number of the page in
     /// a line of its own at the top of the header (footer), in every section
@@ -2474,6 +2475,37 @@ pub enum Command {
     /// styles based on it. Word's own ones stay (`InvalidArgument`).
     DeleteStyle {
         style_id: String,
+    },
+    /// Issue #1356 — Word's Layout > Split Table: the innermost table the
+    /// selection is in is cut in front of its first selected row. The rows
+    /// from there on are a table of their own, like the first in all but its
+    /// rows, behind an empty paragraph the caret goes into; at the first row
+    /// that paragraph comes in front of the whole table. One undo step.
+    /// Answers `SelectionChanged`. Refused with `NoSuchTarget` outside a
+    /// table, with `UnsupportedHere` where a content control around rows would
+    /// be torn apart, with `CannotTrackChange` in review mode.
+    SplitTable,
+    /// Issue #1355 — split the cells of the rectangle `from_row..=to_row` by
+    /// `from_col..=to_col` (grid columns, like [`Command::MergeCells`]; one
+    /// cell: any place of it), each into `columns` by `rows`; with
+    /// `merge_first` they become one cell before. The columns share the cell's
+    /// width evenly, a merged cell split into as many as it covers gets those
+    /// back. New rows come in below the cell's own, and the other cells of that
+    /// row are merged over them. What is in a cell stays in its first part.
+    /// Refused with `UnsupportedHere`: a merged cell over several rows in a
+    /// number of rows that is no divisor of them, and what cannot be merged
+    /// first; with `OutOfRange`: more rows or columns than a table can have.
+    /// One undo step, none when nothing changes.
+    SplitCells {
+        table_path: BlockPath,
+        from_row: u32,
+        from_col: u32,
+        to_row: u32,
+        to_col: u32,
+        columns: u32,
+        rows: u32,
+        #[serde(default)]
+        merge_first: bool,
     },
 }
 
@@ -3364,9 +3396,9 @@ pub struct ClientCapabilities {
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum PdfConformance {
     /// Issue #849 — no conformance target: an ordinary PDF, what File >
-    /// Print hands to the browser's print dialog. A conforming profile
-    /// refuses what its colour rules forbid (a CMYK JPEG is left out of
-    /// every one of them); a page that is only printed must not lose it.
+    /// Print hands to the browser's print dialog. The colours of a CMYK
+    /// picture go to the printer as they are; a conforming profile says how
+    /// they look in sRGB (issue #192).
     Plain,
     A1b,
     A2u,
