@@ -11,6 +11,8 @@
  *     `3 of 104 words` (Word for the web), the first number from
  *     `state.selectionWords()`. Characters and paragraphs: Review > Word
  *     Count.
+ *   - "Working…" while somebody has waited more than a second for the engine:
+ *     the margins of a long book, Replace All, a PDF.
  *   - Issue #345 — the document's enforced editing restriction
  *     (`ProtectionBadge`), when it has one.
  *   - BCP-47 language of the selected text, `Command::ApplyFormatting
@@ -127,6 +129,9 @@ export const StatusBar: Component<StatusBarProps> = (props) => {
                 >
                     {words()}
                 </span>
+                <Show when={state.working()}>
+                    <span class="nge-statusbar__working">Working…</span>
+                </Show>
                 {/* Issue #345 — the enforced editing restriction, if any. */}
                 <ProtectionBadge />
             </div>

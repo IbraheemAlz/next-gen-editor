@@ -34,6 +34,7 @@ import type {
     BridgeDropCap,
     BridgeStoryRef,
     BridgeFieldRef,
+    Command,
     ControlState,
     LinkInfo,
     BridgeCellProperties,
@@ -73,6 +74,7 @@ import type {
     TextAttrs,
 } from './types';
 import type { PictureLeftOut } from './pasteNotes';
+import { Waiting } from './waiting';
 
 /** Issue #864 — the table style gallery (`Event::TableStyleGallery`). */
 export interface TableStyleGallery {
@@ -537,6 +539,9 @@ export interface EditorState {
      * like `zoom`.
      */
     documentRevision: Accessor<number>;
+    /** Somebody has waited more than a second for the engine's answer. Shared
+     *  like `zoom`. */
+    working: Accessor<boolean>;
     /** Issue #864 — the table the selection was in when
      *  `cmd.getTableProperties()` last asked; `undefined` outside a table and
      *  after a document opens / closes. */
@@ -620,6 +625,7 @@ interface ViewState {
     styleGallery: Accessor<StyleGalleryEntry[] | undefined>;
     characterStyleGallery: Accessor<StyleGalleryEntry[] | undefined>;
     documentRevision: Accessor<number>;
+    working: Accessor<boolean>;
     tableProperties: Accessor<TablePropertiesReport | undefined>;
     tableStyleGallery: Accessor<TableStyleGallery | undefined>;
     /** The newest `SELECTION_CHANGED` (not a signal). */
@@ -782,6 +788,9 @@ function viewStateFor(engine: EngineHandle): ViewState {
            never shown. */
         const [documentRevision, setDocumentRevision] = createSignal(0);
         let engineRevision: number | undefined;
+        const [working, setWorking] = createSignal(false);
+        const waiting = new Waiting<Command>(setWorking);
+        engine.observeCommands?.(waiting);
         /* Issue #864 — the table tools' read-backs. */
         const [tableProperties, setTableProperties] = createSignal<
             TablePropertiesReport | undefined
@@ -791,6 +800,7 @@ function viewStateFor(engine: EngineHandle): ViewState {
         >(undefined);
         let lastSelectionChanged: Event | undefined;
         engine.subscribe((evt: Event) => {
+            if (evt.type === 'RECOVERED') waiting.forget();
             if (evt.type === 'SELECTION_CHANGED') {
                 lastSelectionChanged = evt;
                 const revision = evt.page_revision ?? evt.document_revision;
@@ -955,6 +965,7 @@ function viewStateFor(engine: EngineHandle): ViewState {
             styleGallery,
             characterStyleGallery,
             documentRevision,
+            working,
             tableProperties,
             tableStyleGallery,
             lastSelectionChanged: () => lastSelectionChanged,
@@ -1222,6 +1233,7 @@ export function createEditorState(): EditorState {
         styleGallery: view.styleGallery,
         characterStyleGallery: view.characterStyleGallery,
         documentRevision: view.documentRevision,
+        working: view.working,
         tableProperties: view.tableProperties,
         tableStyleGallery: view.tableStyleGallery,
     };
