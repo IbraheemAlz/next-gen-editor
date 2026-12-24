@@ -112,7 +112,7 @@ fn a_horizontal_line_covers_whole_pixels() {
     let mut blocks = Vec::new();
     for i in 0..12 {
         blocks.push(engine::Block::Paragraph(engine::Paragraph {
-            text: format!("Line {i}").into(),
+            text: format!("Line {i}"),
             ..Default::default()
         }));
         blocks.push(engine::Block::Paragraph(engine::Paragraph {
