@@ -82,7 +82,7 @@ const STORIES: Story[] = [
         enter: button('Insert footnote'),
     },
     {
-        badge: 'Endnote 1',
+        badge: 'Endnote i',
         area: 'Endnote',
         part: 'word/endnotes.xml',
         opens: ' ',
