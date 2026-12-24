@@ -110,7 +110,7 @@ fn attr(name: &str, value: &str) -> SourceAttr {
     SourceAttr {
         name: name.into(),
         value: value.into(),
-        ws: None,
+        ..Default::default()
     }
 }
 

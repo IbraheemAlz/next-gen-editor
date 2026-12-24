@@ -97,6 +97,7 @@ mod drawing;
 /// Issues #60 / #242 / #285 — the relationships of the links a save writes.
 #[path = "writer_links.rs"]
 mod links;
+pub(crate) use links::lost_row_in;
 /// Issues #272 / #458 — which of two wrappers that share an end is outside.
 #[path = "writer_wrapper_sides.rs"]
 mod wrapper_sides;
@@ -2105,13 +2106,13 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
             .and_then(|xml| std::str::from_utf8(xml).ok())
             .unwrap_or(kind.element())
     };
-    /* Issue #335 — the soft / non-breaking hyphen characters ride the same
+    /* Issue #335 — a tab and the soft / non-breaking hyphens ride the same
     mechanic: each is its own leaf (`<w:softHyphen/>` /
     `<w:noBreakHyphen/>`), never the raw character inside a `<w:t>` —
     except inside a source run that spelled them literally
     ([`SourceRun::literal_hyphens`]), which keeps its spelling, element by
     element where it has both (issue #458). */
-    let hyphen_element = |at: usize, leaf: &str| -> Option<&str> {
+    let own_element = |at: usize, leaf: &str| -> Option<&str> {
         let name = leaf.strip_suffix("/>")?;
         let xml = std::str::from_utf8(source_elements.get(&at)?).ok()?;
         let rest = xml.strip_prefix(name)?;
@@ -2132,6 +2133,7 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
             Some(attrs) => {
                 text_starts.insert(at, attrs);
             }
+            None if links::lost_row_in(&mk.xml) => {}
             None => run_content.entry(at).or_default().push(&mk.xml),
         }
     }
@@ -2148,7 +2150,7 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
                 && run_source(idx).is_some_and(|s| s.run.literal_hyphens)
         };
         let leaf = run_leaf_element(ch)
-            .and_then(|leaf| hyphen_element(idx, leaf).or_else(|| (!literal()).then_some(leaf)));
+            .and_then(|leaf| own_element(idx, leaf).or_else(|| (!literal()).then_some(leaf)));
         if let Some(leaf) = leaf {
             leaf_at.insert(idx, leaf);
             cuts.insert(idx);
@@ -2877,6 +2879,7 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
                 /* Issues #871 / #450 — a break's element is written with
                 its character, what stands in a run with the run. */
                 .filter(|mk| mk.role.stands_between_runs())
+                .filter(|mk| !links::lost_row_in(&mk.xml))
                 .filter(|mk| !wrapper_sides::is_end_of(mk, &cut_guides))
                 /* Issue #243 — a comment anchor only while the tree agrees. */
                 .filter(|mk| comment_anchors::keep_marker(para, mk))
@@ -3732,7 +3735,7 @@ fn emit_pic_graphic(
 /// unmodified.
 fn emit_paragraph(para: &Paragraph, out: &mut String, hyperlink_rel_map: &LinkIds) {
     if !para.dirty
-        && (source_bytes_trusted() || !links::has_external_link(para))
+        && (source_bytes_trusted() || !links::names_a_row(para))
         && let Some(raw) = &para.source_xml
     {
         /* Source bytes are valid UTF-8 — they came out of a well-formed
@@ -6353,7 +6356,7 @@ fn build_hf_xml(
     }
     out.push('>');
     let start = out.rfind("<w:").unwrap_or(0);
-    let root = roots::complete(out[start..].as_bytes(), &body, needs_wps, known);
+    let root = roots::complete(&out.as_bytes()[start..], &body, needs_wps, known);
     out.replace_range(start.., &root);
     out.push_str(&body);
     out.push_str("</");

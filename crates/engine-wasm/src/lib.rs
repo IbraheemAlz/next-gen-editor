@@ -38874,6 +38874,9 @@ mod own_formatting_tests;
 /// Issue #136 — the root of an edited header or footer.
 #[cfg(test)]
 mod part_root_tests;
+/// Issues #289 / #290 — markup around, in and between the parts of a table.
+#[cfg(test)]
+mod table_markup_tests;
 
 #[cfg(test)]
 mod geometry_window_tests;

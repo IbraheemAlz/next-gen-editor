@@ -35,7 +35,6 @@
 //!   `w:asciiTheme`, which would override it);
 //! - markers and run boundaries: at their (remapped) text offsets.
 
-use crate::schema::breaks::BreakKind;
 use crate::schema::change_tag;
 use crate::schema::grab_bag::{NamespaceScope, bound_by_root};
 use engine::{
@@ -57,18 +56,21 @@ pub fn raw_attrs(e: &BytesStart, ns: &NamespaceScope) -> Vec<SourceAttr> {
         .flatten()
         .filter_map(|a| a.key.as_ref().strip_prefix(b"xmlns:").map(<[u8]>::to_vec))
         .collect();
-    let leads = attr_leading_whitespace(e.attributes_raw());
-    let mut out = Vec::new();
+    let (spellings, tail) = attr_spellings(e.attributes_raw());
+    let mut out: Vec<SourceAttr> = Vec::new();
     for a in e.attributes().with_checks(false).flatten() {
         let key = a.key.as_ref();
         /* Issue #248 — the whitespace the source wrote before this
         attribute (a start tag broken over several lines). */
-        let ws = leads
-            .iter()
-            .find(|(k, _)| k.as_slice() == key)
-            .map(|(_, w)| w.as_slice())
-            .filter(|w| *w != b" ")
-            .map(|w| String::from_utf8_lossy(w).into_owned());
+        let source = spellings.iter().find(|s| s.name == key);
+        let ws = source
+            .map(|s| s.ws)
+            .filter(|ws| *ws != b" ")
+            .map(|ws| String::from_utf8_lossy(ws).into_owned());
+        /* Issue #290 — quotes and white space behind the name. */
+        let spelled = source
+            .filter(|s| !s.is_plain())
+            .map(|s| String::from_utf8_lossy(s.rest).into_owned());
         let bound = match key.iter().position(|&b| b == b':') {
             None => true,
             Some(i) => {
@@ -88,18 +90,48 @@ pub fn raw_attrs(e: &BytesStart, ns: &NamespaceScope) -> Vec<SourceAttr> {
             name: String::from_utf8_lossy(key).into_owned(),
             value,
             ws,
+            spelled,
         });
+    }
+    if !tail.is_empty() {
+        let tail = String::from_utf8_lossy(tail);
+        match out.last_mut() {
+            Some(last) => {
+                let mut rest = String::new();
+                push_attr_value(last, &mut rest);
+                last.spelled = Some(rest + &tail);
+            }
+            None => out.push(SourceAttr {
+                ws: Some(tail.into_owned()),
+                spelled: Some(String::new()),
+                ..SourceAttr::default()
+            }),
+        }
     }
     out
 }
 
-/// Issue #248 — `(qualified name, preceding whitespace)` of every
-/// attribute in a raw start-tag attribute region (quick-xml's
-/// `attributes_raw`: everything after the element name). A tolerant
-/// scanner: quoted values may hold any byte, a malformed tail stops the
-/// scan (the attributes before it keep their whitespace, the rest fall
-/// back to one space).
-fn attr_leading_whitespace(raw: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
+/// One attribute as a start tag spells it.
+struct AttrSpelling<'a> {
+    name: &'a [u8],
+    /// The white space in front of it.
+    ws: &'a [u8],
+    /// What stands behind the name, up to the closing quote.
+    rest: &'a [u8],
+}
+
+impl AttrSpelling<'_> {
+    fn is_plain(&self) -> bool {
+        self.rest.starts_with(b"=\"")
+    }
+}
+
+/// Issues #248 / #290 — every attribute in a raw start-tag attribute region
+/// (quick-xml's `attributes_raw`: everything after the element name), and the
+/// white space behind the last. A tolerant scanner: quoted values may hold any
+/// byte, a malformed tail stops the scan (the attributes before it keep their
+/// spelling, the rest fall back to the plain one).
+fn attr_spellings(raw: &[u8]) -> (Vec<AttrSpelling<'_>>, &[u8]) {
     let mut out = Vec::new();
     let mut i = 0;
     while i < raw.len() {
@@ -112,10 +144,14 @@ fn attr_leading_whitespace(raw: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
         while i < raw.len() && raw[i] != b'=' && !raw[i].is_ascii_whitespace() {
             i += 1;
         }
+        if i == raw.len() && name_start == i {
+            return (out, ws);
+        }
         if name_start == i || ws.is_empty() {
             break;
         }
         let name = &raw[name_start..i];
+        let rest = i;
         while i < raw.len() && raw[i].is_ascii_whitespace() {
             i += 1;
         }
@@ -137,49 +173,73 @@ fn attr_leading_whitespace(raw: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
             break;
         }
         i += 1;
-        out.push((name.to_vec(), ws.to_vec()));
+        out.push(AttrSpelling {
+            name,
+            ws,
+            rest: &raw[rest..i],
+        });
     }
-    out
+    (out, b"")
 }
 
-/// ` name="value"` for every attribute, in order (the source whitespace
-/// before an attribute when it was not one space, issue #248).
+/// ` name="value"` for every attribute, in order, or as the source spelled it
+/// (issues #248 / #290).
 pub fn attrs_xml(attrs: &[SourceAttr], out: &mut String) {
     for a in attrs {
         out.push_str(a.ws.as_deref().unwrap_or(" "));
         out.push_str(&a.name);
-        out.push_str("=\"");
-        out.push_str(&a.value);
-        out.push('"');
+        push_attr_value(a, out);
     }
 }
 
-/// In-paragraph empty elements the model does not represent that ride a
-/// regenerated paragraph as positioned verbatim markers. Comment ranges
-/// and references are deliberately NOT here: they are modeled at the tree
+/// What stands behind the name of `a`.
+fn push_attr_value(a: &SourceAttr, out: &mut String) {
+    match &a.spelled {
+        Some(spelled) => out.push_str(spelled),
+        None => {
+            out.push_str("=\"");
+            out.push_str(&a.value);
+            out.push('"');
+        }
+    }
+}
+
+/// Elements between two runs the model does not represent, which ride a
+/// regenerated paragraph where they stand: the ones of WordprocessingML that
+/// say something, and every element of another vocabulary (issue #290).
+/// Comment ranges and references are deliberately NOT here: they are modeled at the tree
 /// level (`DocumentTree::comment_ranges`), and a blind verbatim copy would
 /// resurrect a comment the user deleted — they ride as *comment-anchor*
 /// markers the writer verifies against the tree instead (issue #243,
 /// [`MarkupCapture::comment_marker`]).
 pub fn is_inline_marker(qname: &[u8]) -> bool {
-    matches!(
-        qname,
-        b"w:proofErr"
-            | b"w:bookmarkStart"
-            | b"w:bookmarkEnd"
-            | b"w:permStart"
-            | b"w:permEnd"
-            | b"w:moveFromRangeStart"
-            | b"w:moveFromRangeEnd"
-            | b"w:moveToRangeStart"
-            | b"w:moveToRangeEnd"
-            /* Only ever reached for the EMPTY form: a result-less
-            `<w:fldSimple …/>` produces no field in the model, a smart tag
-            or custom XML element around nothing no wrapper (issue #450). */
-            | b"w:fldSimple"
-            | b"w:smartTag"
-            | b"w:customXml"
-    )
+    !qname.starts_with(b"w:")
+        || matches!(
+            qname,
+            b"w:proofErr"
+                | b"w:bookmarkStart"
+                | b"w:bookmarkEnd"
+                | b"w:permStart"
+                | b"w:permEnd"
+                | b"w:moveFromRangeStart"
+                | b"w:moveFromRangeEnd"
+                | b"w:moveToRangeStart"
+                | b"w:moveToRangeEnd"
+                | b"w:subDoc"
+                | b"w:contentPart"
+        )
+}
+
+/// The same of an element that closes itself. With content the walk reads
+/// these: a result-less `<w:fldSimple …/>` produces no field in the model, a
+/// smart tag or custom XML element around nothing no wrapper (issue #450), a
+/// `<w:r/>` no text.
+pub fn is_empty_inline_marker(qname: &[u8]) -> bool {
+    is_inline_marker(qname)
+        || matches!(
+            qname,
+            b"w:fldSimple" | b"w:smartTag" | b"w:customXml" | b"w:r"
+        )
 }
 
 /// Issue #419 — the modeled attributes of a border edge beyond its style,
@@ -464,7 +524,7 @@ struct SdtCapture {
     /// unusable: `</w:sdtContent></w:sdt>` for a content control,
     /// `</mc:Choice></mc:AlternateContent>` (or `</mc:Fallback>…`) for a
     /// paragraph-level `mc:AlternateContent` wrapper.
-    default_close: &'static [u8],
+    default_close: Vec<u8>,
 }
 
 /// Issue #245 — the stock closer of a run-level content control.
@@ -677,9 +737,13 @@ impl MarkupCapture {
         }
     }
 
-    /// An unmodeled in-paragraph element ([`is_inline_marker`]).
+    /// An unmodeled in-paragraph element ([`is_inline_marker`]). In the head
+    /// or the tail of a wrapper it is a part of the wrapper's bytes.
     pub fn marker(&mut self, at: u32, frag: Vec<u8>, ns: &NamespaceScope) {
-        if !self.open || self.run.is_some() {
+        if !self.open
+            || self.run.is_some()
+            || self.sdts.last().is_some_and(SdtCapture::outside_content)
+        {
             return;
         }
         self.content(at);
@@ -782,7 +846,7 @@ impl MarkupCapture {
             opener: None,
             unusable: false,
             content_end: None,
-            default_close: SDT_CLOSE,
+            default_close: SDT_CLOSE.to_vec(),
         });
     }
 
@@ -834,10 +898,10 @@ impl MarkupCapture {
         at: u32,
         ns: &NamespaceScope,
         empty: bool,
-        default_close: &'static [u8],
+        default_close: &[u8],
     ) {
         if let Some(top) = self.sdts.last_mut() {
-            top.default_close = default_close;
+            top.default_close = default_close.to_vec();
         }
         let Some(top) = self.sdts.last() else {
             return;
@@ -1112,11 +1176,12 @@ impl MarkupCapture {
         }
     }
 
-    /// Issue #871 — a `<w:br …/>` of the open run, `at` its offset in the
-    /// run's text. One that says no more than its kind needs no keeping.
-    pub fn run_break(&mut self, at: u32, kind: BreakKind, xml: Vec<u8>, ns: &NamespaceScope) {
+    /// Issue #871 — a `<w:br …/>` or a `<w:tab/>` of the open run, `at` its
+    /// offset in the run's text. One written as the writer does (`plain`)
+    /// needs no keeping.
+    pub fn run_element(&mut self, at: u32, plain: &str, xml: Vec<u8>, ns: &NamespaceScope) {
         if let Some(r) = self.run.as_mut()
-            && xml != kind.element().as_bytes()
+            && xml != plain.as_bytes()
             && bound_by_root(&xml, ns)
         {
             r.pieces.push((at, MarkerRole::Break, xml));

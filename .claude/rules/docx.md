@@ -180,12 +180,10 @@ paths:
   where no run may stand"; the same refusal path as a misplaced block: main
   part = `DocumentUnreadable`, header / footer / note = absent, text box =
   opaque object). Its text used to fall into the paragraph accumulator and
-  land on the NEXT paragraph that closed, while the writer replays no bytes
-  for a run between blocks (body-level markup is only the
-  `is_block_level_marker` elements), so a zero-edit save lost it. NOT
+  land on the NEXT paragraph that closed. NOT
   refused: a run with no content (`<w:r/>`, properties only, field
   characters only — #358 reports those as `StrayFieldChar` and they add no
-  text), and a run inside `<w:pPr>` (its text is read into the paragraph and
+  text; its bytes are kept between the blocks), and a run inside `<w:pPr>` (its text is read into the paragraph and
   a regenerating save hoists the run into the paragraph's content, so
   nothing is lost or doubled — measured). The table walker reads no text
   from a run outside a cell paragraph, so it needs no rule. Same family:
@@ -844,7 +842,9 @@ the writer replays:
   `BodyFragment::Open` on its first inner block and `Close` on its last —
   the inner blocks stay ordinary body blocks; bookmarks, `proofErr`, range
   markers, comments/PIs and pretty-print whitespace between blocks ride
-  `Verbatim` on the following block. The writer's `EnvelopeStack` keeps
+  `Verbatim` on the following block. So does ANY element the reader does not
+  know (issue #290), around blocks, rows and cells or between them: the two
+  walks name what they READ, never what they keep. The writer's `EnvelopeStack` keeps
   every envelope balanced whatever an edit did to its ends (a closer whose
   opener was deleted is skipped; an unclosed envelope closes at the
   container end). Travel rules: split keeps `before` left and `after`
@@ -981,8 +981,10 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   `tools/roundtrip` step 240.
 - Positioned verbatim markers (`<w:proofErr/>`, non-TOC bookmarks,
   permission / move ranges, an empty `<w:fldSimple/>`, text-less runs with
-  only unmodeled content, pretty-print whitespace) re-emit at their
-  (remapped) text offset between runs.
+  only unmodeled content, pretty-print whitespace, comments, any element of
+  another vocabulary: `is_inline_marker`) re-emit at their (remapped) text
+  offset between runs. In a save without the source package whatever names a
+  row of its rels stays out (`writer_links::lost_row_in`).
 - **What a run holds behind its text stays in the run (issues #450 / #458):**
   `MarkerRole::Inside`, the start tag of a further `<w:t>` or an element the
   reader does not know (`<w:pgNum/>`). Only the writer of that run writes it
@@ -1493,9 +1495,12 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   release build (runs / markers ignored, never misplaced); test builds
   (`engine` feature `markup-assert`, on in `cfg(test)` and engine-wasm's
   dev-deps) assert on every `UndoStack::push` that nothing went stale.
-- **Start-tag whitespace (issue #248).** `SourceAttr::ws` keeps the
+- **Start-tag spelling (issues #248 / #290).** `SourceAttr::ws` keeps the
   whitespace before an attribute when it is not one space (a `<w:p>` /
-  `<w:tr>` start tag broken over several lines); `attrs_xml` re-emits it.
+  `<w:tr>` start tag broken over several lines), `SourceAttr::spelled` what
+  stands behind its name when that is not `="value"` (single quotes, spaces
+  around the `=`, spaces before the `>`); only `attrs_xml` writes them. A
+  value a save changes is written plainly.
 - `tools/corpus-native` reports `edit_check.source_bytes_rewritten` (bytes
   of the original the edited save rewrote; 0 = pure insertion) — the
   primary bound since issue #251, see "Round-trip diff bounds" above — next
@@ -1669,8 +1674,8 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   longer overwrite the table's) and always re-emitted, first in `<w:tr>`.
 - Between rows and between cells, the reader runs one `BlockEnvelopes`
   tracker per level (generic over `schema::block_envelope::
-  PassthroughSlot`: blocks, rows, cells): whitespace, range markers and
-  `<w:sdt>` / `<w:customXml>` wrappers around rows or cells ride the
+  PassthroughSlot`: blocks, rows, cells): whitespace, range markers, unknown
+  elements and `<w:sdt>` / `<w:customXml>` wrappers around rows or cells ride the
   row's / cell's `body_xml` (`before` / `after`), and the writer keeps
   them balanced with an `EnvelopeStack` per level — exactly the #120
   block-level mechanism.
@@ -1679,7 +1684,7 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   merge, split, cell typing) carries it with the content it describes; a
   fresh row / cell has none and is written plainly; the property bytes
   re-verify at every write. Never add an index-keyed side table.
-- Harness: `tools/roundtrip` step 30 (`table_source_markup.docx`).
+- Harness: `tools/roundtrip` steps 30 (`table_source_markup.docx`) and 337.
 - **Row flags are `CT_OnOff` (issue #735).** `<w:cantSplit>` / `<w:tblHeader>`
   read through `ct_rpr::toggle_on` — the ONE ST_OnOff parser (bare element,
   `true` / `1` / `on` = ON; `false` / `0` / `off` = OFF), like `<w:bidiVisual>`
