@@ -108,7 +108,7 @@ fn text_that_names_a_font_of_the_document_is_drawn_with_it() {
     else {
         panic!("{evt:?}");
     };
-    assert_eq!(resolved_font_latin, "house-&-co");
+    assert_eq!(resolved_font_latin, "House & Co");
     assert_eq!(attrs_at_caret.font_family, "house-&-co");
 }
 
