@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { documentXml, readZipEntry, storedDocx, stylesXml } from './helpers/docx';
 import { boot, documentText, scrollViewportTo, settle } from './helpers/editor';
+import { eventLog } from './helpers/event-log';
+import { saveFile } from './helpers/files';
 import { pixels } from './helpers/images';
 import { openDocx, p } from './helpers/tables';
 
@@ -220,10 +222,7 @@ async function table(page: Page): Promise<[string, string][]> {
 }
 
 async function savedPart(page: Page, name: string): Promise<string> {
-    const download = page.waitForEvent('download');
-    await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm__item[data-nge-command="SAVE_DOCUMENT"]').first().click();
-    return readZipEntry(readFileSync(await (await download).path()), name);
+    return readZipEntry(await saveFile(page), name);
 }
 
 const savedDocumentXml = (page: Page) => savedPart(page, 'word/document.xml');
@@ -540,8 +539,8 @@ test('OK, Apply and the checked menu items change nothing: no Undo step, no bann
     await expect(undoButton, 'no step to undo').toBeDisabled();
     expect(await hasUnsaved(page)).toBe(false);
 
-    /* The worker's own marker is written off the critical path. */
-    await page.waitForTimeout(400);
+    /* The worker's own marker, which the next boot reads, agrees. */
+    expect((await eventLog(page)).clean).toBe(true);
     const reload = async () => {
         await page.reload();
         await page.waitForFunction(() => (window as any).__paintIdle === true);
@@ -555,7 +554,7 @@ test('OK, Apply and the checked menu items change nothing: no Undo step, no bann
     await page.locator('.editor-page').first().click({ position: { x: 120, y: 110 } });
     await chooseColumns(page, 'Two');
     await expect.poll(() => hasUnsaved(page)).toBe(true);
-    await page.waitForTimeout(400);
+    expect((await eventLog(page)).clean).toBe(false);
     await reload();
     expect(dialogs).toContain('beforeunload');
     await expect(page.locator(BANNER)).toBeVisible();

@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { firePaste } from './helpers/clipboard';
 import { boot, documentText, settle } from './helpers/editor';
 
 /* Issues #781 / #749 — HTML that other word processors put on the
@@ -34,18 +35,7 @@ async function seed(page: Page, text: string): Promise<void> {
 
 /** Fire the hidden textarea's `paste` event carrying `flavours`. */
 async function pasteEvent(page: Page, flavours: Record<string, string>): Promise<void> {
-    await page.locator('textarea[data-nge-hidden-input]').focus();
-    await page.evaluate((f) => {
-        const dt = new DataTransfer();
-        for (const [type, value] of Object.entries(f)) dt.setData(type, value);
-        document
-            .querySelector('textarea[data-nge-hidden-input]')!
-            .dispatchEvent(
-                new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }),
-            );
-    }, flavours);
-    /* The handler reads the event synchronously, then posts: a round-trip
-       behind it observes the paste. */
+    await firePaste(page, flavours);
     await settle(page);
 }
 

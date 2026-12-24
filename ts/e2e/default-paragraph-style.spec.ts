@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { boot, documentText } from './helpers/editor';
+import { openFile } from './helpers/files';
 
 /* Issue #556 — a document whose `<w:bidi/>` lives only on its DEFAULT
  * paragraph style (`Normal`, `w:default="1"`) is an RTL document: Word
@@ -46,7 +47,7 @@ test('a Normal-only <w:bidi/> makes the empty unstyled paragraph RTL', async ({ 
     await boot(page);
 
     /* The real File -> Open flow. */
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name: 'default_style_rtl.docx',
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         buffer: readFileSync(FIXTURE),

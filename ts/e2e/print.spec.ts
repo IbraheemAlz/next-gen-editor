@@ -11,6 +11,7 @@ import {
     recordPrints,
     releaseReplies,
 } from './helpers/print';
+import { openFile } from './helpers/files';
 
 /* Issue #849 - File > Print and Ctrl+P print the DOCUMENT: the PDF the
  * exporter makes (every page, also those the lazy layout has not reached),
@@ -21,12 +22,6 @@ const PERF_50P = fileURLToPath(new URL('../../tests/perf/50p.docx', import.meta.
 
 const input = (page: Page) => page.locator('textarea[data-nge-hidden-input]');
 const CTRL_P = { key: 'p', code: 'KeyP', ctrl: true } as const;
-
-async function openFile(page: Page, path: string): Promise<void> {
-    await page.locator('.nge-fm input[type="file"]').setInputFiles(path);
-    await settle(page);
-    await input(page).focus();
-}
 
 async function filePrint(page: Page): Promise<void> {
     await page.getByRole('button', { name: 'File' }).click();
@@ -50,6 +45,7 @@ test('Ctrl+P prints every page of a long document from a PDF, not the web page',
     await recordPrints(page);
     await boot(page);
     await openFile(page, PERF_50P);
+    await input(page).focus();
     /* Only the top of the document is laid out: "Page 1 of 4+". */
     await expect(page.getByRole('button', { name: /^Page 1 of at least \d+\./ })).toBeVisible();
     const prevented = await watchDefault(page);

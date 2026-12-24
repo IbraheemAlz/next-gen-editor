@@ -1,0 +1,166 @@
+import { statSync } from 'node:fs';
+import { join } from 'node:path';
+import { test, expect, type Page } from '@playwright/test';
+import { clipboardFlavours, clipboardText, firePaste } from './helpers/clipboard';
+import { documentXml, storedDocx } from './helpers/docx';
+import { boot, documentText, settle, viewAtRest, viewportScroll } from './helpers/editor';
+import { engineWorker, eventLog } from './helpers/event-log';
+import { openFile, saveFile } from './helpers/files';
+
+/* The waits every spec relies on, on a page that answers as late as it likes:
+ * the shell is held at the point where it waits for the browser, and the
+ * helper must still be waiting then (issues #961, #962, #951, #1043). */
+
+const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+const docx = (text: string) => ({
+    name: 'late.docx',
+    mimeType: DOCX,
+    buffer: Buffer.from(storedDocx(documentXml(`<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`))),
+});
+
+/** The shell's next call of `name` on `owner` waits until `letGo`. */
+async function hold(page: Page, owner: 'Blob' | 'Clipboard', name: string) {
+    await page.evaluate(
+        ({ owner, name }) => {
+            const proto = (window as any)[owner].prototype;
+            const native = proto[name];
+            const held = ((window as any).__late = { asked: false, letGo: () => {} });
+            const gate = new Promise<void>((resolve) => (held.letGo = resolve));
+            proto[name] = async function (...args: unknown[]) {
+                held.asked = true;
+                await gate;
+                return native.apply(this, args);
+            };
+        },
+        { owner, name },
+    );
+    return {
+        asked: () => page.waitForFunction(() => (window as any).__late.asked),
+        letGo: () => page.evaluate(() => (window as any).__late.letGo()),
+    };
+}
+
+/** `act` is still not done once the shell hangs, and done once it goes on. */
+async function waitsFor(
+    page: Page,
+    gate: { asked(): Promise<unknown>; letGo(): Promise<void> },
+    act: () => Promise<unknown>,
+): Promise<void> {
+    let done = false;
+    const acting = act().then(() => (done = true));
+    await gate.asked();
+    await settle(page);
+    expect(done, 'returned while the shell was still waiting').toBe(false);
+    await gate.letGo();
+    await acting;
+}
+
+test('openFile returns with the new document, however late the shell reads the file', async ({
+    page,
+}) => {
+    await boot(page);
+    await openFile(page, docx('the old document'));
+    await waitsFor(page, await hold(page, 'Blob', 'arrayBuffer'), () =>
+        openFile(page, docx('the new document')),
+    );
+    await expect(page.locator('.a11y-mirror')).toHaveText('the new document', { timeout: 1 });
+    expect(await documentText(page)).toBe('the new document');
+});
+
+test('openFile says why a file was refused', async ({ page }) => {
+    await boot(page);
+    await expect(
+        openFile(page, { name: 'broken.docx', mimeType: DOCX, buffer: Buffer.from('PK\x03\x04 no') }),
+    ).rejects.toThrow(/File > Open was refused: /);
+});
+
+test.describe('with a clipboard', () => {
+    test.beforeEach(async ({ page, context }) => {
+        await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+        await boot(page);
+    });
+
+    test('firePaste returns with the pasted text, however late the clipboard answers', async ({
+        page,
+    }) => {
+        await documentText(page);
+        await page.evaluate(() => navigator.clipboard.writeText('from the clipboard'));
+        await waitsFor(page, await hold(page, 'Clipboard', 'read'), () => firePaste(page));
+        expect(await documentText(page)).toBe('from the clipboard');
+    });
+
+    test('a copy that lands between the two steps of a read is "not there yet"', async ({ page }) => {
+        await page.evaluate(async () => {
+            await navigator.clipboard.writeText('old');
+            const read = Clipboard.prototype.read;
+            Clipboard.prototype.read = async function () {
+                Clipboard.prototype.read = read;
+                const items = await read.call(this);
+                await this.writeText('new');
+                return items;
+            };
+        });
+        expect(await clipboardFlavours(page)).toEqual({});
+        expect(await clipboardText(page)).toBe('new');
+    });
+
+    test('any other refusal of the clipboard fails the test', async ({ page }) => {
+        await page.evaluate(() => {
+            Clipboard.prototype.read = async () => {
+                throw new DOMException('no permission', 'NotAllowedError');
+            };
+        });
+        await expect(clipboardText(page)).rejects.toThrow(/no permission/);
+    });
+});
+
+test('eventLog holds the last edit, however long the worker takes to write it', async ({ page }) => {
+    await boot(page);
+    const before = await eventLog(page);
+    expect(before.clean).toBe(true);
+    const worker = await engineWorker(page);
+    await worker.evaluate(() => {
+        const put = IDBObjectStore.prototype.put;
+        IDBObjectStore.prototype.put = function (this: IDBObjectStore, ...row) {
+            const until = performance.now() + 500;
+            const holdOn = (): void => {
+                if (performance.now() < until) this.count().onsuccess = holdOn;
+            };
+            holdOn();
+            return put.apply(this, row);
+        };
+    });
+    await page.evaluate(() => {
+        void (window as any).__dispatch({ type: 'INSERT_TEXT', at: undefined, text: 'x' });
+    });
+    const after = await eventLog(page);
+    expect(after.clean).toBe(false);
+    expect(Math.max(...after.commands)).toBeGreaterThan(Math.max(...before.commands));
+});
+
+test('viewAtRest returns after the scroll an answer brings', async ({ page }) => {
+    await boot(page);
+    /* As a caret reveal does where frames are paused: 120 ms after the answer. */
+    await page.evaluate(() => {
+        const view = document.querySelector<HTMLElement>('.editor-viewport')!;
+        void (window as any)
+            .__dispatch({ type: 'PING' })
+            .then(() => setTimeout(() => (view.scrollTop = 100), 120));
+    });
+    await viewAtRest(page);
+    expect((await viewportScroll(page)).scrollTop).toBe(100);
+});
+
+/* Chrome syncs a download to the disk in the desktop's Downloads folder before
+ * it hands it over: 20 to 60 s on a busy disk, past every test's budget
+ * (issue #1043). `playwright.config.ts` gives it a folder in memory. */
+test('a save does not wait for the disk', async ({ page }) => {
+    test.skip(process.platform !== 'linux', 'the folder is set the Linux way (xdg-user-dirs)');
+    const desktop = test.info().project.use.launchOptions?.env?.['XDG_CONFIG_HOME'];
+    const downloads = join(String(desktop), 'downloads');
+    await boot(page);
+    const before = statSync(downloads).mtimeMs;
+    expect((await saveFile(page)).subarray(0, 2).toString()).toBe('PK');
+    expect(statSync(downloads).mtimeMs, `nothing was written to ${downloads}`).toBeGreaterThan(before);
+});

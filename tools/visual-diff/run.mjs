@@ -27,8 +27,8 @@
  * worktree never captures a sibling's server). When nothing answers there
  * the harness boots `vite` itself and stops it on exit; the URL it captured
  * from is printed first. Uses Playwright with the system Chrome
- * (channel:'chrome') — no extra browser download. Waits for
- * `window.__paintIdle === true` before capturing.
+ * (channel:'chrome') — no extra browser download. When a case may be
+ * photographed says `capture.mjs`.
  *
  * Phase 5 §3 specifies a 200-document tier corpus driven by a `__loadFixture`
  * hook; neither the corpus nor the hook exists yet (corpus population is D5.1
@@ -43,6 +43,7 @@ import { PNG } from 'pngjs';
 import pixelmatch from 'pixelmatch';
 import { chromium } from 'playwright';
 import { ensureDevServerOrExit } from '../lib/dev-server.mjs';
+import { capture } from './capture.mjs';
 import { annotate, appendSummary, cell } from '../lib/ci-report.mjs';
 import {
     compareCases,
@@ -58,13 +59,15 @@ const HERE = dirname(fileURLToPath(import.meta.url));
    query param so the worker boots Vello. */
 const ROOT_GOLDEN_DIR = join(HERE, 'golden');
 const VELLO_GOLDEN_DIR = join(ROOT_GOLDEN_DIR, 'vello');
-const TMP_DIR = '/tmp/visual-diff';
+/* The evidence of a failing case. In the checkout, so that two of them never
+   overwrite each other's (issue #958). */
+const DIFF_DIR = join(HERE, 'diff');
 const MANIFEST_PATH = join(HERE, 'expected-cases.json');
 /* Annotations are workflow commands: only meaningful (and only printed) on a
    GitHub runner. */
 const ON_ACTIONS = process.env.GITHUB_ACTIONS === 'true';
 mkdirSync(ROOT_GOLDEN_DIR, { recursive: true });
-mkdirSync(TMP_DIR, { recursive: true });
+mkdirSync(DIFF_DIR, { recursive: true });
 
 /* Per-tier pass criteria (Phase 5 §3). `tol` is the maximum diff fraction a
    case may show; `threshold` is the share of cases that must pass. The
@@ -126,32 +129,14 @@ function viewportFor(name) {
     return defaultViewport(name);
 }
 
-/** Screenshot one `?test=<name>` case; returns the PNG buffer. Throws on a
- *  page error. `renderer === 'vello'` adds `&renderer=vello` so the harness
- *  boots Vello against the parallel `golden/vello/` corpus. */
-async function capture(browser, name, renderer) {
+/** The picture of one case. `renderer === 'vello'` boots Vello against the
+ *  parallel `golden/vello/` corpus. */
+async function captureCase(browser, name, renderer) {
     const viewport = viewportFor(name);
     const ctx = await browser.newContext({ viewport });
     try {
-        const page = await ctx.newPage();
-        const errors = [];
-        page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
-        page.on('console', (m) => {
-            /* Browser auto-fetches (favicon.ico) are not part of the contract. */
-            if (m.type() === 'error' && !m.text().startsWith('Failed to load resource')) {
-                errors.push(`console.error: ${m.text()}`);
-            }
-        });
-        const url =
-            renderer === 'vello'
-                ? `${ORIGIN}/?test=${name}&renderer=vello`
-                : `${ORIGIN}/?test=${name}`;
-        await page.goto(url, { waitUntil: 'load' });
-        await page.waitForFunction(() => window.__paintIdle === true, { timeout: 15000 });
-        if (errors.length) throw new Error(`page errors:\n  ${errors.join('\n  ')}`);
-        return await page.screenshot({
-            clip: { x: 0, y: 0, width: viewport.width, height: viewport.height },
-        });
+        const url = `${ORIGIN}/?test=${name}${renderer === 'vello' ? '&renderer=vello' : ''}`;
+        return await capture(await ctx.newPage(), url, viewport);
     } finally {
         await ctx.close();
     }
@@ -172,10 +157,11 @@ function diffGolden(name, actualBuf, tol, goldenDir) {
     });
     const pct = diffPx / (golden.width * golden.height);
     if (pct > tol) {
-        writeFileSync(join(TMP_DIR, `${name}.diff.png`), PNG.sync.write(out));
+        writeFileSync(join(DIFF_DIR, `${name}.diff.png`), PNG.sync.write(out));
         /* The capture itself, so a CI artifact is enough to judge (and, if
            the change is intended, to seed the new golden from). */
-        writeFileSync(join(TMP_DIR, `${name}.actual.png`), actualBuf);
+        writeFileSync(join(DIFF_DIR, `${name}.actual.png`), actualBuf);
+        console.error(`[visual-diff]   see ${join(DIFF_DIR, name)}.{diff,actual}.png`);
     }
     return { status: pct <= tol ? 'pass' : 'fail', pct };
 }
@@ -299,7 +285,7 @@ try {
             `[visual-diff] single case=${name} tol=${(tol * 100).toFixed(2)}% ` +
                 `renderer=${renderer}`,
         );
-        const buf = await capture(browser, name, renderer);
+        const buf = await captureCase(browser, name, renderer);
         if (!update && !existsSync(join(GOLDEN_DIR, `${name}.png`)) && process.env.CI) {
             /* Issue #698 - a missing golden is a failure on CI, never a
                silently created (and so trivially passing) one. */
@@ -339,7 +325,7 @@ try {
         const results = [];
         for (const name of cases) {
             try {
-                const buf = await capture(browser, name, renderer);
+                const buf = await captureCase(browser, name, renderer);
                 if (update) {
                     writeFileSync(join(GOLDEN_DIR, `${name}.png`), buf);
                     console.log(`[visual-diff]   ${name}: golden updated`);

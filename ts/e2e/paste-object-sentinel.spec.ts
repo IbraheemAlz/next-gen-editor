@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { clipboardText } from './helpers/clipboard';
 import { boot, documentText, settle } from './helpers/editor';
 import { RED, clickRect, insertPng, waitForImages } from './helpers/images';
 
@@ -34,36 +35,6 @@ async function seed(page: Page): Promise<void> {
     });
 }
 
-/** The system clipboard's `text/html` ('' while a write is in flight). */
-const clipboardHtml = (page: Page): Promise<string> =>
-    page.evaluate(async () => {
-        try {
-            for (const item of await navigator.clipboard.read()) {
-                if (item.types.includes('text/html')) {
-                    return (await item.getType('text/html')).text();
-                }
-            }
-        } catch {
-            /* "Clipboard data has changed": poll again */
-        }
-        return '';
-    });
-
-/** The system clipboard's `text/plain` ('' while a write is in flight). */
-const clipboardPlain = (page: Page): Promise<string> =>
-    page.evaluate(async () => {
-        try {
-            for (const item of await navigator.clipboard.read()) {
-                if (item.types.includes('text/plain')) {
-                    return (await item.getType('text/plain')).text();
-                }
-            }
-        } catch {
-            /* "Clipboard data has changed": poll again */
-        }
-        return '';
-    });
-
 const sentinels = (text: string): number => [...text].filter((c) => c === '\u{FFFC}').length;
 
 test('Ctrl+Shift+V of a bare U+FFFC inserts no orphan sentinel; a copied picture hands none out (#580, #579)', async ({ page, context }) => {
@@ -82,12 +53,12 @@ test('Ctrl+Shift+V of a bare U+FFFC inserts no orphan sentinel; a copied picture
     await clickRect(page, img!.rect);
     await expect(page.locator('.image-handles')).toHaveCount(1);
     await page.keyboard.press('Control+c');
-    await expect.poll(() => clipboardHtml(page), { timeout: 10_000 }).toContain('data:image/png;base64,');
-    expect(sentinels(await clipboardPlain(page))).toBe(0);
+    await expect.poll(() => clipboardText(page, 'text/html'), { timeout: 10_000 }).toContain('data:image/png;base64,');
+    expect(sentinels(await clipboardText(page))).toBe(0);
 
     /* Another application's text holding a bare sentinel. */
     await page.evaluate(() => navigator.clipboard.writeText('\u{FFFC}'));
-    await expect.poll(() => clipboardPlain(page), { timeout: 10_000 }).toBe('\u{FFFC}');
+    await expect.poll(() => clipboardText(page), { timeout: 10_000 }).toBe('\u{FFFC}');
 
     /* The paste reads the clipboard asynchronously: record the PASTE_PLAIN
        the shell dispatches (and its reply) so the read-back waits for it. */

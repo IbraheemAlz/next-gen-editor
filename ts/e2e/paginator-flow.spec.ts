@@ -1,5 +1,6 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { boot, documentText, settle } from './helpers/editor';
+import { openFile } from './helpers/files';
 
 /* Paginator audit fixes (#665, #666, #669), each seen the way a user sees
  * it: where the text lands on the page cards.
@@ -60,7 +61,7 @@ const pageCards = (page: Page): Locator => page.locator('.editor-page[data-page-
 
 /** Open `text` as a `.txt` through the File menu's file input. */
 async function openText(page: Page, name: string, text: string): Promise<void> {
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name,
         mimeType: 'text/plain',
         buffer: Buffer.from(text, 'utf8'),

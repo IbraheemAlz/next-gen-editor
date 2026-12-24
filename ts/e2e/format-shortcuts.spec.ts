@@ -15,8 +15,8 @@ import { block, caretRectAt, openDocx, p } from './helpers/tables';
 
 const INPUT = 'textarea[data-nge-hidden-input]';
 
+/** The save is behind the commands of every key pressed so far. */
 async function savedXml(page: Page): Promise<string> {
-    await settle(page);
     const bytes = await page.evaluate(async () => {
         const evt = await (window as any).__dispatch({ type: 'SAVE_DOCX' });
         return Array.from(evt.bytes as Uint8Array);

@@ -54,6 +54,13 @@ async function clickOn(page: Page, idx: number, at: number, dx = 4): Promise<voi
     await settle(page);
 }
 
+/** After this a click has ticked the box, or it never will: the shell sends the
+ *  tick when it has the answer to the press. */
+async function ticked(page: Page): Promise<void> {
+    await settle(page);
+    await settle(page);
+}
+
 const title = (page: Page): Locator => page.locator('.nge-content-control__title');
 const status = (page: Page): Locator => page.locator('.nge-content-controls__status').first();
 const input = (page: Page): Locator => page.locator('textarea[data-nge-hidden-input]');
@@ -88,6 +95,7 @@ test('a double click ticks twice and a drag not at all', async ({ page }) => {
     const at = await spot(page, LINE.check, 7);
     await clickOn(page, LINE.end, 2);
     await page.mouse.dblclick(at.x + 4, at.y);
+    await ticked(page);
     await expect(status(page)).toHaveText('Agree, check box, not ticked. Space changes it.');
     await expect(line(page, LINE.check)).toHaveText('Agree: ☐ yes');
     await clickOn(page, LINE.end, 2);
@@ -95,7 +103,7 @@ test('a double click ticks twice and a drag not at all', async ({ page }) => {
     await page.mouse.down();
     await page.mouse.move(at.x + 40, at.y, { steps: 4 });
     await page.mouse.up();
-    await settle(page);
+    await ticked(page);
     await expect(line(page, LINE.check)).toHaveText('Agree: ☐ yes');
 });
 
@@ -152,6 +160,7 @@ test('a date is chosen from the calendar of its control', async ({ page }) => {
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
     await expect(input(page)).toBeFocused();
+    await settle(page);
     await expect(line(page, LINE.date)).toHaveText('Due: Friday, 25 December 2026');
 });
 

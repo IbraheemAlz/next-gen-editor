@@ -1,6 +1,8 @@
-import { readFileSync } from 'node:fs';
 import { expect, type Locator, type Page } from '@playwright/test';
 import { readZipEntry } from '../zip-append';
+import { settle } from './editor';
+import { openFile } from './files';
+import { DOCX_MIME } from './tables';
 
 /* The review shelf as a user drives it (issues #618 / #804 / #368): the
  * Track changes toggle, the review pane's rows and their buttons, and
@@ -26,26 +28,19 @@ export async function decide(row: Locator, what: 'Accept' | 'Reject'): Promise<v
 /** The toolbar's Accept all / Reject all. */
 export async function decideAll(page: Page, what: 'Accept' | 'Reject'): Promise<void> {
     await page.getByRole('button', { name: `${what} all revisions` }).click();
+    /* The answer, then the list the pane asks for when it has it: the pane may
+       be empty now because the changes themselves have not come yet. */
+    await settle(page);
+    await settle(page);
     await expect(reviewRows(page)).toHaveCount(0);
 }
 
 /** File -> Save; the downloaded `.docx`. */
-export async function saveThroughFileMenu(page: Page): Promise<Buffer> {
-    const download = page.waitForEvent('download');
-    await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm__item[data-nge-command="SAVE_DOCUMENT"]').first().click();
-    return readFileSync(await (await download).path());
-}
+export { saveFile as saveThroughFileMenu } from './files';
 
 /** File -> Open of `bytes`. */
 export async function openThroughFileMenu(page: Page, bytes: Buffer): Promise<void> {
-    await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
-        name: 'reviewed.docx',
-        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-        buffer: bytes,
-    });
-    await expect(page.locator('.nge-fm__error')).toHaveCount(0);
+    await openFile(page, { name: 'reviewed.docx', mimeType: DOCX_MIME, buffer: bytes });
 }
 
 /** One part of a saved package as text. */

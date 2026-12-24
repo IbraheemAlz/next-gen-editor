@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { boot, settle } from './helpers/editor';
+import { expectNoMessage, toast } from './helpers/messages';
 
 /* Issue #449 - the shelf disables, with the reason, every control the open
  * document's enforced protection would refuse; the engine's typed
@@ -122,8 +123,7 @@ test('read-only: Bold, the size box, Insert Table and Insert Image are disabled 
     await expect(newComment(page)).toHaveAttribute('title', REASON_READ_ONLY);
 
     /* Nothing was dispatched, so nothing was refused. */
-    await settle(page);
-    await expect(page.locator('.nge-toast__message')).toHaveCount(0);
+    await expectNoMessage(toast(page));
 });
 
 test('read-only: no control is left enabled that only produces a refusal', async ({ page }) => {
@@ -161,7 +161,7 @@ test('read-only: no control is left enabled that only produces a refusal', async
     await box.getByRole('textbox', { name: 'Page' }).fill('1');
     await page.keyboard.press('Enter');
     await expect(box).toBeHidden();
-    await expect(page.locator('.nge-toast__message')).toHaveCount(0);
+    await expectNoMessage(toast(page));
 
     await page.getByRole('button', { name: 'References', exact: true }).click();
     for (const name of ['Caption…', 'Table of figures…', 'Cross-reference…']) {
@@ -200,7 +200,7 @@ test('comments-only: the comment button stays enabled and takes a comment; the r
        commands: open under comments-only protection. */
     await expect(page.getByRole('button', { name: 'Resolve comment' })).toBeEnabled();
     await expect(page.getByRole('button', { name: 'Reply to comment' })).toBeEnabled();
-    await expect(page.locator('.nge-toast__message')).toHaveCount(0);
+    await expectNoMessage(toast(page));
 });
 
 test('tracked-changes: formatting and comments stay enabled, structure is locked', async ({
@@ -256,8 +256,9 @@ test('tracked-changes: inside a header formatting and typing are recorded, comme
 
     /* Closing the band hands the controls back. */
     await page.getByRole('button', { name: 'Close header/footer editing' }).click();
+    await settle(page);
     await expect(bold(page)).toBeEnabled();
-    await expect(page.locator('.nge-toast__message')).toHaveCount(0);
+    await expectNoMessage(toast(page));
 });
 
 test('forms: formatting, structure and comments are locked', async ({ page }) => {
