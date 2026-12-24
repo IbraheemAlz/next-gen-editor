@@ -46,11 +46,15 @@ fn keystroke(e: &mut Engine, cmd: Command) -> (f64, f64) {
     (ms, after)
 }
 
-/// The perf fixture as the shell lays it out: its faces, its default size,
-/// its scale at one device pixel per CSS pixel.
+/// The perf fixture as the shell lays it out.
 fn shell_engine(label: &str) -> Engine {
-    let mut e =
-        paragraph_cache_tests::shell_font_engine(paragraph_cache_tests::perf_fixture(label));
+    in_the_shell(paragraph_cache_tests::perf_fixture(label))
+}
+
+/// A document as the shell lays it out: its faces, its default size, its scale
+/// at one device pixel per CSS pixel.
+fn in_the_shell(doc: DocumentTree) -> Engine {
+    let mut e = paragraph_cache_tests::shell_font_engine(doc);
     let shell = RenderConfig::shell_default();
     let cfg = e.layout_cfg.as_mut().expect("a layout config");
     cfg.px_size = shell.px_size;
@@ -230,6 +234,26 @@ fn profile_long_document() {
                 if whole { "all pages" } else { "first pages" },
             );
         }
+    }
+}
+
+/// Issue #1293 — a letter typed at the end of a paragraph of 630 letters: in
+/// words, and as one word that goes over all its lines.
+#[test]
+#[ignore = "manual timing harness, not a correctness gate"]
+fn profile_a_letter_in_a_long_word() {
+    let words = "the quick brown fox jumps over a lazy dog ".repeat(15);
+    let word = words.replace(' ', "x");
+    for (what, text) in [("in words", words), ("one word", word)] {
+        let end = text.len() as u32;
+        let mut e = in_the_shell(DocumentTree::from_paragraphs([text]));
+        place_caret(&mut e, 0, end);
+        let key = |_| {
+            let (command, broadcasts) = keystroke(&mut e, insert("x"));
+            command + broadcasts
+        };
+        let ms = median((0..60).map(key).collect());
+        println!("a letter at the end of 630, {what}: {ms:.2} ms");
     }
 }
 

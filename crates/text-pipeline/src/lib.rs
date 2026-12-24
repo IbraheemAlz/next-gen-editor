@@ -54,11 +54,12 @@ pub use fonts::{
 };
 pub use hyphenate::Hyphenator;
 pub use justify::{Alignment, JustifyMode};
+pub use justify_kashida::joined_across;
 pub use line_break::{break_opportunities, grapheme_boundaries};
 pub use math_font::{GlyphExtents, KernCorner, MathConstants, Stretch, StretchPart};
 pub use named_face::{FontRights, serves_its_name};
 pub use script::{
-    Script, complex_script_tag, is_complex_script, script_of, segment_by_script,
+    Script, complex_script_tag, has_script, is_complex_script, script_of, segment_by_script,
     segment_by_script_class, segment_by_script_class_in,
 };
 pub use shape::{

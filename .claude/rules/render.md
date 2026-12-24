@@ -131,8 +131,8 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   it, the last line / a line before a soft break only what overflows; an
   RTL line's hanging space is its visually LEFTMOST part (UAX #9 L1), so
   its origin sits `hang` left of the aligned ink. The glyphs stay (caret,
-  hit-testing). (2) A forced in-word break lands only on
-  `forced_break_stops` (#703): a grapheme-cluster boundary that starts a
+  hit-testing). (2) A forced in-word break lands only on a
+  `probe::Stop::cut` (#703): a grapheme-cluster boundary that starts a
   shaped glyph cluster and does not part lam from alef; and a line
   committed while a segment is placed re-tests the rest of that segment
   on the fresh line — never defer it into the next segment's measurement
@@ -708,6 +708,23 @@ hard failure so CI catches a new loop instead of a silent recovery.
   opening names. What is at a place of the text (span, object, hyphenation
   range) is looked up in its sorted list, never searched from the front. A
   test counts the glyphs shaped (`SHAPED_GLYPHS`).
+- **What is shaped once is not shaped again (#1293).** The shaper says at
+  every glyph whether the text on either side of it, shaped by itself, looks
+  as it does here (`ShapedGlyph::{ends_clean, begins_clean}`). `Probe::fits`
+  and `Probe::cut` read widths and the places of a forced break off the
+  opening and shape the last letters only, from a stop that is clean on both
+  sides and `UNSETTLED` stops in front of the end. What the shaper does not
+  say, and whoever changes `shape_stretch` or the probe keeps true:
+  - letters join across the border of two buffers, over marks too
+    (`text_pipeline::joined_across`);
+  - signs are set by the first letter of their buffer: a row of dots is wider
+    alone than in front of a name (`Probe::is_settled`);
+  - a text alone on its line can have fewer directional runs, and other letters
+    its leading signs go by (`Probe::stands_alone`).
+
+  The way before is kept as `probe::before`, the yardstick: `CASES=2000 SEED=7
+  cargo test -p layout a_paragraph_is_what` lays random paragraphs out both
+  ways. `word_cost_tests` counts the work.
 - **What a face says about a kind of text is read once (#1287).** The lookups
   that a script, a direction and a set of features ask for cost more than
   shaping a word, and a word in many looks is shaped letter by letter:

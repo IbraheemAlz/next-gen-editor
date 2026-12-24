@@ -4,6 +4,8 @@
 //! glyphs with positions (advance / offset) in scaled pixels.
 
 use crate::fonts::LoadedFont;
+use crate::justify_kashida::ALAPH;
+use crate::script::{has_script, same_script};
 use rustybuzz::ttf_parser::Tag;
 use rustybuzz::{BufferClusterLevel, Direction, Face, Feature, Script, ShapePlan, UnicodeBuffer};
 use std::ops::Range;
@@ -24,6 +26,20 @@ pub struct ShapedGlyph {
     pub y_advance: f32,
     pub x_offset: f32,
     pub y_offset: f32,
+    /// Issue #1293 — the text in front of this glyph's cluster, shaped without
+    /// what follows, looks as it does here. At the start of the buffer it is
+    /// not in it: the caller knows.
+    pub ends_clean: bool,
+    /// And a text that begins with the cluster, whatever length of it, looks
+    /// as it does here behind the other.
+    pub begins_clean: bool,
+}
+
+impl ShapedGlyph {
+    /// The text on one side of the glyph was shaped in sight of the other.
+    pub fn no_clean_cut(&mut self) {
+        (self.ends_clean, self.begins_clean) = (false, false);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -212,9 +228,20 @@ pub fn shape_text_in_context(
     let upem = face.units_per_em() as f32;
     let scale = px_size / upem;
 
+    /* Issue #1293 — HarfBuzz marks where the two sides of a cut would look
+    different, for sides set by the rules of one script: that of the first
+    letter. A full stop without a letter is another glyph in Amiri. */
+    let first = text.char_indices().find(|&(_, c)| has_script(c));
+    let ends = |at: usize| at == 0 || first.is_none_or(|(letter, _)| letter < at);
+    let begins = |at: usize| {
+        let here = text[at..].chars().next().filter(|&c| c != ALAPH);
+        at == 0 || first.is_none_or(|(_, script)| here.is_some_and(|c| same_script(c, script)))
+    };
+
     let mut glyphs = Vec::with_capacity(infos.len());
     let mut total = 0.0_f32;
     for (info, pos) in infos.iter().zip(positions.iter()) {
+        let (at, clean) = (info.cluster as usize, !info.unsafe_to_break());
         let g = ShapedGlyph {
             glyph_id: info.glyph_id,
             cluster: info.cluster,
@@ -222,6 +249,8 @@ pub fn shape_text_in_context(
             y_advance: pos.y_advance as f32 * scale,
             x_offset: pos.x_offset as f32 * scale,
             y_offset: pos.y_offset as f32 * scale,
+            ends_clean: clean && ends(at),
+            begins_clean: clean && begins(at),
         };
         total += g.x_advance;
         glyphs.push(g);
@@ -233,6 +262,10 @@ pub fn shape_text_in_context(
         total_advance: total,
     }
 }
+
+#[cfg(test)]
+#[path = "clean_cut_tests.rs"]
+mod clean_cut_tests;
 
 #[cfg(test)]
 #[path = "shape_plan_tests.rs"]

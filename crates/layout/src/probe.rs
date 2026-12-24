@@ -13,24 +13,40 @@
 //! piece that goes on for pages only the beginning is shaped, as much of it as
 //! overflows the line ([`Probe::opening`]).
 
-use crate::paragraph::{ParagraphConfig, ink_end, measure_clusters, measure_text, paragraph_bidi};
+use crate::paragraph::{
+    ParagraphConfig, ink_end, measure_clusters, measure_text, paragraph_bidi, style_at,
+};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 use text_pipeline::{
-    ParagraphBidi, Script, ShapingDirection, grapheme_boundaries, is_complex_script, script_of,
+    ParagraphBidi, Script, ShapingDirection, grapheme_boundaries, has_script, is_complex_script,
+    script_of,
 };
 
 /// Issue #1160 — a piece of more bytes than this is not measured whole to learn
 /// that it does not fit.
 pub(crate) const LONG_PIECE: usize = 256;
 
+/// Issue #1293 — nor is one of more bytes than this that opens its line, when
+/// the line in front held fewer of them.
+const SHORT_PIECE: usize = 32;
+
 /// How many cluster boundaries at the end of an [`Opening`] do not count yet:
 /// what follows may still change the letters in front of them.
 const UNSETTLED: usize = 8;
 
+/// Issue #703 — U+0644 ARABIC LETTER LAM, and the alefs it forms the
+/// mandatory lam-alef ligature with (U+0622 / U+0623 / U+0625 / U+0627).
+pub(crate) const ARABIC_LAM: char = '\u{0644}';
+pub(crate) const ARABIC_ALEFS: [char; 4] = ['\u{0622}', '\u{0623}', '\u{0625}', '\u{0627}'];
+
 /// A script and its complex-script class, what one shaped piece has one of.
 type ScriptClass = (Script, bool);
+
+#[cfg(test)]
+#[path = "probe_before_tests.rs"]
+pub(crate) mod before;
 
 /// The width probe of one paragraph.
 pub(crate) struct Probe<'c, 'a> {
@@ -45,9 +61,11 @@ pub(crate) struct Probe<'c, 'a> {
     spaces: RefCell<Vec<(SpaceKind, f32)>>,
     /// The last opening, and the start of the line it was measured for.
     opening: RefCell<Option<(usize, Rc<Opening>)>>,
-    /// How many bytes the last opening took to overflow its line: the next
-    /// line will hardly need more.
-    pace: Cell<usize>,
+    /// What the last opening took to overflow its line: how many bytes for
+    /// each unit of its width, and how many behind it.
+    pace: Cell<Option<(f32, usize)>>,
+    #[cfg(test)]
+    pace_before: Cell<usize>,
     /// The last ink end found: `(from, to, ink)`.
     ink: Cell<(usize, usize, usize)>,
 }
@@ -57,9 +75,34 @@ pub(crate) struct Probe<'c, 'a> {
 #[derive(Debug)]
 pub(crate) struct Opening {
     pub(crate) range: Range<usize>,
-    /// The grapheme cluster boundaries inside it, ascending, each with the
-    /// width of the text in front of it.
-    pub(crate) stops: Vec<(usize, f32)>,
+    /// The grapheme cluster boundaries inside it, ascending.
+    pub(crate) stops: Vec<Stop>,
+}
+
+/// A place between two grapheme clusters of an [`Opening`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Stop {
+    pub(crate) at: usize,
+    /// The width of the text in front of it.
+    pub(crate) width: f32,
+    /// Issue #703 — a word longer than its line may be cut here: a shaped
+    /// cluster starts (never inside a ligature glyph), and no lam is parted
+    /// from the alef behind it (the mandatory ligature, which a face may draw
+    /// as two contextual glyphs: Amiri does). In a text without any glyph (no
+    /// face resolved) every place is one.
+    pub(crate) cut: bool,
+    /// Issue #1293 — the text in front of it, shaped by itself, looks as it
+    /// does here ([`text_pipeline::ShapedGlyph::ends_clean`]).
+    ends_clean: bool,
+    /// And so does the text behind it.
+    begins_clean: bool,
+}
+
+impl Stop {
+    /// Whether the text here is that of its two sides, each shaped by itself.
+    fn is_clean(&self) -> bool {
+        self.ends_clean && self.begins_clean
+    }
 }
 
 impl Opening {
@@ -67,12 +110,12 @@ impl Opening {
     pub(crate) fn overflows(&self, room: f32) -> bool {
         let settled = self.stops.len().checked_sub(UNSETTLED);
         /* Not by a rounding error: the caller measures what is that close. */
-        settled.is_some_and(|k| self.stops[k].1 > room + 0.1)
+        settled.is_some_and(|k| self.stops[k].width > room + 0.1)
     }
 
     /// How many of its stops the text reaches within `room`.
     pub(crate) fn within(&self, room: f32) -> usize {
-        self.stops.partition_point(|&(_, width)| width <= room)
+        self.stops.partition_point(|s| s.width <= room)
     }
 }
 
@@ -87,15 +130,22 @@ struct Runs {
     letters: Vec<(Range<usize>, ScriptClass)>,
 }
 
+/// The directional runs of the line `text[line]`, ascending.
+fn runs_of_line(
+    text: &str,
+    bidi: &ParagraphBidi,
+    line: Range<usize>,
+) -> Vec<(Range<usize>, ShapingDirection)> {
+    let runs = bidi.line(text, line.clone()).visual_runs.into_iter();
+    let in_text = |run: Range<usize>| line.start + run.start..line.start + run.end;
+    let mut runs: Vec<_> = runs.map(|r| (in_text(r.range), r.direction)).collect();
+    runs.sort_unstable_by_key(|(run, _)| run.start);
+    runs
+}
+
 impl Runs {
     fn of(text: &str, bidi: &ParagraphBidi) -> Self {
-        let mut order: Vec<(Range<usize>, ShapingDirection)> = bidi
-            .line(text, 0..text.len())
-            .visual_runs
-            .into_iter()
-            .map(|run| (run.range, run.direction))
-            .collect();
-        order.sort_unstable_by_key(|(range, _)| range.start);
+        let order = runs_of_line(text, bidi, 0..text.len());
         let mut letters: Vec<(Range<usize>, ScriptClass)> = Vec::new();
         for (run, _) in &order {
             for (at, c) in text[run.clone()].char_indices() {
@@ -140,7 +190,9 @@ impl<'c, 'a> Probe<'c, 'a> {
             last: Cell::new((0, 0, None, 0.0)),
             spaces: RefCell::default(),
             opening: RefCell::new(None),
-            pace: Cell::new(0),
+            pace: Cell::new(None),
+            #[cfg(test)]
+            pace_before: Cell::new(0),
             ink: Cell::new((0, 0, 0)),
         }
     }
@@ -244,7 +296,9 @@ impl<'c, 'a> Probe<'c, 'a> {
             return Rc::clone(last);
         }
         let text = self.cfg.text;
-        let mut len = self.pace.get().max(LONG_PIECE / 8);
+        let (each, behind) = self.pace_at(piece.start);
+        /* A few letters more than it took last time. */
+        let mut len = ((room * each * 1.125) as usize).saturating_add(behind * 4 / 3);
         let opening = loop {
             let end = piece.start.saturating_add(len).min(piece.end);
             let end = (end..piece.end)
@@ -258,38 +312,180 @@ impl<'c, 'a> Probe<'c, 'a> {
             last round, however many there are. */
             len = len.saturating_mul(2);
         };
-        if let Some(&(at, _)) = opening.stops.get(opening.within(room) + UNSETTLED) {
-            let took = at - piece.start;
-            self.pace.set(took + took / 8);
+        let full = opening.within(room);
+        if let Some(settled) = opening.stops.get(full + UNSETTLED)
+            && room > 0.0
+        {
+            let held = full
+                .checked_sub(1)
+                .map_or(piece.start, |k| opening.stops[k].at);
+            let each = (held - piece.start) as f32 / room;
+            self.pace.set(Some((each, settled.at - held)));
         }
         *self.opening.borrow_mut() = Some((line, Rc::clone(&opening)));
         opening
     }
 
+    /// Issue #1293 — whether the beginning of `opening` that overflows its line
+    /// looks as it does in all of the text up to `end`: signs are set by the
+    /// first letter of their stretch, which may stand behind the opening, and
+    /// can be narrower then.
+    pub(crate) fn is_settled(&self, opening: &Opening, end: usize) -> bool {
+        let letter = |text: Range<usize>| self.cfg.text[text].chars().any(has_script);
+        let settled = opening.stops.len().checked_sub(UNSETTLED);
+        let from = settled.map_or(opening.range.start, |k| opening.stops[k].at);
+        letter(from..opening.range.end) || !letter(opening.range.end..end)
+    }
+
+    /// [`Self::pace`]; before the first opening what letters half as wide as
+    /// high would take.
+    fn pace_at(&self, from: usize) -> (f32, usize) {
+        self.pace.get().unwrap_or_else(|| {
+            let cfg = self.cfg;
+            let bytes = cfg.text[from..].chars().next().map_or(1, char::len_utf8);
+            let px = style_at(cfg.spans, from as u32).map_or(0.0, |s| s.px_size * s.fx.x_scale);
+            (bytes as f32 / (px / 2.0).max(1.0), bytes * UNSETTLED)
+        })
+    }
+
+    /// Issue #1160 — whether a piece of `len` bytes that starts at `from` may
+    /// well be longer than a line of the width `room`: a line first reads as
+    /// much of it as it holds ([`Self::opening`]).
+    pub(crate) fn is_long(&self, from: usize, len: usize, room: f32) -> bool {
+        len > SHORT_PIECE && len as f32 > room * self.pace_at(from).0
+    }
+
     /// `text[piece]`, shaped as a whole and measured cluster by cluster.
     fn measured(&self, line: usize, piece: Range<usize>) -> Opening {
+        self.shaped(self.parts(line, piece.clone()), piece)
+    }
+
+    /// `text[piece]` as the only text of a line, like
+    /// [`crate::paragraph::build_line`] shapes it.
+    fn as_a_line(&self, piece: Range<usize>) -> Opening {
+        let runs = runs_of_line(self.cfg.text, &self.bidi, piece.clone());
+        self.shaped(runs.into_iter().map(|(run, way)| (run, way, None)), piece)
+    }
+
+    fn shaped(
+        &self,
+        parts: impl Iterator<Item = (Range<usize>, ShapingDirection, Option<ScriptClass>)>,
+        piece: Range<usize>,
+    ) -> Opening {
         let cfg = self.cfg;
-        let mut clusters: Vec<(usize, f32)> = Vec::new();
-        for (part, direction, lead) in self.parts(line, piece.clone()) {
-            measure_clusters(cfg, part, direction, lead, &mut clusters);
+        let mut glyphs = Vec::new();
+        for (part, direction, lead) in parts {
+            measure_clusters(cfg, part, direction, lead, &mut glyphs);
         }
-        let mut clusters = clusters.into_iter().peekable();
+        let blank = glyphs.is_empty();
+        debug_assert!(glyphs.is_sorted_by_key(|g| g.at));
+        let mut glyphs = glyphs.into_iter().peekable();
         let mut width = 0.0;
+        let mut in_front = piece.start;
         let stops = grapheme_boundaries(&cfg.text[piece.clone()])
             .skip(1)
             .map(|at| piece.start + at)
             .take_while(|&at| at < piece.end)
             .map(|at| {
-                while let Some((_, advance)) = clusters.next_if(|&(from, _)| from < at) {
-                    width += advance;
+                while let Some(glyph) = glyphs.next_if(|g| g.at < at) {
+                    width += glyph.advance;
                 }
-                (at, width)
+                let first = glyphs.peek().filter(|g| g.at == at);
+                let lam = cfg.text[in_front..].starts_with(ARABIC_LAM);
+                in_front = at;
+                Stop {
+                    at,
+                    width,
+                    cut: (blank || first.is_some())
+                        && !(lam && cfg.text[at..].starts_with(ARABIC_ALEFS)),
+                    ends_clean: first.is_some_and(|g| g.ends_clean),
+                    begins_clean: first.is_some_and(|g| g.begins_clean),
+                }
             })
             .collect();
         Opening {
             range: piece,
             stops,
         }
+    }
+
+    /// Whether [`Self::parts`] of `text[piece]`, on a line that starts at byte
+    /// `line`, are those of a line that holds nothing else
+    /// ([`Self::as_a_line`]). Its directional runs may be fewer: two that other
+    /// text keeps apart are one where they stand side by side. And the signs a
+    /// run starts with go by the first letter behind them.
+    fn stands_alone(&self, line: usize, piece: Range<usize>) -> bool {
+        let mut runs = runs_of_line(self.cfg.text, &self.bidi, piece.clone()).into_iter();
+        self.parts(line, piece).all(|(part, direction, lead)| {
+            let class = |c| (script_of(c), is_complex_script(c));
+            let mut letters = self.cfg.text[part.clone()].chars().map(class);
+            let says_so = lead.is_none_or(|lead| {
+                /* Digits beside East Asian text are Latin (#415). */
+                lead.0 != Script::EastAsian
+                    && letters.find(|(script, _)| *script != Script::Common) == Some(lead)
+            });
+            says_so && runs.next() == Some((part, direction))
+        }) && runs.next().is_none()
+    }
+
+    /// Issue #1293 — whether the text of `opening` in front of its stop `k`,
+    /// set by itself like the line it would make, goes into `room`. It is not
+    /// shaped again where it looks as in the opening; else its last letters
+    /// are, from a clean cut so far in front that its end does not matter
+    /// there, and where there is none all of it.
+    pub(crate) fn fits(&self, line: usize, opening: &Opening, k: usize, room: f32) -> bool {
+        let (start, stop) = (opening.range.start, opening.stops[k]);
+        let whole = || self.advance(line, start..stop.at) <= room;
+        let far = &opening.stops[..(k + 1).saturating_sub(UNSETTLED)];
+        let width = if stop.ends_clean {
+            stop.width
+        } else if let Some(from) = far.iter().rfind(|s| s.is_clean()) {
+            from.width + self.advance(line, from.at..stop.at)
+        } else {
+            return whole();
+        };
+        /* What adding up as many widths in another order may round away. */
+        let rounded = (4 * k + 32) as f32 * f32::EPSILON * room.abs();
+        match (width - room).abs() <= rounded {
+            true => whole(),
+            false => width <= room,
+        }
+    }
+
+    /// Issue #703 — where the text of `opening` is cut whose line is full behind
+    /// the byte `fit`: at the last place at or in front of it where a word may be
+    /// cut ([`Stop::cut`]), else at the first one behind it; as the text up to
+    /// `end`, a few letters more, looks on a line of its own.
+    pub(crate) fn cut(
+        &self,
+        line: usize,
+        opening: &Opening,
+        fit: usize,
+        end: usize,
+    ) -> Option<usize> {
+        let (start, stops) = (opening.range.start, &opening.stops[..]);
+        let before = |stops: &[Stop], at: usize| stops.partition_point(|s| s.at < at);
+        let around_fit = |held: &[Stop], window: &[Stop]| {
+            let (inside, behind) = window.split_at(before(window, fit + 1));
+            let in_front = inside.iter().rev().chain(held.iter().rev());
+            let mut places = in_front.chain(behind.iter().take_while(|s| s.at < end));
+            places.find(|s| s.cut).map(|s| s.at)
+        };
+        if self.stands_alone(line, start..end) {
+            let last = before(stops, end);
+            let known = stops.get(last).is_some_and(|s| s.at == end && s.ends_clean);
+            if known || opening.range.end == end {
+                return around_fit(&[], stops);
+            }
+            let far = &stops[..(last + 1).saturating_sub(UNSETTLED)];
+            if let Some(from) = far.iter().rposition(|s| s.is_clean())
+                && stops[from].at <= fit
+            {
+                let window = self.measured(line, stops[from].at..end);
+                return around_fit(&stops[..=from], &window.stops);
+            }
+        }
+        around_fit(&[], &self.as_a_line(start..end).stops)
     }
 
     /// The end of the ink of `text[from..to]` ([`ink_end`]). The lines of a
