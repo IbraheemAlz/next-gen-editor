@@ -2154,19 +2154,34 @@ pub struct TablePropertiesPatch {
 /// Wire shape for `engine::CellBorders` — per-edge strokes for one
 /// cell. Phase 5 PR 3b: cell-level only; the `inside_*` edges apply
 /// only at table level and have no wire path yet.
-#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default)]
+///
+/// In [`Command::SetCellBorders`] a side that is absent has no line; in
+/// [`crate::TableCellsPatch`] it stays as it is and a stroke of style `None`
+/// takes the line away, and [`crate::TablePropertiesReport`] says so in the
+/// same words, an absent one being a line the cells do not share.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct BridgeCellBorders {
     pub top: Option<BridgeBorderStroke>,
     pub left: Option<BridgeBorderStroke>,
     pub bottom: Option<BridgeBorderStroke>,
     pub right: Option<BridgeBorderStroke>,
+    /// Issue #1067 — `<w:tl2br>`: from the top left corner to the bottom
+    /// right one. Absent in a command: it stays as it is, also in
+    /// [`Command::SetCellBorders`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub tl2br: Option<BridgeBorderStroke>,
+    /// `<w:tr2bl>`: from the top right corner to the bottom left one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub tr2bl: Option<BridgeBorderStroke>,
 }
 
 /// Wire shape for `engine::BorderStroke` — one edge. `size_eighth_pt`
 /// is `<w:sz>` (eighths of a point, OOXML unit). `color: None` →
 /// inherit from style.
-#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct BridgeBorderStroke {
     pub style: BridgeBorderStyle,
@@ -2530,7 +2545,7 @@ pub enum InsertSide {
 
 /// Wire shape for `engine::BorderStyle`. PR 3b ships the common
 /// subset; round-tripped exotic styles stay engine-side.
-#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default)]
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum BridgeBorderStyle {
     #[default]

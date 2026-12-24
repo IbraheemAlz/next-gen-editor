@@ -986,8 +986,7 @@ pub(crate) fn cell_style_shade<'a>(
     cell: usize,
     styles: impl Into<TableStyles<'a>>,
 ) -> Option<Shade> {
-    let scope = TableStyleScope::new(table, styles);
-    scope.styled_shade(scope.regions_at(table, row, cell)?)
+    CellReader::new(table, styles).style_shade(table, row, cell)
 }
 
 /// Issue #726 — how the style of `table` aligns the text of the cell
@@ -1013,36 +1012,74 @@ pub fn resolve_cell_borders<'a>(
     cell: usize,
     styles: impl Into<TableStyles<'a>>,
 ) -> Option<(CellBorders, CellBorders)> {
-    let model = table.rows.get(row)?;
-    let own = model.cells.get(cell)?.props.borders.as_ref();
-    let region = table.cell_region(row as u32, cell as u32)?;
-    let pos = CellPos {
-        row: region.top as usize,
-        last_row: region.bottom as usize,
-        col: region.left as usize,
-        span: (region.right - region.left) as usize + 1,
-        sides: row_sides(model),
-    };
-    let scope = TableStyleScope::new(table, styles);
-    let regions = cell_regions(&scope.grid, &scope.look, pos);
-    let table_borders = scope.borders_for_cells(&scope.table_borders(table));
-    let empty = BTreeMap::new();
-    let parts = scope.parts().unwrap_or(&empty);
-    let edges = |own: Option<&CellBorders>| {
-        let [top, left, bottom, right] =
-            cell_edges(&scope.grid, pos, regions, parts, &table_borders, own);
-        let edges = CellBorders {
-            top: top.stroke,
-            left: left.stroke,
-            bottom: bottom.stroke,
-            right: right.stroke,
-            ..CellBorders::default()
+    CellReader::new(table, styles).lines(table, row, cell)
+}
+
+/// The rules of [`resolve_table_format`] for single cells of ONE table; the
+/// cells' own properties may change while it is held.
+pub(crate) struct CellReader<'a> {
+    scope: TableStyleScope<'a>,
+    table_borders: CellBorders,
+}
+
+impl<'a> CellReader<'a> {
+    pub(crate) fn new(table: &Table, styles: impl Into<TableStyles<'a>>) -> Self {
+        let scope = TableStyleScope::new(table, styles);
+        let table_borders = scope.borders_for_cells(&scope.table_borders(table));
+        Self {
+            scope,
+            table_borders,
+        }
+    }
+
+    /// [`TableFormat::is_spaced`].
+    pub(crate) fn is_spaced(&self) -> bool {
+        !self.scope.spacing.is_empty()
+    }
+
+    /// [`cell_style_shade`].
+    pub(crate) fn style_shade(&self, table: &Table, row: usize, cell: usize) -> Option<Shade> {
+        self.scope
+            .styled_shade(self.scope.regions_at(table, row, cell)?)
+    }
+
+    /// [`resolve_cell_borders`].
+    pub(crate) fn lines(
+        &self,
+        table: &Table,
+        row: usize,
+        cell: usize,
+    ) -> Option<(CellBorders, CellBorders)> {
+        let scope = &self.scope;
+        let model = table.rows.get(row)?;
+        let own = model.cells.get(cell)?.props.borders.as_ref();
+        let region = table.cell_region(row as u32, cell as u32)?;
+        let pos = CellPos {
+            row: region.top as usize,
+            last_row: region.bottom as usize,
+            col: region.left as usize,
+            span: (region.right - region.left) as usize + 1,
+            sides: row_sides(model),
         };
-        scope
-            .with_diagonals(regions, own, edges)
-            .in_theme(scope.theme)
-    };
-    Some((edges(own), edges(None)))
+        let regions = cell_regions(&scope.grid, &scope.look, pos);
+        let empty = BTreeMap::new();
+        let parts = scope.parts().unwrap_or(&empty);
+        let edges = |own: Option<&CellBorders>| {
+            let [top, left, bottom, right] =
+                cell_edges(&scope.grid, pos, regions, parts, &self.table_borders, own);
+            let edges = CellBorders {
+                top: top.stroke,
+                left: left.stroke,
+                bottom: bottom.stroke,
+                right: right.stroke,
+                ..CellBorders::default()
+            };
+            scope
+                .with_diagonals(regions, own, edges)
+                .in_theme(scope.theme)
+        };
+        Some((edges(own), edges(None)))
+    }
 }
 
 /// Issue #356 — the text half of [`resolve_table_format`]: the regions and

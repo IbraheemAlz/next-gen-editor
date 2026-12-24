@@ -1,97 +1,133 @@
 /**
- * cellPropertiesForm - what the Cell Properties dialog holds while it is
- * open, and what Apply sends (issue #978). No DOM, so both are unit-tested;
- * `CellPropertiesDialog.tsx` is the box.
+ * cellPropertiesForm — what Cell Properties holds while it is open and the ONE
+ * patch its Apply sends (issues #978 / #1067), and what a pick in the Borders
+ * menu sends. No DOM, so all of it is unit-tested.
  *
- * The form is filled once per opening. Every reply of the engine carries the
- * caret's cell again, the replies to the dialog's own commands too: a form
- * that followed them went back to the old borders after the first command of
- * an Apply, and the commands after it sent those.
+ * The form is filled once per opening, from what the engine says the selected
+ * cells share. What stayed as it opened is not sent.
  */
-import { createComputed, createSignal, on, type Accessor } from 'solid-js';
-import type { BridgeCellBorders, BridgeCellProperties, Color } from '@nge/core';
+import type {
+    BridgeBorderStroke,
+    BridgeCellBorders,
+    TablePropertiesPatch,
+    TablePropertiesReport,
+} from '@nge/core';
+import { DEFAULT_BORDER_EIGHTH_PT } from './borderPen';
 import { fromHex, toHex } from './pagePalette';
 
-const NO_BORDERS: BridgeCellBorders = {
-    top: undefined,
-    right: undefined,
-    bottom: undefined,
-    left: undefined,
+export type CellLine = keyof BridgeCellBorders;
+export type CellLines = { [line in CellLine]?: BridgeBorderStroke | undefined };
+
+export const SIDES = ['top', 'right', 'bottom', 'left'] as const;
+/** The two lines across a cell, down and up as one reads them from the left. */
+export const DIAGONALS = ['tl2br', 'tr2bl'] as const;
+const LINES: readonly CellLine[] = [...SIDES, ...DIAGONALS];
+
+/** Word's names. */
+export const LINE_NAMES: Record<CellLine, string> = {
+    top: 'Top',
+    right: 'Right',
+    bottom: 'Bottom',
+    left: 'Left',
+    tl2br: 'Diagonal down',
+    tr2bl: 'Diagonal up',
 };
 
-/** A cell by its place in the table's grid (issue #484). */
-export interface GridCell {
-    row: number;
-    col: number;
-}
+/** Word's line of a new border: single, 1/2 pt, automatic colour. */
+const PLAIN_LINE: BridgeBorderStroke = {
+    style: 'Single',
+    size_eighth_pt: DEFAULT_BORDER_EIGHTH_PT,
+    color: undefined,
+};
+/** A line that is switched off: no value at all would leave it as it is. */
+export const NO_LINE: BridgeBorderStroke = { style: 'None', size_eighth_pt: 0, color: undefined };
 
-/** One command of an Apply. */
-export type CellEdit = GridCell & ({ shading: Color | undefined } | { borders: BridgeCellBorders });
+export const isDrawn = (line: BridgeBorderStroke | undefined): line is BridgeBorderStroke =>
+    line !== undefined && line.style !== 'None';
 
 export interface CellPropertiesForm {
-    /** The colour as it is typed; empty is no shading. */
-    shading: Accessor<string>;
-    borders: Accessor<BridgeCellBorders>;
-    setShading(hex: string): void;
-    setBorders(next: BridgeCellBorders): void;
-    /** All commands of one Apply for `cells`, or why there are none. */
-    edits(cells: readonly GridCell[]): CellEdit[] | { error: string };
+    /** The colour as it is typed, empty for "No Color"; `undefined`: the
+     *  selected cells have different ones. */
+    shading: string | undefined;
+    /** Left and right are the page's. A line without a value is one the
+     *  selected cells do not share. */
+    borders: CellLines;
 }
 
-/** `shown` is the caret's cell as the engine last reported it. */
-export function createCellPropertiesForm(
-    open: Accessor<boolean>,
-    shown: Accessor<BridgeCellProperties | undefined>,
-): CellPropertiesForm {
-    const [shading, setShading] = createSignal('');
-    const [borders, setBorders] = createSignal<BridgeCellBorders>(NO_BORDERS);
-    /* Issue #864 - what the user touched: on several cells an untouched half
-       stays every cell's own (they may differ). */
-    let touched = { shading: false, borders: false };
-    let opened = { shading: '', borders: '' };
+/** The left line in the model is the first one along the table's direction:
+ *  the right one of a right-to-left table. The diagonals are the page's. */
+function turned(lines: CellLines, t: TablePropertiesReport): CellLines {
+    return t.bidi_visual ? { ...lines, left: lines.right, right: lines.left } : { ...lines };
+}
 
-    createComputed(
-        on(open, (isOpen) => {
-            if (!isOpen) return;
-            const cell = shown();
-            const hex = cell?.shading ? toHex(cell.shading) : '';
-            const edges = cell?.borders ?? NO_BORDERS;
-            setShading(hex);
-            setBorders(edges);
-            opened = { shading: hex, borders: JSON.stringify(edges) };
-            touched = { shading: false, borders: false };
-        }),
-    );
-
+export function openCellForm(t: TablePropertiesReport): CellPropertiesForm {
+    const fill = t.shading;
     return {
-        shading,
-        borders,
-        setShading(hex) {
-            touched.shading = true;
-            setShading(hex);
-        },
-        setBorders(next) {
-            touched.borders = true;
-            setBorders(next);
-        },
-        edits(cells) {
-            const hex = shading().trim();
-            const color = hex === '' ? undefined : fromHex(hex);
-            if (hex !== '' && color === undefined) {
-                return { error: `Invalid shading hex: "${hex}". Use #RRGGBB or RRGGBB.` };
-            }
-            const edges = borders();
-            /* Issue #642 - on ONE cell a value left as it opened is not sent:
-               the border editor does not model every attribute a `.docx`
-               stroke carries, so sending it again is not a no-op. */
-            const many = cells.length > 1;
-            const fill =
-                touched.shading && (many || hex.toLowerCase() !== opened.shading.toLowerCase());
-            const lines = touched.borders && (many || JSON.stringify(edges) !== opened.borders);
-            return cells.flatMap(({ row, col }) => [
-                ...(fill ? [{ row, col, shading: color }] : []),
-                ...(lines ? [{ row, col, borders: edges }] : []),
-            ]);
-        },
+        shading: fill && (fill.a === 0 ? '' : toHex(fill)),
+        borders: turned(t.borders, t),
     };
+}
+
+type CellsPatch = NonNullable<TablePropertiesPatch['cells']>;
+
+const selected = (t: TablePropertiesReport): CellsPatch => ({
+    from_row: t.from_row,
+    from_col: t.from_col,
+    to_row: t.to_row,
+    to_col: t.to_col,
+});
+
+/** `lines` (left and right as on the page) for the selected cells. */
+export function linesPatch(lines: CellLines, t: TablePropertiesReport): TablePropertiesPatch {
+    const borders: CellLines = {};
+    const named = turned(lines, t);
+    for (const line of LINES) {
+        if (named[line]) borders[line] = named[line];
+    }
+    return { cells: { ...selected(t), borders: borders as BridgeCellBorders } };
+}
+
+const same = (a: BridgeBorderStroke | undefined, b: BridgeBorderStroke | undefined) =>
+    JSON.stringify(a) === JSON.stringify(b);
+
+/** What Apply sends; without a `patch` there is nothing to send. */
+export function cellPatch(
+    opened: CellPropertiesForm,
+    form: CellPropertiesForm,
+    t: TablePropertiesReport,
+): { patch: TablePropertiesPatch | undefined } | { error: string } {
+    const cells = selected(t);
+    const hex = form.shading?.trim();
+    if (hex !== undefined && hex !== opened.shading) {
+        const color = hex === '' ? { r: 0, g: 0, b: 0, a: 0 } : fromHex(hex);
+        if (!color) return { error: `Invalid shading hex: "${hex}". Use #RRGGBB or RRGGBB.` };
+        if (hex === '' || toHex(color) !== opened.shading) cells.shading = color;
+    }
+    const changed: CellLines = {};
+    for (const line of LINES) {
+        if (!same(form.borders[line], opened.borders[line])) changed[line] = form.borders[line];
+    }
+    const { borders } = linesPatch(changed, t).cells ?? {};
+    if (borders && Object.keys(borders).length > 0) cells.borders = borders;
+    return { patch: cells.shading || cells.borders ? { cells } : undefined };
+}
+
+/** The entries of the Borders menu. */
+export type LineChoice = CellLine | 'all' | 'none';
+
+/** Is the entry on for what the selected cells show? */
+export function isChosen(choice: LineChoice, t: TablePropertiesReport): boolean {
+    const shown = turned(t.borders, t);
+    if (choice === 'all') return SIDES.every((side) => isDrawn(shown[side]));
+    if (choice === 'none') return LINES.every((line) => shown[line]?.style === 'None');
+    return isDrawn(shown[choice]);
+}
+
+/** What a pick in the menu sends: "all" and "none" set, a line goes on or off. */
+export function choicePatch(choice: LineChoice, t: TablePropertiesReport): TablePropertiesPatch {
+    if (choice === 'all' || choice === 'none') {
+        const [lines, stroke] = choice === 'all' ? [SIDES, PLAIN_LINE] : [LINES, NO_LINE];
+        return linesPatch(Object.fromEntries(lines.map((line) => [line, stroke])), t);
+    }
+    return linesPatch({ [choice]: isChosen(choice, t) ? NO_LINE : PLAIN_LINE }, t);
 }

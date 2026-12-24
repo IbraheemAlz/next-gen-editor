@@ -10,7 +10,7 @@
 //! borders are the cascade's answer, like every other paragraph command.
 //!
 //! Issue #864 — a table cell's borders (`SetCellBorders`) follow the same
-//! rule over what the table and its style draw ([`cell_borders_showing`]).
+//! rule over what the table and its style draw (`cell_look`).
 
 use crate::{
     BorderSpelling, BorderStroke, BorderStyle, CellBorders, DocumentTheme, ParaProperties,
@@ -59,7 +59,7 @@ fn wire_style(s: &BorderStroke) -> Option<&BorderStyle> {
 /// style ([`wire_style`]), width and colour (`w:space` / `w:shadow` /
 /// `w:frame` are not on the wire). Two edges that paint nothing are equal
 /// whatever they are.
-fn same_look(a: &Option<BorderStroke>, b: &Option<BorderStroke>) -> bool {
+pub(crate) fn same_look(a: &Option<BorderStroke>, b: &Option<BorderStroke>) -> bool {
     let key = |e: &Option<BorderStroke>| {
         e.as_ref()
             .and_then(|s| wire_style(s).map(|style| (style.clone(), s.size_eighth_pt, s.color)))
@@ -69,7 +69,7 @@ fn same_look(a: &Option<BorderStroke>, b: &Option<BorderStroke>) -> bool {
 
 /// The explicit "no border" a paragraph or a cell writes to remove an edge
 /// its style draws (`<w:bottom w:val="none" w:sz="0"/>`).
-fn removal() -> BorderStroke {
+pub(crate) fn removal() -> BorderStroke {
     BorderStroke {
         style: BorderStyle::None,
         size_eighth_pt: 0,
@@ -82,7 +82,7 @@ fn removal() -> BorderStroke {
 /// direct edge. `new_space`: the `w:space` of an edge drawn where none was.
 /// The command names colours as they are seen in `theme`; a restyled line
 /// whose colour stays keeps the colour of the theme it names (issue #1060).
-fn direct_edge(
+pub(crate) fn direct_edge(
     want: &Option<BorderStroke>,
     own: &Option<BorderStroke>,
     shown: &Option<BorderStroke>,
@@ -118,36 +118,6 @@ fn direct_edge(
     } else {
         Some(removal())
     }
-}
-
-/// Issue #864 — the `<w:tcBorders>` with which a cell shows exactly the
-/// outer edges `want`: `own` is what it has, `shown` / `inherited` its edges
-/// with and without that ([`crate::table_style::resolve_cell_borders`]). An
-/// edge cleared where the table or its style draws one is an explicit
-/// removal, an edge left as it looks keeps what the cell had.
-pub(crate) fn cell_borders_showing(
-    want: &CellBorders,
-    own: Option<&CellBorders>,
-    shown: &CellBorders,
-    inherited: &CellBorders,
-    theme: Option<&DocumentTheme>,
-) -> Option<CellBorders> {
-    let had = own.cloned().unwrap_or_default();
-    let mut next = had.clone();
-    for (get, set, _) in OUTER_EDGES {
-        *set(&mut next) = direct_edge(
-            get(want),
-            get(&had),
-            get(shown),
-            get(inherited),
-            None,
-            theme,
-        );
-    }
-    if next == had {
-        return own.cloned();
-    }
-    (next != CellBorders::default()).then_some(next)
 }
 
 impl StyleCascade<'_> {

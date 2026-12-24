@@ -405,6 +405,7 @@ fn a_border_set_by_command_keeps_off_the_text() {
             left: edge(),
             bottom: edge(),
             right: edge(),
+            ..Default::default()
         },
     );
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");

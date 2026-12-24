@@ -79,6 +79,7 @@ fn page_borders_to_bridge(b: &engine::PageBorders) -> BridgeCellBorders {
         left: line(&b.left),
         bottom: line(&b.bottom),
         right: line(&b.right),
+        ..BridgeCellBorders::default()
     }
 }
 

@@ -175,9 +175,8 @@ fn commands(block: u32) -> Vec<(&'static str, Command)> {
                 range: Some(range(block)),
                 borders: bridge::BridgeCellBorders {
                     top: Some(stroke()),
-                    left: None,
                     bottom: Some(stroke()),
-                    right: None,
+                    ..Default::default()
                 },
             },
         ),

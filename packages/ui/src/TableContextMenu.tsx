@@ -58,8 +58,7 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
     /* Cell-properties dialog state. Captures the table context at
      * the moment the user clicks "Cell Properties…" so the menu
      * dismissal doesn't drop the selection mid-flight. */
-    const [propsOpen, setPropsOpen] = createSignal(false);
-    const [propsCtx, setPropsCtx] = createSignal<TableCells | undefined>(undefined);
+    const [cellProps, setCellProps] = createSignal<TablePropertiesReport>();
     /* Issue #864 — the table tools, shared with "Table layout". */
     const tools = createTableTools(cmd, state);
     const [tableProps, setTableProps] = createSignal<TablePropertiesReport>();
@@ -81,8 +80,6 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
         'splitCell',
         'setTableBidiVisual',
         'deleteTable',
-        'setCellShading',
-        'setCellBorders',
         'setTableProperties',
         'distributeTable',
         'sortTable',
@@ -134,13 +131,6 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
         });
     });
 
-    const openCellProperties = () => {
-        const c = ctx();
-        if (!c) return;
-        setPropsCtx(c);
-        setPropsOpen(true);
-        close();
-    };
     /* Issue #79 — `<w:bidiVisual>`: the engine reports the caret
      * table's state on every `SelectionChanged` (`cell_properties.
      * table_bidi_visual`), so the checkbox reflects the live document
@@ -245,7 +235,7 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
 
                 <li role="presentation" class="nge-tcm__separator" />
                 <li role="none">
-                    <button class="nge-tcm__item" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={openCellProperties}>
+                    <button class="nge-tcm__item" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={() => void openWith(setCellProps)}>
                         Cell Properties…
                     </button>
                 </li>
@@ -325,13 +315,7 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
         </Show>
         {/* Dialog lives outside the menu Show so it survives the
             menu's immediate close-on-click. */}
-        <CellPropertiesDialog
-            open={propsOpen()}
-            onClose={() => setPropsOpen(false)}
-            tablePath={propsCtx()?.tablePath}
-            row={propsCtx()?.top ?? 0}
-            col={propsCtx()?.left ?? 0}
-        />
+        <CellPropertiesDialog table={cellProps()} onClose={() => setCellProps(undefined)} />
         <TablePropertiesDialog table={tableProps()} onClose={() => setTableProps(undefined)} />
         <SortTableDialog table={sorting()} onClose={() => setSorting(undefined)} />
         </>

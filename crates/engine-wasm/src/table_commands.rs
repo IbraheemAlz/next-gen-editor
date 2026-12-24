@@ -444,6 +444,7 @@ impl Engine {
         let t = doc.table_at_path(&path)?;
         let format = doc.table_format(t);
         let props = t.shared_props(&format, rect);
+        let look = t.shared_cell_look(&format, rect);
         let measured = self.measure_table(&doc, &path);
         let shown = |sizes: Option<&Twips>, from: u32, to: u32| {
             let sizes = sizes?.get(from as usize..=to as usize)?;
@@ -501,6 +502,8 @@ impl Engine {
                 engine::Alignment::End => BridgeAlignment::End,
                 engine::Alignment::Justify => BridgeAlignment::Justify,
             }),
+            shading: look.fill.map(crate::rgba_to_bridge_color),
+            borders: shared_lines(look.lines),
             table_path,
         })
     }
@@ -535,7 +538,10 @@ impl Engine {
             (None, None, Some(_), None, None) => "Table style options changed",
             (None, None, None, Some(r), None) if r.header == Some(true) => "Header rows set",
             (None, None, None, Some(r), None) if r.header == Some(false) => "Header rows removed",
-            (None, None, None, None, Some(_)) => "Cells aligned",
+            (None, None, None, None, Some(c)) if c.shading.is_none() && c.borders.is_none() => {
+                "Cells aligned"
+            }
+            (None, None, None, None, Some(_)) => "Cell shading and borders changed",
             _ => "Table properties changed",
         };
         let rect = cells.as_ref().map(|c| engine::GridRect {
@@ -574,6 +580,8 @@ impl Engine {
                     bridge::CellVerticalAlignment::Center => engine::VerticalAlign::Center,
                     bridge::CellVerticalAlignment::Bottom => engine::VerticalAlign::Bottom,
                 }),
+                fill: c.shading.map(|c| [c.r, c.g, c.b, c.a]),
+                lines: c.borders.map(crate::bridge_to_engine_borders),
             }),
         };
         let epath = bridge_to_engine_path(path);
@@ -775,4 +783,23 @@ impl Engine {
             ),
         }
     }
+}
+
+/// The lines of a selection for the wire. A style the wire has no word for
+/// (a wave, a thick and a thin line) is no line the cells share: a dialog
+/// that shows it as "none" would take it away.
+fn shared_lines(lines: engine::CellBorders) -> bridge::BridgeCellBorders {
+    let known = |line: Option<engine::BorderStroke>| {
+        line.filter(|s| !matches!(s.style, engine::BorderStyle::Other(_)))
+    };
+    let known = engine::CellBorders {
+        top: known(lines.top),
+        left: known(lines.left),
+        bottom: known(lines.bottom),
+        right: known(lines.right),
+        tl2br: known(lines.tl2br),
+        tr2bl: known(lines.tr2bl),
+        ..engine::CellBorders::default()
+    };
+    crate::engine_borders_to_bridge(Some(&known))
 }

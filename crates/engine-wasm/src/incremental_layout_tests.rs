@@ -474,6 +474,7 @@ fn boxes_of_borders_are_laid_out_as_in_full() {
                 left: edge.clone(),
                 bottom: edge.clone(),
                 right: edge,
+                ..Default::default()
             };
             let cmd = Command::SetParagraphBorders {
                 range: Some(range_at(&at)),

@@ -25801,7 +25801,8 @@ fn bridge_to_engine_borders(b: bridge::BridgeCellBorders) -> engine::CellBorders
         right: b.right.map(bridge_to_engine_stroke),
         inside_h: None,
         inside_v: None,
-        ..engine::CellBorders::default()
+        tl2br: b.tl2br.map(bridge_to_engine_stroke),
+        tr2bl: b.tr2bl.map(bridge_to_engine_stroke),
     }
 }
 
@@ -25880,6 +25881,8 @@ fn painted_borders(b: &engine::CellBorders) -> engine::CellBorders {
         left: painted(&b.left),
         bottom: painted(&b.bottom),
         right: painted(&b.right),
+        tl2br: painted(&b.tl2br),
+        tr2bl: painted(&b.tr2bl),
         ..b.clone()
     }
 }
@@ -25893,6 +25896,8 @@ fn engine_borders_to_bridge(b: Option<&engine::CellBorders>) -> bridge::BridgeCe
         left: b.left.as_ref().map(engine_stroke_to_bridge),
         bottom: b.bottom.as_ref().map(engine_stroke_to_bridge),
         right: b.right.as_ref().map(engine_stroke_to_bridge),
+        tl2br: b.tl2br.as_ref().map(engine_stroke_to_bridge),
+        tr2bl: b.tr2bl.as_ref().map(engine_stroke_to_bridge),
     }
 }
 
@@ -37298,6 +37303,10 @@ mod table_lines_tests;
 /// Issues #1060 / #955 — shading: the theme, patterns, "no color".
 #[cfg(test)]
 mod shading_tests;
+
+/// Issues #954 / #955 / #1067 — fill and lines of cells by command.
+#[cfg(test)]
+mod cell_look_tests;
 
 /// Where tables stand beside the text (`.claude/rules/tables.md`).
 #[cfg(test)]

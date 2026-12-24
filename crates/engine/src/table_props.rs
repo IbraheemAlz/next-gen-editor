@@ -20,11 +20,12 @@
 //! document of ours, a pasted table) states its grid from its first width
 //! edit on, so the columns nobody touched stay where they are.
 
+use crate::cell_look;
 use crate::table_style::{cell_style_v_align, row_style};
 use crate::{
-    Alignment, BlockPath, CellWidth, DocumentTree, GridRect, MAX_POINT_FIELD_TWIPS, RowFormat,
-    RowHeight, RowProperties, StyledRowProps, Table, TableFormat, TableLayout, TableLook, TableRow,
-    VMergeRole, VerticalAlign, row_extents,
+    Alignment, BlockPath, CellBorders, CellWidth, DocumentTree, GridRect, MAX_POINT_FIELD_TWIPS,
+    RowFormat, RowHeight, RowProperties, StyledRowProps, Table, TableFormat, TableLayout,
+    TableLook, TableRow, VMergeRole, VerticalAlign, row_extents,
 };
 
 /// One change of a table's properties; `None` leaves a property alone.
@@ -65,10 +66,16 @@ pub struct ColumnPropsEdit {
 }
 
 /// The cells of `rect`, merged cells through their visible one.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct CellPropsEdit {
     pub rect: GridRect,
     pub v_align: Option<VerticalAlign>,
+    /// [`crate::NO_COLOR`] = "No Color".
+    pub fill: Option<[u8; 4]>,
+    /// A line that is `None` stays as it is, one of style
+    /// `BorderStyle::None` is taken away; the cells around the rectangle
+    /// follow on their facing side (issue #954).
+    pub lines: Option<CellBorders>,
 }
 
 /// What the rows, columns and cells of a rectangle have in common; `None`
@@ -490,7 +497,16 @@ impl DocumentTree {
                 }
             }
             if let Some(cells) = &edit.cells {
-                for (r, i) in t.owners_in_rect(cells.rect) {
+                let owners = t.owners_in_rect(cells.rect);
+                if let Some(color) = cells.fill {
+                    let edits = cell_look::fill_edits(self, t, &owners, color);
+                    changed |= t.set_fills(edits);
+                }
+                if let Some(lines) = &cells.lines {
+                    let edits = cell_look::line_edits(self, t, &owners, lines);
+                    changed |= t.set_lines(edits);
+                }
+                for (r, i) in owners {
                     if let Some(v_align) = cells.v_align
                         && shown.cell(r, i).is_none_or(|c| c.v_align != v_align)
                     {

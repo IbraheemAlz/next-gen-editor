@@ -158,11 +158,14 @@ pub use font_size_bounds::{
     MAX_FONT_SIZE_PT, MIN_FONT_SIZE_PT, clamp_font_size_pt, first_font_size_beyond_bound,
     font_size_in_bound,
 };
+/// Issue #432 — `SetParagraphBorders` stores DIRECT borders.
+mod cell_look;
+#[cfg(test)]
+mod cell_look_tests;
 /// Issue #847 — Change Case.
 mod change_case;
 #[cfg(test)]
 mod change_case_tests;
-/// Issue #432 — `SetParagraphBorders` stores DIRECT borders.
 mod direct_borders;
 #[cfg(test)]
 mod direct_borders_tests;
@@ -402,6 +405,7 @@ pub use table_style_props::{RowFormat, StyledRowProps, StyledTableProps};
 mod shading;
 #[cfg(test)]
 mod shading_tests;
+pub use cell_look::SharedCellLook;
 pub use shading::{LineSet, Shade, ShadeLines, ShadingPattern};
 /// Issue #356 — table styles and their conditional formatting.
 mod table_style;
@@ -8124,7 +8128,7 @@ impl Table {
 
 /// Issue #484 - an inclusive rectangle of a table's logical grid: rows
 /// `top..=bottom` by grid columns `left..=right` (0-based).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GridRect {
     pub top: u32,
     pub left: u32,
@@ -14145,21 +14149,17 @@ impl DocumentTree {
     ) -> Option<Self> {
         let table = self.table_at_path(&table_path)?;
         let (r, c) = table.owner_at_grid(row, col)?;
-        let r = r as usize;
-        let own = &table.rows.get(r)?.cells.get(c)?.props;
-        let inherited = table_style::cell_style_shade(table, r, c, self);
-        let want = shading::direct_fill(color, inherited);
-        let shown = |shade: Option<Shade>| Shade::painted(shade.or(inherited));
-        if shown(own.own_shade(self.theme.as_deref())) == shown(want.map(Shade::from)) {
-            return None;
-        }
-        self.try_mutate_owner_cell(table_path, row, col, |cell| cell.props.set_shading(want))
+        let color = color.unwrap_or(text_ground::NO_COLOR);
+        let edits = cell_look::fill_edits(self, table, &[(r as usize, c)], color);
+        self.try_mutate_table(table_path, |t| t.set_fills(edits))
     }
 
     /// Set the per-edge borders of the cell that visually owns GRID
     /// position `(row, col)` (issue #484, [`Table::owner_at_grid`]): the
     /// cell shows exactly these edges, whatever its table and table style
-    /// draw (issue #864, `direct_borders::cell_borders_showing`).
+    /// draw (issue #864), and so do the cells beside a side that changes
+    /// (issue #954). A diagonal `borders` does not name stays as it is; a
+    /// stroke of style `BorderStyle::None` takes it away (issue #1067).
     pub fn set_cell_borders(
         &self,
         table_path: BlockPath,
@@ -14182,44 +14182,10 @@ impl DocumentTree {
     ) -> Option<Self> {
         let table = self.table_at_path(&table_path)?;
         let (r, i) = table.owner_at_grid(row, col)?;
-        let (shown, inherited) = table_style::resolve_cell_borders(table, r as usize, i, self)?;
-        self.try_mutate_owner_cell(table_path, row, col, |cell| {
-            cell.props.borders = direct_borders::cell_borders_showing(
-                &borders,
-                cell.props.borders.as_ref(),
-                &shown,
-                &inherited,
-                self.theme.as_deref(),
-            );
-        })
-    }
-
-    /// Issue #484 — run `f` on the cell that visually owns GRID position
-    /// `(row, col)` of the table at `table_path` (any depth). Issue #642 —
-    /// `None` when no cell covers the position or `f` left the cell's
-    /// properties as they were (the table is then not dirtied).
-    fn try_mutate_owner_cell(
-        &self,
-        table_path: BlockPath,
-        row: u32,
-        col: u32,
-        f: impl FnOnce(&mut TableCell),
-    ) -> Option<Self> {
-        let (row, cell) = self
-            .table_at_path(&table_path)
-            .and_then(|t| t.owner_at_grid(row, col))?;
-        self.try_mutate_table(table_path, |t| {
-            let Some(c) = t
-                .rows
-                .get_mut(row as usize)
-                .and_then(|r| r.cells.get_mut(cell))
-            else {
-                return false;
-            };
-            let before = c.props.clone();
-            f(c);
-            c.props != before
-        })
+        let cell = (r as usize, i);
+        let asked = cell_look::changed_lines(self, table, cell, &borders)?;
+        let edits = cell_look::line_edits(self, table, &[cell], &asked);
+        self.try_mutate_table(table_path, |t| t.set_lines(edits))
     }
 
     /// Issue #79 — set the table's `<w:bidiVisual>` flag (visual

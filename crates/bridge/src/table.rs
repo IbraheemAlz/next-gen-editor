@@ -14,7 +14,8 @@
 use serde::{Deserialize, Serialize};
 use tsify_next::Tsify;
 
-use crate::common::{Alignment, BlockPath};
+use crate::BridgeCellBorders;
+use crate::common::{Alignment, BlockPath, Color};
 
 /// `<w:tblPr><w:jc>` — where a table stands between the margins, in reading
 /// direction (`Start` is the right margin of a right-to-left table).
@@ -227,6 +228,15 @@ pub struct TableCellsPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub horizontal: Option<Alignment>,
+    /// The fill of each cell; transparent (`a` = 0) is "No Color".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub shading: Option<Color>,
+    /// The lines of each cell. A cell beside the rectangle follows on the
+    /// side it shares (issue #954).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub borders: Option<BridgeCellBorders>,
 }
 
 /// Issue #864 — the table the selection is in, as the Table Properties
@@ -298,4 +308,12 @@ pub struct TablePropertiesReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub horizontal: Option<Alignment>,
+    /// The fill the selected cells show; transparent: none of them has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub shading: Option<Color>,
+    /// The lines one sees around and across the selected cells, whichever of
+    /// two cells a line comes from.
+    #[serde(default)]
+    pub borders: BridgeCellBorders,
 }

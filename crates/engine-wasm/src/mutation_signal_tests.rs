@@ -1181,9 +1181,8 @@ fn single_border() -> BridgeCellBorders {
     };
     BridgeCellBorders {
         top: stroke(),
-        left: None,
         bottom: stroke(),
-        right: None,
+        ..BridgeCellBorders::default()
     }
 }
 

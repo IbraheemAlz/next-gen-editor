@@ -117,9 +117,8 @@ fn tools(range: BridgeLogicalRange) -> Vec<(&'static str, Command)> {
                 range: Some(range.clone()),
                 borders: bridge::BridgeCellBorders {
                     top: Some(side.clone()),
-                    left: None,
                     bottom: Some(side),
-                    right: None,
+                    ..Default::default()
                 },
             },
         ),

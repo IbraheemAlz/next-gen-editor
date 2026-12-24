@@ -55,12 +55,18 @@ fn borders(base: &str, b: &BridgeCellBorders) -> Option<Refused> {
         .or_else(|| stroke(&format!("{base}.left"), &b.left))
         .or_else(|| stroke(&format!("{base}.bottom"), &b.bottom))
         .or_else(|| stroke(&format!("{base}.right"), &b.right))
+        .or_else(|| stroke(&format!("{base}.tl2br"), &b.tl2br))
+        .or_else(|| stroke(&format!("{base}.tr2bl"), &b.tr2bl))
 }
 
 fn first_refused(cmd: &Command) -> Option<Refused> {
     match cmd {
         Command::SetCellBorders { borders: b, .. }
         | Command::SetParagraphBorders { borders: b, .. } => borders("borders", b),
+        Command::SetTableProperties { patch, .. } => {
+            let cells = patch.cells.as_ref()?;
+            borders("patch.cells.borders", cells.borders.as_ref()?)
+        }
         Command::SetPageBorders { borders: b, .. } => b.size_eighth_pt.and_then(|size| {
             let drawn = BridgeBorderStyle::Single;
             width("borders", b.style.as_ref().unwrap_or(&drawn), size)

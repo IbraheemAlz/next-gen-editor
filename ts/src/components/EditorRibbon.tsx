@@ -78,6 +78,7 @@ import {
     StylesDropdown,
     SuperSubButtons,
     SymbolPicker,
+    CellBordersButton,
     TableCellButtons,
     TableDesignButton,
     TableLayoutButton,
@@ -328,6 +329,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
             <RibbonTab label="Table" when={state.cellProperties() !== undefined}>
                 <RibbonGroup label="Design" icon={<Icon name="table-design" />} keep={1}>
                     <TableDesignButton />
+                    <CellBordersButton />
                 </RibbonGroup>
                 <RibbonGroup
                     label="Rows and columns"

@@ -63,9 +63,7 @@ fn under_line() -> BridgeCellBorders {
             size_eighth_pt: 8,
             color: None,
         }),
-        top: None,
-        left: None,
-        right: None,
+        ..BridgeCellBorders::default()
     }
 }
 
