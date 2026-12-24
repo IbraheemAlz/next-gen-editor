@@ -1642,6 +1642,11 @@ pub use paragraph_spacing::*;
 mod pictures;
 pub use pictures::*;
 
+/// Issue #894 — pictures with a link inside their drawing.
+#[path = "test_fixtures_linked_pictures.rs"]
+mod linked_pictures;
+pub use linked_pictures::*;
+
 /* Issue #856 — shapes, groups, lines, VML and the horizontal line. */
 #[path = "test_fixtures_shapes.rs"]
 mod shapes;

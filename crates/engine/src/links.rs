@@ -21,6 +21,18 @@
 //! not name it, so no command here touches it; whoever follows, shows or
 //! exports links asks [`Paragraph::followed_links`].
 //!
+//! **A picture, a shape or a chart can have a link of its own** (issue #894),
+//! written inside its drawing ([`Hyperlink::in_drawing`]). It is a link like
+//! any other, over exactly the object: shown, followed and exported, and an
+//! edit changes that element. Every link made here stands around the run
+//! instead. An object in a link has one address, the surrounding link's: its
+//! own is not named then, and whoever makes, changes or removes the
+//! surrounding one takes the object's own away.
+//!
+//! **A caret is never at the link of a floating object**: it stands beside the
+//! object's place in the text, which nobody sees. Only the selected object
+//! leads to that link.
+//!
 //! **Review mode** has no mark for "this became a link" (ECMA-376 tracks
 //! runs, paragraph marks and rows). As in Word the change is a replacement:
 //! the old text, still in its old link or in none, is marked deleted and the
@@ -37,9 +49,9 @@ use crate::outline::is_hidden_bookmark;
 use crate::toc::{entry_text, entry_text_at, is_toc_bookmark};
 use crate::tracked::{subtract, union};
 use crate::{
-    BlockPath, Bookmark, BookmarkRange, DocumentTree, Field, Hyperlink, InlineKind, LogicalPos,
-    Paragraph, RangeTarget, ReviewStamp, RevisionKind, SourceAttr, SpanStyle, StoryRef, TextEdit,
-    TypingFormat, html, mutate_paragraph_in_top, tracked_format, xml_unescape,
+    BlockPath, Bookmark, BookmarkRange, DocumentTree, Field, Hyperlink, InlineKind, InlineObject,
+    LogicalPos, Paragraph, RangeTarget, ReviewStamp, RevisionKind, SourceAttr, SpanStyle, StoryRef,
+    TextEdit, TypingFormat, html, mutate_paragraph_in_top, tracked_format, xml_unescape,
 };
 
 /// The anchor Word writes for "Top of the document": no bookmark has this
@@ -119,6 +131,8 @@ impl Hyperlink {
 enum LinkSource {
     /// Index into [`Paragraph::hyperlinks`].
     Element(usize),
+    /// The same, of an object's own link ([`Hyperlink::in_drawing`]).
+    Drawing(usize),
     /// A `HYPERLINK` field.
     Field,
     /// A cross-reference ([`Paragraph::followed_links`]).
@@ -144,12 +158,17 @@ impl ParagraphLink {
         self.source == LinkSource::Reference
     }
 
+    /// Whether it is the link of an object itself: no text wears its look.
+    pub(crate) fn is_drawing(&self) -> bool {
+        matches!(self.source, LinkSource::Drawing(_))
+    }
+
     /// This link of `para` as an edit leaves it: with `address` when it is
     /// given, everything else kept. A field becomes a `<w:hyperlink>`, which
     /// is what Word itself saves for one.
     fn edited(&self, para: &Paragraph, address: Option<&str>) -> Hyperlink {
         let mut link = match self.source {
-            LinkSource::Element(i) => para.hyperlinks[i].clone(),
+            LinkSource::Element(i) | LinkSource::Drawing(i) => para.hyperlinks[i].clone(),
             LinkSource::Field | LinkSource::Reference => {
                 Hyperlink::with_tip(&self.address, self.tooltip.as_deref())
             }
@@ -181,17 +200,6 @@ fn field_reference(field: &Field) -> Option<String> {
     }
     let name = code.args.first().filter(|_| code.has_switch("h"))?;
     Some(format!("#{name}"))
-}
-
-/// The one of `links` a caret at byte `offset` is in or at the edge of;
-/// between two, the one that starts there.
-fn touched(links: &[ParagraphLink], offset: u32) -> Option<ParagraphLink> {
-    let holds = |l: &&ParagraphLink| l.start <= offset && offset < l.end;
-    links
-        .iter()
-        .find(holds)
-        .or_else(|| links.iter().find(|l| l.end == offset))
-        .cloned()
 }
 
 /// Issue #968 — whether the field `code` is a link that may be followed: to
@@ -230,18 +238,45 @@ impl Field {
 }
 
 impl Paragraph {
+    /// The object whose sentinel is at byte `at`.
+    fn object_at(&self, at: u32) -> Option<&InlineObject> {
+        let i = self.inline_objects.binary_search_by_key(&at, |o| o.at);
+        i.ok().map(|i| &self.inline_objects[i])
+    }
+
+    /// Issue #894 — the link of the object at byte `at` itself.
+    pub fn object_link(&self, at: u32) -> Option<&Hyperlink> {
+        self.hyperlinks
+            .iter()
+            .find(|h| h.start == at && self.is_object_link(h))
+    }
+
+    /// Whether `h` lies in the drawing of the one object it covers.
+    fn is_object_link(&self, h: &Hyperlink) -> bool {
+        h.in_drawing
+            && h.end == h.start.saturating_add(SENTINEL_LEN)
+            && self
+                .object_at(h.start)
+                .is_some_and(|o| matches!(o.kind, InlineKind::Image { .. }))
+    }
+
     /// Every link of the paragraph, in text order.
     pub fn links(&self) -> Vec<ParagraphLink> {
         let elements = self
             .hyperlinks
             .iter()
             .enumerate()
+            .filter(|(_, h)| !h.in_drawing || self.is_object_link(h))
             .map(|(i, h)| ParagraphLink {
                 start: h.start,
                 end: h.end,
                 address: h.address().into_owned(),
-                tooltip: h.attr("w:tooltip"),
-                source: LinkSource::Element(i),
+                tooltip: h.attr("w:tooltip").or_else(|| h.attr("tooltip")),
+                source: if h.in_drawing {
+                    LinkSource::Drawing(i)
+                } else {
+                    LinkSource::Element(i)
+                },
             });
         let fields = self.fields.iter().filter_map(|f| {
             let (address, tooltip) = field_link(f)?;
@@ -255,14 +290,39 @@ impl Paragraph {
         });
         let mut out: Vec<ParagraphLink> = elements.chain(fields).collect();
         out.retain(|l| l.start < l.end);
-        out.sort_by_key(|l| (l.start, l.end));
+        out.sort_by_key(|l| (l.start, l.is_drawing(), l.end));
+        /* An object in a link leads where the link does. */
+        let mut reached = 0;
+        out.retain(|l| {
+            if l.is_drawing() {
+                return reached <= l.start;
+            }
+            reached = reached.max(l.end);
+            true
+        });
         out
     }
 
     /// The link a caret at byte `offset` is in or at the edge of; between two
     /// links, the one that starts there.
     pub fn link_touching(&self, offset: u32) -> Option<ParagraphLink> {
-        touched(&self.links(), offset)
+        self.touched(self.links(), offset)
+    }
+
+    /// The one of `links` a caret at byte `offset` is in or at the edge of;
+    /// between two, the one that starts there. A link over nothing but objects
+    /// that float is at no place of the text.
+    fn touched(&self, mut links: Vec<ParagraphLink>, offset: u32) -> Option<ParagraphLink> {
+        links.retain(|l| l.start <= offset && offset <= l.end && !self.is_beside_text(l));
+        let i = links.iter().position(|l| offset < l.end).unwrap_or(0);
+        (i < links.len()).then(|| links.swap_remove(i))
+    }
+
+    /// Whether `link` covers nothing but floating objects.
+    fn is_beside_text(&self, link: &ParagraphLink) -> bool {
+        (link.start..link.end)
+            .step_by(SENTINEL_LEN as usize)
+            .all(|at| self.object_at(at).is_some_and(|o| o.anchor.is_some()))
     }
 
     /// Issue #1035 — everything in the paragraph that leads somewhere, in text
@@ -304,7 +364,7 @@ impl Paragraph {
     /// [`Self::link_touching`], else the cross-reference there.
     pub fn followed_touching(&self, offset: u32) -> Option<ParagraphLink> {
         let link = self.link_touching(offset);
-        link.or_else(|| touched(&self.followed_links(), offset))
+        link.or_else(|| self.touched(self.followed_links(), offset))
     }
 
     /// The parts of `[lo, hi)` that are not tracked as deleted (or moved
@@ -806,6 +866,14 @@ impl DocumentTree {
         let _ = mutate_paragraph_in_top(&mut blocks, path, |p| {
             let was = p.clone();
             p.cut_links(lo, hi);
+            /* The addresses of the objects in it went with the links. */
+            if !link.as_ref().is_some_and(|l| l.in_drawing) {
+                for io in &mut p.inline_objects {
+                    if lo <= io.at && io.at < hi {
+                        io.drop_own_link();
+                    }
+                }
+            }
             if !matches!(look, LookChange::Keep) {
                 let restyle = |s| self.changed_look(&was, (lo, hi), look, s);
                 match review {

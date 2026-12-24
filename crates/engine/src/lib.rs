@@ -118,7 +118,7 @@ mod picture_edit;
 /* Issue #896 — alternative text, the decorative mark: what an object's own
 markup says about it. */
 mod object_props;
-pub use object_props::AltText;
+pub use object_props::{AltText, with_link_row};
 pub use picture_edit::{PictureFrameChange, PictureWrap};
 /// Issue #825 — how a counter is spelled (letters, Roman numerals, words), once.
 mod counter_format;
@@ -382,6 +382,8 @@ mod link_style;
 mod link_tests;
 mod link_typed;
 mod links;
+#[cfg(test)]
+mod object_link_tests;
 pub use link_style::LINK_COLOR;
 pub use links::{
     LinkEdit, LinkScope, ParagraphLink, TOP_OF_DOCUMENT, is_safe_link_code, openable_url,
@@ -4271,6 +4273,13 @@ pub struct Hyperlink {
     /// `w:anchor`. Empty for an engine-authored link.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attrs: Vec<SourceAttr>,
+    /// Issue #894 — the link of the picture, shape or chart whose sentinel
+    /// this range is, written inside the drawing (`<a:hlinkClick>` of its
+    /// `<wp:docPr>`, whose attributes `attrs` holds) and not as an element
+    /// around its run. The object's own bytes hold it too
+    /// ([`InlineObject::own_link`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_drawing: bool,
 }
 
 /// Phase 2 audit (gap D.1) — complex field overlay on a paragraph byte
@@ -6667,7 +6676,8 @@ impl Paragraph {
         });
         let mut hyperlinks = self.hyperlinks.clone();
         join_at_seam(&mut hyperlinks, tail_overlays.hyperlinks, shift, |h, t| {
-            h.target == t.target && h.attrs == t.attrs
+            /* Issue #894 — two objects are never one link. */
+            !h.in_drawing && !t.in_drawing && h.target == t.target && h.attrs == t.attrs
         });
         let mut revisions = self.revisions.clone();
         join_at_seam(&mut revisions, tail_overlays.revisions, shift, |h, t| {
@@ -6793,6 +6803,8 @@ impl Paragraph {
         out.hyperlinks = self
             .hyperlinks
             .iter()
+            /* Issue #894 — an object takes its own link with it. */
+            .filter(|h| !(h.in_drawing && start <= h.start && h.end <= end))
             .filter_map(|h| {
                 let (ns, ne) = (map_start(h.start), map_end(h.end));
                 (ns < ne).then(|| Hyperlink {

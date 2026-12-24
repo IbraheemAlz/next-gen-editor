@@ -10,6 +10,11 @@
 //! each an id ([`link_ids`]) — its own source id while the row still says the
 //! address, else the row that already does, else a new row. A link to a place
 //! in the document (`#name`) is a `w:anchor` and needs no row.
+//!
+//! Issue #894 — the link an object has itself (`Hyperlink::in_drawing`) is no
+//! element around its run: its row is named in the bytes of the drawing
+//! ([`own_link_row`]), also for a place in the document, a row whose target is
+//! `#name`.
 
 use super::{
     EMPTY_RELS_XML, HYPERLINK_REL_TYPE, NewRel, add_relationships, comment_anchors, fam,
@@ -48,12 +53,18 @@ pub(super) fn any_paragraph<'a>(
     })
 }
 
+/// The links of `p` that are elements around its runs: all but those an object
+/// has itself.
+pub(super) fn link_elements(p: &Paragraph) -> impl Iterator<Item = &Hyperlink> {
+    p.hyperlinks.iter().filter(|h| !h.in_drawing)
+}
+
 /// Issue #81 — only a relationship-backed (`r:id`) link needs the `r`
 /// namespace on the part's root; a `w:anchor` link (a TOC entry) does not.
 /// Asked of clean paragraphs too: their replayed markup stands under OUR
 /// root element.
-pub(super) fn has_external_link(p: &Paragraph) -> bool {
-    p.hyperlinks.iter().any(is_external)
+pub(super) fn has_link_row(p: &Paragraph) -> bool {
+    p.hyperlinks.iter().any(needs_row)
 }
 
 /// `true` when source bytes that hold these `blocks` name a row nothing
@@ -62,16 +73,28 @@ pub(super) fn has_external_link(p: &Paragraph) -> bool {
 /// clipboard) has none of them. They are written from the model then, each
 /// link with a row of its own.
 pub(super) fn names_a_lost_row<'a>(blocks: impl IntoIterator<Item = &'a Block>) -> bool {
-    !super::source_bytes_trusted() && any_paragraph(blocks, &has_external_link)
+    !super::source_bytes_trusted() && any_paragraph(blocks, &has_link_row)
 }
 
-fn is_external(h: &Hyperlink) -> bool {
-    !h.target.starts_with('#')
+/// Whether `h` is written as the id of a relationship.
+fn needs_row(h: &Hyperlink) -> bool {
+    h.in_drawing || !h.target.starts_with('#')
 }
 
-/// Every external link of `blocks` that this save may write from the model,
-/// in document order, at every table depth and in every text box whose
-/// container is rewritten.
+/// Issue #894 — the relationship and the address of the link the object at
+/// byte `at` of `p` has itself.
+pub(super) fn own_link_row<'m>(
+    p: &'m Paragraph,
+    at: u32,
+    ids: &'m LinkIds,
+) -> Option<(&'m str, &'m str)> {
+    let link = p.object_link(at)?;
+    Some((resolve_hyperlink_rid(link, ids)?, &link.target))
+}
+
+/// Every link of `blocks` with a relationship that this save may write from
+/// the model, in document order, at every table depth and in every text box
+/// whose container is rewritten.
 ///
 /// A paragraph is regenerated when it was edited, when it has no (readable)
 /// source bytes, when a comment endpoint must be spliced into it (issue #282:
@@ -93,7 +116,7 @@ pub(super) fn regenerated_links<'a>(
             match b {
                 Block::Paragraph(p) => {
                     let replayed = !p.dirty
-                        && (super::source_bytes_trusted() || !has_external_link(p))
+                        && (super::source_bytes_trusted() || !has_link_row(p))
                         && p.source_xml
                             .as_deref()
                             .is_some_and(|x| std::str::from_utf8(x).is_ok())
@@ -101,7 +124,7 @@ pub(super) fn regenerated_links<'a>(
                         && !plan.is_some_and(|plan| plan.needs_patch(p))
                         && !regen_check::active();
                     if !replayed {
-                        out.extend(p.hyperlinks.iter().filter(|h| is_external(h)));
+                        out.extend(p.hyperlinks.iter().filter(|h| needs_row(h)));
                     }
                     for o in &p.inline_objects {
                         let from_model = match &o.kind {
@@ -224,13 +247,14 @@ impl PartRels {
     }
 }
 
-/// Issue #60 — the `<Relationship TargetMode="External">` row of a new link.
+/// Issue #60 — the `<Relationship TargetMode="External">` row of a new link;
+/// one to a place in the document itself is not external.
 fn new_link(id: String, target: String) -> NewRel<'static> {
     NewRel {
         id: id.into(),
         rel_type: fam(HYPERLINK_REL_TYPE).into_owned().into(),
+        external: !target.starts_with('#'),
         target: target.into(),
-        external: true,
         named: true,
     }
 }

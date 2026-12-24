@@ -204,7 +204,7 @@ fn link(start: u32, end: u32, target: &str) -> engine::Hyperlink {
         start,
         end,
         target: target.into(),
-        attrs: Vec::new(),
+        ..Default::default()
     }
 }
 

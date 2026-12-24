@@ -257,10 +257,11 @@ impl Paragraph {
             .any(|l| l.start < offset && offset < l.end)
     }
 
-    /// The link the character at byte `at` is in.
+    /// The link the character at byte `at` is in. The link of an object itself
+    /// gives no character a look.
     pub fn link_over(&self, at: u32) -> Option<(u32, u32)> {
         let links = self.links().into_iter();
-        let mut over = links.filter(|l| l.start <= at && at < l.end);
+        let mut over = links.filter(|l| l.start <= at && at < l.end && !l.is_drawing());
         over.next().map(|l| (l.start, l.end))
     }
 

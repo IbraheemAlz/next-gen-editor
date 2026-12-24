@@ -3379,10 +3379,11 @@ fn apply_hyperlink_overlay(
 ) -> Vec<StyleSpan> {
     /* Issue #81 — an internal `w:anchor` link (a TOC entry) renders in
     the run's own formatting, as Word does: its look comes from the
-    paragraph / run styles, not from being a link. */
+    paragraph / run styles, not from being a link. The link of an object
+    itself (issue #894) gives nothing a look. */
     let external: Vec<engine::Hyperlink> = hyperlinks
         .iter()
-        .filter(|h| !h.target.starts_with('#'))
+        .filter(|h| !h.target.starts_with('#') && !h.in_drawing)
         .cloned()
         .collect();
     let hyperlinks = external.as_slice();

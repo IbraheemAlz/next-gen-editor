@@ -100,6 +100,7 @@ fn para(runs: &[(&str, SpanStyle, &str)]) -> Paragraph {
                     attr("w:tooltip", "Tips &amp; tricks"),
                     attr("w:history", "1"),
                 ],
+                ..Default::default()
             }),
         }
     }

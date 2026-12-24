@@ -192,13 +192,13 @@ fn restored_hyperlink_and_field_ranges_are_clamped() {
         start: 2,
         end: 2,
         target: "https://example.invalid".into(),
-        attrs: Vec::new(),
+        ..Default::default()
     });
     mid.hyperlinks.push(Hyperlink {
         start: 0,
         end: 77,
         target: "https://example.invalid".into(),
-        attrs: Vec::new(),
+        ..Default::default()
     });
     mid.fields.push(Field {
         start: 9,

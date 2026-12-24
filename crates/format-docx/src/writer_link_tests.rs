@@ -934,3 +934,7 @@ fn a_relationship_id_is_written_as_a_value() {
     let embed = r#"<a:blip r:embed="a&amp;b"/>"#;
     assert!(picture.contains(embed), "{picture}");
 }
+
+/// Issue #894 — the link an object has itself.
+#[path = "writer_object_link_tests.rs"]
+mod object_links;

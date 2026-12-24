@@ -1379,7 +1379,8 @@ pub(crate) fn resolve_in_package(
 /// table cells and, issue #164, in the stories of text boxes, which belong to
 /// the part they are anchored in. A link whose id has no row is dropped
 /// (defensive — a link without an address is not useful); one to a place in
-/// the document (issue #81, `#name`) has none.
+/// the document (issue #81, `#name`) has none, but for the link of an object
+/// itself (issue #894), whose row says `#name`.
 pub(crate) fn resolve_hyperlinks(
     blocks: &mut [engine::Block],
     rels: &std::collections::HashMap<String, String>,
@@ -1388,7 +1389,7 @@ pub(crate) fn resolve_hyperlinks(
         match block {
             engine::Block::Paragraph(p) => {
                 p.hyperlinks.retain_mut(|h| {
-                    if h.target.starts_with('#') {
+                    if h.target.starts_with('#') && !h.in_drawing {
                         return true;
                     }
                     rels.get(&h.target).cloned().is_some_and(|url| {
