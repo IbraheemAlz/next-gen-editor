@@ -634,6 +634,20 @@
         "document_xml_drift_bytes": 0
       }
     },
+    "row_exceptions.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 12,
+      "asserts": {
+        "paragraph_count": 2,
+        "paragraph_texts": [
+          "",
+          ""
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
     "run_content.docx": {
       "generator": "handcrafted",
       "phase_introduced": 12,

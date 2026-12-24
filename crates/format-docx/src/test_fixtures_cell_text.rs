@@ -118,10 +118,14 @@ pub fn row_exceptions_docx() -> Vec<u8> {
         .iter()
         .map(|side| format!("<w:{side} {LINE}"))
         .collect();
+    /* Unequal, so that the line inside the row in the middle is not in the
+    middle of the page, a pixel column A4 pictures miss (issue #1256). */
+    const COLUMNS: [u32; 3] = [1800, 1400, 2200];
     let row = |pr: &str, texts: &[&str]| {
-        let cells: String = texts
+        let cells: String = COLUMNS
             .iter()
-            .map(|t| cell(r#"<w:tcW w:w="1800" w:type="dxa"/>"#, t))
+            .zip(texts)
+            .map(|(w, t)| cell(&format!(r#"<w:tcW w:w="{w}" w:type="dxa"/>"#), t))
             .collect();
         format!("<w:tr>{pr}{cells}</w:tr>")
     };
@@ -143,7 +147,7 @@ pub fn row_exceptions_docx() -> Vec<u8> {
     let table = |more: &str| {
         format!(
             r#"<w:tbl><w:tblPr>{more}<w:tblBorders>{borders}</w:tblBorders><w:tblLayout w:type="fixed"/>{MARGINS}</w:tblPr><w:tblGrid>{}</w:tblGrid>{rows}</w:tbl><w:p/>"#,
-            r#"<w:gridCol w:w="1800"/>"#.repeat(3)
+            COLUMNS.map(|w| format!(r#"<w:gridCol w:w="{w}"/>"#)).concat()
         )
     };
     docx_with_body(&[table(""), table("<w:bidiVisual/>")].concat())
