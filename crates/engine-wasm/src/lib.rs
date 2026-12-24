@@ -11623,9 +11623,10 @@ impl Engine {
                     }
                 };
             }
-            /* A level-0 item in a cell has no level to give back: the
-            table takes the key. */
-            if !(in_cell && collapsed && ilvl == Some(0)) {
+            /* An item in a cell with no level or step (issue #1250) to give
+            back: the table takes the key. */
+            let path = bridge_to_engine_path(start.path.clone());
+            if !(in_cell && collapsed) || self.with_selection_doc(|d| d.item_steps_back(&path)) {
                 return Command::ChangeListLevel {
                     range: Some(level_range),
                     delta: -1,
@@ -37013,6 +37014,9 @@ mod clipboard_object_tests;
 /// Issue #1163 — the comments' rectangles and the pictures, per key.
 #[cfg(test)]
 mod comment_marks_tests;
+/// Issue #1250 — Tab in a list of one level (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod list_style_tab_tests;
 /// Issue #805 — the pictures an opened page only links to (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod open_html_tests;

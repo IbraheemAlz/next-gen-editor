@@ -358,6 +358,9 @@ mod list_format_tests;
 pub use heading_numbers::{HeadingNumbering, HeadingNumbers};
 #[cfg(test)]
 mod heading_numbers_tests;
+/// Issue #1250 — a level key where the list has no further level.
+mod list_levels;
+use list_levels::LevelStep;
 /// Issues #885 / #886 / #916 — how an item's number looks, where it stands
 /// and whether it shows.
 mod list_look;
@@ -11631,10 +11634,8 @@ impl DocumentTree {
 
     /// Issue #42 — demote (`delta > 0`) or promote (`delta < 0`) the
     /// outline level of every list paragraph the range spans. Clamped to
-    /// `0..=8` — Word's nine stock outline levels, all synthesized up
-    /// front by [`numbering::stock_bullet_levels`] /
-    /// [`numbering::stock_number_levels`], so a bumped `ilvl` always
-    /// resolves against a real level definition. Paragraphs with no
+    /// `0..=8`, Word's nine outline levels; where the list has fewer, the key
+    /// leads elsewhere ([`Self::level_step`]). Paragraphs with no
     /// `list_item` (not in a list) are left untouched — this is a no-op
     /// on plain body text, matching the Tab-key contract in the shell.
     pub fn change_list_level_on_range(
@@ -11658,7 +11659,16 @@ impl DocumentTree {
         delta: i8,
     ) -> Option<Self> {
         let (start, end) = order_positions(start, end);
-        let mut blocks = self.blocks.clone();
+        /* Issue #1250 — an item on the last level of its list moves itself. */
+        let indented =
+            self.try_change_settings(start.clone(), end.clone(), &mut |para, _| ParagraphPatch {
+                start: match self.level_step(para, delta) {
+                    LevelStep::Indent(start) => Ask::Is(start),
+                    _ => Ask::Leave,
+                },
+                ..ParagraphPatch::default()
+            });
+        let mut blocks = indented.as_ref().unwrap_or(self).blocks.clone();
         /* Issue #630 — a level change is direct formatting (Word writes
         the paragraph's own `<w:numPr>` for it), whether the list came
         from the paragraph or from its style. */
@@ -11668,10 +11678,17 @@ impl DocumentTree {
             let Some(item) = para.list_item else {
                 return false;
             };
-            let ilvl = (i16::from(item.ilvl) + i16::from(delta)).clamp(0, 8) as u8;
-            if ilvl == item.ilvl {
-                return false;
-            }
+            let ilvl = match self.level_step(para, delta) {
+                LevelStep::Stays | LevelStep::Indent(_) => return false,
+                LevelStep::Style(id) => {
+                    para.style_id = Some(id.to_owned());
+                    para.direct_overrides.list_item = None;
+                    cascade.recompute(para, &self.style_defaults);
+                    para.resolved_marker = None;
+                    return true;
+                }
+                LevelStep::Level(ilvl) => ilvl,
+            };
             /* Issue #1224 — a heading's level is its style's: a Heading 1 one
             level deeper is a Heading 2 (Word for the web). */
             if let Some(style) = self.style_of_level(para, ilvl) {
@@ -11694,7 +11711,7 @@ impl DocumentTree {
             true
         });
         if !changed {
-            return None;
+            return indented;
         }
         /* Document-wide marker refresh — counters reset at the top
         because the changed range might appear in the middle. */
