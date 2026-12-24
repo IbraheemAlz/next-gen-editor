@@ -71,8 +71,9 @@ file puts it, whole on one page, and the text runs around it as around a picture
   `floating_table.rs` (#1364). One the wrap loop cannot hold still goes there too (`WrapCutout::TABLES_IN_FLOW`).
 - One measured from its paragraph goes to the next page with it when it ends below the text; one measured from the page or
   its margins stays on the sheet. A table of the flow begins below it. `w:jc` and `w:tblInd` do not move it.
-- **Keys:** Up and Down go from the text into it only where the sticky x is over it, and through it to its end
-  (`LineColumn::beside`); Left and Right follow the document.
+- **Keys:** where the sticky x is over it, Up, Down and the page keys go into it past the lines at its side, and through it
+  to its end; elsewhere they stay in the text (`line_columns.rs`: `BesideText`, `TablesBeside`). Left and Right follow the
+  document.
 - What decides about it reaches past its own block (its paragraph can be several blocks further on): such a table ends no
   neighbour's search in `incremental_layout.rs` (`holds`).
 - Not measured in Word: #1364 lists what.
