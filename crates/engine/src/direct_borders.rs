@@ -174,6 +174,57 @@ pub(crate) fn direct_edge(
     }
 }
 
+impl ParaProperties {
+    /// Issue #431 — only the borders a level must say itself: the edges it
+    /// `said`, and those that are not what `inherited` gives. `self` is
+    /// resolved, right-to-left when `rtl`: every level's logical edges turn
+    /// to that direction before they are compared.
+    pub fn leave_inherited_borders(
+        &mut self,
+        said: &ParaProperties,
+        inherited: &ParaProperties,
+        rtl: bool,
+    ) {
+        let turned = |level: &ParaProperties| {
+            let level = level.clone().oriented_borders(rtl);
+            level.borders.unwrap_or_default()
+        };
+        let Some(shown) = self.borders.as_mut() else {
+            return;
+        };
+        let (said, inherited) = (turned(said), turned(inherited));
+        /* Exhaustive: a new edge is left out here or does not compile. */
+        let CellBorders {
+            top,
+            left,
+            bottom,
+            right,
+            inside_h,
+            inside_v,
+            tl2br,
+            tr2bl,
+        } = shown;
+        for (edge, own, below) in [
+            (top, said.top, inherited.top),
+            (left, said.left, inherited.left),
+            (bottom, said.bottom, inherited.bottom),
+            (right, said.right, inherited.right),
+            (inside_h, said.inside_h, inherited.inside_h),
+            (inside_v, said.inside_v, inherited.inside_v),
+            (tl2br, said.tl2br, inherited.tl2br),
+            (tr2bl, said.tr2bl, inherited.tr2bl),
+        ] {
+            if own.is_none() && *edge == below {
+                *edge = None;
+            }
+        }
+        if *shown == CellBorders::default() {
+            self.borders = None;
+            self.border_spelling = BorderSpelling::default();
+        }
+    }
+}
+
 /// Issue #657 — the edges several paragraphs do not show alike.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct BordersApart {
@@ -291,24 +342,27 @@ impl StyleCascade<'_> {
             }
         }
         /* A logical `<w:start>` / `<w:end>` spelling is kept on a side that
-        still has an edge — while the direct level's own direction is the
-        final one, so the edges need no turning (a logical edge sits in
-        the slot ITS level's direction names). Otherwise the edges are
-        stored physically: one slot cannot hold a logical edge and the
-        physical edge of the side it would turn onto. */
+        still has an edge. It sits in the slot ITS level's direction names:
+        when the edges were turned to an inherited `<w:bidi/>` they are stored
+        turned back (issue #431), or physically when a side line is a physical
+        one: one slot cannot hold a logical edge and the physical edge of the
+        side it would turn onto. */
         let (lead, trail) = if turned {
             (&next.right, &next.left)
         } else {
             (&next.left, &next.right)
         };
-        let spelling = if own_rtl == turned {
-            BorderSpelling {
-                start: own.border_spelling.start && lead.is_some(),
-                end: own.border_spelling.end && trail.is_some(),
-            }
-        } else {
-            BorderSpelling::default()
+        let mut spelling = BorderSpelling {
+            start: own.border_spelling.start && lead.is_some(),
+            end: own.border_spelling.end && trail.is_some(),
         };
+        if own_rtl != turned {
+            if spelling.start == lead.is_some() && spelling.end == trail.is_some() {
+                std::mem::swap(&mut next.left, &mut next.right);
+            } else {
+                spelling = BorderSpelling::default();
+            }
+        }
         let empty = [
             &next.top,
             &next.left,

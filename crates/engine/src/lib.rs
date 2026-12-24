@@ -166,6 +166,7 @@ use paste_seam::Pasted;
 mod paste_seam_tests;
 pub use paragraph_run::{ParagraphRun, RunRefusal, TextSeparator, text_fields};
 /// Issue #815 — setting / reading a paragraph's space before / after.
+mod own_values;
 mod paragraph_spacing;
 pub use paragraph_spacing::ParagraphMeasures;
 mod point_bounds;
@@ -922,7 +923,9 @@ pub struct DocumentTree {
     pub document_root_attrs: Shared<Vec<(String, String)>>,
     /// Issue #100 — root attributes of the OTHER parts the writer may
     /// regenerate from the tree alone, keyed by archive entry name
-    /// (`word/footnotes.xml`, `word/endnotes.xml`). A note part's root can
+    /// (`word/footnotes.xml`, `word/endnotes.xml`) or, for a header or a
+    /// footer whose root says something else than the document's (issue #136),
+    /// by its relationship id. A note part's root can
     /// bind prefixes the document root does not (`w14` for a note
     /// paragraph's `w14:paraId`); the UI save path has no archive to read
     /// them from, so the reader records them here. Empty for an
@@ -2524,6 +2527,12 @@ pub struct SourceAttr {
     /// `None`, so a pre-#248 snapshot encodes unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ws: Option<String>,
+    /// Issue #290 — what the source wrote behind the name, when that is not
+    /// `="value"`: white space around the `=`, single quotes, and behind the
+    /// last attribute the white space at the end of the tag (a tag that has
+    /// only that holds one attribute without a name).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spelled: Option<String>,
 }
 
 /// Issues #199 / #106 — the paragraph's own `<w:pPr>` as read, plus the
@@ -2605,16 +2614,15 @@ pub struct SourceRun {
     /// `xml:space="preserve"` to text it did not change the meaning of.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub bare_edge_ws: bool,
-    /// Issue #335 — the source spelled this run's U+00AD / U+2011 as
+    /// Issue #335 — the source spelled U+00AD / U+2011 of this run as
     /// literal characters inside its `<w:t>` (not as `<w:softHyphen/>` /
     /// `<w:noBreakHyphen/>` elements, which the reader maps onto the same
     /// characters): a regenerated piece of the run keeps them as text, so
-    /// an edit elsewhere does not respell them. Set only when the run held
-    /// no hyphen element (a mixed run writes elements). Text typed into the
-    /// run travels with it and is spelled the same way (Word reads a
-    /// literal U+00AD / U+2011 in `<w:t>` as the same optional /
-    /// non-breaking hyphen). Skipped when `false`, so a pre-#335 snapshot
-    /// encodes unchanged.
+    /// an edit elsewhere does not respell them. In a run that has both, the
+    /// elements are the ones a [`MarkerRole::Break`] names (issue #458).
+    /// So is one that is typed into the run
+    /// (`Paragraph::splice_text`). Skipped when `false`, so a pre-#335
+    /// snapshot encodes unchanged.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub literal_hyphens: bool,
 }
@@ -2677,9 +2685,10 @@ pub struct SourceMarker {
     /// starts. The writer re-emits the marker at the same slot among the
     /// boundaries it writes at that offset, clamped to what is there —
     /// so an edit that moved the marker or a wrapper can never make it
-    /// cross one. Only meaningful on unpaired markers (a content
-    /// control's opener / closer pair always sits between). Skipped when
-    /// 0, so a pre-#384 snapshot encodes unchanged.
+    /// cross one. The two ends of a source wrapper ([`MarkerRole::Open`] /
+    /// [`MarkerRole::Close`]) have theirs too (issue #272): their ranges say
+    /// what is around what, and the slot decides between two that cover the
+    /// same text. Skipped when 0, so a pre-#384 snapshot encodes unchanged.
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub closes_after: u8,
     #[serde(default, skip_serializing_if = "is_zero_u8")]
@@ -2721,6 +2730,25 @@ impl SourceMarker {
             placeholder: None,
         }
     }
+
+    /// Whether this is one whole `<w:r>`, or several.
+    pub fn is_run(&self) -> bool {
+        matches!(self.role, MarkerRole::Verbatim | MarkerRole::Content)
+            && self.xml.starts_with(b"<w:r")
+            && self
+                .xml
+                .get(4)
+                .is_some_and(|c| *c == b'>' || c.is_ascii_whitespace())
+    }
+
+    /// Issue #450 — whether this [`MarkerRole::Inside`] is the start tag of a
+    /// text element, not a whole element.
+    pub fn starts_text(&self) -> bool {
+        self.role == MarkerRole::Inside
+            && self.xml.first() == Some(&b'<')
+            && !self.xml[1..].contains(&b'<')
+            && !self.xml.ends_with(b"/>")
+    }
 }
 
 /// Issue #244 — how the writer treats a [`SourceMarker`].
@@ -2747,10 +2775,17 @@ impl SourceMarker {
 ///   closer without an opener is skipped, and a range that would cross a
 ///   regenerated wrapper (hyperlink, revision, field) is widened to
 ///   enclose it. Tier 3 like [`Self::Content`].
-/// - [`Self::Break`] (issue #871): the `<w:br …/>` the break character AT the
-///   offset was read from, kept when it says more than its kind (`w:clear`).
-///   It belongs to that character: it goes where the character goes, and with
-///   it.
+/// - [`Self::Break`] (issue #871): the element the character AT the offset
+///   was read from, kept when a save would spell it another way: a
+///   `<w:br …/>` that says more than its kind (`w:clear`), a hyphen element
+///   in a run that has literal hyphens too (issue #458). It belongs to that
+///   character: it goes where the character goes, and with it.
+/// - [`Self::Inside`] (issue #450): what a run holds behind its text up to
+///   the offset. Either the start tag of a further `<w:t>`
+///   ([`SourceMarker::starts_text`]: the text from here on is an element of
+///   its own, with these attributes), or a child the model reads nothing
+///   from (`<w:pgNum/>`, a `<w:lastRenderedPageBreak/>` in the middle of a
+///   run). It belongs to the run that has text in front of it.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 pub enum MarkerRole {
     #[default]
@@ -2765,6 +2800,7 @@ pub enum MarkerRole {
     Close {
         id: u32,
     },
+    Inside,
 }
 
 impl MarkerRole {
@@ -2772,11 +2808,17 @@ impl MarkerRole {
         matches!(self, Self::Verbatim)
     }
 
+    /// `true` for markup that stands beside the runs, `false` for what
+    /// belongs into one.
+    pub fn stands_between_runs(&self) -> bool {
+        !matches!(self, Self::Break | Self::Inside)
+    }
+
     /// `true` for markup that must survive stale offsets.
     pub fn must_survive(&self) -> bool {
         match self {
             Self::Content | Self::Open { .. } | Self::Close { .. } => true,
-            Self::Verbatim | Self::Break => false,
+            Self::Verbatim | Self::Break | Self::Inside => false,
         }
     }
 }
@@ -2824,6 +2866,24 @@ pub struct SourceMarkup {
     pub ppr: Option<SourcePPr>,
     pub runs: Vec<SourceRun>,
     pub markers: Vec<SourceMarker>,
+    /// Issue #306 — the start tags of its tracked changes that say more than
+    /// the model holds.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<SourceChange>,
+}
+
+/// Issue #306 — the start tag of a tracked change as the file spells it, for
+/// what the model does not hold (`w16du:dateUtc`, `w:userId`, another order of
+/// its attributes). Found by what the model does hold, so it goes only with
+/// the change it was read from and with the pieces an edit cuts off that.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SourceChange {
+    pub kind: RevisionKind,
+    pub id: Option<u32>,
+    pub author: String,
+    pub date: String,
+    /// `<w:ins w:id="7" …` without the `>` or `/>` that ends it.
+    pub tag: String,
 }
 
 /// `<w:p>` attributes that identify ONE paragraph (unique per part). The
@@ -2913,21 +2973,26 @@ impl SourceMarkup {
             r.end = map(r.end);
         }
         m.runs.retain(|r| r.start < r.end);
-        m.drop_breaks(s, e);
+        m.drop_run_content(s, e);
         bookmarks::drop_emptied(&mut m.markers, s, e);
         /* Issue #862 — a content control removed with its surroundings. */
-        content_control::drop_covered_controls(&mut m.markers, s, e);
+        content_control::drop_covered_wrappers(&mut m.markers, s, e);
         for mk in &mut m.markers {
             mk.at = map(mk.at);
         }
         m.text_len -= gap;
     }
 
-    /// Issue #871 — the break characters of `[s, e)` leave the text, and
-    /// their source elements with them.
-    pub(crate) fn drop_breaks(&mut self, s: u32, e: u32) {
-        self.markers
-            .retain(|mk| mk.role != MarkerRole::Break || mk.at < s || mk.at >= e);
+    /// The characters `[s, e)` leave the text, and what their runs said
+    /// about them goes too: the elements of breaks and hyphens (issue #871)
+    /// and unread content between two of them (issue #450). Where a text
+    /// element began, the text that is left still begins one.
+    pub(crate) fn drop_run_content(&mut self, s: u32, e: u32) {
+        self.markers.retain(|mk| match mk.role {
+            MarkerRole::Break => mk.at < s || mk.at >= e,
+            MarkerRole::Inside => mk.at <= s || mk.at >= e || mk.starts_text(),
+            _ => true,
+        });
     }
 
     /// Split for [`Paragraph::split_at`] at byte `at` of a text `old_len`
@@ -2955,8 +3020,8 @@ impl SourceMarkup {
                 .cloned()
                 .collect(),
             ppr: m.ppr.clone(),
-            runs: Vec::new(),
-            markers: Vec::new(),
+            changes: m.changes.clone(),
+            ..Self::default()
         };
         let moves_down = at == 0 && old_len > 0;
         let mut left = half(at, !moves_down);
@@ -3040,17 +3105,26 @@ impl SourceMarkup {
             text_len: head_len + tail_len,
             attrs: h.attrs.clone(),
             ppr: h.ppr.clone(),
-            runs: Vec::new(),
-            markers: Vec::new(),
+            changes: h.changes.clone(),
+            ..Self::default()
         };
+        /* The halves of a paragraph that was split hold the same ones. */
+        let known: std::collections::HashSet<&SourceChange> = h.changes.iter().collect();
+        let new = t.changes.iter().filter(|c| !known.contains(c));
+        out.changes.extend(new.cloned());
         if !(h_ok && t_ok) {
             out.text_len = STALE_TEXT_LEN;
             return Some(Box::new(out));
         }
         out.runs.extend(h.runs.iter().cloned());
         out.markers.extend(h.markers.iter().cloned());
-        let nothing_between =
-            out.markers.iter().all(|mk| mk.at < head_len) && t.markers.iter().all(|mk| mk.at > 0);
+        let between = |mk: &&SourceMarker| mk.role.stands_between_runs();
+        let nothing_between = out
+            .markers
+            .iter()
+            .filter(between)
+            .all(|mk| mk.at < head_len)
+            && t.markers.iter().filter(between).all(|mk| mk.at > 0);
         for r in &t.runs {
             let r = SourceRun {
                 start: r.start + head_len,
@@ -4532,7 +4606,7 @@ impl Field {
 ///   but a reviewer marked for removal. The deleted text rides in the
 ///   paragraph's `text` field alongside live content; the renderer
 ///   applies markup styling.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RevisionKind {
     Insert,
     Delete,
@@ -5002,6 +5076,12 @@ pub struct ParaProperties {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keep_lines: Option<bool>,
     pub page_break_before: bool,
+    /// Issue #217 — `<w:pageBreakBefore w:val="0"/>`: this level says that
+    /// there is none, whatever a level below it asks for (the first heading
+    /// of a document whose headings open a page). Never set together with
+    /// [`Self::page_break_before`].
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub page_break_before_off: bool,
     /// Audit gap A.M4 — `<w:pPr><w:pBdr>` border strokes painted around
     /// the paragraph bounding rectangle. Mirror of the table-cell
     /// border model (top/left/bottom/right edges plus the unused
@@ -5210,6 +5290,14 @@ impl ParaProperties {
             };
             (from.spacing.after_twips, from.spacing_zero.after)
         };
+        let (page_break_before, page_break_before_off) = {
+            let from = if patch.page_break_before || patch.page_break_before_off {
+                &patch
+            } else {
+                &self
+            };
+            (from.page_break_before, from.page_break_before_off)
+        };
         let (shading, shading_pattern) = shading::merged(
             (self.shading, self.shading_pattern),
             (patch.shading, patch.shading_pattern),
@@ -5239,7 +5327,8 @@ impl ParaProperties {
             field at all, `Some(false)` included. */
             keep_next: patch.keep_next.or(self.keep_next),
             keep_lines: patch.keep_lines.or(self.keep_lines),
-            page_break_before: patch.page_break_before || self.page_break_before,
+            page_break_before,
+            page_break_before_off,
             /* Audit gap A.M4 / issue #395 — `<w:pBdr>` overlay, per edge:
             each edge the patch sets wins (an explicit `w:val="nil"` /
             `"none"` is a set edge — a `BorderStyle::None` stroke — so it
@@ -5376,6 +5465,7 @@ impl ParaProperties {
             keep_next,
             keep_lines,
             page_break_before,
+            page_break_before_off,
             borders,
             border_spelling,
             tab_stops,
@@ -5427,6 +5517,7 @@ impl ParaProperties {
             keep_next: pick!(keep_next),
             keep_lines: pick!(keep_lines),
             page_break_before: pick!(page_break_before),
+            page_break_before_off: pick!(page_break_before_off),
             borders,
             border_spelling,
             tab_stops: pick!(tab_stops),
@@ -11334,7 +11425,7 @@ impl DocumentTree {
 
     /// Sprint 6 (UI Edition) — set `<w:pPr><w:spacing w:line>` as an
     /// `Auto` (multiplier) line height. 240 twips = single (1.0×).
-    /// Pass `multiplier <= 0.0` to clear (`line_height: None`).
+    /// Pass `multiplier <= 0.0` to clear it: the style's shows again.
     pub fn set_line_spacing(&self, start: LogicalPos, end: LogicalPos, multiplier: f32) -> Self {
         self.try_set_line_spacing(start, end, multiplier)
             .unwrap_or_else(|| self.clone())
@@ -11355,15 +11446,20 @@ impl DocumentTree {
         } else {
             None
         };
+        let cascade = self.style_cascade();
         self.try_format_range_paragraphs(start, end, |para| {
-            para.props.line_height = target;
-            /* Sprint 12 (#11) — shadow into direct_overrides. */
             para.direct_overrides.line_height = target;
+            para.props.line_height = target.or_else(|| {
+                cascade
+                    .para(&self.style_defaults, para.style_id.as_deref())
+                    .line_height
+            });
         })
     }
 
     /// Sprint 6 (UI Edition) — set `<w:pPr><w:shd>` (paragraph
-    /// shading) on every paragraph the range spans. `None` clears.
+    /// shading) on every paragraph the range spans. `None`: no colour,
+    /// whatever the style has ([`StyleCascade::set_direct_shading`]).
     pub fn set_paragraph_shading(
         &self,
         start: LogicalPos,
@@ -14662,7 +14758,7 @@ impl<'a> StyleCascade<'a> {
     /// paragraph style for `None`), nothing direct. It lays out now as it
     /// will after save + reopen, and the writer leaves every inherited
     /// value out of its regenerated `<w:pPr>` (#431,
-    /// `format_docx::writer::without_inherited`).
+    /// `format_docx::writer::own_props`).
     pub fn new_paragraph(
         &self,
         style_defaults: &ParaProperties,
@@ -15989,8 +16085,8 @@ impl DocumentTree {
     /// command (alignment, direction, indent, tab stops, line spacing,
     /// shading, borders, paragraph style): run `f` on each paragraph the
     /// range `[start, end)` reaches ([`Self::range_paragraph_paths`]) and
-    /// keep only what it CHANGED ([`mutate_format_in_top`]). `None` when no
-    /// paragraph changed — the command answers without an undo step, so
+    /// keep only what it CHANGED ([`Self::try_format_paragraphs`]). `None` when
+    /// no paragraph changed — the command answers without an undo step, so
     /// the redo branch, the document revision and every paragraph's source
     /// bytes stay as they were.
     fn try_format_range_paragraphs(
@@ -16001,9 +16097,7 @@ impl DocumentTree {
     ) -> Option<Self> {
         let (start, end) = order_positions(start, end);
         let paths = self.range_paragraph_paths(&start, &end);
-        let mut blocks = self.blocks.clone();
-        mutate_format_in_top(&mut blocks, &paths, |_, para| f(para))
-            .then(|| self.with_blocks(blocks))
+        self.try_format_paragraphs(&paths, |_, para| f(para))
     }
 
     /// Issue #509 — the paragraphs of the cell rectangle
@@ -22019,7 +22113,7 @@ mod source_markup_tests {
             attrs: vec![SourceAttr {
                 name: "w:rsidR".into(),
                 value: rsid.into(),
-                ws: None,
+                ..Default::default()
             }],
             ..SourceRun::default()
         }
@@ -22043,17 +22137,18 @@ mod source_markup_tests {
                     SourceAttr {
                         name: "w14:paraId".into(),
                         value: "1A2B3C4D".into(),
-                        ws: None,
+                        ..Default::default()
                     },
                     SourceAttr {
                         name: "w:rsidR".into(),
                         value: "00A1".into(),
-                        ws: None,
+                        ..Default::default()
                     },
                 ],
                 ppr: None,
                 runs: vec![run(0, 6, "01"), run(6, 11, "02")],
                 markers: vec![marker(6), marker(11)],
+                ..Default::default()
             })),
             ..Paragraph::default()
         }

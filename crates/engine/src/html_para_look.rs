@@ -226,7 +226,11 @@ fn own_list(direct: &ParaProperties, at: Standing<'_>) -> String {
         ("auto-after", auto(direct.auto_spacing.after)),
         ("keep-next", auto(direct.keep_next)),
         ("keep-lines", auto(direct.keep_lines)),
-        ("page-break", direct.page_break_before.then_some(1)),
+        (
+            "page-break",
+            (direct.page_break_before || direct.page_break_before_off)
+                .then_some(i32::from(direct.page_break_before)),
+        ),
         ("contextual", auto(direct.contextual_spacing)),
         ("widow", auto(direct.widow_control)),
         ("outline", direct.outline_level.map(i32::from)),
@@ -365,7 +369,10 @@ fn own_properties(list: &str) -> ParaProperties {
             ("auto-after", _) => p.auto_spacing.after = flag,
             ("keep-next", _) => p.keep_next = flag,
             ("keep-lines", _) => p.keep_lines = flag,
-            ("page-break", _) => p.page_break_before = flag == Some(true),
+            ("page-break", _) => {
+                p.page_break_before = flag == Some(true);
+                p.page_break_before_off = flag == Some(false);
+            }
             ("contextual", _) => p.contextual_spacing = flag,
             ("widow", _) => p.widow_control = flag,
             ("outline", _) => p.outline_level = v.parse().ok().filter(|l| *l <= BODY_TEXT),

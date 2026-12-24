@@ -35,11 +35,11 @@
 //!   `w:asciiTheme`, which would override it);
 //! - markers and run boundaries: at their (remapped) text offsets.
 
-use crate::schema::breaks::BreakKind;
+use crate::schema::change_tag;
 use crate::schema::grab_bag::{NamespaceScope, bound_by_root};
 use engine::{
     CommentAnchor, CommentAnchorKind, MarkerRole, NumPr, ParaProperties, RunPad, SourceAttr,
-    SourceMarker, SourceMarkup, SourcePPr, SourceRun, SpanStyle,
+    SourceChange, SourceMarker, SourceMarkup, SourcePPr, SourceRun, SpanStyle,
 };
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
@@ -56,18 +56,21 @@ pub fn raw_attrs(e: &BytesStart, ns: &NamespaceScope) -> Vec<SourceAttr> {
         .flatten()
         .filter_map(|a| a.key.as_ref().strip_prefix(b"xmlns:").map(<[u8]>::to_vec))
         .collect();
-    let leads = attr_leading_whitespace(e.attributes_raw());
-    let mut out = Vec::new();
+    let (spellings, tail) = attr_spellings(e.attributes_raw());
+    let mut out: Vec<SourceAttr> = Vec::new();
     for a in e.attributes().with_checks(false).flatten() {
         let key = a.key.as_ref();
         /* Issue #248 — the whitespace the source wrote before this
         attribute (a start tag broken over several lines). */
-        let ws = leads
-            .iter()
-            .find(|(k, _)| k.as_slice() == key)
-            .map(|(_, w)| w.as_slice())
-            .filter(|w| *w != b" ")
-            .map(|w| String::from_utf8_lossy(w).into_owned());
+        let source = spellings.iter().find(|s| s.name == key);
+        let ws = source
+            .map(|s| s.ws)
+            .filter(|ws| *ws != b" ")
+            .map(|ws| String::from_utf8_lossy(ws).into_owned());
+        /* Issue #290 — quotes and white space behind the name. */
+        let spelled = source
+            .filter(|s| !s.is_plain())
+            .map(|s| String::from_utf8_lossy(s.rest).into_owned());
         let bound = match key.iter().position(|&b| b == b':') {
             None => true,
             Some(i) => {
@@ -87,18 +90,48 @@ pub fn raw_attrs(e: &BytesStart, ns: &NamespaceScope) -> Vec<SourceAttr> {
             name: String::from_utf8_lossy(key).into_owned(),
             value,
             ws,
+            spelled,
         });
+    }
+    if !tail.is_empty() {
+        let tail = String::from_utf8_lossy(tail);
+        match out.last_mut() {
+            Some(last) => {
+                let mut rest = String::new();
+                push_attr_value(last, &mut rest);
+                last.spelled = Some(rest + &tail);
+            }
+            None => out.push(SourceAttr {
+                ws: Some(tail.into_owned()),
+                spelled: Some(String::new()),
+                ..SourceAttr::default()
+            }),
+        }
     }
     out
 }
 
-/// Issue #248 — `(qualified name, preceding whitespace)` of every
-/// attribute in a raw start-tag attribute region (quick-xml's
-/// `attributes_raw`: everything after the element name). A tolerant
-/// scanner: quoted values may hold any byte, a malformed tail stops the
-/// scan (the attributes before it keep their whitespace, the rest fall
-/// back to one space).
-fn attr_leading_whitespace(raw: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
+/// One attribute as a start tag spells it.
+struct AttrSpelling<'a> {
+    name: &'a [u8],
+    /// The white space in front of it.
+    ws: &'a [u8],
+    /// What stands behind the name, up to the closing quote.
+    rest: &'a [u8],
+}
+
+impl AttrSpelling<'_> {
+    fn is_plain(&self) -> bool {
+        self.rest.starts_with(b"=\"")
+    }
+}
+
+/// Issues #248 / #290 — every attribute in a raw start-tag attribute region
+/// (quick-xml's `attributes_raw`: everything after the element name), and the
+/// white space behind the last. A tolerant scanner: quoted values may hold any
+/// byte, a malformed tail stops the scan (the attributes before it keep their
+/// spelling, the rest fall back to the plain one).
+fn attr_spellings(raw: &[u8]) -> (Vec<AttrSpelling<'_>>, &[u8]) {
     let mut out = Vec::new();
     let mut i = 0;
     while i < raw.len() {
@@ -111,10 +144,14 @@ fn attr_leading_whitespace(raw: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
         while i < raw.len() && raw[i] != b'=' && !raw[i].is_ascii_whitespace() {
             i += 1;
         }
+        if i == raw.len() && name_start == i {
+            return (out, ws);
+        }
         if name_start == i || ws.is_empty() {
             break;
         }
         let name = &raw[name_start..i];
+        let rest = i;
         while i < raw.len() && raw[i].is_ascii_whitespace() {
             i += 1;
         }
@@ -136,46 +173,73 @@ fn attr_leading_whitespace(raw: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
             break;
         }
         i += 1;
-        out.push((name.to_vec(), ws.to_vec()));
+        out.push(AttrSpelling {
+            name,
+            ws,
+            rest: &raw[rest..i],
+        });
     }
-    out
+    (out, b"")
 }
 
-/// ` name="value"` for every attribute, in order (the source whitespace
-/// before an attribute when it was not one space, issue #248).
+/// ` name="value"` for every attribute, in order, or as the source spelled it
+/// (issues #248 / #290).
 pub fn attrs_xml(attrs: &[SourceAttr], out: &mut String) {
     for a in attrs {
         out.push_str(a.ws.as_deref().unwrap_or(" "));
         out.push_str(&a.name);
-        out.push_str("=\"");
-        out.push_str(&a.value);
-        out.push('"');
+        push_attr_value(a, out);
     }
 }
 
-/// In-paragraph empty elements the model does not represent that ride a
-/// regenerated paragraph as positioned verbatim markers. Comment ranges
-/// and references are deliberately NOT here: they are modeled at the tree
+/// What stands behind the name of `a`.
+fn push_attr_value(a: &SourceAttr, out: &mut String) {
+    match &a.spelled {
+        Some(spelled) => out.push_str(spelled),
+        None => {
+            out.push_str("=\"");
+            out.push_str(&a.value);
+            out.push('"');
+        }
+    }
+}
+
+/// Elements between two runs the model does not represent, which ride a
+/// regenerated paragraph where they stand: the ones of WordprocessingML that
+/// say something, and every element of another vocabulary (issue #290).
+/// Comment ranges and references are deliberately NOT here: they are modeled at the tree
 /// level (`DocumentTree::comment_ranges`), and a blind verbatim copy would
 /// resurrect a comment the user deleted — they ride as *comment-anchor*
 /// markers the writer verifies against the tree instead (issue #243,
 /// [`MarkupCapture::comment_marker`]).
 pub fn is_inline_marker(qname: &[u8]) -> bool {
-    matches!(
-        qname,
-        b"w:proofErr"
-            | b"w:bookmarkStart"
-            | b"w:bookmarkEnd"
-            | b"w:permStart"
-            | b"w:permEnd"
-            | b"w:moveFromRangeStart"
-            | b"w:moveFromRangeEnd"
-            | b"w:moveToRangeStart"
-            | b"w:moveToRangeEnd"
-            /* Only ever reached for the EMPTY form: a result-less
-            `<w:fldSimple …/>` produces no field in the model. */
-            | b"w:fldSimple"
-    )
+    !qname.starts_with(b"w:")
+        || matches!(
+            qname,
+            b"w:proofErr"
+                | b"w:bookmarkStart"
+                | b"w:bookmarkEnd"
+                | b"w:permStart"
+                | b"w:permEnd"
+                | b"w:moveFromRangeStart"
+                | b"w:moveFromRangeEnd"
+                | b"w:moveToRangeStart"
+                | b"w:moveToRangeEnd"
+                | b"w:subDoc"
+                | b"w:contentPart"
+        )
+}
+
+/// The same of an element that closes itself. With content the walk reads
+/// these: a result-less `<w:fldSimple …/>` produces no field in the model, a
+/// smart tag or custom XML element around nothing no wrapper (issue #450), a
+/// `<w:r/>` no text.
+pub fn is_empty_inline_marker(qname: &[u8]) -> bool {
+    is_inline_marker(qname)
+        || matches!(
+            qname,
+            b"w:fldSimple" | b"w:smartTag" | b"w:customXml" | b"w:r"
+        )
 }
 
 /// Issue #419 — the modeled attributes of a border edge beyond its style,
@@ -274,6 +338,26 @@ pub fn is_modeled_textless_run_child(qname: &[u8]) -> bool {
     )
 }
 
+/// Issue #450 — the children of a run (`CT_R`) the reader takes nothing
+/// from. Beside text they are kept as bytes, where they stand.
+pub fn is_unread_run_child(qname: &[u8]) -> bool {
+    matches!(
+        qname,
+        b"w:lastRenderedPageBreak"
+            | b"w:pgNum"
+            | b"w:dayShort"
+            | b"w:dayLong"
+            | b"w:monthShort"
+            | b"w:monthLong"
+            | b"w:yearShort"
+            | b"w:yearLong"
+            | b"w:annotationRef"
+            | b"w:separator"
+            | b"w:continuationSeparator"
+            | b"w:contentPart"
+    )
+}
+
 #[derive(Default)]
 struct RunCapture {
     xml_start: usize,
@@ -282,6 +366,9 @@ struct RunCapture {
     rpr: Option<Vec<u8>>,
     lead: Vec<u8>,
     t_attrs: Option<Vec<SourceAttr>>,
+    /// Issue #245 — a `<w:t>` without `xml:space` whose text has white space
+    /// at an end ([`SourceRun::bare_edge_ws`]).
+    bare_edge_ws: bool,
     has_modeled: bool,
     /// Issue #245 — pretty-print whitespace between the run's children.
     pad: RunPad,
@@ -299,15 +386,45 @@ struct RunCapture {
     /// character: it is a wrapper boundary, not content, so it does not
     /// end the boundary stretch ([`Boundaries`]).
     field_char: bool,
+    /// Issue #466 — the run holds a part of a field that nothing of the
+    /// model says so far ([`MarkupCapture::drop_field_code`]).
+    field_code: bool,
     /// Issue #384 — the last child read was leading content (`lead`):
     /// whitespace after it belongs to the lead bytes.
     lead_last: bool,
-    /// Issue #335 — the run held a `<w:softHyphen/>` / `<w:noBreakHyphen/>`
-    /// element (see [`SourceRun::literal_hyphens`]).
-    hyphen_element: bool,
-    /// Issue #871 — the run's breaks Word would not spell the way a save
-    /// does (`w:clear`), each at its offset in the run's text.
-    breaks: Vec<(u32, Vec<u8>)>,
+    /// Issue #335 — how many `<w:softHyphen/>` / `<w:noBreakHyphen/>`
+    /// elements the run holds (see [`SourceRun::literal_hyphens`]).
+    hyphen_elements: usize,
+    /// Issues #871 / #450 — what the run says beside its characters, each
+    /// piece at its offset in the run's text ([`MarkerRole::Break`],
+    /// [`MarkerRole::Inside`]).
+    pieces: Vec<(u32, MarkerRole, Vec<u8>)>,
+    /// Issue #450 — the text element being read, the attributes of the last
+    /// one that had text, and whether that is the child in front of this one.
+    text: Option<TextElement>,
+    last_text: Option<Vec<SourceAttr>>,
+    after_text: AfterText,
+}
+
+/// One `<w:t>` / `<w:delText>` of the open run.
+struct TextElement {
+    /// Byte offset of its start tag, and the tag.
+    start: usize,
+    tag: Vec<u8>,
+    attrs: Vec<SourceAttr>,
+    /// Its offset in the run's text.
+    at: u32,
+}
+
+/// Whether a run's text element stands right behind another one.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum AfterText {
+    #[default]
+    No,
+    /// The last child that ended was one.
+    Ended,
+    /// The child being read follows it.
+    Follows,
 }
 
 /// Issue #384 — the wrapper boundaries (starts and ends of hyperlinks,
@@ -317,7 +434,7 @@ struct RunCapture {
 /// [`SourceMarker::opens_before`]), so a regenerated paragraph re-emits
 /// a `<w:proofErr/>` that sat inside a link before its `</w:hyperlink>`
 /// rather than after it.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Boundaries {
     /// `markers.len()` at every wrapper start read since the last
     /// content, in order (a marker after `k` of them has
@@ -326,9 +443,35 @@ struct Boundaries {
     /// First marker that still counts the wrapper ends that follow it
     /// (captured since the last content, before any start).
     close_from: usize,
-    /// Complex fields whose `separate` counted as a start: `(nesting
-    /// depth, index in opens while still in this stretch)`.
-    fields: Vec<(usize, Option<usize>)>,
+    /// Complex fields whose `separate` counted as a start.
+    fields: Vec<CountedField>,
+}
+
+/// Where an element began, and what was read in front of it
+/// ([`MarkupCapture::whole_from`]).
+pub struct WholeElement {
+    start: usize,
+    markers: usize,
+    bounds: Boundaries,
+}
+
+/// Issue #384 — a complex field whose `separate` counted as a start.
+#[derive(Clone)]
+struct CountedField {
+    depth: usize,
+    /// Its start is one of [`Boundaries::opens`] still.
+    in_stretch: bool,
+    /// `markers.len()` and the text offset at the `separate`.
+    from: usize,
+    at: u32,
+}
+
+/// Issue #466 — what was counted as a start at `at`, in front of
+/// `markers[from]`, is none: the markers behind it there count one less.
+pub fn forget_start(markers: &mut [SourceMarker], from: usize, at: u32) {
+    for m in markers.iter_mut().skip(from).take_while(|m| m.at == at) {
+        m.opens_before = m.opens_before.saturating_sub(1);
+    }
 }
 
 /// Issue #245 — where run-level whitespace lands in [`RunPad`].
@@ -370,6 +513,9 @@ pub struct MarkupCapture {
     sdts: Vec<SdtCapture>,
     /// Issue #384 — wrapper boundaries since the last content.
     bounds: Boundaries,
+    /// Issue #306 — the tracked changes whose start tags say more than the
+    /// model holds.
+    changes: Vec<SourceChange>,
 }
 
 /// Issue #245 — one run-level `<w:sdt>` being read.
@@ -388,7 +534,7 @@ struct SdtCapture {
     /// unusable: `</w:sdtContent></w:sdt>` for a content control,
     /// `</mc:Choice></mc:AlternateContent>` (or `</mc:Fallback>…`) for a
     /// paragraph-level `mc:AlternateContent` wrapper.
-    default_close: &'static [u8],
+    default_close: Vec<u8>,
 }
 
 /// Issue #245 — the stock closer of a run-level content control.
@@ -478,6 +624,14 @@ impl MarkupCapture {
         }
     }
 
+    /// Issue #306 — `tag` begins a tracked change of the paragraph's text or
+    /// mark.
+    pub fn change(&mut self, tag: &[u8], ns: &NamespaceScope) {
+        if self.open {
+            self.changes.extend(change_tag::kept(tag, ns));
+        }
+    }
+
     /// A `<w:sectPr>` inside the paragraph's `<w:pPr>`: the section
     /// marker moves on edits, so the pPr bytes are never reused whole
     /// (`section_end` blocks the writer's verified passthrough). Issue
@@ -495,11 +649,9 @@ impl MarkupCapture {
     }
 
     /// Issue #384 — record `m` with its slot among the wrapper boundaries
-    /// read since the last content (unpaired markers only: a content
-    /// control's opener / closer always sits between the ends and the
-    /// starts, so the two can never cross a regenerated wrapper).
+    /// read since the last content.
     fn push_marker(&mut self, mut m: SourceMarker) {
-        if matches!(m.role, MarkerRole::Verbatim | MarkerRole::Content) {
+        if m.role.stands_between_runs() {
             m.opens_before = u8::try_from(self.bounds.opens.len()).unwrap_or(u8::MAX);
         }
         self.markers.push(m);
@@ -511,7 +663,7 @@ impl MarkupCapture {
         self.bounds.opens.clear();
         self.bounds.close_from = self.markers.len();
         for f in &mut self.bounds.fields {
-            f.1 = None;
+            f.in_stretch = false;
         }
     }
 
@@ -550,29 +702,33 @@ impl MarkupCapture {
         }
         let from = self.bounds.close_from.min(self.markers.len());
         for m in &mut self.markers[from..] {
-            if matches!(m.role, MarkerRole::Verbatim | MarkerRole::Content) && m.opens_before == 0 {
+            if m.role.stands_between_runs() && m.opens_before == 0 {
                 m.closes_after = m.closes_after.saturating_add(1);
             }
         }
     }
 
     /// Issue #384 — the `separate` field character of the field at
-    /// nesting `depth` (in the open run). `counted`: every enclosing field
-    /// is in its result part, so the writer emits this one as a wrapper —
-    /// its prologue is a start.
-    pub fn field_separate(&mut self, depth: usize, counted: bool) {
+    /// nesting `depth` (in the open run), at text offset `at`. `counted`:
+    /// every enclosing field is in its result part, so the writer emits this
+    /// one as a wrapper — its prologue is a start.
+    pub fn field_separate(&mut self, depth: usize, at: u32, counted: bool) {
         if !self.open {
             return;
         }
         if let Some(r) = self.run.as_mut() {
             r.field_char = true;
+            r.field_code = true;
         }
-        self.bounds.fields.retain(|f| f.0 < depth);
+        self.bounds.fields.retain(|f| f.depth < depth);
         if counted {
             self.bounds.opens.push(self.markers.len());
-            self.bounds
-                .fields
-                .push((depth, Some(self.bounds.opens.len() - 1)));
+            self.bounds.fields.push(CountedField {
+                depth,
+                in_stretch: true,
+                from: self.markers.len(),
+                at,
+            });
         }
     }
 
@@ -591,9 +747,13 @@ impl MarkupCapture {
         }
     }
 
-    /// An unmodeled in-paragraph element ([`is_inline_marker`]).
+    /// An unmodeled in-paragraph element ([`is_inline_marker`]). In the head
+    /// or the tail of a wrapper it is a part of the wrapper's bytes.
     pub fn marker(&mut self, at: u32, frag: Vec<u8>, ns: &NamespaceScope) {
-        if !self.open || self.run.is_some() {
+        if !self.open
+            || self.run.is_some()
+            || self.sdts.last().is_some_and(SdtCapture::outside_content)
+        {
             return;
         }
         self.content(at);
@@ -668,6 +828,9 @@ impl MarkupCapture {
                 }
             };
             shift(&mut self.bounds.close_from);
+            for f in &mut self.bounds.fields {
+                shift(&mut f.from);
+            }
             for o in &mut self.bounds.opens {
                 shift(o);
             }
@@ -693,7 +856,7 @@ impl MarkupCapture {
             opener: None,
             unusable: false,
             content_end: None,
-            default_close: SDT_CLOSE,
+            default_close: SDT_CLOSE.to_vec(),
         });
     }
 
@@ -712,6 +875,28 @@ impl MarkupCapture {
         self.wrapper_content_start(xml, end, at, ns, empty, SDT_CLOSE);
     }
 
+    /// Issue #450 — the open run holds a `<w:ruby>` and nothing beside it but
+    /// its properties ([`crate::schema::ruby::is_alone`] says so of what
+    /// follows): it is no run of text, the two together are a wrapper around
+    /// the runs of the base. `false`: it holds something the model reads.
+    pub fn ruby_start(&mut self) -> bool {
+        match self.run.take() {
+            Some(r)
+                if !r.has_modeled
+                    && r.comment_ref.is_none()
+                    && r.t_attrs.is_none()
+                    && r.pieces.is_empty() =>
+            {
+                self.wrapper_start(r.xml_start);
+                true
+            }
+            run => {
+                self.run = run;
+                false
+            }
+        }
+    }
+
     /// Issues #245 / #351 — the content of the innermost open wrapper
     /// begins at byte `end` (text offset `at`): everything since the
     /// wrapper's start is the opener. `default_close` stands in for the
@@ -723,10 +908,10 @@ impl MarkupCapture {
         at: u32,
         ns: &NamespaceScope,
         empty: bool,
-        default_close: &'static [u8],
+        default_close: &[u8],
     ) {
         if let Some(top) = self.sdts.last_mut() {
-            top.default_close = default_close;
+            top.default_close = default_close.to_vec();
         }
         let Some(top) = self.sdts.last() else {
             return;
@@ -833,6 +1018,10 @@ impl MarkupCapture {
     /// starts: whitespace before it is not trailing.
     pub fn run_child_start(&mut self) {
         if let Some(r) = self.run.as_mut() {
+            r.after_text = match r.after_text {
+                AfterText::Ended => AfterText::Follows,
+                _ => AfterText::No,
+            };
             /* Issue #384 — whitespace between two content children: after
             leading content it is part of the lead bytes, else the run's
             inner padding (the first one stands for all). */
@@ -909,24 +1098,71 @@ impl MarkupCapture {
         }
     }
 
-    /// `<w:t …>` / `<w:delText …>` start tag inside the open run.
-    pub fn run_text_elt(&mut self, e: &BytesStart, ns: &NamespaceScope) {
-        if let Some(r) = self.run.as_mut()
-            && r.t_attrs.is_none()
-        {
-            r.t_attrs = Some(raw_attrs(e, ns));
+    /// The start tag `<w:t …>` / `<w:delText …>` of the open run, the bytes
+    /// `start..end`; `at` is its offset in the run's text.
+    pub fn run_text_start(
+        &mut self,
+        e: &BytesStart,
+        ns: &NamespaceScope,
+        xml: &[u8],
+        (start, end): (usize, usize),
+        at: u32,
+    ) {
+        if let Some(r) = self.run.as_mut() {
+            r.text = Some(TextElement {
+                start,
+                tag: xml.get(start..end).unwrap_or(&[]).to_vec(),
+                attrs: raw_attrs(e, ns),
+                at,
+            });
         }
     }
 
-    /// Unmodeled leading run content (`<w:lastRenderedPageBreak/>`) seen
-    /// before the run produced any text; later occurrences are dropped
-    /// (Word recomputes them).
-    pub fn run_lead(&mut self, frag: &[u8], run_text_empty: bool) {
-        if let Some(r) = self.run.as_mut()
-            && run_text_empty
+    /// That element ended at byte `end`; `run_text` is the run's text so
+    /// far. The first one's attributes are the run's; a later one is noted
+    /// where it does not follow from them: right behind another one, or with
+    /// other attributes (issue #450).
+    pub fn run_text_end(&mut self, xml: &[u8], end: usize, run_text: &str, ns: &NamespaceScope) {
+        let Some(r) = self.run.as_mut() else {
+            return;
+        };
+        let Some(t) = r.text.take() else {
+            return;
+        };
+        let text = run_text.get(t.at as usize..).unwrap_or("");
+        if text.is_empty() {
+            if let Some(frag) = xml.get(t.start..end) {
+                self.run_content(frag, t.at, ns);
+            }
+            return;
+        }
+        r.bare_edge_ws |=
+            text_needs_preserve(text) && !t.attrs.iter().any(|a| a.name == "xml:space");
+        if r.t_attrs.is_none() {
+            r.t_attrs = Some(t.attrs.clone());
+        } else if (r.after_text == AfterText::Follows || r.last_text.as_ref() != Some(&t.attrs))
+            && bound_by_root(&t.tag, ns)
         {
-            r.lead.extend_from_slice(frag);
-            r.lead_last = true;
+            r.pieces.push((t.at, MarkerRole::Inside, t.tag));
+        }
+        r.last_text = Some(t.attrs);
+        r.after_text = AfterText::Ended;
+    }
+
+    /// A child of the open run the model reads nothing from
+    /// ([`is_unread_run_child`], an empty `<w:t/>`), `at` its offset in the
+    /// run's text: in front of the text it is the run's lead, behind text it
+    /// keeps its place in the run.
+    pub fn run_content(&mut self, frag: &[u8], at: u32, ns: &NamespaceScope) {
+        if let Some(r) = self.run.as_mut()
+            && bound_by_root(frag, ns)
+        {
+            if at == 0 {
+                r.lead.extend_from_slice(frag);
+                r.lead_last = true;
+            } else {
+                r.pieces.push((at, MarkerRole::Inside, frag.to_vec()));
+            }
         }
     }
 
@@ -939,22 +1175,26 @@ impl MarkupCapture {
     }
 
     /// Issue #335 — the open run holds a `<w:softHyphen/>` /
-    /// `<w:noBreakHyphen/>` element (its character in the text is that
-    /// element's, not a literal one).
-    pub fn run_hyphen_element(&mut self) {
+    /// `<w:noBreakHyphen/>` element, `xml`: the character at `at` of its text
+    /// is that element's, not a literal one.
+    pub fn run_hyphen_element(&mut self, at: u32, xml: Vec<u8>, ns: &NamespaceScope) {
         if let Some(r) = self.run.as_mut() {
-            r.hyphen_element = true;
+            r.hyphen_elements += 1;
+            if bound_by_root(&xml, ns) {
+                r.pieces.push((at, MarkerRole::Break, xml));
+            }
         }
     }
 
-    /// Issue #871 — a `<w:br …/>` of the open run, `at` its offset in the
-    /// run's text. One that says no more than its kind needs no keeping.
-    pub fn run_break(&mut self, at: u32, kind: BreakKind, xml: Vec<u8>, ns: &NamespaceScope) {
+    /// Issue #871 — a `<w:br …/>` or a `<w:tab/>` of the open run, `at` its
+    /// offset in the run's text. One written as the writer does (`plain`)
+    /// needs no keeping.
+    pub fn run_element(&mut self, at: u32, plain: &str, xml: Vec<u8>, ns: &NamespaceScope) {
         if let Some(r) = self.run.as_mut()
-            && xml != kind.element().as_bytes()
+            && xml != plain.as_bytes()
             && bound_by_root(&xml, ns)
         {
-            r.breaks.push((at, xml));
+            r.pieces.push((at, MarkerRole::Break, xml));
         }
     }
 
@@ -972,25 +1212,25 @@ impl MarkupCapture {
         /* Text after the `end` fldChar in the same run: not a clean span. */
         self.field_due = None;
         if let Some(mut r) = self.run.take() {
-            for (at, xml) in std::mem::take(&mut r.breaks) {
-                self.push_marker(SourceMarker {
-                    role: MarkerRole::Break,
-                    ..SourceMarker::verbatim(start + at, xml)
-                });
+            /* Issue #335 — hyphen characters the source wrote literally;
+            beside them an element is the one to name (issue #458). */
+            let hyphens = text
+                .chars()
+                .filter(|&c| engine::run_content::is_hyphen_character(c))
+                .count();
+            let literal_hyphens = hyphens > r.hyphen_elements;
+            for (at, role, xml) in std::mem::take(&mut r.pieces) {
+                let as_written =
+                    matches!(xml.as_slice(), b"<w:softHyphen/>" | b"<w:noBreakHyphen/>");
+                if literal_hyphens || !as_written {
+                    self.push_marker(SourceMarker {
+                        role,
+                        ..SourceMarker::verbatim(start + at, xml)
+                    });
+                }
             }
             r.pad.close = r.trail;
             let pad = (r.pad != RunPad::default()).then(|| Box::new(r.pad));
-            let bare_edge_ws = r
-                .t_attrs
-                .as_ref()
-                .is_some_and(|a| !a.iter().any(|a| a.name == "xml:space"))
-                && text_needs_preserve(text);
-            /* Issue #335 — hyphen characters the source wrote literally. */
-            let literal_hyphens = !r.hyphen_element
-                && text.contains([
-                    engine::run_content::SOFT_HYPHEN,
-                    engine::run_content::NON_BREAKING_HYPHEN,
-                ]);
             self.runs.push(SourceRun {
                 start,
                 end,
@@ -1000,7 +1240,7 @@ impl MarkupCapture {
                 lead: r.lead,
                 t_attrs: r.t_attrs,
                 pad,
-                bare_edge_ws,
+                bare_edge_ws: r.bare_edge_ws,
                 literal_hyphens,
             });
         }
@@ -1009,10 +1249,17 @@ impl MarkupCapture {
 
     /// `</w:r>` of a run that produced no text, ending at byte `end`
     /// (text offset `at`): unless it held modeled content, the whole run
-    /// is kept verbatim as a marker.
-    pub fn close_textless_run(&mut self, xml: &[u8], end: usize, at: u32, ns: &NamespaceScope) {
+    /// is kept verbatim as a marker. `true` when the run ended a field that is
+    /// one marker now, the last one.
+    pub fn close_textless_run(
+        &mut self,
+        xml: &[u8],
+        end: usize,
+        at: u32,
+        ns: &NamespaceScope,
+    ) -> bool {
         let Some(r) = self.run.take() else {
-            return;
+            return false;
         };
         /* Issue #244 — the run holding the `end` fldChar of a zero-result
         field: the whole `begin … end` range becomes ONE content marker,
@@ -1033,7 +1280,7 @@ impl MarkupCapture {
                 comment: None,
                 ..SourceMarker::default()
             });
-            return;
+            return true;
         }
         if (!r.has_modeled || r.keep_verbatim)
             && let Some(frag) = xml.get(r.xml_start..end)
@@ -1049,16 +1296,46 @@ impl MarkupCapture {
                 }),
                 ..SourceMarker::verbatim(at, frag.to_vec())
             });
+        } else if r.field_code
+            && let Some(frag) = xml.get(r.xml_start..end)
+            && frag.starts_with(b"<w:r")
+            && bound_by_root(frag, ns)
+        {
+            /* Issue #466 — kept until the field turns out to be one the
+            model writes. */
+            self.push_marker(SourceMarker {
+                role: MarkerRole::Content,
+                ..SourceMarker::verbatim(at, frag.to_vec())
+            });
         } else if !r.field_char {
             /* Issue #384 — modeled content (a note reference, a drawing):
             the boundary stretch ends. A field-character run is a
             boundary itself. */
             self.boundary_barrier();
         }
+        false
     }
 
-    /// Issue #275 — the run that just closed completed a legacy check box or
-    /// drop-down list: its content marker is taken back, the field becomes an
+    /// Issue #466 — the open run holds `<w:instrText>`.
+    pub fn run_field_code(&mut self) {
+        if let Some(r) = self.run.as_mut() {
+            r.field_code = true;
+        }
+    }
+
+    /// Issue #466 — the runs among the markers in `code` are the code of a
+    /// field the writer writes from the model: they go. What else stood
+    /// among them (a bookmark) stays.
+    pub fn drop_field_code(&mut self, code: std::ops::Range<usize>) {
+        for i in (code.start..code.end.min(self.markers.len())).rev() {
+            if self.markers[i].is_run() {
+                self.drain_markers(i, i + 1);
+            }
+        }
+    }
+
+    /// Issue #275 — the field [`MarkupCapture::close_textless_run`] just kept
+    /// is a legacy check box or drop-down list: the marker is taken back, it becomes an
     /// object of the text at `at`. The bytes stay the field's.
     pub fn take_form_field(&mut self, at: u32) -> Option<(engine::form_field::FormField, Vec<u8>)> {
         let last = self.markers.last()?;
@@ -1087,6 +1364,7 @@ impl MarkupCapture {
         };
         if let Some(r) = self.run.as_mut() {
             r.field_char = true;
+            r.field_code = true;
         }
         self.field_spans.push(FieldSpanCapture {
             depth,
@@ -1109,22 +1387,16 @@ impl MarkupCapture {
         if self.open {
             if let Some(r) = self.run.as_mut() {
                 r.field_char = true;
+                r.field_code = !modeled;
             }
-            let mut entry = None;
-            while let Some(&f) = self.bounds.fields.last() {
-                if f.0 < depth {
-                    break;
-                }
-                self.bounds.fields.pop();
-                if f.0 == depth {
-                    entry = Some(f);
-                    break;
-                }
-            }
-            if modeled {
-                self.close_boundary(true);
-            } else if let Some((_, Some(_))) = entry {
-                self.close_boundary(false);
+            /* They lie in each other: the depths only rise. */
+            let from = self.bounds.fields.partition_point(|f| f.depth < depth);
+            let own = self.bounds.fields.drain(from..).next();
+            match own.filter(|f| f.depth == depth) {
+                _ if modeled => self.close_boundary(true),
+                Some(f) if f.in_stretch => self.close_boundary(false),
+                Some(f) => forget_start(&mut self.markers, f.from, f.at),
+                None => {}
             }
         }
         while self.field_spans.last().is_some_and(|f| f.depth > depth) {
@@ -1170,6 +1442,52 @@ impl MarkupCapture {
             self.markers.truncate(span.marker_mark);
             self.push_marker(SourceMarker {
                 at: span.at,
+                xml: frag.to_vec(),
+                role: MarkerRole::Content,
+                comment: None,
+                ..SourceMarker::default()
+            });
+        }
+    }
+
+    /// An element that may turn out to show nothing starts at byte `start`,
+    /// text offset `at` ([`Self::keep_whole`]).
+    pub fn whole_from(&mut self, start: usize, at: u32) -> WholeElement {
+        if self.open && self.run.is_none() {
+            self.content(at);
+        }
+        WholeElement {
+            start,
+            markers: self.markers.len(),
+            bounds: self.bounds.clone(),
+        }
+    }
+
+    /// The element that began at `whole` ends at byte `end` and put no text
+    /// in the paragraph: ONE content marker at the text offset `at` holds
+    /// it, in place of what was read inside it.
+    pub fn keep_whole(
+        &mut self,
+        whole: WholeElement,
+        xml: &[u8],
+        end: usize,
+        at: u32,
+        ns: &NamespaceScope,
+    ) {
+        if !self.open
+            || self.run.is_some()
+            || self.sdts.last().is_some_and(SdtCapture::outside_content)
+        {
+            return;
+        }
+        if let Some(frag) = xml.get(whole.start..end)
+            && is_balanced_fragment(frag)
+            && bound_by_root(frag, ns)
+        {
+            self.markers.truncate(whole.markers);
+            self.bounds = whole.bounds;
+            self.push_marker(SourceMarker {
+                at,
                 xml: frag.to_vec(),
                 role: MarkerRole::Content,
                 comment: None,
@@ -1242,6 +1560,7 @@ impl MarkupCapture {
             ppr,
             runs: done.runs,
             markers: done.markers,
+            changes: done.changes,
         }))
     }
 }

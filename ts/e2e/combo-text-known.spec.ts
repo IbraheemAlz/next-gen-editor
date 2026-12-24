@@ -129,7 +129,7 @@ test.fixme('nor when only the last word in front of the Enter was bold (#1158)',
     expect(await said(page)).toEqual(before);
 });
 
-test.fixme('a changed indent and line spacing, saved and rejected, leave nothing of the style on the lines (#1204)', async ({
+test('a changed indent and line spacing, saved and rejected, leave nothing of the style on the lines (#1204)', async ({
     page,
 }) => {
     await boot(page);
