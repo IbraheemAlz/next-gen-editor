@@ -101,7 +101,8 @@ fn table(cells: Vec<TableCell>) -> Table {
         rows: vec![TableRow {
             cells,
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     }
 }

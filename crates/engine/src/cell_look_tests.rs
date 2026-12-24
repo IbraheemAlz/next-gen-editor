@@ -38,7 +38,7 @@ fn ruled(change: impl FnOnce(&mut Table)) -> DocumentTree {
     };
     let mut table = Table {
         grid: vec![2000; 3],
-        rows: vec![row; 3],
+        rows: vec![row; 3].into(),
         ..Table::default()
     };
     let line = Some(stroke([0, 0, 0, 255]));

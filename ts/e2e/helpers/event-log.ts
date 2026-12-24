@@ -21,6 +21,8 @@ export interface EventLog {
     pinned: number | null;
     /** The keys of the stored source packages (issue #212). */
     packages: string[];
+    /** What the document begins with (issue #1156). */
+    firstWords: string | null;
 }
 
 /** This tab's log, with everything the worker was told so far in it. */
@@ -47,6 +49,7 @@ export async function eventLog(page: Page): Promise<EventLog> {
                     const gap = meta('journal-gap');
                     const pruned = meta('pruned');
                     const pinned = meta('pinned');
+                    const words = meta('first-words');
                     tx.onerror = () => reject(tx.error);
                     tx.oncomplete = () => {
                         db.close();
@@ -58,6 +61,7 @@ export async function eventLog(page: Page): Promise<EventLog> {
                             gap: gap.result?.seqs ?? [],
                             pruned: pruned.result?.through ?? 0,
                             pinned: pinned.result?.seq ?? null,
+                            firstWords: words.result?.text ?? null,
                         });
                     };
                 };
@@ -133,14 +137,16 @@ export async function snapshotted(page: Page): Promise<void> {
 }
 
 /** Makes the next `count` rows the worker writes into `stores` fail, as they do
- *  on a full or broken disk. Answers how many it has tried to write since. */
+ *  on a full or broken disk. Answers how many it has tried to write since. `by`:
+ *  somebody else than the worker (the page writes its own rows when it must). */
 export async function failWrites(
     page: Page,
     stores: ('commands' | 'snapshots')[],
     count = Number.MAX_SAFE_INTEGER,
+    by?: Page,
 ): Promise<() => Promise<number>> {
-    const worker = await engineWorker(page);
-    await worker.evaluate(
+    const writer = by ?? (await engineWorker(page));
+    await writer.evaluate(
         ({ stores, count }) => {
             const g = globalThis as any;
             g.__failing = { stores, count, tried: 0 };
@@ -158,7 +164,7 @@ export async function failWrites(
         },
         { stores, count },
     );
-    return () => worker.evaluate(() => (globalThis as any).__failing.tried as number);
+    return () => writer.evaluate(() => (globalThis as any).__failing.tried as number);
 }
 
 /** `boot`, with a log that never gets a snapshot: a recovery replays every

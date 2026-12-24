@@ -159,7 +159,8 @@ fn styled_table() -> DocumentTree {
             cells: vec![cell(t)],
             ..Default::default()
         })
-        .into();
+        .into_iter()
+        .collect();
     d.blocks = vec![Block::Table(table), Block::Paragraph(Paragraph::default())].into();
     d
 }

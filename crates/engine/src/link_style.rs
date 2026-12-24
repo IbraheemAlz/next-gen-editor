@@ -214,7 +214,7 @@ impl Paragraph {
             return look.take_off(&text);
         }
         let underlined = text.underline.is_some_and(|u| u != UnderlineStyle::None);
-        let colored = text.color.is_some() || text.color_theme.is_some();
+        let colored = text.named_color().is_some() || text.color_theme.is_some();
         if !(underlined && colored) {
             return text;
         }

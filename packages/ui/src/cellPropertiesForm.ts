@@ -15,7 +15,7 @@ import type {
 import { DEFAULT_BORDER_EIGHTH_PT } from './borderPen';
 import { fromHex, toHex } from './pagePalette';
 
-export type CellLine = keyof BridgeCellBorders;
+export type CellLine = Exclude<keyof BridgeCellBorders, 'between'>;
 export type CellLines = { [line in CellLine]?: BridgeBorderStroke | undefined };
 
 export const SIDES = ['top', 'right', 'bottom', 'left'] as const;

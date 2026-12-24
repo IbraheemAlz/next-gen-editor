@@ -156,17 +156,19 @@ impl<'a> CellSpot<'a> {
     }
 }
 
-/// The turned cells of `rows` with lines as long as their final height, once
-/// the rows have theirs. A cell that holds a table keeps the length it asked
+/// The turned cells of `rows`, the rows of the table from `first` on, with
+/// lines as long as their final height, once the rows have theirs. A cell that holds a table keeps the length it asked
 /// for: what is nested in it is laid out once.
 pub(crate) fn fill_turned_cells(
     tl: &mut TableLayout<'_, '_>,
-    table: &engine::Table,
-    format: &engine::TableFormat,
+    plan: &TablePlan<'_>,
     rows: &mut [TableRowBox],
-    depth: u32,
+    first: usize,
 ) {
-    for (r, row) in rows.iter_mut().enumerate() {
+    for (r, row) in (first..).zip(rows) {
+        if row.cells.iter().all(|c| c.turn.is_none()) {
+            continue;
+        }
         for (c, laid) in row.cells.iter_mut().enumerate() {
             let Some(CellTurn { way, length }) = laid.turn else {
                 continue;
@@ -177,10 +179,10 @@ pub(crate) fn fill_turned_cells(
                 continue;
             }
             let spot = CellSpot {
-                format,
+                format: &plan.styled.format,
                 at: (r, c),
-                cell: &table.rows[r].cells[c],
-                depth,
+                cell: &plan.table.rows[r].cells[c],
+                depth: plan.depth,
             };
             if !spot.holds_a_table() {
                 laid.content = spot.lay_out(tl, room);

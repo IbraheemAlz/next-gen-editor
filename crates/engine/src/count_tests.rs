@@ -40,7 +40,8 @@ fn table(cells: Vec<Vec<Block>>) -> Block {
                 })
                 .collect(),
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     })
 }
@@ -107,7 +108,8 @@ fn a_continuation_cell_paints_nothing_and_counts_nothing() {
                 }],
                 ..Default::default()
             },
-        ],
+        ]
+        .into(),
         ..Default::default()
     }));
     assert_eq!(d.word_count(), 2);

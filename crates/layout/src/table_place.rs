@@ -302,7 +302,8 @@ mod tests {
                 padding_right: 0.0,
                 padding_bottom: 0.0,
                 ..Default::default()
-            }],
+            }]
+            .into(),
             header,
             cant_split: false,
             source_row: 0,

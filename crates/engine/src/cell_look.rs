@@ -6,7 +6,7 @@
 //! cell therefore changes the facing side of the cells across it, or a line
 //! switched off here would still be drawn from there.
 
-use crate::direct_borders::{direct_edge, is_drawn, removal};
+use crate::direct_borders::{BorderEdges, direct_edge, is_drawn, removal, same_line};
 use crate::table_style::CellReader;
 use crate::text_ground::NO_COLOR;
 use crate::{
@@ -58,6 +58,18 @@ impl Line {
             Self::Right => &mut b.right,
             Self::Down => &mut b.tl2br,
             Self::Up => &mut b.tr2bl,
+        }
+    }
+
+    /// Whether a command about the sides `edges` is about this line; `None`
+    /// for one across the cell, which a command names by asking for it.
+    fn is_among(self, edges: BorderEdges) -> Option<bool> {
+        match self {
+            Self::Top => Some(edges.top),
+            Self::Left => Some(edges.left),
+            Self::Bottom => Some(edges.bottom),
+            Self::Right => Some(edges.right),
+            Self::Down | Self::Up => None,
         }
     }
 
@@ -166,20 +178,23 @@ pub(crate) fn line_edits(
     wanted.iter().filter_map(edit).collect()
 }
 
-/// `want` as the lines `cell` has to change: a side is asked for only where
-/// it looks different now, a diagonal only where `want` names one.
+/// `want` as the lines `cell` has to change, of its sides `edges` alone: one
+/// is asked for only where it looks different now, a diagonal only where
+/// `want` names it.
 pub(crate) fn changed_lines(
     doc: &DocumentTree,
     table: &Table,
     (row, i): Cell,
-    want: &CellBorders,
+    (want, edges): (&CellBorders, BorderEdges),
 ) -> Option<CellBorders> {
     let (shown, _) = CellReader::new(table, doc).lines(table, row, i)?;
+    let theme = doc.theme.as_deref();
     let mut asked = CellBorders::default();
     for line in Line::ALL {
         let stroke = line.of(want).clone();
-        let named = line.facing().is_some() || stroke.is_some();
-        if named && !crate::direct_borders::same_look(&stroke, line.of(&shown)) {
+        let seen = line.of(&shown).clone().map(|s| s.in_theme(theme));
+        let named = line.is_among(edges).unwrap_or(stroke.is_some());
+        if named && !same_line(&stroke, &seen) {
             *line.of_mut(&mut asked) = Some(stroke.unwrap_or_else(removal));
         }
     }

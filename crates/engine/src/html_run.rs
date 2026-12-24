@@ -13,7 +13,7 @@ use crate::html::{
 };
 use crate::html_css::declarations;
 use crate::html_text::push_text;
-use crate::text_ground::{highlight_color, highlight_name};
+use crate::text_ground::{AUTOMATIC, highlight_color, highlight_name};
 use crate::{DocumentTheme, FontFamily, SpanStyle, UnderlineStyle, VertAlign, html_char_style};
 
 /* ---- writing ----------------------------------------------------------- */
@@ -134,6 +134,9 @@ fn markup(run: WrittenRun<'_>, text: &str) -> (String, Vec<(&'static str, String
     let complex = differs && is_complex(text);
     if let Some(c) = s.resolve_color(run.theme).or(run.ink) {
         css.push("color", &color_to_hex(c));
+    } else if s.color.is_some() {
+        /* Issue #1070 — automatic, whatever the style says: Word's word. */
+        css.push("color", "windowtext");
     }
     if let Some(c) = s.shading(run.theme) {
         css.push("background-color", &color_to_hex(c));
@@ -363,9 +366,10 @@ impl RunLook {
                         s.color = Some(c);
                         self.plain_link = false;
                     }
-                    /* The automatic colour, whatever is around it. */
+                    /* The automatic colour, whatever is around it and
+                    whatever its style says ([`settle`]). */
                     Some(None) if says(v, &["windowtext", "initial", "auto"]) => {
-                        s.color = None;
+                        s.color = Some(AUTOMATIC);
                         self.plain_link = false;
                     }
                     Some(None) => self.plain_link = false,
@@ -703,6 +707,7 @@ pub(crate) fn settle(s: &mut SpanStyle, base: impl FnOnce() -> SpanStyle) {
     ];
     let advanced = &s.advanced;
     if !off.contains(&Some(false))
+        && s.color != Some(AUTOMATIC)
         && s.underline != Some(UnderlineStyle::None)
         && advanced.spacing_twips != Some(0)
         && advanced.position_half_pt != Some(0)
@@ -723,6 +728,9 @@ pub(crate) fn settle(s: &mut SpanStyle, base: impl FnOnce() -> SpanStyle) {
     flag(&mut s.strike, base.strike);
     flag(&mut s.caps, base.caps);
     flag(&mut s.small_caps, base.small_caps);
+    if s.color == Some(AUTOMATIC) && base.named_color().is_none() && base.color_theme.is_none() {
+        s.color = None;
+    }
     let drawn = |line: Option<UnderlineStyle>| line.is_some_and(UnderlineStyle::is_visible);
     if s.underline == Some(UnderlineStyle::None) && !drawn(base.underline) {
         s.underline = None;

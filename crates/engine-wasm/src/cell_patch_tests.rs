@@ -41,6 +41,7 @@ fn line(size_eighth_pt: u16) -> Option<BridgeBorderStroke> {
         style: BridgeBorderStyle::Single,
         size_eighth_pt,
         color: Some(RED),
+        space_pt: None,
     })
 }
 

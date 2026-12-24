@@ -162,7 +162,8 @@ fn tile(
                 ..Default::default()
             };
             n
-        ],
+        ]
+        .into(),
         ..Default::default()
     };
     let format = match doc.with_table_style(&id) {
@@ -583,7 +584,7 @@ impl Engine {
                 engine::Alignment::Justify => BridgeAlignment::Justify,
             }),
             fill: look.fill.map(wire_fill),
-            borders: shared_lines(look.lines),
+            borders: border_wire::shared_lines_to_bridge(&look.lines),
             margins: wire_margins(props.margins),
             own_margins: props.own_margins,
             text_direction: props.text_turn.map(|turn| match turn {
@@ -682,7 +683,7 @@ impl Engine {
                     bridge::CellFill::None => None,
                     bridge::CellFill::Color { color } => Some([color.r, color.g, color.b, color.a]),
                 }),
-                borders: c.borders.map(bridge_to_engine_borders),
+                borders: c.borders.map(border_wire::lines_to_engine),
                 margins: c.margins.map(|m| match m {
                     bridge::CellMarginsPatch::Table => None,
                     bridge::CellMarginsPatch::Own { margins } => Some(cell_margins(margins)),
@@ -979,23 +980,4 @@ impl Engine {
             ),
         }
     }
-}
-
-/// The lines of a selection for the wire. A style the wire has no word for
-/// (a wave, a thick and a thin line) is no line the cells share: a dialog
-/// that shows it as "none" would take it away.
-fn shared_lines(lines: engine::CellBorders) -> bridge::BridgeCellBorders {
-    let known = |line: Option<engine::BorderStroke>| {
-        line.filter(|s| !matches!(s.style, engine::BorderStyle::Other(_)))
-    };
-    let known = engine::CellBorders {
-        top: known(lines.top),
-        left: known(lines.left),
-        bottom: known(lines.bottom),
-        right: known(lines.right),
-        tl2br: known(lines.tl2br),
-        tr2bl: known(lines.tr2bl),
-        ..engine::CellBorders::default()
-    };
-    crate::engine_borders_to_bridge(Some(&known))
 }

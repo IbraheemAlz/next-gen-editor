@@ -64,6 +64,7 @@ fn tools(range: BridgeLogicalRange) -> Vec<(&'static str, Command)> {
         style: bridge::BridgeBorderStyle::Single,
         size_eighth_pt: 8,
         color: Some(red),
+        ..Default::default()
     };
     vec![
         (
@@ -120,6 +121,7 @@ fn tools(range: BridgeLogicalRange) -> Vec<(&'static str, Command)> {
                     bottom: Some(side),
                     ..Default::default()
                 },
+                edges: None,
             },
         ),
         (

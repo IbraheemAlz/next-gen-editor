@@ -5,8 +5,9 @@
 use super::story_tab_tests::{apply, engine_with};
 use super::*;
 use bridge::{
-    BridgeDropCap, BridgePageMargins, DropCapKind, FieldKind, ImageBlob, LineNumberingPatch,
-    ListKind, ListNumbering, PageBorderPages, PageBordersPatch, PageOrientation, TocSwitches,
+    BridgeBorderStroke, BridgeBorderStyle, BridgeDropCap, BridgePageMargins, DropCapKind,
+    FieldKind, ImageBlob, LineNumberingPatch, ListKind, ListNumbering, PageBorderPages,
+    PageBordersPatch, PageOrientation, TocSwitches,
 };
 
 fn ok(e: &mut Engine, cmd: Command) -> Event {
@@ -61,9 +62,9 @@ fn under_line() -> BridgeCellBorders {
         bottom: Some(BridgeBorderStroke {
             style: BridgeBorderStyle::Single,
             size_eighth_pt: 8,
-            color: None,
+            ..Default::default()
         }),
-        ..BridgeCellBorders::default()
+        ..Default::default()
     }
 }
 
@@ -228,7 +229,8 @@ fn commands() -> Vec<(u32, Build)> {
     over!(
         TEXT,
         SetParagraphBorders {
-            borders: under_line()
+            borders: under_line(),
+            edges: None
         }
     );
     over!(TEXT, SuppressLineNumbers { suppress: true });

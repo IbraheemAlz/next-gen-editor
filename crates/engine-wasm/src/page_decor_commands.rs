@@ -7,11 +7,12 @@
 //! mode records what the section was (#967). The suppression is paragraph
 //! formatting and is recorded like the rest.
 
-use crate::{Engine, bridge_path_to_engine, bridge_to_engine_stroke, ordered};
+use crate::border_wire::{painted_stroke, style_to_engine};
+use crate::{Engine, bridge_path_to_engine, ordered};
 use bridge::{
-    BlockPath, BorderColor, BridgeBorderStroke, BridgeBorderStyle, BridgeCellBorders,
-    BridgeLineNumbering, ErrorKind, Event, LineNumberRestart, LineNumberingPatch, LogicalPos,
-    LogicalRange, PageBorderPages, PageBorderSides, PageBordersPatch,
+    BlockPath, BorderColor, BridgeBorderStyle, BridgeCellBorders, BridgeLineNumbering, ErrorKind,
+    Event, LineNumberRestart, LineNumberingPatch, LogicalPos, LogicalRange, PageBorderPages,
+    PageBorderSides, PageBordersPatch,
 };
 
 fn restart_to_engine(r: LineNumberRestart) -> engine::LineNumberRestart {
@@ -69,16 +70,11 @@ pub(crate) fn page_borders_of(
 
 /// The sides with a line.
 fn page_borders_to_bridge(b: &engine::PageBorders) -> BridgeCellBorders {
-    let line = |edge: &Option<engine::BorderStroke>| {
-        edge.as_ref()
-            .filter(|s| s.style != engine::BorderStyle::None)
-            .map(crate::engine_stroke_to_bridge)
-    };
     BridgeCellBorders {
-        top: line(&b.top),
-        left: line(&b.left),
-        bottom: line(&b.bottom),
-        right: line(&b.right),
+        top: painted_stroke(&b.top),
+        left: painted_stroke(&b.left),
+        bottom: painted_stroke(&b.bottom),
+        right: painted_stroke(&b.right),
         ..BridgeCellBorders::default()
     }
 }
@@ -102,13 +98,10 @@ fn patch_to_engine(patch: PageBordersPatch) -> engine::PageBordersPatch {
             bottom: s.bottom,
             right: s.right,
         }),
-        style: style.map(|style| {
-            bridge_to_engine_stroke(BridgeBorderStroke {
-                style,
-                ..Default::default()
-            })
-            .style
-        }),
+        /* A picture border is only read back: it stays as it is. */
+        style: style
+            .filter(|s| *s != BridgeBorderStyle::Art)
+            .map(style_to_engine),
         size_eighth_pt,
         color: color.map(|c| match c {
             BorderColor::Automatic => None,

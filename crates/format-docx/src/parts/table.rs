@@ -118,7 +118,7 @@ impl ParsedTable {
         Table {
             grid: self.grid,
             props: self.props,
-            rows: self.rows,
+            rows: self.rows.into(),
             dirty: false,
             source_xml,
             body_xml,
@@ -2010,17 +2010,16 @@ mod tests {
     /// the innermost is the first opaque (row-less) nested table, if any.
     fn typed_chain(rows: &[TableRow]) -> (u32, Option<Table>) {
         let mut levels = 1;
-        let mut cur = rows;
+        let mut first = rows.first();
         loop {
-            let nested = cur
-                .first()
+            let nested = first
                 .and_then(|r| r.cells.first())
                 .and_then(|c| c.blocks.iter().find_map(Block::as_table));
             match nested {
                 Some(t) if t.rows.is_empty() => return (levels, Some(t.clone())),
                 Some(t) => {
                     levels += 1;
-                    cur = &t.rows;
+                    first = t.rows.first();
                 }
                 None => return (levels, None),
             }

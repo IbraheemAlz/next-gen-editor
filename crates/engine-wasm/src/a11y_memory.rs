@@ -9,6 +9,7 @@
 use super::*;
 use incremental_layout::{common_ends, same_rules};
 use std::collections::HashSet;
+use std::ops::Range;
 
 /// The nodes of the mirror, and what they were read from.
 pub(super) struct A11yMemory {
@@ -51,6 +52,25 @@ fn marks<'a>(
                 .map(|r| Mark::Note(r.anchor, r.custom_mark))
                 .chain(end.map(Mark::SectionEnd))
         })
+}
+
+/// Issue #1071 — the rows of table `new` that do not read as they did in
+/// `old`: none came or went, and the formatting of the table has the same to
+/// say about each of them.
+fn rows_changed_in_place(old: &engine::Table, new: &engine::Table) -> Option<Range<usize>> {
+    let (a, b) = (&old.rows, &new.rows);
+    if a.len() != b.len() || old.props != new.props || old.grid != new.grid {
+        return None;
+    }
+    let same = |(a, b): &(&Arc<_>, &Arc<_>)| Arc::ptr_eq(a, b);
+    let pairs = || a.iter_shared().zip(b.iter_shared());
+    let head = pairs().take_while(same).count();
+    let tail = pairs().rev().take_while(same).count();
+    let range = head..(a.len() - tail).max(head);
+    let mut changed = a.range(range.clone()).zip(b.range(range.clone()));
+    changed
+        .all(|(a, b)| kept_table::same_shape(a, b))
+        .then_some(range)
 }
 
 /// Whether text of the last section stands behind the last section break.
@@ -291,6 +311,75 @@ impl Engine {
         })
     }
 
+    /// Issue #1071 — the delta when all that changed are some rows of one
+    /// table, `None` for anything else.
+    fn a11y_rows_since(
+        &self,
+        last: &mut A11yMemory,
+        was: Range<usize>,
+        now: Range<usize>,
+    ) -> Option<Vec<A11yPatch>> {
+        let doc = self.undo.current();
+        if (was.len(), now.len()) != (1, 1) {
+            return None;
+        }
+        let old = last.doc.blocks.get(was.start)?.as_table()?;
+        let new = doc.blocks.get(now.start)?.as_table()?;
+        let rows = rows_changed_in_place(old, new)?;
+        /* Issue #915 — a row that takes no room has none in the mirror. */
+        let whole = |d: &DocumentTree, t| d.hidden_text().collapsed_rows(t).is_empty();
+        if !whole(&last.doc, old) || !whole(doc, new) {
+            return None;
+        }
+        let index = last.starts[was.start];
+        let A11yNode::Table(node) = last.nodes.get_mut(index)? else {
+            return None;
+        };
+        /* The numbers of the notes are those of the whole block, which are
+        what they were; here only the rows are asked what they told. */
+        let mut told: HashSet<engine::NoteAnchor> = new
+            .rows
+            .range(rows.clone())
+            .flat_map(|r| &r.cells)
+            .flat_map(|c| &c.blocks)
+            .flat_map(|b| doc.note_references_in(b))
+            .map(|r| r.anchor)
+            .collect();
+        if !told.is_empty() {
+            let mut here = HashSet::new();
+            for cell in node.rows[rows.clone()].iter().flat_map(|r| &r.cells) {
+                footnotes_among(&cell.nodes, &mut here);
+            }
+            told.retain(|a| !here.contains(a));
+        }
+        let path = now.start.to_string();
+        let read = self.read_a11y(&last.markers, told, |dirs, scope, _| {
+            a11y_rows(new, rows.clone(), dirs, scope, &path)
+        });
+        let then = &node.rows[rows.clone()];
+        let patches = match then == read {
+            true => Vec::new(),
+            false => {
+                let changed = a11y_delta::changed_rows(index as u32, rows.start, then, &read);
+                changed.unwrap_or_else(|| {
+                    vec![A11yPatch::Rows {
+                        index: index as u32,
+                        from: rows.start as u32,
+                        removed: rows.len() as u32,
+                        rows: read.clone(),
+                    }]
+                })
+            }
+        };
+        node.rows.splice(rows, read);
+        last.doc = doc.clone();
+        #[cfg(test)]
+        {
+            last.read = 1;
+        }
+        Some(patches)
+    }
+
     fn a11y_since(&self, mut last: A11yMemory) -> (A11yMemory, Vec<A11yPatch>) {
         let doc = self.undo.current();
         let (old_len, new_len) = (last.doc.blocks.len(), doc.blocks.len());
@@ -317,6 +406,9 @@ impl Engine {
         }
 
         let from = last.starts[first];
+        if let Some(rows) = self.a11y_rows_since(&mut last, first..old_end, first..new_end) {
+            return (last, shift.into_iter().chain(rows).collect());
+        }
         /* A footnote reads after its first reference. One the changed blocks
         refer to and did not hold was told in front of them. */
         let mut told: HashSet<engine::NoteAnchor> = marks(doc, first..new_end)

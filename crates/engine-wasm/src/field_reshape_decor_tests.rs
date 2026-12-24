@@ -349,7 +349,8 @@ fn a_reshaped_band_keeps_its_decorated_table_cached() {
                 ..Default::default()
             }],
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     };
     let engine = tests::test_engine_with_doc(two_page_doc_with_header(vec![

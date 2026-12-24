@@ -319,6 +319,8 @@ fn something(rng: &mut Rng, doc: &DocumentTree) -> Vec<Command> {
 }
 
 fn run(seed: u64, blocks: usize, steps: usize, with: With, depth: f32) {
+    /* Issue #1071 — of small tables too, only the changed rows. */
+    kept_table::SHORTEST.with(|n| n.set(2));
     let mut rng = Rng::new(seed);
     let doc = varied_document(&mut rng, blocks, with);
     let mut twins = Twins::new(doc, depth);
@@ -510,9 +512,8 @@ fn a_layout_with_a_held_float_is_made_in_full() {
 #[test]
 fn boxes_of_borders_are_laid_out_as_in_full() {
     let line = bridge::BridgeBorderStroke {
-        style: bridge::BridgeBorderStyle::Single,
         size_eighth_pt: 96,
-        color: None,
+        ..Default::default()
     };
     for seed in more(&[2]) {
         let mut rng = Rng::new(seed);
@@ -533,6 +534,7 @@ fn boxes_of_borders_are_laid_out_as_in_full() {
             let cmd = Command::SetParagraphBorders {
                 range: Some(range_at(&at)),
                 borders,
+                edges: None,
             };
             twins.apply(&cmd, &format!("seed {seed} step {step}"));
         }

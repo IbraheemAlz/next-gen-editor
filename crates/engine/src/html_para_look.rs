@@ -38,6 +38,8 @@ const MAX_TABS: usize = 64;
 const SINGLE: i32 = 240;
 /// The highest line Word takes, 1584 pt.
 const MAX_LINE: i32 = 31_680;
+/// `w:outlineLvl` of a paragraph that is in no outline.
+const BODY_TEXT: u8 = 9;
 /// How much closer Google Docs puts its lines than it says: its "single" is
 /// `line-height:1.2`, its 1.15 is 1.38.
 const GOOGLE_LINE: f64 = 1.2;
@@ -141,6 +143,27 @@ pub(crate) fn push_look(p: &Paragraph, shown: &ParaProperties, at: Standing<'_>,
             css.push(name, value);
         }
     }
+    /* Issue #1103 — what only Word has words for. */
+    if close {
+        css.push("mso-add-space", "auto");
+    }
+    let (widow, lines) = (shown.widow_control, shown.keep_lines_on());
+    if widow.is_some() || lines {
+        let pages = match (widow.unwrap_or(true), lines) {
+            (true, true) => "widow-orphan lines-together",
+            (true, false) => "widow-orphan",
+            (false, true) => "lines-together",
+            (false, false) => "none",
+        };
+        css.push("mso-pagination", pages);
+    }
+    match shown.outline_level {
+        Some(level) if level < BODY_TEXT => {
+            css.push("mso-outline-level", &(level + 1).to_string());
+        }
+        Some(_) => css.push("mso-outline-level", "body-text"),
+        None => {}
+    }
     let tabs: Vec<String> = shown.tab_stops.iter().filter_map(tab_css).collect();
     if !tabs.is_empty() {
         css.push("tab-stops", &tabs.join(" "));
@@ -204,6 +227,9 @@ fn own_list(direct: &ParaProperties, at: Standing<'_>) -> String {
         ("keep-next", auto(direct.keep_next)),
         ("keep-lines", auto(direct.keep_lines)),
         ("page-break", direct.page_break_before.then_some(1)),
+        ("contextual", auto(direct.contextual_spacing)),
+        ("widow", auto(direct.widow_control)),
+        ("outline", direct.outline_level.map(i32::from)),
     ] {
         if let Some(value) = value {
             list.push(name, &value.to_string());
@@ -340,6 +366,9 @@ fn own_properties(list: &str) -> ParaProperties {
             ("keep-next", _) => p.keep_next = flag,
             ("keep-lines", _) => p.keep_lines = flag,
             ("page-break", _) => p.page_break_before = flag == Some(true),
+            ("contextual", _) => p.contextual_spacing = flag,
+            ("widow", _) => p.widow_control = flag,
+            ("outline", _) => p.outline_level = v.parse().ok().filter(|l| *l <= BODY_TEXT),
             ("line", _) => {
                 let (rule, twips) = v.split_once(' ').unwrap_or_default();
                 p.line_height = twips.parse().ok().and_then(|twips| match rule {
@@ -445,6 +474,11 @@ pub(crate) struct Declared {
     keep_next: Option<bool>,
     keep_lines: Option<bool>,
     page_break: bool,
+    /// Issue #1103: no gap towards its like, no line left alone on a page,
+    /// its level in the outline.
+    close: Option<bool>,
+    widow: Option<bool>,
+    outline: Option<u8>,
     /// Ours: what the paragraph itself has.
     own: Option<Rc<str>>,
 }
@@ -502,6 +536,15 @@ fn line_height(v: &str, exactly: bool, origin: Origin) -> Option<LineHeight> {
     })
 }
 
+/// Word's `mso-outline-level`: `1` to `9`, else the text's own.
+fn outline_level(v: &str) -> Option<u8> {
+    if v.trim().eq_ignore_ascii_case("body-text") {
+        return Some(BODY_TEXT);
+    }
+    let level = v.trim().parse::<u8>().ok()?.checked_sub(1)?;
+    (level < BODY_TEXT).then_some(level)
+}
+
 /// Word's `tab-stops:45.0pt right dotted 453.5pt`.
 fn declared_tab_stops(v: &str) -> Rc<[TabStop]> {
     let mut stops: Vec<TabStop> = Vec::new();
@@ -553,6 +596,7 @@ impl Declared {
         self.gaps = [None; 2];
         self.tabs = Rc::default();
         (self.keep_next, self.keep_lines, self.page_break) = (None, None, false);
+        (self.close, self.widow, self.outline) = (None, None, None);
         if matches!(name, "ul" | "ol" | "menu" | "dir" | "li") {
             /* How far in an item stands is the list's. */
             (self.sides, self.first_line) = ([None; 2], None);
@@ -594,6 +638,16 @@ impl Declared {
                 "page-break-after" | "break-after" => self.keep_next = is("avoid"),
                 "page-break-inside" | "break-inside" => self.keep_lines = is("avoid"),
                 "page-break-before" => self.page_break = is("always") == Some(true),
+                "mso-pagination" => {
+                    let has = |word| {
+                        let mut words = v.split_ascii_whitespace();
+                        Some(words.any(|w| w.eq_ignore_ascii_case(word)))
+                    };
+                    self.widow = has("widow-orphan");
+                    self.keep_lines = has("lines-together");
+                }
+                "mso-outline-level" => self.outline = outline_level(v),
+                "mso-add-space" => self.close = is("auto"),
                 _ => {}
             }
         }
@@ -603,6 +657,7 @@ impl Declared {
             self.gaps = [None; 2];
             self.tabs = Rc::default();
             (self.keep_next, self.keep_lines, self.page_break) = (None, None, false);
+            (self.close, self.widow, self.outline) = (None, None, None);
             sides = sides.map(|twips| twips.filter(|t| *t > 0));
             self.first_line = self.first_line.filter(|t| *t > 0);
         } else if let Some(v) = line {
@@ -686,6 +741,11 @@ impl Declared {
             keep_next: self.keep_next,
             keep_lines: self.keep_lines,
             page_break_before: self.page_break,
+            /* Our gaps are the ones it shows among its neighbours there:
+            towards others here it would lose them. */
+            contextual_spacing: self.close.filter(|_| !self.is_own()),
+            widow_control: self.widow,
+            outline_level: self.outline,
             ..ParaProperties::default()
         };
         if !in_list {
@@ -773,6 +833,16 @@ fn beyond(mut look: ParaProperties, given: &ParaProperties) -> ParaProperties {
         look.keep_lines = None;
     }
     look.page_break_before &= !given.page_break_before;
+    if look.contextual_spacing == Some(given.contextual_spacing == Some(true)) {
+        look.contextual_spacing = None;
+    }
+    /* Where nothing says it, Word's pages leave no line alone. */
+    if look.widow_control == Some(given.widow_control_on(true)) {
+        look.widow_control = None;
+    }
+    if look.outline_level == Some(given.outline_level.unwrap_or(BODY_TEXT)) {
+        look.outline_level = None;
+    }
     /* Stops add up (issue #1073): the ones the style does not give, and a
     `Clear` for each of its own that the look lacks. A look that names none
     says nothing about them. */

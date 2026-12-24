@@ -3,7 +3,10 @@
 
 use super::table_commands_tests::{block_on, engine, in_cell, path, report, run, select, table};
 use super::*;
-use bridge::{BridgeCellBorders, CellFill, TableCellsPatch, TablePropertiesPatch};
+use bridge::{
+    BridgeBorderStroke, BridgeBorderStyle, BridgeCellBorders, CellFill, TableCellsPatch,
+    TablePropertiesPatch,
+};
 
 const RED: Color = Color {
     r: 255,
@@ -17,6 +20,7 @@ fn stroke() -> Option<BridgeBorderStroke> {
         style: BridgeBorderStyle::Double,
         size_eighth_pt: 6,
         color: Some(RED),
+        ..Default::default()
     })
 }
 
@@ -25,6 +29,7 @@ fn no_line() -> Option<BridgeBorderStroke> {
         style: BridgeBorderStyle::None,
         size_eighth_pt: 0,
         color: None,
+        ..Default::default()
     })
 }
 
@@ -115,6 +120,7 @@ fn a_line_out_of_range_is_refused() {
             style: BridgeBorderStyle::Single,
             size_eighth_pt: 4000,
             color: None,
+            ..Default::default()
         }),
         ..Default::default()
     };

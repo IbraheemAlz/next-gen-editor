@@ -214,6 +214,22 @@ fn content_columns(
     let styled = tl.styled(table, depth);
     let mut spanning: Vec<(usize, usize, f32, f32)> = Vec::new();
     for (ri, row) in table.rows.iter().enumerate() {
+        let spot = |ri: usize, ci: usize| cell_flow::CellSpot {
+            format: &styled.format,
+            at: (ri, ci),
+            cell: &row.cells[ci],
+            depth,
+        };
+        let asking = (kept_table::Asking::Stated, band);
+        let asks = kept_table::row_asks(tl, table, ri, asking, |tl, ci| {
+            let cell = &row.cells[ci];
+            if matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
+                return kept_table::CellAsk::default();
+            }
+            let spot = spot(ri, ci);
+            let (word, line) = content_widths(tl, spot, band);
+            [word, line, spot.unwrapped(line).unwrap_or(0.0)]
+        });
         for (ci, start, span) in row.grid_extents() {
             let cell = &row.cells[ci];
             if matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
@@ -223,21 +239,14 @@ fn content_columns(
             margins, or the half of a border that is thicker. */
             let pad = styled.rooms.padding(&styled.format, (ri, ci), tl.scale);
             let pad = pad.start + pad.end;
-            let spot = cell_flow::CellSpot {
-                format: &styled.format,
-                at: (ri, ci),
-                cell,
-                depth,
-            };
-            let (word, line) = content_widths(tl, spot, band);
-            if let Some(line) = spot.unwrapped(line) {
-                let share = (line + pad) / span as f32;
-                for w in whole.iter_mut().skip(start).take(span) {
-                    *w = w.max(share);
+            let [word, line, unwrapped] = asks[ci];
+            for w in whole.iter_mut().skip(start).take(span) {
+                if unwrapped > 0.0 {
+                    *w = w.max((unwrapped + pad) / span as f32);
                 }
             }
             if span == 1 && start < n {
-                kept[start] |= spot.keeps_its_width();
+                kept[start] |= spot(ri, ci).keeps_its_width();
             }
             if span == 1 {
                 if start < n {

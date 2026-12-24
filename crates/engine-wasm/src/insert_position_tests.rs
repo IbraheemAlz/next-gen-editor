@@ -370,6 +370,7 @@ fn position_commands(from: BridgeLogicalPos, to: BridgeLogicalPos) -> Vec<Vec<Co
         one(Command::SetParagraphBorders {
             range: Some(range()),
             borders: BridgeCellBorders::default(),
+            edges: None,
         }),
         one(Command::SetPageMargins {
             at: Some(at()),

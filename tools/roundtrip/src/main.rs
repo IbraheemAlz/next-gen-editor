@@ -34,6 +34,7 @@ mod char_effects;
 mod char_styles;
 mod charts;
 mod clipboard;
+mod comment_parts;
 mod comments;
 mod complex_script;
 mod content_controls;
@@ -595,6 +596,9 @@ fn run_default() -> Result<()> {
     style_tabs::run_style_tabs_roundtrip()?;
     /* Step 324 — issue #1080: a section's vertical alignment. */
     page_setup::run_vertical_alignment_roundtrip()?;
+    /* Step 330 — issues #1180 / #1181 / #386 / #1141 / #385: the comments
+    parts. */
+    comment_parts::run_comment_parts_roundtrip()?;
     /* Step 220 — issue #862: content controls and their values. */
     content_controls::run_content_controls_roundtrip()?;
 
@@ -3754,7 +3758,7 @@ fn run_toc_roundtrip() -> Result<()> {
     println!("[roundtrip] step 15b OK — a heading edit keeps the stale TOC verbatim (Δ {drift} B)");
 
     /* (c) Regenerate (F9), save, re-read. */
-    let (updated, changed) = edited.regenerate_tocs(&|ord| Some((ord + 1).to_string()));
+    let (updated, changed) = edited.regenerate_tocs(&|at| Some((at.paragraph + 1).to_string()));
     if !changed {
         bail!("TOC regeneration after a heading edit reported no change");
     }
@@ -3801,7 +3805,7 @@ fn run_toc_roundtrip() -> Result<()> {
     if texts != ["Alpha\t1", want_beta.as_str()] {
         bail!("regenerated TOC entries re-read as {texts:?}");
     }
-    let (_, again) = d.regenerate_tocs(&|ord| Some((ord + 1).to_string()));
+    let (_, again) = d.regenerate_tocs(&|at| Some((at.paragraph + 1).to_string()));
     if again {
         bail!("a re-read regenerated TOC is not current (update is not idempotent)");
     }

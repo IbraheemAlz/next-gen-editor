@@ -53,7 +53,7 @@ fn pen(style: BridgeBorderStyle, size: u16) -> BridgeBorderStroke {
     BridgeBorderStroke {
         style,
         size_eighth_pt: size,
-        color: None,
+        ..Default::default()
     }
 }
 
@@ -70,6 +70,7 @@ fn paragraph_borders(borders: BridgeCellBorders) -> Command {
     Command::SetParagraphBorders {
         range: Some(whole()),
         borders,
+        edges: None,
     }
 }
 

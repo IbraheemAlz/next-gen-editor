@@ -71,10 +71,10 @@ describe('journalRows', () => {
 
     it('puts the clock in front of the command that read it (#751)', () => {
         const clock = renderClock(NOW);
-        expect(journalRows(update, clock)).toEqual([clock, update]);
+        expect(journalRows([update], clock)).toEqual([clock, update]);
     });
 
     it('is the command alone when it carried no clock', () => {
-        expect(journalRows(update, undefined)).toEqual([update]);
+        expect(journalRows([update], undefined)).toEqual([update]);
     });
 });

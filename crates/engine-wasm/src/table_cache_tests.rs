@@ -46,7 +46,8 @@ fn tower(tag: usize, depth: usize) -> engine::Table {
             rows: vec![engine::TableRow {
                 cells: vec![cell(first), second],
                 ..Default::default()
-            }],
+            }]
+            .into(),
             dirty: true,
             ..Default::default()
         });
@@ -239,7 +240,8 @@ fn nesting_capped_is_reported_on_every_cached_paint() {
             rows: vec![engine::TableRow {
                 cells: vec![cell(blocks)],
                 ..Default::default()
-            }],
+            }]
+            .into(),
             dirty: true,
             ..Default::default()
         });
@@ -293,7 +295,8 @@ fn a_table_with_hidden_paragraphs_is_served_from_the_cache() {
             rows: vec![engine::TableRow {
                 cells: vec![cell(vec![hidden("gone"), shown(text)])],
                 ..Default::default()
-            }],
+            }]
+            .into(),
             dirty: true,
             ..Default::default()
         })
@@ -310,7 +313,8 @@ fn a_table_with_hidden_paragraphs_is_served_from_the_cache() {
             rows: vec![engine::TableRow {
                 cells,
                 ..Default::default()
-            }],
+            }]
+            .into(),
             dirty: true,
             ..Default::default()
         }),

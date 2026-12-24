@@ -39,7 +39,8 @@ fn doc(cells: Vec<TableCell>, style: Option<&str>) -> DocumentTree {
             rows: vec![TableRow {
                 cells,
                 ..TableRow::default()
-            }],
+            }]
+            .into(),
             ..Table::default()
         })]
         .into(),

@@ -938,11 +938,12 @@ fn paint_line(
     /* One pen across the whole line; runs lie left-to-right in
     visual order, each glyph placed at the cumulative advance. */
     let mut pen = 0.0_f32;
+    /* Where the line's next highlight goes: under all of the line. */
+    let mut behind = cmds.len();
     for run in &line.runs {
         let [r, g, b, a] = run.attrs.color;
         let text_color = Color::from_rgba8(r, g, b, a);
         let run_x0 = (line_x as f64) + (pen as f64);
-        let run_start = cmds.len();
         /* Audit gap A.M1 — `<w:vertAlign>` baseline shift. The
         run's glyphs draw at `baseline - shift`: positive shift
         lifts the glyph (superscript), negative drops it
@@ -1029,20 +1030,21 @@ fn paint_line(
             pen += glyph.x_advance;
         }
         let run_x1 = (line_x as f64) + (pen as f64);
-        /* Background highlight — under everything the run paints
-        (its glyphs, and the pictures and tab leaders emitted above),
-        spanning the run's advance and the line's full height so
-        adjacent highlights tile seamlessly (Backlog #1). */
+        /* Background highlight — under everything the line paints (a
+        letter of the run before may reach into it, #900), spanning the
+        run's advance and the line's full height so adjacent highlights
+        tile seamlessly (Backlog #1). */
         if let Some([br, bgc, bb, ba]) = run.attrs.bg_color
             && run_x1 > run_x0
         {
             cmds.insert(
-                run_start,
+                behind,
                 DisplayCmd::FillRect {
                     rect: Rect::new(run_x0, line_top, run_x1, line_bottom),
                     paint: Paint::solid(Color::from_rgba8(br, bgc, bb, ba)),
                 },
             );
+            behind += 1;
         }
         if let Some(math) = &run.math {
             push_formula(cmds, math, run_x0, run_baseline);

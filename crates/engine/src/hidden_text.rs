@@ -302,8 +302,7 @@ impl DocumentTree {
         let Some(p) = self.paragraph_at_path(path).filter(|p| hidden.mark(p)) else {
             return self.clone();
         };
-        let mark = hidden.unhidden(p, p.mark_style.as_deref().cloned().unwrap_or_default());
-        let mark = (mark != SpanStyle::default()).then(|| Box::new(mark));
+        let mark = hidden.shown_mark(p);
         let mut out = self.clone();
         let _ = mutate_paragraph_in_top(&mut out.blocks, path, |p| {
             p.mark_style = mark;
@@ -473,16 +472,16 @@ impl<'a> HiddenText<'a> {
         let shown = |r: &u32| gone.get(*r as usize) != Some(&true);
         let rows: Vec<u32> = (0..table.rows.len() as u32).filter(shown).collect();
         (rows.len() < table.rows.len()).then(|| {
-            let seen = Table {
+            let mut seen = Table {
                 grid: table.grid.clone(),
                 props: table.props.clone(),
-                rows: rows
-                    .iter()
-                    .map(|&r| table.rows[r as usize].clone())
-                    .collect(),
                 dirty: true,
                 ..Table::default()
             };
+            /* The very rows of `table`: a layout knows them again. */
+            for row in rows.iter().filter_map(|&r| table.rows.shared(r as usize)) {
+                seen.rows.push_shared(std::sync::Arc::clone(row));
+            }
             (seen, rows)
         })
     }
@@ -670,6 +669,13 @@ impl<'a> HiddenText<'a> {
             vanish: Some(false),
             ..bare
         }
+    }
+
+    /// The formatting of `p`'s mark, changed only as far as it takes for the
+    /// mark to show.
+    pub(crate) fn shown_mark(&self, p: &Paragraph) -> Option<Box<SpanStyle>> {
+        let mark = self.unhidden(p, p.mark_style.as_deref().cloned().unwrap_or_default());
+        (mark != SpanStyle::default()).then(|| Box::new(mark))
     }
 
     /// `true` when no paragraph can hide anything through a style: only a

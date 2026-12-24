@@ -8,11 +8,12 @@
 //! the highlight lies on top: a run with yellow shading that says "no
 //! highlight" stays yellow, a green highlight over it is green.
 //!
-//! Text without a colour of its own (`w:val="auto"`) is black, or white where
-//! it stands on something dark ([`automatic_text_color`]). What it stands on is
-//! the nearest shading: the run's, the paragraph's, the cell's, the text box's,
-//! the page's. A highlight does not count: text on a yellow highlight in a
-//! black cell stays white.
+//! Text without a colour of its own is black, or white where it stands on
+//! something dark ([`automatic_text_color`]). What it stands on is the nearest
+//! shading: the run's, the paragraph's, the cell's, the text box's, the page's.
+//! A highlight does not count: text on a yellow highlight in a black cell stays
+//! white. Text can also SAY so (issue #1070): [`AUTOMATIC`], `w:val="auto"` in
+//! the file, switches off the colour a style gives.
 //!
 //! Measured on the pages of Word for the web, 2026-12-24; the page colour was
 //! not measured.
@@ -21,6 +22,16 @@ use crate::{BlockPath, DocumentTheme, DocumentTree, PathStep, Shade, SpanStyle};
 
 /// A colour that says "none": it covers what a style gives and paints nothing.
 pub const NO_COLOR: [u8; 4] = [0; 4];
+
+/// The text colour that says "automatic" ([`SpanStyle::color`]): it covers what
+/// a style gives and names no colour itself. Ask [`SpanStyle::named_color`]
+/// what a style's text is painted in, never the field.
+pub const AUTOMATIC: [u8; 4] = NO_COLOR;
+
+/// The text colour a tool set: any transparent one is [`AUTOMATIC`].
+pub fn text_color(color: [u8; 4]) -> [u8; 4] {
+    painted(Some(color)).unwrap_or(AUTOMATIC)
+}
 
 /// The highlighter's colours, by their `ST_HighlightColor` names ([MS-DOC]
 /// 2.9.119 `Ico` has the values).
@@ -85,6 +96,18 @@ pub fn automatic_text_color(ground: Option<[u8; 4]>) -> [u8; 4] {
 }
 
 impl SpanStyle {
+    /// The colour the text says for itself (`w:val`); `None` where it says
+    /// nothing or "automatic". [`Self::resolve_color`] knows the theme too.
+    pub fn named_color(&self) -> Option<[u8; 4]> {
+        painted(self.color)
+    }
+
+    /// Whether this level says something about the text's colour, be it
+    /// "automatic".
+    pub fn says_color(&self) -> bool {
+        self.color.is_some() || self.color_theme.is_some()
+    }
+
     /// What is drawn behind the text: the highlight, else the run's shading.
     pub fn shade(&self, theme: Option<&DocumentTheme>) -> Option<Shade> {
         let highlight = painted(self.highlight).map(Shade::from);
@@ -150,3 +173,7 @@ impl DocumentTree {
 #[cfg(test)]
 #[path = "text_ground_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "text_color_tests.rs"]
+mod color_tests;

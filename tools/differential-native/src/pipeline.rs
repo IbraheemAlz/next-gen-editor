@@ -641,7 +641,7 @@ fn build_table_box(
                 width: total_width,
                 height: row_height,
             },
-            cells: cells_out,
+            cells: cells_out.into(),
             header: props.header,
             /* Mirrors engine-wasm (issue #155): an exact-height row
             never breaks across pages. */

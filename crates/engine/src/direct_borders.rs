@@ -11,29 +11,81 @@
 //!
 //! Issue #864 — a table cell's borders (`SetCellBorders`) follow the same
 //! rule over what the table and its style draw (`cell_look`).
+//!
+//! Issues #657 / #824 — a command says which edges it is about
+//! ([`BorderEdges`]), the line between two paragraphs (`<w:between>`)
+//! included; every other edge stays exactly as it was.
 
 use crate::{
-    BorderSpelling, BorderStroke, BorderStyle, CellBorders, DocumentTheme, ParaProperties,
-    Paragraph, StyleCascade, TextDirection,
+    BlockPath, BorderSpelling, BorderStroke, BorderStyle, CellBorders, DocumentTheme, DocumentTree,
+    ParaProperties, Paragraph, StyleCascade, TextDirection,
 };
 
-/// The outer edges the border command carries, as (get, set) on
-/// [`CellBorders`], with the `w:space` (points) Word's own border dialog
-/// gives a new edge — 1 above / below the text, 4 beside it (issue #648:
-/// the space is laid out now, and without one a new border would sit right
-/// against the glyphs). `inside_h` (`<w:between>`) / `inside_v` are not part of
-/// the command: the paragraph keeps its own.
-type Edge = (
-    fn(&CellBorders) -> &Option<BorderStroke>,
-    fn(&mut CellBorders) -> &mut Option<BorderStroke>,
-    u16,
-);
+/// Issue #657 — some of the edges a border command can set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BorderEdges {
+    pub top: bool,
+    pub left: bool,
+    pub bottom: bool,
+    pub right: bool,
+    /// `<w:between>`: paragraphs only.
+    pub between: bool,
+}
 
-const OUTER_EDGES: [Edge; 4] = [
-    (|b| &b.top, |b| &mut b.top, 1),
-    (|b| &b.left, |b| &mut b.left, 4),
-    (|b| &b.bottom, |b| &mut b.bottom, 1),
-    (|b| &b.right, |b| &mut b.right, 4),
+impl BorderEdges {
+    /// The four sides.
+    pub const SIDES: BorderEdges = BorderEdges {
+        top: true,
+        left: true,
+        bottom: true,
+        right: true,
+        between: false,
+    };
+}
+
+/// An edge the border command carries: its place on [`CellBorders`] and in
+/// [`BorderEdges`], and the `w:space` (points) Word's own border dialog
+/// gives a new one — 1 above / below the text, 4 beside it (issue #648:
+/// the space is laid out now, and without one a new border would sit right
+/// against the glyphs).
+struct Edge {
+    get: fn(&CellBorders) -> &Option<BorderStroke>,
+    set: fn(&mut CellBorders) -> &mut Option<BorderStroke>,
+    named: fn(&mut BorderEdges) -> &mut bool,
+    space: u16,
+}
+
+const EDGES: [Edge; 5] = [
+    Edge {
+        get: |b| &b.top,
+        set: |b| &mut b.top,
+        named: |e| &mut e.top,
+        space: 1,
+    },
+    Edge {
+        get: |b| &b.left,
+        set: |b| &mut b.left,
+        named: |e| &mut e.left,
+        space: 4,
+    },
+    Edge {
+        get: |b| &b.bottom,
+        set: |b| &mut b.bottom,
+        named: |e| &mut e.bottom,
+        space: 1,
+    },
+    Edge {
+        get: |b| &b.right,
+        set: |b| &mut b.right,
+        named: |e| &mut e.right,
+        space: 4,
+    },
+    Edge {
+        get: |b| &b.inside_h,
+        set: |b| &mut b.inside_h,
+        named: |e| &mut e.between,
+        space: 1,
+    },
 ];
 
 /// An edge that paints something (`None` / a `nil` or `none` stroke does
@@ -42,29 +94,26 @@ pub(crate) fn is_drawn(edge: &Option<BorderStroke>) -> bool {
     edge.as_ref().is_some_and(|s| s.style != BorderStyle::None)
 }
 
-/// The style an edge reads back with over the border command's wire: the
-/// four drawable styles it names, everything else as "none"
-/// (`engine-wasm` `engine_stroke_to_bridge` folds an unmodelled `Other`
-/// style into the wire's `None`).
-fn wire_style(s: &BorderStroke) -> Option<&BorderStyle> {
-    match s.style {
-        BorderStyle::Single | BorderStyle::Double | BorderStyle::Dotted | BorderStyle::Dashed => {
-            Some(&s.style)
-        }
-        BorderStyle::None | BorderStyle::Other(_) => None,
-    }
+fn drawn(edge: &Option<BorderStroke>) -> Option<&BorderStroke> {
+    edge.as_ref().filter(|_| is_drawn(edge))
 }
 
-/// Two edges look the same at the precision the border command carries:
-/// style ([`wire_style`]), width and colour (`w:space` / `w:shadow` /
-/// `w:frame` are not on the wire). Two edges that paint nothing are equal
+/// The distance from the text; one nobody wrote is none.
+fn space(edge: &Option<BorderStroke>) -> u16 {
+    drawn(edge).and_then(|s| s.space_pt).unwrap_or(0)
+}
+
+/// Two edges have the same line. Two edges that paint nothing are equal
 /// whatever they are.
-pub(crate) fn same_look(a: &Option<BorderStroke>, b: &Option<BorderStroke>) -> bool {
-    let key = |e: &Option<BorderStroke>| {
-        e.as_ref()
-            .and_then(|s| wire_style(s).map(|style| (style.clone(), s.size_eighth_pt, s.color)))
-    };
-    key(a) == key(b)
+pub(crate) fn same_line(a: &Option<BorderStroke>, b: &Option<BorderStroke>) -> bool {
+    let key = |s: &BorderStroke| (s.style.token().to_owned(), s.size_eighth_pt, s.color);
+    drawn(a).map(key) == drawn(b).map(key)
+}
+
+/// Two edges have the same line at the same distance from the text.
+fn same_look(a: &Option<BorderStroke>, b: &Option<BorderStroke>) -> bool {
+    let key = |s: &BorderStroke| (s.shadow, s.frame);
+    same_line(a, b) && space(a) == space(b) && drawn(a).map(key) == drawn(b).map(key)
 }
 
 /// The explicit "no border" a paragraph or a cell writes to remove an edge
@@ -79,9 +128,11 @@ pub(crate) fn removal() -> BorderStroke {
 
 /// The direct edge that makes one edge look like `want`: `own` is what it
 /// says now, `shown` how it looks, `inherited` how it would look without a
-/// direct edge. `new_space`: the `w:space` of an edge drawn where none was.
-/// The command names colours as they are seen in `theme`; a restyled line
-/// whose colour stays keeps the colour of the theme it names (issue #1060).
+/// direct edge. What `want` does not say (`w:space`, when it is `None`;
+/// `w:shadow` and `w:frame`, which no command carries) stays as shown, and an
+/// edge drawn where none was takes the inherited space, else `new_space`.
+/// `want` names its colour as it is seen in `theme`; a line whose colour stays
+/// keeps the colour of the theme it names (issue #1060).
 pub(crate) fn direct_edge(
     want: &Option<BorderStroke>,
     own: &Option<BorderStroke>,
@@ -91,62 +142,106 @@ pub(crate) fn direct_edge(
     theme: Option<&DocumentTheme>,
 ) -> Option<BorderStroke> {
     let seen = |edge: &Option<BorderStroke>| edge.clone().map(|s| s.in_theme(theme));
-    if same_look(want, &seen(shown)) {
-        own.clone()
-    } else if same_look(want, &seen(inherited)) {
-        None
-    } else if is_drawn(want) {
-        /* The command carries no `w:space`: a restyled edge keeps the one
-        it had. */
-        let space = if is_drawn(shown) {
-            shown.as_ref().and_then(|s| s.space_pt)
-        } else {
-            new_space
+    let next = drawn(want).cloned().map(|want| {
+        let now = drawn(shown);
+        let before = now.or_else(|| drawn(inherited));
+        let names_it = |had: &&BorderStroke| {
+            had.color_theme.is_some() && (*had).clone().in_theme(theme).color == want.color
         };
-        want.clone().map(|s| {
-            let names_it = |had: &&BorderStroke| {
-                had.color_theme.is_some() && (*had).clone().in_theme(theme).color == s.color
-            };
-            let named = own.iter().chain(shown).find(names_it);
-            BorderStroke {
-                space_pt: s.space_pt.or(space),
-                color: named.map_or(s.color, |had| had.color),
-                color_theme: named.and_then(|had| had.color_theme.clone()),
-                ..s
-            }
-        })
+        let named = own.iter().chain(shown).find(names_it);
+        let line = BorderStroke {
+            space_pt: want
+                .space_pt
+                .or_else(|| before.map_or(new_space, |s| s.space_pt)),
+            shadow: now.is_some_and(|s| s.shadow),
+            frame: now.is_some_and(|s| s.frame),
+            ..want.clone()
+        };
+        let stored = BorderStroke {
+            color: named.map_or(want.color, |had| had.color),
+            color_theme: named.and_then(|had| had.color_theme.clone()),
+            ..line.clone()
+        };
+        (line, stored)
+    });
+    let (next, stored) = next.unzip();
+    if same_look(&next, &seen(shown)) {
+        own.clone()
+    } else if same_look(&next, &seen(inherited)) {
+        None
     } else {
-        Some(removal())
+        stored.or_else(|| Some(removal()))
     }
 }
 
+/// Issue #657 — the edges several paragraphs do not show alike.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BordersApart {
+    /// Some have another line there, or none.
+    pub lines: BorderEdges,
+    /// They stand at several distances from the text.
+    pub spaces: BorderEdges,
+}
+
+impl DocumentTree {
+    /// Issue #657 — what a border dialog over the paragraphs at `paths` shows
+    /// as mixed.
+    pub fn borders_apart(&self, paths: &[BlockPath]) -> BordersApart {
+        const ALL: BorderEdges = BorderEdges {
+            between: true,
+            ..BorderEdges::SIDES
+        };
+        let bare = CellBorders::default();
+        let mut each = paths.iter().filter_map(|path| {
+            let para = self.paragraph_at_path(path)?;
+            Some(para.props.borders.as_ref().unwrap_or(&bare))
+        });
+        let mut apart = BordersApart::default();
+        let Some(first) = each.next() else {
+            return apart;
+        };
+        let theme = self.theme.as_deref();
+        let seen = |edge: &Option<BorderStroke>| edge.clone().map(|s| s.in_theme(theme));
+        for next in each {
+            for Edge { get, named, .. } in EDGES {
+                let (a, b) = (get(first), get(next));
+                *named(&mut apart.lines) |= !same_line(&seen(a), &seen(b));
+                *named(&mut apart.spaces) |= space(a) != space(b);
+            }
+            if apart.lines == ALL {
+                break;
+            }
+        }
+        apart
+    }
+}
 impl StyleCascade<'_> {
-    /// Issue #432 — make `para` show exactly `visible`'s outer edges (top /
-    /// left / bottom / right, the physical sides of the paragraph as laid
-    /// out; `None` = no border on any side) through its DIRECT `<w:pBdr>`
-    /// (`direct_overrides.borders`), then re-derive the shown borders from
-    /// the cascade ([`Self::resolve`]) — so a later restyle keeps them and
-    /// the writer has them to write. Per edge:
+    /// Issue #432 — make `para` show exactly `visible` on its edges `edges`
+    /// (the physical sides of the paragraph as laid out) through its DIRECT
+    /// `<w:pBdr>` (`direct_overrides.borders`), then re-derive the shown
+    /// borders from the cascade ([`Self::resolve`]) — so a later restyle
+    /// keeps them and the writer has them to write. Every other edge stays
+    /// the paragraph's own (issue #657). Per edge:
     ///
     /// - an edge that looks as it does now ([`same_look`]: the dialog was
     ///   pre-filled with it and the user left it alone) keeps exactly what
-    ///   the paragraph had — its own stroke with its `w:space` / `w:shadow`
-    ///   / `w:frame`, or none (it inherits);
+    ///   the paragraph had — its own stroke, or none (it inherits);
     /// - an edge set to what the style chain draws there inherits it (no
     ///   direct edge);
     /// - any other drawn edge becomes direct, with the `w:space` the edge
-    ///   it replaces had (a new edge: Word's default);
+    ///   it replaces had when `visible` names none (a new edge: Word's
+    ///   default);
     /// - an edge cleared where the style chain draws one gets the explicit
     ///   removal Word writes (`w:val="none"`), else nothing.
     ///
-    /// The `<w:between>` / inside edges stay the paragraph's own. A logical
-    /// `<w:start>` / `<w:end>` spelling (issue #352) is kept on the side it
-    /// describes while that side still has a direct edge.
+    /// A logical `<w:start>` / `<w:end>` spelling (issue #352) is kept on the
+    /// side it describes while that side still has a direct edge.
     pub fn set_direct_borders(
         &self,
         para: &mut Paragraph,
         style_defaults: &ParaProperties,
-        visible: Option<&CellBorders>,
+        visible: &CellBorders,
+        mut edges: BorderEdges,
         theme: Option<&DocumentTheme>,
     ) {
         let style_id = para.style_id.as_deref();
@@ -165,25 +260,35 @@ impl StyleCascade<'_> {
                 .borders
                 .unwrap_or_default()
         };
-        /* The paragraph's own edges, turned to the final orientation. */
-        let own = para.direct_overrides.clone().oriented_borders(rtl);
+        /* The paragraph's own edges, turned to the final orientation when the
+        command is about a side. */
+        let own_rtl = para.direct_overrides.direction == Some(TextDirection::Rtl);
+        let turned = if edges.left || edges.right {
+            rtl
+        } else {
+            own_rtl
+        };
+        let own = para.direct_overrides.clone().oriented_borders(turned);
         let own_edges = own.borders.clone().unwrap_or_default();
         let shown = para.props.borders.clone().unwrap_or_default();
-        let want = visible.cloned().unwrap_or_default();
-        let mut next = CellBorders {
-            inside_h: own_edges.inside_h.clone(),
-            inside_v: own_edges.inside_v.clone(),
-            ..CellBorders::default()
-        };
-        for (get, set, default_space) in OUTER_EDGES {
-            *set(&mut next) = direct_edge(
-                get(&want),
-                get(&own_edges),
-                get(&shown),
-                get(&inherited),
-                Some(default_space),
-                theme,
-            );
+        let mut next = own_edges.clone();
+        for Edge {
+            get,
+            set,
+            named,
+            space,
+        } in EDGES
+        {
+            if *named(&mut edges) {
+                *set(&mut next) = direct_edge(
+                    get(visible),
+                    get(&own_edges),
+                    get(&shown),
+                    get(&inherited),
+                    Some(space),
+                    theme,
+                );
+            }
         }
         /* A logical `<w:start>` / `<w:end>` spelling is kept on a side that
         still has an edge — while the direct level's own direction is the
@@ -191,13 +296,12 @@ impl StyleCascade<'_> {
         the slot ITS level's direction names). Otherwise the edges are
         stored physically: one slot cannot hold a logical edge and the
         physical edge of the side it would turn onto. */
-        let (lead, trail) = if rtl {
+        let (lead, trail) = if turned {
             (&next.right, &next.left)
         } else {
             (&next.left, &next.right)
         };
-        let own_rtl = para.direct_overrides.direction == Some(TextDirection::Rtl);
-        let spelling = if own_rtl == rtl {
+        let spelling = if own_rtl == turned {
             BorderSpelling {
                 start: own.border_spelling.start && lead.is_some(),
                 end: own.border_spelling.end && trail.is_some(),
