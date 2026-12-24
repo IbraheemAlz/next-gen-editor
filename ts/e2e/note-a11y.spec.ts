@@ -108,7 +108,7 @@ test('footnotes and endnotes are mirrored as DPUB note regions', async ({ page }
     await expect(endnote).toHaveAttribute('aria-current', 'true');
     await expect(endnote.locator('p')).toHaveAttribute('dir', 'rtl');
     await expect(page.locator('[role="status"][aria-live="polite"]')).toHaveText(
-        'Editing endnote 1',
+        'Editing endnote i',
     );
     expect(
         await mirror.evaluate((root) => root.lastElementChild?.getAttribute('role')),
@@ -116,7 +116,7 @@ test('footnotes and endnotes are mirrored as DPUB note regions', async ({ page }
     ).toBe('doc-endnotes');
     await expect(
         mirror.locator(':scope > p [role="doc-noteref"][href="#nge-a11y-endnote-1"]'),
-    ).toHaveText('1');
+    ).toHaveText('i');
 
     /* An endnote edit patches its own <li> in place. */
     await endnote.evaluate((el) => {

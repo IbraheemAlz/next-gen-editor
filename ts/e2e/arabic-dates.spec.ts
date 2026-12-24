@@ -48,7 +48,6 @@ test('a right-to-left paragraph takes a Gregorian and a Hijri date', async ({ pa
     await page.keyboard.press('Escape');
     await insertDate(page, 'Date, Hijri');
     await page.keyboard.type(' الموافق ');
-    /* The menu sends the caret it has been told (issue #964). */
     await settle(page);
     await insertDate(page, 'Date, Gregorian');
     await expect
