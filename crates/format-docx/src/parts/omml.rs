@@ -39,12 +39,15 @@ use quick_xml::writer::Writer;
 use std::borrow::Cow;
 use std::sync::Arc;
 
+#[path = "omml_change.rs"]
+mod change;
 #[path = "omml_index.rs"]
 mod index;
 #[path = "omml_look.rs"]
 mod look;
 #[path = "omml_write.rs"]
 mod write;
+pub(crate) use change::whole_change;
 pub(crate) use look::look_span;
 pub use write::{OpenFormula, formula_from, new_formula, open_formula};
 

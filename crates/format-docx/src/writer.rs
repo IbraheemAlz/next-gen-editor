@@ -12186,6 +12186,11 @@ mod formula_tests;
 #[path = "writer_formula_look_tests.rs"]
 mod formula_look_tests;
 
+/// Issue #899 — a formula put in or deleted in review mode.
+#[cfg(test)]
+#[path = "writer_formula_change_tests.rs"]
+mod formula_change_tests;
+
 /// Issues #285 / #164 — links and the relationships of the part they are in.
 #[cfg(test)]
 #[path = "writer_link_tests.rs"]

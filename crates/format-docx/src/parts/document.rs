@@ -768,6 +768,28 @@ pub(crate) fn mark_revision(kind: engine::RevisionKind, e: &BytesStart<'_>) -> e
     }
 }
 
+/// The formula `frag` as one object at byte `at`. Issue #899 — with
+/// `take_change` a change Word recorded in all of it is one around it.
+fn formula_in(
+    at: u32,
+    frag: &[u8],
+    ns: &NamespaceScope,
+    take_change: bool,
+) -> Option<(engine::InlineObject, Option<engine::Revision>)> {
+    if take_change
+        && let Some((change, decided)) = omml::whole_change(frag)
+        && let Some(formula) = omml::formula_object(at, &decided, ns)
+    {
+        let change = engine::Revision {
+            start: at,
+            end: at + '\u{FFFC}'.len_utf8() as u32,
+            ..change
+        };
+        return Some((formula, Some(change)));
+    }
+    omml::formula_object(at, frag, ns).map(|formula| (formula, None))
+}
+
 fn cut(frag: &[u8], s: usize, e: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(frag.len() - (e - s));
     out.extend_from_slice(&frag[..s]);
@@ -2169,7 +2191,10 @@ pub(crate) fn parse_document_xml_with_events(
                                 envelopes.push_verbatim(frag);
                             } else if field_code_hidden(&field_stack, &field_cap) {
                                 /* Field code: the field's own bytes. */
-                            } else if let Some(formula) = omml::formula_object(at, &frag, &ns) {
+                            } else if let Some((formula, change)) =
+                                formula_in(at, &frag, &ns, revision_stack.is_empty())
+                            {
+                                para_revisions.extend(change);
                                 comment_events.extend(omml::comment_events_in(
                                     &frag,
                                     out_blocks.len() as u32,
