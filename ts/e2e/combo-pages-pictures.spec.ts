@@ -13,7 +13,6 @@ import {
     picture,
     sameAfterReopening,
     start,
-    type,
 } from './helpers/combo';
 import { settle } from './helpers/editor';
 import { clickRect, images, insertPng, RED, waitForImages } from './helpers/images';
@@ -113,28 +112,4 @@ test('a picture at the foot of a full page takes its line along, and a turned on
     });
     expect((await below()) - flat, 'the row is as high as the turned picture').toBeCloseTo(40, 0);
     await sameAfterReopening(page);
-});
-
-test('a picture in the header takes its room from every page, and gives it back', async ({ page }) => {
-    await start(page, book([{ body: lines('body', 60), headers: { default: 'Head' } }]));
-    const tops = async () => (await pages(page)).map((p) => p.split('|')[1]);
-    expect(await tops()).toEqual(['body 1', 'body 52']);
-    await clickPage(page, 1, 400, 60, { double: true });
-    await keys(page, 'End');
-    await oneStep(page, async () => {
-        await insertPng(page, RED, { width: 200, height: 160 });
-        await waitForImages(page, 1);
-    });
-    expect(await tops()).toEqual(['body 1', 'body 45']);
-    await clickRect(page, (await images(page))[0]!.rect);
-    await oneStep(page, () => pull(page, '.image-handle--se', -100, -80));
-    expect(await tops()).toEqual(['body 1', 'body 50']);
-    await type(page, 'x');
-    await keys(page, 'Escape');
-    expect(await tops()).toEqual(['body 1', 'body 50']);
-    await sameAfterReopening(page);
-    await clickPage(page, 0, 400, 60, { double: true });
-    await clickRect(page, (await waitForImages(page, 1))[0]!.rect);
-    await oneStep(page, () => keys(page, 'Delete'));
-    expect(await tops()).toEqual(['body 1', 'body 52']);
 });

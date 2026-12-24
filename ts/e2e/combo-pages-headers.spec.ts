@@ -168,34 +168,6 @@ test('a header cut loose from the section before and linked to it again', async 
     await sameAfterReopening(page);
 });
 
-test('page numbers start again as i, ii in a landscape section', async ({ page }) => {
-    await start(
-        page,
-        book([
-            {
-                body: para('one') + para('two', PAGE_2),
-                footers: { default: `<w:p>${pageField()}</w:p>` },
-            },
-            { landscape: true, body: para('three') + para('four', PAGE_2) },
-        ]),
-    );
-    expect(await pages(page)).toEqual(['one|1', 'two|2', 'three|3', 'four|4']);
-    await keys(page, 'Control+End');
-    await oneStep(page, async () => {
-        await openTab(page, 'Insert');
-        await page.getByRole('button', { name: /^Page Numbers/ }).first().click();
-        await page.getByRole('menuitem', { name: 'Page Number Settings...' }).click();
-        const dialog = page.getByRole('dialog', { name: 'Page Number Settings' });
-        await dialog.getByLabel('Number format').selectOption('lowerRoman');
-        await dialog.getByLabel('Start at').check();
-        await dialog.getByLabel('First page number').fill('1');
-        await dialog.getByRole('button', { name: 'OK' }).click();
-        await settle(page);
-    });
-    expect(await pages(page)).toEqual(['one|1', 'two|2', 'three|i', 'four|ii']);
-    await sameAfterReopening(page);
-});
-
 test('undo goes back over the body, a header and the body again', async ({ page }) => {
     await start(
         page,

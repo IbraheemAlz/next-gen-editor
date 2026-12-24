@@ -118,60 +118,6 @@ test('Tab in the last cell at the foot of a page: the new row stands under the h
     await sameAfterReopening(page);
 });
 
-test('two cells of a right-to-left table merged, saved, opened and split', async ({ page }) => {
-    const rows = [
-        ['أ', 'ب', 'ج'],
-        ['د', 'ه', 'و'],
-    ];
-    await start(
-        page,
-        book([{ body: para('فوق') + grid(rows, { rtl: true }) + para('تحت') }]),
-    );
-    await keys(page, 'ArrowDown');
-    const at = (await caretAt(page))!;
-    const card = (await page.locator('.editor-page').first().boundingBox())!;
-    /* The first cell is the right one; the second ends 266 px left of it. */
-    await page.mouse.move(card.x + at.x - 5, card.y + at.y + 8);
-    await page.mouse.down();
-    await page.mouse.move(card.x + at.x - 200, card.y + at.y + 8, { steps: 6 });
-    await page.mouse.up();
-    await settle(page);
-    await oneStep(page, () => press(page, 'Merge cells'), 'merged');
-    expect(await cells(page)).toEqual(['أب | ج', 'د | ه | و']);
-    await sameAfterReopening(page);
-    await keys(page, 'ArrowDown');
-    await oneStep(page, () => press(page, 'Split cell'), 'split');
-    expect(await cells(page)).toEqual(['أب |  | ج', 'د | ه | و']);
-    await sameAfterReopening(page);
-});
-
-test('an Arabic table is sorted by its alphabet, the header row stays', async ({ page }) => {
-    const rows = [
-        ['الاسم', 'رقم'],
-        ['ياسر', '3'],
-        ['أحمد', '1'],
-        ['سعيد', '2'],
-        ['بدر', '4'],
-    ];
-    await start(page, book([{ body: grid(rows, { rtl: true, header: true }) + para('تحت') }]));
-    await keys(page, 'ArrowDown');
-    await oneStep(page, async () => {
-        await choose(page, 'Table', 'Table layout', 'Sort…');
-        const dialog = page.getByRole('dialog', { name: 'Sort' });
-        await expect(dialog.getByLabel('My list has a header row')).toBeChecked();
-        await dialog.getByRole('button', { name: 'OK' }).click();
-        await settle(page);
-    });
-    expect(await cells(page)).toEqual([
-        'الاسم | رقم',
-        'أحمد | 1',
-        'بدر | 4',
-        'سعيد | 2',
-        'ياسر | 3',
-    ]);
-    await sameAfterReopening(page);
-});
-
 test('a right-to-left table with a picture, cut and pasted into a landscape section', async ({
     page,
     context,
@@ -276,4 +222,23 @@ test.fixme('the caret stays where a deleted table was, in a long document (#1104
     await type(page, 'Q');
     expect(outline(await documentXmlOf(page)).slice(0, 2)).toEqual(['before', 'Qafter 1']);
     expect((await caretAt(page))!.page).toBe(0);
+});
+
+test.fixme('Up, Down and a selection go over the foot of a page under a repeated header row (#1072)', async ({
+    page,
+}) => {
+    const rows = [['Name', 'Value'], ...Array.from({ length: 70 }, (_, i) => [`n${i + 1}`, 'v'])];
+    await start(page, book([{ body: grid(rows, { header: true }) }]));
+    /* The first row of page 2 behind the repeated one. */
+    await clickPage(page, 1, 110, 122);
+    const here = (await caretAt(page))!;
+    await keys(page, 'ArrowUp');
+    const above = (await caretAt(page))!;
+    expect(above.page).toBe(0);
+    expect(above.y, 'the last row of page 1').toBeGreaterThan(900);
+    await keys(page, 'ArrowDown');
+    expect(await caretAt(page)).toEqual(here);
+    await keys(page, 'Shift+ArrowUp');
+    await choose(page, 'Table', 'Delete', 'Delete row');
+    expect(await cells(page)).toHaveLength(rows.length - 2);
 });

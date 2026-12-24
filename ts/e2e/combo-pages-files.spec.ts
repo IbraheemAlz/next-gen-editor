@@ -4,6 +4,7 @@ import {
     caretAt,
     choose,
     clickPage,
+    documentXmlOf,
     grid,
     keys,
     look,
@@ -19,14 +20,16 @@ import {
     start,
     type,
 } from './helpers/combo';
-import { ribbonTool, settle } from './helpers/editor';
+import { boot, ribbonTool, settle, type RibbonTab } from './helpers/editor';
 import { crash } from './helpers/event-log';
 import { newDocument } from './helpers/files';
+import { insertPng, RED } from './helpers/images';
 import { printedPdf, prints, recordPrints } from './helpers/print';
 import { setTracking, showMarkup } from './helpers/review';
+import { pickTableSize } from './helpers/tables';
 
 /* The File menu, a crash, a print and Replace All while a header, a footer or
- * a footnote is open. Real clicks and keys. */
+ * a footnote is open, and a whole document made by hand. Real clicks and keys. */
 
 test.use({ viewport: { width: 1500, height: 1300 } });
 
@@ -147,4 +150,47 @@ test('a print with the header open prints what is seen, and the header stays ope
     await expect(storyOpen(page)).toHaveCount(1);
     await type(page, '!');
     expect((await pages(page))[0]).toMatch(/^Head words!\|/);
+});
+
+test('a report made by hand in a new document: undone to the empty page, redone, reopened', async ({
+    page,
+}) => {
+    const press = async (tab: RibbonTab, name: string | RegExp) => {
+        await (await ribbonTool(page, tab, name)).click();
+        await settle(page);
+    };
+    await boot(page);
+    await newDocument(page);
+    const empty = await documentXmlOf(page);
+    await press('Insert', 'Edit header');
+    await type(page, 'Head');
+    await keys(page, 'Escape', 'Control+Alt+Digit1');
+    await type(page, 'Intro');
+    await keys(page, 'Enter');
+    await type(page, 'text');
+    await press('References', 'Insert footnote');
+    await type(page, 'note');
+    await keys(page, 'Escape', 'End', 'Enter');
+    await insertPng(page, RED, { width: 300, height: 200 });
+    await keys(page, 'Enter');
+    await pickTableSize(page, 2, 1);
+    for (const key of ['a', 'Tab', 'b', 'Tab', 'c']) await page.keyboard.press(key);
+    await keys(page, 'Control+End');
+    await choose(page, 'Layout', 'Insert break', 'Section Break (Next Page)');
+    await choose(page, 'Layout', 'Orientation', 'Landscape');
+    await keys(page, 'Control+Alt+Digit1');
+    await type(page, 'Annex');
+    await keys(page, 'Control+Home');
+    await press('References', /Table of Contents/);
+
+    const made = await documentXmlOf(page);
+    const [first, ...more] = await pages(page);
+    expect(first).toMatch(/^Head\|Intro1\|\.+\|Annex2\|\.+\|Intro\|text1\|a\|b\|c\|1 note$/);
+    expect(more).toEqual(['Head|Annex']);
+    /* More presses than there are steps: the ones too many do nothing. */
+    for (let n = 0; n < 24; n++) await page.keyboard.press('Control+z');
+    expect(await documentXmlOf(page)).toBe(empty);
+    for (let n = 0; n < 24; n++) await page.keyboard.press('Control+y');
+    expect(await documentXmlOf(page)).toBe(made);
+    await sameAfterReopening(page);
 });

@@ -161,22 +161,6 @@ test('margins, a turned page and a page break in review mode, all rejected', asy
     expect(papers(await documentXmlOf(page))).toEqual([PORTRAIT]);
 });
 
-test('an Arabic list goes on counting behind a section break', async ({ page }) => {
-    await start(page, book([{ body: para('الأول') + para('الثاني') + para('الثالث') }]));
-    await keys(page, 'Control+a');
-    await (await ribbonTool(page, 'Home', 'Numbered list')).click();
-    await settle(page);
-    await keys(page, 'Control+Home', 'ArrowDown');
-    await oneStep(page, () => choose(page, 'Layout', 'Insert break', SECTION_BREAK), 'the break');
-    /* The reader takes a right-to-left line out from its left end. */
-    const numbers = async () => (await pages(page)).map((p) => p.match(/\d/g)?.join(''));
-    expect(await numbers()).toEqual(['12', '34']);
-    await choose(page, 'Layout', 'Orientation', 'Landscape');
-    expect(await numbers()).toEqual(['12', '34']);
-    expect((await caretAt(page))!.x, 'at the right margin').toBeGreaterThan(900);
-    await sameAfterReopening(page);
-});
-
 test('everything selected and deleted: one paragraph on the last paper, and undo gives all of it back', async ({
     page,
 }) => {

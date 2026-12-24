@@ -12,13 +12,13 @@ import { DOCX_MIME } from './tables';
  * combination is asked: is it one undo step and does redo bring it back, and
  * does the saved file open as the same pages. */
 
-export const INPUT = 'textarea[data-nge-hidden-input]';
+const INPUT = 'textarea[data-nge-hidden-input]';
 
 /* ---- documents ----------------------------------------------------------- */
 
 /** 11 pt Liberation Sans without paragraph spacing, so a line is a line; the
  *  styles a person uses most. */
-export const STYLES =
+const STYLES =
     `${XML}<w:styles ${NS}><w:docDefaults><w:rPrDefault><w:rPr>` +
     '<w:rFonts w:ascii="Liberation Sans" w:hAnsi="Liberation Sans" w:cs="Amiri"/>' +
     '<w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults>' +
@@ -51,7 +51,7 @@ export const heading = (text: string): string => para(text, '<w:pStyle w:val="He
 export const lines = (what: string, n: number): string =>
     Array.from({ length: n }, (_, i) => para(`${what} ${i + 1}`)).join('');
 
-export interface TableLook {
+interface TableLook {
     /** A right-to-left table. */
     rtl?: boolean;
     /** The first row repeats on every page. */
@@ -81,7 +81,7 @@ export function grid(rows: string[][], look: TableLook = {}): string {
 }
 
 type Kind = 'default' | 'first' | 'even';
-export interface Section {
+interface Section {
     /** The section's blocks; the last one is a paragraph. */
     body: string;
     landscape?: boolean;
@@ -97,7 +97,7 @@ export interface Section {
     more?: string;
 }
 
-export interface BookParts {
+interface BookParts {
     /** Odd and even pages differ. */
     evenOdd?: boolean;
     /** The texts of the footnotes 1, 2, …; `note(n)` refers to one. */
@@ -259,7 +259,7 @@ export async function choose(
 /* ---- what the document is ------------------------------------------------ */
 
 /** The parts of a package that say what the document is, by name. */
-export function partsOf(zip: Uint8Array): Record<string, string> {
+function partsOf(zip: Uint8Array): Record<string, string> {
     const buf = Buffer.from(zip);
     const eocd = buf.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
     const out: Record<string, string> = {};
@@ -335,7 +335,7 @@ export async function pages(page: Page): Promise<string[]> {
     );
 }
 
-export interface Look {
+interface Look {
     parts: Record<string, string>;
     pages: string[];
     pictures: string[];
