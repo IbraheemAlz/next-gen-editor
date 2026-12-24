@@ -145,6 +145,27 @@ test('some words become a character style, and one undo takes it all back', asyn
     expect((await save(page)).paragraphs).toEqual(before);
 });
 
+test('what one types before the engine has answered counts', async ({ page }) => {
+    await goTo(page, 1);
+    await press(page, 'Control+Shift+ArrowRight', 'Control+b');
+    await page.evaluate(() => {
+        const client = (window as any).__engineClient;
+        const send = client.dispatch.bind(client);
+        client.dispatch = async (cmd: { type: string }, ...rest: unknown[]) => {
+            const evt = await send(cmd, ...rest);
+            const late = cmd.type === 'GET_STYLE_GALLERY' ? 1_000 : 0;
+            await new Promise((done) => setTimeout(done, late));
+            return evt;
+        };
+    });
+    await openCreate(page);
+    await page.keyboard.type('Key word');
+    await page.keyboard.press('Enter');
+    await expect(dialog(page)).toBeHidden();
+    await settle(page);
+    await expect(trigger(page)).toHaveAccessibleName('Character style: Key word');
+});
+
 test('a name no style can have is refused in the dialog', async ({ page }) => {
     await goTo(page, 1);
     await openCreate(page);

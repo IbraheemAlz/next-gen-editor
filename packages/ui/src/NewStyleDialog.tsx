@@ -4,8 +4,9 @@
  *
  * What the engine says when the dialog opens decides what it begins with: a
  * character style for a part of one paragraph's text, else a paragraph style,
- * and the first free name. "Based on" and the style of the next paragraph go
- * along only when the user picks one.
+ * and the first free name. What the user has filled in by then stays, and
+ * "Create" waits for the answer. "Based on" and the style of the next paragraph
+ * go along only when the user picks one.
  */
 import {
     createEffect,
@@ -50,24 +51,32 @@ export const NewStyleDialog: Component<NewStyleDialogProps> = (props) => {
     const characterStyles = () => state.characterStyleGallery() ?? [];
     const parents = () => (kind() === 'Paragraph' ? paragraphStyles() : characterStyles());
     const own = () => (kind() === 'Paragraph' ? props.paragraphStyle : props.characterStyle);
+    let chosen = false;
     const choose = (kind: StyleKind) => {
         setKind(kind);
         setBasedOn('');
     };
 
+    let begun: Promise<void> = Promise.resolve();
+    const begin = async () => {
+        chosen = false;
+        choose('Paragraph');
+        setName('');
+        setNext('');
+        setMessage('');
+        const evt = await cmd.getStyleGallery();
+        if (evt.type !== 'STYLE_GALLERY') return;
+        if (evt.part_of_paragraph && !chosen) choose('Character');
+        if (name() !== '') return;
+        const styles = [...evt.paragraph_styles, ...(evt.character_styles ?? [])];
+        setName(proposedName(styles.map((style) => style.name)));
+        nameBox?.select();
+    };
     createEffect(
         on(
             () => props.open,
-            async (open) => {
-                if (!open) return;
-                setNext('');
-                setMessage('');
-                const evt = await cmd.getStyleGallery();
-                if (evt.type !== 'STYLE_GALLERY') return;
-                choose(evt.part_of_paragraph ? 'Character' : 'Paragraph');
-                const styles = [...evt.paragraph_styles, ...(evt.character_styles ?? [])];
-                setName(proposedName(styles.map((style) => style.name)));
-                nameBox?.select();
+            (open) => {
+                if (open) begun = begin();
             },
         ),
     );
@@ -76,13 +85,21 @@ export const NewStyleDialog: Component<NewStyleDialogProps> = (props) => {
         props.onClose();
         focusEditorInput();
     };
-    const create = async () => {
-        const evt = await cmd.newStyle({
+    const ask = async () => {
+        await begun;
+        return cmd.newStyle({
             name: name(),
             kind: kind(),
             ...(basedOn() === '' ? {} : { basedOn: basedOn() }),
             ...(next() === '' || kind() === 'Character' ? {} : { next: next() }),
         });
+    };
+    /* A second click finds the first one's style there. */
+    let asked = false;
+    const create = async () => {
+        if (asked) return;
+        asked = true;
+        const evt = await ask().finally(() => (asked = false));
         if (evt.type === 'ERROR') {
             setMessage(refusalText(evt));
             nameBox?.focus();
@@ -108,7 +125,6 @@ export const NewStyleDialog: Component<NewStyleDialogProps> = (props) => {
             title="Create a style"
             description="The new style has the look of the selected text, and the text is put into it."
             onClose={close}
-            size="sm"
             footer={
                 <>
                     <button class="nge-btn" type="button" onClick={close}>
@@ -163,7 +179,10 @@ export const NewStyleDialog: Component<NewStyleDialogProps> = (props) => {
                         id={`${id}-kind`}
                         class="nge-form__select"
                         value={kind()}
-                        onChange={(e) => choose(e.currentTarget.value as StyleKind)}
+                        onChange={(e) => {
+                            chosen = true;
+                            choose(e.currentTarget.value as StyleKind);
+                        }}
                     >
                         <option value="Paragraph">Paragraph: whole paragraphs</option>
                         <option value="Character">Character: the selected text</option>
@@ -177,7 +196,10 @@ export const NewStyleDialog: Component<NewStyleDialogProps> = (props) => {
                         id={`${id}-based-on`}
                         class="nge-form__select"
                         value={basedOn()}
-                        onChange={(e) => setBasedOn(e.currentTarget.value)}
+                        onChange={(e) => {
+                            chosen = true;
+                            setBasedOn(e.currentTarget.value);
+                        }}
                     >
                         <Styles usual={`${own()} (the text's style)`} styles={parents()} />
                     </select>

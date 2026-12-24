@@ -63,4 +63,5 @@
 
 .nge-styles__actions .nge-menu__item {
     white-space: normal;
+    overflow-wrap: anywhere;
 }

@@ -69,6 +69,7 @@ export const StyleRow: ParentComponent<StyleRowProps> = (props) => {
                     class="nge-styles__more"
                     type="button"
                     role="menuitem"
+                    data-nge-beside
                     aria-label={label()}
                     title={label()}
                     {...more.trigger}

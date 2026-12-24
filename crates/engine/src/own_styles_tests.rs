@@ -847,7 +847,7 @@ fn in_a_table_the_style_leaves_out_what_the_table_gives() {
         },
         ..Default::default()
     };
-    d.blocks.push_back(Block::Table(table.into()));
+    d.blocks.push_back(Block::Table(table));
     let path = BlockPath {
         steps: vec![
             PathStep::Block(1),

@@ -182,7 +182,8 @@ discipline.
   and close from an item with `menu.close()`. It owns `aria-haspopup` /
   `aria-expanded` / `aria-controls`, focus into the list on open (checked item,
   else the first enabled one), the roving `tabindex`, Up / Down / Home / End
-  (disabled items skipped), Escape (this menu; focus back to who had it: the trigger, or the
+  (disabled items skipped, and a button beside an item, `data-nge-beside`, whose
+  list the forward arrow opens from the item: `StyleRow`), Escape (this menu; focus back to who had it: the trigger, or the
   document when the mouse opened it, #1155), Tab
   (whole tree, focus to the root trigger, Tab continues), submenus
   (`createMenu({ parent })`: forward / back arrow, mirrored in RTL) and the
