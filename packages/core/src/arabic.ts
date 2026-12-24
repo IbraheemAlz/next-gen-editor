@@ -799,7 +799,7 @@ export const ARABIC: Words = {
     '“{file}” is larger than 64 MB, so it was not added.':
         'حجم «{file}» أكبر من 64 ميغابايت، لذلك لم يُضف.',
     '“{file}” is not a font file the editor can read (.ttf or .otf), or it is damaged.':
-        '«{file}» ليس ملف خط يستطيع المحرر قراءته (TTF أو OTF)، أو أنه تالف.',
+        '«{file}» ليس ملف خط يستطيع المحرر قراءته (‎.ttf أو ‎.otf)، أو أنه تالف.',
     '“{file}” can be used until this page is closed. This browser does not keep it: its storage is blocked or full.':
         'يمكن استخدام «{file}» إلى أن تُغلق هذه الصفحة. لا يحتفظ به هذا المتصفح لأن مساحة التخزين فيه محظورة أو ممتلئة.',
     'A font in this document cannot be used': 'يتعذر استخدام خط في هذا المستند',

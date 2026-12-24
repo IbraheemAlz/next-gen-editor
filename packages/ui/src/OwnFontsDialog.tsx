@@ -95,7 +95,7 @@ export const OwnFontsDialog: Component<OwnFontsDialogProps> = (props) => {
             </p>
             <Show when={problemLines(added()).length > 0}>
                 <ul class="nge-own-fonts__problems" role="alert">
-                    <For each={problemLines(added())}>{(line) => <li dir="auto">{line}</li>}</For>
+                    <For each={problemLines(added())}>{(line) => <li>{line}</li>}</For>
                 </ul>
             </Show>
             <Show

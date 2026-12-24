@@ -3,6 +3,7 @@ import { boot, openTab, settle } from './helpers/editor';
 import { crash, snapshotted } from './helpers/event-log';
 import { openFile } from './helpers/files';
 import { caretBox } from './helpers/images';
+import { ar, Walk } from './helpers/interface-walk';
 import { documentIn, documentWith, madeFont } from './helpers/made-font';
 
 /* Issue #1306 - a document that has its fonts with it is shown in them. Issue
@@ -128,4 +129,30 @@ test('font files are added once, and there for every document until they are rem
     await later.keyboard.press('Escape');
     expect(await lineWidth(later)).toBeCloseTo(substitute, 1);
     await expect.poll(() => under(page, 'Your fonts'), 'gone from the other tab').toEqual([]);
+});
+
+test('the box and the bar speak Arabic too', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.addInitScript(() => localStorage.setItem('nge.language', 'ar'));
+    await boot(page);
+    const walk = new Walk(page);
+    await openFile(page, documentWith({ family: FAMILY, rights: 2 }));
+    await expect(page.locator('[data-kinds~="document-fonts"]')).toBeVisible();
+    await walk.look('a font that may not be used');
+
+    const families = page.getByRole('combobox', { name: ar('Font family') });
+    await families.selectOption({ label: ar('Add a font…') });
+    const dialog = page.getByRole('dialog', { name: ar('Your fonts') });
+    await expect(dialog.getByText(ar('No fonts added yet.'))).toBeVisible();
+    await walk.look('no fonts yet');
+    await dialog.getByLabel(ar('Font files')).setInputFiles([
+        fontFile('house.ttf', madeFont({ family: FAMILY })),
+        fontFile('broken.ttf', madeFont({ family: 'Broken' }).subarray(0, 5000)),
+    ]);
+    await expect(dialog.getByRole('alert')).toContainText('broken.ttf');
+    await expect(dialog.getByRole('listitem').filter({ hasText: FAMILY })).toContainText(
+        ar('Regular'),
+    );
+    await walk.look('a font and a broken file');
+    expect(walk.found).toEqual([]);
 });
