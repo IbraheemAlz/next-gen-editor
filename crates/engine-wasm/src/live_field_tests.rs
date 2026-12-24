@@ -215,3 +215,74 @@ fn typing_keeps_the_values_of_the_pages() {
         );
     }
 }
+
+/// Issue #140 — the lines beside a floating picture. `number` is the text of
+/// the field, or plain text where `code` says none.
+fn beside_a_picture(number: &str, code: Option<&str>) -> DocumentTree {
+    let front = "Text flows on both sides of the picture ";
+    let text = format!(
+        "\u{FFFC}{front}{number} {}",
+        "and goes on behind it ".repeat(20)
+    );
+    let start = (3 + front.len()) as u32;
+    let mut doc = DocumentTree::from_text(&"\u{000C}".repeat(11));
+    let field = |code: &str| engine::Field {
+        start,
+        end: start + number.len() as u32,
+        instruction: code.into(),
+        span: None,
+        source: None,
+    };
+    let picture = engine::InlineObject {
+        at: 0,
+        kind: engine::InlineKind::Image {
+            rel_id: "nge_float_1".to_string(),
+            width_emu: 914_400,
+            height_emu: 457_200,
+            media_key: None,
+            framing: Default::default(),
+        },
+        anchor: Some(Box::new(engine::FloatAnchor {
+            position_h: engine::HPosition {
+                relative_from: engine::HRelativeFrom::Column,
+                offset: engine::FloatOffset::Emu(1_371_600),
+            },
+            wrap: engine::WrapKind::Square,
+            ..engine::FloatAnchor::default()
+        })),
+        source_xml: None,
+        drawing: None,
+    };
+    doc.blocks
+        .push_back(engine::Block::Paragraph(engine::Paragraph {
+            text,
+            fields: code.map(field).into_iter().collect(),
+            inline_objects: vec![picture],
+            ..Default::default()
+        }));
+    doc
+}
+
+#[test]
+fn a_value_beside_a_float_flows_around_it() {
+    let laid = |doc: DocumentTree| {
+        let e = at_scale_1(doc);
+        let (pages, _, paths, info) = e.build_pages(1.0, false, None).expect("layout");
+        assert!(info.degradations.is_empty(), "{:?}", info.degradations);
+        let (page, on) = (pages.last().expect("a page"), paths.last().expect("one"));
+        let pb = page.blocks.last().expect("a block").as_paragraph();
+        let pb = pb.expect("text").clone();
+        let source = e.undo.current().paragraph_at_path(on.last().expect("one"));
+        let float = page.floats.first().map(|f| (f.at, f.origin));
+        (painted_lines(&pb, source.expect("it")), pb, float)
+    };
+    let (live, pb, float) = laid(beside_a_picture("1", Some("PAGE")));
+    let (said, plain, beside) = laid(beside_a_picture("12", None));
+    assert!(pb.lines.iter().any(|l| !l.segments.is_empty()), "beside it");
+    assert!(live.concat().contains("picture 12 and"), "{live:?}");
+    assert_eq!(live, said);
+    let places =
+        |pb: &ParagraphBox| -> Vec<_> { pb.lines.iter().map(|l| (l.origin, l.width)).collect() };
+    assert_eq!(places(&pb), places(&plain));
+    assert_eq!(float, beside);
+}
