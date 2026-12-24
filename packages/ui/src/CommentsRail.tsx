@@ -242,6 +242,7 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
         threads: places,
         goTo: (id) => void goTo(id),
         remove: (id) => void remove(id),
+        refresh: () => void refresh(),
     });
     onCleanup(() => focus.setList(undefined));
 

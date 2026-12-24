@@ -26,6 +26,8 @@ export interface CommentList {
     goTo(id: number): void;
     /** With its replies. */
     remove(id: number): void;
+    /** A comment was written: list it now. */
+    refresh(): void;
 }
 
 export interface CommentFocus {

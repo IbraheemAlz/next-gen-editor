@@ -189,7 +189,10 @@ export const NewCommentButton: Component = () => {
         draft.close();
         reviewPaneFor(engine).showNew();
         const answer = await answerOf(cmd.insertComment(words, signature()));
-        if (answer !== undefined && answer.type !== 'ERROR') return;
+        if (answer !== undefined && answer.type !== 'ERROR') {
+            commentFocusFor(engine).list()?.refresh();
+            return;
+        }
         /* Before what was written in the meantime. */
         drafts.write(NEW_COMMENT, text() === '' ? words : `${words}\n${text()}`);
         if (answer !== undefined) draft.show();
