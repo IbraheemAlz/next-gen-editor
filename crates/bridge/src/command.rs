@@ -9,7 +9,8 @@ use crate::common::{
     LogicalRange, PaperSize, PictureFraming, PictureOffset, PictureSize, Point, Rect,
     RendererDowngrade, TextBoxHop, ThemeColor, UnderlineStyle, VerticalScript,
 };
-use crate::password::Password;
+use crate::event::ProtectionMode;
+use crate::password::{Password, ProtectionSeal};
 use crate::review::{ChangeTarget, MarkupView};
 use crate::table::{
     CellMarginSides, ParagraphSortKey, TableAlignment, TableAutoFit, TableAxis, TableCellsPatch,
@@ -2134,6 +2135,45 @@ pub enum Command {
         /// What the page calls the breaks, in the language of the shell.
         #[serde(default)]
         names: FormattingMarkNames,
+    },
+    /// Issue #447 — Word's "Stop Protection": the document may be edited
+    /// again, and a save writes it without `<w:documentProtection>`. No undo
+    /// step. Replies [`crate::Event::SelectionChanged`]. `WrongPassword` when
+    /// the protection has a password and this is not it (or none is given),
+    /// `UnsupportedHere` when the file does not say in a way that can be
+    /// checked what it is.
+    StopProtection {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        password: Option<Password>,
+        /// The password was right and is not told here: what the journal
+        /// keeps of this command. Believed only while a recovery replays the
+        /// journal.
+        #[serde(default)]
+        #[tsify(optional)]
+        proven: bool,
+    },
+    /// Issue #1343 — Word's "Restrict Editing": from now on the document takes
+    /// only what `mode` allows, here and in the saved file. With a password
+    /// it takes the password to end it. No undo step, and the history ends
+    /// here: Undo would change a document that is not to be changed. Replies
+    /// [`crate::Event::SelectionChanged`]; refused while the document is
+    /// protected already.
+    ProtectDocument {
+        mode: ProtectionMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        password: Option<Password>,
+        /// What became of a password that is not told here: what the journal
+        /// keeps of this command.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        seal: Option<ProtectionSeal>,
+        /// There was a password, and nobody can say what became of it: the
+        /// command does nothing, or anybody could end the protection.
+        #[serde(default)]
+        #[tsify(optional)]
+        withheld: bool,
     },
 }
 

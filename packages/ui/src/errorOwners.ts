@@ -22,6 +22,9 @@ const SHOWN_BY_THEIR_CONTROL: ReadonlySet<string> = new Set([
     'SAVE_DOCUMENT',
     /* Issue #445 - `FilePasswordDialog` says why in the box. */
     'SET_DOCUMENT_PASSWORD',
+    /* Issues #447 / #1343 - `RestrictEditing` does. */
+    'STOP_PROTECTION',
+    'PROTECT_DOCUMENT',
     /* Issue #866 - the dialogs of the References menu say why in the box. */
     'ADD_BOOKMARK',
     'DELETE_BOOKMARK',

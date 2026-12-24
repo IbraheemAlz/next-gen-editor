@@ -193,6 +193,7 @@ export { PageCounter } from './PageCounter';
 export type { PageCounterProps } from './PageCounter';
 
 export { ProtectionBadge, PROTECTION_LABELS } from './ProtectionBadge';
+export { RestrictEditingButton, RestrictEditingDialog } from './RestrictEditing';
 
 export { SettingsMenu } from './SettingsMenu';
 

@@ -97,8 +97,9 @@ pub enum StoryPolicy {
 pub enum ProtectionClass {
     /// Never refused: changes nothing in the document (queries, view,
     /// selection), replaces the document wholesale (loads, close,
-    /// recovery — a new document brings its own protection), or replays
-    /// history the protection already admitted (undo / redo).
+    /// recovery — a new document brings its own protection), replays
+    /// history the protection already admitted (undo / redo), or asks for
+    /// the password itself (`StopProtection`).
     Exempt,
     /// Comment threads (insert / edit / reply / resolve / delete): admitted
     /// by `comments` and `trackedChanges`.
@@ -205,7 +206,9 @@ pub enum JournalForm {
     /// worker asks the engine right after the reply (the reply goes out
     /// first, D2.8). The resolved form replays without layout:
     /// `RestoreSelection` is [`Self::AsSent`], and a band entry that
-    /// carries its `slot` reads no layout.
+    /// carries its `slot` reads no layout. So are the two commands whose
+    /// password the journal must not hold (issue #447): what became of it
+    /// stands in its place.
     Resolved,
     /// Issue #430 — journalled with the font it picks by the font's name
     /// (`Engine::journal_entry` too): the id a host loaded it under says
@@ -848,6 +851,10 @@ command_meta! {
     SetHeadingNumbers { .. } => M::FORMAT ; (numbers: T::Nested),
     // Issue #1261 - paint; the page tells every engine anew (`TOLD_ANEW`).
     SetFormattingMarks { .. } => M::VIEW ; (names: T::Nested),
+    // Issues #447 / #1343 - the journal keeps both without the password: that
+    // it was right, and the hash the file has.
+    StopProtection { .. } => M::FORMAT.protection(P::Exempt).journal_resolved() ; (),
+    ProtectDocument { .. } => M::FORMAT.journal_resolved() ; (),
 }
 
 impl CommandKind {
@@ -1142,7 +1149,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 187;
+    const EXPECTED_VARIANT_COUNT: usize = 189;
 
     #[test]
     fn command_meta_is_exhaustive() {
@@ -1287,9 +1294,13 @@ mod tests {
                     m.new_document
                         || matches!(
                             kind,
-                            CommandKind::Undo | CommandKind::Redo | CommandKind::Recover
+                            CommandKind::Undo
+                                | CommandKind::Redo
+                                | CommandKind::Recover
+                                | CommandKind::StopProtection
                         ),
-                    "{kind:?}: only document replacements and history are exempt"
+                    "{kind:?}: only document replacements, history and the end of the \
+                     protection are exempt"
                 );
             }
         }
@@ -1401,6 +1412,8 @@ mod tests {
                 K::GoToChange,
                 K::ResolveSelectedChanges,
                 K::GoToNote,
+                K::StopProtection,
+                K::ProtectDocument,
             ],
             "a new layout-dependent command is journalled resolved (and the engine's \
              `journal_entry` knows its resolved form)"
@@ -1408,7 +1421,8 @@ mod tests {
         for k in &resolved {
             let m = k.meta();
             /* Issues #864 / #1050 / #137 / #750 — these carry what they read
-            off the layout; issue #47 — a decision the change it was about. */
+            off the layout; issue #47 — a decision the change it was about;
+            issue #447 — what became of a password. */
             let carries = matches!(
                 k,
                 K::SetImageWrap
@@ -1418,6 +1432,8 @@ mod tests {
                     | K::AutoFitTable
                     | K::InsertPageNumbers
                     | K::ResolveSelectedChanges
+                    | K::StopProtection
+                    | K::ProtectDocument
             );
             assert!(m.logged && (m.moves_selection || carries), "{k:?}");
         }

@@ -7,7 +7,9 @@
 //! `SetEvenOddHeaders` command), `<w:trackRevisions/>` (the engine's review
 //! mode, stamped onto the saved tree), `<w:mirrorMargins/>` (issue #610,
 //! the `SetPageSetup` command) and `<w:displayBackgroundShape/>` (issue
-//! #860, `SetPageColor`). Each is compared with what the ONE
+//! #860, `SetPageColor`); and `<w:documentProtection>` (issue #447,
+//! [`protection_xml`]: `StopProtection` takes it out, `ProtectDocument` puts
+//! one in). Each is compared with what the ONE
 //! settings parse ([`crate::parts::settings::parse_settings_xml`]) reads
 //! from the source part:
 //!
@@ -32,7 +34,7 @@
 use super::part_edit::{Edit, scan};
 use crate::parts::footnotes::emit_note_pr;
 use crate::parts::settings::{SettingsPart, parse_settings_xml};
-use engine::{DocumentSettings, NoteProps};
+use engine::{DocumentProtection, DocumentSettings, NoteProps};
 
 /// CT_Settings' child sequence (ECMA-376 Part 1 §17.15.1.78), qualified
 /// with the prefixes the reader canonicalises to (issue #394). A child not
@@ -177,48 +179,107 @@ const TOGGLES: [Toggle; 4] = [
 ];
 
 /// Issue #354 — the patched `settings.xml` for the live `settings`, or
-/// `None` when every owned toggle still reads as the source part says
+/// `None` when every owned setting still reads as the source part says
 /// (the passthrough keeps the bytes) or the part cannot be patched (it
 /// is then kept as it is — the reader saw the same unreadable part).
 pub(super) fn patch_settings_xml(xml: &[u8], settings: &DocumentSettings) -> Option<Vec<u8>> {
     let source = parse_settings_xml(xml).ok()?;
-    let changed: Vec<(usize, &Toggle, bool)> = TOGGLES
+    /* What stands in the part from now on: an element, or nothing. */
+    let mut changed: Vec<(&str, Option<String>)> = TOGGLES
         .iter()
         .filter_map(|t| {
             let live = (t.live)(settings);
-            (live != (t.source)(&source)).then(|| (rank(t.qname.as_bytes()).unwrap_or(0), t, live))
+            let element = live.then(|| format!("<{}/>", t.qname));
+            (live != (t.source)(&source)).then_some((t.qname, element))
         })
         .collect();
+    if settings.protection != source.protection {
+        let strict = xml.windows(STRICT.len()).any(|w| w == STRICT);
+        let element = settings.protection.as_ref();
+        changed.push((PROTECTION, element.map(|p| protection_xml(p, strict))));
+    }
     if changed.is_empty() {
         return None;
     }
     let layout = scan(xml, b"w:settings")?;
     let mut edits: Vec<Edit> = Vec::new();
-    for &(toggle_rank, toggle, on) in &changed {
+    for (qname, element) in changed {
         /* Every source occurrence goes (an off spelling when turning on). */
         edits.extend(
             layout
                 .children
                 .iter()
-                .filter(|c| c.qname == toggle.qname.as_bytes())
+                .filter(|c| c.qname == qname.as_bytes())
                 .map(|c| Edit::replace(c, String::new())),
         );
-        if !on {
+        let Some(element) = element else {
             continue;
-        }
-        /* After the last child the schema ranks before this toggle. */
+        };
+        /* After the last child the schema ranks before this one. */
+        let own = rank(qname.as_bytes()).unwrap_or(0);
         let before = layout
             .children
             .iter()
-            .rposition(|c| rank(&c.qname).is_some_and(|r| r < toggle_rank));
-        edits.push(layout.insert_after(before, format!("<{}/>", toggle.qname)));
+            .rposition(|c| rank(&c.qname).is_some_and(|r| r < own));
+        edits.push(layout.insert_after(before, element));
     }
     layout.apply(xml, edits)
 }
 
+const PROTECTION: &str = "w:documentProtection";
+
+/// The namespace of a part in ISO 29500 Strict.
+const STRICT: &[u8] = b"http://purl.oclc.org/ooxml/wordprocessingml/main";
+
+/// Issue #447 — `<w:documentProtection>` as Word writes it. The attributes of
+/// a password have two spellings (ECMA-376 Part 1 §17.15.1.29, Part 4
+/// §14.7.1): Word's files have the older one, which names the hash by a
+/// number; `strict` files do not know it, nor does it name every hash.
+fn protection_xml(protection: &DocumentProtection, strict: bool) -> String {
+    let mut xml = format!("<{PROTECTION}");
+    let mut attr = |name: &str, value: &str| {
+        xml.push_str(&format!(" w:{name}=\""));
+        super::push_escaped_attr(value, &mut xml);
+        xml.push('"');
+    };
+    if let Some(edit) = protection.edit {
+        attr("edit", edit.as_ooxml());
+    }
+    attr(
+        "enforcement",
+        if protection.enforcement { "1" } else { "0" },
+    );
+    if let Some(hash) = protection.hash.as_deref() {
+        let algorithm = protection.algorithm.as_deref().unwrap_or_default();
+        let salt = protection.salt.as_deref().unwrap_or_default();
+        let rounds = protection.spin_count.unwrap_or(0).to_string();
+        let sid = engine::protection::crypt_algorithm_sid(algorithm);
+        match sid.filter(|_| !strict) {
+            Some(sid) => {
+                let provider = if sid < 12 { "rsaFull" } else { "rsaAES" };
+                attr("cryptProviderType", provider);
+                attr("cryptAlgorithmClass", "hash");
+                attr("cryptAlgorithmType", "typeAny");
+                attr("cryptAlgorithmSid", &sid.to_string());
+                attr("cryptSpinCount", &rounds);
+                attr("hash", hash);
+                attr("salt", salt);
+            }
+            None => {
+                attr("algorithmName", algorithm);
+                attr("hashValue", hash);
+                attr("saltValue", salt);
+                attr("spinCount", &rounds);
+            }
+        }
+    }
+    xml.push_str("/>");
+    xml
+}
+
 /// Issue #354 — a minimal `settings.xml` for a package that has none,
 /// carrying every owned toggle that is on and every other setting the tree
-/// holds: what the document's tab stops go by (its own `<w:defaultTabStop>`
+/// holds: its protection (issue #447), what the document's tab stops go by (its own `<w:defaultTabStop>`
 /// and `<w:decimalSymbol>`, issues #639 / #881), its hyphenation, how it
 /// numbers its notes (`notes`: the footnotes', then the endnotes') and what
 /// it is laid out by (issue #1001: one that names no mode opens in Word as a
@@ -256,6 +317,9 @@ pub(super) fn build_settings_xml(
         if let Some(val) = val {
             children.push((qname, format!("<{qname} w:val=\"{val}\"/>")));
         }
+    }
+    if let Some(protection) = &settings.protection {
+        children.push((PROTECTION, protection_xml(protection, false)));
     }
     if let Some(sign) = settings.decimal_symbol {
         let qname = "w:decimalSymbol";

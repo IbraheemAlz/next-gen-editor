@@ -80,6 +80,7 @@ import {
     PictureSizeButton,
     RemoveListButton,
     ResetPictureButton,
+    RestrictEditingButton,
     Ribbon,
     RibbonGroup,
     RibbonTab,
@@ -325,6 +326,9 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                     more={<AllRevisionsButtons />}
                 >
                     <ChangeButtons />
+                </RibbonGroup>
+                <RibbonGroup label="Protect" icon={<Icon name="lock" />}>
+                    <RestrictEditingButton />
                 </RibbonGroup>
             </RibbonTab>
 

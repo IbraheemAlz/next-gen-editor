@@ -2728,6 +2728,8 @@ classify_variants! {
     GetNumbering => true, // gen_list_command (#1221)
     SetHeadingNumbers { .. } => true, // gen_list_command (#1224)
     SetFormattingMarks { .. } => false, // #1261 - the blind draw reaches it
+    StopProtection { .. } => false,     // #447 - the blind draw reaches both
+    ProtectDocument { .. } => false,
 }
 
 thread_local! {

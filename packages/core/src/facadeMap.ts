@@ -237,6 +237,9 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SET_TEXT_THEME_COLOR: 'setTextThemeColor',
     /* ---- The file's password (#445) ------------------------------------- */
     SET_DOCUMENT_PASSWORD: 'setDocumentPassword',
+    /* ---- Restrict editing (#447 / #1343) -------------------------------- */
+    STOP_PROTECTION: 'stopProtection',
+    PROTECT_DOCUMENT: 'protectDocument',
 };
 
 /** What a facade member dispatches: live command types, `'host'` (a host
@@ -429,4 +432,6 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         pasteHtml: ['PASTE_HTML'],
         raw: 'raw',
         goToNote: ['GO_TO_NOTE'],
+        stopProtection: ['STOP_PROTECTION'],
+        protectDocument: ['PROTECT_DOCUMENT'],
     };

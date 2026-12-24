@@ -98,6 +98,10 @@ pub use opc::archive::{
 pub use opc::cfb::{CompoundFileKind, sniff_compound_file};
 pub use opc::encrypt::encrypt_package;
 pub use opc::limits::{PackageLimit, PackageLimits};
+pub use opc::old_password;
+pub use opc::protection_password::{
+    MAX_PROTECTION_ROUNDS, Uncheckable, new_protection, opens_protection,
+};
 pub use opc::word_file::WordFile;
 pub use parts::omml::{
     OpenFormula, formula_from, formula_xml, new_formula, open_formula, pasted_formula, read_formula,

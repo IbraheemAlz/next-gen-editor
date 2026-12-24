@@ -1,7 +1,7 @@
 ---
 description: When a document counts as saved, and where a command acts that names no place.
 paths:
-  - "packages/ui/src/{saveFlow,fileAccess,openFile,FileMenu,FilePasswordDialog,filePassword,leaveDocument,documentRows,documentSaves}*"
+  - "packages/ui/src/{saveFlow,fileAccess,openFile,FileMenu,FilePasswordDialog,filePassword,RestrictEditing,restrictEditing,leaveDocument,documentRows,documentSaves}*"
   - "ts/src/state/object-selection*"
   - "ts/src/input/**"
   - "ts/src/engine/{engine-client,clean-state}*"
@@ -23,6 +23,10 @@ paths:
 - A question a save asks hides the one it was asked from (`leaveReason` in `FileMenu.tsx`; the box for a password as well): two open `Dialog`s share Escape and the title's id.
 - A `.doc`, `.txt` or `.html` source has no file to write back into: Save asks for a place. So does the first Save after a recovery that lost anything.
 - **A file with a password keeps it (#445, #582).** The engine holds the password (`engine-wasm/src/file_password.rs`) from the command that opened the file or set it. Every `.docx` it hands out is encrypted then (AES-256, SHA-512, new keys each time: `format-docx/src/opc/encrypt.rs`) and goes back into its own file; when nobody knows the password any more the save is refused and asks for it. File > "Encrypt with password" sets, changes and removes it, for the file from the next save on. Exports (PDF, HTML, text) have none. No password in a log, an error, a sample or a test's output.
+- **A document is protected and unlocked here (#447, #1343): `engine-wasm/src/protection_commands.rs`.** `<w:documentProtection>` belongs to the FILE, like its password: `StopProtection` and `ProtectDocument` are no undo step, every state of the history has the protection or none has it (`UndoStack::change_every_step`), and protecting ends the history (`forget_history`), or Undo would change a document that takes no changes. Never use `install_undo_stack` for that: it forgets the file's password.
+- **The password of a protection is checked in one place, `format-docx/src/opc/protection_password.rs`.** What Word hashes is not what was typed but its 32-bit hash of 1997 (`opc/old_password.rs`, shared with the `.doc` reader), so 15 characters count; files that hash the password itself open too. At most 1,000,000 rounds (a file may ask for 4,000 million).
+- **No password in the journal:** the engine writes what became of it (`protection_journal_entry`): `proven`, which only a replay is believed (`Engine::replaying`), or the `seal`, the hash the file has. A command that says `withheld` without a seal protects nothing: nobody could unlock it.
+- One box, two doors (`@nge/ui` `RestrictEditing.tsx`, `restrictEditing.ts`): Review > Restrict Editing and the badge in the status bar. Nothing on the page says whether there is a password; "Stop protection" tries without one, and `WrongPassword` brings up the box for it. e2e: `restrict-editing.spec.ts`; native: `protection_commands_tests.rs`.
 - **A download proves nothing (#1022):** it counts as saved, the client remembers the doubt, and the replaced session is set aside so that the banner offers it once.
 - One refusal, one voice: a command whose control explains the refusal is in `errorOwners.ts`. A PDF export waits for the fonts the document needs, says so when that takes long (#1025), and names the characters no font has.
 - What a pane lists from the document goes through `documentRows.ts`: empty in the task in which another document comes (#960).

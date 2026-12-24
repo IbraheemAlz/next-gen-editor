@@ -1629,6 +1629,9 @@ toggle is on. Review mode is engine state (`tracking_changes`, no undo
 step): `trackRevisions` seeds it on open and `Engine::save_docx_bytes`
 stamps it back (`saved_track_revisions`: under `trackedChanges` protection
 the document's own value is kept). A new owned toggle is one `TOGGLES` row.
+`<w:documentProtection>` (#447 / #1343) is compared and patched the same way,
+in Word's spelling (`w:cryptAlgorithmSid`, `w:hash`; a Strict part has only the
+newer one).
 Harness: `tools/roundtrip` step 65 (`track_revisions.docx`,
 `mirror_margins.docx`) and step 250 (mirrored margins switched in Page
 Setup, `Command::SetPageSetup`, #610).

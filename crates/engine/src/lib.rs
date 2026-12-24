@@ -289,11 +289,11 @@ mod field_audit_tests;
 /// Issue #1171 — two fields over several paragraphs that meet in one paragraph.
 #[cfg(test)]
 mod field_meeting_tests;
-#[cfg(test)]
-mod html_direction_tests;
 /// Issue #1123 — `PAGE \* ROMAN`.
 #[cfg(test)]
 mod field_number_tests;
+#[cfg(test)]
+mod html_direction_tests;
 #[cfg(test)]
 mod html_field_tests;
 /// Issue #718 — each look of a run through a copy and a paste.
@@ -16486,6 +16486,28 @@ impl UndoStack {
         self.revision += 1;
     }
 
+    /// Issue #447 — change what is no step of the history, something about
+    /// the FILE: no Undo brings it back and no Redo takes it away.
+    pub fn change_every_step(&mut self, change: impl Fn(&mut DocumentTree)) {
+        if self.refuses_edits() {
+            return;
+        }
+        self.snapshots.iter_mut().for_each(change);
+        self.revision += 1;
+    }
+
+    /// Issue #1343 — the history begins anew with the document as it is.
+    pub fn forget_history(&mut self) {
+        if self.refuses_edits() {
+            return;
+        }
+        self.snapshots.truncate(self.cursor + 1);
+        self.snapshots.drain(..self.cursor);
+        self.step_ids = vec![next_undo_step_id()];
+        self.cursor = 0;
+        self.coalesce = false;
+    }
+
     pub fn undo(&mut self) -> bool {
         if self.cursor == 0 || self.refuses_edits() {
             return false;
@@ -21351,6 +21373,28 @@ mod undo_history_tests {
             s.current_step(),
             "ids are process-unique"
         );
+    }
+
+    /// Issues #447 / #1343 — what belongs to the file has no history of its
+    /// own, and a history can end without the document.
+    #[test]
+    fn the_whole_history_changes_or_ends() {
+        let mut s = stack_with(2, 3); /* "0" "1" "2" */
+        assert!(s.undo());
+        let revision = s.revision();
+        s.change_every_step(|doc| doc.settings.mirror_margins = true);
+        assert!(s.revision() > revision, "another current document");
+        assert!(s.current().settings.mirror_margins);
+        assert!(s.undo() && s.current().settings.mirror_margins);
+        assert!(s.redo() && s.redo() && s.current().settings.mirror_margins);
+        assert!(s.undo());
+        let step = s.current_step().unwrap();
+        s.forget_history();
+        assert_eq!((text(s.current()), s.depth()), ("1", 1));
+        assert!(!s.has_step(step) && !s.undo() && !s.redo());
+        s.push(DocumentTree::from_text("next"));
+        assert!(s.undo());
+        assert_eq!(text(s.current()), "1");
     }
 
     /// Issue #774 — an armed push amends the current step: same id, same

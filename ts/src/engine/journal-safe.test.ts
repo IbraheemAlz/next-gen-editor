@@ -45,6 +45,24 @@ describe('journalSafe (#345)', () => {
         expect(journalSafe({ ...removed, password: '' })).toEqual(removed);
         expect(journalSafe(removed)).toBe(removed);
     });
+
+    /* Issue #447 - what the engine wrote in its place stands (`proven`, the
+     * hash of the file); where it could not, a replay unlocks nothing and locks
+     * nothing that nobody could unlock. */
+    it('of the password of a protection it says nothing', () => {
+        const stop: Command = { type: 'STOP_PROTECTION', password: 'pass' };
+        expect(journalSafe(stop)).toEqual({ type: 'STOP_PROTECTION' });
+        const proven: Command = { type: 'STOP_PROTECTION', proven: true };
+        expect(journalSafe(proven)).toBe(proven);
+        const protect: Command = { type: 'PROTECT_DOCUMENT', mode: 'forms', password: 'pass' };
+        expect(journalSafe(protect)).toEqual({
+            type: 'PROTECT_DOCUMENT',
+            mode: 'forms',
+            withheld: true,
+        });
+        const open: Command = { type: 'PROTECT_DOCUMENT', mode: 'forms' };
+        expect(journalSafe(open)).toBe(open);
+    });
 });
 
 describe('isJournalled', () => {
