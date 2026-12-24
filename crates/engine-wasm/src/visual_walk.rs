@@ -208,6 +208,15 @@ pub(super) fn stops(line: &LineGeom) -> Vec<Stop> {
     if !all.is_empty() {
         out.extend(at_place(all.len()));
     }
+    /* A stretch without a width (a floating object between two numbers) leaves
+    two of them at one place: the later one of the text, as beside لا. */
+    out.dedup_by(|next, kept| {
+        let same = (next.x - kept.x).abs() <= ONE_PLACE;
+        if same && next.byte > kept.byte {
+            *kept = *next;
+        }
+        same
+    });
     out
 }
 

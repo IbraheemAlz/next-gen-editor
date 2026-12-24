@@ -231,7 +231,10 @@ fn go_through(e: &mut Engine, rtl: bool, runs: Runs) -> Walked<()> {
     }
     let held = walk(e, on, true).map_err(|why| format!("with Shift, {why}"))?;
     let anchor = e.selection.clone().expect("a selection").anchor;
-    assert_eq!(anchor, held[0].at, "Shift holds the other end");
+    /* A floating object at that end stays outside of it (#987). */
+    let rests = |p: BridgeLogicalPos| e.with_selection_doc(|d| CaretWalk::of(d).before_floats(p));
+    let other_end = rests(held[0].at.clone());
+    assert_eq!(rests(anchor), other_end, "Shift holds the other end");
     walk(e, back, true).map_err(|why| format!("with Shift, {why}"))?;
     Ok(())
 }
