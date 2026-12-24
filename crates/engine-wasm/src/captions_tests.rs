@@ -288,14 +288,18 @@ fn a_table_of_figures_prints_the_page_of_the_row_its_caption_is_in() {
 }
 
 #[test]
-fn a_table_of_figures_is_recorded_in_review_mode_and_refused_in_a_cell() {
+fn a_table_of_figures_is_recorded_in_review_mode_and_goes_into_a_cell() {
     let mut e = captioned_table();
     let before = texts(&e);
+    /* Issue #1147 — it stands where the caret is, in a cell too. */
     caret_at(&mut e, cell(0), 0);
-    let Event::Error { kind, .. } = apply(&mut e, figures("Figure")) else {
-        panic!("a table in a cell")
-    };
-    assert_eq!(kind, Some(ErrorKind::UnsupportedHere));
+    let steps = e.undo.depth();
+    let answer = apply(&mut e, figures("Figure"));
+    assert!(!matches!(answer, Event::Error { .. }), "{answer:?}");
+    assert_eq!(e.undo.current().toc_regions().len(), 1);
+    assert_eq!(e.undo.depth(), steps + 1);
+    apply(&mut e, Command::Undo);
+    assert_eq!(texts(&e), before);
 
     apply(&mut e, Command::ToggleTrackChanges { enabled: true });
     caret_at(&mut e, BridgeBlockPath::top(0), 1);

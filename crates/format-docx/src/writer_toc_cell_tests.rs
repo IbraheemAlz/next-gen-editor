@@ -6,6 +6,8 @@ use engine::{Block, PathStep};
 
 const HOME: [PathStep; 2] = [PathStep::Block(0), PathStep::Cell { row: 0, col: 0 }];
 
+const TAB: &str = "<w:r><w:tab/></w:r>";
+
 fn mark(kind: &str) -> String {
     format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#)
 }
@@ -46,8 +48,8 @@ fn cell_texts(doc: &DocumentTree) -> Vec<String> {
 fn cells() -> Vec<(&'static str, String, &'static [&'static str], &'static str)> {
     let begin = [mark("begin"), CODE.to_owned(), mark("separate")].concat();
     let end = mark("end");
-    let first = p(&[&begin, &run("Old\t"), &page("7")]);
-    let second = p(&[&run("Older\t"), &page("8")]);
+    let first = p(&[&begin, &run("Old"), TAB, &page("7")]);
+    let second = p(&[&run("Older"), TAB, &page("8")]);
     vec![
         (
             "as Word",
