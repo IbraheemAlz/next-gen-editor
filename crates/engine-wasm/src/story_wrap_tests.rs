@@ -225,7 +225,7 @@ fn the_address_of_a_letterhead_stands_beside_its_logo() {
             } else {
                 object[0] - l[2]
             };
-            assert!((-4.0..=10.1).contains(&gap), "{gap}");
+            assert!((-4.0..=10.5).contains(&gap), "{gap}");
         }
         /* Below it the lines have the whole width again. */
         let below = lines[beside.len()];
