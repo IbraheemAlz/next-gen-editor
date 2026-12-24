@@ -14,6 +14,7 @@ paths:
   invocation at the tier tolerance; single-case mode is preserved. The §3
   200-doc tier corpus is not populated, so the farm runs the real Phase-3
   goldens under `tools/visual-diff/golden/`.
+- **Pages and lines against Word's own PDF:** `tools/layout-compare` (README there).
 - **Memory snapshot (D5.2).** `tools/memory-profile/run.mjs` loads each
   `tests/perf/{50,100,250,500}p.docx` and checks the engine WASM heap + JS
   heap against the §5 budgets and, since issue #476, against measured
