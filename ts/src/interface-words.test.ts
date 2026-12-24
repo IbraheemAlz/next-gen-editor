@@ -139,13 +139,15 @@ describe('every word of the interface has its Arabic (issue #454)', () => {
         const dir = `${ROOT}crates/engine-wasm/src/`;
         const announced = readdirSync(dir)
             .filter((file) => file.endsWith('.rs') && !file.includes('tests'))
-            .flatMap((file) => [
-                ...readFileSync(`${dir}${file}`, 'utf8').matchAll(
-                    /\.announce\(\s*AnnouncementPriority::\w+,\s*"([^"]+)"/g,
-                ),
+            .flatMap((file) =>
+                readFileSync(`${dir}${file}`, 'utf8').split(/\.announce(?:_box)?\(/).slice(1),
+            )
+            /* The whole call: one sentence, or one for each case. */
+            .flatMap((call) => [
+                ...call.slice(0, call.indexOf(');')).matchAll(/"([A-Z][^"{}]+)"/g),
             ])
             .map((found) => found[1]!);
-        expect(announced.length).toBeGreaterThan(20);
+        expect(announced.length).toBeGreaterThan(50);
         expect(announced.filter((text) => !(text in ENGINE_ARABIC || text in ARABIC))).toEqual([]);
     });
 
