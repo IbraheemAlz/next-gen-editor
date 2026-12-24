@@ -12016,6 +12016,11 @@ mod tests {
 #[path = "writer_inline_span_tests.rs"]
 mod inline_span_tests;
 
+/// Issue #866 — bookmarks added, edited around and deleted.
+#[cfg(test)]
+#[path = "writer_bookmark_tests.rs"]
+mod bookmark_tests;
+
 /// Issue #248 — table source markup.
 #[cfg(test)]
 #[path = "writer_table_markup_tests.rs"]

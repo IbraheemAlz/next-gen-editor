@@ -60,6 +60,14 @@ fn text_doc() -> DocumentTree {
     })
 }
 
+/// [`text_doc`] with the bookmark `Mark` over its first word.
+fn bookmark_doc() -> DocumentTree {
+    let at = |offset| engine::LogicalPos::new(EngineBlockPath::top(0), offset);
+    text_doc()
+        .with_bookmark(&engine::StoryRef::body(), "Mark", &at(0), &at(5))
+        .expect("a new bookmark")
+}
+
 /// `[Table 2×2, Paragraph "tail"]`.
 fn table_doc() -> DocumentTree {
     DocumentTree::from_text("tail").insert_table(EngineBlockPath::top(0), 2, 2)
@@ -150,6 +158,22 @@ fn mutating_cases() -> Vec<Case> {
     let t = WirePath::top(0);
     vec![
         case("text: insert", text_doc, vec![], insert("x")),
+        case(
+            "bookmarks: add",
+            text_doc,
+            vec![],
+            Command::AddBookmark {
+                name: "Mark".into(),
+            },
+        ),
+        case(
+            "bookmarks: delete",
+            bookmark_doc,
+            vec![],
+            Command::DeleteBookmark {
+                name: "Mark".into(),
+            },
+        ),
         case(
             "text: delete range",
             text_doc,
@@ -596,6 +620,30 @@ fn query_cases() -> Vec<Case> {
             text_doc,
             vec![],
             Command::GetStyleGallery,
+        ),
+        case(
+            "bookmarks: list",
+            bookmark_doc,
+            vec![],
+            Command::GetBookmarks,
+        ),
+        case(
+            "bookmarks: go to",
+            bookmark_doc,
+            vec![],
+            Command::GoToBookmark {
+                name: "Mark".into(),
+            },
+        ),
+        case(
+            "bookmarks: add where it is",
+            bookmark_doc,
+            vec![Command::GoToBookmark {
+                name: "Mark".into(),
+            }],
+            Command::AddBookmark {
+                name: "Mark".into(),
+            },
         ),
         /* Issue #742 — selecting the review mode the engine is already in
         changes nothing a save would write. (A real flip is a mutation:

@@ -680,6 +680,11 @@ pub enum Event {
         paragraph_styles: Vec<StyleGalleryEntry>,
     },
 
+    /// Issue #866 — reply to [`crate::Command::GetBookmarks`].
+    Bookmarks {
+        bookmarks: Vec<BookmarkInfo>,
+    },
+
     /// Reply to `Command::GetSelectionAsClipboard` — the selection as
     /// clipboard MIME payloads (`html` / `docx_fragment` populated since
     /// Phase 5 sprint 7's rich-clipboard work).
@@ -824,6 +829,19 @@ macro_rules! error_kinds {
             }
         }
     };
+}
+
+/// Issue #866 — one bookmark of [`Event::Bookmarks`].
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct BookmarkInfo {
+    pub name: String,
+    /// Word's own (`_Toc…`, `_Ref…`, `_GoBack`): a list shows it only when
+    /// asked.
+    pub hidden: bool,
+    /// The header, footer, note or text box it is in; absent for the body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub area: Option<crate::HeaderFooterArea>,
 }
 
 /// Issue #658 — one row of [`Event::StyleGallery`].

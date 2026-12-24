@@ -650,6 +650,12 @@ command_meta! {
     GetStyleGallery => M::QUERY ; (),
     // Issue #600 - InsertTable at the engine's live caret (the toolbar's).
     InsertTableAtCaret { .. } => M::EDIT ; (),
+    // Issue #866 - bookmarks. Going to one may enter a header, whose page
+    // comes from the layout: the journal records the selection it left.
+    GetBookmarks => M::QUERY ; (),
+    AddBookmark { .. } => M::FORMAT ; (name: T::Line),
+    DeleteBookmark { .. } => M::FORMAT ; (name: T::Exempt("compared with the document's bookmarks, never stored")),
+    GoToBookmark { .. } => M::SELECT.journal_resolved() ; (name: T::Exempt("compared with the document's bookmarks, never stored")),
 }
 
 impl CommandKind {
@@ -928,7 +934,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 116;
+    const EXPECTED_VARIANT_COUNT: usize = 120;
 
     #[test]
     fn command_meta_is_exhaustive() {
@@ -1131,6 +1137,7 @@ mod tests {
                 K::SelectCellAt,
                 K::EnterHeaderFooter,
                 K::SelectUnitsInPage,
+                K::GoToBookmark,
             ],
             "a new layout-dependent command is journalled resolved (and the engine's \
              `journal_entry` knows its resolved form)"

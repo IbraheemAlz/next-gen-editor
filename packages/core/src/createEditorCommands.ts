@@ -446,6 +446,16 @@ export interface EditorCommands {
      *  regenerates them. Unset switches take Word's defaults
      *  (`TOC \o "1-3" \h \z \u`). */
     insertToc(switches?: Partial<TocSwitches>, at?: LogicalPos): Promise<Event>;
+    /** Issue #866 — the document's bookmarks, in document order; replies
+     *  `BOOKMARKS`. */
+    getBookmarks(): Promise<Event>;
+    /** Issue #866 — mark the selection (or the place of the caret) as the
+     *  bookmark `name`; one of that name moves here. */
+    addBookmark(name: string): Promise<Event>;
+    /** Issue #866 — delete a bookmark; its text stays. */
+    deleteBookmark(name: string): Promise<Event>;
+    /** Issue #866 — select what a bookmark marks, wherever it is. */
+    goToBookmark(name: string): Promise<Event>;
     /** Issue #80 — author a footnote referenced at the caret (body
      *  paragraphs only; the engine rejects table cells and story
      *  carets with `Event::Error`). The engine splices the reference,
@@ -930,6 +940,10 @@ function build(
                 at: at ?? currentCaret(),
                 switches: { ...DEFAULT_TOC_SWITCHES, ...switches },
             }),
+        getBookmarks: () => dispatch({ type: 'GET_BOOKMARKS' }),
+        addBookmark: (name) => dispatch({ type: 'ADD_BOOKMARK', name }),
+        deleteBookmark: (name) => dispatch({ type: 'DELETE_BOOKMARK', name }),
+        goToBookmark: (name) => dispatch({ type: 'GO_TO_BOOKMARK', name }),
         insertFootnote: (at) =>
             dispatch({ type: 'INSERT_FOOTNOTE', at: at ?? currentCaret() }),
         insertEndnote: (at) =>

@@ -22,6 +22,7 @@ import {
     TelemetryProvider,
     type EngineHandle,
     type FontRegistry,
+    type LogicalRange,
     type TelemetryConfig,
 } from '@nge/core';
 import {
@@ -53,6 +54,7 @@ import {
     InsertTableButton,
     HeaderFooterButtons,
     FieldButtons,
+    ReferencesMenu,
     NoteButtons,
     TextBoxButton,
     HistoryButtons,
@@ -85,6 +87,8 @@ export interface SdkShelfProps {
      *  just moved the selection onto a comment's text). The host owns the
      *  scrolling viewport. */
     onRevealCaret?: () => void;
+    /** Issue #866 — the place of the selected picture in the text. */
+    selectedPicture?: (() => LogicalRange | undefined) | undefined;
 }
 
 export const SdkShelf: Component<SdkShelfProps> = (props) => {
@@ -125,6 +129,7 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
                         <InsertTableButton />
                         <HeaderFooterButtons />
                         <FieldButtons />
+                        <ReferencesMenu selectedPicture={props.selectedPicture} />
                         <NoteButtons />
                         <TextBoxButton />
                         <LayoutControls />

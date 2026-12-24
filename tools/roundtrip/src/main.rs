@@ -47,6 +47,7 @@ mod ppr_splice;
 mod protection;
 mod reader_cascade;
 mod reader_hardening;
+mod references;
 mod regen;
 mod revision_ids;
 mod revisions;
@@ -470,6 +471,9 @@ fn run_default() -> Result<()> {
     page_setup::run_gutter_roundtrip()?;
     page_setup::run_section_columns_roundtrip()?;
     page_setup::run_column_bound_roundtrip()?;
+    /* Steps 235 – 239 — issue #866: bookmarks, captions, cross-references and
+    a table of figures. */
+    references::run_bookmark_roundtrip()?;
 
     println!("\nPASS");
     Ok(())

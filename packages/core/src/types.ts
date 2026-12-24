@@ -102,6 +102,7 @@ export type {
     SaveNoteKind,
     StyleGalleryEntry,
     StylePreview,
+    BookmarkInfo,
     PictureNotPasted,
     PictureSkipReason,
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';

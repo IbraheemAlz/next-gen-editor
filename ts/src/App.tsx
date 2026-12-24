@@ -21,7 +21,12 @@ import { SdkShelf } from './sdk-bridge';
 import { AccessibilityTree } from './components/AccessibilityTree';
 import { Announcements } from './components/Announcements';
 import { EngineClient } from './engine/engine-client';
-import { createEngineStore, SCREEN_DPI_SCALE, type EngineStore } from './state/engine-store';
+import {
+    createEngineStore,
+    SCREEN_DPI_SCALE,
+    selectedPictureRange,
+    type EngineStore,
+} from './state/engine-store';
 import { startTelemetry } from './state/telemetry';
 import { attachUnloadGuard } from './state/unload-guard';
 import { devHooksEnabled, installDevHook, resolveTelemetryEndpoint } from './dev-hooks';
@@ -374,6 +379,7 @@ export function App() {
                 telemetryEndpoint={telemetryEndpoint}
                 engineReady={() => !booting()}
                 onRevealCaret={revealCaret}
+                selectedPicture={selectedPictureRange}
             >
                 <div class="editor-viewport" ref={viewportEl}>
                     {/* Issue #387 — keyboard-driven caret moves scroll the

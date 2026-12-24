@@ -119,6 +119,8 @@ export { InsertTableButton } from './InsertTableButton';
 export type { InsertTableButtonProps } from './InsertTableButton';
 export { HeaderFooterButtons } from './HeaderFooterButtons';
 export { FieldButtons } from './FieldButtons';
+export { ReferencesMenu } from './ReferencesMenu';
+export type { ReferencesMenuProps } from './ReferencesMenu';
 export { NoteButtons } from './NoteButtons';
 export { TextBoxButton } from './TextBoxButton';
 export { HistoryButtons } from './HistoryButtons';

@@ -1578,6 +1578,20 @@ fn gen_field_command(u: &mut Unstructured) -> Option<Command> {
     })
 }
 
+/// Issue #866 — bookmarks: a few names, so adding, going to and deleting
+/// meet the same one; some are refused.
+fn gen_reference_command(u: &mut Unstructured) -> Option<Command> {
+    let name = |u: &mut Unstructured| {
+        let names = ["One", "one", "Zwei_2", "\u{641}\u{635}\u{644}", "two words", "_Ref7", ""];
+        Some((*u.choose(&names).ok()?).to_string())
+    };
+    Some(match small(u, 3) {
+        0 | 1 => Command::AddBookmark { name: name(u)? },
+        2 => Command::GoToBookmark { name: name(u)? },
+        _ => Command::DeleteBookmark { name: name(u)? },
+    })
+}
+
 /// Issue #80 notes — insert a footnote / endnote at a curated position
 /// (which ENTERS the new note story), or leave the story again. Paired so
 /// the story-aware selection / edit paths see real note stories, not just
@@ -1688,7 +1702,8 @@ fn story_chain(u: &mut Unstructured) -> Vec<TextBoxHop> {
 /// - ~5% images + wrap (`gen_image_command`, issue #82).
 /// - ~5% page / paragraph point commands (`gen_measure_command`, issue
 ///   #503): margins, tab stops, style paragraph patches at Word's bound.
-/// - ~28% blind `Command::arbitrary` — full wire-schema breadth, including
+/// - ~4% bookmarks and references (`gen_reference_command`, issue #866).
+/// - ~24% blind `Command::arbitrary` — full wire-schema breadth, including
 ///   variants the curated generator never touches (`LoadDocx`, `Recover`,
 ///   `SaveDocument`, viewport / zoom / IME commands, …) and out-of-range
 ///   addresses that stress the reject paths.
@@ -1729,6 +1744,7 @@ pub fn gen_command_sequence(u: &mut Unstructured, max_len: usize) -> Vec<Command
             58..=61 => gen_note_command(u),
             62..=66 => gen_image_command(u),
             67..=71 => gen_measure_command(u),
+            72..=75 => gen_reference_command(u),
             // Blind, full-schema coverage — `Arbitrary::arbitrary` only
             // consumes what it needs from `u`, so the byte stream still has
             // entropy left for further loop iterations afterward.
@@ -2009,6 +2025,10 @@ classify_variants! {
     TabKey { .. } => false,
     GetStyleGallery => false,
     InsertTableAtCaret { .. } => false,
+    GetBookmarks => false,
+    AddBookmark { .. } => true, // gen_reference_command (#866)
+    DeleteBookmark { .. } => true,
+    GoToBookmark { .. } => true,
 }
 
 thread_local! {
@@ -2809,7 +2829,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 116;
+        const EXPECTED_VARIANT_COUNT: usize = 120;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

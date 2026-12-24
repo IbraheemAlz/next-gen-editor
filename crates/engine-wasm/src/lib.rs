@@ -51,6 +51,8 @@ use web_sys::OffscreenCanvasRenderingContext2d;
 /// Issue #758 — the accessibility mirror's list items and the diff behind
 /// its deltas.
 mod a11y_delta;
+/// Issue #866 — bookmarks: the list, adding, deleting, going to one.
+mod bookmarks;
 mod error_reply;
 /// Issues #126 / #782 — field overlays on laid-out paragraphs, cells
 /// included: the one builder and the box ↔ model walks.
@@ -11406,6 +11408,10 @@ impl Engine {
             // `Table.dirty = true` so the writer regenerates on save.
             Command::InsertTable { at, rows, cols } => self.do_insert_table(at, rows, cols),
             Command::InsertTableAtCaret { rows, cols } => self.do_insert_table_at_caret(rows, cols),
+            Command::GetBookmarks => self.do_get_bookmarks(),
+            Command::AddBookmark { name } => self.do_add_bookmark(&name),
+            Command::DeleteBookmark { name } => self.do_delete_bookmark(&name),
+            Command::GoToBookmark { name } => self.do_go_to_bookmark(&name),
             Command::DeleteTable { path } => self.do_delete_table(path),
             Command::InsertRow {
                 table_path,

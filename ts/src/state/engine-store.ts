@@ -27,6 +27,7 @@ import type {
 } from '../engine/types';
 import { topPos } from '../engine/types';
 import {
+    SENTINEL_LEN,
     pictureHittable,
     storyMatches,
     storyOfImage,
@@ -401,6 +402,15 @@ export function selectedImageForKeys(): SelectedImageForKeys | undefined {
         };
     }
     return undefined;
+}
+
+/** Issue #866 — the selected picture's place in the text, while the engine
+ *  edits the story the picture is in. */
+export function selectedPictureRange(): LogicalRange | undefined {
+    const img = selectedImageForKeys();
+    if (!img || !storyMatches(img, editingStoryForKeys())) return undefined;
+    const at = (offset: number): LogicalPos => ({ path: img.path, offset });
+    return { start: at(img.at), end: at(img.at + SENTINEL_LEN) };
 }
 
 /** Clear any selected-image state (e.g. on a caret-placing click). */

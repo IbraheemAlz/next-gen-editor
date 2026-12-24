@@ -1218,6 +1218,28 @@ pub enum Command {
         rows: u32,
         cols: u32,
     },
+
+    /// Issue #866 — the document's bookmarks, in document order. A pure
+    /// read; replies [`crate::Event::Bookmarks`].
+    GetBookmarks,
+    /// Issue #866 — mark the live selection as the bookmark `name`; a caret
+    /// marks the place it stands at. A bookmark of that name moves here. The
+    /// selection stays; one undo step. Refused with `InvalidArgument` for a
+    /// name Word does not take: it starts with a letter and holds letters,
+    /// digits and underscores, 40 characters at most.
+    AddBookmark {
+        name: String,
+    },
+    /// Issue #866 — delete the bookmark `name`; the text it marks stays.
+    DeleteBookmark {
+        name: String,
+    },
+    /// Issue #866 — select what the bookmark `name` marks and reveal it:
+    /// enters the header, note or text box it is in, and lays the document
+    /// out as far as needed.
+    GoToBookmark {
+        name: String,
+    },
 }
 
 /// Issue #708 — the band a [`Command::EnterHeaderFooter`] resolved to:

@@ -64,6 +64,11 @@ mod backspace;
 mod backspace_tests;
 mod block_remap;
 pub use block_remap::CellMove;
+/// Issue #866 — bookmarks: listed, added, deleted, and kept by an edit.
+mod bookmarks;
+pub use bookmarks::{
+    BookmarkNameError, BookmarkRange, MAX_BOOKMARK_NAME_CHARS, check_bookmark_name, is_hidden_name,
+};
 /// Issue #459 - the 22-inch bound on drawing extents and offsets.
 mod emu_bounds;
 pub use emu_bounds::{
@@ -2347,7 +2352,8 @@ impl SourceMarkup {
 
     /// `len` bytes were inserted at `off` into a text that was `old_len`
     /// bytes long. See [`SourceRun`] for the travel rule; markers at or
-    /// after `off` slide right.
+    /// after `off` slide right, but for a bookmark's end or start there
+    /// (issue #866, [`bookmarks::make_room`]).
     pub fn note_insert(slot: &mut Option<Box<Self>>, old_len: u32, off: u32, len: u32) {
         let Some(m) = slot.as_deref_mut() else {
             return;
@@ -2379,17 +2385,14 @@ impl SourceMarkup {
                 r.end += len;
             }
         }
-        for mk in &mut m.markers {
-            if mk.at >= off {
-                mk.at += len;
-            }
-        }
+        bookmarks::make_room(&mut m.markers, off, len);
         m.text_len += len;
     }
 
     /// Bytes `[s, e)` were removed from a text that was `old_len` bytes
     /// long. Runs clip (a fully deleted one disappears); markers inside the
-    /// gap collapse to `s`.
+    /// gap collapse to `s`; a bookmark the gap covers whole goes with its
+    /// text (issue #866).
     pub fn note_delete(slot: &mut Option<Box<Self>>, old_len: u32, s: u32, e: u32) {
         let Some(m) = slot.as_deref_mut() else {
             return;
@@ -2417,6 +2420,7 @@ impl SourceMarkup {
             r.end = map(r.end);
         }
         m.runs.retain(|r| r.start < r.end);
+        bookmarks::drop_emptied(&mut m.markers, s, e);
         for mk in &mut m.markers {
             mk.at = map(mk.at);
         }
@@ -11303,6 +11307,26 @@ impl DocumentTree {
     /// [`RowDelete::Remove`]; Delete's clear is `delete_range_at`'s).
     pub fn delete_range(&self, start: LogicalPos, end: LogicalPos) -> Self {
         let (start, end) = order_positions(start, end);
+        if start.path != end.path && same_parent(&start.path, &end.path) {
+            /* Issue #866 — a bookmark the range covers goes with it; an end
+            of any other one that lies in it closes up with the range. */
+            let snap = |at: &LogicalPos| {
+                let p = self.paragraph_at_path(&at.path);
+                let offset = p.map_or(at.offset, |p| p.snap_offset(at.offset));
+                LogicalPos::new(at.path.clone(), offset)
+            };
+            let at = snap(&start);
+            if let Some((doc, ends)) = self.lift_bookmarks(&at, &snap(&end), true) {
+                return doc
+                    .delete_range_content(start, end)
+                    .set_down_bookmarks(&at, ends);
+            }
+        }
+        self.delete_range_content(start, end)
+    }
+
+    /// [`Self::delete_range`] of an ordered range, bookmarks settled.
+    fn delete_range_content(&self, start: LogicalPos, end: LogicalPos) -> Self {
         if self.paragraph_count() == 0 {
             return self.clone();
         }
