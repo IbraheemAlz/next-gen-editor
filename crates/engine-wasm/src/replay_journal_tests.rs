@@ -654,6 +654,58 @@ fn the_tab_key_replays_exactly_without_layout() {
     );
 }
 
+/// Issues #846 / #149 — making, following and removing a link reads the model
+/// and the selection, never the layout: the commands are journalled as sent
+/// and replay to the live session, the caret pages away included.
+#[test]
+fn link_commands_replay_exactly_without_layout() {
+    let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
+    let lines: Vec<String> = (0..400).map(|i| format!("line {i}")).collect();
+    s.run(open_text(&lines.join("\n")));
+    let heading = bridge::DocumentPlace::Heading { path: top(390) };
+    let at = |offset| BridgeLogicalPos {
+        path: top(2),
+        offset,
+    };
+    for cmd in [
+        Command::SetSelection {
+            range: BridgeLogicalRange {
+                start: at(0),
+                end: at(4),
+            },
+            caret: at(4),
+        },
+        Command::SetLink {
+            target: Some(bridge::LinkAddress::Place {
+                place: heading.clone(),
+            }),
+            text: None,
+        },
+        type_text("s"),
+        Command::GoToPlace { place: heading },
+        type_text("there "),
+        Command::SetLink {
+            target: Some(bridge::LinkAddress::Url {
+                url: "https://example.com".into(),
+            }),
+            text: Some("site".into()),
+        },
+        Command::RemoveLink,
+    ] {
+        let evt = s.run(cmd.clone());
+        assert!(!matches!(evt, Event::Error { .. }), "{cmd:?}: {evt:?}");
+    }
+    let live = s.text();
+    assert!(live.contains("lines 2\n"), "typed beside the link");
+    assert!(live.contains("there siteline 390"), "typed at the place");
+    let (b, evt) = recover(&s.journal);
+    let (applied, refused, layout_dependent, skipped) = counts(&evt);
+    assert_eq!((refused, layout_dependent, skipped), (0, 0, 0), "{evt:?}");
+    assert_eq!(applied as usize, s.journal.len());
+    assert_eq!(b.undo.current().to_plain_text(), live);
+    assert!(state_parts(&b) == state_parts(&s.e));
+}
+
 /// Issues #708 / #728 — a click that SWITCHES the edited story while an IME
 /// composition is open (here: into a text box, then back to the body)
 /// commits the composition into its own story first, as one undo step, and
