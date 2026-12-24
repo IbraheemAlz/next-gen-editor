@@ -21,9 +21,7 @@ export const OrientationMenu: Component = () => {
     const menu = createMenu();
     const gate = protectionGate(state, 'setPageOrientationAtCaret');
 
-    const section = createMemo(() =>
-        state.editingStory() === undefined ? state.sectionGeometry() : undefined,
-    );
+    const section = createMemo(() => (gate.closed() ? undefined : state.sectionGeometry()));
     const current = () => {
         const g = section();
         return differ(g, 'Orientation') ? undefined : g?.orientation;

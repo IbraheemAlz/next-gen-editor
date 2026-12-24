@@ -26,9 +26,7 @@ export const SizeMenu: Component<SizeMenuProps> = (props) => {
     const menu = createMenu();
     const gate = protectionGate(state, 'setPageSetupAtCaret');
 
-    const section = createMemo(() =>
-        state.editingStory() === undefined ? state.sectionGeometry() : undefined,
-    );
+    const section = createMemo(() => (gate.closed() ? undefined : state.sectionGeometry()));
     const current = () => {
         const g = section();
         return g && !differ(g, 'PaperSize')

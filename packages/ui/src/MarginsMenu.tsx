@@ -38,9 +38,7 @@ export const MarginsMenu: Component<MarginsMenuProps> = (props) => {
     const menu = createMenu();
     const gate = protectionGate(state, 'setPageMarginsAtCaret');
 
-    const section = createMemo(() =>
-        state.editingStory() === undefined ? state.sectionGeometry() : undefined,
-    );
+    const section = createMemo(() => (gate.closed() ? undefined : state.sectionGeometry()));
 
     const isCurrent = (m: Margins) => {
         const g = section();

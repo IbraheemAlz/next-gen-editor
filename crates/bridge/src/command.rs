@@ -1106,7 +1106,8 @@ pub enum Command {
     ///
     /// Issue #998 — which sections every page setup command changes: with
     /// `at` the one containing it, else every one the live selection touches
-    /// (a caret: its own), in one undo step.
+    /// (a caret: its own), in one undo step. While a header or footer is
+    /// open it is the section of its page (issue #1113).
     SetPageSetup {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]

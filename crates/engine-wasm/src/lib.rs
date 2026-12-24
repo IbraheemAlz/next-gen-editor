@@ -11546,8 +11546,10 @@ impl Engine {
     /// - `ExitsStory` — document loads / close tear the story's ground
     ///   away: the command exits to the body itself, at its commit point
     ///   (issue #341 — a refused load must leave the story open).
-    /// - `BodyOnly` — everything else (a new comment, sections, page setup,
-    ///   notes, rich paste, …) is rejected loudly.
+    /// - `BodyAndBands` — page setup: a header or footer is on a page of a
+    ///   section (issue #1113).
+    /// - `BodyOnly` — everything else (a new comment, breaks, notes, …) is
+    ///   rejected loudly.
     ///   The UI disables these controls in story mode (Honest UX); this
     ///   is the engine-side backstop, never the primary affordance.
     ///
@@ -11557,14 +11559,20 @@ impl Engine {
         if !self.story_active() {
             return None;
         }
+        use bridge::StoryPolicy as P;
+        let band = matches!(
+            self.active_story,
+            StoryTarget::Header { .. } | StoryTarget::Footer { .. }
+        );
         match cmd.meta().story {
-            bridge::StoryPolicy::Allowed => None,
+            P::Allowed => None,
             /* Issue #341 — the command exits the story itself, at its
             commit point (the load's success path, `do_close_document`),
             so a REFUSED load leaves the open story, selection and
             document name alone ("`Event::Error` => no mutation"). */
-            bridge::StoryPolicy::ExitsStory => None,
-            bridge::StoryPolicy::BodyOnly => Some(Event::error_kind(
+            P::ExitsStory => None,
+            P::BodyAndBands if band => None,
+            P::BodyOnly | P::BodyAndBands => Some(Event::error_kind(
                 bridge::ErrorKind::InStory,
                 match &self.active_story {
                     StoryTarget::Note { .. } => {
@@ -21212,6 +21220,16 @@ impl Engine {
                 .unwrap_or_default()
         });
         let fallback = (page, role, section.start_block);
+        /* Issue #708 — a replay has no pages and misses nothing where the
+        section shows this kind of header whatever they are. */
+        let always_shown = match role {
+            engine::HeaderFooterRole::First => section.title_pg,
+            engine::HeaderFooterRole::Even => false,
+            engine::HeaderFooterRole::Default => {
+                !section.title_pg && !self.undo.current().settings.even_and_odd_headers
+            }
+        };
+        let _display = always_shown.then(|| self.display_scope());
         let target_y = Some(self.lazy_layout.min_target_y * self.scale());
         if self
             .ensure_layout_snapshot(self.scale(), false, target_y)
@@ -24296,9 +24314,12 @@ impl Engine {
     /// caches are keyed by content and width: a new width misses, undo hits
     /// again).
     fn commit_page_setup(&mut self, new_doc: Option<DocumentTree>) -> Event {
+        let story = self.story_history();
         if !self.push_sections(new_doc) {
             return self.selection_changed();
         }
+        /* Issue #1113 — the open header may stand on another page now. */
+        self.story_validity_guard(story.as_ref());
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -37400,6 +37421,10 @@ mod number_format_tests;
 /// Issue #1220 — a document's first header, made on a later page.
 #[cfg(test)]
 mod first_header_tests;
+
+/// Issue #1113 — page setup while a header or footer is open.
+#[cfg(test)]
+mod band_page_setup_tests;
 
 /// Issues #1055 / #140 — live values that change the lines around them.
 #[cfg(test)]

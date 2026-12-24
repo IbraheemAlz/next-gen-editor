@@ -49,34 +49,30 @@ async function pageNumber(page: Page, place: string): Promise<void> {
     await settle(page);
 }
 
-test('a page setup button closed by an open header says what to close first (#1113)', async ({
+test('page setup is open in a header, and a closed button says what to close first (#1113)', async ({
     page,
 }) => {
     await start(page, book([{ body: para('one'), headers: { default: 'Head' } }]));
-    const says = async (words: string | RegExp, enabled: boolean) => {
-        for (const name of [
-            'Margins',
-            'Orientation',
-            'Size',
-            'Columns',
-            'Insert break',
-            'Line Numbers',
-            'Page setup',
-        ]) {
+    const SETUP = ['Margins', 'Orientation', 'Size', 'Columns', 'Line Numbers', 'Page setup'];
+    const OPEN = /^(?!Close)/;
+    const says = async (names: string[], words: string | RegExp) => {
+        for (const name of names) {
             const button = await ribbonTool(page, 'Layout', name);
             await expect(button, name).toHaveAttribute('title', words);
-            await expect(button, name).toBeEnabled({ enabled });
+            await expect(button, name).toBeEnabled({ enabled: words === OPEN });
         }
     };
     await enter(page, 0);
     await expect(band(page)).toHaveCount(1);
-    await says('Close the header or footer first', false);
+    await says(SETUP, OPEN);
+    /* A header has no breaks. */
+    await says(['Insert break'], 'Close the header or footer first');
     /* One for the box a group's "…" opened, one for the header. */
     await keys(page, 'Escape', 'Escape');
     await expect(band(page)).toHaveCount(0);
-    await says(/^(?!Close)/, true);
+    await says([...SETUP, 'Insert break'], OPEN);
     await (await ribbonTool(page, 'References', 'Insert footnote')).click();
-    await says('Close the note first', false);
+    await says([...SETUP, 'Insert break'], 'Close the note first');
 });
 
 test('an open footer shows every page its own number, a PDF made meanwhile too (#1106)', async ({
