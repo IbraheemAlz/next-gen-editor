@@ -279,7 +279,12 @@ impl<'a> Walk<'a> {
                     .copied(taken.iter().map(|&id| props.data(id).len()).sum())?;
                 match geometry(node, (frame.width_emu, frame.height_emu)) {
                     Some(geometry) => geometry,
-                    None => return Ok(None),
+                    None if text.is_none() && !own_story => return Ok(None),
+                    /* What is written in it stands in a plain box. */
+                    None => {
+                        self.report.add(LegacyContent::Pictures, 1);
+                        ShapeGeometry::default()
+                    }
                 }
             }
         };
@@ -488,7 +493,9 @@ fn words(node: &Node<'_>) -> Option<String> {
         c => c,
     };
     let words = words.chars().map(clean);
-    Some(words.filter(|c| !c.is_control()).collect())
+    /* The last one stands for an object in the model. */
+    let is_text = |c: &char| !c.is_control() && *c != '\u{FFFC}';
+    Some(words.filter(is_text).collect())
 }
 
 /// `node` as WordArt, as large as `size`: letters that fill the shape. Word
@@ -572,11 +579,14 @@ enum Adjust {
     Smile,
 }
 
-/// The kinds of shape whose adjust values are taken over: the number of each
-/// (and how many after it are like it), which of its values makes the next one
-/// of the twin, what it is unless the file says it, how it is counted.
+/// Which adjust value makes the next one of the twin, what it is unless the
+/// file says it, how it is counted.
+type Rule = (u16, i64, Adjust);
+
+/// The kinds of shape whose adjust values are taken over: the number of each,
+/// how many after it are like it, and a rule for each value of the twin.
 #[rustfmt::skip]
-const ADJUSTED: &[(u16, u16, &[(u16, i64, Adjust)])] = &[
+const ADJUSTED: &[(u16, u16, &[Rule])] = &[
     (2, 1, &[(0, 3_600, Adjust::Share)]),
     (5, 1, &[(0, 10_800, Adjust::Share)]),
     (7, 1, &[(0, 5_400, Adjust::Across)]),
@@ -705,7 +715,7 @@ fn geometry(node: &Node<'_>, size: (i64, i64)) -> Option<ShapeGeometry> {
         .find(|(from, n, _)| (*from..from + n).contains(&node.form));
     let rules = rules.map_or(&[][..], |(_, _, rules)| rules);
     let one = rules.len() == 1 && !name.ends_with("Connector3");
-    let value = |(i, &(from, usual, rule)): (usize, &(u16, i64, Adjust))| {
+    let value = |(i, &(from, usual, rule)): (usize, &Rule)| {
         let name = if one {
             "adj".into()
         } else {
@@ -780,6 +790,11 @@ fn brought(props: &Props<'_>) -> Option<String> {
         )
     };
     let (left, top) = (side(0), side(1));
+    let size = (side(2) - left, side(3) - top);
+    /* Without any room all its points are one. */
+    if size == (0.0, 0.0) {
+        return None;
+    }
     let formula = |b: &[u8]| {
         const NAMES: [&str; 17] = [
             "sum", "prod", "mid", "abs", "min", "max", "if", "mod", "atan2", "sin", "cos",
@@ -809,7 +824,7 @@ fn brought(props: &Props<'_>) -> Option<String> {
                 .collect(),
             adjust: (0..10).map(adjust).collect(),
             origin: (left, top),
-            size: (side(2) - left, side(3) - top),
+            size,
             ..PathSource::default()
         }
         .outline(),

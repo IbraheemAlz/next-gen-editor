@@ -360,6 +360,62 @@ fn a_shape_in_the_line_stays_there() {
     assert_eq!(only(&d).geometry, ShapeGeometry::preset("ellipse"));
 }
 
+/// Words do not go with an outline nobody can read: the shape is a box then.
+#[test]
+fn a_text_without_an_outline_stands_in_a_box() {
+    /* No kind of shape, and points in a space without any room. */
+    let nowhere = |id, rect| ShapeSpec {
+        data: vec![(0x0145, short_points(&[(0, 0), (9, 9)]))],
+        ..shape(
+            id,
+            4095,
+            rect,
+            &[(0x0142, 0), (0x0143, 0), (0x0181, 0x0000_00FF)],
+        )
+    };
+    let left_out = |spec: &DocSpec| {
+        let import = read_doc(&build(spec)).expect("the built document imports");
+        let [lost] = import.not_imported[..] else {
+            panic!("one kind of loss, not {:?}", import.not_imported);
+        };
+        assert_eq!(lost.content, LegacyContent::Pictures);
+        (assert_survives_a_save(&import.document), lost.count)
+    };
+    let mut spec = with_shape(ShapeSpec {
+        id: 10,
+        rect: [0, 0, 2000, 1000],
+        space: [0, 0, 2000, 1000],
+        members: vec![
+            nowhere(11, [0, 0, 1000, 500]),
+            nowhere(12, [0, 500, 1000, 1000]),
+            shape(13, 202, [1000, 0, 2000, 500], &[]),
+        ],
+        ..ShapeSpec::default()
+    });
+    spec.text_boxes = vec![
+        vec![Para::plain("Director")],
+        vec![Para::plain("Secretary")],
+    ];
+    spec.box_shapes = vec![11, 13];
+    let (d, lost) = left_out(&spec);
+    assert_eq!(lost, 2, "the outline of the first, all of the second");
+    let drawing = drawing(object(&d));
+    let texts: Vec<&str> = drawing.stories().map(says).collect();
+    assert_eq!(texts, ["Director", "Secretary"]);
+    assert_eq!(drawing.shapes[0].geometry, ShapeGeometry::default());
+    assert_eq!(drawing.shapes[0].fill, ShapeFill::Solid([255, 0, 0, 255]));
+
+    let mut spec = with_shape(nowhere(11, [0, 0, 1000, 500]));
+    spec.text_boxes = vec![vec![Para::plain("Director")]];
+    spec.box_shapes = vec![11];
+    let (d, lost) = left_out(&spec);
+    let InlineKind::TextBox { story, .. } = &object(&d).kind else {
+        panic!("a text box");
+    };
+    assert_eq!((says(story), lost), ("Director", 1));
+    assert_eq!(story.fill, Some([255, 0, 0, 255]));
+}
+
 /// Nobody was to see the one; nothing says how the other looks.
 #[test]
 fn what_cannot_be_drawn_is_counted() {
