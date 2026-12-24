@@ -13014,7 +13014,7 @@ impl DocumentTree {
             let parts = self.pasted_into(&one, at, &pasted, above, None).blocks;
             Some((parts, stamp))
         });
-        let Pasted { blocks, caret } = self.pasted_into(into, offset, &pasted, above, review);
+        let Pasted { blocks, caret, cut } = self.pasted_into(into, offset, &pasted, above, review);
         let like = like.filter(|(parts, _)| parts.len() == blocks.len());
         let (container, idx) = split_block_path(target);
         let last = idx + blocks.len() as u32 - 1;
@@ -13044,7 +13044,7 @@ impl DocumentTree {
         if above {
             out.remap_block_splice(&container, idx, 0, last - idx);
         } else {
-            out.remap_paragraph_split(target, offset);
+            out.remap_paragraph_split(target, cut);
             out.remap_block_splice(&container, idx + 1, 0, last - idx - 1);
         }
         if pasted.len() >= 2 {

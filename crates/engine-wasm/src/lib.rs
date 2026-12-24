@@ -23302,6 +23302,17 @@ impl Engine {
         paragraph mark it creates) is a tracked insertion. */
         let date = self.tracking_changes.then(|| self.current_review_date());
         let review = self.review_stamp(date.as_deref());
+        /* Issue #1120 — over a content control's first words: its text (a
+        control of the copy stands beside it, issue #1088). */
+        let over = (&replaced.0, &replaced.1);
+        let begins = match blocks_in.first() {
+            Some(engine::Block::Paragraph(p0)) if !p0.holds_a_control() => Some(p0.text.len()),
+            _ => None,
+        };
+        let one = blocks_in.len() == 1;
+        if begins.is_some() && !one {
+            base = into.with_room_in_its_control(base, over, &from);
+        }
         let (new_doc, caret) = match review {
             Some(r) => {
                 base.tracked_insert_rich_blocks(to_engine_pos(start), &blocks_in, r.author, r.date)
@@ -23313,14 +23324,9 @@ impl Engine {
             true => new_doc.with_pasted_comments(),
             false => new_doc,
         };
-        /* Issue #1120 — over a content control's first words: its text (a
-        control of the copy stands beside it, issue #1088). */
-        let new_doc = match blocks_in.first() {
-            Some(engine::Block::Paragraph(p0)) if !p0.holds_a_control() => {
-                let len = p0.text.len() as u32;
-                into.text_in_its_control(new_doc, (&replaced.0, &replaced.1), &from, len)
-            }
-            _ => new_doc,
+        let new_doc = match begins.filter(|_| one) {
+            Some(len) => into.text_in_its_control(new_doc, over, &from, len as u32),
+            None => new_doc,
         };
         /* Issue #1086 — the notes of the references among it. */
         let new_doc = new_doc.with_pasted_notes(&notes, review);

@@ -3,7 +3,9 @@
 //! without review mode; and a control that a review decision empties shows its
 //! prompt again.
 
-use super::review_record_tests::{A4, assert_same_package, done, open, p, parts, save, track};
+use super::review_record_tests::{
+    A4, assert_same_package, check, done, open, p, parts, save, track,
+};
 use super::*;
 use crate::story_tab_tests::apply;
 use format_docx::test_fixtures as fixtures;
@@ -369,21 +371,125 @@ fn several_lines_stay_in_a_plain_text_control() {
     assert_eq!(e.undo.current_step(), step);
 }
 
-/// Several paragraphs in a rich text control: the first one's text is in it,
-/// the others stand behind it, with the rest of the line.
+/// The lines from `line` on, `n` of them, as [`shown`] shows each, with the end
+/// of a control that stands around them.
+fn shown_lines(e: &mut Engine, line: u32, n: u32) -> String {
+    let lines: Vec<String> = (line..=line + n).map(|line| shown(e, line)).collect();
+    let (next, lines) = lines.split_last().expect("the next line");
+    let ends = next.len() - next.trim_start_matches(']').len();
+    lines.join("¶") + &next[..ends]
+}
+
+/// Where "One" and "Two", two paragraphs, go in, and what the line is then.
+const THROUGH: [(u32, (u32, u32), &str); 14] = [
+    (NOTE, (6, 26), "Note: [One]¶Two (required)"),
+    (TOWN, (6, 12), "Town: [One]¶Two now"),
+    (TOWN, (6, 9), "Town: [One]¶Two[dah] now"),
+    (TOWN, (9, 9), "Town: [JedOne]¶Two[dah] now"),
+    (TOWN, (9, 12), "Town: [JedOne]¶Two now"),
+    (TOWN, (12, 12), "Town: [JeddahOne]¶Two now"),
+    (TOWN, (6, 6), "Town: One¶Two[Jeddah] now"),
+    (TOWN, (9, 14), "Town: [JedOne]¶Twoow"),
+    (ALONE, (0, 5), "[One¶Two]"),
+    (ALONE, (0, 2), "[One¶Twoone]"),
+    (ALONE, (3, 3), "[AloOne¶Twone]"),
+    (FIRST, (0, 2), "[One]¶Two[rst] word"),
+    (NESTED, (0, 2), "[[One]]¶Two[[ner] outer] end"),
+    (NESTED, (0, 8), "[One]¶Two[ter] end"),
+];
+
+fn put_two(e: &mut Engine, way: Way) {
+    done(apply(
+        e,
+        match way {
+            Way::Rich => Command::PasteHtml {
+                html: "<p><b>One</b></p><p>Two</p>".into(),
+            },
+            _ => Command::PastePlain {
+                text: "One\nTwo".into(),
+            },
+        },
+    ));
+}
+
+/// Issue #1296 — several paragraphs go through a rich text control of a line
+/// as Enter does: it is in the first and in the last of them, or around them
+/// all where it is all of the line. Nothing that was in it stands outside.
 #[test]
-fn the_first_of_several_paragraphs_goes_into_a_rich_text_control() {
-    for (line, at, wanted) in [
-        (NOTE, (6, 26), ["Note: [One]", "Two (required)"]),
-        (TOWN, (6, 12), ["Town: [One]", "Two now"]),
-        (TOWN, (6, 9), ["Town: [One]", "Twodah now"]),
+fn several_paragraphs_leave_nothing_of_a_control_outside() {
+    for in_header in [false, true] {
+        for (line, at, wanted) in THROUGH {
+            for way in [Way::Plain, Way::Rich] {
+                let what = format!("{way:?} at {at:?} of line {line}, header: {in_header}");
+                let mut e = opened(in_header);
+                let before = shown_lines(&mut e, line, 1);
+                select(&mut e, line, at);
+                put_two(&mut e, way);
+                assert_eq!(shown_lines(&mut e, line, 2), wanted, "{what}");
+                let caret = e.selection.as_ref().expect("a caret").caret.clone();
+                assert_eq!(caret, bpos_top(line + 1, 3), "{what}");
+                let ids = |xml: &str| {
+                    let ids = xml.split("<w:id w:val=\"").skip(1);
+                    ids.map(|id| id.split('"').next().unwrap_or_default().to_owned())
+                        .collect::<Vec<_>>()
+                };
+                let all = ids(&story_xml(&mut e));
+                let one_each: std::collections::HashSet<_> = all.iter().collect();
+                assert_eq!(all.len(), one_each.len(), "{what}: an id of its own each");
+                done(apply(&mut e, Command::Undo));
+                assert_eq!(shown_lines(&mut e, line, 1), before, "{what}: undone");
+            }
+        }
+    }
+}
+
+/// The same with review mode on: accepted it is what it is without, rejected
+/// the package that was there before.
+#[test]
+fn several_paragraphs_go_through_a_control_in_review_mode() {
+    for (in_header, way) in [(false, Way::Plain), (false, Way::Rich), (true, Way::Rich)] {
+        let source = source(in_header);
+        /* The prompt that comes back is the one Word would show (above). */
+        for (line, at, _) in THROUGH.into_iter().filter(|place| place.0 != NOTE) {
+            check(&source, &|e| {
+                if in_header {
+                    let area = bridge::HeaderFooterArea::Header;
+                    let (page, slot) = (0, None);
+                    done(apply(e, Command::EnterHeaderFooter { page, area, slot }));
+                }
+                select(e, line, at);
+                put_two(e, way);
+            });
+        }
+    }
+}
+
+/// An empty first line, and a table as the first thing, over the text of a
+/// control: nothing is lost and nothing is left empty beside it.
+#[test]
+fn what_begins_without_text_goes_through_a_control() {
+    let table = "<table><tr><td>a</td></tr></table><p>Two</p>";
+    for (line, at) in [
+        (TOWN, (6, 12)),
+        (TOWN, (6, 9)),
+        (TOWN, (9, 9)),
+        (TOWN, (9, 12)),
+        (ALONE, (0, 5)),
+        (ALONE, (0, 2)),
+        (ALONE, (3, 5)),
+        (NESTED, (0, 2)),
     ] {
-        let mut e = opened(false);
-        select(&mut e, line, at);
-        let html = "<p>One</p><p>Two</p>".into();
-        done(apply(&mut e, Command::PasteHtml { html }));
-        let made = [shown(&mut e, line), shown(&mut e, line + 1)];
-        assert_eq!(made, wanted);
+        for command in [
+            Command::PastePlain {
+                text: "\nTwo".into(),
+            },
+            Command::PasteHtml { html: table.into() },
+        ] {
+            check(&source(false), &|e| {
+                select(e, line, at);
+                done(apply(e, command.clone()));
+            });
+        }
     }
 }
 

@@ -2114,6 +2114,33 @@ impl SourceMarkup {
 }
 
 impl DocumentTree {
+    /// The control whose text `[start, end)` begins ([`begun_control`]).
+    fn control_begun_by(&self, start: &LogicalPos, end: &LogicalPos) -> Option<u32> {
+        let p = self.paragraph_at_path(&start.path)?;
+        let one = start.path == end.path;
+        one.then(|| begun_control(p, start.offset, end.offset))?
+    }
+
+    /// `base`, where several paragraphs go in at `at` in the place of
+    /// `[start, end)` of this document. Where that was how a control's text
+    /// begins, the first of them is its text, as one line is
+    /// ([`Self::text_in_its_control`]; issue #1296).
+    pub fn with_room_in_its_control(
+        &self,
+        base: Self,
+        (start, end): (&LogicalPos, &LogicalPos),
+        at: &LogicalPos,
+    ) -> Self {
+        let Some(id) = self.control_begun_by(start, end) else {
+            return base;
+        };
+        let mut out = base;
+        let _ = crate::mutate_paragraph_in_top(&mut out.blocks, &at.path, |p| {
+            p.begin_with_a_piece(id, at.offset);
+        });
+        out
+    }
+
     /// `after`, this document with `len` bytes put in at `at` in the place of
     /// `[start, end)`. Where that was how a control's text begins, the text is
     /// the control's: put in at its opener it stands in front of the control
@@ -2126,11 +2153,7 @@ impl DocumentTree {
         at: &LogicalPos,
         len: u32,
     ) -> Self {
-        let begun = (start.path == end.path && len > 0)
-            .then(|| self.paragraph_at_path(&start.path))
-            .flatten()
-            .and_then(|p| begun_control(p, start.offset, end.offset));
-        let Some(id) = begun else {
+        let Some(id) = self.control_begun_by(start, end).filter(|_| len > 0) else {
             return after;
         };
         let mut out = after;

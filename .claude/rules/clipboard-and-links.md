@@ -67,10 +67,11 @@ paths:
   a link's without the link). One line goes the way of typing itself (`plain_paste.rs`). The blocks are made first and
   put in at once (`put_in`): a paste never inserts in a loop. So a line costs what an HTML paragraph does, and both have
   one bound (`MAX_PASTE_PIECES`, `paste-plan.ts`).
-- **A paste goes into the content control it is pasted into** (`control_text.rs`, #1120), in the place of its prompt. Of
-  several paragraphs the first goes into a control in the line, the rest behind it. A control that holds text alone gets
-  the text of it in its own look, its lines joined by a line break where it takes several, else by a space; what is no
-  text stays out and is told (`PictureSkipReason::TextOnly`).
+- **A paste goes into the content control it is pasted into** (`control_text.rs`, #1120), in the place of its prompt.
+  Several paragraphs go through one of the line as Enter does (`paste_seam.rs` `through_a_control`, #1296): it is in the
+  first and in the last of them, or around them all where it is all of the line; nothing that was in it stands outside.
+  A control that holds text alone gets the text of it in its own look, its lines joined by a line break where it takes
+  several, else by a space; what is no text stays out and is told (`PictureSkipReason::TextOnly`).
 - **A content control is copied where a cut would take it away** (`control_copy.rs`, #1088): the selection reaches past
   it, or its prompt, its box is all that is selected. Of any other the text is copied, and so it is of one around rows
   or cells. In HTML it is a `<span>` or, around paragraphs, a `<div>` with its markup in `data-nge-control`
