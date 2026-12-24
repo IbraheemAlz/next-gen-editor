@@ -257,12 +257,13 @@ fn a_chart_is_moved_with_its_data_and_copied_as_a_part_of_its_own() {
                  relationships\"><Relationship Id=\"rId1\" Type=\"{REL}/package\" \
                  Target=\"../embeddings/Microsoft_Excel_Worksheet.xlsx\"/></Relationships>"
             )
-            .into_bytes(),
+            .into_bytes()
+            .into(),
             ..Default::default()
         },
         engine::PackageEntry {
             name: "word/embeddings/Microsoft_Excel_Worksheet.xlsx".into(),
-            data: workbook.clone(),
+            data: workbook.clone().into(),
             ..Default::default()
         },
     ]);

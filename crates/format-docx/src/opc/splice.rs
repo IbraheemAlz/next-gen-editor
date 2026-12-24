@@ -24,7 +24,9 @@ use crate::opc::relationships::parse_relationships;
 use crate::opc::rows::{
     CONTENT_TYPES_PART, NewRel, NewType, RelIds, add_content_types, add_relationships,
 };
+use crate::parts::embedded_fonts::without_font_files;
 use engine::SourcePackage;
+use std::borrow::Cow;
 use std::io::Cursor;
 use zip::ZipArchive;
 
@@ -50,7 +52,7 @@ const THEME_REL_TYPE: &str =
 /// it with.
 struct ExtraPart<'a> {
     name: &'a str,
-    data: &'a [u8],
+    data: Cow<'a, [u8]>,
     content_type: &'static str,
     rel_type: &'static str,
 }
@@ -76,6 +78,11 @@ fn extra_parts(package: &SourcePackage) -> Vec<ExtraPart<'_>> {
         ),
     ] {
         if let Some(data) = package.entry(name) {
+            /* Issue #1306 — the font files stay behind. */
+            let data = match name {
+                "word/fontTable.xml" => without_font_files(data).into(),
+                _ => data.into(),
+            };
             out.push(ExtraPart {
                 name,
                 data,
@@ -88,7 +95,7 @@ fn extra_parts(package: &SourcePackage) -> Vec<ExtraPart<'_>> {
         if entry.name.starts_with("word/theme/") && entry.name.ends_with(".xml") {
             out.push(ExtraPart {
                 name: &entry.name,
-                data: &entry.data,
+                data: entry.data.as_slice().into(),
                 content_type: THEME_CONTENT_TYPE,
                 rel_type: THEME_REL_TYPE,
             });

@@ -2,8 +2,10 @@
 
 use super::patch_settings_xml;
 use crate::parts::settings::parse_settings_xml;
-use engine::protection::{DocumentProtection, ProtectionEdit};
-use engine::{DocumentSettings, NoteNumRestart, NotePosition, NoteProps, PageNumFormat};
+use engine::{
+    DocumentProtection, DocumentSettings, NoteNumRestart, NotePosition, NoteProps, PageNumFormat,
+    ProtectionEdit,
+};
 
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
@@ -263,18 +265,13 @@ fn a_minted_part_names_the_compatibility_mode() {
 }
 
 /// Issue #1083 - an imported `.doc` that is protected is written protected, at
-/// the element's place in the schema order, and without a password's hash: the
-/// tree does not say which family of attributes one belongs to.
+/// the element's place in the schema order. (With a password's hash:
+/// `a_new_protection_stands_where_word_puts_it`.)
 #[test]
 fn a_minted_part_keeps_the_protection() {
     let mut s = settings(true, false, false);
     s.default_tab_stop = Some(708);
-    s.protection = Some(DocumentProtection {
-        edit: Some(ProtectionEdit::Forms),
-        enforcement: true,
-        hash: Some("aGFzaA==".into()),
-        ..DocumentProtection::default()
-    });
+    s.protection = protected(ProtectionEdit::Forms, None).protection;
     let xml = build_settings_xml(&s).expect("minted");
     assert!(
         xml.contains(
@@ -283,10 +280,7 @@ fn a_minted_part_keeps_the_protection() {
         ),
         "{xml}"
     );
-    let back = parse_settings_xml(xml.as_bytes()).unwrap().protection;
-    let mode = back.as_ref().and_then(DocumentProtection::enforced_mode);
-    assert_eq!(mode, Some(ProtectionEdit::Forms));
-    assert_eq!(back.and_then(|p| p.hash), None);
+    assert_eq!(reread(&xml), s.protection);
 }
 
 /// Issue #873 - a document that never had a package (an imported `.doc`) says
@@ -337,4 +331,84 @@ fn a_minted_part_carries_every_setting_of_the_tree() {
     assert_eq!(back.compatibility_mode, Some(11));
     assert_eq!(back.footnote_props, footnotes);
     assert_eq!(back.endnote_props, endnotes);
+}
+
+/* ------------------------------------------------------------------ */
+/* The protection (issues #447 / #1343)                                 */
+/* ------------------------------------------------------------------ */
+
+const LOCK: &str = "<w:documentProtection w:edit=\"readOnly\" w:enforcement=\"1\" \
+     w:cryptProviderType=\"rsaAES\" w:cryptAlgorithmClass=\"hash\" \
+     w:cryptAlgorithmType=\"typeAny\" w:cryptAlgorithmSid=\"14\" \
+     w:cryptSpinCount=\"100000\" w:hash=\"q6urqw==\" w:salt=\"AQID\"/>";
+
+fn protected(edit: ProtectionEdit, algorithm: Option<&str>) -> DocumentSettings {
+    let text = |t: &str| algorithm.map(|_| t.to_owned());
+    DocumentSettings {
+        protection: Some(DocumentProtection {
+            edit: Some(edit),
+            enforcement: true,
+            hash: text("q6urqw=="),
+            salt: text("AQID"),
+            spin_count: algorithm.map(|_| 100_000),
+            algorithm: algorithm.map(Into::into),
+        }),
+        ..DocumentSettings::default()
+    }
+}
+
+fn reread(xml: &str) -> Option<DocumentProtection> {
+    parse_settings_xml(xml.as_bytes())
+        .expect("reparse")
+        .protection
+}
+
+/// It goes, and nothing else in the part does.
+#[test]
+fn a_protection_that_was_stopped_leaves_the_part_as_it_was() {
+    let locked = protected(ProtectionEdit::ReadOnly, Some("SHA-512"));
+    assert_eq!(patch(&word_settings(LOCK), &locked), None);
+    let open = DocumentSettings::default();
+    assert_eq!(patch(&word_settings(LOCK), &open), Some(word_settings("")));
+}
+
+#[test]
+fn a_new_protection_stands_where_word_puts_it() {
+    let locked = protected(ProtectionEdit::ReadOnly, Some("SHA-512"));
+    let out = patch(&word_settings(""), &locked).expect("patched");
+    /* CT_Settings: behind the proofing state, before the tab grid. */
+    let before = "<w:proofState w:spelling=\"clean\" w:grammar=\"clean\"/>";
+    let there = format!("{before}{LOCK}<w:defaultTabStop w:val=\"720\"/>");
+    assert!(out.contains(&there), "{out}");
+    assert_eq!(out.replace(LOCK, ""), word_settings(""));
+    assert_eq!(reread(&out), locked.protection);
+
+    /* Another in place of the one that is there. */
+    let forms = protected(ProtectionEdit::Forms, None);
+    let out = patch(&word_settings(LOCK), &forms).expect("patched");
+    assert_eq!(out.matches("documentProtection").count(), 1);
+    assert!(out.contains("<w:documentProtection w:edit=\"forms\" w:enforcement=\"1\"/>"));
+
+    /* And in a part of its own. */
+    let out = build_settings_xml(&locked).expect("minted");
+    assert!(out.contains(LOCK), "{out}");
+}
+
+/// ISO 29500 Strict has only the newer spelling, and only that one names every
+/// hash.
+#[test]
+fn a_strict_part_gets_the_strict_spelling() {
+    let strict = |extra: &str| {
+        word_settings(extra).replace(W, "http://purl.oclc.org/ooxml/wordprocessingml/main")
+    };
+    let locked = protected(ProtectionEdit::Comments, Some("SHA-512"));
+    let out = patch(&strict(""), &locked).expect("patched");
+    let element = "<w:documentProtection w:edit=\"comments\" w:enforcement=\"1\" \
+         w:algorithmName=\"SHA-512\" w:hashValue=\"q6urqw==\" w:saltValue=\"AQID\" \
+         w:spinCount=\"100000\"/>";
+    assert!(out.contains(element), "{out}");
+    assert_eq!(reread(&out), locked.protection);
+    let other = protected(ProtectionEdit::Comments, Some("RIPEMD-160"));
+    let out = patch(&word_settings(""), &other).expect("patched");
+    assert!(out.contains("w:algorithmName=\"RIPEMD-160\""), "{out}");
 }

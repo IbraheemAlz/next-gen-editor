@@ -472,7 +472,7 @@ fn a_cursor_past_the_window_keeps_the_inline_package() {
     doc.source_package = Some(Arc::new(engine::SourcePackage {
         entries: vec![engine::PackageEntry {
             name: "word/styles.xml".into(),
-            data: b"<w:styles/>".to_vec(),
+            data: b"<w:styles/>".to_vec().into(),
             media_ref: None,
         }],
         ..Default::default()

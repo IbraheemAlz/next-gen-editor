@@ -183,6 +183,9 @@ export function HiddenInput(props: {
         if (began && ended) return;
         /* Only one end of the drag lies there: whoever has the focus decides. */
         if ((began || ended) && inSink(document.activeElement)) return;
+        /* A right click opens a menu while the button is still down (Linux,
+           macOS): the keys are the menu's now. */
+        if (e.button === 2 && document.activeElement?.closest('[role="menu"]')) return;
         focus();
     };
     /* On window re-focus the browser restores the pre-blur activeElement

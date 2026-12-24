@@ -37,6 +37,7 @@ import {
     PageMenu,
     RecoveryBanner,
     ReferenceDialogs,
+    RestrictEditingDialog,
     ReviewColumn,
     ReviewIdentity,
     Ruler,
@@ -144,6 +145,7 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
                 {/* Issue #863 - what the ribbon's buttons ask for. */}
                 <ReviewIdentity />
                 <ReferenceDialogs />
+                <RestrictEditingDialog />
                 {/* Issue #1185 - the right mouse button and the Menu key. */}
                 <PageMenu
                     bandAt={(page, at) =>

@@ -214,6 +214,12 @@ mod formula;
 mod image;
 #[cfg(test)]
 mod image_export_tests;
+mod letter_slots;
+#[cfg(test)]
+mod letter_slots_tests;
+mod moved_glyphs;
+#[cfg(test)]
+mod moved_glyphs_tests;
 mod objstm;
 mod semantic;
 #[cfg(test)]
@@ -222,6 +228,9 @@ mod tagging;
 mod text_map;
 #[cfg(test)]
 mod text_map_tests;
+#[cfg(test)]
+mod whole_font_tests;
+pub use font_program::can_embed;
 #[doc(hidden)]
 pub use image::test_images;
 /// Issue #227 — the `format_pdf_image_decode` fuzz target drives
@@ -486,6 +495,8 @@ struct FontObj {
     /// shared `&Res`: showing a glyph through [`FontObj::show_code`]
     /// assigns its subset id on first use.
     codes: RefCell<GlyphCodes>,
+    /// Issue #797 — its glyphs that are drawn beside the pen.
+    moved: RefCell<moved_glyphs::MovedGlyphs>,
 }
 
 impl FontObj {
@@ -520,6 +531,8 @@ struct Res<'a> {
     /// `/ToUnicode` map before the subset re-keying): `show_run` checks
     /// every cluster against it.
     to_unicode: &'a HashMap<String, text_map::UnicodeMap>,
+    /// Issue #797 — each font's glyphs that several letters share.
+    slots: &'a HashMap<String, letter_slots::FaceSlots>,
     /// The source text per `ParagraphBox::source_paragraph_id` — what a
     /// body run's clusters index.
     para_texts: &'a [&'a str],
@@ -829,7 +842,17 @@ pub fn export_pdf_document(
                     file: alloc(),
                     to_unicode: alloc(),
                     resource: format!("F{i}"),
-                    codes: RefCell::new(GlyphCodes::subset()),
+                    /* Issue #1306 — a font may forbid that a part of it is
+                    embedded: then it goes whole, and its glyphs stay as they
+                    are. */
+                    codes: RefCell::new(match fonts.face(id) {
+                        Some(face) if !face.rights().may_be_cut => GlyphCodes::whole(face.data()),
+                        _ => GlyphCodes::subset(),
+                    }),
+                    moved: RefCell::new(match fonts.face(id) {
+                        Some(face) if !face.rights().may_be_cut => moved_glyphs::MovedGlyphs::off(),
+                        face => moved_glyphs::MovedGlyphs::of(face),
+                    }),
                 },
             )
         })
@@ -962,7 +985,8 @@ pub fn export_pdf_document(
     glyphs this map cannot spell an `/ActualText`. Split paragraphs
     contribute clusters from both halves into the same source text — the
     union is what the CMap actually wants. */
-    let to_unicode = text_map::harvest(pages, para_texts, fonts);
+    let mut to_unicode = text_map::harvest(pages, para_texts, fonts);
+    let slots = letter_slots::cut_up(&mut to_unicode, fonts);
     let (contents, programs, collected, notes, drawings) = loop {
         /* Issue #360 — a fresh collector per round: a rebuilt round
         re-reports every placement (and, issue #681, every dropped
@@ -980,6 +1004,7 @@ pub fn export_pdf_document(
             stack: fonts,
             sem: Some(&sem_ctx),
             to_unicode: &to_unicode,
+            slots: &slots,
             para_texts,
             notes: &notes,
             drawings: &drawings,
@@ -1001,14 +1026,26 @@ pub fn export_pdf_document(
             let face = fonts
                 .face(id)
                 .ok_or_else(|| format!("export_pdf: font `{id}` not in the stack"))?;
+            let data = letter_slots::embedded_data(face, slots.get(id));
+            let Some(data) = fo.moved.borrow().added_to(data) else {
+                *fo.moved.borrow_mut() = moved_glyphs::MovedGlyphs::off();
+                rejected = true;
+                continue;
+            };
             let program = match &*fo.codes.borrow() {
-                GlyphCodes::Identity => Some(font_program::full_program(face.data())),
-                GlyphCodes::Subset(r) => font_program::subset_program(id, face.data(), r).ok(),
+                GlyphCodes::Identity | GlyphCodes::Cids(_) => {
+                    Some(font_program::full_program(&data))
+                }
+                GlyphCodes::Subset(r) => {
+                    let name = fo.moved.borrow().subset_name(id);
+                    font_program::subset_program(&name, &data, r).ok()
+                }
             };
             match program {
                 Some(p) => programs.push(p),
                 None => {
-                    *fo.codes.borrow_mut() = GlyphCodes::Identity;
+                    *fo.codes.borrow_mut() = GlyphCodes::whole(face.data());
+                    *fo.moved.borrow_mut() = moved_glyphs::MovedGlyphs::off();
                     rejected = true;
                 }
             }
@@ -1027,6 +1064,7 @@ pub fn export_pdf_document(
             if matches!(*codes, GlyphCodes::Subset(_)) {
                 *codes = GlyphCodes::subset();
             }
+            fo.moved.borrow_mut().start_over();
         }
     };
     report.warnings.extend(notes.into_warnings());
@@ -1141,6 +1179,10 @@ pub fn export_pdf_document(
         .kids(page_refs.iter().map(|(p, _)| *p))
         .count(page_refs.len() as i32)
         .media_box(default_size);
+    let mut annots_of_page: Vec<Vec<Ref>> = vec![Vec::new(); pages.len()];
+    for a in &annots {
+        annots_of_page[a.page].push(a.id);
+    }
     for (page_idx, ((page_id, content_id), page)) in page_refs.iter().zip(pages.iter()).enumerate()
     {
         let media = Rect::new(0.0, 0.0, page.size.width, page.size.height);
@@ -1155,11 +1197,7 @@ pub fn export_pdf_document(
         }
         p.contents(*content_id);
         /* Issue #360 — this page's link annotations. */
-        let page_annots: Vec<Ref> = annots
-            .iter()
-            .filter(|a| a.page == page_idx)
-            .map(|a| a.id)
-            .collect();
+        let page_annots = std::mem::take(&mut annots_of_page[page_idx]);
         if let Some(key) = structure.as_ref().and_then(|s| s.page_key(page_idx)) {
             p.struct_parents(key);
         }
@@ -1205,9 +1243,11 @@ pub fn export_pdf_document(
         let face = fonts
             .face(id)
             .ok_or_else(|| format!("export_pdf: font `{id}` not in the stack"))?;
-        embed_font(&mut pdf, id, face, fo, program, *cid_set);
+        embed_font(&mut pdf, id, face, fo, program, slots.get(id), *cid_set);
         /* Issue #327 — the CMap speaks the codes the content streams use. */
-        let codes = fo.codes.borrow().rekey_unicode(to_unicode.get(id));
+        let moved = fo.moved.borrow();
+        let decodes = moved.decodes(to_unicode.get(id));
+        let codes = fo.codes.borrow().rekey_unicode(decodes.as_deref());
         let cmap_z = deflate(&build_unicode_cmap(codes.as_ref()));
         pdf.stream(fo.to_unicode, &cmap_z)
             .filter(Filter::FlateDecode);
@@ -1660,6 +1700,7 @@ fn build_content_noted(
             stack: fonts,
             sem: None,
             to_unicode: &HashMap::new(),
+            slots: &HashMap::new(),
             para_texts: &[],
             notes: &notes,
             drawings: &RefCell::new(drawing::DrawingResources::new(false)),
@@ -2255,14 +2296,16 @@ fn emit_text_box(
                 emit_block_shading(c, page_h, [cx, cy], &tb.blocks, i, None, res.units);
             }
         });
+        let limit = f.origin.y + h - origin.y;
         for block in &tb.blocks {
-            match block {
-                LayoutBlock::Paragraph(p) => {
+            match shown_above(block, limit).as_deref() {
+                Some(LayoutBlock::Paragraph(p)) => {
                     emit_paragraph_text(content, page_h, cx, cy, p, res);
                 }
-                LayoutBlock::Table(t) => {
+                Some(LayoutBlock::Table(t)) => {
                     emit_table_text(content, page_h, cx, cy, t, res);
                 }
+                None => {}
             }
         }
         decoration_pass(content, res, |c| {
@@ -2289,6 +2332,31 @@ fn emit_text_box(
         content.restore_state();
         artifact_end(content, res);
     }
+}
+
+/// `block` as far as a box shows it that ends at `limit` and does not grow:
+/// without the lines, and the rows of a table, that begin below it (the canvas
+/// leaves the same lines out). A clip alone hides them from the eye only: a
+/// search finds them, a screen reader reads them, and a link in them is a
+/// place to click on over whatever stands below the box.
+fn shown_above(block: &LayoutBlock, limit: f32) -> Option<Cow<'_, LayoutBlock>> {
+    if let LayoutBlock::Table(t) = block {
+        let above = |row: &&layout::TableRowBox| t.origin.y + row.origin.y < limit;
+        let shown = t.rows.iter().take_while(above).count();
+        if shown == t.rows.len() {
+            return Some(Cow::Borrowed(block));
+        }
+        let mut cut = t.clone();
+        cut.rows.truncate(shown);
+        return (shown > 0).then(|| Cow::Owned(LayoutBlock::Table(cut)));
+    }
+    let mut cut = block.clip_lines_at(limit);
+    if let Some(LayoutBlock::Paragraph(p)) = &mut cut
+        && p.lines.is_empty()
+    {
+        p.marker = None;
+    }
+    Some(cut.map_or(Cow::Borrowed(block), Cow::Owned))
 }
 
 /// Issue #71 — one header/footer band: the same shading → text →
@@ -2653,6 +2721,18 @@ fn emit_paragraph_text(
     if decorations {
         artifact_end(content, res);
     }
+    /* Issue #307 — the tracked mark of the paragraph, as on the page. */
+    if let Some((bars, color)) =
+        layout::review_pilcrow::pilcrow_bars(para, (para_x, para_y), BorderUnits::PDF)
+    {
+        decoration_pass(content, res, |c| {
+            let [r, g, b] = [0, 1, 2].map(|i| f32::from(color[i]) / 255.0);
+            c.set_fill_rgb(r, g, b);
+            for [x0, y0, x1, y1] in bars.map(|bar| bar.map(|v| v as f32)) {
+                fill_decoration_rect(c, page_h, x0, x1, y0, y1 - y0);
+            }
+        });
+    }
 }
 
 /// The letters of a list item's number or a line's, whose place is relative to
@@ -2731,6 +2811,7 @@ fn show_run(
         f32::from(g) / 255.0,
         f32::from(b) / 255.0,
     );
+    let mut ink = TextRenderingMode::Fill;
     if run.attrs.faux_bold {
         /* Faux bold — fill + stroke (`2 Tr`). The stroke width mirrors
         `render::synth::embolden`: its dilation radius is px_size / 22,
@@ -2741,7 +2822,8 @@ fn show_run(
             f32::from(b) / 255.0,
         );
         content.set_line_width((run.attrs.px_size / 22.0).max(0.25));
-        content.set_text_rendering_mode(TextRenderingMode::FillStroke);
+        ink = TextRenderingMode::FillStroke;
+        content.set_text_rendering_mode(ink);
     }
     let shear = if run.attrs.faux_italic {
         FAUX_ITALIC_SHEAR
@@ -2753,9 +2835,17 @@ fn show_run(
     let stand_in = face.and_then(|f| f.glyph_id(engine::run_content::UNKNOWN_SYMBOL));
     let mut pen = 0.0_f32;
     for cluster in text_map::run_clusters(run, src) {
-        let actual = text_map::actual_text(run, &cluster, decodes);
+        let joined = letter_slots::of(run, &cluster, res.slots.get(&run.font), decodes);
+        let (own, actual) = match joined {
+            Some(_) => (&[][..], None),
+            None => (
+                &run.glyphs[cluster.glyphs.clone()],
+                text_map::actual_text(run, &cluster, decodes),
+            ),
+        };
         let mut span_open = false;
-        for glyph in &run.glyphs[cluster.glyphs.clone()] {
+        let cut_up = joined.iter().flatten().map(|(g, narrow)| (g, *narrow));
+        for (glyph, narrow) in own.iter().map(|g| (g, None)).chain(cut_up) {
             /* Issue #69 — a floating object's sentinel glyph reserves no
             width and shows nothing in the line (the object is positioned
             from `PageBox::floats`); issue #121 — an INLINE image's
@@ -2772,10 +2862,11 @@ fn show_run(
                 pen += glyph.x_advance;
                 continue;
             }
-            let gx = run_x + pen + glyph.x_offset;
+            let start = run_x + pen;
+            let mut gx = start + glyph.x_offset;
             /* Invert the y axis: PDF origin is bottom-left. `<w:vertAlign>`
             baseline shift lifts (positive) / drops (negative) the run. */
-            let gy = page_h - (baseline - glyph.y_offset - run.attrs.baseline_shift_px);
+            let mut gy = page_h - (baseline - glyph.y_offset - run.attrs.baseline_shift_px);
             pen += glyph.x_advance;
             if !(gx.is_finite() && gy.is_finite()) {
                 /* Issue #681 — the same unparseable-operand hazard. */
@@ -2797,12 +2888,27 @@ fn show_run(
                     .actual_text(TextStr(text));
                 span_open = true;
             }
+            /* Issue #797 — a glyph drawn beside the pen is shown at the pen, as
+            one that has the way there in it. */
+            let moved = face
+                .filter(|_| joined.is_none() || glyph.x_advance == 0.0)
+                .and_then(|face| moved_glyphs::code(run, glyph, face, fo));
+            if moved.is_some() {
+                gx = start;
+                gy = page_h - (baseline - run.attrs.baseline_shift_px);
+            }
             /* Issue #855 — `<w:w>` stretches the glyph horizontally. */
-            let wide = run.attrs.fx.x_scale;
+            let wide = run.attrs.fx.x_scale * narrow.unwrap_or(1.0);
             content.set_text_matrix([wide, 0.0, shear * wide, 1.0, gx, gy]);
             /* Issue #327 — the subset's renumbered id, not the shaped one. */
-            let code = fo.show_code(glyph.id);
+            let code = moved.unwrap_or_else(|| fo.show_code(glyph.id));
+            if narrow.is_some() {
+                content.set_text_rendering_mode(TextRenderingMode::Invisible);
+            }
             content.show(Str(&code.to_be_bytes()));
+            if narrow.is_some() {
+                content.set_text_rendering_mode(ink);
+            }
         }
         if span_open {
             content.end_marked_content();
@@ -3440,11 +3546,13 @@ fn embed_font(
     face: &LoadedFont,
     fo: &FontObj,
     program: &FontProgram,
+    slots: Option<&letter_slots::FaceSlots>,
     cid_set: Option<Ref>,
 ) {
+    let listed = listed_name(id, face);
     let name = match &program.subset_tag {
-        Some(tag) => format!("{tag}+{id}"),
-        None => id.to_string(),
+        Some(tag) => format!("{tag}+{listed}"),
+        None => listed,
     };
     let base = Name(name.as_bytes());
     let data = program.data.as_slice();
@@ -3479,10 +3587,20 @@ fn embed_font(
         glyph advances. Use the font's own hmtx values in 1000-em units —
         for a subset, CID `c` is the original glyph the remapper put at
         `c` (a subset copies its advances verbatim). */
-        let widths = face.widths_em1000();
+        let widths = letter_slots::widths_em1000(face, slots);
+        let widths = fo.moved.borrow().widths(widths, face.units_per_em());
         match &*fo.codes.borrow() {
             GlyphCodes::Identity => {
                 cid.widths().consecutive(0, widths);
+            }
+            GlyphCodes::Cids(cids) => {
+                let last = cids.iter().max().map_or(0, |&c| usize::from(c));
+                let mut by_cid = vec![0.0; last + 1];
+                /* The first glyph of a CID is the one shown with it. */
+                for (&c, width) in cids.iter().zip(widths).rev() {
+                    by_cid[usize::from(c)] = width;
+                }
+                cid.widths().consecutive(0, by_cid);
             }
             GlyphCodes::Subset(r) => {
                 let width = |gid: u16| widths.get(usize::from(gid)).copied().unwrap_or(0.0);
@@ -3526,6 +3644,26 @@ fn embed_font(
         Outlines::TrueType => file.pair(Name(b"Length1"), data.len() as i32),
         Outlines::Cff => file.pair(Name(b"Subtype"), Name(b"CIDFontType0C")),
     };
+}
+
+/// What the file calls a font: the editor's by their id, one of the document's
+/// or of the user's by its own name, as a print shop looks for it. Cut to what
+/// PDF/A lets a name have (127 bytes, with the subset tag).
+fn listed_name(id: &str, face: &LoadedFont) -> String {
+    let own = text_pipeline::serves_its_name(id);
+    let Some(family) = face.family_name().filter(|_| own) else {
+        return id.to_string();
+    };
+    let mut name: String = family.chars().filter(|c| !c.is_whitespace()).collect();
+    while name.len() > 100 {
+        name.pop();
+    }
+    name + match (face.is_bold(), face.is_italic()) {
+        (false, false) => "",
+        (true, false) => "-Bold",
+        (false, true) => "-Italic",
+        (true, true) => "-BoldItalic",
+    }
 }
 
 /// zlib-compress `data` for a PDF `/FlateDecode` stream. Deterministic for a
@@ -3755,6 +3893,7 @@ mod tests {
                         to_unicode: Ref::new(base + 5),
                         resource: format!("F{i}"),
                         codes: RefCell::new(GlyphCodes::Identity),
+                        moved: RefCell::new(moved_glyphs::MovedGlyphs::off()),
                     },
                 )
             })
@@ -5618,6 +5757,28 @@ mod tests {
             find(&content[et..], b"\nS").is_some(),
             "paragraph borders must stroke after the text"
         );
+    }
+
+    /// Issue #307 — the tracked mark of a paragraph is on the page of a PDF
+    /// too: four bars in its colour, behind the text.
+    #[test]
+    fn a_tracked_paragraph_mark_is_drawn() {
+        let stack = liberation_stack();
+        let mut page = page_with(&stack, "Hello world", &[plain_span(11)], None);
+        let plain = build_content(&page, &test_font_objs(&["liberation"]), &stack);
+        let LayoutBlock::Paragraph(para) = &mut page.blocks[0] else {
+            unreachable!("fixture emits one paragraph block");
+        };
+        para.review_mark = layout::ReviewMarks::new(Some([0xFF, 0x00, 0x00, 0xFF]), Vec::new());
+        let marked = build_content(&page, &test_font_objs(&["liberation"]), &stack);
+        let count = |content: &[u8], what: &[u8]| {
+            let at = |i: &usize| content[*i..].starts_with(what);
+            (0..content.len()).filter(at).count()
+        };
+        assert_eq!(count(&marked, b" re\n"), count(&plain, b" re\n") + 4);
+        let red = find(&marked, b"1 0 0 rg\n").expect("its colour");
+        assert!(find(&marked[red..], b"BT\n").is_none(), "behind the text");
+        assert!(find(&plain, b"1 0 0 rg\n").is_none());
     }
 
     /* ================================================================

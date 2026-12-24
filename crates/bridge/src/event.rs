@@ -59,6 +59,11 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[tsify(optional)]
         substituted: Vec<FontSubstitution>,
+        /// Issue #1307 — what the file says of itself; absent for a font that
+        /// was taken away.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        face: Option<LoadedFace>,
     },
     GlyphPainted {
         font_id: String,
@@ -292,6 +297,12 @@ pub enum Event {
         #[serde(default, with = "serde_bytes")]
         #[tsify(type = "Uint8Array", optional)]
         package: Option<Vec<u8>>,
+        /// Issue #1150 — with `Command::Snapshot.detach_parts`: the names of
+        /// the pictures and the larger package parts that stand beside
+        /// `bytes`, all of them, the stored ones too.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        parts: Vec<String>,
     },
 
     /* Document */
@@ -827,6 +838,10 @@ pub enum Event {
         /// listed apart (`StyleGalleryEntry::character_half`).
         #[serde(default)]
         character_styles: Vec<StyleGalleryEntry>,
+        /// Issue #1298 — a part of one paragraph's text is selected: a style
+        /// made from it is a character style, unless the user wants another.
+        #[serde(default)]
+        part_of_paragraph: bool,
     },
 
     /// Issue #866 — reply to [`crate::Command::GetCaptionContext`].
@@ -1159,6 +1174,13 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[tsify(optional)]
         families: Vec<String>,
+        /// Issue #907 - those of them that letters of the document are set in
+        /// and that are drawn in a font of other widths. Said when the document
+        /// is read whole: opened, or another face is there. Additive: skipped
+        /// on the wire when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        replaced: Vec<String>,
     },
 
     /// Issue #858 — the document holds a formula, on whatever page, and no
@@ -1175,6 +1197,17 @@ pub enum Event {
     /// holds the password.
     DocumentPassword {
         state: FilePasswordState,
+    },
+
+    /// Issue #1306 — the fonts the open document brings along. Broadcast ahead
+    /// of the reply to the command that changed them (another document, a
+    /// recovery).
+    DocumentFonts {
+        /// The families drawn with the document's own files, as it spells
+        /// them.
+        families: Vec<String>,
+        /// Those with a file that is not used.
+        refused: Vec<RefusedFont>,
     },
 }
 
@@ -1593,11 +1626,18 @@ error_kinds! {
     /// ([`crate::MarkupView::Original`]), where an edit would not show.
     /// Nothing was changed.
     OriginalView,
+    /// Issue #1298 — a style of the document, or one of Word's own, has the
+    /// name asked for (two names that differ in case only are one).
+    StyleNameTaken,
+    /// Issue #1298 — a style cannot have the name: it is empty, longer than
+    /// 253 characters, or holds a comma, a semicolon, a backslash or a brace.
+    StyleNameInvalid,
 }
 
 /// Issue #345 — an enforced editing restriction (`w:documentProtection`
 /// `w:edit`, spelled as in OOXML on the wire).
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(rename_all = "camelCase")]
 pub enum ProtectionMode {
     /// No edits at all.
@@ -1725,6 +1765,18 @@ pub enum ReadWarningKind {
     /// Issue #1193 — nothing went wrong: the file has macros. They stay in
     /// it and are never run here.
     MacrosNotRun,
+    /// Issue #496 — a damaged file was opened as far as it can be read
+    /// ([`crate::PackageLimitsOverride::repair`]), and part of this is missing
+    /// or not what it was (the detail names the parts of the file): the text.
+    DamagedText,
+    /// Issue #496 — likewise: headers, footers or notes.
+    DamagedStory,
+    /// Issue #496 — likewise: pictures; a grey one stands in for a lost one.
+    DamagedPicture,
+    /// Issue #496 — likewise: styles, lists, settings or the theme.
+    DamagedLook,
+    /// Issue #496 — likewise: anything else in the file.
+    DamagedPart,
 }
 
 /// Issue #579 - one picture blob a [`Event::ClipboardPayload`] carries:
@@ -1891,6 +1943,9 @@ pub enum ExportNoteKind {
     TextNotDrawable,
     /// Glyphs without a usable position or size (issue #681).
     TextNotPlaceable,
+    /// Text in a font that may not or cannot be put into a file (issues
+    /// #1307 / #632), written in another one: [`ExportNote::fonts`].
+    FontNotEmbeddable,
     /// See-through fills or lines of drawings (issue #856), written opaque
     /// because this kind of PDF allows no transparency (PDF/A-1b, PDF/X-3):
     /// what lies under them does not show.
@@ -1926,6 +1981,11 @@ pub struct ExportNote {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[tsify(optional)]
     pub characters: Vec<String>,
+    /// The families of an [`ExportNoteKind::FontNotEmbeddable`] entry. Never
+    /// sent anywhere. Skipped when empty (every other kind).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[tsify(optional)]
+    pub fonts: Vec<String>,
 }
 
 impl Event {
@@ -2353,6 +2413,31 @@ pub struct FontSubstitution {
     pub metric_compatible: bool,
 }
 
+/// Issue #1307 — which face of which family a font file is
+/// ([`Event::FontLoaded`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct LoadedFace {
+    /// The name a document says for it, as fonts are listed.
+    pub family: String,
+    pub bold: bool,
+    pub italic: bool,
+}
+
+/// Issue #1306 — a font that is not used ([`Event::DocumentFonts`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct RefusedFont {
+    pub family: String,
+    pub reason: FontRefusal,
+}
+
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FontRefusal {
+    /// Its maker does not let it travel in a document (`OS/2` `fsType`).
+    Restricted,
+    /// The file is damaged, missing or too large.
+    Unreadable,
+}
+
 /// Issue #474 — a weight and slant the document asks of a family and no loaded
 /// face of it has ([`Event::MissingGlyphs`]).
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
@@ -2431,7 +2516,7 @@ pub struct BridgeSlotFormats {
 }
 
 /// Font vertical metrics, scaled to a requested pixel size.
-#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug)]
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default)]
 pub struct FontMetrics {
     pub units_per_em: u16,
     pub ascent: f32,
@@ -3239,12 +3324,14 @@ mod a11y_note_wire_tests {
                     count: 2,
                     formats: vec!["EMF".into(), "SVG".into()],
                     characters: vec![],
+                    fonts: vec![],
                 },
                 ExportNote {
                     kind: ExportNoteKind::TextNotDrawable,
                     count: 7,
                     formats: vec![],
                     characters: vec!["\u{2714}".into()],
+                    fonts: vec![],
                 },
             ],
         })

@@ -14,9 +14,10 @@
 //!   (plus an assertive `aria-live` announcement); nothing changes.
 //! - admitted classes are refined:
 //!   - `trackedChanges` forces review mode on: `ToggleTrackChanges
-//!     { enabled: false }` is refused, and only text edits the engine
-//!     records as revisions pass (typing, deletion, Enter, plain and rich
-//!     paste and IME commits — issue #366 — and run formatting);
+//!     { enabled: false }` is refused, and only what the engine records as
+//!     a revision passes: text edits (typing, deletion, Enter, pastes, IME
+//!     commits: issue #366), run formatting, and the commands of the class
+//!     `Recorded` (issue #814);
 //!   - `forms` admits a text edit only inside form-field content
 //!     (`DocumentTree::form_region_for_edit`): a block- or run-level
 //!     content control, a legacy text form field, an unprotected
@@ -25,11 +26,10 @@
 //!     the generic path would type outside the caret-atomic field).
 //!   - while a header / footer / note / text-box story is active, a class
 //!     passes only by [`bridge::ProtectionClass::admitted_in_story_by`]:
-//!     `trackedChanges` admits text edits and run formatting (recorded there
-//!     too, issue #368), and a comment answers to the mode as in the body
-//!     (it is named by its id, issue #1166; a NEW one is refused by the
-//!     story gate). Everything else non-exempt is refused: story content is
-//!     never form content.
+//!     `trackedChanges` admits what is recorded there too (issue #368), and a
+//!     comment answers to the mode as in the body (it is named by its id,
+//!     issue #1166; a NEW one is refused by the story gate). Everything else
+//!     non-exempt is refused: story content is never form content.
 //!
 //! The gate is the engine-side truth; the shell badges the mode
 //! (`SelectionChanged.protection`) and toasts the refusal.
@@ -92,6 +92,20 @@ impl Engine {
             kind: Some(bridge::ErrorKind::Protected),
             command: None,
         }
+    }
+
+    /// Issue #447 — why a page without a header gets no empty one from a double
+    /// click on its margin. One that is there can be entered: it is read there.
+    pub(crate) fn new_band_refusal(
+        &mut self,
+        page: u32,
+        area: bridge::HeaderFooterArea,
+    ) -> Option<Event> {
+        let mode = bridge_protection_mode(self.protection_mode()?);
+        let slot = None;
+        let cmd = Command::EnterHeaderFooter { page, area, slot };
+        let why = "this page has no header or footer here, and none can be added.";
+        (mode != ProtectionMode::TrackedChanges).then(|| self.protection_refusal(mode, &cmd, why))
     }
 
     /// Issue #47 — the page of the Original view is what the document was
@@ -170,6 +184,18 @@ impl Engine {
                     Command::ToggleTrackChanges { enabled: false } => Some(
                         self.protection_refusal(mode, cmd, "Track Changes cannot be turned off."),
                     ),
+                    /* Mirrored margins are a setting of the document, which no
+                    section's record holds. */
+                    Command::SetPageSetup {
+                        mirror_margins: Some(on),
+                        ..
+                    } if *on != self.undo.current().settings.mirror_margins => {
+                        Some(self.protection_refusal(
+                            mode,
+                            cmd,
+                            "mirrored margins cannot be recorded as a tracked change.",
+                        ))
+                    }
                     /* Issue #862 — a control's value is replaced, not marked. */
                     Command::SetControlValue { .. } => Some(self.protection_refusal(
                         mode,

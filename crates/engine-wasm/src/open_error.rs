@@ -14,7 +14,8 @@
 //! | `MalformedXml`, `Xml`, `XmlAttr`, `Utf8`              | `DocumentUnreadable`  |
 //! | `Zip`, `MissingEntry`, `UnsafePartName`               | `DocumentUnreadable`  |
 //! | `IntegrityFailed` (the password is right, #445)       | `DocumentUnreadable`  |
-//! | `CompoundFile`, `Io`                                  | `InvalidDocument`     |
+//! | `Io` (a part that does not unpack, #496)              | `DocumentUnreadable`  |
+//! | `CompoundFile`                                        | `InvalidDocument`     |
 //! | `NoRandomNumbers` (only a write asks for them)        | `Internal`            |
 //!
 //! Issue #567 — a legacy Word 97-2003 `.doc` no longer reaches the
@@ -79,7 +80,13 @@ pub(crate) fn open_error_event(origin: &str, e: &DocxError) -> Event {
             ErrorKind::DocumentUnreadable,
             format!("the file is not a readable ZIP package ({z})"),
         ),
-        DocxError::CompoundFile | DocxError::Io(_) => (ErrorKind::InvalidDocument, e.to_string()),
+        /* Issue #496 — a broken stream or a wrong checksum: the other parts
+        may be sound. */
+        DocxError::Io(_) => (
+            ErrorKind::DocumentUnreadable,
+            "a package part cannot be unpacked".to_string(),
+        ),
+        DocxError::CompoundFile => (ErrorKind::InvalidDocument, e.to_string()),
         /* Issue #445 — it was changed after it was protected. */
         DocxError::IntegrityFailed => (ErrorKind::DocumentUnreadable, e.to_string()),
         DocxError::NoRandomNumbers => (ErrorKind::Internal, e.to_string()),

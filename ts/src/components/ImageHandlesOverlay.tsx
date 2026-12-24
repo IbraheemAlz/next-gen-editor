@@ -32,7 +32,7 @@
 import { For, Show, createSignal, onCleanup } from 'solid-js';
 import { createEditorState, t } from '@nge/core';
 import { formattingMarksShown, Icon, LayoutOptionsButton } from '@nge/ui';
-import { DEGREE, inOneTurn } from '@nge/ui/picture-model';
+import { DEGREE, inOneTurn, MAX_SIDE_EMU } from '@nge/ui/picture-model';
 import { pictureToolsFor } from '@nge/ui/picture-tools';
 import type { EngineClient } from '../engine/engine-client';
 import {
@@ -41,11 +41,13 @@ import {
     frameBounds,
     handleCursor,
     offsetAfter,
+    pulledSize,
     resizedAbout,
     resizedFrame,
     turnedTo,
     type FrameRect,
 } from '../input/picture-frame';
+import { holdBeside } from '../input/text-over';
 import { sameImageAddr, type EngineStore, type ImageRectCss } from '../state/engine-store';
 import { ANCHOR, anchorPlace } from '../state/object-anchor';
 import type { CropMode } from '../state/picture-crop-mode';
@@ -172,6 +174,13 @@ export function ImageHandlesOverlay(props: {
             : { x: last, y: seen.y - OPTIONS - OPTIONS_GAP };
     };
 
+    /** Issue #123 — the letters over an object behind the text stay the
+     *  text's while it is selected. A text box has its border's own shape. */
+    const hold = (): string | undefined => {
+        const im = selected();
+        return im && !im.textBox ? holdBeside(im.rect, im.rotationDeg, im.textOver) : undefined;
+    };
+
     /** Where the anchor stands: the caret of an object that is selected is in
      *  the paragraph the object belongs to. */
     const anchorAt = (): { x: number; y: number } | undefined => {
@@ -233,11 +242,14 @@ export function ImageHandlesOverlay(props: {
         if (e.button !== 0 || !im || refusal() !== undefined) return;
         const { w, h } = im.rect;
         const degrees = im.rotationDeg;
-        const aspect = h / Math.max(1, w);
         /* Issue #860 - a horizontal line is thinner than the smallest picture:
            a corner drag must not make it thicker. */
-        const minW = Math.min(MIN_PX, w);
-        const minH = Math.min(MIN_PX, h);
+        const min = { w: Math.min(MIN_PX, w), h: Math.min(MIN_PX, h) };
+        /* Issue #459 - 22 inches, as large as Word makes one. */
+        const max = {
+            w: (w * MAX_SIDE_EMU) / Math.max(1, im.widthEmu),
+            h: (h * MAX_SIDE_EMU) / Math.max(1, im.heightEmu),
+        };
         const place = (nw: number, nh: number): FrameRect =>
             im.floating
                 ? resizedAbout(im.rect, degrees, nw, nh, 1 - handle.fx, 1 - handle.fy)
@@ -247,19 +259,9 @@ export function ImageHandlesOverlay(props: {
             e,
             (ev) => {
                 /* Issue #191 — along the picture's own width and height. */
-                const { dx, dy } = alongFrame(
-                    ev.clientX - e.clientX,
-                    ev.clientY - e.clientY,
-                    degrees,
-                );
-                const nw = handle.dw === 0 ? w : Math.max(minW, w + handle.dw * dx);
-                /* Aspect-locked: width drives height. */
-                const nh = handle.corner
-                    ? Math.max(minH, nw * aspect)
-                    : handle.dh === 0
-                      ? h
-                      : Math.max(minH, h + handle.dh * dy);
-                now = place(nw, nh);
+                const by = alongFrame(ev.clientX - e.clientX, ev.clientY - e.clientY, degrees);
+                const size = pulledSize({ w, h }, handle, by, min, max);
+                now = place(size.w, size.h);
                 setLive({ frame: now, deg: degrees });
             },
             () => {
@@ -369,6 +371,7 @@ export function ImageHandlesOverlay(props: {
                                                 : 'Drag to reposition the floating image',
                                         )
                                     }
+                                    style={{ 'clip-path': hold() }}
                                     onPointerDown={(e) => {
                                         own(e);
                                         startMove(e);

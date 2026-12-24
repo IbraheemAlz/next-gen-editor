@@ -74,6 +74,29 @@ pub(crate) fn cff_from_truetype_with_std_vw(
     write_sfnt(tables)
 }
 
+/// Issue #631 — the CID-keyed twin of a font [`cff_from_truetype`] made: the
+/// CID of every glyph but `.notdef` is its id plus `shift`. The subsetter writes
+/// such a program with one range of CIDs from 1 on; the range is moved.
+pub(crate) fn cid_keyed(otf: &[u8], shift: u16) -> Vec<u8> {
+    let face = ttf_parser::Face::parse(otf, 0).expect("a font");
+    let count = face.number_of_glyphs();
+    let mut all = subsetter::GlyphRemapper::new();
+    for gid in 1..count {
+        all.remap(gid);
+    }
+    let whole = subsetter::subset(otf, 0, &all).expect("a program");
+    let cff = crate::font_program::sfnt_table(&whole, *b"CFF ").expect("CFF ");
+    let mut cff = cff.to_vec();
+    let mut range = vec![2, 0, 1];
+    range.extend_from_slice(&(count - 2).to_be_bytes());
+    let at = cff.windows(5).position(|w| w == range).expect("a charset");
+    cff[at + 1..at + 3].copy_from_slice(&(1 + shift).to_be_bytes());
+    let tables = sfnt_tables(otf).into_iter();
+    let tables = tables.filter(|(tag, _)| tag != b"CFF ");
+    let tables = tables.map(|(tag, data)| (tag, data.to_vec()));
+    write_sfnt(tables.chain([(*b"CFF ", cff)]).collect())
+}
+
 /// The table records of an sfnt, in directory order.
 fn sfnt_tables(data: &[u8]) -> Vec<([u8; 4], &[u8])> {
     let count = u16::from_be_bytes([data[4], data[5]]);

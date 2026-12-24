@@ -71,6 +71,10 @@ pub mod regen_check;
 #[path = "writer_ppr_splice.rs"]
 mod ppr_splice;
 
+/// Issue #408 — a field's code, with the fields inside it.
+#[path = "writer_nested_code.rs"]
+mod nested_code;
+
 /// Issues #112 / #136 — the start tag of a regenerated part's root.
 #[path = "writer_roots.rs"]
 mod roots;
@@ -519,8 +523,8 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
     `<w:sz>` never gains a synthesized `<w:szCs>` (#249), and an
     engine-authored size change sets both slots (`SpanStyle::
     with_cs_twins`), so it still writes the pair Word writes. */
-    /* Issue #501 - never spelled outside Word's 2..=3276 half-points
-    (1..=1638 pt), whatever a model that bypassed a door holds. */
+    /* Issue #501 - never spelled outside Word's 1..=3276 half-points
+    (0.5..=1638 pt), whatever a model that bypassed a door holds. */
     let half_points = |pt: f32| (engine::clamp_font_size_pt(pt) * 2.0).round() as u32;
     if let Some(pt) = style.font_size {
         let half_pts = half_points(pt);
@@ -984,6 +988,10 @@ fn emit_style_open(head: &StyleHead<'_>, out: &mut String) {
     order: type, default, styleId). */
     if head.is_default {
         out.push_str(" w:default=\"1\"");
+    }
+    /* Issue #1298 — a style Word has no name of its own for. */
+    if !head.name.is_empty() && !engine::style_gallery::is_builtin_name(head.name) {
+        out.push_str(" w:customStyle=\"1\"");
     }
     out.push_str(" w:styleId=\"");
     push_escaped_attr(head.id, out);
@@ -2251,13 +2259,16 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
         a.start.cmp(&b.start).then(b.end.cmp(&a.end))
     });
 
-    /* Fields sorted the same way. Nesting model: revisions wrap fields
-    (i.e. `<w:ins><w:r><w:fldChar/></w:r></w:ins>`), so the field
-    open emits *after* the revision open at any shared boundary and
-    the field close emits *before* the revision close. The two stacks
-    are independent — interleaving by open / close order in the walk
-    naturally produces well-formed XML. */
-    let mut sorted_fields: Vec<&Field> = para.fields.iter().filter(|f| f.is_local()).collect();
+    /* Fields sorted the same way. Nesting model: of a revision and a field
+    that start together the longer one is outside, a revision over exactly
+    the field wraps it (`<w:ins><w:r><w:fldChar/></w:r></w:ins>`). So an
+    updated result (issue #1095: the old one deleted, the new one inserted)
+    stands between the field's own characters, which no decision about it
+    takes. What was opened last closes first: the number beside each entry
+    of the two stacks. Of two fields over the same text the reader names the
+    inner one first, the one that ended first. */
+    let local = para.fields.iter().filter(|f| f.is_local());
+    let mut sorted_fields: Vec<&Field> = local.rev().collect();
     engine::sort::by(&mut sorted_fields, |a, b| {
         a.start.cmp(&b.start).then(b.end.cmp(&a.end))
     });
@@ -2294,11 +2305,11 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
     };
 
     let mut sides = wrapper_sides::Sides::default();
-    let mut rev_stack: Vec<&Revision> = Vec::new();
-    let mut field_stack: Vec<&Field> = Vec::new();
+    let mut rev_stack: Vec<(usize, &Revision)> = Vec::new();
     /* Issue #246 — per open field, the source closing bytes chosen when
     it opened (`None`: the standard end run). */
-    let mut field_close: Vec<Option<&[u8]>> = Vec::new();
+    let mut field_stack: Vec<(usize, &Field, Option<&[u8]>)> = Vec::new();
+    let mut opened = 0usize;
     let mut hyperlink_stack: Vec<&Hyperlink> = Vec::new();
     /* Issues #199 / #106 — the `<w:r>` still open in `sink`: consecutive
     text / tab / break segments of ONE source run (same style, same
@@ -2331,28 +2342,9 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
         interleaved with them by slot ([`emit_boundaries`]). */
         let mut bounds = Boundaries::default();
 
-        /* Close any fields ending at or before `lo` first — field
-        wrappers nest *inside* revision wrappers, so the field's `end`
-        fldChar run emits before the surrounding `</w:ins>` close. */
-        while let Some(top) = field_stack.last() {
-            if (top.end as usize) <= lo {
-                let piece = bounds.close(top.start, top.end);
-                close_field(field_close.pop().flatten(), piece);
-                field_stack.pop();
-            } else {
-                break;
-            }
-        }
-        /* Close any revisions ending at or before `lo`. Stack LIFO order
-        emits inner closes first, preserving well-formed nesting. */
-        while let Some(top) = rev_stack.last() {
-            if (top.end as usize) <= lo {
-                emit_revision_close(top.kind, bounds.close(top.start, top.end));
-                rev_stack.pop();
-            } else {
-                break;
-            }
-        }
+        /* Close the fields and the revisions ending at or before `lo`, the
+        one opened last first. */
+        close_wrappers(&mut field_stack, &mut rev_stack, lo, &mut bounds);
         /* Close any hyperlinks ending at or before `lo` — hyperlinks are
         the outermost wrapper, so their close comes after every revision
         close above. */
@@ -2395,40 +2387,47 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
                 }
             }
         }
-        /* Open any revisions that should be active at `lo` but are not
-        on the stack yet. `sorted_revs` is in outermost-first order. */
-        for r in &sorted_revs {
-            let rs = r.start as usize;
-            let re = r.end as usize;
-            if rs <= lo
-                && re > lo
-                && !rev_stack
-                    .iter()
-                    .any(|x| std::ptr::eq(*x as *const _, *r as *const _))
-            {
-                let tag = bounds.open(r.start, r.end);
-                tag.push_str(&tags.start(r));
-                tag.push('>');
-                rev_stack.push(r);
+        /* Open the revisions and the fields that should be active at `lo`
+        but are not on the stack yet, the longer first (`sorted_revs` and
+        `sorted_fields` are in outermost-first order). */
+        let mut due_revs = sorted_revs
+            .iter()
+            .copied()
+            .filter(|r| {
+                (r.start as usize) <= lo
+                    && (r.end as usize) > lo
+                    && !rev_stack.iter().any(|(_, x)| std::ptr::eq(*x, *r))
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .peekable();
+        let due_fields = sorted_fields.iter().copied().filter(|f| {
+            (f.start as usize) <= lo
+                && (f.end as usize) > lo
+                && !field_stack.iter().any(|(_, x, _)| std::ptr::eq(*x, *f))
+        });
+        let open_revision = |r: &Revision, bounds: &mut Boundaries| {
+            let tag = bounds.open(r.start, r.end);
+            tag.push_str(&tags.start(r));
+            tag.push('>');
+        };
+        for f in due_fields.collect::<Vec<_>>() {
+            while let Some(r) = due_revs.next_if(|r| r.end >= f.end) {
+                open_revision(r, &mut bounds);
+                rev_stack.push((opened, r));
+                opened += 1;
             }
+            let in_del = is_deleted(&rev_stack);
+            let close = open_field(f, para, in_del, bounds.open(f.start, f.end));
+            field_stack.push((opened, f, close));
+            opened += 1;
         }
-        /* Open fields *after* revisions so the field prologue lives
-        inside the enclosing `<w:ins>` / `<w:del>` wrapper. */
-        let in_del = rev_stack.iter().any(|r| r.kind == RevisionKind::Delete);
-        for f in &sorted_fields {
-            let fs = f.start as usize;
-            let fe = f.end as usize;
-            if fs <= lo
-                && fe > lo
-                && !field_stack
-                    .iter()
-                    .any(|x| std::ptr::eq(*x as *const _, *f as *const _))
-            {
-                let piece = bounds.open(f.start, f.end);
-                field_close.push(open_field(f, para, in_del, piece));
-                field_stack.push(f);
-            }
+        for r in due_revs {
+            open_revision(r, &mut bounds);
+            rev_stack.push((opened, r));
+            opened += 1;
         }
+        let in_del = is_deleted(&rev_stack);
         /* Issues #199 / #106 / #384 — in-paragraph source markers due at
         `lo` (`<w:proofErr/>`, bookmarks, whitespace), each at its source
         slot among the boundaries above (default: between the ends and
@@ -2528,17 +2527,10 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
     close_open_run(&mut open_run, open_run_pad, sink);
     let out = sink;
 
-    /* Drain whatever is still open. Field epilogues fire before
-    revision closes (field wrappers nest inside revision wrappers), and
-    hyperlinks — the outermost wrapper — drain last. */
+    /* Drain whatever is still open; hyperlinks, the outermost wrapper,
+    drain last. */
     let mut bounds = Boundaries::default();
-    while let Some(top) = field_stack.pop() {
-        let piece = bounds.close(top.start, top.end);
-        close_field(field_close.pop().flatten(), piece);
-    }
-    while let Some(top) = rev_stack.pop() {
-        emit_revision_close(top.kind, bounds.close(top.start, top.end));
-    }
+    close_wrappers(&mut field_stack, &mut rev_stack, usize::MAX, &mut bounds);
     while let Some(top) = hyperlink_stack.pop() {
         bounds.close(top.start, top.end).push_str("</w:hyperlink>");
     }
@@ -2555,6 +2547,39 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
         &push_marker,
         out,
     );
+}
+
+fn is_deleted(open: &[(usize, &Revision)]) -> bool {
+    open.iter().any(|(_, r)| r.kind == RevisionKind::Delete)
+}
+
+/// Close the open fields and revisions that end at or before `at`, the one
+/// opened last first ([`emit_styled_runs_with_objects`]'s nesting model).
+fn close_wrappers(
+    fields: &mut Vec<(usize, &Field, Option<&[u8]>)>,
+    revisions: &mut Vec<(usize, &Revision)>,
+    at: usize,
+    bounds: &mut Boundaries,
+) {
+    loop {
+        let field = fields.last().filter(|(_, f, _)| f.end as usize <= at);
+        let revision = revisions.last().filter(|(_, r)| r.end as usize <= at);
+        match (field, revision) {
+            (Some((_, f, close)), None) => {
+                close_field(*close, bounds.close(f.start, f.end));
+                fields.pop();
+            }
+            (Some((opened, f, close)), Some((then, _))) if opened > then => {
+                close_field(*close, bounds.close(f.start, f.end));
+                fields.pop();
+            }
+            (_, Some((_, r))) => {
+                emit_revision_close(r.kind, bounds.close(r.start, r.end));
+                revisions.pop();
+            }
+            (None, None) => return,
+        }
+    }
 }
 
 /// Issue #384 — the wrapper boundaries the writer emits at one text
@@ -3236,21 +3261,19 @@ fn close_field(close: Option<&[u8]>, out: &mut String) {
 
 /// Issue #246 — `true` when a `<w:fldSimple>` element around `f` stays
 /// well-formed among the wrappers the writer emits at shared offsets
-/// (hyperlinks and revisions open before fields and close after them;
-/// other fields nest by range): each is disjoint from `f`, contains it,
-/// strictly lies inside it, or is another field it nests with. A complex
-/// field has no element, so it never needs this.
+/// (hyperlinks open before fields and close after them; revisions and other
+/// fields nest by range): each is disjoint from `f`, contains it, lies
+/// inside it (a hyperlink strictly), or is another field it nests with. A
+/// complex field has no element, so it never needs this.
 fn simple_field_nests(f: &Field, para: &Paragraph) -> bool {
     let (fs, fe) = (f.start, f.end);
-    let outer_ok = |ws: u32, we: u32| {
-        ws >= we || we <= fs || ws >= fe || (ws <= fs && fe <= we) || (fs < ws && we < fe)
-    };
-    links::link_elements(para).all(|h| outer_ok(h.start, h.end))
+    let apart = |ws: u32, we: u32| ws >= we || we <= fs || ws >= fe || (ws <= fs && fe <= we);
+    links::link_elements(para).all(|h| apart(h.start, h.end) || (fs < h.start && h.end < fe))
         && para
             .revisions
             .iter()
             .filter(|r| r.kind.wraps_text())
-            .all(|r| outer_ok(r.start, r.end))
+            .all(|r| apart(r.start, r.end) || (fs <= r.start && r.end <= fe))
         && para.fields.iter().filter(|g| g.is_local()).all(|g| {
             std::ptr::eq(g, f)
                 || g.end <= fs
@@ -3296,9 +3319,7 @@ fn emit_field_prologue(f: &Field, delete_kind: bool, out: &mut String) {
     } else {
         "w:instrText"
     };
-    out.push_str(&format!("<w:r><{tag} xml:space=\"preserve\">"));
-    push_escaped(&f.instruction, out);
-    out.push_str(&format!("</{tag}></w:r>"));
+    nested_code::push(&f.instruction, tag, out);
     out.push_str("<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>");
 }
 
@@ -4140,15 +4161,34 @@ fn regenerate_table(t: &Table, out: &mut String, hyperlink_rel_map: &LinkIds) {
     out.push('>');
     let source_pr = markup.and_then(|m| m.tbl_pr.as_ref());
     emit_source_element(source_pr, &t.props, out, |src, s| {
-        emit_tbl_pr(&t.props, src, s)
+        emit_tbl_pr(&t.props, src, s);
+        /* `CT_Tbl` always has one: the file's stays when it says nothing any
+        more, as after a rejection (#660). */
+        if s.is_empty() && src.is_some() {
+            s.push_str("<w:tblPr/>");
+        }
     });
+    /* Issue #660 — the widths a tracked change recorded. */
+    let recorded = t.props.change.as_deref().map_or(&[][..], |c| &c.grid);
     let source_grid = markup.and_then(|m| m.grid.as_ref());
-    emit_source_element(source_grid, &t.grid, out, |_, s| {
+    let source_grid = source_grid.map(|el| match recorded.is_empty() || records_a_grid(&el.xml) {
+        true => std::borrow::Cow::Borrowed(el),
+        /* Its bytes say nothing about them: written anew, for all that the
+        columns are as it says. */
+        false => std::borrow::Cow::Owned(engine::SourceElement {
+            model: Vec::new(),
+            ..el.clone()
+        }),
+    });
+    emit_source_element(source_grid.as_deref(), &t.grid, out, |_, s| {
         /* `<w:tblGrid>` — one `<w:gridCol w:w="…"/>` per template column. */
         if !t.grid.is_empty() {
             s.push_str("<w:tblGrid>");
             for w in &t.grid {
                 s.push_str(&format!("<w:gridCol w:w=\"{w}\"/>"));
+            }
+            if !recorded.is_empty() {
+                s.push_str(&format_change::grid_change_xml(recorded));
             }
             s.push_str("</w:tblGrid>");
         }
@@ -4169,6 +4209,12 @@ fn regenerate_table(t: &Table, out: &mut String, hyperlink_rel_map: &LinkIds) {
     }
     envelopes.finish(out);
     out.push_str("</w:tbl>");
+}
+
+/// Issue #660 — the bytes of a `<w:tblGrid>` say how wide its columns were.
+fn records_a_grid(grid: &[u8]) -> bool {
+    let tag = b"<w:tblGridChange";
+    grid.windows(tag.len()).any(|bytes| bytes == tag)
 }
 
 /// Issue #248 — the source bytes of a table property element still
@@ -4224,7 +4270,8 @@ fn emit_tbl_pr(props: &engine::TableProperties, source: Option<&[u8]>, out: &mut
         || props.bidi_visual_off
         || has_margins
         || props.own_layout().is_some()
-        || props.cell_spacing.is_some();
+        || props.cell_spacing.is_some()
+        || props.change.is_some();
     if !has_content {
         return;
     }
@@ -4294,6 +4341,7 @@ fn emit_tbl_pr(props: &engine::TableProperties, source: Option<&[u8]>, out: &mut
     }
     ch.push_bag(&props.grab_bag, tbl_pr_child_rank);
     ch.adopt(source, fold);
+    format_change::push_table_change(&mut ch, props, rank, source, emit_tbl_pr);
     ch.finish("w:tblPr", out);
 }
 
@@ -4364,7 +4412,8 @@ fn emit_tr_pr(props: &engine::RowProperties, source: Option<&[u8]>, out: &mut St
         || props.grid_after > 0
         || props.width_before.is_some()
         || props.width_after.is_some()
-        || props.cell_spacing.is_some();
+        || props.cell_spacing.is_some()
+        || props.change.is_some();
     if !has {
         return;
     }
@@ -4436,6 +4485,7 @@ fn emit_tr_pr(props: &engine::RowProperties, source: Option<&[u8]>, out: &mut St
             revision_ids::detokenize(&xml).as_bytes(),
         )
     });
+    format_change::push_table_change(&mut ch, props, rank, source, emit_tr_pr);
     ch.finish("w:trPr", out);
 }
 
@@ -4498,7 +4548,8 @@ fn emit_tc_pr(props: &engine::CellProperties, source: Option<&[u8]>, out: &mut S
         || props.own_v_align().is_some()
         || !props.text.is_silent()
         || props.cell_margins.is_some()
-        || props.grab_bag.is_some();
+        || props.grab_bag.is_some()
+        || props.change.is_some();
     if !has {
         return;
     }
@@ -4565,6 +4616,7 @@ fn emit_tc_pr(props: &engine::CellProperties, source: Option<&[u8]>, out: &mut S
     ch.adopt(source, |xml| {
         crate::parts::table::fold_property_child(b"w:tcPr", xml)
     });
+    format_change::push_table_change(&mut ch, props, rank, source, emit_tc_pr);
     ch.finish("w:tcPr", out);
 }
 
@@ -4805,8 +4857,9 @@ fn emit_trailing_sect_pr(doc: &DocumentTree, captured: bool, out: &mut String) {
     source bytes still describe it is written from those bytes
     (`emit_sect_pr`'s verified passthrough), which also covers the source
     `<w:sectPr/>`; a captured document that never had a body sectPr gets
-    none back. */
-    let trailing = engine::SectionProps::from(&doc.effective_sections().pop().unwrap_or_default());
+    none back. Issue #1278 — it is the BODY's section, also when the last
+    paragraph ends one of its own and this one has no content. */
+    let trailing = &doc.body_section;
     let needs_full = !trailing.header_refs.is_empty()
         || !trailing.footer_refs.is_empty()
         || trailing.title_pg
@@ -4824,11 +4877,18 @@ fn emit_trailing_sect_pr(doc: &DocumentTree, captured: bool, out: &mut String) {
     /* Issue #865 — a section the file spelled out stays spelled out: taking
     a page border off a stock A4 section used to write `<w:sectPr/>` and with
     it drop the page's size. */
-    if needs_full || trailing.source_xml.is_some() {
-        emit_sect_pr(&trailing, out);
+    if trailing.source_xml.is_some() || needs_full && !(captured && is_unsaid(trailing)) {
+        emit_sect_pr(trailing, out);
     } else if !captured {
         out.push_str("<w:sectPr/>");
     }
+}
+
+/// Whether `section` is what a body reads as that has no `<w:sectPr>`: the
+/// page of the host's default, and nothing else.
+fn is_unsaid(section: &engine::SectionProps) -> bool {
+    let geometry = WRITE_DEFAULT_GEOMETRY.with(|g| g.get());
+    same_section_props(section, &parse_sect_pr_fragment(b"<w:sectPr/>", geometry))
 }
 
 /// Append raw source bytes. They are sliced out of a part quick-xml
@@ -5956,7 +6016,7 @@ fn write_docx_raw(
             if gone.holds(name) {
                 continue;
             }
-            zip.start_file(name, opts)?;
+            zip.start_file(name, crate::opc::packing(name))?;
             if let Some(new_bytes) = comment_parts.replaced.get(name) {
                 zip.write_all(new_bytes)?;
             } else if name == names.numbering.as_str()
@@ -6070,7 +6130,7 @@ fn write_docx_raw(
         }
         /* Issue #135 — the new media parts themselves. */
         for part in &media_plan.parts {
-            zip.start_file(&part.entry_name, opts)?;
+            zip.start_file(&part.entry_name, crate::opc::packing(&part.entry_name))?;
             zip.write_all(&part.data)?;
         }
         /* Issue #74 — synthesized settings.xml on a document that never
@@ -6166,7 +6226,7 @@ fn save_package(
     let mut other_entries: Vec<(String, Vec<u8>)> = package
         .entries
         .iter()
-        .map(|e| (e.name.clone(), e.data.clone()))
+        .map(|e| (e.name.clone(), e.data.to_vec()))
         .collect();
     /* Issue #353 — the package carries every entry but the main part, so
     its name is re-derived from `_rels/.rels` (the main part is trusted to
@@ -12258,6 +12318,11 @@ mod gutter_tests;
 #[cfg(test)]
 #[path = "writer_row_revision_tests.rs"]
 mod row_revision_tests;
+
+/// Issue #660 — how a table, a row and a cell were set.
+#[cfg(test)]
+#[path = "writer_table_change_tests.rs"]
+mod table_change_tests;
 
 /// How a table looks (`.claude/rules/tables.md`).
 #[cfg(test)]

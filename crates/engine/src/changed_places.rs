@@ -117,6 +117,21 @@ fn places_after(
                 .map(|path| (place(path, 0).path, ALL_CHANGED))
                 .collect()
         }
+        RevisionSlot::Table => {
+            let tree = crate::resolve_map::tree(doc, story);
+            let table = tree.as_ref().and_then(|tree| tree.table_at_path(path));
+            let rows = 0..table.map_or(0, |t| t.rows.len()) as u32;
+            rows.flat_map(|row| row_paragraphs(doc, story, path, row))
+                .map(|path| (place(&path, 0).path, ALL_CHANGED))
+                .collect()
+        }
+        /* The bar stands beside the row, whichever of its cells it is. */
+        RevisionSlot::RowProps { row } | RevisionSlot::CellProps { row, .. } => {
+            let cells = row_paragraphs(doc, story, path, row).into_iter();
+            cells
+                .map(|path| (place(&path, 0).path, ALL_CHANGED))
+                .collect()
+        }
     }
 }
 

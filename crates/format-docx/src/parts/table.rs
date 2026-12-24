@@ -992,19 +992,36 @@ fn parse_table_bytes_at(
         buf.clear();
     }
 
-    /* Issue #248 — the model the table-level bytes produced. */
-    if let Some(el) = markup.tbl_pr.as_mut() {
-        el.model = props.clone();
-    }
-    if let Some(el) = markup.grid.as_mut() {
-        el.model = grid.clone();
-    }
-    Ok(ParsedTable {
+    Ok(finish_table(grid, props, rows, markup, resolver, ns))
+}
+
+/// The table the walk has read, with what its property elements record
+/// (issue #660) and (issue #248) the model the table-level bytes produced.
+#[inline(never)]
+fn finish_table(
+    grid: Vec<i32>,
+    props: TableProperties,
+    rows: Vec<TableRow>,
+    markup: TableSourceMarkup,
+    resolver: &crate::style_resolver::StyleResolver<'_>,
+    ns: &NamespaceScope,
+) -> ParsedTable {
+    let mut table = ParsedTable {
         grid,
         props,
         rows,
         source_markup: Some(Box::new(markup)),
-    })
+    };
+    crate::parts::format_change::read_table_changes(&mut table, resolver, ns);
+    if let Some(markup) = table.source_markup.as_deref_mut() {
+        if let Some(el) = markup.tbl_pr.as_mut() {
+            el.model = table.props.clone();
+        }
+        if let Some(el) = markup.grid.as_mut() {
+            el.model = table.grid.clone();
+        }
+    }
+    table
 }
 
 /// Hold the grid columns `row` spans to Word's bound. A cell past it keeps

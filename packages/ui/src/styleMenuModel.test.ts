@@ -44,6 +44,20 @@ describe('styleMenuModel (issue #658)', () => {
         expect(m.activeLabel).toBe('Normal');
     });
 
+    it('says which two styles the text is in, whichever of them it names', () => {
+        const character = [
+            entry('df', 'Default Paragraph Font', { is_default: true }),
+            entry('Emphasis', 'Emphasis'),
+        ];
+        const labels = (paragraph?: string, own?: string) => {
+            const m = styleMenuModel(GALLERY, paragraph, character, own);
+            return [m.paragraphLabel, m.characterLabel];
+        };
+        expect(labels()).toEqual(['Normal', 'Default Paragraph Font']);
+        expect(labels('Heading1', 'Emphasis')).toEqual(['Heading 1', 'Emphasis']);
+        expect(labels('Secret', 'Unknown')).toEqual(['Secret', 'Unknown']);
+    });
+
     it('an id the gallery does not list checks nothing and shows as written', () => {
         const m = styleMenuModel(GALLERY, 'SecretStyle');
         expect(m.activeId).toBeUndefined();

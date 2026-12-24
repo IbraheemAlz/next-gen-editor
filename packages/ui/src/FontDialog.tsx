@@ -67,6 +67,7 @@ import {
     slotSeed,
     type SlotDraft,
 } from './fontSlots';
+import { FontOptions } from './FontOptions';
 import { slotFromTheme } from './fontSourceMarkers';
 import { t } from './language';
 import { NumberField } from './NumberField';
@@ -172,7 +173,7 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
         });
     });
 
-    const inRegistry = (id: string | undefined) => registry.fonts().some((f) => f.id === id);
+    const inRegistry = (id: string | undefined) => id !== undefined && registry.offers(id);
 
     const patchFor = (key: SlotKey): SlotFormatPatch => {
         const patch = slotPatch(seeds()[key], drafts[key]);
@@ -199,7 +200,10 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
         try {
             for (const [slot, patch] of slotCommands(patchFor('latin'), patchFor('complex_script'))) {
                 if (Object.keys(patch).length === 0) continue;
-                if (patch.fontFamily !== undefined) await registry.ensureFont(patch.fontFamily);
+                if (patch.fontFamily !== undefined) {
+                    await registry.ensureFont(patch.fontFamily);
+                    patch.fontFamily = registry.nameOf(patch.fontFamily);
+                }
                 const evt = await cmd.setSlotFormat(slot, patch);
                 if (evt.type === 'ERROR') throw new Error(refusalText(evt));
             }
@@ -256,7 +260,6 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
                                 id={s.id}
                                 slot={s.slot}
                                 draft={drafts[s.key]}
-                                fonts={registry.fonts()}
                                 placeholder={!inRegistry(seeds()[s.key].family)}
                                 seed={seeds()[s.key]}
                                 onFamily={(v) => setDrafts(s.key, 'family', v)}
@@ -289,7 +292,6 @@ const SlotSection: Component<{
     slot: FontSlot;
     draft: SlotDraft;
     seed: SlotSeed;
-    fonts: ReadonlyArray<{ id: string; label: string }>;
     /** The seed family is not a registry font: offer it as a disabled
      *  placeholder option so the select can show it. */
     placeholder: boolean;
@@ -300,10 +302,12 @@ const SlotSection: Component<{
 }> = (props) => {
     /* The select's value is synced in a user effect, after the option
        list rendered (a `value` binding could run first). */
+    const registry = useFontRegistry();
     let familyEl: HTMLSelectElement | undefined;
     createEffect(() => {
         const id = props.draft.family;
-        void props.fonts.length;
+        registry.fonts();
+        registry.groups();
         void props.placeholder;
         void props.seed.family;
         if (!familyEl) return;
@@ -338,9 +342,7 @@ const SlotSection: Component<{
                                 {props.seed.name}
                             </option>
                         </Show>
-                        <For each={props.fonts}>
-                            {(f) => <option value={f.id}>{f.label}</option>}
-                        </For>
+                        <FontOptions />
                     </select>
                     <Show when={themeMarker()}>
                         <span

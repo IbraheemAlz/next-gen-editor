@@ -188,6 +188,27 @@ pub enum DocxWarning {
     /// Issue #1193 — the file holds a macro project. It is kept and never
     /// run.
     MacrosNotRun,
+    /// Issue #496 — the file was damaged and opened as far as it can be read
+    /// (`read_docx_repaired`): `parts` of the kind `what` are lost or not what
+    /// they were. One warning per kind.
+    Damaged {
+        what: DamagedPart,
+        parts: Vec<String>,
+    },
+}
+
+/// Issue #496 — what a damaged part of a package was, for the person who reads
+/// the report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DamagedPart {
+    /// The text of the document.
+    Text,
+    /// A header, a footer or notes.
+    Story,
+    Picture,
+    /// Styles, lists, settings, the theme.
+    Look,
+    Other,
 }
 
 impl DocxWarning {
@@ -208,6 +229,7 @@ impl DocxWarning {
             | DocxWarning::StrayFieldChar { .. }
             | DocxWarning::FieldNestingTooDeep { .. }
             | DocxWarning::NotWordprocessingMl
+            | DocxWarning::Damaged { .. }
             | DocxWarning::DigitallySigned
             | DocxWarning::MacrosNotRun
             | DocxWarning::UnsafeRelationshipTarget { .. } => None,
@@ -280,9 +302,17 @@ impl DocxWarning {
                     format!("{detail} (beyond repair; read as-is)")
                 }
             }
+            DocxWarning::Damaged { parts, .. } => {
+                let named = parts.len().min(MAX_NAMED_PARTS);
+                let more = if parts.len() > named { ", …" } else { "" };
+                format!("{}{more}", parts[..named].join(", "))
+            }
         }
     }
 }
+
+/// Most parts one [`DocxWarning::Damaged`] names.
+const MAX_NAMED_PARTS: usize = 8;
 
 /// Most reader warnings one read collects; later ones are dropped (a
 /// hostile part can repeat the same bad value a million times).

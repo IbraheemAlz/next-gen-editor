@@ -170,7 +170,7 @@ pub(crate) struct Assembled {
     /// Paragraphs of tables nested deeper than [`MAX_TABLE_DEPTH`]: kept
     /// as plain paragraphs of the deepest modelled cell.
     pub(crate) flattened: u32,
-    /// Tables with a tracked change of their formatting (issue #660): they
+    /// Tables with a tracked change of their formatting (issue #1285): they
     /// show the new one.
     pub(crate) changed: u32,
 }
@@ -460,6 +460,7 @@ fn cell(
             text: def.text,
             cell_margins: def.margins,
             grab_bag: None,
+            change: None,
         },
         blocks: cell_blocks(blocks),
         source_markup: None,
@@ -629,6 +630,7 @@ fn build_table(rows: Vec<RowIn>) -> Table {
                 TableLayout::Autofit
             },
             autofit_stated: false,
+            change: None,
             bidi_visual: tap.bidi(),
             /* Issue #786 — no table style to override. */
             bidi_visual_off: false,

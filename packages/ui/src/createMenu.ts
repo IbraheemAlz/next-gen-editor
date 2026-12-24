@@ -140,11 +140,14 @@ function ownedItems(list: HTMLElement): HTMLElement[] {
     );
 }
 
+/** The arrow keys pass an item that hangs off the one before it
+ *  (`data-nge-beside`): the forward arrow opens its list from there. */
 function toNavItem(el: HTMLElement): MenuNavItem {
     return {
         disabled:
             el.hasAttribute('disabled') ||
-            el.getAttribute('aria-disabled') === 'true',
+            el.getAttribute('aria-disabled') === 'true' ||
+            el.dataset['ngeBeside'] !== undefined,
         checked: el.getAttribute('aria-checked') === 'true',
         /* Without the mark in front of a row that is on. */
         label: (el.textContent ?? '').replace(/^[^\p{L}\p{N}]+/u, ''),

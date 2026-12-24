@@ -177,6 +177,33 @@ fn a_table_row_reads_as_the_text_of_its_cells() {
     assert!(words.iter().all(|w| w.change == words[0].change));
 }
 
+/// A row speaks for the tables in its cells too, and for no other row.
+#[test]
+fn a_row_speaks_for_all_that_is_in_it() {
+    let doc = text(["before"]).insert_table(BlockPath::top(1), 40, 1);
+    let is_table = |b: &Block| matches!(b, Block::Table(_));
+    let at = doc.blocks.iter().position(is_table).expect("a table") as u32;
+    let cell = |row| {
+        let table = BlockPath::top(at);
+        table.push(PathStep::Cell { row, col: 0 })
+    };
+    let doc = doc.insert_table(cell(7).push(PathStep::Block(1)), 2, 1);
+    let nested = cell(7).push(PathStep::Block(1));
+    let nested = nested.push(PathStep::Cell { row: 1, col: 0 });
+    let doc = doc.insert_text(LogicalPos::new(nested.push(PathStep::Block(0)), 0), "deep");
+    let doc = doc.insert_text(
+        LogicalPos::new(cell(8).push(PathStep::Block(0)), 0),
+        "other",
+    );
+    let doc = doc.tracked_delete_row(BlockPath::top(at), 7, A, DATE);
+    let end = LogicalPos::new(cell(8).push(PathStep::Block(0)), 5);
+    let doc = doc.tracked_insert_text(end, " row", A.into(), DATE.into());
+    let words = words(&doc);
+    let said = words.iter().map(|w| w.text.trim());
+    let said: Vec<&str> = said.filter(|t| !t.is_empty()).collect();
+    assert_eq!(said, ["deep", "row"]);
+}
+
 #[test]
 fn formatting_is_said_as_word_says_it() {
     let doc = text(["one two three"]);

@@ -28,6 +28,8 @@ mod media_plan;
 pub mod new_shape;
 #[cfg(test)]
 mod new_shape_tests;
+#[cfg(test)]
+mod odd_files_tests;
 pub mod opc;
 mod page_background;
 /// Issue #860 — page colour, watermarks and horizontal lines through read,
@@ -94,16 +96,20 @@ mod word_look_tests;
 pub mod writer;
 
 pub use clipboard::{ObjectCopier, ObjectPaster};
-pub use error::{DocxError, DocxWarning, WriteNote};
+pub use error::{DamagedPart, DocxError, DocxWarning, WriteNote};
 pub use media_plan::{StoryPart, saved_media_bytes};
 pub use opc::archive::{
     DOC_XML, DocxArchive, check_document_xml_well_formed, check_part_xml_well_formed,
-    first_forbidden_character, read_docx, read_docx_with_limits, read_docx_with_password,
-    read_docx_with_settings,
+    first_forbidden_character, read_docx, read_docx_repaired, read_docx_with_limits,
+    read_docx_with_password, read_docx_with_settings,
 };
 pub use opc::cfb::{CompoundFileKind, sniff_compound_file};
 pub use opc::encrypt::encrypt_package;
 pub use opc::limits::{PackageLimit, PackageLimits};
+pub use opc::old_password;
+pub use opc::protection_password::{
+    MAX_PROTECTION_ROUNDS, Uncheckable, new_protection, opens_protection,
+};
 pub use opc::word_file::WordFile;
 pub use parts::omml::{
     OpenFormula, formula_from, formula_xml, new_formula, open_formula, pasted_formula, read_formula,
