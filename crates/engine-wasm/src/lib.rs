@@ -6190,7 +6190,9 @@ impl Engine {
     /// Issue #932 — `doc` for a package of its own, saying what the screen
     /// shows: a page a host seeds with `RenderPage` names no size and no
     /// font, and is laid out with the configured ones. A reader of the file
-    /// would take its own ([`engine::word_defaults`]).
+    /// would take its own ([`engine::word_defaults`]). One thing no file can
+    /// say: digits between the Arabic words of such a page show in the face
+    /// for signs, in the file they have the Arabic one.
     fn with_shown_look(&self, mut doc: DocumentTree) -> DocumentTree {
         let named = &doc.style_run_defaults;
         if doc.source_package.is_some() || named.font_size.is_some() {

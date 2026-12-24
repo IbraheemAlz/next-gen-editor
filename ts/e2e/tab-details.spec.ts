@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, settle } from './helpers/editor';
-import { documentXml, storedDocx } from './helpers/docx';
+import { documentXml, storedDocx, stylesXml } from './helpers/docx';
 import { caretRectAt, client, inCell, openDocx, block, p, tbl } from './helpers/tables';
 
 /* The finer points of tab stops, as Word prints them, through the REAL shell
@@ -22,7 +22,7 @@ const PAGE = '.editor-page[data-page-index="0"]';
 const PAGE_PT = 595.3;
 const MARGIN_PT = 72;
 const COLUMN_PT = PAGE_PT - 2 * MARGIN_PT;
-/** Liberation Sans' advances at 24 pt, the size of a document that names none. */
+/** Liberation Sans' advances at 24 pt, the text of the start page. */
 const DIGIT_PT = 0.55615 * 24;
 const SIGN_PT = 0.27783 * 24;
 
@@ -136,7 +136,7 @@ test('#881: a decimal tab made on the ruler takes `1,234.50` at the decimal poin
 });
 
 /** Two rows, one column of 100 pt without padding; the cells' paragraphs hold
- *  a decimal tab stop at 60 pt. */
+ *  a decimal tab stop at 60 pt. The text is the start page's. */
 const NUMBERS = storedDocx(
     documentXml(
         tbl(
@@ -148,6 +148,11 @@ const NUMBERS = storedDocx(
                 ] as [string, string],
             ]),
         ) + p('Below the table.'),
+    ),
+    stylesXml(
+        '<w:docDefaults><w:rPrDefault><w:rPr>' +
+            '<w:rFonts w:ascii="Liberation Sans" w:hAnsi="Liberation Sans"/><w:sz w:val="48"/>' +
+            '</w:rPr></w:rPrDefault></w:docDefaults>',
     ),
 );
 

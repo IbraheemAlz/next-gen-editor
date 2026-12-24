@@ -197,6 +197,24 @@ export async function settle(page: Page): Promise<void> {
     });
 }
 
+/** Setup: the whole document in `pt` points, the caret at its start. A text
+ *  file opens in 12 pt, 50 lines to a page: at 24 pt it is 25. */
+export async function sizeDocument(page: Page, pt: number): Promise<void> {
+    await page.evaluate(async (font_size) => {
+        const at = { path: { steps: [{ kind: 'BLOCK', idx: 0 }] }, offset: 0 };
+        const replies = await Promise.all(
+            [
+                { type: 'SELECT_ALL' },
+                { type: 'APPLY_FORMATTING', range: undefined, attrs: { font_size } },
+                { type: 'SET_SELECTION', range: { start: at, end: at }, caret: at },
+            ].map((command) => (window as any).__dispatch(command)),
+        );
+        const refused = replies.find((reply) => reply.type === 'ERROR');
+        if (refused) throw new Error(refused.message);
+    }, pt);
+    await settle(page);
+}
+
 /** Every command posted so far is answered, its events included: enough for
  *  what the engine says. What the page draws comes a frame later, that is
  *  {@link settle}; a walk of 400 keys has no need to wait 800 frames. */

@@ -142,6 +142,22 @@ pub(crate) fn clear_placeholder(
     Some((out, to_bridge_pos(at)))
 }
 
+/// `rects`, a line's from left to right, with those that touch as one: a line
+/// has one for each directional run, five for the date `15/07/1448` in
+/// right-to-left text (issue #959).
+fn joined(rects: Vec<BridgeRect>) -> Vec<BridgeRect> {
+    let mut out: Vec<BridgeRect> = Vec::with_capacity(rects.len());
+    for r in rects {
+        match out.last_mut() {
+            Some(last) if last.y == r.y && (last.x + last.w - r.x).abs() < 0.5 => {
+                last.w = r.x + r.w - last.x;
+            }
+            _ => out.push(r),
+        }
+    }
+    out
+}
+
 fn contains(r: &BridgeRect, p: BridgePoint) -> bool {
     p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h
 }
@@ -396,7 +412,7 @@ impl Engine {
                 .collect();
         }
         if start != end {
-            return selection_rects_geom(geom, start, end);
+            return joined(selection_rects_geom(geom, start, end));
         }
         vec![caret_rect_geom(
             geom,

@@ -1,6 +1,13 @@
 import { test, expect, type Page } from '@playwright/test';
 import { bandBox, box, pageCard } from './helpers/bands';
-import { boot, scrollViewportTo, settle, viewAtRest, viewportScroll } from './helpers/editor';
+import {
+    boot,
+    scrollViewportTo,
+    settle,
+    sizeDocument,
+    viewAtRest,
+    viewportScroll,
+} from './helpers/editor';
 
 /* Issue #557 (cursor matrix #555 row 38, clean-room memo §11) — the caret
  * is drawn from the caret run's FONT, not the line box: its top is the
@@ -76,6 +83,7 @@ test('an empty paragraph and the text typed into it show one caret height, short
 }) => {
     await boot(page);
     await open(page, 'alpha beta\n\ngamma delta', 'plain_text');
+    await sizeDocument(page, 24);
     const emptyAt = await caretOf(page, 1);
     await caretOf(page, 0);
 

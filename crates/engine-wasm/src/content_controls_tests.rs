@@ -589,6 +589,31 @@ fn the_frame_follows_the_control() {
     assert!(outside(&place(&mut e, line::END, 2)));
 }
 
+/// The parts of a date in right-to-left text stand from right to left, in
+/// runs of their own (issue #959): the frame is one all the same.
+#[test]
+fn the_frame_of_a_right_to_left_date_is_one() {
+    let mut e = open("");
+    let date = text(&e, line::HIJRI).find("15/07").expect("the date");
+    let c = control(&place(&mut e, line::HIJRI, date + 4));
+    let all = control(&select(
+        &mut e,
+        line::HIJRI,
+        date,
+        date + "15/07/1448".len(),
+    ));
+    assert_eq!((c.rects.len(), all.rects.len()), (1, 1), "{c:?}");
+    let evt = select(&mut e, line::HIJRI, date, date + "15/07/1448".len());
+    let Event::SelectionChanged { rects, .. } = evt else {
+        panic!("{evt:?}")
+    };
+    let width: f32 = rects.iter().map(|r| r.w).sum();
+    assert!(
+        rects.len() > 1 && (width - c.rects[0].w).abs() < 0.1,
+        "{rects:?}"
+    );
+}
+
 /// A click on the box is reported as one (the shell then ticks it) and
 /// selects it; a click beside it is not.
 #[test]

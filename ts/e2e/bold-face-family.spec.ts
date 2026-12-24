@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, settle } from './helpers/editor';
+import { boot, documentText, settle } from './helpers/editor';
 
 /* Issue #707 — bold text that names no font stays in the script's DECLARED
  * default family (`fonts.json` `defaults_by_script`: Latin -> Liberation
@@ -17,7 +17,7 @@ import { boot, settle } from './helpers/editor';
  * a shipped face fetched from `fonts/` with its `OS/2` weight class set to
  * 700 and its `fsSelection` BOLD bit set (outlines and family name kept),
  * loaded under a new id through `LOAD_FONT` - how a host's JIT bold file
- * arrives. That, opening an empty document and the read-backs are SETUP;
+ * arrives. That, emptying the start page and the read-backs are SETUP;
  * the typing and the bold toggle are the behaviour under test.
  *
  * Evidence is engine truth (headless Chrome never composites the
@@ -63,28 +63,20 @@ async function loadBoldVariant(page: Page, id: string, file: string): Promise<vo
     expect(type).toBe('FONT_LOADED');
 }
 
-/** Setup: an empty document, every `SELECTION_CHANGED` recorded, the
- *  hidden textarea focused. */
+/** Setup: the start page of the test server emptied (it names no font, as no
+ *  document a user makes or opens does), every `SELECTION_CHANGED` recorded,
+ *  the hidden textarea focused. */
 async function emptyDocument(page: Page): Promise<void> {
-    const type = await page.evaluate(async () => {
+    await page.evaluate(() => {
         const w = window as any;
-        const evt = await w.__dispatch({
-            type: 'OPEN_DOCUMENT',
-            bytes: new TextEncoder().encode(''),
-            format: 'plain_text',
-            name: 'bold.txt',
+        w.__engineClient.subscribe((e: any) => {
+            if (e.type === 'SELECTION_CHANGED') w.__boldSel = e;
         });
-        if (!w.__boldSelLog) {
-            w.__boldSelLog = true;
-            w.__engineClient.subscribe((e: any) => {
-                if (e.type === 'SELECTION_CHANGED') w.__boldSel = e;
-            });
-        }
-        return evt.type as string;
     });
-    expect(type).toBe('DOCUMENT_LOADED');
-    await settle(page);
     await page.locator(INPUT).focus();
+    await page.keyboard.press('Control+a');
+    await page.keyboard.press('Backspace');
+    expect(await documentText(page)).toBe('');
 }
 
 interface SlotFormat {
