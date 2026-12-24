@@ -68,6 +68,7 @@ const AS_THEY_ARE: Readonly<Record<string, readonly string[]>> = {
     'packages/ui/src/documentRows.ts': ['The engine does not list'],
     /* How a colour is written, and the name of a font. */
     'packages/ui/src/CellPropertiesDialog.tsx': ['#RRGGBB'],
+    'packages/ui/src/PageColorMenu.tsx': ['#RRGGBB'],
     'ts/src/emojiFaces.ts': ['NGE Emoji'],
     /* The text of the test server's first page. */
     'ts/src/App.tsx': ['Hello world مرحبا بالعالم'],

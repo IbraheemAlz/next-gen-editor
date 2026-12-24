@@ -1,0 +1,241 @@
+import { test, expect, type Page } from '@playwright/test';
+import { boot, openTab, ribbonTool, settle } from './helpers/editor';
+import {
+    documentState,
+    expectBackInText,
+    input,
+    modal,
+    okOf,
+    watchDocument,
+} from './helpers/dialogs';
+import { documentXml, readZipEntry, storedDocx, stylesXml } from './helpers/docx';
+import { saveFile } from './helpers/files';
+import { openDocx, p, tbl } from './helpers/tables';
+
+/* What OK does in the dialogs of the ribbon, with the keys and the mouse:
+ * Enter in a box is OK, once; what a box refuses stays on the screen with a
+ * sentence; a dialog confirmed as it opened changes nothing. */
+
+const STYLES = stylesXml(
+    '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>' +
+        '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:uiPriority w:val="9"/><w:qFormat/><w:rPr><w:sz w:val="32"/></w:rPr></w:style>',
+);
+const SECTION =
+    '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" ' +
+    'w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>';
+
+async function open(page: Page, body: string): Promise<void> {
+    await boot(page);
+    await openDocx(page, 'dialogs.docx', storedDocx(documentXml(body + SECTION), STYLES));
+    await expect(page.locator('.a11y-mirror')).toContainText('first line');
+    await watchDocument(page);
+}
+
+async function press(page: Page, ...keys: string[]): Promise<void> {
+    await input(page).focus();
+    for (const key of keys) await page.keyboard.press(key);
+    await settle(page);
+}
+
+const saved = async (page: Page, part = 'word/document.xml'): Promise<string> =>
+    readZipEntry(await saveFile(page), part);
+
+/** A line of a menu of the Table tab. */
+async function tableDialog(page: Page, menu: string, line: string): Promise<void> {
+    await openTab(page, 'Table');
+    await page.getByRole('button', { name: menu, exact: true }).click();
+    await page.getByRole('menuitem', { name: line, exact: true }).click();
+    await expect(modal(page)).toBeVisible();
+    await settle(page);
+}
+
+async function layoutDialog(page: Page, menu: string, line: string): Promise<void> {
+    await (await ribbonTool(page, 'Layout', menu)).click();
+    await page.getByRole('menuitem', { name: line }).click();
+    await expect(modal(page)).toBeVisible();
+}
+
+async function styleDialog(page: Page, name: string): Promise<void> {
+    await page.locator('.nge-styles__trigger').click();
+    await page.getByRole('menuitem', { name: `Edit style ${name}`, exact: true }).click();
+    await expect(modal(page)).toBeVisible();
+}
+
+const BODY =
+    p('first line') +
+    p('second line') +
+    tbl([3000, 3000], [
+        [p('pear'), p('3')],
+        [p('apple'), p('1')],
+    ]) +
+    p('last line');
+
+test('Enter in a box is OK: Font, Paragraph Borders, Edit Style', async ({ page }) => {
+    test.setTimeout(120_000);
+    await open(page, BODY);
+    await openTab(page, 'Home');
+    await press(page, 'Shift+End');
+    const start = await documentState(page);
+
+    await (await ribbonTool(page, 'Home', /^Font dialog/)).click();
+    const size = modal(page).locator('[data-nge-font-slot="Latin"][data-nge-field="size"]');
+    await size.fill('20');
+    await size.press('Enter');
+    await expectBackInText(page);
+    const font = await documentState(page);
+    expect(font.undoSteps).toBe(start.undoSteps + 1);
+    expect(font.selection).toBe(start.selection);
+
+    await (await ribbonTool(page, 'Home', 'Paragraph borders')).click();
+    await modal(page).getByRole('button', { name: 'Top border', exact: true }).click();
+    const space = page.locator('#nge-para-border-space-top');
+    await space.fill('7');
+    await space.press('Enter');
+    await expectBackInText(page);
+    expect((await documentState(page)).undoSteps).toBe(start.undoSteps + 2);
+
+    await styleDialog(page, 'Heading 1');
+    const styleSize = page.locator('#nge-style-edit-size');
+    await styleSize.fill('30');
+    await styleSize.press('Enter');
+    await expectBackInText(page);
+    const all = await documentState(page);
+    expect(all.undoSteps).toBe(start.undoSteps + 3);
+    expect(all.selection).toBe(start.selection);
+
+    const xml = await saved(page);
+    expect(xml).toMatch(/<w:sz w:val="40"\/>/);
+    expect(xml).toMatch(/<w:top [^>]*w:space="7"/);
+    expect(await saved(page, 'word/styles.xml')).toMatch(
+        /w:styleId="Heading1".*<w:sz w:val="60"\/>/s,
+    );
+});
+
+test('Enter in a box is OK: Cell Properties, Sort, Table Properties', async ({ page }) => {
+    test.setTimeout(120_000);
+    await open(page, BODY);
+    await press(page, 'ArrowDown', 'ArrowDown');
+    const start = await documentState(page);
+
+    await tableDialog(page, 'Cell borders', 'Borders and Shading…');
+    await page.locator('#nge-cell-shading').fill('#ff8800');
+    await page.locator('#nge-cell-shading').press('Enter');
+    await expectBackInText(page);
+    expect((await documentState(page)).undoSteps).toBe(start.undoSteps + 1);
+
+    await tableDialog(page, 'Table layout', 'Table Properties…');
+    const indent = modal(page).getByRole('textbox', { name: 'Indent from start' });
+    await indent.fill('12');
+    await indent.press('Enter');
+    await expectBackInText(page);
+
+    const before = await documentState(page);
+    await tableDialog(page, 'Table layout', 'Sort…');
+    /* Enter on a list opens it in some systems, on a box it is OK in all. */
+    await modal(page).getByRole('checkbox', { name: 'My list has a header row' }).focus();
+    await page.keyboard.press('Enter');
+    await expectBackInText(page);
+    expect((await documentState(page)).undoSteps).toBe(before.undoSteps + 1);
+
+    const xml = await saved(page);
+    expect(xml).toMatch(/w:fill="FF8800"/i);
+    expect(xml).toMatch(/<w:tblInd w:w="240" w:type="dxa"\/>/);
+    expect(xml.indexOf('apple')).toBeLessThan(xml.indexOf('pear'));
+});
+
+test('a number no dialog takes is refused with a sentence, and the dialog stays', async ({
+    page,
+}) => {
+    test.setTimeout(120_000);
+    await open(page, BODY);
+    await press(page, 'Shift+End');
+    const start = await documentState(page);
+    const said = modal(page).getByRole('alert');
+
+    await (await ribbonTool(page, 'Home', 'Paragraph borders')).click();
+    await modal(page).getByRole('button', { name: 'Top border', exact: true }).click();
+    const space = page.locator('#nge-para-border-space-top');
+    const was = await space.inputValue();
+    for (const typed of ['99', '-5']) {
+        await space.fill(typed);
+        await space.press('Enter');
+        await expect(said).toContainText('Enter a distance up to 31 pt.');
+        await expect(space).toHaveValue(was);
+    }
+    await page.keyboard.press('Escape');
+    await expectBackInText(page);
+
+    await styleDialog(page, 'Heading 1');
+    const size = page.locator('#nge-style-edit-size');
+    for (const typed of ['5000', '0', '-5']) {
+        await size.fill(typed);
+        await size.press('Enter');
+        await expect(said).toHaveText('Font size must be between 1 and 1638 pt.');
+    }
+    await page.keyboard.press('Escape');
+
+    await layoutDialog(page, 'Page color', 'More Colors…');
+    const hex = modal(page).getByRole('textbox', { name: 'Hex' });
+    await hex.fill('blue');
+    await hex.press('Enter');
+    await expect(said).toHaveText('Enter a colour such as #1F4E79.');
+    await hex.fill('#12ab34');
+    await expect(said).toHaveText('');
+    await hex.press('Enter');
+    await expectBackInText(page);
+    const end = await documentState(page);
+    expect(end.undoSteps).toBe(start.undoSteps + 1);
+    expect(end.selection).toBe(start.selection);
+    expect(await saved(page)).toMatch(/<w:background [^>]*w:color="12AB34"/i);
+});
+
+const COLUMNS = (n: number) => `<w:cols w:num="${n}" w:space="720"/>`;
+const sect = (inner: string) =>
+    '<w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="11906" w:h="16838"/>' +
+    '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>' +
+    `${inner}</w:sectPr>`;
+
+test('OK without a change changes nothing, not even where the selection differs', async ({
+    page,
+}) => {
+    test.setTimeout(240_000);
+    /* Three columns with numbered lines, then one without: a page colour of the
+       theme, a watermark-free document. */
+    await open(
+        page,
+        p('first line', sect('<w:lnNumType w:countBy="5"/>' + COLUMNS(3))) +
+            tbl([3000, 3000], [[p('pear'), ['<w:shd w:val="clear" w:color="auto" w:fill="00FF00"/>', p('3')]]]) +
+            p('last line'),
+    );
+    const dialogs: Record<string, () => Promise<void>> = {
+        Font: async () => (await ribbonTool(page, 'Home', /^Font dialog/)).click(),
+        'Paragraph Borders': async () =>
+            (await ribbonTool(page, 'Home', 'Paragraph borders')).click(),
+        'Page Setup': async () => (await ribbonTool(page, 'Layout', 'Page setup')).click(),
+        Columns: () => layoutDialog(page, 'Columns', 'More Columns'),
+        'Line Numbers': () => layoutDialog(page, 'Line Numbers', 'Line Numbering Options...'),
+        'Page color': () => layoutDialog(page, 'Page color', 'More Colors…'),
+    };
+    for (const [name, openDialog] of Object.entries(dialogs)) {
+        await press(page, 'Control+a');
+        const before = await documentState(page);
+        await openDialog();
+        await expect(modal(page), name).toBeVisible();
+        await settle(page);
+        await okOf(page).click();
+        await expectBackInText(page);
+        expect(await documentState(page), name).toEqual(before);
+    }
+    await press(page, 'Control+Home', 'ArrowDown');
+    for (const [menu, line] of [
+        ['Cell borders', 'Borders and Shading…'],
+        ['Table layout', 'Table Properties…'],
+    ] as const) {
+        const before = await documentState(page);
+        await tableDialog(page, menu, line);
+        await okOf(page).click();
+        await expectBackInText(page);
+        expect(await documentState(page), line).toEqual(before);
+    }
+    expect((await documentState(page)).unsaved).toBe(false);
+});

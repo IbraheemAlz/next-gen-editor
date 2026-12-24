@@ -36,17 +36,25 @@
  * Every control carries `data-nge-command="APPLY_FORMATTING"` (the
  * issue #342 parity matrix) and `data-nge-font-slot` for tests.
  */
-import { createEffect, createSignal, For, Show, untrack, type Component } from 'solid-js';
+import {
+    createEffect,
+    createSignal,
+    createUniqueId,
+    For,
+    Show,
+    untrack,
+    type Component,
+} from 'solid-js';
 import { createStore } from 'solid-js/store';
 import {
     createEditorCommands,
     createEditorState,
-    tError,
     useFontRegistry,
     type FontSlot,
     type SlotFormatPatch,
 } from '@nge/core';
 import { Dialog } from './Dialog';
+import { refusalText } from './ErrorToast';
 import { effectsPatch, effectsProblem, effectsSeed, NO_EFFECTS } from './fontEffects';
 import { FontEffectsSection } from './FontEffectsSection';
 import {
@@ -119,6 +127,7 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
     const cmd = createEditorCommands();
     const state = createEditorState();
     const registry = useFontRegistry();
+    const form = createUniqueId();
 
     const [drafts, setDrafts] = createStore<Record<SlotKey, SlotDraft>>({
         latin: { ...EMPTY },
@@ -192,7 +201,7 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
                 if (Object.keys(patch).length === 0) continue;
                 if (patch.fontFamily !== undefined) await registry.ensureFont(patch.fontFamily);
                 const evt = await cmd.setSlotFormat(slot, patch);
-                if (evt.type === 'ERROR') throw new Error(tError(evt.message));
+                if (evt.type === 'ERROR') throw new Error(refusalText(evt));
             }
             props.onClose();
         } catch (e) {
@@ -218,10 +227,10 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
-                        type="button"
+                        type="submit"
+                        form={form}
                         disabled={busy()}
                         data-nge-command="APPLY_FORMATTING"
-                        onClick={() => void apply()}
                     >
                         {t('Apply')}
                     </button>
@@ -229,7 +238,9 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
             }
         >
             <form
+                id={form}
                 class="nge-form nge-font-dialog"
+                noValidate
                 onSubmit={(e) => {
                     e.preventDefault();
                     void apply();

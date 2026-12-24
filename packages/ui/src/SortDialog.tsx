@@ -7,11 +7,11 @@
  * Rows that repeat as header rows stay where they are whatever the box says
  * (the engine sees to it). Its openers name the gated commands.
  */
-import { createEffect, createSignal, For, Show, type Component } from 'solid-js';
+import { createEffect, createSignal, createUniqueId, For, Show, type Component } from 'solid-js';
 import { createEditorCommands, type TableSortKind } from '@nge/core';
 import { distributed } from './createTableTools';
 import { Dialog } from './Dialog';
-import { refusalText } from './ErrorToast';
+import { createAnswer } from './dialogAnswer';
 import { t } from './language';
 import {
     firstLines,
@@ -42,7 +42,8 @@ export const SortDialog: Component<SortDialogProps> = (props) => {
     const [separator, setSeparator] = createSignal<SeparatorKind>('TAB');
     const [other, setOther] = createSignal('');
     const [header, setHeader] = createSignal(false);
-    const [error, setError] = createSignal<string>();
+    const formId = createUniqueId();
+    const answer = createAnswer(() => props.onClose());
 
     createEffect(() => {
         const t = props.target;
@@ -52,7 +53,7 @@ export const SortDialog: Component<SortDialogProps> = (props) => {
         setOther('');
         setLines(firstLines(t));
         setHeader(startsWithHeading(t));
-        setError(undefined);
+        answer.say('');
     });
 
     const choices = () => {
@@ -75,7 +76,7 @@ export const SortDialog: Component<SortDialogProps> = (props) => {
         separate('OTHER');
     };
 
-    const apply = async () => {
+    const apply = () => {
         const t = target();
         if (!t) return;
         const sorted = () => {
@@ -88,9 +89,7 @@ export const SortDialog: Component<SortDialogProps> = (props) => {
             const heading = header() && from === 0;
             return cmd.sortTable(t.table.table_path, from, to, rowKeys(lines()), heading);
         };
-        const evt = await sorted();
-        if (evt.type === 'ERROR') setError(refusalText(evt));
-        else props.onClose();
+        void answer.send(sorted);
     };
 
     return (
@@ -106,15 +105,23 @@ export const SortDialog: Component<SortDialogProps> = (props) => {
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
-                        type="button"
-                        onClick={() => void apply()}
+                        type="submit"
+                        form={formId}
+                        disabled={answer.busy()}
                     >
                         {t('OK')}
                     </button>
                 </>
             }
         >
-            <div class="nge-form">
+            <form
+                id={formId}
+                class="nge-form"
+                onSubmit={(e) => {
+                    e.preventDefault();
+                    apply();
+                }}
+            >
                 <For each={SORT_LINES}>
                     {(line, i) => (
                         <fieldset class="nge-tprops__section">
@@ -206,12 +213,12 @@ export const SortDialog: Component<SortDialogProps> = (props) => {
                     />
                     {t('My list has a header row')}
                 </label>
-                <Show when={error()}>
+                <Show when={answer.problem()}>
                     <div class="nge-tprops__error" role="alert">
-                        {error()}
+                        {answer.problem()}
                     </div>
                 </Show>
-            </div>
+            </form>
         </Dialog>
     );
 };

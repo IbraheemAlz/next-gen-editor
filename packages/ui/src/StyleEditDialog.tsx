@@ -24,11 +24,10 @@
  * style id) as a normal RPC reply, not a rejection — the message is
  * rendered inline and the dialog stays open.
  */
-import { createSignal, createEffect, For, Show, type Component } from 'solid-js';
+import { createSignal, createEffect, createUniqueId, For, Show, type Component } from 'solid-js';
 import {
     createEditorCommands,
     tEngine,
-    tError,
     type Alignment,
     type BridgeParaPropertiesPatch,
     type BridgeSpanStylePatch,
@@ -38,8 +37,10 @@ import {
 } from '@nge/core';
 import { t } from './language';
 import { Dialog } from './Dialog';
+import { createAnswer } from './dialogAnswer';
 import { effectsPatch, effectsProblem, UNTOUCHED_EFFECTS, type EffectsDraft } from './fontEffects';
 import { CharacterSpacing } from './FontEffectsSection';
+import { MAX_PT, MIN_PT } from './fontSlots';
 import { NumberField } from './NumberField';
 import { AUTOMATIC_COLOR, fromHex } from './pagePalette';
 import { MAX_SPACING_PT, SPACING_STEP_PT, formatSpacingPt, parseSpacingPt } from './spacingPt';
@@ -185,7 +186,8 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
     const [effects, setEffects] = createSignal(UNTOUCHED_EFFECTS);
     const changeEffects = (patch: Partial<EffectsDraft>) =>
         setEffects((e) => ({ ...e, ...patch }));
-    const [error, setError] = createSignal<string | null>(null);
+    const formId = createUniqueId();
+    const answer = createAnswer(() => props.onClose());
 
     /* Re-blank every field each time the dialog reopens — the patch
      * always starts from "change nothing". */
@@ -202,7 +204,7 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
         setSpaceBefore(undefined);
         setSpaceAfter(undefined);
         setEffects(UNTOUCHED_EFFECTS);
-        setError(null);
+        answer.say('');
     });
 
     const effectsChange = () => effectsPatch(UNTOUCHED_EFFECTS, effects());
@@ -273,30 +275,16 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
         };
     };
 
-    const apply = async () => {
-        setError(null);
-        const fs = fontSize();
-        if (fs !== undefined && (!Number.isFinite(fs) || fs < 1)) {
-            setError(t('Font size must be a number ≥ 1 pt.'));
-            return;
-        }
-        const problem = effectsProblem(effects());
-        if (problem) {
-            setError(problem);
-            return;
-        }
-        try {
-            const evt = await cmd.modifyStyle(props.styleId, buildProperties());
-            if (evt.type === 'ERROR') {
-                /* Engine refusal (unknown style id, …) resolves as a
-                 * normal Event::Error reply — surface it inline. */
-                setError(tError(evt.message));
-                return;
-            }
-            props.onClose();
-        } catch (e) {
-            setError(String(e));
-        }
+    const sizeProblem = (): string | undefined => {
+        const pt = fontSize();
+        if (pt === undefined || (pt >= MIN_PT && pt <= MAX_PT)) return undefined;
+        return t('Font size must be between {min} and {max} pt.', { min: MIN_PT, max: MAX_PT });
+    };
+
+    const apply = () => {
+        const problem = sizeProblem() ?? effectsProblem(effects());
+        if (problem) answer.say(problem);
+        else void answer.send(() => cmd.modifyStyle(props.styleId, buildProperties()));
     };
 
     return (
@@ -315,21 +303,29 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
-                        type="button"
-                        disabled={!touched()}
+                        type="submit"
+                        form={formId}
+                        disabled={!touched() || answer.busy()}
                         title={
                             touched()
                                 ? t('Modify the "{name}" definition', { name: props.styleId })
                                 : t('Every field is "Leave unchanged" — nothing to apply')
                         }
-                        onClick={() => void apply()}
                     >
                         {t('Apply')}
                     </button>
                 </>
             }
         >
-            <form class="nge-form" onSubmit={(e) => e.preventDefault()}>
+            <form
+                id={formId}
+                class="nge-form"
+                noValidate
+                onSubmit={(e) => {
+                    e.preventDefault();
+                    apply();
+                }}
+            >
                 <div class="nge-form__row">
                     <label class="nge-form__label" for="nge-style-edit-name">
                         {t('Display name')}
@@ -365,7 +361,8 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                         <NumberField
                             id="nge-style-edit-size"
                             class="nge-form__input nge-style-edit__size"
-                            min={1}
+                            min={MIN_PT}
+                            max={MAX_PT}
                             step={0.5}
                             placeholder={t('Leave unchanged')}
                             value={fontSize()}
@@ -512,9 +509,9 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                     <SpacingField side="after" value={spaceAfter()} onChange={setSpaceAfter} />
                 </Show>
 
-                <Show when={error()}>
+                <Show when={answer.problem()}>
                     <div class="nge-form__hint nge-style-edit__error" role="alert">
-                        {error()}
+                        {answer.problem()}
                     </div>
                 </Show>
             </form>
