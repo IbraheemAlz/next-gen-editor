@@ -155,10 +155,16 @@ impl DocumentTree {
         whose mark ends the section. Below: the end of any other paragraph.
         Otherwise split (mid-text, or the end of a section's last
         paragraph: its mark — the break — goes after the table). */
-        let above = if len == 0 { ends_section } else { offset == 0 };
+        /* Issue #857 — by what shows: no empty line for hidden words. */
+        let seen = self.hidden_text().visible_at(self, &caret.path, para);
+        let above = if seen.text.is_empty() {
+            ends_section
+        } else {
+            seen.at_start(offset)
+        };
         let (base, slot) = if above {
             (self.clone(), idx)
-        } else if offset >= len && !ends_section {
+        } else if seen.past_hidden_tail(offset) >= len && !ends_section {
             (self.clone(), idx + 1)
         } else {
             (split_here(self), idx + 1)

@@ -70,6 +70,7 @@ import {
 } from '@nge/ui';
 import type { EngineClient } from './engine/engine-client';
 import { devHooksEnabled } from './dev-hooks';
+import { placeCaretForTyping } from './input/typing-caret';
 
 import '@nge/ui/theme.css';
 
@@ -142,7 +143,9 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
                         <InsertTableButton />
                         <TableDesignButton />
                         <TableLayoutButton />
-                        <SymbolPicker />
+                        <SymbolPicker
+                            beforeInsert={() => placeCaretForTyping(props.client)}
+                        />
                         <HorizontalLineButton />
                         <HeaderFooterButtons />
                         <FieldButtons />

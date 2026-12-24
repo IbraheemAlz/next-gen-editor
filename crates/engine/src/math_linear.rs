@@ -20,6 +20,11 @@ use crate::math_letters::{is_symbol_letter, styled_letter};
 impl MathFormula {
     /// The formula as one line of text (one per line of a display formula).
     pub fn linear_text(&self) -> String {
+        let spelled: &str = self.spelled.0.get_or_init(|| self.spell().into());
+        spelled.to_owned()
+    }
+
+    fn spell(&self) -> String {
         let mut w = Linear {
             formula: self,
             out: String::new(),

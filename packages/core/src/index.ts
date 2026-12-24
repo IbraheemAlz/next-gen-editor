@@ -91,7 +91,7 @@ export type { ScrollView, ViewBox } from './caretReveal';
 /* Issue #678 - a shortcut chord, or AltGr typing a character? */
 export { openExternalLink, normalizeLinkAddress, shownAddress } from './linkAddress';
 export type { TypedLinkAddress } from './linkAddress';
-export { shortcutChord, typesAltGrCharacter } from './keyChord';
+export { shortcutChord, shortcutCode, typesAltGrCharacter } from './keyChord';
 export type { ChordKeyEvent, ShortcutChord } from './keyChord';
 
 /* Issue #850 - the pages the document has (`pageCount()`), and which page a

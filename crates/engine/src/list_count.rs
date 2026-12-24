@@ -89,9 +89,14 @@ impl ListCounter {
     }
 }
 
+/// Issue #1015 — far more characters than a marker anybody reads. Every item
+/// keeps its own marker, and the template comes from the file: some kilobytes
+/// of `%1` over a long list would fill the memory.
+const MAX_MARKER_CHARS: usize = 255;
+
 /// The marker of an item of `num_id` at level `ilvl` whose list's levels
-/// have `numbers` ([`ListCounter::count`]); `None` for a level the document
-/// does not define.
+/// have `numbers` ([`ListCounter::count`]), at most [`MAX_MARKER_CHARS`]
+/// long; `None` for a level the document does not define.
 ///
 /// `<w:lvlText>` is the template: `%1`…`%9` quote the number of level
 /// 0…8 as that level spells it ([`NumFmt::spell`]) — decimal
@@ -107,13 +112,17 @@ pub fn render_marker(
     numbers: &[Option<i32>],
 ) -> Option<String> {
     let level = defs.level_for(num_id, ilvl)?;
-    let mut out = String::with_capacity(level.lvl_text.len() + 4);
     if level.num_fmt == NumFmt::Bullet {
-        out.push_str(&level.lvl_text);
-        return Some(marker_in_font(level.marker_font.as_deref(), out));
+        let text = level.lvl_text.chars().take(MAX_MARKER_CHARS).collect();
+        return Some(marker_in_font(level.marker_font.as_deref(), text));
     }
+    let mut out = String::new();
     let mut chars = level.lvl_text.chars().peekable();
     while let Some(c) = chars.next() {
+        /* In bytes, so never short of the bound; the cut is below. */
+        if out.len() > MAX_MARKER_CHARS * 4 {
+            break;
+        }
         let quoted = match (c, chars.peek()) {
             ('%', Some(digit @ '1'..='9')) => *digit as u8 - b'1',
             _ => {
@@ -137,6 +146,10 @@ pub fn render_marker(
         };
         let number = numbers.get(usize::from(quoted)).copied().flatten();
         out.push_str(&format.spell(number.unwrap_or(0)));
+    }
+    if let Some((end, _)) = out.char_indices().nth(MAX_MARKER_CHARS) {
+        out.truncate(end);
+        out.shrink_to_fit();
     }
     Some(marker_in_font(level.marker_font.as_deref(), out))
 }

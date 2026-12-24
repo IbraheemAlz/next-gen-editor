@@ -15,6 +15,7 @@ import {
 } from '@nge/core';
 import { distributed } from './createTableTools';
 import { Dialog } from './Dialog';
+import { refusalText } from './ErrorToast';
 import './TablePropertiesDialog.css';
 
 export interface SortTableDialogProps {
@@ -65,7 +66,7 @@ export const SortTableDialog: Component<SortTableDialogProps> = (props) => {
         const keys: TableSortKey[] = lines().filter((l) => l.column !== NONE);
         /* A heading only exists where the first row is part of the sort. */
         const evt = await cmd.sortTable(t.table_path, from, to, keys, header() && from === 0);
-        if (evt.type === 'ERROR') setError(evt.message);
+        if (evt.type === 'ERROR') setError(refusalText(evt));
         else props.onClose();
     };
 

@@ -155,6 +155,8 @@ export const LinkCard: Component = () => {
         try {
             await navigator.clipboard.writeText(link.address);
             setCopied(true);
+            /* The card stays until the next key, and that key is typed. */
+            focusEditorInput();
         } catch (e) {
             console.error('copy link failed', e);
         }

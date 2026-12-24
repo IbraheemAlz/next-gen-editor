@@ -56,6 +56,7 @@ mod a11y_delta;
 /// Issue #256 — a page break in a table cell does nothing.
 mod cell_breaks;
 mod chart;
+mod column_breaks;
 use chart::{chart_description, chart_key, chart_picture, restore_charts};
 mod error_reply;
 /// Issue #190 — what a PDF export left out, on the wire.
@@ -346,7 +347,7 @@ struct RestoreReport {
     package_lost: bool,
     /// Issue #503 - values outside Word's font-size / point bounds the
     /// restore clamped (`DocumentTree::repair_bounds` on the current
-    /// document, the sticky format and the layout config).
+    /// document, the sticky and the copied format and the layout config).
     bounds_repaired: u32,
 }
 
@@ -445,8 +446,9 @@ impl EngineSnapshotV1 {
     /// decoder already filled absent fields with their `Default`; this
     /// hook is where a field whose *implicit* historical value differs
     /// from `Default` gets that value back, keyed on the version the
-    /// snapshot was written with. When `FORMAT_VERSION` becomes 2, the
-    /// rules that only apply to v1 payloads go under `if version < 2`.
+    /// snapshot was written with. What only the source package can say is
+    /// filled in once that is attached ([`Engine::restore_snapshot`]:
+    /// `format_docx::complete_restored_settings`).
     fn apply_version_defaults(&mut self, version: u8) {
         debug_assert!(
             (engine::snapshot::MIN_SUPPORTED_VERSION..=engine::snapshot::FORMAT_VERSION)
@@ -1226,15 +1228,13 @@ enum StoryHistory {
     Tree(Box<DocumentTree>),
 }
 
-/// `real` with the edited story `at` holding `blocks`, dirty for the
-/// writer (stray section markers stripped); `real` unchanged when the
+/// `real` with the story `at` as `edited`, a changed copy of its tree
+/// ([`Engine::story_doc`]), left it: its blocks, dirty for the writer, and
+/// the styles and list definitions the edit made. The ONE way back for every
+/// story edit ([`DocumentTree::with_story_edit`]). `real` unchanged when the
 /// story is gone — every caller has just read it.
-fn write_story(
-    real: &DocumentTree,
-    at: &engine::StoryRef,
-    blocks: Vec<engine::Block>,
-) -> DocumentTree {
-    real.with_story_blocks(at, blocks)
+fn write_story(real: &DocumentTree, at: &engine::StoryRef, edited: &DocumentTree) -> DocumentTree {
+    real.with_story_edit(at, edited)
         .unwrap_or_else(|| real.clone())
 }
 
@@ -1921,9 +1921,9 @@ impl Engine {
         }
     }
 
-    /// Issue #858 — whether a formula was laid out in the text faces since
-    /// the last call: no loaded face has a `MATH` table
-    /// (`Event::MathFontWanted`).
+    /// Issue #858 — whether a formula was opened or laid out since the last
+    /// call while no loaded face has a `MATH` table (`Event::MathFontWanted`).
+    /// Ask after [`Self::drain_missing_glyphs`], which reads the document.
     pub fn take_math_font_wanted(&self) -> bool {
         formula::take_face_wanted()
     }
@@ -3315,7 +3315,8 @@ fn build_inline_object_infos(
                 scale,
                 sctx,
             };
-            Arc::new(shapes.drawing(d, width_emu, height_emu))
+            let d = shape_layout::shown(d, &obj.kind);
+            Arc::new(shapes.drawing(&d, width_emu, height_emu))
         })
     };
     para.inline_objects
@@ -3959,6 +3960,8 @@ struct StyleContext<'a> {
     /// Issue #882 — the paragraphs are those of a table cell
     /// ([`Self::in_cell`]).
     table_cell: bool,
+    /// See [`Self::measuring`].
+    measuring: bool,
 }
 
 impl<'a> StyleContext<'a> {
@@ -3976,6 +3979,7 @@ impl<'a> StyleContext<'a> {
             run_defaults: &doc.style_run_defaults,
             note_markers: None,
             note_self_mark: None,
+            measuring: false,
             theme,
             theme_key: theme.map_or(0, |t| {
                 use std::hash::{Hash, Hasher};
@@ -4085,9 +4089,18 @@ impl<'a> StyleContext<'a> {
     /// around them (`<w:compat>` switches; a layout outside a document
     /// takes Word's defaults).
     fn break_rules(&self) -> layout::BreakRules {
+        let as_typed = self.settings.is_some_and(|s| s.do_not_expand_shift_return);
         layout::BreakRules {
-            expand_soft_break: !self.settings.is_some_and(|s| s.do_not_expand_shift_return),
+            expand_soft_break: !self.measuring && !as_typed,
         }
+    }
+
+    /// This context for a layout that only asks how wide its text is (a
+    /// table column): a soft break stretches a justified line to whatever
+    /// width it is offered (issue #603), which says nothing about the text.
+    fn measuring(mut self) -> Self {
+        self.measuring = true;
+        self
     }
 
     /// The run baseline of a `style_id` paragraph (`docDefaults → pStyle
@@ -4210,7 +4223,7 @@ fn materialize_span(
         italic: style.italic.unwrap_or(false),
         underline: style.underline.unwrap_or(engine::UnderlineStyle::None),
         strike: style.strike.unwrap_or(false),
-        bg_color: style.bg_color,
+        bg_color: style.shading(),
         font_family,
         caps_transform: false,
         baseline_shift_px,
@@ -4401,26 +4414,27 @@ fn composition_overlay_ranges(
     )
 }
 
-/// Style spans for a paragraph with an IME composition spliced in at `off`.
+/// Style spans for a paragraph with the IME composition `composed` spliced
+/// in at `off`.
 ///
 /// The committed spans are shifted — and split where one straddles `off` — to
-/// make room for the `comp_len` inserted bytes, and the composition itself
-/// gets an `underline` span, the on-canvas preview marker (Backlog #8). The
-/// composition inherits the resolved style at `off`, so its size / font match
-/// the text it is being typed into.
+/// make room for the composed bytes. The composed text has the spans it will
+/// have once committed (issue #1008: through the same fold, styles and
+/// document defaults included), and an underline, the on-canvas preview
+/// marker (Backlog #8). It shows even where the commit hides it: nobody can
+/// compose what they do not see.
 ///
-/// Issue #571 — `st` is the style the composition commits with: the style
-/// at `off` of the paragraph BEFORE a replaced selection was taken out of
-/// it (the first replaced character's, #276), which the caller reads.
+/// `st` is the own formatting it commits with ([`composition_style`]).
 fn composition_layout_spans(
     para: &engine::Paragraph,
     sctx: StyleContext,
     off: u32,
-    comp_len: u32,
+    composed: &str,
     st: &engine::SpanStyle,
     default_size: f32,
     scale: f32,
 ) -> Vec<StyleSpan> {
+    let comp_len = composed.len() as u32;
     let base = build_style_spans(para, sctx, default_size, [0, 0, 0, 255], scale);
     let mut out: Vec<StyleSpan> = Vec::with_capacity(base.len() + 2);
     for s in base {
@@ -4451,42 +4465,62 @@ fn composition_layout_spans(
     if comp_len == 0 {
         return out;
     }
-    /* Issue #355 — the preview shapes in the face the committed text
-    around it resolves to (cascade + theme). */
-    let (font_family, font_family_cs) = sctx.run_font_ids(
-        &sctx.text_style(&sctx.run_base(para.style_id.as_deref()), Some(st)),
-        /* The preview's own text is not in `para.text`. */
-        "",
+    let style = sctx.text_style(&sctx.run_base(para.style_id.as_deref()), Some(st));
+    let (template, base_px) = materialize_span(
+        composed,
+        &style,
+        0,
+        comp_len,
+        sctx,
+        default_size,
+        [0, 0, 0, 255],
+        scale,
     );
-    let comp = StyleSpan {
-        start: off,
-        end: off + comp_len,
-        px_size: st.font_size.unwrap_or(default_size) * scale,
-        color: st.resolve_color(sctx.theme).unwrap_or([0, 0, 0, 255]),
-        bold: st.bold.unwrap_or(false),
-        italic: st.italic.unwrap_or(false),
+    let mut own = Vec::new();
+    push_caps_spans(composed, &style, &template, base_px, &mut own);
+    out.extend(own.into_iter().map(|s| StyleSpan {
+        start: s.start + off,
+        end: s.end + off,
         underline: engine::UnderlineStyle::Single,
-        strike: st.strike.unwrap_or(false),
-        bg_color: st.bg_color,
-        font_family,
-        caps_transform: false,
-        baseline_shift_px: 0.0,
-        cs: None,
-        fx: Default::default(),
-    };
-    /* Issue #359 — an Arabic composition previews at the complex-script
-    size (and, #355, in the complex-script face) it will commit with. */
-    let cs = ComplexScriptAttrs {
-        px_size: st.font_size_cs.unwrap_or(default_size) * scale,
-        baseline_shift_px: 0.0,
-        bold: st.bold_cs.unwrap_or(false),
-        italic: st.italic_cs.unwrap_or(false),
-        font_family: font_family_cs,
-        whole_span: st.forces_complex_script(),
-    };
-    out.push(comp.with_cs(cs));
+        fx: layout::SpanFx {
+            hidden: false,
+            ..s.fx
+        },
+        ..s
+    }));
     out.sort_by_key(|s| s.start);
     out
+}
+
+/// The own formatting the commit of the composition `c` gives its text
+/// ([`Engine::typed_over`] does the same steps on the document): at `off` of
+/// `base`, `para` with the replaced text `[off, end)` taken out, that text's
+/// (#276, #571), else what typing there produces;
+/// outside a link neither has the link's look (#846), beside hidden text
+/// neither is hidden (#857), and formatting armed for typing goes over it.
+fn composition_style(
+    para: &engine::Paragraph,
+    base: &engine::Paragraph,
+    c: &CompositionState,
+    off: u32,
+    end: Option<u32>,
+    sctx: StyleContext,
+) -> engine::SpanStyle {
+    let style = match end {
+        None => para.typing_style_beside_links(off, sctx.link_styles),
+        Some(_) if base.typing_joins_link(off) => para.style_at(off),
+        Some(_) => para.unlinked_style_at(off, sctx.link_styles),
+    };
+    let folded = sctx.text_style(&sctx.run_base(para.style_id.as_deref()), Some(&style));
+    let shown = if sctx.hidden.hides(&folded) {
+        sctx.hidden.typing_style(base, off, sctx.link_styles)
+    } else {
+        style
+    };
+    match &c.origin.pending {
+        Some(armed) => shown.merged_with(armed.clone()),
+        None => shown,
+    }
 }
 
 /// Issue #571 — what a paragraph lays out while the live IME composition
@@ -4494,8 +4528,9 @@ fn composition_layout_spans(
 struct CompositionPreview<'a> {
     /// The paragraph the preview is spliced into: the source paragraph, or
     /// a layout-only copy without (review mode: with a deletion mark over)
-    /// the selection the composition replaces. Inline objects, field ranges
-    /// and the like are read from here.
+    /// the selection the composition replaces, and with the mark the commit
+    /// gives an empty one. Inline objects, field ranges, the line pitch and
+    /// the like are read from here.
     base: std::borrow::Cow<'a, engine::Paragraph>,
     /// `base`'s text with the composed text at the anchor.
     text: String,
@@ -4511,9 +4546,8 @@ struct CompositionPreview<'a> {
 /// (`Paragraph::delete_text` remaps spans, fields, inline objects,
 /// revisions and hyperlinks) — or, in review mode, where the commit marks
 /// the range deleted, struck through behind the composed text instead. The
-/// composed text takes the style the commit gives it: the replaced text's
-/// (#276), else what typing at the anchor produces; outside a link neither
-/// has the link's look (#846). Layout-only, never stored.
+/// composed text takes the style the commit gives it ([`composition_style`]).
+/// Layout-only, never stored.
 /// `replaced_end` is a DISPLAY offset (the body maps it into the field-code
 /// view); an end that is not a char boundary past `off` is ignored.
 fn composition_preview<'a>(
@@ -4536,7 +4570,7 @@ fn composition_preview<'a>(
         })
         .filter(|&e| e > off);
     let tracked = c.replaces.is_some_and(|r| r.tracked);
-    let base: Cow<'a, engine::Paragraph> = match end {
+    let mut base: Cow<'a, engine::Paragraph> = match end {
         Some(e) if tracked => {
             let mut p = para.clone();
             p.revisions.push(engine::Revision {
@@ -4555,12 +4589,12 @@ fn composition_preview<'a>(
         None => Cow::Borrowed(para),
     };
     let ins = c.text.len() as u32;
+    let style = composition_style(para, &base, c, off, end, sctx);
+    if ins > 0 && base.text.is_empty() {
+        let mark = base.mark_of_first_text(style.clone());
+        base.to_mut().mark_style = Some(Box::new(mark));
+    }
     let b = base.as_ref();
-    let style = match end {
-        None => para.typing_style_beside_links(off, sctx.link_styles),
-        Some(_) if b.typing_joins_link(off) => para.style_at(off),
-        Some(_) => para.unlinked_style_at(off, sctx.link_styles),
-    };
     let at = (off as usize).min(b.text.len());
     let mut text = String::with_capacity(b.text.len() + c.text.len());
     text.push_str(&b.text[..at]);
@@ -4570,7 +4604,7 @@ fn composition_preview<'a>(
     let (links, revs) = composition_overlay_ranges(b, off, ins);
     let spans = apply_revision_overlay(
         apply_hyperlink_overlay(
-            composition_layout_spans(b, sctx, off, ins, &style, default_size, scale),
+            composition_layout_spans(b, sctx, off, &c.text, &style, default_size, scale),
             &links,
             [0, 0, 0, 255],
         ),
@@ -4927,7 +4961,7 @@ fn layout_note_paragraph_with_composition(
     paragraph it lands in (the replaced selection taken out). */
     let base_direction = composition_base_direction(&preview.base, &c.text, cfg, sctx);
     let (lh_px, lh_exact, font_line) =
-        paragraph_line_rule(para, cfg, scale, sctx, fonts, base_direction);
+        paragraph_line_rule(&preview.base, cfg, scale, sctx, fonts, base_direction);
     layout_paragraph(ParagraphConfig {
         text: &text,
         fonts,
@@ -5591,8 +5625,9 @@ fn lay_out_header_footer_box(
                     _ => resolve_base_direction(para, cfg, sctx),
                 };
                 let (ind_s, ind_e, ind_fl, ind_h) = effective_layout_indents(para, scale);
+                let shown: &engine::Paragraph = preview.as_ref().map_or(para, |p| &p.base);
                 let (mut lh_px, lh_exact, font_line) =
-                    paragraph_line_rule(para, cfg, scale, sctx, fonts, base_direction);
+                    paragraph_line_rule(shown, cfg, scale, sctx, fonts, base_direction);
                 let (text, spans) = if let Some(p) = &preview {
                     (p.text.clone(), p.spans.clone())
                 } else {
@@ -5618,14 +5653,8 @@ fn lay_out_header_footer_box(
                 object) ride the body's inline-object path; their media
                 keys were resolved against the part's own rels at read
                 time. A composition preview shifts the anchors after it. */
-                let mut inline_infos = build_inline_object_infos(
-                    preview.as_ref().map_or(para, |p| &p.base),
-                    fonts,
-                    cfg,
-                    scale,
-                    content_width,
-                    sctx,
-                );
+                let mut inline_infos =
+                    build_inline_object_infos(shown, fonts, cfg, scale, content_width, sctx);
                 if let Some(c) = comp {
                     for info in &mut inline_infos {
                         if info.at >= c.at.offset {
@@ -5899,7 +5928,8 @@ fn typed_text_direction(
 /// (U+FFFC — a picture, a note body's self-mark: a new footnote's body is
 /// the mark and a space, Word's empty-note shape).
 fn holds_no_text(text: &str) -> bool {
-    text.chars().all(|c| c == '\u{FFFC}' || c.is_whitespace())
+    let blank = |c| matches!(c, '\u{FFFC}' | engine::text_input::COLUMN_BREAK);
+    text.chars().all(|c| blank(c) || c.is_whitespace())
 }
 
 /// [`typed_text_direction`] for `text` landing in the paragraph at `at`
@@ -5985,6 +6015,15 @@ fn multiline_typed_direction(
     })
 }
 
+/// Issue #1001 — a document made here (the start page, File > New, a `.txt`
+/// or `.html` file) asks for Word 2013's layout, as a new one in Word does.
+/// Saved without a mode it would open in Word in compatibility mode, as a
+/// Word 2007 document. A `.docx` that was read keeps what it says.
+fn in_word_2013_mode(mut doc: DocumentTree) -> DocumentTree {
+    doc.settings.compatibility_mode = Some(15);
+    doc
+}
+
 /// Issue #731 — the one-paragraph document `RenderPage` seeds: `text`
 /// typed into a fresh document's empty paragraph, so the typing rule
 /// ([`typed_text_direction`]) decides its direction — an Arabic seed is an
@@ -5994,7 +6033,7 @@ fn seeded_document(text: &str) -> DocumentTree {
         steps: vec![BridgePathStep::Block { idx: 0 }],
     };
     with_typed_direction(
-        DocumentTree::from_text(text),
+        in_word_2013_mode(DocumentTree::from_text(text)),
         &top,
         &top,
         typed_text_direction(true, None, text),
@@ -6560,6 +6599,7 @@ fn layout_table_box_uncached(
                 || matches!(row.props.height, Some(engine::RowHeight::Exact { .. })),
             source_row: rows_out.len() as u32,
             exact_height,
+            border_above: rooms.above(ri),
             border_below: rooms.below(ri),
             closed: false,
         });
@@ -7111,7 +7151,7 @@ fn cell_natural_width(
         let width = match b {
             /* Issue #356 — measured as `layout_cell_blocks` lays it out. */
             engine::Block::Paragraph(p) => {
-                let sctx = tl.sctx.in_cell(layer);
+                let sctx = tl.sctx.in_cell(layer).measuring();
                 let p = sctx.cell_paragraph(p);
                 layout_paragraph_cached(
                     &p,
@@ -7124,7 +7164,7 @@ fn cell_natural_width(
                 )
                 .lines
                 .iter()
-                .map(|l| l.width - formula::line_slack(l))
+                .map(|l| table_widths::asked_line_width(&p, l))
                 .fold(0.0_f32, f32::max)
             }
             engine::Block::Table(t) if depth >= MAX_TABLE_LAYOUT_DEPTH => {
@@ -9027,9 +9067,17 @@ fn empty_list_item_exit(
     at: &BridgeLogicalPos,
     review: Option<engine::ReviewStamp<'_>>,
 ) -> Option<DocumentTree> {
-    let para = doc.paragraph_at_path(&bridge_to_engine_path(at.path.clone()))?;
+    let path = bridge_to_engine_path(at.path.clone());
+    let para = doc.paragraph_at_path(&path)?;
     let item = para.list_item?;
-    if !para.text.is_empty() {
+    /* Issue #857 — hidden text does not make it an item with content. */
+    if !para.text.is_empty()
+        && !doc
+            .hidden_text()
+            .visible_at(doc, &path, para)
+            .text
+            .is_empty()
+    {
         return None;
     }
     let pos = to_engine_pos(at.clone());
@@ -11237,7 +11285,8 @@ impl Engine {
         /* Word: only a Tab at an item's START (or over whole items)
         changes the level; inside its text it is a tab character. */
         let at_item_start = !cell_span
-            && ((start_in_list && start.offset == 0)
+            && ((start_in_list
+                && self.with_selection_doc(|d| hidden_view::CaretWalk::of(d).at_start(&start)))
                 || (!collapsed && start.path != end.path && (start_in_list || ilvl.is_some())));
         let level_range = BridgeLogicalRange {
             start: start.clone(),
@@ -13347,7 +13396,7 @@ impl Engine {
             return Err(SnapshotError::NestingTooDeep(excess));
         }
         state.apply_version_defaults(decoded.version);
-        let report = self.restore_snapshot(state, package);
+        let report = self.restore_snapshot(state, package, decoded.version);
         Ok((decoded.version, report))
     }
 
@@ -13414,6 +13463,7 @@ impl Engine {
         &mut self,
         mut s: EngineSnapshotV1,
         detached: Option<&[u8]>,
+        version: u8,
     ) -> RestoreReport {
         let named_package = s.source_package.is_some() || s.package_hash.is_some();
         /* Issue #687 (items 4-5) — the entry the rebuilt stack installs as
@@ -13460,10 +13510,14 @@ impl Engine {
             }
         }
         /* The sticky typing format is a size door too (the next typed
-        character takes it), and so is the layout config's base size. */
+        character takes it), and so are the Format Painter's (issue #999: a
+        paste of it names no size) and the layout config's base size. */
         if let Some(pending) = s.pending_format.as_mut() {
             bounds_repaired =
                 bounds_repaired.saturating_add(engine::repair_span_style_sizes(pending));
+        }
+        if let Some(copied) = s.copied_format.as_mut() {
+            bounds_repaired = bounds_repaired.saturating_add(copied.repair_bounds());
         }
         if let Some(cfg) = s.layout_cfg.as_mut()
             && cfg.px_size.is_finite()
@@ -13488,6 +13542,8 @@ impl Engine {
                 }
             }
         }
+        /* Issue #860 — the settings the snapshot's build did not read yet. */
+        format_docx::complete_restored_settings(&mut s.doc_history, version);
         /* Issue #859 — the charts are derived from the package: read them
         back for every part any step of the history shows. */
         restore_charts(&mut s.doc_history);
@@ -13792,7 +13848,7 @@ impl Engine {
             FieldMode::Resolved
         };
         self.build_pages_of(
-            self.layout_doc(),
+            self.layout_doc(with_composition),
             scale,
             with_composition,
             target_y,
@@ -14181,6 +14237,9 @@ impl Engine {
         by `push_block` (paginator may emit prior pages first). */
         let mut emitted_pages: Vec<PageBox> = Vec::new();
         let mut emitted_paths: Vec<Vec<EngineBlockPath>> = Vec::new();
+        /* Issue #927 — what the last of them counts as
+        (`Paginator::finish_counted`). */
+        let mut number_in_front = 0_u32;
         /* Issue #876 — the pages that are only the empty side of a sheet. */
         let mut blank_sheets: Vec<usize> = Vec::new();
         /* Audit gap C.H1 — viewport-cull bookkeeping. `processed_blocks`
@@ -14275,7 +14334,8 @@ impl Engine {
                 /* NextPage / EvenPage / OddPage section break — finish
                 the prior paginator (which flushes the in-progress
                 page if any), then build a fresh one below. */
-                let (mut pages, notes) = p.finish_with_notes();
+                let (mut pages, notes, number) = p.finish_counted();
+                number_in_front = number;
                 degradations.extend(notes.into_iter().map(bridge_degradation));
                 let consume = pages.len();
                 emitted_pages.append(&mut pages);
@@ -14290,11 +14350,11 @@ impl Engine {
             it — and paints as an empty sheet: no bands, no body, no page
             decoration. */
             if sect_idx > 0 && !is_continuous {
-                let previous = emitted_pages.last().map_or(0, |p| p.page_number);
                 if section_start::SheetSides::of(&doc.settings)
-                    .blank_sheet_before(section, previous)
+                    .blank_sheet_before(section, number_in_front)
                 {
-                    let incoming = previous.saturating_add(1);
+                    let incoming = number_in_front.saturating_add(1);
+                    number_in_front = incoming;
                     let filler_geom = emitted_pages
                         .last()
                         .map(|p| (p.size, p.header_offset, p.footer_offset))
@@ -14412,8 +14472,7 @@ impl Engine {
                 #460 — explicit widths and the section's direction ride
                 the descriptor. */
                 pag.set_section_columns(&section.columns, scale, section.bidi);
-                let doc_offset = emitted_pages.len() as u32;
-                pag.set_page_numbering(section.page_num, doc_offset);
+                pag.continue_page_numbering(section.page_num);
                 pag.set_footnote_position(
                     doc.resolved_note_props(engine::NoteKind::Footnote, Some(section))
                         .position,
@@ -14492,8 +14551,7 @@ impl Engine {
                 /* Audit gap A.M11 — install pgNumType + the number of the
                 page in front: a section without a restart goes on from it
                 (§17.6.12), whatever restarted before. */
-                let doc_offset = emitted_pages.last().map_or(0, |p| p.page_number);
-                pag.set_page_numbering(section.page_num, doc_offset);
+                pag.set_page_numbering(section.page_num, number_in_front);
                 /* Issue #80 — `<w:footnotePr><w:pos>` for this section. */
                 pag.set_footnote_position(
                     doc.resolved_note_props(engine::NoteKind::Footnote, Some(section))
@@ -14680,6 +14738,7 @@ impl Engine {
                             owned_cuts.push(cut);
                         }
                         let cuts: &[layout::WrapCutout] = &owned_cuts;
+                        let mut preview_text: Option<String> = None;
                         let para_box = if let Some((c, off, end)) = comp {
                             /* Issue #571 — the ONE splice (a replaced
                             selection taken out). */
@@ -14697,16 +14756,17 @@ impl Engine {
                             let tab_stops_px =
                                 tab_stops_to_layout_px(&para.props.tab_stops, scale, sctx);
                             let (lh_px, lh_exact, font_line) = paragraph_line_rule(
-                                para,
+                                &preview_base,
                                 &cfg,
                                 scale,
                                 sctx,
                                 &font_stack,
                                 base_direction,
                             );
+                            let text: &str = preview_text.insert(text);
                             lay_out_wrapped(
                                 ParagraphConfig {
-                                    text: &text,
+                                    text,
                                     fonts: &font_stack,
                                     spans: &spans,
                                     base_direction,
@@ -14762,6 +14822,7 @@ impl Engine {
                             sctx,
                         );
                         let mut para_box = para_box;
+                        let mut opens_page = para.props.page_break_before;
                         /* Issue #328 — push the waiting drop cap first,
                         zero-height, at this paragraph's top (it takes
                         the spacing above), baseline-aligned with line N. */
@@ -14771,6 +14832,10 @@ impl Engine {
                             let cap_path = c.path.clone();
                             let mut frame = c.into_frame(&probe);
                             frame.flow.auto_before = paragraph_gap::automatic_before(para, sctx);
+                            /* Issue #992 — the letter opens the page either
+                            of the two asks for. */
+                            frame.flow.page_break_before |= opens_page;
+                            opens_page = false;
                             pag.push_block(LayoutBlock::Paragraph(frame), before_px, 0.0);
                             attach_block_paths(
                                 pag,
@@ -14820,7 +14885,7 @@ impl Engine {
                         this body-story loop stamps it: cell, header /
                         footer, note and text-box paragraphs are laid
                         out elsewhere and ignore it, as Word does. */
-                        para_box.flow.page_break_before = para.props.page_break_before;
+                        para_box.flow.page_break_before = opens_page;
                         para_box.flow.auto_before = paragraph_gap::automatic_before(para, sctx);
                         /* Issue #328 — a drop-cap frame (`<w:framePr
                         w:dropCap>`) followed by a paragraph of the same
@@ -14852,7 +14917,9 @@ impl Engine {
                             column_reflow.register(para_box.source_paragraph_id, block_idx);
                         }
                         let prev_pages_in_pag = pag.page_count_emitted();
-                        pag.push_block(LayoutBlock::Paragraph(para_box), before_px, after_px);
+                        let gaps = (before_px, after_px);
+                        let laid = preview_text.as_deref();
+                        column_breaks::push(pag, para, laid, para_box, gaps, sctx);
                         attach_block_paths(
                             pag,
                             prev_pages_in_pag,
@@ -15722,6 +15789,18 @@ impl Engine {
         }
     }
 
+    /// Issue #809 — [`Self::with_selection_doc`] for a command that asks how
+    /// much room there is, as every table command does: a story's tree stands
+    /// on its own page ([`DocumentTree::story_tree_on_page`]).
+    fn with_selection_page<R>(&self, f: impl FnOnce(&DocumentTree) -> R) -> R {
+        let doc = self.undo.current();
+        let story = self.active_story.part();
+        match story.and_then(|at| doc.story_tree_on_page(&at)) {
+            Some(tree) => f(&tree),
+            None => f(doc),
+        }
+    }
+
     /// Owned variant for callers that need to hold the tree across
     /// mutation steps (`do_move_caret`'s word-steps).
     fn selection_doc(&self) -> DocumentTree {
@@ -15926,15 +16005,21 @@ impl Engine {
         }
     }
 
-    /// The document the on-screen layout runs on: the real tree, or —
-    /// while the field-code view is on — its derivation with every
+    /// The document the on-screen layout runs on: the real tree
+    /// (`with_composition`: as [`Self::with_cell_composition`] shows it),
+    /// or — while the field-code view is on — its derivation with every
     /// field's result replaced by `{ INSTRUCTION }` (body, cells and
     /// every part). Never stored, never saved.
-    fn layout_doc(&self) -> DocumentTree {
+    fn layout_doc(&self, with_composition: bool) -> DocumentTree {
+        let doc = self.undo.current();
+        let composing = with_composition
+            .then(|| self.with_cell_composition(doc))
+            .flatten();
+        let doc = composing.unwrap_or_else(|| doc.clone());
         if self.field_code_view {
-            self.undo.current().to_code_view()
+            doc.to_code_view()
         } else {
-            self.undo.current().clone()
+            doc
         }
     }
 
@@ -17037,6 +17122,11 @@ impl Engine {
         picture's in the part being edited. */
         let mut story_trees: HashMap<String, Option<DocumentTree>> = HashMap::new();
         let band_tree = band_story.and_then(|_| self.story_doc());
+        if let Some(tree) = &band_tree {
+            /* Issue #860 — the text watermark of the header being edited is
+            changed from its menu: no command sizes or moves it. */
+            out.retain(|im| im.story_area.is_none() || !page_marks::is_text_mark(tree, im));
+        }
         for im in &mut out {
             let epath = bridge_path_to_engine(&im.path);
             let in_band = matches!(
@@ -17079,6 +17169,10 @@ impl Engine {
             {
                 im.width_emu = *width_emu;
                 im.height_emu = *height_emu;
+                /* Issue #856 — a shape carries its turn in its own frame. */
+                if let Some(d) = io.drawing.as_deref() {
+                    im.rotation_deg = shape_layout::turn_degrees(d);
+                }
                 /* Issue #82 — the wrap picker's checked state. */
                 im.wrap = io.anchor.as_deref().map(image_wrap_mode);
             } else if let Some(io) = io
@@ -18059,7 +18153,11 @@ impl Engine {
         };
         /* Issues #423 / #420 — one cascade walk feeds the flat read-back
         and the per-slot one. */
-        let caret_style = self.caret_style(&start, start == end);
+        let caret_style = if start == end {
+            self.caret_style(&start, true)
+        } else {
+            self.caret_style(&self.first_shown(&start, &end), false)
+        };
         let fonts = self.font_slots_of(&caret_style);
         Event::SelectionChanged {
             range: BridgeLogicalRange {
@@ -18442,34 +18540,35 @@ impl Engine {
         text at its `w:szCs` 14 pt beside Latin text at 11 pt is not a
         mixed size, each script is uniform (the box shows the first
         character's slot, as for a caret). */
-        type Flags = (bool, bool, engine::UnderlineStyle, bool, bool);
+        type Flags = (bool, bool, engine::UnderlineStyle, bool);
         type Face = (f32, Option<engine::FontFamily>);
-        let mut first: Option<Flags> = None;
-        let mut first_face: [Option<Face>; 2] = [None, None];
-        let mut mixed = bridge::AttrsMixed::default();
+        /* What shows and, apart from it, the hidden text (issue #857): that
+        one has a say only where nothing else is selected. */
+        let mut firsts: [Option<Flags>; 2] = [None, None];
+        let mut first_faces: [[Option<Face>; 2]; 2] = Default::default();
+        let mut mixes = [bridge::AttrsMixed::default(); 2];
         let mut record = |s: SpanStyle, complex: bool| {
+            let hidden = usize::from(s.vanish == Some(true));
+            let (first, first_face) = (&mut firsts[hidden], &mut first_faces[hidden]);
+            let mixed = &mut mixes[hidden];
             let flags: Flags = (
                 s.bold.unwrap_or(false),
                 s.italic.unwrap_or(false),
                 s.underline.unwrap_or(engine::UnderlineStyle::None),
                 s.strike.unwrap_or(false),
-                s.vanish.unwrap_or(false),
             );
             let face: Face = (
                 s.font_size.unwrap_or(default_size),
                 s.resolve_font(theme, engine::FontClass::Latin, None)
                     .map(|r| r.family),
             );
-            match &first {
-                None => first = Some(flags),
+            match first {
+                None => *first = Some(flags),
                 Some(f) => {
                     mixed.bold |= f.0 != flags.0;
                     mixed.italic |= f.1 != flags.1;
                     mixed.underline |= f.2 != flags.2;
                     mixed.strike |= f.3 != flags.3;
-                    if f.4 != flags.4 {
-                        mixed.hidden = Some(true);
-                    }
                 }
             }
             match &first_face[usize::from(complex)] {
@@ -18497,7 +18596,15 @@ impl Engine {
                 record(styles.text_style(&base, p.mark_style.as_deref()), false);
             }
         }
-        mixed
+        let [shown, hidden] = mixes;
+        match firsts {
+            [Some(_), Some(_)] => bridge::AttrsMixed {
+                hidden: Some(true),
+                ..shown
+            },
+            [Some(_), None] => shown,
+            _ => hidden,
+        }
     }
 
     /// Issue #509 — for each toggle flag, is it set on EVERY character of
@@ -18534,6 +18641,11 @@ impl Engine {
         }
         if samples.is_empty() {
             return None;
+        }
+        /* Hidden text (issue #857) is not on the page: it has a say only
+        where nothing else is selected. */
+        if samples.iter().any(|s| s.vanish != Some(true)) {
+            samples.retain(|s| s.vanish != Some(true));
         }
         let all = |pred: &dyn Fn(&SpanStyle) -> bool| samples.iter().all(pred);
         Some(RangeFlags {
@@ -18751,6 +18863,28 @@ impl Engine {
         Some(head)
     }
 
+    /// Where the selection `[start, end)` reads its character formatting: at
+    /// its first character that shows (issue #857), at its start when none
+    /// in that paragraph does.
+    fn first_shown(&self, start: &BridgeLogicalPos, end: &BridgeLogicalPos) -> BridgeLogicalPos {
+        let path = bridge_to_engine_path(start.path.clone());
+        let offset = self.with_selection_doc(|doc| {
+            let p = doc.paragraph_at_path(&path)?;
+            let stop = if start.path == end.path {
+                end.offset
+            } else {
+                p.text.len() as u32
+            };
+            let shown = doc.hidden_text().visible_at(doc, &path, p);
+            let pieces = engine::visible_pieces(shown.hidden(), start.offset, stop);
+            pieces.first().map(|&(lo, _)| lo)
+        });
+        BridgeLogicalPos {
+            path: start.path.clone(),
+            offset: offset.unwrap_or(start.offset),
+        }
+    }
+
     /// Resolved text attributes at `pos`. Spans carry size + colour + the
     /// bold/italic/underline flags; `strike`, `bg_color`, `script` and
     /// `language` default until those land.
@@ -18874,7 +19008,7 @@ impl Engine {
                 .unwrap_or_default(),
             font_size: style.font_size.unwrap_or(default_size),
             color: Color { r, g, b, a },
-            bg_color: style.bg_color.map(|[r, g, b, a]| Color { r, g, b, a }),
+            bg_color: style.shading().map(|[r, g, b, a]| Color { r, g, b, a }),
             /* Map the engine's `VertAlign` (Baseline / Superscript /
             Subscript) to the bridge's `VerticalScript`
             (Normal / Superscript / Subscript). Hardcoding `Normal`
@@ -19084,11 +19218,9 @@ impl Engine {
     that is the SAME recorders as the body's, run on the story tree.
     =========================================================== */
 
-    /// Merge a mutated story tree back into the real document: extract
-    /// its blocks into the active part (marking it dirty for the
-    /// writer), push ONE undo snapshot, collapse the caret, repaint.
-    /// Issue #72 — blocks travel whole: a table inserted in the story
-    /// tree lands in the part instead of being silently dropped.
+    /// Merge a mutated story tree back into the real document
+    /// ([`write_story`]), push ONE undo snapshot, collapse the caret,
+    /// repaint.
     fn commit_story_edit(&mut self, mutated: &DocumentTree, caret: BridgeLogicalPos) -> Event {
         let Some(target) = self.active_story.part() else {
             return Event::error_kind(
@@ -19096,16 +19228,7 @@ impl Engine {
                 "commit_story_edit outside a story",
             );
         };
-        let mut blocks: Vec<engine::Block> = mutated.blocks.iter().cloned().collect();
-        if blocks.is_empty() {
-            /* The band always keeps one paragraph so the caret has a
-            home and the part stays a valid `<w:hdr>/<w:ftr>`. */
-            blocks.push(engine::Block::Paragraph(mutated.new_paragraph()));
-        }
-        let real = self.undo.current();
-        /* `with_updated_*_part` strips any stray `section_end` marker —
-        a part can never masquerade as a section-boundary carrier. */
-        let new_real = write_story(real, &target, blocks);
+        let new_real = write_story(self.undo.current(), &target, mutated);
         self.undo.push(new_real);
         let caret = self.with_selection_doc(|d| clamp_pos(d, caret));
         self.caret_affinity = CaretAffinity::default();
@@ -19120,70 +19243,6 @@ impl Engine {
             return *e;
         }
         self.selection_changed()
-    }
-
-    /// Story `InsertText` — with review mode on, a tracked insertion (issue
-    /// #368), and a replaced selection a tracked deletion. Issue #296 — any
-    /// armed sticky (pending) style is overlaid onto the typed run, the same
-    /// rule as the body path (`do_insert_text_interactive`).
-    fn story_insert_text(&mut self, at: BridgeLogicalPos, text: String) -> Event {
-        let sel = self.selection.clone().unwrap_or(SelectionState {
-            anchor: at.clone(),
-            caret: at,
-            ideal_x: None,
-            kind: SelectionKind::Linear,
-        });
-        let (start, end) = ordered(sel.anchor, sel.caret);
-        let Some(temp) = self.story_doc() else {
-            return self.story_vanished();
-        };
-        let end = typing_replace_end(&temp, &start, end, &text);
-        let replaced = replaced_text_style(&temp, &start, &end);
-        /* Issue #561 — inserted where the range's start landed. */
-        let (base, start) = match self.replace_base("InsertText", &temp, &start, end) {
-            Ok(r) => r,
-            Err(e) => return *e,
-        };
-        let was_empty = paragraph_is_empty(&base, &start);
-        /* Issue #731 — as in the body. */
-        let typed = typed_direction_at(&base, &start.path, &text);
-        let new_doc = if self.tracking_changes {
-            base.tracked_insert_text(
-                to_engine_pos(start.clone()),
-                &text,
-                self.review_author.clone(),
-                self.current_review_date(),
-            )
-        } else {
-            base.insert_text(to_engine_pos(start.clone()), &text)
-        };
-        /* Paragraph formatting inside a story is not recorded yet (#368),
-        so the direction the text brings is plain formatting. */
-        let new_doc = with_typed_direction(new_doc, &start.path, &start.path, typed, None);
-        let mut new_doc = restyle_replacement(new_doc, replaced, &start, text.len());
-        /* Issue #512 audit: `start` is the live selection's start or
-        `do_insert_text_interactive`'s `clamp_pos`'d `at`, never a raw wire
-        offset, so the add cannot wrap. */
-        let inserted_end = start.offset + text.len() as u32;
-        if let Some(pending) = self.pending_format.clone() {
-            new_doc = new_doc.apply_style(
-                to_engine_pos(start.clone()),
-                EnginePos {
-                    path: bridge_to_engine_path(start.path.clone()),
-                    offset: inserted_end,
-                },
-                pending,
-            );
-        }
-        /* Issue #293 — as in the body. */
-        if was_empty {
-            new_doc = new_doc.mark_follows_text(&bridge_to_engine_path(start.path.clone()));
-        }
-        let caret = BridgeLogicalPos {
-            path: start.path,
-            offset: inserted_end,
-        };
-        self.commit_story_edit(&new_doc, caret)
     }
 
     /// Story `SplitParagraph` — Enter inside a band; with review mode on
@@ -19283,8 +19342,8 @@ impl Engine {
     /// Story `ApplyFormatting` — span patch over the selection (or the
     /// explicit range). Issue #296 — a collapsed caret arms sticky
     /// pending formatting exactly like the body path, and
-    /// [`Self::story_insert_text`] overlays it onto typed text, so the
-    /// toolbar preview and the typed run agree in every story.
+    /// [`Self::typed_over`] overlays it onto typed text, so the toolbar
+    /// preview and the typed run agree in every story.
     fn story_apply_formatting(
         &mut self,
         range: Option<BridgeLogicalRange>,
@@ -19322,12 +19381,7 @@ impl Engine {
             /* Keep the selection (a formatting change should not collapse
             it) — commit manually rather than through commit_story_edit. */
             let target = self.active_story.part().expect("guarded by caller");
-            let mut blocks: Vec<engine::Block> = new_doc.blocks.iter().cloned().collect();
-            if blocks.is_empty() {
-                blocks.push(engine::Block::Paragraph(new_doc.new_paragraph()));
-            }
-            let real = self.undo.current();
-            let new_real = write_story(real, &target, blocks);
+            let new_real = write_story(self.undo.current(), &target, new_doc);
             self.undo.push(new_real);
         }
         let kind = self
@@ -20461,21 +20515,7 @@ impl Engine {
                 return self.selection_changed();
             }
             let doc = self.undo.current();
-            let seed = if is_header {
-                doc.headers.get(&cur_rid).cloned()
-            } else {
-                doc.footers.get(&cur_rid).cloned()
-            }
-            .map_or_else(
-                || vec![engine::Block::Paragraph(doc.new_paragraph())],
-                engine::forked_story,
-            );
-            let new_rid = doc.fresh_hf_rid();
-            let with_part = if is_header {
-                doc.with_updated_header_part(&new_rid, seed)
-            } else {
-                doc.with_updated_footer_part(&new_rid, seed)
-            };
+            let (with_part, new_rid) = doc.with_copied_part(is_header, &cur_rid);
             let with_ref =
                 with_part.set_section_hf_ref_at(sect_pos, is_header, role, Some(&new_rid));
             self.undo.push(with_ref);
@@ -20829,11 +20869,10 @@ impl Engine {
     }
 
     /// Issue #72 — the generic story transaction: run a pure
-    /// `DocumentTree` mutation against the synthetic story tree, carry
-    /// doc-wide resources back (numbering always; styles monotonic-OR
-    /// per design review B5), merge the blocks into the part, ONE undo
-    /// push. `preserve_selection` keeps the current range (formatting-
-    /// style commands); `false` collapses to `caret`.
+    /// `DocumentTree` mutation against the synthetic story tree, fold it
+    /// back into the document ([`write_story`]), ONE undo push.
+    /// `preserve_selection` keeps the current range (formatting-style
+    /// commands); `false` collapses to `caret`.
     fn story_mutate(
         &mut self,
         f: impl FnOnce(&DocumentTree) -> DocumentTree,
@@ -20856,30 +20895,13 @@ impl Engine {
         let Some(target) = self.active_story.part() else {
             return Event::error_kind(bridge::ErrorKind::Internal, "story_mutate outside a story");
         };
-        let Some(temp) = self.story_doc() else {
+        let Some(temp) = self.undo.current().story_tree_on_page(&target) else {
             return self.story_vanished();
         };
         let Some(mutated) = f(&temp) else {
             return self.selection_changed();
         };
-        let mut blocks: Vec<engine::Block> = mutated.blocks.iter().cloned().collect();
-        if blocks.is_empty() {
-            blocks.push(engine::Block::Paragraph(mutated.new_paragraph()));
-        }
-        let real = self.undo.current();
-        let mut new_real = write_story(real, &target, blocks);
-        /* Carry back doc-wide resources the mutation may have touched.
-        numbering: ToggleList mints num ids on the story tree's CLONE —
-        losing them dangles every new list_item (#72's documented
-        hazard). styles/styles_dirty: monotonic OR — a plain overwrite
-        would un-dirty an earlier body ModifyStyle and silently drop it
-        from the next save (design review B5). */
-        new_real.numbering = mutated.numbering.clone();
-        new_real.styles = mutated.styles.clone();
-        /* Issue #864 — Insert Table and the style gallery define table
-        styles. */
-        new_real.table_styles = mutated.table_styles.clone();
-        new_real.styles_dirty |= mutated.styles_dirty;
+        let new_real = write_story(self.undo.current(), &target, &mutated);
         self.undo.push(new_real);
         if preserve_selection {
             if let Some(sel) = self.selection.clone() {
@@ -20974,87 +20996,144 @@ impl Engine {
         Ok(ordered(start, end))
     }
 
-    /// Interactive `InsertText` — replace any non-empty selection with `text`,
-    /// then place the caret after it.
+    /// Interactive `InsertText`, in the body or the story being edited —
+    /// replace any non-empty selection with `text`, then place the caret
+    /// after it.
     fn do_insert_text_interactive(&mut self, at: BridgeLogicalPos, text: String) -> Event {
-        /* Issues #115/#117 — `at` only seeds the selection when none
-        exists, so it follows selection semantics: clamp into the
-        addressed document (path fallback + char-boundary snap). */
-        let at = self.with_selection_doc(|d| clamp_pos(d, at));
-        if self.story_active() {
-            return self.story_insert_text(at, text);
-        }
-        let sel = self.selection.clone().unwrap_or(SelectionState {
-            anchor: at.clone(),
-            caret: at,
-            ideal_x: None,
-            kind: SelectionKind::Linear,
-        });
-        let (start, end) = ordered(sel.anchor, sel.caret);
-        let end = typing_replace_end(self.undo.current(), &start, end, &text);
-        let tracking = self.tracking_changes;
-        let author = self.review_author.clone();
-        let date = self.current_review_date();
-        let replaced = replaced_text_style(self.undo.current(), &start, &end);
-        /* Issue #561 — the text goes where the range's start landed (a
-        cross-container delete may remove the start's own nested table).
-        Sprint 14 (#14) — replacing a selection while tracking =
-        mark-old-as-delete + insert-new-as-insert (issue #298: across
-        paragraphs too). */
-        let (base, start) = match self.paste_base("InsertText", &start, end) {
-            Ok(r) => r,
+        let in_story = self.story_active();
+        let doc = if in_story {
+            let Some(tree) = self.story_doc() else {
+                return self.story_vanished();
+            };
+            tree
+        } else {
+            self.undo.current().clone()
+        };
+        let (start, end) = match self.selection.clone() {
+            Some(s) => ordered(s.anchor, s.caret),
+            /* Issues #115/#117 — `at` only seeds the selection when none
+            exists, so it follows selection semantics: clamp into the
+            addressed document (path fallback + char-boundary snap). */
+            None => {
+                let at = clamp_pos(&doc, at);
+                (at.clone(), at)
+            }
+        };
+        let armed = self.pending_format.clone();
+        let (new_doc, start) = match self.typed_over(&doc, &start, end, &text, armed) {
+            Ok(typed) => typed,
             Err(e) => return *e,
         };
+        let caret = BridgeLogicalPos {
+            offset: start.offset + text.len() as u32,
+            path: start.path,
+        };
+        if in_story {
+            self.commit_story_edit(&new_doc, caret)
+        } else {
+            self.commit_edit(new_doc, caret)
+        }
+    }
+
+    /// `doc` (the body, or the tree of the story being edited) with `text`
+    /// typed over its range `[start, end)`, and where the text starts: the one
+    /// edit behind typing, an IME's commit, and what a composition in a table
+    /// cell shows ([`Self::with_cell_composition`]). With review mode on, a
+    /// replaced selection is a tracked deletion and the text a tracked
+    /// insertion (Sprint 14 #14, issues #298 and #368).
+    fn typed_over(
+        &self,
+        doc: &DocumentTree,
+        start: &BridgeLogicalPos,
+        end: BridgeLogicalPos,
+        text: &str,
+        armed: Option<SpanStyle>,
+    ) -> Result<(DocumentTree, BridgeLogicalPos), Box<Event>> {
+        let end = typing_replace_end(doc, start, end, text);
+        let replaced = replaced_text_style(doc, start, &end);
+        let (base, start) = self.replace_base("InsertText", doc, start, end)?;
         let was_empty = paragraph_is_empty(&base, &start);
         /* Issue #731 — text typed into an empty paragraph with no
         direction of its own makes it explicitly RTL when the text's first
         strong character is (the IME commit and a one-line paste come
         through here too). Same undo step as the text. */
-        let typed = typed_direction_at(&base, &start.path, &text);
-        let mut new_doc = if tracking {
-            base.tracked_insert_text(
-                to_engine_pos(start.clone()),
-                &text,
-                author.clone(),
-                date.clone(),
-            )
+        let direction = typed_direction_at(&base, &start.path, text);
+        let at = to_engine_pos(start.clone());
+        let (author, date) = (self.review_author.clone(), self.current_review_date());
+        let new_doc = if self.tracking_changes {
+            base.tracked_insert_text(at.clone(), text, author.clone(), date.clone())
         } else {
-            base.insert_text(to_engine_pos(start.clone()), &text)
+            base.insert_text(at.clone(), text)
         };
-        /* Issue #662 — with review mode on the stamp is recorded. */
-        let review = tracking.then_some(engine::ReviewStamp {
+        /* Issue #662 — with review mode on the direction is recorded too, but
+        not in a story yet (#368). */
+        let recorded = self.tracking_changes && !self.story_active();
+        let review = recorded.then_some(engine::ReviewStamp {
             author: &author,
             date: &date,
         });
-        new_doc = with_typed_direction(new_doc, &start.path, &start.path, typed, review);
-        /* Issue #512 audit: `start` is the live selection's start (every
-        selection store is clamped) or the `clamp_pos`'d `at` above - never a
-        raw wire offset - so the add cannot wrap. */
-        let inserted_end = start.offset + text.len() as u32;
-        new_doc = restyle_replacement(new_doc, replaced, &start, text.len());
-        /* Sticky formatting (Backlog #11): overlay any armed pending style
-        onto the just-inserted run. It is intentionally NOT cleared here — it
+        let new_doc = with_typed_direction(new_doc, &start.path, &start.path, direction, review);
+        let mut new_doc = restyle_replacement(new_doc, replaced, &start, text.len());
+        /* Sticky formatting (Backlog #11, issue #296): the style armed at the
+        caret goes over the inserted run. Typing does NOT disarm it — it
         stays armed across consecutive keystrokes so a whole typed run shares
         the style, and is dropped only when the caret moves. */
-        if let Some(pending) = self.pending_format.clone() {
-            new_doc = new_doc.apply_style(
-                to_engine_pos(start.clone()),
-                EnginePos {
-                    path: bridge_to_engine_path(start.path.clone()),
-                    offset: inserted_end,
-                },
-                pending,
-            );
+        if let Some(armed) = armed {
+            /* Issue #512 audit: `start` is the live selection's start (every
+            selection store is clamped) or a `clamp_pos`'d position - never a
+            raw wire offset - so the add cannot wrap. */
+            let to = EnginePos {
+                offset: at.offset + text.len() as u32,
+                ..at.clone()
+            };
+            new_doc = new_doc.apply_style(at.clone(), to, armed);
         }
         /* Issue #293 — text typed into an empty paragraph formats its mark. */
         if was_empty {
-            new_doc = new_doc.mark_follows_text(&bridge_to_engine_path(start.path.clone()));
+            new_doc = new_doc.mark_follows_text(&at.path);
         }
-        let caret = BridgeLogicalPos {
-            path: start.path,
-            offset: inserted_end,
+        Ok((new_doc, start))
+    }
+
+    /// `doc` as the live composition in a table cell shows it: with the
+    /// composed text in it, through the edit its commit makes, and
+    /// underlined. A table is laid out, and cached, from its content, so
+    /// there is no paragraph on the way to splice the text into; outside
+    /// tables [`composition_preview`] does that. `None` for a composition
+    /// that is not in a cell.
+    fn with_cell_composition(&self, doc: &DocumentTree) -> Option<DocumentTree> {
+        let c = self.composition.as_ref().filter(|c| c.previews())?;
+        if c.at.path.steps.len() == 1 {
+            return None;
+        }
+        let story = c.origin.story.part();
+        let tree = match &story {
+            Some(part) => doc.story_tree(part)?,
+            None => doc.clone(),
         };
-        self.commit_edit(new_doc, caret)
+        let at = clamp_pos(&tree, c.at.clone());
+        let mut end = c.at.clone();
+        end.offset = c.replaces.map_or(end.offset, |r| r.end);
+        let end = clamp_pos(&tree, end);
+        let armed = c.origin.pending.clone();
+        let (shown, start) = self.typed_over(&tree, &at, end, &c.text, armed).ok()?;
+        /* It shows even where the commit hides it: nobody can compose what
+        they do not see. */
+        let look = SpanStyle {
+            underline: Some(engine::UnderlineStyle::Single),
+            vanish: Some(false),
+            ..Default::default()
+        };
+        let from = to_engine_pos(start);
+        let to = EnginePos {
+            offset: from.offset + c.text.len() as u32,
+            ..from.clone()
+        };
+        let shown = shown.apply_style(from, to, look);
+        Some(match &story {
+            Some(part) => write_story(doc, part, &shown),
+            None => shown,
+        })
     }
 
     /// `Command::DeleteRange` — delete an explicit logical range.
@@ -21766,7 +21845,14 @@ impl Engine {
             return self.selection_changed();
         }
         let (at, replaces, origin) = match self.composition.take() {
-            Some(c) => (c.at, c.replaces, c.origin),
+            Some(mut c) => {
+                /* Formatting switched on while composing goes on the text
+                the commit inserts, so on its preview too. */
+                if !self.composition_moved(&c) {
+                    c.origin.pending = self.pending_format.clone();
+                }
+                (c.at, c.replaces, c.origin)
+            }
             None => {
                 let (at, replaces) = self.composition_anchor();
                 (at, replaces, self.composition_origin())
@@ -23518,7 +23604,7 @@ impl Engine {
         doc: DocumentTree,
         defaults: Option<DocumentDefaults>,
     ) -> Event {
-        self.open_built_document(doc, defaults, true, true, Vec::new())
+        self.open_built_document(in_word_2013_mode(doc), defaults, true, true, Vec::new())
     }
 
     /// [`Self::open_synthesized_document`]'s body. `host_page_setup`:
@@ -23609,7 +23695,7 @@ impl Engine {
         at the commit point (the gate no longer exits for us). */
         self.exit_story_to_body();
         self.document_name = None;
-        let mut doc = DocumentTree::from_text("");
+        let mut doc = in_word_2013_mode(DocumentTree::from_text(""));
         apply_host_defaults(&mut doc, defaults, true);
         if let Err(e) = self.install_new_document(doc) {
             return *e;
@@ -23782,9 +23868,9 @@ impl Engine {
     }
 
     /// Sprint 9 — flatten the current document to plain text via
-    /// `DocumentTree::to_plain_text`.
+    /// `DocumentTree::to_plain_text_file`.
     fn save_plain_text_bytes(&self) -> Event {
-        let text = self.undo.current().to_plain_text();
+        let text = self.undo.current().to_plain_text_file();
         let bytes = text.into_bytes();
         let size = bytes.len() as u32;
         Event::DocumentSaved {
@@ -24068,7 +24154,15 @@ impl Engine {
             d.paragraph_at_path(path).and_then(|p| {
                 p.inline_objects
                     .iter()
-                    .find(|io| io.at == at && matches!(io.kind, engine::InlineKind::Image { .. }))
+                    .find(|io| {
+                        /* Issue #860 — a horizontal line has handles too. */
+                        io.at == at
+                            && matches!(
+                                io.kind,
+                                engine::InlineKind::Image { .. }
+                                    | engine::InlineKind::HorizontalLine(_)
+                            )
+                    })
                     .cloned()
             })
         };
@@ -24625,7 +24719,7 @@ impl Engine {
         let review = tracked.as_ref().map(|(a, d)| (a.as_str(), d.as_str()));
         let ecaret = to_engine_pos(caret);
         let built =
-            self.with_selection_doc(|d| d.insert_table_at_caret(&ecaret, rows, cols, rtl, review));
+            self.with_selection_page(|d| d.insert_table_at_caret(&ecaret, rows, cols, rtl, review));
         let (new_doc, first_cell) = match built {
             Ok(done) => done,
             Err(e) => {
@@ -24925,7 +25019,7 @@ impl Engine {
         announcement: &str,
         preserve_selection: bool,
     ) -> Event {
-        let Some(new_doc) = self.with_selection_doc(edit) else {
+        let Some(new_doc) = self.with_selection_page(edit) else {
             return self.selection_changed();
         };
         if self.story_active() {
@@ -26355,7 +26449,7 @@ mod tests {
             mark_style: None,
         };
         /* Compose 3 bytes at offset 3 — splits the one committed span. */
-        let spans = composition_layout_spans(&p, empty_sctx(), 3, 3, &p.style_at(3), 16.0, 1.0);
+        let spans = composition_layout_spans(&p, empty_sctx(), 3, "ime", &p.style_at(3), 16.0, 1.0);
         assert_eq!(spans.len(), 3, "split + composition span");
         assert_eq!((spans[0].start, spans[0].end), (0, 3));
         assert!(!spans[0].underline.is_visible());
@@ -26394,7 +26488,7 @@ mod tests {
             mark_revisions: Vec::new(),
             mark_style: None,
         };
-        let spans = composition_layout_spans(&p, empty_sctx(), 3, 2, &p.style_at(3), 16.0, 1.0);
+        let spans = composition_layout_spans(&p, empty_sctx(), 3, "im", &p.style_at(3), 16.0, 1.0);
         assert_eq!(spans.len(), 2);
         assert_eq!((spans[0].start, spans[0].end), (0, 3));
         assert_eq!((spans[1].start, spans[1].end), (3, 5));
@@ -26935,6 +27029,7 @@ mod tests {
             link_styles: &[],
             charts: None,
             table_cell: false,
+            measuring: false,
         }
     }
 
@@ -26980,6 +27075,7 @@ mod tests {
             link_styles: &[],
             charts: None,
             table_cell: false,
+            measuring: false,
         };
         let mut para = engine::Paragraph {
             text: "hello world".into(),
@@ -27056,6 +27152,7 @@ mod tests {
             link_styles: &[],
             charts: None,
             table_cell: false,
+            measuring: false,
         };
         let theme: &'static engine::DocumentTheme = Box::leak(Box::new(theme));
         let mut para = engine::Paragraph {
@@ -36770,6 +36867,10 @@ mod page_marks_tests;
 /// Issue #860 — the commands that set them (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod page_marks_command_tests;
+
+/// Issues #860 / #1007 — the same commands over a real package or a layout.
+#[cfg(test)]
+mod page_marks_edit_tests;
 /// Issue #191 — cropped, turned and mirrored pictures from the opened file to
 /// the display list, the PDF, the reported rects and the saved file.
 #[cfg(test)]
@@ -36963,6 +37064,9 @@ mod pbdr_style_cascade_tests;
 /// mirrorMargins (per-page margins), end to end.
 #[cfg(test)]
 mod settings_toggle_tests;
+/// Issue #860 — what a snapshot of an earlier build restores to.
+#[cfg(test)]
+mod snapshot_version_tests;
 /// Issue #731 — paragraph direction is a property, decided when text is
 /// typed into an empty paragraph, never inferred from text at read /
 /// layout time (`fuzz-native`).
@@ -38230,6 +38334,10 @@ mod text_effects_tests;
 /// the editor.
 #[cfg(test)]
 mod hidden_view_tests;
+
+/// Issue #1008 — composed text looks like the text it is about to be.
+#[cfg(test)]
+mod composition_style_tests;
 
 /// Issue #774 — a typing / deleting burst is ONE undo step (oracle H1).
 #[cfg(test)]

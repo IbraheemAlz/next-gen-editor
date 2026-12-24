@@ -504,10 +504,14 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
         };
         ch.push(rank(b"w:u"), format!("<w:u w:val=\"{v}\"/>"));
     }
-    if let Some([r, g, b, _]) = style.bg_color {
+    if style.bg_color.is_some() {
+        /* "No highlight" is `auto`: a file has no transparent black. */
+        let fill = style.shading().map_or("auto".to_owned(), |[r, g, b, _]| {
+            format!("{r:02X}{g:02X}{b:02X}")
+        });
         ch.push(
             rank(b"w:shd"),
-            format!("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{r:02X}{g:02X}{b:02X}\"/>"),
+            format!("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{fill}\"/>"),
         );
     }
     /* Audit gap A.M1 — `<w:vertAlign>` after shading per OOXML §17.3.2.42
@@ -758,7 +762,8 @@ fn emit_link_style(style: &engine::LinkStyle, based_on: Option<&str>, out: &mut 
 /// took on (a table given one from the gallery, an inserted table), each
 /// in the document's theme colours. A table style the source part holds
 /// (`in_source`) keeps its bytes there; one that is no built-in can only
-/// come from the source.
+/// come from the source. The style they are based on is the document's own
+/// `Normal Table`, whatever its id.
 fn emit_builtin_table_styles(
     doc: &engine::DocumentTree,
     in_source: impl Fn(&str) -> bool,
@@ -771,11 +776,20 @@ fn emit_builtin_table_styles(
         .collect();
     ids.sort();
     for id in ids {
-        let Some(xml) =
-            engine::builtin_table_styles::builtin_table_style_xml(id, doc.theme.as_deref())
-        else {
+        use engine::builtin_table_styles::{TABLE_NORMAL, builtin_table_style_xml};
+        let Some(mut xml) = builtin_table_style_xml(id, doc.theme.as_deref()) else {
             continue;
         };
+        let based_on = |base: &str| {
+            let mut x = String::from("<w:basedOn w:val=\"");
+            push_escaped_attr(base, &mut x);
+            x + "\"/>"
+        };
+        if let Some(base) = doc.table_styles[id].based_on.as_deref()
+            && base != TABLE_NORMAL
+        {
+            xml = xml.replacen(&based_on(TABLE_NORMAL), &based_on(base), 1);
+        }
         /* The document's own default table style keeps its claim. */
         let xml = if doc.table_styles[id].is_default {
             xml
@@ -1302,6 +1316,7 @@ fn serialize_paragraph_body(para: &Paragraph, out: &mut String, hyperlink_rel_ma
     let has_break = para.text.chars().any(|c| {
         c == '\u{2028}'
             || c == '\u{000C}'
+            || c == engine::text_input::COLUMN_BREAK
             /* Issue #357 — `<w:cr/>`; issue #335 — a hyphen element is a
             leaf of its own; the `<w:dir>` / `<w:bdo>` controls become
             wrappers. */
@@ -2016,6 +2031,7 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
         let kind = match ch {
             '\u{2028}' => Some(BreakKind::Line),
             '\u{000C}' => Some(BreakKind::Page),
+            engine::text_input::COLUMN_BREAK => Some(BreakKind::Column),
             engine::run_content::CARRIAGE_RETURN => Some(BreakKind::CarriageReturn),
             _ => None,
         };
@@ -3051,6 +3067,8 @@ fn emit_field_epilogue(out: &mut String) {
 enum BreakKind {
     Line,
     Page,
+    /// Issue #871 — U+000E.
+    Column,
     /// Issue #357 — `<w:cr/>` (U+000D): a line break written as the
     /// element it was read from.
     CarriageReturn,
@@ -3061,6 +3079,7 @@ impl BreakKind {
         match self {
             BreakKind::Line => "<w:br/>",
             BreakKind::Page => "<w:br w:type=\"page\"/>",
+            BreakKind::Column => "<w:br w:type=\"column\"/>",
             BreakKind::CarriageReturn => "<w:cr/>",
         }
     }
@@ -3257,7 +3276,10 @@ fn emit_inline_object(
         /* Issue #858 — a formula stands between the runs, and is always
         written from its own bytes. */
         InlineKind::Math { formula } => {
-            push_utf8(&omml::formula_xml(obj.source_xml.as_deref(), formula), out);
+            let xml = omml::formula_xml(obj.source_xml.as_deref(), formula, style.vanish);
+            /* Issue #325 — one from the clipboard declares its namespaces
+            itself, in the spelling of no particular package. */
+            push_utf8(&mint_root(xml.into_owned()), out);
         }
         /* Issue #357 — run-content leaves (the window walk normally
         writes them inside their source run, see `object_leaf_xml`). */
@@ -3406,6 +3428,9 @@ fn emit_pic_graphic(
     let graphic_data_uri = fam("http://schemas.openxmlformats.org/drawingml/2006/picture");
     let src_rect = src_rect_xml(&framing.crop);
     let turn = xfrm_attrs(framing);
+    /* Issue #1005 — an id from the file is a value like any other. */
+    let mut embed = String::new();
+    push_escaped_attr(rel_id, &mut embed);
     /* Issue #934 — Word's washout. */
     let blip = if framing.washout {
         "><a:lum bright=\"70000\" contrast=\"-70000\"/></a:blip>"
@@ -3419,7 +3444,7 @@ fn emit_pic_graphic(
          <pic:pic>\
          <pic:nvPicPr><pic:cNvPr id=\"0\" name=\"Image\"/><pic:cNvPicPr/></pic:nvPicPr>\
          <pic:blipFill>\
-         <a:blip r:embed=\"{rel_id}\"{blip}{src_rect}\
+         <a:blip r:embed=\"{embed}\"{blip}{src_rect}\
          <a:stretch><a:fillRect/></a:stretch>\
          </pic:blipFill>\
          <pic:spPr>\
@@ -3481,6 +3506,7 @@ fn xfrm_attrs(framing: &engine::ImageFraming) -> String {
 /// unmodified.
 fn emit_paragraph(para: &Paragraph, out: &mut String, hyperlink_rel_map: &LinkIds) {
     if !para.dirty
+        && (source_bytes_trusted() || !links::has_external_link(para))
         && let Some(raw) = &para.source_xml
     {
         /* Source bytes are valid UTF-8 — they came out of a well-formed
@@ -3683,6 +3709,7 @@ fn emit_block(block: &Block, out: &mut String, hyperlink_rel_map: &LinkIds) {
 
 fn emit_table(t: &Table, out: &mut String, hyperlink_rel_map: &LinkIds) {
     if !t.dirty
+        && !links::names_a_lost_row(t.rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.blocks))
         && let Some(raw) = &t.source_xml
     {
         /* Source bytes captured by the Phase 5 PR 1 parser — already
@@ -5187,7 +5214,7 @@ fn write_docx_raw(
         regenerate would drop every unmodeled sibling — zoom, proofState,
         compat; an unchanged flag keeps the part byte-identical). A
         minimal part is synthesized only when the archive never had one
-        and a toggle is on or the document has a tab grid of its own. */
+        and the document has something to say in it. */
         let existing_settings = archive
             .other_entries
             .iter()
@@ -5407,12 +5434,27 @@ fn write_docx_raw(
                     }
                     None => {
                         let prefix = if header { "header" } else { "footer" };
-                        let name = next_hf_part_name(
-                            prefix,
-                            &archive.other_entries,
-                            planned,
-                            &main_dir_prefix,
-                        );
+                        /* "Link to Previous" off: the part is a copy, its
+                        markup names rows of the original's rels. It stands
+                        beside the original, so that their targets hold. */
+                        let original = doc
+                            .copied_from(rid)
+                            .find_map(|from| existing_rels.by_id(from))
+                            .map(|rel| {
+                                crate::opc::archive::resolve_in_package(
+                                    &archive.other_entries,
+                                    names.main.as_str(),
+                                    &rel.target,
+                                )
+                            });
+                        let dir = match &original {
+                            Some(part) => &part[..part.rfind('/').map_or(0, |i| i + 1)],
+                            None => main_dir_prefix.as_str(),
+                        };
+                        let name = next_hf_part_name(prefix, &archive.other_entries, planned, dir);
+                        if let Some(original) = &original {
+                            part_rels.copy(original, &name, &archive.other_entries);
+                        }
                         planned.push(name.clone());
                         (name, false)
                     }
@@ -6278,10 +6320,17 @@ fn written_notes(kind: engine::NoteKind, doc: &DocumentTree) -> Vec<(i32, &engin
     notes
 }
 
+/// `true` when a text box is not written with its source bytes: its story
+/// was edited, or they name a relationship this save does not have.
+pub(crate) fn text_box_rewritten(story: &engine::TextBoxStory) -> bool {
+    story.dirty || links::names_a_lost_row(&story.body)
+}
+
 /// The source bytes an untouched note is written with; `None` when it is
 /// regenerated.
 fn note_source(story: &engine::NoteStory) -> Option<&[u8]> {
-    story.source_xml.as_deref().filter(|_| !story.dirty)
+    let kept = !story.dirty && !links::names_a_lost_row(&story.body);
+    story.source_xml.as_deref().filter(|_| kept)
 }
 
 /// Phase 3 (#39) — smallest positive N such that `word/{prefix}N.xml`

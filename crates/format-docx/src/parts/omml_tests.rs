@@ -728,11 +728,95 @@ fn a_pasted_formula_is_taken_without_its_document() {
     }
 }
 
+/// Nested as no formula is: refused at the bound, not walked to the end, and
+/// never a file this reader would not open again.
+#[test]
+fn a_pasted_formula_nests_no_deeper_than_a_formula() {
+    let nested = |levels: usize, open: &str, close: &str| {
+        omath(&(open.repeat(levels) + &r("a") + &close.repeat(levels)))
+    };
+    let wrapped = |levels| nested(levels, "<w:smartTag>", "</w:smartTag>");
+    let roots = |levels| nested(levels, "<m:rad><m:e>", "</m:e></m:rad>");
+    assert!(pasted_formula(&wrapped(40)).is_some());
+    assert!(pasted_formula(&roots(60)).is_some());
+    assert!(pasted_formula(&wrapped(130)).is_none());
+    assert!(pasted_formula(&roots(70)).is_none());
+    /* Never closed. */
+    let start = Instant::now();
+    let hostile = "<m:oMath>".to_owned() + &"<w:smartTag>".repeat(110_000);
+    assert!(pasted_formula(&hostile).is_none());
+    assert!(start.elapsed() < Duration::from_secs(1));
+}
+
+/// Issue #857 — hidden text is said by every run and every object of a
+/// formula, at the place Word gives it in a run's formatting, and by nothing
+/// else in the bytes.
+#[test]
+fn hiding_a_formula_says_so_in_every_run_and_object() {
+    const V: &str = "<w:vanish/>";
+    let cases = [
+        (
+            "<m:r><m:t>x</m:t></m:r>",
+            "<m:r><w:rPr>V</w:rPr><m:t>x</m:t></m:r>",
+        ),
+        (
+            "<m:r><m:rPr><m:sty m:val=\"p\"/></m:rPr><w:rPr/><m:t>x</m:t></m:r>",
+            "<m:r><m:rPr><m:sty m:val=\"p\"/></m:rPr><w:rPr>V</w:rPr><m:t>x</m:t></m:r>",
+        ),
+        (
+            "<m:r><m:rPr/><m:t>x</m:t></m:r><w:r><w:br/></w:r>",
+            "<m:r><m:rPr/><w:rPr>V</w:rPr><m:t>x</m:t></m:r><w:r><w:rPr>V</w:rPr><w:br/></w:r>",
+        ),
+        (
+            "<m:r><w:rPr><w:b/><w:vanish w:val=\"0\"/><w:color w:val=\"FF0000\"/><w:rPrChange \
+             w:id=\"1\"><w:rPr><w:vanish/></w:rPr></w:rPrChange></w:rPr><m:t>x</m:t></m:r>",
+            "<m:r><w:rPr><w:b/>V<w:color w:val=\"FF0000\"/><w:rPrChange \
+             w:id=\"1\"><w:rPr><w:vanish/></w:rPr></w:rPrChange></w:rPr><m:t>x</m:t></m:r>",
+        ),
+        (
+            "<m:sSup><m:e><m:r><m:t>x</m:t></m:r></m:e><m:sup/></m:sSup>",
+            "<m:sSup><m:sSupPr><m:ctrlPr><w:rPr>V</w:rPr></m:ctrlPr></m:sSupPr><m:e><m:r><w:rPr>V\
+             </w:rPr><m:t>x</m:t></m:r></m:e><m:sup/></m:sSup>",
+        ),
+        (
+            "<m:f><m:fPr/><m:num/><m:den/></m:f><m:f><m:fPr><m:type m:val=\"lin\"/></m:fPr>\
+             <m:num/><m:den/></m:f>",
+            "<m:f><m:fPr><m:ctrlPr><w:rPr>V</w:rPr></m:ctrlPr></m:fPr><m:num/><m:den/></m:f>\
+             <m:f><m:fPr><m:type m:val=\"lin\"/><m:ctrlPr><w:rPr>V</w:rPr></m:ctrlPr></m:fPr>\
+             <m:num/><m:den/></m:f>",
+        ),
+        (
+            "<m:m><m:mPr><m:mcs><m:mc><m:mcPr><m:count m:val=\"2\"/></m:mcPr></m:mc></m:mcs>\
+             <m:ctrlPr><w:ins w:id=\"2\"><w:rPr><w:i/></w:rPr></w:ins></m:ctrlPr></m:mPr><m:mr>\
+             <m:e><m:ctrlPr/></m:e></m:mr></m:m>",
+            "<m:m><m:mPr><m:mcs><m:mc><m:mcPr><m:count m:val=\"2\"/></m:mcPr></m:mc></m:mcs>\
+             <m:ctrlPr><w:ins w:id=\"2\"><w:rPr><w:i/>V</w:rPr></w:ins></m:ctrlPr></m:mPr><m:mr>\
+             <m:e><m:ctrlPr><w:rPr>V</w:rPr></m:ctrlPr></m:e></m:mr></m:m>",
+        ),
+    ];
+    let set = |xml: &str, vanish| {
+        let xml = Cow::Owned(omath(&format!("{xml}{}", r("y"))).into_bytes());
+        String::from_utf8(vanish::with_vanish(xml, vanish).into_owned()).expect("utf-8")
+    };
+    let y = "<m:r><w:rPr>V</w:rPr><m:t>y</m:t></m:r>";
+    for (bare, hidden) in cases {
+        let hidden = omath(&format!("{hidden}{y}"));
+        assert_eq!(set(bare, Some(true)), hidden.replace('V', V));
+        let shown = hidden.replace('V', "<w:vanish w:val=\"0\"/>");
+        assert_eq!(set(bare, Some(false)), shown);
+        /* And back: nothing says anything, and what a run recorded about its
+        past stays. */
+        let bytes = Cow::Owned(hidden.replace('V', V).into_bytes());
+        let back = String::from_utf8(vanish::with_vanish(bytes, None).into_owned()).expect("utf-8");
+        assert_eq!(back, hidden.replace('V', ""));
+    }
+}
+
 /// A formula without bytes is still written as one.
 #[test]
 fn a_formula_without_bytes_is_written_as_its_text() {
     let formula = read(&r("a&lt;b"));
-    let xml = formula_xml(None, &formula);
+    let xml = formula_xml(None, &formula, None);
     assert_eq!(read_formula(&xml).linear_text(), "a<b");
     assert!(well_formed::defects(&xml).is_none());
 }

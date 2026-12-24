@@ -12,6 +12,11 @@
     font: 400 var(--nge-font-size-md)/1.4 var(--nge-font-ui);
 }
 
+/* Focused by a click on its text only; it is no tab stop. */
+.nge-navigation:focus {
+    outline: none;
+}
+
 .nge-navigation__head {
     display: flex;
     align-items: center;

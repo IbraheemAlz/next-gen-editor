@@ -124,6 +124,9 @@ test('a table style from the gallery: drawn, switched, recoloured, saved, undone
     await tile(page, 'Grid Table 4 Accent 1').click();
     await expect(tile(page, 'Grid Table 4 Accent 1')).toHaveAttribute('aria-pressed', 'true');
     await settle(page);
+    /* The gallery comes anew with every choice; the picked tile keeps the
+     * focus, or the arrow keys and Escape would go nowhere. */
+    await expect(tile(page, 'Grid Table 4 Accent 1')).toBeFocused();
     /* The header row is painted in the accent: a point beside the caret. */
     const caret = await page.evaluate(() => (window as any).__caretAt);
     const inHeader = async () => {
@@ -189,6 +192,10 @@ test('a table style from the gallery: drawn, switched, recoloured, saved, undone
     await panel.getByRole('button', { name: 'Clear' }).click();
     await settle(page);
     expect((await table(page)).style_id).toBeUndefined();
+    /* Clear is disabled now and gives the focus to the gallery. */
+    await expect(panel.locator('.nge-tdesign__tile').first()).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(panel).toBeHidden();
 });
 
 test('Table Properties changes what was edited, in one undo step', async ({ page }) => {
@@ -200,6 +207,7 @@ test('Table Properties changes what was edited, in one undo step', async ({ page
     /* OK without an edit changes nothing. */
     await pick(page, 'Table Properties…');
     await expect(dialog).toBeVisible();
+    await expect(dialog.getByLabel('Table alignment')).toBeFocused();
     await dialog.getByRole('button', { name: 'OK' }).click();
     await expect(dialog).toBeHidden();
     expect(documentXml(await save(page))).toBe(before);
@@ -411,4 +419,14 @@ test('Cell Properties shows the lines a cell draws, and takes one off', async ({
     const filled = documentXml(await save(page));
     expect(filled.match(/w:fill="FFFF00"/g)).toHaveLength(2);
     expect(filled).not.toContain('<w:tcBorders>');
+
+    /* Issue #978 - a fill and a line in one Apply, and for both cells: every
+     * answer of the engine put the old lines back into the dialog. */
+    await open();
+    await dialog.getByRole('textbox', { name: 'Shading', exact: true }).fill('#00FF00');
+    await edge('Left').click();
+    await apply();
+    const both = documentXml(await save(page));
+    expect(both.match(/w:fill="00FF00"/g)).toHaveLength(2);
+    expect(both.match(/<w:tcBorders><w:left w:val="none"/g)).toHaveLength(2);
 });

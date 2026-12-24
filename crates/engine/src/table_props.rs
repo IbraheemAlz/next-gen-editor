@@ -21,8 +21,8 @@
 //! edit on, so the columns nobody touched stay where they are.
 
 use crate::{
-    Alignment, BlockPath, CellWidth, DocumentTree, GridRect, MAX_POINT_FIELD_TWIPS, RowHeight,
-    Table, TableLook, TableRow, VMergeRole, VerticalAlign, row_extents,
+    Alignment, BlockPath, CellWidth, DocumentTree, GrabBag, GridRect, MAX_POINT_FIELD_TWIPS,
+    RowHeight, Table, TableLook, TableRow, VMergeRole, VerticalAlign, row_extents,
 };
 
 /// One change of a table's properties; `None` leaves a property alone.
@@ -171,6 +171,13 @@ impl Table {
     fn state_grid_widths(&mut self, changed: &mut bool) {
         let grid = &self.grid;
         for row in &mut self.rows {
+            /* Issue #986 — a row that begins further in (`<w:gridBefore>`,
+            not in the model) stands on other columns than its cells are
+            counted on: the widths it states are right. */
+            let kept = GrabBag::fragments_of(&row.props.grab_bag);
+            if kept.iter().any(|f| f.starts_with(b"<w:gridBefore")) {
+                continue;
+            }
             for i in 0..row.cells.len() {
                 let was = row.cells[i].props.width;
                 restate_cell_width(grid, row, i);

@@ -532,3 +532,41 @@ fn a_story_counts_through_its_cells_and_a_text_box_on_its_own() {
         .collect();
     assert_eq!(boxed, ["1", "2"]);
 }
+
+/// Issue #1015 — the template comes from the file and every item keeps its
+/// own marker: a megabyte of bullet, or `%1` a hundred thousand times, over a
+/// long list filled the memory.
+#[test]
+fn a_marker_has_a_longest_length() {
+    let marker = |num_fmt: NumFmt, start: i32, lvl_text: String| {
+        let level = LvlDef {
+            num_fmt,
+            start,
+            lvl_text,
+            ..LvlDef::default()
+        };
+        let item = ListItem { num_id: 1, ilvl: 0 };
+        let defs = defs(vec![level], &[(1, &[])]);
+        compute_markers(&[Some(item)], &defs)[0]
+            .0
+            .clone()
+            .expect("a marker")
+    };
+    let teh = "\u{062A}";
+    assert_eq!(
+        marker(NumFmt::Bullet, 1, teh.repeat(1_000_000)),
+        teh.repeat(255)
+    );
+    assert_eq!(
+        marker(NumFmt::Decimal, 1, teh.repeat(1_000_000)),
+        teh.repeat(255)
+    );
+    let letters = marker(NumFmt::LowerLetter, 32_767, "%1".repeat(100_000));
+    assert_eq!(letters.chars().count(), 255);
+    /* What a list shows is far below it. */
+    let long = format!("Article %1 {}", "x".repeat(200));
+    assert_eq!(
+        marker(NumFmt::Decimal, 7, long.clone()),
+        long.replace("%1", "7")
+    );
+}

@@ -32,6 +32,7 @@ fn all(results: &FindResults, text: &str) -> Vec<Replacement> {
         .map(|index| Replacement {
             index,
             text: text.into(),
+            direction: None,
         })
         .collect()
 }
@@ -399,6 +400,7 @@ fn every_story_is_edited_and_only_what_matched() {
             &[Replacement {
                 index: 6,
                 text: "horse".into(),
+                direction: None,
             }],
             None,
         )

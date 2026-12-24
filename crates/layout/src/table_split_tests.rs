@@ -102,6 +102,7 @@ fn row(cells: Vec<TableCellBox>) -> TableRowBox {
         cant_split: false,
         source_row: 0,
         exact_height: false,
+        border_above: 0.0,
         border_below: 0.0,
         closed: false,
     }
@@ -221,6 +222,30 @@ fn trailing_space_never_makes_a_blank_continuation() {
     let split = cut(&r, 50.0, SplitRule::AnyCell, GapRule::Larger);
     assert!(split.tail.is_none());
     assert_eq!(split.head.size.height, 50.0);
+}
+
+/// The same two last resorts behind a paragraph the document hides (issue
+/// #857): its box holds nothing, so it is not what a page of the row's own
+/// shows.
+#[test]
+fn a_hidden_first_paragraph_changes_no_last_resort() {
+    let behind_hidden = |before: f32, after: f32| {
+        let mut c = cell(&[(1, before, after)], 0.0);
+        let hidden = ParagraphBox::collapsed(100.0, text_pipeline::ShapingDirection::Ltr);
+        c.content.insert(0, LayoutBlock::Paragraph(hidden));
+        row(vec![cell(&[(9, 0.0, 0.0)], 0.0), c])
+    };
+    let shown = |c: &TableCellBox| -> Vec<f32> {
+        let blocks = c.content.iter().filter(|b| !b.is_collapsed());
+        blocks.map(|b| b.origin().y).collect()
+    };
+    for (before, after) in [(0.0, 40.0), (40.0, 0.0)] {
+        let r = behind_hidden(before, after);
+        let split = cut(&r, 50.0, SplitRule::AnyCell, GapRule::Larger);
+        assert_eq!(shown(&split.head.cells[1]), vec![0.0], "{before} {after}");
+        let tail = split.tail.expect("the first cell continues");
+        assert!(shown(&tail.cells[1]).is_empty(), "{before} {after}");
+    }
 }
 
 /// Only the row's own height overruns: each cell's text stays where its `vAlign`

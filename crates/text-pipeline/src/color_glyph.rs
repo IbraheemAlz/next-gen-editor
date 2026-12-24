@@ -21,11 +21,13 @@ pub struct ColorGlyph {
 impl ColorGlyph {
     /// `[x, y, width, height]` of the picture for a pen at (`x`, `y`) in a
     /// y-down space, `px_size` px to the em; (x, y) is its top left corner.
-    pub fn rect_at(&self, x: f32, y: f32, px_size: f32) -> [f32; 4] {
+    /// `x_scale` widens it from the pen on, as it does a letter (`<w:w>`,
+    /// issue #855).
+    pub fn rect_at(&self, x: f32, y: f32, px_size: f32, x_scale: f32) -> [f32; 4] {
         [
-            x + self.left * px_size,
+            x + self.left * px_size * x_scale,
             y - (self.bottom + self.height) * px_size,
-            self.width * px_size,
+            self.width * px_size * x_scale,
             self.height * px_size,
         ]
     }

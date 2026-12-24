@@ -5,12 +5,14 @@
 use super::atoms::drawn;
 use super::setter::Piece;
 use super::{MathBase, MathGlyph, MathGlyphRun};
+use crate::glyph_fallback::{GapContext, ShapedText, fill_gaps, needs_filling};
+use crate::missing_text::note_text;
 use engine::math::MathAlphabet;
 use engine::math_letters::{is_symbol_letter, styled_letter};
 use std::cell::Cell;
 use text_pipeline::{
-    FontId, FontStack, LoadedFont, MathConstants, Script, ShapingDirection, Stretch, analyze_bidi,
-    first_strong_direction, segment_by_script_class, shape_text,
+    FontId, FontStack, LoadedFont, MathConstants, Resolved, Script, ShapingDirection, Stretch,
+    Synthesis, analyze_bidi, first_strong_direction, segment_by_script_class, shape_text,
 };
 
 /// The most pieces one grown glyph is put together from.
@@ -38,6 +40,22 @@ pub(super) struct Look {
 struct Face<'a> {
     id: &'a FontId,
     font: &'a LoadedFont,
+}
+
+impl<'a> Face<'a> {
+    /// The face for words of this weight and slant.
+    fn resolved(self, bold: bool, italic: bool) -> Resolved<'a> {
+        Resolved {
+            id: self.id,
+            face: self.font,
+            synthesis: Synthesis {
+                faux_bold: bold && !self.font.is_bold(),
+                faux_italic: italic && !self.font.is_italic(),
+            },
+            matched: None,
+            metrics_id: None,
+        }
+    }
 }
 
 /// A glyph of a face, at a size.
@@ -109,11 +127,21 @@ impl<'a> Faces<'a> {
             })
         };
         let own = styled != c;
-        self.math
+        let found = self
+            .math
             .and_then(|m| pick(m, styled, own).or_else(|| pick(m, c, false)))
             .or_else(|| pick(self.covering(styled)?, styled, own))
-            .or_else(|| pick(self.covering(c)?, c, false))
-            .or_else(|| pick(self.covering(STAND_IN)?, STAND_IN, true))
+            .or_else(|| pick(self.covering(c)?, c, false));
+        if found.is_none_or(|g| g.face.font.is_color()) && self.settled() {
+            /* The shell may have a face for it (issue #763). */
+            note_text(c.encode_utf8(&mut [0; 4]), |_| false);
+        }
+        found.or_else(|| pick(self.covering(STAND_IN)?, STAND_IN, true))
+    }
+
+    /// The face for formulas is loaded: what is missing now stays missing.
+    fn settled(&self) -> bool {
+        self.fonts.math_face().is_some()
     }
 
     /// A box of one glyph.
@@ -178,8 +206,9 @@ impl<'a> Faces<'a> {
         let mut out = Piece::default();
         for run in analyze_bidi(text, base).visual_runs {
             let run_text = &text[run.range.clone()];
+            let rtl = run.direction == ShapingDirection::Rtl;
             let mut segments = segment_by_script_class(run_text);
-            if run.direction == ShapingDirection::Rtl {
+            if rtl {
                 segments.reverse();
             }
             for (range, script, complex) in segments {
@@ -187,63 +216,49 @@ impl<'a> Faces<'a> {
                 /* A joined script is never slanted: `m:sty` speaks of the
                 mathematical letters. */
                 let italic = look.italic && !complex;
-                let own = self
-                    .math
-                    .filter(|m| in_math && segment.chars().all(|c| m.font.covers(c)));
-                let (face, faux_bold, faux_italic) = match own {
-                    Some(m) => (m, look.bold, italic),
-                    None => {
-                        let family = match complex {
-                            true => family_cs.or(self.family_cs),
-                            false => family.or(self.family),
+                let math = self.math.map(|m| m.resolved(look.bold, italic));
+                let own = math.filter(|m| in_math && segment.chars().all(|c| m.face.covers(c)));
+                let family = match complex {
+                    true => family_cs.or(self.family_cs),
+                    false => family.or(self.family),
+                };
+                let Some(resolved) = own.or_else(|| {
+                    self.fonts
+                        .resolve_detailed(script, family, look.bold, italic)
+                }) else {
+                    continue;
+                };
+                let shaped = ShapedText {
+                    resolved,
+                    range: 0..segment.len() as u32,
+                    glyphs: shape_text(resolved.face, segment, run.direction, look.px).glyphs,
+                };
+                /* As in a paragraph, what the face lacks has a glyph too. */
+                let mut parts = match needs_filling(segment, &shaped.glyphs) {
+                    false => vec![shaped],
+                    true => {
+                        let context = GapContext {
+                            fonts: self.fonts,
+                            stretch: segment,
+                            abs: 0,
+                            px_size: look.px,
+                            direction: run.direction,
+                            bold: look.bold,
+                            italic,
+                            caps: false,
+                            apart: false,
+                            formula: math,
+                            name_missing: self.settled(),
                         };
-                        let Some(r) = self
-                            .fonts
-                            .resolve_detailed(script, family, look.bold, italic)
-                        else {
-                            continue;
-                        };
-                        let face = Face {
-                            id: r.id,
-                            font: r.face,
-                        };
-                        (face, r.synthesis.faux_bold, r.synthesis.faux_italic)
+                        fill_gaps(&context, shaped)
                     }
                 };
-                /* A letter its script's face lacks comes from one that has it. */
-                let face = segment
-                    .chars()
-                    .find(|&c| !c.is_whitespace() && !face.font.covers(c))
-                    .and_then(|c| self.covering(c))
-                    .unwrap_or(face);
-                let shaped = shape_text(face.font, segment, run.direction, look.px);
-                let mut glyphs = Vec::with_capacity(shaped.glyphs.len());
-                let mut pen = out.width;
-                for g in &shaped.glyphs {
-                    let id = g.glyph_id as u16;
-                    let e = face.font.glyph_extents(id);
-                    let y = -g.y_offset;
-                    out.ascent = out.ascent.max(e.ascent * look.px - y);
-                    out.descent = out.descent.max(e.descent * look.px + y);
-                    glyphs.push(MathGlyph {
-                        id,
-                        x: pen + g.x_offset,
-                        y,
-                        ch: segment
-                            .get(g.cluster as usize..)
-                            .and_then(|s| s.chars().next()),
-                    });
-                    pen += g.x_advance;
+                if rtl {
+                    parts.reverse();
                 }
-                out.width = pen;
-                out.runs.push(MathGlyphRun {
-                    font: face.id.clone(),
-                    px_size: look.px,
-                    color: look.color,
-                    faux_bold,
-                    faux_italic,
-                    glyphs,
-                });
+                for part in parts {
+                    add_words(&mut out, &part, segment, look);
+                }
             }
         }
         out
@@ -380,6 +395,11 @@ impl<'a> Faces<'a> {
             0.0
         };
         let mut out = Piece::default();
+        if !vertical {
+            /* Its ink, like the box of one glyph: a brace drawn high over
+            its baseline does not reach down to it. */
+            (out.ascent, out.descent) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+        }
         let mut glyphs = Vec::with_capacity(row.len());
         let mut at = 0.0_f32;
         for (i, part) in row.iter().enumerate() {
@@ -423,4 +443,35 @@ impl<'a> Faces<'a> {
         });
         Some(out)
     }
+}
+
+/// Put `part` of `segment` behind what `out` holds.
+fn add_words(out: &mut Piece, part: &ShapedText<'_>, segment: &str, look: &Look) {
+    let mut pen = out.width;
+    let mut glyphs = Vec::with_capacity(part.glyphs.len());
+    for g in &part.glyphs {
+        let id = g.glyph_id as u16;
+        let e = part.resolved.face.glyph_extents(id);
+        let y = -g.y_offset;
+        out.ascent = out.ascent.max(e.ascent * look.px - y);
+        out.descent = out.descent.max(e.descent * look.px + y);
+        glyphs.push(MathGlyph {
+            id,
+            x: pen + g.x_offset,
+            y,
+            ch: segment
+                .get((part.range.start + g.cluster) as usize..)
+                .and_then(|s| s.chars().next()),
+        });
+        pen += g.x_advance;
+    }
+    out.width = pen;
+    out.runs.push(MathGlyphRun {
+        font: part.resolved.id.clone(),
+        px_size: look.px,
+        color: look.color,
+        faux_bold: part.resolved.synthesis.faux_bold,
+        faux_italic: part.resolved.synthesis.faux_italic,
+        glyphs,
+    });
 }

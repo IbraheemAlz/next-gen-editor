@@ -6,7 +6,14 @@
  *
  * Its openers name the gated command (`protectionGate`).
  */
-import { createEffect, createSignal, Show, type Component, type JSX } from 'solid-js';
+import {
+    createComputed,
+    createEffect,
+    createSignal,
+    Show,
+    type Component,
+    type JSX,
+} from 'solid-js';
 import {
     createEditorCommands,
     type TableAlignment,
@@ -14,7 +21,9 @@ import {
     type TablePropertiesReport,
 } from '@nge/core';
 import { Dialog } from './Dialog';
+import { refusalText } from './ErrorToast';
 import {
+    canRepeat,
     openForm,
     patchFrom,
     suggestedMeasure,
@@ -41,7 +50,9 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
     const [error, setError] = createSignal<string>();
     let opened: TablePropertiesForm | undefined;
 
-    createEffect(() => {
+    /* Not an effect: the boxes have to be there when the dialog looks for
+       the first of them to focus. */
+    createComputed(() => {
         const t = props.table;
         opened = t && openForm(t);
         setForm(opened);
@@ -62,7 +73,7 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
         if (answer.patch) {
             const evt = await cmd.setTableProperties(t.table_path, answer.patch);
             if (evt.type === 'ERROR') {
-                setError(evt.message);
+                setError(refusalText(evt));
                 return;
             }
         }
@@ -95,10 +106,13 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
         label: string;
         value: Mixed<'yes' | 'no'>;
         onChange: (v: 'yes' | 'no') => void;
+        /** Why the box cannot be used now. */
+        refused?: string | undefined;
     }): JSX.Element => (
-        <label class="nge-form__inline">
+        <label class="nge-form__inline" title={p.refused}>
             <input
                 type="checkbox"
+                disabled={p.refused !== undefined}
                 ref={(el) => createEffect(() => (el.indeterminate = p.value === ''))}
                 checked={p.value === 'yes'}
                 onChange={(e) => p.onChange(e.currentTarget.checked ? 'yes' : 'no')}
@@ -243,6 +257,11 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
                                 label="Repeat as header row at the top of each page"
                                 value={open().f.header}
                                 onChange={(header) => set({ header })}
+                                refused={
+                                    canRepeat(open().t)
+                                        ? undefined
+                                        : 'Only rows at the top of a table repeat: select them from the first row on'
+                                }
                             />
                         </fieldset>
                         <fieldset class="nge-tprops__section">

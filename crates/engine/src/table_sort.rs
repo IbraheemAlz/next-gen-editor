@@ -18,8 +18,10 @@
 //! rule fall back to their exact spelling. Empty cells come first, last in
 //! a descending sort.
 
-use crate::{BlockPath, CellMove, DocumentTree, Table, VMergeRole};
+use crate::{BlockPath, BodyFragment, BodyPassthrough, CellMove, DocumentTree};
+use crate::{Table, TableRow, VMergeRole};
 use std::cmp::Ordering;
+use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SortKind {
@@ -144,44 +146,73 @@ fn without_accent(c: char) -> char {
     }
 }
 
-/// The first number in `text`: digits of any script, `,` / `٬` between
-/// thousands, `.` / `٫` before the decimals, a leading minus or
-/// parentheses around it for a negative amount. A currency sign or a unit
-/// beside it does not matter.
+/// The first number in `text`, in digits of any script. A currency sign or
+/// a unit beside it does not matter.
+///
+/// - Thousands are parted by `,`, `٬`, a no-break space or an apostrophe,
+///   and by `.` where another mark follows (`1.234,56`): three digits stand
+///   behind such a mark. Any other `.`, `٫` or `,` starts the decimals
+///   (`2,5`).
+/// - It is negative behind a minus or inside parentheses, unless a word
+///   stands right before them: that is a label (`INV-001`, `Item (2)`).
 pub(crate) fn first_number(text: &str) -> Option<f64> {
     let chars: Vec<char> = text.chars().collect();
-    let first = chars.iter().position(|&c| digit(c).is_some())?;
-    let point = |c: char| matches!(c, '.' | '٫');
-    let start = if first > 0 && point(chars[first - 1]) {
-        first - 1
-    } else {
-        first
-    };
-    let negative = chars[..start]
-        .iter()
-        .rev()
-        .find(|c| !c.is_whitespace() && !is_currency(**c))
-        .is_some_and(|c| matches!(c, '-' | '\u{2212}' | '('));
+    let is_digit = |i: usize| chars.get(i).is_some_and(|&c| digit(c).is_some());
+    let three = |mark: usize| (1..=3).all(|k| is_digit(mark + k)) && !is_digit(mark + 4);
+    let first = (0..chars.len()).find(|&i| is_digit(i))?;
+    /* ".5", but not the point of "No.5". */
+    let pointed = first > 0
+        && matches!(chars[first - 1], '.' | '٫')
+        && !(first > 1 && chars[first - 2].is_alphabetic());
+    let start = first - usize::from(pointed);
     let mut number = String::new();
-    let mut seen_point = false;
-    for (i, &c) in chars.iter().enumerate().skip(start) {
+    let (mut end, mut run, mut points_part, mut decimals) = (start, 0, false, false);
+    while end < chars.len() {
+        let c = chars[end];
         if let Some(d) = digit(c) {
             number.push(char::from(b'0' + d as u8));
-        } else if point(c) && !seen_point && chars.get(i + 1).is_some_and(|&n| digit(n).is_some()) {
-            number.push('.');
-            seen_point = true;
-        } else if matches!(c, ',' | '٬')
-            && !seen_point
-            && chars.get(i + 1).is_some_and(|&n| digit(n).is_some())
-        {
-        } else {
+            run += 1;
+        } else if decimals || !is_digit(end + 1) {
             break;
+        } else {
+            let thousands = three(end) && (1..=3).contains(&run) && number != "0";
+            let another = || match chars.get(end + 4) {
+                Some(',') => is_digit(end + 5),
+                Some('.') => three(end + 4),
+                _ => false,
+            };
+            let parts = match c {
+                '٬' => true,
+                ',' => thousands && !points_part,
+                '.' => thousands && (points_part || another()),
+                '\u{A0}' | '\u{202F}' | '\'' | '\u{2019}' => thousands,
+                _ => false,
+            };
+            if parts {
+                points_part |= c == '.';
+                run = 0;
+            } else if matches!(c, '.' | '٫' | ',') {
+                number.push('.');
+                decimals = true;
+            } else {
+                break;
+            }
         }
+        end += 1;
     }
-    number
-        .parse::<f64>()
-        .ok()
-        .map(|n| if negative { -n } else { n })
+    let beside = |c: &char| c.is_whitespace() || is_currency(*c) || is_direction_mark(*c);
+    let before = &chars[..start];
+    let negative = before.iter().rposition(|c| !beside(c)).is_some_and(|i| {
+        let alone = before[..i].iter().all(beside);
+        match before[i] {
+            '(' => alone && chars[end..].contains(&')'),
+            /* "Balance -5" is one too, "Room - 5" is not. */
+            '-' | '\u{2212}' => alone || (i + 1 == start && beside(&before[i - 1])),
+            _ => false,
+        }
+    });
+    let n = number.parse::<f64>().ok()?;
+    Some(if negative { -n } else { n })
 }
 
 fn is_currency(c: char) -> bool {
@@ -191,15 +222,28 @@ fn is_currency(c: char) -> bool {
     )
 }
 
+/// The invisible marks Word writes beside numbers in right-to-left text.
+fn is_direction_mark(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// The year of a date that names none: before every other.
+const NO_YEAR: i32 = i32::MIN;
+
 /// A date: `2026-12-24`, or day, month and year in any of the usual
 /// separators. With numbers only, the day comes first unless that cannot
 /// be (`12/24/2026`); a month may be named in English or Arabic. A year of
-/// two digits is in 1930–2029, as in Word.
+/// two digits is in 1930–2029, as in Word; a date without one
+/// (`5 February`) has [`NO_YEAR`].
 pub(crate) fn read_date(text: &str) -> Option<(i32, u32, u32)> {
+    /* Each with its number of digits. */
     let mut numbers: Vec<(u32, usize)> = Vec::new();
-    let mut month: Option<(u32, usize)> = None;
-    let mut order = 0;
+    let mut month: Option<u32> = None;
     let mut word = String::new();
+    let mut last_word = String::new();
     let mut number: Option<(u32, usize)> = None;
     for c in text.chars().chain(std::iter::once(' ')) {
         if let Some(d) = digit(c) {
@@ -207,17 +251,15 @@ pub(crate) fn read_date(text: &str) -> Option<(i32, u32, u32)> {
             number = Some((n.saturating_mul(10).saturating_add(d), len + 1));
             continue;
         }
-        if let Some((n, len)) = number.take() {
-            numbers.push((n, len));
-            order += 1;
-        }
+        numbers.extend(number.take());
         if c.is_alphabetic() {
             word.push(c);
         } else if !word.is_empty() {
-            if let Some(m) = month_named(&std::mem::take(&mut word)) {
-                month = month.or(Some((m, order)));
-            }
-            word.clear();
+            /* Some names are two words (تشرين الأول). */
+            month = month
+                .or_else(|| month_named(&format!("{last_word} {word}")))
+                .or_else(|| month_named(&word));
+            last_word = std::mem::take(&mut word);
         }
     }
     let year = |(n, len): (u32, usize)| {
@@ -229,9 +271,10 @@ pub(crate) fn read_date(text: &str) -> Option<(i32, u32, u32)> {
         })
     };
     let (y, m, d) = match (month, numbers.as_slice()) {
-        (Some((m, _)), &[a, b, ..]) if a.1 >= 3 => (year(a)?, m, b.0),
-        (Some((m, _)), &[d, y, ..]) => (year(y)?, m, d.0),
-        (Some((m, _)), &[y]) => (year(y)?, m, 1),
+        (Some(m), &[a, b, ..]) if a.1 >= 3 => (year(a)?, m, b.0),
+        (Some(m), &[d, y, ..]) => (year(y)?, m, d.0),
+        (Some(m), &[y]) if y.1 >= 3 => (year(y)?, m, 1),
+        (Some(m), &[d]) => (NO_YEAR, m, d.0),
         (None, &[a, b, c, ..]) if a.1 >= 3 => (year(a)?, b.0, c.0),
         (None, &[a, b, c, ..]) if b.0 > 12 => (year(c)?, a.0, b.0),
         (None, &[a, b, c, ..]) => (year(c)?, b.0, a.0),
@@ -255,9 +298,9 @@ fn month_named(word: &str) -> Option<u32> {
         &["يوليو", "تموز"],
         &["اغسطس", "اب"],
         &["سبتمبر", "ايلول"],
-        &["اكتوبر"],
-        &["نوفمبر"],
-        &["ديسمبر"],
+        &["اكتوبر", "تشرين الاول"],
+        &["نوفمبر", "تشرين الثاني"],
+        &["ديسمبر", "كانون الاول"],
     ];
     let key = collation_key(word);
     let english = |m: &&str| key.starts_with(*m) && key.is_ascii();
@@ -269,7 +312,8 @@ fn month_named(word: &str) -> Option<u32> {
     Some(at as u32 + 1)
 }
 
-/// The text of the cell over grid column `col` of row `row`.
+/// The text of the cell over grid column `col` of row `row`, without what is
+/// tracked as deleted.
 fn cell_text(table: &Table, row: usize, col: u32) -> String {
     let Some(cell) = table
         .cell_at_grid(row as u32, col)
@@ -282,9 +326,66 @@ fn cell_text(table: &Table, row: usize, col: u32) -> String {
         if !out.is_empty() {
             out.push(' ');
         }
-        out.push_str(&p.text);
+        for (lo, hi) in p.live_ranges(0, p.text.len() as u32) {
+            out.push_str(p.text.get(lo as usize..hi as usize).unwrap_or(""));
+        }
     }
     out
+}
+
+fn markup_around(row: &TableRow) -> Option<&BodyPassthrough> {
+    row.source_markup.as_deref()?.body_xml.as_deref()
+}
+
+/// The envelopes around SEVERAL rows (a content control that holds rows two
+/// to five): they stay around those places while the rows in them move.
+fn shared_envelopes(rows: &[TableRow]) -> HashSet<u32> {
+    let around = |r| markup_around(r).map(|b| (&b.before, &b.after));
+    let mut opened = HashSet::new();
+    for (before, after) in rows.iter().filter_map(around) {
+        let own: HashSet<u32> = before.iter().filter_map(opens).collect();
+        let closed: HashSet<u32> = after.iter().filter_map(closes).collect();
+        opened.extend(own.difference(&closed).copied());
+    }
+    opened
+}
+
+fn opens(f: &BodyFragment) -> Option<u32> {
+    match f {
+        BodyFragment::Open { id, .. } => Some(*id),
+        _ => None,
+    }
+}
+
+fn closes(f: &BodyFragment) -> Option<u32> {
+    match f {
+        BodyFragment::Close { id } => Some(*id),
+        _ => None,
+    }
+}
+
+/// `row`, which moved to where `was` stood, gets the ends of the `shared`
+/// envelopes that `was` had, instead of its own.
+fn take_envelopes(row: &mut TableRow, was: &TableRow, shared: &HashSet<u32>) {
+    let is_shared = |f: &BodyFragment| {
+        opens(f)
+            .or(closes(f))
+            .is_some_and(|id| shared.contains(&id))
+    };
+    let part = |list: &[BodyFragment], wanted: bool| -> Vec<BodyFragment> {
+        let kept = list.iter().filter(|f| is_shared(f) == wanted);
+        kept.cloned().collect()
+    };
+    let place = markup_around(was).cloned().unwrap_or_default();
+    let own = markup_around(row).cloned().unwrap_or_default();
+    let around = BodyPassthrough {
+        before: [part(&place.before, true), part(&own.before, false)].concat(),
+        after: [part(&own.after, false), part(&place.after, true)].concat(),
+    };
+    if row.source_markup.is_some() || !around.is_empty() {
+        let markup = row.source_markup.get_or_insert_default();
+        markup.body_xml = (!around.is_empty()).then(|| Box::new(around));
+    }
 }
 
 impl DocumentTree {
@@ -345,7 +446,13 @@ impl DocumentTree {
             moved[*was] = (first + i) as u32;
         }
         let Some(mut out) = self.try_mutate_table(table_path.clone(), |t| {
-            let sorted: Vec<_> = rows.iter().map(|(r, _)| t.rows[*r].clone()).collect();
+            let mut sorted: Vec<_> = rows.iter().map(|(r, _)| t.rows[*r].clone()).collect();
+            let shared = shared_envelopes(&t.rows);
+            if !shared.is_empty() {
+                for (row, was) in sorted.iter_mut().zip(&t.rows[first..=last]) {
+                    take_envelopes(row, was, &shared);
+                }
+            }
             t.rows.splice(first..=last, sorted);
             true
         }) else {

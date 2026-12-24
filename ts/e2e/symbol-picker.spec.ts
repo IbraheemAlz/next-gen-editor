@@ -1,5 +1,13 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, documentText, settle } from './helpers/editor';
+import {
+    RED,
+    clickRect,
+    dispatch,
+    insertPng,
+    textWithPictures,
+    waitForImages,
+} from './helpers/images';
 
 /* Issue #851 - Insert > Symbol. Through the real toolbar and keyboard: a
  * symbol goes in where the caret is, as if typed, and the document DRAWS it
@@ -110,6 +118,27 @@ test('the keyboard alone: search, Enter, arrows, Escape', async ({ page }) => {
         .toEqual(['En dash', 'Non-breaking space', 'Em dash']);
     await search(page).fill('zzz');
     await expect(picker(page)).toContainText('No symbol is called “zzz”.');
+});
+
+/* A picture is selected in the shell only: the engine's caret is still where
+ * it was before the click, where a symbol would go unseen. */
+test('with a picture selected a symbol goes in behind it, as a typed letter does', async ({
+    page,
+}) => {
+    await start(page);
+    await page.keyboard.type('xx');
+    await insertPng(page, RED);
+    const [picture] = await waitForImages(page, 1);
+    await dispatch(page, { type: 'MOVE_CARET', direction: 'DocHome', extend: false });
+    await clickRect(page, picture!.rect);
+    await expect(page.locator('.image-handles')).toHaveCount(1);
+
+    await trigger(page).click();
+    await symbol(page, 'Rightwards arrow').click();
+    await expect(page.locator('.image-handles')).toHaveCount(0);
+    /* The next one follows the first. */
+    await symbol(page, 'Copyright sign').click();
+    expect(await textWithPictures(page)).toBe('xx\uFFFC\u2192\u00A9');
 });
 
 test('a symbol takes the formatting typed text would, and one Ctrl+Z takes it back', async ({

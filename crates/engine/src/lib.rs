@@ -167,7 +167,7 @@ pub use revision_refs::{RevisionEntry, RevisionPick, RevisionRef, RevisionSlot};
 /// Issue #368 — the document's stories (body, headers, footers, notes, text
 /// boxes) and how each is edited as a tree of its own.
 mod stories;
-pub use stories::{StoryRef, StoryRoot, forked_story};
+pub use stories::{StoryRef, StoryRoot};
 pub mod builtin_styles;
 #[cfg(test)]
 mod builtin_styles_tests;
@@ -267,7 +267,7 @@ mod link_style;
 mod link_tests;
 mod links;
 pub use link_style::{LINK_COLOR, LinkStyle};
-pub use links::{LinkEdit, LinkScope, ParagraphLink, openable_url};
+pub use links::{LinkEdit, LinkScope, ParagraphLink, TOP_OF_DOCUMENT, openable_url};
 /* Issues #846 / #850 - headings in document order, and bookmarks. */
 mod outline;
 #[cfg(test)]
@@ -349,6 +349,9 @@ pub mod decimal_sign;
 pub use date_language::{ArabicMonths, DateLanguage};
 pub mod horizontal_line;
 pub mod html;
+mod html_hidden;
+/// Issues #970 / #993 — a list across the HTML clipboard.
+mod html_list;
 /// Issue #858 — a formula across the HTML clipboard.
 pub mod html_math;
 /// Issue #617 — a table's own formatting across the HTML clipboard.
@@ -619,6 +622,13 @@ pub struct DocumentTree {
     /// mutated (or created) since load; the writer regenerates exactly
     /// these and passthroughs the rest byte-identical.
     pub hf_dirty: HfDirty,
+    /// The part each header or footer the editor made as a copy was copied
+    /// from ("Link to Previous" off, [`Self::with_copied_part`]), both by
+    /// relationship id. The copy's markup still names relationships of that
+    /// part (a link, a picture, a chart), so the writer gives the new part a
+    /// copy of its rows.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub hf_copied_from: std::collections::BTreeMap<String, String>,
     /// Issues #74/#43 — flips when the engine mutates `settings`
     /// (currently only `even_and_odd_headers`). Never set by reads.
     /// Issue #354 — informational only: the writer no longer gates on it,
@@ -1545,8 +1555,9 @@ pub struct DocumentSettings {
     /// Issue #879 — `<w:compatSetting w:name="compatibilityMode">`
     /// ([MS-DOCX] 2.4.1): the Word version whose layout the document asks
     /// for (15 = Word 2013 and later). `None` = the element is absent. Read
-    /// it through [`Self::compatibility_mode`]. Read-only ingest; absent
-    /// from snapshots while unset.
+    /// it through [`Self::compatibility_mode`]. What a file says stays; a
+    /// document made here asks for 15 (issue #1001). Absent from snapshots
+    /// while unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compatibility_mode: Option<u32>,
 }
@@ -3099,6 +3110,12 @@ impl SpanStyle {
             font_bindings,
             ..self.clone()
         }
+    }
+
+    /// The colour behind the text. "No highlight" is a fully transparent
+    /// one: it covers what a style says, and paints nothing.
+    pub fn shading(&self) -> Option<[u8; 4]> {
+        self.bg_color.filter(|&[_, _, _, alpha]| alpha != 0)
     }
 
     /// Issue #359 — `true` when the run carries `<w:rtl/>` or `<w:cs/>`
@@ -5429,6 +5446,21 @@ impl Paragraph {
         }
         self.inheriting_span(self.snap_offset(at))
             .map_or_else(SpanStyle::default, |i| self.spans[i].style.for_typing())
+    }
+
+    /// The formatting the mark of this empty paragraph takes from the first
+    /// text put into it ([`DocumentTree::mark_follows_text`]): that text's
+    /// (`typed`), modeled fields only, but for being hidden.
+    pub fn mark_of_first_text(&self, typed: SpanStyle) -> SpanStyle {
+        let vanish = match typed.vanish {
+            Some(true) => self.mark_style.as_deref().and_then(|m| m.vanish),
+            shown => shown,
+        };
+        SpanStyle {
+            grab_bag: None,
+            vanish,
+            ..typed
+        }
     }
 
     /// Issue #293 — the mark a NEW paragraph mark gets where typing
@@ -8048,6 +8080,7 @@ impl DocumentTree {
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
+            hf_copied_from: Default::default(),
             settings_dirty: false,
             document_root_attrs: Vec::new(),
             part_root_attrs: Default::default(),
@@ -8108,6 +8141,7 @@ impl DocumentTree {
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
+            hf_copied_from: Default::default(),
             settings_dirty: false,
             document_root_attrs: Vec::new(),
             part_root_attrs: Default::default(),
@@ -8170,6 +8204,7 @@ impl DocumentTree {
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
+            hf_copied_from: Default::default(),
             settings_dirty: false,
             document_root_attrs: Vec::new(),
             part_root_attrs: Default::default(),
@@ -8212,6 +8247,7 @@ impl DocumentTree {
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
+            hf_copied_from: Default::default(),
             settings_dirty: false,
             document_root_attrs: Vec::new(),
             part_root_attrs: Default::default(),
@@ -8254,6 +8290,7 @@ impl DocumentTree {
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
+            hf_copied_from: Default::default(),
             settings_dirty: false,
             document_root_attrs: Vec::new(),
             part_root_attrs: Default::default(),
@@ -8349,6 +8386,7 @@ impl DocumentTree {
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
+            hf_copied_from: Default::default(),
             settings_dirty: false,
             document_root_attrs: Vec::new(),
             part_root_attrs: Default::default(),
@@ -9197,14 +9235,25 @@ impl DocumentTree {
     /// Issue #857 — the text a reader sees: hidden text never leaves the
     /// document this way ([`Self::without_hidden_text`]).
     pub fn to_plain_text(&self) -> String {
+        self.plain_text(false)
+    }
+
+    /// Issue #977 — [`Self::to_plain_text`] for a text FILE: a list item
+    /// starts with its number or bullet and a tab, as Word saves it.
+    pub fn to_plain_text_file(&self) -> String {
+        self.plain_text(true)
+    }
+
+    fn plain_text(&self, markers: bool) -> String {
         let mut out = String::new();
         for block in self.without_hidden_text().blocks.iter() {
             match block {
                 Block::Paragraph(p) => {
+                    push_marker_plain(p, markers, &mut out);
                     push_paragraph_plain(p, &mut out);
                     out.push('\n');
                 }
-                Block::Table(t) => push_table_plain(t, &mut out),
+                Block::Table(t) => push_table_plain(t, markers, &mut out),
             }
         }
         /* Drop the trailing newline so single-paragraph docs are not
@@ -9381,6 +9430,7 @@ impl DocumentTree {
                 styles_dirty: self.styles_dirty,
                 numbering: self.numbering.clone(),
                 hf_dirty: self.hf_dirty.clone(),
+                hf_copied_from: self.hf_copied_from.clone(),
                 settings_dirty: self.settings_dirty,
                 document_root_attrs: self.document_root_attrs.clone(),
                 part_root_attrs: self.part_root_attrs.clone(),
@@ -9432,6 +9482,7 @@ impl DocumentTree {
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
+            hf_copied_from: self.hf_copied_from.clone(),
             settings_dirty: self.settings_dirty,
             document_root_attrs: self.document_root_attrs.clone(),
             part_root_attrs: self.part_root_attrs.clone(),
@@ -9464,13 +9515,7 @@ impl DocumentTree {
             if p.text.is_empty() {
                 return;
             }
-            let mut style = SpanStyle {
-                grab_bag: None,
-                ..p.unlinked_style_at(0, &self.link_styles)
-            };
-            if style.vanish == Some(true) {
-                style.vanish = p.mark_style.as_deref().and_then(|m| m.vanish);
-            }
+            let style = p.mark_of_first_text(p.unlinked_style_at(0, &self.link_styles));
             if style != p.mark_style.as_deref().cloned().unwrap_or_default() {
                 p.mark_style = Some(Box::new(style));
                 p.dirty = true;
@@ -9873,6 +9918,7 @@ impl DocumentTree {
             styles_dirty: split.styles_dirty,
             numbering: split.numbering.clone(),
             hf_dirty: split.hf_dirty.clone(),
+            hf_copied_from: split.hf_copied_from.clone(),
             settings_dirty: split.settings_dirty,
             document_root_attrs: split.document_root_attrs.clone(),
             part_root_attrs: split.part_root_attrs.clone(),
@@ -10065,6 +10111,7 @@ impl DocumentTree {
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
+            hf_copied_from: self.hf_copied_from.clone(),
             settings_dirty: self.settings_dirty,
             document_root_attrs: self.document_root_attrs.clone(),
             part_root_attrs: self.part_root_attrs.clone(),
@@ -10166,6 +10213,7 @@ impl DocumentTree {
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
+            hf_copied_from: self.hf_copied_from.clone(),
             settings_dirty: self.settings_dirty,
             document_root_attrs: self.document_root_attrs.clone(),
             part_root_attrs: self.part_root_attrs.clone(),
@@ -10248,6 +10296,7 @@ impl DocumentTree {
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
+            hf_copied_from: self.hf_copied_from.clone(),
             settings_dirty: self.settings_dirty,
             document_root_attrs: self.document_root_attrs.clone(),
             part_root_attrs: self.part_root_attrs.clone(),
@@ -10337,6 +10386,7 @@ impl DocumentTree {
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
+            hf_copied_from: self.hf_copied_from.clone(),
             settings_dirty: self.settings_dirty,
             document_root_attrs: self.document_root_attrs.clone(),
             part_root_attrs: self.part_root_attrs.clone(),
@@ -10380,6 +10430,7 @@ impl DocumentTree {
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
+            hf_copied_from: self.hf_copied_from.clone(),
             settings_dirty: self.settings_dirty,
             document_root_attrs: self.document_root_attrs.clone(),
             part_root_attrs: self.part_root_attrs.clone(),
@@ -10921,8 +10972,8 @@ impl DocumentTree {
     }
 
     /// [`Self::toggle_list_on_range`] that reports what it did: the new
-    /// tree, `None` when every targeted paragraph already is level-0 item
-    /// of the chosen list (issue #690 — the command then changes nothing
+    /// tree, `None` when every targeted paragraph already is an item of
+    /// the chosen list (issue #690 — the command then changes nothing
     /// and must not take an undo step), and the list it bound the range
     /// to (`None` when the range addresses no paragraph). `join` binds
     /// the range to that list instead of choosing one (when it is a
@@ -10951,7 +11002,6 @@ impl DocumentTree {
             .filter(|n| self.numbering.list_kind_of(*n) == Some(kind))
             .or_else(|| self.list_to_join(&paths, kind))
             .unwrap_or_else(|| Arc::make_mut(&mut next_numbering).start_new_list(kind));
-        let target = ListItem { num_id, ilvl: 0 };
         let mut blocks = self.blocks.clone();
         /* Issue #630 — the binding is the paragraph's own (direct)
         `<w:numPr>`, so a later restyle keeps it. A paragraph already in
@@ -10959,6 +11009,12 @@ impl DocumentTree {
         it is (#690). */
         let cascade = self.style_cascade();
         let changed = mutate_changed_paragraphs_in_top(&mut blocks, &paths, |_, para| {
+            /* Issue #1004 — an item keeps its level, so a nested list stays
+            nested when its kind changes. */
+            let target = ListItem {
+                num_id,
+                ilvl: para.list_item.map_or(0, |item| item.ilvl),
+            };
             if para.list_item == Some(target) {
                 return false;
             }
@@ -11001,6 +11057,7 @@ impl DocumentTree {
             styles_dirty: self.styles_dirty,
             numbering: next_numbering,
             hf_dirty: self.hf_dirty.clone(),
+            hf_copied_from: self.hf_copied_from.clone(),
             settings_dirty: self.settings_dirty,
             document_root_attrs: self.document_root_attrs.clone(),
             part_root_attrs: self.part_root_attrs.clone(),
@@ -11094,6 +11151,7 @@ impl DocumentTree {
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
+            hf_copied_from: self.hf_copied_from.clone(),
             settings_dirty: self.settings_dirty,
             document_root_attrs: self.document_root_attrs.clone(),
             part_root_attrs: self.part_root_attrs.clone(),
@@ -11162,6 +11220,7 @@ impl DocumentTree {
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
+            hf_copied_from: self.hf_copied_from.clone(),
             settings_dirty: self.settings_dirty,
             document_root_attrs: self.document_root_attrs.clone(),
             part_root_attrs: self.part_root_attrs.clone(),
@@ -11184,10 +11243,18 @@ impl DocumentTree {
     /// tables), so a paragraph right below a table continues a list that
     /// ends in the table's last cell, as the counters would.
     fn list_to_join(&self, paths: &[BlockPath], kind: numbering::ListSynthesisKind) -> Option<u32> {
+        /* Issue #972 — the numbers of the headings are no list a text
+        paragraph continues: it would be the next heading, and every later
+        heading would move on. */
+        let headings = toc::HeadingLevels::of(self);
+        let of_headings = self
+            .paragraph_at_path(paths.first()?)
+            .is_some_and(|p| headings.level(p).is_some());
         let list_of = |p: &Paragraph| {
             p.list_item
                 .map(|item| item.num_id)
                 .filter(|n| self.numbering.list_kind_of(*n) == Some(kind))
+                .filter(|_| headings.level(p).is_some() == of_headings)
         };
         let first = paths.first()?.steps.as_slice();
         let last = paths.last()?.steps.as_slice();
@@ -11352,6 +11419,7 @@ impl DocumentTree {
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
+            hf_copied_from: self.hf_copied_from.clone(),
             settings_dirty: self.settings_dirty,
             document_root_attrs: self.document_root_attrs.clone(),
             part_root_attrs: self.part_root_attrs.clone(),
@@ -11819,6 +11887,7 @@ impl DocumentTree {
                 styles_dirty: self.styles_dirty,
                 numbering: self.numbering.clone(),
                 hf_dirty: self.hf_dirty.clone(),
+                hf_copied_from: self.hf_copied_from.clone(),
                 settings_dirty: self.settings_dirty,
                 document_root_attrs: self.document_root_attrs.clone(),
                 part_root_attrs: self.part_root_attrs.clone(),
@@ -11966,6 +12035,7 @@ impl DocumentTree {
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
+            hf_copied_from: self.hf_copied_from.clone(),
             settings_dirty: self.settings_dirty,
             document_root_attrs: self.document_root_attrs.clone(),
             part_root_attrs: self.part_root_attrs.clone(),
@@ -12081,6 +12151,7 @@ impl DocumentTree {
                 styles_dirty: self.styles_dirty,
                 numbering: self.numbering.clone(),
                 hf_dirty: self.hf_dirty.clone(),
+                hf_copied_from: self.hf_copied_from.clone(),
                 settings_dirty: self.settings_dirty,
                 document_root_attrs: self.document_root_attrs.clone(),
                 part_root_attrs: self.part_root_attrs.clone(),
@@ -12097,7 +12168,14 @@ impl DocumentTree {
         once, by `split_at`, issue #292): Enter inside a reviewer's
         pending insertion used to turn the typed text into plain,
         unreviewable text. */
-        let typed = p.typing_style_beside_links(at.offset, &self.link_styles);
+        /* Issue #857 — hidden text that ends the paragraph stays in it, and
+        the new one takes the formatting of the text that shows. */
+        let layer = self.table_layer_at(&at.path);
+        let hidden = self.hidden_text();
+        let hidden = hidden.in_table_cell(layer.as_ref());
+        let typed = hidden.typing_style(p, at.offset, &self.link_styles);
+        let offset = hidden.visible(p).past_hidden_tail(at.offset);
+        let at = LogicalPos { offset, ..at };
         let (left, mut right) = p.split_typing(at.offset, typed);
         /* Issue #277 — Word's "next style" rule: Enter at the very END
         of a paragraph gives the NEW paragraph its style's `<w:next>`
@@ -12145,6 +12223,7 @@ impl DocumentTree {
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
+            hf_copied_from: self.hf_copied_from.clone(),
             settings_dirty: self.settings_dirty,
             document_root_attrs: self.document_root_attrs.clone(),
             part_root_attrs: self.part_root_attrs.clone(),
@@ -12302,6 +12381,7 @@ impl DocumentTree {
                     styles_dirty: self.styles_dirty,
                     numbering: self.numbering.clone(),
                     hf_dirty: self.hf_dirty.clone(),
+                    hf_copied_from: self.hf_copied_from.clone(),
                     settings_dirty: self.settings_dirty,
                     document_root_attrs: self.document_root_attrs.clone(),
                     part_root_attrs: self.part_root_attrs.clone(),
@@ -12361,6 +12441,7 @@ impl DocumentTree {
                 styles_dirty: self.styles_dirty,
                 numbering: self.numbering.clone(),
                 hf_dirty: self.hf_dirty.clone(),
+                hf_copied_from: self.hf_copied_from.clone(),
                 settings_dirty: self.settings_dirty,
                 document_root_attrs: self.document_root_attrs.clone(),
                 part_root_attrs: self.part_root_attrs.clone(),
@@ -12591,6 +12672,7 @@ impl DocumentTree {
                 styles_dirty: self.styles_dirty,
                 numbering: self.numbering.clone(),
                 hf_dirty: self.hf_dirty.clone(),
+                hf_copied_from: self.hf_copied_from.clone(),
                 settings_dirty: self.settings_dirty,
                 document_root_attrs: self.document_root_attrs.clone(),
                 part_root_attrs: self.part_root_attrs.clone(),
@@ -12725,6 +12807,9 @@ impl DocumentTree {
         let styled = self
             .with_table_style(builtin_table_styles::TABLE_GRID)
             .unwrap_or_else(|| self.clone());
+        let table_grid = styled
+            .table_style_for(builtin_table_styles::TABLE_GRID)
+            .map(str::to_owned);
         /* Issue #560 — the cells and the escape paragraph take the
         document's cascade (a nested table's too: a cell paragraph naming
         no style reads back through `Normal` like a body one), then the
@@ -12751,7 +12836,7 @@ impl DocumentTree {
             });
         }
         let mut props = TableProperties {
-            table_style_id: Some(builtin_table_styles::TABLE_GRID.to_owned()),
+            table_style_id: table_grid,
             width: Some(CellWidth::Auto),
             /* Issue #779 — a table inserted from a right-to-left
             paragraph is right-to-left: first cell on the right. */
@@ -12898,6 +12983,7 @@ impl DocumentTree {
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
+            hf_copied_from: self.hf_copied_from.clone(),
             settings_dirty: self.settings_dirty,
             document_root_attrs: self.document_root_attrs.clone(),
             part_root_attrs: self.part_root_attrs.clone(),
@@ -13930,7 +14016,16 @@ fn push_paragraph_plain(p: &Paragraph, out: &mut String) {
 /// leading + trailing blank line so the surrounding paragraphs do not
 /// glue against the table. `VMergeRole::Continue` cells emit an empty
 /// column so the row width matches the document grid.
-fn push_table_plain(t: &Table, out: &mut String) {
+/// The number or bullet of a list item and a tab, where `markers` are asked
+/// for.
+fn push_marker_plain(p: &Paragraph, markers: bool, out: &mut String) {
+    if markers && let Some(marker) = p.resolved_marker.as_deref().filter(|m| !m.is_empty()) {
+        out.push_str(marker);
+        out.push('\t');
+    }
+}
+
+fn push_table_plain(t: &Table, markers: bool, out: &mut String) {
     if !out.is_empty() && !out.ends_with('\n') {
         out.push('\n');
     }
@@ -13944,7 +14039,7 @@ fn push_table_plain(t: &Table, out: &mut String) {
             if cell.props.v_merge == VMergeRole::Continue {
                 continue;
             }
-            let cell_text = flatten_blocks_plain(&cell.blocks);
+            let cell_text = flatten_blocks_plain(&cell.blocks, markers);
             /* Within a cell, newlines + tabs would break the row layout —
             collapse them to spaces. */
             for ch in cell_text.chars() {
@@ -13958,7 +14053,7 @@ fn push_table_plain(t: &Table, out: &mut String) {
     }
 }
 
-fn flatten_blocks_plain(blocks: &[Block]) -> String {
+fn flatten_blocks_plain(blocks: &[Block], markers: bool) -> String {
     let mut s = String::new();
     for (i, b) in blocks.iter().enumerate() {
         match b {
@@ -13966,9 +14061,10 @@ fn flatten_blocks_plain(blocks: &[Block]) -> String {
                 if i > 0 {
                     s.push('\n');
                 }
+                push_marker_plain(p, markers, &mut s);
                 push_paragraph_plain(p, &mut s);
             }
-            Block::Table(inner) => push_table_plain(inner, &mut s),
+            Block::Table(inner) => push_table_plain(inner, markers, &mut s),
         }
     }
     s
@@ -14583,24 +14679,25 @@ fn splice_inline_object(para: &mut Paragraph, offset: u32, kind: InlineKind) -> 
             io.at += sentinel_len;
         }
     }
+    /* Issue #1007 — a link or a field that ends where the object goes in does
+    not take it in, like typed text ([`DocumentTree::insert_text`]): a
+    field's result is replaced as a whole, and the object would go with it. */
+    let shift = |start: &mut u32, end: &mut u32| {
+        if *start >= off {
+            *start += sentinel_len;
+            *end += sentinel_len;
+        } else if *end > off {
+            *end += sentinel_len;
+        }
+    };
     for h in &mut para.hyperlinks {
-        if h.start >= off {
-            h.start += sentinel_len;
-        }
-        if h.end >= off {
-            h.end += sentinel_len;
-        }
+        shift(&mut h.start, &mut h.end);
     }
     /* Issue #283 — the one revision range rule: an object inserted at a
     revision's end stays outside it (it is not part of that change). */
     para.shift_revisions(edit);
     for f in &mut para.fields {
-        if f.start >= off {
-            f.start += sentinel_len;
-        }
-        if f.end >= off {
-            f.end += sentinel_len;
-        }
+        shift(&mut f.start, &mut f.end);
     }
     para.inline_objects.push(InlineObject {
         at: off,
@@ -15274,7 +15371,11 @@ fn has_rendered_list_paragraph<'a>(
     depth: u32,
 ) -> bool {
     blocks.into_iter().any(|block| match block {
-        Block::Paragraph(p) => p.list_item.is_some(),
+        /* Issue #982 — or one that still shows the number of the list it
+        just left, the last item of the document's only list. */
+        Block::Paragraph(p) => {
+            p.list_item.is_some() || p.resolved_marker.is_some() || p.resolved_list_indent.is_some()
+        }
         Block::Table(t) if depth < MAX_TABLE_NESTING => t
             .rows
             .iter()
@@ -19968,6 +20069,7 @@ mod tests {
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
+            hf_copied_from: Default::default(),
             settings_dirty: false,
             document_root_attrs: Vec::new(),
             part_root_attrs: Default::default(),

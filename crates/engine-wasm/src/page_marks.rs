@@ -4,10 +4,11 @@
 //! text of every page its header stands on, the line is as wide as its text
 //! line.
 
-use crate::{Engine, full_page_rect, to_bridge_pos, to_engine_pos};
-use bridge::{Event, HeaderFooterArea};
+use crate::{Engine, StoryTarget, full_page_rect, to_bridge_pos, to_engine_pos};
+use bridge::{BridgeLogicalPos, Event};
+use engine::DocumentTree;
 use engine::horizontal_line::HorizontalLine;
-use engine::watermark::Watermark;
+use engine::watermark::{Watermark, WatermarkRef, as_watermark};
 use layout::{
     DrawingBox, DrawingItem, ParagraphConfig, PathItem, Size, StyleSpan, Transform, VectorPath,
 };
@@ -220,25 +221,33 @@ impl Engine {
         let doc = self.undo.current();
         let rgb = |[r, g, b]: [u8; 3]| bridge::Color { r, g, b, a: 255 };
         let color = doc.settings.shown_page_color().map(rgb);
-        let watermark = doc.watermark().map(|w| {
-            let [r, g, b, a] = w.color;
-            bridge::BridgeWatermark {
-                text: w.text.clone(),
-                font: (!w.font.is_empty()).then(|| w.font.clone()),
-                color: rgb([r, g, b]),
-                semitransparent: a < 255,
-                diagonal: w.rotation != 0,
+        let shown = self.with_cached_sections(|sections| doc.shown_watermark_in(sections));
+        let picture_watermark = shown == Some(WatermarkRef::Picture);
+        let watermark = match shown {
+            Some(WatermarkRef::Text(w)) => {
+                let [r, g, b, a] = w.color;
+                Some(bridge::BridgeWatermark {
+                    text: w.text.clone(),
+                    font: (!w.font.is_empty()).then(|| w.font.clone()),
+                    color: rgb([r, g, b]),
+                    semitransparent: a < 255,
+                    diagonal: w.rotation != 0,
+                })
             }
-        });
-        (color.is_some() || watermark.is_some())
-            .then_some(bridge::BridgePageMarks { color, watermark })
+            _ => None,
+        };
+        (color.is_some() || shown.is_some()).then_some(bridge::BridgePageMarks {
+            color,
+            watermark,
+            picture_watermark,
+        })
     }
 
     /// `Command::SetPageColor` (issue #860).
     pub(crate) fn do_set_page_color(&mut self, color: Option<bridge::Color>) -> Event {
         let color = color.map(|c| [c.r, c.g, c.b]);
         match self.undo.current().try_set_page_color(color) {
-            Some(doc) => self.push_page_marks(doc, None),
+            Some(doc) => self.push_page_marks(doc),
             None => self.selection_changed(),
         }
     }
@@ -280,23 +289,30 @@ impl Engine {
             return self.selection_changed();
         };
         /* The shape is an object of the header's text: the caret of a header
-        being edited starts over, as it does when its section changes. */
-        let (_, story) = self.section_anchor_for_toggles();
-        let header = story.filter(|(_, area)| matches!(area, HeaderFooterArea::Header));
-        self.push_page_marks(doc, header)
+        being edited moves with the letters it stands between. Worked out
+        from the text alone, because a crash recovery repeats the command
+        without a layout. */
+        let header = matches!(self.active_story, StoryTarget::Header { .. });
+        let before = header.then(|| self.story_doc()).flatten();
+        self.undo.push(doc);
+        if let (Some(before), Some(after)) = (before, self.story_doc())
+            && let Some(sel) = self.selection.as_mut()
+        {
+            sel.anchor = beside_the_same_letters(&before, &after, &sel.anchor);
+            sel.caret = beside_the_same_letters(&before, &after, &sel.caret);
+            sel.ideal_x = None;
+        }
+        self.page_marks_changed()
     }
 
-    fn push_page_marks(
-        &mut self,
-        doc: engine::DocumentTree,
-        reenter: Option<(u32, HeaderFooterArea)>,
-    ) -> Event {
+    fn push_page_marks(&mut self, doc: DocumentTree) -> Event {
         self.undo.push(doc);
+        self.page_marks_changed()
+    }
+
+    fn page_marks_changed(&mut self) -> Event {
         self.invalidate_layout_snapshot();
         self.dirty.invalidate(full_page_rect(self.scale()));
-        if let Some((page, area)) = reenter {
-            return self.do_enter_header_footer(page, area, None);
-        }
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
         }
@@ -335,5 +351,45 @@ impl Engine {
             return self.commit_story_edit(&doc, caret);
         }
         self.push_table_edit(doc, Some(caret))
+    }
+}
+
+/// `true` when what `im` frames in `story` is letters set as a drawing (a
+/// watermark or a WordArt of the header).
+pub(crate) fn is_text_mark(story: &DocumentTree, im: &bridge::ImageRect) -> bool {
+    let para = story.paragraph_at_path(&crate::bridge_path_to_engine(&im.path));
+    para.is_some_and(|p| {
+        let mut objects = p.inline_objects.iter();
+        objects.any(|o| o.at == im.at && matches!(o.kind, engine::InlineKind::Watermark(_)))
+    })
+}
+
+/// Where the position `pos` of a header is in `after`, the same header with
+/// another watermark (or none). A new one stands in front of the first
+/// paragraph's text.
+fn beside_the_same_letters(
+    before: &DocumentTree,
+    after: &DocumentTree,
+    pos: &BridgeLogicalPos,
+) -> BridgeLogicalPos {
+    const SENTINEL: u32 = '\u{FFFC}'.len_utf8() as u32;
+    let at = to_engine_pos(pos.clone());
+    let marks = |doc: &DocumentTree, end: u32| -> u32 {
+        let objects = doc.paragraph_at_path(&at.path).map(|p| &p.inline_objects);
+        let marks = objects.into_iter().flatten();
+        let marks = marks.filter(|o| o.at < end && as_watermark(o).is_some());
+        marks.count() as u32 * SENTINEL
+    };
+    let letters = pos.offset.saturating_sub(marks(before, pos.offset));
+    let offset = match letters {
+        0 => 0,
+        n => n + marks(after, u32::MAX),
+    };
+    let snapped = after
+        .paragraph_at_path(&at.path)
+        .map_or(0, |p| p.snap_offset(offset));
+    BridgeLogicalPos {
+        path: pos.path.clone(),
+        offset: snapped,
     }
 }

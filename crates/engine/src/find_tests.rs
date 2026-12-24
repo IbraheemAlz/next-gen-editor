@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::fields::FieldEnv;
-use crate::find::{FindPosition, FindQuery, FindResults, FindView, Finder, found_context};
+use crate::find::{FindPosition, FindQuery, FindResults, FindView, Finder, Reader};
 use crate::{StoryRef, StoryRoot};
 
 fn para(text: &str) -> Paragraph {
@@ -679,17 +679,14 @@ fn one_paragraph_is_searched_as_in_the_whole_document() {
     let mut finder = Finder::new(&doc, &q("cat"), &view).expect("something to look for");
     let r = find(&doc, &q("cat"));
     for (k, found) in r.paragraphs.iter().enumerate() {
-        let tree = doc
-            .story_tree(&r.stories[found.story as usize])
-            .expect("the story");
-        let p = tree.paragraph_at_path(&found.path).expect("the paragraph");
+        let story = &r.stories[found.story as usize];
         let whole: Vec<(u32, u32)> = r
             .matches
             .iter()
             .filter(|m| m.paragraph == k as u32)
             .map(|m| (m.start, m.end))
             .collect();
-        assert_eq!(finder.matches_in(p), whole);
+        assert_eq!(finder.matches_at(story, &found.path), whole);
     }
     assert!(Finder::new(&doc, &q(""), &view).is_none());
 }
@@ -709,8 +706,9 @@ fn a_result_shows_its_line() {
     let ctx = |p: &Paragraph, query: &str| {
         let doc = DocumentTree::from_blocks(vec![Block::Paragraph(p.clone())]);
         let r = find(&doc, &q(query));
-        let m = r.matches[0];
-        let c = found_context(p, m.start, m.end);
+        let (story, path, m) = r.place(0).expect("a match");
+        let p = Reader::new(&doc).paragraph(story, path).expect("its text");
+        let c = p.context(m.start, m.end);
         (c.before, c.found, c.after)
     };
     let s = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
@@ -739,9 +737,12 @@ fn a_result_shows_its_line() {
 
 #[test]
 fn a_selection_seeds_the_box_with_what_finds_it() {
-    let doc = DocumentTree::default();
     let seed = |p: &Paragraph, s: usize, e: usize| {
-        doc.find_seed(p, s as u32, e as u32, &FindView::default())
+        let doc = DocumentTree::from_blocks(vec![Block::Paragraph(p.clone())]);
+        let p = Reader::new(&doc)
+            .paragraph(&StoryRef::body(), &BlockPath::top(0))
+            .expect("the paragraph");
+        p.seed(&doc, s as u32, e as u32, &FindView::default())
     };
     let round = |p: &Paragraph, s: usize, e: usize| {
         let text = seed(p, s, e).expect("a seed");

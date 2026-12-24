@@ -175,7 +175,7 @@ fn repair_indent(i: &mut Indent) -> u32 {
         + clamp_i32(hanging_twips, 0, MAX_TWIPS)
 }
 
-fn repair_para_props(p: &mut ParaProperties) -> u32 {
+pub(crate) fn repair_para_props(p: &mut ParaProperties) -> u32 {
     /* Issue #679 — exhaustive (see `repair_span_style_sizes`). */
     let ParaProperties {
         alignment: _,
@@ -523,6 +523,7 @@ fn repair_object<'a>(io: &'a mut InlineObject, children: &mut Vec<&'a mut Block>
                 height_emu,
                 /* An angle in 60 000ths of a degree: every value is one. */
                 rotation: _,
+                word_art: _,
             } = w.as_mut();
             n += clamp_i64(width_emu, 0, MAX_EMU) + clamp_i64(height_emu, 0, MAX_EMU);
         }

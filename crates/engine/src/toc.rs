@@ -37,7 +37,7 @@
 use crate::{
     Block, BlockPath, DocumentTree, Field, FieldSpan, HiddenText, Hyperlink, Indent, LogicalPos,
     ParaProperties, Paragraph, PathStep, Spacing, TabKind, TabLeader, TabStop, TocSwitches,
-    TypedField,
+    TypedField, VisibleText,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -84,6 +84,8 @@ pub struct TocHeading {
     pub level: u8,
     /// Entry text (tabs / breaks folded to spaces, objects dropped).
     pub text: String,
+    /// Issue #973 — the heading's number ([`DocumentTree::heading_number`]).
+    pub number: Option<String>,
     /// The heading's existing `_Toc*` bookmark, if any.
     pub bookmark: Option<String>,
 }
@@ -93,6 +95,8 @@ pub struct TocHeading {
 pub struct TocEntry {
     pub level: u8,
     pub text: String,
+    /// Issue #973 — the heading's number, in front of the text.
+    pub number: Option<String>,
     /// `None` when the level hides numbers (`\n`) or no layout was
     /// available to resolve one.
     pub page: Option<String>,
@@ -107,6 +111,13 @@ pub const NO_ENTRIES_TEXT: &str = "No table of contents entries found.";
 const TOC_LEVEL_INDENT_TWIPS: i32 = 220;
 /// Word's `TOC N` spacing-after (5 pt).
 const TOC_SPACING_AFTER_TWIPS: i32 = 100;
+/// Issue #973 — the text behind a heading's number starts at a multiple of
+/// this (440, 880, 1320 for `1`, `1.1`, `1.1.1`, as Word writes it at 11 pt).
+const TOC_NUMBER_STOP_TWIPS: i32 = 440;
+/// The room one character of the number is given. The text of an entry is
+/// never measured here; a stop in front of the pen would send the tab on to
+/// the page number's stop, dots and all.
+const TOC_NUMBER_CHAR_TWIPS: i32 = 120;
 
 /// `true` for the Head of a multi-paragraph `TOC` field. Other
 /// multi-paragraph fields (a long `IF`, a citation `ADDIN`) keep their
@@ -177,12 +188,13 @@ impl<'d> HeadingLevels<'d> {
 }
 
 /// Fold a heading paragraph's text into entry text (tabs, breaks and
-/// form feeds become spaces, object sentinels vanish, edges trimmed) —
-/// the TOC entry text, and (issue #360) the PDF outline entry title.
+/// form feeds become spaces, a symbol or a formula reads as its text, the
+/// other objects vanish, edges trimmed) — the TOC entry text, and (issue
+/// #360) the PDF outline entry title.
 /// Issue #857 — the text a reader sees: a table of contents never prints
 /// what its heading hides.
 pub fn entry_text(p: &Paragraph, hidden: &HiddenText<'_>) -> String {
-    entry_text_of(&hidden.visible(p).text)
+    entry_text_of(p, &hidden.visible(p), 0)
 }
 
 /// [`entry_text`] of the paragraph `p` at `path` of `doc`, the tree `hidden`
@@ -193,15 +205,17 @@ pub(crate) fn entry_text_at(
     p: &Paragraph,
     hidden: &HiddenText<'_>,
 ) -> String {
-    entry_text_of(&hidden.visible_at(doc, path, p).text)
+    entry_text_of(p, &hidden.visible_at(doc, path, p), 0)
 }
 
-/// [`entry_text`] over a slice of a paragraph's text.
-fn entry_text_of(text: &str) -> String {
+/// [`entry_text`] of `p` as `shown` shows it, from the visible byte `from`.
+fn entry_text_of(p: &Paragraph, shown: &VisibleText<'_>, from: u32) -> String {
+    let p = shown.paragraph(p);
+    let text = p.displayed_slice_with_symbols(from as usize, p.text.len(), false);
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {
-            '\t' | '\u{2028}' | '\u{000C}' | '\n' => out.push(' '),
+            '\t' | '\u{2028}' | '\u{000C}' | '\u{000E}' | '\n' => out.push(' '),
             '\u{FFFC}' => {}
             c => out.push(c),
         }
@@ -367,6 +381,17 @@ impl DocumentTree {
         direct_heading_level(p).or_else(|| self.style_heading_level(p.style_id.as_deref()))
     }
 
+    /// Issue #973 — the number the heading `p` shows (`2.1`), for whatever
+    /// lists headings by their text: the table of contents, the PDF
+    /// outline. A bullet is no number.
+    pub fn heading_number(&self, p: &Paragraph) -> Option<String> {
+        let item = p.list_item?;
+        let level = self.numbering.level_for(item.num_id, item.ilvl)?;
+        p.resolved_marker
+            .clone()
+            .filter(|m| !m.is_empty() && level.num_fmt != crate::numbering::NumFmt::Bullet)
+    }
+
     /// Headings a TOC with `switches` collects, in document order.
     /// Paragraphs inside any TOC region never contribute; empty headings
     /// are skipped (Word parity). Table-cell headings are not collected.
@@ -381,8 +406,8 @@ impl DocumentTree {
                 continue;
             };
             let shown = hidden.visible(p);
-            let from = shown.to_visible(p.snap_offset(from)) as usize;
-            let text = entry_text_of(shown.text.get(from..).unwrap_or(""));
+            let from = shown.to_visible(p.snap_offset(from));
+            let text = entry_text_of(p, &shown, from);
             if text.is_empty() {
                 continue;
             }
@@ -391,6 +416,7 @@ impl DocumentTree {
                 block: b,
                 level,
                 text,
+                number: self.heading_number(p),
                 bookmark: p
                     .bookmarks
                     .iter()
@@ -476,6 +502,7 @@ impl DocumentTree {
                     },
                     anchor: if sw.hyperlinks { h.bookmark } else { None },
                     text: h.text,
+                    number: h.number,
                 })
                 .collect();
             /* Text after the `end` in its paragraph becomes a paragraph of
@@ -756,7 +783,27 @@ impl DocumentTree {
                 ..Default::default()
             };
         }
-        let mut text = e.text.clone();
+        let mut text = String::new();
+        if let Some(number) = &e.number {
+            let indent = self
+                .resolve_style_cascade(Some(&style_id))
+                .merged_with(direct.clone())
+                .indent
+                .start_twips;
+            let end = indent.max(0) + number.chars().count() as i32 * TOC_NUMBER_CHAR_TWIPS;
+            let stop = (end / TOC_NUMBER_STOP_TWIPS + 1) * TOC_NUMBER_STOP_TWIPS;
+            direct.tab_stops.insert(
+                0,
+                TabStop {
+                    position_pt: stop as f32 / 20.0,
+                    kind: TabKind::Left,
+                    leader: TabLeader::None,
+                },
+            );
+            text.push_str(number);
+            text.push('\t');
+        }
+        text.push_str(&e.text);
         let show_number = sw.shows_page_number(e.level);
         let mut page_range: Option<(u32, u32)> = None;
         if show_number {
@@ -1182,6 +1229,80 @@ mod tests {
             "Methodology\t1"
         );
         assert_eq!(re.toc_regions()[0].last, 4);
+    }
+
+    /// Issue #973 — a numbered heading keeps its number in the table: number,
+    /// tab, text, tab, page, all of it the link. A bullet is left out.
+    #[test]
+    fn an_entry_starts_with_the_number_of_its_heading() {
+        use crate::numbering::{ListSynthesisKind, NumFmt};
+        let mut doc = five_heading_doc();
+        let num_id = doc
+            .numbering_mut()
+            .start_new_list(ListSynthesisKind::Number);
+        let abs = doc.numbering.num_instances[&num_id].abstract_num_id;
+        let levels = |doc: &mut DocumentTree, f: &dyn Fn(&mut crate::numbering::LvlDef)| {
+            for l in doc.numbering_mut().levels_mut() {
+                f(l);
+            }
+        };
+        levels(&mut doc, &|l| {
+            l.num_fmt = NumFmt::Decimal;
+            l.lvl_text = (1..=l.ilvl + 1)
+                .map(|n| format!("%{n}"))
+                .collect::<Vec<_>>()
+                .join(".");
+        });
+        assert_eq!(
+            doc.numbering.abstract_nums[&abs].levels[1].lvl_text,
+            "%1.%2"
+        );
+        doc.blocks = doc
+            .blocks
+            .iter()
+            .map(|b| match b {
+                Block::Paragraph(p) => {
+                    let mut p = p.clone();
+                    p.list_item = p
+                        .style_id
+                        .as_deref()
+                        .and_then(|id| id.strip_prefix("Heading"))
+                        .map(|n| crate::ListItem {
+                            num_id,
+                            ilvl: n.parse::<u8>().unwrap() - 1,
+                        });
+                    Block::Paragraph(p)
+                }
+                other => other.clone(),
+            })
+            .collect();
+        let doc = doc.with_list_markers_refreshed();
+        let (out, changed) = doc.regenerate_tocs(&|_| Some("7".into()));
+        assert!(changed);
+        let entry =
+            |d: &DocumentTree, i: u32| d.paragraph_at_path(&BlockPath::top(i)).unwrap().clone();
+        assert_eq!(entry(&out, 0).text, "1\tIntroduction\t7");
+        let second = entry(&out, 1);
+        assert_eq!(second.text, "1.1\tBackground\t7");
+        let stops: Vec<_> = second
+            .direct_overrides
+            .tab_stops
+            .iter()
+            .map(|t| (t.position_pt, t.kind))
+            .collect();
+        assert_eq!(stops[0], (44.0, TabKind::Left));
+        assert_eq!(stops[1].1, TabKind::Right);
+        assert!(second.list_item.is_none(), "the entry is no item itself");
+        if let Some(link) = second.hyperlinks.first() {
+            assert_eq!((link.start, link.end as usize), (0, second.text.len()));
+        }
+        let (_, again) = out.regenerate_tocs(&|_| Some("7".into()));
+        assert!(!again, "an unchanged table is left alone");
+        /* A bullet is no number. */
+        let mut bullets = doc.clone();
+        levels(&mut bullets, &|l| l.num_fmt = NumFmt::Bullet);
+        let (out, _) = bullets.regenerate_tocs(&|_| Some("7".into()));
+        assert_eq!(entry(&out, 0).text, "Introduction\t7");
     }
 
     /// Issue #360 — the PDF outline level: `Heading N` by id or name, the

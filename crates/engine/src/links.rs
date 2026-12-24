@@ -41,7 +41,7 @@ use crate::{
 
 /// The anchor Word writes for "Top of the document": no bookmark has this
 /// name.
-const TOP_OF_DOCUMENT: &str = "_top";
+pub const TOP_OF_DOCUMENT: &str = "_top";
 
 /// The bytes of an inline object's sentinel (`U+FFFC`).
 const SENTINEL_LEN: u32 = '\u{FFFC}'.len_utf8() as u32;
@@ -208,7 +208,7 @@ impl Paragraph {
 
     /// The parts of `[lo, hi)` that are not tracked as deleted (or moved
     /// away).
-    fn live_ranges(&self, lo: u32, hi: u32) -> Vec<(u32, u32)> {
+    pub(crate) fn live_ranges(&self, lo: u32, hi: u32) -> Vec<(u32, u32)> {
         let dead = union(
             self.revisions
                 .iter()
@@ -405,17 +405,31 @@ impl DocumentTree {
     }
 
     /// The display text of `scope` (empty at a caret); `None` when it cannot
-    /// be edited as one line of text: several paragraphs, a picture, a field.
+    /// be edited as one line of text: several paragraphs, a picture, a field,
+    /// hidden text.
     pub fn link_text(&self, scope: &LinkScope) -> Option<String> {
         match scope {
-            LinkScope::Link { path, link } => self
-                .paragraph_at_path(path)?
-                .display_text(link.start, link.end),
-            LinkScope::Text { path, lo, hi } => {
-                self.paragraph_at_path(path)?.display_text(*lo, *hi)
-            }
+            LinkScope::Link { path, link } => self.display_text(path, link.start, link.end),
+            LinkScope::Text { path, lo, hi } => self.display_text(path, *lo, *hi),
             LinkScope::Many(_) => None,
         }
+    }
+
+    /// [`Paragraph::display_text`]; `None` also when some of the range is
+    /// hidden (issue #857): a dialog would show words the page does not, and a
+    /// new text would take them away unseen.
+    fn display_text(&self, path: &BlockPath, lo: u32, hi: u32) -> Option<String> {
+        let para = self.paragraph_at_path(path)?;
+        if lo < hi && self.hides_some_of(path, para, lo, hi) {
+            return None;
+        }
+        para.display_text(lo, hi)
+    }
+
+    /// Whether some of `[lo, hi)` of the paragraph `para` at `path` is hidden.
+    fn hides_some_of(&self, path: &BlockPath, para: &Paragraph, lo: u32, hi: u32) -> bool {
+        let seen = self.hidden_text().visible_at(self, path, para);
+        seen.hidden().iter().any(|&(a, b)| a < hi && lo < b)
     }
 
     /// Make or change the link of `scope`. Returns the tree and the caret at
@@ -497,6 +511,18 @@ impl DocumentTree {
             None => doc.insert_text(pos, text),
         };
         let end = at + text.len() as u32;
+        /* Issue #857: the text beside the caret may be hidden, and the new
+        text took its formatting from there. The link shows. */
+        let hidden = doc
+            .paragraph_at_path(path)
+            .is_some_and(|p| doc.hides_some_of(path, p, at, end));
+        if hidden {
+            let before = self.paragraph_at_path(path)?;
+            let layer = self.table_layer_at(path);
+            let rules = self.hidden_text().in_table_cell(layer.as_ref());
+            let style = rules.typing_style(before, at, &self.link_styles);
+            doc.edit_paragraph(path, |p| *p = p.set_style(at, end, style));
+        }
         if let Some(typing) = edit.typing {
             doc.edit_paragraph(path, |p| *p = p.apply_style(at, end, typing.clone()));
         }
@@ -800,23 +826,29 @@ impl DocumentTree {
     /// Word, without regard to case. A bookmark inside a text box or a note is
     /// where that box is anchored or that note is referenced.
     pub fn anchor_place(&self, name: &str) -> Option<LogicalPos> {
+        self.anchor(name).map(|(at, _)| at)
+    }
+
+    /// [`Self::anchor_place`], and the name as the document spells it.
+    pub fn anchor(&self, name: &str) -> Option<(LogicalPos, String)> {
         if name == TOP_OF_DOCUMENT {
-            return Some(LogicalPos::new(self.path_to_first_paragraph_deep()?, 0));
+            let at = LogicalPos::new(self.path_to_first_paragraph_deep()?, 0);
+            return Some((at, name.to_owned()));
         }
         let folded = name.to_lowercase();
         self.find_anchor(&|n| n == name)
             .or_else(|| self.find_anchor(&|n| n.to_lowercase() == folded))
     }
 
-    fn find_anchor(&self, is: &dyn Fn(&str) -> bool) -> Option<LogicalPos> {
-        let mut found: Option<LogicalPos> = None;
+    fn find_anchor(&self, is: &dyn Fn(&str) -> bool) -> Option<(LogicalPos, String)> {
+        let mut found: Option<(LogicalPos, String)> = None;
         visit_rendered_paragraphs(self.blocks.iter(), &mut Vec::new(), 0, &mut |steps, p| {
             if found.is_some() {
                 return;
             }
             let own = p.bookmarks_at().into_iter().find(|(n, _)| is(n));
-            let at = own.map(|(_, at)| at).or_else(|| {
-                let holder = p.inline_objects.iter().find(|o| {
+            let inside = || {
+                p.inline_objects.iter().find_map(|o| {
                     let story = match &o.kind {
                         InlineKind::TextBox { story, .. } => Some(&story.body),
                         InlineKind::FootnoteRef { id, .. } => {
@@ -827,15 +859,14 @@ impl DocumentTree {
                         }
                         _ => None,
                     };
-                    story.is_some_and(|body| holds_bookmark(body, is))
-                });
-                holder.map(|o| o.at)
-            });
-            found = at.map(|at| {
+                    Some((bookmark_in(story?, is)?, o.at))
+                })
+            };
+            found = own.or_else(inside).map(|(name, at)| {
                 let path = BlockPath {
                     steps: steps.to_vec(),
                 };
-                LogicalPos::new(path, at)
+                (LogicalPos::new(path, at), name)
             });
         });
         found
@@ -899,20 +930,24 @@ impl DocumentTree {
     }
 }
 
-/// `true` when a paragraph of `blocks`, at any table or text-box depth, has a
-/// bookmark `is` accepts.
-fn holds_bookmark<'a>(
+/// The first bookmark of `blocks`, at any table or text-box depth, that `is`
+/// accepts.
+fn bookmark_in<'a>(
     blocks: impl IntoIterator<Item = &'a Block>,
     is: &dyn Fn(&str) -> bool,
-) -> bool {
-    let mut found = false;
+) -> Option<String> {
+    let mut found = None;
     for_each_paragraph_nested(blocks, &mut |_, p| {
-        found = found
-            || p.bookmarks_at().iter().any(|(n, _)| is(n))
-            || p.inline_objects.iter().any(|o| {
-                matches!(&o.kind, InlineKind::TextBox { story, .. }
-                    if holds_bookmark(&story.body, is))
-            });
+        if found.is_some() {
+            return;
+        }
+        let own = p.bookmarks_at().into_iter().map(|(n, _)| n).find(|n| is(n));
+        found = own.or_else(|| {
+            p.inline_objects.iter().find_map(|o| match &o.kind {
+                InlineKind::TextBox { story, .. } => bookmark_in(&story.body, is),
+                _ => None,
+            })
+        });
     });
     found
 }

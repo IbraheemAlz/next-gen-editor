@@ -29,6 +29,7 @@ import {
     type Color,
 } from '@nge/core';
 import { Dialog } from './Dialog';
+import { NumberField } from './NumberField';
 import { MAX_SPACING_PT, SPACING_STEP_PT, formatSpacingPt, parseSpacingPt } from './spacingPt';
 import './StyleEditDialog.css';
 
@@ -350,23 +351,14 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                         Font size (pt)
                     </label>
                     <div class="nge-form__inline">
-                        <input
+                        <NumberField
                             id="nge-style-edit-size"
                             class="nge-form__input nge-style-edit__size"
-                            type="number"
                             min={1}
                             step={0.5}
                             placeholder="Leave unchanged"
-                            value={fontSize() ?? ''}
-                            onInput={(e) => {
-                                const raw = e.currentTarget.value.trim();
-                                if (raw === '') {
-                                    setFontSize(undefined);
-                                    return;
-                                }
-                                const v = parseFloat(raw);
-                                setFontSize(Number.isFinite(v) ? v : undefined);
-                            }}
+                            value={fontSize()}
+                            onNumber={(pt) => setFontSize(Number.isFinite(pt) ? pt : undefined)}
                         />
                         <ResetButton
                             when={fontSize() !== undefined}

@@ -7,13 +7,19 @@
 //! (`StyleContext::cell_paragraph`, so the paragraph and table caches key it
 //! too), the column widths and the accessibility tree.
 
-use engine::text_input::PAGE_BREAK;
+use engine::text_input::{COLUMN_BREAK, PAGE_BREAK};
 
 /// `text` as a cell lays it out: every page break is
-/// [`layout::INERT_BREAK`], at the same byte. `None` when there is none.
+/// [`layout::INERT_BREAK`], and a column break (issue #871) only ends its
+/// line, each at the same byte. `None` when there is none.
 pub(crate) fn laid_out(text: &str) -> Option<String> {
-    text.contains(PAGE_BREAK)
-        .then(|| text.replace(PAGE_BREAK, layout::INERT_BREAK.encode_utf8(&mut [0; 4])))
+    let as_laid = |c: char| match c {
+        PAGE_BREAK => layout::INERT_BREAK,
+        COLUMN_BREAK => engine::run_content::CARRIAGE_RETURN,
+        c => c,
+    };
+    text.contains([PAGE_BREAK, COLUMN_BREAK])
+        .then(|| text.chars().map(as_laid).collect())
 }
 
 /// `text` as it reads in a cell: without its page breaks.

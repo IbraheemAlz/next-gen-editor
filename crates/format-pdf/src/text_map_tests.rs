@@ -437,6 +437,34 @@ fn emoji_are_pictures_that_read_as_their_text() {
     }
 }
 
+/// Issue #855 — a scaled run's emoji are as wide as its letters (they used to
+/// keep their width and cover the text behind them).
+#[test]
+fn an_emoji_in_a_scaled_run_is_scaled_too() {
+    let (stack, page, texts) = emoji_fixture();
+    let mut narrow = page.clone();
+    for b in &mut narrow.blocks {
+        let layout::LayoutBlock::Paragraph(p) = b else {
+            continue;
+        };
+        for run in p.lines.iter_mut().flat_map(|l| &mut l.runs) {
+            run.attrs.fx.x_scale = 0.5;
+        }
+    }
+    /* `w 0 0 h x y cm` right before the picture. */
+    let size = |page: &PageBox| {
+        let (pdf, _) = export_report(page, &stack, &texts);
+        let content = String::from_utf8_lossy(&content_streams(&pdf).concat()).into_owned();
+        let (before, _) = content.split_once("/Em0 Do").expect("the first emoji");
+        let matrix = before.trim_end().lines().last().expect("its matrix");
+        let n: Vec<f32> = matrix.split(' ').flat_map(str::parse).collect();
+        (n[0], n[3])
+    };
+    let ((w, h), (narrow_w, narrow_h)) = (size(&page), size(&narrow));
+    assert!((narrow_w - w / 2.0).abs() < 0.01, "{narrow_w} of {w}");
+    assert_eq!(narrow_h, h);
+}
+
 /* ================================================================
 Issue #681 — text that cannot reach the page is reported, never
 silently dropped; a non-finite operand never reaches a stream.

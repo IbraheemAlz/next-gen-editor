@@ -593,3 +593,137 @@ fn a_caret_names_the_word_it_touches() {
     assert_eq!(bare_word_at(text, text.len()), Some((19, 24)));
     assert_eq!(bare_word_at("", 0), None);
 }
+
+fn secret() -> SpanStyle {
+    SpanStyle {
+        vanish: Some(true),
+        ..Default::default()
+    }
+}
+
+fn italic() -> SpanStyle {
+    SpanStyle {
+        italic: Some(true),
+        ..Default::default()
+    }
+}
+
+/// Issue #857 — hidden text is no source: what is painted has the look of
+/// the text a reader sees, and shows.
+#[test]
+fn the_brush_takes_what_shows_and_never_hides() {
+    let shows = |d: &DocumentTree| {
+        let hidden = d.hidden_text();
+        hidden.ranges(para(d, 2)).is_empty() && !hidden.mark(para(d, 2))
+    };
+    let word = || target(2, 0, 4, true);
+    let d = heading(&doc(&["gone", "note Title", "word"]), 0);
+    let d = edit(&d, 0, |p| {
+        *p = p.set_style(0, 4, secret());
+        p.mark_style = Some(Box::new(secret()));
+    });
+    let d = edit(&d, 1, |p| {
+        *p = p.set_style(0, 5, secret()).set_style(5, 10, italic());
+        p.mark_style = Some(Box::new(secret()));
+    });
+    /* A hidden run in front of the text, a hidden paragraph in front of it. */
+    for from in [
+        vec![target(1, 0, 10, true)],
+        vec![target(0, 0, 4, true), target(1, 0, 10, true)],
+    ] {
+        let copied = d.copy_formatting(&from, &defaults()).expect("copied");
+        let painted = paint(&d, &copied, word());
+        assert_eq!(para(&painted, 2).style_at(0), italic());
+        assert_eq!(para(&painted, 2).style_id, None);
+        assert!(shows(&painted));
+    }
+    /* Nothing but hidden text: its style is painted, not its hiding. */
+    let painted = paint(&d, &copy(&d, target(0, 0, 4, true)), word());
+    assert_eq!(para(&painted, 2).style_id.as_deref(), Some("Heading1"));
+    assert!(shows(&painted));
+    /* A style that hides its text: typing there shows, and Ctrl+Space keeps
+    it so. */
+    let mut d = d;
+    if let Some(s) = d.styles.get_mut("Heading1") {
+        s.run.vanish = Some(true);
+    }
+    let at = pos(0, 2);
+    let own = d.hidden_text().typing_style(para(&d, 0), 2, &[]);
+    assert_eq!(own.vanish, Some(false));
+    assert_eq!(d.plain_typing_patch(&at, &own, &defaults()), None);
+}
+
+/// Both halves come from one paragraph: an empty one in front is the whole
+/// source, one whose end the selection only touches is none.
+#[test]
+fn the_brush_never_mixes_two_paragraphs() {
+    let red = SpanStyle {
+        color: Some([200, 0, 0, 255]),
+        ..Default::default()
+    };
+    let source = |first: &str| {
+        let d = heading(&doc(&[first, "note", "word"]), 0);
+        let d = edit(&d, 0, |p| p.mark_style = Some(Box::new(italic())));
+        edit(&d, 1, |p| *p = p.set_style(0, 4, red.clone()))
+    };
+    let painted = |d: &DocumentTree, end: u32| {
+        let from = [target(0, end, end, true), target(1, 0, 4, false)];
+        let copied = d.copy_formatting(&from, &defaults()).expect("copied");
+        para(&paint(d, &copied, target(2, 0, 4, true)), 2).clone()
+    };
+    let p = painted(&source(""), 0);
+    assert_eq!(p.style_id.as_deref(), Some("Heading1"));
+    assert_eq!(p.style_at(0), italic());
+    let p = painted(&source("Title"), 5);
+    assert_eq!(p.style_id, None);
+    assert_eq!(p.style_at(0), red);
+}
+
+/// Issue #999 — a format out of a damaged snapshot: painting it names no
+/// size, so no guard of a command sees one.
+#[test]
+fn a_copied_format_is_held_to_words_bounds() {
+    let mut hostile = doc(&["huge"]);
+    let p = hostile.blocks[0].as_paragraph_mut().expect("a paragraph");
+    let huge = SpanStyle {
+        font_size: Some(1e9),
+        ..Default::default()
+    };
+    p.spans = vec![StyleRun {
+        start: 0,
+        end: 4,
+        style: huge.clone(),
+    }];
+    p.mark_style = Some(Box::new(huge));
+    p.props.indent.start_twips = i32::MAX;
+    let mut copied = hostile
+        .copy_formatting(&[target(0, 0, 4, true)], &defaults())
+        .expect("copied");
+    assert_eq!(copied.repair_bounds(), 5, "own and look twice, the indent");
+    assert_eq!(copied.repair_bounds(), 0, "all of it at once");
+    let painted = paint(&doc(&["plain"]), &copied, target(0, 0, 5, true));
+    assert_eq!(crate::first_font_size_beyond_bound(&painted), None);
+    assert_eq!(crate::first_point_field_beyond_bound(&painted), None);
+}
+
+/// Unshaded text painted over a word its style shades is unshaded; over a
+/// plain one nothing is written.
+#[test]
+fn the_brush_takes_a_styles_shading_off() {
+    let mut d = heading(&doc(&["plain", "word", "text"]), 1);
+    if let Some(s) = d.styles.get_mut("Heading1") {
+        s.run.bg_color = Some([255, 255, 0, 255]);
+    }
+    let shading = |d: &DocumentTree| {
+        let p = para(d, 1);
+        d.resolve_text_style(p.style_id.as_deref(), Some(&p.style_at(0)))
+            .shading()
+    };
+    assert_eq!(shading(&d), Some([255, 255, 0, 255]));
+    let copied = copy(&d, target(0, 0, 3, false));
+    let painted = paint(&d, &copied, target(1, 0, 4, false));
+    assert_eq!(shading(&painted), None);
+    let to = [target(2, 0, 4, false)];
+    let again = d.try_paste_formatting(&to, &copied, &defaults(), FormatReview::default());
+    assert!(again.is_none(), "nothing to change");
+}

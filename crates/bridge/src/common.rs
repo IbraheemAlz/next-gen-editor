@@ -334,6 +334,11 @@ pub struct BridgePageMarks {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub watermark: Option<BridgeWatermark>,
+    /// The watermark is a picture (Word's "Picture watermark"): there is one
+    /// to remove, but no text to show in the menu.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[tsify(optional)]
+    pub picture_watermark: bool,
 }
 
 /// Underline decoration style.

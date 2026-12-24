@@ -5,9 +5,10 @@
  *
  * A click (or Enter on the focused one) inserts the symbol exactly as if it had
  * been typed: `INSERT_TEXT` at the engine's own caret, in the formatting the
- * caret carries. The picker stays open for the next one; Escape, its button
- * and a press outside close it and typing goes on in the document. Enter in
- * the search box inserts the first match.
+ * caret carries (behind a selected picture, see `beforeInsert`). The picker
+ * stays open for the next one; Escape, its button and a press outside close it
+ * and typing goes on in the document. Enter in the search box inserts the
+ * first match.
  *
  * The page may not have a face for a rare character (the Saudi riyal sign is
  * from 2025), so the host names the faces the document is drawn with in
@@ -56,7 +57,14 @@ function keepInWindow(box: HTMLElement): void {
     if (by !== 0) box.style.translate = `${by}px`;
 }
 
-export const SymbolPicker: Component = () => {
+export interface SymbolPickerProps {
+    /** Runs right before a symbol goes in at the engine's caret. A host that
+     *  keeps a selection of its own (a selected picture) moves the caret
+     *  there first; `false`: no text can go there, so none does. */
+    beforeInsert?: () => boolean;
+}
+
+export const SymbolPicker: Component<SymbolPickerProps> = (props) => {
     const cmd = createEditorCommands();
     const state = createEditorState();
     const gate = protectionGate(state, 'insertText');
@@ -133,6 +141,7 @@ export const SymbolPicker: Component = () => {
     });
 
     const insert = async (entry: SymbolEntry) => {
+        if (props.beforeInsert?.() === false) return;
         const evt = await cmd.insertText(entry.char);
         /* A refusal is the error toast's to explain. */
         if (evt.type === 'ERROR') return;

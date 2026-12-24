@@ -125,9 +125,13 @@ fn package(p: &str, rels: bool) -> Vec<u8> {
             parts.push((format!("word/_rels/{name}.xml.rels"), story_rels(name)));
         }
     }
+    zipped(&parts)
+}
+
+fn zipped(parts: &[(String, String)]) -> Vec<u8> {
     let mut buf = Vec::new();
     let mut zip = ZipWriter::new(Cursor::new(&mut buf));
-    for (name, xml) in &parts {
+    for (name, xml) in parts {
         zip.start_file(name, SimpleFileOptions::default())
             .expect("start");
         zip.write_all(xml.as_bytes()).expect("write");
@@ -302,6 +306,85 @@ fn an_edited_story_keeps_its_link_and_its_relationship() {
     }
     let back = read_docx(&saved).expect("reopen").document;
     assert_eq!(addresses(&back), expected());
+}
+
+/// A save without the source package (a recovery that lost it) has none of
+/// its relationships: an untouched link gets a row of its own, in the body, a
+/// table, a text box and a note, and none is left naming a row that is not
+/// there.
+#[test]
+fn a_save_without_the_package_declares_every_link_it_writes() {
+    let p = format!("{}{}", linked(), in_table(&linked()));
+    let mut doc = read_docx(&package(&p, true)).expect("read").document;
+    doc.source_package = None;
+    let saved = save_docx(&doc).expect("save");
+    for (part, links) in [("document", 4), ("footnotes", 2), ("endnotes", 2)] {
+        let xml = entry(&saved, &format!("word/{part}.xml"));
+        let rels = entry(&saved, &format!("word/_rels/{part}.xml.rels"));
+        let ids: Vec<&str> = xml
+            .split("<w:hyperlink r:id=\"")
+            .skip(1)
+            .map(|rest| rest.split('"').next().expect("an id"))
+            .collect();
+        assert_eq!(ids.len(), links, "{part}: {xml}");
+        for id in ids {
+            assert!(
+                rels.contains(&format!("Id=\"{id}\"")),
+                "{part} {id}: {rels}"
+            );
+        }
+    }
+    let back = read_docx(&saved).expect("reopen").document;
+    let body: Vec<Block> = back.blocks.iter().cloned().collect();
+    for blocks in [&body[..1], &body[1..], &back.footnote_stories[&1].body] {
+        let p = first_paragraph(blocks);
+        assert_eq!(p.hyperlinks.len(), 1);
+        assert!(p.hyperlinks[0].target.starts_with("https://"));
+    }
+}
+
+/// "Link to Previous" off: the section's own header starts as a copy of the
+/// inherited one. Its markup names rows of the original's rels (links,
+/// pictures, charts), so the new part has every one of them; a link added to
+/// the copy is one row more.
+#[test]
+fn a_copied_header_has_the_relationships_its_markup_names() {
+    let doc = read_docx(&package(&linked(), true)).expect("read").document;
+    let save = |doc: &DocumentTree, rid: &str| {
+        let mut doc = doc.clone();
+        doc.body_section.header_refs.default = Some(rid.to_owned());
+        save_docx(&doc).expect("save")
+    };
+    let (copied, first) = doc.with_copied_part(true, "rId10");
+    let saved = save(&copied, &first);
+    for part in ["header1", "header2"] {
+        let rels = entry(&saved, &format!("word/_rels/{part}.xml.rels"));
+        assert_eq!(rels, story_rels("header1"), "{part}");
+    }
+    let back = read_docx(&saved).expect("reopen").document;
+    let shown = back.body_section.header_refs.default.as_deref();
+    let p = first_paragraph(&back.headers[shown.expect("a header")]);
+    assert_eq!(p.hyperlinks[0].target, "https://header1/");
+
+    /* A copy of the copy, with a link of its own. */
+    let (again, second) = copied.with_copied_part(true, &first);
+    let mut blocks = again.headers[&second].clone();
+    blocks.push(Block::Paragraph(Paragraph {
+        text: "mine".into(),
+        hyperlinks: vec![Hyperlink {
+            start: 0,
+            end: 4,
+            target: "https://mine.example/".into(),
+            ..Default::default()
+        }],
+        dirty: true,
+        ..Default::default()
+    }));
+    let again = again.with_updated_header_part(&second, blocks);
+    let rels = entry(&save(&again, &second), "word/_rels/header2.xml.rels");
+    for part in [r#"Id="rId3""#, "https://header1/", "https://mine.example/"] {
+        assert!(rels.contains(part), "{part}: {rels}");
+    }
 }
 
 /// A link added in a story whose part has no rels part gets one, with one
@@ -803,4 +886,46 @@ fn a_recorded_link_edit_is_a_deletion_and_an_insertion() {
     let rejected = back.resolve_all_revisions(false);
     let p = rejected.blocks[0].as_paragraph().expect("paragraph");
     assert_eq!((p.text.as_str(), p.links().len()), ("see here", 0));
+}
+
+/// Issue #1005 — a relationship id is a value: `a&amp;b` in a part and in its
+/// rels both say `a&b`. Written back bare, it made the part no XML, and the
+/// save gate refused every save.
+#[test]
+fn a_relationship_id_is_written_as_a_value() {
+    let mut parts = entries(&package(&linked(), true));
+    for (_, xml) in &mut parts {
+        *xml = xml.replace("rId3", "a&amp;b");
+    }
+    let doc = read_docx(&zipped(&parts)).expect("read").document;
+    assert_eq!(addresses(&doc), expected());
+    let edited = |keep: bool| {
+        edit_every_story(&doc, &|p| {
+            p.text.push('!');
+            p.spans.last_mut().expect("a span").end += 1;
+            if !keep {
+                p.hyperlinks[0].attrs.clear();
+            }
+        })
+    };
+    let saved = save_docx(&edited(true)).expect("save");
+    for (name, xml) in &parts {
+        if name.ends_with(".rels") {
+            assert_eq!(&entry(&saved, name), xml, "{name}");
+        }
+    }
+    let link = r#"<w:hyperlink r:id="a&amp;b" w:tooltip="a &amp; b" w:history="1">"#;
+    for part in ["document", "header1", "footer1", "footnotes", "endnotes"] {
+        let xml = entry(&saved, &format!("word/{part}.xml"));
+        assert!(xml.contains(link), "{part}: {xml}");
+    }
+    /* A link made here to the same address takes the row it finds. */
+    let saved = save_docx(&edited(false)).expect("save");
+    let xml = entry(&saved, "word/document.xml");
+    assert!(xml.contains(r#"<w:hyperlink r:id="a&amp;b">"#), "{xml}");
+
+    let mut picture = String::new();
+    emit_pic_graphic("a&b", 1, 1, &Default::default(), &mut picture);
+    let embed = r#"<a:blip r:embed="a&amp;b"/>"#;
+    assert!(picture.contains(embed), "{picture}");
 }

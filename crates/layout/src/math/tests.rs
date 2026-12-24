@@ -8,14 +8,14 @@ use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 use text_pipeline::LoadedFont;
 
-const PX: f32 = 100.0;
+pub(super) const PX: f32 = 100.0;
 
 fn face(id: &str, bytes: &[u8]) -> (String, Arc<LoadedFont>) {
     let font = LoadedFont::parse(id.to_owned(), bytes.to_vec()).expect("font");
     (id.to_owned(), Arc::new(font))
 }
 
-fn stacks() -> &'static [FontStack; 2] {
+pub(super) fn stacks() -> &'static [FontStack; 2] {
     static STACKS: OnceLock<[FontStack; 2]> = OnceLock::new();
     STACKS.get_or_init(|| {
         let text = HashMap::from([
@@ -37,7 +37,7 @@ fn stacks() -> &'static [FontStack; 2] {
     })
 }
 
-fn set_in(fonts: &FontStack, xml: &str, width: f32) -> MathBox {
+pub(super) fn set_in(fonts: &FontStack, xml: &str, width: f32) -> MathBox {
     let formula = format_docx::read_formula(xml.as_bytes());
     let base = MathBase {
         px_size: PX,
@@ -256,6 +256,8 @@ fn a_display_formula_takes_its_line() {
     let x = omml::run("x");
     let at = |jc: &str| {
         let b = set_in(&stacks()[0], &omml::display(jc, &x), 1000.0);
+        assert!(b.width < PX && b.slack == 0.0, "as wide as its content");
+        let b = b.in_line(1000.0);
         assert_eq!(b.width, 1000.0);
         one(&b, 'x').0
     };
@@ -263,7 +265,7 @@ fn a_display_formula_takes_its_line() {
     assert!(at("") > 400.0 && at("") < 500.0 && at("center") == at(""));
     assert!(at("right") > 900.0);
     let inline = set_in(&stacks()[0], &omml::inline(&x), 1000.0);
-    assert!(inline.width < PX && inline.slack == 0.0);
+    assert!(inline.width < PX && inline.lead.is_none());
 }
 
 /// Arabic letters join, right to left, in a face that has them.
@@ -351,4 +353,145 @@ fn a_huge_formula_is_set_quickly_on_a_small_stack() {
         .join()
         .expect("no overflow");
     assert!(started.elapsed().as_secs() < 30);
+}
+
+fn glyphs(b: &MathBox) -> impl Iterator<Item = (&MathGlyphRun, &MathGlyph)> {
+    b.runs
+        .iter()
+        .flat_map(|r| r.glyphs.iter().map(move |g| (r, g)))
+}
+
+/// The face `c` is drawn with.
+fn face_of(b: &MathBox, c: char) -> &str {
+    let run = glyphs(b).find(|(_, g)| g.ch == Some(c));
+    &run.unwrap_or_else(|| panic!("{c} in {b:?}")).0.font
+}
+
+/// Words in a formula, as those of a paragraph: what the text face lacks
+/// comes from another face, or is a visible box, and the letters around it
+/// stay where they are.
+#[test]
+fn no_character_of_words_vanishes() {
+    let words = |fonts, text| set_in(fonts, &omml::inline(&omml::words(text)), 0.0);
+    for fonts in stacks() {
+        let b = words(fonts, "for all x ∈ S, 速 ok سطح ∈");
+        assert!(glyphs(&b).all(|(_, g)| g.id != 0), "{b:?}");
+        assert_eq!(all(&b, '∈').len(), 2);
+        assert_eq!([face_of(&b, 'f'), face_of(&b, 'k')], ["liberation"; 2]);
+        assert_eq!(face_of(&b, 'ح'), "naskh");
+        let math = fonts.math_face().is_some();
+        assert_eq!(face_of(&b, '∈') == "math", math);
+    }
+    let symbols = face(
+        "symbols",
+        include_bytes!("../../../../ts/public/fonts/NotoSansSymbols2-Regular.ttf"),
+    );
+    let faces = HashMap::from([
+        face(
+            "liberation",
+            include_bytes!("../../../../ts/public/fonts/LiberationSans-Regular.ttf"),
+        ),
+        symbols,
+    ]);
+    let b = words(&FontStack::from_faces(faces, "liberation"), "✓ valid");
+    assert_eq!(
+        [face_of(&b, '✓'), face_of(&b, 'v')],
+        ["symbols", "liberation"]
+    );
+    assert!(glyphs(&b).all(|(_, g)| g.id != 0), "{b:?}");
+}
+
+/// "Cambria Math" names letters with serifs, not the default family.
+#[test]
+fn words_in_cambria_math_have_serifs() {
+    let faces = HashMap::from([
+        face(
+            "liberation",
+            include_bytes!("../../../../ts/public/fonts/LiberationSans-Regular.ttf"),
+        ),
+        face(
+            "caladea",
+            include_bytes!("../../../../ts/public/fonts/Caladea-Regular.ttf"),
+        ),
+    ]);
+    let xml = omml::words("if").replace(
+        "<m:t",
+        "<w:rPr><w:rFonts w:ascii=\"Cambria Math\" w:hAnsi=\"Cambria Math\"/></w:rPr><m:t",
+    );
+    let fonts = FontStack::from_faces(faces, "liberation");
+    let b = set_in(&fonts, &omml::inline(&xml), 0.0);
+    assert_eq!(face_of(&b, 'f'), "caladea");
+}
+
+/// A brace over wide content is put together from parts. It stands as close
+/// to the content as one that is a single glyph.
+#[test]
+fn a_wide_brace_stands_as_close_as_a_narrow_one() {
+    let fonts = &stacks()[0];
+    let font = fonts.face("math").expect("face");
+    let gap = |content: &str, parts: std::ops::Range<usize>| {
+        let xml = omml::group('⏞', "top", &omml::run(content));
+        let b = set_in(fonts, &omml::inline(&xml), 0.0);
+        let sign = b.runs.iter().find(|r| r.glyphs[0].ch == Some('⏞'));
+        let sign = sign.expect("the brace");
+        assert!(parts.contains(&sign.glyphs.len()), "{sign:?}");
+        let ink = |g: &MathGlyph| g.y + font.glyph_extents(g.id).descent * sign.px_size;
+        let bottom = sign.glyphs.iter().map(ink).fold(f32::MIN, f32::max);
+        let x = glyphs(&b)
+            .find(|(r, _)| !std::ptr::eq(*r, sign))
+            .expect("x")
+            .1;
+        x.y - font.glyph_extents(x.id).ascent * PX - bottom
+    };
+    let (narrow, wide) = (gap("x", 1..2), gap(&"x".repeat(14), 3..99));
+    assert!((narrow - wide).abs() < 0.01 * PX, "{narrow} and {wide}");
+    assert!(narrow > 0.0 && narrow < 0.3 * PX, "{narrow}");
+}
+
+/// A phantom without ink and width (`\vphantom`) keeps its height in front of
+/// something, too.
+#[test]
+fn a_strut_makes_its_row_as_tall_as_itself() {
+    let tall = omml::fraction("bar", &omml::run("a"), &omml::run("b"));
+    let strut = omml::phantom("<m:show m:val=\"0\"/><m:zeroWid/>", &tall);
+    for fonts in stacks() {
+        let set = |c: &str| set_in(fonts, &omml::inline(c), 0.0);
+        let (b, own) = (set(&(strut.clone() + &omml::run("x"))), set(&tall));
+        assert_eq!((b.ascent, b.descent), (own.ascent, own.descent));
+        assert!(b.width < PX && b.rules.is_empty());
+    }
+}
+
+/// "1,000" is one number; the comma of a list has room behind it.
+#[test]
+fn the_comma_of_a_number_has_no_room_behind_it() {
+    for fonts in stacks() {
+        let room = |text: &str, next: char| {
+            let b = set_in(fonts, &omml::inline(&omml::run(text)), 0.0);
+            all(&b, next)[0].0 - one(&b, ',').0
+        };
+        let list = room("1,x", 'x');
+        assert!(room("1,000", '0') < list - 0.1 * PX);
+        assert!(room("x,000", '0') > list - 0.05 * PX);
+    }
+}
+
+/// An accent stands over the letter in front of it: in a word, and from a run
+/// of its own. An endless pile of them has an end whatever the runs.
+#[test]
+fn a_typed_accent_belongs_to_one_letter() {
+    const ACUTE: char = '\u{301}';
+    let run = |c: char| omml::run(&c.to_string());
+    for fonts in stacks() {
+        let set = |c: &str| set_in(fonts, &omml::inline(c), 0.0);
+        let from_letter = |b: &MathBox, c| one(b, ACUTE).0 - one(b, c).0;
+        let alone = from_letter(&set(&omml::upright("e\u{301}")), 'e');
+        let word = from_letter(&set(&omml::upright("cafe\u{301}s")), 'e');
+        assert!((alone - word).abs() < 0.01, "{alone} and {word}");
+        let one_run = from_letter(&set(&omml::run("x\u{301}")), 'x');
+        let two_runs = from_letter(&set(&(run('x') + &run(ACUTE))), 'x');
+        assert!((one_run - two_runs).abs() < 0.01);
+        let pile = |n: usize| set(&(run('x') + &run(ACUTE).repeat(n))).ascent;
+        assert!(pile(8) > pile(1) && pile(3_000) < 1.5 * pile(8));
+    }
 }

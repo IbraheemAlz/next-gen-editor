@@ -108,6 +108,15 @@ test('Page Color colours the whole page and is saved', async ({ page }) => {
     await expect(dialog).toHaveCount(0);
     await expectPaper(page, [16, 32, 48]);
 
+    /* Left with Escape, the dialog gives the keys back to the document: the
+     * menu it was opened from is gone. */
+    await menu(page, 'Page color').click();
+    await palette.getByRole('menuitem', { name: 'More Colors…' }).click();
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator(INPUT)).toBeFocused();
+
     /* Each choice is one undo step. */
     await page.locator(INPUT).focus();
     await page.keyboard.press('Control+z');

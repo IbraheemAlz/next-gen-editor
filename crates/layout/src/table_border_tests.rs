@@ -70,6 +70,7 @@ fn grid(
             cant_split: false,
             source_row: r as u32,
             exact_height: false,
+            border_above: above,
             border_below: border_room(&edge(r + 1 == rows), 1.0),
             closed: false,
         });
@@ -146,6 +147,36 @@ fn a_merged_cell_that_ends_with_the_table_closes_with_it() {
     assert_eq!(rows[1].cells[0].size.height, 2.0 * (H + 3.0) + 3.0);
     assert_eq!(rows[1].cells[0].padding_bottom, 3.0);
     assert_eq!(rows[1].cells[1].size.height, H + 3.0);
+}
+
+/// After a page break a row stands under a repeated header row or under
+/// nothing: it takes the room of the line that is drawn there.
+#[test]
+fn a_row_takes_the_room_of_the_line_above_it_on_its_page() {
+    let t = grid(3, 2, &stroke("single", 8, RED), &stroke("single", 8, RED));
+    let mut header = t.rows[0].clone();
+    header.border_below = 3.0;
+    let mut row = t.rows[1].clone();
+    let sizes = |r: &TableRowBox| {
+        let c = &r.cells[1];
+        [r.border_above, r.size.height, c.size.height, c.padding_top]
+    };
+    row.stand_under(Some(&header), 1.0);
+    assert_eq!(sizes(&row), [3.0, H + 3.0, H + 3.0, 3.0]);
+    row.stand_under(None, 1.0);
+    assert_eq!(sizes(&row), [1.0, H + 1.0, H + 1.0, 1.0], "its own line");
+    /* An exact height holds its border. Text at the row's bottom stays. */
+    row.exact_height = true;
+    for (lead, want) in [(0.0, 0.0), (0.5, 0.0), (5.0, 3.0)] {
+        let mut row = row.clone();
+        let mut text =
+            crate::boxes::ParagraphBox::collapsed(W, text_pipeline::ShapingDirection::Ltr);
+        text.origin.y = lead;
+        row.cells[1].content = vec![crate::boxes::LayoutBlock::Paragraph(text)];
+        row.stand_under(Some(&header), 1.0);
+        assert_eq!(sizes(&row), [3.0, H + 1.0, H + 1.0, 3.0]);
+        assert_eq!(row.cells[1].content[0].origin().y, want, "from {lead}");
+    }
 }
 
 /// A line stands in the room of its row; a vertical one is centred on its
@@ -270,6 +301,33 @@ fn the_thicker_stroke_wins_a_shared_line() {
     t.rows[0].cells[1].borders.left = stroke("single", 8, RED);
     let ink = painted(&t);
     assert_eq!(ink, vec![([98.5, 0.0, 101.5, H], BLUE)]);
+}
+
+/// Which one that is does not depend on the zoom: at 100 % both are one
+/// pixel wide.
+#[test]
+fn the_choice_between_two_strokes_is_the_same_at_every_zoom() {
+    let mut t = grid(1, 2, &None, &None);
+    t.rows[0].cells[0].borders.right = stroke("single", 6, BLUE);
+    t.rows[0].cells[1].borders.left = stroke("single", 4, RED);
+    let colours = |t: &TableBox| {
+        [0.5, 4.0 / 3.0, 4.0].map(BorderUnits::screen).map(|units| {
+            let mut out = Vec::new();
+            table_border_pieces(t, [0.0, 0.0], units, &mut |p| out.push(p.color));
+            out
+        })
+    };
+    let blue = vec![[BLUE[0], BLUE[1], BLUE[2], 255]];
+    assert_eq!(colours(&t), [blue.clone(), blue.clone(), blue.clone()]);
+
+    /* Equally thick: the darker one, whichever cell names it. */
+    const GREY: [u8; 3] = [200, 200, 200];
+    t.rows[0].cells[0].borders.right = stroke("single", 4, GREY);
+    t.rows[0].cells[1].borders.left = stroke("single", 4, BLUE);
+    assert_eq!(colours(&t), [blue.clone(), blue.clone(), blue.clone()]);
+    t.rows[0].cells[0].borders.right = stroke("single", 4, BLUE);
+    t.rows[0].cells[1].borders.left = stroke("single", 4, GREY);
+    assert_eq!(colours(&t), [blue.clone(), blue.clone(), blue]);
 }
 
 #[test]

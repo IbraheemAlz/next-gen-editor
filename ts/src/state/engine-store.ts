@@ -30,6 +30,7 @@ import { isShownByItsControl } from '@nge/ui/error-owners';
 import {
     SENTINEL_LEN,
     adjacentPicture,
+    leavesPicture,
     pictureHittable,
     storyMatches,
     storyOfImage,
@@ -758,10 +759,12 @@ export function createEngineStore(client: EngineClient) {
         });
     });
 
-    /* Issue #845 — the match a search goes to is selected, not the picture
-       that was; before the reply fans out, so its rects are drawn. */
+    /* Issue #845 — a match, a page, a comment the user went to is selected,
+       not the picture that was; before the reply fans out, so its caret and
+       rects are drawn. */
     client.onCommandReply((cmd, evt) => {
-        if (cmd.type === 'GO_TO_MATCH' && evt.type === 'SELECTION_CHANGED') clearSelectedImage();
+        const picture = selectedImageSig();
+        if (picture && leavesPicture(cmd, evt, picture, selection().range)) clearSelectedImage();
     });
 
     client.onCommandReply((cmd, evt) => {

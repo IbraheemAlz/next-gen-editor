@@ -58,6 +58,9 @@ use std::fmt;
 pub const LINE_BREAK: char = '\u{2028}';
 /// The model's spelling of a manual page break (`<w:br w:type="page"/>`).
 pub const PAGE_BREAK: char = '\u{000C}';
+/// The model's spelling of a manual column break (issue #871:
+/// `<w:br w:type="column"/>`; Word's own character for it).
+pub const COLUMN_BREAK: char = '\u{000E}';
 /// What a character XML cannot carry becomes when it is repaired.
 pub const REPLACEMENT: char = '\u{FFFD}';
 /// The model's inline-object sentinel (issue #580): never accepted from a
@@ -120,8 +123,10 @@ fn action(c: char, kind: Kind) -> Action {
     match c {
         '\u{FFFE}' | '\u{FFFF}' => Action::Refuse,
         OBJECT_SENTINEL => Action::Drop,
-        '\t' | '\n' | '\r' | '\u{B}' | '\u{C}' if kind == Kind::Line => Action::Map(' '),
-        '\t' | '\n' | '\r' | PAGE_BREAK => Action::Keep,
+        '\t' | '\n' | '\r' | '\u{B}' | PAGE_BREAK | COLUMN_BREAK if kind == Kind::Line => {
+            Action::Map(' ')
+        }
+        '\t' | '\n' | '\r' | PAGE_BREAK | COLUMN_BREAK => Action::Keep,
         '\u{B}' => Action::Map(LINE_BREAK),
         c if (c as u32) < 0x20 => Action::Drop,
         _ => Action::Keep,
@@ -214,7 +219,8 @@ mod tests {
     #[test]
     fn body_table() {
         assert_eq!(sanitize_input_text("a\u{1}b").unwrap(), "ab");
-        assert_eq!(sanitize_input_text("\u{0}\u{8}\u{E}\u{1F}x").unwrap(), "x");
+        assert_eq!(sanitize_input_text("\u{0}\u{8}\u{F}\u{1F}x").unwrap(), "x");
+        assert_eq!(sanitize_input_text("a\u{E}b").unwrap(), "a\u{E}b");
         assert_eq!(sanitize_input_text("a\u{B}b").unwrap(), "a\u{2028}b");
         assert_eq!(sanitize_input_text("a\u{C}b").unwrap(), "a\u{C}b");
         assert_eq!(sanitize_input_text("a\tb\nc\r").unwrap(), "a\tb\nc\r");

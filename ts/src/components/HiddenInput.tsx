@@ -32,7 +32,6 @@ import {
 } from '../state/engine-store';
 import { editShortcut } from '../input/edit-shortcuts';
 import {
-    caretAtEdge,
     isModifierOnly,
     pasteOver,
     pictureSelection,
@@ -53,6 +52,7 @@ import {
     type PasteOptions,
 } from '../input/clipboard';
 import { createClipboardPrefetch } from '../input/clipboard-cache';
+import { placeCaretForTyping } from '../input/typing-caret';
 import { devHooksEnabled, installDevHook } from '../dev-hooks';
 
 /** Map a non-composition `InputEvent` to an engine command. */
@@ -506,9 +506,8 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
        space) types behind it, like a letter (issue #780). */
     const postFormatting = (cmd: Command): void => {
         const picture = selectedImageForKeys();
-        if (picture && cmd.type === 'INSERT_TEXT') {
-            if (!storyMatches(picture, activeStoryForKeys())) return;
-            leaveImageSelection(props.client.dispatch(caretAtEdge(picture, 'after')));
+        if (cmd.type === 'INSERT_TEXT') {
+            if (!placeCaretForTyping(props.client)) return;
         } else if (picture && !selectPictureInEngine(picture)) {
             return;
         }

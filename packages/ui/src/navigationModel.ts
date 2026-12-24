@@ -1,9 +1,38 @@
 /**
- * navigationModel — what the Navigation pane says and lists (issue #845;
- * the Headings tab is the first half of #850). Pure.
+ * navigationModel — what the Navigation pane says and lists, and its keys
+ * (issue #845; the Headings tab is the first half of #850). Pure.
  */
-import type { BlockPath, HeaderFooterArea, OutlineHeading } from '@nge/core';
-import type { FindOptions, FindResults, ReplaceOutcome } from './findSession';
+import {
+    shortcutChord,
+    shortcutCode,
+    type BlockPath,
+    type ChordKeyEvent,
+    type HeaderFooterArea,
+    type OutlineHeading,
+} from '@nge/core';
+import type { FindOptions, FindResults, NavigationTab, ReplaceOutcome } from './findSession';
+
+export type PaneKey = Extract<NavigationTab, 'find' | 'replace'> | 'NEXT' | 'PREVIOUS';
+
+/** What a key pressed anywhere in the window asks of the pane: a tab to open
+ *  or a match to go to. `inPane`: the focus is in it. */
+export function paneKey(
+    e: ChordKeyEvent & { readonly shiftKey: boolean },
+    inPane: boolean,
+): PaneKey | undefined {
+    const chord = shortcutChord(e);
+    if (chord === 'ctrl' && !e.shiftKey) {
+        const code = shortcutCode(e);
+        if (code === 'KeyF') return 'find';
+        if (code === 'KeyH') return 'replace';
+    }
+    if (e.key === 'F3' && chord === 'none' && !e.altKey) {
+        if (!e.shiftKey) return 'NEXT';
+        /* In the document it is Word's Change Case (issue #848). */
+        if (inPane) return 'PREVIOUS';
+    }
+    return undefined;
+}
 
 /** "Result 2 of 5". */
 export function countLine(results: FindResults | undefined): string {

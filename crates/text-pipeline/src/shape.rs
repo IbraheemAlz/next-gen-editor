@@ -4,7 +4,9 @@
 //! glyphs with positions (advance / offset) in scaled pixels.
 
 use crate::fonts::LoadedFont;
-use rustybuzz::{BufferClusterLevel, Direction, UnicodeBuffer};
+use rustybuzz::ttf_parser::Tag;
+use rustybuzz::{BufferClusterLevel, Direction, Feature, UnicodeBuffer};
+use std::ops::Range;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShapingDirection {
@@ -53,6 +55,26 @@ pub struct ShapeContext<'a> {
     /// differ — so a caller that must split a base from its mark (a mark
     /// painted in another colour) can tell the two glyphs apart.
     pub mark_clusters: bool,
+    /// Issue #855 — byte ranges of the BUFFER whose letters stand apart
+    /// (character spacing): no optional ligature (`liga`, `clig`) forms in
+    /// them or across their edges, as CSS asks for `letter-spacing`. A
+    /// required one (`rlig`: lam-alef) always forms.
+    pub no_ligatures: &'a [Range<u32>],
+}
+
+/// The optional ligatures, off in every one of `ranges`. The fields are set
+/// by hand: rustybuzz 0.20's `Feature::new` stores the end of `a..b` as
+/// `b - 1` and its shaper then asks `cluster < end`, so the last character
+/// would keep its ligatures.
+fn without_ligatures(ranges: &[Range<u32>]) -> Vec<Feature> {
+    let off = |tag: &[u8; 4], r: &Range<u32>| Feature {
+        tag: Tag::from_bytes(tag),
+        value: 0,
+        start: r.start,
+        end: r.end,
+    };
+    let both = |r| [off(b"liga", r), off(b"clig", r)];
+    ranges.iter().flat_map(both).collect()
 }
 
 /// Issue #701 — `true` when `c` continues the grapheme cluster before it
@@ -112,7 +134,7 @@ pub fn shape_text_in_context(
     });
     /* Infer script + language from the input codepoints unless caller has set them. */
     buffer.guess_segment_properties();
-    let glyph_buf = rustybuzz::shape(face, &[], buffer);
+    let glyph_buf = rustybuzz::shape(face, &without_ligatures(context.no_ligatures), buffer);
     let infos = glyph_buf.glyph_infos();
     let positions = glyph_buf.glyph_positions();
 
@@ -193,7 +215,7 @@ mod tests {
         let ctx = ShapeContext {
             pre: "ك",
             post: "اب",
-            mark_clusters: false,
+            ..ShapeContext::default()
         };
         let joined = shape_text_in_context(&font, "ت", ShapingDirection::Rtl, 24.0, ctx);
         /* The context is never shaped: one glyph, the medial teh. */
@@ -209,7 +231,7 @@ mod tests {
             ShapeContext {
                 pre: "ك ",
                 post: "اب",
-                mark_clusters: false,
+                ..ShapeContext::default()
             },
         );
         assert_eq!(ids(&after_space), vec![initial]);

@@ -16,7 +16,9 @@
 //!   one tab rule ([`crate::tabs`]): a line breaks in front of a tab whose
 //!   stop is out of reach, and never between a tab and the word behind it
 //!   (#884): the two move on together, or the word is cut there;
-//! * a line of a column of numbers leads in with a tab of its own (#882).
+//! * a line of a column of numbers leads in with a tab of its own (#882);
+//! * a display formula (#858) has a line to itself and is as wide as that
+//!   line, whatever a float or an indent leaves of it.
 //!
 //! Cost: every segment is measured once and its width added to the line's,
 //! so a paragraph costs O(breaks) measurements, not the O(breaks²) of
@@ -32,13 +34,15 @@ use crate::hyphen::{
     append_break_hyphen, auto_hyphen_point, break_hyphen_advance, ends_at_soft_hyphen,
 };
 use crate::paragraph::{
-    ParagraphConfig, build_line, char_break_fit_width, ink_end, measure_text, paragraph_bidi,
-    segment_fits,
+    InlineObjectInfoKind, ParagraphConfig, build_line, char_break_fit_width, ink_end, measure_text,
+    paragraph_bidi, segment_fits,
 };
 use crate::tabs::{
     LineFrame, PlacedTab, Reach, TabAt, TabRules, apply_placed_tabs, pen_at, tabs_of,
 };
 use std::cell::Cell;
+use std::ops::Range;
+use std::sync::Arc;
 use text_pipeline::{Alignment, ParagraphBidi, break_opportunities};
 
 /// One composed line before it is positioned: the shaped box, and how it
@@ -136,6 +140,8 @@ pub(crate) struct LineFiller<'c, 'a> {
     /// Every tab of the text, ascending, and the stops they choose from.
     tabs: Vec<TabAt>,
     rules: TabRules<'a>,
+    /// The display formulas, ascending, each with the spaces behind it.
+    displays: Vec<Range<usize>>,
     /// The last segment measured, `(from, to, advance)`. The one that
     /// overflows a line opens the next one, which asks for it again.
     measured: Cell<(usize, usize, f32)>,
@@ -149,8 +155,24 @@ impl<'c, 'a> LineFiller<'c, 'a> {
             breaks: break_opportunities(cfg.text),
             tabs: tabs_of(cfg.text, cfg.inline_objects),
             rules: TabRules::of(cfg),
+            displays: displays_of(cfg),
             measured: Cell::new((0, 0, 0.0)),
         }
+    }
+
+    /// Whether the text at `at` is a display formula: its line holds nothing
+    /// else.
+    pub(crate) fn stands_alone(&self, at: usize) -> bool {
+        self.displays.binary_search_by_key(&at, |d| d.start).is_ok()
+    }
+
+    /// Where a line from `start` ends at the latest: in front of the next
+    /// display formula, or behind the one it starts with.
+    fn last_end(&self, start: usize, hi: usize) -> usize {
+        let next = self.displays.partition_point(|d| d.end <= start);
+        self.displays.get(next).map_or(hi, |d| {
+            hi.min(if d.start > start { d.start } else { d.end })
+        })
     }
 
     /// Fill ONE line from `start`, never past `hi` (the end of the hard
@@ -167,6 +189,7 @@ impl<'c, 'a> LineFiller<'c, 'a> {
         whole: bool,
         previous: Option<&[ComposedLine]>,
     ) -> Option<LineFit> {
+        let hi = self.last_end(start, hi);
         let mut f = Filling {
             start,
             placed: start,
@@ -351,6 +374,9 @@ impl<'c, 'a> LineFiller<'c, 'a> {
     /// the whole paragraph wrapped.
     pub(crate) fn line(&self, start: usize, fit: LineFit, wrapped: bool) -> ComposedLine {
         let mut line = build_line(self.cfg, &self.bidi, start, fit.end);
+        if self.stands_alone(start) {
+            fill_with_formula(&mut line, fit.width);
+        }
         if !fit.hyphen.is_none() {
             append_break_hyphen(&mut line, self.cfg.fonts, fit.end, fit.hyphen);
         }
@@ -402,4 +428,36 @@ impl<'c, 'a> LineFiller<'c, 'a> {
 pub(crate) fn blank_lead(cfg: &ParagraphConfig<'_>, frame: LineFrame) -> f32 {
     let tab = TabRules::of(cfg).leading(0, frame);
     tab.map_or(0.0, |tab| tab.alone().min(frame.width))
+}
+
+fn displays_of(cfg: &ParagraphConfig<'_>) -> Vec<Range<usize>> {
+    let display = |kind: &InlineObjectInfoKind| match kind {
+        InlineObjectInfoKind::Math(formula) => formula.lead.is_some(),
+        _ => false,
+    };
+    cfg.inline_objects
+        .iter()
+        .filter(|o| display(&o.kind))
+        .filter_map(|o| {
+            let at = o.at as usize;
+            let behind = cfg.text.get(at + '\u{FFFC}'.len_utf8()..)?;
+            Some(at..cfg.text.len() - behind.trim_start_matches(' ').len())
+        })
+        .collect()
+}
+
+/// Make the display formula on `line`, which has `width` of room, as wide as
+/// the line.
+fn fill_with_formula(line: &mut LineBox, width: f32) {
+    for run in &mut line.runs {
+        let Some(formula) = &mut run.math else {
+            continue;
+        };
+        let set = formula.in_line(width);
+        for glyph in &mut run.glyphs {
+            glyph.x_advance += set.width - formula.width;
+        }
+        line.width += set.width - formula.width;
+        *formula = Arc::new(set);
+    }
 }

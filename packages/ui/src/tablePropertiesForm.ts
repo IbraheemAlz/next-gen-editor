@@ -15,6 +15,7 @@ import type {
     TableRowHeight,
     TableWidth,
 } from '@nge/core';
+import { toWesternDigits, typedDecimal } from './typedNumber';
 
 /** `''` = the selection is mixed. */
 export type Mixed<T extends string> = T | '';
@@ -65,6 +66,13 @@ export function openForm(t: TablePropertiesReport): TablePropertiesForm {
     };
 }
 
+/** Whether the header flag of the selected rows does anything: a row repeats
+ *  only when every row above it does. Lower down the flag was saved and
+ *  nothing repeated, in Word neither. */
+export function canRepeat(t: TablePropertiesReport): boolean {
+    return t.from_row <= t.header_rows;
+}
+
 /** What a measure starts from when the user picks its kind: the size on the
  *  page, or the whole for a percentage. */
 export function suggestedMeasure(kind: string, shownPt: number | undefined): string {
@@ -87,11 +95,12 @@ function measure(
     unit: 'pt' | 'percent',
     min = 0,
 ): number | { error: string } {
-    const [, digits = '', suffix = ''] = raw.trim().match(/^(-?[\d.,]+)\s*(\D*)$/) ?? [];
+    const [, digits = '', suffix = ''] =
+        toWesternDigits(raw.trim()).match(/^(-?[\d.,\u066B]+)\s*(\D*)$/) ?? [];
     const factor =
         suffix === '' ? 1 : unit === 'pt' ? UNITS[suffix.toLowerCase()] : suffix === '%' ? 1 : undefined;
-    const value = Number(digits.replace(',', '.')) * (factor ?? NaN);
-    return digits === '' || !Number.isFinite(value) || value < min || value > max
+    const value = typedDecimal(digits) * (factor ?? NaN);
+    return !Number.isFinite(value) || value < min || value > max
         ? { error: `${label}: type a number from ${min} to ${max} ${unit}.` }
         : value;
 }

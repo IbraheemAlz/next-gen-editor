@@ -1,10 +1,11 @@
 //! Issues #846 / #850 — the headings of a document in order, and where its
 //! bookmarks start (`outline.rs`).
 
+use crate::math::{MathBuilder, MathJustify, MathKind, MathRun};
 use crate::{
     Block, BlockPath, BodyFragment, BodyPassthrough, Bookmark, CellProperties, DocumentTree,
-    Paragraph, PathStep, SourceMarker, SourceMarkup, Table, TableCell, TableRow, VMergeRole,
-    is_hidden_bookmark,
+    InlineKind, InlineObject, Paragraph, PathStep, SourceMarker, SourceMarkup, Table, TableCell,
+    TableRow, TocSwitches, VMergeRole, is_hidden_bookmark,
 };
 
 fn heading(text: &str, level: u8) -> Paragraph {
@@ -88,6 +89,60 @@ fn headings_are_listed_in_document_order() {
             ),
         ]
     );
+}
+
+/// `p` with an object of `kind` standing for its first free U+FFFC.
+fn with_object(mut p: Paragraph, kind: InlineKind) -> Paragraph {
+    let taken = p.inline_objects.len();
+    let at = p.text.match_indices('\u{FFFC}').nth(taken);
+    p.inline_objects.push(InlineObject {
+        at: at.expect("a sentinel").0 as u32,
+        kind,
+        anchor: None,
+        source_xml: None,
+        drawing: None,
+    });
+    p
+}
+
+/// What stands for characters in a heading is part of its text, in the
+/// navigation pane, the link dialog and a table of contents: a formula reads
+/// as its linear text, a `<w:sym>` as its character. A heading that is only a
+/// formula is a heading.
+#[test]
+fn a_heading_reads_with_its_formulas_and_symbols() {
+    let formula = || {
+        let mut b = MathBuilder::new();
+        b.open(MathKind::Line, Default::default());
+        let run = MathRun {
+            text: "E=m".into(),
+            ..Default::default()
+        };
+        b.run(run, Default::default());
+        b.close();
+        InlineKind::Math {
+            formula: std::sync::Arc::new(b.finish(false, MathJustify::default())),
+        }
+    };
+    let alpha = InlineKind::Symbol {
+        font: "Symbol".into(),
+        char: "F061".into(),
+    };
+    let mixed = with_object(heading("The \u{FFFC} law, \u{FFFC} decay", 1), formula());
+    let d = doc(vec![
+        Block::Paragraph(with_object(mixed, alpha)),
+        Block::Paragraph(with_object(heading("\u{FFFC}", 1), formula())),
+        Block::Paragraph(heading("\u{FFFC}", 1)),
+    ]);
+    let want = ["The E=m law, α decay", "E=m"];
+    let listed: Vec<_> = d.headings().into_iter().map(|h| h.text).collect();
+    assert_eq!(listed, want);
+    let in_toc: Vec<_> = d
+        .toc_headings(&TocSwitches::default())
+        .into_iter()
+        .map(|h| h.text)
+        .collect();
+    assert_eq!(in_toc, want);
 }
 
 fn marker(at: u32, name: &str) -> SourceMarker {

@@ -16,8 +16,8 @@
 //! - **PNG** is decoded with the `png` crate (already in the wasm graph via
 //!   `vello`), normalized to 8-bit Gray / RGB (palette expanded, 16-bit
 //!   stripped), and re-deflated as `/FlateDecode` samples. Alpha becomes a
-//!   separate 8-bit `/SMask` stream **or** is flattened onto white — see
-//!   [`AlphaMode`].
+//!   separate 8-bit `/SMask` stream **or** is flattened onto the paper —
+//!   see [`AlphaMode`].
 //! - **GIF** (issue #189, `gif` feature) is decoded with the `gif` crate:
 //!   the *first frame* only (what a static print shows; later animation
 //!   frames are ignored), palette expanded to RGB, the transparent index
@@ -41,7 +41,7 @@
 //!   palette without hand-rolling that ourselves, like the BMP one).
 //! - Decoded GIF / WebP / BMP / TIFF pixels take exactly the PNG path from
 //!   there: raw RGB `/FlateDecode` samples plus an `/SMask` or a flatten
-//!   onto white ([`AlphaMode`]). With a decoder feature off, that format
+//!   onto the paper ([`AlphaMode`]). With a decoder feature off, that format
 //!   falls back to the typed [`ImageSkipReason::UnsupportedFormat`] skip.
 //! - **EMF / WMF / SVG / unknown** are typed skips
 //!   ([`ImageSkipReason::UnsupportedFormat`]) — never a panic.
@@ -189,10 +189,10 @@ pub enum AlphaMode {
     /// Emit the alpha channel as an 8-bit `DeviceGray` `/SMask` image —
     /// PDF 1.4 transparency (plain output and PDF/A-2u).
     SoftMask,
-    /// Composite every pixel onto opaque white and drop the alpha channel.
-    /// PDF/A-1b (ISO 19005-1 §6.4 forbids `/SMask`) and PDF/X-3:2003 (ISO
-    /// 15930-6 forbids transparency) both need this.
-    FlattenOnWhite,
+    /// Composite every pixel onto the paper, in this colour, and drop the
+    /// alpha channel. PDF/A-1b (ISO 19005-1 §6.4 forbids `/SMask`) and
+    /// PDF/X-3:2003 (ISO 15930-6 forbids transparency) both need this.
+    Flatten([u8; 3]),
 }
 
 /// Why an image was not embedded. The exporter reports it as a
@@ -565,8 +565,8 @@ struct PixelLayout {
 }
 
 /// Split a decoded interleaved buffer into PDF colour samples plus an
-/// optional `/SMask` plane, or flatten the alpha onto white — shared by the
-/// PNG, GIF and WebP paths. A buffer shorter than the layout claims is a
+/// optional `/SMask` plane, or flatten the alpha onto the paper — shared by
+/// the PNG, GIF and WebP paths. A buffer shorter than the layout claims is a
 /// [`ImageSkipReason::Malformed`], never an out-of-bounds panic.
 fn split_samples(
     layout: PixelLayout,
@@ -584,7 +584,14 @@ fn split_samples(
     let pixels = width as usize * height as usize;
     let stride = color_channels + usize::from(has_alpha);
     let line_len = width as usize * stride;
-    let mut samples = Vec::with_capacity(pixels * color_channels);
+    let paper = match alpha_mode {
+        AlphaMode::Flatten(paper) if has_alpha => Some(paper),
+        _ => None,
+    };
+    /* A grey picture on a coloured page: the paper it shows has a colour. */
+    let widen = color == ImageColor::Gray && paper.is_some_and(|[r, g, b]| r != g || g != b);
+    let color = if widen { ImageColor::Rgb } else { color };
+    let mut samples = Vec::with_capacity(pixels * if widen { 3 } else { color_channels });
     let mut alpha = if has_alpha {
         Some(Vec::with_capacity(pixels))
     } else {
@@ -598,10 +605,10 @@ fn split_samples(
             let (c, a) = px.split_at(color_channels);
             match (alpha.as_mut(), a.first().copied()) {
                 (Some(al), Some(a)) => {
-                    if alpha_mode == AlphaMode::FlattenOnWhite {
-                        samples.extend(c.iter().map(|&v| flatten_on_white(v, a)));
-                    } else {
-                        samples.extend_from_slice(c);
+                    match paper {
+                        Some(p) if widen => samples.extend(p.map(|p| flatten(c[0], a, p))),
+                        Some(p) => samples.extend(c.iter().zip(p).map(|(&v, p)| flatten(v, a, p))),
+                        None => samples.extend_from_slice(c),
                     }
                     al.push(a);
                 }
@@ -1371,11 +1378,11 @@ fn prepare_tiff(
     split_samples(layout, &buf, alpha_mode)
 }
 
-/// Source-over composite of one 8-bit channel onto opaque white, rounded:
-/// `c·a/255 + 255·(1 − a/255)`.
-pub fn flatten_on_white(c: u8, a: u8) -> u8 {
-    let (c, a) = (u32::from(c), u32::from(a));
-    ((c * a + 255 * (255 - a) + 127) / 255) as u8
+/// Source-over composite of one 8-bit channel onto the opaque `paper`,
+/// rounded: `c·a/255 + paper·(1 − a/255)`.
+pub fn flatten(c: u8, a: u8, paper: u8) -> u8 {
+    let [c, a, paper] = [c, a, paper].map(u32::from);
+    ((c * a + paper * (255 - a) + 127) / 255) as u8
 }
 
 #[doc(hidden)]
@@ -1764,7 +1771,7 @@ mod tests {
             (37, 21, 3, 8)
         );
         assert_eq!(f.marker, 0xC0);
-        let p = prepare_image(&j, "image/jpeg", AlphaMode::FlattenOnWhite, false).unwrap();
+        let p = prepare_image(&j, "image/jpeg", AlphaMode::Flatten([255; 3]), false).unwrap();
         assert_eq!(p.encoding, ImageEncoding::Dct);
         assert_eq!(p.color, ImageColor::Rgb);
         assert_eq!(p.data, j, "DCT passthrough is the file's exact bytes");
@@ -1811,7 +1818,7 @@ mod tests {
         assert_eq!(plain.color, ImageColor::Cmyk);
         assert!(!plain.invert_cmyk, "no APP14 Adobe segment");
         assert!(matches!(
-            prepare_image(&j, "", AlphaMode::FlattenOnWhite, false),
+            prepare_image(&j, "", AlphaMode::Flatten([255; 3]), false),
             Err(ImageSkipReason::UnsupportedEncoding { .. })
         ));
     }
@@ -1851,7 +1858,7 @@ mod tests {
         assert_eq!(soft.encoding, ImageEncoding::Raw);
         assert_eq!(soft.data, vec![255, 0, 0, 0, 0, 255]);
         assert_eq!(soft.alpha, Some(vec![255, 128]));
-        let flat = prepare_image(&data, "image/png", AlphaMode::FlattenOnWhite, false).unwrap();
+        let flat = prepare_image(&data, "image/png", AlphaMode::Flatten([255; 3]), false).unwrap();
         assert!(flat.alpha.is_none());
         /* 0·128/255 + 255·127/255 ≈ 127; 255 stays 255. */
         assert_eq!(flat.data, vec![255, 0, 0, 127, 127, 255]);
@@ -1872,7 +1879,7 @@ mod tests {
         assert_eq!(p.color, ImageColor::Gray);
         assert_eq!(p.data, vec![10]);
         assert_eq!(p.alpha, Some(vec![0]));
-        let flat = prepare_image(&ga, "", AlphaMode::FlattenOnWhite, false).unwrap();
+        let flat = prepare_image(&ga, "", AlphaMode::Flatten([255; 3]), false).unwrap();
         assert_eq!(flat.data, vec![255], "fully transparent → white");
 
         let mut out = Vec::new();
@@ -1917,10 +1924,33 @@ mod tests {
     }
 
     #[test]
-    fn flatten_on_white_endpoints() {
-        assert_eq!(flatten_on_white(0, 0), 255);
-        assert_eq!(flatten_on_white(0, 255), 0);
-        assert_eq!(flatten_on_white(200, 255), 200);
+    fn flatten_endpoints() {
+        assert_eq!(flatten(0, 0, 255), 255);
+        assert_eq!(flatten(0, 255, 255), 0);
+        assert_eq!(flatten(200, 255, 255), 200);
+        assert_eq!(flatten(200, 0, 17), 17);
+    }
+
+    /// `page-marks` F8: what shows through is the paper, whatever its colour.
+    #[test]
+    fn a_flattened_picture_shows_the_coloured_paper() {
+        const PAPER: [u8; 3] = [250, 230, 90];
+        let rgba = test_images::png_rgba(2, 1, &[9, 8, 7, 0, 9, 8, 7, 255]);
+        let flat = prepare_image(&rgba, "", AlphaMode::Flatten(PAPER), false).unwrap();
+        assert_eq!(flat.data, [250, 230, 90, 9, 8, 7]);
+        assert!(flat.alpha.is_none());
+
+        /* Grey samples cannot hold it: the picture becomes RGB, but not on
+        grey paper and not when it has no alpha. */
+        let ga = test_images::png(2, 1, png::ColorType::GrayscaleAlpha, &[9, 0, 9, 255]);
+        let flat = prepare_image(&ga, "", AlphaMode::Flatten(PAPER), false).unwrap();
+        assert_eq!(flat.color, ImageColor::Rgb);
+        assert_eq!(flat.data, [250, 230, 90, 9, 9, 9]);
+        let flat = prepare_image(&ga, "", AlphaMode::Flatten([80; 3]), false).unwrap();
+        assert_eq!((flat.color, flat.data), (ImageColor::Gray, vec![80, 9]));
+        let grey = test_images::png(2, 1, png::ColorType::Grayscale, &[9, 8]);
+        let flat = prepare_image(&grey, "", AlphaMode::Flatten(PAPER), false).unwrap();
+        assert_eq!((flat.color, flat.data), (ImageColor::Gray, vec![9, 8]));
     }
 
     /* ---- Issue #189: GIF + WebP ------------------------------------- */
@@ -1950,7 +1980,7 @@ mod tests {
         assert_eq!(&soft.data[9..12], &[255, 255, 255]);
         assert_eq!(&soft.data[15..18], &[255, 0, 0]);
 
-        let flat = prepare_image(&data, "image/gif", AlphaMode::FlattenOnWhite, false).unwrap();
+        let flat = prepare_image(&data, "image/gif", AlphaMode::Flatten([255; 3]), false).unwrap();
         assert!(flat.alpha.is_none());
         assert_eq!(
             flat.data,
@@ -1983,7 +2013,7 @@ mod tests {
         alpha[6] = 255;
         assert_eq!(soft.alpha, Some(alpha));
         assert_eq!(&soft.data[15..21], &[255, 0, 0, 0, 255, 0]);
-        let flat = prepare_image(&data, "", AlphaMode::FlattenOnWhite, false).unwrap();
+        let flat = prepare_image(&data, "", AlphaMode::Flatten([255; 3]), false).unwrap();
         assert_eq!(&flat.data[0..3], &[255, 255, 255]);
         assert_eq!(&flat.data[15..21], &[255, 0, 0, 0, 255, 0]);
 
@@ -2037,13 +2067,13 @@ mod tests {
         assert_eq!(&soft.data[0..6], &[255, 0, 0, 0, 255, 0]);
         assert_eq!(&soft.data[9..18], &[10, 20, 30, 40, 50, 60, 70, 80, 90]);
 
-        let flat = prepare_image(&data, "", AlphaMode::FlattenOnWhite, false).unwrap();
+        let flat = prepare_image(&data, "", AlphaMode::Flatten([255; 3]), false).unwrap();
         assert!(flat.alpha.is_none());
         assert_eq!(&flat.data[0..3], &[255, 0, 0]);
         assert_eq!(&flat.data[6..9], &[255, 255, 255], "alpha 0 → white");
         let expect: Vec<u8> = [70u8, 80, 90]
             .iter()
-            .map(|&c| flatten_on_white(c, 64))
+            .map(|&c| flatten(c, 64, 255))
             .collect();
         assert_eq!(&flat.data[15..18], expect.as_slice());
     }
@@ -2094,7 +2124,7 @@ mod tests {
             &soft.data[0..3]
         );
 
-        let flat = prepare_image(&data, "", AlphaMode::FlattenOnWhite, false).unwrap();
+        let flat = prepare_image(&data, "", AlphaMode::Flatten([255; 3]), false).unwrap();
         assert!(flat.alpha.is_none());
         assert!(near(&flat.data[0..3], [40, 40, 200]));
         assert!(
@@ -2202,7 +2232,7 @@ mod tests {
         };
         for fixture in &fixtures {
             for cut in 0..fixture.len() {
-                for mode in [AlphaMode::SoftMask, AlphaMode::FlattenOnWhite] {
+                for mode in [AlphaMode::SoftMask, AlphaMode::Flatten([255; 3])] {
                     let r = prepare_image(&fixture[..cut], "image/gif", mode, false);
                     if cut < 13 {
                         assert!(r.is_err(), "cut {cut} of {fixture:?}");
@@ -2349,7 +2379,7 @@ mod tests {
         };
         for fixture in &fixtures {
             for cut in 0..=fixture.len() {
-                for mode in [AlphaMode::SoftMask, AlphaMode::FlattenOnWhite] {
+                for mode in [AlphaMode::SoftMask, AlphaMode::Flatten([255; 3])] {
                     let r = prepare_image(&fixture[..cut], "image/bmp", mode, false);
                     if cut < 18 {
                         assert!(r.is_err(), "cut {cut} of {fixture:?}");
@@ -2409,7 +2439,7 @@ mod tests {
             ),
         ];
         for (data, content_type) in cases {
-            for mode in [AlphaMode::SoftMask, AlphaMode::FlattenOnWhite] {
+            for mode in [AlphaMode::SoftMask, AlphaMode::Flatten([255; 3])] {
                 let r = prepare_image(data, content_type, mode, false);
                 assert!(
                     matches!(
@@ -2450,7 +2480,7 @@ mod tests {
         let soft = prepare_image(&data, "image/tiff", AlphaMode::SoftMask, false).unwrap();
         assert_eq!(soft.data, vec![255, 0, 0, 0, 0, 255]);
         assert_eq!(soft.alpha, Some(vec![255, 128]));
-        let flat = prepare_image(&data, "", AlphaMode::FlattenOnWhite, false).unwrap();
+        let flat = prepare_image(&data, "", AlphaMode::Flatten([255; 3]), false).unwrap();
         assert!(flat.alpha.is_none());
         assert_eq!(flat.data, vec![255, 0, 0, 127, 127, 255]);
     }
@@ -2500,7 +2530,7 @@ mod tests {
         };
         for fixture in &fixtures {
             for cut in 0..=fixture.len() {
-                for mode in [AlphaMode::SoftMask, AlphaMode::FlattenOnWhite] {
+                for mode in [AlphaMode::SoftMask, AlphaMode::Flatten([255; 3])] {
                     let _ = prepare_image(&fixture[..cut], "image/tiff", mode, false);
                 }
             }

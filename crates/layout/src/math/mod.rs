@@ -21,6 +21,8 @@
 
 mod atoms;
 mod glyphs;
+#[cfg(test)]
+mod line_tests;
 mod setter;
 #[cfg(test)]
 mod tests;
@@ -40,6 +42,9 @@ pub struct MathBox {
     /// The part of `width` a display formula leaves empty: it takes the whole
     /// line it stands on.
     pub slack: f32,
+    /// How much of the empty part of its line a display formula has in front
+    /// of it (0 to 1). `None`: a formula in the text.
+    pub lead: Option<f32>,
     pub runs: Vec<MathGlyphRun>,
     pub rules: Vec<MathRule>,
     /// What it reads as ([`MathFormula::linear_text`]).
@@ -86,7 +91,8 @@ pub struct MathBase<'a> {
     pub family_cs: Option<&'a str>,
     /// Layout pixels per point.
     pub scale: f32,
-    /// The width a display formula stands in.
+    /// The width of the text column: what an equation array that fills its
+    /// line is set in.
     pub width: f32,
 }
 
@@ -103,10 +109,31 @@ impl MathBox {
             + self.rules.capacity() * std::mem::size_of::<MathRule>()
             + self.text.capacity()
     }
+
+    /// A display formula as it stands on a line with `width` of room: it
+    /// takes the whole line ([`crate::line_fill`], which alone knows how much
+    /// a float or an indent leaves).
+    pub(crate) fn in_line(&self, width: f32) -> MathBox {
+        let mut set = self.clone();
+        let empty = width - self.width;
+        if !(empty > 0.0 && empty.is_finite()) {
+            return set;
+        }
+        let x = empty * self.lead.unwrap_or(0.0);
+        for glyph in set.runs.iter_mut().flat_map(|r| &mut r.glyphs) {
+            glyph.x += x;
+        }
+        for rule in &mut set.rules {
+            rule.x += x;
+        }
+        set.width = width;
+        set.slack = empty;
+        set
+    }
 }
 
-/// Set `formula`. It always answers a box: what no face can draw is a visible
-/// stand-in.
+/// Set `formula`, as wide as its content. It always answers a box: what no
+/// face can draw is a visible stand-in.
 pub fn layout_formula(formula: &MathFormula, fonts: &FontStack, base: &MathBase<'_>) -> MathBox {
     let mut set = setter::Setter::new(formula, fonts, base);
     let display = formula.is_display();
@@ -125,29 +152,30 @@ pub fn layout_formula(formula: &MathFormula, fonts: &FontStack, base: &MathBase<
         .iter()
         .map(|l| l.indent + l.piece.width)
         .fold(0.0, f32::max);
-    let width = if display && base.width.is_finite() {
-        natural.max(base.width)
-    } else {
-        natural
+    let lead = match formula.justify() {
+        MathJustify::Left => 0.0,
+        MathJustify::Center | MathJustify::CenterGroup => 0.5,
+        MathJustify::Right => 1.0,
     };
+    /* Lines that keep their places to each other move as one. */
+    let as_one = !display
+        || match formula.justify() {
+            MathJustify::Center => mark.is_some(),
+            justify => justify == MathJustify::CenterGroup,
+        };
     let (gap, leading) = (0.3 * base.px_size, set.leading());
     let mut out = setter::Piece::default();
     let mut previous: Option<(f32, f32)> = None;
     for line in lines {
         let own = line.indent + line.piece.width;
-        let x = match (display, formula.justify()) {
-            (false, _) | (true, MathJustify::Left) => 0.0,
-            (true, MathJustify::Right) => width - own,
-            (true, MathJustify::Center) if mark.is_none() => (width - own) / 2.0,
-            (true, MathJustify::Center | MathJustify::CenterGroup) => (width - natural) / 2.0,
-        };
+        let x = if as_one { 0.0 } else { (natural - own) * lead };
         let y = previous.map_or(0.0, |(y, descent)| y + descent + gap + line.piece.ascent);
         previous = Some((y, line.piece.descent));
         out.place(line.piece, x + line.indent, y);
     }
-    let mut set = out.into_box(width);
+    let mut set = out.into_box(natural);
     set.ascent += leading;
-    set.slack = width - natural;
+    set.lead = display.then_some(lead);
     set.text = formula.linear_text();
     set
 }

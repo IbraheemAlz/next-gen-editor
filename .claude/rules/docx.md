@@ -255,6 +255,18 @@ paths:
   `Choice` and its `Fallback` are never both read. Group space is folded into
   each shape's frame at read time (`chOff` / `chExt`, nested turns and flips),
   guides, paths, stops and shapes are capped, nesting is walked with a bound.
+  - What is written once and read by many (a `<v:shapetype>`, a `dsp:` part)
+    counts against ONE budget per document, `PartScope::again` (the package's
+    size + `MAX_READ_AGAIN`): a new part that objects share is counted there.
+    A group's own units (`GROUP_COORD`) may exceed a page; the drawing that
+    comes out is bounded by `repair_bounds`, last in `lower_object`.
+  - The scan of the bytes knows only the FIRST VML shape of an object, so the
+    size and the anchor of a VML object are `Lowered`'s (#990). A
+    `<v:line>` stands where `from` / `to` say (added to the anchor) and its
+    direction is the style's `flip`. VML leaves zeros out (`from=",9pt"`):
+    read a pair with `shape_vml::places`.
+  - Texts inside texts stop at `MAX_TEXT_BOX_NESTING` here too
+    (`textbox::inside_a_story`), or no snapshot of the document restores.
   - The model is a READ-ONLY view: an object with a drawing is written from
     its source bytes, so a zero-edit save and an edit beside it change nothing
     in it. A resize or a drag patches the extent, the object's own `<a:ext>`
@@ -533,6 +545,20 @@ paths:
   `packageMarkers` (`ts/e2e/helpers/lists.ts`) is an INDEPENDENT reader of a
   saved package by the same rule: compare what the editor shows with it, and
   never make it call the engine.
+- **Whose list is it (issues #970 / #972 / #1004).** A numId means something
+  only in the document that minted it: the clipboard writes
+  `data-nge-list-id` beside it (`engine/src/html_list.rs`: hashes of the
+  definition and of items that stayed behind), and a paste takes the numId
+  only where that evidence fits, else the list the item's STYLE binds here,
+  else a new list. The numbers of the HEADINGS are no list a text paragraph
+  continues (`list_to_join`, `continue_numbering_at`). A kind toggle keeps
+  each item's level.
+- **A number leaves the document with its text (issues #973 / #977 / #993).**
+  `DocumentTree::heading_number` (never a bullet) for the table of contents
+  (number, tab, text) and the PDF outline; `engine::html::OpenLists` +
+  `number_attributes` (`start`, `type`) for the clipboard and the HTML
+  export, which also writes each marker as a CSS string and a numbered
+  heading as `<hN>` with its number; `to_plain_text_file` for `.txt`.
 - **Lists the editor makes (issues #803 / #744 / #768 / #746).** A new
   numbered list (`start_new_list`) gets an `<w:abstractNum>` of its OWN (stock
   levels), as Word for the web writes one, never a start override over a
@@ -1389,6 +1415,10 @@ Setup, `Command::SetPageSetup`, #610).
 writes it. So does `<w:decimalSymbol>` (#881,
 `DocumentSettings::decimal_symbol`: one mark, else unset). A `<w:tab w:val="bar">` is `TabKind::Bar`: read, written back,
 never a stop.
+`compatibilityMode` (#1001) likewise: a file that was read keeps what it says,
+also nothing (then it is a Word 2007 document, [MS-DOCX]); a document made here
+(engine-wasm `in_word_2013_mode`: start page, New, `.txt`, `.html`) asks for
+15 and its minted part says so, or Word opens it in compatibility mode.
 
 ## `styles.xml` is patched, not regenerated (issue #371)
 
@@ -1609,6 +1639,12 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   is what the clipboard's plain text, the accessibility label and the PDF say.
   HTML carries the bytes too (`engine::html_math`), read back by
   `HtmlTarget::with_formula_reader`.
+- **Hidden text (#857) is the one thing a save changes in a formula's bytes**
+  (`parts/omml_vanish.rs`). In a file every run and every object of the
+  formula says `<w:vanish/>` for itself; in the model the span over the
+  sentinel does. The reader makes the span when all runs agree and leaves
+  hidden runs out of the tree when only some are hidden; the writer rewrites
+  the bytes only when they say something else than the span.
 - No command makes or changes a formula (#898).
 - Harness: `tools/roundtrip` step 155; fixture `test_fixtures::formulas` (its
   document part is committed as text, `formulas_document.xml`, for the golden

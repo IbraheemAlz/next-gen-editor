@@ -40,7 +40,7 @@ pub(crate) fn paint_run(
                 continue;
             };
             let [x, y, w, h] = glyph
-                .rect_at(g.x as f32, g.y as f32, run.px_size)
+                .rect_at(g.x as f32, g.y as f32, run.px_size, run.x_scale)
                 .map(|v| f64::from(v.round()));
             ctx.draw_image_with_offscreen_canvas_and_dw_and_dh(
                 canvas,

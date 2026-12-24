@@ -235,6 +235,49 @@ describe('findSession', () => {
         expect(session.results()?.firstRow).toBe(500);
     });
 
+    it('lists the last matches when there are fewer than the list was scrolled past', async () => {
+        session.show('find');
+        session.type('cat');
+        await last('goToMatch').answer(moved());
+        await last('find').answer(results(300));
+        session.showRows(200);
+        await last('find').answer(results(300, undefined, 200));
+        session.documentChanged();
+        vi.advanceTimersByTime(SETTLE_MS);
+        /* The engine answers a first row past the end with the end. */
+        await last('find').answer(results(140, undefined, 140));
+        expect(last('find').args.slice(1)).toEqual([ROWS, ROWS]);
+        const asked = of('find').length;
+        await last('find').answer(results(140, undefined, ROWS));
+        expect(session.results()).toMatchObject({ count: 140, firstRow: ROWS });
+        expect(of('find')).toHaveLength(asked);
+    });
+
+    it('lists the rows of the newest answer, and keeps those that say the same', async () => {
+        const row = (found: string) => ({
+            before: 'see ',
+            found,
+            after: '',
+            direction: 'Ltr',
+            reachable: true,
+        });
+        const again = async (reply: Reply) => {
+            session.selectionChanged();
+            vi.advanceTimersByTime(SETTLE_MS);
+            await last('find').answer(reply);
+        };
+        session.show('find');
+        session.type('page');
+        await last('goToMatch').answer(moved());
+        await last('find').answer({ ...results(1), rows: [row('page')] });
+        const first = session.results()?.rows;
+        await again({ ...results(1), rows: [row('page')], document_revision: 2 });
+        expect(session.results()?.rows, 'the list keeps its elements').toBe(first);
+        /* Alt+F9: the document is the same, its fields show their codes. */
+        await again({ ...results(2), rows: [row('page'), row('PAGE')], document_revision: 2 });
+        expect(session.results()?.rows.map((r) => r.found)).toEqual(['page', 'PAGE']);
+    });
+
     it('replaces one match and goes to the next', () => {
         session.show('replace');
         session.type('cat');

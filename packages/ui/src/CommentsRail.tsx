@@ -273,7 +273,11 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
     let lastMutationSeq: number | null = null;
     createEffect(() => {
         const unsub = engine.subscribe((evt) => {
-            if (evt.type === 'DOCUMENT_LOADED' || evt.type === 'RECOVERED') {
+            if (
+                evt.type === 'DOCUMENT_LOADED' ||
+                evt.type === 'DOCUMENT_CLOSED' ||
+                evt.type === 'RECOVERED'
+            ) {
                 setActiveId(null);
                 void refresh();
             } else if (evt.type === 'PAINTED') {

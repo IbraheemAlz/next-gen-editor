@@ -246,3 +246,13 @@ pub fn table_grid_body() -> String {
 pub fn table_grid_docx() -> Vec<u8> {
     styled_package(&table_grid_body(), TABLE_GRID_STYLES_XML)
 }
+
+/// [`table_grid_docx`] as an Arabic Word writes it: the same styles by the
+/// same English names, under ids of its own.
+pub fn localized_table_grid_docx() -> Vec<u8> {
+    let local = |x: &str| {
+        x.replace("\"TableNormal\"", "\"a1\"")
+            .replace("\"TableGrid\"", "\"a3\"")
+    };
+    styled_package(&local(&table_grid_body()), &local(TABLE_GRID_STYLES_XML))
+}

@@ -274,6 +274,27 @@ fn a_cut_note_keeps_its_gaps() {
     assert_eq!((head.len(), tail.len(), first), (1, 3, 1));
 }
 
+/// Issue #857 — the note's hidden paragraphs, whose boxes take no room: one
+/// stands with the text above it even where that text's space-after ends
+/// below the page, so the continued part starts at the next paragraph of the
+/// note (its clicks and its words used to go to the hidden one); alone they
+/// are no part of the note.
+#[test]
+fn a_cut_note_never_ends_or_starts_with_a_hidden_paragraph_alone() {
+    let ltr = text_pipeline::ShapingDirection::Ltr;
+    let hidden = || LayoutBlock::Paragraph(ParagraphBox::collapsed(100.0, ltr));
+    let body = stacked([spaced(1, 0.0, 10.0), hidden(), spaced(1, 0.0, 0.0)]);
+    assert_eq!(tops(&body), vec![0.0, 26.0, 26.0]);
+    let (head, tail, first) = split_note_blocks(&body, 21.0, GapRule::Larger);
+    assert_eq!((head.len(), tail.len(), first), (2, 1, 2));
+
+    let body = stacked([hidden(), spaced(2, 0.0, 0.0)]);
+    let (head, tail, first) = split_note_blocks(&body, 8.0, GapRule::Larger);
+    assert_eq!((head.len(), tail.len(), first), (0, 2, 0));
+    let (head, tail, first) = split_note_blocks(&body, 20.0, GapRule::Larger);
+    assert_eq!((head.len(), tail.len(), first), (2, 1, 1));
+}
+
 /* ------------------------------------------------------------------ */
 /* Issue #648 — inside a shared border box.                            */
 /* ------------------------------------------------------------------ */

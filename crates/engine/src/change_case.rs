@@ -34,7 +34,8 @@
 //! Word records a case change as text replaced by text. Each stretch from
 //! the first word that changes to the last one is recorded as deleted and
 //! its new spelling inserted behind it with the same formatting, inside the
-//! same link and comment ([`crate::tracked::record_replacement`]); the
+//! same link, comment, bookmark and content control
+//! ([`crate::tracked::record_replacement`]); the
 //! reviewer's own pending insertions are respelled in place, so pressing
 //! Shift+F3 again records nothing more.
 
@@ -154,7 +155,7 @@ fn sentence_starts(text: &str) -> Vec<usize> {
             (start, ended) = (false, false);
         } else if ends_sentence(c) {
             ended = true;
-        } else if matches!(c, '\n' | '\u{2028}' | '\u{000C}') {
+        } else if matches!(c, '\n' | '\r' | '\u{2028}' | '\u{000C}' | '\u{000E}') {
             (start, ended) = (true, false);
         } else if c.is_whitespace() {
             start |= ended;
@@ -420,6 +421,17 @@ impl DocumentTree {
             .flat_map(|r| [&r.start, &r.end])
             .filter(|pos| pos.path == target.path)
             .map(|pos| pos.offset);
+        /* The edges of bookmarks and content controls: the words between two
+        of them stay between them, whichever spelling the review keeps. What
+        a spelling check left behind and white space bound nothing. */
+        let markers = para
+            .source_markup
+            .as_deref()
+            .filter(|m| m.offsets_valid(para.text.len()))
+            .into_iter()
+            .flat_map(|m| &m.markers)
+            .filter(|m| !m.xml.trim_ascii().is_empty() && !m.xml.starts_with(b"<w:proofErr"))
+            .map(|m| m.at);
         let mut cuts: Vec<u32> = own
             .iter()
             .copied()
@@ -428,6 +440,7 @@ impl DocumentTree {
             .chain(untouchable(para))
             .flat_map(|(a, b)| [a, b])
             .chain(comments)
+            .chain(markers)
             .collect();
         cuts.sort_unstable();
         let words = word_units(&live.text);

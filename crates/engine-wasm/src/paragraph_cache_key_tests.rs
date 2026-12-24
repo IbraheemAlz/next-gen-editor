@@ -25,6 +25,7 @@ fn sctx() -> StyleContext<'static> {
         link_styles: &[],
         charts: None,
         table_cell: false,
+        measuring: false,
     }
 }
 

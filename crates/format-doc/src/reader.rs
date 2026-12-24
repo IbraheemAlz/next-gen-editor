@@ -26,7 +26,7 @@
 //! the two (`engine::StyleCascade`, as for a `.docx` paragraph); a run's
 //! span is its character style chain plus its direct formatting.
 
-use engine::text_input::{LINE_BREAK, PAGE_BREAK, REPLACEMENT};
+use engine::text_input::{COLUMN_BREAK, LINE_BREAK, PAGE_BREAK, REPLACEMENT};
 use engine::{Paragraph, SpanStyle, StyleCascade, StyleRun, TextDirection};
 
 use crate::error::DocError;
@@ -400,9 +400,7 @@ impl Walk<'_> {
                             '\t' => Some('\t'),
                             '\u{B}' | '\n' => Some(LINE_BREAK),
                             '\u{C}' => Some(PAGE_BREAK),
-                            /* A column break: a line break in the model,
-                            like the `.docx` reader's (`w:type="column"`). */
-                            '\u{E}' => Some(LINE_BREAK),
+                            '\u{E}' => Some(COLUMN_BREAK),
                             '\u{1E}' => Some('\u{2011}'),
                             '\u{1F}' => Some('\u{AD}'),
                             '\u{FFFE}' | '\u{FFFF}' => Some(REPLACEMENT),

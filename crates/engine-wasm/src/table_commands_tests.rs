@@ -153,11 +153,9 @@ fn a_style_from_the_gallery_is_one_step_and_its_options_another() {
 
 /// A table styled in a header takes the style definition with it: the
 /// story's tree is a synthetic one, and what it defines is carried back.
-#[test]
-fn a_header_table_brings_its_style_into_the_document() {
-    let mut e = engine(["a", "b", "c"]);
+fn enter_header(e: &mut Engine) {
     run(
-        &mut e,
+        e,
         Command::EnterHeaderFooter {
             page: 0,
             area: bridge::HeaderFooterArea::Header,
@@ -165,6 +163,155 @@ fn a_header_table_brings_its_style_into_the_document() {
         },
     );
     assert!(e.story_active());
+}
+
+/// An engine over `text` alone, as a new document or a file that never held a
+/// table: it defines no table style.
+fn plain_engine(text: &str) -> Engine {
+    let bytes = format_docx::save_docx(&DocumentTree::from_text(text)).expect("save");
+    let mut e = decor_engine(&bytes);
+    assert!(e.undo.current().table_styles.is_empty());
+    let start = to_bridge_pos(EnginePos {
+        path: EngineBlockPath::top(0),
+        offset: 0,
+    });
+    select(&mut e, start.clone(), start);
+    e
+}
+
+/// Whether the first cell of `table` is painted with a line on every side.
+fn lined(doc: &DocumentTree, table: &engine::Table) -> bool {
+    let format = doc.table_format(table);
+    let edges = &format.cell(0, 0).expect("a first cell").borders;
+    [&edges.top, &edges.left, &edges.bottom, &edges.right]
+        .into_iter()
+        .all(|edge| {
+            edge.as_ref()
+                .is_some_and(|s| s.style != engine::BorderStyle::None)
+        })
+}
+
+fn first_table<'a>(blocks: impl IntoIterator<Item = &'a engine::Block>) -> engine::Table {
+    blocks
+        .into_iter()
+        .find_map(|b| match b {
+            engine::Block::Table(t) => Some(t.clone()),
+            engine::Block::Paragraph(_) => None,
+        })
+        .expect("a table")
+}
+
+fn saved(e: &Engine) -> DocumentTree {
+    let bytes = format_docx::save_docx(e.undo.current()).expect("save");
+    format_docx::read_docx(&bytes).expect("reopen").document
+}
+
+/// A header is edited as a tree of its own: what it does not hold is still
+/// the document's. (Centring one header line took the lines, the shading and
+/// the fonts of every table style from the page and from the saved file.)
+#[test]
+fn a_command_in_a_header_leaves_the_body_tables_their_lines() {
+    let mut e = plain_engine("body");
+    run(&mut e, Command::InsertTableAtCaret { rows: 2, cols: 2 });
+    assert!(lined(e.undo.current(), &table(&e)));
+    enter_header(&mut e);
+    let at = |offset| {
+        to_bridge_pos(EnginePos {
+            path: EngineBlockPath::top(0),
+            offset,
+        })
+    };
+    run(
+        &mut e,
+        Command::InsertText {
+            at: None,
+            text: "head".into(),
+        },
+    );
+    let head = BridgeLogicalRange {
+        start: at(0),
+        end: at(4),
+    };
+    for cmd in [
+        Command::SetParagraphAlign {
+            range: head.clone(),
+            align: BridgeAlignment::Center,
+        },
+        Command::ApplyFormatting {
+            range: Some(head),
+            attrs: TextAttrsPatch {
+                bold: Some(true),
+                ..Default::default()
+            },
+        },
+        Command::InsertTableAtCaret { rows: 1, cols: 1 },
+    ] {
+        let name = format!("{cmd:?}");
+        let before = depth(&e);
+        run(&mut e, cmd);
+        assert_eq!(depth(&e), before + 1, "{name}");
+        assert!(lined(e.undo.current(), &table(&e)), "{name}");
+    }
+    let file = saved(&e);
+    assert!(lined(&file, &first_table(&file.blocks)));
+}
+
+/// The other way round: the style a table inserted in a header needs is the
+/// document's from then on, on the page and in the file.
+#[test]
+fn a_table_inserted_in_a_header_has_lines_and_is_saved_with_them() {
+    let mut e = plain_engine("body");
+    enter_header(&mut e);
+    run(&mut e, Command::InsertTableAtCaret { rows: 2, cols: 2 });
+    let of_header = |doc: &DocumentTree| lined(doc, &first_table(doc.headers.values().flatten()));
+    assert!(of_header(e.undo.current()));
+    assert!(of_header(&saved(&e)));
+}
+
+/// Issue #809 — a table in a header has the width of the header, not of a
+/// default A4 page: when it is inserted, and when a command measures it.
+/// (A table as wide as a landscape page lost a third of its width to "Fixed
+/// column width".)
+#[test]
+fn a_header_table_is_as_wide_as_its_landscape_page() {
+    let mut doc = DocumentTree::from_text("body");
+    let page = &mut doc.body_section.geometry;
+    (page.width, page.height) = (page.height, page.width);
+    let room = (page.content_width() * 20.0) as i32;
+    let mut e = decor_engine(&format_docx::save_docx(&doc).expect("save"));
+    enter_header(&mut e);
+    run(&mut e, Command::InsertTableAtCaret { rows: 1, cols: 3 });
+    let width = |e: &Engine| {
+        first_table(e.undo.current().headers.values().flatten())
+            .grid
+            .iter()
+            .sum::<i32>()
+    };
+    assert!((width(&e) - room).abs() <= 1, "{} of {room}", width(&e));
+    for mode in [bridge::TableAutoFit::Window, bridge::TableAutoFit::Fixed] {
+        let table_path = report(&mut e).table_path;
+        let before = depth(&e);
+        run(
+            &mut e,
+            Command::AutoFitTable {
+                table_path,
+                mode,
+                measured: Vec::new(),
+            },
+        );
+        assert_eq!(depth(&e), before + 1, "{mode:?}");
+        assert!(
+            (width(&e) - room).abs() <= 3,
+            "{mode:?}: {} of {room}",
+            width(&e)
+        );
+    }
+}
+
+#[test]
+fn a_header_table_brings_its_style_into_the_document() {
+    let mut e = engine(["a", "b", "c"]);
+    enter_header(&mut e);
     run(&mut e, Command::InsertTableAtCaret { rows: 2, cols: 2 });
     let table_path = report(&mut e).table_path;
     run(
@@ -180,6 +327,7 @@ fn a_header_table_brings_its_style_into_the_document() {
     );
     let doc = e.undo.current();
     assert!(doc.table_styles.contains_key("ListTable3-Accent2"));
+    assert!(doc.table_styles.contains_key("TableGrid"));
     assert!(doc.styles_dirty);
 }
 
@@ -340,6 +488,48 @@ fn distributed_columns_and_rows_look_even_and_replay_the_same() {
                 .all(|(a, b)| a.props == b.props)
         );
     }
+}
+
+/// The `a3` of an Arabic Word IS the gallery's Table Grid: one tile, drawn
+/// as the document has it, that the table's own style matches.
+#[test]
+fn the_gallery_shows_the_documents_own_builtins() {
+    let mut e = decor_engine(&format_docx::test_fixtures::localized_table_grid_docx());
+    let mut cell = in_cell(0, 0, 0);
+    cell.path.steps[0] = BridgePathStep::Block { idx: 1 };
+    select(&mut e, cell.clone(), cell);
+    let style = report(&mut e).style_id;
+    assert_eq!(style.as_deref(), Some("a3"));
+    let Event::TableStyleGallery { tiles, .. } =
+        run(&mut e, Command::GetTableStyleGallery { accent: None })
+    else {
+        panic!("no gallery")
+    };
+    let grids: Vec<_> = tiles.iter().filter(|t| t.name == "Table Grid").collect();
+    assert_eq!(grids.len(), 1);
+    assert_eq!(grids[0].id, "a3");
+    assert!(grids[0].cells[0].top.is_some(), "with its lines");
+}
+
+/// `<w:trHeight>` counts a row without its top border: measured with it, the
+/// rows grew by the border on every press.
+#[test]
+fn distributing_even_rows_again_changes_nothing() {
+    let mut e = engine(["a", "b", "c"]);
+    let distribute = Command::DistributeTable {
+        table_path: path(),
+        axis: bridge::TableAxis::Rows,
+        from: 0,
+        to: 2,
+        measured: Vec::new(),
+    };
+    let shown = report(&mut e).row_height_shown_pt;
+    let before = depth(&e);
+    run(&mut e, distribute.clone());
+    assert_eq!(depth(&e), before + 1);
+    assert_eq!(report(&mut e).row_height_shown_pt, shown, "as high as ever");
+    run(&mut e, distribute);
+    assert_eq!(depth(&e), before + 1, "even rows are even");
 }
 
 #[test]

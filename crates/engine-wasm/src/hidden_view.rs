@@ -47,6 +47,12 @@ impl<'d> CaretWalk<'d> {
         Some(self.hidden.visible_at(self.doc, path, p))
     }
 
+    /// Whether `pos` is the start of its paragraph for a reader.
+    pub(super) fn at_start(&self, pos: &BridgeLogicalPos) -> bool {
+        self.text(&bridge_to_engine_path(pos.path.clone()))
+            .map_or(pos.offset == 0, |t| t.at_start(pos.offset))
+    }
+
     /// Whether the paragraph at `path` takes a line, so a caret can rest in
     /// it.
     pub(super) fn takes_a_line(&self, path: &EngineBlockPath) -> bool {
@@ -261,7 +267,8 @@ pub(super) fn shown_lines(
 }
 
 /// What a formatted paste put in from `start` to `caret` keeps its own
-/// formatting; only a style it landed under can hide it, and it shows.
+/// formatting: text its source hid (issue #981) stays hidden. What only a
+/// style it landed under hides shows.
 pub(super) fn shown_paste(doc: DocumentTree, start: &EnginePos, caret: &EnginePos) -> DocumentTree {
     let pasted = doc.range_targets(start, caret);
     let walk = CaretWalk::of(&doc);
@@ -279,7 +286,34 @@ pub(super) fn shown_paste(doc: DocumentTree, start: &EnginePos, caret: &EnginePo
         vanish: Some(false),
         ..Default::default()
     };
-    doc.apply_style_targets(&pasted, show)
+    let hidden_there = |style: &SpanStyle| style.vanish == Some(true);
+    let mut targets = Vec::new();
+    for t in pasted {
+        let Some(p) = doc.paragraph_at_path(&t.path) else {
+            continue;
+        };
+        let own: Vec<(u32, u32)> = p
+            .spans
+            .iter()
+            .filter(|s| hidden_there(&s.style))
+            .map(|s| (s.start, s.end))
+            .collect();
+        let pieces = engine::visible_pieces(&own, t.lo, t.hi);
+        targets.extend(pieces.into_iter().map(|(lo, hi)| engine::RangeTarget {
+            path: t.path.clone(),
+            lo,
+            hi,
+            mark: false,
+        }));
+        if t.mark && !p.mark_style.as_deref().is_some_and(hidden_there) {
+            targets.push(engine::RangeTarget {
+                lo: t.hi,
+                mark: true,
+                ..t
+            });
+        }
+    }
+    doc.apply_style_targets(&targets, show)
 }
 
 /// Enter split the paragraph at `left` of `before`: the mark it made shows,

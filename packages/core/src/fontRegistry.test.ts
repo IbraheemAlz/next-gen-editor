@@ -63,18 +63,18 @@ describe('FontRegistry.loadMathFont (#858)', () => {
         },
     };
 
-    it('loads the face once, lists it nowhere, and again after a reset', async () => {
+    it('loads the face once and repaints, lists it nowhere, and again after a reset', async () => {
         const { registry, sent } = registryFor(manifest({ math }), () => loaded);
         vi.stubGlobal('fetch', serve(200));
         await registry.loadManifest();
         await Promise.all([registry.loadMathFont(), registry.loadMathFont()]);
         await registry.loadMathFont();
-        expect(sent.map((c) => c.type)).toEqual(['LOAD_FONT']);
+        expect(sent.map((c) => c.type)).toEqual(['LOAD_FONT', 'REQUEST_PAINT']);
         expect(registry.isLoaded('math')).toBe(true);
         expect(registry.fonts()).toEqual([]);
         registry.reset();
         await registry.loadMathFont();
-        expect(sent).toHaveLength(2);
+        expect(sent).toHaveLength(4);
     });
 
     it('asks once for a face that cannot be had, and never rejects', async () => {

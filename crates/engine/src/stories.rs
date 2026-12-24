@@ -16,7 +16,8 @@ use std::collections::HashSet;
 use crate::nesting::{MAX_TEXT_BOX_NESTING, for_each_paragraph_nested};
 use crate::{
     Block, BlockPath, DocumentTree, HeaderFooterRefs, InlineKind, InlineObject, NoteAnchor,
-    NoteKind, NoteType,
+    NoteContainer, NoteKind, NoteType, PageGeometry, PathStep, SectionProps, TextBoxStory,
+    block_at_descend, emu_to_pt, walk_block_note_refs,
 };
 
 /// The part of the document a story belongs to.
@@ -98,10 +99,9 @@ fn push_story<'a>(at: StoryRef, blocks: Vec<&'a Block>, out: &mut Vec<(StoryRef,
 
 /// A COPY of a story's blocks for a part of its own ("Link to Previous" off
 /// forks the inherited header): the text, its formatting and its pending
-/// changes, without what identifies the original — the source markup
-/// (`w14:paraId`) and the block-level envelopes (a content control's `w:id`,
-/// a bookmark), as in a clipboard copy.
-pub fn forked_story(mut blocks: Vec<Block>) -> Vec<Block> {
+/// changes, without the block-level envelopes that identify the original (a
+/// content control's `w:id`, a bookmark), as in a clipboard copy.
+fn forked_story(mut blocks: Vec<Block>) -> Vec<Block> {
     for b in &mut blocks {
         match b {
             Block::Paragraph(p) => {
@@ -165,14 +165,9 @@ impl DocumentTree {
         if parts.is_empty() {
             return Vec::new();
         }
-        let interior = self
-            .blocks
-            .iter()
-            .filter_map(Block::as_paragraph)
-            .filter_map(|p| p.section_end.as_deref());
         let mut out: Vec<&'a str> = Vec::with_capacity(parts.len());
         let mut seen: HashSet<&'a str> = HashSet::new();
-        for props in interior.chain(std::iter::once(&self.body_section)) {
+        for props in self.section_props() {
             let refs = pick(&props.header_refs, &props.footer_refs);
             for rid in [&refs.first, &refs.default, &refs.even]
                 .into_iter()
@@ -220,52 +215,241 @@ impl DocumentTree {
 
     /// The blocks of the story at `at`; `None` when it is gone.
     pub fn story_blocks(&self, at: &StoryRef) -> Option<Vec<Block>> {
-        let root: Vec<Block> = match &at.root {
-            StoryRoot::Body => match at.boxes.split_first() {
-                None => return Some(self.blocks.iter().cloned().collect()),
-                Some(((host, byte), rest)) => {
-                    let body = self.text_box_at(host, *byte)?.body.clone();
-                    return DocumentTree::from_blocks(body)
-                        .text_box_story_tree(rest)
-                        .map(|t| t.blocks.into_iter().collect());
-                }
-            },
-            StoryRoot::Header(rid) => self.headers.get(rid)?.clone(),
-            StoryRoot::Footer(rid) => self.footers.get(rid)?.clone(),
-            StoryRoot::Note(kind, id) => self.note_stories(*kind).get(id)?.body.clone(),
-        };
-        if at.boxes.is_empty() {
-            return Some(root);
+        if !at.boxes.is_empty() {
+            return Some(self.text_box_of(at)?.1.body.clone());
         }
-        DocumentTree::from_blocks(root)
-            .text_box_story_tree(&at.boxes)
-            .map(|t| t.blocks.into_iter().collect())
+        match self.part_blocks(&at.root) {
+            Some(part) => Some(part.to_vec()),
+            None => (at.root == StoryRoot::Body).then(|| self.blocks.iter().cloned().collect()),
+        }
     }
 
-    /// A tree rooted in `blocks` that edits like this document: the styles,
-    /// document defaults and numbering a cascade or a list marker reads
-    /// ride along, and what a link looks like (issue #846: its style, and
-    /// the theme a new one takes its colour from); the parts, media, notes
-    /// and comments of the document stay behind (no path of theirs means
-    /// anything here).
+    /// The blocks of the header, footer or note `root`; `None` for the body.
+    fn part_blocks(&self, root: &StoryRoot) -> Option<&[Block]> {
+        match root {
+            StoryRoot::Body => None,
+            StoryRoot::Header(rid) => self.headers.get(rid).map(Vec::as_slice),
+            StoryRoot::Footer(rid) => self.footers.get(rid).map(Vec::as_slice),
+            StoryRoot::Note(kind, id) => Some(&self.note_stories(*kind).get(id)?.body),
+        }
+    }
+
+    /// The text box `at` ends in: its width in EMU and its story.
+    fn text_box_of(&self, at: &StoryRef) -> Option<(i64, &TextBoxStory)> {
+        let mut found: Option<(i64, &TextBoxStory)> = None;
+        for (host, byte) in &at.boxes {
+            let (&PathStep::Block(n), inner) = host.steps.split_first()? else {
+                return None;
+            };
+            let n = n as usize;
+            let block = match (found, &at.root) {
+                (Some((_, story)), _) => story.body.get(n),
+                (None, StoryRoot::Body) => self.blocks.get(n),
+                (None, part) => self.part_blocks(part)?.get(n),
+            }?;
+            found = block_at_descend(block, inner)?
+                .as_paragraph()?
+                .inline_objects
+                .iter()
+                .find_map(|io| match &io.kind {
+                    InlineKind::TextBox {
+                        width_emu, story, ..
+                    } if io.at == *byte => Some((*width_emu, story.as_ref())),
+                    _ => None,
+                });
+            found?;
+        }
+        found
+    }
+
+    /// The properties of every section, in order.
+    fn section_props(&self) -> impl Iterator<Item = &SectionProps> {
+        self.blocks
+            .iter()
+            .filter_map(Block::as_paragraph)
+            .filter_map(|p| p.section_end.as_deref())
+            .chain(std::iter::once(&self.body_section))
+    }
+
+    /// The page the story at `at` stands on, its side margins as far apart as
+    /// the story is wide: a header, a footer or a note spans the text area of
+    /// the (first) section that shows it, whatever that section's columns; a
+    /// text box is as wide as its frame leaves between its insets, as it is
+    /// laid out.
+    fn story_page(&self, at: &StoryRef) -> PageGeometry {
+        let named = |refs: &HeaderFooterRefs, rid: &String| {
+            [&refs.first, &refs.default, &refs.even]
+                .into_iter()
+                .flatten()
+                .any(|r| r == rid)
+        };
+        let section = match &at.root {
+            StoryRoot::Header(rid) => self.section_props().find(|s| named(&s.header_refs, rid)),
+            StoryRoot::Footer(rid) => self.section_props().find(|s| named(&s.footer_refs, rid)),
+            StoryRoot::Body | StoryRoot::Note(..) => None,
+        };
+        let block = match (&at.root, at.boxes.first()) {
+            (StoryRoot::Body, Some((host, _))) => match host.steps.first() {
+                Some(PathStep::Block(n)) => Some(*n),
+                _ => None,
+            },
+            (StoryRoot::Note(kind, id), _) => self.block_with_note(*kind, *id),
+            _ => None,
+        };
+        let mut page = match (section, block) {
+            (Some(props), _) => self.derive_section(props, 0, 0),
+            (None, Some(n)) => self.section_for_block(n),
+            (None, None) => self.derive_section(&self.body_section, 0, 0),
+        }
+        .page_geometry();
+        if let Some((width, story)) = self.text_box_of(at) {
+            let insets = story.inset_left_emu.saturating_add(story.inset_right_emu);
+            page.width = emu_to_pt(width.saturating_sub(insets)).max(1.0);
+            page.margin_left = 0.0;
+            page.margin_right = 0.0;
+        }
+        page
+    }
+
+    /// The first block of the body that refers to a note, in a document of
+    /// several sections (in any other, every note stands on the same page).
+    fn block_with_note(&self, kind: NoteKind, id: i32) -> Option<u32> {
+        self.section_props().nth(1)?;
+        let mut refs = Vec::new();
+        self.blocks
+            .iter()
+            .position(|b| {
+                walk_block_note_refs(b, 0, NoteContainer::Body, None, &mut refs);
+                refs.drain(..)
+                    .any(|r| r.anchor.kind == kind && i64::from(r.anchor.id) == i64::from(id))
+            })
+            .map(|n| n as u32)
+    }
+
+    /// A tree rooted in `blocks` that edits like this document: what the
+    /// stories of a document share rides along ([`Self::take_shared`]); the
+    /// parts, media, notes and comments of the document stay behind (no path
+    /// of theirs means anything here).
     pub fn rooted_in(&self, blocks: Vec<Block>) -> Self {
         let mut tree = DocumentTree::from_blocks(blocks);
-        tree.styles = self.styles.clone();
-        tree.style_defaults = self.style_defaults.clone();
-        tree.style_run_defaults = self.style_run_defaults.clone();
-        /* Issue #558 — the default character style is the run cascade's
-        too (the caret read-back of story text). */
-        tree.default_char_style = self.default_char_style.clone();
-        tree.link_styles = self.link_styles.clone();
-        tree.theme = self.theme.clone();
-        tree.numbering = self.numbering.clone();
+        tree.take_shared(self);
         tree
     }
 
+    /// Take from `from` what all stories of a document share. The ONE list
+    /// for both directions of a story edit: out to the story's own tree
+    /// ([`Self::rooted_in`]), and back with what the edit added to it
+    /// ([`Self::with_story_edit`]): the style of the table it inserted, the
+    /// list definition it made. A part that is missing on one of the two ways
+    /// is lost for the whole document, so the list is exhaustive: a new field
+    /// of the document does not compile until it says where it belongs.
+    fn take_shared(&mut self, from: &DocumentTree) {
+        let DocumentTree {
+            styles,
+            table_styles,
+            link_styles,
+            styles_dirty,
+            style_defaults,
+            style_run_defaults,
+            default_char_style,
+            numbering,
+            theme,
+            charts,
+            settings,
+            /* The document's own; a story edit does not touch it. */
+            blocks: _,
+            body_section: _,
+            headers: _,
+            footers: _,
+            media: _,
+            footnote_stories: _,
+            endnote_stories: _,
+            footnote_props: _,
+            endnote_props: _,
+            notes_dirty: _,
+            comment_defs: _,
+            comment_ranges: _,
+            deleted_comments: _,
+            hf_dirty: _,
+            hf_copied_from: _,
+            settings_dirty: _,
+            document_root_attrs: _,
+            part_root_attrs: _,
+            document_envelope: _,
+            source_package: _,
+            line_number_style: _,
+        } = from;
+        self.styles = styles.clone();
+        self.table_styles = table_styles.clone();
+        self.link_styles = link_styles.clone();
+        self.styles_dirty = *styles_dirty;
+        self.style_defaults = style_defaults.clone();
+        self.style_run_defaults = style_run_defaults.clone();
+        self.default_char_style = default_char_style.clone();
+        self.numbering = numbering.clone();
+        self.theme = theme.clone();
+        self.charts = charts.clone();
+        self.settings = settings.clone();
+    }
+
+    /// "Link to Previous" off: this document with a header (or footer) of its
+    /// own that starts as a copy of `from`, and the new part's id. The copy
+    /// remembers `from` ([`Self::hf_copied_from`]); an unknown `from` gives an
+    /// empty part.
+    pub fn with_copied_part(&self, header: bool, from: &str) -> (Self, String) {
+        let parts = if header { &self.headers } else { &self.footers };
+        let blocks = match parts.get(from) {
+            Some(blocks) => forked_story(blocks.clone()),
+            None => vec![Block::Paragraph(self.new_paragraph())],
+        };
+        let rid = self.fresh_hf_rid();
+        let mut out = if header {
+            self.with_updated_header_part(&rid, blocks)
+        } else {
+            self.with_updated_footer_part(&rid, blocks)
+        };
+        out.hf_copied_from.insert(rid.clone(), from.to_owned());
+        (out, rid)
+    }
+
+    /// The parts the header or footer `rid` was copied from, the nearest
+    /// first: a copy of a copy is of the package's part too.
+    pub fn copied_from<'a>(&'a self, rid: &str) -> impl Iterator<Item = &'a str> {
+        let from = |rid: &str| self.hf_copied_from.get(rid).map(String::as_str);
+        /* At most one step per record: a snapshot could hold a circle. */
+        std::iter::successors(from(rid), move |rid| from(rid)).take(self.hf_copied_from.len())
+    }
+
+    /// This document with the story at `at` as `edited`, a changed copy of
+    /// its tree ([`Self::story_tree`]), left it: the blocks go back into
+    /// their part (at least one paragraph, so the caret keeps a home and a
+    /// `<w:hdr>` stays valid), and what the edit added to the shared parts
+    /// reaches the document. `None` when the story is gone.
+    pub fn with_story_edit(&self, at: &StoryRef, edited: &DocumentTree) -> Option<Self> {
+        let mut blocks: Vec<Block> = edited.blocks.iter().cloned().collect();
+        if blocks.is_empty() {
+            blocks.push(Block::Paragraph(edited.new_paragraph()));
+        }
+        let mut out = self.with_story_blocks(at, blocks)?;
+        out.take_shared(edited);
+        Some(out)
+    }
+
     /// The story at `at` as a tree of its own ([`Self::rooted_in`]); `None`
-    /// when it is gone.
+    /// when it is gone. It says nothing of the page the story stands on
+    /// ([`Self::story_tree_on_page`]).
     pub fn story_tree(&self, at: &StoryRef) -> Option<Self> {
         self.story_blocks(at).map(|blocks| self.rooted_in(blocks))
+    }
+
+    /// Issue #809 — [`Self::story_tree`] on a page as wide as the story, for
+    /// what asks how much room there is ([`Self::text_area_at`]: the width of
+    /// a table or a picture). Apart from it, because finding the page may walk
+    /// the document, and every caret move reads a story's tree many times.
+    pub fn story_tree_on_page(&self, at: &StoryRef) -> Option<Self> {
+        let mut tree = self.story_tree(at)?;
+        tree.body_section.geometry = self.story_page(at);
+        Some(tree)
     }
 
     /// This document with the blocks of the story at `at` replaced, the

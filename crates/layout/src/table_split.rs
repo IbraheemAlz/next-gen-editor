@@ -316,6 +316,8 @@ pub(crate) fn split_row_in_cells(
     let mut any_tail = false;
     let mut head_h = 0.0_f32;
     let mut tail_h = 0.0_f32;
+    /* Issue #857 — a hidden paragraph's box places nothing. */
+    let shows = |blocks: &[LayoutBlock]| blocks.iter().any(|b| !b.is_collapsed());
     for cell in &row.cells {
         if matches!(cell.v_merge, engine::VMergeRole::Continue) {
             head_cells.push(cell.clone());
@@ -327,10 +329,11 @@ pub(crate) fn split_row_in_cells(
         let content = top_aligned(&cell.content);
         let (head, tail, tail_first) = if inner > 0.0 {
             let mut cut = split_cell_blocks(&content, inner, gap, false);
-            if rule == SplitRule::AnyCell && cut.0.is_empty() {
+            if rule == SplitRule::AnyCell && !shows(&cut.0) {
                 cut = split_cell_blocks(&content, inner, gap, true);
-                let lead = content.first().map_or(0.0, |b| b.origin().y);
-                if cut.0.is_empty() && lead > 0.0 {
+                let first = content.iter().find(|b| !b.is_collapsed());
+                let lead = first.map_or(0.0, |b| b.origin().y);
+                if !shows(&cut.0) && lead > 0.0 {
                     cut = split_cell_blocks(&raised(&content, lead), inner, gap, true);
                 }
             }
@@ -338,8 +341,6 @@ pub(crate) fn split_row_in_cells(
         } else {
             (Vec::new(), content.to_vec(), 0)
         };
-        /* Issue #857 — a hidden paragraph's box places nothing. */
-        let shows = |blocks: &[LayoutBlock]| blocks.iter().any(|b| !b.is_collapsed());
         if rule == SplitRule::EveryCell && !shows(&head) && shows(&content) {
             return None;
         }

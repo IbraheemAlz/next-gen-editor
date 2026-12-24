@@ -4,6 +4,8 @@
  * engine's own A4). Same precedence as `openDocument`. */
 import { createRoot } from 'solid-js';
 import { describe, expect, it, vi } from 'vitest';
+import type { EngineHandle } from './EngineProvider';
+import { formatPainterFor } from './formatPainter';
 import type { Command, DocumentDefaults, Event } from './types';
 
 const host: { defaults: DocumentDefaults | undefined } = { defaults: undefined };
@@ -54,5 +56,14 @@ describe('closeDocument defaults (#399)', () => {
         const cmd = await close(undefined);
         expect(cmd).toEqual({ type: 'CLOSE_DOCUMENT' });
         expect(Object.keys(cmd ?? {})).toEqual(['type']);
+    });
+});
+
+describe('closeDocument and the Format Painter (#995)', () => {
+    it('puts a locked brush down: what it copied went with the document', async () => {
+        const painter = formatPainterFor(engine as unknown as EngineHandle);
+        painter.lock();
+        await close(undefined);
+        expect(painter.mode()).toBe('off');
     });
 });

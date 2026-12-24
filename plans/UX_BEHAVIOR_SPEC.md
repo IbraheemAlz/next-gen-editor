@@ -448,7 +448,7 @@ Document them here so they aren't lost; pick them up when a user requests them.
 | Ctrl+Shift+- (also Alt+Shift+-) | non-breaking hyphen | Win |
 | Ctrl+Alt+- | optional hyphen | Win |
 
-- Keys are matched on the physical key, so they work on an Arabic layout; an AltGr character is always typed (#678).
+- A key is the Latin letter the layout has there, else the physical key (#971): Ctrl+Z is Undo on a German keyboard too, Ctrl+A is Select all on a French one, and every key works on an Arabic layout. An AltGr character is always typed (#678).
 - **The browser's own action is prevented for every row** while the document has the focus, also when the command does nothing (a protected document) - Ctrl+L, Ctrl+D, Ctrl+R, Ctrl+J, Ctrl+E and Ctrl+1 / 2 / 5 are all browser shortcuts. A text box of the page keeps its keys.
 - **The alignment keys toggle, the buttons do not** (Word for the web, read from its saved files, 2026-12-24). When every selected paragraph is aligned so already, the key takes it back: Ctrl+E on centred, Ctrl+J on justified and Ctrl+R on right-aligned text go to the paragraph's start side; Ctrl+L makes left-aligned text justified and justified text left-aligned. Ctrl+L / Ctrl+R are the sides of the PAGE, so a right-to-left paragraph is the mirror image: Ctrl+R is its start side. Ctrl+R and the right-to-left half are by analogy, not observed yet (#905).
 - **Ctrl+Shift+N opens a private window in Chrome** before the page sees the key (an installed app's window delivers it): Ctrl+Alt+0 is the key that always works, and the one the style menu shows.
@@ -466,7 +466,7 @@ Document them here so they aren't lost; pick them up when a user requests them.
 ### IX.3 — Format Painter
 
 `[DONE]`
-- **What is copied**: the formatting of the selection's first character; with a whole paragraph selected (its mark or all its text), also that paragraph's style, properties and list. A bare caret copies what typing there would produce.
+- **What is copied**: the formatting of the selection's first character; with a whole paragraph selected (its mark or all its text), also that paragraph's style, properties and list. Both come from the same paragraph, the first one a reader sees selected: an empty line gives its own formatting, a paragraph whose end the selection only touches gives none. Hidden text is no source, and what is painted always shows. A bare caret copies what typing there would produce.
 - **What painting does**: the target ends up looking like the source, whatever style either is in; the target's links, fields, language and direction stay. When a paragraph was copied, every paragraph the target touches takes it.
 - A plain click paints the word under it; between words only the paragraph, when one was copied. A drag paints the dragged range, a cell selection its cells.
 - **The button**: a click arms one paint, a double click keeps the brush until Escape or the next click on the button. The pointer shows a brush while it is armed. The double click that enters a header does not use it up.

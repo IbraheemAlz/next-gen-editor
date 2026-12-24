@@ -746,3 +746,41 @@ fn resources_belong_to_the_page_that_uses_them() {
     let (pdf, _) = export(&[without], PdfProfile::Plain);
     assert!(!contains(&pdf, b"/ExtGState") && !contains(&pdf, b"/Pattern"));
 }
+
+/// A gradient inside turned text turns with it: a pattern stands on the page
+/// whatever the current matrix is.
+#[test]
+fn a_gradient_in_turned_text_turns_with_it() {
+    let mut item = PathItem::filled(rect(), RED);
+    item.fill = Some(VectorPaint::Linear {
+        from: Point { x: 0.0, y: 0.0 },
+        to: Point { x: 40.0, y: 0.0 },
+        stops: stops(RED, BLACK),
+    });
+    let mut host = para(&stack(), "x", 0, None, false);
+    let g = &mut host.lines[0].runs[0].glyphs[0];
+    g.inline_picture = Some(InlinePicture::Drawing(drawing(vec![path(item)], SIZE)));
+    (g.x_advance, g.inline_object_height) = (SIZE.width, SIZE.height);
+    let p = page_with(vec![DrawingItem::Text(DrawingText {
+        blocks: vec![LayoutBlock::Paragraph(host)],
+        texts: vec!["x".to_string()],
+        transform: Transform::rotate(std::f32::consts::FRAC_PI_2),
+    })]);
+    let (pdf, _) = export(&[p], PdfProfile::Plain);
+    let ops = painted(&content_of(&pdf));
+    let shape = ops.iter().find(|o| o.fill == "/Pt0").expect("the shape");
+    let pattern = object(&pdf, ref_of(&object(&pdf, 3), "Pt0"));
+    let numbers = pattern
+        .split_once("/Matrix [")
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .expect("a matrix")
+        .0;
+    let matrix: Vec<f32> = numbers
+        .split_whitespace()
+        .map(|n| n.parse().expect("a number"))
+        .collect();
+    let matrix = Transform(matrix.try_into().expect("six"));
+    /* The ends of the gradient lie on the ends of the shape's upper edge. */
+    let ends = [0.0, 40.0].map(|x| matrix.apply(Point { x, y: 0.0 }));
+    near(&ends.map(|q| (q.x, q.y)), &shape.points[..2]);
+}

@@ -868,7 +868,12 @@ fn compose_band(
     }
     let mut band: Vec<(ComposedLine, usize, LineSegment)> = Vec::new();
     let mut ended_paragraph = false;
+    let mut before = start;
     for &(si, seg) in &usable {
+        /* Issue #858 — nothing stands beside a display formula. */
+        if !band.is_empty() && (filler.stands_alone(before) || filler.stands_alone(start)) {
+            break;
+        }
         let (_, hi) = soft[soft_idx];
         /* Issue #807 — where the segment lies along the reading direction,
         from the leading margin. Only a line with the band to itself can run
@@ -897,6 +902,7 @@ fn compose_band(
             }
         };
         band.push((line, si, seg));
+        before = start;
         start = end;
         if start >= hi {
             /* The hard segment is exhausted: the next one (after a U+2028
@@ -1514,8 +1520,10 @@ fn soft_break_segments(text: &str) -> Vec<(usize, usize)> {
     let mut seg_start = 0_usize;
     for (pos, c) in text.char_indices() {
         match c {
-            /* Issue #357 — `<w:cr/>` (U+000D) is the same line break. */
-            LINE_SEP | engine::run_content::CARRIAGE_RETURN => {
+            /* Issue #357 — `<w:cr/>` (U+000D) is the same line break. Issue
+            #871 — so is a column break: with nothing behind it, the
+            paragraph's mark takes a line of its own, as in Word. */
+            LINE_SEP | engine::run_content::CARRIAGE_RETURN | engine::text_input::COLUMN_BREAK => {
                 out.push((seg_start, pos));
                 seg_start = pos + c.len_utf8();
             }
@@ -1672,9 +1680,12 @@ fn hanging_advance(line: &LineBox, text: &str, broke: bool, avail: f32) -> f32 {
 /// is (same byte length, so every offset holds), not as the class-B
 /// paragraph separator that would end the embeddings and the W / N rules.
 pub(crate) fn paragraph_bidi(cfg: &ParagraphConfig<'_>) -> ParagraphBidi {
-    const CR: char = engine::run_content::CARRIAGE_RETURN;
-    if cfg.text.contains(CR) {
-        ParagraphBidi::new(&cfg.text.replace(CR, " "), cfg.base_direction)
+    const BREAKS: [char; 2] = [
+        engine::run_content::CARRIAGE_RETURN,
+        engine::text_input::COLUMN_BREAK,
+    ];
+    if cfg.text.contains(BREAKS) {
+        ParagraphBidi::new(&cfg.text.replace(BREAKS, " "), cfg.base_direction)
     } else {
         ParagraphBidi::new(cfg.text, cfg.base_direction)
     }
@@ -2004,6 +2015,9 @@ fn shape_stretch<'f, 'o>(
                     bold: sf.bold,
                     italic: sf.italic,
                     caps: piece.span.caps_transform,
+                    apart: crate::char_fx::stands_apart(&piece.span.fx, piece.complex),
+                    formula: None,
+                    name_missing: true,
                 };
                 let text = ShapedText {
                     resolved,
@@ -2099,10 +2113,22 @@ fn shape_group(
             .next()
             .is_some_and(text_pipeline::continues_cluster)
     });
+    /* Issue #855 — the bytes of `text` whose letters stand apart. */
+    let in_text = |byte: u32| {
+        let src = byte - abs - g_start as u32;
+        map.as_deref()
+            .map_or(src, |m| m.partition_point(|&s| s < src) as u32)
+    };
+    let apart: Vec<std::ops::Range<u32>> = members
+        .iter()
+        .filter(|p| crate::char_fx::stands_apart(&p.span.fx, p.complex))
+        .map(|p| in_text(p.range.start)..in_text(p.range.end))
+        .collect();
     let context = text_pipeline::ShapeContext {
         pre: &stretch[..g_start],
         post: &stretch[g_end..],
         mark_clusters: seam_in_grapheme,
+        no_ligatures: &apart,
     };
     let mut shaped = text_pipeline::shape_text_in_context(face, &text, direction, px_size, context);
     /* Source cluster of every glyph, relative to the group start. */

@@ -238,7 +238,16 @@ fn a_document_without_headers_gets_one_for_its_watermark() {
     let out = saved(&doc.try_set_watermark(Some(&mark)).expect("a change"));
     let back = open(&out);
     assert_eq!(back.watermark().map(|w| w.text.as_str()), Some("DRAFT"));
-    assert_eq!(back.headers.len(), 1);
+    /* One of each kind, as Word writes them: a first page made different
+    later has its watermark too. */
+    assert_eq!(back.headers.len(), 3);
+    for blocks in back.headers.values() {
+        assert_eq!(watermark_of(blocks).map(|w| w.text.as_str()), Some("DRAFT"));
+    }
+    let mut first = back.clone();
+    first.body_section.title_pg = true;
+    let refs = engine::resolve_hf_inheritance(&first.effective_sections());
+    assert!(refs[0].0.first.is_some() && refs[0].0.even.is_some());
 }
 
 #[test]
@@ -332,4 +341,78 @@ fn a_picture_watermark_is_a_pale_float_of_the_header() {
     assert!(framing.washout);
     let a = back.anchor.expect("still floating");
     assert!(a.behind_doc);
+}
+
+/// A letterhead of Word 97 to 2007 covers the page from its corner: its
+/// offsets from the text are negative.
+#[test]
+fn an_old_letterhead_starts_in_the_page_corner() {
+    let anchor = crate::parts::page_vml::picture_anchor(
+        "position:absolute;margin-left:-72pt;margin-top:-.5in;width:595pt;height:842pt;\
+         z-index:-251658240",
+    );
+    let at = |offset: &engine::FloatOffset| match offset {
+        engine::FloatOffset::Emu(v) => *v,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(at(&anchor.position_h.offset), -72 * EMU_PER_PT);
+    assert_eq!(at(&anchor.position_v.offset), -36 * EMU_PER_PT);
+    assert!(anchor.behind_doc);
+}
+
+/// `docx` with its first header rewritten.
+fn with_header(docx: &[u8], edit: impl Fn(&str) -> String) -> Vec<u8> {
+    let parts: Vec<(String, String)> = names(docx)
+        .into_iter()
+        .map(|name| {
+            let text = part(docx, &name);
+            let text = match name.as_str() {
+                "word/header1.xml" => edit(&text),
+                _ => text,
+            };
+            (name, text)
+        })
+        .collect();
+    let entries = parts.iter().map(|(n, t)| (n.as_str(), t.as_bytes()));
+    crate::test_fixtures::zip_entries(entries.collect())
+}
+
+/// A letterhead set in WordArt is no watermark: choosing and removing one
+/// leaves it, byte for byte.
+#[test]
+fn a_header_keeps_its_word_art() {
+    let art = "<w:pict><v:shape id=\"WordArt 5\" type=\"#_x0000_t136\" \
+style=\"position:absolute;margin-left:0;margin-top:0;width:200pt;height:30pt;z-index:1\" \
+fillcolor=\"#1f4e79\"><v:textpath style=\"font-family:&quot;Calibri&quot;\" \
+string=\"ACME GmbH\"/></v:shape></w:pict>";
+    let docx = with_header(
+        &crate::test_fixtures::picture_watermark_docx(b"not decoded here"),
+        |xml| {
+            let start = xml.find("<w:pict>").expect("a pict");
+            let end = xml.find("</w:pict>").expect("its end") + "</w:pict>".len();
+            format!("{}{art}{}", &xml[..start], &xml[end..])
+        },
+    );
+    let doc = open(&docx);
+    assert_eq!(doc.shown_watermark(), None);
+    assert!(doc.try_set_watermark(None).is_none(), "nothing to remove");
+    let mark = Watermark {
+        text: "DRAFT".into(),
+        ..Watermark::default()
+    };
+    let marked = open(&saved(
+        &doc.try_set_watermark(Some(&mark)).expect("a change"),
+    ));
+    assert_eq!(marked.watermark().map(|w| w.text.as_str()), Some("DRAFT"));
+    let with = part(&saved(&marked), "word/header1.xml");
+    assert!(
+        with.contains(art) && with.contains("string=\"DRAFT\""),
+        "{with}"
+    );
+    let gone = saved(&marked.try_set_watermark(None).expect("a change"));
+    let without = part(&gone, "word/header1.xml");
+    assert!(
+        without.contains(art) && !without.contains("DRAFT"),
+        "{without}"
+    );
 }

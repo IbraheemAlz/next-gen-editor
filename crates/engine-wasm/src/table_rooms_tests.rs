@@ -317,6 +317,62 @@ fn a_long_table_breaks_where_its_borders_leave_room() {
     near(a.y_top - cell.y0, 3.0 * s, "under the row's top border");
 }
 
+/// A page part of a table opens with the room of the line drawn there: under
+/// a repeated header row the header's, when that is the thicker one (as in
+/// the style "Grid Table 1 Light"), else the row's own.
+#[test]
+fn a_page_part_opens_with_the_room_of_its_first_line() {
+    use engine::{RowHeight, VerticalAlign};
+    let thick = || {
+        Some(engine::CellBorders {
+            bottom: stroke("single", 24),
+            ..Default::default()
+        })
+    };
+    let parts = |headers: usize, height, v_align| {
+        let mut t = table(120, 0, borders("single", 4, 4));
+        for (i, row) in t.rows.iter_mut().enumerate() {
+            row.props.header = i < headers;
+            row.props.height = height;
+            for cell in &mut row.cells {
+                cell.props.v_align = v_align;
+                if headers == 0 || i < headers {
+                    cell.props.borders = thick();
+                }
+            }
+        }
+        let e = tests::test_engine_with_doc(doc_with(t));
+        let parts: Vec<TableBox> = build(&e, 1.0)
+            .iter()
+            .map(|p| {
+                let mut tables = p.blocks.iter().filter_map(LayoutBlock::as_table);
+                tables.next().expect("rows on every page").clone()
+            })
+            .collect();
+        assert!(parts.len() > 2, "{} pages", parts.len());
+        parts
+    };
+    for t in parts(1, None, VerticalAlign::Top) {
+        assert!(t.rows[0].header);
+        assert_eq!(heights(&t)[..3], [12.5, 15.0, 12.5]);
+        near(text_at(&t, 1, 0).1, 3.0, "below the header's line");
+    }
+    /* An exact height holds the line: the text moves only as far as it
+    has to. */
+    let exact = Some(RowHeight::Exact { twips: 600 });
+    for (v_align, at) in [(VerticalAlign::Top, 3.0), (VerticalAlign::Bottom, 18.0)] {
+        for t in parts(1, exact, v_align) {
+            near(t.rows[1].size.height, 30.0, "exact");
+            near(text_at(&t, 1, 0).1, at, "in an exact row");
+        }
+    }
+    /* No header row: the thick line stayed with the row above the break. */
+    for t in &parts(0, None, VerticalAlign::Top)[1..] {
+        assert_eq!(heights(t)[..2], [12.0, 15.0]);
+        near(text_at(t, 0, 0).1, 0.0, "at the top of the page");
+    }
+}
+
 /// A table inside a cell: its frame starts at the cell's content edge and
 /// the cell is as wide as the nested grid AND its frame.
 #[test]

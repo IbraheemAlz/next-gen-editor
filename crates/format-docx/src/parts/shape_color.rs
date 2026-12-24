@@ -32,6 +32,11 @@ const OFFICE_COLORS: [(SchemeColor, [u8; 3]); 12] = [
 /// The line widths of the Office theme's three line styles.
 const OFFICE_LINES: [i64; 3] = [6_350, 12_700, 19_050];
 
+/// Colours one gradient may run through; a painter takes no more of them
+/// (`layout::vector`), and a theme's gradient is copied into every shape
+/// whose style names it.
+const MAX_STOPS: usize = 64;
+
 /// The theme as shapes use it.
 pub(crate) struct ShapeTheme {
     colors: DocumentTheme,
@@ -187,6 +192,7 @@ impl ShapeTheme {
             .children
             .iter()
             .filter(|g| g.is("gs"))
+            .take(MAX_STOPS)
             .filter_map(|g| {
                 let at = percent(&g.attr("pos")?)? * FULL_SCALE as f64;
                 Some(((at.round() as i64).clamp(0, FULL_SCALE), self.color(g, ph)?))
@@ -269,27 +275,49 @@ impl ShapeTheme {
             Some("sq") => ShapeLineCap::Square,
             _ => ShapeLineCap::Flat,
         };
-        let has = |name: &str| pick(name).is_some();
         Some(ShapeLine {
             width_emu: width.or(office).unwrap_or(9_525),
             paint,
-            dash: pick("prstDash")
-                .and_then(|d| preset_dash(&d.attr("val")?))
+            dash: both
+                .iter()
+                .flatten()
+                .find_map(|l| dash_of(l))
                 .map(|d| capped(d, cap))
-                .or_else(|| pick("custDash").map(|d| capped(custom_dash(d), cap)))
                 .unwrap_or_default(),
             cap,
-            join: if has("miter") {
-                ShapeLineJoin::Miter
-            } else if has("bevel") {
-                ShapeLineJoin::Bevel
-            } else {
-                ShapeLineJoin::Round
-            },
+            join: both
+                .iter()
+                .flatten()
+                .find_map(|l| join_of(l))
+                .unwrap_or_default(),
             head: pick("headEnd").and_then(arrow_head),
             tail: pick("tailEnd").and_then(arrow_head),
         })
     }
+}
+
+/// The dashes an `<a:ln>` names; an unbroken line is named too.
+fn dash_of(line: &Node) -> Option<Vec<i64>> {
+    match (line.child("prstDash"), line.child("custDash")) {
+        (Some(preset), _) => Some(
+            preset
+                .attr("val")
+                .and_then(|v| preset_dash(&v))
+                .unwrap_or_default(),
+        ),
+        (None, custom) => custom.map(custom_dash),
+    }
+}
+
+/// The corners an `<a:ln>` names.
+fn join_of(line: &Node) -> Option<ShapeLineJoin> {
+    [
+        ("round", ShapeLineJoin::Round),
+        ("bevel", ShapeLineJoin::Bevel),
+        ("miter", ShapeLineJoin::Miter),
+    ]
+    .into_iter()
+    .find_map(|(name, join)| line.child(name).map(|_| join))
 }
 
 fn picture_fill(f: &Node, media: &HashMap<String, String>) -> ShapeFill {

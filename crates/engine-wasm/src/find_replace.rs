@@ -18,9 +18,12 @@
 
 use super::*;
 use bridge::{FindPageHighlights, FindRow, MatchTarget, ReplaceReport};
-use engine::find::{FindPosition, FindResults, FindView, Finder, FoundMatch, found_context};
+use engine::find::{
+    FindPosition, FindResults, FindView, Finder, FoundMatch, Reader, SeenParagraph,
+};
 use engine::replace::{Replaced, Replacement, follow_case, within_a_paragraph};
 use engine::{StoryRef, StoryRoot};
+use std::borrow::Cow;
 use std::rc::Rc;
 
 /// The last search (module docs), with everything it depends on.
@@ -217,11 +220,11 @@ impl Engine {
             if sel.kind != SelectionKind::Linear || start.path != end.path || long {
                 return None;
             }
-            self.with_selection_doc(|d| {
-                let p = d.paragraph_at_path(&bridge_to_engine_path(start.path))?;
-                d.find_seed(p, start.offset, end.offset, &self.find_view())
-            })
-            .filter(|t| t.chars().count() <= LONGEST_SEED)
+            let doc = self.undo.current();
+            Reader::new(doc)
+                .paragraph(&self.live_story(), &bridge_to_engine_path(start.path))?
+                .seed(doc, start.offset, end.offset, &self.find_view())
+                .filter(|t| t.chars().count() <= LONGEST_SEED)
         };
         Event::FindSeed { text: seed() }
     }
@@ -233,26 +236,27 @@ impl Engine {
         let first_row = first_row.min(count);
         let last_row = first_row.saturating_add(rows.min(MOST_ROWS)).min(count);
         let doc = self.undo.current();
+        let reader = Reader::new(doc);
         let styles = doc.style_cascade();
         let base = self.layout_base_direction();
-        let mut tree: Option<(StoryRef, DocumentTree)> = None;
+        let mut at_hand: Option<(u32, SeenParagraph<'_>)> = None;
         let mut out = Vec::with_capacity((last_row - first_row) as usize);
         for i in first_row..last_row {
             let Some((story, path, m)) = results.place(i as usize) else {
                 break;
             };
-            if tree.as_ref().is_none_or(|(s, _)| s != story) {
-                tree = doc.story_tree(story).map(|t| (story.clone(), t));
+            if at_hand.as_ref().is_none_or(|(k, _)| *k != m.paragraph) {
+                at_hand = reader.paragraph(story, path).map(|p| (m.paragraph, p));
             }
-            let Some(p) = tree.as_ref().and_then(|(_, t)| t.paragraph_at_path(path)) else {
+            let Some((_, p)) = &at_hand else {
                 break;
             };
-            let context = found_context(p, m.start, m.end);
+            let context = p.context(m.start, m.end);
             out.push(FindRow {
                 before: context.before,
                 found: context.found,
                 after: context.after,
-                direction: match paragraph_base_direction(p, &styles, base) {
+                direction: match paragraph_base_direction(p.paragraph, &styles, base) {
                     ShapingDirection::Rtl => Direction::Rtl,
                     ShapingDirection::Ltr => Direction::Ltr,
                 },
@@ -546,15 +550,25 @@ impl Engine {
         let results = self.find_results(&query);
         let current = self.current_match(&results).and_then(|i| {
             let (story, path, m) = results.place(i)?;
-            let tree = self.undo.current().story_tree(story)?;
-            let p = tree.paragraph_at_path(path)?;
-            let found = p.text.get(m.start as usize..m.end as usize)?;
-            let text = replacement_for(&query, found, &within_a_paragraph(&replacement));
+            let found = Reader::new(self.undo.current())
+                .paragraph(story, path)?
+                .text(m.start, m.end);
+            let text = replacement_for(&query, &found, &within_a_paragraph(&replacement));
+            let same = text == found;
             let caret = BridgeLogicalPos {
                 path: engine_to_bridge_path(path.clone()),
-                offset: m.start + text.len() as u32,
+                offset: if same {
+                    m.end
+                } else {
+                    m.start + text.len() as u32
+                },
             };
-            Some((Replacement { index: i, text }, caret))
+            let edit = Replacement {
+                index: i,
+                text,
+                direction: None,
+            };
+            Some(((!same).then_some(edit), caret))
         });
         let Some((edit, caret)) = current else {
             return with_replaced(self.selection_changed(), ReplaceReport::default());
@@ -563,7 +577,13 @@ impl Engine {
             replaced: 1,
             skipped: 0,
         };
-        let replaced = self.replaced_document(&results, &[edit]);
+        let Some(edit) = edit else {
+            /* The same text again is no edit: nothing to save, nothing to
+            undo. The caret goes on, for the next match. */
+            self.put_caret(caret);
+            return with_replaced(self.selection_changed(), report);
+        };
+        let replaced = self.replaced_document(&results, vec![edit]);
         self.commit_replaced(&results, replaced, Some(caret), report)
     }
 
@@ -579,7 +599,8 @@ impl Engine {
         let text = within_a_paragraph(&replacement);
         let mut report = ReplaceReport::default();
         let mut edits: Vec<Replacement> = Vec::new();
-        let mut tree: Option<(StoryRef, DocumentTree)> = None;
+        let reader = Reader::new(self.undo.current());
+        let mut at_hand: Option<(u32, SeenParagraph<'_>)> = None;
         for i in 0..results.matches.len() {
             let Some((story, path, m)) = results.place(i) else {
                 break;
@@ -589,54 +610,60 @@ impl Engine {
                 continue;
             }
             report.replaced += 1;
-            if tree.as_ref().is_none_or(|(s, _)| s != story) {
-                tree = self
-                    .undo
-                    .current()
-                    .story_tree(story)
-                    .map(|t| (story.clone(), t));
+            if at_hand.as_ref().is_none_or(|(k, _)| *k != m.paragraph) {
+                at_hand = reader.paragraph(story, path).map(|p| (m.paragraph, p));
             }
-            let Some(found) = tree
-                .as_ref()
-                .and_then(|(_, t)| t.paragraph_at_path(path))
-                .and_then(|p| p.text.get(m.start as usize..m.end as usize))
-            else {
+            let Some((_, p)) = &at_hand else {
                 continue;
             };
-            let text = replacement_for(&query, found, &text);
+            let found = p.text(m.start, m.end);
+            let text = replacement_for(&query, &found, &text);
             if text != found {
-                edits.push(Replacement { index: i, text });
+                edits.push(Replacement {
+                    index: i,
+                    text,
+                    direction: None,
+                });
             }
         }
         if edits.is_empty() {
             return with_replaced(self.selection_changed(), report);
         }
-        let replaced = self.replaced_document(&results, &edits);
+        let replaced = self.replaced_document(&results, edits);
         self.commit_replaced(&results, replaced, None, report)
     }
 
     /// The document with `edits` made: recorded while review mode is on.
     /// Issue #731 — a paragraph left with nothing but the new text takes its
-    /// direction from it, as when the text is typed there; the marks do not
-    /// move, so that is settled first.
-    fn replaced_document(&self, results: &FindResults, edits: &[Replacement]) -> Replaced {
+    /// direction from it, as when the text is typed there.
+    fn replaced_document(&self, results: &FindResults, mut edits: Vec<Replacement>) -> Replaced {
         let doc = self.undo.current();
         if self.tracking_changes {
             let date = self.current_review_date();
-            return doc.replace_matches(results, edits, self.review_stamp(Some(&date)));
+            return doc.replace_matches(results, &edits, self.review_stamp(Some(&date)));
         }
-        let mut doc = doc.clone();
         let brings_rtl =
             |e: &Replacement| first_strong_direction(&e.text) == Some(ShapingDirection::Rtl);
         if edits.iter().any(brings_rtl) {
             let paragraph = |e: &Replacement| results.matches.get(e.index).map(|m| m.paragraph);
-            for group in edits.chunk_by(|a, b| paragraph(a) == paragraph(b)) {
-                if let Some(next) = directed_by(&doc, results, group) {
-                    doc = next;
-                }
+            for group in edits.chunk_by_mut(|a, b| paragraph(a) == paragraph(b)) {
+                group[0].direction = direction_by(doc, results, group);
             }
         }
-        doc.replace_matches(results, edits, None)
+        doc.replace_matches(results, &edits, None)
+    }
+
+    /// Put the caret at `at`.
+    fn put_caret(&mut self, at: BridgeLogicalPos) {
+        let caret = self.with_selection_doc(|d| clamp_pos(d, at));
+        self.caret_affinity = CaretAffinity::default();
+        self.pending_format = None;
+        self.selection = Some(SelectionState {
+            anchor: caret.clone(),
+            caret,
+            ideal_x: None,
+            kind: SelectionKind::Linear,
+        });
     }
 
     /// Store a replacement as ONE undo step. `caret`: where the caret goes;
@@ -686,15 +713,7 @@ impl Engine {
         }
         self.undo.push(replaced.doc);
         if let Some(caret) = caret {
-            let caret = self.with_selection_doc(|d| clamp_pos(d, caret));
-            self.caret_affinity = CaretAffinity::default();
-            self.pending_format = None;
-            self.selection = Some(SelectionState {
-                anchor: caret.clone(),
-                caret,
-                ideal_x: None,
-                kind: SelectionKind::Linear,
-            });
+            self.put_caret(caret);
         }
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -757,17 +776,16 @@ fn replacement_for(query: &engine::find::FindQuery, found: &str, text: &str) -> 
     }
 }
 
-/// `doc` with the paragraph the replacements `edits` are in made explicitly
-/// right-to-left, when they leave no other text in it and the typing rule
-/// ([`typed_text_direction`]) says so.
-fn directed_by(
+/// The direction the paragraph the replacements `edits` are in takes from
+/// them: the typing rule's ([`typed_text_direction`]), when they leave no
+/// other text in it.
+fn direction_by(
     doc: &DocumentTree,
     results: &FindResults,
     edits: &[Replacement],
-) -> Option<DocumentTree> {
+) -> Option<engine::TextDirection> {
     let (story, path, _) = results.place(edits.first()?.index)?;
-    let tree = doc.story_tree(story)?;
-    let p = tree.paragraph_at_path(path)?;
+    let p = doc.paragraph_in(story, path)?;
     let mut rest = 0;
     let mut typed = String::new();
     for edit in edits {
@@ -779,19 +797,7 @@ fn directed_by(
         typed.push_str(&edit.text);
     }
     let was_empty = holds_no_text(p.text.get(rest..)?);
-    let direction = typed_text_direction(was_empty, p.props.direction, &typed)?;
-    let at = engine_to_bridge_path(path.clone());
-    if story.is_body() {
-        return Some(with_typed_direction(
-            doc.clone(),
-            &at,
-            &at,
-            Some(direction),
-            None,
-        ));
-    }
-    let blocks = with_typed_direction(tree, &at, &at, Some(direction), None).blocks;
-    doc.with_story_blocks(story, blocks.into_iter().collect())
+    typed_text_direction(was_empty, p.props.direction, &typed)
 }
 
 /* ================================================================
@@ -1055,10 +1061,7 @@ impl PagePart {
 
     /// The stored offset of the object painted at `at` of paragraph `path`.
     fn stored_offset(&self, doc: &DocumentTree, path: &EngineBlockPath, at: u32) -> u32 {
-        let stored = || {
-            let tree = doc.story_tree(&self.story)?;
-            Some(stored_fields(tree.paragraph_at_path(path)?))
-        };
+        let stored = || Some(stored_fields(doc.paragraph_in(&self.story, path)?));
         match (self.painted(path), stored()) {
             (Some(painted), Some(stored)) => through_fields(&stored, painted, at, true),
             _ => at,
@@ -1073,12 +1076,13 @@ impl PagePart {
         finder: &mut Finder<'_>,
         out: &mut Vec<BridgeRect>,
     ) {
-        let Some(tree) = (if self.story.is_body() {
-            Some(doc.clone())
+        let tree = if self.story.is_body() {
+            Cow::Borrowed(doc)
         } else {
-            doc.story_tree(&self.story)
-        }) else {
-            return;
+            match doc.story_tree(&self.story) {
+                Some(tree) => Cow::Owned(tree),
+                None => return,
+            }
         };
         let mut lines = std::mem::take(&mut self.lines);
         grapheme_slots::snap_slots_to_graphemes(&mut lines, &tree, code_view);
@@ -1092,7 +1096,7 @@ impl PagePart {
             };
             let painted = self.painted(&path).filter(|_| !code_view);
             let stored = painted.map(|_| stored_fields(p)).unwrap_or_default();
-            for (start, end) in finder.matches_in(p) {
+            for (start, end) in finder.matches_at(&self.story, &path) {
                 let at = |offset| BridgeLogicalPos {
                     path: lines[0].path.clone(),
                     offset: painted.map_or(offset, |f| through_fields(&stored, f, offset, false)),

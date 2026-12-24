@@ -13,6 +13,9 @@
 //! - text in a tracked deletion (or the source of a tracked move) is not
 //!   there: it is never found, and a match may span it (`z[c̶]kat` is found
 //!   as `zkat`);
+//! - hidden text ([`crate::HiddenText`], #857) is not there either. A match
+//!   may span it, but a replacement leaves it where it is: nobody can see
+//!   what would be lost;
 //! - an inline object (a picture, a note mark, a text box's anchor), a page
 //!   break, an empty form field and a field whose shown value is not its
 //!   stored text (`PAGE`, `NUMPAGES`, a live `DATE`, every field while the
@@ -53,6 +56,7 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 
+use im::Vector;
 use text_pipeline::normalize::{
     canonical_decomposition, combining_class, compatibility_decomposition,
 };
@@ -62,7 +66,10 @@ use crate::fields::{FieldEnv, TypedField};
 use crate::nesting::MAX_TEXT_BOX_NESTING;
 use crate::stories::{StoryRef, StoryRoot};
 use crate::words::{WordClass, word_units};
-use crate::{Block, BlockPath, DocumentTree, Field, InlineKind, NoteKind, Paragraph, PathStep};
+use crate::{
+    Block, BlockPath, DocumentTree, Field, HiddenText, InlineKind, NoteKind, Paragraph, PathStep,
+    Table, resolve_cell_layer, visible_pieces,
+};
 
 /// What to look for, and how strictly (module docs).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -257,11 +264,179 @@ impl DocumentTree {
     }
 }
 
+/// The blocks of one story, borrowed.
+#[derive(Clone, Copy)]
+enum StoryBlocks<'a> {
+    Body(&'a Vector<Block>),
+    Part(&'a [Block]),
+}
+
+impl<'a> StoryBlocks<'a> {
+    /// The paragraph at `path`, and the innermost table cell it is in.
+    #[allow(clippy::type_complexity)]
+    fn paragraph(
+        self,
+        path: &[PathStep],
+    ) -> Option<(&'a Paragraph, Option<(&'a Table, usize, usize)>)> {
+        let (PathStep::Block(top), mut rest) = path.split_first()? else {
+            return None;
+        };
+        let top = *top as usize;
+        let mut block = match self {
+            StoryBlocks::Body(blocks) => blocks.get(top),
+            StoryBlocks::Part(blocks) => blocks.get(top),
+        }?;
+        let mut cell = None;
+        while let [PathStep::Cell { row, col }, PathStep::Block(at), inner @ ..] = rest {
+            let (table, row, col) = (block.as_table()?, *row as usize, *col as usize);
+            cell = Some((table, row, col));
+            block = table
+                .rows
+                .get(row)?
+                .cells
+                .get(col)?
+                .blocks
+                .get(*at as usize)?;
+            rest = inner;
+        }
+        let p = block.as_paragraph().filter(|_| rest.is_empty())?;
+        Some((p, cell))
+    }
+}
+
+impl DocumentTree {
+    fn blocks_of(&self, at: &StoryRef) -> Option<StoryBlocks<'_>> {
+        let root = match &at.root {
+            StoryRoot::Body => StoryBlocks::Body(&self.blocks),
+            StoryRoot::Header(rid) => StoryBlocks::Part(self.headers.get(rid)?),
+            StoryRoot::Footer(rid) => StoryBlocks::Part(self.footers.get(rid)?),
+            StoryRoot::Note(kind, id) => StoryBlocks::Part(&self.note_stories(*kind).get(id)?.body),
+        };
+        at.boxes.iter().try_fold(root, |blocks, (host, at)| {
+            let (host, _) = blocks.paragraph(&host.steps)?;
+            host.inline_objects.iter().find_map(|io| match &io.kind {
+                InlineKind::TextBox { story, .. } if io.at == *at => {
+                    Some(StoryBlocks::Part(&story.body))
+                }
+                _ => None,
+            })
+        })
+    }
+
+    /// The paragraph at `path` of the story `at`, where it is.
+    /// [`Self::story_tree`] copies the story to answer that, the whole
+    /// document when it is the body: never ask it once per paragraph.
+    pub fn paragraph_in(&self, at: &StoryRef, path: &BlockPath) -> Option<&Paragraph> {
+        Some(self.blocks_of(at)?.paragraph(&path.steps)?.0)
+    }
+}
+
+/// Reads single paragraphs of a document as its reader sees them (module
+/// docs), each where it is.
+#[derive(Clone, Copy)]
+pub struct Reader<'a> {
+    doc: &'a DocumentTree,
+    hidden: HiddenText<'a>,
+}
+
+impl<'a> Reader<'a> {
+    pub fn new(doc: &'a DocumentTree) -> Self {
+        Self {
+            doc,
+            hidden: doc.hidden_text(),
+        }
+    }
+
+    /// The paragraph at `path` of the story `at`.
+    pub fn paragraph(&self, at: &StoryRef, path: &BlockPath) -> Option<SeenParagraph<'a>> {
+        let blocks = self.doc.blocks_of(at)?;
+        let (p, _) = blocks.paragraph(&path.steps)?;
+        let hidden = self.hidden_in(Some(blocks), &path.steps, p);
+        Some(SeenParagraph::new(p, hidden))
+    }
+
+    /// The hidden bytes of `p`, the paragraph at `path` of a story with
+    /// `blocks` (asked for only when a table style hides text).
+    fn hidden_in(
+        &self,
+        blocks: Option<StoryBlocks<'_>>,
+        path: &[PathStep],
+        p: &Paragraph,
+    ) -> Vec<(u32, u32)> {
+        let layer = blocks
+            .filter(|_| self.hidden.reads_tables())
+            .and_then(|b| b.paragraph(path)?.1)
+            .and_then(|(table, row, col)| {
+                resolve_cell_layer(table, row, col, &self.doc.table_styles)
+            });
+        self.hidden.in_table_cell(layer.as_ref()).ranges(p)
+    }
+}
+
+/// One paragraph as the reader of its document sees it.
+pub struct SeenParagraph<'a> {
+    pub paragraph: &'a Paragraph,
+    pub(crate) hidden: Vec<(u32, u32)>,
+    /// The hidden and the tracked-deleted bytes: sorted, disjoint.
+    gone: Vec<(u32, u32)>,
+}
+
+impl<'a> SeenParagraph<'a> {
+    fn new(paragraph: &'a Paragraph, hidden: Vec<(u32, u32)>) -> Self {
+        let mut gone = removed_ranges(paragraph);
+        if !hidden.is_empty() {
+            gone.extend(&hidden);
+            gone.sort_unstable();
+            merge_touching(&mut gone);
+        }
+        Self {
+            paragraph,
+            hidden,
+            gone,
+        }
+    }
+
+    /// What is seen of bytes `[start, end)`.
+    pub fn text(&self, start: u32, end: u32) -> Cow<'a, str> {
+        let text = |(s, e): (u32, u32)| {
+            self.paragraph
+                .text
+                .get(s as usize..e as usize)
+                .unwrap_or_default()
+        };
+        match visible_pieces(&self.gone, start, end).as_slice() {
+            [piece] => text(*piece).into(),
+            pieces => pieces.iter().map(|p| text(*p)).collect::<String>().into(),
+        }
+    }
+
+    /// Bytes `[start, end)` with the text around them, on one line: what is
+    /// not text (objects, what is not seen, invisible characters) left out,
+    /// a break or a tab as a space, `…` where the paragraph goes on.
+    pub fn context(&self, start: u32, end: u32) -> FoundContext {
+        found_context(self.paragraph, &self.gone, start, end)
+    }
+
+    /// Bytes `[start, end)` as a search box takes them: what a match may
+    /// contain, on one line, plain spaces only, so searching for it finds
+    /// it. `None` when nothing is left, or when it holds something no match
+    /// may contain (an object, a page break). `doc`: the paragraph's.
+    pub fn seed(
+        &self,
+        doc: &DocumentTree,
+        start: u32,
+        end: u32,
+        view: &FindView,
+    ) -> Option<String> {
+        find_seed(&ReadText::of(doc, self, view), start, end)
+    }
+}
+
 /// A query ready to run over the paragraphs of one document, one at a time:
 /// a match never leaves its paragraph, so what a page shows can be searched
 /// without the rest of the document.
 pub struct Finder<'a> {
-    doc: &'a DocumentTree,
+    reader: Reader<'a>,
     view: &'a FindView,
     matcher: Matcher,
 }
@@ -270,14 +445,23 @@ impl<'a> Finder<'a> {
     /// `None` for a query with nothing to look for.
     pub fn new(doc: &'a DocumentTree, query: &FindQuery, view: &'a FindView) -> Option<Self> {
         let matcher = Matcher::new(query)?;
-        Some(Self { doc, view, matcher })
+        Some(Self {
+            reader: Reader::new(doc),
+            view,
+            matcher,
+        })
     }
 
-    /// The matches in `p`, a paragraph of any story of the document, as byte
+    /// The matches in the paragraph at `path` of the story `at`, as byte
     /// ranges of its text, in order.
-    pub fn matches_in(&mut self, p: &Paragraph) -> Vec<(u32, u32)> {
-        self.matcher
-            .search_paragraph(p, &ReadText::of(self.doc, p, self.view))
+    pub fn matches_at(&mut self, at: &StoryRef, path: &BlockPath) -> Vec<(u32, u32)> {
+        let seen = self.reader.paragraph(at, path);
+        seen.map(|p| self.matches_in(&p)).unwrap_or_default()
+    }
+
+    fn matches_in(&mut self, p: &SeenParagraph<'_>) -> Vec<(u32, u32)> {
+        let read = ReadText::of(self.reader.doc, p, self.view);
+        self.matcher.search_paragraph(p.paragraph, &read)
     }
 }
 
@@ -292,25 +476,33 @@ impl Search<'_> {
     fn story(&mut self, story: &StoryRef, blocks: &mut dyn Iterator<Item = &Block>) {
         let mut steps: Vec<PathStep> = Vec::new();
         let mut index = None;
+        let reader = self.finder.reader;
+        let own = Some(story)
+            .filter(|_| reader.hidden.reads_tables())
+            .and_then(|at| reader.doc.blocks_of(at));
         crate::visit_rendered_paragraphs(blocks, &mut steps, 0, &mut |path, p| {
-            self.paragraph(story, &mut index, path, p);
+            let p = SeenParagraph::new(p, reader.hidden_in(own, path, p));
+            self.paragraph(story, &mut index, path, &p);
         });
     }
 
     /// Search one paragraph and the text boxes anchored in it: a box's
-    /// matches come where its anchor stands in the text.
+    /// matches come where its anchor stands in the text. A box anchored in
+    /// hidden text is not shown.
     fn paragraph(
         &mut self,
         story: &StoryRef,
         index: &mut Option<u32>,
         path: &[PathStep],
-        p: &Paragraph,
+        p: &SeenParagraph<'_>,
     ) {
         let found = self.finder.matches_in(p);
         let mut boxes: Vec<(u32, &[Block])> = Vec::new();
         if story.boxes.len() < MAX_TEXT_BOX_NESTING as usize {
-            for io in &p.inline_objects {
-                if let InlineKind::TextBox { story, .. } = &io.kind {
+            for io in &p.paragraph.inline_objects {
+                if let InlineKind::TextBox { story, .. } = &io.kind
+                    && !p.hidden.iter().any(|&(s, e)| s <= io.at && io.at < e)
+                {
                     boxes.push((io.at, &story.body));
                 }
             }
@@ -378,6 +570,8 @@ const KASHIDA: char = '\u{640}';
 const ALEF: char = '\u{627}';
 const MADDAH_ABOVE: char = '\u{653}';
 const DOT_ABOVE: char = '\u{307}';
+/// How far a mark moves back over the marks before it.
+const MOST_MARKS: usize = 32;
 
 /// Stand for what no match may contain, and for a line break. Noncharacters:
 /// no text door lets one in ([`crate::text_input`]), and one that got in
@@ -497,7 +691,7 @@ impl Folder {
 
     fn compute(&self, c: char) -> u32 {
         match c {
-            '\u{FFFC}' | '\u{C}' | WALL | BREAK => return WALLED,
+            '\u{FFFC}' | '\u{C}' | '\u{E}' | WALL | BREAK => return WALLED,
             '\n' | '\u{B}' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}' => return LINE_BREAK,
             MADDAH_ABOVE | DOT_ABOVE => return SPELLED_OUT,
             _ => {}
@@ -585,7 +779,11 @@ impl Folder {
             let class = combining_class(ch);
             let mut slot = units.len();
             if class != 0 {
-                while slot > 0 && combining_class(units[slot - 1].ch) > class {
+                /* Bounded: no letter carries this many marks (UAX #15 asks
+                for 30), and a file with 100 000 on one would cost the
+                square of that per keystroke. */
+                let far = slot.saturating_sub(MOST_MARKS);
+                while slot > far && combining_class(units[slot - 1].ch) > class {
                     slot -= 1;
                 }
             }
@@ -950,8 +1148,8 @@ struct ReadText<'a> {
 }
 
 impl<'a> ReadText<'a> {
-    fn of(doc: &DocumentTree, p: &'a Paragraph, view: &FindView) -> Self {
-        let gone = removed_ranges(p);
+    fn of(doc: &DocumentTree, seen: &SeenParagraph<'a>, view: &FindView) -> Self {
+        let (p, gone) = (seen.paragraph, seen.gone.as_slice());
         let mut walls: Vec<(u32, u32)> = p
             .fields
             .iter()
@@ -1063,7 +1261,7 @@ fn removed_ranges(p: &Paragraph) -> Vec<(u32, u32)> {
 }
 
 /// Merge the overlapping or adjacent ranges of a sorted list.
-fn merge_touching(ranges: &mut Vec<(u32, u32)>) {
+pub(crate) fn merge_touching(ranges: &mut Vec<(u32, u32)>) {
     ranges.dedup_by(|next, kept| {
         let joined = next.0 <= kept.1;
         if joined {
@@ -1090,13 +1288,9 @@ pub struct FoundContext {
     pub after: String,
 }
 
-/// Bytes `[start, end)` of `p` with the text around them, on one line: what
-/// is not text (objects, deleted text, invisible characters) left out, a
-/// break or a tab as a space, `…` where the paragraph goes on.
-pub fn found_context(p: &Paragraph, start: u32, end: u32) -> FoundContext {
-    let gone = removed_ranges(p);
+/// [`SeenParagraph::context`].
+fn found_context(p: &Paragraph, gone: &[(u32, u32)], start: u32, end: u32) -> FoundContext {
     let shown = |from: usize, to: usize| {
-        let gone = &gone;
         p.text[from..to].char_indices().filter_map(move |(i, c)| {
             let at = (from + i) as u32;
             let k = gone.partition_point(|&(_, e)| e <= at);
@@ -1136,49 +1330,37 @@ pub fn found_context(p: &Paragraph, start: u32, end: u32) -> FoundContext {
     }
 }
 
-impl DocumentTree {
-    /// The text of `p`'s bytes `[start, end)` as a search box takes it: what
-    /// a match may contain, on one line, plain spaces only — so searching
-    /// for it finds it. `None` when nothing is left, or when it holds
-    /// something no match may contain (an object, a page break).
-    pub fn find_seed(
-        &self,
-        p: &Paragraph,
-        start: u32,
-        end: u32,
-        view: &FindView,
-    ) -> Option<String> {
-        let read = ReadText::of(self, p, view);
-        let mut out = String::new();
-        for (at, c) in read.text.char_indices() {
-            let src = read
-                .pieces
-                .iter()
-                .rev()
-                .find(|(o, _, _)| *o <= at as u32)
-                .map_or(at as u32, |(o, src, _)| src + (at as u32 - o));
-            if src < start || src >= end {
-                continue;
-            }
-            let walled = read
-                .walls
-                .iter()
-                .any(|&(s, e)| s <= at as u32 && (at as u32) < e);
-            match c {
-                '\u{FFFC}' | '\u{C}' | WALL | BREAK => return None,
-                _ if walled => return None,
-                '\n' | '\u{B}' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}' => {
-                    out.truncate(out.trim_end_matches(' ').len());
-                    out.push('\n');
-                }
-                '\u{A0}' | '\u{202F}' | ' ' if !out.ends_with('\n') => out.push(' '),
-                '\u{A0}' | '\u{202F}' | ' ' => {}
-                c if is_invisible(c) && c != '\u{200C}' && c != '\u{200D}' => {}
-                c => out.push(c),
-            }
+/// [`SeenParagraph::seed`].
+fn find_seed(read: &ReadText<'_>, start: u32, end: u32) -> Option<String> {
+    let mut out = String::new();
+    for (at, c) in read.text.char_indices() {
+        let src = read
+            .pieces
+            .iter()
+            .rev()
+            .find(|(o, _, _)| *o <= at as u32)
+            .map_or(at as u32, |(o, src, _)| src + (at as u32 - o));
+        if src < start || src >= end {
+            continue;
         }
-        let seed = out.replace('\n', " ");
-        let seed = seed.trim();
-        (!seed.is_empty()).then(|| seed.to_string())
+        let walled = read
+            .walls
+            .iter()
+            .any(|&(s, e)| s <= at as u32 && (at as u32) < e);
+        match c {
+            '\u{FFFC}' | '\u{C}' | '\u{E}' | WALL | BREAK => return None,
+            _ if walled => return None,
+            '\n' | '\u{B}' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}' => {
+                out.truncate(out.trim_end_matches(' ').len());
+                out.push('\n');
+            }
+            '\u{A0}' | '\u{202F}' | ' ' if !out.ends_with('\n') => out.push(' '),
+            '\u{A0}' | '\u{202F}' | ' ' => {}
+            c if is_invisible(c) && c != '\u{200C}' && c != '\u{200D}' => {}
+            c => out.push(c),
+        }
     }
+    let seed = out.replace('\n', " ");
+    let seed = seed.trim();
+    (!seed.is_empty()).then(|| seed.to_string())
 }

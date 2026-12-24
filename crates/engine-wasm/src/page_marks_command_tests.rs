@@ -155,7 +155,8 @@ fn a_document_without_headers_gets_one() {
     let w = marks.watermark.expect("a watermark");
     assert!(!w.semitransparent && !w.diagonal);
     let doc = saved(&e);
-    assert_eq!(header_marks(&doc).len(), 1);
+    let marks: Vec<_> = header_marks(&doc).into_iter().map(|(_, m)| m).collect();
+    assert_eq!(marks, ["|DRAFT"; 3], "default, first and even");
     let w = doc.watermark().expect("saved");
     assert_eq!((w.text.as_str(), w.rotation, w.color[3]), ("DRAFT", 0, 255));
     assert!(w.width_emu > 0 && w.height_emu > 0);
@@ -227,8 +228,9 @@ fn a_line_goes_in_at_the_caret() {
 
 fn header_text(e: &Engine) -> String {
     let doc = e.undo.current();
-    let blocks = doc.headers.values().next().expect("a header");
-    match &blocks[0] {
+    let refs = engine::resolve_hf_inheritance(&doc.effective_sections());
+    let rid = refs[0].0.default.as_deref().expect("a header");
+    match &doc.headers[rid][0] {
         engine::Block::Paragraph(p) => p.text.replace('\u{FFFC}', ""),
         other => panic!("{other:?}"),
     }
