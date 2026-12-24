@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { copied } from './helpers/clipboard';
 import { boot, documentText, settle } from './helpers/editor';
+import { toldSelection, watchSelection } from './helpers/selection';
 
 /* Issue #561 — a selection whose ends sit in different containers (body
  * text and a table cell) is deleted and copied across them, through the
@@ -75,23 +76,15 @@ async function seed(page: Page): Promise<void> {
                 await d({ type: 'INSERT_TEXT', at: undefined, text });
             }
         }
-        const log: any[] = [];
-        (window as any).__selLog = log;
-        (window as any).__engineClient.subscribe((e: any) => {
-            if (e.type === 'SELECTION_CHANGED') log.push(e);
-        });
     });
+    await watchSelection(page);
     await settle(page);
 }
 
 /** The engine's last reported selection (document order). */
 async function lastSelection(page: Page): Promise<{ start: Pos; end: Pos }> {
     await settle(page);
-    return page.evaluate(() => {
-        const log = (window as any).__selLog as any[];
-        const e = log[log.length - 1];
-        return { start: e.range.start, end: e.range.end };
-    });
+    return (await toldSelection<{ range: { start: Pos; end: Pos } }>(page)).range;
 }
 
 /** A real mouse click on the position `offset` bytes into the paragraph at

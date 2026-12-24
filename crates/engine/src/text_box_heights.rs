@@ -6,7 +6,7 @@
 //! `text_box_fit`), and a save puts what it measured into the copy it writes.
 
 use crate::nesting::for_each_paragraph_nested;
-use crate::{Block, DocumentTree, InlineKind, InlineObject, Paragraph};
+use crate::{Block, DocumentTree, InlineKind, InlineObject, Paragraph, TableRow};
 
 /// What gives a box its height: the box, and how many boxes it stands in.
 pub type MeasureBox<'a> = &'a mut dyn FnMut(&InlineObject, u32) -> Option<i64>;
@@ -87,8 +87,19 @@ fn settle(blocks: &mut [Block], level: u32, measure: MeasureBox<'_>) -> bool {
         match block {
             Block::Paragraph(p) => changed |= settle_paragraph(p, level, measure),
             Block::Table(t) => {
-                for cell in t.rows.iter_mut().flat_map(|r| &mut r.cells) {
-                    changed |= settle(&mut cell.blocks, level, measure);
+                /* A row taken to be changed is copied: only those that hold a
+                changed box. */
+                let holds = |r: &TableRow| {
+                    r.cells
+                        .iter()
+                        .flat_map(|c| &c.blocks)
+                        .any(holds_changed_box)
+                };
+                let rows = t.rows.iter().enumerate().filter(|(_, r)| holds(r));
+                for i in rows.map(|(i, _)| i).collect::<Vec<_>>() {
+                    for cell in t.rows.get_mut(i).into_iter().flat_map(|r| &mut r.cells) {
+                        changed |= settle(&mut cell.blocks, level, measure);
+                    }
                 }
             }
         }

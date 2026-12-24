@@ -179,7 +179,8 @@ fn a_table_begins_on_the_side_its_text_does() {
         rows: vec![TableRow {
             cells: vec![cell],
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     };
     let html = |t: &Table| to_html(&DocumentTree::from_blocks(vec![Block::Table(t.clone())]));

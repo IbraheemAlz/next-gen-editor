@@ -202,6 +202,7 @@ impl Engine {
             | Event::FindHighlights { .. }
             | Event::TableStyleGallery { .. }
             | Event::TextFields { .. }
+            | Event::ThemeColors { .. }
             | Event::Announcement { .. }
             | Event::CommentHighlights { .. }
             | Event::ChangeBars { .. }

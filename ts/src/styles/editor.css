@@ -93,6 +93,8 @@
     cursor: text;
     user-select: none;
     -webkit-user-select: none;
+    /* Issue #1137 - a second tap takes a word, it does not zoom the page. */
+    touch-action: manipulation;
 }
 
 /* Issue #167 — a press here takes hold of a text box by its border. */
@@ -116,25 +118,22 @@
     inset: 0;
     z-index: 100;
     display: flex;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
+    gap: 4px;
+    padding: 24px;
     background: var(--nge-color-surface);
     color: var(--nge-color-text-muted);
     font: 15px / 1.5 system-ui, sans-serif;
-}
-
-.boot-overlay--failed {
-    flex-direction: column;
-    gap: 4px;
-    padding: 24px;
     text-align: center;
 }
 
-.boot-overlay--failed p {
+.boot-overlay p {
     margin: 0;
 }
 
-.boot-overlay--failed button {
+.boot-overlay button {
     margin-top: 12px;
     padding: 8px 20px;
     border: 0;

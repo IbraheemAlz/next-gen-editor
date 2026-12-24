@@ -755,7 +755,7 @@ fn leaky() -> DocumentTree {
     };
     let table = engine::Table {
         grid: vec![3000, 3000],
-        rows: vec![row],
+        rows: vec![row].into(),
         ..Default::default()
     };
     DocumentTree::from_blocks(vec![

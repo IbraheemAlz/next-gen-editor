@@ -26,6 +26,17 @@ pub struct DrawingBox {
     /// equality (laid-out text has none of its own): two drawings of one key
     /// and size paint the same.
     pub key: u64,
+    /// Issue #1006 — what it is laid out from, where a text in it has fields:
+    /// each page shows its own values.
+    pub live: Option<LiveDrawing>,
+}
+
+/// The model of a [`DrawingBox`], shared with the document.
+#[derive(Debug, Clone)]
+pub struct LiveDrawing {
+    pub drawing: Arc<engine::drawing::Drawing>,
+    pub width_emu: i64,
+    pub height_emu: i64,
 }
 
 impl PartialEq for DrawingBox {
@@ -168,6 +179,7 @@ mod tests {
             size: Size { width, height: 5.0 },
             items: Vec::new(),
             key,
+            live: None,
         };
         assert_eq!(d(1, 10.0), d(1, 10.0));
         assert_ne!(d(1, 10.0), d(2, 10.0));

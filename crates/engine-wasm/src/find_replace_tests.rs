@@ -35,7 +35,8 @@ fn table(cells: Vec<Vec<Block>>) -> Block {
                 })
                 .collect(),
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     })
 }

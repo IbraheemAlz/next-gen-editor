@@ -212,8 +212,8 @@ describe('countJournalGap (#390)', () => {
         expect(countJournalGap({ seq: 10, tailComplete: false }, rows(20), [15])).toBe(0);
     });
 
-    it('bounds a hole this wide (pruning, not a journal failure)', () => {
-        const n = countJournalGap({ seq: 0 }, rows(1, 50_000), undefined);
-        expect(n).toBe(10_000);
+    it('takes a hole this wide for a jump in the numbers, not for lost rows', () => {
+        expect(countJournalGap({ seq: 0 }, rows(1, 50_000), undefined)).toBe(0);
+        expect(countJournalGap({ seq: 0 }, rows(1, 50_000), [2, 3])).toBe(2);
     });
 });

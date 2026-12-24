@@ -280,7 +280,7 @@ impl Paragraph {
     /// match only reaches into is dissolved, its other text stays. The
     /// paragraph is gone through once, however many matches it has. Returns
     /// the edits made, in order (back to front), for the comment anchors.
-    fn replace_in_place(
+    pub(crate) fn replace_in_place(
         &mut self,
         changes: &[(u32, u32, &str)],
         hidden: &[(u32, u32)],

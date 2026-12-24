@@ -65,7 +65,7 @@ fn level(i: usize, inner: Option<engine::Table>) -> engine::Table {
             cell_margins: engine::CellMargins::STOCK,
             ..Default::default()
         },
-        rows,
+        rows: rows.into(),
         dirty: true,
         ..Default::default()
     };
@@ -106,7 +106,8 @@ fn plain_tower(depth: usize) -> engine::Table {
             rows: vec![engine::TableRow {
                 cells: vec![cell(blocks)],
                 ..Default::default()
-            }],
+            }]
+            .into(),
             dirty: true,
             ..Default::default()
         });
@@ -376,7 +377,7 @@ fn a_tower_at_the_cap_is_nominal() {
     assert_eq!(deepest, Some(MAX_TABLE_LAYOUT_DEPTH));
 }
 
-fn test_fonts() -> FontStack {
+pub(super) fn test_fonts() -> FontStack {
     let bytes = include_bytes!("../../../ts/fonts/LiberationSans-Regular.ttf").to_vec();
     let font = LoadedFont::parse("test-latin".to_string(), bytes).expect("parse test font");
     let mut faces: HashMap<String, Arc<LoadedFont>> = HashMap::new();
@@ -384,7 +385,7 @@ fn test_fonts() -> FontStack {
     FontStack::from_faces(faces, "test-latin")
 }
 
-fn empty_sctx() -> StyleContext<'static> {
+pub(super) fn empty_sctx() -> StyleContext<'static> {
     StyleContext {
         cascade: engine::StyleCascade::new(Box::leak(Box::default())),
         hidden: engine::HiddenText::new(

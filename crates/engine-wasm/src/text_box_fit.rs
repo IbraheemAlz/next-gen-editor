@@ -147,6 +147,7 @@ fn text_height(
         scale,
         sctx: sctx.in_box(None),
         page_number: 1,
+        fields: None,
     };
     /* What this layout could not do is said by the one that is shown. */
     let (blocks, _) = flow_box_story(story, size, None, &ctx, &mut cache, None, &mut Vec::new());

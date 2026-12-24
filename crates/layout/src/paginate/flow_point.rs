@@ -86,6 +86,8 @@ impl<'r> Paginator<'r> {
             fields_frozen,
             watchdog,
             fingerprint_base,
+            /* A point is at the top of a block: no table is in the flow. */
+            rest: _,
             page_cap,
             capped,
             band_notes_seeded,
@@ -149,6 +151,7 @@ impl<'r> Paginator<'r> {
                 fields_frozen: *fields_frozen,
                 watchdog: watchdog.clone(),
                 fingerprint_base: *fingerprint_base,
+                rest: Default::default(),
                 page_cap: *page_cap,
                 capped: *capped,
                 band_notes_seeded: *band_notes_seeded,
@@ -285,6 +288,7 @@ impl FlowPoint {
             fields_frozen,
             watchdog: _,
             fingerprint_base,
+            rest: _,
             page_cap,
             capped,
             band_notes_seeded,
@@ -360,13 +364,18 @@ impl FlowPoint {
 }
 
 /// Give every paragraph of `block` that has an id the one `by` further on.
+/// Those of a table count from their row's.
 pub fn renumber_paragraphs(block: &mut LayoutBlock, by: i64) {
-    if by == 0 {
-        return;
-    }
-    Paginator::for_each_paragraph_in_block(block, &mut |p| {
-        if p.source_paragraph_id != ParagraphBox::NO_SOURCE_ID {
-            p.source_paragraph_id = (i64::from(p.source_paragraph_id) + by) as u32;
+    let moved = |id: u32| (i64::from(id) + by) as u32;
+    match block {
+        LayoutBlock::Paragraph(p) if p.source_paragraph_id != ParagraphBox::NO_SOURCE_ID => {
+            p.source_paragraph_id = moved(p.source_paragraph_id);
         }
-    });
+        LayoutBlock::Paragraph(_) => {}
+        LayoutBlock::Table(t) => {
+            for row in &mut t.rows {
+                row.first_paragraph = moved(row.first_paragraph);
+            }
+        }
+    }
 }

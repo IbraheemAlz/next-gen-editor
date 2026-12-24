@@ -95,6 +95,12 @@ impl<'d> CaretWalk<'d> {
             .map_or(pos.offset == 0, |t| t.at_start(pos.offset))
     }
 
+    /// Whether `pos` is the end of its paragraph for a reader.
+    pub(super) fn at_end(&self, pos: &BridgeLogicalPos) -> bool {
+        self.steps(&bridge_to_engine_path(pos.path.clone()))
+            .is_some_and(|t| t.to_visible(pos.offset) as usize >= t.text.len())
+    }
+
     /// Whether the paragraph at `path` takes a line, so a caret can rest in
     /// it.
     pub(super) fn takes_a_line(&self, path: &EngineBlockPath) -> bool {
@@ -270,36 +276,6 @@ pub(super) fn shown_insertion(
     len: usize,
 ) -> DocumentTree {
     doc.with_shown_text(&to_engine_pos(at.clone()), len)
-}
-
-/// [`shown_insertion`] for text with paragraph breaks in it, put in from
-/// `start` to `caret`: each of its lines shows, and so does every mark it
-/// made (the last line ends in the mark that was there before).
-pub(super) fn shown_lines(
-    mut doc: DocumentTree,
-    start: &BridgeLogicalPos,
-    caret: &BridgeLogicalPos,
-) -> DocumentTree {
-    for line in 0_u32.. {
-        let path = super::block_path_plus(&start.path, line);
-        let engine_path = bridge_to_engine_path(path.clone());
-        let Some(text) = doc.paragraph_at_path(&engine_path).map(|p| p.text.len()) else {
-            break;
-        };
-        let last = path == caret.path;
-        let from = if line == 0 { start.offset as usize } else { 0 };
-        let to = if last { caret.offset as usize } else { text };
-        let at = BridgeLogicalPos {
-            path,
-            offset: from as u32,
-        };
-        doc = shown_insertion(doc, &at, to.saturating_sub(from));
-        if last {
-            break;
-        }
-        doc = doc.with_shown_mark(&engine_path);
-    }
-    doc
 }
 
 /// What a formatted paste put in from `start` to `caret` keeps its own

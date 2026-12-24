@@ -1,11 +1,12 @@
 name: corpus-nightly
 
-# Issue #88 — nightly real-document corpus harness. Non-blocking (like
-# `qa-harness` in ci.yml): a "wild" .docx corpus is expected to surface
-# real bugs, and a bug FOUND is this workflow doing its job, not failing
-# CI. `continue-on-error: true` on the job keeps main green regardless of
-# outcome; the job's own findings go into the GitHub Step Summary and, for
-# new panic/crash signatures, a filed/updated tracking issue.
+# Issue #88 — nightly real-document corpus harness. A "wild" .docx corpus is
+# expected to surface real bugs, and a bug FOUND is this workflow doing its
+# job: it goes into the GitHub Step Summary and, for new panic/crash
+# signatures, a filed/updated tracking issue, and the job stays green. Red
+# means the harness itself broke (issue #699, as in fuzz-nightly.yml): a
+# failed build, no results, an issue that could not be filed. A source that
+# could not be fetched is a warning, the others are still read.
 #
 # The corpus currently seeded by `tools/corpus/sources.json` is ~170
 # documents (our own fixtures + Apache POI's `test-data/document/` +
@@ -41,7 +42,6 @@ jobs:
     name: Real-document corpus harness
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v6
 
@@ -56,15 +56,19 @@ jobs:
         with:
           node-version: 22
 
-      # Corpus files are cached across runs, keyed on `sources.json` — a
-      # change to the source list invalidates the cache and re-fetches;
-      # otherwise `fetch.mjs` sees every file already on disk and only
-      # re-verifies (no network beyond the two directory-listing calls).
+      # Corpus files are cached for a week (issue #699: `fetch.mjs` never
+      # looks again at a file it has, so with one key for ever a document that
+      # changed upstream never came in) and for one state of `sources.json`.
+      # In between only the directory listings are read.
+      - name: Which week it is
+        id: week
+        run: echo "name=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+
       - name: Cache corpus files
         uses: actions/cache@v4
         with:
           path: ~/corpus-cache/files
-          key: corpus-files-${{ hashFiles('tools/corpus/sources.json') }}
+          key: corpus-files-${{ hashFiles('tools/corpus/sources.json') }}-${{ steps.week.outputs.name }}
 
       - name: Fetch corpus
         env:
@@ -100,6 +104,7 @@ jobs:
       - name: Triage report
         if: always()
         run: |
+          set -euo pipefail
           node tools/corpus/report.mjs \
             --in ~/corpus-cache/results.jsonl \
             --prev ~/corpus-prev/results.jsonl \

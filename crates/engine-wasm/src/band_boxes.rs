@@ -163,11 +163,22 @@ impl StoryTarget {
         }
     }
 
-    /// This text box in `now`, where the part it stands in is one step away
-    /// from `was` (issue #787); `None` when the step took it away.
-    pub(super) fn box_after(&self, was: &DocumentTree, now: &DocumentTree) -> Option<StoryTarget> {
-        let hops = engine::text_box_after_history_step(was, now, &self.part()?.boxes)?;
-        let mut hops = hops.into_iter();
+    /// This text box in `now`, where the part it stands in is one step (issue
+    /// #787) or an `update` of its fields away from `was`; `None` when that
+    /// took it away.
+    pub(super) fn box_after(
+        &self,
+        was: &DocumentTree,
+        now: &DocumentTree,
+        update: bool,
+    ) -> Option<StoryTarget> {
+        let boxes = self.part()?.boxes;
+        let mut hops = if update {
+            engine::text_box_after_update(was, now, &boxes)?
+        } else {
+            engine::text_box_after_history_step(was, now, &boxes)?
+        }
+        .into_iter();
         let (new_host, new_at) = hops.next()?;
         let mut story = self.clone();
         if let StoryTarget::TextBox {
@@ -291,9 +302,10 @@ impl Engine {
             return;
         };
         let selection = self.selection.clone();
-        let before = match history {
-            Some(StoryHistory::Tree(before)) => Some(before),
-            Some(StoryHistory::Sections(_)) | None => None,
+        let (before, update) = match history {
+            Some(StoryHistory::Tree(before)) => (Some(before), false),
+            Some(StoryHistory::Updated(before)) => (Some(before), true),
+            Some(StoryHistory::Sections(_)) | None => (None, false),
         };
         let was = before.and_then(|doc| doc.story_tree(&band.part.story_ref()));
         let sections = before.map(|doc| StoryHistory::Sections(doc.effective_sections()));
@@ -303,7 +315,7 @@ impl Engine {
             return;
         };
         let boxed = match was {
-            Some(was) => story.box_after(&was, &now),
+            Some(was) => story.box_after(&was, &now, update),
             None => Some(story),
         };
         let Some(StoryTarget::TextBox {

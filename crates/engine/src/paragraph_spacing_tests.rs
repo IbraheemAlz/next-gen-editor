@@ -135,7 +135,8 @@ fn a_cell_compares_with_what_its_table_style_leaves() {
         rows: vec![TableRow {
             cells: vec![cell(&d), cell(&d)],
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     };
     table.props.table_style_id = Some("TableGrid".into());
