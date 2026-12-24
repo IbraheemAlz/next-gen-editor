@@ -550,6 +550,53 @@ fn so_does_an_edit_in_a_cell_or_a_header() {
     check(Place::Header, "Look", &look_cases());
 }
 
+/// `edit` in review mode, saved, opened again and refused gives the file
+/// back. Returns whether the saved file recorded a change.
+fn refused(place: Place, what: &str, source: &[u8], edit: Edit) -> bool {
+    let story = |bytes: &[u8]| part(bytes, place.part());
+    let mut e = open(source.to_vec());
+    apply(&mut e, Command::ToggleTrackChanges { enabled: true });
+    place.enter(&mut e);
+    edit(&mut e);
+    let changed = save(&mut e);
+    let recorded = story(&changed).contains("<w:pPrChange ");
+    let mut again = open(changed);
+    apply(&mut again, Command::RejectAllRevisions);
+    let left = story(&save(&mut again));
+    assert_eq!(left, story(source), "{place:?} / {what}");
+    recorded
+}
+
+/// Issue #1204 — a paragraph whose change was refused in a file opened again
+/// says what it said before, and nothing of its style.
+#[test]
+fn an_edit_refused_in_the_reopened_file_leaves_nothing() {
+    for place in [Place::Body, Place::Cell, Place::Header] {
+        for case in look_cases() {
+            let source = package(place, "Look", case.before);
+            let recorded = refused(place, case.what, &source, case.edit);
+            assert_eq!(recorded, case.before != case.after, "{}", case.what);
+        }
+    }
+    /* Over the document's defaults alone, and from right to left. */
+    for style in ["Normal", "Rtl"] {
+        for case in look_cases() {
+            let source = package(Place::Body, style, case.before);
+            refused(Place::Body, case.what, &source, case.edit);
+        }
+    }
+    /* An item of a list whose number is taken away. */
+    fn list(e: &mut Engine, kind: bridge::ListKind) {
+        apply(e, Command::ToggleList { range: None, kind });
+    }
+    let mut e = open(package(Place::Body, "Look", ""));
+    Place::Body.enter(&mut e);
+    list(&mut e, bridge::ListKind::Number);
+    let source = save(&mut e);
+    let off = |e: &mut Engine| list(e, bridge::ListKind::Off);
+    assert!(refused(Place::Body, "an item", &source, off));
+}
+
 /// What the user sets and takes back by hand is the style's again.
 #[test]
 fn what_is_taken_back_leaves_nothing() {
