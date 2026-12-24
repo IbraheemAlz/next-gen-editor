@@ -94,9 +94,8 @@ test('Enter in a box is OK: Font, Paragraph Borders, Edit Style', async ({ page 
     expect((await documentState(page)).undoSteps).toBe(start.undoSteps + 2);
 
     await styleDialog(page, 'Heading 1');
-    const styleSize = page.locator('#nge-style-edit-size');
-    /* What the style has stands in the blank box. */
-    await expect(styleSize).toHaveAttribute('placeholder', '16');
+    const styleSize = modal(page).locator('[data-nge-font-slot="Latin"][data-nge-field="size"]');
+    await expect(styleSize).toHaveValue('16');
     await styleSize.fill('30');
     await styleSize.press('Enter');
     await expectBackInText(page);
@@ -167,16 +166,19 @@ test('a number no dialog takes is refused with a sentence, and the dialog stays'
     await expectBackInText(page);
 
     await styleDialog(page, 'Heading 1');
-    const size = page.locator('#nge-style-edit-size');
+    const size = modal(page).locator('[data-nge-font-slot="Latin"][data-nge-field="size"]');
     for (const typed of ['5000', '0', '-5']) {
         await size.fill(typed);
         await size.press('Enter');
-        await expect(said).toHaveText('Font size must be between 1 and 1638 pt.');
+        await expect(said).toHaveText('Latin text: size must be between 1 and 1638 pt.');
+        await expect(size).toBeFocused();
     }
-    await size.fill('');
-    await page.locator('#nge-style-edit-space-before').fill('5000');
-    await page.locator('#nge-style-edit-space-before').press('Enter');
-    await expect(said).toHaveText('Spacing must be between 0 and 1584 pt.');
+    await size.fill('16');
+    const above = page.locator('#nge-style-edit-paragraph-before');
+    await above.fill('5000');
+    await above.press('Enter');
+    await expect(said).toHaveText('Before: type a number from 0 to 1584 pt.');
+    await expect(above).toBeFocused();
     await page.keyboard.press('Escape');
 
     await layoutDialog(page, 'Page color', 'More Colors…');

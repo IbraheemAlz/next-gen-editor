@@ -520,6 +520,10 @@ mod own_styles;
 #[cfg(test)]
 mod own_styles_tests;
 pub use own_styles::{NewStyle, StyleKind, StyleRefusal};
+/// What a style says, and a change of it (issue #1348).
+mod style_change;
+mod style_family;
+pub use style_change::StyleChange;
 mod style_reset;
 #[cfg(test)]
 mod style_reset_tests;
@@ -11494,40 +11498,14 @@ impl DocumentTree {
         based_on: Option<Option<String>>,
         display_name: Option<String>,
     ) -> Option<Self> {
-        let current = self.styles.get(style_id)?;
-        let mut def = current.clone();
-        if let Some(pp) = para_patch {
-            def.para = def.para.clone().merged_with(pp);
-        }
-        let linked_run_patch = run_patch.clone();
-        if let Some(rp) = run_patch {
-            def.run = def.run.clone().merged_with(rp);
-        }
-        if let Some(b) = based_on {
-            def.based_on = b;
-        }
-        if let Some(n) = display_name {
-            def.name = n;
-        }
-        if def == *current {
-            return None;
-        }
-        /* Issue #801 — the two halves of a linked style have the same run
-        formatting: the character half takes the change too. */
-        let mut char_styles = self.char_styles.clone();
-        if let (Some(patch), Some(half)) = (
-            linked_run_patch,
-            def.link.as_deref().and_then(|l| char_styles.get_mut(l)),
-        ) {
-            half.run = half.run.clone().merged_with(patch);
-        }
-        let mut next = Self {
-            char_styles,
-            styles_dirty: true,
-            ..self.clone()
+        let change = StyleChange {
+            para: para_patch,
+            run: run_patch,
+            based_on,
+            name: display_name,
+            ..StyleChange::default()
         };
-        next.styles.insert(style_id.to_string(), def);
-        Some(next.with_styles_applied())
+        self.try_change_style(style_id, change).ok().flatten()
     }
 
     /// Every paragraph of every story (issue #1073: the notes and the text

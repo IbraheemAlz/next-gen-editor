@@ -12,6 +12,8 @@
 //! `</w:styles>`, and `<w:docDefaults>` is regenerated only when the
 //! defaults changed. Every other byte — the prolog, the root,
 //! `<w:latentStyles>`, the source's table and numbering styles — is copied.
+//! A paragraph or character style the document deleted (issue #1300) is not:
+//! the reader keeps every one of them, so one the model lacks was deleted.
 
 use super::ppr_splice::{StyleParts, splice_style};
 use super::{
@@ -172,6 +174,15 @@ fn parts<'a>(
     }
 }
 
+/// The document has no such style any more (issue #1300).
+fn deleted(rec: &StyleDef, id: &str, doc: &DocumentTree) -> bool {
+    match rec.kind {
+        StyleKind::Paragraph => !doc.styles.contains_key(id),
+        StyleKind::Character => !doc.char_styles.contains_key(id),
+        StyleKind::Table | StyleKind::Numbering => false,
+    }
+}
+
 /// The source `element` of a style whose model changed, re-written; `None`
 /// when it did not change.
 fn rewritten(element: &str, rec: &StyleDef, id: &str, doc: &DocumentTree) -> Option<String> {
@@ -288,9 +299,16 @@ pub(super) fn patch_styles_xml(source: &[u8], doc: &DocumentTree) -> Option<Vec<
         let Some(id) = slot.id.as_deref() else {
             continue;
         };
-        let Some(rec) = table.by_id.get(id).filter(|_| last_of(id) == Some(i)) else {
+        let Some(rec) = table.by_id.get(id) else {
             continue;
         };
+        if deleted(rec, id, doc) {
+            replace(&mut out, &mut copied, slot.start, slot.end, "");
+            continue;
+        }
+        if last_of(id) != Some(i) {
+            continue;
+        }
         if let Some(new) = rewritten(&text[slot.start..slot.end], rec, id, doc) {
             replace(&mut out, &mut copied, slot.start, slot.end, &new);
         }

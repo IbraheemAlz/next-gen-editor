@@ -35,6 +35,7 @@
 //! | `SetTableProperties` | `patch.width`, `patch.columns.width`, `patch.rows.height` in points | `0 ..= 1584` |
 //! | `SetTableProperties` | the same widths in percent | `0 ..= 600` |
 //! | `SetTableProperties` | `patch.cell_margins`, `patch.cells.margins` (issue #919) | `0 ..= 1584` each |
+//! | `ModifyStyle` | `properties.paragraph` | as `SetParagraphProperties.patch` (issue #1348) |
 //! | `ModifyStyle` | `properties.para_props.{indent_start_pt, indent_end_pt, first_line_pt, line_spacing_multiplier, space_before_pt, space_after_pt}` | as the direct commands |
 //!
 //! (1584 pt = 22 in, Word's largest margin / indent / spacing / tab
@@ -391,7 +392,8 @@ fn first_refused(cmd: &Command) -> Option<Refused> {
                     .find_map(|(i, s)| tab(&format!("stops[{i}].position_pt"), s.position_pt))
             }),
         Command::ModifyStyle { properties, .. } => {
-            properties.para_props.as_ref().and_then(para_patch)
+            let settings = || paragraph_values(&properties.paragraph.as_ref()?.set);
+            (properties.para_props.as_ref().and_then(para_patch)).or_else(settings)
         }
         Command::SetLineNumbering { numbering, .. } => numbering.as_ref().and_then(line_numbering),
         Command::SetDropCap { drop_cap: cap, .. } => drop_cap(cap),

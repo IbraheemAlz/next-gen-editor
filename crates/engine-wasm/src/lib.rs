@@ -255,6 +255,10 @@ mod row_exceptions_tests;
 mod shown_rows;
 #[cfg(test)]
 mod shown_rows_tests;
+/// Issue #1348 — what a style says, for the dialog that edits it.
+mod style_report;
+#[cfg(test)]
+mod style_report_tests;
 mod table_cache;
 /// Issue #864 — table styles, Table Properties, distribute, AutoFit, sort.
 mod table_commands;
@@ -12595,6 +12599,7 @@ impl Engine {
                 next,
             } => self.do_new_style(&name, kind, based_on.as_deref(), next.as_deref()),
             Command::UpdateStyle { style_id } => self.do_update_style(&style_id),
+            Command::DeleteStyle { style_id } => self.do_delete_style(&style_id),
             Command::ToggleFormatting {
                 attr,
                 underline_style,
@@ -12970,6 +12975,7 @@ impl Engine {
                 image,
                 story,
             } => self.do_replace_picture(path, at, image, &story),
+            Command::GetStyleProperties { style_id } => self.do_get_style_properties(&style_id),
             Command::SetPictureWatermark {
                 image,
                 scale,
@@ -24350,14 +24356,6 @@ impl Engine {
     /// Issue #21 — mutate a style definition and re-cascade. Mirrors
     /// `do_apply_style`'s invalidation discipline.
     fn do_modify_style(&mut self, style_id: String, props: BridgeStyleProperties) -> Event {
-        /* Issue #801 — a character style: run formatting only. */
-        let paragraph_style = self.undo.current().styles.contains_key(&style_id);
-        if !paragraph_style && !self.undo.current().char_styles.contains_key(&style_id) {
-            return Event::error_kind(
-                bridge::ErrorKind::NoSuchTarget,
-                format!("ModifyStyle: unknown style id {style_id}"),
-            );
-        }
         let para_patch = props.para_props.map(|p| {
             let direction = p.direction.map(|d| match d {
                 Direction::Ltr => engine::TextDirection::Ltr,
@@ -24409,74 +24407,35 @@ impl Engine {
             }
             out
         });
-        /* Issue #359 — a style edit sets both script slots, like direct
-        formatting, unless (issue #430) it names one. */
-        let run_patch = props.run_props.map(|r| {
-            let (family, slot) = self.picked_font(r.font_family.as_deref(), r.font_slot);
-            let patch = engine::SpanStyle {
-                bold: r.bold,
-                italic: r.italic,
-                underline: r.underline.map(bridge_to_engine_underline),
-                strike: r.strike,
-                font_size: r.font_size,
-                color: r.color.map(|c| text_color([c.r, c.g, c.b, c.a])),
-                bg_color: None,
-                bg_pattern: None,
-                highlight: None,
-                font_family: family,
-                caps: r.caps,
-                small_caps: r.small_caps,
-                vanish: None,
-                advanced: Default::default(),
-                typography: Default::default(),
-                vert_align: None,
-                raw_font_family: None,
-                font_theme: None,
-                grab_bag: None,
-                font_bindings: None,
-                color_theme: None,
-                lang: None,
-                rtl: None,
-                font_size_cs: None,
-                bold_cs: None,
-                italic_cs: None,
-                font_family_cs: None,
-                char_style: None,
-            };
-            let patch = text_effects::with_patch(patch, r.effects)
-                .with_color_behind(r.bg_color.map(|c| [c.r, c.g, c.b, c.a]));
-            picked_font::into_font_slot(patch, slot)
+        let complex = props.complex_script.map(|r| bridge::BridgeSpanStylePatch {
+            font_slot: Some(bridge::FontSlot::ComplexScript),
+            ..r
         });
+        let run_patch = [props.run_props, complex]
+            .iter()
+            .flatten()
+            .map(|r| self.style_run_patch(r))
+            .reduce(SpanStyle::merged_with);
         let based_on = if props.clear_based_on == Some(true) {
             Some(None)
         } else {
             props.based_on.map(Some)
         };
-        let doc = self.undo.current();
-        let new_doc = if paragraph_style {
-            doc.try_modify_style(
-                &style_id,
-                para_patch,
-                run_patch,
-                based_on,
-                props.display_name,
-            )
-        } else {
-            doc.try_modify_char_style(&style_id, run_patch, based_on, props.display_name)
+        let change = engine::StyleChange {
+            para: para_patch,
+            settings: props
+                .paragraph
+                .map(paragraph_dialog::lowered)
+                .unwrap_or_default(),
+            run: run_patch,
+            based_on,
+            next: props.next,
+            name: props.display_name,
         };
-        /* Issue #812 — the style already says all of it. */
-        if !self.push_edit_if_changed(new_doc) {
-            return self.selection_changed();
+        match self.undo.current().try_change_style(&style_id, change) {
+            Ok(changed) => self.commit_styles(changed, format!("Style {style_id} updated")),
+            Err(why) => own_style_commands::refused("ModifyStyle", why),
         }
-        self.dirty.invalidate(full_page_rect(self.scale()));
-        if let Err(e) = self.maybe_repaint_result() {
-            return *e;
-        }
-        self.announce(
-            AnnouncementPriority::Polite,
-            format!("Style {style_id} updated"),
-        );
-        self.selection_changed()
     }
 
     /// `Command::SetLineSpacing` (Sprint 6 UI Edition).

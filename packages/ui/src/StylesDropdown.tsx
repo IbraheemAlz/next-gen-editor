@@ -60,6 +60,7 @@ import {
     type Event,
     type ParagraphStyleId,
     type StyleGalleryEntry,
+    type StyleReport,
 } from '@nge/core';
 import { createMenu } from './createMenu';
 import { Chevron, Icon } from './icons';
@@ -88,9 +89,7 @@ export const StylesDropdown: Component = () => {
     /* #29 — optimistic echo shown between the click and the engine's
      * SELECTION_CHANGED read-back. Never the source of truth. */
     const [optimistic, setOptimistic] = createSignal<AtCaret | undefined>(undefined);
-    const [editTarget, setEditTarget] = createSignal<
-        { entry: StyleGalleryEntry; character: boolean } | undefined
-    >(undefined);
+    const [edited, setEdited] = createSignal<StyleReport>();
 
     const [creating, setCreating] = createSignal(false);
 
@@ -164,6 +163,14 @@ export const StylesDropdown: Component = () => {
         return applying({ ...atCaret(), character: id }, () => cmd.applyCharacterStyle(id));
     };
 
+    /* Issue #1348 — the dialog shows what the style says, so the engine is
+       asked first. One that stops does not answer; the next press asks the
+       recovered one. */
+    const edit = async (id: string) => {
+        const evt = await cmd.getStyleProperties(id).catch(() => undefined);
+        if (evt?.type === 'STYLE_PROPERTIES') setEdited(evt.style);
+    };
+
     /* Issue #748 — each heading row names its keyboard shortcut
      * (Ctrl+Alt+1 / 2 / 3; Cmd+Option on a Mac), from the ONE table the
      * shell's key handler reads (`@nge/core` `styleShortcuts`); the key
@@ -187,7 +194,7 @@ export const StylesDropdown: Component = () => {
         <StyleRow
             menu={menu}
             entry={props.entry()}
-            onEdit={() => setEditTarget({ entry: props.entry(), character: false })}
+            onEdit={() => void edit(props.entry().id)}
         >
             <button
                 class="nge-styles__item"
@@ -218,7 +225,7 @@ export const StylesDropdown: Component = () => {
             menu={menu}
             entry={props.entry()}
             character
-            onEdit={() => setEditTarget({ entry: props.entry(), character: true })}
+            onEdit={() => void edit(props.entry().id)}
         >
             <button
                 class="nge-styles__item"
@@ -322,16 +329,12 @@ export const StylesDropdown: Component = () => {
                     refresh();
                 }}
             />
-            <Show when={editTarget()}>
-                {(t) => (
+            <Show when={edited()}>
+                {(style) => (
                     <StyleEditDialog
-                        open={true}
-                        styleId={t().entry.id}
-                        styleLabel={t().entry.name}
-                        character={t().character}
-                        now={t().entry.preview}
+                        style={style()}
                         onClose={() => {
-                            setEditTarget(undefined);
+                            setEdited(undefined);
                             /* A rename / restyle changes the list. */
                             refresh();
                         }}
