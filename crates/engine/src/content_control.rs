@@ -29,7 +29,7 @@ use std::ops::Range;
 use crate::{
     Block, BlockPath, BodyFragment, BodyPassthrough, DocumentTree, InlineKind, InlineObject,
     LogicalPos, MarkerRole, Paragraph, PathStep, SourceMarker, SourceMarkup, SpanStyle, Table,
-    TextEdit,
+    TableRow, TextEdit,
 };
 
 /* ===========================================================
@@ -933,6 +933,88 @@ fn run_controls<'a>(p: &'a Paragraph, steps: &[PathStep], out: &mut Vec<Found<'a
     }
 }
 
+/// `sorted` is a new order of the rows `old`: an envelope around several rows
+/// (a repeating section) stays around the same places, one around a single
+/// row (an item of it) goes with its row.
+pub(crate) fn keep_shared_envelopes(old: &[TableRow], sorted: &mut [TableRow]) {
+    fn body(r: &TableRow) -> Option<&BodyPassthrough> {
+        r.source_markup.as_deref()?.body_xml.as_deref()
+    }
+    fn shared(b: &BodyPassthrough, f: &BodyFragment) -> bool {
+        let opens = |id: u32| {
+            b.before
+                .iter()
+                .any(|f| matches!(f, BodyFragment::Open { id: i, .. } if *i == id))
+        };
+        let closes = |id: u32| {
+            b.after
+                .iter()
+                .any(|f| matches!(f, BodyFragment::Close { id: i } if *i == id))
+        };
+        match f {
+            BodyFragment::Verbatim { .. } => false,
+            BodyFragment::Open { id, .. } => !closes(*id),
+            BodyFragment::Close { id } => !opens(*id),
+        }
+    }
+    let any = |b: &BodyPassthrough| b.before.iter().chain(&b.after).any(|f| shared(b, f));
+    if !old.iter().filter_map(body).any(any) {
+        return;
+    }
+    let part = |b: &BodyPassthrough, of: &[BodyFragment], want: bool| -> Vec<BodyFragment> {
+        of.iter()
+            .filter(|f| shared(b, f) == want)
+            .cloned()
+            .collect()
+    };
+    for (was, now) in old.iter().zip(sorted) {
+        let place = body(was).cloned().unwrap_or_default();
+        let row = body(now).cloned().unwrap_or_default();
+        let mut out = BodyPassthrough {
+            before: part(&place, &place.before, true),
+            after: part(&row, &row.after, false),
+            placeholders: Vec::new(),
+        };
+        out.before.extend(part(&row, &row.before, false));
+        out.after.extend(part(&place, &place.after, true));
+        for (id, text) in place.placeholders.iter().chain(&row.placeholders) {
+            let opened =
+                |f: &BodyFragment| matches!(f, BodyFragment::Open { id: i, .. } if i == id);
+            if out.before.iter().any(opened) {
+                out.set_placeholder(*id, Some(text.clone()));
+            }
+        }
+        now.source_markup.get_or_insert_default().body_xml =
+            (!out.is_empty()).then(|| Box::new(out));
+    }
+}
+
+/// What a search leaves out of `p` ([`crate::find`]): the prompt of an empty
+/// control, which is no text of the document, and as empty ranges the
+/// boundaries of its run-level controls.
+pub(crate) fn search_walls(p: &Paragraph) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    let prompts = |xml: &[u8]| ContentControl::parse(xml).is_some_and(|c| c.placeholder);
+    let around = p.body_xml.as_deref().is_some_and(|b| {
+        b.before
+            .iter()
+            .any(|f| matches!(f, BodyFragment::Open { open_xml, .. } if prompts(open_xml)))
+    });
+    if around && !p.text.is_empty() {
+        out.push((0, p.text.len() as u32));
+    }
+    let mut found = Vec::new();
+    run_controls(p, &[], &mut found);
+    for f in found {
+        let (start, end) = (f.start.offset, f.end.offset);
+        if start < end && prompts(f.xml) {
+            out.push((start, end));
+        }
+        out.extend([(start, start), (end, end)]);
+    }
+    out
+}
+
 fn walk<'a>(
     blocks: impl Iterator<Item = &'a Block>,
     steps: &mut Vec<PathStep>,
@@ -1150,6 +1232,15 @@ impl DocumentTree {
             }
         }
         (s != *start || e != *end).then_some((s, e))
+    }
+
+    /// Whether some control of this tree can refuse an edit
+    /// ([`Self::control_refusal`]).
+    pub fn has_guarded_controls(&self) -> bool {
+        self.content_controls().iter().any(|c| {
+            let k = &c.control;
+            k.content_locked || k.control_locked || !k.typable()
+        })
     }
 
     /// Whether the edit "remove `[start, end)`, then insert when `inserts`"

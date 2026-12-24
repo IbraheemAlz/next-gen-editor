@@ -1137,7 +1137,8 @@ pub struct ReplaceReport {
     /// Matches that got the new text. `0` from `ReplaceMatch` when the
     /// selection was no match.
     pub replaced: u32,
-    /// Matches left alone because the document is protected there.
+    /// Matches left alone because the document is protected there, or a
+    /// content control is locked or takes no typing (issue #862).
     pub skipped: u32,
 }
 

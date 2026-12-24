@@ -345,7 +345,8 @@ impl DocumentTree {
             moved[*was] = (first + i) as u32;
         }
         let Some(mut out) = self.try_mutate_table(table_path.clone(), |t| {
-            let sorted: Vec<_> = rows.iter().map(|(r, _)| t.rows[*r].clone()).collect();
+            let mut sorted: Vec<_> = rows.iter().map(|(r, _)| t.rows[*r].clone()).collect();
+            crate::content_control::keep_shared_envelopes(&t.rows[first..=last], &mut sorted);
             t.rows.splice(first..=last, sorted);
             true
         }) else {

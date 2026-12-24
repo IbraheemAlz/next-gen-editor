@@ -10,11 +10,32 @@ use std::sync::Arc;
 
 const PX: f32 = 20.0;
 
+fn face(id: &str, bytes: &[u8]) -> (String, Arc<text_pipeline::LoadedFont>) {
+    let face = text_pipeline::LoadedFont::parse(id.into(), bytes.to_vec()).expect("font");
+    (id.to_string(), Arc::new(face))
+}
+
+fn latin() -> (String, Arc<text_pipeline::LoadedFont>) {
+    let latin = face(
+        "latin",
+        include_bytes!("../../../ts/fonts/LiberationSans-Regular.ttf"),
+    );
+    assert!(!latin.1.covers('\u{2610}'), "the boot faces have no box");
+    latin
+}
+
 fn fonts() -> FontStack {
-    let bytes = include_bytes!("../../../ts/fonts/LiberationSans-Regular.ttf").to_vec();
-    let face = Arc::new(text_pipeline::LoadedFont::parse("latin".into(), bytes).expect("font"));
-    assert!(!face.covers('\u{2610}'), "the shipped faces have no box");
-    FontStack::from_faces(HashMap::from([("latin".to_string(), face)]), "latin")
+    FontStack::from_faces(HashMap::from([latin()]), "latin")
+}
+
+/// With the symbols face the editor fetches when a character needs it.
+fn fonts_with_symbols() -> FontStack {
+    let symbols = face(
+        "symbols",
+        include_bytes!("../../../ts/public/fonts/NotoSansSymbols2-Regular.ttf"),
+    );
+    assert!(symbols.1.covers('\u{2610}'), "it has the box");
+    FontStack::from_faces(HashMap::from([latin(), symbols]), "latin")
 }
 
 fn span(len: usize) -> StyleSpan {
@@ -37,10 +58,13 @@ fn span(len: usize) -> StyleSpan {
 }
 
 fn lay(text: &str, objects: &[InlineObjectInfo], rtl: bool) -> ParagraphBox {
-    let fonts = fonts();
+    lay_in(&fonts(), text, objects, rtl)
+}
+
+fn lay_in(fonts: &FontStack, text: &str, objects: &[InlineObjectInfo], rtl: bool) -> ParagraphBox {
     layout_paragraph(ParagraphConfig {
         text,
-        fonts: &fonts,
+        fonts,
         inline_objects: objects,
         spans: &[span(text.len())],
         base_direction: if rtl {
@@ -128,6 +152,29 @@ fn a_box_character_without_a_glyph_is_drawn() {
             .iter()
             .all(|r| r.check_box_at(0.0, 0.0).is_none())
     );
+}
+
+/// The page does not depend on which faces happen to be loaded: a box the
+/// run's own face lacks is drawn, also when another face has it.
+#[test]
+fn a_loaded_symbols_face_does_not_restyle_the_boxes() {
+    let drawn = |fonts: &FontStack, text: &str| {
+        let line = lay_in(fonts, text, &[], false).lines.remove(0);
+        let boxes = line.runs.iter().filter_map(|r| r.check_box_at(0.0, 0.0));
+        (boxes.map(|b| b.mark).collect::<Vec<_>>(), line.width)
+    };
+    let (boot, more) = (fonts(), fonts_with_symbols());
+    let text = "a \u{2610} \u{2611} \u{2612} b";
+    let marks = vec![CheckMark::Empty, CheckMark::Check, CheckMark::Cross];
+    let (found, width) = drawn(&boot, text);
+    assert_eq!(found, marks);
+    assert_eq!(drawn(&more, text), (marks, width));
+    /* The box as a colour picture, and the stand-in for any missing
+    character, are not check boxes. */
+    for other in ["a\u{2611}\u{FE0F}", "a\u{25A1}"] {
+        assert_eq!(drawn(&more, other).0, vec![], "{other:?}");
+        assert_eq!(drawn(&boot, other).0, vec![], "{other:?}");
+    }
 }
 
 #[test]

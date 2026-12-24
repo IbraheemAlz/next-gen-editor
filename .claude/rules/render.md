@@ -938,11 +938,14 @@ hard failure so CI catches a new loop instead of a silent recovery.
   under the baseline, stroke, mark): a legacy form field's
   (`InlineObjectInfoKind::FormBox`: 0.8 of the text's size or of its own
   `w:size`, at the pen) and a box character (U+2610 to U+2612 and their
-  like) no loaded face has, in a full-width cell. Such a run holds one
+  like) the run's OWN face lacks, in a full-width cell. Such a run holds one
   glyph of id 0 with an advance and says the character in `reads_as`;
   `VisualRun::check_box_at` gives the lines to the scene
   (`push_check_box`) and to the PDF (`emit_check_box`, no missing glyph).
-  A loaded face that has the character draws it itself.
+  Another loaded face never draws it and none is fetched for it
+  (`without_drawn_boxes`): one `✔` elsewhere must not restyle every check
+  box. U+25A1 (the stand-in) and a box with U+FE0F (an emoji) are no drawn
+  boxes.
 - A legacy list is its chosen entry shaped as ONE caret object
   (`InlineObjectInfoKind::FormText`). `build_line` and `measure_text` size
   both through the same helpers.

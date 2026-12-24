@@ -170,6 +170,7 @@ fn edits_at_selection(cmd: &Command) -> bool {
             | Command::InsertTextBox { .. }
             | Command::InsertPageBreak { .. }
             | Command::InsertSectionBreak { .. }
+            | Command::InsertHorizontalLine
     )
 }
 
@@ -533,7 +534,7 @@ impl Engine {
     }
 
     /// The refusal of an edit a control does not take.
-    fn refuse_control_edit(
+    pub(crate) fn refuse_control_edit(
         &mut self,
         name: &str,
         cmd: Option<&Command>,
@@ -579,6 +580,9 @@ impl Engine {
             _ => false,
         };
         match self.protection_class(cmd) {
+            _ if matches!(cmd, Command::SetLink { .. } | Command::RemoveLink) => {
+                self.control_link_gate(cmd)
+            }
             class if changes_characters || class == ProtectionClass::Formatting => {
                 let sel = self.selection.as_ref()?;
                 let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
@@ -599,6 +603,71 @@ impl Engine {
             }
             _ => None,
         }
+    }
+
+    /// Making, changing or removing a link acts on the link the caret
+    /// touches, or on the selected text ([`Self::link_scope`]), which is what
+    /// has to be free: it can lie in a control the caret stands beside.
+    fn control_link_gate(&mut self, cmd: &Command) -> Option<Event> {
+        use engine::LinkScope as S;
+        let doc = self.selection_doc();
+        let scope = self.link_scope(&doc)?;
+        let types = match cmd {
+            Command::RemoveLink => false,
+            _ if self.selected_placeholder(&doc).is_some() => true,
+            Command::SetLink { text: Some(t), .. } if !t.is_empty() => {
+                doc.link_text(&scope).is_some_and(|shown| shown != *t)
+            }
+            _ => false,
+        };
+        let ranges: Vec<(&EngineBlockPath, u32, u32)> = match &scope {
+            S::Link { path, link } => vec![(path, link.start, link.end)],
+            S::Text { lo, hi, .. } if lo == hi && matches!(cmd, Command::RemoveLink) => {
+                return None;
+            }
+            S::Text { path, lo, hi } => vec![(path, *lo, *hi)],
+            S::Many(targets) => targets.iter().map(|t| (&t.path, t.lo, t.hi)).collect(),
+        };
+        let why = ranges.into_iter().find_map(|(path, lo, hi)| {
+            let at = |offset| EnginePos {
+                path: path.clone(),
+                offset,
+            };
+            let inserts = types || lo == hi;
+            doc.control_refusal(&at(lo), &at(hi), inserts)
+                .filter(|why| inserts || *why == ControlRefusal::ContentLocked)
+        })?;
+        Some(self.refuse_control_edit(cmd.kind().name(), Some(cmd), why))
+    }
+
+    /// The placeholder the selection covers, in `doc`, the tree it addresses.
+    pub(crate) fn selected_placeholder(
+        &self,
+        doc: &DocumentTree,
+    ) -> Option<(BridgeLogicalPos, BridgeLogicalPos)> {
+        let sel = self.selection.as_ref()?;
+        let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
+        doc.placeholder_at(&to_engine_pos(start.clone()), &to_engine_pos(end.clone()))
+            .map(|_| (start, end))
+    }
+
+    /// [`Self::settle_controls`] for `new`, the whole document after an edit
+    /// of the story the selection is in.
+    pub(crate) fn settle_live_story(
+        &self,
+        new: DocumentTree,
+        caret: &BridgeLogicalPos,
+    ) -> (DocumentTree, Option<(BridgeLogicalPos, BridgeLogicalPos)>) {
+        let old = self.selection_doc();
+        let Some(part) = self.active_story.part() else {
+            return self.settle_controls(&old, new, caret);
+        };
+        let Some(tree) = new.story_tree(&part) else {
+            return (new, None);
+        };
+        let (tree, placed) = self.settle_controls(&old, tree, caret);
+        let blocks = tree.blocks.iter().cloned().collect();
+        (write_story(&new, &part, blocks), placed)
     }
 
     /// Text typed (committed, pasted) over the beginning of a run-level

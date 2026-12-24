@@ -518,3 +518,75 @@ fn a_control_can_be_unwrapped() {
     assert_eq!(p.text, "ab[xy]cd");
     assert!(p.source_markup.as_deref().unwrap().markers.is_empty());
 }
+
+/// Sorting the rows of a table in a repeating section: the section stays
+/// around all of them, each item goes with its row.
+#[test]
+fn a_sort_keeps_the_section_around_its_rows() {
+    let opener =
+        |kind: &str| format!("<w:sdt><w:sdtPr><w15:{kind}/></w:sdtPr><w:sdtContent>").into_bytes();
+    let open = |id: u32, kind: &str| BodyFragment::Open {
+        id,
+        open_xml: opener(kind),
+        close_xml: b"</w:sdtContent></w:sdt>".to_vec(),
+    };
+    let names = ["b", "c", "a"];
+    let last = names.len() - 1;
+    let rows = names.iter().enumerate().map(|(i, name)| {
+        let item = 10 + i as u32;
+        let mut around = BodyPassthrough::default();
+        if i == 0 {
+            around.before.push(open(1, "repeatingSection"));
+        }
+        around.before.push(open(item, "repeatingSectionItem"));
+        around.after.push(BodyFragment::Close { id: item });
+        if i == last {
+            around.after.push(BodyFragment::Close { id: 1 });
+        }
+        TableRow {
+            cells: vec![TableCell {
+                blocks: vec![Block::Paragraph(Paragraph {
+                    text: (*name).into(),
+                    ..Default::default()
+                })],
+                ..Default::default()
+            }],
+            source_markup: Some(Box::new(RowSourceMarkup {
+                body_xml: Some(Box::new(around)),
+                ..Default::default()
+            })),
+            ..Default::default()
+        }
+    });
+    let table = Table {
+        grid: vec![2000],
+        rows: rows.collect(),
+        ..Default::default()
+    };
+    let doc = DocumentTree {
+        blocks: im::vector![Block::Table(table)],
+        ..Default::default()
+    };
+    let shape = |doc: &DocumentTree| -> Vec<(bool, u32, u32)> {
+        let row = |at: &LogicalPos| match at.path.steps[1] {
+            PathStep::Cell { row, .. } => row,
+            _ => panic!("{at:?}"),
+        };
+        let of = |c: PlacedControl| {
+            let section = c.control.kind == ControlKind::RepeatingSection;
+            (section, row(&c.start), row(&c.end))
+        };
+        doc.content_controls().into_iter().map(of).collect()
+    };
+    let want = vec![(true, 0, 2), (false, 0, 0), (false, 1, 1), (false, 2, 2)];
+    assert_eq!(shape(&doc), want);
+    let path = BlockPath {
+        steps: vec![PathStep::Block(0)],
+    };
+    let sorted = doc
+        .try_sort_rows(&path, (0, 2), &[crate::SortKey::default()], false)
+        .expect("sortable")
+        .expect("another order");
+    assert_eq!(shape(&sorted), want);
+    assert_eq!(sorted.to_plain_text().replace(['\n', '\t'], ""), "abc");
+}

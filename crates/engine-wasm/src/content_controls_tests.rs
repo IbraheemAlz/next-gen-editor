@@ -711,3 +711,200 @@ fn the_values_replay_from_the_journal() {
 /// Issues #275 / #448 — the old form fields.
 #[path = "form_field_tests.rs"]
 mod form_fields;
+
+fn query(text: &str) -> bridge::FindQuery {
+    bridge::FindQuery {
+        text: text.into(),
+        ..Default::default()
+    }
+}
+
+fn found(e: &mut Engine, what: &str) -> u32 {
+    let cmd = Command::Find {
+        query: query(what),
+        first_row: 0,
+        rows: 0,
+    };
+    match apply(e, cmd) {
+        Event::FindResults { count, .. } => count,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// `(replaced, skipped)`.
+fn replace_all(e: &mut Engine, what: &str, by: &str) -> (u32, u32) {
+    let cmd = Command::ReplaceAllMatches {
+        query: query(what),
+        replacement: by.into(),
+    };
+    match apply(e, cmd) {
+        Event::SelectionChanged {
+            replaced: Some(r), ..
+        } => (r.replaced, r.skipped),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A match lies in a control or outside it, and a prompt is no text.
+#[test]
+fn a_search_stops_at_a_control() {
+    let mut e = open("");
+    for (what, count) in [
+        ("Read: ", 1),
+        ("Cannot be", 2),
+        ("Read: Cannot", 0),
+        ("Medium", 1),
+        (" (required)", 1),
+        (" yes", 1),
+        ("inner", 1),
+        ("outer inner", 0),
+        ("inner outer", 0),
+        ("Choose an item", 0),
+        ("Enter your full name", 0),
+    ] {
+        assert_eq!(found(&mut e, what), count, "{what:?}");
+    }
+    /* The mark of a letter in front of a control belongs to the letter. */
+    let quiet = "Quiet: ".len();
+    place(&mut e, line::QUIET, quiet - 1);
+    type_text(&mut e, "e");
+    assert_eq!(found(&mut e, "e no frame"), 0);
+    assert_eq!(found(&mut e, "no frame"), 1);
+}
+
+/// Replace All leaves locked and chosen content alone and says how many;
+/// Replace says why.
+#[test]
+fn a_replacement_respects_the_control() {
+    let mut e = open("");
+    assert_eq!(replace_all(&mut e, "Cannot be", "May be"), (1, 1));
+    assert_eq!(text(&e, line::FIXED), "Fixed: May be deleted.");
+    assert_eq!(text(&e, line::LOCKED), CONTROL_TEXTS[line::LOCKED]);
+    set(&mut e, line::LIST, 9, ControlValue::Item { index: 1 });
+    assert_eq!(replace_all(&mut e, "North", "West"), (0, 1));
+    assert_eq!(replace_all(&mut e, "Medium", "Huge"), (1, 0));
+
+    let replace = |e: &mut Engine, what: &str, by: &str| {
+        let cmd = Command::ReplaceMatch {
+            query: query(what),
+            replacement: by.into(),
+        };
+        apply(e, cmd)
+    };
+    select(&mut e, line::LOCKED, 6, 12);
+    assert_eq!(
+        refusal(&replace(&mut e, "Cannot", "May")),
+        Some(ErrorKind::ControlContentLocked)
+    );
+    select(&mut e, line::LIST, 8, 13);
+    assert_eq!(
+        refusal(&replace(&mut e, "North", "West")),
+        Some(ErrorKind::ControlNotTypable)
+    );
+    /* All of a control replaced by nothing: its prompt, selected. */
+    let depth = e.undo.depth();
+    select(&mut e, line::FIXED, 7, 22);
+    let c = control(&replace(&mut e, "May be deleted.", ""));
+    assert!(c.placeholder, "{c:?}");
+    assert_eq!(selected(&e), (c.range.start.offset, c.range.end.offset));
+    assert_eq!(e.undo.depth(), depth + 1);
+}
+
+fn link(e: &mut Engine, text: Option<&str>) -> Event {
+    apply(
+        e,
+        Command::SetLink {
+            target: Some(bridge::LinkAddress::Url {
+                url: "https://example.com/".into(),
+            }),
+            text: text.map(str::to_owned),
+        },
+    )
+}
+
+/// A link command asks about the text it changes, not about the caret alone.
+#[test]
+fn a_link_in_a_control_respects_the_lock() {
+    let mut e = open("");
+    let len = CONTROL_TEXTS[line::LOCKED].len();
+    select(&mut e, line::LOCKED, 6, len);
+    assert_eq!(
+        refusal(&link(&mut e, None)),
+        Some(ErrorKind::ControlContentLocked)
+    );
+    /* A link that fills a control which is locked afterwards: the caret in
+    front of the control touches it. */
+    select(&mut e, line::QUIET, 7, CONTROL_TEXTS[line::QUIET].len());
+    assert_eq!(refusal(&link(&mut e, None)), None);
+    let doc = e.undo.current().clone();
+    let at = to_engine_pos(bpos_top(line::QUIET as u32, 9));
+    let c = doc
+        .content_controls_at(&at, &at)
+        .pop()
+        .expect("the control");
+    let locked = doc
+        .with_control_bytes(&c, |xml| {
+            let xml = String::from_utf8(xml.to_vec()).expect("utf-8");
+            let to = "<w:lock w:val=\"contentLocked\"/><w15:appearance";
+            Some(xml.replacen("<w15:appearance", to, 1).into_bytes())
+        })
+        .expect("locked");
+    e.undo.push(locked);
+    let source = saved(&mut e);
+    place(&mut e, line::QUIET, 7);
+    for evt in [
+        apply(&mut e, Command::RemoveLink),
+        link(&mut e, Some("other")),
+    ] {
+        assert_eq!(refusal(&evt), Some(ErrorKind::ControlContentLocked));
+    }
+    assert_eq!(saved(&mut e), source);
+    /* No link there and nothing selected: nothing to remove. */
+    place(&mut e, line::LOCKED, 9);
+    assert_eq!(refusal(&apply(&mut e, Command::RemoveLink)), None);
+}
+
+/// A link takes the place of a selected prompt.
+#[test]
+fn a_link_replaces_the_prompt_of_a_control() {
+    let mut e = open("");
+    place(&mut e, line::NAME, 9);
+    match apply(&mut e, Command::GetLinkContext) {
+        Event::LinkContext { link: None, text } => assert_eq!(text.as_deref(), Some("")),
+        other => panic!("{other:?}"),
+    }
+    let depth = e.undo.depth();
+    let c = control(&link(&mut e, Some("Site")));
+    assert!(!c.placeholder, "{c:?}");
+    assert_eq!(text(&e, line::NAME), "Name: Site (required)");
+    assert_eq!(e.undo.depth(), depth + 1);
+    let xml = saved(&mut e);
+    let name = sdt(&xml, 1007);
+    assert!(!name.contains("showingPlcHdr"), "{name}");
+    assert!(
+        name.contains("<w:hyperlink") && name.contains(">Site<"),
+        "{name}"
+    );
+    assert!(!name.contains("PlaceholderText"), "{name}");
+    place(&mut e, line::LIST, 9);
+    assert_eq!(
+        refusal(&link(&mut e, None)),
+        Some(ErrorKind::ControlNotTypable)
+    );
+}
+
+/// A horizontal line is content; the page's look is not the control's.
+#[test]
+fn a_locked_control_refuses_a_line_and_not_the_page_colour() {
+    let mut e = open("");
+    place(&mut e, line::LOCKED, 9);
+    assert_eq!(
+        refusal(&apply(&mut e, Command::InsertHorizontalLine)),
+        Some(ErrorKind::ControlContentLocked)
+    );
+    let landscape = Command::SetPageOrientation {
+        at: bpos_top(line::LOCKED as u32, 0),
+        orientation: bridge::PageOrientation::Landscape,
+    };
+    assert_eq!(refusal(&apply(&mut e, landscape)), None);
+}

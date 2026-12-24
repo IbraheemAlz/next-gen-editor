@@ -110,6 +110,21 @@ enum StoryEntry {
     },
 }
 
+/// Issue #862 — why the content control around match `m` does not let it be
+/// replaced: locked content, or a kind nothing is typed into.
+fn control_refuses(
+    tree: &DocumentTree,
+    path: &EngineBlockPath,
+    m: FoundMatch,
+    inserts: bool,
+) -> Option<engine::content_control::ControlRefusal> {
+    let at = |offset| EnginePos {
+        path: path.clone(),
+        offset,
+    };
+    tree.control_refusal(&at(m.start), &at(m.end), inserts)
+}
+
 fn with_replaced(mut reply: Event, report: ReplaceReport) -> Event {
     if let Event::SelectionChanged { replaced, .. } = &mut reply {
         *replaced = Some(report);
@@ -544,9 +559,11 @@ impl Engine {
     ) -> Event {
         let query = engine_query(query);
         let results = self.find_results(&query);
+        let mut refused = None;
         let current = self.current_match(&results).and_then(|i| {
             let (story, path, m) = results.place(i)?;
             let tree = self.undo.current().story_tree(story)?;
+            refused = control_refuses(&tree, path, m, !replacement.is_empty());
             let p = tree.paragraph_at_path(path)?;
             let found = p.text.get(m.start as usize..m.end as usize)?;
             let text = replacement_for(&query, found, &within_a_paragraph(&replacement));
@@ -556,6 +573,9 @@ impl Engine {
             };
             Some((Replacement { index: i, text }, caret))
         });
+        if let Some(why) = refused {
+            return self.refuse_control_edit("ReplaceMatch", None, why);
+        }
         let Some((edit, caret)) = current else {
             return with_replaced(self.selection_changed(), ReplaceReport::default());
         };
@@ -580,6 +600,7 @@ impl Engine {
         let mut report = ReplaceReport::default();
         let mut edits: Vec<Replacement> = Vec::new();
         let mut tree: Option<(StoryRef, DocumentTree)> = None;
+        let mut guarded = false;
         for i in 0..results.matches.len() {
             let Some((story, path, m)) = results.place(i) else {
                 break;
@@ -588,14 +609,18 @@ impl Engine {
                 report.skipped += 1;
                 continue;
             }
-            report.replaced += 1;
             if tree.as_ref().is_none_or(|(s, _)| s != story) {
-                tree = self
-                    .undo
-                    .current()
-                    .story_tree(story)
-                    .map(|t| (story.clone(), t));
+                tree = self.undo.current().story_tree(story).map(|t| {
+                    guarded = t.has_guarded_controls();
+                    (story.clone(), t)
+                });
             }
+            let refused = |t: &DocumentTree| control_refuses(t, path, m, !text.is_empty());
+            if guarded && tree.as_ref().and_then(|(_, t)| refused(t)).is_some() {
+                report.skipped += 1;
+                continue;
+            }
+            report.replaced += 1;
             let Some(found) = tree
                 .as_ref()
                 .and_then(|(_, t)| t.paragraph_at_path(path))
@@ -684,13 +709,20 @@ impl Engine {
             }
             *at = moved(&StoryRef::body(), host, *at);
         }
-        self.undo.push(replaced.doc);
-        if let Some(caret) = caret {
-            let caret = self.with_selection_doc(|d| clamp_pos(d, caret));
+        /* Issue #862 — a control the replacement emptied shows its prompt
+        again, selected. */
+        let (doc, prompt) = match &caret {
+            Some(at) => self.settle_live_story(replaced.doc, at),
+            None => (replaced.doc, None),
+        };
+        self.undo.push(doc);
+        if let Some((anchor, caret)) = prompt.or_else(|| caret.map(|c| (c.clone(), c))) {
+            let clamp = |pos| self.with_selection_doc(|d| clamp_pos(d, pos));
+            let (anchor, caret) = (clamp(anchor), clamp(caret));
             self.caret_affinity = CaretAffinity::default();
             self.pending_format = None;
             self.selection = Some(SelectionState {
-                anchor: caret.clone(),
+                anchor,
                 caret,
                 ideal_x: None,
                 kind: SelectionKind::Linear,

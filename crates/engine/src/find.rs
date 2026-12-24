@@ -17,7 +17,9 @@
 //!   break, an empty form field and a field whose shown value is not its
 //!   stored text (`PAGE`, `NUMPAGES`, a live `DATE`, every field while the
 //!   field codes are shown) are WALLS: no match contains one, so a
-//!   replacement can never delete one;
+//!   replacement can never delete one. So are the prompt an empty content
+//!   control shows and the boundary of a content control, which takes no
+//!   room in the text: a match lies in a control or outside it (issue #862);
 //! - a line break is the space between two words (`foo⏎bar` is found as
 //!   `foo bar`, the spaces next to the break included), never a space at the
 //!   edge of a match, so replacing spaces leaves the breaks alone.
@@ -384,6 +386,8 @@ const DOT_ABOVE: char = '\u{307}';
 /// reads as a wall.
 const WALL: char = '\u{FFFF}';
 const BREAK: char = '\u{FFFE}';
+/// A wall without a character of its own: it stands BEFORE the byte it names.
+const SEAM: char = '\u{10FFFF}';
 
 /// [`Folder::entry`] answers that are not one folded character.
 const DROPPED: u32 = u32::MAX;
@@ -497,7 +501,7 @@ impl Folder {
 
     fn compute(&self, c: char) -> u32 {
         match c {
-            '\u{FFFC}' | '\u{C}' | WALL | BREAK => return WALLED,
+            '\u{FFFC}' | '\u{C}' | WALL | BREAK | SEAM => return WALLED,
             '\n' | '\u{B}' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}' => return LINE_BREAK,
             MADDAH_ABOVE | DOT_ABOVE => return SPELLED_OUT,
             _ => {}
@@ -772,6 +776,13 @@ impl Matcher {
         let mut wall = 0;
         for (at, c) in text.char_indices() {
             let at = at as u32;
+            while let Some(&(from, to)) = walls.get(wall)
+                && from == to
+                && at >= from
+            {
+                wall += 1;
+                units.push(Unit { ch: SEAM, at });
+            }
             if let Some(&(from, to)) = walls.get(wall)
                 && at >= from
             {
@@ -829,8 +840,12 @@ impl Matcher {
     ) -> Option<(u32, u32)> {
         let start = self.letter_start(text, units[i].at as usize);
         let end = self.letter_end(text, units[j - 1].at as usize);
-        if i > 0 && units[i - 1].at as usize >= start {
-            return None;
+        if i > 0 {
+            let u = &units[i - 1];
+            let at = u.at as usize;
+            if at > start || (at == start && u.ch != SEAM) {
+                return None;
+            }
         }
         if units.get(j).is_some_and(|u| (u.at as usize) < end) {
             return None;
@@ -945,7 +960,8 @@ struct ReadText<'a> {
     /// offset in the paragraph, length)`, when some of it was cut out;
     /// empty when `text` is all of it.
     pieces: Vec<(u32, u32, u32)>,
-    /// Bytes of `text` no match may contain, sorted and disjoint.
+    /// Bytes of `text` no match may contain, sorted and disjoint; an empty
+    /// range is a place no match may lie across.
     walls: Vec<(u32, u32)>,
 }
 
@@ -958,6 +974,7 @@ impl<'a> ReadText<'a> {
             .filter(|f| f.is_local() && f.start < f.end && is_wall(doc, p, f, view))
             .map(|f| (p.snap_offset(f.start), p.snap_offset(f.end)))
             .collect();
+        walls.extend(crate::content_control::search_walls(p));
         walls.sort_unstable();
         merge_touching(&mut walls);
         if gone.is_empty() {
@@ -990,8 +1007,9 @@ impl<'a> ReadText<'a> {
         };
         let walls = walls
             .into_iter()
-            .map(|(s, e)| (read(s), read(e)))
-            .filter(|(s, e)| s < e)
+            .map(|(s, e)| (s == e, read(s), read(e)))
+            .filter(|(seam, s, e)| *seam || s < e)
+            .map(|(_, s, e)| (s, e))
             .collect();
         Self {
             text: Cow::Owned(text),
