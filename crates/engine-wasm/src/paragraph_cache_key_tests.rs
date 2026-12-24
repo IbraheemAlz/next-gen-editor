@@ -28,6 +28,7 @@ fn sctx() -> StyleContext<'static> {
         table_cell: false,
         ground: None,
         measuring: false,
+        boxes: 0,
     }
 }
 

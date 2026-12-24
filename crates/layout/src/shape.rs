@@ -12,7 +12,7 @@ use crate::vector::{
 };
 use engine::drawing::{
     ArrowHead, ArrowKind, ArrowSize, Drawing, FULL_SCALE, GradientRun, OnResize, Shape, ShapeFill,
-    ShapeFrame, ShapeLine, ShapeLineCap, ShapeLineJoin,
+    ShapeFrame, ShapeLine, ShapeLineCap, ShapeLineJoin, Turns,
 };
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -64,13 +64,18 @@ pub fn fitted(drawing: &Drawing, width_emu: i64, height_emu: i64) -> Cow<'_, [Sh
         }
         return Cow::Owned(shapes);
     }
-    if let [only] = shapes.as_mut_slice() {
-        let f = &mut only.frame;
-        if (f.x_emu, f.y_emu, f.width_emu, f.height_emu) == (0, 0, from_w, from_h) {
-            (f.width_emu, f.height_emu) = (width_emu, height_emu);
-            return Cow::Owned(shapes);
+    if drawing.lone_shape().is_some() {
+        for s in &mut shapes {
+            (s.frame.width_emu, s.frame.height_emu) = (width_emu, height_emu);
         }
+        return Cow::Owned(shapes);
     }
+    /* The members of a group stand in its own space, which is turned with it
+    (issue #1099): stretched is that space, not the one around it. */
+    let turn = match drawing.turns {
+        Turns::Group(turn) if !turn.is_upright() => Some(turn),
+        _ => None,
+    };
     /* A drawing as flat as a line has no height to stretch. */
     let by = |to: i64, from: i64| {
         if from > 0 {
@@ -80,10 +85,17 @@ pub fn fitted(drawing: &Drawing, width_emu: i64, height_emu: i64) -> Cow<'_, [Sh
         }
     };
     let (x, y) = (by(width_emu, from_w), by(height_emu, from_h));
+    let stretched = |f: ShapeFrame| match &turn {
+        None => f.stretched(x, y),
+        Some(turn) => {
+            let own = f.uncarried(turn, (from_w, from_h)).stretched(x, y);
+            own.carried(turn, (width_emu, height_emu))
+        }
+    };
     for s in &mut shapes {
-        s.frame = s.frame.stretched(x, y);
+        s.frame = stretched(s.frame);
         if let Some(t) = s.text.as_mut() {
-            t.frame = t.frame.map(|f| f.stretched(x, y));
+            t.frame = t.frame.map(stretched);
         }
     }
     Cow::Owned(shapes)

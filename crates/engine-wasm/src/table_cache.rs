@@ -268,7 +268,19 @@ fn paragraph_content_key(
     para: &engine::Paragraph,
     place: Place<'_>,
 ) -> u64 {
-    layered_paragraph_key(tl.cfg, tl.scale, tl.sctx, para, place)
+    shown_paragraph_key(tl, tl.sctx, para, place)
+}
+
+/// [`layered_paragraph_key`] with the heights its text boxes have by their
+/// text (issue #163).
+fn shown_paragraph_key(
+    tl: &TableLayout<'_, '_>,
+    sctx: StyleContext,
+    para: &engine::Paragraph,
+    place: Place<'_>,
+) -> u64 {
+    let key = layered_paragraph_key(tl.cfg, tl.scale, sctx, para, place);
+    text_box_fit::keyed(key, para, tl.fonts, tl.cfg, tl.scale, sctx)
 }
 
 /// [`paragraph_content_key`] under the style context `sctx` (issue #356:
@@ -520,7 +532,7 @@ fn layer_key(
         if let engine::Block::Paragraph(p) = b {
             let laid = sctx.cell_paragraph(p);
             let place = Place::in_cell(&at, i);
-            layered_paragraph_key(tl.cfg, tl.scale, sctx, &laid, place).hash(&mut h);
+            shown_paragraph_key(tl, sctx, &laid, place).hash(&mut h);
         }
     }
     h.finish()

@@ -253,10 +253,15 @@ pub struct ImageRect {
     #[serde(default)]
     pub rotation_deg: f32,
     /// Issue #853 — the crop, turn and mirror of a picture, exactly as the
-    /// document holds them; the default for a shape, a chart or a line,
-    /// which have none to set ([`Self::media_key`] is empty then).
+    /// document holds them. A drawing has no crop, only a turn and mirrors
+    /// (issue #1099), and all zero is what one says that cannot be turned.
     #[serde(default)]
     pub framing: PictureFraming,
+    /// Issue #1099 — `SetImageFraming` turns and mirrors it: a picture, a
+    /// shape, a line, a group. Not a text box (its text would stay upright,
+    /// #166), a chart, a drawing canvas or a horizontal line.
+    #[serde(default)]
+    pub can_turn: bool,
     /// Current display extent in EMU (`<wp:extent>`). Lets the resize
     /// handles scale by a pure CSS-px ratio (`new_emu = emu × new_px /
     /// old_px`) — zoom / DPR independent, no reconstruction of the layout
@@ -331,10 +336,19 @@ pub struct ImageRect {
     /// empty `story` (positions resolve in the active part).
     #[serde(default)]
     pub story_area: Option<crate::HeaderFooterArea>,
+    /// Issue #162 — the header or footer the object stands in, also when it
+    /// stands in a text box there: [`Self::story`] then starts in that part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub band: Option<crate::HeaderFooterArea>,
     /// Issue #896 — Word's horizontal line: it has a size, and nothing else a
     /// picture tool could change (no description, no wrap, no place).
     #[serde(default)]
     pub line: bool,
+    /// Issue #167 — a text box: a click inside it puts the caret into its
+    /// text, only its border takes hold of the object. It has no crop and,
+    /// until its text can turn (#166), no turn.
+    #[serde(default)]
+    pub text_box: bool,
 }
 
 /// Issue #853 — how a picture sits in its frame (`<a:srcRect>`, `<a:xfrm rot

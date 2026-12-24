@@ -30,9 +30,13 @@ fn insert(images: &[(u32, u32)]) -> Command {
     }
 }
 
+/// The pictures, without the text box they may stand in (#167).
 pub(crate) fn pictures(e: &mut Engine) -> Vec<ImageRect> {
     match apply(e, Command::GetImageRects) {
-        Event::ImageRects { images } => images,
+        Event::ImageRects { mut images } => {
+            images.retain(|im| !im.text_box);
+            images
+        }
         other => panic!("{other:?}"),
     }
 }

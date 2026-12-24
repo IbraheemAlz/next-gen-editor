@@ -1344,7 +1344,7 @@ pub struct FindRow {
     #[tsify(optional)]
     pub area: Option<crate::HeaderFooterArea>,
     /// `false`: found, but the caret cannot be put there (a text box inside
-    /// a header, a footer or a note). `GoToMatch` steps over it.
+    /// a note, or in a table inside a table). `GoToMatch` steps over it.
     pub reachable: bool,
 }
 
@@ -1952,6 +1952,11 @@ pub struct BridgeStoryRef {
     /// Issue #70 — 0-based index of the story's owning section; the
     /// UI disables Link-to-Previous at index 0 (nothing precedes it).
     pub section_index: u32,
+    /// Issue #162 — the header or footer the edited TEXT BOX stands in; the
+    /// fields above are then that part's slot. Absent for a box of the body
+    /// and for every other story.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub band: Option<HeaderFooterArea>,
 }
 
 /// Issue #77 — wire shape for the field under the selection

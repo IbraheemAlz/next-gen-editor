@@ -320,12 +320,17 @@ export function HiddenInput(props: {
            Dialog.tsx's own Escape handler doesn't stopPropagation — a
            global listener would double-fire when a dialog closes while
            a story is active. */
-        if (e.key === 'Escape' && editingStoryForPointer()) {
+        const story = e.key === 'Escape' ? editingStoryForPointer() : undefined;
+        if (story) {
             e.preventDefault();
-            /* Issue #133 — from a note back to its reference. */
-            const area = editingStoryForPointer()?.area;
-            const inNote = area === 'Footnote' || area === 'Endnote';
-            void post({ type: inNote ? 'GO_TO_NOTE' : 'EXIT_HEADER_FOOTER' });
+            /* Issue #167 — out of a text box by one step: the text, the box,
+               the text around it. Issue #133 — from a note back to its
+               reference. */
+            const inNote = story.area === 'Footnote' || story.area === 'Endnote';
+            const inBox = story.area === 'TextBox';
+            void post({
+                type: inBox ? 'STEP_OUT' : inNote ? 'GO_TO_NOTE' : 'EXIT_HEADER_FOOTER',
+            });
             return;
         }
 

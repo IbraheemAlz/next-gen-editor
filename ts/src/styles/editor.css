@@ -97,6 +97,11 @@
     touch-action: manipulation;
 }
 
+/* Issue #167 — a press here takes hold of a text box by its border. */
+.editor-canvas--border {
+    cursor: move;
+}
+
 /* Issue #847 — the Format Painter is armed: a brush beside the text cursor
    (white outline, so it shows on dark text and pictures). */
 .editor-viewport--painting .editor-canvas {
@@ -191,6 +196,25 @@
     pointer-events: auto;
     touch-action: none;
     z-index: 2;
+}
+
+/* Issue #167 — a text box is moved by its border (`BORDER_REACH` on either
+   side of the edge): inside it a press is for its text. */
+.image-body-drag--border {
+    inset: -4px;
+    clip-path: polygon(
+        evenodd,
+        0 0,
+        100% 0,
+        100% 100%,
+        0 100%,
+        0 0,
+        min(8px, 25%) min(8px, 25%),
+        min(8px, 25%) calc(100% - min(8px, 25%)),
+        calc(100% - min(8px, 25%)) calc(100% - min(8px, 25%)),
+        calc(100% - min(8px, 25%)) min(8px, 25%),
+        min(8px, 25%) min(8px, 25%)
+    );
 }
 
 /* Issue #853 — the angle stands above the turned picture's bounding box. */

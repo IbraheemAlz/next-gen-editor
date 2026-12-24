@@ -2635,6 +2635,8 @@ classify_variants! {
     SortParagraphs { .. } => true, // gen_table_command (#921)
     GetTextFields { .. } => false,
     GoToNote => true, // gen_note_command (#133)
+    StepOut => false, // #167 - the blind draw reaches both
+    StepIn => false,
     GetThemeColors => false,
     SetTextThemeColor { .. } => false, // #938 - the blind draw reaches it
     EditComment { .. } => false,
@@ -3442,7 +3444,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 181;
+        const EXPECTED_VARIANT_COUNT: usize = 183;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

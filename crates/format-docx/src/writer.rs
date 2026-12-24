@@ -29,13 +29,14 @@ use crate::schema::ct_ppr::ppr_child_rank;
 use crate::schema::ct_rpr::{mark_rpr_style, rpr_child_rank, unmodeled_rpr_children};
 use crate::schema::ct_shd::{push_theme_ref, shd_xml};
 use crate::schema::ct_tbl::{tbl_pr_child_rank, tc_pr_child_rank, tr_pr_child_rank};
-use crate::schema::drawing::scan_drawing;
-use crate::schema::drawing_patch::{patch_drawing, source_rect, transform_attrs};
+use crate::schema::drawing_patch::{
+    is_current as drawing_is_current, patch_drawing, source_rect, transform_attrs,
+};
 use crate::schema::grab_bag::fragment_qname;
 use crate::schema::source_markup::{
     adopt_source_children, adopt_source_rpr_children, attrs_xml, text_needs_preserve, unread_twin,
 };
-use crate::schema::wp_anchor::{emit_anchor_open, emit_effect_extent, same_placement};
+use crate::schema::wp_anchor::{emit_anchor_open, emit_effect_extent};
 use engine::char_styles::{CharacterStyle, DEFAULT_CHARACTER_STYLE, builtin_character_style};
 use engine::tab_stops;
 use engine::text_ground::highlight_name;
@@ -3329,24 +3330,6 @@ fn run_leaf_element(ch: char) -> Option<&'static str> {
 /// anchor for `InlineObject` in a paragraph's `text`).
 const OBJECT_REPLACE_UTF8: &str = "\u{FFFC}";
 
-/// Issue #119 — `true` when the object's verbatim source element still
-/// describes it: the same picture, extent, framing (issue #191: crop,
-/// rotation, flips) and (typed) anchor come out of a re-scan of the bytes.
-/// An edit of any of them makes the model diverge: the writer then changes
-/// only that in the bytes (`schema::drawing_patch`, checked by this
-/// same re-scan) and regenerates from the typed fields when it cannot. Issue
-/// #856 — an object that is no picture is held to its size and place alone.
-fn preserved_drawing_is_current(obj: &InlineObject, src: &[u8]) -> bool {
-    let scan = scan_drawing(src);
-    let (rel_id, cx, cy) = scan.image_fields();
-    let same_image = matches!(
-        &obj.kind,
-        InlineKind::Image { rel_id: r, width_emu: w, height_emu: h, framing, .. }
-            if (r.is_empty() || *r == rel_id) && *w == cx && *h == cy && *framing == scan.framing
-    );
-    same_image && same_placement(scan.anchor.as_deref(), obj.anchor.as_deref())
-}
-
 fn emit_inline_object(
     obj: &InlineObject,
     style: &SpanStyle,
@@ -3381,15 +3364,11 @@ fn emit_inline_object(
                     let size = (*width_emu, *height_emu);
                     drawing::drawing_xml(d, size, obj.anchor.as_deref(), Some(story), &emit_story)
                 });
-            out.push_str(&drawn.unwrap_or_else(|| {
-                crate::parts::textbox::container_xml(
-                    *width_emu,
-                    *height_emu,
-                    obj.anchor.as_deref(),
-                    story,
-                    &emit_story,
-                )
-            }));
+            out.push_str(
+                &drawn.unwrap_or_else(|| {
+                    crate::parts::textbox::container_xml(obj, story, &emit_story)
+                }),
+            );
             out.push_str("</w:r>");
         }
         InlineKind::Image {
@@ -3408,7 +3387,7 @@ fn emit_inline_object(
             #856 / #137). Issue #358 — bytes that are not UTF-8 (junk the
             reader never decoded) are written lossily instead of dropping
             the object. */
-            let current = |bytes: &[u8]| preserved_drawing_is_current(obj, bytes);
+            let current = |bytes: &[u8]| drawing_is_current(obj, bytes);
             if let Some(bytes) = obj.source_xml.as_deref()
                 && current(bytes)
             {
@@ -3433,8 +3412,8 @@ fn emit_inline_object(
                 return;
             }
             if rel_id.is_empty() {
-                /* An object changed in a way the patch cannot express (VML:
-                issue #941) keeps its old bytes. One that never had any
+                /* An object changed in a way the patch cannot express keeps
+                its old bytes. One that never had any
                 (issue #581, an importer's) is written from its model. No
                 picture, no bytes and no drawing (a pre-#119 snapshot, or a
                 fragment the part root could not bind): nothing to write. */
@@ -3795,36 +3774,39 @@ fn emit_paragraph(para: &Paragraph, out: &mut String, hyperlink_rel_map: &LinkId
             regen_check::check_paragraph(para, s, hyperlink_rel_map);
         }
         match std::str::from_utf8(raw) {
-            /* Issue #83 — a text-box story edit leaves the host clean:
-            splice the regenerated container(s) into the passthrough
-            bytes; regenerate the paragraph if a splice is refused. */
-            Ok(s) if crate::parts::textbox::has_dirty_text_box(para) => {
-                let emit_blocks = |blocks: &[Block], o: &mut String| {
-                    for b in blocks {
-                        emit_block(b, o, hyperlink_rel_map);
-                    }
-                };
-                match crate::parts::textbox::splice_host(s, para, &emit_blocks) {
-                    /* Issue #282 — a comment endpoint lands in it too. */
-                    Some(spliced) if comment_anchors::needs_patch(para) => {
-                        out.push_str(&patch_clean_paragraph(para, &spliced, hyperlink_rel_map));
-                    }
-                    Some(spliced) => out.push_str(&spliced),
-                    None => serialize_paragraph(para, out, hyperlink_rel_map),
-                }
-            }
-            /* Issue #282 — a comment endpoint no source byte carries (a
-            comment added to this untouched paragraph, a reply): splice
-            it into the source bytes. */
-            Ok(s) if comment_anchors::needs_patch(para) => {
-                out.push_str(&patch_clean_paragraph(para, s, hyperlink_rel_map));
-            }
+            Ok(s) if needs_splice(para) => match spliced_paragraph(para, s, hyperlink_rel_map) {
+                Some(spliced) => out.push_str(&spliced),
+                None => serialize_paragraph(para, out, hyperlink_rel_map),
+            },
             Ok(s) => out.push_str(s),
             Err(_) => serialize_paragraph(para, out, hyperlink_rel_map),
         }
     } else {
         serialize_paragraph(para, out, hyperlink_rel_map);
     }
+}
+
+/// `true` when a clean paragraph is not written with its source bytes alone:
+/// a text box in it was changed (issue #83; the edit leaves the host clean),
+/// or a comment endpoint no source byte carries lands in it (issue #282: a
+/// comment added to an untouched paragraph, a reply).
+fn needs_splice(para: &Paragraph) -> bool {
+    comment_anchors::needs_patch(para) || crate::parts::textbox::has_dirty_text_box(para)
+}
+
+/// Source bytes `src` of clean paragraph `para` with both of these put into
+/// them. `None` when a box finds no place there: the paragraph is regenerated.
+fn spliced_paragraph(para: &Paragraph, src: &str, hyperlink_rel_map: &LinkIds) -> Option<String> {
+    let emit_blocks = |blocks: &[Block], o: &mut String| {
+        for b in blocks {
+            emit_block(b, o, hyperlink_rel_map);
+        }
+    };
+    let boxed = crate::parts::textbox::splice_host(src, para, &emit_blocks)?;
+    Some(match comment_anchors::needs_patch(para) {
+        true => patch_clean_paragraph(para, &boxed, hyperlink_rel_map),
+        false => boxed,
+    })
 }
 
 /// Issue #282 — clean paragraph `para` (written from `src`, its source
@@ -3986,10 +3968,11 @@ fn emit_table(t: &Table, out: &mut String, hyperlink_rel_map: &LinkIds) {
         /* Source bytes captured by the Phase 5 PR 1 parser — already
         valid UTF-8 from `quick_xml`. Same defensive fall-back as
         `emit_paragraph`. */
+        let cells = table_paragraphs(t);
         match std::str::from_utf8(raw) {
-            /* Issue #282 — a comment endpoint lands in one of its
-            paragraphs: splice that paragraph's patched bytes in. */
-            Ok(s) if comment_anchors::table_needs_patch(t) => {
+            /* One of its paragraphs is not written with its source bytes
+            alone: splice what it is written with in. */
+            Ok(s) if cells.iter().any(|(_, p)| needs_splice(p)) => {
                 match patch_clean_table(t, s, hyperlink_rel_map) {
                     Some(patched) => out.push_str(&patched),
                     None => regenerate_table(t, out, hyperlink_rel_map),
@@ -4000,10 +3983,9 @@ fn emit_table(t: &Table, out: &mut String, hyperlink_rel_map: &LinkIds) {
                 /* Issue #384 — the regeneration probe: every clean cell
                 paragraph, at any depth. */
                 if regen_check::active() {
-                    for (_, p) in table_paragraphs(t) {
+                    for (_, p) in cells {
                         if !p.dirty
                             && let Some(Ok(ps)) = p.source_xml.as_deref().map(std::str::from_utf8)
-                            && !crate::parts::textbox::has_dirty_text_box(p)
                         {
                             regen_check::check_paragraph(p, ps, hyperlink_rel_map);
                         }
@@ -4018,9 +4000,9 @@ fn emit_table(t: &Table, out: &mut String, hyperlink_rel_map: &LinkIds) {
     regenerate_table(t, out, hyperlink_rel_map);
 }
 
-/// Issue #282 — clean table `t` (source bytes `src`) with every paragraph
-/// that [`comment_anchors::needs_patch`] replaced by its patched bytes
-/// ([`patch_clean_paragraph`]). A cell paragraph's `source_xml` is the
+/// Issues #282 / #162 — clean table `t` (source bytes `src`) with every
+/// paragraph that [`needs_splice`] replaced by what it is written with
+/// ([`spliced_paragraph`]). A cell paragraph's `source_xml` is the
 /// verbatim slice of the table's bytes, and the paragraphs appear in
 /// those bytes in depth-first order, so each one is located as the first
 /// occurrence of its bytes after the previous one — a prediction, checked
@@ -4032,7 +4014,7 @@ fn emit_table(t: &Table, out: &mut String, hyperlink_rel_map: &LinkIds) {
 /// nothing is synthesized twice or lost.
 fn patch_clean_table(t: &Table, src: &str, hyperlink_rel_map: &LinkIds) -> Option<String> {
     let mut cursor = 0usize;
-    let mut hits: Vec<(usize, usize, &Paragraph)> = Vec::new();
+    let mut hits: Vec<(usize, &str, Vec<PathStep>, &Paragraph)> = Vec::new();
     let mut synth: Vec<(Vec<PathStep>, comment_anchors::TreeAnchor)> = Vec::new();
     for (path, p) in table_paragraphs(t) {
         if p.dirty {
@@ -4041,37 +4023,40 @@ fn patch_clean_table(t: &Table, src: &str, hyperlink_rel_map: &LinkIds) -> Optio
         let bytes = std::str::from_utf8(p.source_xml.as_deref()?).ok()?;
         let at = cursor + src.get(cursor..)?.find(bytes)?;
         cursor = at + bytes.len();
-        if comment_anchors::needs_patch(p) {
-            hits.push((at, bytes.len(), p));
+        if needs_splice(p) {
             synth.extend(
                 comment_anchors::paragraph_anchors(p)
                     .synthesize
                     .into_iter()
                     .map(|a| (path.clone(), a)),
             );
+            hits.push((at, bytes, path, p));
         }
     }
-    let checkpoint = comment_anchors::checkpoint();
-    let mut out = String::with_capacity(src.len() + 256 * hits.len());
-    let mut copied = 0usize;
-    for (at, len, p) in hits {
-        out.push_str(&src[copied..at]);
-        out.push_str(&patch_clean_paragraph(
-            p,
-            &src[at..at + len],
-            hyperlink_rel_map,
-        ));
-        copied = at + len;
-    }
-    out.push_str(&src[copied..]);
     let synth: Vec<(&[PathStep], comment_anchors::TreeAnchor)> =
         synth.iter().map(|(p, a)| (p.as_slice(), *a)).collect();
-    if table_splice_is_faithful(src, &out, &synth) {
-        Some(out)
-    } else {
+    let checkpoint = comment_anchors::checkpoint();
+    let splice = || {
+        let mut out = String::with_capacity(src.len() + 256 * hits.len());
+        let mut copied = 0usize;
+        let mut boxed: Vec<(&[PathStep], String)> = Vec::new();
+        for (at, bytes, path, p) in &hits {
+            let new = spliced_paragraph(p, bytes, hyperlink_rel_map)?;
+            out.push_str(&src[copied..*at]);
+            out.push_str(&new);
+            copied = at + bytes.len();
+            if crate::parts::textbox::has_dirty_text_box(p) {
+                boxed.push((path, revision_ids::detokenize(&new)));
+            }
+        }
+        out.push_str(&src[copied..]);
+        table_splice_is_faithful(src, &out, &synth, &boxed).then_some(out)
+    };
+    let out = splice();
+    if out.is_none() {
         comment_anchors::rollback(checkpoint);
-        None
     }
+    out
 }
 
 /// Every cell paragraph of `t`, depth first, with its path under a table
@@ -4107,7 +4092,9 @@ fn table_paragraphs(t: &Table) -> Vec<(Vec<PathStep>, &Paragraph)> {
 
 /// Issue #351 × #282 — re-read `src` and `patched` (one `<w:tbl>` each):
 /// the table splice is faithful when every cell paragraph's content is
-/// unchanged and the anchor pieces are `src`'s plus exactly `synth`.
+/// unchanged and the anchor pieces are `src`'s plus exactly `synth`. A
+/// paragraph with a changed box (`boxed`: its place, the bytes it was given)
+/// has to be those bytes.
 /// [`patch_clean_table`] locates a cell paragraph by searching for its
 /// bytes, and a branch the reader skips (an unselected `mc:Choice` of a
 /// row- or cell-level `mc:AlternateContent`, an opaque over-deep nested
@@ -4117,6 +4104,7 @@ fn table_splice_is_faithful(
     src: &str,
     patched: &str,
     synth: &[(&[PathStep], comment_anchors::TreeAnchor)],
+    boxed: &[(&[PathStep], String)],
 ) -> bool {
     let root = comment_anchors::root_attrs();
     let patched = revision_ids::detokenize(patched);
@@ -4126,13 +4114,23 @@ fn table_splice_is_faithful(
     ) else {
         return false;
     };
-    let contents = |t: &Table| -> Vec<(Vec<PathStep>, String)> {
-        table_paragraphs(t)
-            .into_iter()
-            .map(|(path, p)| (path, paragraph_content(p)))
-            .collect()
-    };
-    contents(&a) == contents(&b) && anchor_pieces_are_faithful(&a_events, &b_events, synth)
+    let given = |path: &[PathStep]| boxed.iter().find(|(at, _)| *at == path);
+    let wanted = table_paragraphs(&a)
+        .into_iter()
+        .map(|(path, p)| match given(&path) {
+            Some((_, bytes)) => (path, bytes.clone()),
+            None => (path, paragraph_content(p)),
+        });
+    let got = table_paragraphs(&b)
+        .into_iter()
+        .map(|(path, p)| match given(&path) {
+            Some(_) => {
+                let bytes = p.source_xml.as_deref().unwrap_or_default();
+                (path, String::from_utf8_lossy(bytes).into_owned())
+            }
+            None => (path, paragraph_content(p)),
+        });
+    wanted.eq(got) && anchor_pieces_are_faithful(&a_events, &b_events, synth)
 }
 
 /// Phase 5 PR 3 — full table regeneration. Emits `<w:tbl>` with
@@ -10630,7 +10628,7 @@ mod tests {
 
     /* ---------------- Issue #83 — text boxes ---------------- */
 
-    const TB_DOC: &str = concat!(
+    pub(super) const TB_DOC: &str = concat!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
         r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" "#,
         r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" "#,
@@ -12100,6 +12098,11 @@ mod revision_id_tests;
 #[cfg(test)]
 #[path = "writer_comment_patch_tests.rs"]
 mod comment_patch_tests;
+
+/// Issue #162 — text boxes in the cells of a table.
+#[cfg(test)]
+#[path = "writer_cell_box_tests.rs"]
+mod cell_box_tests;
 
 /// Issues #1181 / #386 / #1141 / #385 — the parts beside `comments.xml`.
 #[cfg(test)]

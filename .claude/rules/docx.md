@@ -273,10 +273,15 @@ paths:
     (`textbox::inside_a_story`), or no snapshot of the document restores.
   - The model is a READ-ONLY view: an object with a drawing is written from
     its source bytes, so a zero-edit save and an edit beside it change nothing
-    in it. A resize, a drag or a new wrap patches the extent, the object's own
-    `<a:ext>`, the positions and the wrap element (`schema::drawing_patch`, the
-    #191 patch; inside an `mc:AlternateContent` the selected branch only); VML
-    keeps the old bytes (#941). A NEW field of `engine::Drawing` needs its bound in
+    in it. A resize, a drag, a turn or a new wrap patches the extent, the
+    object's own `<a:xfrm>` (the group's, never a member's: #1099), the
+    positions and the wrap element (`schema::drawing_patch`, the #191 patch).
+    A group that names no `<a:chExt>` gets one before its size changes, or its
+    members would not grow with it. What is VML, and the VML twin in the `mc:Fallback` of an
+    `mc:AlternateContent`, says it in its `style`, its points and its
+    `<w10:wrap>` (`schema::vml_patch`, #941); a text box goes the same way
+    (#167). `drawing_patch::is_current` is the ONE question whether bytes still
+    describe their object. A NEW field of `engine::Drawing` needs its bound in
     `Drawing::repair_bounds` (exhaustive destructure).
   - An object with exactly ONE `<w:txbxContent>` stays a text box; one with
     several becomes an atomic object (`InlineKind::Image` with no picture),
@@ -881,7 +886,7 @@ the writer replays:
   `<wp:effectExtent>`, a relative `<wp14:sizeRelH>` / `V` the new size
   replaces, and what was edited (position, wrap, crop, turn: `pictures.md`)
   change, so alternative text, outline and effects keep their bytes; the patch
-  is verified by the same re-scan, and what it cannot express (VML) regenerates
+  is verified by the same re-scan, and a picture it cannot express regenerates
   from the typed fields, `framing` included. Harness: `tools/roundtrip` step 95
   (`framed_pictures.docx`). An object with no picture (shape, chart, OLE) has
   no regeneration and is ALWAYS written from its bytes — never dropped. Text
@@ -1031,8 +1036,9 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   re-applies exactly what `Patch` inserted to the source, aligned over
   XML tokens (a tag never matches part of another tag); the splice is
   verified by re-reading it and falls back to the regenerated paragraph
-  (anchors never lost, only respelled). A clean table splices its
-  patched cell paragraphs into its own bytes (`patch_clean_table`): each
+  (anchors never lost, only respelled). A clean table splices such
+  cell paragraphs, and those with a changed text box in them (#162), into its
+  own bytes (`patch_clean_table`): each
   is located by searching for its bytes — a prediction, verified by
   re-reading the table (issue #351: an unselected `mc:Choice` the reader
   skips can spell the same paragraph first); a mismatch regenerates the

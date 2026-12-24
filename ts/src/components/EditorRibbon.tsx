@@ -385,6 +385,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                     </RibbonGroup>
                     <RibbonGroup label="Arrange" icon={<Icon name="wrap-square" />} keep={3}>
                         <WrapTextMenu />
+                        <RotateMenu />
                     </RibbonGroup>
                 </Show>
                 <RibbonGroup
