@@ -193,7 +193,11 @@ fn rows_of_towers(rows: usize) -> engine::Table {
 /// table was 586 pt wide on a 451 pt page, and is 451), and the columns
 /// beside them narrow, so their prose wraps more. The plain tower, whose
 /// grids never outgrew their hosts, did not move.
-const PINNED_MIXED_TOWER_7: u64 = 0x8b9904289fa97a0d;
+///
+/// Issue #924 — level 5, a fixed-layout table that says nothing about its
+/// two columns, shares its 199.79 pt in whole twips (was
+/// `0x8b9904289fa97a0d`); no line moved.
+const PINNED_MIXED_TOWER_7: u64 = 0xe62bdbbee6f758b9;
 const PINNED_PLAIN_TOWER_9: u64 = 0xa85fb93315b4310d;
 const PINNED_ROWS_OF_TOWERS_40: u64 = 0x3f1f2bc701da8122;
 

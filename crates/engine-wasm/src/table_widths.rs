@@ -24,17 +24,9 @@
 //! horizontal line, a positional tab) must not count
 //! ([`asked_line_width`]).
 
-use super::*;
+use engine::AskedWidth;
 
-/// What the cells of one grid column ask for.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Asked {
-    /// No `<w:tcW>` at all.
-    Nothing,
-    /// `w:type="auto"`: as wide as the content.
-    Content,
-    Width(f32),
-}
+use super::*;
 
 /// The column widths of an autofit `table` that states any
 /// (module docs), once per (table, width, role) per top-level layout.
@@ -61,7 +53,7 @@ pub(crate) fn stated_columns(
     }
     let key = (node_addr(table), available_width_px.to_bits(), role);
     if let Some(hit) = tl.stated.get(&key)
-        && hit.len() == autofit_column_count(table, grid.len())
+        && hit.len() == table.laid_out_columns()
     {
         return Some(hit.clone());
     }
@@ -79,29 +71,39 @@ fn solve(
     role: GridRole,
 ) -> Vec<f32> {
     let scale = tl.scale;
-    let n = autofit_column_count(table, grid.len());
+    let n = table.laid_out_columns();
     let hint = |i: usize| grid.get(i).copied().unwrap_or(0.0).max(0.0);
     let target = match table.props.width {
         Some(engine::CellWidth::Dxa(w)) if w > 0 => Some(twips_to_layout_px(w, scale)),
         Some(engine::CellWidth::Pct(p)) if p > 0 => Some(band * f32::from(p) / 5000.0),
         _ => None,
     };
-    let asked = asked_widths(table, n, target.unwrap_or(band), scale, &hint);
+    let to_px = |w: i32| twips_to_layout_px(w, scale);
+    let asked = table.asked_widths(n, target.unwrap_or(band), to_px, hint);
     let (floor, content) = content_columns(tl, table, n, band, depth);
 
     let mut natural: Vec<f32> = (0..n)
         .map(|i| match asked[i] {
-            Asked::Width(w) => w.max(floor[i]),
-            Asked::Content => content[i].max(floor[i]),
-            Asked::Nothing if hint(i) > 0.0 => hint(i).max(floor[i]),
-            Asked::Nothing => content[i].max(floor[i]),
+            AskedWidth::Width(w) => w.max(floor[i]),
+            AskedWidth::Content => content[i].max(floor[i]),
+            AskedWidth::Nothing if hint(i) > 0.0 => hint(i).max(floor[i]),
+            AskedWidth::Nothing => content[i].max(floor[i]),
         })
         .collect();
-    let fixed: Vec<bool> = asked.iter().map(|a| matches!(a, Asked::Width(_))).collect();
+    let fixed: Vec<bool> = asked
+        .iter()
+        .map(|a| matches!(a, AskedWidth::Width(_)))
+        .collect();
     let sum = |v: &[f32]| v.iter().sum::<f32>();
     let stated: f32 = asked
         .iter()
-        .map(|a| if let Asked::Width(w) = a { *w } else { 0.0 })
+        .map(|a| {
+            if let AskedWidth::Width(w) = a {
+                *w
+            } else {
+                0.0
+            }
+        })
         .sum();
     let target = target.or_else(|| fixed.iter().all(|f| *f).then_some(stated));
     /* A nested table stays in its host cell as long as its words let it
@@ -168,82 +170,6 @@ pub(crate) fn shrink(widths: &mut [f32], floor: &[f32], goal: f32, may: impl Fn(
         }
         free = kept;
     }
-}
-
-/// What each grid column's cells ask for. A cell over several columns
-/// speaks for the ones none of whose own cells do.
-fn asked_widths(
-    table: &engine::Table,
-    n: usize,
-    percent_of: f32,
-    scale: f32,
-    hint: &dyn Fn(usize) -> f32,
-) -> Vec<Asked> {
-    let mut asked = vec![Asked::Nothing; n];
-    let mut spanning: Vec<(usize, usize, f32)> = Vec::new();
-    for row in &table.rows {
-        /* Issue #986 — the columns a row skips are asked for like a cell's. */
-        let skipped = [
-            (row.props.width_before, 0, row.props.grid_before),
-            (row.props.width_after, row.cells_end(), row.props.grid_after),
-        ];
-        let cells = row
-            .grid_extents()
-            .map(|(i, start, span)| (row.cells[i].props.width, start, span))
-            .chain(skipped.map(|(width, start, n)| (width, start, usize::from(n))))
-            .filter(|&(.., span)| span > 0);
-        for (width, start, span) in cells {
-            let width = match width {
-                Some(engine::CellWidth::Dxa(w)) if w > 0 => twips_to_layout_px(w, scale),
-                Some(engine::CellWidth::Pct(p)) if p > 0 => percent_of * f32::from(p) / 5000.0,
-                Some(engine::CellWidth::Auto) => {
-                    for a in asked.iter_mut().skip(start).take(span) {
-                        if *a == Asked::Nothing {
-                            *a = Asked::Content;
-                        }
-                    }
-                    continue;
-                }
-                _ => continue,
-            };
-            if span == 1 {
-                if let Some(a) = asked.get_mut(start) {
-                    *a = Asked::Width(match *a {
-                        Asked::Width(w) => w.max(width),
-                        _ => width,
-                    });
-                }
-            } else {
-                spanning.push((start, span, width));
-            }
-        }
-    }
-    for (start, span, width) in spanning {
-        let cols = start..(start + span).min(n);
-        let known: f32 = asked[cols.clone()]
-            .iter()
-            .map(|a| if let Asked::Width(w) = a { *w } else { 0.0 })
-            .sum();
-        let open: Vec<usize> = cols
-            .filter(|&i| !matches!(asked[i], Asked::Width(_)))
-            .collect();
-        let rest = width - known;
-        if open.is_empty() || rest <= 0.0 {
-            continue;
-        }
-        let hints: f32 = open.iter().map(|&i| hint(i)).sum();
-        for &i in &open {
-            let share = if hints > 0.0 {
-                hint(i) / hints
-            } else {
-                1.0 / open.len() as f32
-            };
-            if share > 0.0 {
-                asked[i] = Asked::Width(rest * share);
-            }
-        }
-    }
-    asked
 }
 
 /// `(longest word, widest line)` per grid column, cell padding included.

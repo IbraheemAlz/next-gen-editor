@@ -294,3 +294,32 @@ fn a_large_word_is_measured_as_it_is_set() {
         }
     }
 }
+
+/// Issue #924 (Word's page, probe `nge-5-breaks` B6) — a fixed table whose
+/// grid has fewer columns than its rows is laid out by its cells' widths.
+#[test]
+fn a_fixed_table_without_a_usable_grid_stands_on_its_cells() {
+    let cell = |text| look_cell("<w:tcW w:w=\"2500\" w:type=\"dxa\"/>", text);
+    let row = look_row("", &[cell("first cell"), cell("second cell")]);
+    for grid in [&[5000][..], &[], &[1000, 4000]] {
+        for bidi in ["", "<w:bidiVisual/>"] {
+            let body = look_table(&format!("{bidi}{FIXED}"), grid, std::slice::from_ref(&row));
+            let e = open(&table_look_docx(&body, "", 15));
+            /* Twice: the second page is served from the cache. */
+            for _ in 0..2 {
+                let t = tables(&pages_at(&e, 1.0))[0].clone();
+                let mut want = vec![(0.0, 125.0), (125.0, 125.0)];
+                if !bidi.is_empty() {
+                    want.reverse();
+                }
+                assert_eq!(cells(&t), [want], "{grid:?} {bidi}");
+                assert_eq!((lines(&t, 0), lines(&t, 1)), (1, 1));
+                assert_eq!(t.size.width, 250.0);
+            }
+        }
+    }
+    /* Nobody says anything: even columns. */
+    let row = look_row("", &[look_cell("", "a"), look_cell("", "b")]);
+    let t = table(&look_table(FIXED, &[], &[row]));
+    assert_eq!(cells(&t), [[(0.0, 225.65), (225.65, 225.65)]]);
+}

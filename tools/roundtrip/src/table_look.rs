@@ -101,3 +101,24 @@ pub(crate) fn run_cell_spacing_roundtrip() -> Result<()> {
     println!("[roundtrip] step 281 OK — cell spacing is kept, also beside a deleted column");
     Ok(())
 }
+
+/// Step 282, issue #924: a grid that does not fit its cells is kept until a
+/// table command needs its columns.
+pub(crate) fn run_table_place_roundtrip() -> Result<()> {
+    let cell = |text| look_cell("<w:tcW w:w=\"2500\" w:type=\"dxa\"/>", text);
+    let body = look_table(
+        "<w:tblLayout w:type=\"fixed\"/>",
+        &[5000],
+        &[look_row("", &[cell("a1"), cell("b1")])],
+    );
+    let (source, archive) = open(&body, "")?;
+    untouched_and_typed_in(&source, &archive, (0, 1), "b1").context("step 282a")?;
+    let doc = archive.document.insert_column(BlockPath::top(0), 2);
+    let (xml, back) = save(&archive, &doc)?;
+    ensure!(
+        table(&back)?.grid.len() == 3 && xml.matches("<w:gridCol ").count() == 3,
+        "step 282a: the grid of an edited table: {xml}"
+    );
+    println!("[roundtrip] step 282 OK — a table's columns are kept as the file says them");
+    Ok(())
+}

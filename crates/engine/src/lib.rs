@@ -293,12 +293,17 @@ mod outline_tests;
 pub use outline::{OutlineHeading, is_hidden_bookmark};
 mod table_insert;
 pub use table_insert::TableSeed;
+/// Issue #924 — what the cells say about the widths of the grid columns.
+mod table_columns;
 /// Issue #986 — the grid columns a row skips.
 mod table_gaps;
 #[cfg(test)]
 mod table_gaps_tests;
 #[cfg(test)]
 mod table_insert_tests;
+pub use table_columns::AskedWidth;
+#[cfg(test)]
+mod table_columns_tests;
 /// Issue #864 — Table Properties: place, widths, rows, columns, cells.
 mod table_props;
 pub use table_props::{
@@ -13131,13 +13136,21 @@ impl DocumentTree {
         let (PathStep::Cell { row, col }, table_steps) = container.split_last()? else {
             return None;
         };
-        let table = self.table_at_path(&BlockPath {
+        let table_path = BlockPath {
             steps: table_steps.to_vec(),
-        })?;
+        };
+        let table = self.table_at_path(&table_path)?;
         let row = table.rows.get(*row as usize)?;
         let (i, first, span) = row_extents(row).nth(*col as usize)?;
         let cell = &row.cells[i];
-        let width: i32 = table.grid.iter().skip(first).take(span).sum();
+        let width: i32 = match table.props.layout {
+            TableLayout::Autofit => table.grid.iter().skip(first).take(span).sum(),
+            /* Issue #924 — as it is laid out. */
+            TableLayout::Fixed => {
+                let columns = table.fixed_columns(self.table_room(&table_path));
+                table_props::grid_sum(&columns, first, span)
+            }
+        };
         let margins =
             CellMargins::resolve_edges(cell.props.cell_margins.as_ref(), &table.props.cell_margins);
         let content = width - margins.left_twips - margins.right_twips;
@@ -14103,6 +14116,7 @@ impl DocumentTree {
         let mut blocks = self.blocks.clone();
         mutate_block_in_top(&mut blocks, &path, |block| {
             let table = block.as_table_mut()?;
+            table.adopt_fixed_columns();
             if !f(table) {
                 return None;
             }

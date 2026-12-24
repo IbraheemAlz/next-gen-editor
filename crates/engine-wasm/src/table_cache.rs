@@ -714,11 +714,7 @@ pub(crate) fn cached_table_tree_is_consistent(
     with their table-style layer: checked against the same view. */
     let styled = table_rooms::StyledTable::new(table, sctx.table_styles, scale);
     let rtl = table.props.is_bidi_visual(sctx.table_styles);
-    let want_columns = match table.props.layout {
-        engine::TableLayout::Autofit => autofit_column_count(table, table.grid.len()),
-        engine::TableLayout::Fixed => table.grid.len(),
-    };
-    if cached.columns.len() != want_columns
+    if cached.columns.len() != table.laid_out_columns()
         || cached.size.width.to_bits()
             != table_width_of(&cached.columns, styled.rooms.inside(available_width_px)).to_bits()
     {

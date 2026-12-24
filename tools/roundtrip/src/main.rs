@@ -517,6 +517,7 @@ fn run_default() -> Result<()> {
     /* Steps 280 - 284 — how a table looks. */
     table_look::run_skipped_columns_roundtrip()?;
     table_look::run_cell_spacing_roundtrip()?;
+    table_look::run_table_place_roundtrip()?;
     /* Step 165 — issue #856: shapes, groups and VML are written from their
     bytes; typing in one changes its text only. */
     shapes::run_shapes_roundtrip()?;

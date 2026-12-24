@@ -85,7 +85,7 @@ pub struct SharedTableProps {
 /// The narrowest a column gets when a percent-wide table shares what an
 /// explicit column width leaves: Word's 0.15 in, a cell's two stock side
 /// margins.
-const MIN_SHARED_COLUMN_TWIPS: i32 = 216;
+pub(crate) const MIN_SHARED_COLUMN_TWIPS: i32 = 216;
 
 /// `total` divided by `weights`, summing to exactly `total`: each boundary
 /// is rounded down on its own, so the rounding never piles up (three equal
@@ -206,7 +206,7 @@ impl Table {
 
     /// The table's preferred width in twips, a percentage of `room`
     /// resolved; `None` when it states none.
-    fn preferred_twips(&self, room: i32) -> Option<i32> {
+    pub(crate) fn preferred_twips(&self, room: i32) -> Option<i32> {
         match self.props.width {
             Some(CellWidth::Dxa(w)) if w > 0 => Some(w),
             Some(CellWidth::Pct(p)) if p > 0 => Some(percent_of(room, p)),
@@ -702,7 +702,7 @@ impl DocumentTree {
     }
 
     /// The width in twips a table at `table_path` has to stand in.
-    fn table_room(&self, table_path: &BlockPath) -> i32 {
+    pub(crate) fn table_room(&self, table_path: &BlockPath) -> i32 {
         self.text_area_at(table_path)
             .width_twips()
             .unwrap_or(crate::DEFAULT_A4_CONTENT_TWIPS)

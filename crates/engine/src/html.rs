@@ -907,9 +907,13 @@ fn emit_table(t: &Table, w: &mut Writer<'_>, out: &mut String) {
     out.push_str("<table");
     html_table::push_table_attrs(t, w.source, painted.as_ref(), out);
     out.push('>');
-    if !t.grid.is_empty() {
+    let grid = match t.props.layout {
+        crate::TableLayout::Autofit => std::borrow::Cow::Borrowed(&t.grid[..]),
+        crate::TableLayout::Fixed => t.fixed_columns(crate::DEFAULT_A4_CONTENT_TWIPS),
+    };
+    if !grid.is_empty() {
         out.push_str("<colgroup>");
-        for tw in &t.grid {
+        for tw in grid.iter() {
             out.push_str("<col");
             push_attr(out, "style", &format!("width:{}", twips_to_css_pt(*tw)));
             out.push('>');

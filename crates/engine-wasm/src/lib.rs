@@ -6437,7 +6437,9 @@ fn flatten_table_paragraphs(table: &engine::Table) -> Vec<&engine::Paragraph> {
 
 /// Column widths in device px for `table` in a band
 /// `available_width_px` wide. Decision tree:
-/// - `<w:tblLayout w:type="fixed"/>` AND grid present → use grid as-is.
+/// - `<w:tblLayout w:type="fixed"/>` → the grid as-is, or what the cells
+///   state when the grid does not fit them (issue #924,
+///   [`engine::Table::fixed_columns`]).
 /// - Default (Autofit) AND grid present → start with grid, then run
 ///   the autofit measure-then-distribute pass to right-size each
 ///   column to its content (audit gap A.M8).
@@ -6460,17 +6462,19 @@ fn table_columns(
     depth: u32,
     role: GridRole,
 ) -> Vec<f32> {
-    let grid: Vec<f32> = table
-        .grid
-        .iter()
-        .map(|&t| twips_to_layout_px(t, tl.scale))
-        .collect();
-    if !matches!(table.props.layout, engine::TableLayout::Autofit) {
-        return grid;
-    }
     /* Issue #875 — a table that fills its band does so from the outer side
     of its first border to the outer side of its last one. */
     let room = tl.styled(table).rooms.inside(available_width_px);
+    let to_px = |grid: &[i32]| -> Vec<f32> {
+        grid.iter()
+            .map(|&t| twips_to_layout_px(t, tl.scale))
+            .collect()
+    };
+    if !matches!(table.props.layout, engine::TableLayout::Autofit) {
+        let room = (room / tl.scale * 20.0).round() as i32;
+        return to_px(&table.fixed_columns(room));
+    }
+    let grid = to_px(&table.grid);
     /* Issue #864 — a table that states widths is laid out from them. */
     if role != GridRole::Ignored
         && let Some(widths) = table_widths::stated_columns(tl, table, room, &grid, depth, role)
@@ -6769,7 +6773,7 @@ fn autofit_distribute_uncached(
     #[cfg(test)]
     AUTOFIT_SOLVES.with(|n| n.set(n.get() + 1));
     let scale = tl.scale;
-    let n_cols = autofit_column_count(table, grid_hint.len());
+    let n_cols = table.laid_out_columns();
     if n_cols == 0 {
         return Vec::new();
     }
@@ -6944,14 +6948,6 @@ fn autofit_distribute_uncached(
     final_widths
 }
 
-/// Number of autofit columns: max(grid, max row's cell-count). The grid
-/// (`grid_len` columns) might be empty; cells might over-/under-shoot it;
-/// take the union.
-fn autofit_column_count(table: &engine::Table, grid_len: usize) -> usize {
-    let rows = table.rows.iter().map(engine::TableRow::grid_columns);
-    grid_len.max(rows.max().unwrap_or(0))
-}
-
 /// Issue #318 — [`autofit_distribute_uncached`] once per (table, width,
 /// grid role) per top-level layout. `grid_hint` is either the table's own
 /// `<w:tblGrid>` in px or empty (`GridRole::Ignored`, the min-content
@@ -6967,7 +6963,7 @@ fn autofit_distribute_at(
 ) -> Vec<f32> {
     let key = (node_addr(table), available_width_px.to_bits(), role);
     if let Some(hit) = tl.columns.get(&key) {
-        if hit.len() == autofit_column_count(table, grid_hint.len()) {
+        if hit.len() == table.laid_out_columns() {
             return hit.clone();
         }
         tl.columns.remove(&key);
@@ -7081,8 +7077,8 @@ fn measure_unbreakable_width_uncached(
                 inner table against width = 1.0 so its own
                 `autofit_distribute` lands in the CASE 1 overflow path
                 (returns col_floor verbatim). */
-                let fixed = matches!(t.props.layout, engine::TableLayout::Fixed)
-                    && t.grid.iter().any(|&w| w > 0);
+                let fixed =
+                    matches!(t.props.layout, engine::TableLayout::Fixed) && t.states_columns();
                 let sub_widths = if fixed {
                     table_columns(tl, t, 1.0, depth, GridRole::Ignored)
                 } else {
@@ -7172,17 +7168,18 @@ fn cell_natural_width(
 /// cap; linear in the subtree through the [`nested_asked_width`] memo.
 fn table_asked_width(tl: &mut TableLayout<'_, '_>, table: &engine::Table, depth: u32) -> f32 {
     let scale = tl.scale;
+    let styled = tl.styled(table);
+    let outside = styled.rooms.outside_width();
+    if matches!(table.props.layout, engine::TableLayout::Fixed) {
+        let columns = table_columns(tl, table, outside, depth, GridRole::Floor);
+        return columns.iter().sum::<f32>() + outside;
+    }
     let mut asked: Vec<f32> = table
         .grid
         .iter()
         .map(|&t| twips_to_layout_px(t, scale))
         .collect();
-    let styled = tl.styled(table);
-    let outside = styled.rooms.outside_width();
-    if matches!(table.props.layout, engine::TableLayout::Fixed) {
-        return asked.iter().sum::<f32>() + outside;
-    }
-    asked.resize(autofit_column_count(table, asked.len()), 0.0);
+    asked.resize(table.laid_out_columns(), 0.0);
     for (ri, row) in table.rows.iter().enumerate() {
         for (ci, col, span) in row.grid_extents() {
             let cell = &row.cells[ci];
