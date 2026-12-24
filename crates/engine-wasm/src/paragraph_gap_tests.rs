@@ -116,11 +116,11 @@ fn flows(page: &PageBox) -> Vec<(&'static str, Vec<LayoutBlock>)> {
         ("text box", text_box.blocks.clone()),
         (
             "header",
-            page.header.as_ref().expect("header").blocks.clone(),
+            page.header.as_ref().expect("header").blocks.to_vec(),
         ),
         (
             "footer",
-            page.footer.as_ref().expect("footer").blocks.clone(),
+            page.footer.as_ref().expect("footer").blocks.to_vec(),
         ),
     ]
 }

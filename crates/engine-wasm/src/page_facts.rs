@@ -33,6 +33,9 @@ pub(super) struct PageFacts {
     pub(super) pictures: bool,
     /// Issue #602 — what of its header's and footer's drawings is in the body.
     band_drawings: Vec<layout::BandDrawing>,
+    /// Where the page's body begins and ends ([`PageBox::body_top`]) as of its
+    /// last layout. A letter in the header that moves no text leaves it.
+    pub(super) body: (f32, f32),
 }
 
 /// What a page has to do with the block the page in front ends in. Its rows
@@ -59,11 +62,13 @@ impl PageFacts {
         self.stamp = new_name();
     }
 
-    /// What they say, whatever the page is called.
+    /// What they say, whatever the page is called, and wherever its body began
+    /// when its header was last read.
     #[cfg(test)]
     pub(super) fn unnamed(&self) -> Self {
         Self {
             stamp: 0,
+            body: (0.0, 0.0),
             ..self.clone()
         }
     }
@@ -133,6 +138,7 @@ pub(super) fn extend(
             reach: (reach.top, reach.bottom),
             pictures: holds_pictures(page),
             band_drawings: page.band_drawings(),
+            body: (page.body_top(), page.body_bottom()),
         });
     }
 }

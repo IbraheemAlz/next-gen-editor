@@ -5829,11 +5829,11 @@ mod tests {
             LayoutBlock::Table(_) => unreachable!(),
         };
         page.header = Some(layout::HeaderFooterBox {
-            blocks: vec![LayoutBlock::Paragraph(band_para.clone())],
+            blocks: vec![LayoutBlock::Paragraph(band_para.clone())].into(),
             source_rid: None,
         });
         page.footer = Some(layout::HeaderFooterBox {
-            blocks: vec![LayoutBlock::Paragraph(band_para)],
+            blocks: vec![LayoutBlock::Paragraph(band_para)].into(),
             source_rid: None,
         });
 
@@ -5885,7 +5885,7 @@ mod tests {
                 LayoutBlock::Table(_) => unreachable!(),
             };
             page.footer = Some(layout::HeaderFooterBox {
-                blocks: vec![LayoutBlock::Paragraph(para)],
+                blocks: vec![LayoutBlock::Paragraph(para)].into(),
                 source_rid: None,
             });
             page

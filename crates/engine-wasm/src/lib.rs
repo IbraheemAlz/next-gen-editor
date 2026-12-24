@@ -1112,6 +1112,15 @@ fn drain_layout_notes() -> Vec<LayoutDegraded> {
     LAYOUT_NOTES.with(|n| std::mem::take(&mut *n.borrow_mut()))
 }
 
+/// What `lay` makes, without the notes it leaves: of something laid out when it
+/// is read, long after its layout was reported.
+fn without_layout_notes<T>(lay: impl FnOnce() -> T) -> T {
+    let recorded = drain_layout_notes();
+    let made = lay();
+    LAYOUT_NOTES.with(|n| *n.borrow_mut() = recorded);
+    made
+}
+
 #[cfg(test)]
 thread_local! {
     /// Issue #347 — see [`ForcedWrapBandCap`].
@@ -5753,24 +5762,30 @@ fn reshape_band_fields(
     relay: &mut field_layout::Relay<'_>,
 ) {
     for is_header in [true, false] {
-        reshape_band(page, is_header, sctx, relay);
+        let band = match is_header {
+            true => page.header.as_ref(),
+            false => page.footer.as_ref(),
+        };
+        let place = layout::BandPlace::on(page, is_header);
+        let Some(shown) = band.and_then(|band| band_with_values(band, &place, sctx, relay)) else {
+            continue;
+        };
+        match is_header {
+            true => page.header = Some(shown),
+            false => page.footer = Some(shown),
+        }
     }
 }
 
-/// [`reshape_band_fields`] of the header or of the footer.
-fn reshape_band(
-    page: &mut PageBox,
-    is_header: bool,
+/// `band`, whose fields know what they say on the page it stands on at
+/// `place`, with that in its lines. `None` when it shows it as it is.
+fn band_with_values(
+    band: &layout::HeaderFooterBox,
+    place: &layout::BandPlace,
     sctx: StyleContext,
     relay: &mut field_layout::Relay<'_>,
-) {
+) -> Option<layout::HeaderFooterBox> {
     let doc = &relay.live.stored;
-    let band = if is_header {
-        page.header.as_ref()
-    } else {
-        page.footer.as_ref()
-    };
-    let Some(band) = band else { return };
     let mut has_resolved = false;
     band.for_each_paragraph(&mut |p| {
         if p.fields.iter().any(|f| f.evaluated_text.is_some()) {
@@ -5778,19 +5793,14 @@ fn reshape_band(
         }
     });
     if !has_resolved {
-        return;
+        return None;
     }
-    let Some(rid) = band.source_rid.clone() else {
-        return;
+    let rid = band.source_rid.as_deref()?;
+    let table = match place.is_header {
+        true => &doc.headers,
+        false => &doc.footers,
     };
-    let table = if is_header {
-        &doc.headers
-    } else {
-        &doc.footers
-    };
-    let Some(source) = table.get(&rid) else {
-        return;
-    };
+    let source = table.get(rid)?;
     /* Pair source block j with band block j (the builder
     preserves order) and splice each resolved field, table cells
     included (issue #126). */
@@ -5798,25 +5808,20 @@ fn reshape_band(
     for (sb, bb) in spliced.iter_mut().zip(&band.blocks) {
         field_layout::splice_block_fields(sb, bb);
     }
-    if let Some(mut new_band) = build_header_footer_box(
+    let mut shown = build_header_footer_box(
         &spliced,
-        &layout::BandPlace::on(page, is_header),
+        place,
         relay.fonts,
         relay.cfg,
         relay.scale,
         sctx,
         relay.cache,
-        Some(&rid),
-    ) {
-        for ((fresh, placed), sb) in new_band.blocks.iter_mut().zip(&band.blocks).zip(source) {
-            field_layout::band_block_to_source(fresh, placed, sb);
-        }
-        if is_header {
-            page.header = Some(new_band);
-        } else {
-            page.footer = Some(new_band);
-        }
+        Some(rid),
+    )?;
+    for ((fresh, placed), sb) in shown.blocks.iter_mut().zip(&band.blocks).zip(source) {
+        field_layout::band_block_to_source(fresh, placed, sb);
     }
+    Some(shown)
 }
 
 /// Let the paragraphs of the body on `page` show the values of their fields
@@ -6010,7 +6015,7 @@ fn lay_out_header_footer_box(
         out = story_wrap::settle_blocks(out, cfg.line_height * scale, &page_of, &mut lay);
     }
     layout::HeaderFooterBox {
-        blocks: out,
+        blocks: out.into(),
         source_rid: source_rid.map(str::to_string),
     }
 }
@@ -16288,7 +16293,7 @@ impl Engine {
         let mut page_content_tops = Vec::with_capacity(pages.len());
         let mut page_content_bottoms = Vec::with_capacity(pages.len());
         let mut top_acc = 0.0f32;
-        for page in pages {
+        for (i, (page, facts)) in pages.iter().zip(&snap.facts).enumerate() {
             page_tops.push(top_acc);
             page_heights.push(page.size.height);
             page_widths.push(page.size.width);
@@ -16301,8 +16306,14 @@ impl Engine {
             its margin pushes the body edge, so the zone gate covers the
             whole painted band; issue #872 — under an exact margin the
             text the band prints over stays the body's. */
-            page_content_tops.push(page.body_top());
-            page_content_bottoms.push(page.body_bottom());
+            let (top, bottom) = match self.page_ctxs.get(i) {
+                Some(Some(_)) => (page.body_top(), page.body_bottom()),
+                /* Nobody sees it: no reason to lay its header out (issue
+                #1379). It is painted, and this said again, when it shows. */
+                _ => facts.body,
+            };
+            page_content_tops.push(top);
+            page_content_bottoms.push(bottom);
             top_acc += page.size.height + gap;
         }
         let mut stats = RenderStats {

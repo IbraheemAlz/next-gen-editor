@@ -10,6 +10,7 @@
 //! pipeline. §5's `Script`, `ParagraphStyleId`, `JustifyInfo`, and
 //! `HeaderFooterBox` wait for the styling / script / header-footer subsystems.
 
+use crate::band_blocks::BandBlocks;
 use crate::note_separator::NoteSeparator;
 use crate::page::Margins;
 use std::ops::Range;
@@ -2158,7 +2159,7 @@ impl FootnoteEntry {
 pub struct HeaderFooterBox {
     /// Each laid-out block in the band. Origins are relative to the
     /// band's top-left.
-    pub blocks: Vec<LayoutBlock>,
+    pub blocks: BandBlocks,
     /// Issue #43 — the OOXML relationship id of the part this band was
     /// laid from. The per-page field-resolution reshape re-derives the
     /// SOURCE blocks from it (`doc.headers[rid]`), so a page's band can

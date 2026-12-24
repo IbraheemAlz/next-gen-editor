@@ -247,7 +247,7 @@ fn notes_and_the_text_above_them() {
 fn a_tall_header_moves_the_middle_down() {
     let mut band = fake_band(1);
     let tall = LayoutBlock::Paragraph(fake_paragraph(3, 20.0));
-    band.blocks = vec![tall];
+    band.blocks = vec![tall].into();
     let headers = HeaderBands {
         default: Some(band),
         ..HeaderBands::default()

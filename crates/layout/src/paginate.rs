@@ -4565,7 +4565,8 @@ mod tests {
                 flow: ParaFlow::default(),
                 review_mark: None,
                 source: None,
-            })],
+            })]
+            .into(),
             source_rid: None,
         }
     }
@@ -4700,7 +4701,8 @@ mod tests {
             default: Some(HeaderFooterBox {
                 blocks: vec![LayoutBlock::Paragraph(fake_paragraph_with_field(
                     "PAGE", 16.0,
-                ))],
+                ))]
+                .into(),
                 source_rid: None,
             }),
             first: None,
@@ -4740,7 +4742,8 @@ mod tests {
             default: Some(HeaderFooterBox {
                 blocks: vec![LayoutBlock::Paragraph(fake_paragraph_with_field(
                     "NUMPAGES", 16.0,
-                ))],
+                ))]
+                .into(),
                 source_rid: None,
             }),
             first: None,
@@ -8242,7 +8245,8 @@ mod tests {
         HeaderFooterBox {
             blocks: vec![LayoutBlock::Paragraph(fake_paragraph_with_footnote_ref(
                 id, 1, 12.0,
-            ))],
+            ))]
+            .into(),
             source_rid: None,
         }
     }
