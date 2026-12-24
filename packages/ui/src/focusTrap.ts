@@ -11,11 +11,10 @@
  *   - Tab / Shift+Tab cycle inside the container (and pull a focus that
  *     strayed outside back in);
  *   - a group of choices is one stop for both, its chosen one (issue #1371);
- *   - on close, focus returns to whatever held it before opening, with
- *     `focusEditorInput()` as the fallback when that element is gone or out of
- *     sight (a folded ribbon), or nothing held it (a menu that closed as it
- *     opened the dialog). It stays in a dialog that opens as this one closes
- *     (issue #1058).
+ *   - on close, the keys are the document's, whoever opened it (issue #1444);
+ *     a box somebody was writing in and a dialog below get them back
+ *     (`getsKeysBack`), unless they are gone or out of sight. They stay in a
+ *     dialog that opens as this one closes (issue #1058).
  *
  * Escape is NOT handled here: whether Escape dismisses is the owner's call
  * (`Dialog` closes on it; the crash overlay must never bind it).
@@ -53,6 +52,28 @@ export function entrance<T extends Choice>(choice: T, choices: readonly T[]): T 
     if (choice.name === '') return choice;
     const group = choices.filter((c) => c.name === choice.name && c.form === choice.form);
     return group.find((c) => c.checked) ?? group[0] ?? choice;
+}
+
+/** Who had the focus when the trap closed on it. */
+export interface Holder {
+    readonly tagName: string;
+    readonly type?: string;
+    readonly isContentEditable: boolean;
+    closest(selector: string): unknown;
+}
+
+/** Inputs nobody writes in. */
+const NOT_WRITTEN_IN = /^(button|submit|reset|image|checkbox|radio|range|color|file)$/;
+
+/** Does `holder` get the keys back? A box somebody was writing in does, and
+ *  whoever stands in a dialog below. A button has done its work: on it the next
+ *  letters would be lost, and a space would open the dialog again. */
+export function getsKeysBack(holder: Holder): boolean {
+    const writes =
+        holder.isContentEditable ||
+        holder.tagName === 'TEXTAREA' ||
+        (holder.tagName === 'INPUT' && !NOT_WRITTEN_IN.test(holder.type ?? 'text'));
+    return writes || holder.closest('[aria-modal="true"]') !== null;
 }
 
 /** The stop `control` belongs to: itself, or the entrance of its group. */
@@ -119,7 +140,7 @@ export function createFocusTrap(options: FocusTrapOptions): void {
                is taken off the page after its clean-up. */
             const modal = document.activeElement?.closest('[aria-modal="true"]');
             if (modal && modal !== root) return;
-            const holder = prev === document.body ? null : prev;
+            const holder = prev !== null && getsKeysBack(prev) ? prev : null;
             holder?.focus();
             if (holder === null || document.activeElement !== holder) focusEditorInput();
         });

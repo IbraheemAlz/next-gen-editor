@@ -383,3 +383,39 @@ test('a dialog that begins with choices opens on the chosen one, and Tab comes b
     await expect(choice('Endnotes')).toBeChecked();
     await expect(choice('Endnotes')).toBeFocused();
 });
+
+/* Issue #1444 - whoever opened the dialog: on its button the letters were lost,
+ * and the space opened it again. */
+for (const [tab, name] of [
+    ['Review', 'Restrict Editing'],
+    ['Home', 'Paragraph options…'],
+    ['Layout', 'Page setup'],
+] as const) {
+    test(`"${name}" opened with the keys and closed: what is typed next is in the text`, async ({
+        page,
+    }) => {
+        await openText(page, 'text');
+        await (await ribbonTool(page, tab, name)).focus();
+        await page.keyboard.press('Enter');
+        await expect(modal(page)).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expectBackInText(page);
+        await page.keyboard.type('a b ');
+        await settle(page);
+        await expect(modal(page)).toHaveCount(0);
+        expect(await documentText(page)).toBe('a b text');
+    });
+}
+
+test('a dialog that opens while one writes in a box of the ribbon gives that box the keys back', async ({
+    page,
+}) => {
+    await openText(page, 'text');
+    const size = await ribbonTool(page, 'Home', 'Font size (pt)', 'spinbutton');
+    await size.focus();
+    await page.keyboard.press('F1');
+    await expect(modal(page)).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(modal(page)).toHaveCount(0);
+    await expect(size).toBeFocused();
+});

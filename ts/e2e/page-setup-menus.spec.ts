@@ -425,6 +425,7 @@ test('the Columns dialog by keyboard: refused entries, Enter is OK, Escape is Ca
     page,
 }) => {
     test.setTimeout(60_000);
+    const textInput = page.locator('textarea[data-nge-hidden-input]');
     await openLetter(page);
     await columnsButton(page).focus();
     await page.keyboard.press('Enter');
@@ -467,13 +468,14 @@ test('the Columns dialog by keyboard: refused entries, Enter is OK, Escape is Ca
     await expect(dialog).toBeVisible();
     expect(await hasUnsaved(page), 'no page break behind the dialog').toBe(false);
 
-    /* Escape: nothing happened, the focus is back on the button. */
+    /* Escape: nothing happened, the keys are back in the text (#1444). */
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
-    await expect(columnsButton(page)).toBeFocused();
+    await expect(textInput).toBeFocused();
     expect(await hasUnsaved(page)).toBe(false);
 
     /* Again, and Enter this time. */
+    await columnsButton(page).focus();
     await page.keyboard.press('Enter');
     await page.keyboard.press('End');
     await page.keyboard.press('Enter');
@@ -482,7 +484,7 @@ test('the Columns dialog by keyboard: refused entries, Enter is OK, Escape is Ca
     await page.keyboard.type('3');
     await page.keyboard.press('Enter');
     await expect(dialog).toHaveCount(0);
-    await expect(columnsButton(page)).toBeFocused();
+    await expect(textInput).toBeFocused();
     await settle(page);
     expectAt(
         (await lineAt(page, 0, 330, TEXT_TOP_PX + 6)).start,
