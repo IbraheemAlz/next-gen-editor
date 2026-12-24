@@ -374,7 +374,8 @@ pub fn read_docx_with_limits(
 /// `limits.max_total_bytes`). Without a password an encrypted package is
 /// [`DocxError::Encrypted`]; a wrong one [`DocxError::WrongPassword`].
 /// A `password` given for a plain package is ignored. The result carries
-/// no trace of the encryption: saving it writes an unencrypted package.
+/// no trace of the encryption: whoever saves it encrypts it again
+/// ([`crate::encrypt_package`], issue #445).
 pub fn read_docx_with_password(
     bytes: &[u8],
     password: Option<&str>,

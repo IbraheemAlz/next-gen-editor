@@ -538,7 +538,7 @@ command_meta! {
     Tick { .. } => M::VIEW.body_only().stub(397) ; (),
     // Issue #339 — Docx, PlainText and Html; Pdf is an export-only format
     // (an honest, specific error).
-    OpenDocument { .. } => M::EDIT.new_document().exits_story().reads_clock() ; (name: T::Line, password: T::Exempt("key-derivation input, never stored")),
+    OpenDocument { .. } => M::EDIT.new_document().exits_story().reads_clock() ; (name: T::Line),
     SaveDocument { .. } => M::QUERY.reads_clock().stored() ; (),
     ExportPdf { .. } => M::QUERY.reads_clock() ; (),
     // Issue #338 — back to the seeded empty document.
@@ -793,6 +793,10 @@ command_meta! {
     // Issue #921 - over the live selection, like the row sort.
     SortParagraphs { .. } => M::EDIT ; (),
     GetTextFields { .. } => M::QUERY ; (),
+    // Issue #445 - about the file, not the document: no undo step, and no
+    // protection of the text keeps it from being set. The journal keeps it
+    // without the password (`ts/src/engine/journal-safe.ts`).
+    SetDocumentPassword { .. } => M::VIEW.stored() ; (),
 }
 
 impl CommandKind {
@@ -1083,7 +1087,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 173;
+    const EXPECTED_VARIANT_COUNT: usize = 174;
 
     #[test]
     fn command_meta_is_exhaustive() {

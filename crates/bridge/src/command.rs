@@ -9,6 +9,7 @@ use crate::common::{
     PictureFraming, PictureOffset, PictureSize, Point, Rect, RendererDowngrade, TextBoxHop,
     UnderlineStyle, VerticalScript,
 };
+use crate::password::Password;
 use crate::review::{ChangeTarget, MarkupView};
 use crate::table::{
     CellMarginSides, ParagraphSortKey, TableAlignment, TableAutoFit, TableAxis, TableCellsPatch,
@@ -225,11 +226,11 @@ pub enum Command {
         /// WrongPassword`. Ignored for a plain package and the text
         /// formats. Additive (`None` = the pre-#345 shape) and NEVER
         /// journaled: the worker strips it before the command reaches the
-        /// event log. Opening decrypts in memory only — a later save writes
-        /// an unencrypted package.
+        /// event log. A later save writes the file with it again (issue
+        /// #445, [`crate::Event::DocumentPassword`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
-        password: Option<String>,
+        password: Option<Password>,
     },
     SaveDocument {
         format: DocFormat,
@@ -1966,6 +1967,22 @@ pub enum Command {
         #[serde(default)]
         #[tsify(optional)]
         other: Option<char>,
+    },
+    /// Issue #445 — Word's "Encrypt with Password": the next save writes the
+    /// file with this password, with none (or an empty one) a file everybody
+    /// can read. The document has unsaved changes until then; no undo step.
+    /// Replies [`crate::Event::DocumentPassword`]; `OutOfRange` for one that
+    /// is too long.
+    SetDocumentPassword {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        password: Option<Password>,
+        /// A password was given and is not told here: what the journal keeps
+        /// of this command. The engine knows from it that the file must not
+        /// be written without one ([`crate::FilePasswordState::Forgotten`]).
+        #[serde(default)]
+        #[tsify(optional)]
+        withheld: bool,
     },
 }
 

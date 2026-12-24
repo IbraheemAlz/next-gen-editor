@@ -13,7 +13,9 @@
 //! | `WrongPassword`                                       | `WrongPassword`       |
 //! | `MalformedXml`, `Xml`, `XmlAttr`, `Utf8`              | `DocumentUnreadable`  |
 //! | `Zip`, `MissingEntry`, `UnsafePartName`               | `DocumentUnreadable`  |
+//! | `IntegrityFailed` (the password is right, #445)       | `DocumentUnreadable`  |
 //! | `CompoundFile`, `Io`                                  | `InvalidDocument`     |
+//! | `NoRandomNumbers` (only a write asks for them)        | `Internal`            |
 //!
 //! Issue #567 — a legacy Word 97-2003 `.doc` no longer reaches the
 //! `CompoundFile` row (the engine routes every non-encrypted compound file
@@ -77,6 +79,9 @@ pub(crate) fn open_error_event(origin: &str, e: &DocxError) -> Event {
             format!("the file is not a readable ZIP package ({z})"),
         ),
         DocxError::CompoundFile | DocxError::Io(_) => (ErrorKind::InvalidDocument, e.to_string()),
+        /* Issue #445 — it was changed after it was protected. */
+        DocxError::IntegrityFailed => (ErrorKind::DocumentUnreadable, e.to_string()),
+        DocxError::NoRandomNumbers => (ErrorKind::Internal, e.to_string()),
     };
     Event::Error {
         message: format!("{origin}: {message}"),
