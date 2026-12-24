@@ -10,7 +10,7 @@ use format_docx::test_fixtures as fx;
 use std::io::Read;
 
 /// The files of a package, in its order.
-fn opc_entries(package: &[u8]) -> Vec<(String, Vec<u8>)> {
+pub(super) fn opc_entries(package: &[u8]) -> Vec<(String, Vec<u8>)> {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(package)).expect("a package");
     (0..zip.len())
         .map(|i| {
@@ -33,20 +33,20 @@ fn open(bytes: Vec<u8>) -> Command {
     }
 }
 
-fn opened(bytes: Vec<u8>) -> Engine {
+pub(super) fn opened(bytes: Vec<u8>) -> Engine {
     let mut e = tests::test_engine_with_doc(text_doc());
     apply(&mut e, open(bytes));
     e
 }
 
-fn pictures(e: &mut Engine) -> Vec<ImageRect> {
+pub(super) fn pictures(e: &mut Engine) -> Vec<ImageRect> {
     match apply(e, Command::GetImageRects) {
         Event::ImageRects { images } => images,
         other => panic!("{other:?}"),
     }
 }
 
-fn get(e: &mut Engine, im: &ImageRect) -> (Option<ChartData>, bool) {
+pub(super) fn get(e: &mut Engine, im: &ImageRect) -> (Option<ChartData>, bool) {
     let cmd = Command::GetChart {
         path: im.path.clone(),
         at: im.at,
@@ -58,7 +58,7 @@ fn get(e: &mut Engine, im: &ImageRect) -> (Option<ChartData>, bool) {
     }
 }
 
-fn set(im: &ImageRect, data: ChartData) -> Command {
+pub(super) fn set(im: &ImageRect, data: ChartData) -> Command {
     Command::SetChart {
         path: im.path.clone(),
         at: im.at,
@@ -77,13 +77,13 @@ fn first(e: &Engine, n: usize) -> f64 {
     spec.series().next().expect("a series").values[0].expect("a number")
 }
 
-fn entry<'a>(entries: &'a [(String, Vec<u8>)], name: &str) -> &'a [u8] {
+pub(super) fn entry<'a>(entries: &'a [(String, Vec<u8>)], name: &str) -> &'a [u8] {
     let found = entries.iter().find(|(n, _)| n == name);
     &found.unwrap_or_else(|| panic!("{name}")).1
 }
 
 /// The sheet of the workbook `name` in the file `docx`.
-fn sheet(docx: &[u8], name: &str) -> String {
+pub(super) fn sheet(docx: &[u8], name: &str) -> String {
     let files = opc_entries(docx);
     let book = opc_entries(entry(&files, name));
     String::from_utf8(entry(&book, "xl/worksheets/sheet1.xml").to_vec()).expect("text")
@@ -176,7 +176,7 @@ fn a_recovery_knows_what_it_said_when() {
 }
 
 /// The whole document as our own clipboard holds it.
-fn copied(e: &mut Engine) -> String {
+pub(super) fn copied(e: &mut Engine) -> String {
     apply(e, Command::SelectAll);
     let copy = Command::GetSelectionAsClipboard {
         include_docx: Some(false),
