@@ -12062,6 +12062,11 @@ mod revision_id_tests;
 #[path = "writer_comment_patch_tests.rs"]
 mod comment_patch_tests;
 
+/// Issues #1181 / #386 / #1141 / #385 — the parts beside `comments.xml`.
+#[cfg(test)]
+#[path = "writer_comment_sides_tests.rs"]
+mod comment_sides_tests;
+
 /// Issues #857 / #855 — hidden text, character spacing / scale / position.
 #[cfg(test)]
 #[path = "writer_char_effects_tests.rs"]
