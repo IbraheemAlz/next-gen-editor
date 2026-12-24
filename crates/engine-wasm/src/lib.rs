@@ -11870,9 +11870,9 @@ impl Engine {
     ///   away: the command exits to the body itself, at its commit point
     ///   (issue #341 — a refused load must leave the story open).
     /// - `BodyAndBands` — page setup: a header or footer is on a page of a
-    ///   section (issue #1113).
-    /// - `BodyOnly` — everything else (a new comment, breaks, notes, …) is
-    ///   rejected loudly.
+    ///   section (issue #1113). A page and a column break (issue #1302).
+    /// - `BodyOnly` — everything else (a new comment, a section break, notes,
+    ///   …) is rejected loudly.
     ///   The UI disables these controls in story mode (Honest UX); this
     ///   is the engine-side backstop, never the primary affordance.
     ///
@@ -32444,9 +32444,11 @@ mod tests {
     fn story_firewall_rejects_non_story_commands() {
         let mut engine = test_engine_with_doc(DocumentTree::from_text("body"));
         engine.do_enter_header_footer(0, bridge::HeaderFooterArea::Footer, None);
-        let rejected = engine.story_gate(&Command::InsertPageBreak {
+        let section_break = Command::InsertSectionBreak {
             at: Some(bpos_top(0, 0)),
-        });
+            kind: bridge::SectionBreakKind::NextPage,
+        };
+        let rejected = engine.story_gate(&section_break);
         assert!(matches!(rejected, Some(Event::Error { .. })));
         let allowed = engine.story_gate(&Command::InsertText {
             at: None,
@@ -32454,9 +32456,7 @@ mod tests {
         });
         assert!(allowed.is_none());
         engine.do_exit_header_footer();
-        let body_mode = engine.story_gate(&Command::InsertPageBreak {
-            at: Some(bpos_top(0, 0)),
-        });
+        let body_mode = engine.story_gate(&section_break);
         assert!(body_mode.is_none(), "firewall inert in body mode");
     }
 
@@ -38455,6 +38455,9 @@ mod doc_styles_tests;
 #[cfg(all(test, feature = "fuzz-native"))]
 mod minted_paragraph_tests;
 
+/// Issue #1302 — a page and a column break in an open header or footer.
+#[cfg(test)]
+mod band_break_tests;
 /// Issues #871 / #1041 — the break commands, and what edits around a break
 /// character leave of it.
 #[cfg(test)]

@@ -800,8 +800,9 @@ pub enum Command {
     /// on the next page. One undo step; recorded in review mode. Without `at`
     /// it goes to the engine's own caret (the interactive form: the shell's
     /// copy of the caret lags a click); an explicit `at` counts when nothing
-    /// is selected. Rejected with `Event::Error` inside a table cell and in
-    /// header/footer stories.
+    /// is selected. In a header or footer it stays in the paragraph and ends
+    /// its line (issue #1302). Rejected with `Event::Error` inside a table
+    /// cell, a note and a text box.
     InsertPageBreak {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
@@ -1928,8 +1929,9 @@ pub enum Command {
     /// column break (U+000E, saved as `<w:br w:type="column"/>`) at the
     /// caret, in place of the selection. The text behind it goes on at the
     /// top of the next column (the next page from the last one), in the same
-    /// paragraph. With the selection in a table it is [`Command::SplitTable`],
-    /// as that key is in Word (issue #1356).
+    /// paragraph; in a header or footer (issue #1302) in the next line. With
+    /// the selection in a table it is [`Command::SplitTable`], as that key is
+    /// in Word (issue #1356).
     InsertColumnBreak,
     /// Issue #1050 — Word's Insert > Page Numbers: the number of the page in
     /// a line of its own at the top of the header (footer), in every section

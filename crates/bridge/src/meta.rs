@@ -79,7 +79,7 @@ pub enum StoryPolicy {
     BodyOnly,
     /// Issue #1113 — page setup: handled in the body and in a header or
     /// footer, whose page says which section it is for; rejected in a note
-    /// or a text box.
+    /// or a text box. Issue #1302 — a page and a column break too.
     BodyAndBands,
     /// Tears the story's ground away (a document load / close): the
     /// engine exits to the body first, then handles the command.
@@ -705,7 +705,7 @@ command_meta! {
     SetCellBorders { .. } => M::FORMAT.protection(P::Recorded).reach(R::Table) ; (),
     SetTableProperties { .. } => M::FORMAT.protection(P::Recorded).reach(R::Table) ; (),
     SetColumns { .. } => M::FORMAT.body_and_bands().protection(P::Recorded) ; (),
-    InsertPageBreak { .. } => M::EDIT.body_only().inserts().protection(P::Recorded).reach(R::Insertion) ; (),
+    InsertPageBreak { .. } => M::EDIT.body_and_bands().inserts().protection(P::Recorded).reach(R::Insertion) ; (),
     InsertSectionBreak { .. } => M::EDIT.body_only().inserts().protection(P::Recorded).reach(R::Insertion) ; (),
     // Issue #505 — reveals: the toolbar's Header / Footer buttons enter
     // a band that may be off screen (a footer below the viewport), and
@@ -858,8 +858,8 @@ command_meta! {
     InsertPageNumbers { .. } => M::FORMAT.journal_resolved().protection(P::Recorded) ; (),
     RemovePageNumbers => M::FORMAT.protection(P::Recorded) ; (),
     SetPageNumbering { .. } => M::FORMAT.protection(P::Recorded) ; (format: T::Exempt("a w:fmt value, looked up in the table of formats")),
-    // Issue #871 - the body only, like the page break.
-    InsertColumnBreak => M::EDIT.body_only().inserts().protection(P::Recorded).reach(R::Insertion) ; (),
+    // Issue #871 - where the page break goes.
+    InsertColumnBreak => M::EDIT.body_and_bands().inserts().protection(P::Recorded).reach(R::Insertion) ; (),
     // Issue #47 - a view: no undo step, nothing a save writes. The page
     // changes under the reader, who looks at the page, not at the caret.
     SetMarkupView { .. } => M::SELECT.stored().no_reveal() ; (),
