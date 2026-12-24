@@ -146,7 +146,7 @@ pub(crate) struct TagState {
     /// sequence.
     before: usize,
     text_para: Option<u32>,
-    /// Where the formulas of [`Self::text_para`] stand.
+    /// Where the formulas of [`Self::text_para`] stand, in the order of its text.
     formulas: Vec<u32>,
     /// Where its lines end that a break ends: no glyph stands for one.
     breaks: Vec<u32>,
@@ -402,7 +402,7 @@ impl SemCtx<'_> {
             let at = run.source_range.start + run.glyphs[cluster.glyphs.start].cluster;
             let split = codes > 1 && run.direction == ShapingDirection::Rtl;
             tag.painted.add([at, cluster.at], text, split);
-            if cluster.last && tag.breaks.contains(&run.source_range.end) {
+            if cluster.last && tag.breaks.binary_search(&run.source_range.end).is_ok() {
                 tag.painted.add([at, cluster.at], " ", false);
             }
         }
@@ -453,6 +453,7 @@ impl SemCtx<'_> {
         tag.text_para = Some(para.source_paragraph_id);
         tag.formulas.clear();
         tag.formulas.extend(formulas.map(|r| r.source_range.start));
+        engine::sort::natural(&mut tag.formulas);
         tag.breaks.clear();
         tag.breaks.extend(breaks);
     }
@@ -466,7 +467,7 @@ impl SemCtx<'_> {
     pub(crate) fn glyph(&self, c: &mut Content, byte: u32) {
         let (id, open, open_after, formulas) = {
             let st = self.st.borrow();
-            let formulas = st.tag.formulas.iter().filter(|&&at| at <= byte).count();
+            let formulas = st.tag.formulas.partition_point(|&at| at <= byte);
             match st.tag.text_para {
                 Some(id) => (id, st.tag.open, st.tag.before, formulas),
                 None => return,
@@ -806,7 +807,8 @@ impl Builder<'_, '_> {
     }
 
     /// Issue #1321 — what `sequences` say together, in reading order: `None`
-    /// where a reader gets it from the file as it is.
+    /// where a reader gets it from the file as it is, or where it is more than
+    /// one string may hold.
     fn turned_text(&self, sequences: &[NKid]) -> Option<String> {
         let of = |kid: &NKid| match *kid {
             NKid::Mcr { page, mcid } => self.col.tag.mcids[page].get(mcid as usize),

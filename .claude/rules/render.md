@@ -1516,3 +1516,17 @@ hard failure so CI catches a new loop instead of a silent recovery.
   re-laid out by `objstm::pack` (object stream + xref stream), so tests
   that search a tagged file for dictionary text go through
   `test_support::searchable_text`.
+- **The structure tree tells a text in the order it is read; the page keeps it as
+  it is painted (issue #1321).** A right-to-left line stands in the file from its
+  end. Every reader of the PAGE turns it round and needs it so: other codes'
+  order or a mark inside a line costs pdf.js the spaces between the words and
+  PDFium the vowel signs. A reader of the TREE takes the codes as they stand. So
+  where the two orders differ (`reading_order.rs` knows each cluster's place in
+  the source), the element says its text as `/ActualText`, and its sequences move
+  into a `Span` below it that says nothing and that the `/ParentTree` names:
+  MuPDF would turn a text it finds right above a sequence round once more. An
+  element with other children, or on two pages, has such a pair for each stretch
+  of text. Left-to-right text gets nothing and keeps its bytes. A new way to
+  write text calls `SemCtx::cluster_done`, or its words are missing there; tests
+  read the tree with `test_support::structure_tree`. Known price: Firefox gives a
+  screen reader that text a second time, as the paragraph's description.
