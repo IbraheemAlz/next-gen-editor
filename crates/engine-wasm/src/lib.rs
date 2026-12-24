@@ -12585,17 +12585,24 @@ impl Engine {
                     if let Some(refused) = text_file_over_limits(bytes.len(), limits) {
                         return refused;
                     }
-                    /* Issue #341 — past the only refusal: commit. */
+                    /* Issue #467 — a file's control characters are
+                    repaired, never refused (the user cannot retype a
+                    byte): the same table as typed text. */
+                    let page = matches!(format, DocFormat::Html);
+                    let text = text_file::read(&bytes, page);
+                    let text = engine::text_input::sanitize_input_text_lossy(&text);
+                    if text_file::holds_too_much(&text, page) {
+                        return Event::error_kind(
+                            bridge::ErrorKind::PackageTooLarge,
+                            text_file::TOO_MUCH,
+                        );
+                    }
+                    /* Issue #341 — past the last refusal: commit. */
                     self.exit_story_to_body();
                     self.document_name = name
                         .as_deref()
                         .map(file_base_name)
                         .filter(|n| !n.is_empty());
-                    /* Issue #467 — a file's control characters are
-                    repaired, never refused (the user cannot retype a
-                    byte): the same table as typed text. */
-                    let text = text_file::read(&bytes, matches!(format, DocFormat::Html));
-                    let text = engine::text_input::sanitize_input_text_lossy(&text);
                     let mut warnings = Vec::new();
                     let doc = if matches!(format, DocFormat::Html) {
                         let parsed = engine::html::from_html_document(&text);

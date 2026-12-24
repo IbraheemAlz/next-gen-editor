@@ -633,6 +633,21 @@ fn open_text_honours_the_host_package_limits() {
     assert!(matches!(evt, Event::DocumentLoaded { .. }), "{evt:?}");
 }
 
+/// Issue #653 — a text file of more lines, or tags, than the engine has room
+/// for is refused in words, before the open document goes.
+#[test]
+fn a_text_file_of_too_many_lines_leaves_the_document_open() {
+    let mut e = engine_with(DocumentTree::from_text("keep me"));
+    for (format, piece) in [(DocFormat::PlainText, "\n"), (DocFormat::Html, "<br>")] {
+        let evt = open(&mut e, piece.repeat(500_000).as_bytes(), format, "long");
+        let Event::Error { message, kind, .. } = evt else {
+            panic!("{piece:?} was opened");
+        };
+        assert_eq!(kind, Some(bridge::ErrorKind::PackageTooLarge), "{message}");
+        assert_eq!(e.undo.current().to_plain_text(), "keep me");
+    }
+}
+
 /// Issue #406 — the reader's warning report reaches the open reply: a
 /// clamped page margin and an unusable one ride `DocumentLoaded.warnings`
 /// (typed kinds, the attribute + raw value as detail), and a clean open
