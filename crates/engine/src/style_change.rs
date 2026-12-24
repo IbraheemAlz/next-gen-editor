@@ -29,6 +29,19 @@ pub struct StyleChange {
 }
 
 impl DocumentTree {
+    /// Issue #1262 — the style `style_id` names, of paragraphs or of characters,
+    /// and this document with it defined: Word's own can be looked at and changed
+    /// before anything is in them. One that nothing changes about stays out.
+    pub fn with_style_defined(&self, style_id: &str) -> Result<(Self, String), StyleRefusal> {
+        let mut doc = self.clone();
+        if doc.styles.contains_key(style_id) || doc.char_styles.contains_key(style_id) {
+            return Ok((doc, style_id.to_owned()));
+        }
+        let of_paragraphs = doc.paragraph_style_for(style_id);
+        let id = of_paragraphs.or_else(|_| doc.character_style_for(style_id))?;
+        Ok((doc, id))
+    }
+
     /// What a paragraph in the paragraph style `style_id` shows of its
     /// settings.
     pub fn style_settings(&self, style_id: &str) -> Option<ParagraphSettings> {

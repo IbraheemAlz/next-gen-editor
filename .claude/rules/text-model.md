@@ -54,6 +54,8 @@ paths:
   leaves a paragraph setting to the style beneath where that says the same. OK without a change writes nothing. The lines, the
   capitals, the height and the colour behind the text are there too (#1375; borders, tab stops, language and lists not yet): a
   character style that says nothing of one leaves it to the paragraph (`StyleSilence`), and the form shows that as no choice.
+  One of Word's own that nothing is in yet is asked and changed the same way (#1262): `with_style_defined` brings its
+  definition, in the step of the change.
 - **Which style a built-in id names has ONE answer, `DocumentTree::style_answering_to` (#844):** the id itself, else the
   style with Word's English name (`heading 1` under `berschrift1`), for `Normal` the default style. A gallery row says it
   (`builtin_id`): a label or a key asks for that, never for the row's id.
