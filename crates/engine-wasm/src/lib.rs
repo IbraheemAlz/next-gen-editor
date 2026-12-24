@@ -98,6 +98,8 @@ mod comment_marks;
 mod content_controls;
 mod control_gate;
 mod control_text;
+/// Issue #1040 — which match of a search is the current one.
+mod current_match;
 /// Issue #255 — text a table cell has no room for.
 mod cut_lines;
 mod document_fonts;
@@ -631,6 +633,10 @@ struct EngineSnapshotV1 {
     /// where the live one did. Absent when there is none.
     #[serde(skip_serializing_if = "Option::is_none")]
     caret_in_result: Option<caret_in_result::CaretInResult>,
+    /// Issue #1040 — [`Engine::match_gone_to`]: a replayed `ReplaceMatch`
+    /// changes the match the live one did. Absent when there is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    match_gone_to: Option<current_match::MatchGoneTo>,
     /// Issue #127 — what the file says of itself ([`file_says`]). Absent when
     /// it says nothing, or the package does.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1852,8 +1858,8 @@ pub struct Engine {
     /// Phase 3 (#39) — the body selection captured on
     /// `EnterHeaderFooter`, restored (clamped) on `ExitHeaderFooter`.
     stashed_body_selection: Option<SelectionState>,
-    /// Issue #845 — the last search ([`find_replace`]).
-    find_memo: RefCell<Option<find_replace::FindMemo>>,
+    /// Issues #845 / #1040 — the last search, and the match it went to.
+    find: find_replace::FindState,
     /// Issue #43 — the shell-injected `(year, month, day)` DATE fields
     /// resolve against (`Command::SetRenderDate`, dispatched by the
     /// worker right after INIT). `None` keeps cached field text — the
@@ -2134,7 +2140,7 @@ fn assemble_engine(
         detached_package: RefCell::new(None),
         active_story: StoryTarget::Body,
         stashed_body_selection: None,
-        find_memo: RefCell::new(None),
+        find: Default::default(),
         render_date: None,
         file_says: Default::default(),
         render_clock: None,
@@ -12191,6 +12197,10 @@ impl Engine {
         if self.placed_ends.is_some() && self.live_placed_ends().is_none() {
             self.placed_ends = None;
         }
+        /* Issue #1040 — and the match a search went to. */
+        if self.match_gone_to().is_none() {
+            self.find.gone_to = None;
+        }
         /* Issue #260 — a handler builds its `SelectionChanged` reply
         before the bump above lands, so stamp the revision the command
         actually left the document at. Issue #387 — and whether the
@@ -14483,6 +14493,7 @@ impl Engine {
             markup_view: self.markup_view(),
             file_has_password: self.file_password != file_password::FilePassword::None,
             caret_in_result: self.caret_in_result().cloned(),
+            match_gone_to: self.match_gone_to().cloned(),
             file_says: self.file_says.captured(
                 self.mutation_seq,
                 self.undo.current().source_package.is_some(),
@@ -14714,6 +14725,7 @@ impl Engine {
         self.revalidate_selection_session();
         self.in_result =
             caret_in_result::InResult::restored(s.caret_in_result, self.undo.revision());
+        self.find.gone_to = s.match_gone_to;
         RestoreReport {
             package_lost,
             bounds_repaired,
@@ -26711,7 +26723,7 @@ mod tests {
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
             stashed_body_selection: None,
-            find_memo: RefCell::new(None),
+            find: Default::default(),
             render_date: None,
             file_says: Default::default(),
             render_clock: None,
@@ -27588,7 +27600,7 @@ mod tests {
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
             stashed_body_selection: None,
-            find_memo: RefCell::new(None),
+            find: Default::default(),
             render_date: None,
             file_says: Default::default(),
             render_clock: None,
@@ -27676,7 +27688,7 @@ mod tests {
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
             stashed_body_selection: None,
-            find_memo: RefCell::new(None),
+            find: Default::default(),
             render_date: None,
             file_says: Default::default(),
             render_clock: None,
@@ -27755,7 +27767,7 @@ mod tests {
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
             stashed_body_selection: None,
-            find_memo: RefCell::new(None),
+            find: Default::default(),
             render_date: None,
             file_says: Default::default(),
             render_clock: None,
@@ -27922,7 +27934,7 @@ mod tests {
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
             stashed_body_selection: None,
-            find_memo: RefCell::new(None),
+            find: Default::default(),
             render_date: None,
             file_says: Default::default(),
             render_clock: None,
@@ -28670,7 +28682,7 @@ mod tests {
                 detached_package: RefCell::new(None),
                 active_story: StoryTarget::Body,
                 stashed_body_selection: None,
-                find_memo: RefCell::new(None),
+                find: Default::default(),
                 render_date: None,
                 file_says: Default::default(),
                 render_clock: None,
@@ -32519,7 +32531,7 @@ mod tests {
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
             stashed_body_selection: None,
-            find_memo: RefCell::new(None),
+            find: Default::default(),
             render_date: None,
             file_says: Default::default(),
             render_clock: None,
@@ -40078,6 +40090,10 @@ mod object_selection_tests;
 /// Issue #1046 — ... and with text or the prompt of a control selected.
 #[cfg(test)]
 mod insert_over_selection_tests;
+
+/// Find and Replace in Arabic and mixed lines, in every place.
+#[cfg(test)]
+mod find_arabic_tests;
 
 /// Issues #1143 / #1146 — "off" over a style that says "on", on the page.
 #[cfg(test)]

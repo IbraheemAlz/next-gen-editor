@@ -1794,12 +1794,14 @@ pub enum Command {
         to: MatchTarget,
     },
 
-    /// Issue #845 — replace the match the selection covers exactly; the
-    /// caret is then behind the new text, so `GoToMatch { to: Next }` goes
-    /// on from it. Changes nothing when the selection is no match. The new
-    /// text takes the formatting of the first character it replaces and,
-    /// unless `query.match_case`, its capitals; review mode records it.
-    /// One undo step of its own. Replies `SelectionChanged` with `replaced`.
+    /// Issue #845 — replace the current match: the one `GoToMatch` went to,
+    /// for as long as its selection stands (issue #1040), else the one the
+    /// selection covers. The caret is then behind the new text, so
+    /// `GoToMatch { to: Next }` goes on from it. Changes nothing when the
+    /// selection is no match. The new text takes the formatting of the first
+    /// character it replaces and, unless `query.match_case`, its capitals;
+    /// review mode records it. One undo step of its own. Replies
+    /// `SelectionChanged` with `replaced`.
     ReplaceMatch {
         query: FindQuery,
         replacement: String,

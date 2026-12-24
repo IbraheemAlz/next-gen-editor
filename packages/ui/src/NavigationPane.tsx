@@ -27,6 +27,7 @@ import {
 import {
     createEditorCommands,
     createEditorState,
+    historyShortcut,
     methodRefusal,
     useEngine,
     type OutlineHeading,
@@ -188,10 +189,13 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
     };
 
     const onPaneKey = (e: KeyboardEvent): void => {
-        if (e.key !== 'Escape' || e.isComposing) return;
+        if (e.isComposing) return;
+        const history = historyShortcut(e);
+        const ours = history !== undefined && find.history(history);
+        if (!ours && e.key !== 'Escape') return;
         e.preventDefault();
         e.stopPropagation();
-        close();
+        if (!ours) close();
     };
 
     /* ---- the keyboard, from anywhere ---- */
@@ -517,7 +521,7 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
                                     <>
                                         <strong>{outcomeLines(done()).title}</strong>
                                         <For each={outcomeLines(done()).lines}>
-                                            {(line) => <p dir="auto">{line}</p>}
+                                            {(line) => <p>{line}</p>}
                                         </For>
                                     </>
                                 )}

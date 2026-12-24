@@ -60,6 +60,10 @@ pub(crate) struct SelectionSession {
     /// Issue #47 — how the page showed changes: going to one shows them all.
     /// `None` in an older journal: as it is.
     markup_view: Option<bridge::MarkupView>,
+    /// Issue #1040 — [`Engine::match_gone_to`], for the `ReplaceMatch` that
+    /// follows as sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    match_gone_to: Option<current_match::MatchGoneTo>,
 }
 
 /// Issue #615 — the journalled part of a live [`PlacedEnds`]: the snapped
@@ -243,6 +247,7 @@ impl Engine {
                 caret: p.caret.clone(),
             }),
             markup_view: Some(self.markup_view()),
+            match_gone_to: self.match_gone_to().cloned(),
         }
     }
 
@@ -450,6 +455,7 @@ impl Engine {
         if self.live_placed_ends().is_none() {
             self.placed_ends = None;
         }
+        self.find.gone_to = session.match_gone_to;
         self.selection_changed()
     }
 }

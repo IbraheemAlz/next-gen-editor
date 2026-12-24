@@ -1600,6 +1600,11 @@ pub struct FindPageHighlights {
     /// One rect per line and direction run a match covers, in device px from
     /// the PAGE's top left corner.
     pub rects: Vec<Rect>,
+    /// Issue #1040 — those of the current match, which are not in `rects`
+    /// then, where the selection does not show which one it is: it covers a
+    /// whole field, the match only some of the field's text.
+    #[serde(default)]
+    pub current: Vec<Rect>,
 }
 
 /// Issue #845 — what a replacement did

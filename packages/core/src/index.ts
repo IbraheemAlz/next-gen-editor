@@ -112,7 +112,7 @@ export type { ScrollView, ViewBox } from './caretReveal';
 /* Issue #678 - a shortcut chord, or AltGr typing a character? */
 export { openExternalLink, normalizeLinkAddress, shownAddress } from './linkAddress';
 export type { TypedLinkAddress } from './linkAddress';
-export { shortcutChord, shortcutCode, typesAltGrCharacter } from './keyChord';
+export { historyShortcut, shortcutChord, shortcutCode, typesAltGrCharacter } from './keyChord';
 export type { ChordKeyEvent, ShortcutChord } from './keyChord';
 
 /* Issue #162 - the header or footer a story is in, also from its text boxes. */

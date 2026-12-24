@@ -7,8 +7,9 @@
 //! - the results ([`Engine::find_results`]) are one search of the immutable
 //!   tree, kept until the document, the field view or the query moves: the
 //!   list, "next" and the replacements of one keystroke read the same one;
-//! - the CURRENT match is not stored: it is the one the live selection
-//!   covers, so a click, an edit or an Undo can never leave it stale;
+//! - the CURRENT match is the one the user went to, for as long as the
+//!   selection that made stands (`current_match.rs`): a click, an edit or an
+//!   Undo can never leave it stale;
 //! - the highlights search only the paragraphs on the pages asked for (a
 //!   match never leaves its paragraph), so they cost the same on page 1 of
 //!   1 and of 500;
@@ -17,6 +18,7 @@
 //!   click uses.
 
 use super::*;
+use crate::current_match::PointedOut;
 use bridge::{FindPageHighlights, FindRow, MatchTarget, ReplaceReport};
 use engine::content_control::{ControlGuard, ControlRefusal};
 use engine::find::{
@@ -35,6 +37,14 @@ pub(crate) struct FindMemo {
     revision: u64,
     mutation_seq: u64,
     results: Rc<FindResults>,
+}
+
+/// What a search remembers between two commands.
+#[derive(Default)]
+pub(crate) struct FindState {
+    memo: RefCell<Option<FindMemo>>,
+    /// [`Engine::match_gone_to`].
+    pub(crate) gone_to: Option<current_match::MatchGoneTo>,
 }
 
 /// What a search box takes from the selection, in characters.
@@ -164,7 +174,7 @@ impl Engine {
 
     fn find_results(&self, query: &engine::find::FindQuery) -> Rc<FindResults> {
         let view = self.find_view();
-        if let Some(m) = self.find_memo.borrow().as_ref()
+        if let Some(m) = self.find.memo.borrow().as_ref()
             && m.query == *query
             && m.field_codes == view.field_codes
             && m.env == view.env
@@ -174,7 +184,7 @@ impl Engine {
             return m.results.clone();
         }
         let results = Rc::new(self.undo.current().find_all(query, &view));
-        *self.find_memo.borrow_mut() = (!query.text.is_empty()).then(|| FindMemo {
+        *self.find.memo.borrow_mut() = (!query.text.is_empty()).then(|| FindMemo {
             query: query.clone(),
             field_codes: view.field_codes,
             env: view.env,
@@ -189,69 +199,32 @@ impl Engine {
         self.active_story.part().unwrap_or_else(StoryRef::body)
     }
 
-    /// The live selection in the document's terms, start before end.
-    fn find_origin(&self) -> Option<(FindPosition, FindPosition)> {
-        let sel = self.selection.as_ref()?;
-        let story = self.live_story();
-        let place = |p: BridgeLogicalPos| FindPosition {
-            story: story.clone(),
-            path: bridge_to_engine_path(p.path),
-            offset: p.offset,
-        };
-        let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
-        Some((place(start), place(end)))
-    }
-
-    /// The match the selection covers: exactly, or grown over the field the
-    /// match reaches into (issue #77: a selection never cuts a field). Read
-    /// off the selection alone: `ReplaceMatch` is journalled as sent, and a
-    /// replay knows nothing else of what the user went to.
-    fn current_match(&self, results: &FindResults) -> Option<usize> {
-        if self.selection.as_ref()?.kind != SelectionKind::Linear {
-            return None;
-        }
-        let (start, end) = self.find_origin()?;
-        if start.path != end.path || start.offset >= end.offset {
-            return None;
-        }
-        let path = engine_to_bridge_path(start.path.clone());
-        (results.first_from(&start)..results.matches.len())
-            .map_while(|i| {
-                let (story, p, m) = results.place(i)?;
-                (*story == start.story && *p == start.path && m.end <= end.offset).then_some((i, m))
-            })
-            .find(|(_, m)| {
-                let (a, b) = self.match_selection(&path, *m);
-                (a.offset, b.offset) == (start.offset, end.offset)
-            })
-            .map(|(i, _)| i)
-    }
-
-    /// The selection of match `m` in the active story's paragraph `path`.
-    fn match_selection(
+    /// The selection of the match `[start, end)` in the active story's
+    /// paragraph `path`: grown over the fields it reaches into (issue #77).
+    pub(crate) fn match_selection(
         &self,
         path: &BridgeBlockPath,
-        m: FoundMatch,
+        (start, end): (u32, u32),
     ) -> (BridgeLogicalPos, BridgeLogicalPos) {
         let at = |offset| BridgeLogicalPos {
             path: path.clone(),
             offset,
         };
-        self.widen_selection_over_fields(at(m.start), at(m.end), None)
+        self.widen_selection_over_fields(at(start), at(end), None)
     }
 
     /// `Command::GetFindSeed`.
     pub(crate) fn do_get_find_seed(&self) -> Event {
         let seed = || {
-            let sel = self.selection.as_ref()?;
-            let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
+            let (start, end) = self.find_origin()?;
+            let linear = self.selection.as_ref()?.kind == SelectionKind::Linear;
             let long = end.offset.saturating_sub(start.offset) as usize > 4 * LONGEST_SEED;
-            if sel.kind != SelectionKind::Linear || start.path != end.path || long {
+            if !linear || start.path != end.path || long {
                 return None;
             }
             let doc = self.undo.current();
             Reader::new(doc)
-                .paragraph(&self.live_story(), &bridge_to_engine_path(start.path))?
+                .paragraph(&start.story, &start.path)?
                 .seed(doc, start.offset, end.offset, &self.find_view())
                 .filter(|t| t.chars().count() <= LONGEST_SEED)
         };
@@ -393,10 +366,13 @@ impl Engine {
                 self.enter_story(entry);
                 switched = true;
             }
-            let (anchor, caret) = self.match_selection(&engine_to_bridge_path(path), m);
+            let path = engine_to_bridge_path(path);
+            let range = (m.start, m.end);
+            let (anchor, caret) = self.match_selection(&path, range);
             self.pending_format = None;
             self.caret_affinity = CaretAffinity::default();
             self.store_selection(anchor, caret, None);
+            self.note_match(path, range);
             break;
         }
         if (switched || self.lazy_layout.min_target_y != start_target)
@@ -521,7 +497,7 @@ impl Engine {
 
     /// The page the user is working on: the active story's, else the first
     /// one showing the caret's block.
-    fn selection_page_hint(&self) -> usize {
+    pub(crate) fn selection_page_hint(&self) -> usize {
         match &self.active_story {
             StoryTarget::Header { page, .. }
             | StoryTarget::Footer { page, .. }
@@ -832,6 +808,7 @@ impl Engine {
             if let Err(e) = self.ensure_layout_snapshot(self.scale(), false, target_y) {
                 return *e;
             }
+            let current = self.match_to_point_out(&mut finder);
             let snap = self.layout_snapshot.borrow();
             let laid = snap
                 .iter()
@@ -839,15 +816,24 @@ impl Engine {
                 .skip(first_page as usize)
                 .take_while(|(k, _)| *k <= last_page as usize);
             for (k, (page, paths)) in laid {
-                let mut rects = Vec::new();
+                let mut found = FindPageHighlights {
+                    page: k as u32,
+                    rects: Vec::new(),
+                    current: Vec::new(),
+                };
+                let current = current
+                    .as_ref()
+                    .filter(|c| c.page.is_none_or(|page| page == k));
                 for part in page_parts(page, paths, doc, &self.fonts) {
-                    part.highlights(doc, self.field_code_view, &mut finder, &mut rects);
+                    part.highlights(
+                        doc,
+                        self.field_code_view,
+                        &mut finder,
+                        (&mut found, current),
+                    );
                 }
-                if !rects.is_empty() {
-                    pages.push(FindPageHighlights {
-                        page: k as u32,
-                        rects,
-                    });
+                if !(found.rects.is_empty() && found.current.is_empty()) {
+                    pages.push(found);
                 }
             }
         }
@@ -1164,13 +1150,14 @@ impl PagePart {
         }
     }
 
-    /// Append the rectangles of every match among these lines.
+    /// Append the rectangles of every match among these lines, those of the
+    /// one to point out apart.
     fn highlights(
         mut self,
         doc: &DocumentTree,
         code_view: bool,
         finder: &mut Finder<'_>,
-        out: &mut Vec<BridgeRect>,
+        (out, current): (&mut FindPageHighlights, Option<&PointedOut>),
     ) {
         let tree = if self.story.is_body() {
             Cow::Borrowed(doc)
@@ -1198,7 +1185,14 @@ impl PagePart {
                     offset: painted.map_or(offset, |f| through_fields(&stored, f, offset, false)),
                 };
                 let rects = selection_rects_geom(lines, &at(start), &at(end));
-                out.extend(rects.into_iter().filter_map(|mut r| {
+                let is_current = current.is_some_and(|c| {
+                    (&c.story, &c.path, c.range) == (&self.story, &path, (start, end))
+                });
+                let to = match is_current {
+                    true => &mut out.current,
+                    false => &mut out.rects,
+                };
+                to.extend(rects.into_iter().filter_map(|mut r| {
                     r.h = r.h.min(self.bottom - r.y);
                     (r.h > 0.0 && r.w > 0.0).then_some(r)
                 }));
