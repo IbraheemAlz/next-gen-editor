@@ -337,6 +337,54 @@ impl Engine {
         }
     }
 
+    /// Issue #1230 — a composition begun at `began` was left for another place
+    /// of the same formula, `live`, and its text is in it now, the caret behind
+    /// that: back to `live`, past the text when that is in front of it in its
+    /// row. `false`: `live` is not in that formula.
+    pub(super) fn past_composed(&mut self, live: &SelectionState, began: &SelectionState) -> bool {
+        use SelectionKind::Equation;
+        let range = |s: &SelectionState| ordered(s.anchor.clone(), s.caret.clone());
+        let Some(now) = self
+            .selection
+            .as_mut()
+            .filter(|_| range(live) == range(began))
+        else {
+            return false;
+        };
+        let (
+            Equation { anchor, caret },
+            Equation {
+                anchor: from,
+                caret: to,
+            },
+            Equation { caret: behind, .. },
+        ) = (&live.kind, &began.kind, &now.kind)
+        else {
+            return false;
+        };
+        let (row, end) = (&behind.path, from.at.max(to.at));
+        let one_row = from.path == *row && to.path == *row;
+        let past = |place: &EquationPos| {
+            let mut place = place.clone();
+            if one_row && place.path.starts_with(row) {
+                let item = match place.path.get_mut(row.len()) {
+                    Some(item) => item,
+                    None => &mut place.at,
+                };
+                if *item >= end {
+                    *item = item.saturating_add(behind.at).saturating_sub(end);
+                }
+            }
+            place
+        };
+        now.kind = Equation {
+            anchor: past(anchor),
+            caret: past(caret),
+        };
+        self.check_equation();
+        true
+    }
+
     /// The structure that `text`, just typed as `count` characters, completes:
     /// an undo step of its own behind the typing that was answered with
     /// `typed`.

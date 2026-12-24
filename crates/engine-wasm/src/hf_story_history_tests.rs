@@ -1,6 +1,12 @@
 //! Issue #715 — Undo / Redo while a header / footer is open keep editing
 //! the header of the SAME section.
 //!
+//! A step leads to its own place (issue #1354: one of the body closes the
+//! header, `undo_place_tests.rs`), so the open header has to be found again only
+//! where a step has none: a command given before anybody had clicked, or a
+//! session from before the places were kept ([`forget_places`]). A review
+//! decision goes the same way (`review_story.rs`).
+//!
 //! The open story remembered its section as a raw body block index (the
 //! first block of the entered page). The undo stack is shared with the
 //! body, so an Undo / Redo that reaches a body edit made before the entry
@@ -93,6 +99,11 @@ fn put_body_caret(e: &mut Engine, block: u32, offset: u32) {
     });
 }
 
+/// The steps so far have no place of their own.
+fn forget_places(e: &mut Engine) {
+    e.undo_carets.clear();
+}
+
 fn type_text(e: &mut Engine, text: &str) -> Event {
     apply(
         e,
@@ -135,6 +146,7 @@ fn undo_of_a_merge_in_front_keeps_the_header_of_the_entered_section() {
     /* Undo the typing, then the merge (the shared stack reaches the body
     edit made before the entry). */
     apply(&mut e, Command::Undo);
+    forget_places(&mut e);
     let after = apply(&mut e, Command::Undo);
     assert_eq!(e.undo.current().block_count(), 4, "the merge is undone");
     assert_eq!(
@@ -178,6 +190,7 @@ fn undo_of_a_split_in_front_does_not_slide_onto_the_next_section() {
         },
     );
     assert_eq!(story(&entered), ("hdr1".into(), 1, 1));
+    forget_places(&mut e);
     let after = apply(&mut e, Command::Undo);
     assert_eq!(e.undo.current().block_count(), 4, "the split is undone");
     assert_eq!(story(&after), ("hdr1".into(), 1, 1));
@@ -217,9 +230,7 @@ fn redo_of_a_section_break_in_front_follows_the_section() {
         },
     );
     assert_eq!(story(&entered), ("hdr1".into(), 1, 1));
-    /* With its place recorded the step leads out of the header (issue #1259);
-    a session from before that keeps the header open. */
-    e.undo_carets.clear();
+    forget_places(&mut e);
     let redone = apply(&mut e, Command::Redo);
     assert_eq!(e.undo.current().effective_sections().len(), 3);
     assert_eq!(
@@ -263,6 +274,7 @@ fn the_anchor_page_follows_the_section_to_its_new_first_page() {
         },
     );
     assert_eq!(story(&entered), ("hdr1".into(), 2, 1));
+    forget_places(&mut e);
     let after = apply(&mut e, Command::Undo);
     assert_eq!(
         story(&after),

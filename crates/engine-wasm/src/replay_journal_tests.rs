@@ -1123,11 +1123,11 @@ fn a_cell_step_that_appends_a_row_is_journalled_as_sent() {
     );
 }
 
-/// Issue #787 — an Undo that moves the paragraph an open text box is
-/// anchored in follows the box without a layout too: the typing after it is
-/// recovered into the box it went to.
+/// Issue #787 — a change that moves the paragraph an open text box is anchored
+/// in (what was recorded in front of it is rejected) follows the box without a
+/// layout too: the typing after it is recovered into the box it went to.
 #[test]
-fn an_undo_that_moves_the_open_text_box_replays_into_it() {
+fn a_decision_that_moves_the_open_text_box_replays_into_it() {
     let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
     let host = text_box_history_tests::long_host();
     s.run(open_text(&format!("alpha\nbeta\n{host}\nsecond")));
@@ -1147,10 +1147,20 @@ fn an_undo_that_moves_the_open_text_box_replays_into_it() {
         },
         caret: bpos_top(0, 2),
     });
+    s.run(Command::ToggleTrackChanges { enabled: true });
     s.run(Command::SplitParagraph { at: None });
+    s.run(Command::ToggleTrackChanges { enabled: false });
     let (page, at) = text_box_history_tests::point_in_box(&s.e, 0);
     s.run(Command::PlaceCaretAtPoint { page, at });
-    s.run(Command::Undo);
+    assert_eq!(
+        s.e.undo.current().text_box_addresses()[0].0,
+        EngineBlockPath::top(3)
+    );
+    s.run(Command::RejectAllRevisions);
+    assert_eq!(
+        s.e.undo.current().text_box_addresses()[0].0,
+        EngineBlockPath::top(2)
+    );
     s.run(type_text("X"));
     let doc = s.e.undo.current();
     let (host, byte) = doc.text_box_addresses()[0].clone();

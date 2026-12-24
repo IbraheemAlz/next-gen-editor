@@ -1,5 +1,11 @@
 //! Issue #787 — Undo / Redo while a text box is open keep editing THAT box.
 //!
+//! A step leads to its own place (issue #1354: one of the body leaves the box,
+//! `undo_place_tests.rs`), so the open box has to be found again only where a
+//! step has none: a command given before anybody had clicked, or a session from
+//! before the places were kept ([`forget_places`]). A review decision and a
+//! field update go the same way.
+//!
 //! The open story is addressed by its anchor, a raw body position, and the
 //! undo stack is shared with the body: an Undo that reaches a body edit made
 //! before the box was entered moves the anchor. The old address then named
@@ -25,7 +31,7 @@ fn at(block: u32, offset: u32) -> EnginePos {
     EnginePos::new(EngineBlockPath::top(block), offset)
 }
 
-fn with_box(doc: &DocumentTree, pos: EnginePos, says: &str) -> DocumentTree {
+pub(super) fn with_box(doc: &DocumentTree, pos: EnginePos, says: &str) -> DocumentTree {
     let (doc, host, byte) = doc.insert_text_box_at(pos, 914_400, 685_800);
     doc.with_updated_text_box(&host, byte, vec![para(says)])
 }
@@ -105,6 +111,11 @@ fn at_box(rid: &str, page: u32) -> Option<(String, u32)> {
     Some((rid.into(), page))
 }
 
+/// The steps so far have no place of their own.
+fn forget_places(e: &mut Engine) {
+    e.undo_carets.clear();
+}
+
 fn type_text(e: &mut Engine, text: &str) {
     let text = text.into();
     let typed = apply(e, Command::InsertText { at: None, text });
@@ -130,6 +141,7 @@ fn undo_of_a_merge_in_front_keeps_the_box_open() {
 
     let typing_undone = apply(&mut e, Command::Undo);
     assert_eq!(story(&typing_undone), at_box("1@0", 0));
+    forget_places(&mut e);
     let merge_undone = apply(&mut e, Command::Undo);
     assert_eq!(e.undo.current().block_count(), 4);
     assert_eq!(story(&merge_undone), at_box("2@0", 0));
@@ -149,9 +161,7 @@ fn undo_of_a_merge_in_front_keeps_the_box_open() {
     apply(&mut e, delete);
     apply(&mut e, Command::Undo);
     click_box(&mut e, 0);
-    /* With its place recorded the step leads out of the box (issue #1259); a
-    session from before that keeps the box open. */
-    e.undo_carets.clear();
+    forget_places(&mut e);
     let merged_again = apply(&mut e, Command::Redo);
     assert_eq!(story(&merged_again), at_box("1@0", 0));
     type_text(&mut e, "Z");
@@ -166,6 +176,7 @@ fn undo_of_a_split_in_front_does_not_open_the_next_box() {
     put_caret(&mut e, 0, 2);
     apply(&mut e, Command::SplitParagraph { at: None });
     click_box(&mut e, 0);
+    forget_places(&mut e);
     let undone = apply(&mut e, Command::Undo);
     assert_eq!(e.undo.current().block_count(), 4);
     assert_eq!(story(&undone), at_box("2@0", 0));
@@ -180,6 +191,7 @@ fn undo_of_typing_in_front_of_the_anchor_keeps_the_box_open() {
     put_caret(&mut e, 2, 0);
     type_text(&mut e, "abc");
     click_box(&mut e, 0);
+    forget_places(&mut e);
     let undone = apply(&mut e, Command::Undo);
     assert_eq!(story(&undone), at_box("2@0", 0));
     type_text(&mut e, "X");
@@ -212,6 +224,7 @@ fn undo_of_the_open_box_itself_returns_to_the_body() {
     apply(&mut e, insert);
     apply(&mut e, Command::ExitHeaderFooter);
     click_box(&mut e, 1);
+    forget_places(&mut e);
     let undone = apply(&mut e, Command::Undo);
     assert!(story(&undone).is_some(), "{undone:?}");
     type_text(&mut e, "Y");
@@ -231,6 +244,7 @@ fn the_story_reports_the_page_the_box_went_to() {
     let (page, _) = point_in_box(&e, 0);
     assert_eq!(page, 1);
     click_box(&mut e, 0);
+    forget_places(&mut e);
     let undone = apply(&mut e, Command::Undo);
     assert_eq!(story(&undone).map(|(_, page)| page), Some(0));
     type_text(&mut e, "X");
@@ -259,6 +273,7 @@ fn undo_in_the_outer_story_keeps_the_nested_box_open() {
     let nested = (EngineBlockPath::top(0), 2);
     let story = e.box_story((outer.0.clone(), 0, Some(nested)), 0);
     e.enter_box(story);
+    forget_places(&mut e);
     apply(&mut e, Command::Undo);
     type_text(&mut e, "X");
     assert_eq!(nested_text(&e), "Xnested");

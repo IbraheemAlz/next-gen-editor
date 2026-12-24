@@ -307,10 +307,12 @@ fn block_bytes(b: &LayoutBlock) -> usize {
     }
 }
 
-/// Bytes behind one run's glyph buffer, glyphs included (the run's own
-/// inline bytes are charged by its line's run `Vec`).
+/// Bytes behind one run: its glyph buffer, glyphs included, and the names of
+/// its faces (the run's own inline bytes are charged by its line's run `Vec`).
 fn run_heap_bytes(run: &layout::VisualRun) -> usize {
-    alloc_bytes::<layout::PositionedGlyph>(run.glyphs.len())
+    str_bytes(&run.font)
+        + opt_str_bytes(&run.metrics_font)
+        + alloc_bytes::<layout::PositionedGlyph>(run.glyphs.len())
         + run.glyphs.iter().map(glyph_heap_bytes).sum::<usize>()
         + match &run.reads_as {
             Some(layout::ReadsAs::Live(l)) => {

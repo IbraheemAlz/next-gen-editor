@@ -16,6 +16,14 @@
 //!   is typing. `DeleteAtCaret` at a collapsed caret opens a DELETE burst,
 //!   one kind per direction and unit (Backspace, Delete, Ctrl+Backspace,
 //!   Ctrl+Delete); a selection delete is a step of its own.
+//! - Issue #1230 — a letter from a dead key or an input method is typed like
+//!   any other. The composition changes nothing before it is committed, so
+//!   while it is under way, and when it is cancelled, it neither pushes a step
+//!   nor ends a burst. Committed, its text belongs to the typing burst it was
+//!   BEGUN in ([`TypingRun`]) or opens one: `café` is one step on every
+//!   keyboard. A click ends a composition, and the browser says so behind the
+//!   click: the text still goes to the burst it was begun in, which has ended
+//!   with it ([`crate::CompositionOrigin::left`]).
 //! - Issue #853 — an arrow key that nudges the selected floating picture
 //!   (`SetImageFraming` with nothing but one distance) opens a burst of that
 //!   picture's: a held key repeats some thirty times a second and would push
@@ -28,9 +36,9 @@
 //!   depth counts bursts, not keystrokes.
 //! - Every other logged command that changes the document or moves the
 //!   selection ends it: a click, an arrow key, Enter, a paste, formatting,
-//!   an IME composition (whose commit is a step of its own), undo / redo,
-//!   an open. View commands (scroll, zoom, paint) and read-backs do not;
-//!   an unlogged command (`Recover`) cannot, since replay never sees it.
+//!   undo / redo, an open. View commands (scroll, zoom, paint) and
+//!   read-backs do not; an unlogged command (`Recover`) cannot, since replay
+//!   never sees it.
 //!
 //! The burst rides its step's [`UndoCarets`] entry (`Engine::undo_carets`):
 //! `before` is the selection the first keystroke started from (what Undo
@@ -78,6 +86,26 @@ pub(crate) struct OpenBurst {
     pub(crate) revision: u64,
 }
 
+/// Issue #1230 — the typing burst a composition was begun in: the undo step
+/// that collects it, at the revision the burst had left. The step takes the
+/// composed text while it still is at that revision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TypingRun {
+    step: u64,
+    revision: u64,
+}
+
+/// Issue #1230 — `cmd` is about a composition, which is in the document only
+/// once it is committed: it ends no burst by itself.
+pub(crate) fn composes(cmd: &Command) -> bool {
+    matches!(
+        cmd,
+        Command::BeginComposition { .. }
+            | Command::UpdateComposition { .. }
+            | Command::EndComposition { .. }
+    )
+}
+
 /// Issue #774 — the burst `cmd` would open or continue given the live
 /// selection; `None` for every other command.
 pub(crate) fn burst_kind(cmd: &Command, selection: Option<&SelectionState>) -> Option<BurstKind> {
@@ -105,6 +133,11 @@ impl Engine {
     pub(crate) fn burst_for(&self, cmd: &Command) -> Option<BurstKind> {
         if let Some(picture) = self.nudged_picture(cmd) {
             return Some(BurstKind::Nudge { picture });
+        }
+        if let Command::EndComposition { commit: true } = cmd {
+            let c = self.composition.as_ref()?;
+            let typed = !c.text.is_empty() && !c.origin.left && self.selection.is_some();
+            return typed.then_some(BurstKind::Typing);
         }
         let kind = burst_kind(cmd, self.selection.as_ref())?;
         if let BurstKind::Delete { forward, .. } = kind
@@ -152,6 +185,36 @@ impl Engine {
         Some(std::hash::Hasher::finish(&hasher))
     }
 
+    /// Whether `cmd`, a command of `burst`, amends the undo step the burst
+    /// before it left.
+    pub(crate) fn amends_step(&self, cmd: &Command, burst: Option<BurstKind>) -> bool {
+        match cmd {
+            Command::EndComposition { commit } => *commit && self.commits_in_its_run(),
+            _ => burst.is_some_and(|kind| self.burst_continues(kind)),
+        }
+    }
+
+    /// Issue #1230 — the typing burst that goes on at the caret: what a
+    /// composition that begins here is part of. Over a selection there is
+    /// none: what replaces something opens a burst.
+    pub(crate) fn typing_run(&self) -> Option<TypingRun> {
+        let step = self.undo.current_step()?;
+        let revision = self.undo.revision();
+        self.burst_continues(BurstKind::Typing)
+            .then_some(TypingRun { step, revision })
+    }
+
+    /// Issue #1230 — whether the live composition has a text to commit, and
+    /// nothing was done since it was begun that is behind its burst.
+    pub(crate) fn commits_in_its_run(&self) -> bool {
+        let Some(c) = self.composition.as_ref().filter(|c| !c.text.is_empty()) else {
+            return false;
+        };
+        c.origin.run.is_some_and(|run| {
+            Some(run.step) == self.undo.current_step() && run.revision == self.undo.revision()
+        })
+    }
+
     /// Issue #774 — whether a `kind` command now continues the burst the
     /// current undo step collects (see the module docs).
     pub(crate) fn burst_continues(&self, kind: BurstKind) -> bool {
@@ -192,6 +255,9 @@ impl Engine {
         step_before: Option<u64>,
         breaks: bool,
     ) {
+        if breaks && let Some(c) = self.composition.as_mut() {
+            c.origin.left = true;
+        }
         let step = self.undo.current_step();
         let revision = self.undo.revision();
         let live = self.selection.clone();

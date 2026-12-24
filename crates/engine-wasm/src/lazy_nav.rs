@@ -585,7 +585,8 @@ impl Engine {
     /// carried ideal-x column like `Down` / `Up`. `PageDown` first grows
     /// the band until its settled pages reach that depth, so the target
     /// line is laid before it is chosen. Past the document's end / start
-    /// the last / first line is the target (Word parity). Epic #555 — the
+    /// the last / first line is the target; from that line the caret does not
+    /// move, only the view (measured in Word, issue #673). Epic #555 — the
     /// caret's line is the one [`caret_line`] resolves (its line hint), a
     /// target inside a table is a line of the cell under the ideal x
     /// ([`reachable_at_x`]), and the answer carries the [`LineHint`] that

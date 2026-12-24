@@ -97,6 +97,7 @@ pub enum Event {
     UndoStateChanged {
         can_undo: bool,
         can_redo: bool,
+        /// [`Event::SelectionChanged`]'s `undo_depth`.
         undo_depth: u32,
     },
     DocumentLoaded {

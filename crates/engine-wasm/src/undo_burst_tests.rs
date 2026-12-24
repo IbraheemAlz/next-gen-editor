@@ -373,33 +373,6 @@ fn a_tracked_typing_burst_is_one_step() {
     assert!(revision_rows(e.undo.current()).is_empty());
 }
 
-/// An IME commit is one step of its own: the composition ends the typing
-/// burst before it, and typing after the commit starts a new one.
-#[test]
-fn an_ime_commit_is_its_own_step() {
-    let mut e = engine("");
-    let base = e.undo.depth();
-    type_keys(&mut e, "ab");
-    apply(&mut e, Command::BeginComposition { at: None });
-    apply(
-        &mut e,
-        Command::UpdateComposition {
-            text: "xy".to_string(),
-            target_range: None,
-        },
-    );
-    apply(&mut e, Command::EndComposition { commit: true });
-    type_keys(&mut e, "c");
-    assert_eq!(text(&e, 0), "abxyc");
-    assert_eq!(e.undo.depth(), base + 3);
-    undo(&mut e);
-    assert_eq!(text(&e, 0), "abxy");
-    undo(&mut e);
-    assert_eq!((text(&e, 0), caret(&e)), ("ab".to_string(), top(0, 2)));
-    undo(&mut e);
-    assert_eq!(text(&e, 0), "");
-}
-
 /// A burst in a header story is one step, and a burst never spans two
 /// cells (the caret jumped, so the second cell starts a new one).
 #[test]
@@ -484,7 +457,15 @@ fn fuzz_native_replay_rebuilds_the_same_undo_steps() {
         caret: bpos_top(0, 3),
     });
     session.extend([delete(false), delete(false), delete(true)]);
-    session.extend("XY".chars().map(|c| insert(&c.to_string())));
+    /* Issue #1230 — a composed letter in the middle of the last burst. */
+    session.push(insert("X"));
+    session.push(Command::BeginComposition { at: None });
+    session.extend(["´", "é"].map(|text| Command::UpdateComposition {
+        text: text.to_string(),
+        target_range: None,
+    }));
+    session.push(Command::EndComposition { commit: true });
+    session.push(insert("Y"));
 
     let mut live = Engine::new_headless(DocumentTree::from_text(""));
     let base = live.snapshot_bytes().expect("base snapshot");
@@ -512,7 +493,7 @@ fn fuzz_native_replay_rebuilds_the_same_undo_steps() {
     let full = recover(base, session.clone());
     let tail = recover(mid, session[mid_burst..].to_vec());
 
-    /* base, "one two", Enter, "three", Backspace x2, Delete, "XY" */
+    /* base, "one two", Enter, "three", Backspace x2, Delete, "XéY" */
     assert_eq!(live.undo_depth(), 7);
     let walk = |mut e: Engine| {
         let mut states = vec![(
