@@ -11292,6 +11292,11 @@ mod tests {
                     );
                     ("<textbox>".into(), *width_emu, *height_emu)
                 }
+                /* Issue #860 — as wide as its text line. */
+                InlineKind::HorizontalLine(l) => {
+                    assert_eq!(l.width, engine::horizontal_line::HorizontalLineWidth::Full);
+                    ("<line>".into(), 0, l.height_emu)
+                }
                 other => panic!("{other:?}"),
             })
             .collect();
@@ -11299,7 +11304,7 @@ mod tests {
             kinds,
             [
                 ("<textbox>".into(), 1_828_800, 914_400),
-                (String::new(), 0, 19_050),
+                ("<line>".into(), 0, 19_050),
                 ("rId9".into(), 914_400, 457_200)
             ]
         );
