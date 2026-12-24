@@ -461,11 +461,11 @@ fn run_default() -> Result<()> {
     tracked_stories::run_tracked_stories_roundtrip()?;
     tracked_stories::run_tracked_rectangle_roundtrip()?;
     tracked_stories::run_tracked_picture_roundtrip()?;
+    /* Step 155 — issue #858: formulas keep their bytes. */
+    formulas::run_formulas_roundtrip()?;
     /* Step 95 — issue #191: cropped / padded / turned / mirrored pictures;
     a resize or a drag changes its own numbers only. */
     picture_framing::run_picture_framing_roundtrip()?;
-    /* Step 155 — issue #858: formulas keep their bytes. */
-    formulas::run_formulas_roundtrip()?;
 
     println!("\nPASS");
     Ok(())
