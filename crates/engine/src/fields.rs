@@ -639,6 +639,7 @@ fn right_to_left_code(instruction: &str, locked: bool) -> crate::FieldSource {
         open: [begin, run(&code), mark("separate")].concat().into_bytes(),
         close: mark("end").into_bytes(),
         locked,
+        by_hand: false,
     }
 }
 

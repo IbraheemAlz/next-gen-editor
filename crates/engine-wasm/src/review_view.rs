@@ -708,9 +708,17 @@ impl Engine {
                 return D::Nothing;
             };
             let code_view = e.field_code_view;
-            e.with_selection_doc(|d| {
-                Self::collapsed_delete_plan(d, caret, forward, by_word, code_view)
-            })
+            let plan = e.with_selection_doc(|d| {
+                Self::collapsed_delete_plan(d, caret.clone(), forward, by_word, code_view)
+            });
+            /* Issue #1132 — a caret in the result takes a letter of it. */
+            match plan {
+                D::SelectField(lo, hi) => match e.delete_target(caret, forward, by_word) {
+                    Some(FieldDeleteStep::Delete(lo, hi)) => D::Range(lo, hi),
+                    _ => D::SelectField(lo, hi),
+                },
+                plan => plan,
+            }
         };
         self.decide_on_page(plan, |e, way, planned| {
             let range = |lo: BridgeLogicalPos, hi: BridgeLogicalPos| way.range(&lo, &hi);

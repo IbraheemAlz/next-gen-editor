@@ -44,6 +44,14 @@ paths:
 - Names come in the language of the RESULT's run (`field_language`): `date_language.rs`, `date_names.txt` (CLDR). A
   field made or changed in right-to-left text gets `<w:rtl/>` on its code (`with_field_code_spelled`).
 - A right-to-left paragraph is offered a Gregorian and a Hijri date (`FieldButtons`), any other the one date.
+- **A date or a name corrected by hand is on the page and in the file as typed, until F9 or the next opening (#1132).**
+  `FieldSource::by_hand` says so (`field_result.rs`: only DATE, TIME, FILENAME, AUTHOR; a page number is always the
+  page's); layout and saves ask `Paragraph::self_updating_fields()`, never `live_fields()`. A tracked change over a part
+  of a result holds the live value back the same way (#1131): accepted it is by hand, rejected the field is live again.
+- **Text typed in a result where one just deleted is the result's (`caret_in_result.rs`),** until a command moves the
+  caret, and only up to the first space beyond as many as were deleted: an update must not take the next sentence.
+- **A paragraph mark inside a result cuts no field (#1133, `cut_fields.rs`):** `split_at` leaves a `Head` and a `Tail`,
+  `concat` makes it one again; which halves without their other end become text is `whole_fields.rs` alone.
 - Browser: `list-number-look`, `list-numbering-word`, `paste-web-lists`, `arabic-dates`, `field-update`.
 
 ## Rules that stood in CLAUDE.md until 2026-12-24

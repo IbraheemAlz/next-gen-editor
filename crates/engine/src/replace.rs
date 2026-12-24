@@ -361,6 +361,12 @@ impl Paragraph {
         };
         self.fields
             .retain(|f| !f.is_local() || !(cut(f.start) || cut(f.end)));
+        for f in self.fields.iter_mut().filter(|f| f.is_local()) {
+            let first = changes.partition_point(|(s, _, _)| *s < f.start);
+            if changes.get(first).is_some_and(|(_, e, _)| *e <= f.end) {
+                f.note_by_hand();
+            }
+        }
         for f in &mut self.fields {
             (f.start, f.end) = (map(f.start), map(f.end));
         }
@@ -438,9 +444,10 @@ impl Paragraph {
         if text.is_empty() {
             return edits;
         }
-        let before = self.revisions.clone();
+        let (before, had) = (self.revisions.clone(), self.fields.clone());
         /* The replaced text's own look goes on below, a link's included. */
         let edit = self.insert_inheriting(start, text, &CharacterStyles::new());
+        self.corrected_in_review(&had);
         tracked::record_insertion(
             self,
             &before,

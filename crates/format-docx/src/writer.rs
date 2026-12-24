@@ -3199,13 +3199,12 @@ fn open_field<'a>(
         let del_form = s.open.windows(DEL.len()).any(|w| w == DEL);
         in_del == del_form && s.is_current(&f.instruction) && !s.open.is_empty()
     });
-    let simple = |s: &engine::FieldSource| s.open.starts_with(b"<w:fldSimple");
     match src {
-        Some(s) if simple(s) && simple_field_nests(f, para) => {
+        Some(s) if s.is_element() && simple_field_nests(f, para) => {
             push_utf8(&s.open, out);
             Some(s.close.as_slice())
         }
-        Some(s) if !simple(s) => {
+        Some(s) if !s.is_element() => {
             push_utf8(&s.open, out);
             (!s.close.is_empty()).then_some(s.close.as_slice())
         }
@@ -3259,7 +3258,7 @@ fn emit_span_event(f: &Field, out: &mut String) {
     let src = f.source.as_deref();
     match f.span {
         Some(engine::FieldSpan::Head) => match src {
-            Some(s) if s.is_current(&f.instruction) && !s.open.is_empty() => {
+            Some(s) if s.is_current(&f.instruction) && !s.open.is_empty() && !s.is_element() => {
                 push_utf8(&s.open, out)
             }
             _ => emit_field_prologue(f, false, out),

@@ -270,6 +270,7 @@ impl FieldSourceTracker {
             open: open.to_vec(),
             close: Vec::new(),
             locked: b.locked,
+            by_hand: false,
         }));
         /* The markers captured inside the prologue (a form field's name
         bookmark, text-less runs) ride its bytes now. */
@@ -339,6 +340,7 @@ impl FieldSourceTracker {
                 open: open.to_vec(),
                 close: Vec::new(),
                 locked: b.locked,
+                by_hand: false,
             }))
         };
         if one_paragraph {
@@ -3117,6 +3119,7 @@ pub(crate) fn parse_document_xml_with_events(
                                     open: [t, b">"].concat(),
                                     close: b"</w:fldSimple>".to_vec(),
                                     locked: false,
+                                    by_hand: false,
                                 })
                             });
                         para_fields.push(engine::Field {
@@ -4036,6 +4039,7 @@ pub(crate) fn parse_document_xml_with_events(
                                         open,
                                         close,
                                         locked,
+                                        by_hand: false,
                                     })
                                 });
                                 let source =

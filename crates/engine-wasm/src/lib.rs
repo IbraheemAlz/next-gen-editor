@@ -66,6 +66,8 @@ mod bookmarks;
 mod border_wire;
 mod break_commands;
 mod captions;
+/// Issue #1132 — a caret at an end of a field's result that belongs to it.
+mod caret_in_result;
 /// Issue #256 — a page break in a table cell does nothing.
 mod cell_breaks;
 mod change_bars;
@@ -525,6 +527,10 @@ struct EngineSnapshotV1 {
     /// written down ([`file_password`]).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     file_has_password: bool,
+    /// Issue #1132 — [`Engine::caret_in_result`]: a replayed keystroke goes on
+    /// where the live one did. Absent when there is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    caret_in_result: Option<caret_in_result::CaretInResult>,
 }
 
 /// Issue #212 — the cached detached package (see `Engine::detached_package`).
@@ -1869,6 +1875,9 @@ pub struct Engine {
     /// same story and document revision; never persisted (a restored
     /// session extends from its snapped ends).
     placed_ends: Option<PlacedEnds>,
+    /// Issue #1132 — whether the caret stands in a field's result
+    /// ([`Engine::caret_in_result`]).
+    in_result: caret_in_result::InResult,
     /// Issues #47 / #67 — how the page shows tracked changes
     /// ([`review_view`]). A view: no history, nothing a save writes.
     review: review_view::ReviewPage,
@@ -1957,6 +1966,7 @@ fn assemble_engine(
         mark_selection: None,
         layout_audit: std::rc::Rc::default(),
         placed_ends: None,
+        in_result: Default::default(),
         review: Default::default(),
         equation_builds: None,
         file_password: Default::default(),
@@ -12033,6 +12043,9 @@ impl Engine {
         let step_before = self.undo.current_step();
         let object = self.object_before(&cmd);
         let was = self.before_step(&cmd);
+        /* Issue #1132 — and what a deletion there compares with. */
+        let erased = self.before_erasing(cmd_kind);
+        let in_result = self.caret_in_result().cloned();
         /* Issue #774 — a keystroke that continues the burst the current
         step collects amends that step instead of pushing one. */
         let meta = cmd.meta();
@@ -12073,6 +12086,7 @@ impl Engine {
         if self.mutation_seq == seq_before && self.undo.revision() != revision_before {
             self.mutation_seq += 1;
         }
+        self.settle_caret_in_result(meta.moves_selection, erased, in_result, revision_before);
         /* Issue #489 — "this selection includes its last mark" outlives
         only the commands that leave that very selection in place. */
         if self.mark_selection.is_some() && self.live_mark_selection().is_none() {
@@ -14226,6 +14240,7 @@ impl Engine {
             undo_carets,
             markup_view: self.markup_view(),
             file_has_password: self.file_password != file_password::FilePassword::None,
+            caret_in_result: self.caret_in_result().cloned(),
         }
     }
 
@@ -14512,6 +14527,8 @@ impl Engine {
         self.a11y_cache = None;
         self.dirty.invalidate(full_page_rect(self.scale()));
         self.revalidate_selection_session();
+        self.in_result =
+            caret_in_result::InResult::restored(s.caret_in_result, self.undo.revision());
         RestoreReport {
             package_lost,
             bounds_repaired,
@@ -17674,6 +17691,12 @@ impl Engine {
             if !regenerate_tocs && matches!(site.story, engine::FieldStory::TextBox(_)) {
                 return None;
             }
+            /* Issues #1131 / #1132 — a result somebody corrected is saved as
+            the page shows it; F9 writes it new. */
+            let corrected = site.field.is_by_hand() || site.paragraph.has_change_inside(site.field);
+            if corrected && !regenerate_tocs {
+                return None;
+            }
             /* Issue #697 — dispatch the keyword once (the evaluator takes
             the typed field, no second tokenization). */
             let typed = site.field.typed();
@@ -17700,7 +17723,10 @@ impl Engine {
             }
             value
         });
-        (new_doc, changed)
+        match new_doc.without_corrections().filter(|_| regenerate_tocs) {
+            Some(updated) => (updated, true),
+            None => (new_doc, changed),
+        }
     }
 
     /// Issue #77 — `(story, paragraph path, field index) → live value`
@@ -17740,7 +17766,7 @@ impl Engine {
                 let Some(v) = lf.evaluated_text.as_deref() else {
                     continue;
                 };
-                let Some((index, _)) = sp.live_fields().find(|(_, f)| {
+                let Some((index, _)) = sp.self_updating_fields().find(|(_, f)| {
                     /* Issue #697 — by the whole range: two fields can
                     start at one byte (a nested one, an empty one). */
                     f.start == lf.byte_range.start && f.end == lf.byte_range.end
@@ -22210,6 +22236,8 @@ impl Engine {
         } else {
             base.insert_text(at.clone(), text)
         };
+        /* Issue #1132 — a correction goes into the field's result. */
+        let new_doc = self.typed_into_result(new_doc, doc, (&from, &to), &at, text);
         /* Issue #1120 — over a content control's first words: its text. */
         let new_doc = doc.text_in_its_control(new_doc, (&from, &to), &at, text.len() as u32);
         /* Issue #662 — with review mode on the direction is recorded too. */
@@ -22757,9 +22785,23 @@ impl Engine {
         forward: bool,
         by_word: bool,
     ) -> Option<FieldDeleteStep> {
-        self.with_selection_doc(|d| {
-            Self::delete_target_in(d, self.field_code_view, caret, forward, by_word)
-        })
+        let step = self.with_selection_doc(|d| {
+            Self::delete_target_in(d, self.field_code_view, caret.clone(), forward, by_word)
+        })?;
+        /* Issue #1132 — not when the caret stands in the result. */
+        let raw = |lo: &BridgeLogicalPos, hi: &BridgeLogicalPos| {
+            let (from, to) = self.delete_target_raw(caret, forward, by_word)?;
+            let inside = from.path == to.path
+                && (lo.path == from.path && lo.offset <= from.offset)
+                && (hi.path == to.path && to.offset <= hi.offset);
+            inside.then_some(FieldDeleteStep::Delete(from, to))
+        };
+        match &step {
+            FieldDeleteStep::Select(lo, hi) if self.erases_in_result(forward) => {
+                raw(lo, hi).or(Some(step))
+            }
+            _ => Some(step),
+        }
     }
 
     fn delete_target_raw(
@@ -26428,6 +26470,7 @@ mod tests {
             mark_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
+            in_result: Default::default(),
             review: Default::default(),
             equation_builds: None,
             file_password: Default::default(),
@@ -27322,6 +27365,7 @@ mod tests {
             mark_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
+            in_result: Default::default(),
             review: Default::default(),
             equation_builds: None,
             file_password: Default::default(),
@@ -27400,6 +27444,7 @@ mod tests {
             mark_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
+            in_result: Default::default(),
             review: Default::default(),
             equation_builds: None,
             file_password: Default::default(),
@@ -27469,6 +27514,7 @@ mod tests {
             mark_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
+            in_result: Default::default(),
             review: Default::default(),
             equation_builds: None,
             file_password: Default::default(),
@@ -27621,6 +27667,7 @@ mod tests {
             mark_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
+            in_result: Default::default(),
             review: Default::default(),
             equation_builds: None,
             file_password: Default::default(),
@@ -28359,6 +28406,7 @@ mod tests {
                 mark_selection: None,
                 layout_audit: std::rc::Rc::default(),
                 placed_ends: None,
+                in_result: Default::default(),
                 review: Default::default(),
                 equation_builds: None,
                 file_password: Default::default(),
@@ -32199,6 +32247,7 @@ mod tests {
             mark_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
+            in_result: Default::default(),
             review: Default::default(),
             equation_builds: None,
             file_password: Default::default(),

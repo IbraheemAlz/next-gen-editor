@@ -205,9 +205,14 @@ mod change_case;
 mod change_case_tests;
 mod direct_borders;
 pub use direct_borders::{BorderEdges, BordersApart};
+/// Issue #1133 — a paragraph mark in the result of a field.
+mod cut_fields;
 #[cfg(test)]
 mod direct_borders_tests;
+/// Issues #1131 / #1132 — a field's result somebody corrected.
+mod field_result;
 pub mod fields;
+pub use field_result::{ResultEdge, Struck, correcting_part};
 /// Issue #845 — THE text matcher and the search over a document.
 pub mod find;
 #[cfg(test)]
@@ -4498,6 +4503,9 @@ pub struct FieldSource {
     /// Issue #1205 — `w:fldLock`: [`Field::is_locked`].
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub locked: bool,
+    /// Issue #1132 — [`Field::is_by_hand`]. No file says it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub by_hand: bool,
 }
 
 impl FieldSource {
@@ -6140,8 +6148,7 @@ impl Paragraph {
         /* Issue #43 — FIELD anchors shift too (they render live now;
         a stale range would repaint the wrong bytes). Typing at a
         field's start boundary stays outside (shift); strictly inside
-        grows the field (the cached result was hand-edited — the next
-        resolution overwrites it wholesale). */
+        grows the field: its result is by hand from now on (#1132). */
         let slot = self.slot_for_text(off);
         for (i, f) in self.fields.iter_mut().enumerate() {
             /* Issue #984 — the end of a multi-paragraph field is a point,
@@ -6156,6 +6163,9 @@ impl Paragraph {
                 f.end += len;
             } else if f.end > off {
                 f.end += len;
+                if f.is_local() {
+                    f.note_by_hand();
+                }
             }
         }
         /* Issue #242 — hyperlinks follow their text the same way
@@ -6469,11 +6479,12 @@ impl Paragraph {
                     ..f.clone()
                 });
             } else if f.start <= s && f.end >= e {
-                let nf = Field {
+                let mut nf = Field {
                     start: f.start,
                     end: f.end - gap,
                     ..f.clone()
                 };
+                nf.note_by_hand();
                 if nf.start < nf.end {
                     fields.push(nf);
                 }
@@ -6595,8 +6606,8 @@ impl Paragraph {
         (see its comment). Hyperlinks and revisions remap through the
         edit each half is (issue #292, below): a link or a tracked change
         straddling the split point continues on both halves. FIELDS remap
-        (issue #43): whole-side fields survive, a field straddling the
-        split point is dropped (the atom is broken). */
+        (issue #43): whole-side fields survive, one straddling the split
+        point has its beginning left and its end right (#1133). */
         let mut fields_left = Vec::new();
         let mut fields_right = Vec::new();
         for (i, f) in self.fields.iter().enumerate() {
@@ -6633,7 +6644,13 @@ impl Paragraph {
                     end: f.end - at,
                     ..f.clone()
                 }),
-                None => {}
+                /* Issue #1133 — the field goes on over the new mark. Of two
+                that end at one place the inner one ends first. */
+                None => {
+                    let (head, tail) = f.cut_at(at);
+                    fields_left.push(head);
+                    fields_right.insert(0, tail);
+                }
             }
         }
         /* Issue #80 — inline objects travel with the half that holds
@@ -6821,6 +6838,7 @@ impl Paragraph {
                 ..f.clone()
             });
         }
+        cut_fields::join_cut_fields(&mut fields, self.fields.len());
         let mut bookmarks = self.bookmarks.clone();
         bookmarks.extend(other.bookmarks.iter().cloned());
         /* Issue #80 — both sides' inline objects survive; the tail's
@@ -10048,9 +10066,8 @@ impl DocumentTree {
             doc.path_to_last_paragraph_deep()
                 .unwrap_or(BlockPath::top(0))
         };
-        let pre = self
-            .paragraph_at_path(&target_path)
-            .map_or(&[][..], |p| p.revisions.as_slice());
+        let pre = self.paragraph_at_path(&target_path);
+        let (pre, fields) = pre.map_or((&[][..], &[][..]), |p| (&p.revisions[..], &p.fields[..]));
         let mut blocks = doc.blocks.clone();
         let _ = mutate_paragraph_in_top(&mut blocks, &target_path, |para| {
             /* `insert_text` clamps `at.offset` to `para.text.len()`
@@ -10060,6 +10077,7 @@ impl DocumentTree {
             let pre_text_len = (para.text.len() as u32).saturating_sub(len);
             let off = off_input.min(pre_text_len);
             tracked::record_insertion(para, pre, off, len, &author, &date);
+            para.corrected_in_review(fields);
         });
         doc.blocks = blocks;
         doc
@@ -21052,9 +21070,13 @@ mod tests {
         let (l2, r2) = p.split_at(5);
         assert_eq!((l2.fields[0].start, l2.fields[0].end), (2, 4));
         assert!(r2.fields.is_empty());
-        /* Split inside — straddler drops on both sides. */
+        /* Split inside — one field over both (issue #1133), and one again
+        in one paragraph. */
         let (l3, r3) = p.split_at(3);
-        assert!(l3.fields.is_empty() && r3.fields.is_empty());
+        let half = |p: &Paragraph| (p.fields[0].start, p.fields[0].end, p.fields[0].span);
+        assert_eq!(half(&l3), (2, 3, Some(FieldSpan::Head)));
+        assert_eq!(half(&r3), (0, 1, Some(FieldSpan::Tail)));
+        assert_eq!(half(&l3.concat(&r3)), (2, 4, None));
         /* Concat — tail's field shifts right by head len. */
         let head = Paragraph {
             text: "head ".into(),

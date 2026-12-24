@@ -195,7 +195,7 @@ async function openDate(page: Page): Promise<Record<string, string[]>> {
     return before;
 }
 
-test.fixme('a letter typed into a date in review mode, saved and rejected: the date is there (#1131)', async ({
+test('a letter typed into a date in review mode, saved and rejected: the date is there (#1131)', async ({
     page,
 }) => {
     await boot(page);
@@ -206,7 +206,7 @@ test.fixme('a letter typed into a date in review mode, saved and rejected: the d
     expect(await said(page)).toEqual(before);
 });
 
-test.fixme('Enter inside a date, rejected: it is a date again (#1133)', async ({ page }) => {
+test('Enter inside a date, rejected: it is a date again (#1133)', async ({ page }) => {
     await boot(page);
     const before = await openDate(page);
     await page.keyboard.press('Enter');
@@ -215,7 +215,7 @@ test.fixme('Enter inside a date, rejected: it is a date again (#1133)', async ({
     expect(await said(page)).toEqual(before);
 });
 
-test.fixme('the first number of an inserted date corrected by hand is not doubled by the save (#1132)', async ({
+test('the first number of an inserted date corrected by hand is not doubled by the save (#1132)', async ({
     page,
 }) => {
     await boot(page);
