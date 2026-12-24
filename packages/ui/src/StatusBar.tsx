@@ -135,7 +135,7 @@ export const StatusBar: Component<StatusBarProps> = (props) => {
                     {words()}
                 </span>
                 <Show when={state.working()}>
-                    <span class="nge-statusbar__working">Working…</span>
+                    <span class="nge-statusbar__working">{t('Working…')}</span>
                 </Show>
                 {/* Issue #345 — the enforced editing restriction, if any. */}
                 <ProtectionBadge />

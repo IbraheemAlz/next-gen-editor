@@ -553,6 +553,7 @@ export const ARABIC: Words = {
         'الصفحة {page} من {count} على الأقل. الانتقال إلى صفحة',
     'Go to page': 'الانتقال إلى صفحة',
     'Page {page} of {count}': 'الصفحة {page} من {count}',
+    'Working…': 'جارٍ العمل…',
     'of {count}': 'من {count}',
     Go: 'انتقال',
     'This document has {n} pages.': {
