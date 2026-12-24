@@ -90,9 +90,10 @@ test('a tap places the caret and gives it the keys, on every page and in Arabic'
     await finger.tap(await spot(page, block(0), 5));
     await expect(page.locator('textarea[data-nge-hidden-input]')).toBeFocused();
     await page.keyboard.type('1');
-    /* Behind the first word, which ends on its left. */
+    /* Behind the first word, which ends on its left. In Arabic the bar ends at
+     * its place (#1233). */
     const [word] = ARABIC.split(' ');
-    await finger.tap(await spot(page, block(1), Buffer.byteLength(word!)));
+    await finger.tap(await spot(page, block(1), Buffer.byteLength(word!), 2));
     await page.keyboard.type('2');
 
     await scrollViewportTo(page, 1200);

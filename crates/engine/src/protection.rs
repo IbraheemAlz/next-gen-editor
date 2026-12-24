@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Block, BlockPath, BodyFragment, BodyPassthrough, DocumentTree, LogicalPos, MarkerRole,
-    Paragraph, PathStep, SectionProps, SourceMarkup, TextEdit,
+    Paragraph, PathStep, SectionProps, TextEdit,
 };
 
 /// `w:edit` — the editing restriction a document asks for (ECMA-376
@@ -573,9 +573,7 @@ impl DocumentTree {
         let mut out = self.clone();
         let rep_len = new_result.len() as u32;
         crate::mutate_paragraph_in_top(&mut out.blocks, path, |para| {
-            let old_len = para.text.len() as u32;
             *para = para.with_spliced_range(fs, fe, &new_result);
-            SourceMarkup::note_replace(&mut para.source_markup, old_len, fs, fe, rep_len);
         })?;
         out.remap_text_edit_record(
             path,

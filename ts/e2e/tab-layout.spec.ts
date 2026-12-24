@@ -39,16 +39,17 @@ interface Caret {
     y: number;
 }
 
-/** Where the caret overlay is drawn. */
+/** Where the caret overlay is drawn. In a right-to-left paragraph the bar ends
+ *  at its place (#1233). */
 async function caret(page: Page, dir: 'ltr' | 'rtl' = 'ltr'): Promise<Caret> {
     await settle(page);
     await expect(page.locator('.caret')).toHaveCount(1);
-    const { x, y, width } = await page.evaluate((card) => {
+    const { left, right, y, width } = await page.evaluate((card) => {
         const c = document.querySelector('.caret')!.getBoundingClientRect();
         const p = document.querySelector(card)!.getBoundingClientRect();
-        return { x: c.left - p.left, y: c.top - p.top, width: p.width };
+        return { left: c.left - p.left, right: c.right - p.left, y: c.top - p.top, width: p.width };
     }, PAGE);
-    const pt = (x * PAGE_PT) / width;
+    const pt = ((dir === 'ltr' ? left : right) * PAGE_PT) / width;
     return { at: dir === 'ltr' ? pt - MARGIN_PT : PAGE_PT - MARGIN_PT - pt, y };
 }
 

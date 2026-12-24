@@ -2,6 +2,7 @@
 //! around it make of it ([`ParaLook`]), and its text while it is read
 //! ([`Para`]).
 
+use crate::bookmarks::BookmarkEnd;
 use crate::html::{HtmlTarget, NO_DIRECTION, css_background_color};
 use crate::html_control::LineControls;
 use crate::html_css::{declarations, value_of};
@@ -312,6 +313,9 @@ pub(crate) fn finish_paragraph(
     target.cascade(p, list);
 }
 
+/// How many ends of bookmarks a paragraph is given.
+const MAX_BOOKMARK_ENDS: usize = 4096;
+
 /// A paragraph while its text is read.
 #[derive(Default)]
 pub(crate) struct Para {
@@ -322,6 +326,8 @@ pub(crate) struct Para {
     objects: Vec<InlineObject>,
     links: Vec<Hyperlink>,
     fields: Vec<Field>,
+    /// Issue #1035 — the ends of bookmarks.
+    marks: Vec<(usize, BookmarkEnd)>,
     /// Issue #1088 — the content controls in it.
     pub controls: LineControls,
     /// The look of its `<o:p>`: Word writes the paragraph's mark as one.
@@ -334,6 +340,13 @@ pub(crate) struct Para {
 }
 
 impl Para {
+    /// One end of a bookmark stands here.
+    pub(crate) fn push_bookmark_end(&mut self, end: BookmarkEnd) {
+        if self.marks.len() < MAX_BOOKMARK_ENDS {
+            self.marks.push((self.text.len(), end));
+        }
+    }
+
     /// `raw`, text of the markup, in `look`.
     pub(crate) fn push_text(&mut self, raw: &str, look: &Rc<Look>) {
         if raw.contains(|c: char| !c.is_ascii_whitespace()) {
@@ -508,6 +521,9 @@ impl Para {
             changed: Vec::new(),
             mark_style: None,
         };
+        for (at, end) in self.marks {
+            p.push_bookmark_end(p.snap_offset(at as u32), end);
+        }
         let mut mark = match self.mark.or(self.blank.filter(|_| p.text.is_empty())) {
             Some(look) => look.style(target),
             None => implied_mark(&p),

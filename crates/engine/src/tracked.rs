@@ -26,8 +26,8 @@ use crate::text_remap::TextEdit;
 use crate::tracked_format::Looks;
 use crate::{
     Block, BlockPath, DocumentTree, ImageBlob, LogicalPos, Paragraph, PathStep, ReviewStamp,
-    Revision, RevisionKind, RowDelete, SourceMarkup, SpanStyle, bump_last_block_index,
-    mutate_paragraph_in_top, order_positions,
+    Revision, RevisionKind, RowDelete, SpanStyle, bump_last_block_index, mutate_paragraph_in_top,
+    order_positions,
 };
 
 /// Issue #298 — why a tracked deletion could not be recorded. The editor
@@ -210,14 +210,12 @@ pub(crate) fn insert_behind(
         .next_back()
         .map_or(a, |(i, _)| a + i as u32);
     let grown = format!("{}{text}", &para.text[last as usize..b as usize]);
-    let old_len = para.text.len() as u32;
     let edit = TextEdit {
         at: last,
         removed: b - last,
         inserted: grown.len() as u32,
     };
     *para = para.with_spliced_range(last, b, &grown);
-    SourceMarkup::note_replace(&mut para.source_markup, old_len, last, b, edit.inserted);
     let end = b + text.len() as u32;
     for (i, (from, style)) in parts.iter().enumerate() {
         let to = parts.get(i + 1).map_or(end, |(next, _)| b + next);
