@@ -1068,9 +1068,21 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   verbatim. Never keep a second copy of a control's properties in the
   model. The placeholder's text comes from the glossary part
   (`parts/glossary.rs`), else from what the control showed when it was
-  opened. `control_refusal` is the ONE rule for locks and for controls that
-  take no typing. `tools/roundtrip` step 220, fixture
-  `content_controls.docx`.
+  opened. `tools/roundtrip` step 220, fixture `content_controls.docx`.
+- **Locks (issues #862 / #1045).** `DocumentTree::control_refusal` is the ONE
+  rule for text that goes or comes in, `lock_refusal(Touch)`
+  (`control_locks.rs`) for everything a command changes without typing. A
+  control inside a line holds its characters (its paragraph may be aligned
+  from outside it), one around blocks, rows or cells its paragraphs; around a
+  table it holds everything about the table, around some rows or cells what
+  touches those. Locked content may go WHOLE with its row, column or table
+  (`contentLocked` says "not changed", `sdtLocked` "stays"). WHAT a command
+  changes is its `.reach(..)` in `bridge::meta` (no wildcard): the engine's
+  `control_gate` and the shell's `commandRefusal` read the same row, so a new
+  command is refused in locked content the day it is classified
+  (`control_lock_tests::every_command_that_changes_something_is_tried` wants a
+  test of it). Not judged: accepting and rejecting changes, updating fields,
+  comments, bookmarks.
 - **A control around blocks or rows outlives its first and last one (issue
   #862, `engine/src/envelope.rs`).** Its opener rides the first block, its
   closer the last: whoever removes a block or a row goes through

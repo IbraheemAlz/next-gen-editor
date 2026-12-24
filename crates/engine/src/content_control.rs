@@ -502,6 +502,19 @@ impl ContentControl {
         )
     }
 
+    /// Whether a paragraph more, or a table, can be in it. The others hold
+    /// text alone.
+    pub fn holds_blocks(&self) -> bool {
+        matches!(
+            self.kind,
+            ControlKind::RichText
+                | ControlKind::RepeatingSection
+                | ControlKind::RepeatingSectionItem
+                | ControlKind::Group
+                | ControlKind::Other
+        )
+    }
+
     /// Whether text typed right behind the content continues it. Behind
     /// any other control it is ordinary text of the paragraph.
     pub fn continues_at_end(&self) -> bool {

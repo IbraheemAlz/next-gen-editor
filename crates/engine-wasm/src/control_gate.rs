@@ -217,6 +217,12 @@ impl Engine {
             _ if locked_box() => Some(ControlRefusal::ContentLocked),
             Reach::Text => return self.control_text_gate(cmd),
             Reach::Link => return self.control_link_gate(cmd),
+            /* The one that names a place between two blocks. */
+            Reach::Insertion if let Command::InsertTable { at, .. } = cmd => {
+                let at = bridge_to_engine_path(at.clone());
+                let locked = self.with_selection_doc(|d| d.gap_is_locked(&at));
+                locked.then_some(ControlRefusal::ContentLocked)
+            }
             Reach::Insertion => self.insertion_range(cmd).and_then(|(start, end)| {
                 self.with_selection_doc(|d| {
                     let at = |p| to_engine_pos(clamp_pos(d, p));

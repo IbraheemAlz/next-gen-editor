@@ -183,10 +183,7 @@ export const ContentControls: Component<ContentControlsProps> = (props) => {
 
     /** Why nothing can be chosen: a locked content, a protected document. */
     const gate = protectionGate(state, 'setControlValue');
-    const refusal = (): string | undefined =>
-        control()?.content_locked
-            ? 'The content of this control is locked'
-            : gate.refusal()?.title;
+    const refusal = (): string | undefined => gate.refusal()?.title;
 
     const openPopup = (): void => {
         if (refusal() !== undefined) return;

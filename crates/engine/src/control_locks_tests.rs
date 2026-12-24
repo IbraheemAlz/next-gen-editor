@@ -398,3 +398,41 @@ fn the_lock_of_an_outer_control_counts() {
     }];
     assert_eq!(d.lock_refusal(Touch::Paragraphs(&caret)), LOCKED);
 }
+
+/// Between two blocks of a control is in it; in front of its first one and
+/// behind its last one is not, unless the control is around the whole cell.
+#[test]
+fn a_gap_is_locked_when_one_control_is_around_both_sides() {
+    let gaps = |d: &DocumentTree, container: &[PathStep], n: u32| -> Vec<u32> {
+        (0..=n)
+            .filter(|&k| d.gap_is_locked(&crate::block_path_in(container, k)))
+            .collect()
+    };
+    let lines = |inner: &str| {
+        let mut p: Vec<Paragraph> = ["one", "two", "three"].map(para).to_vec();
+        wrap(&mut p[0].body_xml, 5, Some(inner), false);
+        wrap(&mut p[1].body_xml, 5, None, true);
+        p.into_iter().map(Block::Paragraph).collect::<Vec<_>>()
+    };
+    assert_eq!(gaps(&tree(lines(CONTENT)), &[], 3), [1]);
+    assert!(gaps(&tree(lines(CONTROL)), &[], 3).is_empty());
+    /* Two controls that meet: what comes between them is in neither. */
+    let mut two = lines(CONTENT);
+    two.extend(lines(CONTENT));
+    two.remove(2);
+    assert_eq!(gaps(&tree(two), &[], 5), [1, 3]);
+
+    let cell = |inner: &str| {
+        let mut t = table();
+        t.rows[1].cells[1].blocks = lines(CONTENT);
+        cell_control(&mut t, 1, 1, inner);
+        doc(t)
+    };
+    let b2 = [PathStep::Block(1), PathStep::Cell { row: 1, col: 1 }];
+    assert_eq!(gaps(&cell(FREE), &b2, 3), [1]);
+    assert_eq!(gaps(&cell(CONTENT), &b2, 3), [0, 1, 2, 3]);
+    let a1 = [PathStep::Block(1), PathStep::Cell { row: 0, col: 0 }];
+    assert!(gaps(&cell(CONTENT), &a1, 1).is_empty());
+    /* A path that is no place between blocks is no way in either. */
+    assert!(!cell(CONTENT).gap_is_locked(&BlockPath { steps: Vec::new() }));
+}

@@ -169,20 +169,47 @@ describe('commandRefusal (#449)', () => {
     });
 });
 
-describe('locked content of a content control (#862)', () => {
+describe('locked content of a content control (#862, #1045)', () => {
     const locked: ProtectionContext = { mode: undefined, inStory: false, contentLocked: true };
+    const table: ProtectionContext = { ...locked, tableLocked: true };
 
-    it('refuses what changes characters in any document, and nothing else', () => {
-        const byName = ['CLEAR_FORMATTING', 'PASTE_FORMATTING', 'CHANGE_CASE'];
+    it('refuses every command that changes it, and nothing else', () => {
         for (const [type, meta] of Object.entries(COMMAND_META)) {
-            const refusal = commandRefusal(locked, type);
-            const refused = meta.protection === 'formatting' || byName.includes(type);
-            expect(refusal?.kind, type).toBe(refused ? 'control' : undefined);
+            const free = meta.reach === 'outside' || meta.reach === 'matches';
+            const inTable = meta.reach === 'table';
+            expect(commandRefusal(locked, type)?.kind, type).toBe(
+                free || inTable ? undefined : 'control',
+            );
+            expect(commandRefusal(table, type)?.kind, type).toBe(free ? undefined : 'control');
         }
-        expect(methodRefusal(locked, 'toggleFormatting')?.title).toBe(
-            'Not available: the content of this control is locked',
+    });
+
+    it('names the reason on the tools of the ribbon', () => {
+        for (const method of [
+            'toggleFormatting',
+            'setParagraphAlign',
+            'toggleList',
+            'applyStyle',
+            'insertTableAtCaret',
+            'insertImageAtCaret',
+            'setLink',
+            'resizeImage',
+        ] as const) {
+            expect(methodRefusal(locked, method)?.title, method).toBe(
+                'Not available: the content of this control is locked',
+            );
+        }
+        expect(methodRefusal(locked, 'insertRow')).toBeUndefined();
+        expect(methodRefusal(table, 'insertRow')?.title).toBe(
+            'Not available: this table is in a control whose content is locked',
         );
-        expect(methodRefusal(locked, 'insertTableAtCaret')).toBeUndefined();
+    });
+
+    it('leaves alone what changes nothing in it', () => {
+        for (const method of ALWAYS_OPEN) {
+            expect(methodRefusal(table, method), method).toBeUndefined();
+        }
+        expect(methodRefusal(table, 'replaceAllMatches', 'insertComment')).toBeUndefined();
     });
 });
 

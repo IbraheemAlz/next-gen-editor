@@ -993,3 +993,148 @@ fn a_drop_cap_takes_no_locked_letter() {
     assert_ne!(after, source);
     assert_eq!(sdt_bytes(&after, RUN), sdt_bytes(&source, RUN));
 }
+
+/// Insert Table with the caret in a control puts the table into it, before its
+/// first line and behind its last one too, and Reject All takes it out again.
+#[test]
+fn a_table_put_in_at_the_edge_of_a_control_stays_in_it() {
+    let plain = sdt(9, &p("plain")).replace("</w:sdtPr>", "<w:text/></w:sdtPr>");
+    let both = sdt(8, &(p("one") + &p("two")));
+    let cells = tbl(1, &[tr(&[tc(&(both.clone() + &p("under it")))])]);
+    let body =
+        p("above") + &both.replace("\"8\"", "\"7\"") + &p("below") + &cells + &plain + &p("end");
+    /* The control, the caret, and the blocks of the control afterwards. */
+    let cell = |block: u32, offset: u32| BridgeLogicalPos {
+        path: BridgeBlockPath {
+            steps: vec![
+                BridgePathStep::Block { idx: 4 },
+                BridgePathStep::Cell { row: 0, col: 0 },
+                BridgePathStep::Block { idx: block },
+            ],
+        },
+        offset,
+    };
+    let top = |block: u32, offset: u32| at(block, None, offset, offset).pos(offset);
+    let content = |xml: &str, id: u32| {
+        let sdt = sdt_bytes(xml, id).expect("the control");
+        let mut found: Vec<(usize, &str)> = ["one", "two", "plain", "<w:tbl>"]
+            .into_iter()
+            .filter_map(|what| Some((sdt.find(what)?, what)))
+            .collect();
+        found.sort_unstable();
+        found.into_iter().map(|(_, what)| what).collect::<Vec<_>>()
+    };
+    for (id, caret, expected) in [
+        (7, top(1, 0), ["<w:tbl>", "one", "two"].as_slice()),
+        (7, top(1, 3), &["one", "<w:tbl>", "two"]),
+        (7, top(2, 0), &["one", "<w:tbl>", "two"]),
+        (7, top(2, 3), &["one", "two", "<w:tbl>"]),
+        (8, cell(0, 0), &["<w:tbl>", "one", "two"]),
+        (8, cell(1, 3), &["one", "two", "<w:tbl>"]),
+        /* Text alone can be in this one: the table goes beside it. */
+        (9, top(5, 0), &["plain"]),
+        (9, top(5, 5), &["plain"]),
+    ] {
+        for review in [false, true] {
+            let mut e = open(&body);
+            let before = saved(&mut e);
+            apply(&mut e, Command::ToggleTrackChanges { enabled: review });
+            let range = BridgeLogicalRange {
+                start: caret.clone(),
+                end: caret.clone(),
+            };
+            apply(
+                &mut e,
+                Command::SetSelection {
+                    range,
+                    caret: caret.clone(),
+                },
+            );
+            let evt = send(
+                &mut e,
+                &json!({"type": "INSERT_TABLE_AT_CARET", "rows": 1, "cols": 1}),
+            );
+            assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
+            let xml = saved(&mut e);
+            let what = format!("control {id}, caret {caret:?}, review {review}");
+            assert_eq!(content(&xml, id), expected, "{what}: {xml}");
+            assert_eq!(
+                xml.matches("<w:tbl>").count(),
+                before.matches("<w:tbl>").count() + 1,
+                "{what}"
+            );
+            if review {
+                let rejected = e.undo.current().resolve_all_revisions(false);
+                e.undo.push(rejected);
+                assert_eq!(saved(&mut e), before, "{what}: rejected");
+            }
+        }
+    }
+}
+
+/// Insert Table at a place between two blocks: between two of a locked control
+/// it is refused, in front of the control and behind it it is not.
+#[test]
+fn a_table_put_between_two_locked_paragraphs_is_refused() {
+    let body = p("above") + &sdt(BLOCK, &(p("one") + &p("two"))) + &p("below");
+    for (idx, stays) in [(0, false), (1, false), (2, true), (3, false), (4, false)] {
+        let mut e = open(&body);
+        lock(&mut e, BLOCK, "contentLocked");
+        let before = saved(&mut e);
+        /* Where the caret is does not count. */
+        select(&mut e, at(if stays { 0 } else { 1 }, None, 1, 1));
+        let evt = send(
+            &mut e,
+            &json!({"type": "INSERT_TABLE", "rows": 1, "cols": 1,
+                    "at": {"steps": [{"kind": "BLOCK", "idx": idx}]}}),
+        );
+        assert_eq!(locked(&evt), stays, "{idx}: {}", brief(&evt));
+        let after = saved(&mut e);
+        assert_eq!(after == before, stays, "{idx}");
+        assert_eq!(sdt_bytes(&after, BLOCK), sdt_bytes(&before, BLOCK), "{idx}");
+    }
+}
+
+/// What an input method composed in locked content is not put there, and the
+/// answer says why.
+#[test]
+fn a_composition_in_locked_content_ends_with_nothing() {
+    for (id, place) in FIXED {
+        let mut e = form();
+        let before = saved(&mut e);
+        let caret = place.caret();
+        select(&mut e, caret);
+        let at = serde_json::to_value(caret.pos(caret.from)).unwrap();
+        for cmd in [
+            json!({"type": "BEGIN_COMPOSITION", "at": at}),
+            json!({"type": "UPDATE_COMPOSITION", "text": "\u{645}"}),
+        ] {
+            send(&mut e, &cmd);
+        }
+        let evt = send(&mut e, &json!({"type": "END_COMPOSITION", "commit": true}));
+        assert!(locked(&evt), "control {id}: {}", brief(&evt));
+        assert!(e.composition.is_none(), "control {id}");
+        assert_eq!(saved(&mut e), before, "control {id}");
+    }
+}
+
+/// The code of a field in locked content stays as it is.
+#[test]
+fn a_field_in_locked_content_keeps_its_code() {
+    let field = r#"<w:p><w:r><w:t>Page </w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple></w:p>"#;
+    let set = |at: u32| {
+        json!({"type": "SET_FIELD_INSTRUCTION", "instruction": "NUMPAGES",
+               "at": {"path": {"steps": [{"kind": "BLOCK", "idx": at}]}, "offset": 5}})
+    };
+    let mut e = open(&(sdt(BLOCK, field) + field));
+    lock(&mut e, BLOCK, "contentLocked");
+    let before = saved(&mut e);
+    let evt = send(&mut e, &set(0));
+    assert!(locked(&evt), "{}", brief(&evt));
+    assert_eq!(saved(&mut e), before);
+    let evt = send(&mut e, &set(1));
+    assert!(!matches!(evt, Event::Error { .. }), "{}", brief(&evt));
+    let after = saved(&mut e);
+    assert_eq!(sdt_bytes(&after, BLOCK), sdt_bytes(&before, BLOCK));
+    assert!(after.contains("NUMPAGES"), "{after}");
+}

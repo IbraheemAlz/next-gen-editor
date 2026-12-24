@@ -308,6 +308,31 @@ impl DocumentTree {
         false
     }
 
+    /// Whether what comes in front of the block at `at` (one behind the last:
+    /// at the end) comes into locked content.
+    pub fn gap_is_locked(&self, at: &BlockPath) -> bool {
+        let Some((blocks, k)) = self.blocks_around(at) else {
+            return false;
+        };
+        let place = |k: usize| crate::block_path_in(&at.steps[..at.steps.len() - 1], k as u32);
+        let start = |k: usize| Some(first_pos(blocks.get(k)?, &mut place(k).steps));
+        let end = |k: usize| Some(last_pos(blocks.get(k)?, &mut place(k).steps));
+        let beside = k.checked_sub(1).and_then(end).zip(start(k));
+        /* At an end of the container only what is around all of it counts. */
+        let ends = || start(0).zip(end(blocks.len().checked_sub(1)?));
+        let around = |c: &PlacedControl| match &c.site {
+            ControlSite::Run { .. } => false,
+            ControlSite::Block { block, .. } => beside.is_some() || block.parent() != at.parent(),
+            _ => true,
+        };
+        beside.clone().or_else(ends).is_some_and(|(a, b)| {
+            let mut controls = self.content_controls_at(&a, &b).into_iter();
+            controls
+                .find(around)
+                .is_some_and(|c| self.content_is_locked(&c))
+        })
+    }
+
     /// Whether the lock of a content control is in the way of `change`. Of
     /// several, the innermost control says why.
     pub fn lock_refusal(&self, change: Touch<'_>) -> Option<ControlRefusal> {

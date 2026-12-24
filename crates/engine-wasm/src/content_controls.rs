@@ -615,8 +615,7 @@ impl Engine {
             Command::InsertCaption {
                 picture: Some(at), ..
             } => at.clone(),
-            Command::InsertTable { .. }
-            | Command::InsertTableAtCaret { .. }
+            Command::InsertTableAtCaret { .. }
             | Command::InsertCaption { .. }
             | Command::InsertTableOfFigures { .. } => selection?.caret.clone(),
             _ => return None,
