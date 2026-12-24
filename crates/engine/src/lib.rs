@@ -374,6 +374,8 @@ mod resolve_map_tests;
 mod review_view;
 pub use review_view::{ReviewLens, ReviewView};
 #[cfg(test)]
+mod own_mark_tests;
+#[cfg(test)]
 mod review_view_tests;
 mod revisions;
 #[cfg(test)]

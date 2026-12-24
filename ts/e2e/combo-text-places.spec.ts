@@ -45,7 +45,7 @@ const ENGLISH: Words = {
     back: 'ArrowLeft',
     on: 'ArrowRight',
     after: [
-        'P(pStyle=Heading1 jc=center): <u=single>"first row"<>"second row"',
+        'P(pStyle=Heading1 jc=center rPr(u=single)): <u=single>"first row"<>"second row"',
         'P(pStyle=ListParagraph numPr(ilvl=1 numId=3)): "third {line break}"<b bCs>"here"',
     ],
 };
@@ -56,7 +56,7 @@ const ARABIC: Words = {
     back: 'ArrowRight',
     on: 'ArrowLeft',
     after: [
-        'P(pStyle=Heading1 bidi jc=center rPr(rtl)): <u=single rtl>"النص الأول"<rtl>"النص الثاني"',
+        'P(pStyle=Heading1 bidi jc=center rPr(u=single rtl)): <u=single rtl>"النص الأول"<rtl>"النص الثاني"',
         'P(pStyle=ListParagraph numPr(ilvl=1 numId=3) bidi rPr(rtl)): <rtl>"آخر {line break}"<b bCs rtl>"هنا"',
     ],
 };
@@ -67,7 +67,7 @@ const MIXED: Words = {
     back: 'ArrowRight',
     on: 'ArrowLeft',
     after: [
-        'P(pStyle=Heading1 bidi jc=center rPr(rtl)): <u=single rtl>"تقرير "<u=single>"Report"<u=single rtl>" الأول"' +
+        'P(pStyle=Heading1 bidi jc=center rPr(u=single rtl)): <u=single rtl>"تقرير "<u=single>"Report"<u=single rtl>" الأول"' +
             '<rtl>"نسخة "<>"Report"<rtl>" رقم 12"',
         'P(pStyle=ListParagraph numPr(ilvl=1 numId=3) bidi rPr(rtl)): <rtl>"آخر {line break}"<b bCs rtl>"هنا"',
     ],
