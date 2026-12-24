@@ -115,7 +115,7 @@ export const DocumentName: Component = () => {
                             class="nge-btn nge-docname__name"
                             type="button"
                             aria-label={t('Name of the document: {name}', { name: name() })}
-                            title={`${name()}\n${t('Click to give it another name')}`}
+                            title={`\u2068${name()}\u2069\n${t('Click to give it another name')}`}
                             onClick={() => setDraft(stemOf(doc.name() ?? ''))}
                         >
                             <bdi>{shown()}</bdi>

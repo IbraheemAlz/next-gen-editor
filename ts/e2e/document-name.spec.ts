@@ -304,7 +304,7 @@ test('a long name loses its middle, and nothing beside it its place', async ({ p
     await openFile(page, file(long));
     await expect(name(page)).toHaveText(/^Annual report.*….*2026\.docx$/);
     await expect(name(page)).toHaveAccessibleName(`Name of the document: ${long}`);
-    await expect(name(page)).toHaveAttribute('title', new RegExp(`^${long}\n`));
+    await expect(name(page)).toHaveAttribute('title', new RegExp(`^\u2068${long}\u2069\n`));
     expect(await overlaps()).toEqual([]);
     const at1280 = (await name(page).textContent())!.length;
 
