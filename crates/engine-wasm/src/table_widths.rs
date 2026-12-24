@@ -184,6 +184,16 @@ fn content_columns(
     let styled = tl.styled(table, depth);
     let mut spanning: Vec<(usize, usize, f32, f32)> = Vec::new();
     for (ri, row) in table.rows.iter().enumerate() {
+        let asking = (kept_table::Asking::Stated, band);
+        let asks = kept_table::row_asks(tl, table, ri, asking, |tl, ci| {
+            let cell = &row.cells[ci];
+            if matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
+                return [0.0; 2];
+            }
+            let layer = styled.format.layer(ri, ci);
+            let (word, line) = content_widths(tl, &cell.blocks, band, depth + 1, layer);
+            [word, line]
+        });
         for (ci, start, span) in row.grid_extents() {
             let cell = &row.cells[ci];
             if matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
@@ -193,8 +203,7 @@ fn content_columns(
             margins, or the half of a border that is thicker. */
             let pad = styled.rooms.padding(&styled.format, (ri, ci), tl.scale);
             let pad = pad.start + pad.end;
-            let layer = styled.format.layer(ri, ci);
-            let (word, line) = content_widths(tl, &cell.blocks, band, depth + 1, layer);
+            let [word, line] = asks[ci];
             if span == 1 {
                 if start < n {
                     floor[start] = floor[start].max(word + pad);

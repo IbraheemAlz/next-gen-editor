@@ -52,6 +52,22 @@ describe('revealScroll (issue #387)', () => {
         expect(next?.top).toBe(2000);
     });
 
+    it('goes no further than the content does, and is at rest there (#674)', () => {
+        const end = (scrollTop: number) => ({ ...view(scrollTop), scrollHeight: 2000, scrollWidth: 800 });
+        const last = { top: 1970, left: 50, width: 2, height: 20 };
+        expect(revealScroll(end(0), last, 32)).toEqual({ top: 1400, left: 0 });
+        expect(revealScroll(end(1400), last, 32)).toBeNull();
+    });
+
+    it('reveals to the left in a right-to-left view, whose offsets are negative (#674)', () => {
+        const rtl = (scrollLeft: number) => ({ ...view(0, scrollLeft), scrollWidth: 1300, scrollHeight: 600 });
+        const at = (left: number) => ({ top: 100, left, width: 2, height: 20 });
+        expect(revealScroll(rtl(0), at(-200), 32)).toEqual({ top: 0, left: -232 });
+        expect(revealScroll(rtl(0), at(-490), 32)).toEqual({ top: 0, left: -500 });
+        expect(revealScroll(rtl(-500), at(-490), 32)).toBeNull();
+        expect(revealScroll(rtl(-500), at(780), 32)).toEqual({ top: 0, left: 0 });
+    });
+
     it('does nothing for an unlaid-out (zero-size) viewport', () => {
         expect(
             revealScroll(

@@ -302,7 +302,8 @@ impl DocumentTree {
                     ..TableCell::default()
                 }],
                 ..TableRow::default()
-            }],
+            }]
+            .into(),
             ..Table::default()
         };
         let mut doc = DocumentTree {

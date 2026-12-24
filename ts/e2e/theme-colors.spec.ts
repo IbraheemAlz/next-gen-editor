@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { boot, documentText, openTab, ribbonTool, settle } from './helpers/editor';
+import { boot, documentText, ribbonTool, settle } from './helpers/editor';
 import { documentXml, storedDocx } from './helpers/docx';
 import { docxPackage, REL, sectPr, XML } from './helpers/picture-docx';
 import { openThroughFileMenu, partXml, saveThroughFileMenu } from './helpers/review';
@@ -130,9 +130,7 @@ test('the keys reach a colour of the palette, and typing goes on in it', async (
 test('the page colour, and a document with another theme or none', async ({ page }) => {
     await boot(page);
     await open(page, themedDocx(), 'second');
-    await openTab(page, 'Layout');
-    const button = page.getByRole('button', { name: 'Page color', exact: true });
-    await button.click();
+    await (await ribbonTool(page, 'Layout', 'Page color')).click();
     const menu = page.getByRole('menu', { name: 'Page color' });
     const lighter = menu.getByRole('menuitemradio', { name: 'Teal, Accent 1, Lighter 80%' });
     const shown = await background(lighter);
@@ -152,8 +150,7 @@ test('the page colour, and a document with another theme or none', async ({ page
 
     /* One without a theme is offered Office's, and keeps the colour itself. */
     await open(page, storedDocx(documentXml(p('plain'))), 'plain');
-    await openTab(page, 'Layout');
-    await button.click();
+    await (await ribbonTool(page, 'Layout', 'Page color')).click();
     await expect(menu.getByRole('menuitemradio', { name: 'Teal, Accent 1', exact: true })).toHaveCount(0);
     await menu.getByRole('menuitemradio', { name: 'Dark Teal, Accent 1', exact: true }).click();
     await settle(page);

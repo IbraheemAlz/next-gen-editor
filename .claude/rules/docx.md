@@ -482,14 +482,14 @@ paths:
   auto_spacing`, tri-state each) cascade the same way and win over the
   number beside them (`gaps_twips`), except under
   `<w:doNotUseHTMLParagraphAutoSpacing/>`; `<w:contextualSpacing>` is
-  `contextual_spacing`, read-only like `widowControl` (the direct element
-  rides the bag, a style emits it) — issue #818.
-- **The `<w:pPr>` children the model reads and never writes have ONE list
+  `contextual_spacing`, written like `widowControl` (#840, below) — issue #818.
+- **The `<w:pPr>` children the model reads and keeps as bytes have ONE list
   (issue #840): `ct_ppr::ppr_child_is_read_only`** (`outlineLvl`,
   `suppressAutoHyphens`, `suppressLineNumbers`, `contextualSpacing`,
   `widowControl`). Their bytes ride the paragraph's grab bag, their value
-  joins its direct properties, and the writer clears the field before it
-  spells the pPr. A read-only arm of `apply_ppr` missing from the list is
+  joins its direct properties, and the writer spells the direct value only
+  where no bag does (`writer::keep_own_values`: a pasted paragraph, one read
+  from a `.doc`, #1103), never an inherited one. A read-only arm of `apply_ppr` missing from the list is
   read from a STYLE and skipped in the paragraph: an own
   `<w:widowControl w:val="0"/>` kept Word's default "on". Harness:
   `tools/roundtrip` step 241.
@@ -1417,6 +1417,12 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   equals `FieldSource::instruction` and outside a `<w:del>`; a
   `<w:fldSimple>` only while its element nests with every regenerated
   wrapper (`simple_field_nests`), else the complex form.
+- **A locked field (`w:fldLock`, Ctrl+F11 in Word) shows what it has (#1205).**
+  Whoever works fields out (page, save, F9, Find) walks
+  `Paragraph::live_fields`, never `p.fields`: it leaves out a locked one and
+  what stands in its result (ECMA-376 §17.16.18). The lock is
+  `FieldSource::locked`; a changed code keeps it, a locked `SEQ` still counts. In
+  a `.doc` it is a bit of the part's `Plcfld` (`format-doc` `anchors.rs`).
 - **Field results are replaced, never their neighbours (issues #695 /
   #696 / #697).** DATE / TIME pictures render through ONE renderer,
   `fields::render_date_time_picture` (ECMA-376 §17.16.4.1: `d`…`dddd`,
@@ -1838,12 +1844,30 @@ Moved to `.claude/rules/doc-import.md`.
   numbers them, `renumber_sequences` (`\c` `\n` `\r` `\s`, stories in order; a
   number format it does not know keeps its text): `InsertCaption` and F9 ask it,
   a save does not.
+- **An entry of a table of contents looks as its style says** (#146): `toc N`,
+  found by its name under any id, else minted as Word defines it. The entry
+  itself carries only the tab stops the style lacks; the page number's stands at
+  the edge of the column, and an update moves it there (#1111).
+- **What is listed is one walk over body and cells, `toc_headings`, for every
+  switch** (#147 / #148): `\o` = the built-in heading styles and nothing else,
+  `\u` = outline levels, `\t`, `\b`, and `\f` / `\l` = `TC` fields, which show
+  nothing and stay source markup (`tc_fields.rs`). Not built: #1147.
+- **The page of an entry is asked for by its `TocPlace`** (paragraph outside
+  every TOC + byte): an update moves blocks, never places. `PageLabels` answers
+  for the part of the paragraph that byte is in; a `PAGEREF` asks the same.
+- A TOC written as `<w:fldSimple>` or without a `separate` is read as Head +
+  Tail like any other. Text typed at the closing mark follows it, a decided
+  revision keeps it (#984).
+- **A field over several paragraphs is whole, or it is text** (#1177): ONE rule,
+  `engine/src/whole_fields.rs`, asked by `push_edit` and by a decided revision,
+  so no command looks for itself. What lost an end, or all between its ends,
+  loses the rest of its marks; an end exactly at the edge of a deletion stays;
+  what a file brought half stays half. In a table cell such a field is two runs
+  of markup (`keep_open_fields`), which the same rule reads.
 - **A table of figures is a `TOC` with `\c`** (or `\a`: without label and
   number): `TocSwitches::captions`. Same collector, builder and resolver as the
   table of contents; entries in `table of figures` (`TableofFigures`). Captions
-  in table cells are listed with the page of their own row
-  (`field_layout::first_page_labels` over `toc_content_paths`), those in text
-  boxes are not.
+  in table cells are listed, those in text boxes are not.
 - **A cross-reference is a `REF` / `PAGEREF` / `NOTEREF` on a bookmark**
   (`engine/src/references.rs`). `with_reference_mark` puts a hidden `_Ref…`
   bookmark over exactly what is repeated (a heading's text, "Figure 3", a

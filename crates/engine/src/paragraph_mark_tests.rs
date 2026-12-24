@@ -242,13 +242,13 @@ fn the_mark_follows_text_typed_into_an_empty_paragraph() {
                 ..Default::default()
             },
         )
-        .mark_follows_text(&BlockPath::top(1));
+        .mark_follows_text(&BlockPath::top(1), None);
     let p = typed.nth_paragraph(1).unwrap();
     assert_eq!(p.style_at(0).bold, None, "nothing beneath says bold");
     assert_eq!(p.mark_style, None);
     /* Agreement: unchanged (same tree). */
     let plain = d.insert_text(pos(1, 0), "bold");
-    let again = plain.mark_follows_text(&BlockPath::top(1));
+    let again = plain.mark_follows_text(&BlockPath::top(1), None);
     assert_eq!(mark(again.nth_paragraph(1).unwrap()), Some(bold()));
 }
 

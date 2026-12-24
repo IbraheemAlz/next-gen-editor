@@ -447,7 +447,7 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
 
                 <CharacterSpacing
                     id="nge-style-edit"
-                    command="MODIFY_STYLE"
+                    data-nge-command="MODIFY_STYLE"
                     unset="Leave unchanged"
                     draft={effects()}
                     onChange={changeEffects}

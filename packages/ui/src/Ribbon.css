@@ -23,6 +23,10 @@
     flex-wrap: wrap;
 }
 
+.nge-ribbon[data-folded] > .nge-ribbon__strip {
+    padding-block-end: var(--nge-space-1);
+}
+
 .nge-ribbon__start,
 .nge-ribbon__end {
     display: flex;
@@ -114,6 +118,31 @@
 }
 
 /* ---- The row ---- */
+
+.nge-ribbon__panel {
+    position: relative;
+}
+
+.nge-ribbon__panel[hidden] {
+    display: none;
+}
+
+/* Only the tabs are there for good: the row lies over the page, under the
+ * menus of the strip. */
+.nge-ribbon__panel[data-over] {
+    position: absolute;
+    inset-block-start: 100%;
+    inset-inline: 0;
+    z-index: calc(var(--nge-z-popover) - 1);
+    border-block-end: 1px solid var(--nge-color-border);
+    background: var(--nge-color-surface);
+    box-shadow: var(--nge-shadow-md);
+}
+
+/* The strip has its space already: the row is where it always was. */
+.nge-ribbon__panel[data-over] > .nge-ribbon__row {
+    margin-block-start: 0;
+}
 
 .nge-ribbon__row {
     display: flex;
@@ -306,6 +335,28 @@
 
 .nge-ribbon__dots.nge-btn {
     flex: none;
+}
+
+.nge-ribbon .nge-ribbon__switch.nge-btn {
+    justify-content: center;
+    width: 24px;
+    padding: 0;
+    color: var(--nge-color-text-muted);
+}
+
+/* In the corner of the row, on its last line; the controls leave it the room. */
+.nge-ribbon .nge-ribbon__panel > .nge-ribbon__switch.nge-btn {
+    position: absolute;
+    inset-block-end: calc(var(--nge-space-2) + var(--nge-space-1) + 1px);
+    inset-inline-end: calc(var(--nge-space-2) + var(--nge-space-1) + 1px);
+}
+
+.nge-ribbon__panel > .nge-ribbon__switch[data-away] {
+    display: none;
+}
+
+.nge-ribbon__strip:not([data-stacked]) ~ .nge-ribbon__panel > .nge-ribbon__row {
+    padding-inline-end: calc(var(--nge-space-1) + 24px);
 }
 
 /* As narrow as a finger allows: all of a tab's groups stand beside each other

@@ -1099,7 +1099,7 @@ export const ARABIC: Words = {
     'Check sizes and spacing in the recovered document.':
         'تحقق من الأحجام والتباعد في المستند المسترد.',
     'Switched to the compatibility renderer': 'تم التبديل إلى عارض التوافق',
-    'The {from} renderer crashed {n} times in a row, so the editor now draws with {to}. Your document is intact.': {
+    'The {from} renderer failed {n} times in a row, so the editor now draws with {to}. Your document is intact.': {
         one: 'تعطّل العارض {from}، لذلك يرسم المحرر الآن باستخدام {to}. مستندك سليم.',
         two:
             'تعطّل العارض {from} مرتين متتاليتين، لذلك يرسم المحرر الآن باستخدام {to}. مستندك سليم.',

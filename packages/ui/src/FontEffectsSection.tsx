@@ -52,7 +52,7 @@ export const FontEffectsSection: Component<{
             </p>
             <CharacterSpacing
                 id="nge-font-dialog"
-                command="APPLY_FORMATTING"
+                data-nge-command="APPLY_FORMATTING"
                 draft={props.draft}
                 onChange={props.onChange}
             />
@@ -63,7 +63,9 @@ export const FontEffectsSection: Component<{
 /** Scale, spacing and position; the style dialog (issue #917) has them too. */
 export const CharacterSpacing: Component<{
     id: string;
-    command: 'APPLY_FORMATTING' | 'MODIFY_STYLE';
+    /** What the fields are sent with: a literal where the section is used,
+     *  `tools/parity` reads it there. */
+    'data-nge-command': 'APPLY_FORMATTING' | 'MODIFY_STYLE';
     draft: EffectsDraft;
     onChange: (patch: Partial<EffectsDraft>) => void;
     /** What a field reads that is left as it is; without it none can be. */
@@ -82,7 +84,7 @@ export const CharacterSpacing: Component<{
                 step="1"
                 placeholder={props.unset}
                 value={props.draft.scale}
-                data-nge-command={props.command}
+                {...{ 'data-nge-command': props['data-nge-command'] }}
                 data-nge-field="scale"
                 onNumber={(scale) =>
                     props.onChange({
@@ -93,7 +95,7 @@ export const CharacterSpacing: Component<{
         </div>
         <OffsetField
             id={`${props.id}-spacing`}
-            command={props.command}
+            {...{ 'data-nge-command': props['data-nge-command'] }}
             field="spacing"
             label="Spacing"
             ways={{ normal: 'Normal', more: 'Expanded', less: 'Condensed' }}
@@ -104,7 +106,7 @@ export const CharacterSpacing: Component<{
         />
         <OffsetField
             id={`${props.id}-position`}
-            command={props.command}
+            {...{ 'data-nge-command': props['data-nge-command'] }}
             field="position"
             label="Position"
             ways={{ normal: 'Normal', more: 'Raised', less: 'Lowered' }}
@@ -119,7 +121,7 @@ export const CharacterSpacing: Component<{
 /** "Expanded by 1 pt": which way, and how far when it is not normal. */
 const OffsetField: Component<{
     id: string;
-    command: string;
+    'data-nge-command': string;
     field: string;
     label: string;
     ways: Record<Way, string>;
@@ -138,7 +140,7 @@ const OffsetField: Component<{
                 <select
                     id={props.id}
                     class="nge-form__select"
-                    data-nge-command={props.command}
+                    {...{ 'data-nge-command': props['data-nge-command'] }}
                     data-nge-field={props.field}
                     onChange={(e) => {
                         const way = e.currentTarget.value as Way | '';
@@ -169,7 +171,7 @@ const OffsetField: Component<{
                             step="0.1"
                             value={value().by}
                             aria-label={`${props.label}: by (pt)`}
-                            data-nge-command={props.command}
+                            {...{ 'data-nge-command': props['data-nge-command'] }}
                             data-nge-field={`${props.field}-by`}
                             onNumber={(by) => props.onChange({ way: value().way, by })}
                         />

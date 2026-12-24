@@ -83,7 +83,7 @@ test('two traps on Vello force the third generation onto Canvas2D, which stays u
     const banner = page.locator('.nge-recovery-banner');
     await expect(banner).toBeVisible();
     await expect(banner).toHaveAttribute('data-kinds', 'renderer-downgrade');
-    await expect(banner).toContainText('The vello renderer crashed 2 times in a row');
+    await expect(banner).toContainText('The vello renderer failed 2 times in a row');
     await expect(banner).toContainText('Your document is intact');
 
     /* Generation 3 stays up: it answers, edits land, and no further
@@ -105,7 +105,7 @@ test('two traps on Vello force the third generation onto Canvas2D, which stays u
     await page.evaluate(() => window.dispatchEvent(new Event('nge-toggle-hud')));
     const hud = page.locator('.nge-hud');
     await expect(hud).toContainText('Fallback');
-    await expect(hud.locator('.nge-hud__warn')).toHaveText('vello → canvas2d (2 traps)');
+    await expect(hud.locator('.nge-hud__warn')).toHaveText('vello → canvas2d (2 failures)');
 });
 
 test('without the mock, a production-shaped session never reports a downgrade', async ({
@@ -230,7 +230,7 @@ test('a persisted crash loop boots Canvas2D without probing; the HUD retry re-pr
     /* Sticky downgrade in the Dev HUD, with the retry action. */
     await page.evaluate(() => window.dispatchEvent(new Event('nge-toggle-hud')));
     const hud = page.locator('.nge-hud');
-    await expect(hud.locator('.nge-hud__warn')).toHaveText('vello → canvas2d (2 traps)');
+    await expect(hud.locator('.nge-hud__warn')).toHaveText('vello → canvas2d (2 failures)');
     const retry = hud.locator('.nge-hud__retry');
     await expect(retry).toHaveText('Retry vello');
 

@@ -210,7 +210,8 @@ impl Engine {
         if let Some(at) = &at_caret {
             edited = with_typed_direction(edited, &at.path, &at.path, typed, review);
             if was_empty {
-                edited = edited.mark_follows_text(&bridge_to_engine_path(at.path.clone()));
+                let path = bridge_to_engine_path(at.path.clone());
+                edited = edited.mark_follows_text(&path, review);
             }
         }
         /* Issue #903 — a picture stays selected. */

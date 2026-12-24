@@ -22,7 +22,7 @@
 //!
 //! In All Markup, and in a document without changes, nobody goes anywhere.
 
-use std::cell::Cell;
+use std::cell::RefCell;
 
 use super::*;
 use engine::{Reach, ReviewLens, ReviewView, StoryRef};
@@ -37,8 +37,9 @@ pub(crate) struct ReviewPage {
     lens: Option<(LensKey, Option<Arc<ReviewLens>>)>,
     /// `Some` while the shown document stands in front of the stored one.
     viewing: Option<Box<Viewing>>,
-    /// Whether the document of this state has changes ([`Engine::has_changes`]).
-    changes: Cell<Option<(StateKey, bool)>>,
+    /// The document of this state, and whether it has changes
+    /// ([`Engine::has_changes`]).
+    changes: RefCell<Option<(StateKey, DocumentTree, bool)>>,
     /// Where the reviewer is among the changes (`review_nav.rs`), and what the
     /// last decision was about.
     pub(crate) at_hand: Option<crate::review_nav::ChangeAtHand>,
@@ -306,14 +307,15 @@ impl Engine {
     /// Whether the document holds a tracked change.
     pub(crate) fn has_changes(&self) -> bool {
         let key = self.state_key();
-        match self.review.changes.get() {
-            Some((k, has)) if k == key => has,
-            _ => {
-                let has = self.undo.stored().has_revisions();
-                self.review.changes.set(Some((key, has)));
-                has
-            }
-        }
+        let doc = self.undo.stored();
+        let mut known = self.review.changes.borrow_mut();
+        let has = match &*known {
+            Some((k, _, has)) if *k == key => return *has,
+            Some((_, before, false)) => doc.has_revisions_since(before),
+            _ => doc.has_revisions(),
+        };
+        *known = Some((key, doc.clone(), has));
+        has
     }
 
     /// The lens, and the stored story that was open when the page was put up.

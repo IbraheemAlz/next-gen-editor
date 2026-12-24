@@ -8,8 +8,9 @@ import { eventLog, failWrites, hurryWorker, snapshotted } from './helpers/event-
  * A failed command-row write is retried on the same 2/4/8 s clock as a
  * failed snapshot write; after the last retry the worker broadcasts the
  * typed `Event::CheckpointState { ok: false, journal_failing: true }` and
- * the recovery banner says commands are not being recorded. A recovery
- * after such a failure reports the gap in `RecoveryInfo.journalGap`.
+ * the recovery banner says commands are not being recorded. A page that has to
+ * read the log back after such a failure reports the gap in
+ * `RecoveryInfo.journalGap`; a crash loses nothing (#98, `crash-tail.spec.ts`).
  *
  * The worker's writes into `commands` are made to fail for the first N rows,
  * and its clock runs 20 times as fast. */
@@ -80,19 +81,23 @@ test('a journal failure that heals within the retries never raises the warning (
     await expect(page.locator(BANNER)).toHaveCount(0);
 });
 
-test('a recovery after a journal failure reports the gap in RecoveryInfo (#390)', async ({
+test('a page that goes away with changes nobody could store says so when it is back (#390)', async ({
     page,
 }) => {
     await boot(page);
     await snapshotted(page);
-    /* No snapshot lands either: it would hold the edit whose row failed. */
+    /* No snapshot lands either: it would hold the edit whose row failed. And the
+       page, which has the edit still (#98), cannot write it any better. */
     await failWrites(page, ['commands', 'snapshots']);
+    await failWrites(page, ['commands'], undefined, page);
     await page.evaluate(() =>
         (window as any).__dispatch({ type: 'INSERT_TEXT', at: undefined, text: 'lost-edit' }),
     );
     /* The gap is recorded once the write has failed, off the critical path. */
     await expect.poll(async () => (await eventLog(page)).gap).not.toEqual([]);
-    await page.evaluate(() => (window as any).__engineClient.forceTrap());
+    /* "Reload page (keeps document)". */
+    await page.evaluate(() => (window as any).__engineClient.prepareCarryOver());
+    await page.reload();
     await page.waitForFunction(() => (window as any).__recovered === true, undefined, {
         timeout: 30_000,
     });
