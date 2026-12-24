@@ -195,6 +195,20 @@ fn an_empty_paragraph_goes_on_behind_what_is_pasted() {
     assert_eq!((id_of(first), id_of(rest)), (None, Some("AAAA0001")));
 }
 
+/// All of such a copy is in front of the mark it is pasted into.
+#[test]
+fn a_copy_that_ends_with_a_mark_leaves_the_line_behind_it_alone() {
+    let copy = [formatted("A", "Quote"), plain("")];
+    for (text, at) in [("", 0), ("Title", 0), ("Title", 2), ("Title", 5)] {
+        let target = from_file(formatted(text, "Heading1"), "AAAA0001");
+        let (out, caret) = doc(vec![target.clone()]).insert_rich(pos(0, at), &copy);
+        assert_eq!(caret, pos(1, 0));
+        let line = out.nth_paragraph(1).unwrap();
+        assert_eq!(line.text, text[at as usize..]);
+        assert_looks_like(line, &target);
+    }
+}
+
 /// The text a reviewed paste replaces is on its way out: what is pasted looks
 /// as it does without review mode.
 #[test]
