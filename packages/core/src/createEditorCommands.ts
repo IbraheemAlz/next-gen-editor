@@ -21,7 +21,7 @@
  * mirrored selection, which is one reply behind.
  */
 import { useEngine, useDocumentDefaults, type EngineHandle } from './EngineProvider';
-import { revealCaretPage } from './createCaretReveal';
+import { holdCaret, holdThroughZoom, revealCaretPage } from './createCaretReveal';
 import { clearOpenWarnings } from './createEditorState';
 import { beginZoomAnchor } from './createZoomAnchor';
 import { formatPainterFor } from './formatPainter';
@@ -1070,6 +1070,15 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
     const dispatch = (cmd: Command, transfer: Transferable[] = []) =>
         engine.dispatch(cmd, transfer);
 
+    /* Issue #1112 - other paper moves every line of the document: the caret
+       one was looking at stays in the window. */
+    const setPaper = async (cmd: Command): Promise<Event> => {
+        const keep = holdCaret(engine);
+        const evt = await dispatch(cmd);
+        keep?.();
+        return evt;
+    };
+
     /* `undefined` range (never `null` — tsify renders `Option<T>` as
      * `T | undefined`) makes the ENGINE resolve its authoritative live
      * selection, so a stale UI mirror can never misbind formatting. The
@@ -1100,7 +1109,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
            scrolls (`createZoomAnchor`) remembers what the user looks at
            before the page cards resize, and puts it back after the repaint. */
         setZoom: (scale) => {
-            beginZoomAnchor(engine, scale);
+            if (!holdThroughZoom(engine, scale)) beginZoomAnchor(engine, scale);
             return dispatch({ type: 'SET_ZOOM', scale });
         },
         setDeviceScale: (scale) => dispatch({ type: 'SET_DEVICE_SCALE', scale }),
@@ -1342,9 +1351,9 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             dispatch({ type: 'GET_TEXT_FIELDS', ...(other === undefined ? {} : { other }) }),
 
         setColumns: (at, count, gutter_pt, options) =>
-            dispatch({ type: 'SET_COLUMNS', at, count, gutter_pt, ...options }),
+            setPaper({ type: 'SET_COLUMNS', at, count, gutter_pt, ...options }),
         setColumnsAtCaret: (count, gutter_pt = 36, options) =>
-            dispatch({
+            setPaper({
                 type: 'SET_COLUMNS',
                 count,
                 gutter_pt,
@@ -1545,7 +1554,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         getStyleGallery: () => dispatch({ type: 'GET_STYLE_GALLERY' }),
 
         setPageMargins: (at, top_pt, right_pt, bottom_pt, left_pt) =>
-            dispatch({
+            setPaper({
                 type: 'SET_PAGE_MARGINS',
                 at,
                 top_pt,
@@ -1554,7 +1563,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 left_pt,
             }),
         setPageMarginsAtCaret: (top_pt, right_pt, bottom_pt, left_pt) =>
-            dispatch({
+            setPaper({
                 type: 'SET_PAGE_MARGINS',
                 top_pt,
                 right_pt,
@@ -1562,9 +1571,9 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 left_pt,
             }),
         setPageOrientation: (at, orientation) =>
-            dispatch({ type: 'SET_PAGE_ORIENTATION', at, orientation }),
+            setPaper({ type: 'SET_PAGE_ORIENTATION', at, orientation }),
         setPageOrientationAtCaret: (orientation) =>
-            dispatch({ type: 'SET_PAGE_ORIENTATION', orientation }),
+            setPaper({ type: 'SET_PAGE_ORIENTATION', orientation }),
         setSectionDirection: (at, direction) =>
             dispatch({ type: 'SET_SECTION_DIRECTION', at, direction }),
         setSectionDirectionAtCaret: (direction) =>
@@ -1594,8 +1603,8 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 ...placed(at),
                 drop_cap: dropCap,
             }),
-        setPageSetup: (at, setup) => dispatch(pageSetupCommand(setup, at)),
-        setPageSetupAtCaret: (setup) => dispatch(pageSetupCommand(setup)),
+        setPageSetup: (at, setup) => setPaper(pageSetupCommand(setup, at)),
+        setPageSetupAtCaret: (setup) => setPaper(pageSetupCommand(setup)),
         setControlValue: (at, value) => dispatch({ type: 'SET_CONTROL_VALUE', at, value }),
 
         clearParagraphBorders: (range) =>
