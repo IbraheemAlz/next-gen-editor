@@ -7,8 +7,9 @@
 //! value that one gives already is left to it, so it goes on following it.
 
 use crate::{
-    AutoSpacing, DocumentTree, ParaProperties, ParagraphPatch, ParagraphSettings, ParagraphStyle,
-    SpanStyle, StyleRefusal, char_styles,
+    AutoSpacing, BordersPatch, DocumentTree, ParaProperties, Paragraph, ParagraphPatch,
+    ParagraphSettings, ParagraphStyle, SpanStyle, StyleCascade, StyleRefusal, TabStopPatch,
+    char_styles,
 };
 
 /// A change of a style's definition; what is absent stays as it is.
@@ -18,6 +19,10 @@ pub struct StyleChange {
     pub para: Option<ParaProperties>,
     /// The settings of its paragraphs, by the module's rule.
     pub settings: ParagraphPatch,
+    /// Exactly the tab stops its paragraphs are to show (issue #1375).
+    pub tab_stops: Option<Vec<TabStopPatch>>,
+    /// The lines around its paragraphs, by the rule of a paragraph's own.
+    pub borders: Option<BordersPatch>,
     /// Laid over its text formatting.
     pub run: Option<SpanStyle>,
     /// `Some(None)`: it is based on no style.
@@ -33,6 +38,14 @@ impl DocumentTree {
     /// settings.
     pub fn style_settings(&self, style_id: &str) -> Option<ParagraphSettings> {
         Some(self.paragraphs_of(self.styles.get(style_id)?).0)
+    }
+
+    /// What a paragraph in the paragraph style `style_id` has from its styles
+    /// and the document's defaults: its tab stops, its lines.
+    pub fn style_paragraph_look(&self, style_id: &str) -> Option<ParaProperties> {
+        let cascade = self.style_cascade();
+        let look = || cascade.para(&self.style_defaults, Some(style_id));
+        self.styles.contains_key(style_id).then(look)
     }
 
     /// What text in the style `style_id`, of a paragraph or of characters,
@@ -81,6 +94,30 @@ impl DocumentTree {
         }
     }
 
+    /// The paragraph properties of `def` after `edit`, a command for paragraphs:
+    /// over what lies beneath a definition, it is what a paragraph says itself.
+    fn edited_as_paragraph(
+        &self,
+        def: &ParagraphStyle,
+        edit: impl FnOnce(&StyleCascade<'_>, &mut Paragraph),
+    ) -> ParaProperties {
+        let mut beneath = self.clone();
+        let bare = ParagraphStyle {
+            para: ParaProperties::default(),
+            ..def.clone()
+        };
+        beneath.styles.insert(def.id.clone(), bare);
+        let cascade = beneath.style_cascade();
+        let mut para = Paragraph {
+            style_id: Some(def.id.clone()),
+            props: cascade.resolve(&self.style_defaults, Some(&def.id), &def.para),
+            direct_overrides: def.para.clone(),
+            ..Paragraph::default()
+        };
+        edit(&cascade, &mut para);
+        para.direct_overrides
+    }
+
     /// The style `style_id`, of paragraphs or of characters, after `change`,
     /// wherever the document uses it. `None` when its definition says all of it
     /// already (issue #812).
@@ -113,6 +150,22 @@ impl DocumentTree {
         }
         if change.settings != ParagraphPatch::default() {
             def.para = self.settled_in(&def, &change.settings);
+        }
+        if let Some(stops) = change.tab_stops {
+            def.para = self.edited_as_paragraph(&def, |cascade, para| {
+                cascade.set_tab_stops(para, &self.style_defaults, &stops);
+            });
+        }
+        if let Some(patch) = change.borders {
+            let BordersPatch {
+                lines,
+                edges,
+                shadows,
+            } = &patch;
+            let (defaults, theme) = (&self.style_defaults, self.theme.as_deref());
+            def.para = self.edited_as_paragraph(&def, |cascade, para| {
+                cascade.set_direct_borders(para, defaults, lines, *edges, *shadows, theme);
+            });
         }
         if let Some(run) = change.run.clone() {
             def.run = def.run.merged_with(run);

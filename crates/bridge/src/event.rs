@@ -1463,10 +1463,21 @@ pub struct StyleReport {
     pub font_latin: String,
     pub font_cs: String,
     pub font_source: BridgeFontSources,
+    /// Issue #1375 — the language of its complex-script text; that of its Latin
+    /// text is in `attrs`.
+    pub language_cs: String,
     /// Its paragraphs; absent for a character style.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub paragraph: Option<crate::ParagraphValues>,
+    /// Issue #1375 — the tab stops its paragraphs show; a character style has
+    /// none.
+    pub tab_stops: Vec<BridgeTabStop>,
+    /// Issue #1375 — the lines around its paragraphs, by the side of the page;
+    /// absent: there are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub borders: Option<BridgeCellBorders>,
     /// Issue #1300 — the style it is based on; absent: on none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
@@ -1512,6 +1523,9 @@ pub struct StyleSilence {
     pub small_caps: bool,
     pub script: bool,
     pub behind: bool,
+    /// The language of its Latin and of its complex-script text.
+    pub language: bool,
+    pub language_cs: bool,
 }
 
 /// Issue #658 — what a style menu row previews: the style's text

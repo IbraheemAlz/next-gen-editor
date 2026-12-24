@@ -2880,6 +2880,16 @@ pub struct BorderEdges {
     pub between: bool,
 }
 
+/// Issue #1375 — the lines around the paragraphs of a style
+/// ([`BridgeStyleProperties::borders`]): its edges `edges` are to look like
+/// `lines`, absent there: no line, as in [`Command::SetParagraphBorders`].
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct ParagraphBordersPatch {
+    pub lines: BridgeCellBorders,
+    pub edges: BorderEdges,
+}
+
 /// Wire shape for `engine::BorderStroke` — one edge. `size_eighth_pt`
 /// is `<w:sz>` (eighths of a point, OOXML unit). `color: None` is the
 /// automatic colour.
@@ -3560,6 +3570,11 @@ pub struct BridgeSpanStylePatch {
     #[serde(default)]
     #[tsify(optional)]
     pub script: Option<VerticalScript>,
+    /// Issue #1375 — a language tag, for the text of the script it is written
+    /// in (`ar-EG`: complex-script text), whatever `font_slot` says.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub language: Option<String>,
 }
 
 /// Issue #21 — the `ModifyStyle` payload. `based_on` re-parents when
@@ -3585,10 +3600,22 @@ pub struct BridgeStyleProperties {
     pub complex_script: Option<BridgeSpanStylePatch>,
     /// Issue #1348 — the settings of the Paragraph dialog, laid over
     /// `para_props`: a value the style shows already is not written, one the
-    /// style it is based on gives is left to that one.
+    /// style it is based on gives is left to that one. In a box, like the
+    /// lines: every command is as large as the largest one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
-    pub paragraph: Option<ParagraphPropertiesPatch>,
+    pub paragraph: Option<Box<ParagraphPropertiesPatch>>,
+    /// Issue #1375 — exactly the tab stops its paragraphs are to show, as in
+    /// [`Command::SetTabStops`]: what the style it is based on gives is left to
+    /// that one. Of a paragraph style alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub tab_stops: Option<Vec<BridgeTabStop>>,
+    /// Issue #1375 — lines around its paragraphs. One the style it is based on
+    /// has is left to that one. Of a paragraph style alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub borders: Option<Box<ParagraphBordersPatch>>,
     /// Issue #1300 — the style of the paragraph behind one of its own; of a
     /// paragraph style alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]

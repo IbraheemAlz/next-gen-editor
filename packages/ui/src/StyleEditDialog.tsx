@@ -8,9 +8,9 @@
  * based on any but itself and those based on it (issue #1300), and only one of
  * the user's own takes another name (issue #1400).
  *
- * It is the Font dialog for both sets of a run (issue #430), the colours, lines
- * and capitals the ribbon has (issue #1375), and for a paragraph style the
- * Paragraph dialog.
+ * It is the Font dialog for both sets of a run (issue #430), with the language of
+ * each, the colours, lines and capitals the ribbon has (issue #1375), and for a
+ * paragraph style the Paragraph dialog, its tab stops and the lines around it.
  */
 import { createSignal, createUniqueId, For, Show, type Component } from 'solid-js';
 import {
@@ -22,6 +22,7 @@ import {
     type StyleReport,
     type UnderlineStyle,
 } from '@nge/core';
+import { NO_EDGES } from './borderDraft';
 import { HIGHLIGHT_SWATCHES } from './ColorPickers';
 import { Dialog } from './Dialog';
 import { createAnswer } from './dialogAnswer';
@@ -30,7 +31,9 @@ import type { EffectsDraft } from './fontEffects';
 import { CharacterSpacing } from './FontEffectsSection';
 import { slotFromTheme } from './fontSourceMarkers';
 import type { SlotDraft } from './fontSlots';
-import { t } from './language';
+import { interfaceLanguage, t } from './language';
+import { languagesFor, type LanguageSet } from './languages';
+import { ParagraphBorderEditor } from './ParagraphBorderEditor';
 import { ParagraphFields } from './ParagraphFields';
 import {
     AUTOMATIC,
@@ -45,6 +48,7 @@ import {
     withNow,
     type StyleForm,
 } from './styleForm';
+import { TabStopFields } from './TabStopFields';
 import { TriCheckbox } from './TriCheckbox';
 import { UNDERLINE_STYLES } from './UnderlineStyleDropdown';
 import './StyleEditDialog.css';
@@ -58,6 +62,7 @@ const TEXT_SWATCHES: readonly string[] = [
 
 const ID = 'nge-style-edit';
 const SLOT_ID = { latin: `${ID}-latin`, complex_script: `${ID}-cs` } as const;
+const LANGUAGE_OF = { latin: 'language', complex_script: 'language_cs' } as const;
 
 export interface StyleEditDialogProps {
     /** What the engine says of the style, asked for as the dialog opens. */
@@ -91,16 +96,18 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
     const name = (): string => tEngine(props.style.name);
 
     const apply = (): void => {
-        const now = form();
-        const change = styleChange(opened, now, registry.nameOf);
-        if ('error' in change) {
-            answer.say(change.error);
-            if (change.box) document.getElementById(`${ID}-${change.box}`)?.focus();
-            return;
-        }
-        const { properties } = change;
-        if (!properties) return props.onClose();
+        /* All of it in `send`: what a box refused on this very key is said, not
+         * what else is wrong. */
         void answer.send(() => {
+            const now = form();
+            const change = styleChange(opened, now, registry.nameOf);
+            if ('error' in change) {
+                answer.say(change.error);
+                if (change.box) document.getElementById(`${ID}-${change.box}`)?.focus();
+                return false;
+            }
+            const { properties } = change;
+            if (!properties) return undefined;
             /* As from the ribbon: the file comes behind (issue #1349). */
             for (const font of fontsPicked(opened, now)) void registry.bringFont(font);
             return cmd.modifyStyle(props.style.id, properties);
@@ -130,6 +137,8 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                         type="submit"
                         form={formId}
                         disabled={answer.busy()}
+                        onPointerDown={answer.newPress}
+                        onKeyDown={answer.newPress}
                         title={t('Modify the "{name}" definition', { name: name() })}
                     >
                         {t('Apply')}
@@ -141,6 +150,7 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                 id={formId}
                 class="nge-form"
                 noValidate
+                onKeyDown={answer.newPress}
                 onSubmit={(e) => {
                     e.preventDefault();
                     apply();
@@ -248,7 +258,15 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                                 onSize={(size) => changeSlot(s.key, { size })}
                                 onBold={(bold) => changeSlot(s.key, { bold })}
                                 onItalic={(italic) => changeSlot(s.key, { italic })}
-                            />
+                            >
+                                <LanguageField
+                                    id={`${SLOT_ID[s.key]}-language`}
+                                    set={s.key}
+                                    opened={opened[LANGUAGE_OF[s.key]]}
+                                    value={form()[LANGUAGE_OF[s.key]]}
+                                    onPick={(tag) => change({ [LANGUAGE_OF[s.key]]: tag })}
+                                />
+                            </SlotSection>
                         )}
                     </For>
                 </div>
@@ -349,11 +367,30 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
 
                 <Show when={form().paragraph}>
                     {(paragraph) => (
-                        <ParagraphFields
-                            id={`${ID}-paragraph`}
-                            form={paragraph()}
-                            onChange={(patch) => change({ paragraph: { ...paragraph(), ...patch } })}
-                        />
+                        <>
+                            <ParagraphFields
+                                id={`${ID}-paragraph`}
+                                form={paragraph()}
+                                onChange={(patch) =>
+                                    change({ paragraph: { ...paragraph(), ...patch } })
+                                }
+                            />
+                            <TabStopFields
+                                id={`${ID}-tab`}
+                                stops={form().tab_stops}
+                                onChange={(tab_stops) => change({ tab_stops })}
+                                onRefused={answer.refuse}
+                            />
+                            <fieldset class="nge-paragraph__section" data-nge-field="borders">
+                                <legend class="nge-form__label">{t('Borders')}</legend>
+                                <ParagraphBorderEditor
+                                    value={form().borders}
+                                    mixed={NO_EDGES}
+                                    onChange={(borders) => change({ borders })}
+                                    onRefused={answer.refuse}
+                                />
+                            </fieldset>
+                        </>
                     )}
                 </Show>
 
@@ -364,6 +401,41 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
         </Dialog>
     );
 };
+
+/** The language of the text of one set. */
+const LanguageField: Component<{
+    id: string;
+    set: LanguageSet;
+    opened: string | undefined;
+    value: string | undefined;
+    onPick: (tag: string | undefined) => void;
+}> = (props) => (
+    <div class="nge-font-dialog__field">
+        <label class="nge-form__label" for={props.id}>
+            {t('Language')}
+        </label>
+        <select
+            id={props.id}
+            class="nge-form__select"
+            data-nge-command="MODIFY_STYLE"
+            data-nge-field="language"
+            onChange={(e) => props.onPick(e.currentTarget.value || undefined)}
+        >
+            <Show when={props.opened === undefined}>
+                <option value="" selected={props.value === undefined}>
+                    {t('As in the paragraph')}
+                </option>
+            </Show>
+            <For each={languagesFor(props.opened, interfaceLanguage(), props.set)}>
+                {(l) => (
+                    <option value={l.value} selected={props.value === l.value}>
+                        {t(l.label)}
+                    </option>
+                )}
+            </For>
+        </select>
+    </div>
+);
 
 /** One of `colors`, the style's own first where they have none like it, or none
  *  of them: a button with words in front of the row. */

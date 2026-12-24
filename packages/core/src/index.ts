@@ -357,6 +357,7 @@ export type {
     CellTextDirection,
     CellMarginSides,
     LineDistance,
+    ParagraphBordersPatch,
     ParagraphPropertiesPatch,
     ParagraphSetting,
     ParagraphSortKey,
