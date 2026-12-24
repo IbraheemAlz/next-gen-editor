@@ -59,15 +59,16 @@ fn text(t: &str) -> String {
     format!("<w:r><w:t xml:space=\"preserve\">{t}</w:t></w:r>")
 }
 
-/// "Page 3 of 12", in the middle of its line.
+/// "Page 1 of 3", in the middle of its line. The file has the numbers of the
+/// first page: a save writes them into a header somebody edited (#1119).
 fn numbered() -> String {
     format!(
         "<w:p w:rsidR=\"00A7\"><w:pPr><w:pStyle w:val=\"Header\"/><w:jc w:val=\"center\"/></w:pPr>\
          {}{}{}{}</w:p>",
         text("Page "),
-        field("PAGE", "3"),
+        field("PAGE", "1"),
         text(" of "),
-        field("NUMPAGES", "12")
+        field("NUMPAGES", "3")
     )
 }
 
@@ -101,7 +102,7 @@ fn headers() -> Vec<String> {
     let in_line = format!(
         "<w:p>{}{}{}</w:p>",
         text("Report - Page "),
-        field("PAGE", "3"),
+        field("PAGE", "1"),
         text(" - Draft")
     );
     vec![
