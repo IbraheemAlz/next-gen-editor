@@ -172,10 +172,10 @@ impl DocumentTree {
     /// the start of the paragraph after it; with none there, to the
     /// nearest place that can hold it — the first cell of a table that
     /// follows, else the end of the paragraph before. Where neither can
-    /// (nothing is left in the container, or a table precedes: two tables
-    /// never become adjacent and a cell never ends in one) an empty
-    /// paragraph is put in the table's place. `None`, nothing changed,
-    /// when `table` addresses no table.
+    /// (nothing is left in the container, or in the table's section: issue
+    /// #1104; or a table precedes: two tables never become adjacent and a
+    /// cell never ends in one) an empty paragraph is put in the table's
+    /// place. `None`, nothing changed, when `table` addresses no table.
     pub fn delete_whole_table(&self, table: &BlockPath) -> Option<(Self, LogicalPos)> {
         self.table_at_path(table)?;
         let (PathStep::Block(i), c) = table.steps.split_last()? else {
@@ -184,11 +184,13 @@ impl DocumentTree {
         let i = *i;
         let before = i.checked_sub(1).map(|p| child(c, p));
         let after = child(c, i + 1);
-        let is_paragraph = |p: &BlockPath| self.paragraph_at_path(p).is_some();
-        let fresh = !is_paragraph(&after)
+        let last = self.block_at(&after).is_none();
+        let fresh = self.paragraph_at_path(&after).is_none()
             && match &before {
-                Some(before) => !is_paragraph(before),
-                None => self.block_at(&after).is_none(),
+                Some(before) => self
+                    .paragraph_at_path(before)
+                    .is_none_or(|p| last && p.section_end.is_some()),
+                None => last,
             };
         let insert = if fresh {
             vec![Block::Paragraph(self.new_paragraph())]

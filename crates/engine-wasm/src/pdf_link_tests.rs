@@ -13,7 +13,7 @@ fn paragraph(text: &str, linked: &str, target: &str) -> engine::Block {
             start,
             end: start + linked.len() as u32,
             target: target.into(),
-            attrs: Vec::new(),
+            ..Default::default()
         }],
         ..Default::default()
     })

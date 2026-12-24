@@ -50,6 +50,7 @@ const RANGE: Record<string, (cmd: Commands, range?: LogicalRange) => unknown> = 
     setParagraphBorders: (cmd, r) => cmd.setParagraphBorders({} as BridgeCellBorders, r),
     clearParagraphBorders: (cmd, r) => cmd.clearParagraphBorders(r),
     toggleList: (cmd, r) => cmd.toggleList('Bullet', r),
+    setListFormat: (cmd, r) => cmd.setListFormat({ type: 'BULLET', text: '–' }, r),
     setParagraphIndent: (cmd, r) => cmd.setParagraphIndent({ startPt: 36 }, r),
     setLineSpacing: (cmd, r) => cmd.setLineSpacing(1.5, r),
     setParagraphSpacing: (cmd, r) => cmd.setParagraphSpacing({ beforePt: 6 }, r),

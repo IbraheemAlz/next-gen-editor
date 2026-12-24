@@ -351,8 +351,14 @@ test('#682 / #685 Settings menu: haspopup, menu semantics, disabled items skippe
         await expect(hud).toBeFocused();
     }
     await page.keyboard.press('ArrowDown');
+    await expect(page.getByRole('menuitem', { name: /^Keyboard shortcuts/ })).toBeFocused();
+    await page.keyboard.press('ArrowDown');
     await expect(english).toBeFocused();
     await page.keyboard.press('End');
+    await expect(telemetry).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(page.getByRole('menuitem', { name: /^Your name/ })).toBeFocused();
+    await page.keyboard.press('ArrowDown');
     await expect(telemetry).toBeFocused();
     await expect(telemetry).toHaveAttribute('aria-checked', 'false');
 

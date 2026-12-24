@@ -122,6 +122,17 @@ function symbolTable(id: string, file: TableFile): SymbolTable {
 
 export const SYMBOLS: SymbolTable = symbolTable('symbols', symbols);
 export const EMOJI: SymbolTable = symbolTable('emoji', emoji);
+/** Those that can stand alone as a sign: the bullet of a list. A space, a
+ *  mark for the direction or an accent cannot. */
+export const SIGNS: SymbolTable = symbolTable('symbols', {
+    groups: symbols.groups.map((group) => ({
+        ...group,
+        symbols: group.symbols.filter((row: TableRow) => {
+            const { char, label } = entryOf(row);
+            return label === undefined && !/^\p{M}/u.test(char);
+        }),
+    })),
+});
 
 /** The symbol's name in the language of the interface. */
 export const symbolName = (entry: SymbolEntry): string =>

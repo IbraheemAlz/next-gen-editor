@@ -184,18 +184,22 @@ impl DocumentTree {
         })
     }
 
-    /// Delete `lines` of the table at `table`, and say where the caret goes:
-    /// into the row or column that took their place (else the one before),
-    /// beside where the selection began (`beside`: its first column for rows,
-    /// its first row for columns); behind a table that went whole. With
-    /// `review` the rows are recorded as deleted — columns cannot be yet
-    /// (#488), so they are the caller's to refuse. `None`, nothing changed,
-    /// when the table or the first of the lines does not exist.
+    /// Delete `lines` of the table at `table`, and say where the caret goes
+    /// (issue #1104, Word for the web and Google Docs, 2026-12-24): to the
+    /// first cell of the column that took the place of deleted ones, else of
+    /// the last one; into the row that took the place of deleted ones, at
+    /// column `col`, where the selection began (Word: its first cell, Google
+    /// Docs: the row above); with no row below, to the end of the row above
+    /// (Google Docs: Word puts an empty paragraph under the table); behind a
+    /// table that went whole (both). With `review` the rows are recorded as
+    /// deleted — columns cannot be yet (#488), so they are the caller's to
+    /// refuse. `None`, nothing changed, when the table or the first of the
+    /// lines does not exist.
     pub fn delete_table_lines(
         &self,
         table: &BlockPath,
         lines: TableLines,
-        beside: u32,
+        col: u32,
         review: Option<ReviewStamp<'_>>,
     ) -> Option<(Self, LogicalPos)> {
         let t = self.table_at_path(table)?;
@@ -229,31 +233,47 @@ impl DocumentTree {
             (TableLines::Rows(..), None) => self.delete_rows(table.clone(), (from, to)),
             (TableLines::Columns(..), _) => self.delete_columns(table.clone(), (from, to)),
         };
-        let caret = doc.caret_in_grid(
-            table,
-            match lines {
-                TableLines::Rows(..) => (from, beside),
-                TableLines::Columns(..) => (beside, from),
-            },
-        );
+        let below = |t: &Table| (from as usize) < t.rows.len();
+        let caret = match lines {
+            TableLines::Columns(..) => doc.caret_in_grid(table, (0, from)),
+            TableLines::Rows(..) if doc.table_at_path(table).is_some_and(below) => {
+                doc.caret_in_grid(table, (from, col))
+            }
+            TableLines::Rows(..) => doc
+                .paragraphs_in_grid(table, (u32::MAX, u32::MAX))
+                .and_then(|(_, last)| {
+                    let end = doc.paragraph_at_path(&last)?.text.len() as u32;
+                    Some(LogicalPos::new(last, end))
+                })
+                .unwrap_or_else(|| doc.caret_in_grid(table, (from, col))),
+        };
         Some((doc, caret))
     }
 
+    /// The first and the last paragraph of the cell at grid `(row, col)` of
+    /// the table at `table`, each held inside it.
+    fn paragraphs_in_grid(
+        &self,
+        table: &BlockPath,
+        (row, col): (u32, u32),
+    ) -> Option<(BlockPath, BlockPath)> {
+        let t = self.table_at_path(table)?;
+        let row = row.min((t.rows.len() as u32).checked_sub(1)?);
+        let col = col.min((t.grid_width() as u32).checked_sub(1)?);
+        let (row, cell) = t.owner_at_grid(row, col)?;
+        let cell = table.clone().push(PathStep::Cell {
+            row,
+            col: cell as u32,
+        });
+        self.cell_paragraph_bounds(&cell)
+    }
+
     /// The start of the cell at grid `(row, col)` of the table at `table`,
-    /// each held inside it.
-    fn caret_in_grid(&self, table: &BlockPath, (row, col): (u32, u32)) -> LogicalPos {
-        self.table_at_path(table)
-            .and_then(|t| {
-                let row = row.min((t.rows.len() as u32).checked_sub(1)?);
-                let col = col.min((t.grid_width() as u32).checked_sub(1)?);
-                let (row, cell) = t.owner_at_grid(row, col)?;
-                let cell = table.clone().push(PathStep::Cell {
-                    row,
-                    col: cell as u32,
-                });
-                let (first, _) = self.cell_paragraph_bounds(&cell)?;
-                Some(LogicalPos::new(first, 0))
-            })
+    /// each held inside it: where a command that changes the table's rows or
+    /// columns puts the caret.
+    pub fn caret_in_grid(&self, table: &BlockPath, at: (u32, u32)) -> LogicalPos {
+        self.paragraphs_in_grid(table, at)
+            .map(|(first, _)| LogicalPos::new(first, 0))
             .or_else(|| self.first_position_in(table))
             .unwrap_or_else(|| LogicalPos::new(table.clone(), 0))
     }

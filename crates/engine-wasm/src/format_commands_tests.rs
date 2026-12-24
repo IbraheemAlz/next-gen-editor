@@ -220,7 +220,7 @@ fn ctrl_space_at_a_caret_types_plain_text() {
 
 /// The button at a bare caret resets the paragraph it stands in, only.
 #[test]
-fn clear_all_at_a_caret_takes_the_whole_paragraph() {
+fn clear_all_at_a_caret_resets_one_paragraph() {
     let mut e = engine_with(&["one", "two"]);
     for p in 0..2 {
         select(&mut e, (p, 0), (p, 3));

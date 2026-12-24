@@ -21,16 +21,19 @@
 //! So does what a table style says about margins, places and rows (issue
 //! #726): without it the text of a recovered session's tables would stand on
 //! their lines.
+//!
+//! And what any other style says about its text (issue #1182): the next change
+//! of one style compares them all with the file's.
 
 use crate::opc::part_names::PartNames;
 use crate::page_background;
 use crate::parts::document::{parse_recorded_sect_pr, parse_sect_pr_fragment};
 use crate::parts::numbering::{link_list_styles, parse_numbering_xml};
 use crate::parts::settings::{SettingsPart, parse_settings_xml};
-use crate::parts::styles::{StyleTable, parse_styles_xml};
+use crate::parts::styles::{StyleDef, StyleKind, StyleTable, parse_styles_xml};
 use engine::builtin_table_styles::builtin_table_style;
 use engine::numbering::{AbstractNum, LvlDef, NumberingDefinitions};
-use engine::{DocumentSettings, DocumentTree, PageGeometry, SectionProps};
+use engine::{DocumentSettings, DocumentTree, PageGeometry, SectionProps, SpanStyle};
 use std::sync::Arc;
 
 /// The first snapshot format that records the page colour.
@@ -41,6 +44,9 @@ const RECORDS_SECTION_CHANGES: u8 = 4;
 
 /// The first one that records where the text of a page stands.
 const RECORDS_VERTICAL_ALIGNMENT: u8 = 5;
+
+/// The first one whose note marks look as their runs say.
+const RECORDS_NOTE_MARKS: u8 = 6;
 
 /// Give every entry of a restored undo history, its source package attached,
 /// the settings its snapshot lacks. `format` is the version the snapshot was
@@ -68,6 +74,7 @@ pub fn complete_restored_settings(history: &mut [DocumentTree], format: u8) {
     let knows_color = format >= RECORDS_PAGE_COLOR;
     for doc in history {
         complete_table_styles(doc, &styles);
+        complete_text_styles(doc, &styles);
         doc.complete_style_tab_stops(|id| match id {
             None => styles.defaults.para.tab_stops.clone(),
             Some(id) => {
@@ -89,6 +96,10 @@ pub fn complete_restored_settings(history: &mut [DocumentTree], format: u8) {
             let page = doc.settings.default_page_size.geometry();
             doc.complete_sections(|section| complete_section(section, page, format));
         }
+        if format < RECORDS_NOTE_MARKS {
+            doc.complete_note_marks();
+        }
+        doc.note_bound_controls();
     }
 }
 
@@ -107,6 +118,44 @@ fn complete_section(section: &mut SectionProps, page: PageGeometry, format: u8) 
     if let Some(change) = section.change.as_deref_mut() {
         change.before.v_align = v_align(&change.before);
     }
+}
+
+/// What the paragraph and character styles, and the document defaults, say
+/// about text. A style the session made itself is not in the file.
+fn complete_text_styles(doc: &mut DocumentTree, file: &StyleTable) {
+    let of = |id: &String, kind: StyleKind| file.by_id.get(id).filter(|def| def.kind == kind);
+    complete_run(&mut doc.style_run_defaults, &file.defaults.run);
+    for (id, style) in doc.styles.iter_mut() {
+        let Some(StyleDef {
+            next, link, run, ..
+        }) = of(id, StyleKind::Paragraph)
+        else {
+            continue;
+        };
+        style.next = style.next.take().or_else(|| next.clone());
+        style.link = style.link.take().or_else(|| link.clone());
+        complete_run(&mut style.run, run);
+    }
+    if doc.char_styles.is_empty() {
+        doc.char_styles = file.character_styles().into();
+    }
+    for (id, style) in doc.char_styles.iter_mut() {
+        if let Some(def) = of(id, StyleKind::Character) {
+            style.link = style.link.take().or_else(|| def.link.clone());
+            complete_run(&mut style.run, &def.run);
+        }
+    }
+}
+
+/// `run` over what the `file` says. A change of a style is folded over it and
+/// takes nothing out, so what it does not say was not read.
+fn complete_run(run: &mut SpanStyle, file: &SpanStyle) {
+    let mut own = std::mem::take(run);
+    /* Builds before issue #1026 had one field for both colours. */
+    if own.highlight.is_none() && file.highlight.is_some() && own.bg_color == file.highlight {
+        own.bg_color = None;
+    }
+    *run = file.clone().merged_with(own);
 }
 
 /// Every table style as this build reads it: the file's, or Word's own where
@@ -153,6 +202,9 @@ fn fill_absent(settings: &mut DocumentSettings, part: &SettingsPart) {
         endnote_props: _,
         theme_font_lang: _,
         clr_scheme_mapping: _,
+        /* A save reads these in the file's own part. */
+        remove_personal_information: _,
+        remove_date_and_time: _,
     } = part;
     let s = settings;
     s.default_tab_stop = s.default_tab_stop.or(*default_tab_stop_twips);
@@ -252,6 +304,7 @@ fn fill_level(level: &mut LvlDef, source: &LvlDef) {
         align,
         tab_stops,
         marker_style,
+        style,
         /* Known to every snapshot that holds lists. */
         ilvl: _,
         start: _,
@@ -273,6 +326,11 @@ fn fill_level(level: &mut LvlDef, source: &LvlDef) {
     }
     if level.marker_style.is_none() {
         level.marker_style.clone_from(marker_style);
+    }
+    /* One a command took off comes back with it: the style that names no list
+    any more is what counts. */
+    if level.style.is_none() {
+        level.style.clone_from(style);
     }
 }
 

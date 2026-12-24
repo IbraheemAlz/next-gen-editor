@@ -779,9 +779,10 @@ impl Engine {
                 media: Vec::new(),
                 range: None,
                 own_html: None,
+                cut_html: None,
             };
         };
-        self.clipboard_payload(part.linear_text(), blocks, None, None, include_docx)
+        self.clipboard_payload(part.linear_text(), blocks, None, None, include_docx, false)
     }
 
     /* ---- what the shell is told ---- */

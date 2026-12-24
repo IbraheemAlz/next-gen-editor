@@ -89,6 +89,7 @@
 
 use engine::{BorderGap, BorderLine, BorderStroke, CellBorders};
 
+use crate::format_marks::MarkSheet;
 use crate::pattern::{PatternBudget, border_tile_bound};
 
 /// Which edge of the bordered box a stroke paints: its direction, and
@@ -130,6 +131,17 @@ pub struct BorderUnits<'a> {
     pub min_line: f64,
     pub whole: bool,
     pub budget: Option<&'a PatternBudget>,
+    /// Issue #1261 — the page's formatting marks, where it shows any. They
+    /// travel with the units because every painter hands those on: into a
+    /// cell, a text box, a note.
+    pub marks: Option<&'a MarkSheet<'a>>,
+}
+
+impl<'a> BorderUnits<'a> {
+    /// The same units on a page that shows these formatting marks.
+    pub fn with_marks(self, marks: Option<&'a MarkSheet<'a>>) -> Self {
+        BorderUnits { marks, ..self }
+    }
 }
 
 impl BorderUnits<'static> {
@@ -143,6 +155,7 @@ impl BorderUnits<'static> {
             min_line: 1.0,
             whole: true,
             budget: None,
+            marks: None,
         }
     }
     /// The layout at `scale`: widths exactly proportional to the scale (no
@@ -154,6 +167,7 @@ impl BorderUnits<'static> {
             min_line: 0.0,
             whole: false,
             budget: None,
+            marks: None,
         }
     }
     /// PDF user space: 1 unit = 1 pt, at least 1/4 pt per line (still
@@ -163,6 +177,7 @@ impl BorderUnits<'static> {
         min_line: 0.25,
         whole: false,
         budget: None,
+        marks: None,
     };
 
     /// The same units on a page with this `budget` for its patterns. Every

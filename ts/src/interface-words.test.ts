@@ -17,7 +17,7 @@ const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 /** Sources nobody reads the words of: tools for developers, and what runs
  *  without a window. */
 const NO_INTERFACE =
-    /\.test\.|\.generated\.|^ts\/src\/harness\/|\/engine\.worker\.ts$|dev-hooks|interface-words|facadeMap|\/DevHud\.tsx$|\/arabic\.ts$/;
+    /\.test\.|\.generated\.|^ts\/src\/harness\/|\/engine\.worker\.ts$|dev-hooks|interface-words|facadeMap|\/DevHud\.tsx$|\/arabic(?:Shell)?\.ts$/;
 
 /** What the client of the engine says is for the log, but for whole sentences:
  *  a failure the user is told of. */
@@ -61,6 +61,8 @@ const AS_THEY_ARE: Readonly<Record<string, readonly string[]>> = {
         'Scheherazade New',
         'PRESETS',
     ],
+    /* What stands on the keys. */
+    'packages/core/src/formatShortcuts.ts': ['Page Up', 'Page Down'],
     /* Mistakes and faults for the console. */
     'packages/core/src/fetchFace.ts': ['the server stopped answering'],
     'packages/ui/src/documentRows.ts': ['The engine does not list'],
@@ -137,13 +139,15 @@ describe('every word of the interface has its Arabic (issue #454)', () => {
         const dir = `${ROOT}crates/engine-wasm/src/`;
         const announced = readdirSync(dir)
             .filter((file) => file.endsWith('.rs') && !file.includes('tests'))
-            .flatMap((file) => [
-                ...readFileSync(`${dir}${file}`, 'utf8').matchAll(
-                    /\.announce\(\s*AnnouncementPriority::\w+,\s*"([^"]+)"/g,
-                ),
+            .flatMap((file) =>
+                readFileSync(`${dir}${file}`, 'utf8').split(/\.announce(?:_box)?\(/).slice(1),
+            )
+            /* The whole call: one sentence, or one for each case. */
+            .flatMap((call) => [
+                ...call.slice(0, call.indexOf(');')).matchAll(/"([A-Z][^"{}]+)"/g),
             ])
             .map((found) => found[1]!);
-        expect(announced.length).toBeGreaterThan(20);
+        expect(announced.length).toBeGreaterThan(50);
         expect(announced.filter((text) => !(text in ENGINE_ARABIC || text in ARABIC))).toEqual([]);
     });
 

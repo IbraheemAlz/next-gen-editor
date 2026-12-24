@@ -182,6 +182,7 @@ fn repair_list_level(level: &mut crate::numbering::LvlDef) -> u32 {
         align: _,
         tab_stops,
         marker_style,
+        style: _,
     } = level;
     let style = marker_style.as_deref_mut();
     repair_indent(indent) + repair_tab_stops(tab_stops) + style.map_or(0, repair_span_style_sizes)

@@ -554,7 +554,8 @@ pub(crate) fn paragraph_layout_key(
 
     /* Phase 7 — hyperlinks change the span overlay; an internal
     (`#anchor`) link renders in the run's own look, so the target's
-    internal-ness is an input, not only the range. */
+    internal-ness is an input, not only the range. So does the link of an
+    object itself (issue #894). */
     (hyperlinks.len() as u64).hash(&mut h);
     for hl in hyperlinks {
         let engine::Hyperlink {
@@ -563,10 +564,11 @@ pub(crate) fn paragraph_layout_key(
             target,
             // Verbatim `<w:hyperlink>` attributes for the writer.
             attrs: _,
+            in_drawing,
         } = hl;
         start.hash(&mut h);
         end.hash(&mut h);
-        target.starts_with('#').hash(&mut h);
+        (target.starts_with('#') || *in_drawing).hash(&mut h);
     }
     /* Phase 8b / issues #247, #307 — revisions overlay the spans, and each
     kind paints differently (Insert / Delete / Move* / FormatChange): the

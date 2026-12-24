@@ -11,6 +11,13 @@ export const ar = (english: string, values: Record<string, string | number> = {}
     return found.replace(/\{(\w+)\}/g, (_, place: string) => String(values[place]));
 };
 
+/** The engine has answered, and what the shell asks when it has an answer: a
+ *  box that shows what the document has comes only then. */
+export async function told(page: Page): Promise<void> {
+    await settle(page);
+    await settle(page);
+}
+
 /** What is wrong with what is on the screen now: words in Latin letters that
  *  are no names, text that does not fit its box, controls outside the window
  *  or on top of each other. */
@@ -45,8 +52,8 @@ async function faults(page: Page): Promise<string[]> {
         /* What the reader of the document wrote, names that are the same
            everywhere, and what only developers see. */
         const NOT_OURS =
-            '.editor-page canvas, .a11y-mirror, script, style, bdi, kbd, option, [dir="auto"], ' +
-            '[lang="en"], .nge-symbols__symbol, .nge-layout-menu__name, .nge-linkcard__title, ' +
+            '.editor-page canvas, .a11y-mirror, script, style, bdi, kbd, math, option, ' +
+            '[dir="auto"], [lang="en"], .nge-symbols__symbol, .nge-layout-menu__name, .nge-linkcard__title, ' +
             '.nge-tc__loc, .nge-settings__menu [role="group"]:has([data-nge-renderer-target])';
         const place = (el: Element) => {
             const own = el.closest('[class*="nge-"]');
@@ -88,7 +95,8 @@ async function faults(page: Page): Promise<string[]> {
                     out.add(`"${text.slice(0, 40)}" does not fit ${place(up)}`);
                     break;
                 }
-                /* What scrolls shows the rest of it. */
+                /* What scrolls shows the rest of it, whatever stands around it. */
+                if (style.overflowY === 'auto' || style.overflowY === 'scroll') break;
                 const cuts = style.overflowY === 'hidden' || style.overflowY === 'clip';
                 if (cuts && isOneLine && (ink.top < r.top - 1 || ink.bottom > r.bottom + 1)) {
                     out.add(`"${text.slice(0, 40)}" is cut off by ${place(up)}`);
@@ -180,7 +188,7 @@ export class Walk {
                     async () => {
                         await inside();
                         await door.click();
-                        await settle(this.page);
+                        await told(this.page);
                     },
                     `${where} > ${name.trim()}`,
                 );
@@ -207,7 +215,7 @@ export class Walk {
             await open();
             if (!(await more.nth(i).isEnabled())) continue;
             await more.nth(i).click();
-            await settle(this.page);
+            await told(this.page);
             if (await dialog.count()) this.dialogs++;
             await this.look(`${where} > ${name.trim()}`);
             await this.closeAll();

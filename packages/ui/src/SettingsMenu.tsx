@@ -1,13 +1,14 @@
 /**
  * SettingsMenu — the gear at the end of the status bar.
  *
- * Every user finds the language of the interface (issue #454) and the
- * telemetry opt-in here (issue #86). What only somebody
- * working on the editor needs is behind the host's `debugSurfaces` (issue
- * #863): which renderer is active and - issue #428 - the switch to the other
- * one IN PLACE when the engine offers `setRenderer` (`cmd.canSetRenderer`): the
- * #270 retire-respawn path restarts the engine as a recovery generation, so
- * the document, selection, undo history and zoom survive and the page never
+ * Every user finds the list of the keys (issue #1187, also on F1), the language
+ * of the interface (issue #454), their name on comments and changes (issue
+ * #1169) and the telemetry opt-in here (issue #86). What only somebody working
+ * on the editor needs is behind the host's `debugSurfaces` (issue #863): which
+ * renderer is active and - issue #428 - the switch to the other one IN PLACE
+ * when the engine offers `setRenderer` (`cmd.canSetRenderer`): the #270
+ * retire-respawn path restarts the engine as a recovery generation, so the
+ * document, selection, undo history and zoom survive and the page never
  * reloads; and the Dev HUD, also on `Ctrl+Shift+D`. The HUD itself owns its
  * visibility signal; the menu fires a `CustomEvent` on `window` that the HUD
  * subscribes to.
@@ -17,8 +18,16 @@
  * to its item with `aria-describedby`. Picking a renderer leaves the menu open
  * (the switch restarts the engine and the user watches the result).
  */
-import { createSignal, createUniqueId, Show, type Component } from 'solid-js';
 import {
+    createSignal,
+    createUniqueId,
+    onCleanup,
+    onMount,
+    Show,
+    type Component,
+} from 'solid-js';
+import {
+    chordLabel,
     createEditorCommands,
     createEditorState,
     interfaceLanguage,
@@ -28,7 +37,11 @@ import {
 } from '@nge/core';
 import { createMenu } from './createMenu';
 import { Icon, Tick } from './icons';
+import { KEY_LIST_KEY } from './keyList';
+import { KeysDialog } from './KeysDialog';
 import { chooseLanguage, t } from './language';
+import { reviewerName } from './reviewer';
+import { ReviewerDialog } from './ReviewerDialog';
 import './SettingsMenu.css';
 
 export const SettingsMenu: Component = () => {
@@ -36,6 +49,19 @@ export const SettingsMenu: Component = () => {
     const debug = useDebugSurfaces();
     const menu = createMenu();
     const hint = createUniqueId();
+    const [naming, setNaming] = createSignal(false);
+
+    /* Issue #1187 - F1 from anywhere, never the browser's own help. */
+    const [keys, setKeys] = createSignal(false);
+    onMount(() => {
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key !== 'F1' || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+            e.preventDefault();
+            if (document.querySelector('[aria-modal="true"]') === null) setKeys(true);
+        };
+        document.addEventListener('keydown', onKey, true);
+        onCleanup(() => document.removeEventListener('keydown', onKey, true));
+    });
 
     return (
         <div class="nge-menu-button">
@@ -68,6 +94,20 @@ export const SettingsMenu: Component = () => {
                         </button>
                         <div class="nge-menu__separator" role="separator" />
                     </Show>
+                    <button
+                        class="nge-menu__item"
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                            menu.close();
+                            setKeys(true);
+                        }}
+                    >
+                        <Tick on={false} />
+                        {t('Keyboard shortcuts')}…
+                        <kbd class="nge-menu__aside">{chordLabel(KEY_LIST_KEY)}</kbd>
+                    </button>
+                    <div class="nge-menu__separator" role="separator" />
                     <div role="group" aria-labelledby={`${hint}-language`}>
                         <div class="nge-menu__heading" id={`${hint}-language`}>
                             {t('Language of the interface')}
@@ -94,6 +134,21 @@ export const SettingsMenu: Component = () => {
                     <button
                         class="nge-menu__item"
                         type="button"
+                        role="menuitem"
+                        title={t('The name on your comments, answers and recorded changes')}
+                        onClick={() => {
+                            menu.close();
+                            setNaming(true);
+                        }}
+                    >
+                        <Tick on={false} />
+                        {t('Your name…')}
+                        <bdi class="nge-menu__aside">{reviewerName()}</bdi>
+                    </button>
+                    <div class="nge-menu__separator" role="separator" />
+                    <button
+                        class="nge-menu__item"
+                        type="button"
                         role="menuitemcheckbox"
                         aria-checked={telemetry.enabled()}
                         aria-labelledby={`${hint}-name`}
@@ -114,6 +169,8 @@ export const SettingsMenu: Component = () => {
                     </button>
                 </div>
             </Show>
+            <KeysDialog open={keys()} onClose={() => setKeys(false)} />
+            <ReviewerDialog open={naming()} onClose={() => setNaming(false)} />
         </div>
     );
 };

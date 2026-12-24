@@ -13,7 +13,7 @@
 //! What is no text ([`HELD`]) and what was formatted ([`LOOKS`]) are tokens:
 //! the words for them are the shell's (`packages/ui/src/changeCards.ts`).
 
-use std::cell::OnceCell;
+use std::cell::LazyCell;
 use std::collections::{HashMap, HashSet};
 
 use crate::hidden_text::HiddenText;
@@ -22,9 +22,9 @@ use crate::revision_refs::row_paragraphs;
 use crate::text_ground::NO_COLOR;
 use crate::text_input::{COLUMN_BREAK, OBJECT_SENTINEL, PAGE_BREAK};
 use crate::{
-    Alignment, DocumentTree, InlineKind, InlineObject, NoteAnchor, ObjectText, ParaPropsChange,
-    Paragraph, PathStep, RangeTarget, RevisionEntry, RevisionKind, RevisionSlot, SpanStyle,
-    TextDirection, VertAlign,
+    Alignment, DocumentTree, InlineKind, InlineObject, NoteAnchor, NoteLabels, ObjectText,
+    ParaPropsChange, Paragraph, PathStep, RangeTarget, RevisionEntry, RevisionKind, RevisionSlot,
+    SpanStyle, TextDirection, VertAlign,
 };
 
 /// The most characters of one record's text that are handed out: one more than
@@ -111,8 +111,13 @@ pub struct ChangeWords {
 
 impl DocumentTree {
     /// [`ChangeWords`] of every one of `entries`, which are all of
-    /// [`Self::revision_entries`].
-    pub fn change_words(&self, entries: &[RevisionEntry<'_>]) -> Vec<ChangeWords> {
+    /// [`Self::revision_entries`]. A reference to a note reads as the number
+    /// `notes` gives it.
+    pub fn change_words(
+        &self,
+        entries: &[RevisionEntry<'_>],
+        notes: NoteLabels,
+    ) -> Vec<ChangeWords> {
         let mut change_of: HashMap<u32, (u32, usize)> = HashMap::with_capacity(entries.len());
         for change in self.changes_among(entries) {
             for id in &change.ids {
@@ -122,7 +127,7 @@ impl DocumentTree {
         /* The rows that said their text, by their change. */
         let mut said: SaidRows<'_> = HashSet::new();
         /* The numbers of the notes take a walk over the whole document. */
-        let markers: OnceCell<HashMap<NoteAnchor, String>> = OnceCell::new();
+        let markers = LazyCell::new(notes);
         let mut out = Vec::with_capacity(entries.len());
         for of_story in entries.chunk_by(|a, b| a.at.story == b.at.story) {
             let Some(first) = of_story.first() else {
@@ -136,7 +141,6 @@ impl DocumentTree {
                 let mut words = match (&story, &hidden) {
                     (Some(story), Some(hidden)) if !in_a_row(&said, change, e) => {
                         let reader = Reader {
-                            doc: self,
                             story,
                             hidden,
                             markers: &markers,
@@ -170,14 +174,13 @@ fn in_a_row(said: &SaidRows<'_>, change: u32, e: &RevisionEntry<'_>) -> bool {
 }
 
 /// Reads the records of one story.
-struct Reader<'a> {
-    doc: &'a DocumentTree,
+struct Reader<'a, 'n> {
     story: &'a DocumentTree,
     hidden: &'a HiddenText<'a>,
-    markers: &'a OnceCell<HashMap<NoteAnchor, String>>,
+    markers: &'a LazyCell<HashMap<NoteAnchor, String>, NoteLabels<'n>>,
 }
 
-impl Reader<'_> {
+impl Reader<'_, '_> {
     fn words_of(&self, e: &RevisionEntry<'_>) -> ChangeWords {
         let r = e.revision;
         let formatted = r.kind == RevisionKind::FormatChange;
@@ -253,7 +256,7 @@ impl Reader<'_> {
             .filter_map(|t| self.story.paragraph_at_path(&t.path))
             .any(|p| p.inline_objects.iter().any(has_note));
         let objects = match noted {
-            true => ObjectText::Notes(self.markers.get_or_init(|| self.doc.note_markers())),
+            true => ObjectText::Notes(self.markers),
             false => ObjectText::Left,
         };
         let text = self.story.targets_text_as(targets, self.hidden, objects);
@@ -296,6 +299,7 @@ fn held(p: &Paragraph, lo: u32, hi: u32, out: &mut Vec<&'static str>) {
 fn object(o: &InlineObject) -> &'static str {
     match &o.kind {
         InlineKind::Image { .. } if o.kind.chart_part().is_some() => "chart",
+        InlineKind::Image { .. } if o.external_picture().is_some() => "picture",
         InlineKind::Image { .. } if o.drawing.is_some() => "shape",
         InlineKind::Image { .. } => "picture",
         InlineKind::TextBox { .. } => "text-box",

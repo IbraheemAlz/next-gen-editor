@@ -15,7 +15,8 @@
  * What it promises:
  *   - `role="tablist"` / `tab` / `tabpanel`; the arrow keys, Home and End move
  *     between the tabs and open them, Tab goes on into the row. Ctrl+F6 goes
- *     from the document to the open tab and back, Escape goes back too.
+ *     from the document to the open tab, on to the column beside the page and
+ *     back (`landmarks.ts`), Escape goes back too.
  *   - A click never takes the focus or the selection from the document: only
  *     a box one types into takes the focus.
  *   - A row is one line at any width. When the room is short, what a group has
@@ -63,6 +64,7 @@ import { focusEditorInput } from './focus';
 import { Chevron, Icon } from './icons';
 import { interfaceLanguage, t } from './language';
 import { keepInWindow } from './keepInWindow';
+import { addLandmark, goRound } from './landmarks';
 import { PopupHost } from './popupHost';
 import {
     fitGroups,
@@ -187,6 +189,8 @@ export interface RibbonProps {
     start?: JSX.Element;
     /** At the far end of the strip, on every tab. */
     end?: JSX.Element;
+    /** In the room between the tabs and the far end; it may be none. */
+    name?: JSX.Element;
 }
 
 export const Ribbon: ParentComponent<RibbonProps> = (props) => {
@@ -286,6 +290,14 @@ export const Ribbon: ParentComponent<RibbonProps> = (props) => {
         buttons.get(id)?.focus();
     };
 
+    addLandmark({
+        root: () => root,
+        enter: () => {
+            goTo(open());
+            return root.contains(document.activeElement);
+        },
+    });
+
     const [row, setRow] = createSignal(keptRow(kept('local', KEPT)));
     const showing = createMemo(() => rowShows(row()));
     /** `focus`: who has it when the row that had it goes. */
@@ -366,11 +378,9 @@ export const Ribbon: ParentComponent<RibbonProps> = (props) => {
             e.stopPropagation();
             if (e.key === 'F1') {
                 if (!e.repeat) change('switch');
-            } else if (root.contains(document.activeElement)) {
-                focusEditorInput();
-                change('done');
             } else {
-                goTo(open());
+                goRound(e.shiftKey);
+                if (!root.contains(document.activeElement)) change('done');
             }
         };
         const onMouseDown = (e: MouseEvent) => {
@@ -500,6 +510,7 @@ export const Ribbon: ParentComponent<RibbonProps> = (props) => {
                         </Show>
                     </div>
                 </div>
+                <div class="nge-ribbon__name">{props.name}</div>
                 <div ref={end} class="nge-ribbon__end">
                     {props.end}
                     <FoldSwitch

@@ -29,6 +29,7 @@
 //! | `SetTabStops` | `stops[i].position_pt` | `-1584 ..= 1584` |
 //! | `SetTabStops` | `stops` (the list length) | at most 64 (issue #503 residue) |
 //! | `SetLineNumbering` | `numbering.{count_by, start_at, distance_pt}` | `1 ..= 100`, `1 ..= 32767`, `0 ..= 1584` (issue #865) |
+//! | `SetListNumbering` | `mode.value` of `StartAt` | `0 ..= 32767` (issue #1222) |
 //! | `SetDropCap` | `drop_cap.{lines, distance_pt}` of a drop cap | `1 ..= 10`, `0 ..= 1584` (issue #865) |
 //! | `SetTableProperties` | `patch.indent_pt` | `-1584 ..= 1584` |
 //! | `SetTableProperties` | `patch.width`, `patch.columns.width`, `patch.rows.height` in points | `0 ..= 1584` |
@@ -195,6 +196,20 @@ fn line_numbering(n: &bridge::LineNumberingPatch) -> Option<Refused> {
         })
 }
 
+/// Issue #1222 — the first number of a list, as in Word's box for it.
+const MAX_LIST_START: u32 = 32_767;
+
+fn list_numbering(mode: bridge::ListNumbering) -> Option<Refused> {
+    let bridge::ListNumbering::StartAt { value } = mode else {
+        return None;
+    };
+    (value > MAX_LIST_START).then(|| Refused {
+        field: "mode.value".to_owned(),
+        value: value as f32,
+        range: format!("0..={MAX_LIST_START}, Word's limits for the number of an item"),
+    })
+}
+
 /// Issue #815 — a paragraph's space before / after.
 fn paragraph_gap(field: &str, value: Option<f32>) -> Option<Refused> {
     let value = value.filter(|v| !paragraph_spacing_in_bound(*v))?;
@@ -358,6 +373,7 @@ fn first_refused(cmd: &Command) -> Option<Refused> {
         ]
         .into_iter()
         .find_map(|(side, pt)| indent(side, pt?)),
+        Command::SetListNumbering { mode, .. } => list_numbering(*mode),
         Command::SetLineSpacing { multiplier, .. } => multiple("multiplier", *multiplier),
         Command::SetParagraphSpacing {
             before_pt,

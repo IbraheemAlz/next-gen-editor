@@ -234,6 +234,7 @@ fn around(direction: ShapingDirection, clip: Option<(f32, f32)>) -> Vec<[f32; 4]
         keep_next: false,
         flow: ParaFlow::default(),
         review_mark: None,
+        source: None,
     };
     let strokes = all(&BorderStroke {
         space_pt: Some(4),

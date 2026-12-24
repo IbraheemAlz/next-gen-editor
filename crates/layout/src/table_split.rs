@@ -410,7 +410,7 @@ pub(crate) fn cut_depths(rows: &[TableRowBox], limit: f32) -> Vec<f32> {
         depths.push(top + row.closing_room());
     }
     depths.retain(|d| *d <= limit);
-    depths.sort_by(f32::total_cmp);
+    engine::sort::by(&mut depths, f32::total_cmp);
     depths.dedup_by(|b, a| *b - *a < CUT_SLACK);
     /* Heights add up in another order in the row than here. */
     for d in &mut depths {

@@ -8,6 +8,8 @@
  * about a number of things has the six forms of `Intl.PluralRules`; one that
  * is left out reads as `other`.
  */
+import { SHELL_ARABIC } from './arabicShell';
+
 export interface ArabicPlural {
     readonly zero?: string;
     readonly one?: string;
@@ -20,6 +22,8 @@ export interface ArabicPlural {
 type Words = Readonly<Record<string, string | ArabicPlural>>;
 
 export const ARABIC: Words = {
+    ...SHELL_ARABIC,
+
     /* Settings */
     Settings: 'الإعدادات',
     'Language of the interface': 'لغة الواجهة',
@@ -339,7 +343,6 @@ export const ARABIC: Words = {
     Comments: 'التعليقات',
     'No comments in this document.': 'لا توجد تعليقات في هذا المستند.',
     'Go to comment': 'الانتقال إلى التعليق',
-    'Select the commented text': 'تحديد النص المعلَّق عليه',
     'Show in the document': 'إظهار في المستند',
     'Reply to comment': 'الرد على التعليق',
     Reply: 'رد',
@@ -593,6 +596,10 @@ export const ARABIC: Words = {
     'The ruler above the page: indents and tab stops':
         'المسطرة فوق الصفحة: المسافات البادئة وعلامات الجدولة',
     Ruler: 'المسطرة',
+    'Formatting Marks': 'علامات التنسيق',
+    'Show or hide the formatting marks': 'إظهار علامات التنسيق أو إخفاؤها',
+    'Breaks, spaces, tabs and paragraph ends on the page; never printed':
+        'الفواصل والمسافات وعلامات الجدولة ونهايات الفقرات على الصفحة؛ ولا تُطبع أبدًا',
     Light: 'فاتح',
     Dark: 'داكن',
     'Same as system': 'مثل النظام',
@@ -703,6 +710,11 @@ export const ARABIC: Words = {
     },
     Details: 'التفاصيل',
     'Dismiss open issues notice': 'إخفاء الإشعار بمشكلات الفتح',
+    'Dismiss notice about the file': 'إخفاء الإشعار المتعلق بالملف',
+    'This document is digitally signed': 'هذا المستند موقّع رقميًا',
+    'Saving a change removes the signature.': 'يؤدي حفظ أي تغيير إلى إزالة التوقيع.',
+    'This document has macros': 'يحتوي هذا المستند على وحدات ماكرو',
+    'They stay in the file. They do not run here.': 'تبقى في الملف، ولا تعمل هنا.',
     'A table is nested too deeply to edit; it is kept as-is and saved unchanged.':
         'أحد الجداول متداخل بعمق لا يسمح بتحريره؛ تُرك كما هو ويُحفظ من دون تغيير.',
     'A measurement could not be read; the default value is used instead.':
@@ -1190,12 +1202,47 @@ export const ARABIC: Words = {
     'Clear underline': 'إزالة التسطير',
     'Bulleted list': 'تعداد نقطي',
     'Numbered list': 'تعداد رقمي',
+    'Bullet options': 'خيارات التعداد النقطي',
+    'Round bullet': 'نقطة دائرية',
+    'Hollow bullet': 'دائرة مفرغة',
+    'Square bullet': 'مربع',
+    Dash: 'شرطة',
+    Arrow: 'سهم',
+    'Check mark': 'علامة صح',
+    'Hollow square': 'مربع مفرغ',
+    Star: 'نجمة',
+    'Plus sign': 'علامة زائد',
+    Diamond: 'معيّن',
+    'Hollow diamond': 'معيّن مفرغ',
+    'Four diamonds': 'أربعة معيّنات',
+    Arrowhead: 'رأس سهم',
+    'Smiling face': 'وجه مبتسم',
+    'Frowning face': 'وجه عابس',
+    Cross: 'علامة ضرب',
+    'Box with a shadow': 'مربع بظل',
+    'Four diamonds, arrowhead, square': 'أربعة معيّنات، رأس سهم، مربع',
+    'Bullet Library': 'مكتبة الرموز النقطية',
+    'Document Bullets': 'الرموز النقطية في المستند',
+    'Numbering Library': 'مكتبة الترقيم',
+    'Document Number Formats': 'تنسيقات الأرقام في المستند',
+    'Lists with several levels': 'قوائم متعددة المستويات',
+    'Define New Bullet…': 'تعريف رمز نقطي جديد…',
+    'Bullet symbol': 'رمز التعداد النقطي',
     'Numbering options': 'خيارات الترقيم',
     'Place the caret in a list item': 'ضع المؤشر في عنصر من قائمة',
     'Restart at 1': 'إعادة البدء من 1',
     'Start this list again at 1': 'بدء هذه القائمة من 1 من جديد',
     'Continue numbering': 'متابعة الترقيم',
     'Continue the numbering of the previous list': 'متابعة ترقيم القائمة السابقة',
+    'Start at…': 'البدء بـ…',
+    'Place the caret in a numbered item': 'ضع المؤشر في عنصر مرقّم',
+    'Give this item a number, the ones behind it count on':
+        'تعيين رقم لهذا العنصر، ويستمر العد من بعده',
+    'Number of this item': 'رقم هذا العنصر',
+    'Enter a number from {min} to {max}.': 'أدخل رقمًا من {min} إلى {max}.',
+    'Numbered headings': 'عناوين مرقّمة',
+    'Numbered headings: a number in front of every Heading 1, Heading 2, …':
+        'عناوين مرقّمة: رقم أمام كل عنوان 1 وعنوان 2 …',
     'Remove list': 'إزالة القائمة',
     'Remove the bullet or number from the selected paragraphs':
         'إزالة الرمز النقطي أو الرقم من الفقرات المحددة',
@@ -1264,6 +1311,7 @@ export const ARABIC: Words = {
     '{symbol} inserted': 'أُدرج الرمز «{symbol}»',
     'em dash': 'شرطة طويلة',
     'thumbs up': 'إبهام لأعلى',
+    arrow: 'سهم',
 
     /* Header, footer, page numbers, fields */
     'Edit header': 'تحرير رأس الصفحة',
@@ -1987,6 +2035,9 @@ export const ARABIC: Words = {
     'Don’t save': 'عدم الحفظ',
     Documents: 'المستندات',
     'Word document': 'مستند Word',
+    'Word macro-enabled document': 'مستند Word ممكّن بماكرو',
+    'Word template': 'قالب Word',
+    'Word macro-enabled template': 'قالب Word ممكّن بماكرو',
 
     /* What saving says */
     'The document could not be saved because the editor restarted. Try again.':
@@ -2188,9 +2239,17 @@ export const ARABIC: Words = {
 
     /* What a save left out */
     'The macros are not in the saved copy.': 'وحدات الماكرو غير موجودة في النسخة المحفوظة.',
+    'A .docx or .dotx file cannot hold macros. The file you opened still has them.':
+        'لا يمكن أن يحتوي ملف ‎.docx أو ‎.dotx على وحدات ماكرو. وهي لا تزال في الملف الذي فتحته.',
     'The digital signature was removed because the document was changed.':
         'أُزيل التوقيع الرقمي لأن المستند تغيّر.',
     'It vouched for the document as it was signed.': 'كان يخص المستند كما كان عند توقيعه.',
+    '{n} fields you changed are no longer filled in from the document’s properties or data.': {
+        one: 'لم يعد حقل واحد غيّرته يُملأ من خصائص المستند أو بياناته.',
+        two: 'لم يعد حقلان غيّرتهما يُملآن من خصائص المستند أو بياناته.',
+        few: 'لم تعد {n} حقول غيّرتها تُملأ من خصائص المستند أو بياناته.',
+        other: 'لم يعد {n} حقلًا غيّرته يُملأ من خصائص المستند أو بياناته.',
+    },
     'What you typed is saved. Word would have put the old text back.':
         'ما كتبته محفوظ. ولولا ذلك لأعاد Word النص القديم.',
 
@@ -2480,7 +2539,6 @@ export const ARABIC: Words = {
     Tilde: 'تيلدا',
     Dot: 'نقطة',
     'Two dots': 'نقطتان',
-    Arrow: 'سهم',
     Overbar: 'خط علوي',
     Underbar: 'خط سفلي',
     'Brace above, with text': 'حاصرة علوية مع نص',
@@ -2497,6 +2555,14 @@ export const ARABIC: Words = {
     '2 × 2 matrix in square brackets': 'مصفوفة 2 × 2 بين قوسين مربعين',
     Determinant: 'محدد',
     'Two lines': 'سطران',
+    'Your name…': 'اسمك…',
+    'Your name': 'اسمك',
+    'The name on your comments, answers and recorded changes':
+        'الاسم الذي يظهر على تعليقاتك وردودك وتغييراتك المسجلة',
+    'It stands on your comments, answers and recorded changes, also in the saved file. This browser remembers it.':
+        'يظهر على تعليقاتك وردودك وتغييراتك المسجلة، وفي الملف المحفوظ أيضًا. ويتذكره هذا المستعرض.',
+    You: 'أنت',
+    'Go on writing the comment you began': 'متابعة كتابة التعليق الذي بدأته',
 };
 
 /** What the engine says to screen readers, with `{places}` for what it puts
@@ -2589,10 +2655,17 @@ export const ENGINE_ARABIC: Words = {
     'List cleared': 'تمت إزالة القائمة',
     'List level demoted': 'تم خفض مستوى القائمة',
     'List level promoted': 'تم رفع مستوى القائمة',
+    'Numbering restarted': 'تمت إعادة بدء الترقيم',
+    'Numbering continued': 'تمت متابعة الترقيم',
+    'Number changed': 'تم تغيير الرقم',
+    'Headings numbered': 'تم ترقيم العناوين',
+    'Heading numbers removed': 'تمت إزالة أرقام العناوين',
     'Tab stops updated': 'تم تحديث علامات الجدولة',
     'Page {n}': 'الصفحة {n}',
     'Field codes shown': 'تظهر الآن رموز الحقول',
     'Field results shown': 'تظهر الآن نتائج الحقول',
+    'Formatting marks shown': 'تظهر الآن علامات التنسيق',
+    'Formatting marks hidden': 'لا تظهر الآن علامات التنسيق',
     'Field code updated': 'تم تحديث رمز الحقل',
     'Fields are up to date': 'الحقول محدّثة',
     'Fields updated': 'تم تحديث الحقول',
@@ -2723,4 +2796,7 @@ export const ENGINE_ARABIC: Words = {
     'List Table {n} Dark': 'جدول قائمة {n} داكن',
     'List Table {n} Colorful': 'جدول قائمة {n} ملون',
     '{style} Accent {n}': '{style}، تمييز {n}',
+    'Text box selected': 'تم تحديد مربع النص',
+    'Text box selected: {name}': 'تم تحديد مربع النص: {name}',
+    'Text direction changed': 'تم تغيير اتجاه النص',
 };
