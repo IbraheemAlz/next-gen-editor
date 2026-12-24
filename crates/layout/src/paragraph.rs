@@ -2545,8 +2545,7 @@ fn shape_note_marker(
     faux_italic: bool,
     source_range: std::ops::Range<u32>,
 ) -> VisualRun {
-    let px_size = (sf.px_size * NOTE_MARK_SCALE).max(1.0);
-    let raise = sf.px_size * NOTE_MARK_RAISE;
+    let (px_size, raise) = note_mark_geometry(&sf);
     let mut glyphs: Vec<PositionedGlyph> = Vec::new();
     if !drawn.is_empty() {
         /* Digits and letters are direction-neutral; shape them LTR so
@@ -2741,13 +2740,29 @@ fn shape_form_text(
     }
 }
 
+/// Issue #1115 — the size and the raise a note mark is drawn at, for the
+/// span it sits in. A plain span shrinks the mark to [`NOTE_MARK_SCALE`] and
+/// raises it by [`NOTE_MARK_RAISE`]. A span that is superscript already
+/// (`baseline_shift_px > 0`, which only `<w:vertAlign>` sets, and which
+/// `materialize_span` has already shrunk and raised) is the mark's own size
+/// and raise: shrinking it again drew the number at 42 % of the text.
+fn note_mark_geometry(sf: &SpanFace<'_>) -> (f32, f32) {
+    if sf.baseline_shift_px > 0.0 {
+        (sf.px_size.max(1.0), 0.0)
+    } else {
+        (
+            (sf.px_size * NOTE_MARK_SCALE).max(1.0),
+            sf.px_size * NOTE_MARK_RAISE,
+        )
+    }
+}
+
 /// Issue #80 — advance a note marker contributes to a line, measured the
-/// way [`shape_note_marker`] will shape it.
-fn measure_note_marker(face: &text_pipeline::LoadedFont, text: &str, px_size: f32) -> f32 {
+/// way [`shape_note_marker`] will shape it at `px` ([`note_mark_geometry`]).
+fn measure_note_marker(face: &text_pipeline::LoadedFont, text: &str, px: f32) -> f32 {
     if text.is_empty() {
         return 0.0;
     }
-    let px = (px_size * NOTE_MARK_SCALE).max(1.0);
     shape_text(face, text, ShapingDirection::Ltr, px).total_advance
 }
 
@@ -2864,7 +2879,7 @@ pub(crate) fn measure_text(
                     Some(InlineObjectInfoKind::NoteMarker { text: mark, .. }) => {
                         let (_, mark_face, drawn) =
                             symbol_face(fonts, mark, (resolved.id, resolved.face));
-                        measure_note_marker(mark_face, &drawn, sf.px_size)
+                        measure_note_marker(mark_face, &drawn, note_mark_geometry(&sf).0)
                     }
                     Some(InlineObjectInfoKind::FormBox { size_px, .. }) => {
                         form_box_measure(*size_px, sf.px_size).1
