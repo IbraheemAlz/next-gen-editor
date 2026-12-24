@@ -304,6 +304,12 @@ pub fn render_canvas2d(
                     }
                 }
                 ctx.set_global_alpha(1.0);
+                /* Text over a picture (behind the text, a watermark) is
+                composited: a glyph blit would cut its box out of it. */
+                painted.add(match transforms.last() {
+                    Some(t) => t.transform_rect_bbox(*rect),
+                    None => *rect,
+                });
             }
             DisplayCmd::DrawPath { item, at } => {
                 let Some(rect) = crate::path::painted_rect(item, *at) else {

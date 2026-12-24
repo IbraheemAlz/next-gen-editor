@@ -2317,7 +2317,10 @@ impl<'r> Paginator<'r> {
     /// chain) already opens the column and a move could only repeat.
     fn keep_chain_bounds(&self) -> (usize, bool) {
         let col_x = self.current_column_origin_x();
-        let in_column = |b: &LayoutBlock| (b.origin().x - col_x).abs() < 0.001;
+        /* A bordered table stands half its left line inside the column
+        (#875), a centred one further: its column is the one it was placed
+        from. */
+        let in_column = |b: &LayoutBlock| (b.origin().x - b.placement_dx() - col_x).abs() < 0.001;
         let mut start = self.cur_blocks.len();
         while start > 0 {
             match &self.cur_blocks[start - 1] {
@@ -6396,6 +6399,24 @@ mod tests {
         assert_eq!(pages.len(), 2);
         assert_eq!(pages[0].blocks.len(), 1);
         assert_eq!(pages[1].blocks.len(), 2, "heading + table together");
+    }
+
+    /// Issue #875 — a bordered table stands half its left line inside the
+    /// column: a heading under it is still kept with the paragraph after it.
+    #[test]
+    fn a_heading_under_a_bordered_table_moves_with_its_text() {
+        for dx in [0.0, 0.25, 90.0] {
+            let mut pag = Paginator::with_default_bands(a4_geometry(), None, None);
+            let mut table = fake_table(&[(640.0, false)]);
+            table.placement_dx = dx;
+            pag.push_block(LayoutBlock::Table(table), 0.0, 0.0);
+            pag.push_block(LayoutBlock::Paragraph(keep_para(3, 16.0)), 0.0, 0.0);
+            pag.push_block(LayoutBlock::Paragraph(fake_paragraph(5, 16.0)), 0.0, 0.0);
+            let (pages, notes) = pag.finish_with_notes();
+            assert!(notes.is_empty(), "dx {dx}: {notes:?}");
+            let blocks: Vec<usize> = pages.iter().map(|p| p.blocks.len()).collect();
+            assert_eq!(blocks, [1, 2], "dx {dx}");
+        }
     }
 
     /// Issue #94 — a relocated keep-with-next chain keeps its paragraph

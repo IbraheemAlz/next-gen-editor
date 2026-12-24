@@ -1,9 +1,10 @@
 /**
  * NavigationPane — the pane at the start of the document (issue #845), as in
  * Word for the web: three tabs, Headings | Find | Replace, over one search
- * box. Ctrl+F opens Find, Ctrl+H Replace, F3 / Shift+F3 go to the next /
- * previous match from anywhere; Escape gives the focus back to the document
- * with the match still selected.
+ * box. Ctrl+F opens Find, Ctrl+H Replace, F3 goes to the next match from
+ * anywhere (Shift+F3 to the previous one in the pane only: in the document it
+ * is Word's Change Case); Escape gives the focus back to the document with
+ * the match still selected.
  *
  * What is looked for and what came of it is `findSession.ts`; what the pane
  * says is `navigationModel.ts`. The matches on the pages are drawn by
@@ -207,14 +208,17 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
                 chord !== 'ctrl' || e.shiftKey
                     ? undefined
                     : ({ KeyF: 'find', KeyH: 'replace' } as const)[e.code];
-            const steps = e.key === 'F3' && chord === 'none' && !e.altKey;
+            const active = document.activeElement;
+            const inPane = pane?.contains(active) === true;
+            /* Shift+F3 in the document is Word's Change Case (issue #848). */
+            const steps =
+                e.key === 'F3' && chord === 'none' && !e.altKey && (!e.shiftKey || inPane);
             if (opens === undefined && !steps) return;
             /* Never the browser's own find, whatever is open here. */
             e.preventDefault();
             e.stopPropagation();
-            const active = document.activeElement;
             if (!ready() || active?.closest('[aria-modal="true"]')) return;
-            if (opens !== undefined) find.open(opens, pane?.contains(active) === true);
+            if (opens !== undefined) find.open(opens, inPane);
             else again(e.shiftKey ? 'PREVIOUS' : 'NEXT');
         };
         window.addEventListener('keydown', onKey, true);
@@ -495,7 +499,7 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
                                         class="nge-btn nge-btn--icon"
                                         type="button"
                                         aria-label="Previous result"
-                                        title="Previous (Shift+F3)"
+                                        title="Previous (Shift+Enter)"
                                         onClick={() => find.step('PREVIOUS')}
                                     >
                                         <span aria-hidden="true">↑</span>
