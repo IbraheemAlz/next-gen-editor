@@ -40,6 +40,7 @@ import {
     type Limits,
 } from './columnsModel';
 import { Dialog } from './Dialog';
+import { restarted } from './dialogAnswer';
 import { refusalText } from './ErrorToast';
 import { t } from './language';
 import { ColumnsIcon } from './layoutIcons';
@@ -163,8 +164,8 @@ export const ColumnsDialog: Component<ColumnsDialogProps> = (props) => {
             const evt = await cmd.setColumnsAtCaret(columns, gutterPt, options);
             if (evt.type === 'ERROR') setMessage(refusalText(evt));
             else props.onClose();
-        } catch (e) {
-            setMessage(e instanceof Error ? e.message : String(e));
+        } catch {
+            setMessage(restarted());
         } finally {
             setBusy(false);
         }

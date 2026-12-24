@@ -16,6 +16,10 @@ import { createEditorState, type Event } from '@nge/core';
 import { refusalText } from './ErrorToast';
 import { t } from './language';
 
+/** What is said when the engine stopped before it answered. */
+export const restarted = (): string =>
+    t('Nothing was changed because the editor restarted. Try again.');
+
 export function createAnswer(close: () => void) {
     /** What the dialog says; empty for nothing. */
     const [problem, say] = createSignal('');
@@ -42,7 +46,7 @@ export function createAnswer(close: () => void) {
             if (evt?.type === 'ERROR') say(refusalText(evt));
             else close();
         } catch {
-            say(t('Nothing was changed because the editor restarted. Try again.'));
+            say(restarted());
         } finally {
             setBusy(false);
         }

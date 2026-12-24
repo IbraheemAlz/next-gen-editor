@@ -8,6 +8,7 @@
 import { createEffect, createSignal, createUniqueId, For, on, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
 import { Dialog } from './Dialog';
+import { restarted } from './dialogAnswer';
 import { refusalText } from './ErrorToast';
 import { t } from './language';
 import {
@@ -115,8 +116,8 @@ export const LineNumbersDialog: Component<LineNumbersDialogProps> = (props) => {
             const evt = await cmd.setLineNumbering(lineNumbersPatch(draft()));
             if (evt.type === 'ERROR') setMessage(refusalText(evt));
             else props.onClose();
-        } catch (e) {
-            setMessage(e instanceof Error ? e.message : String(e));
+        } catch {
+            setMessage(restarted());
         } finally {
             setBusy(false);
         }
