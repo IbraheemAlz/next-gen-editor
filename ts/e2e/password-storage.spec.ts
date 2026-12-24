@@ -200,6 +200,21 @@ test('a document that gets a password takes what was stored of it out', async ({
     expect(await documentText(page)).toBe('Okapi. Zebra. The report');
 });
 
+test('the same where the browser cannot store a snapshot of it', async ({ page }) => {
+    /* As for a document that is too large for it (issue #1071). */
+    await bootWithoutSnapshots(page);
+    await logged(page, 1, async () => {
+        await page.locator('textarea[data-nge-hidden-input]').focus();
+        await page.keyboard.insertText('Zebra');
+        await settle(page);
+    });
+    expect(await readable(page, ['Zebra'])).toEqual(['commands: Zebra', 'meta: Zebra']);
+    await encrypt(page, 'Sesame');
+    await expect.poll(() => readable(page, ['Zebra'])).toEqual([]);
+    expect(await crash(page)).toMatchObject({ restored: true, tailDropped: false });
+    expect(await documentText(page)).toBe('Zebra');
+});
+
 test('a picture copied out of it is not kept where every tab can read it', async ({ page }) => {
     test.setTimeout(120_000);
     await boot(page);
@@ -217,8 +232,14 @@ test('a picture copied out of it is not kept where every tab can read it', async
     await expect.poll(() => keptPictures(page), 'as of every other document').toHaveLength(1);
 
     await encrypt(page, 'Sesame');
+    await expect.poll(() => keptPictures(page), 'the one from before').toEqual([]);
     await copy();
-    await expect.poll(() => keptPictures(page)).toEqual([]);
+    /* The page holds this lock until the copy is where it belongs. */
+    await page.waitForFunction(async () => {
+        const { held } = await navigator.locks.query();
+        return !held!.some((lock) => lock.name!.startsWith('nge-copy.'));
+    });
+    expect(await keptPictures(page), 'nor a new one').toEqual([]);
     /* The document itself has it. */
     await page.keyboard.press('ControlOrMeta+End');
     await page.keyboard.press('ControlOrMeta+v');

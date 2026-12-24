@@ -142,6 +142,43 @@ describe('the log of a document with a password', () => {
     });
 });
 
+describe('what no snapshot takes out', () => {
+    it('is encrypted where it is, and comes back whole', async () => {
+        await session({});
+        await log.writeFirstWords(`${SECRET} 1`, sealed);
+        await log.appendCommand(4, insert(`${SECRET} 4`), sealed);
+        await log.sealStored();
+        expect(await readableIn(SECRET)).toEqual([]);
+        const r = await log.loadRecoveryLog();
+        expect(r.commands).toEqual([
+            { seq: 1, cmd: insert(`${SECRET} 1`), sealed: true },
+            { seq: 2, cmd: insert(`${SECRET} 2`), passwordId: 'p1', sealed: true },
+            { seq: 3, cmd: insert(`${SECRET} 3`), sealed: true },
+            { seq: 4, cmd: insert(`${SECRET} 4`), sealed: true },
+        ]);
+        expect(r.candidates[0]).toMatchObject({
+            seq: 2,
+            snapshot: bytes(`${SECRET} shot`),
+            package: bytes(`${SECRET} package`),
+            tailComplete: true,
+            sealed: true,
+        });
+        await asTab();
+        expect(await log.isLogReadable()).toBe(false);
+    });
+
+    it('does not come back when one does take it out meanwhile', async () => {
+        await session({});
+        const sealing = log.sealStored();
+        await log.persistSnapshot(3, bytes('all of it'), undefined, { ...sealed, alone: true });
+        await sealing;
+        const r = await log.loadRecoveryLog();
+        expect(r.commands).toEqual([]);
+        expect(r.candidates.map((c) => c.seq)).toEqual([3, 0]);
+        expect(await readableIn(SECRET), 'the first words are written apart').toEqual(['meta']);
+    });
+});
+
 describe('a snapshot that is alone', () => {
     it.each([
         ['got a password', {}, sealed],

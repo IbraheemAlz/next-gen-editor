@@ -47,10 +47,11 @@
  *
  * Issue #446 — while the document has a password, the rows that hold any of
  * it (commands, snapshots, packages, its first words) are written so that only
- * this tab can read them (`sealed-rows.ts`). The first snapshot after a document got its
- * password, or lost it, is ALONE in the log (`persistSnapshot(…, { alone })`):
- * nothing written before stays. A row nobody here can read counts as one that
- * is not there. */
+ * this tab can read them (`sealed-rows.ts`). The first snapshot after a
+ * document got its password, or lost it, is ALONE in the log
+ * (`persistSnapshot(…, { alone })`): nothing written before stays. Where that
+ * snapshot cannot be stored `sealStored` encrypts what is there. A row nobody
+ * here can read counts as one that is not there. */
 import type { Command } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 import {
     isSealed,
@@ -1029,6 +1030,40 @@ export async function persistSnapshot(
         await txDone(tx);
     } catch (e: unknown) {
         throw abortReason ?? e;
+    }
+}
+
+/** Issue #446 — encrypt what stands in the log from before the document got its
+ *  password. For when no snapshot takes it out: the browser stores none of a
+ *  document that is too large for it (issue #1071). */
+export async function sealStored(): Promise<void> {
+    const db = await getDb();
+    const read = db.transaction(['commands', 'snapshots', 'packages'], 'readonly');
+    const commands = read.objectStore('commands').getAll();
+    const snapshots = read.objectStore('snapshots').getAll();
+    const packages = read.objectStore('packages').getAll();
+    await txDone(read);
+    const replace = async (name: string, key: IDBValidKey, row: object): Promise<void> => {
+        const tx = db.transaction(name, 'readwrite');
+        const store = tx.objectStore(name);
+        const held = store.getKey(key);
+        /* What a snapshot has taken out meanwhile stays out. */
+        held.onsuccess = () => {
+            if (held.result !== undefined) store.put(row);
+        };
+        await txDone(tx);
+    };
+    for (const row of commands.result as CommandRow[]) {
+        if (isSealed(row.cmd)) continue;
+        await replace('commands', row.seq, { ...row, cmd: await sealCommand(row.cmd) });
+    }
+    for (const row of snapshots.result as SnapshotRow[]) {
+        if (isSealed(row.bytes)) continue;
+        await replace('snapshots', row.seq, { ...row, bytes: await seal(row.bytes) });
+    }
+    for (const row of packages.result as PackageRow[]) {
+        if (isSealed(row.bytes)) continue;
+        await replace('packages', row.hash, { ...row, bytes: await seal(row.bytes) });
     }
 }
 

@@ -16,6 +16,7 @@ import {
     appendCommand,
     archiveLog,
     persistSnapshot,
+    sealStored,
     writeCleanMarker,
     writeFirstWords,
     loadCleanMarker,
@@ -47,6 +48,7 @@ import { clockAfter, journalRows, renderClock, type RenderClock } from './render
 import { CanvasContextWatcher, forcedEvents, type ForcedPhase } from './canvas-context';
 import {
     forgetCopies,
+    forgetCopy,
     forgetOldCopies,
     keepCopy,
     keptPictures,
@@ -406,6 +408,8 @@ const startsNewDocument = (cmd: Command): boolean => commandMeta(cmd.type).new_d
 
 /* Issue #837 - the copies on their way to the store, one behind the other. */
 let copyWrites: Promise<unknown> = Promise.resolve();
+/** Issue #446 - the last one, while the document it was made from is open. */
+let ownCopy: string | undefined;
 const SWEEP_COPIES_MS = 60 * 60 * 1000;
 
 /** Issue #837 - no copy outlives its day by much, also in a tab nobody reloads. */
@@ -2073,6 +2077,14 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
         broadcastWantedFaces();
         const brought = evt.type === 'ERROR' ? undefined : msg.passwordId;
         const otherRows = notePassword(brought);
+        if (startsNewDocument(msg.cmd) && evt.type !== 'ERROR') ownCopy = undefined;
+        if (otherRows && sealing().sealed && ownCopy !== undefined) {
+            const copy = ownCopy;
+            ownCopy = undefined;
+            copyWrites = copyWrites.then(() => forgetCopy(copy)).catch((e: unknown) => {
+                console.warn('[clipboard] the pictures of the copy are still kept', e);
+            });
+        }
         /* Issue #399 - File > New / Close answers a SELECTION_CHANGED, as a
            click does: say here that the document is another one, where an
            open's DOCUMENT_LOADED says it. */
@@ -2573,6 +2585,9 @@ function writeRow(asked: LoggedCommand, resolved = false): void {
  * synchronous cost; the IndexedDB write settles off the critical path.
  */
 async function takeSnapshot(seq: number): Promise<void> {
+    /* Issue #446 - this one takes out what was stored before the document got its
+       password. If it does not land, that is encrypted where it is. */
+    const hides = snap.aloneNextSnapshot && sealing().sealed === true;
     await takeSnapshotFlow(seq, snap, {
         hasEngine: () => engine !== null,
         engineSnapshot: (at, known) =>
@@ -2590,7 +2605,16 @@ async function takeSnapshot(seq: number): Promise<void> {
             });
             ledger.covered(at);
         },
-        retry: snapshotRetry,
+        retry: {
+            noteOk: () => snapshotRetry.noteOk(),
+            noteFailed: (reason) => {
+                snapshotRetry.noteFailed(reason);
+                if (!hides) return;
+                void inLog(sealStored)().catch((e: unknown) => {
+                    console.warn('[worker] the older rows could not be encrypted', e);
+                });
+            },
+        },
         track: (write) => {
             pendingLogWrites = pendingLogWrites.then(() => write);
         },
@@ -2822,6 +2846,7 @@ self.onmessage = (ev: MessageEvent<Msg>): void => {
                 const names = sealing().sealed ? [] : msg.pictures;
                 const media = names.length > 0 ? engine?.media_entries() : [];
                 const kept = picturesOf(names, (media ?? []) as MediaEntry[]);
+                ownCopy = kept.length > 0 ? msg.copy : undefined;
                 copyWrites = copyWrites
                     .then(() =>
                         kept.length > 0 ? keepCopy(msg.copy, msg.at, kept) : forgetCopies(msg.at),
