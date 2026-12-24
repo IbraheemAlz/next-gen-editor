@@ -1084,7 +1084,16 @@ hard failure so CI catches a new loop instead of a silent recovery.
 - The setter recurses at most `2 x MAX_MATH_DEPTH + 2` deep: the tree is
   bounded where it is built (`docx.md`, "Formulas"), and the parts of grown
   brackets where they are made (`MAX_FORMULA_PARTS`). What Word does beyond
-  this (breaking a long formula, `m:mathPr`) is #899.
+  this (`m:mathPr`) is #899.
+- **A formula wider than its column is still ONE box, of several lines**
+  (`Setter::breaks`, #899): a line of the formula breaks in front of an
+  operator of its own level. A formula in a text goes to the next line first
+  and breaks only when it is wider than the whole column; Word starts it
+  where the text is. The place at a break is shown at the end of the line
+  above, where a typed character appears (`MathBox::shown`).
+- The underline and the strike-through of a formula follow its lines and parts
+  (`MathBox::underlines` / `strikes`), in both painters: its run is as wide as
+  the column.
 - Golden `formulas`; `engine-wasm` `formula_tests.rs`; e2e `formulas.spec.ts`.
 
 ## Page colour, watermark, horizontal line (issue #860)

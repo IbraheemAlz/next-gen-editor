@@ -1729,7 +1729,8 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   layout and reading, and the element's own bytes in
   `InlineObject::source_xml`. **A save writes the bytes, never the tree**, so
   what the reader does not model cannot be lost. `parts::omml` is the one
-  reader (body, cells, stories, paste); an unknown element shows its text.
+  reader (body, cells, stories, paste); an unknown element shows its text. An
+  edit makes new bytes out of the old ones (`omml_write.rs`, `equations.md`).
 - The bytes carry the namespace bindings they use (`self_bound`), so a formula
   can move to another part or document.
 - An element with nothing to see in it (`<m:oMath/>`) stays markup, as does
@@ -1745,13 +1746,14 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   is what the clipboard's plain text, the accessibility label and the PDF say.
   HTML carries the bytes too (`engine::html_math`), read back by
   `HtmlTarget::with_formula_reader`.
-- **Hidden text (#857) is the one thing a save changes in a formula's bytes**
-  (`parts/omml_vanish.rs`). In a file every run and every object of the
-  formula says `<w:vanish/>` for itself; in the model the span over the
-  sentinel does. The reader makes the span when all runs agree and leaves
-  hidden runs out of the tree when only some are hidden; the writer rewrites
-  the bytes only when they say something else than the span.
-- No command makes or changes a formula (#898).
+- **Hidden, size and colour (#857 / #1027) are what a save changes in the
+  bytes of a formula nobody edited** (`parts/omml_look.rs`). In a file every
+  run and every object of the formula says `<w:vanish/>`, `<w:sz>` and
+  `<w:color>` for itself; in the model the span over the sentinel does. The
+  reader makes the span of what all runs agree on and leaves hidden runs out
+  of the tree when only some are hidden; the writer rewrites the bytes only
+  when they say something else than the span. A size or colour the span does
+  not name stays each part's own.
 - Harness: `tools/roundtrip` step 155; fixture `test_fixtures::formulas` (its
   document part is committed as text, `formulas_document.xml`, for the golden
   and the e2e; `NGE_UPDATE_FIXTURES=1 cargo test -p format-docx formula`).

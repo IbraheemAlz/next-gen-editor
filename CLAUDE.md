@@ -92,6 +92,7 @@ Each file is loaded when a file it is about is read; read it yourself before you
 - `pictures.md`: Pictures, shapes, formulas as objects
 - `clipboard-and-links.md`: Clipboard, HTML, links
 - `text-model.md`: Text, characters, styles, formatting commands
+- `equations.md`: Equations: typing, changing, their size and colour (issues #898 / #1027 / #899)
 - `lists-and-dates.md`: Lists, numbers, date fields
 - `tables.md`: Tables
 - `files-and-pages.md`: File menu, printing, export notes, page setup, find
