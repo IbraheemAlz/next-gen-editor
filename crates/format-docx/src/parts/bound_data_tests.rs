@@ -311,6 +311,7 @@ fn data_past_the_limits_of_a_part_are_not_read() {
     assert_eq!(read(500, 200), value("n"));
     assert_eq!(read(600, 0), Stored::Unusable);
     assert_eq!(read(0, 300), Stored::Unusable);
+}
 
 /// Issue #1416 — a form with many fields reads its part once, and each field
 /// gets what it gets on its own.
