@@ -434,14 +434,14 @@ pub const MAX_PREALLOC_BYTES: usize = 1024 * 1024;
 /// to decode. This visitor reserves at most [`MAX_PREALLOC_BYTES`] and
 /// grows from there, exactly like serde's `Vec` impl. Output is unchanged:
 /// the same elements in the same order.
-pub fn de_bounded_vector<'de, D, T>(deserializer: D) -> Result<im::Vector<T>, D::Error>
+pub fn de_bounded_vector<'de, D, T>(deserializer: D) -> Result<crate::Vector<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: serde::Deserialize<'de> + Clone,
 {
     struct BoundedVector<T>(std::marker::PhantomData<T>);
     impl<'de, T: serde::Deserialize<'de> + Clone> serde::de::Visitor<'de> for BoundedVector<T> {
-        type Value = im::Vector<T>;
+        type Value = crate::Vector<T>;
         fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
             f.write_str("a sequence")
         }
@@ -573,7 +573,8 @@ mod tests {
     #[derive(Serialize, Deserialize, Default, Debug, PartialEq)]
     #[serde(default)]
     struct VecHolder {
-        v: im::Vector<u64>,
+        #[serde(deserialize_with = "super::de_bounded_vector")]
+        v: crate::Vector<u64>,
         name: String,
     }
 

@@ -1,7 +1,7 @@
 //! `engine` — document model + undo stack.
 //!
 //! Phase 1 weeks 15–18: plain-text paragraphs, in-place text insertion,
-//! cheap snapshots via `im::Vector` for undo/redo.
+//! cheap snapshots via [`Vector`] for undo/redo.
 //!
 //! # Wire-value validation policy (issues #114–#117)
 //!
@@ -55,10 +55,12 @@
 //!   year `1..=9999`, month `1..=12`, day valid for that month (leap
 //!   years included), hour `0..=23`, minute `0..=59`.
 
-use im::Vector;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+/// Issue #922 — the list of top-level blocks, its elements shared one by one.
+mod persistent;
+pub use persistent::Vector;
 /// Issue #776 — a Backspace takes one combining mark, not its letter.
 mod backspace;
 #[cfg(test)]
@@ -434,7 +436,7 @@ pub use toc::{TocEntry, TocHeading};
 /// Boxing `Paragraph` here would touch every `Block::Paragraph(p)`
 /// match site across nine crates; the trade-off is not worth the
 /// memory savings for the typical 50-page document the engine
-/// targets (the persistent `im::Vector` shares structurally between
+/// targets (the persistent [`Vector`] shares structurally between
 /// snapshots anyway). Allowing the lint here is the documented
 /// pragmatic choice.
 #[allow(clippy::large_enum_variant)]
@@ -505,8 +507,9 @@ pub fn snap_offset(text: &str, offset: u32) -> u32 {
 pub struct DocumentTree {
     /// Top-level block sequence. Previously a flat `Vector<Paragraph>`;
     /// Phase 5 PR 1 widened it to `Vector<Block>` so tables can appear at
-    /// any document position. Still `im::Vector` so undo snapshots clone
-    /// in O(1) — table cells use plain `Vec<Block>` instead.
+    /// any document position. A persistent [`Vector`] so undo snapshots
+    /// clone in O(1) and share every block an edit did not touch — table
+    /// cells use plain `Vec<Block>` instead.
     /// Issue #422 — decoded through [`snapshot::de_bounded_vector`], so a
     /// hostile declared count cannot drive `im`'s uncapped preallocation.
     #[serde(deserialize_with = "crate::snapshot::de_bounded_vector")]
@@ -9348,7 +9351,7 @@ impl DocumentTree {
 
     /// Insert `text` at `at`. Out-of-range positions are clamped to end of
     /// document. Returns the new tree (the old one is structurally shared via
-    /// `im::Vector`).
+    /// [`Vector`]).
     /// Sprint 14 (#14) — track-changes-aware text insertion.
     ///
     /// Boundary math:
@@ -11041,13 +11044,12 @@ impl DocumentTree {
         visit_rendered_paragraphs(self.blocks.iter(), &mut steps, 0, &mut |_, p| {
             items.push(p.list_item);
         });
-        /* Two passes so `im::Vector` structural sharing survives the hot
-        edit path: compute the expected stamps immutably, then path-copy
-        ONLY the paragraphs whose stamps actually changed. An Enter inside
+        /* Two passes so the blocks stay shared on the hot edit path:
+        compute the expected stamps immutably, then copy ONLY the
+        paragraphs whose stamps actually changed. An Enter inside
         a bullet list changes nothing ("•" stays "•"); a numbered-list
         edit touches only the renumbered tail — a blanket `iter_mut()`
-        would thaw every chunk of the shared tree (and un-share every
-        UndoStack snapshot) on each split/merge/paste. */
+        would copy every block of the document on each split/merge/paste. */
         let expected = numbering::compute_markers(&items, &self.numbering);
         let mut stale: Vec<(BlockPath, Option<String>, Option<Indent>)> = Vec::new();
         let mut k = 0;
@@ -15409,16 +15411,16 @@ fn mutate_cell_blocks_in_top<R>(
     })
 }
 
-/// Resolve `path`'s parent container into an owned snapshot
-/// (`Vec<Block>` cloned out of the document). Used by range methods
+/// Resolve `path`'s parent container into an owned snapshot (the body's
+/// blocks are shared with it, a cell's cloned). Used by range methods
 /// that need to walk the paragraphs between two same-container
 /// endpoints; structural sharing is preserved by mutating through
 /// the dedicated splice helpers above (`replace_block_in_*`,
 /// `insert_block_after_path_in_*`), not by writing this snapshot
 /// back.
-pub fn parent_container_snapshot(doc: &DocumentTree, path: &BlockPath) -> Option<Vec<Block>> {
+pub fn parent_container_snapshot(doc: &DocumentTree, path: &BlockPath) -> Option<Vector<Block>> {
     if path.steps.len() == 1 {
-        return Some(doc.blocks.iter().cloned().collect());
+        return Some(doc.blocks.clone());
     }
     if path.steps.len() < 3 {
         return None;
@@ -15435,7 +15437,7 @@ pub fn parent_container_snapshot(doc: &DocumentTree, path: &BlockPath) -> Option
         return None;
     };
     let cell = t.rows.get(row as usize)?.cells.get(col as usize)?;
-    Some(cell.blocks.clone())
+    Some(cell.blocks.iter().cloned().collect())
 }
 
 /// Issue #422 — [`parent_container_snapshot`]'s length, without the clone:
@@ -16084,9 +16086,9 @@ fn delete_block_in_vec(blocks: &mut Vec<Block>, steps: &[PathStep]) -> Option<()
 /// push older edits out of the history one character at a time.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct UndoStack {
-    /// Each element is a complete document snapshot. `im::Vector` clones in O(1)
+    /// Each element is a complete document snapshot. [`Vector`] clones in O(1)
     /// so pushing a snapshot is cheap structurally; only the modified
-    /// `Paragraph.text` allocates.
+    /// block allocates.
     snapshots: Vec<DocumentTree>,
     /// Index of the current document in `snapshots`. Always `< snapshots.len()`.
     cursor: usize,

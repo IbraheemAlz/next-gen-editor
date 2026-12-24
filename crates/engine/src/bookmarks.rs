@@ -21,7 +21,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use im::Vector;
+use crate::Vector;
 
 use crate::html::escape_attr_into;
 use crate::{

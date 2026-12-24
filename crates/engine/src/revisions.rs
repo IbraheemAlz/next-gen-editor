@@ -26,8 +26,8 @@ use crate::stories::StoryRef;
 use crate::text_remap::TextEdit;
 use crate::{
     Block, BlockPath, CellMove, DocumentTree, Paragraph, PathStep, Revision, RevisionKind,
-    SpanStyle, StyleRun, delete_block_at_path, mutate_paragraph_in_top, parent_container_snapshot,
-    replace_block_in_top,
+    SpanStyle, StyleRun, Vector, delete_block_at_path, mutate_paragraph_in_top,
+    parent_container_snapshot, replace_block_in_top,
 };
 
 impl DocumentTree {
@@ -670,7 +670,7 @@ fn child(container: &[PathStep], i: u32) -> BlockPath {
 }
 
 /// The block list `container` addresses (empty = the body).
-fn container_blocks(doc: &DocumentTree, container: &[PathStep]) -> Option<Vec<Block>> {
+fn container_blocks(doc: &DocumentTree, container: &[PathStep]) -> Option<Vector<Block>> {
     parent_container_snapshot(doc, &child(container, 0))
 }
 
