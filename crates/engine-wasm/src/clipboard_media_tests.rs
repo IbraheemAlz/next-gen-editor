@@ -178,7 +178,10 @@ fn a_picture_copied_in_one_document_pastes_with_its_bytes_into_another() {
     );
     /* A page that shows it asks for its bitmap under the new key. */
     let media = &b.undo.current().media;
-    assert_eq!(foreign_pictures::bitmaps(new_key, &media[new_key]), [new_key.clone()]);
+    assert_eq!(
+        foreign_pictures::bitmaps(new_key, &media[new_key]),
+        [new_key.clone()]
+    );
 
     /* The picture is a real picture of B's: it saves with its bytes. */
     let Event::DocumentSaved { bytes: docx, .. } = ok(

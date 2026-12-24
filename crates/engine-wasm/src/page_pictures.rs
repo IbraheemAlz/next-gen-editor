@@ -413,9 +413,7 @@ impl Engine {
         /* Issue #497 — a page that shows it paints differently now, though its
         display list is the same. */
         for slot in self.page_ctxs.iter_mut().flatten() {
-            let names_it = |cmd: &DisplayCmd| {
-                matches!(cmd, DisplayCmd::DrawImage { media_key, .. } if *media_key == name)
-            };
+            let names_it = |cmd: &DisplayCmd| matches!(cmd, DisplayCmd::DrawImage { media_key, .. } if *media_key == name);
             if let Some((_, list)) = &slot.painted {
                 slot.outdated |= list.cmds.iter().any(names_it);
             }

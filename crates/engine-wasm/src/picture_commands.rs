@@ -387,8 +387,7 @@ impl Engine {
     ) -> Option<PictureSize> {
         let doc = self.undo.current();
         let blob = doc.media.get(key)?;
-        let pixels =
-            engine::pixel_size(&blob.data).or_else(|| self.image_cache.whole_size(key))?;
+        let pixels = engine::pixel_size(&blob.data).or_else(|| self.image_cache.whole_size(key))?;
         let part = StoryRef {
             root: self.picture_root(),
             boxes: hops,

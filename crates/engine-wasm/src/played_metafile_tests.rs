@@ -102,7 +102,10 @@ fn a_metafile_is_drawn_wherever_its_picture_stands() {
         assert!(names.iter().eq([name]), "{place}: {names:?}");
         let (kind, png) = crate::foreign_pictures::browser_file(media, name).expect("a bitmap");
         assert_eq!(kind, "image/png");
-        assert_eq!(Some(png.into_owned()), engine::png_file(1, 1, 3, &[0, 0xB0, 0]));
+        assert_eq!(
+            Some(png.into_owned()),
+            engine::png_file(1, 1, 3, &[0, 0xB0, 0])
+        );
         assert!(crate::foreign_pictures::browser_file(media, &key).is_none());
         assert!(std::ptr::eq(
             crate::foreign_pictures::file_of(media, name).expect("the metafile"),

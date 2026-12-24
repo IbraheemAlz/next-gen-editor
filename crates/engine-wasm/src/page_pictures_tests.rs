@@ -106,13 +106,14 @@ fn pixels(held: &Bitmaps<Fake>) -> f64 {
 
 #[test]
 fn of_a_hundred_photos_only_those_on_the_pages_are_decoded_the_nearest_first() {
-    let media: Media = (0..100)
-        .map(|i| (format!("p{i}"), photo(&[i])))
-        .collect();
+    let media: Media = (0..100).map(|i| (format!("p{i}"), photo(&[i]))).collect();
     let mut held = Bitmaps::<Fake>::default();
     let pages = [
         on(4, vec![shown("p40", 600.0, 450.0)]),
-        on(5, vec![shown("p50", 600.0, 450.0), shown("p51", 600.0, 450.0)]),
+        on(
+            5,
+            vec![shown("p50", 600.0, 450.0), shown("p51", 600.0, 450.0)],
+        ),
     ];
     assert_eq!(names(&held.wanted(&pages, &media)), ["p40", "p50", "p51"]);
     assert_eq!(decode_all(&mut held, &media, &pages), 3);
@@ -263,7 +264,9 @@ fn a_file_that_does_not_say_its_size_is_decoded_once() {
         .map(|i| (format!("p{i:02}"), blob(vec![b'B', b'M', i])))
         .collect();
     let some = |names: std::ops::Range<usize>| -> Vec<Shown> {
-        names.map(|i| shown(&format!("p{i:02}"), 60.0, 40.0)).collect()
+        names
+            .map(|i| shown(&format!("p{i:02}"), 60.0, 40.0))
+            .collect()
     };
     let mut held = Bitmaps::<Fake>::default();
     let pages = [on(0, some(0..90))];
@@ -277,9 +280,7 @@ fn a_file_that_does_not_say_its_size_is_decoded_once() {
 
 #[test]
 fn a_page_full_of_cropped_photos_stays_within_the_bound() {
-    let media: Media = (0..60)
-        .map(|i| (format!("p{i:02}"), photo(&[i])))
-        .collect();
+    let media: Media = (0..60).map(|i| (format!("p{i:02}"), photo(&[i]))).collect();
     /* A tenth of each photo fills its frame: every pixel is asked for. */
     let all: Vec<Shown> = media.keys().map(|k| shown(k, 4000.0, 3000.0)).collect();
     let pages = [on(0, all)];
