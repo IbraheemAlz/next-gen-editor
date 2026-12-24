@@ -4233,9 +4233,10 @@ mod page_valign_tests;
 mod tests {
     use super::*;
     use crate::boxes::{LayoutField, ParagraphBox};
+    use crate::own_time::OwnTime;
     use crate::page::{A4Page, Margins};
     use crate::watchdog::geometry_fingerprint;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     use text_pipeline::ShapingDirection;
 
     pub(super) fn a4_geometry() -> PageGeometry {
@@ -6422,7 +6423,7 @@ mod tests {
 
     /// The 250 ms acceptance budget is a release / perf-tier figure;
     /// debug builds get an order of magnitude of slack and still trip on
-    /// anything that loops.
+    /// anything that loops. Both are of the test's own work ([`OwnTime`]).
     fn adversarial_budget() -> Duration {
         if cfg!(debug_assertions) {
             Duration::from_millis(2500)
@@ -6452,7 +6453,7 @@ mod tests {
     /// chain page after page, emit no blank page, and keep every block.
     #[test]
     fn keep_chain_longer_than_a_page_drops_the_constraint_and_terminates() {
-        let t0 = Instant::now();
+        let t0 = OwnTime::now();
         let geom = a4_geometry();
         let mut pag = Paginator::with_default_bands(geom, None, None);
         for _ in 0..60 {
@@ -6507,7 +6508,7 @@ mod tests {
     /// would bounce forever. A chain already at a page top is released.
     #[test]
     fn keep_chain_that_fills_a_fresh_page_is_released_not_bounced() {
-        let t0 = Instant::now();
+        let t0 = OwnTime::now();
         let geom = a4_geometry();
         let mut pag = Paginator::with_default_bands(geom, None, None);
         pag.push_block(LayoutBlock::Paragraph(fake_paragraph(1, 16.0)), 0.0, 0.0);
@@ -6701,7 +6702,7 @@ mod tests {
     /// reported, never bounced.
     #[test]
     fn keep_lines_longer_than_a_page_is_released_and_terminates() {
-        let t0 = Instant::now();
+        let t0 = OwnTime::now();
         let mut pag = Paginator::with_default_bands(a4_geometry(), None, None);
         pag.push_block(LayoutBlock::Paragraph(fake_paragraph(1, 16.0)), 0.0, 0.0);
         let mut p = fake_paragraph(60, 16.0);
@@ -6772,7 +6773,7 @@ mod tests {
     /// repeat is released.
     #[test]
     fn header_row_taller_than_the_page_terminates_with_the_repeat_dropped() {
-        let t0 = Instant::now();
+        let t0 = OwnTime::now();
         let geom = a4_geometry();
         let mut pag = Paginator::with_default_bands(geom, None, None);
         let table = fake_table(&[(800.0, true), (20.0, false), (20.0, false), (20.0, false)]);
@@ -6832,7 +6833,7 @@ mod tests {
     /// (issue #1079), and the drain terminates without a degradation.
     #[test]
     fn footnote_taller_than_a_page_splits_with_continuations_and_paints() {
-        let t0 = Instant::now();
+        let t0 = OwnTime::now();
         let geom = a4_geometry();
         let bodies = fake_note_bodies(&[(1, 130, 16.0)]); // 2080 pt of note
         let mut pag = Paginator::with_default_bands(geom, None, None).with_note_bodies(bodies);
@@ -6932,7 +6933,7 @@ mod tests {
     /// reported (`FootnoteOverflow`); the flow continues.
     #[test]
     fn unsplittable_oversize_footnote_clips_and_reports() {
-        let t0 = Instant::now();
+        let t0 = OwnTime::now();
         let geom = a4_geometry();
         let bodies = fake_note_bodies(&[(1, 1, 2000.0)]);
         let mut pag = Paginator::with_default_bands(geom, None, None).with_note_bodies(bodies);
@@ -7383,7 +7384,7 @@ mod tests {
     /// current page without breaks and the layout is accepted as final.
     #[test]
     fn page_cap_force_validates_the_remaining_flow() {
-        let t0 = Instant::now();
+        let t0 = OwnTime::now();
         let geom = a4_geometry();
         let mut pag = Paginator::with_default_bands(geom, None, None).with_page_cap(3);
         for _ in 0..10 {
@@ -7563,7 +7564,7 @@ mod tests {
     /// degradation (the strict watchdog panics on any note).
     #[test]
     fn table_200_rows_paginates_with_the_header_repeated() {
-        let t0 = Instant::now();
+        let t0 = OwnTime::now();
         let geom = a4_geometry();
         let budget = geom.content_height();
         let mut pag = Paginator::with_default_bands(geom, None, None).with_strict_watchdog(true);
@@ -7659,7 +7660,7 @@ mod tests {
     /// same model row, and no degradation is reported.
     #[test]
     fn row_taller_than_a_page_continues_inside_its_cells() {
-        let t0 = Instant::now();
+        let t0 = OwnTime::now();
         let geom = a4_geometry();
         let mut pag = Paginator::with_default_bands(geom, None, None).with_strict_watchdog(true);
         pag.push_block(
@@ -7706,7 +7707,7 @@ mod tests {
     /// `OversizeLine`, paint, and the rest of the table still flows.
     #[test]
     fn unsplittable_row_taller_than_a_page_clips_with_oversize_line() {
-        let t0 = Instant::now();
+        let t0 = OwnTime::now();
         let geom = a4_geometry();
         for (label, row) in [
             ("cantSplit", cant_split(fake_row(60, 16.0, false))),
