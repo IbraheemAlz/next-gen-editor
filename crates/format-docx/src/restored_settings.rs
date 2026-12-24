@@ -100,10 +100,8 @@ pub fn complete_restored_settings(history: &mut [DocumentTree], format: u8) {
             doc.settings.page_color =
                 page_background::read_color(&doc.document_envelope.root_to_body);
         }
-        if format < RECORDS_NOTE_NUMBERING {
-            let page = doc.settings.default_page_size.geometry();
-            doc.complete_sections(|section| complete_section(section, page, format));
-        }
+        let page = doc.settings.default_page_size.geometry();
+        doc.complete_sections(|section| complete_section(section, page, format));
         if format < RECORDS_NOTE_MARKS {
             doc.complete_note_marks();
         }
@@ -126,6 +124,8 @@ fn complete_section(section: &mut SectionProps, page: PageGeometry, format: u8) 
             s.footnote_props = read.footnote_props;
             s.endnote_props = read.endnote_props;
         }
+        /* Issue #929 — no command changes the columns of the footnotes. */
+        s.note_columns = read.note_columns;
     };
     complete(section);
     if format < RECORDS_SECTION_CHANGES && section.change.is_none() {

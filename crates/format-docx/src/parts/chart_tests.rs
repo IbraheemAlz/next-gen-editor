@@ -237,12 +237,6 @@ fn a_chart_that_is_not_drawn_still_says_what_it_is() {
     assert!(!s.is_drawn());
     assert_eq!(s.label(), "Chart: Heights");
     assert_eq!(s.description(), "Surface chart: Heights");
-    /* A second pair of axes is a second scale. */
-    let two = fx::bar_plot_xml("col", "clustered")
-        + &fx::line_plot_xml().replace("<c:axId val=\"2\"/>", "<c:axId val=\"9\"/>");
-    let s = spec(&fx::chart_part_xml(Some("Two scales"), &two, None));
-    assert!(!s.is_drawn());
-    assert_eq!(s.description(), "Combination chart: Two scales");
     /* `cx:` charts (Office 2016). */
     let cx = "<cx:chartSpace xmlns:cx=\"http://schemas.microsoft.com/office/drawing/2014/chartex\" \
               xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><cx:chart><cx:title>\

@@ -20,6 +20,7 @@ import {
     CellBordersButton,
     ChangeButtons,
     ChangeCaseMenu,
+    ChartDataButton,
     ClearFormattingButton,
     ClipboardButton,
     CloseHeaderFooterButton,
@@ -409,6 +410,11 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
             </RibbonTab>
 
             <RibbonTab label="Shape" when={isShape()}>
+                <Show when={props.selectedObject()?.chart}>
+                    <RibbonGroup label="Data" icon={<Icon name="table-design" />} keep={4}>
+                        <ChartDataButton />
+                    </RibbonGroup>
+                </Show>
                 <Show when={isDrawing()}>
                     <RibbonGroup label="Shape styles" icon={<Icon name="shape-fill" />} keep={4}>
                         <ShapeFillMenu />

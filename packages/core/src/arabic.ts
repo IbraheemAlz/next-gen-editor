@@ -57,6 +57,39 @@ export const ARABIC: Words = {
     Width: 'العرض',
     Height: 'الارتفاع',
 
+    /* The numbers of a chart */
+    Data: 'البيانات',
+    'Edit Data…': 'تحرير البيانات…',
+    'The numbers of the chart, its type, title and legend':
+        'أرقام المخطط ونوعه وعنوانه ووسيلة الإيضاح',
+    'Edit Chart Data': 'تحرير بيانات المخطط',
+    'Chart type': 'نوع المخطط',
+    'Column chart': 'مخطط عمودي',
+    'Bar chart': 'مخطط شريطي',
+    'Line chart': 'مخطط خطي',
+    'Area chart': 'مخطط مساحي',
+    'Pie chart': 'مخطط دائري',
+    'Doughnut chart': 'مخطط دائري مجوف',
+    'Combination chart (as it is)': 'مخطط مختلط (كما هو)',
+    Legend: 'وسيلة الإيضاح',
+    'Top right': 'أعلى اليمين',
+    'Show the numbers on the chart': 'إظهار الأرقام على المخطط',
+    'Numbers of the chart': 'أرقام المخطط',
+    Title: 'العنوان',
+    Categories: 'الفئات',
+    'Category {n}': 'الفئة {n}',
+    'Series {n}': 'سلسلة {n}',
+    'Name of series {n}': 'اسم السلسلة {n}',
+    '{series}, {category}': '{series}، {category}',
+    'Insert series after': 'إدراج سلسلة بعدها',
+    'Delete series': 'حذف السلسلة',
+    '“{text}” is no number.': '«{text}» ليس رقمًا.',
+    'This chart is no longer in the document.': 'لم يعد هذا المخطط موجودًا في المستند.',
+    'The numbers of this kind of chart cannot be changed here.':
+        'لا يمكن تغيير أرقام هذا النوع من المخططات هنا.',
+    'The numbers of this chart come from cells that cannot be changed here. Its type, title, legend and labels can be.':
+        'تأتي أرقام هذا المخطط من خلايا لا يمكن تغييرها هنا. ويمكن تغيير نوعه وعنوانه ووسيلة الإيضاح والتسميات.',
+
     /* Bookmarks, links and cross-references */
     Bookmark: 'إشارة مرجعية',
     'Delete this bookmark; its text stays': 'حذف هذه الإشارة المرجعية؛ ويبقى نصها',
@@ -3003,7 +3036,6 @@ export const ENGINE_ARABIC: Words = {
     /* The names Word gives its own styles (`style_gallery.rs`, `builtin_table_styles.rs`) */
     'No Spacing': 'بلا تباعد',
     'Heading {n}': 'عنوان {n}',
-    Title: 'العنوان',
     Subtitle: 'عنوان فرعي',
     Quote: 'اقتباس',
     'Intense Quote': 'اقتباس مكثف',

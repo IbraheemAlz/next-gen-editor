@@ -67,6 +67,9 @@ export {
 } from './PictureTabTools';
 export { ShapeFillMenu, ShapeOutlineMenu, TextMarginsButton } from './ShapeLookTools';
 export { ShapesMenu } from './ShapesMenu';
+export { ChartDataButton } from './ChartDataButton';
+export { ChartDataDialog } from './ChartDataDialog';
+export type { ChartDataDialogProps } from './ChartDataDialog';
 export { AltTextDialog } from './AltTextDialog';
 export type { AltTextDialogProps } from './AltTextDialog';
 export { PictureSizeDialog } from './PictureSizeDialog';

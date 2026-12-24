@@ -528,6 +528,7 @@ fn on_picture(at: Place) -> Vec<Value> {
         json!({"type": "SET_IMAGE_FRAMING", "path": path, "at": at.from, "framing": framing}),
         json!({"type": "SET_IMAGE_ALT_TEXT", "path": path, "at": at.from, "text": "A picture"}),
         json!({"type": "SET_SHAPE_LOOK", "path": path, "at": at.from, "look": {"fill": {"kind": "none"}}}),
+        json!({"type": "SET_CHART", "path": path, "at": at.from, "data": {"categories": [], "series": []}}),
     ]
 }
 

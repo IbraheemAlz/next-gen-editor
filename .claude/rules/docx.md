@@ -1986,7 +1986,7 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   document another way (clipboard, HTML, PDF, plain text) omits it.
 - Harness: `tools/roundtrip` steps 145 / 146 (`char_effects.rs`).
 
-## Charts are read, never written (issue #859)
+## Charts are read, and written only where their numbers were changed (issues #859 / #947)
 
 - `parts::chart` reads `word/charts/*.xml` into `engine::chart::ChartSpec`, held
   to `MAX_CHARTS` / `MAX_CHART_SERIES` / `MAX_CHART_POINTS` /
@@ -2000,12 +2000,29 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   rels of the part it stands in (a header has its own); a relationship that
   leads nowhere reads as `chart:<rId>`, a chart with nothing behind it.
 - `read_plots` is the one place that says which kinds are read and which are
-  only named (`unread_kind`); two groups that share no pair of axes, or a second
-  pair, are a "Combination chart" that is not drawn. Colours and fonts are
-  resolved here (theme, `lumMod` …), layout never sees the theme.
-- Harness: `tools/roundtrip` steps 205-208 (`charts.docx`, built in code by
-  `test_fixtures::charts_docx`); fuzz: `docx_gen::build_chart_docx`, a generator
-  of its own because the committed seeds pin `build_docx`'s bytes.
+  only named (`unread_kind`); a third pair of axes, or groups whose axes do not
+  belong together, are a "Combination chart" that is not drawn. A label's words
+  written by hand come in pieces (`LabelPiece`): the text a file keeps for a
+  field in them is literally `[VALUE]`, so it is worked out, never shown. Colours
+  and fonts are resolved here (theme, `lumMod` …), layout never sees the theme.
+- **"Edit Data" patches, it never writes a chart** (`format-docx::chart_edit`,
+  `Command::GetChart` / `SetChart`): `markup.rs` knows where every element of the
+  part begins and ends, an edit replaces those ranges, so what this editor does
+  not know stays. New elements keep the schema's order: Word refuses a chart
+  that breaks it. `workbook.rs` writes the same numbers into the few cells the
+  formulas (`c:f`) name; it never writes over a cell that is not the chart's
+  (`ChartNow::locked` instead), and a table there keeps the size and the headings
+  of its cells, or Excel "repairs" the file.
+- **The package never changes.** An edited part or workbook is a file of the
+  DOCUMENT (`DocumentTree::media`, under its name in the package,
+  `chart_edit/files.rs`): undo and recovery hold it like a picture, a save puts
+  it in the place of the package's (`saved_file`). So every reader of a chart
+  file asks the media FIRST. Two charts over one workbook (a copy): the edited
+  one gets its own.
+- Harness: `tools/roundtrip` steps 205-209 (`charts.docx`, `report_charts.docx`,
+  built in code by `test_fixtures::charts_docx` / `report_charts_docx`); fuzz:
+  `docx_gen::build_chart_docx`, a generator of its own because the committed
+  seeds pin `build_docx`'s bytes.
 
 ## Legacy `.doc` import (issue #567)
 

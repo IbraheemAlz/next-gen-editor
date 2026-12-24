@@ -27,6 +27,7 @@ const asToolPicture = (im: ImageRectCss): ToolPicture => {
         canTurn: im.canTurn,
         textBox: im.textBox,
         look: im.look,
+        chart: im.chart,
         line: im.line,
         floating: im.floating,
         canFloat: im.canFloat,

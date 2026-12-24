@@ -5,14 +5,14 @@ use super::*;
 use format_docx::test_fixtures as fx;
 use layout::{DrawingBox, DrawingItem, PathSeg};
 
-const SALES: [u8; 4] = [0x44, 0x72, 0xC4, 0xFF];
-const COSTS: [u8; 4] = [0xED, 0x7D, 0x31, 0xFF];
-const THIRD: [u8; 4] = [0xA5, 0xA5, 0xA5, 0xFF];
-const FOURTH: [u8; 4] = [0xFF, 0xC0, 0x00, 0xFF];
+pub(super) const SALES: [u8; 4] = [0x44, 0x72, 0xC4, 0xFF];
+pub(super) const COSTS: [u8; 4] = [0xED, 0x7D, 0x31, 0xFF];
+pub(super) const THIRD: [u8; 4] = [0xA5, 0xA5, 0xA5, 0xFF];
+pub(super) const FOURTH: [u8; 4] = [0xFF, 0xC0, 0x00, 0xFF];
 
 /// The editor over `docx` with the faces the shell ships for Calibri and
 /// Arabic.
-fn engine_of(docx: &[u8]) -> Engine {
+pub(super) fn engine_of(docx: &[u8]) -> Engine {
     let mut e = crate::page_decor_tests::decor_engine(docx);
     for (id, bytes) in [
         (
@@ -46,7 +46,7 @@ fn paragraph_drawings(p: &ParagraphBox, out: &mut Vec<Arc<DrawingBox>>) {
     }
 }
 
-fn drawings(engine: &Engine) -> Vec<Arc<DrawingBox>> {
+pub(super) fn drawings(engine: &Engine) -> Vec<Arc<DrawingBox>> {
     let mut out = Vec::new();
     for page in pages_of(engine) {
         for b in &page.blocks {
@@ -61,7 +61,7 @@ fn drawings(engine: &Engine) -> Vec<Arc<DrawingBox>> {
 
 /// The one chart of `part`, 340.16 x 170.08 pt at 1 px per point — the size
 /// of the charts in the Word reference.
-fn drawn(part: &str) -> Arc<DrawingBox> {
+pub(super) fn drawn(part: &str) -> Arc<DrawingBox> {
     let all = drawings(&engine_of(&fx::one_chart_docx(part)));
     assert_eq!(all.len(), 1);
     all[0].clone()
@@ -72,7 +72,7 @@ fn chart(plot: &str, legend: Option<&str>) -> Arc<DrawingBox> {
 }
 
 /// A text of a drawing with its box: left, top, right, bottom.
-fn texts(d: &DrawingBox) -> Vec<(String, [f32; 4])> {
+pub(super) fn texts(d: &DrawingBox) -> Vec<(String, [f32; 4])> {
     d.items
         .iter()
         .filter_map(|i| match i {
@@ -88,14 +88,14 @@ fn texts(d: &DrawingBox) -> Vec<(String, [f32; 4])> {
         .collect()
 }
 
-fn text_at(d: &DrawingBox, text: &str) -> [f32; 4] {
+pub(super) fn text_at(d: &DrawingBox, text: &str) -> [f32; 4] {
     let found: Vec<_> = texts(d).into_iter().filter(|(t, _)| t == text).collect();
     assert_eq!(found.len(), 1, "{text}: {:?}", texts(d));
     found[0].1
 }
 
 /// The boxes of every closed figure filled with `color`, in paint order.
-fn filled(d: &DrawingBox, color: [u8; 4]) -> Vec<[f32; 4]> {
+pub(super) fn filled(d: &DrawingBox, color: [u8; 4]) -> Vec<[f32; 4]> {
     let mut out = Vec::new();
     for i in &d.items {
         let DrawingItem::Path(p) = i else { continue };
@@ -125,7 +125,7 @@ fn filled(d: &DrawingBox, color: [u8; 4]) -> Vec<[f32; 4]> {
     out
 }
 
-fn close(a: f32, b: f32, by: f32, what: &str) {
+pub(super) fn close(a: f32, b: f32, by: f32, what: &str) {
     assert!((a - b).abs() <= by, "{what}: {a}, want {b}");
 }
 

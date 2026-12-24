@@ -170,7 +170,7 @@ pub use counter_format::{MAX_LETTER_COUNTER, PageNumFormat};
 mod columns;
 pub use columns::{
     ColumnBand, ColumnDef, ColumnLayout, ColumnSpec, DEFAULT_COLUMN_SPACE_PT, MAX_COLUMNS,
-    clamp_column_count, column_count_in_bound,
+    NOTE_COLUMN_SPACE_PT, clamp_column_count, column_count_in_bound,
 };
 /* Issues #920 / #921 — paragraphs as records with fields. */
 mod paragraph_run;
@@ -1591,6 +1591,9 @@ pub struct Section {
     /// Issue #1080 — `<w:vAlign>`.
     #[serde(skip_serializing_if = "PageVAlign::is_top")]
     pub v_align: PageVAlign,
+    /// Issue #929 — see [`SectionProps::note_columns`].
+    #[serde(skip_serializing_if = "columns::is_none")]
+    pub note_columns: u8,
     /// Issue #967 — see [`SectionProps::change`].
     #[serde(
         skip_serializing_if = "Option::is_none",
@@ -1763,6 +1766,11 @@ pub struct SectionProps {
     /// the bottom margin of the section's pages.
     #[serde(skip_serializing_if = "PageVAlign::is_top")]
     pub v_align: PageVAlign,
+    /// Issue #929 — `<w15:footnoteColumns>` ([MS-DOCX]): how many columns the
+    /// footnotes of the section stand in, `0`: as many as its text
+    /// ([`Section::footnote_columns`]).
+    #[serde(skip_serializing_if = "columns::is_none")]
+    pub note_columns: u8,
     /// Issue #967 — `<w:sectPrChange>`: what these properties were before a
     /// reviewer changed them ([`section_change`]). One level deep, like
     /// [`ParaProperties::change`].
@@ -1802,6 +1810,7 @@ impl SectionProps {
             page_borders: self.page_borders,
             line_numbering: self.line_numbering,
             v_align: self.v_align,
+            note_columns: self.note_columns,
             change: self.change,
             source_xml: self.source_xml,
             gutter_at_top: false,
@@ -1835,6 +1844,7 @@ impl From<&Section> for SectionProps {
             page_borders: s.page_borders.clone(),
             line_numbering: s.line_numbering,
             v_align: s.v_align,
+            note_columns: s.note_columns,
             change: s.change.clone(),
             source_xml: s.source_xml.clone(),
         }

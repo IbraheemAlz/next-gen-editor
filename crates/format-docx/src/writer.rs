@@ -4872,6 +4872,7 @@ fn emit_trailing_sect_pr(doc: &DocumentTree, captured: bool, out: &mut String) {
         || trailing.page_borders.is_some()
         || trailing.line_numbering.is_some()
         || !trailing.v_align.is_top()
+        || trailing.note_columns != 0
         || trailing.change.is_some()
         || !geometry_is_stock_a4(&trailing.geometry);
     /* Issue #865 — a section the file spelled out stays spelled out: taking
@@ -4954,6 +4955,7 @@ fn same_section_props(a: &engine::SectionProps, b: &engine::SectionProps) -> boo
         page_borders,
         line_numbering,
         v_align,
+        note_columns,
         change,
         source_xml: _,
     } = a;
@@ -5017,6 +5019,7 @@ fn same_section_props(a: &engine::SectionProps, b: &engine::SectionProps) -> boo
         && *page_borders == b.page_borders
         && same_line_numbering(line_numbering, &b.line_numbering)
         && *v_align == b.v_align
+        && *note_columns == b.note_columns
         && same_section_change(change.as_deref(), b.change.as_deref())
 }
 
@@ -5326,6 +5329,15 @@ fn sect_pr_children(props: &engine::SectionProps) -> Vec<(u16, String)> {
     its own says so: both come back with the second column, as in Word. */
     if !props.columns.is_implicit() {
         push(emitted(&|out| emit_cols(&props.columns, out)));
+    }
+    /* Issue #929 — where the root binds the prefix the file's own element
+    stays; one written anew brings the binding along. */
+    if props.note_columns != 0 {
+        push(format!(
+            "<w15:footnoteColumns xmlns:w15=\"{}\" w:val=\"{}\"/>",
+            comments::NS_W15,
+            props.note_columns
+        ));
     }
     /* Issue #1080 — the default stays unsaid. */
     if !props.v_align.is_top() {
@@ -6016,6 +6028,9 @@ fn write_docx_raw(
             }
             zip.start_file(name, crate::opc::packing(name))?;
             if let Some(new_bytes) = comment_parts.replaced.get(name) {
+                zip.write_all(new_bytes)?;
+            } else if let Some(new_bytes) = crate::chart_edit::saved_file(doc, name) {
+                /* Issue #947 — a chart whose numbers were changed. */
                 zip.write_all(new_bytes)?;
             } else if name == names.numbering.as_str()
                 && let Some(new_bytes) = numbering_bytes.as_deref()
@@ -12302,6 +12317,11 @@ mod section_splice_tests;
 #[cfg(test)]
 #[path = "page_valign_tests.rs"]
 mod page_valign_tests;
+
+/// Issue #929 — `<w15:footnoteColumns>`.
+#[cfg(test)]
+#[path = "footnote_columns_tests.rs"]
+mod footnote_columns_tests;
 
 #[cfg(test)]
 #[path = "note_numbering_tests.rs"]

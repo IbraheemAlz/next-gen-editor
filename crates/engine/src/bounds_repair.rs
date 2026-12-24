@@ -353,6 +353,7 @@ fn repair_section(s: &mut SectionProps) -> u32 {
         line_numbering,
         /* Issue #1080 — one of four. */
         v_align: _,
+        note_columns,
         change,
         source_xml: _,
     } = s;
@@ -383,6 +384,10 @@ fn repair_section(s: &mut SectionProps) -> u32 {
     door holds). */
     if !crate::column_count_in_bound(usize::from(*count)) {
         *count = crate::clamp_column_count(u64::from(*count));
+        n += 1;
+    }
+    if usize::from(*note_columns) > crate::MAX_COLUMNS {
+        *note_columns = crate::MAX_COLUMNS as u8;
         n += 1;
     }
     /* Issue #460 — explicit `<w:col>` widths / spaces: the gutter's
