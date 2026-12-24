@@ -2867,6 +2867,8 @@ export const ENGINE_ARABIC: Words = {
     'Speech bubble inserted': 'تم إدراج فقاعة كلام',
     'Table sorted': 'تم فرز الجدول',
     'Paragraphs sorted': 'تم فرز الفقرات',
+    'Moved up': 'تم النقل إلى الأعلى',
+    'Moved down': 'تم النقل إلى الأسفل',
     'Text converted to a table, {rows} rows by {columns} columns':
         'تم تحويل النص إلى جدول، عدد الصفوف {rows} وعدد الأعمدة {columns}',
     'Table converted to text': 'تم تحويل الجدول إلى نص',

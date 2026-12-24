@@ -1719,7 +1719,7 @@ fn gen_table_command(u: &mut Unstructured) -> Option<Command> {
             percent: unsigned_points_or_hostile(u, 100),
         },
     };
-    Some(match small(u, 13) {
+    Some(match small(u, 14) {
         10 => Command::GetTableFrames { page: small(u, 3) },
         12 => Command::SelectTableLines {
             table_path,
@@ -1818,6 +1818,7 @@ fn gen_table_command(u: &mut Unstructured) -> Option<Command> {
         9 => Command::ConvertTableToText {
             separator: u.arbitrary().unwrap_or_default(),
         },
+        13 => Command::MoveParagraphs { up: some(u) },
         _ => Command::SetTableProperties {
             table_path,
             patch: TablePropertiesPatch {
@@ -2970,6 +2971,7 @@ classify_variants! {
     SelectTableLines { .. } => true, // gen_table_command (#1175)
     ApplyFormattingPatches { .. } => false, // #1345 - the blind draw reaches it
     ConvertNotes { .. } => true, // gen_note_command (#1340)
+    MoveParagraphs { .. } => true, // gen_table_command (#1240)
 }
 
 thread_local! {
@@ -3772,7 +3774,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 209;
+        const EXPECTED_VARIANT_COUNT: usize = 210;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

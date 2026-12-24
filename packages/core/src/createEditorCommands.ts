@@ -723,6 +723,9 @@ export interface EditorCommands {
         separator: TextSeparator,
         header: boolean,
     ): Promise<Event>;
+    /** Issue #1240 — the selected paragraphs, or the rows of the table they
+     *  are in, go past what stands above (`up`) or below them. */
+    moveParagraphs(up: boolean): Promise<Event>;
     /** Issue #921 — how many paragraphs the selection reaches and how many
      *  fields they have; answers `TEXT_FIELDS`. */
     getTextFields(other?: string): Promise<Event>;
@@ -1605,6 +1608,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         deleteTableSelection: (axis) => dispatch({ type: 'DELETE_TABLE_SELECTION', axis }),
         sortParagraphs: (keys, separator, header) =>
             dispatch({ type: 'SORT_PARAGRAPHS', keys, separator, header }),
+        moveParagraphs: (up) => dispatch({ type: 'MOVE_PARAGRAPHS', up }),
         getTextFields: (other) =>
             dispatch({ type: 'GET_TEXT_FIELDS', ...(other === undefined ? {} : { other }) }),
         convertTextToTable: (separator, columns) =>

@@ -173,3 +173,14 @@ file puts it, whole on one page, and the text runs around it as around a picture
   came from, list number included; only the separators go. The rows beside the converted ones stay tables. A content
   control that would be cut is refused, custom XML (nobody sees it) grows around the table. Review mode refuses both.
   Every dialog takes its separator from `SeparatorSelect`.
+- **Rows and paragraphs past what stands beside them (issue #1240,
+  `engine/src/block_move.rs`).** Alt+Shift+Up / Down post `MoveParagraphs`:
+  with both ends of the selection in one table its rows go, else the blocks of
+  the selection. `pass` says for both what goes past what: a table, the blocks
+  inside a content control the selection is not in, a field over several
+  paragraphs, rows with a cell merged over them are ONE neighbour; the edge of
+  a control the selection is in is a wall; at the ends nothing happens. The
+  new order goes through what Sort uses (`blocks_in_order`, `rows_in_order`,
+  `tracked_rows_in_order`): comments, bookmarks, envelopes and numbers follow
+  there and nowhere else. A story that would end in a table gets a paragraph.
+  Review mode records rows; paragraphs are refused (#1367).

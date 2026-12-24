@@ -228,6 +228,8 @@ mod foreign_pictures;
 /// the formatting keys.
 mod format_commands;
 mod formula;
+/// Issue #1240 — paragraphs and rows past what stands beside them.
+mod move_paragraphs;
 mod own_style_commands;
 #[cfg(test)]
 mod own_style_commands_tests;
@@ -12955,6 +12957,7 @@ impl Engine {
             Command::ApplyFormattingPatches { patches } => {
                 self.apply_formatting("ApplyFormattingPatches", None, &patches)
             }
+            Command::MoveParagraphs { up } => self.do_move_paragraphs(up),
             Command::SetPictureWatermark {
                 image,
                 scale,
@@ -39836,6 +39839,9 @@ mod review_section_tests;
 /// ... of a sorted table (issue #1095).
 #[cfg(test)]
 mod review_sort_tests;
+
+#[cfg(test)]
+mod move_paragraphs_tests;
 
 /// ... of fields brought up to date and of field codes (issue #1095).
 #[cfg(test)]

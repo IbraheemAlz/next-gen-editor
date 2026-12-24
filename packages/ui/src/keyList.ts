@@ -60,6 +60,8 @@ const FORMAT: Readonly<Record<FormatShortcutId, readonly [FormatGroup, string]>>
     'bullet-list': ['paragraph', 'Bulleted list'],
     'numbered-list': ['paragraph', 'Numbered list'],
     'normal-style': ['paragraph', 'Normal'],
+    'move-up': ['paragraph', 'Move the paragraph up, in a table the row'],
+    'move-down': ['paragraph', 'Move the paragraph down, in a table the row'],
     'clear-character': ['text', 'Clear the formatting of the text'],
     'clear-paragraph': ['paragraph', 'Clear the formatting of the paragraph'],
     'copy-formatting': ['text', 'Copy the formatting'],

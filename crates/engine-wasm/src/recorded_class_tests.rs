@@ -158,6 +158,7 @@ const SAMPLES: &[(At, &str)] = &[
     ),
     (At::Cell, r#""DELETE_ROW","table_path":@,"row":1"#),
     (At::Cell, r#""DELETE_TABLE_SELECTION","axis":"Rows""#),
+    (At::Cell, r#""MOVE_PARAGRAPHS","up":true"#),
     (
         At::Cell,
         r#""SORT_TABLE","table_path":@,"from":0,"to":2,"header":false,

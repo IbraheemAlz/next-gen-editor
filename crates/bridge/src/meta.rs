@@ -939,6 +939,8 @@ command_meta! {
     // Issue #1340 - about notes, not about the text the caret is in: the
     // handler asks the locks at each reference.
     ConvertNotes { .. } => M::EDIT.protection(P::Recorded) ; (),
+    // Issue #1240 - rows are recorded, paragraphs refused, in review mode.
+    MoveParagraphs { .. } => M::EDIT.protection(P::Recorded).reach(R::Paragraphs) ; (),
 }
 
 impl CommandKind {
@@ -1265,7 +1267,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 209;
+    const EXPECTED_VARIANT_COUNT: usize = 210;
 
     #[test]
     fn command_meta_is_exhaustive() {
