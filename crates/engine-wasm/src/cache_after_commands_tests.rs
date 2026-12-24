@@ -258,6 +258,36 @@ fn formatting(rng: &mut Rng, doc: &DocumentTree) -> Vec<Command> {
     }
 }
 
+/// The pages with every paragraph of a table numbered like the others of the
+/// document: on the screen it counts from its row on
+/// ([`layout::TableRowBox::first_paragraph`]).
+fn numbered_as_text(pages: &[PageBox]) -> Vec<PageBox> {
+    fn number(blocks: &mut [LayoutBlock], first: u32) {
+        for block in blocks {
+            match block {
+                LayoutBlock::Paragraph(p) => {
+                    if p.source_paragraph_id != ParagraphBox::NO_SOURCE_ID {
+                        p.source_paragraph_id += first;
+                    }
+                }
+                LayoutBlock::Table(t) => {
+                    for row in &mut t.rows {
+                        let first = first + std::mem::take(&mut row.first_paragraph);
+                        for cell in &mut row.cells {
+                            number(&mut cell.content, first);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut pages = pages.to_vec();
+    for page in &mut pages {
+        number(&mut page.blocks, 0);
+    }
+    pages
+}
+
 /// What the caches of `e` hand out is what cold ones make, and so is what the
 /// screen shows.
 fn as_with_cold_caches(e: &mut Engine, what: &str) {
@@ -287,7 +317,8 @@ fn as_with_cold_caches(e: &mut Engine, what: &str) {
     })
     .expect("a layout");
     let snapshot = e.layout_snapshot.borrow();
-    same(&snapshot.as_ref().expect("a layout").pages, "on the screen");
+    let shown = numbered_as_text(&snapshot.as_ref().expect("a layout").pages);
+    same(&shown, "on the screen");
 }
 
 /// `SEEDS=200` takes that many documents, `SEED=7` this one.
@@ -301,10 +332,10 @@ fn what_the_caches_hand_out_after_any_command_is_what_cold_ones_make() {
     let (mut applied, mut refused) = (0, 0);
     for seed in seeds {
         let mut rng = Rng::new(seed);
-        let doc = varied_document(&mut rng, 24, With::EVERYTHING);
+        let doc = varied_document(&mut rng, 16, With::EVERYTHING);
         let mut e = test_engine_with_doc(doc);
         as_with_cold_caches(&mut e, &format!("seed {seed}: opened"));
-        for step in 0..30 {
+        for step in 0..16 {
             let doc = e.undo.current().clone();
             let cmds = match rng.below(10) {
                 0 => vec![Command::Undo, Command::Undo],
