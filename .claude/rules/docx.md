@@ -50,7 +50,11 @@ paths:
   XML shape caps run over every part the reader may walk (every `.xml` /
   `.rels` entry but custom XML data and `docProps/*` other than
   `core.xml` — the #353 main part can live anywhere), and depth inside a
-  table nested past the #111 cap is not counted (it is opaque bytes). Overflow is
+  table nested past the #111 cap is not counted (it is opaque bytes). A tag
+  holds at most 512 attributes (`MAX_XML_ATTRIBUTES`, issue #1393):
+  `attributes()` compares each name with all before it, so whoever reads a
+  part that is not measured (`parts/bound_data.rs`, a UTF-16 one in the
+  repair) asks `has_too_many_attributes` first. Overflow is
   `DocxError::PackageTooLarge` → `Event::Error { kind: PackageTooLarge }`
   (the shell's File-menu banner), never a trap.
 - **Well-formedness (issues #439 / #434).** quick-xml tolerates what it

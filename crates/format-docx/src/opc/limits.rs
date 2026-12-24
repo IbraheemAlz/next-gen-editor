@@ -185,9 +185,9 @@ pub(crate) fn read_package_entries(
 /// `true` for an entry the reader may parse as XML (and therefore walk):
 /// every `.xml` / `.rels` part — the main part and its siblings are found
 /// through the relationships (issue #353), so they can live anywhere —
-/// except the data parts the reader never parses (custom XML data, the
-/// extended / custom document properties), which ride the passthrough as
-/// bytes.
+/// except the data parts (custom XML data, the extended / custom document
+/// properties), which ride the passthrough as bytes. A control bound to one
+/// has it read within these bounds (`parts::bound_data`).
 pub(crate) fn is_walked_xml_part(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     let xml = lower.ends_with(".xml") || lower.ends_with(".rels");
@@ -197,9 +197,10 @@ pub(crate) fn is_walked_xml_part(name: &str) -> bool {
 }
 
 /// Issue #348 — the XML shape bounds of one part: element nesting depth,
-/// element count and the attributes of a tag. A table nested past `MAX_TABLE_NESTING_DEPTH` is kept
-/// as opaque bytes (issue #111) and never walked structurally, so the
-/// depth inside it does not count (its elements still do). Malformed XML
+/// element count and the attributes of a tag. A table nested past
+/// `MAX_TABLE_NESTING_DEPTH` is kept as opaque bytes (issue #111) and never
+/// walked structurally, so the depth inside it does not count (its elements
+/// and their attributes still do). Malformed XML
 /// is not this check's business — it stops scanning and leaves the verdict
 /// to the part's parser.
 pub(crate) fn check_xml_part(

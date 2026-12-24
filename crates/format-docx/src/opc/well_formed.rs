@@ -672,8 +672,9 @@ impl Declared {
 
     /// The elements from `level` inwards are closed.
     fn leave(&mut self, level: usize) {
-        while let Some((_, prefix)) = self.open.pop_if(|(l, _)| *l >= level) {
-            if let Some(n) = self.times.get_mut(&prefix) {
+        while self.open.last().is_some_and(|(l, _)| *l >= level) {
+            let closed = self.open.pop();
+            if let Some(n) = closed.and_then(|(_, prefix)| self.times.get_mut(&prefix)) {
                 *n -= 1;
             }
         }
