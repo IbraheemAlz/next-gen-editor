@@ -26,6 +26,7 @@ use crate::boxes::{
     stacked_height,
 };
 use crate::column_flow::{ColumnReflow, refit_fragment};
+use crate::note_separator::{NoteSeparator, NoteSeparators};
 use crate::page::Margins;
 use crate::para_border::{self, BorderJoin};
 use crate::table_border::close_last_row;
@@ -74,8 +75,9 @@ impl HeaderBands {
     }
 }
 
-/// Phase 8a — the room the footnote separator rule takes above the band,
-/// in points. The paginator reserves it times its scale
+/// Phase 8a — the room a separator takes above its notes in a flow that was
+/// not given its document's ([`Paginator::with_note_separators`], issue
+/// #928), in points. The paginator reserves it times its scale
 /// ([`Paginator::with_scale`], issue #647: it used to reserve 12 device
 /// pixels at every zoom, so a zoomed page broke elsewhere than the PDF).
 pub const FOOTNOTE_SEPARATOR_HEIGHT_PT: f32 = 12.0;
@@ -423,6 +425,9 @@ pub struct Paginator<'r> {
     /// Issue #80 — the laid-out `continuationNotice` story, appended
     /// to a note's head when it is cut. `None` ⇒ no notice.
     continuation_notice: Option<NoteBody>,
+    /// Issue #928 — the separators of the document's notes. `None`: the flow
+    /// was not told them, it takes [`FOOTNOTE_SEPARATOR_HEIGHT_PT`].
+    note_separators: Option<NoteSeparators>,
     /// Issue #80 — `<w:footnotePr><w:pos>`: page bottom (default) or
     /// beneath the body's last line.
     footnote_position: NotePosition,
@@ -539,6 +544,7 @@ impl<'r> Paginator<'r> {
             pages: Vec::new(),
             note_bodies: HashMap::new(),
             continuation_notice: None,
+            note_separators: None,
             footnote_position: NotePosition::PageBottom,
             cur_notes: Vec::new(),
             cur_footnote_height: 0.0,
@@ -594,17 +600,33 @@ impl<'r> Paginator<'r> {
 
     /// Issue #647 — the layout units per point the geometry and every
     /// pushed block are laid out at (default `1.0`). Stamped on the pages
-    /// ([`PageBox::scale`]) and applied to the note-separator gap, the one
-    /// length the paginator itself knows in points.
+    /// ([`PageBox::scale`]) and applied to the room of a note separator nobody
+    /// gave it, the one length the paginator itself knows in points.
     pub fn with_scale(mut self, scale: f32) -> Self {
         self.scale = scale;
         self
     }
 
-    /// The gap a note band opens with (its separator rule's room), in
-    /// layout units.
-    fn note_separator_height(&self) -> f32 {
-        FOOTNOTE_SEPARATOR_HEIGHT_PT * self.scale
+    /// Issue #928 — the separators of the document's notes, in layout units:
+    /// paragraphs of its own, so the caller lays them out.
+    pub fn with_note_separators(mut self, separators: Option<NoteSeparators>) -> Self {
+        self.note_separators = separators;
+        self
+    }
+
+    /// The separator that opens a band of `kind`; `continued`: over a note
+    /// that goes on from the page before.
+    fn note_separator(&self, kind: engine::NoteKind, continued: bool) -> NoteSeparator {
+        self.note_separators
+            .unwrap_or_else(|| NoteSeparators::plain(self.scale))
+            .over(kind, continued)
+    }
+
+    /// The room the separator takes over footnotes that begin with a note
+    /// `continued` from the page before, or do not.
+    fn footnote_gap(&self, continued: bool) -> f32 {
+        self.note_separator(engine::NoteKind::Footnote, continued)
+            .height
     }
 
     /// Issue #354 — the margins of the page currently being filled: its
@@ -1634,7 +1656,7 @@ impl<'r> Paginator<'r> {
                 bodies.push((*anchor, marker.clone(), body.clone()));
             }
             let sep = if !band_open && !bodies.is_empty() {
-                self.note_separator_height()
+                self.footnote_gap(false)
             } else {
                 0.0
             };
@@ -1783,7 +1805,7 @@ impl<'r> Paginator<'r> {
             return;
         }
         if self.cur_notes.is_empty() && !plan.notes.is_empty() {
-            self.cur_footnote_height += self.note_separator_height();
+            self.cur_footnote_height += self.footnote_gap(false);
         }
         for n in plan.notes {
             self.cur_footnote_height += n.height;
@@ -1810,11 +1832,10 @@ impl<'r> Paginator<'r> {
     }
 
     fn recompute_footnote_height(&mut self) {
-        self.cur_footnote_height = if self.cur_notes.is_empty() {
-            0.0
-        } else {
-            self.note_separator_height() + self.cur_notes.iter().map(|n| n.height).sum::<f32>()
-        };
+        self.cur_footnote_height = self.cur_notes.first().map_or(0.0, |first| {
+            self.footnote_gap(first.continued_from_previous)
+                + self.cur_notes.iter().map(|n| n.height).sum::<f32>()
+        });
     }
 
     /// Issue #278 — commit the footnotes the in-progress page's header /
@@ -1870,7 +1891,7 @@ impl<'r> Paginator<'r> {
             return;
         }
         let sep = if self.cur_notes.is_empty() {
-            self.note_separator_height()
+            self.footnote_gap(false)
         } else {
             0.0
         };
@@ -1970,13 +1991,14 @@ impl<'r> Paginator<'r> {
             return;
         }
         let carry = std::mem::take(&mut self.footnote_carry);
+        let sep = self.footnote_gap(carry[0].continued);
         let budget =
             (self.geometry.content_height() - self.cur_y - self.footer_intrusion(self.page_role()))
                 .max(0.0);
         let allowance = if self.capped {
             f32::INFINITY
         } else {
-            (budget * (1.0 - NOTE_BODY_RESERVE_FRACTION) - self.note_separator_height()).max(0.0)
+            (budget * (1.0 - NOTE_BODY_RESERVE_FRACTION) - sep).max(0.0)
         };
         let notice_h = self
             .continuation_notice
@@ -2091,7 +2113,8 @@ impl<'r> Paginator<'r> {
             let sep = if band_open {
                 0.0
             } else {
-                self.note_separator_height()
+                self.note_separator(engine::NoteKind::Endnote, c.continued)
+                    .height
             };
             let remaining = self.body_budget() - sep;
             let above = band_space_below(&self.cur_endnotes);
@@ -2823,7 +2846,7 @@ impl<'r> Paginator<'r> {
         /* Start from the room the notes already reserved above leave. */
         let reserved: f32 = if plan.count == k && !plan.notes.is_empty() {
             let sep = if self.cur_notes.is_empty() {
-                self.note_separator_height()
+                self.footnote_gap(false)
             } else {
                 0.0
             };
@@ -3257,6 +3280,11 @@ impl<'r> Paginator<'r> {
             .iter()
             .map(|b| b.origin().y + b.size().height)
             .fold(0.0_f32, f32::max);
+        let footnote_band_continuation = self
+            .cur_notes
+            .first()
+            .is_some_and(|n| n.continued_from_previous);
+        let separator = self.note_separator(engine::NoteKind::Footnote, footnote_band_continuation);
         let footnote_band_y = if self.cur_notes.is_empty() {
             0.0
         } else {
@@ -3267,17 +3295,14 @@ impl<'r> Paginator<'r> {
                         - self.footer_intrusion(role)
                         - band_content_h
                 }
-                _ => self.geometry.margins.top + body_bottom + self.note_separator_height(),
+                _ => self.geometry.margins.top + body_bottom + separator.height,
             }
         };
-        let footnote_band_continuation = self
-            .cur_notes
-            .first()
-            .is_some_and(|n| n.continued_from_previous);
         let mut footnotes = NoteBand {
             entries: materialize_band(std::mem::take(&mut self.cur_notes), self.gap_rule),
             y: footnote_band_y,
             continuation: footnote_band_continuation,
+            separator,
         };
         self.cur_footnote_height = 0.0;
         let mut endnotes = NoteBand {
@@ -3287,6 +3312,10 @@ impl<'r> Paginator<'r> {
                 self.geometry.margins.top + self.cur_endnote_band_y
             },
             continuation: self.cur_endnote_band_continuation,
+            separator: self.note_separator(
+                engine::NoteKind::Endnote,
+                self.cur_endnote_band_continuation,
+            ),
             entries: materialize_band(std::mem::take(&mut self.cur_endnotes), self.gap_rule),
         };
         self.cur_endnote_band_y = 0.0;
@@ -3368,7 +3397,7 @@ impl<'r> Paginator<'r> {
                 /* Issue #354 — the band spans THIS page's text column. */
                 x0: page.margins.left,
                 x1: page.size.width - page.margins.right,
-                top: page.footnotes.y - self.note_separator_height(),
+                top: page.footnotes.y - page.footnotes.separator.height,
                 bottom: page.footnotes.y + page.footnotes.content_height(),
                 floor: self.geometry.margins.top + self.header_intrusion(role),
             };
@@ -8084,7 +8113,7 @@ mod tests {
                     })
                     .collect(),
                 y: 700.0,
-                continuation: false,
+                ..Default::default()
             },
             endnotes: NoteBand::default(),
             hf_role: HeaderRole::Default,

@@ -21,7 +21,7 @@ pub(super) fn apply(e: &mut Engine, cmd: Command) -> Event {
     evt
 }
 
-fn at_scale_1(doc: DocumentTree) -> Engine {
+pub(super) fn at_scale_1(doc: DocumentTree) -> Engine {
     let mut e = tests::test_engine_with_doc(doc);
     if let Some(cfg) = e.layout_cfg.as_mut() {
         cfg.scale = 1.0;

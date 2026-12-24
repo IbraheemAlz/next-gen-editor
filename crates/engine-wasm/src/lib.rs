@@ -53,8 +53,8 @@ use web_sys::OffscreenCanvasRenderingContext2d;
 /// Issue #758 — the accessibility mirror's list items and the diff behind
 /// its deltas.
 mod a11y_delta;
-/// Issue #866 — bookmarks: adding and deleting.
 mod block_paths;
+/// Issue #866 — bookmarks: adding and deleting.
 mod bookmarks;
 mod break_commands;
 mod captions;
@@ -78,6 +78,7 @@ mod links;
 /// fingerprints, so a re-minted key is decoded again).
 mod media_registry;
 mod missing_glyphs;
+mod note_separators;
 /// Issue #491 — open-time `DocxError` → typed `Event::Error` (one table).
 mod open_error;
 /// Issue #860 — the drawings of a text watermark and a horizontal line.
@@ -14286,6 +14287,8 @@ impl Engine {
                 .map(|id| (engine::NoteAnchor { kind: *kind, id }, c)),
             _ => None,
         };
+        let separators =
+            note_separators::of_document(&doc, &font_stack, &cfg, scale, sctx, &mut cache);
         /* The width of the table the live paginator draws from. */
         let mut note_width = sections
             .first()
@@ -14599,6 +14602,7 @@ impl Engine {
                         id: e.id,
                     })
                 }))
+                .with_note_separators(separators)
                 .with_note_bodies(note_bodies)
                 .with_continuation_notice(continuation_notice)
                 /* Issue #43 / #77 — DATE / TIME / FILENAME / AUTHOR
@@ -36962,6 +36966,10 @@ mod shared_page_tests;
 /// Issue #1056 — the columns of a section that ends on its page.
 #[cfg(test)]
 mod balanced_columns_tests;
+
+/// Issue #928 — the separator over a page's notes.
+#[cfg(test)]
+mod note_separator_tests;
 
 /// Issue #455 — decorations on paragraphs inside table cells.
 #[cfg(test)]
