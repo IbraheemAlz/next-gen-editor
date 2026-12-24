@@ -1,8 +1,9 @@
 use super::*;
 use crate::reader::read_docx;
 use crate::test_fixtures::{
-    LOOK_NORMAL_TABLE, LOOK_STYLE, PAGE_COLOR, docx_with_styles, page_marks_docx, protected_docx,
-    rich_numbering_docx, settings_docx, style_tab_stops_docx, styled_look_body, table_look_docx,
+    LOOK_NORMAL_TABLE, LOOK_STYLE, PAGE_COLOR, RICH_NUMBERING_XML, docx_with_styles, list_document,
+    page_marks_docx, protected_docx, rich_numbering_docx, settings_docx, style_tab_stops_docx,
+    styled_look_body, table_look_docx,
 };
 use crate::writer::save_docx;
 use engine::{BlockPath, LinkEdit, LinkScope, LogicalPos};
@@ -306,9 +307,15 @@ fn a_protection_that_was_ended_stays_ended() {
 #[test]
 fn a_list_somebody_changed_keeps_its_new_look() {
     use engine::{ListFormat, ListMarker, ListReach, numbering::NumFmt};
-    let read = read_docx(&rich_numbering_docx()).expect("read").document;
+    /* Word's bullets, which say nothing of themselves but the font. */
+    let bullets = RICH_NUMBERING_XML.replace("<w:color w:val=\"auto\"/>", "");
+    let item = "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"2\"/></w:numPr></w:pPr>\
+         <w:r><w:t>item</w:t></w:r></w:p>";
+    let read = read_docx(&list_document(item, &bullets))
+        .expect("read")
+        .document;
     let letters = ListFormat::Marker(ListMarker::number(NumFmt::LowerLetter, "."));
-    let bullet = BlockPath::top(4);
+    let bullet = BlockPath::top(0);
     let doc = read
         .try_set_list_format(std::slice::from_ref(&bullet), &letters, ListReach::List)
         .expect("letters");
