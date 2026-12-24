@@ -24,6 +24,14 @@
     overflow-wrap: anywhere;
 }
 
+/* A long note is cut by the engine; its paragraphs keep their lines. */
+.nge-linktip__note {
+    max-height: 40vh;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    white-space: pre-line;
+}
+
 .nge-linktip__how {
     color: var(--nge-color-text-muted);
     font-size: var(--nge-font-size-xs);

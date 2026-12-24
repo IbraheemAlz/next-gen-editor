@@ -90,7 +90,7 @@ test('a page number goes on every page, moves, counts and goes away again', asyn
     const footer = partXml(saved, `word/${names[0]}`);
     expect(footer).toMatch(/PAGE/);
     expect(footer).toMatch(/NUMPAGES/);
-    expect(footer).toContain('<w:jc w:val="end"/>');
+    expect(footer).toContain('<w:jc w:val="right"/>');
 
     menu = await openMenu(page);
     await item(menu, 'Remove Page Numbers').click();

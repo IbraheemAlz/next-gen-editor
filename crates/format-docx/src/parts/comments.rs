@@ -260,7 +260,7 @@ pub fn build_comments_extended_xml_with_overrides(
     /* Stable output — `defs` is a HashMap, so order otherwise depends
     on hash seed; sort by paraId so the writer's output is determinate
     across runs (round-trip-friendly). */
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    engine::sort::by(&mut entries, |a, b| a.0.cmp(&b.0));
 
     let mut s = String::with_capacity(256 + entries.len() * 80);
     s.push_str(
@@ -305,13 +305,15 @@ pub fn build_comments_xml(
     let mut entries: Vec<(&u32, &CommentDef)> = defs.iter().collect();
     /* Stable output — sort by comment id. Counter-driven paraIds are
     then deterministic across runs. */
-    entries.sort_by_key(|(id, _)| *id);
+    engine::sort::by_key(&mut entries, |(id, _)| *id);
 
     let mut out = String::with_capacity(512 + defs.len() * 192);
     out.push_str(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
          <w:comments xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" \
-                     xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\">",
+                     xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" \
+                     xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\" \
+                     mc:Ignorable=\"w14\">",
     );
 
     let mut minted: std::collections::HashMap<u32, String> = std::collections::HashMap::new();
@@ -562,7 +564,7 @@ pub fn patch_comments_xml(
     if doomed.is_empty() && added.is_empty() {
         return None;
     }
-    added.sort_by_key(|(id, _)| **id);
+    engine::sort::by_key(&mut added, |(id, _)| **id);
 
     /* Mint paraIds / textIds no element of the part uses (8 hex digits,
     below 0x80000000 as Word requires, never 0). */
@@ -631,7 +633,7 @@ pub fn patch_comments_xml(
             cuts.push((at, at, appended));
         }
     }
-    cuts.sort_by_key(|(lo, hi, _)| (*lo, *hi));
+    engine::sort::by_key(&mut cuts, |(lo, hi, _)| (*lo, *hi));
     let mut out = Vec::with_capacity(src.len() + 256);
     let mut cursor = 0usize;
     for (lo, hi, with) in cuts {

@@ -310,9 +310,9 @@ impl DocumentTree {
     }
 
     /// Issue #847 — the case the next Shift+F3 gives `targets`: lowercase →
-    /// capitalized → UPPERCASE → lowercase, where "capitalized" is Sentence
-    /// case for a selection that holds the end of a sentence and Capitalize
-    /// Each Word for a phrase. It is read off the text as it stands; text
+    /// Capitalize Each Word → UPPERCASE → lowercase, as in Word for the web
+    /// (measured 2026-12-24), where Sentence case is no step of it, whole
+    /// sentences or not. It is read off the text as it stands; text
     /// in none of the three becomes UPPERCASE. A case that would change
     /// nothing (one letter has no third form) is skipped; `None`: no letter
     /// here has a case.
@@ -324,18 +324,7 @@ impl DocumentTree {
                 Some((t, para, LiveText::of(para)))
             })
             .collect();
-        let has_sentence = covered.iter().any(|(t, _, live)| {
-            live.at
-                .iter()
-                .zip(live.text.chars())
-                .any(|(&(_, at), c)| t.lo <= at && at < t.hi && ends_sentence(c))
-        });
-        let capitalized = if has_sentence {
-            LetterCase::Sentence
-        } else {
-            LetterCase::EachWord
-        };
-        let cycle = [LetterCase::Lower, capitalized, LetterCase::Upper];
+        let cycle = [LetterCase::Lower, LetterCase::EachWord, LetterCase::Upper];
         let changes = |case: LetterCase| {
             covered
                 .iter()

@@ -686,6 +686,9 @@ export interface EditorCommands {
      *  selection is restored (clamped). Issue #80: also leaves a
      *  footnote / endnote story. */
     exitHeaderFooter(): Promise<Event>;
+    /** Issue #133 — from the note reference at the caret into its note, and
+     *  from a note back behind its reference. */
+    goToNote(): Promise<Event>;
     /** Issue #70 — Word's "Link to Previous" for the ACTIVE story's
      *  slot: `false` forks a private copy owned by the story's
      *  section; `true` clears the slot so it inherits again
@@ -1363,6 +1366,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         enterHeaderFooter: (page, area) =>
             dispatch({ type: 'ENTER_HEADER_FOOTER', page, area }),
         exitHeaderFooter: () => dispatch({ type: 'EXIT_HEADER_FOOTER' }),
+        goToNote: () => dispatch({ type: 'GO_TO_NOTE' }),
         setHeaderFooterLink: (linked) =>
             dispatch({ type: 'SET_HEADER_FOOTER_LINK', linked }),
         setTitlePage: (enabled) => dispatch({ type: 'SET_TITLE_PAGE', enabled }),

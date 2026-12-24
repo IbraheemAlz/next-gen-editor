@@ -398,7 +398,7 @@ fn paint_floats(
     if group.is_empty() {
         return;
     }
-    group.sort_by_key(|f| f.z_order);
+    engine::sort::by_key(&mut group, |f| f.z_order);
     for f in group {
         let x0 = f.origin.x as f64;
         let y0 = (top + f.origin.y) as f64;
@@ -649,7 +649,7 @@ fn paint_frame_floats(
         .iter()
         .filter(|f| f.behind_doc == behind && f.paints())
         .collect();
-    group.sort_by_key(|f| f.z_order);
+    engine::sort::by_key(&mut group, |f| f.z_order);
     for f in group {
         if f.text_box.is_some() {
             paint_text_box(f, content_x, content_y, units, cmds);

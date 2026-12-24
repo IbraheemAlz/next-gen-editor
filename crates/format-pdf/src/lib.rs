@@ -1195,7 +1195,7 @@ pub fn export_pdf_document(
                     .filter_map(|key| color_names.get(key)),
             )
             .collect();
-        names.sort();
+        engine::sort::natural(&mut names);
         names.dedup();
         if !names.is_empty() {
             let mut xo = resources.x_objects();
@@ -1966,7 +1966,7 @@ fn emit_float_group(
         .iter()
         .filter(|f| f.behind_doc == behind && f.paints())
         .collect();
-    group.sort_by_key(|f| f.z_order);
+    engine::sort::by_key(&mut group, |f| f.z_order);
     for f in group {
         /* Issue #360 — a float anchored in a header / footer band is part
         of that pagination artifact. */
