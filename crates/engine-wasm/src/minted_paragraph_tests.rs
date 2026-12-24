@@ -52,7 +52,7 @@ fn place(e: &mut Engine, at: BridgeLogicalPos) {
     );
 }
 
-fn open(bytes: Vec<u8>) -> Engine {
+pub(super) fn open(bytes: Vec<u8>) -> Engine {
     let mut e = Engine::new_headless(DocumentTree::new());
     let evt = e.apply_sync(Command::OpenDocument {
         bytes,
@@ -66,10 +66,12 @@ fn open(bytes: Vec<u8>) -> Engine {
     e
 }
 
+pub(super) type Props = Vec<(String, engine::ParaProperties, Option<SpanStyle>)>;
+
 /// Every paragraph's resolved properties and its mark's formatting, in
 /// document order (cells at every depth included). Without the grab bag: the
 /// reader keeps the source of the mark's `<w:rPr>` in it.
-fn all_props(doc: &DocumentTree) -> Vec<(String, engine::ParaProperties, Option<SpanStyle>)> {
+pub(super) fn all_props(doc: &DocumentTree) -> Props {
     let mut out = Vec::new();
     engine::for_each_paragraph_nested(doc.blocks.iter(), &mut |_, p| {
         let mut props = p.props.clone();

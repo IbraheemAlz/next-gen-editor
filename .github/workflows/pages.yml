@@ -1,11 +1,18 @@
 name: pages
 
+# The site is the newest commit of main that passed ci.yml (issue #699): a push
+# used to be published whatever its tests said. A finished run of ci starts
+# this one, and which commit goes out is asked of GitHub, so a run that ends
+# late or is started again by hand never brings an older site back.
 on:
-  push:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
     branches: [main]
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
   pages: write
   id-token: write
@@ -18,9 +25,24 @@ concurrency:
 jobs:
   build:
     name: Build static site
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
     steps:
+      # `--event push`: a pull request from a fork can have a branch `main` too.
+      - name: The newest green commit of main
+        id: green
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main \
+            --event push --status success --limit 1 --json headSha --jq '.[0].headSha // empty')
+          test -n "$sha" || { echo "::error::no run of ci on main has passed"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ steps.green.outputs.sha }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable

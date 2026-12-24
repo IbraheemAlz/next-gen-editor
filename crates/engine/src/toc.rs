@@ -878,7 +878,8 @@ impl DocumentTree {
         };
         /* The first paragraph: the kept prefix, then the first entry. */
         let prefix_len = prefix.text.len() as u32;
-        let mut p0 = with_paragraph_format_of(prefix.concat(&paras[0]), &paras[0]);
+        /* A kept piece joins a fresh entry, which keeps its look. */
+        let mut p0 = prefix.concat(&paras[0]).with_look_of(&paras[0]);
         p0.fields.push(Field {
             start: prefix_len,
             end: p0.text.len() as u32,
@@ -923,7 +924,7 @@ impl DocumentTree {
                 source,
             });
         }
-        paras[n - 1] = with_paragraph_format_of(paras[n - 1].concat(&mark), &paras[n - 1]);
+        paras[n - 1] = paras[n - 1].concat(&mark).with_look_of(&paras[n - 1]);
         for p in paras.iter_mut() {
             crate::fields::sort_fields(&mut p.fields);
         }
@@ -1058,7 +1059,7 @@ impl DocumentTree {
                 && let Some(Block::Paragraph(left)) = parted.blocks.get(idx as usize)
             {
                 /* Nothing but the end of the other one: no second heading. */
-                let left = with_paragraph_format_of(left.clone(), &self.new_paragraph());
+                let left = left.clone().with_look_of(&self.new_paragraph());
                 parted.blocks.set(idx as usize, Block::Paragraph(left));
             }
             (parted, idx + 1)
@@ -1165,19 +1166,6 @@ fn inserted_by(result: &[&Paragraph]) -> Option<(String, String)> {
         by.get_or_insert_with(|| (whole.author.clone(), whole.date.clone()));
     }
     by
-}
-
-/// `p` with `fmt`'s paragraph formatting — what a fresh TOC entry keeps
-/// when a kept piece is merged into it (`concat` keeps the head's).
-fn with_paragraph_format_of(mut p: Paragraph, fmt: &Paragraph) -> Paragraph {
-    p.props = fmt.props.clone();
-    p.style_id = fmt.style_id.clone();
-    p.direct_overrides = fmt.direct_overrides.clone();
-    p.list_item = fmt.list_item;
-    p.resolved_marker = fmt.resolved_marker.clone();
-    p.resolved_list_indent = fmt.resolved_list_indent;
-    p.mark_style = fmt.mark_style.clone();
-    p
 }
 
 /// Issue #696 — the bookmarks a replaced TOC result held: the modeled
