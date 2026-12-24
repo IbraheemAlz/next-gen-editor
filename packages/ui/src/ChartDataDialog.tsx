@@ -25,6 +25,7 @@ import {
 import {
     createEditorCommands,
     createEditorState,
+    interfaceDirection,
     useEngine,
     type ChartData,
     type ChartKind,
@@ -577,7 +578,8 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
                     </Show>
                 </Show>
                 <p class="nge-form__message" role="alert">
-                    <bdi>{message()}</bdi>
+                    {/* Its own side, not that of the word it begins with. */}
+                    <bdi dir={interfaceDirection()}>{message()}</bdi>
                 </p>
             </form>
         </Dialog>
