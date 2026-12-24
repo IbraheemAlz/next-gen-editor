@@ -11,7 +11,7 @@ import type { Command, Event } from '../engine/types';
 
 /* Worker → main messages for the Phase 1 visual-diff harness path. */
 type WorkerMsg =
-    | { type: 'BOOT_OK' }
+    | { type: 'BOOT_OK'; renderer: string }
     | { type: 'PING_RESULT'; event: unknown }
     | { type: 'FONT_LOADED_RESULT'; event: unknown }
     | { type: 'PAINT_RESULT'; event: unknown }
@@ -127,6 +127,7 @@ export function runVisualDiffHarness(testCase: string): void {
         const msg = ev.data;
         switch (msg.type) {
             case 'BOOT_OK':
+                window.__renderer = msg.renderer;
                 window.__engineReady = true;
                 break;
             case 'PING_RESULT':

@@ -253,7 +253,7 @@ function main() {
     }
     console.log(`  page count unstable across reopen:      ${pageUnstable.length}`);
     for (const r of pageUnstable.slice(0, TOP_N)) {
-        console.log(`    ${r.path} (${r.page_count_before} -> ${r.page_count_after})`);
+        console.log(`    ${r.path} (${r.engine_page_count} -> ${r.page_count_after})`);
     }
     console.log(
         `  scripted-edit fidelity bound violated (#251, primary): ${fidelityViolations.length}/${editChecked.length}`,
@@ -361,11 +361,13 @@ function main() {
     }
 
     /* --- Layout-time outliers. --- */
-    const withLayoutTime = records.filter((r) => typeof r.layout_ms === 'number').sort((a, b) => b.layout_ms - a.layout_ms);
+    const withLayoutTime = records
+        .filter((r) => typeof r.engine_layout_ms === 'number')
+        .sort((a, b) => b.engine_layout_ms - a.engine_layout_ms);
     console.log(`\n=== Layout-time outliers (top ${Math.min(10, withLayoutTime.length)}) ===`);
     for (const r of withLayoutTime.slice(0, 10)) {
         console.log(
-            `  ${r.layout_ms} ms  ${r.path}  (${r.size_bytes} B, ${r.page_count_before ?? '?'} pages, ${r.paragraph_count ?? '?'} paragraphs)`,
+            `  ${r.engine_layout_ms} ms  ${r.path}  (${r.size_bytes} B, ${r.engine_page_count ?? '?'} pages, ${r.paragraph_count ?? '?'} paragraphs)`,
         );
     }
 
@@ -463,9 +465,9 @@ function main() {
         },
         layout_time_outliers: withLayoutTime.slice(0, 10).map((r) => ({
             path: r.path,
-            layout_ms: r.layout_ms,
+            layout_ms: r.engine_layout_ms,
             size_bytes: r.size_bytes,
-            page_count: r.page_count_before,
+            page_count: r.engine_page_count,
         })),
     };
     if (JSON_OUT) {

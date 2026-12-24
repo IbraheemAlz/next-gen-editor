@@ -142,7 +142,15 @@ async function captureCase(browser, name, renderer) {
     const ctx = await browser.newContext({ viewport });
     try {
         const url = `${ORIGIN}/?test=${name}${renderer === 'vello' ? '&renderer=vello' : ''}`;
-        return await capture(await ctx.newPage(), url, viewport);
+        const page = await ctx.newPage();
+        const shot = await capture(page, url, viewport);
+        /* Issue #606 - without a WebGPU adapter Canvas2D paints instead, and
+           its picture is within the tolerance of Vello's. */
+        const painted = await page.evaluate(() => window.__renderer);
+        if (painted !== renderer) {
+            throw new Error(`${name} was painted by ${painted}, not by ${renderer}: no WebGPU adapter?`);
+        }
+        return shot;
     } finally {
         await ctx.close();
     }
