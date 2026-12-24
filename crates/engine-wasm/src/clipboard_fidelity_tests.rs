@@ -157,7 +157,9 @@ fn source() -> Engine {
     ok(
         &mut e,
         Command::ApplyStyle {
-            range: Some(whole(2, 1)),
+            /* All of its text: part of it would take the style's character
+            half (issue #801). */
+            range: Some(whole(2, "Heading text".len() as u32)),
             style_id: Some("Heading2".into()),
         },
     );
