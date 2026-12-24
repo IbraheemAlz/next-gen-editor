@@ -2099,7 +2099,8 @@ Moved to `.claude/rules/doc-import.md`.
   `start`. Text and Enter go behind the ends and in front of the first beginning
   (`slot_for_text`); `split_beside_end` parts a paragraph between two of them.
 - A new table builds only itself (`regenerate_tocs_at`); the others wait for F9,
-  as in Word (#1218).
+  as in Word (#1218). At the end of a section it stands in front of the break
+  (#1381), like Insert Table.
 - **A table of figures is a `TOC` with `\c`** (or `\a`: without label and
   number): `TocSwitches::captions`. Same collector, builder and resolver as the
   table of contents; entries in `table of figures` (`TableofFigures`). Captions
