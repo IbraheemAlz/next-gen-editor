@@ -630,9 +630,6 @@ command_meta! {
     ApplyFormatting { .. } => M::FORMAT.protection(P::Formatting).reach(R::Characters).journal_named() ; (attrs: T::Nested),
     ToggleFormatting { .. } => M::FORMAT.protection(P::Formatting).reach(R::Characters) ; (),
     SplitParagraph { .. } => M::EDIT.protection(P::Text).inserts().reach(R::Text) ; (),
-    // Issue #396 — stable paragraph ids do not exist yet; Backspace/Delete
-    // across a boundary (`DeleteAtCaret`) is the interactive merge.
-    MergeParagraph { .. } => M::EDIT.body_only().stub(396).reach(R::Text) ; (),
     InsertImage { .. } => M::EDIT.inserts().protection(P::Recorded).reach(R::Insertion) ; (image: T::Nested, more: T::Nested),
     // Issues #206 / #573 / #853 — a picture command names the story its
     // picture is in: a text box by the chain from the body, a picture of the
@@ -1280,7 +1277,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 216;
+    const EXPECTED_VARIANT_COUNT: usize = 215;
 
     #[test]
     fn command_meta_is_exhaustive() {

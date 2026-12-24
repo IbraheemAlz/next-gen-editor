@@ -12719,7 +12719,6 @@ impl Engine {
                 self.do_give_shape_text()
             }
             Command::SplitParagraph { at } => self.do_split_paragraph(at),
-            Command::MergeParagraph { .. } => phase3_stub("MergeParagraph"),
             Command::InsertImage {
                 at,
                 image,

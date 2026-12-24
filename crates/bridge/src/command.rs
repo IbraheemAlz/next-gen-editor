@@ -322,10 +322,6 @@ pub enum Command {
     SplitParagraph {
         at: Option<LogicalPos>,
     },
-    MergeParagraph {
-        left: ParagraphId,
-        right: ParagraphId,
-    },
     /// Insert a picture (`fit`: its natural size, or shrunk to the text
     /// column / page) in the story being edited, one undo step. Issue #897 —
     /// without an `at` it goes where typing would go: at the engine's caret,
@@ -3687,13 +3683,6 @@ pub struct TextEffectsPatch {
     pub scale_pct: Option<f32>,
     #[tsify(optional)]
     pub position_pt: Option<f32>,
-}
-
-/// Stable identifier for a paragraph in the document model.
-#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
-pub struct ParagraphId {
-    pub id: u32,
 }
 
 /// How an inserted image is sized relative to the text area it lands in
