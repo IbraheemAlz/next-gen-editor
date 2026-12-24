@@ -65,6 +65,33 @@ export function frameBounds(r: FrameRect, degrees: number): FrameRect {
     return { x: r.x + (r.w - w) / 2, y: r.y + (r.h - h) / 2, w, h };
 }
 
+type Size = Pick<FrameRect, 'w' | 'h'>;
+
+/** The size of a frame whose handle is pulled by `by`, along the frame's own
+ *  axes. `handle` says how each side follows; it stops at `min` and at `max`,
+ *  the largest a document takes (issue #459). A corner keeps the proportions:
+ *  the side that comes to its end first stops both. */
+export function pulledSize(
+    { w, h }: Size,
+    handle: { dw: number; dh: number; corner: boolean },
+    by: { dx: number; dy: number },
+    min: Size,
+    max: Size,
+): Size {
+    const within = (side: number, least: number, most: number): number =>
+        Math.max(least, Math.min(most, side));
+    const wide = w + handle.dw * by.dx;
+    if (handle.corner) {
+        const aspect = h / Math.max(1, w);
+        const nw = within(wide, min.w, Math.min(max.w, max.h / aspect));
+        return { w: nw, h: Math.max(min.h, nw * aspect) };
+    }
+    return {
+        w: handle.dw === 0 ? w : within(wide, min.w, max.w),
+        h: handle.dh === 0 ? h : within(h + handle.dh * by.dy, min.h, max.h),
+    };
+}
+
 /** Where the frame `r` stands once it is `w x h`, until the engine has laid
  *  it out again. A floating picture is placed by its frame's top-left; an
  *  inline one's BOUNDING box keeps its place in the line. */

@@ -491,7 +491,7 @@ impl Engine {
         table: &engine::Table,
     ) -> Option<(Twips, Twips)> {
         let cfg = self.layout_cfg.as_ref()?;
-        if self.fonts.is_empty() {
+        if !self.has_faces() {
             return None;
         }
         let scale = self.scale();

@@ -40,10 +40,17 @@ export interface LinePenProps {
     pen: ReturnType<typeof createLinePen>;
     /** Unique prefix for input ids so two editors can coexist. */
     idPrefix: string;
+    /** What a box does not take was typed; it goes back to what the pen has. */
+    onRefused: (why: string) => void;
 }
 
 export const LinePen: Component<LinePenProps> = (props) => {
     const id = (part: string): string => `${props.idPrefix}-border-${part}`;
+    const widthRange = (): string =>
+        t('Enter a width from {min} to {max}.', {
+            min: MIN_BORDER_EIGHTH_PT,
+            max: MAX_BORDER_EIGHTH_PT,
+        });
     const colorText = (): string => {
         const color = props.pen.color();
         return color ? toHex(color) : '';
@@ -84,6 +91,13 @@ export const LinePen: Component<LinePenProps> = (props) => {
                         step={1}
                         value={props.pen.width()}
                         onNumber={props.pen.setWidth}
+                        onChange={() => {
+                            const typed = props.pen.width();
+                            if (penWidth(typed) === typed) return;
+                            props.onRefused(widthRange());
+                            /* What the next OK takes stands in the box. */
+                            props.pen.setWidth(penWidth);
+                        }}
                         onLeave={() => props.pen.setWidth(penWidth)}
                     />
                     <span class="nge-form__hint">
@@ -121,7 +135,11 @@ export const LinePen: Component<LinePenProps> = (props) => {
                             const color = fromHex(text);
                             if (color || text.trim() === '') props.pen.setColor(color);
                         }}
-                        onBlur={(e) => {
+                        onChange={(e) => {
+                            const text = e.currentTarget.value;
+                            if (text.trim() !== '' && !fromHex(text)) {
+                                props.onRefused(t('Enter a colour such as #1F4E79.'));
+                            }
                             e.currentTarget.value = colorText();
                         }}
                     />

@@ -71,6 +71,10 @@ pub mod regen_check;
 #[path = "writer_ppr_splice.rs"]
 mod ppr_splice;
 
+/// Issue #408 — a field's code, with the fields inside it.
+#[path = "writer_nested_code.rs"]
+mod nested_code;
+
 /// Issues #112 / #136 — the start tag of a regenerated part's root.
 #[path = "writer_roots.rs"]
 mod roots;
@@ -984,6 +988,10 @@ fn emit_style_open(head: &StyleHead<'_>, out: &mut String) {
     order: type, default, styleId). */
     if head.is_default {
         out.push_str(" w:default=\"1\"");
+    }
+    /* Issue #1298 — a style Word has no name of its own for. */
+    if !head.name.is_empty() && !engine::style_gallery::is_builtin_name(head.name) {
+        out.push_str(" w:customStyle=\"1\"");
     }
     out.push_str(" w:styleId=\"");
     push_escaped_attr(head.id, out);
@@ -3299,9 +3307,7 @@ fn emit_field_prologue(f: &Field, delete_kind: bool, out: &mut String) {
     } else {
         "w:instrText"
     };
-    out.push_str(&format!("<w:r><{tag} xml:space=\"preserve\">"));
-    push_escaped(&f.instruction, out);
-    out.push_str(&format!("</{tag}></w:r>"));
+    nested_code::push(&f.instruction, tag, out);
     out.push_str("<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>");
 }
 
@@ -4808,8 +4814,9 @@ fn emit_trailing_sect_pr(doc: &DocumentTree, captured: bool, out: &mut String) {
     source bytes still describe it is written from those bytes
     (`emit_sect_pr`'s verified passthrough), which also covers the source
     `<w:sectPr/>`; a captured document that never had a body sectPr gets
-    none back. */
-    let trailing = engine::SectionProps::from(&doc.effective_sections().pop().unwrap_or_default());
+    none back. Issue #1278 — it is the BODY's section, also when the last
+    paragraph ends one of its own and this one has no content. */
+    let trailing = &doc.body_section;
     let needs_full = !trailing.header_refs.is_empty()
         || !trailing.footer_refs.is_empty()
         || trailing.title_pg
@@ -4827,11 +4834,18 @@ fn emit_trailing_sect_pr(doc: &DocumentTree, captured: bool, out: &mut String) {
     /* Issue #865 — a section the file spelled out stays spelled out: taking
     a page border off a stock A4 section used to write `<w:sectPr/>` and with
     it drop the page's size. */
-    if needs_full || trailing.source_xml.is_some() {
-        emit_sect_pr(&trailing, out);
+    if trailing.source_xml.is_some() || needs_full && !(captured && is_unsaid(trailing)) {
+        emit_sect_pr(trailing, out);
     } else if !captured {
         out.push_str("<w:sectPr/>");
     }
+}
+
+/// Whether `section` is what a body reads as that has no `<w:sectPr>`: the
+/// page of the host's default, and nothing else.
+fn is_unsaid(section: &engine::SectionProps) -> bool {
+    let geometry = WRITE_DEFAULT_GEOMETRY.with(|g| g.get());
+    same_section_props(section, &parse_sect_pr_fragment(b"<w:sectPr/>", geometry))
 }
 
 /// Append raw source bytes. They are sliced out of a part quick-xml
@@ -5959,7 +5973,7 @@ fn write_docx_raw(
             if gone.holds(name) {
                 continue;
             }
-            zip.start_file(name, opts)?;
+            zip.start_file(name, crate::opc::packing(name))?;
             if let Some(new_bytes) = comment_parts.replaced.get(name) {
                 zip.write_all(new_bytes)?;
             } else if name == names.numbering.as_str()
@@ -6073,7 +6087,7 @@ fn write_docx_raw(
         }
         /* Issue #135 — the new media parts themselves. */
         for part in &media_plan.parts {
-            zip.start_file(&part.entry_name, opts)?;
+            zip.start_file(&part.entry_name, crate::opc::packing(&part.entry_name))?;
             zip.write_all(&part.data)?;
         }
         /* Issue #74 — synthesized settings.xml on a document that never
@@ -6169,7 +6183,7 @@ fn save_package(
     let mut other_entries: Vec<(String, Vec<u8>)> = package
         .entries
         .iter()
-        .map(|e| (e.name.clone(), e.data.clone()))
+        .map(|e| (e.name.clone(), e.data.to_vec()))
         .collect();
     /* Issue #353 — the package carries every entry but the main part, so
     its name is re-derived from `_rels/.rels` (the main part is trusted to

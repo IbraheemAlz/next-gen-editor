@@ -29,6 +29,7 @@ import {
 } from './borderDraft';
 import { interfaceLanguage, t } from './language';
 import { LinePen, createLinePen } from './LinePen';
+import { measureLabel } from './measure';
 import { MeasureField } from './MeasureField';
 import './BorderEditor.css';
 import './ParagraphBorderEditor.css';
@@ -40,6 +41,8 @@ export interface ParagraphBorderEditorProps {
     mixed: BorderEdges;
     /** The borders after the edit, and the edges it set. */
     onChange: (next: BridgeCellBorders, edges: readonly Edge[]) => void;
+    /** What a box does not take was typed; it shows the old value again. */
+    onRefused: (why: string) => void;
 }
 
 const MARKS: Record<Edge, string> = { top: 'T', right: 'R', bottom: 'B', left: 'L', between: '–' };
@@ -132,6 +135,13 @@ export const ParagraphBorderEditor: Component<ParagraphBorderEditorProps> = (pro
                         const line = now();
                         if (line) set([own.edge], () => ({ ...line, space_pt: Math.round(pt) }));
                     }}
+                    onReject={() =>
+                        props.onRefused(
+                            t('Enter a distance up to {max}.', {
+                                max: measureLabel(MAX_SPACE_PT, 'pt'),
+                            }),
+                        )
+                    }
                 />
             </>
         );
@@ -139,7 +149,7 @@ export const ParagraphBorderEditor: Component<ParagraphBorderEditorProps> = (pro
 
     return (
         <div class="nge-borders">
-            <LinePen pen={pen} idPrefix="nge-para" />
+            <LinePen pen={pen} idPrefix="nge-para" onRefused={props.onRefused} />
 
             <div class="nge-borders__diagram" role="group" aria-label={t('Edges')}>
                 <div class="nge-borders__presets" role="group" aria-label={t('Setting')}>

@@ -594,12 +594,11 @@ fn the_sides_of_a_right_to_left_paragraph_stay_physical() {
     assert!((blue.width() - 3.0).abs() < 0.01);
 }
 
-/// The canvas blits a glyph's whole box, transparent pixels included: text
-/// over a fill has to carry the fill's colour, or every letter stands in a
-/// white box. The nearest fill counts: the paragraph's, else its cell's; a
-/// highlight goes over both.
+/// A text is painted after what lies under it, so that the canvas mixes its
+/// letters with that (`render::canvas2d_text`): the fill of its cell, over it
+/// the paragraph's, over both a highlight.
 #[test]
-fn text_over_a_fill_carries_its_colour() {
+fn text_stands_on_the_nearest_fill() {
     const CELL: [u8; 4] = [0, 0, 128, 255];
     const PARA: [u8; 4] = [255, 255, 0, 255];
     const MARKER: [u8; 4] = [0, 255, 0, 255];
@@ -634,16 +633,20 @@ fn text_over_a_fill_carries_its_colour() {
     }
     let engine = tests::test_engine_with_doc(doc);
     let pages = pages_at(&engine, 1.0);
-    let mut behind: Vec<Option<[u8; 4]>> = render::scene::build_document_scene(&pages, 0.0)
-        .cmds
-        .into_iter()
-        .filter_map(|c| match c {
-            DisplayCmd::DrawGlyphRun(run) => Some(run.bg_color),
-            _ => None,
-        })
-        .collect();
-    behind.retain(|b| b.is_some());
-    assert_eq!(behind, [Some(CELL), Some(PARA), Some(MARKER)]);
+    let (mut fills, mut under) = (Vec::new(), Vec::new());
+    for c in render::scene::build_document_scene(&pages, 0.0).cmds {
+        match c {
+            DisplayCmd::FillRect { rect, paint } => fills.push((rect, paint.solid_rgba8())),
+            DisplayCmd::DrawGlyphRun(run) => {
+                let (x, y) = (run.glyphs[0].x, run.glyphs[0].y);
+                let here =
+                    |(r, _): &&(kurbo::Rect, _)| r.x0 <= x && x < r.x1 && r.y0 <= y && y < r.y1;
+                under.extend(fills.iter().rev().find(here).and_then(|(_, rgba)| *rgba));
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(under, [CELL, PARA, MARKER]);
 }
 
 /// Issue #923 — a boxed paragraph whose box goes on in the next one stays on

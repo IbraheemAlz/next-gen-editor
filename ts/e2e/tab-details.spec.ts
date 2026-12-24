@@ -59,7 +59,7 @@ async function emptyDocument(page: Page): Promise<void> {
     await page.keyboard.press('ControlOrMeta+a');
     await page.keyboard.press('Backspace');
     await (await ribbonTool(page, 'Home', 'Left to right')).click();
-    /* Its box would lie over the ruler. */
+    /* It is a switch, so its "…" box stays open, over the ruler. */
     await page.keyboard.press('Escape');
     await page.locator(INPUT).focus();
     await settle(page);

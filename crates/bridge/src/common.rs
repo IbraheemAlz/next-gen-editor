@@ -166,6 +166,15 @@ pub enum SelectionKind {
     },
 }
 
+/// Issue #1298 — what a style formats: whole paragraphs, or the text it is put
+/// on.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum StyleKind {
+    Paragraph,
+    Character,
+}
+
 /// Issue #898 — a place in an equation. `path` leads to a row: the line, then
 /// for each object on the way its item in the row and the argument of it that
 /// is entered. `at` counts the items of the row in front of the place: a
@@ -354,6 +363,12 @@ pub struct ImageRect {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub look: Option<crate::ShapeLook>,
+    /// Issue #123 — of an object behind the text: the lines of text over it,
+    /// each from its first letter to its last, in the space of
+    /// [`Self::rect`]. A press on one is the text's, beside them the object is
+    /// taken. Empty for every other object.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub text_over: Vec<Rect>,
 }
 
 /// Issue #853 — how a picture sits in its frame (`<a:srcRect>`, `<a:xfrm rot

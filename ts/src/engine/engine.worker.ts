@@ -11,7 +11,13 @@ import type {
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 import { commandMeta } from '@nge/core/command-meta';
 import type { OnDemandFont } from '@nge/core';
-import { MediaDecoder, mediaDecodePlan, runMediaPass, type MediaEntry } from './media-decode';
+import {
+    PictureLoader,
+    type MediaEntry,
+    type PictureFile,
+    type PictureLoaderIo,
+    type WantedPicture,
+} from './media-decode';
 import {
     continueLog,
     startLog,
@@ -19,6 +25,7 @@ import {
     appendCommand,
     archiveLog,
     persistSnapshot,
+    storePart,
     sealStored,
     writeCleanMarker,
     writeFirstWords,
@@ -61,7 +68,13 @@ import { namesPictures, type NamedPicture } from './large-copy';
 import { pasteNamedPictures, picturesOf, type LargePasteIo } from './large-paste';
 import { latestMark, openedOnce } from './session-log';
 import { ANSWER_MS, SESSION_MS, within } from './time-limit';
-import type { LoggedCommand, LogStart, RecoveryCandidate, RowKeeping } from './event-log';
+import type {
+    LoggedCommand,
+    LogStart,
+    RecoveryCandidate,
+    RowKeeping,
+    SnapshotPackage,
+} from './event-log';
 /* Fonts are imported as Vite `?url` assets, NOT fetched from absolute
    `/fonts/...` paths. Absolute paths break under a deploy subpath (e.g.
    GitHub Pages /next-gen-editor/); `?url` imports are hashed + base-aware. */
@@ -164,6 +177,8 @@ type ClientRecoverMsg = {
     /** Issue #241 — bases to try, newest snapshot first, ending with the
      *  snapshot-less log base (see `event-log.ts` `loadRecoveryLog`). */
     candidates: RecoveryCandidate[];
+    /** Issue #1150 — see `RecoveryLog.parts`. */
+    parts?: Map<string, Uint8Array>;
     /** Every retained logged command, ascending by seq. */
     commands: LoggedCommand[];
     lastSeq: number;
@@ -249,6 +264,9 @@ type ProbePagePixelsMsg = {
     page: number;
     points: Array<{ x: number; y: number }>;
 };
+/* Issue #1179 - answered once the pages show the pictures of every command
+   sent before. */
+type PicturesPaintedMsg = { id: number; type: 'PICTURES_PAINTED' };
 /* Issue #502 - DEV / dev-hooks-build test hook: dispatch synthetic
    `contextlost` / `contextrestored` events on page `idx`'s surface (a 2D
    canvas has no `WEBGL_lose_context` equivalent), blanking it on the loss
@@ -279,6 +297,7 @@ type Msg =
     | ArmTrapMsg
     | ProbePageInkMsg
     | ProbePagePixelsMsg
+    | PicturesPaintedMsg
     | ForceContextLossMsg
     | SaveWrittenMsg
     | SetAsideMsg
@@ -610,6 +629,7 @@ function schedulePageCanvasRepaint(): void {
             pageCanvasRepaintQueued = false;
             try {
                 await repaintAllPages();
+                pictures.look();
             } catch (e: unknown) {
                 console.error('[worker] page-canvas repaint failed', e);
             }
@@ -1563,9 +1583,7 @@ async function handleInit(msg: InitMsg): Promise<void> {
                 type: 'LOAD_DOCX',
                 bytes: await fetchBytes(FRAMED_PICTURES_DOCX_URL),
             } as Command);
-            /* This protocol runs no decode pass of its own (`runMediaPass`):
-               decode the picture, then paint it over the placeholders. */
-            await decodeAndRegisterMedia();
+            await decodeForCase();
             paintEvt = await dispatch({
                 type: 'REQUEST_PAINT',
                 viewport: { x: 0, y: 0, w: 0, h: 0 },
@@ -1794,6 +1812,7 @@ async function handleClientInit(msg: ClientInitMsg): Promise<void> {
         cleanMark = { clean: true };
         snap.committedPackageHash = undefined;
         snap.pendingPackage = undefined;
+        snap.storedParts.clear();
         /* Issue #268 — the session's first snapshot is its pinned base. */
         snap.pinNextSnapshot = true;
         snap.aloneNextSnapshot = false;
@@ -1884,8 +1903,13 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
            ranks below any full-tail base. Every attempt starts from a
            reset engine, so the best one is re-dispatched when a later,
            worse attempt left the engine in its state. */
-        const attempt = (candidate: RecoveryCandidate): Promise<Event> =>
-            dispatch({
+        const attempt = (candidate: RecoveryCandidate): Promise<Event> => {
+            /* Issue #1150 — and the pictures it names. */
+            for (const name of candidate.parts ?? []) {
+                const bytes = msg.parts?.get(name);
+                if (bytes) engine?.hand_over_part(name, bytes);
+            }
+            return dispatch({
                 type: 'RECOVER',
                 snapshot: candidate.snapshot,
                 /* A gapped tail (pruning passed a pinned base) would replay
@@ -1898,6 +1922,7 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
                 /* Issue #212 — the detached package the snapshot names. */
                 ...(candidate.package ? { package: candidate.package } : {}),
             });
+        };
         const {
             evt,
             base,
@@ -1930,6 +1955,9 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
                 ? base.packageHash
                 : undefined;
         snap.pendingPackage = undefined;
+        snap.storedParts = new Set(
+            (snap.lastSnapshotAt > 0 && base.parts?.filter((name) => msg.parts?.has(name))) || [],
+        );
         /* Issue #268 — re-pin when the pinned base proved unreadable or
            nothing was restored (the document now descends from no
            persisted base). */
@@ -1967,14 +1995,8 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
            restored OR the replayed tail brought a document of its own (the
            boot RENDER_PAGE, an open: issue #906, with or without a layout
            config). The shell then keeps it instead of re-seeding, so it
-           needs the same media re-decode + a11y rebuild as a snapshot
-           restore. */
+           needs the same a11y rebuild as a snapshot restore. */
         const sessionRestored = recovered?.document_restored === true;
-        /* Phase 7 — a restored document may carry inline images whose
-           bitmaps died with the old worker; decode them again. */
-        if (sessionRestored) {
-            await decodeAndRegisterMedia();
-        }
         self.postMessage({
             id: msg.id,
             ok: true,
@@ -2064,7 +2086,6 @@ function largePasteIo(running: Engine, log: Command[]): LargePasteIo {
             return evt;
         },
         media: () => running.media_entries() as MediaEntry[],
-        freshMedia: () => running.pending_media_entries() as MediaEntry[],
         selection: () => running.selection_event() as Event,
         /* What the log keeps of a command that depends on the layout: the
            selection it left. */
@@ -2221,21 +2242,10 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
             if (after === 'repaint') await repaintAllPages();
             if (after === 'restore' && clockBefore !== undefined) await dispatch(clockBefore);
         }
-        /* Phase 7 / issue #506 — after a command that can have put a
-           picture blob into the document (`OPEN_DOCUMENT` parses them,
-           `INSERT_IMAGE` mints one, an undo / paste can bring one back),
-           decode what the engine has no bitmap for with the browser's
-           native pipeline and register the results back on the engine.
-           The command already painted with the placeholder (an open's
-           first paint too - issue #574: its page canvases are re-registered
-           only when the page count changes), so repaint once the bitmaps
-           are in. Queued behind this task: every later command (and the
-           shell's `GET_IMAGE_RECTS`) sees the painted picture. */
-        const media = mediaDecodePlan(commandMeta(msg.cmd.type), evt.type, documentChanged);
-        await runMediaPass(media, mediaDecoder, {
-            pending: pendingMedia,
-            repaint: repaintAllPages,
-        });
+        /* Issue #1179 — the pages may show a picture without a bitmap now
+           (an open, an insert, an undo, a scroll, a zoom). */
+        if (startsNewDocument(msg.cmd) && evt.type !== 'ERROR') pictures.reset();
+        pictures.look();
         /* §10 / Backlog #10: after a document mutation, broadcast an
            accessibility delta. The message carries no `id`, so EngineClient
            fans it out to subscribers — the mirror DOM reconciler patches only
@@ -2504,6 +2514,9 @@ let mathFontAsked = false;
 function broadcastWantedFaces(): void {
     if (!engine) return;
     try {
+        /* Issue #1306 - and which ones it brings along. */
+        const own = engine.drain_document_fonts() as Event | undefined;
+        if (own) self.postMessage({ evt: own });
         const evt = engine.drain_missing_glyphs() as Event | undefined;
         if (evt) self.postMessage({ evt });
         if (engine.take_math_font_wanted() && !mathFontAsked) {
@@ -2533,36 +2546,67 @@ function broadcastAnnouncements(): void {
     }
 }
 
-/* Issue #506 - the picture decoder. It decodes with the browser's own
-   pipeline (`createImageBitmap`) and installs each bitmap on the engine; a
-   blob that does not decode keeps the renderer's placeholder and is
-   reported once (see `media-decode.ts`). */
-const mediaDecoder = new MediaDecoder<ImageBitmap>({
-    decode: (blob) => createImageBitmap(blob),
-    register: (relId, bitmap) => engine?.register_image(relId, bitmap),
-    warn: (message, error) => console.warn(message, error),
-});
+/** A step of the worker's own work, between two commands: the engine can die in
+ *  it as well, and nobody waits for an answer that would say so. */
+const ownTurn = <T,>(step: () => Promise<T>): Promise<T> =>
+    enqueue(async () => {
+        try {
+            return await step();
+        } catch (e: unknown) {
+            if (engineDied(e)) reportDeath(undefined, String(e));
+            throw e;
+        }
+    });
 
-/**
- * Phase 7 / issue #506 - every picture blob the engine holds but has no
- * up-to-date bitmap for. The engine answers `pending_media_entries()` - after
- * an open or a recovery that is every blob (its cache was just cleared),
- * after an `INSERT_IMAGE` or an undo it is the one new picture, and on any
- * other command it is empty - so decoding it is cheap enough to run after
- * every command that can change the document (`runMediaPass`). Callers hold
- * the worker's command queue (nothing edits the document between the
- * engine's answer and `register_image`, which fingerprints the blob it
- * decoded).
- */
-function pendingMedia(): MediaEntry[] {
-    return engine ? (engine.pending_media_entries() as MediaEntry[]) : [];
+/* Issues #506 / #1179 - the pictures of the pages, decoded with the browser's
+   own pipeline between the commands (see `media-decode.ts`). */
+const pictureIo: PictureLoaderIo<ImageBitmap> = {
+    turn: ownTurn,
+    wanted: () => (engine?.wanted_pictures() ?? []) as WantedPicture[],
+    file: ({ name, width, height }) =>
+        engine?.picture_file(name, width, height) as PictureFile | undefined,
+    register: ({ name, sign, width, height }, file, bitmap) => {
+        const madeFor = file.width > 0 ? ([width, height] as const) : ([0, 0] as const);
+        engine?.register_picture(name, sign, ...madeFor, bitmap);
+    },
+    paint: repaintAllPages,
+    decode: ({ mime, bytes, width, height }) => {
+        const blob = new Blob([bytes as BlobPart], { type: mime });
+        if (width === 0) return createImageBitmap(blob);
+        return createImageBitmap(blob, {
+            resizeWidth: width,
+            resizeHeight: height,
+            resizeQuality: 'high',
+        });
+    },
+    now: () => performance.now(),
+    warn: (message, error) => console.warn(message, error),
+};
+const pictures = new PictureLoader(pictureIo);
+
+/** Once the pages show the pictures of every command sent so far. */
+async function picturesPainted(): Promise<void> {
+    do {
+        await enqueue(async () => undefined);
+        await pictures.settled();
+    } while (pageCanvasRepaintQueued);
 }
 
-/** Decode and register `pendingMedia()`; resolves with how many bitmaps
- *  were registered. A recovery's fresh page canvases paint them when they
- *  register; every command goes through `runMediaPass`, which repaints. */
-async function decodeAndRegisterMedia(): Promise<number> {
-    return mediaDecoder.run(pendingMedia());
+/** For whoever reads the pixels of a page. */
+async function inTurnBehindPictures(task: () => Promise<void>): Promise<void> {
+    await picturesPainted();
+    await enqueue(task);
+}
+
+/** A case of the harness holds the queue, and paints when it is done. */
+async function decodeForCase(): Promise<void> {
+    const loader = new PictureLoader({
+        ...pictureIo,
+        turn: async (step) => step(),
+        paint: async () => undefined,
+    });
+    loader.look();
+    await loader.settled();
 }
 
 /** Issue #388 - persist a change of the document's clean state. */
@@ -2661,8 +2705,10 @@ async function takeSnapshot(seq: number): Promise<void> {
                 type: 'SNAPSHOT',
                 seq: at,
                 detach_package: true,
+                detach_parts: true,
                 ...(known !== undefined ? { known_package_hash: known } : {}),
             }),
+        partToStore,
         persist: async (at, bytes, pkg, opts) => {
             await inLog(persistSnapshot)(at, bytes, pkg, {
                 ...opts,
@@ -2703,6 +2749,36 @@ function postCheckpointState(failures: number): void {
     });
 }
 
+function partToStore(stored: string[]): Required<SnapshotPackage> | undefined {
+    const part = engine?.part_to_store(stored) as { name: string; bytes: Uint8Array } | undefined;
+    return part && { hash: part.name, bytes: part.bytes };
+}
+
+let storingParts: Promise<void> | undefined;
+
+/** Issue #1150 — what the next snapshot will name goes to the log first, a photo
+ *  in a turn of its own: nobody who types on waits for fifty of them. */
+function partsStored(): Promise<void> {
+    storingParts ??= storeParts()
+        .catch((e: unknown) => console.warn('[worker] a picture is not in the log yet', e))
+        .finally(() => {
+            storingParts = undefined;
+        });
+    return storingParts;
+}
+
+async function storeParts(): Promise<void> {
+    for (;;) {
+        /* The snapshot that takes everything older out brings its own. */
+        const part = await ownTurn(async () =>
+            snap.aloneNextSnapshot ? undefined : partToStore([...snap.storedParts]),
+        );
+        if (part === undefined) return;
+        await inLog(storePart)(part, sealing());
+        snap.storedParts.add(part.hash);
+    }
+}
+
 /** Issue #85 — (re)arm the idle snapshot timer after a logged command. */
 function armIdleSnapshot(): void {
     if (idleSnapshotTimer !== undefined) clearTimeout(idleSnapshotTimer);
@@ -2711,7 +2787,7 @@ function armIdleSnapshot(): void {
         /* Read `logSequence` INSIDE the queued task: commands already
            queued ahead of it advance the sequence before it runs, and the
            snapshot must be stamped with the position it really captures. */
-        void enqueue(() => takeSnapshot(logSequence));
+        void partsStored().then(() => enqueue(() => takeSnapshot(logSequence)));
     }, SNAPSHOT_IDLE_MS);
 }
 
@@ -2740,7 +2816,7 @@ self.onmessage = (ev: MessageEvent<Msg>): void => {
        black; alpha > 200 keeps it from counting as ink). `-1` = the
        surface has no 2d context (Vello page 0) or is not registered. */
     if (msg.type === 'PROBE_PAGE_INK') {
-        void enqueue(async () => {
+        void inTurnBehindPictures(async () => {
             if (!import.meta.env.DEV) {
                 self.postMessage({ id: msg.id, ok: false, error: 'PROBE_PAGE_INK is dev-only' });
                 return;
@@ -2755,7 +2831,7 @@ self.onmessage = (ev: MessageEvent<Msg>): void => {
     }
 
     if (msg.type === 'PROBE_PAGE_PIXELS') {
-        void enqueue(async () => {
+        void inTurnBehindPictures(async () => {
             if (!import.meta.env.DEV) {
                 self.postMessage({ id: msg.id, ok: false, error: 'PROBE_PAGE_PIXELS is dev-only' });
                 return;
@@ -2767,6 +2843,11 @@ self.onmessage = (ev: MessageEvent<Msg>): void => {
             }
             self.postMessage({ id: msg.id, ok: true, pixels: readPixels(surface, msg.points) });
         });
+        return;
+    }
+
+    if (msg.type === 'PICTURES_PAINTED') {
+        void picturesPainted().then(() => self.postMessage({ id: msg.id, ok: true }));
         return;
     }
 

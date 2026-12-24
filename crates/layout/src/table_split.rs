@@ -23,9 +23,9 @@ use std::borrow::Cow;
 
 use crate::boxes::{
     GapRule, LayoutBlock, ParagraphBox, Point, Size, TableBox, TableCellBox, TableRowBox,
-    stacked_height,
 };
 use crate::para_border;
+use crate::story_wrap::{cell_content_height, cuts_an_object};
 use crate::table_border::close_last_row;
 use crate::table_merge::{part_rows, recompute_vmerge_spans, whole_rows};
 
@@ -36,7 +36,7 @@ pub(crate) fn shows(blocks: &[LayoutBlock]) -> bool {
 }
 
 /// Deepest bottom edge of a cell's stacked content — where its text ends,
-/// the last paragraph's space-after left out ([`stacked_height`] counts
+/// the last paragraph's space-after left out ([`crate::stacked_height`] counts
 /// it).
 fn content_bottom(blocks: &[LayoutBlock]) -> f32 {
     blocks
@@ -371,6 +371,12 @@ pub(crate) fn split_row_in_cells(
             continue;
         }
         let content = top_aligned(&cell.content);
+        let width = cell.inner_width();
+        /* Issue #138 — a row that has another page to go to is not cut
+        through a picture beside its text. */
+        if rule == SplitRule::EveryCell && cuts_an_object(&content, width, inner) {
+            return None;
+        }
         let (head, tail, tail_first) = if inner > 0.0 {
             split_content(&content, inner, rule, gap)
         } else {
@@ -381,11 +387,11 @@ pub(crate) fn split_row_in_cells(
         }
         if shows(&head) {
             progressed = true;
-            head_h = head_h.max(stacked_height(&head).min(inner) + pads);
+            head_h = head_h.max(cell_content_height(&head, width).min(inner) + pads);
         }
         if !tail.is_empty() {
             any_tail = true;
-            tail_h = tail_h.max(stacked_height(&tail) + pads);
+            tail_h = tail_h.max(cell_content_height(&tail, width) + pads);
         }
         let mut hc = cell.clone();
         hc.content = head;
