@@ -168,6 +168,7 @@ impl Engine {
     fn enter_equation(&mut self, place: EquationCaret) {
         self.pending_format = None;
         self.caret_affinity = CaretAffinity::default();
+        self.mark_selection = None;
         self.selection = Some(place.state());
     }
 

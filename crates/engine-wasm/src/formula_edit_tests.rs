@@ -424,6 +424,10 @@ fn a_click_goes_into_the_formula_and_a_drag_selects_in_it() {
     let sel = e.selection.clone().unwrap();
     assert_eq!(sel.kind, SelectionKind::Linear);
     assert_eq!((sel.anchor.offset, sel.caret.offset), (0, 3));
+    /* Its paragraph's mark too, until the caret is in it again. */
+    assert!(e.mark_selection.is_some());
+    click(&mut e, first.x, first.y);
+    assert!(e.mark_selection.is_none());
     assert_eq!(bytes(&e, 0), bytes_before, "looking changes nothing");
 }
 
