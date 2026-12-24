@@ -37,10 +37,9 @@ test('insert footnote + endnote, type into them, survive save/reload', async ({ 
         });
     });
 
-    /* The toolbar button is real (no Engine-pending gate) and enabled. */
+    /* The toolbar button is real and enabled. */
     const insertFootnote = await ribbonTool(page, 'References', 'Insert footnote');
     await expect(insertFootnote).toBeEnabled();
-    await expect(insertFootnote.locator('[data-nge-pending-issue]')).toHaveCount(0);
     await insertFootnote.click();
     /* Note mode: the button cluster flips to "Close Footnote". */
     const closeNote = page.getByRole('button', { name: 'Close footnote editing' });

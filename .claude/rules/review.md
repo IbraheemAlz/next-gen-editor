@@ -1,14 +1,14 @@
 ---
 description: Review mode — the four markup views, going from change to change, what is recorded.
 paths:
-  - "crates/engine/src/{review_view,change_steps,changed_places,recorded,section_change,para_change,revision*}*.rs"
+  - "crates/engine/src/{review_view,change_steps,change_words,changed_places,recorded,section_change,para_change,revision*}*.rs"
   - "crates/engine-wasm/src/{review_*,change_bar*}.rs"
   - "crates/layout/src/change_bars.rs"
-  - "packages/ui/src/{Markup,Change,TrackChanges,Review}*"
+  - "packages/ui/src/{Markup,Change,change,TrackChanges,Review}*"
   - "ts/e2e/{markup-views,change-steps,tracked-*}.spec.ts"
 ---
 
-# Review mode (issues #47 / #67 / #368 / #830 / #967 / #867)
+# Review mode (issues #47 / #67 / #368 / #830 / #967 / #867 / #1101)
 
 - **A view is another document.** No Markup and Simple Markup lay out the
   document with everything accepted, Original with everything rejected: the ONE
@@ -25,6 +25,16 @@ paths:
 - **Previous / Next go over `Change`s, not over records** (`change_steps.rs`):
   what one decision takes with it is one change, in document order, stories
   after the body, wrapping round, always in All Markup.
+- **The review pane has one card per `Change` (#1101)**, in the order Next goes.
+  A deletion and the insertion of the same author that touch in one paragraph,
+  in either order, are ONE change ("Replaced old with new"); of three the first
+  two; an Enter beside a deletion stays a change of its own (`with_replacements`;
+  Word and Google Docs alike). The engine says what each record covers
+  (`change_words.rs`: text, or a token for what has none; the tokens are pinned
+  to `packages/core/src/types.ts`), `changeCards.ts` puts it into words; a card
+  decides through `ResolveSelectedChanges.changes`. A new kind of record needs
+  its token and its words. Typed over a selection, the new text stands in front
+  of the struck text, as in Google Docs (Word: behind it).
 - **A change nobody recorded must not exist, in any story.** Text goes through
   the tracked recorders, a paragraph's properties through
   `settle_paragraph_changes`, a section's through `Engine::commit_page_setup`:

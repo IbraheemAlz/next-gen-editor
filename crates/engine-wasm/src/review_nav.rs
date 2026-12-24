@@ -161,6 +161,7 @@ impl Engine {
         accept: bool,
         changes: Option<Vec<u32>>,
     ) -> Event {
+        let named = changes.is_some();
         let at_hand = self.change_at_hand().map(|at| at.ids.clone());
         let ids = changes.or(at_hand.filter(|ids| !ids.is_empty()));
         let resolved = {
@@ -184,6 +185,13 @@ impl Engine {
             }
         };
         self.review.decided = ids;
+        /* A card of a pane that lags behind the document (issue #960). */
+        if named && resolved.is_none() {
+            return Event::error_kind(
+                bridge::ErrorKind::NoSuchTarget,
+                "ResolveSelectedChanges: there is no such tracked change".to_owned(),
+            );
+        }
         let Some(resolved) = resolved else {
             self.announce(AnnouncementPriority::Polite, "No tracked change here");
             return self.selection_changed();

@@ -16,9 +16,9 @@
 //!   picture went from "in line with text" to floating or back.
 //!
 //! A shape or a group (issue #856) is patched the same way, its own
-//! transform's `<a:ext>` in proportion (a group's members scale with it). It
-//! has no typed regeneration, so where the patch does not read back its old
-//! bytes are written. Word keeps one in an `<mc:AlternateContent>`: the branch
+//! transform's `<a:ext>` in proportion (a group's members scale with it), and
+//! so is a chart. Neither has a typed regeneration, so where the patch does
+//! not read back its old bytes are written. Word keeps one in an `<mc:AlternateContent>`: the branch
 //! a reader takes is patched, the VML twin for Word 2007 keeps the old numbers.
 //!
 //! The result is a prediction like every other splice: the writer re-scans it
@@ -104,11 +104,13 @@ fn patch_element(obj: &InlineObject, src: &[u8]) -> Option<String> {
     }
     let text = core::str::from_utf8(src).ok()?;
     let scan = scan_drawing(src);
-    /* A shape names no picture; one inside a group is not the object's. */
-    let same = !rel_id.is_empty() && scan.rel_id.as_deref() == Some(rel_id);
-    if !(same || rel_id.is_empty() && obj.drawing.is_some())
-        || scan.framing.washout != framing.washout
-    {
+    /* A shape or a chart names no picture; one inside a group is not the
+    object's. */
+    let same = match rel_id.is_empty() {
+        true => obj.drawing.is_some() || scan.rel_id.is_none(),
+        false => scan.rel_id.as_deref() == Some(rel_id),
+    };
+    if !same || scan.framing.washout != framing.washout {
         return None;
     }
     let at = Places::of(text)?;

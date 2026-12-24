@@ -98,6 +98,11 @@
     border-inline-start-color: var(--nge-color-accent-del);
 }
 
+/* Both at once, whichever stands first in the text. */
+.nge-tc__row--replace {
+    border-inline-start-color: var(--nge-color-primary);
+}
+
 .nge-tc__row-head {
     display: flex;
     align-items: baseline;
@@ -120,6 +125,10 @@
     color: var(--nge-color-accent-del);
 }
 
+.nge-tc__kind--replace {
+    color: var(--nge-color-primary);
+}
+
 /* Issue #247 — both halves of a tracked move share the move tint. */
 .nge-tc__kind--move-from,
 .nge-tc__kind--move-to {
@@ -129,6 +138,22 @@
 .nge-tc__author {
     font-weight: 600;
     color: var(--nge-color-text);
+}
+
+/* What was added, deleted or formatted, up to six lines of it: the change
+   itself is one click away. */
+.nge-tc__words {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 6;
+    overflow: hidden;
+    margin-top: var(--nge-space-1);
+    font-weight: 400;
+    overflow-wrap: anywhere;
+}
+
+.nge-tc__was {
+    text-decoration: line-through;
 }
 
 .nge-tc__meta {

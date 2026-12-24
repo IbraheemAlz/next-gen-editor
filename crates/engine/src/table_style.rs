@@ -429,6 +429,16 @@ pub fn applied_table_style<'s>(
     })
 }
 
+impl DocumentTree {
+    /// Whether the first row of `t` is drawn as a heading: the table's
+    /// options ask for that and its style has a look of its own for it.
+    pub fn draws_heading_row(&self, t: &Table) -> bool {
+        let style = fold_table_style(&self.table_styles, t.props.table_style_id.as_deref());
+        t.props.effective_look().first_row
+            && style.is_some_and(|s| s.parts.contains_key(&TableRegion::FirstRow))
+    }
+}
+
 /// [`applied_table_style`] with its `basedOn` chain folded, cycle-safe
 /// and depth-capped at [`MAX_STYLE_CHAIN`] (a dangling parent ends it).
 pub fn fold_table_style(
