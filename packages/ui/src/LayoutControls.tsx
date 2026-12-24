@@ -232,11 +232,7 @@ export const ParagraphBordersButton: Component = () => {
                 aria-pressed={hasBorders()}
                 data-active={hasBorders()}
                 title={gate.title(t('Paragraph borders…'))}
-                disabled={
-                    state.selection() === undefined ||
-                    state.editingStory() !== undefined ||
-                    gate.locked()
-                }
+                disabled={state.selection() === undefined || gate.locked()}
                 onClick={() => setOpen(true)}
             >
                 <Icon name="borders" />
