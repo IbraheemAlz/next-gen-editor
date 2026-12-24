@@ -15,7 +15,8 @@
  *
  * Every column is a GRID column (what the table commands take): a merged
  * cell is a region, so "Insert column right" goes after its LAST grid
- * column and "Insert row below" after the last row of its vertical merge.
+ * column (before its first one in a right-to-left table) and "Insert row
+ * below" after the last row of its vertical merge.
  * "Split cell" is enabled only on a merged cell (issue #642).
  *
  * The component owns no pointer wiring of its own beyond a `contextmenu`
@@ -25,7 +26,6 @@
  */
 import {
     createEffect,
-    createMemo,
     createSignal,
     onCleanup,
     Show,
@@ -34,27 +34,14 @@ import {
 import {
     createEditorCommands,
     createEditorState,
-    type BlockPath,
     type TablePropertiesReport,
 } from '@nge/core';
 import { CellPropertiesDialog } from './CellPropertiesDialog';
-import { createTableTools } from './createTableTools';
+import { createTableTools, type TableCells } from './createTableTools';
 import { protectionGate } from './protectionGate';
 import { SortTableDialog } from './SortTableDialog';
 import { TablePropertiesDialog } from './TablePropertiesDialog';
 import './TableContextMenu.css';
-
-/** What the menu acts on: a table (at any depth) and a rectangle of its
- *  logical GRID — the caret cell's region or the selected cells. */
-interface TableContext {
-    tablePath: BlockPath;
-    top: number;
-    left: number;
-    bottom: number;
-    right: number;
-    /** A multi-cell (TABLE_CELLS) selection — Merge is enabled. */
-    multi: boolean;
-}
 
 export interface TableContextMenuProps {
     /** Element to install the contextmenu listener on. Defaults to
@@ -72,36 +59,14 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
      * the moment the user clicks "Cell Properties…" so the menu
      * dismissal doesn't drop the selection mid-flight. */
     const [propsOpen, setPropsOpen] = createSignal(false);
-    const [propsCtx, setPropsCtx] = createSignal<TableContext | undefined>(undefined);
+    const [propsCtx, setPropsCtx] = createSignal<TableCells | undefined>(undefined);
     /* Issue #864 — the table tools, shared with "Table layout". */
     const tools = createTableTools(cmd, state);
     const [tableProps, setTableProps] = createSignal<TablePropertiesReport>();
     const [sorting, setSorting] = createSignal<TablePropertiesReport>();
     let menuEl: HTMLUListElement | undefined;
 
-    const ctx = createMemo<TableContext | undefined>(() => {
-        const kind = state.selectionKind();
-        if (kind?.kind === 'TABLE_CELLS') {
-            return {
-                tablePath: kind.table_path,
-                top: kind.from_row,
-                left: kind.from_col,
-                bottom: kind.to_row,
-                right: kind.to_col,
-                multi: true,
-            };
-        }
-        const at = state.cellProperties()?.address;
-        if (!at) return undefined;
-        return {
-            tablePath: at.table_path,
-            top: at.row,
-            left: at.col,
-            bottom: at.row + Math.max(1, at.row_span) - 1,
-            right: at.col + Math.max(1, at.col_span) - 1,
-            multi: false,
-        };
-    });
+    const ctx = tools.cells;
 
     /* Issue #449 - every table edit is refused by every protection mode
      * (tables are not tracked changes, forms or comments), so the whole
@@ -125,14 +90,6 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
 
     const close = () => setOpen(false);
     const isInTable = () => ctx() !== undefined;
-    const isMultiCell = () => ctx()?.multi === true;
-    /* Issue #642 — only a merged cell (a grid region wider or taller than
-     * one position) has anything to split; the engine answers any other
-     * split as a no-op, so the item says so instead of doing nothing. */
-    const canSplit = () => {
-        const c = ctx();
-        return c !== undefined && !c.multi && (c.bottom > c.top || c.right > c.left);
-    };
 
     /* Listen for contextmenu on the target; suppress browser menu only
      * when we're actually inside a table — otherwise the user keeps the
@@ -177,57 +134,6 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
         });
     });
 
-    /* Sprint 2 hotfix: insert-side is named explicitly so the bridge
-     * never has to interpret `row - 1` math. `Before(row=0)` is the
-     * canonical "insert above row 0" anchor — no underflow. */
-    const insertAbove = async () => {
-        const c = ctx();
-        if (!c) return;
-        await cmd.insertRow(c.tablePath, c.top, 'Before');
-        close();
-    };
-    const insertBelow = async () => {
-        const c = ctx();
-        if (!c) return;
-        await cmd.insertRow(c.tablePath, c.bottom, 'After');
-        close();
-    };
-    const insertLeft = async () => {
-        const c = ctx();
-        if (!c) return;
-        await cmd.insertColumn(c.tablePath, c.left, 'Before');
-        close();
-    };
-    const insertRight = async () => {
-        const c = ctx();
-        if (!c) return;
-        await cmd.insertColumn(c.tablePath, c.right, 'After');
-        close();
-    };
-    const deleteRowFn = async () => {
-        const c = ctx();
-        if (!c) return;
-        await cmd.deleteRow(c.tablePath, c.top);
-        close();
-    };
-    const deleteColumnFn = async () => {
-        const c = ctx();
-        if (!c) return;
-        await cmd.deleteColumn(c.tablePath, c.left);
-        close();
-    };
-    const mergeSelected = async () => {
-        const c = ctx();
-        if (!c?.multi) return;
-        await cmd.mergeCells(c.tablePath, c.top, c.left, c.bottom, c.right);
-        close();
-    };
-    const splitCellFn = async () => {
-        const c = ctx();
-        if (!c) return;
-        await cmd.splitCell(c.tablePath, c.top, c.left);
-        close();
-    };
     const openCellProperties = () => {
         const c = ctx();
         if (!c) return;
@@ -255,12 +161,6 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
         close();
         show(await tools.read());
     };
-    const deleteTableFn = async () => {
-        const c = ctx();
-        if (!c) return;
-        await cmd.deleteTable(c.tablePath);
-        close();
-    };
 
     return (
         <>
@@ -277,17 +177,17 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
             >
                 <li role="presentation" class="nge-tcm__group">Rows</li>
                 <li role="none">
-                    <button class="nge-tcm__item" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={() => void insertAbove()}>
+                    <button class="nge-tcm__item" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={() => run(() => tools.insertRow('Before'))}>
                         Insert row above
                     </button>
                 </li>
                 <li role="none">
-                    <button class="nge-tcm__item" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={() => void insertBelow()}>
+                    <button class="nge-tcm__item" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={() => run(() => tools.insertRow('After'))}>
                         Insert row below
                     </button>
                 </li>
                 <li role="none">
-                    <button class="nge-tcm__item nge-tcm__item--danger" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={() => void deleteRowFn()}>
+                    <button class="nge-tcm__item nge-tcm__item--danger" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={() => run(tools.deleteRow)}>
                         Delete row
                     </button>
                 </li>
@@ -295,17 +195,17 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
                 <li role="presentation" class="nge-tcm__separator" />
                 <li role="presentation" class="nge-tcm__group">Columns</li>
                 <li role="none">
-                    <button class="nge-tcm__item" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={() => void insertLeft()}>
+                    <button class="nge-tcm__item" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={() => run(() => tools.insertColumn('Left'))}>
                         Insert column left
                     </button>
                 </li>
                 <li role="none">
-                    <button class="nge-tcm__item" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={() => void insertRight()}>
+                    <button class="nge-tcm__item" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={() => run(() => tools.insertColumn('Right'))}>
                         Insert column right
                     </button>
                 </li>
                 <li role="none">
-                    <button class="nge-tcm__item nge-tcm__item--danger" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={() => void deleteColumnFn()}>
+                    <button class="nge-tcm__item nge-tcm__item--danger" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={() => run(tools.deleteColumn)}>
                         Delete column
                     </button>
                 </li>
@@ -317,12 +217,12 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
                         class="nge-tcm__item"
                         type="button"
                         role="menuitem"
-                        disabled={!isMultiCell() || gate.locked()}
+                        disabled={!tools.canMerge() || gate.locked()}
                         title={
                             gate.refusal()?.title ??
-                            (isMultiCell() ? 'Merge selected cells' : 'Select multiple cells to merge')
+                            (tools.canMerge() ? 'Merge selected cells' : 'Select multiple cells to merge')
                         }
-                        onClick={() => void mergeSelected()}
+                        onClick={() => run(tools.merge)}
                     >
                         Merge cells
                     </button>
@@ -332,12 +232,12 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
                         class="nge-tcm__item"
                         type="button"
                         role="menuitem"
-                        disabled={!canSplit() || gate.locked()}
+                        disabled={!tools.canSplit() || gate.locked()}
                         title={
                             gate.refusal()?.title ??
-                            (canSplit() ? 'Split the merged cell' : 'Only a merged cell can be split')
+                            (tools.canSplit() ? 'Split the merged cell' : 'Only a merged cell can be split')
                         }
-                        onClick={() => void splitCellFn()}
+                        onClick={() => run(tools.split)}
                     >
                         Split cell
                     </button>
@@ -417,7 +317,7 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
                     </button>
                 </li>
                 <li role="none">
-                    <button class="nge-tcm__item nge-tcm__item--danger" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={() => void deleteTableFn()}>
+                    <button class="nge-tcm__item nge-tcm__item--danger" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={() => run(tools.deleteTable)}>
                         Delete table
                     </button>
                 </li>

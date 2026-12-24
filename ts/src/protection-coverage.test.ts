@@ -69,7 +69,7 @@ const files = readdirSync(UI_DIR).filter((f) => f.endsWith('.tsx'));
 describe('the @nge/ui shelf asks the protection query for every gated command (#449)', () => {
     it('finds the shelf', () => {
         expect(files.length).toBeGreaterThan(30);
-        expect(files).toContain('TextFormatButtons.tsx');
+        expect(files).toContain('FormatToggle.tsx');
     });
 
     it('every cmd.<member>() a component calls is exempt, or named in its protection query', () => {
@@ -107,7 +107,7 @@ describe('the @nge/ui shelf asks the protection query for every gated command (#
             expect(isGated(member), member).toBe(false);
         }
         /* The scan sees the controls the issue names. */
-        expect(calledMembers(read('TextFormatButtons.tsx'))).toContain('toggleFormatting');
+        expect(calledMembers(read('FormatToggle.tsx'))).toContain('toggleFormatting');
         expect(calledMembers(read('FontPickers.tsx'))).toContain('setFontSize');
         expect(calledMembers(read('InsertTableButton.tsx'))).toContain('insertTableAtCaret');
         expect(calledMembers(read('InsertImageButton.tsx'))).toContain('insertImageAtCaret');

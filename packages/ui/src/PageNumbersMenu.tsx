@@ -9,13 +9,13 @@ import { createSignal, For, Show, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState, type PageNumberPlace } from '@nge/core';
 import { createMenu } from './createMenu';
 import { focusEditorInput } from './focus';
+import { Chevron, Icon, Tick } from './icons';
 import { PageNumberIcon } from './layoutIcons';
 import { PageNumberingDialog } from './PageNumberingDialog';
 import { NUMBERED_AREAS, NUMBER_PLACES, type NumberedArea } from './pageNumbersModel';
 import { protectionGate } from './protectionGate';
 import { untrackedReason } from './reviewGate';
 import './LayoutMenu.css';
-import './PageMarks.css';
 
 export const PageNumbersMenu: Component = () => {
     const cmd = createEditorCommands();
@@ -41,9 +41,9 @@ export const PageNumbersMenu: Component = () => {
         run(() => cmd.insertPageNumbers(area, place, withCount()));
 
     return (
-        <div class="nge-layout-menu">
+        <div class="nge-menu-button">
             <button
-                class="nge-btn nge-page-marks__btn"
+                class="nge-btn"
                 type="button"
                 title={
                     untrackedReason(state) ??
@@ -56,16 +56,16 @@ export const PageNumbersMenu: Component = () => {
                 }
                 {...menu.trigger}
             >
-                <PageNumberIcon area="Footer" place="Center" size={16} />
-                <span>Page Numbers</span>
-                <span aria-hidden="true">▾</span>
+                <Icon name="page-number" />
+                <span class="nge-btn__word">Page Numbers</span>
+                <Chevron />
             </button>
             <Show when={menu.open()}>
-                <ul class="nge-layout-menu__list" {...menu.list}>
+                <ul class="nge-menu" {...menu.list}>
                     <For each={NUMBERED_AREAS}>
                         {(area) => (
                             <li role="none">
-                                <div class="nge-layout-menu__heading" aria-hidden="true">
+                                <div class="nge-menu__heading" aria-hidden="true">
                                     {area}
                                 </div>
                                 {/* The places are the page's, in every host. */}
@@ -100,32 +100,34 @@ export const PageNumbersMenu: Component = () => {
                         <button
                             role="menuitemcheckbox"
                             aria-checked={withCount()}
-                            class="nge-layout-menu__item"
+                            class="nge-menu__item"
                             type="button"
                             onClick={() => setWithCount(!withCount())}
                         >
+                            <Tick on={withCount()} />
                             <span>Include Page Count</span>
-                            <span class="nge-layout-menu__aside">1 of 9</span>
+                            <span class="nge-menu__aside">1 of 9</span>
                         </button>
                     </li>
-                    <li role="separator" class="nge-layout-menu__sep" />
+                    <li role="separator" class="nge-menu__separator" />
                     <li role="none">
                         <button
                             role="menuitem"
-                            class="nge-layout-menu__item"
+                            class="nge-menu__item"
                             type="button"
                             onClick={() => {
                                 menu.close({ restoreFocus: false });
                                 setDialogOpen(true);
                             }}
                         >
+                            <Tick on={false} />
                             <span>Page Number Settings...</span>
                         </button>
                     </li>
                     <li role="none">
                         <button
                             role="menuitem"
-                            class="nge-layout-menu__item"
+                            class="nge-menu__item"
                             type="button"
                             disabled={!numbered()}
                             title={
@@ -135,6 +137,7 @@ export const PageNumbersMenu: Component = () => {
                             }
                             onClick={() => void run(() => cmd.removePageNumbers())}
                         >
+                            <Tick on={false} />
                             <span>Remove Page Numbers</span>
                         </button>
                     </li>

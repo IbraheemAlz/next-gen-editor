@@ -1,6 +1,6 @@
-/* Issue #315 — degraded crash-recovery notice. Fixed below the top edge
-   (clear of the transient UI-error banner at the very top), above the
-   shell's popovers but below the Dev HUD; dismissible. */
+/* Issue #315 — degraded crash-recovery notice; dismissible. Fixed near the
+   top edge, above the popovers and below the Dev HUD; the shell gives it a
+   place of its own (`Shell.css`). */
 .nge-recovery-banner {
     position: fixed;
     top: calc(var(--nge-space-5) * 2);

@@ -193,9 +193,9 @@ fn a_zero_from_the_ruler_holds_the_styles_indent_off() {
             start: bpos_top(0, 0),
             end: bpos_top(2, 1),
         }),
-        start_pt,
-        end_pt: 0.0,
-        first_line_pt,
+        start_pt: Some(start_pt),
+        end_pt: Some(0.0),
+        first_line_pt: Some(first_line_pt),
     };
     apply(&mut e, set(0.0, 0.0));
     let para = |i| {

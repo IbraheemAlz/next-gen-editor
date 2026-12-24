@@ -301,7 +301,7 @@ test('Retry vello keeps the document and the zoom — no reload (#270)', async (
     await expect.poll(docText).toContain('Keep me ');
     const h100 = await pageHeight();
     await page.locator('.nge-zoom__select').first().selectOption('1.5');
-    await expect.poll(zoomValues).toEqual(['1.5', '1.5']);
+    await expect.poll(zoomValues).toEqual(['1.5']);
     const h150 = await pageHeight();
     expect(h150 / h100).toBeCloseTo(1.5, 3);
     const before = await docText();
@@ -339,7 +339,7 @@ test('Retry vello keeps the document and the zoom — no reload (#270)', async (
 
     /* The document and the zoom survived. */
     expect(await docText()).toBe(before);
-    await expect.poll(zoomValues).toEqual(['1.5', '1.5']);
+    await expect.poll(zoomValues).toEqual(['1.5']);
     expect(await pageHeight()).toBeCloseTo(h150, 3);
 
     /* A planned respawn is not a crash: no trap overlay, no loss banner;

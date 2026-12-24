@@ -1,12 +1,11 @@
 /**
- * HistoryButtons — Undo / Redo toolbar pair.
+ * HistoryButtons — Undo and Redo, beside File on every tab of the ribbon.
  *
- * Active gating reads `state.canUndo()` / `state.canRedo()`; the engine
- * emits `UndoStateChanged` on every mutation so the disabled state
- * tracks the real history depth (bounded at 100).
+ * The engine says with every reply whether there is a step to undo or redo.
  */
 import { type Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
+import { Icon } from './icons';
 import './HistoryButtons.css';
 
 export const HistoryButtons: Component = () => {
@@ -16,7 +15,7 @@ export const HistoryButtons: Component = () => {
     return (
         <div class="nge-hist" role="group" aria-label="History">
             <button
-                class="nge-btn nge-btn--icon nge-hist__btn"
+                class="nge-btn nge-btn--icon"
                 type="button"
                 aria-label="Undo"
                 title="Undo (Ctrl+Z)"
@@ -24,10 +23,10 @@ export const HistoryButtons: Component = () => {
                 data-nge-command="UNDO"
                 onClick={() => void cmd.undo()}
             >
-                ↶
+                <Icon name="undo" />
             </button>
             <button
-                class="nge-btn nge-btn--icon nge-hist__btn"
+                class="nge-btn nge-btn--icon"
                 type="button"
                 aria-label="Redo"
                 title="Redo (Ctrl+Y)"
@@ -35,7 +34,7 @@ export const HistoryButtons: Component = () => {
                 data-nge-command="REDO"
                 onClick={() => void cmd.redo()}
             >
-                ↷
+                <Icon name="redo" />
             </button>
         </div>
     );

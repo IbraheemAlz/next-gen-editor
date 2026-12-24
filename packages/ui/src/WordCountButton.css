@@ -1,0 +1,23 @@
+.nge-word-count {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: var(--nge-space-2) var(--nge-space-5);
+    margin: 0;
+}
+
+.nge-word-count dd {
+    margin: 0;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    text-align: end;
+}
+
+.nge-word-count__note {
+    max-width: 260px;
+    margin: 0;
+    padding-block-start: var(--nge-space-2);
+    border-block-start: 1px solid var(--nge-color-border);
+    color: var(--nge-color-text-muted);
+    font-size: var(--nge-font-size-xs);
+    font-weight: 400;
+}

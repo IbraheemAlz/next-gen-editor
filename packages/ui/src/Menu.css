@@ -1,0 +1,202 @@
+/* The look of every menu `createMenu` opens (issue #863): one list, one kind
+ * of row; and of every box `createPopover` opens. A component's own stylesheet
+ * adds only what is in them. */
+
+/* A native list with the arrow all buttons have (`Chevron`): two diagonal
+ * lines, because a picture could not take the colours of the theme. */
+.nge-select {
+    padding-inline-end: 24px;
+    appearance: none;
+    background-image:
+        linear-gradient(45deg, transparent 40%, currentColor 40% 60%, transparent 60%),
+        linear-gradient(-45deg, transparent 40%, currentColor 40% 60%, transparent 60%);
+    background-position:
+        right 13px center,
+        right 9px center;
+    background-size: 4.5px 4.5px;
+    background-repeat: no-repeat;
+}
+
+.nge-select:dir(rtl) {
+    background-position:
+        left 9px center,
+        left 13px center;
+}
+
+/* The list of a native box is the system's: in the theme's colours. */
+.nge-select option {
+    background: var(--nge-color-bg);
+    color: var(--nge-color-text);
+}
+
+/* A button and the list or box that hangs from it. */
+.nge-menu-button {
+    position: relative;
+    display: inline-flex;
+}
+
+/* A button and the arrow to its list, as one control. */
+.nge-split {
+    position: relative;
+    display: inline-flex;
+}
+
+.nge-split > .nge-btn:not(.nge-split__arrow) {
+    border-start-end-radius: 0;
+    border-end-end-radius: 0;
+}
+
+.nge-btn.nge-split__arrow {
+    width: 18px;
+    padding: 0;
+    border-inline-start-color: transparent;
+    border-start-start-radius: 0;
+    border-end-start-radius: 0;
+}
+
+.nge-menu,
+.nge-popover {
+    position: absolute;
+    inset-block-start: calc(100% + var(--nge-space-1));
+    inset-inline-start: 0;
+    z-index: var(--nge-z-popover);
+    box-sizing: border-box;
+    max-width: calc(100vw - 2 * var(--nge-space-2));
+    margin: 0;
+    border: 1px solid var(--nge-color-border);
+    border-radius: var(--nge-radius-lg);
+    background: var(--nge-color-bg);
+    box-shadow: var(--nge-shadow-md);
+    color: var(--nge-color-text);
+    font: 500 var(--nge-font-size-sm)/1.3 var(--nge-font-ui);
+}
+
+.nge-menu {
+    min-width: 200px;
+    padding: var(--nge-space-1);
+    list-style: none;
+}
+
+.nge-popover {
+    display: flex;
+    flex-direction: column;
+    gap: var(--nge-space-2);
+    width: max-content;
+    padding: var(--nge-space-3);
+}
+
+/* No room on that side of the window (`createMenu`): the other one. */
+.nge-menu[data-flip] {
+    inset-inline: auto 0;
+}
+
+.nge-menu:focus {
+    outline: none;
+}
+
+/* The list of an item, beside it. */
+.nge-menu__anchor {
+    position: relative;
+}
+
+.nge-menu--sub {
+    inset-block-start: calc(-1 * var(--nge-space-1));
+    /* Edge to edge with the list it belongs to. */
+    inset-inline-start: calc(100% + var(--nge-space-1));
+    min-width: 176px;
+}
+
+.nge-menu--sub[data-flip] {
+    inset-inline: auto calc(100% + var(--nge-space-1));
+}
+
+.nge-menu__item {
+    display: flex;
+    box-sizing: border-box;
+    align-items: center;
+    gap: var(--nge-space-2);
+    width: 100%;
+    min-height: 32px;
+    padding: var(--nge-space-1) var(--nge-space-2);
+    border: none;
+    border-radius: var(--nge-radius-md);
+    background: transparent;
+    color: var(--nge-color-text);
+    font: 500 var(--nge-font-size-sm)/1.3 var(--nge-font-ui);
+    text-align: var(--nge-text-start, start);
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.nge-menu__item:hover:not(:disabled),
+.nge-menu__item:focus-visible,
+.nge-menu__item[aria-expanded='true'] {
+    background: var(--nge-color-surface-alt);
+}
+
+.nge-menu__item:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 2px var(--nge-color-primary);
+}
+
+/* What the selection has now. */
+.nge-menu__item[aria-checked='true'] {
+    background: var(--nge-color-pressed);
+}
+
+.nge-menu__item:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+/* What a row's name does not say, on a line under it. */
+.nge-menu__hint {
+    display: block;
+    color: var(--nge-color-text-muted);
+    font-size: var(--nge-font-size-xs);
+    font-weight: 400;
+    white-space: normal;
+}
+
+/* A key, a measure, a value: at the end of the row. */
+.nge-menu__aside {
+    margin-inline-start: auto;
+    padding-inline-start: var(--nge-space-3);
+    color: var(--nge-color-text-muted);
+    font: 500 var(--nge-font-size-xs)/1.3 var(--nge-font-ui);
+}
+
+.nge-menu__separator {
+    height: 1px;
+    margin: var(--nge-space-1) 0;
+    background: var(--nge-color-border);
+}
+
+.nge-menu__heading {
+    padding: var(--nge-space-2) var(--nge-space-2) var(--nge-space-1);
+    color: var(--nge-color-text-muted);
+    font: 600 var(--nge-font-size-xs)/1.3 var(--nge-font-ui);
+}
+
+/* The mark of a row that is on (`Tick`); its place when it is off. */
+.nge-menu__check {
+    display: inline-flex;
+    flex: none;
+    width: 16px;
+    height: 16px;
+}
+
+/* "This one has a list": points where the list opens. */
+.nge-menu__more {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    margin-inline: auto 2px;
+    border-block-start: 1.5px solid currentColor;
+    border-inline-end: 1.5px solid currentColor;
+    transform: rotate(45deg);
+}
+
+[dir='rtl'] .nge-menu__more {
+    transform: rotate(-45deg);
+}

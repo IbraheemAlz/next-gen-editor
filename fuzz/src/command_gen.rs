@@ -1225,9 +1225,9 @@ fn gen_targeted_command(u: &mut Unstructured) -> Option<Command> {
         },
         10 => Command::SetParagraphIndent {
             range: Some(range(u)),
-            start_pt: points_or_hostile(u, 200),
-            end_pt: points_or_hostile(u, 200),
-            first_line_pt: points_or_hostile(u, 200),
+            start_pt: Some(points_or_hostile(u, 200)),
+            end_pt: Some(points_or_hostile(u, 200)),
+            first_line_pt: Some(points_or_hostile(u, 200)),
         },
         // ---- table --------------------------------------------------------------
         11 => Command::InsertTable {

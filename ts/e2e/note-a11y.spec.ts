@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { ribbonTool } from './helpers/editor';
 
 /* Issue #203 — footnote / endnote stories in the screen-reader mirror, end
  * to end through the REAL worker + WASM engine + a11y delta stream:
@@ -41,7 +42,7 @@ test('footnotes and endnotes are mirrored as DPUB note regions', async ({ page }
     await expect(footnote).toHaveCount(0);
 
     /* Insert through the real toolbar button (enters the note's story). */
-    await page.getByRole('button', { name: 'Insert footnote' }).click();
+    await (await ribbonTool(page, 'References', 'Insert footnote')).click();
     await expect(page.getByRole('button', { name: 'Close footnote editing' })).toBeVisible();
 
     await expect(footnote).toHaveCount(1);

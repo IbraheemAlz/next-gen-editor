@@ -2,7 +2,7 @@
  * open a hand-written `.docx` through the File menu, click a cell on the
  * page canvas, read the selection overlay's line boxes. */
 import { expect, type Page } from '@playwright/test';
-import { settle } from './editor';
+import { openTab, type RibbonTab, settle } from './editor';
 import { openFile } from './files';
 
 export type Step = { kind: 'BLOCK'; idx: number } | { kind: 'CELL'; row: number; col: number };
@@ -119,8 +119,14 @@ export async function selectionBoxes(page: Page, n: number): Promise<Rect[]> {
     );
 }
 
-/** Insert > Table at the caret: the square `cols` x `rows` of its grid. */
+/** Insert > Table at the caret: the square `cols` x `rows` of its grid. The
+ *  tab that was open is open again afterwards. */
 export async function pickTableSize(page: Page, cols = 3, rows = 3): Promise<void> {
+    const before = (await page
+        .locator('.nge-ribbon [role="tab"][aria-selected="true"]')
+        .textContent()) as RibbonTab;
+    await openTab(page, 'Insert');
     await page.getByRole('button', { name: 'Insert table' }).click();
     await page.getByRole('menuitem', { name: `${cols} × ${rows} table`, exact: true }).click();
+    await openTab(page, before);
 }

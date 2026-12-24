@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { boot, settle } from './helpers/editor';
+import { boot, ribbonTool, settle } from './helpers/editor';
 import { openThroughFileMenu, partXml, saveThroughFileMenu } from './helpers/review';
 
 /* Issue #372 — formatting a whole paragraph with Track Changes on records
@@ -36,7 +36,7 @@ test('Ctrl+A + Ctrl+B in review mode records each paragraph mark, saves it and r
     await page.keyboard.type('second paragraph');
     await settle(page);
 
-    const track = page.getByRole('button', { name: 'Track changes' });
+    const track = await ribbonTool(page, 'Review', 'Track changes');
     await track.click();
     await expect(track).toHaveAttribute('aria-pressed', 'true');
 

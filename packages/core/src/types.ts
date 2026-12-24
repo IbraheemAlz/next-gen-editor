@@ -112,6 +112,7 @@ export type {
     BridgeWatermark,
     PageNumberPlace,
     BridgePageMargins,
+    PaperSize,
     BridgeCellProperties,
     TableCellAddress,
     BridgeParaPropertiesPatch,

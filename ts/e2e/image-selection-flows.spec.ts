@@ -4,16 +4,17 @@ import { fileURLToPath } from 'node:url';
 import { copied } from './helpers/clipboard';
 import { boot, burst, documentText, settle } from './helpers/editor';
 import {
-    RED,
     caretBox,
     clickRect,
     dispatch,
     expectPainted,
     images,
+    type Img,
     insertPng,
+    originalSize,
+    RED,
     textWithPictures,
     waitForImages,
-    type Img,
 } from './helpers/images';
 import { documentXml, storedDocx } from './helpers/docx';
 import { block, caretRectAt, openDocx, p } from './helpers/tables';
@@ -484,7 +485,7 @@ test.describe('a picture of another story: one click enters it and selects (#506
         page,
     }) => {
         /* A body picture above the box (Original size keeps it clear of it). */
-        await page.locator('select[aria-label="Image fit mode"]').selectOption('Original');
+        await originalSize(page);
         await insertPng(page, RED);
         await expect.poll(() => rids(page)).toEqual(['', '1@0', '1@0/1@0']);
         await page.keyboard.press('Escape');

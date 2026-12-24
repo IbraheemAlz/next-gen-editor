@@ -1,0 +1,373 @@
+/* Issue #863 — the ribbon: a strip of tabs, and one row of controls on a card
+ * under it. Every control is 32 px high, its icon 20 px, without a border of
+ * its own; the groups are set apart by a thin line. */
+.nge-ribbon {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    color: var(--nge-color-text);
+    font: 500 var(--nge-font-size-sm)/1 var(--nge-font-ui);
+}
+
+/* ---- The strip ---- */
+
+.nge-ribbon__strip {
+    display: flex;
+    align-items: center;
+    column-gap: var(--nge-space-2);
+    padding: var(--nge-space-1) var(--nge-space-3) 0;
+}
+
+.nge-ribbon__strip[data-stacked] {
+    flex-wrap: wrap;
+}
+
+.nge-ribbon__start,
+.nge-ribbon__end {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--nge-space-1);
+}
+
+.nge-ribbon__end {
+    margin-inline-start: auto;
+}
+
+.nge-ribbon .nge-ribbon__strip .nge-btn {
+    font-size: var(--nge-font-size-md);
+}
+
+.nge-ribbon__middle {
+    display: flex;
+    flex: none;
+    align-items: center;
+}
+
+/* The tabs on a line of their own, under File and the far end. */
+.nge-ribbon__strip[data-stacked] > .nge-ribbon__middle {
+    flex-basis: 100%;
+    order: 1;
+}
+
+.nge-ribbon__tabs {
+    display: flex;
+}
+
+.nge-ribbon__tab {
+    position: relative;
+    flex: none;
+    height: 36px;
+    padding: 0 var(--nge-space-3);
+    border: none;
+    border-radius: var(--nge-radius-md);
+    background: transparent;
+    color: var(--nge-color-text-muted);
+    font: 500 var(--nge-font-size-md)/1 var(--nge-font-ui);
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.nge-ribbon__tab[data-contextual] {
+    color: var(--nge-color-primary);
+}
+
+.nge-ribbon__tab:hover {
+    background: var(--nge-color-surface-alt);
+    color: var(--nge-color-text);
+}
+
+.nge-ribbon__tab[aria-selected='true'] {
+    color: var(--nge-color-text);
+}
+
+.nge-ribbon__tab[aria-selected='true']::after {
+    position: absolute;
+    inset-inline: var(--nge-space-3);
+    inset-block-end: 3px;
+    height: 2px;
+    border-radius: 1px;
+    background: var(--nge-color-primary);
+    content: '';
+}
+
+.nge-ribbon__tab:focus-visible {
+    outline: 2px solid var(--nge-color-primary);
+    outline-offset: -2px;
+}
+
+.nge-ribbon__others {
+    position: relative;
+    display: inline-flex;
+}
+
+/* In the "…" menu, or nothing to put there. While the strip is measured
+ * everything stands in it. */
+.nge-ribbon__strip:not([data-measuring]) [data-away] {
+    display: none;
+}
+
+.nge-ribbon__strip[data-measuring] {
+    flex-wrap: nowrap;
+    overflow: hidden;
+}
+
+/* ---- The row ---- */
+
+.nge-ribbon__row {
+    display: flex;
+    align-items: center;
+    margin: var(--nge-space-1) var(--nge-space-2) var(--nge-space-2);
+    padding: var(--nge-space-1);
+    border: 1px solid var(--nge-color-border);
+    border-radius: var(--nge-radius-lg);
+    background: var(--nge-color-bg);
+    box-shadow: var(--nge-shadow-sm);
+}
+
+.nge-ribbon__row[hidden] {
+    display: none;
+}
+
+.nge-ribbon__row[data-measuring] {
+    overflow: hidden;
+}
+
+/* Too narrow even for a button per group. */
+.nge-ribbon__row[data-wrap]:not([data-measuring]) {
+    flex-wrap: wrap;
+}
+
+.nge-ribbon__group {
+    position: relative;
+    display: flex;
+    flex: none;
+    align-items: center;
+    padding-inline: 6px;
+}
+
+/* The line between two groups; none before the first there is. */
+.nge-ribbon__group:not([data-empty]) ~ .nge-ribbon__group:not([data-joined])::before {
+    position: absolute;
+    inset-block: 5px;
+    inset-inline-start: 0;
+    width: 1px;
+    background: var(--nge-color-border);
+    content: '';
+}
+
+.nge-ribbon__group[data-joined] {
+    padding-inline-start: 0;
+}
+
+.nge-ribbon__body,
+.nge-ribbon__items,
+.nge-ribbon__more {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 2px;
+}
+
+/* What the group does not need as it stands. It is measured with everything
+ * in the row. */
+.nge-ribbon__row:not([data-measuring]) > .nge-ribbon__group[data-empty],
+.nge-ribbon__row:not([data-measuring])
+    > .nge-ribbon__group:not([data-fit='fold'])
+    > .nge-ribbon__fold,
+.nge-ribbon__row:not([data-measuring])
+    > .nge-ribbon__group:not([data-rest]:is([data-fit='more'], [data-fit='tight']))
+    > .nge-ribbon__body
+    > .nge-ribbon__dots {
+    display: none;
+}
+
+/* What the row has no room for: a popover under the group's button. */
+.nge-ribbon__row:not([data-measuring])
+    > .nge-ribbon__group:is([data-fit='more'], [data-fit='tight'])
+    > .nge-ribbon__body
+    > .nge-ribbon__more,
+.nge-ribbon__row:not([data-measuring])
+    > .nge-ribbon__group[data-fit='fold']
+    > .nge-ribbon__body {
+    position: absolute;
+    inset-block-start: calc(100% + var(--nge-space-2));
+    inset-inline-start: 0;
+    z-index: var(--nge-z-popover);
+    display: none;
+    flex-wrap: wrap;
+    box-sizing: border-box;
+    width: max-content;
+    max-width: min(420px, calc(100vw - 2 * var(--nge-space-2)));
+    padding: var(--nge-space-2);
+    border: 1px solid var(--nge-color-border);
+    border-radius: var(--nge-radius-lg);
+    background: var(--nge-color-bg);
+    box-shadow: var(--nge-shadow-md);
+}
+
+.nge-ribbon__row:not([data-measuring])
+    > .nge-ribbon__group:is([data-fit='more'], [data-fit='tight'])
+    > .nge-ribbon__body
+    > .nge-ribbon__more {
+    inset-inline: auto 0;
+}
+
+.nge-ribbon__row:not([data-measuring])
+    > .nge-ribbon__group[data-open]:is([data-fit='more'], [data-fit='tight'])
+    > .nge-ribbon__body
+    > .nge-ribbon__more,
+.nge-ribbon__row:not([data-measuring])
+    > .nge-ribbon__group[data-open][data-fit='fold']
+    > .nge-ribbon__body {
+    display: flex;
+}
+
+.nge-ribbon__group[data-fit='fold'] .nge-ribbon__items,
+.nge-ribbon__group[data-fit='fold'] .nge-ribbon__more {
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    min-width: 0;
+}
+
+.nge-ribbon__row[data-measuring] .nge-ribbon__items,
+.nge-ribbon__row[data-measuring] .nge-ribbon__more {
+    flex-wrap: nowrap;
+}
+
+/* A button without its word: out of sight, still the button's name. In a
+ * popover there is room for it. */
+.nge-ribbon__strip[data-tight] .nge-ribbon__end .nge-btn__word,
+.nge-ribbon__strip[data-measuring='tight'] .nge-ribbon__end .nge-btn__word,
+.nge-ribbon__row[data-measuring='tight'] .nge-btn__word,
+.nge-ribbon__row:not([data-measuring])
+    > .nge-ribbon__group[data-fit='tight']
+    > .nge-ribbon__body
+    > .nge-ribbon__items
+    .nge-btn__word {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+/* Then it is as wide as one that never had a word. */
+.nge-ribbon__strip[data-tight] .nge-ribbon__end .nge-btn:has(> .nge-btn__word),
+.nge-ribbon__strip[data-measuring='tight'] .nge-ribbon__end .nge-btn:has(> .nge-btn__word),
+.nge-ribbon__row[data-measuring='tight'] .nge-btn:has(> .nge-btn__word),
+.nge-ribbon__row:not([data-measuring])
+    > .nge-ribbon__group[data-fit='tight']
+    > .nge-ribbon__body
+    > .nge-ribbon__items
+    .nge-btn:has(> .nge-btn__word) {
+    padding-inline: 5px;
+}
+
+.nge-ribbon__strip[data-measuring='full'] .nge-ribbon__end .nge-btn:has(> .nge-btn__word) {
+    padding-inline: var(--nge-space-2);
+}
+
+.nge-ribbon__strip[data-measuring='full'] .nge-ribbon__end .nge-btn__word {
+    position: static;
+    width: auto;
+    height: auto;
+    clip-path: none;
+}
+
+/* ---- The controls ---- */
+
+/* Inside a dialog that hangs from the ribbon the buttons keep the look every
+ * dialog has. */
+.nge-ribbon .nge-btn:not(:where([role='dialog'] *)) {
+    position: relative;
+    height: 32px;
+    border-color: transparent;
+    background-color: transparent;
+    white-space: nowrap;
+}
+
+.nge-ribbon .nge-btn--icon:not(:where([role='dialog'] *)) {
+    width: 32px;
+}
+
+.nge-ribbon .nge-btn:not(:where([role='dialog'] *)):hover:not(:disabled),
+.nge-ribbon .nge-btn[aria-expanded='true']:not(:where([role='dialog'] *)) {
+    background-color: var(--nge-color-surface-alt);
+}
+
+.nge-ribbon .nge-btn[data-active='true']:not(:where([role='dialog'] *)) {
+    border-color: var(--nge-color-pressed-edge);
+    background-color: var(--nge-color-pressed);
+    color: var(--nge-color-text);
+}
+
+.nge-ribbon__dots.nge-btn {
+    flex: none;
+}
+
+/* As narrow as a finger allows: all of a tab's groups stand beside each other
+ * on a phone. */
+.nge-ribbon .nge-ribbon__fold.nge-btn {
+    flex: none;
+    gap: 3px;
+    margin-inline: -3px;
+    padding-inline: var(--nge-space-1);
+}
+
+/* A list one chooses from that shows its choice: it looks like a box. */
+.nge-ribbon .nge-btn--box:not(:where([role='dialog'] *)) {
+    height: 28px;
+    border-color: var(--nge-color-border);
+    background-color: var(--nge-color-bg);
+}
+
+/* A box one types into or chooses from. */
+.nge-ribbon :where(select, input[type='text'], input[type='number']):not(:where([role='dialog'] *)) {
+    box-sizing: border-box;
+    height: 28px;
+    padding-inline: var(--nge-space-2);
+    border: 1px solid var(--nge-color-border);
+    border-radius: var(--nge-radius-md);
+    background-color: var(--nge-color-bg);
+    color: var(--nge-color-text);
+    font: 500 var(--nge-font-size-sm)/1 var(--nge-font-ui);
+}
+
+.nge-ribbon :where(select, input):not(:where([role='dialog'] *)):hover:not(:disabled) {
+    border-color: var(--nge-color-border-strong);
+}
+
+.nge-ribbon :where(select, input):not(:where([role='dialog'] *)):focus-visible {
+    border-color: var(--nge-color-primary);
+    outline: 1px solid var(--nge-color-primary);
+}
+
+.nge-ribbon :where(select, input):not(:where([role='dialog'] *)):disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+/* What a box is for, in front of it. */
+.nge-ribbon__label {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--nge-space-1);
+    margin-inline: var(--nge-space-1);
+    color: var(--nge-color-text-muted);
+    white-space: nowrap;
+}
+
+.nge-ribbon__label > span {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--nge-space-1);
+}
+
+.nge-ribbon .nge-ribbon__number {
+    width: 60px;
+    padding-inline: 7px 1px;
+    font-variant-numeric: tabular-nums;
+}

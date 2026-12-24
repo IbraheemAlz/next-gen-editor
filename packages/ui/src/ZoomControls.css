@@ -1,32 +1,11 @@
 .nge-zoom {
     display: inline-flex;
     align-items: center;
-    gap: var(--nge-space-1);
-    padding: var(--nge-space-1);
-    background: var(--nge-color-surface);
-    border: 1px solid var(--nge-color-border);
-    border-radius: var(--nge-radius-md);
 }
 
+/* Its look: `StatusBar.css`. As wide as "200%" on every zoom. */
 .nge-zoom__select {
-    height: 26px;
-    padding: 0 var(--nge-space-2);
-    border: 1px solid var(--nge-color-border);
-    border-radius: var(--nge-radius-sm);
-    background: var(--nge-color-bg);
-    color: var(--nge-color-text);
-    font: 500 var(--nge-font-size-sm)/1 var(--nge-font-ui);
-    cursor: pointer;
-}
-
-.nge-zoom__select:focus-visible {
-    outline: 2px solid var(--nge-color-primary);
-    outline-offset: 1px;
-}
-
-/* Issue #280 — the sticky Fit-width mode reads as a pressed toggle. */
-.nge-zoom__fit[aria-pressed='true'] {
-    background: var(--nge-color-primary);
-    border-color: var(--nge-color-primary);
-    color: var(--nge-color-bg);
+    width: 66px;
+    padding-inline-start: var(--nge-space-2);
+    font-variant-numeric: tabular-nums;
 }

@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, documentText, settle } from './helpers/editor';
+import { boot, documentText, openTab, ribbonTool, settle } from './helpers/editor';
 import {
     RED,
     clickRect,
@@ -33,6 +33,7 @@ const recentNames = (page: Page): Promise<(string | null)[]> =>
 /** An empty document, the caret in it. */
 async function start(page: Page): Promise<void> {
     await boot(page);
+    await openTab(page, 'Insert');
     await input(page).focus();
     await page.keyboard.press('ControlOrMeta+a');
     await page.keyboard.press('Delete');
@@ -150,7 +151,8 @@ test('a symbol takes the formatting typed text would, and one Ctrl+Z takes it ba
     await symbol(page, 'Copyright sign').click();
     await page.keyboard.press('Escape');
     await page.keyboard.press('Shift+ArrowLeft');
-    await expect(page.getByRole('button', { name: 'Bold' })).toHaveAttribute('aria-pressed', 'true');
+    const bold = await ribbonTool(page, 'Home', 'Bold');
+    await expect(bold).toHaveAttribute('aria-pressed', 'true');
     await page.keyboard.press('ControlOrMeta+z');
     expect(await documentText(page)).toBe('');
 });

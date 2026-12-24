@@ -1,41 +1,19 @@
-/* Phase 3 (#39) — header/footer toolbar entry points. */
-.nge-hf {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--nge-space-1);
-}
-
-.nge-hf__btn {
-    gap: var(--nge-space-1);
-}
-
-.nge-hf__icon {
-    font-size: 12px;
-    line-height: 1;
-    color: var(--nge-color-primary);
-}
-
-.nge-hf__btn--close {
-    background: var(--nge-color-primary);
-    color: #ffffff;
-}
-
-/* Issue #70/#74 — the story-mode Header & Footer cluster. */
-.nge-hf__btn--link[data-active='true'] {
-    background: rgba(37, 99, 235, 0.12);
-    border-color: var(--nge-color-primary);
-    color: var(--nge-color-primary);
-}
-
+/* Issue #74 — the two choices of the Header & Footer tab. */
 .nge-hf__check {
     display: inline-flex;
     align-items: center;
-    gap: var(--nge-space-1);
-    font-size: 12px;
+    gap: var(--nge-space-2);
+    height: 32px;
+    padding-inline: var(--nge-space-2);
+    border-radius: var(--nge-radius-md);
     color: var(--nge-color-text);
+    font: 500 var(--nge-font-size-sm)/1 var(--nge-font-ui);
     white-space: nowrap;
     cursor: pointer;
-    user-select: none;
+}
+
+.nge-hf__check:hover {
+    background: var(--nge-color-surface-alt);
 }
 
 .nge-hf__check input {

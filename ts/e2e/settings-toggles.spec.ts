@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { boot } from './helpers/editor';
+import { boot, ribbonTool } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
 import { openFile, saveFile } from './helpers/files';
 
@@ -51,7 +51,7 @@ test('a document saved with Track Changes on opens in review mode; turning it of
 }) => {
     test.setTimeout(90_000);
     await boot(page);
-    const track = page.getByRole('button', { name: 'Track changes', exact: true });
+    const track = await ribbonTool(page, 'Review', 'Track changes');
     await expect(track).toHaveAttribute('aria-pressed', 'false');
 
     const source = fixture('track_revisions.docx');

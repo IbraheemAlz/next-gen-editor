@@ -12581,9 +12581,14 @@ impl Engine {
                 start_pt,
                 end_pt,
                 first_line_pt,
-            } => self.over_selection(range, |e, r| {
-                e.do_set_paragraph_indent(r, start_pt, end_pt, first_line_pt)
-            }),
+            } => {
+                let sides = engine::IndentPatch {
+                    start_pt,
+                    end_pt,
+                    first_line_pt,
+                };
+                self.over_selection(range, |e, r| e.do_set_paragraph_indent(r, sides))
+            }
             Command::SetTabStops { range, stops } => {
                 self.over_selection(range, |e, r| e.do_set_tab_stops(r, stops))
             }
@@ -18732,6 +18737,7 @@ impl Engine {
             is_tracking_changes: self.tracking_changes,
             undo_depth: self.undo.depth(),
             list_ilvl: self.list_ilvl_for_caret(&shown),
+            list_kind: self.list_kind_over(&start, &end),
             paragraph_borders: self.paragraph_borders_for_caret(&shown),
             editing_story: self.bridge_story_ref(),
             field_code_view: self.field_code_view,
@@ -19348,9 +19354,27 @@ impl Engine {
         document_base_direction(self.undo.current(), self.layout_base_direction())
     }
 
+    /// Issue #863 — `SelectionChanged.list_kind`: what a list key would take
+    /// away.
+    fn list_kind_over(
+        &self,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+    ) -> Option<bridge::ListKind> {
+        use engine::numbering::ListSynthesisKind as Kind;
+        self.with_selection_doc(|d| {
+            d.shown_list_kind(&self.format_targets_in(d, start, end))
+                .map(|kind| match kind {
+                    Kind::Bullet => bridge::ListKind::Bullet,
+                    Kind::Number => bridge::ListKind::Number,
+                })
+        })
+    }
+
     /// Issue #815 — the space before / after the paragraphs the range
     /// reaches (the ones a paragraph command over it changes: a cell
-    /// rectangle's, any depth) — each `None` where they differ.
+    /// rectangle's, any depth), their line spacing and indents — each
+    /// `None` where they differ.
     fn paragraph_spacing_over(
         &self,
         start: &BridgeLogicalPos,
@@ -19358,23 +19382,32 @@ impl Engine {
     ) -> bridge::BridgeParagraphSpacing {
         let doc = &self.selection_doc();
         let paths = self.formatted_paragraphs_in(doc, start, end);
-        let mut gaps = paths.iter().filter_map(|p| doc.paragraph_gaps_at(p));
-        let Some(first) = gaps.next() else {
-            return bridge::BridgeParagraphSpacing::default();
-        };
-        let (mut before, mut after) = (Some(first.before_twips), Some(first.after_twips));
-        for g in gaps {
-            before = before.filter(|v| *v == g.before_twips);
-            after = after.filter(|v| *v == g.after_twips);
-            if before.is_none() && after.is_none() {
+        let pt = |twips: i32| Some(twips as f32 / 20.0);
+        let mut each = paths.iter().filter_map(|path| {
+            let shown = doc.paragraph_measures_at(path)?;
+            Some(bridge::BridgeParagraphSpacing {
+                before_pt: pt(shown.gaps.before_twips),
+                after_pt: pt(shown.gaps.after_twips),
+                line: shown.line.map(|twips| twips as f32 / 240.0),
+                start_pt: pt(shown.indent.start_twips),
+                end_pt: pt(shown.indent.end_twips),
+            })
+        });
+        let mut shared = each.next().unwrap_or_default();
+        for next in each {
+            let same = |a: Option<f32>, b: Option<f32>| a.filter(|_| a == b);
+            shared = bridge::BridgeParagraphSpacing {
+                before_pt: same(shared.before_pt, next.before_pt),
+                after_pt: same(shared.after_pt, next.after_pt),
+                line: same(shared.line, next.line),
+                start_pt: same(shared.start_pt, next.start_pt),
+                end_pt: same(shared.end_pt, next.end_pt),
+            };
+            if shared == bridge::BridgeParagraphSpacing::default() {
                 break;
             }
         }
-        let pt = |twips: i32| twips as f32 / 20.0;
-        bridge::BridgeParagraphSpacing {
-            before_pt: before.map(pt),
-            after_pt: after.map(pt),
-        }
+        shared
     }
 
     /// Tri-state paragraph direction across the selection: `Some(dir)`
@@ -23660,14 +23693,10 @@ impl Engine {
     fn do_set_paragraph_indent(
         &mut self,
         range: BridgeLogicalRange,
-        start_pt: f32,
-        end_pt: f32,
-        first_line_pt: f32,
+        sides: engine::IndentPatch,
     ) -> Event {
         let (start, end) = ordered(range.start, range.end);
-        let edit = |d: &DocumentTree, s, e| {
-            d.try_set_paragraph_indent(s, e, start_pt, end_pt, first_line_pt)
-        };
+        let edit = |d: &DocumentTree, s, e| d.try_set_paragraph_indent(s, e, sides);
         if self.story_active() {
             return self.format_story_paragraphs(&start, &end, edit);
         }
@@ -37285,6 +37314,11 @@ mod page_marks_tests;
 #[cfg(all(test, feature = "fuzz-native"))]
 mod page_marks_command_tests;
 
+/// Issue #863 — page numbers, one-sided indents and what the ribbon shows of
+/// the selection (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod ribbon_command_tests;
+
 /// Issues #860 / #1007 — the same commands over a real package or a layout.
 #[cfg(test)]
 mod page_marks_edit_tests;
@@ -37370,6 +37404,9 @@ mod paragraph_border_tests;
 /// read-back.
 #[cfg(test)]
 mod page_setup_layout_tests;
+/// Issue #863 — Layout > Size (`SetPageSetup.paper`), page and file.
+#[cfg(test)]
+mod paper_size_tests;
 /* Issues #998 / #974 - the sections a page setup command is for. */
 #[cfg(test)]
 mod page_setup_scope_tests;

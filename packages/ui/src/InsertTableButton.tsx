@@ -10,11 +10,11 @@ import { createMemo, createSignal, For, Show, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
 import { createMenu } from './createMenu';
 import { focusEditorInput } from './focus';
+import { Chevron, Icon } from './icons';
 import { InsertTableDialog } from './InsertTableDialog';
 import { protectionGate } from './protectionGate';
 import { GRID, moveInGrid, sizeName, type TableSize } from './tableSizeModel';
 import './InsertTableButton.css';
-import './LayoutMenu.css';
 
 const SQUARES: readonly TableSize[] = Array.from({ length: GRID.cols * GRID.rows }, (_, i) => ({
     cols: (i % GRID.cols) + 1,
@@ -68,7 +68,7 @@ export const InsertTableButton: Component = () => {
     };
 
     return (
-        <div class="nge-layout-menu">
+        <div class="nge-menu-button">
             <button
                 class="nge-btn nge-itable"
                 type="button"
@@ -77,13 +77,13 @@ export const InsertTableButton: Component = () => {
                 disabled={!ready()}
                 {...menu.trigger}
             >
-                <span class="nge-itable__icon" aria-hidden="true">▦</span>
-                <span class="nge-itable__label">Table</span>
-                <span aria-hidden="true">▾</span>
+                <Icon name="table" />
+                <span class="nge-btn__word">Table</span>
+                <Chevron />
             </button>
             <Show when={menu.open()}>
-                <div class="nge-layout-menu__list nge-itable__menu" {...menu.list}>
-                    <div class="nge-layout-menu__heading" aria-hidden="true">
+                <div class="nge-menu nge-itable__menu" {...menu.list}>
+                    <div class="nge-menu__heading" aria-hidden="true">
                         {marked() ? sizeName(marked() as TableSize) : 'Insert Table'}
                     </div>
                     <div
@@ -116,11 +116,11 @@ export const InsertTableButton: Component = () => {
                             )}
                         </For>
                     </div>
-                    <div role="separator" class="nge-layout-menu__sep" />
+                    <div role="separator" class="nge-menu__separator" />
                     <button
                         ref={more}
                         role="menuitem"
-                        class="nge-layout-menu__item"
+                        class="nge-menu__item"
                         type="button"
                         onClick={() => {
                             menu.close({ restoreFocus: false });

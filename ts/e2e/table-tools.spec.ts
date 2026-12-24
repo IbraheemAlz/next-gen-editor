@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, settle } from './helpers/editor';
+import { boot, openTab, settle } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
 import { pixels } from './helpers/images';
 import { openFile, saveFile } from './helpers/files';
@@ -51,23 +51,28 @@ async function withTable(page: Page): Promise<void> {
     await page.keyboard.press('Control+A');
     await page.keyboard.press('Backspace');
     await settle(page);
-    await expect(design(page)).toBeDisabled();
-    await expect(design(page)).toHaveAttribute('title', /place the cursor in a table/);
-    await expect(layout(page)).toBeDisabled();
+    await expect(tableTab(page)).toHaveCount(0);
     await pickTableSize(page);
     await settle(page);
     await page.locator(INPUT).focus();
+    /* It does not push itself in front of the open tab. */
+    await expect(tableTab(page)).toHaveAttribute('aria-selected', 'false');
+    await openTab(page, 'Table');
     await expect(design(page)).toBeEnabled();
 }
 
+/* On the Table tab, which is there with a table only. */
 const design = (page: Page) => page.getByRole('button', { name: 'Table design', exact: true });
 const layout = (page: Page) => page.getByRole('button', { name: 'Table layout', exact: true });
+const tableTab = (page: Page) => page.getByRole('tab', { name: 'Table', exact: true });
 const designPanel = (page: Page) => page.getByRole('dialog', { name: 'Table design' });
 const tile = (page: Page, name: string) =>
     designPanel(page).getByRole('button', { name, exact: true });
 
 /** Pick `name` from the "Table layout" menu. */
 async function pick(page: Page, name: string, role: 'menuitem' | 'menuitemcheckbox' | 'menuitemradio' = 'menuitem') {
+    /* The tab went if the caret was out of the table in between. */
+    await openTab(page, 'Table');
     await layout(page).click();
     await page.getByRole(role, { name, exact: true }).click();
     await settle(page);
@@ -95,6 +100,8 @@ async function firstCell(page: Page): Promise<void> {
     await page.keyboard.press('Control+Home');
     await page.keyboard.press('ArrowDown');
     await settle(page);
+    /* Out of the table on the way: its tab closed. */
+    await openTab(page, 'Table');
 }
 
 /** Type `rows` into the table from its first cell, Tab between cells. */

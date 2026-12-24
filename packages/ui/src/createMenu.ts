@@ -52,6 +52,7 @@ import {
     onCleanup,
     type Accessor,
 } from 'solid-js';
+import { keepInWindow } from './keepInWindow';
 import {
     initialIndex,
     menuKeyOutcome,
@@ -140,13 +141,15 @@ function directionOf(el: Element | undefined): TextDirection {
 }
 
 /** A list the window would cut off opens towards the other side
- *  (`data-flip`, laid out by the list's own stylesheet). Before the focus
- *  moves: focusing an item outside the window scrolls the shell. */
+ *  (`data-flip`, laid out by the list's own stylesheet), and where neither
+ *  side has the room it moves in. Before the focus moves: focusing an item
+ *  outside the window scrolls the shell. */
 function openTowardsRoom(list: HTMLElement) {
     const { left, right } = list.getBoundingClientRect();
     const cut =
         directionOf(list) === 'rtl' ? left < 0 : right > document.documentElement.clientWidth;
     if (cut) list.dataset['flip'] = '';
+    keepInWindow(list);
 }
 
 export function createMenu(options: MenuOptions = {}): MenuController {

@@ -1,13 +1,14 @@
 /**
  * ChangeButtons — going through the tracked changes, as Word's Review tab:
- * the change before or after, and accepting or rejecting the one at hand (with
- * a selection, every change in it) before going on to the next.
+ * accepting or rejecting the change at hand (with a selection, every change in
+ * it) before going on to the next, and the change before or after.
  *
  * The two commands of "accept and move on" are posted in one task: what the
  * user presses next is behind both.
  */
 import { type Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
+import { Icon } from './icons';
 import { protectionGate } from './protectionGate';
 
 export const ChangeButtons: Component = () => {
@@ -25,48 +26,50 @@ export const ChangeButtons: Component = () => {
     return (
         <>
             <button
-                class="nge-btn nge-review__btn"
+                class="nge-btn"
                 type="button"
-                aria-label="Previous change"
-                title={title('Go to the change before this place')}
-                disabled={none()}
-                onClick={() => void cmd.goToChange({ type: 'PREVIOUS' })}
-            >
-                <span aria-hidden="true">↑</span>
-                <span>Previous</span>
-            </button>
-            <button
-                class="nge-btn nge-review__btn"
-                type="button"
-                aria-label="Next change"
-                title={title('Go to the change after this place')}
-                disabled={none()}
-                onClick={() => void cmd.goToChange({ type: 'NEXT' })}
-            >
-                <span aria-hidden="true">↓</span>
-                <span>Next</span>
-            </button>
-            <button
-                class="nge-btn nge-review__btn"
-                type="button"
+                data-nge-again
                 aria-label="Accept and move to next"
                 title={gate.title(title('Accept the change here, or all in the selection, and go to the next'))}
                 disabled={none() || gate.locked()}
                 onClick={() => resolve(true)}
             >
-                <span aria-hidden="true">✓</span>
-                <span>Accept</span>
+                <Icon name="accept" />
+                <span class="nge-btn__word">Accept</span>
             </button>
             <button
-                class="nge-btn nge-review__btn"
+                class="nge-btn"
                 type="button"
+                data-nge-again
                 aria-label="Reject and move to next"
                 title={gate.title(title('Reject the change here, or all in the selection, and go to the next'))}
                 disabled={none() || gate.locked()}
                 onClick={() => resolve(false)}
             >
-                <span aria-hidden="true">✗</span>
-                <span>Reject</span>
+                <Icon name="reject" />
+                <span class="nge-btn__word">Reject</span>
+            </button>
+            <button
+                class="nge-btn nge-btn--icon"
+                type="button"
+                data-nge-again
+                aria-label="Previous change"
+                title={title('Go to the change before this place')}
+                disabled={none()}
+                onClick={() => void cmd.goToChange({ type: 'PREVIOUS' })}
+            >
+                <Icon name="change-previous" />
+            </button>
+            <button
+                class="nge-btn nge-btn--icon"
+                type="button"
+                data-nge-again
+                aria-label="Next change"
+                title={title('Go to the change after this place')}
+                disabled={none()}
+                onClick={() => void cmd.goToChange({ type: 'NEXT' })}
+            >
+                <Icon name="change-next" />
             </button>
         </>
     );

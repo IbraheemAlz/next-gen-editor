@@ -7,11 +7,11 @@
 import { createMemo, For, Show, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState, type PageOrientation } from '@nge/core';
 import { createMenu } from './createMenu';
+import { Chevron } from './icons';
 import { PageIcon } from './layoutIcons';
 import { differ, sectionWords } from './pageSetupModel';
 import { laid, LETTER } from './pageSizes';
 import { protectionGate } from './protectionGate';
-import './LayoutMenu.css';
 
 const ORIENTATIONS: readonly PageOrientation[] = ['Portrait', 'Landscape'];
 
@@ -35,27 +35,27 @@ export const OrientationMenu: Component = () => {
     };
 
     return (
-        <div class="nge-layout-menu">
+        <div class="nge-menu-button">
             <button
-                class="nge-btn nge-layout__btn"
+                class="nge-btn"
                 type="button"
                 title={gate.title(`Turn the page of ${sectionWords(section())}`)}
                 disabled={section() === undefined || gate.locked()}
                 {...menu.trigger}
             >
-                <PageIcon page={laid(LETTER, current() ?? 'Portrait')} size={16} />
-                <span class="nge-layout__label">Orientation</span>
-                <span aria-hidden="true">▾</span>
+                <PageIcon page={laid(LETTER, current() ?? 'Portrait')} size={20} />
+                <span class="nge-btn__word">Orientation</span>
+                <Chevron />
             </button>
             <Show when={menu.open() && section()}>
-                <ul class="nge-layout-menu__list nge-layout-menu__list--narrow" {...menu.list}>
+                <ul class="nge-menu" {...menu.list}>
                     <For each={ORIENTATIONS}>
                         {(o) => (
                             <li role="none">
                                 <button
                                     role="menuitemradio"
                                     aria-checked={current() === o}
-                                    class="nge-layout-menu__item nge-layout-menu__item--icon"
+                                    class="nge-menu__item"
                                     type="button"
                                     onClick={() => void choose(o)}
                                 >

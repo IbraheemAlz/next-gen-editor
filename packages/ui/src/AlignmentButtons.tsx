@@ -1,16 +1,13 @@
 /**
- * AlignmentButtons — Start / Center / End / Justify + Ltr / Rtl
- * toggles. Dispatches `cmd.setParagraphAlign` and
- * `cmd.setParagraphDirection`. Active state reflects the paragraph
- * under the caret via `state.paragraphAlignment()` /
- * `paragraphDirection()`.
+ * AlignmentButtons — left, center, right, justify, and the reading direction
+ * of the paragraph.
  *
- * Engine `Alignment` is logical (Start/End), not physical (Left/Right):
- * the BiDi paragraph direction decides which edge that maps to. The
- * button glyphs render the LTR-canonical icons; under RTL the engine
- * flips the actual rendering.
+ * The engine's alignment is logical (`Start` / `End`), a button and its key
+ * (Ctrl+L / Ctrl+R) are a side of the PAGE: the left one is `Start` in a
+ * left-to-right paragraph and `End` in a right-to-left one. So the buttons
+ * keep their places in a mirrored shell too.
  */
-import { type Component } from 'solid-js';
+import { For, type Component } from 'solid-js';
 import {
     createEditorCommands,
     createEditorState,
@@ -19,80 +16,108 @@ import {
     type Direction,
     type FormatShortcutId,
 } from '@nge/core';
+import { Icon, type IconName } from './icons';
 import { protectionGate } from './protectionGate';
 import './AlignmentButtons.css';
 
-interface AlignBtn { value: Alignment; label: string; glyph: string }
-const ALIGN_BTNS: AlignBtn[] = [
-    { value: 'Start',   label: 'Align start',   glyph: '⯇' },
-    { value: 'Center',  label: 'Align center',  glyph: '☰' },
-    { value: 'End',     label: 'Align end',     glyph: '⯈' },
-    { value: 'Justify', label: 'Justify',       glyph: '☷' },
-];
-
-/** The key that aligns to that side: Ctrl+L / Ctrl+R are the sides of the
- *  page, so Start and End swap keys in a right-to-left paragraph. */
-function alignKey(value: Alignment, rtl: boolean): FormatShortcutId {
-    if (value === 'Center') return 'align-center';
-    if (value === 'Justify') return 'align-justify';
-    return (value === 'Start') === rtl ? 'align-right' : 'align-left';
+interface Place {
+    title: string;
+    icon: IconName;
+    shortcut: FormatShortcutId;
+    /** What it is in a left-to-right paragraph, and in a right-to-left one. */
+    value: (rtl: boolean) => Alignment;
 }
 
-interface DirBtn { value: Direction; label: string; glyph: string }
-const DIR_BTNS: DirBtn[] = [
-    { value: 'Ltr', label: 'Left to right', glyph: '→¶' },
-    { value: 'Rtl', label: 'Right to left', glyph: '¶←' },
+const PLACES: readonly Place[] = [
+    {
+        title: 'Align left',
+        icon: 'align-start',
+        shortcut: 'align-left',
+        value: (rtl) => (rtl ? 'End' : 'Start'),
+    },
+    { title: 'Center', icon: 'align-center', shortcut: 'align-center', value: () => 'Center' },
+    {
+        title: 'Align right',
+        icon: 'align-end',
+        shortcut: 'align-right',
+        value: (rtl) => (rtl ? 'Start' : 'End'),
+    },
+    { title: 'Justify', icon: 'align-justify', shortcut: 'align-justify', value: () => 'Justify' },
+];
+
+/** Accessible names say what the paragraph gets, whichever way it reads. */
+const NAMES: Partial<Record<Alignment, string>> = {
+    Start: 'Align start',
+    Center: 'Align center',
+    End: 'Align end',
+    Justify: 'Justify',
+};
+
+const DIRECTIONS: readonly { value: Direction; label: string; icon: IconName }[] = [
+    { value: 'Ltr', label: 'Left to right', icon: 'ltr' },
+    { value: 'Rtl', label: 'Right to left', icon: 'rtl' },
 ];
 
 export const AlignmentButtons: Component = () => {
     const cmd = createEditorCommands();
     const state = createEditorState();
-
-    /* Story editing v2 (#72) lifted the engine's story-mode gate for
-       SetParagraphAlign / SetParagraphDirection. */
     const ready = () => state.selection() !== undefined;
-    /* Issue #449 - alignment / direction are refused by every protection mode. */
-    const alignGate = protectionGate(state, 'setParagraphAlign');
-    const dirGate = protectionGate(state, 'setParagraphDirection');
-    const currentAlign = () => state.paragraphAlignment();
-    const currentDir = () => state.paragraphDirection();
+    /* Issue #449 - refused by every protection mode. */
+    const gate = protectionGate(state, 'setParagraphAlign');
+    const rtl = () => state.paragraphDirection() === 'Rtl';
 
     return (
-        <div class="nge-align" role="group" aria-label="Alignment and direction">
-            <div class="nge-align__group" role="group" aria-label="Paragraph alignment">
-                {ALIGN_BTNS.map((b) => (
-                    <button
-                        class="nge-btn nge-btn--icon nge-align__btn"
-                        type="button"
-                        aria-label={b.label}
-                        aria-pressed={currentAlign() === b.value}
-                        data-active={currentAlign() === b.value}
-                        title={alignGate.title(
-                            withShortcut(b.label, alignKey(b.value, currentDir() === 'Rtl')),
-                        )}
-                        disabled={!ready() || alignGate.locked()}
-                        onClick={() => void cmd.setParagraphAlign(b.value)}
-                    >
-                        {b.glyph}
-                    </button>
-                ))}
-            </div>
-            <div class="nge-align__group" role="group" aria-label="Paragraph direction">
-                {DIR_BTNS.map((b) => (
-                    <button
-                        class="nge-btn nge-align__btn nge-align__btn--dir"
-                        type="button"
-                        aria-label={b.label}
-                        aria-pressed={currentDir() === b.value}
-                        data-active={currentDir() === b.value}
-                        title={dirGate.title(b.label)}
-                        disabled={!ready() || dirGate.locked()}
-                        onClick={() => void cmd.setParagraphDirection(b.value)}
-                    >
-                        {b.glyph}
-                    </button>
-                ))}
-            </div>
+        <div class="nge-align" dir="ltr" role="group" aria-label="Paragraph alignment">
+            <For each={PLACES}>
+                {(place) => {
+                    const value = () => place.value(rtl());
+                    const on = () => state.paragraphAlignment() === value();
+                    return (
+                        <button
+                            class="nge-btn nge-btn--icon nge-align__btn"
+                            type="button"
+                            aria-label={NAMES[value()]}
+                            aria-pressed={on()}
+                            data-active={on()}
+                            title={gate.title(withShortcut(place.title, place.shortcut))}
+                            disabled={!ready() || gate.locked()}
+                            onClick={() => void cmd.setParagraphAlign(value())}
+                        >
+                            <Icon name={place.icon} />
+                        </button>
+                    );
+                }}
+            </For>
+        </div>
+    );
+};
+
+export const DirectionButtons: Component = () => {
+    const cmd = createEditorCommands();
+    const state = createEditorState();
+    const gate = protectionGate(state, 'setParagraphDirection');
+
+    return (
+        <div class="nge-align" dir="ltr" role="group" aria-label="Paragraph direction">
+            <For each={DIRECTIONS}>
+                {(direction) => {
+                    const on = () => state.paragraphDirection() === direction.value;
+                    return (
+                        <button
+                            class="nge-btn nge-btn--icon nge-align__btn"
+                            type="button"
+                            aria-label={direction.label}
+                            aria-pressed={on()}
+                            data-active={on()}
+                            title={gate.title(direction.label)}
+                            disabled={state.selection() === undefined || gate.locked()}
+                            onClick={() => void cmd.setParagraphDirection(direction.value)}
+                        >
+                            <Icon name={direction.icon} />
+                        </button>
+                    );
+                }}
+            </For>
         </div>
     );
 };

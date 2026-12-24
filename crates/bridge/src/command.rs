@@ -1174,14 +1174,15 @@ pub enum Command {
     /// paragraph the range spans. All values in points. Negative
     /// `first_line_pt` populates `<w:hanging>`; non-negative
     /// populates `<w:firstLine>` (Word's mutually-exclusive
-    /// semantics — engine handles the swap).
+    /// semantics — engine handles the swap). Issue #863 — an absent side
+    /// stays what each paragraph has.
     SetParagraphIndent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         range: Option<LogicalRange>,
-        start_pt: f32,
-        end_pt: f32,
-        first_line_pt: f32,
+        start_pt: Option<f32>,
+        end_pt: Option<f32>,
+        first_line_pt: Option<f32>,
     },
     /// Sprint 6 (UI Edition) — set line spacing as a multiplier of
     /// single-line height (1.0 = single, 1.5 = one-and-a-half,

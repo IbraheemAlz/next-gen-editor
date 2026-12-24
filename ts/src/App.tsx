@@ -31,6 +31,7 @@ import { onDocumentSwap } from './state/document-swap';
 import {
     createEngineStore,
     SCREEN_DPI_SCALE,
+    selectedObject,
     selectedPictureRange,
     type EngineStore,
 } from './state/engine-store';
@@ -401,6 +402,7 @@ export function App() {
                 telemetryEndpoint={telemetryEndpoint}
                 engineReady={() => !booting()}
                 onRevealCaret={revealCaret}
+                selectedObject={selectedObject}
                 selectedPicture={selectedPictureRange}
                 pageInView={pageInView}
             >

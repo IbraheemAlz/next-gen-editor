@@ -259,7 +259,7 @@ fn scan_props(p: &ParaProperties) -> Option<String> {
 fn scan_section(s: &SectionProps) -> Option<String> {
     let g = &s.geometry;
     for (name, v) in [("width", g.width), ("height", g.height)] {
-        if !(MIN_PAGE_SIDE_PT..=MAX_POINT_FIELD_PT).contains(&v) {
+        if !page_side_in_bound(v) {
             return Some(format!(
                 "page {name} {v} is outside {MIN_PAGE_SIDE_PT}..={MAX_POINT_FIELD_PT}"
             ));

@@ -90,7 +90,7 @@ async function view(page: Page): Promise<View> {
  *  painted and settled (the page card has its new size and the anchor's
  *  frame pass has run). */
 async function pickZoom(page: Page, zoom: number): Promise<void> {
-    await page.locator('.nge-zoom__select').nth(1).selectOption(String(zoom));
+    await page.locator('.nge-zoom__select').selectOption(String(zoom));
     await expect
         .poll(
             () =>
@@ -235,14 +235,14 @@ test('the zoom button and Fit width anchor too (the same facade call)', async ({
     await scrollCaretTo(page, 0.4);
 
     const before = await view(page);
-    await page.locator('.nge-zoom').nth(1).getByRole('button', { name: 'Zoom in' }).click();
+    await page.locator('.nge-zoom').getByRole('button', { name: 'Zoom in' }).click();
     await expect.poll(async () => (await view(page)).zoom).toBeGreaterThan(1.05);
     await viewAtRest(page);
     const stepped = await view(page);
     expect(Math.abs(stepped.caretY! - before.caretY!)).toBeLessThan(2);
 
     /* Fit width: a different source of the same facade call. */
-    await page.locator('.nge-zoom').nth(1).getByRole('button', { name: 'Fit page width' }).click();
+    await page.locator('.nge-zoom').getByRole('button', { name: 'Fit page width' }).click();
     await expect.poll(async () => (await view(page)).zoom).not.toBe(stepped.zoom);
     await viewAtRest(page);
     const fit = await view(page);

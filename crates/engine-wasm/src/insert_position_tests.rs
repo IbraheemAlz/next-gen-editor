@@ -423,9 +423,9 @@ fn position_commands(from: BridgeLogicalPos, to: BridgeLogicalPos) -> Vec<Vec<Co
         }),
         one(Command::SetParagraphIndent {
             range: Some(range()),
-            start_pt: 18.0,
-            end_pt: 0.0,
-            first_line_pt: 0.0,
+            start_pt: Some(18.0),
+            end_pt: Some(0.0),
+            first_line_pt: Some(0.0),
         }),
         one(Command::SetLineSpacing {
             range: Some(range()),

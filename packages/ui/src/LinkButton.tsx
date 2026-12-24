@@ -4,6 +4,7 @@
  */
 import { createEffect, createMemo, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState, useEngine } from '@nge/core';
+import { Icon } from './icons';
 import { LinkDialog } from './LinkDialog';
 import { linkDialogFor } from './linkDialogState';
 import { protectionGate } from './protectionGate';
@@ -31,8 +32,8 @@ export const LinkButton: Component = () => {
                 disabled={!ready() || gate.locked()}
                 onClick={() => dialog.show()}
             >
-                <span aria-hidden="true">🔗</span>
-                <span>Link</span>
+                <Icon name="link" />
+                <span class="nge-btn__word">Link</span>
             </button>
             <LinkDialog open={dialog.open() && !gate.locked()} onClose={() => dialog.hide()} />
         </>

@@ -12,6 +12,7 @@ import { createEditorCommands, createEditorState } from '@nge/core';
 import { createMenu } from './createMenu';
 import { Dialog } from './Dialog';
 import { focusEditorInput } from './focus';
+import { Chevron, Icon } from './icons';
 import {
     fromHex,
     gridStep,
@@ -83,38 +84,34 @@ export const PageColorMenu: Component = () => {
     );
 
     return (
-        <div class="nge-page-marks">
+        <div class="nge-menu-button">
             <button
-                class="nge-btn nge-page-marks__btn"
+                class="nge-btn"
                 type="button"
                 aria-label="Page color"
                 title={gate.title('Page color')}
                 disabled={!ready()}
                 {...menu.trigger}
             >
-                <span
-                    class="nge-page-color__chip"
-                    aria-hidden="true"
-                    style={{ 'background-color': current() ?? '#ffffff' }}
-                />
-                <span>Page Color</span>
-                <span aria-hidden="true">▾</span>
+                <Icon name="page-color" />
+                <span class="nge-btn__word">Page Color</span>
+                <Chevron />
             </button>
             <Show when={menu.open()}>
-                <div class="nge-page-marks__menu" {...menu.list}>
-                    <div class="nge-page-marks__heading" aria-hidden="true">
+                <div class="nge-menu" {...menu.list}>
+                    <div class="nge-menu__heading" aria-hidden="true">
                         Theme Colors
                     </div>
                     <Swatches colors={THEME_COLORS} label="Theme Colors" />
-                    <div class="nge-page-marks__heading" aria-hidden="true">
+                    <div class="nge-menu__heading" aria-hidden="true">
                         Standard Colors
                     </div>
                     <Swatches colors={STANDARD_COLORS} label="Standard Colors" />
-                    <div role="separator" class="nge-page-marks__sep" />
+                    <div role="separator" class="nge-menu__separator" />
                     <button
                         role="menuitemradio"
                         aria-checked={current() === undefined}
-                        class="nge-page-marks__item"
+                        class="nge-menu__item"
                         type="button"
                         onClick={() => void pick(undefined)}
                     >
@@ -122,7 +119,7 @@ export const PageColorMenu: Component = () => {
                     </button>
                     <button
                         role="menuitem"
-                        class="nge-page-marks__item"
+                        class="nge-menu__item"
                         type="button"
                         onClick={() => {
                             setDraft(current() ?? '#ffffff');

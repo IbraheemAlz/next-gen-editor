@@ -119,7 +119,7 @@ test('a change that is gone when Reject arrives: nothing happens, and the page s
        pane has heard of it. */
     await burst(page, [{ key: 'z', code: 'KeyZ', ctrl: true }, { click: REJECT }]);
     await expect(page.locator('.nge-toast__message')).toContainText('no longer exists');
-    expect(await page.locator('.nge-fm__error, .nge-review__error').count()).toBe(0);
+    expect(await page.locator('.nge-fm__error').count()).toBe(0);
     expect(await documentText(page)).toBe('');
     await expect(reviewRows(page)).toHaveCount(0);
 });
