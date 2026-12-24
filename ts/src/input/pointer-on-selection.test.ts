@@ -127,6 +127,19 @@ describe('a press on the selected text (issue #1239)', () => {
         expect(sent).toHaveLength(2);
         release(ON_IT);
     });
+
+    it('is no click on a link any more once it has moved, wherever it ends', () => {
+        const copy = { ctrlKey: true };
+        press(ON_IT, copy);
+        release(ON_IT, copy);
+        expect(types()).toEqual(['PLACE_CARET_AT_POINT', 'RESOLVE_LINK_AT_POINT']);
+        sent = [];
+        press(ON_IT, copy);
+        mouse('pointermove', BESIDE, { button: -1, ...copy });
+        mouse('pointermove', ON_IT, { button: -1, ...copy });
+        release(ON_IT, copy);
+        expect(types()).toEqual([]);
+    });
 });
 
 /* Control and the only button of a Mac's mouse are its right button: the menu
