@@ -165,7 +165,7 @@ impl Engine {
     /// The innermost control the selection is in.
     fn control_at_selection(&self) -> Option<PlacedControl> {
         let sel = self.selection.as_ref()?;
-        if !matches!(sel.kind, SelectionKind::Linear) {
+        if matches!(sel.kind, SelectionKind::TableCells { .. }) {
             return None;
         }
         let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());

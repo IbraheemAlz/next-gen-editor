@@ -79,6 +79,8 @@ mod live_place;
 /// fingerprints, so a re-minted key is decoded again).
 mod media_registry;
 mod missing_glyphs;
+/// Issues #1024 / #903 — a picture, shape or line selected as an object.
+mod object_selection;
 /// Issue #491 — open-time `DocxError` → typed `Event::Error` (one table).
 mod open_error;
 /// Issue #860 — the drawings of a text watermark and a horizontal line.
@@ -11425,7 +11427,7 @@ impl Engine {
             .steps
             .iter()
             .any(|s| matches!(s, BridgePathStep::Cell { .. }));
-        let cell_span = !matches!(sel.kind, SelectionKind::Linear)
+        let cell_span = matches!(sel.kind, SelectionKind::TableCells { .. })
             || (in_cell
                 && !engine::same_parent(
                     &bridge_to_engine_path(start.path.clone()),
@@ -11523,6 +11525,7 @@ impl Engine {
         /* Epic #555 row 35 — the caret before the command, for the undo
         step it may push. */
         let step_before = self.undo.current_step();
+        let object = self.object_before(&cmd);
         let was = self.before_step(&cmd);
         /* Issue #774 — a keystroke that continues the burst the current
         step collects amends that step instead of pushing one. */
@@ -11540,6 +11543,7 @@ impl Engine {
         /* Issue #857 — a caret never stays in a paragraph that takes no
         line (the reply already says where it is). */
         self.selection = self.settled_selection();
+        self.object_after(object, cmd_kind, &mut evt);
         if matches!(evt, Event::Error { .. }) {
             /* A refused command leaves the caret where it was drawn. */
             self.caret_line_hint = hint_before;
@@ -12253,6 +12257,12 @@ impl Engine {
             Command::SetPageColor { color } => self.do_set_page_color(color),
             Command::SetWatermark { watermark } => self.do_set_watermark(watermark),
             Command::InsertHorizontalLine => self.do_insert_horizontal_line(),
+            Command::SelectObject {
+                path,
+                at,
+                story_area,
+                story_rid,
+            } => self.do_select_object(path, at, story_area.map(|a| (a, story_rid))),
             Command::InsertField { at, kind } => {
                 self.at_caret(at, |e, at| e.do_insert_field(at, kind))
             }
@@ -13894,6 +13904,7 @@ impl Engine {
                 kind: sel.kind,
             });
             self.selection = Some(clamped);
+            self.check_object();
         }
         if let Some(sel) = self.stashed_body_selection.clone() {
             let body = self.undo.current();
@@ -18515,6 +18526,8 @@ impl Engine {
                     selection_rects_geom(&geom, &start, &end)
                 }
             }
+            /* The handles show it. */
+            SelectionKind::Object { .. } => Vec::new(),
         };
         /* Issue #552 — the DOCUMENT's default direction. */
         let direction = match self.document_direction() {
@@ -18604,10 +18617,13 @@ impl Engine {
             /* Issue #845 — set by the replacement it answers. */
             replaced: None,
             link_at_caret: self.link_at_caret(&geom, &sel),
-            /* Issue #788 — counted only while something is selected. */
-            selection_words: (start != end).then(|| {
-                self.with_selection_doc(|d| d.words_in(&self.format_targets_in(d, &start, &end)))
-            }),
+            /* Issue #788 — counted only while text is selected. */
+            selection_words: (start != end && !matches!(sel.kind, SelectionKind::Object { .. }))
+                .then(|| {
+                    self.with_selection_doc(|d| {
+                        d.words_in(&self.format_targets_in(d, &start, &end))
+                    })
+                }),
             control: self.control_state(&geom),
         }
     }
@@ -22812,7 +22828,7 @@ impl Engine {
         let Some(sel) = self.selection.clone() else {
             return empty;
         };
-        let linear = matches!(sel.kind, SelectionKind::Linear);
+        let linear = !matches!(sel.kind, SelectionKind::TableCells { .. });
         let (start, end) = ordered(sel.anchor, sel.caret);
         if start == end {
             return empty;
@@ -24478,10 +24494,9 @@ impl Engine {
         self.undo.push(new_doc);
         if replacing {
             /* The replaced range is gone: the caret follows the picture. */
-            let caret = behind;
             self.selection = Some(SelectionState {
-                anchor: caret.clone(),
-                caret,
+                anchor: behind.clone(),
+                caret: behind.clone(),
                 ideal_x: None,
                 kind: SelectionKind::Linear,
             });
@@ -24493,6 +24508,7 @@ impl Engine {
             }
         }
         self.reclamp_selection();
+        self.select_inserted_object(&behind);
         self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -24531,15 +24547,7 @@ impl Engine {
             d.paragraph_at_path(path).and_then(|p| {
                 p.inline_objects
                     .iter()
-                    .find(|io| {
-                        /* Issue #860 — a horizontal line has handles too. */
-                        io.at == at
-                            && matches!(
-                                io.kind,
-                                engine::InlineKind::Image { .. }
-                                    | engine::InlineKind::HorizontalLine(_)
-                            )
-                    })
+                    .find(|io| io.at == at && object_selection::is_object(&io.kind))
                     .cloned()
             })
         };
@@ -25595,6 +25603,9 @@ impl Engine {
         if !self.selection_is_valid() {
             return Err("the live selection escaped its document".to_string());
         }
+        if self.object_is_gone() {
+            return Err("the object selection covers no picture, shape or line".to_string());
+        }
         if let Some(sel) = &self.stashed_body_selection {
             let body = self.undo.current();
             if clamp_pos(body, sel.anchor.clone()) != sel.anchor
@@ -26545,7 +26556,7 @@ mod tests {
             } => {
                 assert_eq!((from_row, from_col, to_row, to_col), (0, 0, 1, 1));
             }
-            SelectionKind::Linear => panic!("cross-cell endpoints must promote"),
+            other => panic!("cross-cell endpoints must promote, not {other:?}"),
         }
         assert!(matches!(
             derive_selection_kind(&doc, &pos(0, 0), &pos(0, 0)),
@@ -38825,3 +38836,7 @@ mod undo_story_tests;
 /// Issue #964 — commands that name no place, over a click and a selection.
 #[cfg(test)]
 mod live_place_tests;
+
+/// Issues #1024 / #903 — what every command does with a picture selected.
+#[cfg(test)]
+mod object_selection_tests;

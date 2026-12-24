@@ -1754,6 +1754,21 @@ pub enum Command {
     /// Issue #860 — Word's horizontal line (full width, 1.5 pt, grey) at
     /// the caret, in place of the selection. The caret stands after it.
     InsertHorizontalLine,
+    /// Issues #1024 / #903 — select the picture, shape or line a
+    /// [`crate::ImageRect`] lists, as an object
+    /// ([`crate::SelectionKind::Object`]); the four fields are the rect's own.
+    /// `NoSuchTarget`, and nothing changes, when no such object stands there
+    /// or another story is being edited.
+    SelectObject {
+        path: BlockPath,
+        at: u32,
+        /// The story `path` is rooted in; absent for the body.
+        #[serde(default)]
+        #[tsify(optional)]
+        story_area: Option<HeaderFooterArea>,
+        #[serde(default)]
+        story_rid: String,
+    },
 }
 
 /// Issue #866 — what a cross-reference repeats of its target.

@@ -230,6 +230,13 @@ pub struct CommandMeta {
     pub status: CommandStatus,
     /// Issue #345 — what an enforced document protection lets through.
     pub protection: ProtectionClass,
+    /// Issue #1024 — puts something in at the caret. While a picture is
+    /// selected as an object ([`crate::SelectionKind::Object`]) the caret is
+    /// the place behind it: the picture stays, as for a typed letter (issue
+    /// #780). `Engine::apply` moves it there before anything else looks at
+    /// the selection. A command that REPLACES the selection (a paste) or is
+    /// ABOUT it (a comment, a caption) is none of these. Engine side only.
+    pub inserts: bool,
     /// Issue #387 — the caret this command leaves should be scrolled
     /// into view: keyboard navigation, typing and every other edit or
     /// programmatic move, but never a pointer gesture (the user clicked
@@ -268,6 +275,7 @@ impl CommandMeta {
         story: StoryPolicy::Allowed,
         status: CommandStatus::Implemented,
         protection: ProtectionClass::Exempt,
+        inserts: false,
         reveals_caret: false,
         text: &[],
     };
@@ -345,6 +353,15 @@ impl CommandMeta {
     const fn reads_clock(self) -> Self {
         CommandMeta {
             reads_clock: true,
+            ..self
+        }
+    }
+
+    /// Issue #1024 — goes behind a selected picture (see
+    /// [`CommandMeta::inserts`]).
+    const fn inserts(self) -> Self {
+        CommandMeta {
+            inserts: true,
             ..self
         }
     }
@@ -476,7 +493,7 @@ command_meta! {
     RasterizeGlyph { .. } => M::VIEW.body_only() ; (font_id: T::Exempt("font registry key, never stored"), ch: T::Exempt("one glyph rasterised for the harness, never stored")),
     ShapeAndRasterize { .. } => M::VIEW.body_only() ; (text: T::Exempt("harness input: shaped and rasterised, never stored"), font_id: T::Exempt("font registry key, never stored"), direction: T::Exempt("enum spelling, parsed and never stored")),
     RenderPage { .. } => M::EDIT.new_document().body_only() ; (text: T::Body, font_id: T::Exempt("font registry key, never stored"), base_direction: T::Exempt("enum spelling, parsed and never stored"), align: T::Exempt("enum spelling, parsed and never stored")),
-    InsertText { .. } => M::EDIT.protection(P::Text) ; (text: T::Body),
+    InsertText { .. } => M::EDIT.protection(P::Text).inserts() ; (text: T::Body),
     // Issue #345 — history replays states the protection admitted.
     Undo => M::EDIT.protection(P::Exempt) ; (),
     Redo => M::EDIT.protection(P::Exempt) ; (),
@@ -503,11 +520,11 @@ command_meta! {
     ReplaceRange { .. } => M::EDIT.body_only().protection(P::Text) ; (text: T::Body),
     ApplyFormatting { .. } => M::FORMAT.protection(P::Formatting) ; (attrs: T::Nested),
     ToggleFormatting { .. } => M::FORMAT.protection(P::Formatting) ; (),
-    SplitParagraph { .. } => M::EDIT.protection(P::Text) ; (),
+    SplitParagraph { .. } => M::EDIT.protection(P::Text).inserts() ; (),
     // Issue #396 — stable paragraph ids do not exist yet; Backspace/Delete
     // across a boundary (`DeleteAtCaret`) is the interactive merge.
     MergeParagraph { .. } => M::EDIT.body_only().stub(396) ; (),
-    InsertImage { .. } => M::EDIT.body_only() ; (image: T::Nested),
+    InsertImage { .. } => M::EDIT.body_only().inserts() ; (image: T::Nested),
     ResizeImage { .. } => M::FORMAT.picture_stories() ; (),
     MoveImage { .. } => M::FORMAT.picture_stories() ; (),
     // Issue #137 — an inline picture has no wrap mode until inline →
@@ -526,7 +543,7 @@ command_meta! {
     // protection (`Engine::protection_class`) and its revision moves, which
     // is what the unsaved-changes fold reads.
     MoveCaret { .. } => M::SELECT.journal_resolved() ; (),
-    BeginComposition { .. } => M::SELECT ; (),
+    BeginComposition { .. } => M::SELECT.inserts() ; (),
     UpdateComposition { .. } => M::SELECT ; (text: T::Body),
     EndComposition { .. } => M::EDIT.protection(P::Text) ; (),
     SetViewport { .. } => M::VIEW ; (),
@@ -576,8 +593,8 @@ command_meta! {
     SetCellBorders { .. } => M::FORMAT ; (),
     SetTableProperties { .. } => M::FORMAT ; (),
     SetColumns { .. } => M::FORMAT.body_only() ; (),
-    InsertPageBreak { .. } => M::EDIT.body_only() ; (),
-    InsertSectionBreak { .. } => M::EDIT.body_only() ; (),
+    InsertPageBreak { .. } => M::EDIT.body_only().inserts() ; (),
+    InsertSectionBreak { .. } => M::EDIT.body_only().inserts() ; (),
     // Issue #505 — reveals: the toolbar's Header / Footer buttons enter
     // a band that may be off screen (a footer below the viewport), and
     // Word scrolls the entry caret into view. A double-click entry parks
@@ -595,17 +612,17 @@ command_meta! {
     SetHeaderFooterLink { .. } => M::FORMAT ; (),
     SetTitlePage { .. } => M::FORMAT ; (),
     SetEvenOddHeaders { .. } => M::FORMAT ; (),
-    InsertField { .. } => M::EDIT.reads_clock() ; (),
-    InsertFootnote { .. } => M::EDIT.body_only() ; (),
-    InsertEndnote { .. } => M::EDIT.body_only() ; (),
-    InsertTextBox { .. } => M::EDIT.body_only() ; (),
+    InsertField { .. } => M::EDIT.reads_clock().inserts() ; (),
+    InsertFootnote { .. } => M::EDIT.body_only().inserts() ; (),
+    InsertEndnote { .. } => M::EDIT.body_only().inserts() ; (),
+    InsertTextBox { .. } => M::EDIT.body_only().inserts() ; (),
     SetRenderDate { .. } => M::VIEW ; (),
     UpdateFields => M::FORMAT.reads_clock() ; (),
     SetFieldCodeView { .. } => M::SELECT.no_reveal() ; (),
     SetFieldInstruction { .. } => M::EDIT ; (instruction: T::Line),
     // Issues #862 / #448 - form content: `forms` protection admits it.
     SetControlValue { .. } => M::EDIT.no_reveal().protection(P::Text) ; (),
-    InsertToc { .. } => M::EDIT.body_only() ; (),
+    InsertToc { .. } => M::EDIT.body_only().inserts() ; (),
     SetParagraphBorders { .. } => M::FORMAT ; (),
     SetPageMargins { .. } => M::FORMAT.body_only() ; (),
     SetPageOrientation { .. } => M::FORMAT.body_only() ; (),
@@ -661,7 +678,7 @@ command_meta! {
     // Issue #658 — the style menu's list (read-only).
     GetStyleGallery => M::QUERY ; (),
     // Issue #600 - InsertTable at the engine's live caret (the toolbar's).
-    InsertTableAtCaret { .. } => M::EDIT ; (),
+    InsertTableAtCaret { .. } => M::EDIT.inserts() ; (),
     // Issue #864 - the Table Properties read-back (read-only).
     GetTableProperties => M::QUERY ; (),
     ApplyTableStyle { .. } => M::FORMAT ;
@@ -685,9 +702,9 @@ command_meta! {
     // comes from the layout: the journal records the selection it left.
     GetCaptionContext { .. } => M::QUERY ; (),
     InsertCaption { .. } => M::EDIT.body_only() ; (label: T::Line, text: T::Line),
-    InsertTableOfFigures { .. } => M::EDIT.body_only() ; (label: T::Line),
+    InsertTableOfFigures { .. } => M::EDIT.body_only().inserts() ; (label: T::Line),
     GetReferenceTargets => M::QUERY ; (),
-    InsertReference { .. } => M::EDIT ; (bookmark: T::Exempt("compared with the document's bookmarks, never stored")),
+    InsertReference { .. } => M::EDIT.inserts() ; (bookmark: T::Exempt("compared with the document's bookmarks, never stored")),
     AddBookmark { .. } => M::FORMAT ; (name: T::Line),
     DeleteBookmark { .. } => M::FORMAT ; (name: T::Exempt("compared with the document's bookmarks, never stored")),
     // Issue #850 - Go to page. Which position starts page N is a fact of the
@@ -718,7 +735,9 @@ command_meta! {
     // Issue #860 - the page decorations of the whole document.
     SetPageColor { .. } => M::FORMAT ; (),
     SetWatermark { .. } => M::FORMAT ; (watermark: T::Nested),
-    InsertHorizontalLine => M::EDIT ; (),
+    InsertHorizontalLine => M::EDIT.inserts() ; (),
+    // Issues #1024 / #903 - an address of the document tree: no layout read.
+    SelectObject { .. } => M::SELECT.no_reveal() ; (story_rid: T::Exempt("compared with the story being edited, never stored")),
 }
 
 impl CommandKind {
@@ -997,7 +1016,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 159;
+    const EXPECTED_VARIANT_COUNT: usize = 160;
 
     #[test]
     fn command_meta_is_exhaustive() {
@@ -1049,6 +1068,7 @@ mod tests {
             K::SelectParagraphAt,
             K::SelectUnitsInPage,
             K::SelectCellAt,
+            K::SelectObject,
             K::ExitHeaderFooter,
             K::SelectAll,
             K::SetZoom,
@@ -1146,6 +1166,42 @@ mod tests {
                     "{kind:?}: only document replacements and history are exempt"
                 );
             }
+        }
+    }
+
+    /// Issue #1024 — a command named "insert" says whether it goes behind a
+    /// selected picture, or why the picture is its subject.
+    #[test]
+    fn every_insert_says_where_it_goes_with_a_picture_selected() {
+        use CommandKind as K;
+        let otherwise = [
+            // A place of their own: a block index, the table of the selection.
+            K::InsertTable,
+            K::InsertRow,
+            K::InsertColumn,
+            // About what is selected.
+            K::InsertComment,
+            K::InsertCaption,
+        ];
+        for kind in CommandKind::ALL {
+            let m = kind.meta();
+            if kind.name().starts_with("Insert") {
+                assert_eq!(
+                    m.inserts,
+                    !otherwise.contains(kind),
+                    "{kind:?}: `.inserts()`, or a line here that says why not"
+                );
+            }
+            assert!(
+                !m.inserts || (m.moves_selection && m.logged && !m.new_document),
+                "{kind:?}: what is put in leaves the caret behind it"
+            );
+        }
+        for kind in [K::SplitParagraph, K::BeginComposition] {
+            assert!(kind.meta().inserts, "{kind:?} is typing");
+        }
+        for kind in [K::PastePlain, K::PasteHtml, K::ReplaceRange] {
+            assert!(!kind.meta().inserts, "{kind:?} replaces what is selected");
         }
     }
 

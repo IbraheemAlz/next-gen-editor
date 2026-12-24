@@ -102,6 +102,7 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SELECT_WORD_AT: 'internal', // pointer pipeline (double-click)
     SELECT_PARAGRAPH_AT: 'internal', // pointer pipeline (triple-click)
     SELECT_CELL_AT: 'internal', // pointer pipeline
+    SELECT_OBJECT: 'internal', // pointer and key pipeline (issue #1024)
     DELETE_AT_CARET: 'deleteAtCaret',
     REQUEST_ACCESSIBILITY_DELTA: 'internal', // worker a11y broadcast
     GET_SELECTION_AS_CLIPBOARD: 'getSelectionAsClipboard',
