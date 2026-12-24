@@ -8,26 +8,29 @@
  *
  * Consumes `engine.revisionsSnapshot()` (an optional capability on
  * EngineHandle) through `documentRows.ts`: another document empties the list
- * at once. Re-fetches on FORMATTING_CHANGED, on every edit
- * (`SELECTION_CHANGED.document_revision` — issues #38 / #774), and after its
- * own Accept/Reject actions.
+ * at once, the edits ask for it when they pause, and its own Accept/Reject at
+ * once. In a closed column it asks for nothing (`ListsShown`): that the
+ * document holds changes, which opens the column, every reply says.
  *
  * Validates the entire ins/del/rPrChange parser path — before this,
  * the only coverage was the `.docx` round-trip byte-diff harness.
  */
-import { createEffect, createMemo, For, Show, onCleanup, type Component } from 'solid-js';
+import { createEffect, For, Show, useContext, type Component } from 'solid-js';
 import {
     createEditorCommands,
     createEditorState,
     useDebugSurfaces,
     useEngine,
 } from '@nge/core';
+import { holdPlace } from './cardFocus';
 import { cardTone, changeCards, type ChangeCard } from './changeCards';
-import { createDocumentRows, createRowsInFlight } from './documentRows';
+import { createDocumentRows, createKeptList, createRowsInFlight } from './documentRows';
 import { Icon } from './icons';
+import { t, tParts } from './language';
 import { protectionGate } from './protectionGate';
 import { reviewDate } from './reviewDate';
-import { reviewPaneFor } from './reviewPane';
+import { authorName } from './reviewer';
+import { ListsShown, reviewPaneFor } from './reviewPane';
 import { locationLabel, storyLabel } from './revisionLocation';
 import './TrackChangesSidebar.css';
 
@@ -46,25 +49,35 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
        ReviewControls lock for the same reason). */
     const state = createEditorState();
     const revisionGate = protectionGate(state, 'resolveSelectedChanges');
-    const { rows, error, refresh } = createDocumentRows(engine, 'revisionsSnapshot');
-    const cards = createMemo(() => {
+    const { rows, error, refresh } = createDocumentRows(
+        engine,
+        'revisionsSnapshot',
+        useContext(ListsShown),
+    );
+    const cards = createKeptList(() => {
         const known = rows();
         return known && changeCards(known);
     });
     const deciding = createRowsInFlight<ChangeCard>();
     const pane = reviewPaneFor(engine);
-    createEffect(() => pane.report('changes', cards()?.length ?? 0));
+    createEffect(() => pane.report('changes', Number(state.hasChanges())));
+    let listEl: HTMLUListElement | undefined;
 
     /* Issue #304 — a record is addressed by its stable `revision_id`, never by
        its range: two wrappers over the same bytes (`<w:moveTo><w:del>`) are
        two records with one range. Either half of a tracked move resolves the
        whole move (the engine pairs them by `move_name`). */
-    const decide = (card: ChangeCard, accept: boolean) =>
-        deciding.run(card, async () => {
+    const decide = async (card: ChangeCard, accept: boolean) => {
+        const goOn = holdPlace(() => listEl);
+        await deciding.run(card, async () => {
             const ids = card.records.flatMap((r) => r.revision_id ?? []);
             await cmd.resolveSelectedChanges(accept, ids);
+            /* The last one: the next letter is the document's. */
+            if (!state.hasChanges()) goOn(false);
             await refresh();
         });
+        goOn();
+    };
     const locked = (card: ChangeCard) => revisionGate.locked() || deciding.has(card);
 
     const goTo = ({ first }: ChangeCard) => {
@@ -72,41 +85,16 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
         void cmd.goToChange({ type: 'CHANGE', id: first.revision_id });
     };
 
-    /* Issue #38 — refetch when an edit landed, never on a plain caret move
-       / click. Issue #774 — keyed on `SELECTION_CHANGED.document_revision`
-       (#260: bumped once per command that changed the document, undo /
-       redo included), not `undo_depth`: a typing burst amends ONE undo
-       step, so the depth no longer moves per keystroke (nor once the
-       bounded stack is full), while every tracked keystroke still grows
-       its revision. Plain closure variable, not a signal — no reactive
-       tracking needed for a value only read inside the subscribe
-       callback. */
-    let lastRevision: number | undefined | null = null;
-
-    createEffect(() => {
-        const unsub = engine.subscribe((evt) => {
-            if (evt.type === 'FORMATTING_CHANGED') {
-                void refresh();
-            } else if (evt.type === 'SELECTION_CHANGED') {
-                if (lastRevision !== null && evt.document_revision !== lastRevision) {
-                    void refresh();
-                }
-                lastRevision = evt.document_revision;
-            }
-        });
-        onCleanup(unsub);
-    });
-
     return (
-        <aside class="nge-tc" aria-label="Track changes">
+        <aside class="nge-tc" aria-label={t('Track changes')}>
             <header class="nge-tc__head">
-                <h3 class="nge-tc__title">{props.title ?? 'Track Changes'}</h3>
+                <h3 class="nge-tc__title">{props.title ?? t('Track Changes')}</h3>
                 <span class="nge-tc__count">{cards()?.length}</span>
                 <button
                     class="nge-btn nge-btn--icon nge-tc__refresh"
                     type="button"
-                    aria-label="Refresh"
-                    title="Refresh"
+                    aria-label={t('Refresh')}
+                    title={t('Refresh')}
                     onClick={() => void refresh()}
                 >
                     <Icon name="refresh" size={16} />
@@ -116,14 +104,15 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
                 <div class="nge-tc__error" role="alert">{error()}</div>
             </Show>
             <Show when={cards()?.length === 0}>
-                <div class="nge-tc__empty">No tracked changes in this document.</div>
+                <div class="nge-tc__empty">{t('No tracked changes in this document.')}</div>
             </Show>
             <Show when={cards()?.length}>
-                <ul class="nge-tc__list">
+                <ul class="nge-tc__list" ref={(el) => (listEl = el)}>
                     <For each={cards()}>
                         {(card) => (
                             <li
                                 class={`nge-tc__row nge-tc__row--${cardTone(card)}`}
+                                data-nge-card
                                 data-block={card.first.block}
                                 data-revision-id={card.first.revision_id}
                                 data-depth={card.first.depth ?? 0}
@@ -132,7 +121,7 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
                                 <button
                                     class="nge-tc__goto"
                                     type="button"
-                                    title="Go to this change"
+                                    title={t('Go to this change')}
                                     onClick={() => goTo(card)}
                                 >
                                     <span class="nge-tc__row-head">
@@ -140,7 +129,7 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
                                             {card.label}
                                         </span>
                                         <span class="nge-tc__author">
-                                            {card.first.author || 'Anonymous'}
+                                            {authorName(card.first.author)}
                                         </span>
                                     </span>
                                     <Show when={card.words || card.by}>
@@ -167,24 +156,24 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
                                     <button
                                         class="nge-btn nge-tc__action nge-tc__action--accept"
                                         type="button"
-                                        aria-label="Accept revision"
+                                        aria-label={t('Accept revision')}
                                         disabled={locked(card)}
-                                        title={revisionGate.title('Accept revision')}
+                                        title={revisionGate.title(t('Accept revision'))}
                                         onClick={() => void decide(card, true)}
                                     >
                                         <Icon name="accept" size={16} />
-                                        Accept
+                                        {t('Accept')}
                                     </button>
                                     <button
                                         class="nge-btn nge-tc__action nge-tc__action--reject"
                                         type="button"
-                                        aria-label="Reject revision"
+                                        aria-label={t('Reject revision')}
                                         disabled={locked(card)}
-                                        title={revisionGate.title('Reject revision')}
+                                        title={revisionGate.title(t('Reject revision'))}
                                         onClick={() => void decide(card, false)}
                                     >
                                         <Icon name="reject" size={16} />
-                                        Reject
+                                        {t('Reject')}
                                     </button>
                                 </div>
                             </li>
@@ -208,7 +197,10 @@ const CardWords: Component<{ card: ChangeCard }> = (props) => (
         }
     >
         <span class="nge-tc__words">
-            <bdi class="nge-tc__was">{props.card.words}</bdi> with <bdi>{props.card.by}</bdi>
+            {tParts('{was} with {now}', {
+                was: <bdi class="nge-tc__was">{props.card.words}</bdi>,
+                now: <bdi>{props.card.by}</bdi>,
+            })}
         </span>
     </Show>
 );

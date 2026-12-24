@@ -34,6 +34,7 @@
 import { commandMeta, ORIGINAL_VIEW_ADMITS, protectionAdmits } from './commandMeta.generated';
 import type { EditorCommands } from './createEditorCommands';
 import { FACADE_METHOD_COMMANDS } from './facadeMap';
+import { t } from './i18n';
 import type { ProtectionMode } from './types';
 
 /** What a refusal is derived from: the enforced mode (`undefined` for an
@@ -103,7 +104,7 @@ export function commandRefusal(
             kind: 'original',
             mode: undefined,
             command: type,
-            title: 'Not available in the Original view: choose another markup view to edit',
+            title: t('Not available in the Original view: choose another markup view to edit'),
         };
     }
     if (
@@ -114,18 +115,18 @@ export function commandRefusal(
             kind: 'control',
             mode: undefined,
             command: type,
-            title: 'Not available: the content of this control is locked',
+            title: t('Not available: the content of this control is locked'),
         };
     }
     if (mode === undefined) return undefined;
     if (protection === 'exempt') return undefined;
-    const phrase = PROTECTION_MODE_PHRASE[mode];
+    const why = t(PROTECTION_MODE_PHRASE[mode]);
     if (!protectionAdmits(mode, type)) {
         return {
             kind: 'mode',
             mode,
             command: type,
-            title: `Not available: this document is protected (${phrase})`,
+            title: t('Not available: this document is protected ({why})', { why }),
         };
     }
     if (context.inStory && !protectionAdmits(mode, type, true)) {
@@ -133,7 +134,10 @@ export function commandRefusal(
             kind: 'story',
             mode,
             command: type,
-            title: `Not available inside headers, footers, notes and text boxes: this document is protected (${phrase})`,
+            title: t(
+                'Not available inside headers, footers, notes and text boxes: this document is protected ({why})',
+                { why },
+            ),
         };
     }
     return undefined;

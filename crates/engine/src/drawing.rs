@@ -25,6 +25,9 @@ use std::sync::Arc;
 /// has a few hundred.)
 pub const MAX_SHAPES: usize = 10_000;
 
+/// Characters of [`Drawing::file`], as many as a file system allows.
+pub const MAX_FILE_NAME: usize = 255;
+
 /// 100 % in the unit of gradient positions.
 pub const FULL_SCALE: i64 = 100_000;
 
@@ -38,10 +41,16 @@ pub struct Drawing {
     /// In paint order: a later shape covers an earlier one.
     pub shapes: Vec<Shape>,
     pub on_resize: OnResize,
+    /// Issue #1099 — how the object is turned as a whole ([`Drawing::turn`]).
+    #[serde(skip_serializing_if = "Turns::is_as_drawn")]
+    pub turns: Turns,
     /// What the object is, when the reader does not understand it: layout
     /// draws a labelled box instead of [`Self::shapes`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unsupported: Option<UnsupportedDrawing>,
+    /// Issue #225 — the name of the file a picture is only linked to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
 }
 
 /// What a resize of the object does to its shapes: on the page what the
@@ -59,6 +68,25 @@ pub enum OnResize {
     Keep,
 }
 
+/// Issue #1099 — what says how a drawing is turned and mirrored as a whole.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Turns {
+    /// The one shape it is; several of them are a group that stands upright.
+    #[default]
+    AsDrawn,
+    /// The group itself, turned like this about its centre. The frames of its
+    /// shapes have it in them already.
+    Group(ImageFraming),
+    /// Nothing: another program's drawing, which Word only resizes.
+    Not,
+}
+
+impl Turns {
+    fn is_as_drawn(&self) -> bool {
+        *self == Turns::AsDrawn
+    }
+}
+
 /// An object the editor keeps and saves but cannot draw.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UnsupportedDrawing {
@@ -68,6 +96,9 @@ pub enum UnsupportedDrawing {
     WordArt,
     EmbeddedObject,
     Other,
+    /// Issue #225 — a picture whose file is not in the document (Word's
+    /// "Link to File"). Nothing is ever fetched for it.
+    LinkedPicture,
 }
 
 impl UnsupportedDrawing {
@@ -80,6 +111,7 @@ impl UnsupportedDrawing {
             UnsupportedDrawing::WordArt => "WordArt",
             UnsupportedDrawing::EmbeddedObject => "Embedded object",
             UnsupportedDrawing::Other => "Drawing",
+            UnsupportedDrawing::LinkedPicture => "Linked picture",
         }
     }
 }
@@ -108,6 +140,13 @@ pub struct Shape {
 }
 
 impl Shape {
+    /// The shape stands in the whole of `drawing` and nowhere else.
+    fn fills(&self, drawing: &Drawing) -> bool {
+        let f = &self.frame;
+        (f.x_emu, f.y_emu, f.width_emu, f.height_emu)
+            == (0, 0, drawing.width_emu, drawing.height_emu)
+    }
+
     /// Issue #1019 — the one colour text in the shape stands on. A gradient
     /// and a picture are none (not measured in Word).
     pub fn ground(&self) -> Option<[u8; 4]> {
@@ -147,6 +186,60 @@ impl ShapeFrame {
         }
     }
 
+    /// The box once the space of `size` it stands in was mirrored and then
+    /// turned about its own centre like `by` (issue #1099: a group). A mirror
+    /// turns the sense of a rotation round.
+    pub fn carried(&self, by: &ImageFraming, size: (i64, i64)) -> ShapeFrame {
+        let ((x, y), sense) = (self.centre_in(size), sense(by));
+        let (x, y) = (
+            if by.flip_h { -x } else { x },
+            if by.flip_v { -y } else { y },
+        );
+        let (sin, cos) = by.sin_cos();
+        let turn = i64::from(by.rotation) + sense * i64::from(self.rotation);
+        self.put((x * cos - y * sin, x * sin + y * cos), size, turn, by)
+    }
+
+    /// The way back from [`Self::carried`].
+    pub fn uncarried(&self, by: &ImageFraming, size: (i64, i64)) -> ShapeFrame {
+        let ((x, y), sense) = (self.centre_in(size), sense(by));
+        let (sin, cos) = by.sin_cos();
+        let (x, y) = (x * cos + y * sin, y * cos - x * sin);
+        let at = (
+            if by.flip_h { -x } else { x },
+            if by.flip_v { -y } else { y },
+        );
+        let turn = sense * (i64::from(self.rotation) - i64::from(by.rotation));
+        self.put(at, size, turn, by)
+    }
+
+    /// Where the box's centre is, from that of a space of `size`.
+    fn centre_in(&self, (width, height): (i64, i64)) -> (f64, f64) {
+        (
+            self.x_emu as f64 + (self.width_emu - width) as f64 / 2.0,
+            self.y_emu as f64 + (self.height_emu - height) as f64 / 2.0,
+        )
+    }
+
+    /// The box with its centre at `at` from that of a space of `size`, turned
+    /// by `turn` and mirrored once more like `by`.
+    fn put(
+        &self,
+        at: (f64, f64),
+        (width, height): (i64, i64),
+        turn: i64,
+        by: &ImageFraming,
+    ) -> ShapeFrame {
+        ShapeFrame {
+            x_emu: (at.0 - (self.width_emu - width) as f64 / 2.0).round() as i64,
+            y_emu: (at.1 - (self.height_emu - height) as f64 / 2.0).round() as i64,
+            rotation: ImageFraming::normalize_rotation(turn),
+            flip_h: self.flip_h != by.flip_h,
+            flip_v: self.flip_v != by.flip_v,
+            ..*self
+        }
+    }
+
     /// `true` when the box is closer to lying on its side (45°..135° and
     /// 225°..315°): stretching what holds it along x then stretches the
     /// shape's own HEIGHT, as in Office.
@@ -171,6 +264,11 @@ impl ShapeFrame {
             ..*self
         }
     }
+}
+
+/// Which way round a turn goes under the mirrors of `by`.
+fn sense(by: &ImageFraming) -> i64 {
+    if by.flip_h == by.flip_v { 1 } else { -1 }
 }
 
 /// The outline of a shape.
@@ -339,6 +437,77 @@ impl Drawing {
         }
     }
 
+    /// The one shape the drawing consists of, when it is no group.
+    pub fn lone_shape(&self) -> Option<&Shape> {
+        match (self.turns, self.shapes.as_slice()) {
+            (Turns::Group(_), _) => None,
+            (_, [only]) => only.fills(self).then_some(only),
+            _ => None,
+        }
+    }
+
+    /// The drawing as a group that says `turn` of itself; the frames of its
+    /// shapes have that turn in them.
+    pub fn into_group(mut self, turn: ImageFraming) -> Self {
+        self.turns = Turns::AsDrawn;
+        if !turn.is_upright() || self.lone_shape().is_some() {
+            self.turns = Turns::Group(turn_alone(turn));
+        }
+        self
+    }
+
+    /// Issue #1099 — how the object is turned and mirrored as a whole, in the
+    /// terms of a picture's frame; `None` when it cannot be: a drawing canvas,
+    /// SmartArt, what is not understood.
+    pub fn turn(&self) -> Option<ImageFraming> {
+        if self.on_resize != OnResize::Stretch || self.shapes.is_empty() {
+            return None;
+        }
+        match self.turns {
+            Turns::Not => None,
+            Turns::Group(turn) => Some(turn),
+            Turns::AsDrawn => {
+                let only = self.lone_shape().map(|s| s.frame.framing());
+                Some(only.unwrap_or_default())
+            }
+        }
+    }
+
+    /// Turns and mirrors the object like `to` (a crop means nothing here);
+    /// answers whether that changed it.
+    pub fn set_turn(&mut self, to: ImageFraming) -> bool {
+        let to = turn_alone(to);
+        let Some(was) = self.turn().filter(|was| *was != to) else {
+            return false;
+        };
+        if self.lone_shape().is_some() {
+            for s in &mut self.shapes {
+                let f = &mut s.frame;
+                (f.rotation, f.flip_h, f.flip_v) = (to.rotation, to.flip_h, to.flip_v);
+            }
+            return true;
+        }
+        let size = (self.width_emu, self.height_emu);
+        let moved = |f: ShapeFrame| f.uncarried(&was, size).carried(&to, size);
+        for s in &mut self.shapes {
+            s.frame = moved(s.frame);
+            if let Some(t) = s.text.as_mut() {
+                t.frame = t.frame.map(moved);
+            }
+        }
+        *self = std::mem::take(self).into_group(to);
+        true
+    }
+
+    /// What the frame says that stands for an object the page does not draw.
+    pub fn label(&self) -> Option<String> {
+        let what = self.unsupported?.label();
+        Some(match &self.file {
+            Some(file) => format!("{what}: {file}"),
+            None => what.into(),
+        })
+    }
+
     /// Every media key the drawing paints from.
     pub fn media_keys(&self) -> impl Iterator<Item = &str> {
         self.shapes.iter().flat_map(|s| {
@@ -384,10 +553,23 @@ impl Drawing {
             height_emu,
             shapes,
             on_resize: _,
+            turns,
             unsupported: _,
+            file,
         } = self;
         let mut n =
             into_bound(width_emu, 0, MAX_DRAWING_EMU) + into_bound(height_emu, 0, MAX_DRAWING_EMU);
+        if let Turns::Group(turn) = turns {
+            let kept = turn_alone(*turn);
+            n += u32::from(kept != *turn);
+            *turn = kept;
+        }
+        if let Some(name) = file
+            && let Some((end, _)) = name.char_indices().nth(MAX_FILE_NAME)
+        {
+            name.truncate(end);
+            n += 1;
+        }
         if shapes.len() > MAX_SHAPES {
             shapes.truncate(MAX_SHAPES);
             n += 1;
@@ -452,6 +634,16 @@ fn repair_frame(f: &mut ShapeFrame) -> u32 {
         + into_bound(width_emu, 0, MAX_DRAWING_EMU)
         + into_bound(height_emu, 0, MAX_DRAWING_EMU)
         + repair_turn(rotation)
+}
+
+/// The turn, within one full turn, and the mirrors of `framing`.
+fn turn_alone(framing: ImageFraming) -> ImageFraming {
+    ImageFraming {
+        rotation: ImageFraming::normalize_rotation(i64::from(framing.rotation)),
+        flip_h: framing.flip_h,
+        flip_v: framing.flip_v,
+        ..ImageFraming::default()
+    }
 }
 
 fn repair_turn(turn: &mut i32) -> u32 {
@@ -540,6 +732,102 @@ mod tests {
         assert_eq!(box_of(frame(90).stretched(2.0, 1.0)), (300, 50, 200, 200));
     }
 
+    fn like(degrees: i32, flip_h: bool, flip_v: bool) -> ImageFraming {
+        ImageFraming {
+            rotation: degrees * 60_000,
+            flip_h,
+            flip_v,
+            ..ImageFraming::default()
+        }
+    }
+
+    /// Issue #1099 - a member at the right end of a group: turned with it by a
+    /// quarter it stands at the bottom, mirrored it is at the left end and its
+    /// own turn goes the other way round; and every way back is exact.
+    #[test]
+    fn a_group_carries_its_members() {
+        let member = ShapeFrame {
+            x_emu: 800,
+            y_emu: 200,
+            width_emu: 200,
+            height_emu: 100,
+            rotation: 10 * 60_000,
+            ..Default::default()
+        };
+        let size = (1_000, 500);
+        /* Its centre is 400 right of the group's. */
+        let quarter = member.carried(&like(90, false, false), size);
+        assert_eq!((quarter.x_emu, quarter.y_emu), (400, 600));
+        assert_eq!(quarter.rotation, 100 * 60_000);
+        let mirrored = member.carried(&like(0, true, false), size);
+        assert_eq!((mirrored.x_emu, mirrored.y_emu), (0, 200));
+        assert_eq!((mirrored.rotation, mirrored.flip_h), (350 * 60_000, true));
+        for (degrees, h, v) in [(90, false, false), (33, true, false), (200, true, true)] {
+            let by = like(degrees, h, v);
+            assert_eq!(member.carried(&by, size).uncarried(&by, size), member);
+        }
+    }
+
+    /// Who says how a drawing is turned: its one shape, else the group; a
+    /// canvas, SmartArt and what is not understood cannot be turned.
+    #[test]
+    fn a_drawing_knows_what_is_turned() {
+        let shape = |x_emu| Shape {
+            frame: ShapeFrame {
+                x_emu,
+                width_emu: 100,
+                height_emu: 50,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let of = |shapes: Vec<Shape>, width_emu| Drawing {
+            width_emu,
+            height_emu: 50,
+            shapes,
+            ..Default::default()
+        };
+        let to = like(90, true, false);
+        let mut one = of(vec![shape(0)], 100);
+        assert!(one.set_turn(to) && !one.set_turn(to));
+        assert_eq!((one.turn(), one.turns), (Some(to), Turns::AsDrawn));
+        assert_eq!(one.shapes[0].frame.framing(), to);
+
+        let two = of(vec![shape(0), shape(300)], 400);
+        let mut turned = two.clone();
+        assert_eq!(turned.turn(), Some(ImageFraming::default()));
+        assert!(turned.set_turn(to) && !turned.set_turn(to));
+        assert_eq!((turned.turn(), turned.turns), (Some(to), Turns::Group(to)));
+        assert!(turned.set_turn(ImageFraming::default()));
+        assert_eq!(turned, two);
+
+        /* A group of one is no shape: its own turn is not its member's. */
+        let mut group = of(vec![one.shapes[0].clone()], 100).into_group(like(0, false, false));
+        assert_eq!(group.turn(), Some(ImageFraming::default()));
+        assert!(group.set_turn(like(10, false, false)));
+        assert_eq!(group.shapes[0].frame.rotation, 100 * 60_000);
+
+        for still in [
+            Drawing {
+                on_resize: OnResize::Canvas,
+                ..two.clone()
+            },
+            Drawing {
+                on_resize: OnResize::Keep,
+                ..two.clone()
+            },
+            Drawing {
+                turns: Turns::Not,
+                ..two.clone()
+            },
+            Drawing::unsupported(UnsupportedDrawing::Chart, 5, 5),
+        ] {
+            let mut d = still.clone();
+            assert!(d.turn().is_none() && !d.set_turn(to));
+            assert_eq!(d, still);
+        }
+    }
+
     #[test]
     fn a_hostile_drawing_is_brought_into_the_bounds() {
         let shape = Shape {
@@ -560,10 +848,12 @@ mod tests {
             width_emu: i64::MAX,
             height_emu: 5,
             shapes: vec![shape; MAX_SHAPES + 1],
+            turns: Turns::Group(like(400, false, false)),
             ..Default::default()
         };
         assert!(d.first_beyond_bound().is_some());
-        assert_eq!(d.repair_bounds(), 2 + 5 * MAX_SHAPES as u32);
+        assert_eq!(d.repair_bounds(), 3 + 5 * MAX_SHAPES as u32);
+        assert_eq!(d.turns, Turns::Group(like(40, false, false)));
         assert_eq!(d.first_beyond_bound(), None);
         assert_eq!(d.repair_bounds(), 0);
         assert_eq!(d.shapes[0].frame.x_emu, -MAX_DRAWING_EMU);

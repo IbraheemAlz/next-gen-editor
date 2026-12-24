@@ -29,7 +29,7 @@
  * sentinel at byte offset `at` of its paragraph; "before" is `at`, "after"
  * is `at + 3`. In an RTL paragraph the byte order is the reverse of the
  * visual one, so "visual left" is `after` there (`ImageRect.rtl`). */
-import { shortcutChord } from '@nge/core';
+import { bandOf, shortcutChord } from '@nge/core';
 import type {
     BlockPath,
     Command,
@@ -68,6 +68,9 @@ export interface KeyedImage {
      *  the note being edited (issue #853), `'TextBox'` for a text-box picture,
      *  absent for a body picture. */
     storyArea?: HeaderFooterArea | undefined;
+    /** Issue #162 — `ImageRect.band`: the header or footer it stands in, itself
+     *  or in a text box there. */
+    band?: HeaderFooterArea | undefined;
     /** The picture's paragraph runs right-to-left (`ImageRect.rtl`). */
     rtl: boolean;
     /** Text runs around it, or it lies over or under the text. */
@@ -79,13 +82,22 @@ export interface ActiveStory {
     /** `BridgeStoryRef.area` (`'TextBox'`, a header / footer area, …) —
      *  absent for the body. */
     area: string;
+    /** A text box of a header or footer: `"<rid of the part>:<its boxes>"`. */
     rid: string;
+    /** Issue #162 — the header or footer such a text box stands in. */
+    band?: string | undefined;
 }
 
 /** The picture fields that say which story it belongs to. */
-export type ImageStoryFields = Pick<KeyedImage, 'story' | 'storyRid' | 'storyArea'>;
+export type ImageStoryFields = Pick<KeyedImage, 'story' | 'storyRid' | 'storyArea' | 'band'>;
 
-const isBandArea = (area: string | undefined): boolean => area === 'Header' || area === 'Footer';
+/** The header or footer part a story is of; `undefined` elsewhere. */
+function partOf(story: ActiveStory | undefined): string | undefined {
+    const band = bandOf(story);
+    if (!story || !band) return undefined;
+    const boxed = story.area === 'TextBox';
+    return `${band}:${boxed ? story.rid.slice(0, story.rid.lastIndexOf(':')) : story.rid}`;
+}
 
 /** The story a picture's positions are rooted in, as `ActiveStory`
  *  (`undefined` = the body). Issue #573 — a header / footer picture's is
@@ -93,18 +105,18 @@ const isBandArea = (area: string | undefined): boolean => area === 'Header' || a
 export function storyOfImage(img: ImageStoryFields): ActiveStory | undefined {
     const area = img.storyArea;
     if (area !== undefined && area !== 'TextBox') return { area, rid: img.storyRid };
-    return img.story.length === 0 ? undefined : { area: 'TextBox', rid: img.storyRid };
+    if (img.story.length === 0) return undefined;
+    return { area: 'TextBox', rid: img.storyRid, ...(img.band && { band: img.band }) };
 }
 
 /** Issue #573 — whether a click may select `img` while `active` is the
  *  story being edited (clean-room memo §2: only the active story's drawing
  *  layer is hit-tested). A header / footer picture only while its own part
- *  is edited, and while a part is edited only its pictures; a body or
- *  text-box picture from the body or a text box (issue #506: the click
- *  enters the picture's story). */
+ *  is edited, and while a part is edited only its pictures, the ones in its
+ *  text boxes too (issue #162); a body or text-box picture from the body or a
+ *  text box (issue #506: the click enters the picture's story). */
 export function pictureHittable(img: ImageStoryFields, active?: ActiveStory): boolean {
-    if (isBandArea(img.storyArea) || isBandArea(active?.area)) return storyMatches(img, active);
-    return true;
+    return partOf(storyOfImage(img)) === partOf(active);
 }
 
 export type ImageEdge = 'before' | 'after';

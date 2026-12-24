@@ -6,7 +6,7 @@
 
 use crate::lazy_nav::top_block_of;
 use crate::{
-    Engine, EngineBlockPath, EnginePos, StoryTarget, bridge_to_engine_path, hf_role_to_engine,
+    Engine, EnginePos, StoryTarget, bridge_to_engine_path, hf_role_to_engine,
     paragraph_base_direction, to_bridge_pos, to_engine_pos,
 };
 use bridge::{
@@ -73,13 +73,7 @@ impl Engine {
                 "SetPageNumbering: no such number format",
             );
         };
-        /* Issue #998 - every section the selection touches; the one a header
-        or a note stands in. */
-        let story = self.story_active().then(|| {
-            let (block, _) = self.section_anchor_for_toggles();
-            to_bridge_pos(EnginePos::new(EngineBlockPath::top(block), 0))
-        });
-        let scope = match self.section_scope("SetPageNumbering", story) {
+        let scope = match self.section_scope("SetPageNumbering", None) {
             Ok(scope) => scope,
             Err(e) => return *e,
         };
@@ -103,7 +97,11 @@ impl Engine {
         if let Some(refused) = self.refuse_untracked("Page numbers: a header or footer line") {
             return refused;
         }
+        let boxed = self.band_box_history();
         self.push_edit(doc);
+        if boxed.is_some() {
+            self.settle_band_box(boxed.as_ref());
+        }
         if let Some(open) = open
             && let Some(sel) = self.selection.as_mut()
             && let Ok([anchor, caret]) = <[EnginePos; 2]>::try_from(open.carets)
@@ -136,10 +134,12 @@ impl Engine {
 
     /// The kind of page the caret stands on.
     fn page_role_at_caret(&self) -> HeaderFooterRole {
+        if let Some(band) = self.active_story.band() {
+            return band.part.role;
+        }
         let page = match &self.active_story {
-            StoryTarget::Header { role, .. } | StoryTarget::Footer { role, .. } => return *role,
             StoryTarget::Note { page, .. } | StoryTarget::TextBox { page, .. } => Some(*page),
-            StoryTarget::Body => None,
+            StoryTarget::Body | StoryTarget::Header { .. } | StoryTarget::Footer { .. } => None,
         };
         let (block, _) = self.section_anchor_for_toggles();
         let two_sided = self.undo.current().settings.even_and_odd_headers;

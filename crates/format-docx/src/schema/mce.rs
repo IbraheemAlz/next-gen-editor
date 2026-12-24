@@ -240,6 +240,44 @@ pub(crate) fn select_branch(fragment: &[u8]) -> Option<(usize, usize)> {
     }
 }
 
+/// The content of every branch of an `<mc:AlternateContent>`, in order;
+/// empty for another element.
+pub(crate) fn branches(fragment: &[u8]) -> Vec<(usize, usize)> {
+    let mut reader = Reader::from_reader(fragment);
+    reader.config_mut().trim_text(false);
+    let mut out = Vec::new();
+    let mut buf = Vec::new();
+    let mut inside = false;
+    while let Ok(ev) = reader.read_event_into(&mut buf) {
+        match ev {
+            Event::Start(e) if !inside => {
+                if e.name().as_ref() != b"mc:AlternateContent" {
+                    break;
+                }
+                inside = true;
+            }
+            Event::Start(e) => {
+                let end = e.to_end().into_owned();
+                let branch = matches!(e.name().as_ref(), b"mc:Choice" | b"mc:Fallback");
+                let from = reader.buffer_position() as usize;
+                let mut skip = Vec::new();
+                if reader.read_to_end_into(end.name(), &mut skip).is_err() {
+                    break;
+                }
+                let past = reader.buffer_position() as usize;
+                let to = past.saturating_sub(end.name().as_ref().len() + 3);
+                if branch {
+                    out.push((from, to.max(from)));
+                }
+            }
+            Event::End(_) | Event::Eof => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    out
+}
+
 /// [`select_branch`] as a slice of `fragment`.
 pub(crate) fn selected_content(fragment: &[u8]) -> Option<&[u8]> {
     let (s, e) = select_branch(fragment)?;

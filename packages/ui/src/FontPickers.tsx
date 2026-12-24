@@ -59,6 +59,7 @@ import { focusEditorInput } from './focus';
 import { slotFromTheme, substituteMarker, substituteMarkerTitle } from './fontSourceMarkers';
 import { FontDialog } from './FontDialog';
 import { Icon } from './icons';
+import { t } from './language';
 import { leaveOnPress } from './leaveOnPress';
 import { protectionGate } from './protectionGate';
 import './FontPickers.css';
@@ -66,7 +67,10 @@ import './FontPickers.css';
 /** Word's list — the sizes Ctrl+Shift+> / < walk (`engine::FONT_SIZE_LIST`,
  *  issue #848). */
 const FONT_SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
-const SIZE_KEYS = `(${formatShortcutLabel('font-larger')} larger, ${formatShortcutLabel('font-smaller')} smaller)`;
+const SIZE_KEYS = {
+    larger: formatShortcutLabel('font-larger') ?? '',
+    smaller: formatShortcutLabel('font-smaller') ?? '',
+};
 
 export const FontPickers: Component = () => {
     const cmd = createEditorCommands();
@@ -210,19 +214,27 @@ export const FontPickers: Component = () => {
                 <select
                     ref={familyEl}
                     class="nge-select nge-font__family"
-                    aria-label="Font family"
+                    aria-label={t('Font family')}
                     aria-busy={pending()}
                     disabled={!ready() || gate.locked()}
                     data-nge-mixed={familyMixed() ? '' : undefined}
                     title={
                         gate.refusal()?.title ??
                         (substitute()
-                            ? `${resolvedName()} — ${fromTheme() ? 'from the document theme, ' : ''}not installed; laid out with ${substitute()}`
+                            ? t(
+                                  fromTheme()
+                                      ? '{font} — from the document theme, not installed; laid out with {substitute}'
+                                      : '{font} — not installed; laid out with {substitute}',
+                                  { font: resolvedName(), substitute: substitute() ?? '' },
+                              )
                             : fromTheme()
-                              ? `${resolvedName()} — from the document theme`
+                              ? t('{font} — from the document theme', { font: resolvedName() })
                               : standIn()
-                                ? `${resolvedName()} — drawn with ${standIn()}`
-                                : 'Font family')
+                                ? t('{font} — drawn with {substitute}', {
+                                      font: resolvedName(),
+                                      substitute: standIn() ?? '',
+                                  })
+                                : t('Font family'))
                     }
                     data-nge-command="APPLY_FORMATTING"
                     {...choiceList((id) => void applyFamily(id))}
@@ -250,8 +262,8 @@ export const FontPickers: Component = () => {
                 <Show when={!pending() && fromTheme() && !substitute()}>
                     <Origin
                         kind="theme"
-                        title="This font comes from the document theme"
-                        text="(theme)"
+                        title={t('This font comes from the document theme')}
+                        text={t('(theme)')}
                     />
                 </Show>
                 <Show when={!pending() && substitute()}>
@@ -271,14 +283,17 @@ export const FontPickers: Component = () => {
                 min="4"
                 max="400"
                 step="any"
-                aria-label="Font size (pt)"
+                aria-label={t('Font size (pt)')}
                 disabled={!ready() || gate.locked()}
                 data-nge-mixed={sizeMixed() ? '' : undefined}
                 placeholder={sizeMixed() ? '—' : undefined}
                 title={gate.title(
-                    sizeMixed()
-                        ? `Font size in points — the selection holds several sizes ${SIZE_KEYS}`
-                        : `Font size in points ${SIZE_KEYS}`,
+                    t(
+                        sizeMixed()
+                            ? 'Font size in points — the selection holds several sizes ({larger} larger, {smaller} smaller)'
+                            : 'Font size in points ({larger} larger, {smaller} smaller)',
+                        SIZE_KEYS,
+                    ),
                 )}
                 onInput={() => sizeDraft.typed()}
                 onChange={(e) => {
@@ -330,10 +345,10 @@ export const FontDialogButton: Component = () => {
             class="nge-btn nge-font__more"
             type="button"
             aria-haspopup="dialog"
-            aria-label="Font dialog: format Latin and complex-script text separately"
+            aria-label={t('Font dialog: format Latin and complex-script text separately')}
             title={gate.title(
                 withShortcut(
-                    'Font… — family, size, bold and italic for Latin text and for complex scripts (Arabic, Hebrew, …) separately',
+                    t('Font… — family, size, bold and italic for Latin text and for complex scripts (Arabic, Hebrew, …) separately'),
                     'font-dialog',
                 ),
             )}
@@ -342,7 +357,7 @@ export const FontDialogButton: Component = () => {
             onClick={() => requestUi(engine, 'font-dialog')}
         >
             <Icon name="font" />
-            Font…
+            {t('Font…')}
         </button>
     );
 };

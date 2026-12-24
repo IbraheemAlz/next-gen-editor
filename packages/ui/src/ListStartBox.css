@@ -1,0 +1,10 @@
+.nge-list-start {
+    display: grid;
+    grid-template-columns: auto 84px auto;
+    align-items: center;
+    gap: var(--nge-space-2);
+}
+
+.nge-list-start > .nge-form__message {
+    grid-column: 1 / -1;
+}

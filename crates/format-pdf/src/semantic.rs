@@ -36,7 +36,7 @@ pub struct ParagraphSemantics {
     pub title: String,
     /// Hyperlink ranges over the paragraph's source text (`<w:hyperlink>`,
     /// `engine::Hyperlink`), non-overlapping — one `/Link` annotation per
-    /// laid-out line each range touches.
+    /// laid-out line and per floating object each range touches.
     pub links: Vec<LinkSpan>,
     /// Bookmark names anchored in this paragraph (`<w:bookmarkStart
     /// w:name>`) — the destinations of internal links. A bookmark resolves
@@ -59,6 +59,13 @@ pub struct ParagraphSemantics {
     /// hidden (`<w:vanish/>`): no glyph stands for them, and a link's
     /// description leaves them out.
     pub hidden: Vec<(u32, u32)>,
+}
+
+impl ParagraphSemantics {
+    /// The index of the link over the source byte `at`.
+    fn link_over(&self, at: u32) -> Option<usize> {
+        self.links.iter().position(|l| l.start <= at && at < l.end)
+    }
 }
 
 /// Issue #360 — a list paragraph (tagging).
@@ -215,7 +222,8 @@ pub(crate) struct Placement {
 }
 
 /// One laid-out line's share of a hyperlink: the union of the link's
-/// glyph boxes on that line, PDF space `[x0, y0, x1, y1]`.
+/// glyph boxes on that line, PDF space `[x0, y0, x1, y1]`; or the box of a
+/// floating object in it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct LinkHit {
     pub para: u32,
@@ -293,20 +301,29 @@ impl<'s> SemCtx<'s> {
     /// bookmarked paragraph, and every line's share of each hyperlink:
     /// the union of the glyph boxes (pen position × `x_advance`, the line
     /// box's full height) whose source byte falls in the link — BiDi runs
-    /// are visual, so this is a per-glyph test, not a range clip.
-    pub fn paragraph_placed(&self, para: &layout::ParagraphBox, x: f32, top: f32) {
+    /// are visual, so this is a per-glyph test, not a range clip. `outer` is
+    /// what the text it stands in is turned by (issue #1061).
+    pub fn paragraph_placed(
+        &self,
+        para: &layout::ParagraphBox,
+        x: f32,
+        top: f32,
+        outer: layout::Transform,
+    ) {
         let id = para.source_paragraph_id;
         let Some(meta) = self.sem.paragraph(id) else {
             return;
         };
         let mut st = self.st.borrow_mut();
         let (page, page_h) = (st.page, st.page_h);
+        let on_page = |rect: [f32; 4]| match outer == layout::Transform::IDENTITY {
+            true => rect,
+            false => outer.map_rect(rect),
+        };
         if meta.heading.is_some() || !meta.bookmarks.is_empty() {
-            let placement = Placement {
-                page,
-                x,
-                top: page_h - top,
-            };
+            let y = page_h - top;
+            let [x, _, _, top] = on_page([x, y - para.size.height, x + para.size.width, y]);
+            let placement = Placement { page, x, top };
             st.placements.entry(id).or_insert(placement);
         }
         if !self.links || meta.links.is_empty() {
@@ -321,7 +338,7 @@ impl<'s> SemCtx<'s> {
             for run in &line.runs {
                 for g in &run.glyphs {
                     let at = run.source_range.start + g.cluster;
-                    if let Some(i) = meta.links.iter().position(|l| l.start <= at && at < l.end)
+                    if let Some(i) = meta.link_over(at)
                         && g.x_advance > 0.0
                     {
                         let (x0, x1) = (line_x + pen, line_x + pen + g.x_advance);
@@ -338,10 +355,35 @@ impl<'s> SemCtx<'s> {
                         para: id,
                         link,
                         page,
-                        rect: [x0, page_h - (line_top + line.height), x1, page_h - line_top],
+                        rect: on_page([
+                            x0,
+                            page_h - (line_top + line.height),
+                            x1,
+                            page_h - line_top,
+                        ]),
                     });
                 }
             }
+        }
+    }
+
+    /// The floating object at byte `at` of paragraph `para` covers `rect`
+    /// (PDF space): the link it is in, or has itself (issue #894), is there
+    /// and at no line of the text.
+    pub fn object_placed(&self, para: Option<u32>, at: u32, rect: [f32; 4]) {
+        let meta = para.filter(|_| self.links);
+        let Some(meta) = meta.and_then(|para| self.sem.paragraph(para)) else {
+            return;
+        };
+        let mut st = self.st.borrow_mut();
+        let page = st.page;
+        if let (Some(para), Some(link)) = (para, meta.link_over(at)) {
+            st.links.push(LinkHit {
+                para,
+                link,
+                page,
+                rect,
+            });
         }
     }
 

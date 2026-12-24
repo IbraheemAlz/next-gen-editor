@@ -134,6 +134,16 @@ pub fn word_units(text: &str) -> Vec<WordUnit> {
     units
 }
 
+/// Issue #1229 — the text unit a caret at byte `at` is in or touches, without
+/// the spaces behind it; of two that meet there the one that begins. `None`
+/// where the caret touches no letter or digit.
+pub fn text_at_caret(text: &str, at: usize) -> Option<(usize, usize)> {
+    let units = word_units(text);
+    let touched = |u: &&WordUnit| u.class == WordClass::Text && (u.start..=u.end).contains(&at);
+    let unit = units.iter().rev().find(touched)?;
+    Some((unit.start, unit.end))
+}
+
 /// The words of `text` — `[start, end)` each, in logical order, covering
 /// it: every non-separator unit with the separators after it (module
 /// docs).

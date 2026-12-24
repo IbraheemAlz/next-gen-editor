@@ -11,7 +11,9 @@
 pub mod command_gen;
 pub mod doc_gen;
 pub mod docx_gen;
+pub mod html_gen;
 pub mod layout_gen;
+pub mod metafile_gen;
 pub mod package_check;
 pub mod snapshot_gen;
 pub mod util;
@@ -75,9 +77,59 @@ pub fn run_doc_reader(data: &[u8]) {
     }
 }
 
-/// [`run_doc_reader`]'s invariants over one file `bytes`.
+/// `html_reader` (issue #1145) — HTML of generated pieces (see `html_gen`),
+/// opened as a file and pasted: the readers end, and a table they build has
+/// rows with cells, inside the grid a table may have.
+/// An input that is markup (a committed seed, a mutation of one) is read as
+/// it stands too.
+pub fn run_html_reader(data: &[u8]) {
+    if data.starts_with(b"<") {
+        check_html(&String::from_utf8_lossy(data));
+    }
+    check_html(&html_gen::gen_html(&mut Unstructured::new(data)));
+}
+
+fn check_html(html: &str) {
+    let page = engine::html::from_html_document(html);
+    let notes = page.notes.iter().flat_map(|note| &note.body);
+    for block in page.blocks.iter().chain(notes) {
+        check_read_table(block);
+    }
+    let pasted = engine::html::from_html_blocks(html);
+    pasted.iter().for_each(check_read_table);
+    if let Some(cells) = engine::copied_cells(&pasted) {
+        let doc = engine::DocumentTree::from_text("x");
+        let table = engine::BlockPath::top(0);
+        let doc = doc.insert_table(table.clone(), 1, 1);
+        let _ = doc.paste_cells(&table, (0, 0), cells, None);
+    }
+}
+
+fn check_read_table(block: &engine::Block) {
+    let Some(table) = block.as_table() else {
+        return;
+    };
+    let spans = table.row_spans();
+    assert_eq!(spans.len(), table.rows.len());
+    assert!(table.grid_width() <= engine::MAX_TABLE_COLS as usize);
+    for row in &table.rows {
+        assert!(!row.cells.is_empty(), "html_reader: a row without cells");
+        for (_, start, span) in row.grid_extents() {
+            assert!(
+                start + span <= table.grid_width(),
+                "html_reader: a cell outside the grid"
+            );
+        }
+        for cell in &row.cells {
+            cell.blocks.iter().for_each(check_read_table);
+        }
+    }
+}
+
+/// [`run_doc_reader`]'s invariants over one file `bytes`, opened with the
+/// password the generator gives a protected one (issue #582).
 pub fn check_doc_import(bytes: &[u8]) {
-    let import = match format_doc::read_doc(bytes) {
+    let import = match format_doc::read_doc_with_password(bytes, Some(doc_gen::PASSWORD)) {
         Ok(import) => import,
         Err(e) => {
             /* The message is shown verbatim: it must render. */
@@ -620,6 +672,12 @@ pub fn run_rpc_command(data: &[u8]) {
             );
         }
     }
+    /* Issue #445 — the sequence may have given the document a password: what
+    is looked at below is the package, not the encrypted file around it. */
+    engine.apply_sync(bridge::Command::SetDocumentPassword {
+        password: None,
+        withheld: false,
+    });
     /* Issue #467 — and whatever the sequence left, saving it yields no
     forbidden character (a typed refusal is a different invariant's). */
     if let bridge::Event::DocumentSaved { bytes, .. } = engine.apply_sync(bridge::Command::SaveDocx)
@@ -1108,6 +1166,50 @@ pub fn run_format_pdf_image_decode(data: &[u8]) {
     }
 }
 
+/// `metafile_play` (issue #1082) — a Windows metafile, as documents carry them,
+/// through the player: the input as the file itself, and as the records of one
+/// of each kind ([`metafile_gen`]).
+pub fn run_metafile_play(data: &[u8]) {
+    check_metafile(data);
+    for file in metafile_gen::files(data) {
+        check_metafile(&file);
+    }
+}
+
+/// Never a panic, and what is played holds what the painters count on: finite
+/// numbers, no more marks, words and bitmaps than the player promises.
+fn check_metafile(file: &[u8]) {
+    use layout::metafile::{MAX_BITMAPS, MAX_MARKS, MAX_WORDS, What, read};
+    let Some(m) = read(file) else {
+        return;
+    };
+    let finite = |all: &[f32]| all.iter().all(|v| v.is_finite());
+    assert!(m.size.width > 0.0 && m.size.height > 0.0 && finite(&[m.size.width, m.size.height]));
+    assert!(!m.marks.is_empty() && m.marks.len() <= MAX_MARKS);
+    assert!(m.bitmaps() <= MAX_BITMAPS);
+    let mut words = 0;
+    for mark in &m.marks {
+        assert!(mark.clip.is_none_or(|clip| finite(&clip)));
+        match &mark.what {
+            What::Path(path) => assert!(path.is_finite(), "{path:?}"),
+            What::Words(w) => {
+                words += 1;
+                assert!(w.em > 0.0 && !w.text.is_empty(), "{w:?}");
+                assert!(finite(&[w.at.x, w.at.y, w.em, w.stretch, w.turn]), "{w:?}");
+                assert!(w.width.is_none_or(f32::is_finite), "{w:?}");
+            }
+            What::Bitmap(b) => assert!(b.number < m.bitmaps() && finite(&b.rect), "{b:?}"),
+        }
+    }
+    assert!(words <= MAX_WORDS);
+    for number in 0..m.bitmaps().min(4) {
+        let Some(pixels) = m.bitmap(file, number) else {
+            continue;
+        };
+        let _ = format_pdf::prepare_image(&pixels, "", format_pdf::AlphaMode::SoftMask, true);
+    }
+}
+
 /// Issue #348 — the hostile `.docx` seeds of `corpus/docx_reader/`: `(file
 /// name, package bytes, the limit [`read_raw_package`] must refuse it with
 /// — `None` when it must read)`. Built by `format_docx::test_fixtures`, so
@@ -1563,7 +1665,8 @@ mod tests {
                 .collect();
             if let Some(bytes) = doc_gen::spliced(&data) {
                 check_doc_import(&bytes);
-                imported += usize::from(format_doc::read_doc(&bytes).is_ok());
+                let read = format_doc::read_doc_with_password(&bytes, Some(doc_gen::PASSWORD));
+                imported += usize::from(read.is_ok());
             }
         }
         assert!(imported * 5 >= N, "only {imported} of {N} splices imported");
@@ -1582,8 +1685,8 @@ mod tests {
                 committed == bytes,
                 "{name} is stale — run examples/regen-seeds"
             );
-            let import =
-                format_doc::read_doc(&bytes).unwrap_or_else(|e| panic!("{name} must import: {e}"));
+            let import = format_doc::read_doc_with_password(&bytes, Some(doc_gen::PASSWORD))
+                .unwrap_or_else(|e| panic!("{name} must import: {e}"));
             assert!(import.document.paragraph_count() >= 1, "{name}");
             run_doc_reader(&bytes);
         }
@@ -1999,6 +2102,24 @@ mod tests {
             }
             let mutated = snapshot_gen::mutate_snapshot(&mut Unstructured::new(&noise), snap, None);
             run_snapshot_decode(&mutated);
+        }
+    }
+
+    #[test]
+    fn metafile_seeds_are_committed() {
+        for (name, bytes) in metafile_gen::seeds() {
+            let path = format!("{}/corpus/metafile_play/{name}", env!("CARGO_MANIFEST_DIR"));
+            let committed = std::fs::read(&path).unwrap_or_default();
+            assert!(committed == bytes, "{name}: run examples/regen-seeds");
+            run_metafile_play(&bytes);
+        }
+        /* The two files are pictures, and the records become some. */
+        let [(_, emf), (_, wmf), (_, records)] = &metafile_gen::seeds()[..] else {
+            panic!("three seeds");
+        };
+        let [first, second] = &metafile_gen::files(records);
+        for file in [emf, wmf, first, second] {
+            assert!(layout::metafile::read(file).is_some());
         }
     }
 

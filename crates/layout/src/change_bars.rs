@@ -46,9 +46,15 @@ pub fn mark_changed_lines(page: &mut PageBox, style: ChangeBarStyle) {
         let rects = lines.bars().into_iter();
         bars.extend(rects.map(|(top, bottom)| (x, top, width, bottom - top)));
     }
-    page.decor.change_bars = ChangeBars {
-        color: style.color,
-        bars,
+    /* The first change of a document gives its page a bar and leaves the others
+    as they are. */
+    page.decor.change_bars = if bars.is_empty() {
+        ChangeBars::default()
+    } else {
+        ChangeBars {
+            color: style.color,
+            bars,
+        }
     };
 }
 
@@ -194,6 +200,20 @@ impl Lines {
             let merged = |c: &&TableCellBox| c.v_merge != engine::VMergeRole::Continue;
             for cell in row.cells.iter().filter(merged) {
                 let top = y + cell.origin.y + cell.padding_top;
+                if let Some(turn) = cell.turn {
+                    /* Issue #1061 — turned lines stand beside each other: all
+                    of them are one line of the page. */
+                    let mut own = Lines::default();
+                    for block in &cell.content {
+                        own.block(block, 0.0, f32::INFINITY, changed || row.changed);
+                    }
+                    let any = own.0.iter().any(|l| l.2);
+                    let bottom = (top + turn.length).min(limit);
+                    if top < limit {
+                        self.0.push((top, bottom, any));
+                    }
+                    continue;
+                }
                 for block in &cell.content {
                     self.block(block, top, limit, changed || row.changed);
                 }

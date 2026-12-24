@@ -1573,6 +1573,11 @@ pub use settings::*;
 mod tab_details;
 pub use tab_details::*;
 
+/// Issue #264 — comments in headers, footers, notes and text boxes.
+#[path = "test_fixtures_story_comments.rs"]
+mod story_comments;
+pub use story_comments::*;
+
 /// Issue #1073 — tab stops in the styles.
 #[path = "test_fixtures_style_tabs.rs"]
 mod style_tabs;
@@ -1592,6 +1597,16 @@ pub use table_style::*;
 #[path = "test_fixtures_table_look.rs"]
 mod table_look;
 pub use table_look::*;
+
+/// Issues #1060 / #955 — shading.
+#[path = "test_fixtures_shading.rs"]
+mod shading;
+pub use shading::*;
+
+/// Issue #1061 — turned text, text that may not wrap, text that fills its cell.
+#[path = "test_fixtures_cell_text.rs"]
+mod cell_text;
+pub use cell_text::*;
 
 /// Issue #382 — a paragraph centred by a tracked change whose
 /// `<w:pPrChange>` (`w:id="7"`, by Ann) records it right-aligned, then a
@@ -1642,6 +1657,14 @@ pub use paragraph_spacing::*;
 mod pictures;
 pub use pictures::*;
 
+/// Issue #894 — pictures with a link inside their drawing.
+#[path = "test_fixtures_linked_pictures.rs"]
+mod linked_pictures;
+pub use linked_pictures::*;
+#[path = "test_fixtures_external_pictures.rs"]
+mod external_pictures;
+pub use external_pictures::*;
+
 /* Issue #856 — shapes, groups, lines, VML and the horizontal line. */
 #[path = "test_fixtures_shapes.rs"]
 mod shapes;
@@ -1681,3 +1704,17 @@ pub use chart::*;
 #[path = "test_fixtures_notes.rs"]
 mod notes;
 pub use notes::*;
+
+/* Issue #1190 — controls that show a value of a data part. */
+#[path = "test_fixtures_bound.rs"]
+pub mod bound;
+
+/// Issue #1197 - digitally signed files.
+#[path = "test_fixtures_signed.rs"]
+mod signed;
+pub use signed::{signed_docx, with_signature};
+
+/// Issue #1193 - documents, templates and their macro kinds.
+#[path = "test_fixtures_word_files.rs"]
+mod word_files;
+pub use word_files::{word_file, word_package};

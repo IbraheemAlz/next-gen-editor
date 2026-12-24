@@ -55,12 +55,14 @@ import type {
     LogicalPos,
     LogicalRange,
     MarkupView,
+    FormattingMarkNames,
     Rect,
     BlockPath,
     BridgeWatermark,
     PageNumberPlace,
     Color,
     BorderEdges,
+    EquationAlign,
     BridgeCellBorders,
     TablePropertiesPatch,
     TableAutoFit,
@@ -79,6 +81,8 @@ import type {
     FieldKind,
     TocSwitches,
     ListKind,
+    HeadingNumbers,
+    ListFormat,
     ListNumbering,
     BridgeStyleProperties,
     BridgeColumn,
@@ -95,12 +99,16 @@ import type {
     Point,
 } from './types';
 import type { LiveCommand } from './facadeMap';
-import { insertPictures } from './pictureFiles';
+import { insertPictures, PICTURE_FIT } from './pictureFiles';
+import { wordFormatOf } from './wordFiles';
 
-/** Issue #339 — the `DocFormat` a file opens as, from its name: `.txt` →
- *  `plain_text`, `.html` / `.htm` / `.xhtml` → `html`, anything else (and no
- *  name) → `docx`. PDF is an export-only format and never inferred. */
+/** Issue #339 — the `DocFormat` a file opens as, from its name: Word's four
+ *  endings (issue #1193, `wordFiles.ts`), `.txt` → `plain_text`, `.html` /
+ *  `.htm` / `.xhtml` → `html`, anything else (and no name) → `docx`. PDF is an
+ *  export-only format and never inferred. */
 export function docFormatForFileName(name: string | undefined): DocFormat {
+    const word = wordFormatOf(name);
+    if (word !== undefined) return word;
     const ext = name?.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1];
     switch (ext) {
         case 'txt':
@@ -406,7 +414,7 @@ export interface EditorCommands {
     setParagraphAlign(align: Alignment, range?: LogicalRange): Promise<Event>;
     setParagraphDirection(direction: Direction, range?: LogicalRange): Promise<Event>;
 
-    /* Images */
+    /* Images — `fit` defaults to `PICTURE_FIT`. */
     insertImage(image: ImageBlob, at: LogicalPos, fit?: ImageFit): Promise<Event>;
     /** Issue #897 — at the engine's own caret, in whatever story is being
      *  edited, in place of a selection; several pictures one behind the other.
@@ -475,6 +483,15 @@ export interface EditorCommands {
      *  screen reader then passes it over. One undo step, none when it says
      *  so already. */
     setImageAltText(picture: PictureAddress, text: string, decorative?: boolean): Promise<Event>;
+    /** Issue #898 — an equation at the caret, what `linear` (Unicode's plain
+     *  form of mathematics, `⬚` an empty place) says built up in it; without
+     *  it an empty one, or one of the selected words. With the caret in an
+     *  equation the structure goes in there, `replace`: in place of all that
+     *  is in it. */
+    insertEquation(linear?: string, replace?: boolean): Promise<Event>;
+    /** Issue #898 — the selected equation, or the one the caret is in, on a
+     *  line of its own (`display`) or in the line of the text. */
+    setEquationLayout(display: boolean, align?: EquationAlign): Promise<Event>;
 
     /** Issues #850 / #846 — every heading of the document in order (path,
      *  level, text, number) and every bookmark, wherever it is (`hidden`:
@@ -552,6 +569,13 @@ export interface EditorCommands {
     /** Issue #860 — the text watermark behind every page, in place of the
      *  one there is; `undefined` only takes that away. */
     setWatermark(watermark: BridgeWatermark | undefined): Promise<Event>;
+    /** Issue #934 — a picture behind every page, in place of the watermark
+     *  there is. `scale`: 1 is its own size; absent, it is as large as the
+     *  page's margins allow. */
+    setPictureWatermark(
+        image: ImageBlob,
+        look: { scale?: number | undefined; washout: boolean },
+    ): Promise<Event>;
     /** Issue #860 — Word's horizontal line at the caret, in place of the
      *  selection. */
     insertHorizontalLine(): Promise<Event>;
@@ -718,6 +742,11 @@ export interface EditorCommands {
     /** Issue #77 — Alt+F9: paint `{ INSTRUCTION }` codes in place of
      *  results. Pure display state; `state.fieldCodeView()` mirrors it. */
     setFieldCodeView(enabled: boolean): Promise<Event>;
+    /** Issue #1261 — paint the formatting marks (spaces, tabs, paragraph ends,
+     *  breaks) on the pages, or stop. `names` is what the lines of the breaks
+     *  say. The screen's alone: no document, copy or export has them, and a new
+     *  engine has to be told again. */
+    setFormattingMarks(enabled: boolean, names: FormattingMarkNames): Promise<Event>;
     /** Issue #77 — replace the code of the field the caret addresses
      *  (`state.fieldAtCaret()`); the cached result stays until the next
      *  update (Word parity). `at` defaults to the live caret; pass
@@ -792,9 +821,22 @@ export interface EditorCommands {
     /** Issue #744 — Word's "Restart at 1" (`'Restart'`) / "Continue
      *  Numbering" (`'Continue'`) on the list item at `at` (default: the
      *  caret): it and the rest of its list move to a fresh numbering
-     *  instance, or join the closest previous list of the same kind. A
-     *  request that changes nothing takes no undo step. */
+     *  instance, or join the closest previous list of the same kind.
+     *  Issue #1222 — `{ StartAt: { value } }`: at any number from 0 to 32767.
+     *  A request that changes nothing takes no undo step. */
     setListNumbering(mode: ListNumbering, at?: LogicalPos): Promise<Event>;
+    /** Issues #1221 / #1223 — the bullet, the number format or the levels of
+     *  the lists the selection reaches: a list changes whole, on the level of
+     *  the item, and paragraphs in none become one. A format that is there
+     *  already takes no undo step. */
+    setListFormat(format: ListFormat, range?: LogicalRange): Promise<Event>;
+    /** Issue #1221 — the format the caret's item has, and how the headings
+     *  number themselves; answers `NUMBERING`. */
+    getNumbering(): Promise<Event>;
+    /** Issue #1224 — number the headings (`1`, `1.1`, `1.1.1`; with a word in
+     *  front of those of the first level), or take their numbers off:
+     *  `undefined`. It is the heading STYLES that change. */
+    setHeadingNumbers(numbers: HeadingNumbers | undefined): Promise<Event>;
 
     /* Paragraph formatting (Sprint 6 UI Edition). Units are points. */
     /** The indents of the selected paragraphs; a side left out stays what each
@@ -1017,11 +1059,11 @@ export interface EditorCommands {
      *  (`useDocumentDefaults()`), and omitted there too, the wire field is
      *  left out entirely — `format_docx::read_docx`'s unchanged A4 /
      *  widow-control-ON behaviour. */
-    /** Issue #345 — `opts.password` opens an encrypted (MS-OFFCRYPTO)
-     *  `.docx`: without it such a file answers `ERROR { kind:
+    /** Issues #345 / #582 — `opts.password` opens an encrypted `.docx` or
+     *  `.doc`: without it such a file answers `ERROR { kind:
      *  'EncryptedDocument' }`, with a wrong one `kind: 'WrongPassword'`.
      *  `bytes` is TRANSFERRED to the worker — keep the source (`File`) to
-     *  retry with a password. */
+     *  retry with a password. A save writes the file with it again (#445). */
     openDocument(
         bytes: Uint8Array,
         name?: string,
@@ -1046,6 +1088,12 @@ export interface EditorCommands {
     exportHtml(): Promise<Event>;
     /** `SaveDocument { format: 'plain_text' }` — `DocumentTree::to_plain_text`. */
     exportPlainText(): Promise<Event>;
+    /** Issue #445 — Word's "Encrypt with Password": the next save writes the
+     *  file with this password, without one (or with an empty one) a file
+     *  everybody can read. Answers `DOCUMENT_PASSWORD`, mirrored as
+     *  `createEditorState().filePassword()`; an `ERROR` (`OutOfRange`: more
+     *  than 255 characters) changed nothing. */
+    setDocumentPassword(password?: string): Promise<Event>;
     /** Issue #338 — back to the seeded empty document: selection, undo
      *  history, comments, revisions, media, the retained `.docx` source
      *  package and the document name are cleared (fonts, zoom and the
@@ -1127,8 +1175,10 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
            scrolls (`createZoomAnchor`) remembers what the user looks at
            before the page cards resize, and puts it back after the repaint. */
         setZoom: (scale) => {
-            if (!holdThroughZoom(engine, scale)) beginZoomAnchor(engine, scale);
-            return dispatch({ type: 'SET_ZOOM', scale });
+            const answered = holdThroughZoom(engine, scale) ?? beginZoomAnchor(engine, scale);
+            const reply = dispatch({ type: 'SET_ZOOM', scale });
+            if (answered) void reply.then(answered, answered);
+            return reply;
         },
         setDeviceScale: (scale) => dispatch({ type: 'SET_DEVICE_SCALE', scale }),
         setViewport: (rect) => dispatch({ type: 'SET_VIEWPORT', rect }),
@@ -1209,11 +1259,11 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 direction,
             }),
 
-        insertImage: (image, at, fit = 'FitWidth') =>
+        insertImage: (image, at, fit = PICTURE_FIT) =>
             dispatch({ type: 'INSERT_IMAGE', at, image, fit }, [
                 image.bytes.buffer as ArrayBuffer,
             ]),
-        insertImageAtCaret: async (image, fit = 'FitWidth') => {
+        insertImageAtCaret: async (image, fit) => {
             const insert = insertPictures('bytes' in image ? [image] : image, fit);
             if (!insert) throw new Error('no picture to insert');
             return dispatch(insert.command, insert.transfer);
@@ -1266,6 +1316,10 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 decorative,
                 story: picture.story ?? [],
             }),
+        insertEquation: (linear = '', replace = false) =>
+            dispatch({ type: 'INSERT_EQUATION', linear, replace }),
+        setEquationLayout: (display, align = 'CenterGroup') =>
+            dispatch({ type: 'SET_EQUATION_LAYOUT', display, align }),
         getDocumentOutline: () => dispatch({ type: 'GET_DOCUMENT_OUTLINE' }),
         setLink: (target, text) =>
             dispatch({
@@ -1300,6 +1354,16 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             ),
         setWatermark: (watermark) =>
             dispatch({ type: 'SET_WATERMARK', watermark }),
+        setPictureWatermark: (image, { scale, washout }) =>
+            dispatch(
+                {
+                    type: 'SET_PICTURE_WATERMARK',
+                    image,
+                    washout,
+                    ...(scale === undefined ? {} : { scale }),
+                },
+                [image.bytes.buffer as ArrayBuffer],
+            ),
         insertHorizontalLine: () => dispatch({ type: 'INSERT_HORIZONTAL_LINE' }),
         insertPageNumbers: (area, place, with_count) =>
             dispatch({ type: 'INSERT_PAGE_NUMBERS', area, place, with_count }),
@@ -1410,6 +1474,8 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         updateFields: () => dispatch({ type: 'UPDATE_FIELDS' }),
         setFieldCodeView: (enabled) =>
             dispatch({ type: 'SET_FIELD_CODE_VIEW', enabled }),
+        setFormattingMarks: (enabled, names) =>
+            dispatch({ type: 'SET_FORMATTING_MARKS', enabled, names }),
         setFieldInstruction: (instruction, at) =>
             dispatch({
                 type: 'SET_FIELD_INSTRUCTION',
@@ -1476,6 +1542,18 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 type: 'SET_LIST_NUMBERING',
                 ...placed(at),
                 mode,
+            }),
+        setListFormat: (format, range) =>
+            dispatch({
+                type: 'SET_LIST_FORMAT',
+                ...over(range),
+                format,
+            }),
+        getNumbering: () => dispatch({ type: 'GET_NUMBERING' }),
+        setHeadingNumbers: (numbers) =>
+            dispatch({
+                type: 'SET_HEADING_NUMBERS',
+                ...(numbers === undefined ? {} : { numbers }),
             }),
 
         setParagraphIndent: ({ startPt, endPt, firstLinePt }, range) =>
@@ -1680,6 +1758,11 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         exportHtml: () => dispatch({ type: 'SAVE_DOCUMENT', format: 'html' }),
         exportPlainText: () =>
             dispatch({ type: 'SAVE_DOCUMENT', format: 'plain_text' }),
+        setDocumentPassword: (password) =>
+            dispatch({
+                type: 'SET_DOCUMENT_PASSWORD',
+                ...(password === undefined ? {} : { password }),
+            }),
         closeDocument: async (opts) => {
             /* Issue #399 — the same precedence, and the same omitted key, as
                `openDocument`'s `defaults`. */

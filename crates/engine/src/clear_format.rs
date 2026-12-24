@@ -16,8 +16,9 @@
 //! paragraph is included when the selection holds its mark, or — the way
 //! people select a paragraph — its whole text
 //! ([`RangeTarget::includes_paragraph`]). A partly selected paragraph
-//! loses its characters' formatting only. The caller turns a bare caret
-//! into its whole paragraph.
+//! loses its characters' formatting only. For a bare caret the caller hands
+//! on the paragraph's mark with the word the caret touches (issue #905: Word
+//! for the web resets the paragraph and clears that word alone).
 //!
 //! # What goes, what stays
 //!
@@ -35,8 +36,9 @@
 //!
 //! The characters objects are anchored on (pictures, text boxes, note
 //! references and marks) are skipped — a note number keeps its
-//! superscript; a symbol (`<w:sym>`) is a character and is cleared. Links,
-//! fields, comments and bookmarks are ranges over the text and are never
+//! superscript; a symbol (`<w:sym>`) is a character and is cleared, and a
+//! formula loses its size and colour (issue #1027). Links, fields,
+//! comments and bookmarks are ranges over the text and are never
 //! touched: a link loses its blue underline (the `Hyperlink` character
 //! style), not its address.
 //!
@@ -159,6 +161,7 @@ fn with_look(
 pub(crate) fn cleared_run(style: &SpanStyle) -> SpanStyle {
     SpanStyle {
         bg_color: style.bg_color,
+        bg_pattern: style.bg_pattern.clone(),
         highlight: style.highlight,
         lang: style.lang.clone(),
         rtl: style.rtl,
@@ -186,11 +189,21 @@ pub(crate) fn repainted_run(target: &SpanStyle, look: &SpanStyle) -> SpanStyle {
 impl Paragraph {
     /// The byte extents of the characters that are OBJECTS, not text: every
     /// inline object's sentinel but a symbol's (`<w:sym>` draws one glyph:
-    /// a character). Clearing and painting formatting skip them.
+    /// a character). The Format Painter copies no formatting from them.
     pub(crate) fn object_extents(&self) -> Vec<(u32, u32)> {
+        self.extents_of(|kind| !matches!(kind, InlineKind::Symbol { .. }))
+    }
+
+    /// The objects clearing and painting formatting skip: a formula has a size
+    /// and a colour as text has (issue #1027).
+    pub(crate) fn unwritten_extents(&self) -> Vec<(u32, u32)> {
+        self.extents_of(|kind| !matches!(kind, InlineKind::Symbol { .. } | InlineKind::Math { .. }))
+    }
+
+    fn extents_of(&self, counts: impl Fn(&InlineKind) -> bool) -> Vec<(u32, u32)> {
         self.inline_objects
             .iter()
-            .filter(|o| !matches!(o.kind, InlineKind::Symbol { .. }))
+            .filter(|o| counts(&o.kind))
             .map(|o| {
                 let len = self
                     .text
@@ -205,15 +218,17 @@ impl Paragraph {
     /// The paragraph with the bytes `[lo, hi)` cleared, object characters
     /// left alone (module docs).
     fn with_cleared_text(&self, lo: u32, hi: u32) -> Paragraph {
-        let objects = self.object_extents();
+        let objects = self.unwritten_extents();
         let edges: Vec<u32> = objects.iter().flat_map(|&(a, b)| [a, b]).collect();
-        self.restyle_pieces(lo, hi, &edges, |at, style| {
+        let mut cleared = self.restyle_pieces(lo, hi, &edges, |at, style| {
             if objects.iter().any(|&(a, b)| a <= at && at < b) {
                 style
             } else {
                 cleared_run(&style)
             }
-        })
+        });
+        cleared.plain_formulas(lo, hi);
+        cleared
     }
 
     /// The paragraph MARK cleared: its modeled formatting
@@ -239,14 +254,52 @@ impl Paragraph {
         clear_mark_fragment(&mut self.props.grab_bag);
     }
 
+    /// `direct` as properties of this paragraph: its attachments stay, the
+    /// unmodeled `<w:pPr>` children that are no formatting and a recorded
+    /// change.
+    pub(crate) fn attached_to(&self, direct: ParaProperties) -> ParaProperties {
+        let own = &self.direct_overrides;
+        ParaProperties {
+            change: own.change.clone(),
+            grab_bag: with_look(
+                &own.grab_bag,
+                KEPT_PARAGRAPH_CHILDREN,
+                paragraph_look_fragments(&direct.grab_bag),
+            ),
+            ..direct
+        }
+    }
+
+    /// The paragraph in the style `style_id` with the direct properties
+    /// `direct` and nothing of its own beside them. The caller re-stamps the
+    /// list markers ([`DocumentTree::with_list_markers_refreshed`]).
+    pub(crate) fn take_properties(
+        &mut self,
+        cascade: &StyleCascade<'_>,
+        defaults: &ParaProperties,
+        style_id: Option<String>,
+        direct: ParaProperties,
+    ) {
+        /* `recompute` reads the paragraph's own list binding off the state
+        it is handed: settle the resolved side first, or the old list would
+        come back as the paragraph's own (as in `para_change::reject`). */
+        self.props = cascade.resolve(defaults, style_id.as_deref(), &direct);
+        self.list_item = self.props.list_binding();
+        self.direct_overrides = direct;
+        self.style_id = style_id;
+        cascade.recompute(self, defaults);
+        if self.list_item.is_none() {
+            self.resolved_marker = None;
+            self.resolved_list_indent = None;
+        }
+    }
+
     /// Give the paragraph the style `style_id` and the direct properties
     /// `direct` (Clear Formatting, the Format Painter), its attachments kept
-    /// — the unmodeled `<w:pPr>` children that are no formatting and a
-    /// recorded change — and its DIRECTION too: whatever the new style says,
-    /// a paragraph is never turned around (`<w:bidi/>` is spelled directly
-    /// where the style would). One that already is so is not touched. The
-    /// caller re-stamps the list markers
-    /// ([`DocumentTree::with_list_markers_refreshed`]).
+    /// ([`Self::attached_to`]) and its DIRECTION too: whatever the new style
+    /// says, a paragraph is never turned around (`<w:bidi/>` is spelled
+    /// directly where the style would). One that already is so is not
+    /// touched. The caller re-stamps the list markers.
     pub(crate) fn restate_properties(
         &mut self,
         cascade: &StyleCascade<'_>,
@@ -255,16 +308,10 @@ impl Paragraph {
         direct: ParaProperties,
     ) {
         let own = &self.direct_overrides;
-        let mut direct = ParaProperties {
+        let mut direct = self.attached_to(ParaProperties {
             direction: own.direction,
-            change: own.change.clone(),
-            grab_bag: with_look(
-                &own.grab_bag,
-                KEPT_PARAGRAPH_CHILDREN,
-                paragraph_look_fragments(&direct.grab_bag),
-            ),
             ..direct
-        };
+        });
         if direct.list_item == self.direct_list_binding()
             && style_id == self.style_id
             && direct
@@ -277,23 +324,11 @@ impl Paragraph {
         }
         let ltr = TextDirection::Ltr;
         let direction = self.props.direction.unwrap_or(ltr);
-        let mut props = cascade.resolve(defaults, style_id.as_deref(), &direct);
+        let props = cascade.resolve(defaults, style_id.as_deref(), &direct);
         if props.direction.unwrap_or(ltr) != direction {
             direct.direction = Some(direction);
-            props = cascade.resolve(defaults, style_id.as_deref(), &direct);
         }
-        /* `recompute` reads the paragraph's own list binding off the state
-        it is handed: settle the resolved side first, or the old list would
-        come back as the paragraph's own (as in `para_change::reject`). */
-        self.list_item = props.list_binding();
-        self.props = props;
-        self.direct_overrides = direct;
-        self.style_id = style_id;
-        cascade.recompute(self, defaults);
-        if self.list_item.is_none() {
-            self.resolved_marker = None;
-            self.resolved_list_indent = None;
-        }
+        self.take_properties(cascade, defaults, style_id, direct);
     }
 }
 
@@ -431,7 +466,7 @@ fn takes_default_style(para: &Paragraph, cascade: &StyleCascade<'_>) -> bool {
 
 impl DocumentTree {
     /// Issue #847 — clear the formatting of `targets` (a linear range's, a
-    /// cell rectangle's, or a bare caret's whole paragraph) as `scope` says
+    /// cell rectangle's, or what a bare caret stands for) as `scope` says
     /// (module docs), recording it as `review` says. `None` when nothing
     /// changed: no undo step, nothing dirtied.
     pub fn try_clear_formatting(

@@ -3,7 +3,7 @@
 //! Nightly Rust is not installed in this environment and must not be
 //! installed (binding rule 1) — `cargo +nightly fuzz run` is the real
 //! libFuzzer flow, exercised only in CI (`.github/workflows/fuzz-nightly.yml`).
-//! This binary proves the six targets' generators + `run_*` bodies work
+//! This binary proves all targets' generators + `run_*` bodies work
 //! *right now* on stable, in two passes per target:
 //!
 //! 1. **Corpus pass** — every file under `fuzz/corpus/<target>/` (binding
@@ -658,7 +658,7 @@ fn main() {
     if timeout_secs != 0 {
         println!("smoke: per-input timeout = {timeout_secs} s (SMOKE_TIMEOUT_SECS)");
     }
-    let targets: [(&str, &str, TargetFn); 7] = [
+    let targets: [(&str, &str, TargetFn); 8] = [
         ("docx_reader", "docx_reader", engine_fuzz::run_docx_reader),
         (
             "docx_roundtrip",
@@ -683,6 +683,14 @@ fn main() {
         ),
         /* Issue #567 — the legacy `.doc` importer. */
         ("doc_reader", "doc_reader", engine_fuzz::run_doc_reader),
+        /* Issue #1145 — pasted HTML. */
+        ("html_reader", "html_reader", engine_fuzz::run_html_reader),
+        /* Issue #1082 — EMF and WMF pictures. */
+        (
+            "metafile_play",
+            "metafile_play",
+            engine_fuzz::run_metafile_play,
+        ),
     ];
     if let Some(only) = &opts.only
         && !targets.iter().any(|(name, _, _)| name == only)

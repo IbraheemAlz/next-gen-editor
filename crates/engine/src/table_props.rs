@@ -20,12 +20,14 @@
 //! document of ours, a pasted table) states its grid from its first width
 //! edit on, so the columns nobody touched stay where they are.
 
-use crate::direct_borders::{BorderEdges, cell_borders_showing};
-use crate::table_style::{cell_style_v_align, resolve_cell_borders, row_style};
+use crate::cell_look;
+use crate::table_style::{cell_style_text, cell_style_v_align, row_style};
+use crate::text_ground::NO_COLOR;
 use crate::{
-    Alignment, BlockPath, CellBorders, CellMargins, CellWidth, DocumentTree, GridRect,
-    MAX_POINT_FIELD_TWIPS, RowFormat, RowHeight, RowProperties, StyledRowProps, Table, TableFormat,
-    TableLayout, TableLook, TableRow, VMergeRole, VerticalAlign, row_extents,
+    Alignment, BlockPath, CellBorders, CellMargins, CellTextDirection, CellWidth, DocumentTree,
+    GridRect, MAX_POINT_FIELD_TWIPS, RowFormat, RowHeight, RowProperties, StyledRowProps, Table,
+    TableFormat, TableLayout, TableLook, TableRow, TextTurn, VMergeRole, VerticalAlign,
+    row_extents,
 };
 
 /// One change of a table's properties; `None` leaves a property alone.
@@ -72,11 +74,15 @@ pub struct ColumnPropsEdit {
 pub struct CellPropsEdit {
     pub rect: GridRect,
     pub v_align: Option<VerticalAlign>,
-    /// `<w:shd>`; `Some(None)` takes the cells' own fill off.
+    /// Issue #1061 — `<w:textDirection>`.
+    pub text_direction: Option<CellTextDirection>,
+    /// `<w:shd>`; `Some(None)` is "No Color": the cells show none, whatever
+    /// their table style paints (issue #955).
     pub fill: Option<Option<[u8; 4]>>,
-    /// The outer lines the cells show from now on, whatever their table and
-    /// table style draw (issue #864), and which of them this is about.
-    pub borders: Option<(CellBorders, BorderEdges)>,
+    /// A line that is `None` stays as it is, one of style
+    /// `BorderStyle::None` is taken away; the cells around the rectangle
+    /// follow on their facing side (issue #954).
+    pub borders: Option<CellBorders>,
     /// `<w:tcMar>`: the sides given become the cells' own; `Some(None)`
     /// leaves the cells none of their own.
     pub margins: Option<Option<CellMargins>>,
@@ -93,6 +99,8 @@ pub struct SharedTableProps {
     /// [`CellWidth::Auto`] for columns that state none.
     pub column_width: Option<CellWidth>,
     pub v_align: Option<VerticalAlign>,
+    /// Issue #1061 — `Some(None)`: their text stands upright.
+    pub text_turn: Option<Option<TextTurn>>,
     /// Side by side.
     pub margins: CellMargins,
     /// Whether they have margins of their own.
@@ -419,6 +427,7 @@ impl Table {
                     .map(|c| self.stated_column_width(c)),
             ),
             v_align: agree(cells().map(|c| c.v_align)),
+            text_turn: agree(cells().map(|c| c.text.turn())),
             margins: CellMargins {
                 top_twips: agree(cells().map(|c| c.margins.top_twips)),
                 left_twips: agree(cells().map(|c| c.margins.left_twips)),
@@ -482,6 +491,15 @@ impl DocumentTree {
             if let Some(on) = edit.bidi_visual {
                 changed |= self.set_bidi_visual_of(t, on);
             }
+            /* Issue #1062 — a row that says otherwise goes with its table. */
+            for row in &mut t.rows {
+                if edit.alignment.is_some() || edit.indent_twips.is_some() {
+                    changed |= row.props.stand_with_table();
+                }
+                if edit.cell_margins.is_some() {
+                    changed |= row.props.take_table_margins();
+                }
+            }
             let props = &mut t.props;
             if let Some(align) = edit.alignment {
                 /* No `<w:jc>` is start-aligned. */
@@ -519,7 +537,17 @@ impl DocumentTree {
                 }
             }
             if let Some(cells) = &edit.cells {
-                for at in t.owners_in_rect(cells.rect) {
+                let owners = t.owners_in_rect(cells.rect);
+                if let Some(fill) = cells.fill {
+                    let color = fill.unwrap_or(NO_COLOR);
+                    let edits = cell_look::fill_edits(self, t, &owners, color);
+                    changed |= t.set_fills(edits);
+                }
+                if let Some(borders) = &cells.borders {
+                    let edits = cell_look::line_edits(self, t, &owners, borders);
+                    changed |= t.set_lines(edits);
+                }
+                for at in owners {
                     changed |= self.edit_cell_of(t, at, cells, &shown);
                 }
             }
@@ -527,8 +555,8 @@ impl DocumentTree {
         })
     }
 
-    /// What `edit` changes on cell `rows[r].cells[i]` of `t`, which shows
-    /// `shown`; `true` when that changed anything.
+    /// What `edit` changes on cell `rows[r].cells[i]` of `t` beside its look,
+    /// when it shows `shown`; `true` when that changed anything.
     fn edit_cell_of(
         &self,
         t: &mut Table,
@@ -547,18 +575,20 @@ impl DocumentTree {
                 v_align == VerticalAlign::Top && styled.is_some_and(|s| s != v_align);
             changed = true;
         }
-        if let Some((borders, edges)) = &edit.borders
-            && let Some((shown, inherited)) = resolve_cell_borders(t, r, i, &self.table_styles)
+        /* A cell whose text already runs so is left as it is; another says
+        only what its style does not. */
+        if let Some(direction) = edit.text_direction
+            && shown
+                .cell(r, i)
+                .is_none_or(|c| c.text.turn() != direction.turn())
         {
-            let own = &mut t.rows[r].cells[i].props.borders;
-            let next = cell_borders_showing(borders, *edges, own.as_ref(), &shown, &inherited);
-            set(own, next, &mut changed);
-        }
-        let props = &mut t.rows[r].cells[i].props;
-        if let Some(fill) = edit.fill {
-            set(&mut props.shading, fill, &mut changed);
+            let styled = cell_style_text(t, r, i, &self.table_styles);
+            t.rows[r].cells[i].props.text.direction =
+                (styled.turn() != direction.turn()).then_some(direction);
+            changed = true;
         }
         if let Some(margins) = edit.margins {
+            let props = &mut t.rows[r].cells[i].props;
             let own = margins
                 .map(|m| m.over(props.cell_margins.unwrap_or_default()))
                 .filter(|m| *m != CellMargins::default());

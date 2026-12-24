@@ -55,6 +55,57 @@ const MAX_BAND_TARGET_PT: f32 = 1.0e30;
 /// (`SelectionState::ideal_x`) and the line it is drawn on.
 type PageStep = (BridgeLogicalPos, Option<f32>, LineHint);
 
+/// Issue #1032 — the depth a run of `PageDown` / `PageUp` presses aims at. A
+/// step lands on the line at its depth, not at the same place of it, so steps
+/// from line to line drifted: two down and two up ended two lines off. The
+/// run counts its steps from the line it began on; as many up as down meet it
+/// again. Any other key or click ends it (`apply`), and so does whatever
+/// moves the line the caret is on.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PageRun {
+    from: f32,
+    steps: i32,
+    /// One step; another height of the view starts from where the run is.
+    step: f32,
+    /// Where the line it landed on begins.
+    line: f32,
+}
+
+impl PageRun {
+    fn at(line: f32) -> Self {
+        Self {
+            from: line,
+            steps: 0,
+            step: 0.0,
+            line,
+        }
+    }
+
+    fn depth(&self) -> f32 {
+        self.from + self.steps as f32 * self.step
+    }
+
+    /// One more `step`, `down` or up: the depth it aims at.
+    fn go(&mut self, step: f32, down: bool) -> f32 {
+        if self.step != step {
+            (self.from, self.steps, self.step) = (self.depth(), 0, step);
+        }
+        self.steps = self.steps.saturating_add(if down { 1 } else { -1 });
+        self.depth()
+    }
+}
+
+/// `PageDown` and `PageUp`, with Shift too: the keys of a [`PageRun`].
+pub(crate) fn is_page_key(cmd: &Command) -> bool {
+    matches!(
+        cmd,
+        Command::MoveCaret {
+            direction: MoveDirection::PageDown | MoveDirection::PageUp,
+            ..
+        }
+    )
+}
+
 /// What one expansion round lays out.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum NavBuild {
@@ -126,16 +177,18 @@ fn band_covers_block(s: &LayoutSnapshot, block: u32) -> bool {
 
 /// How far a line is from the depth `y`; `0.0` when `y` is on it.
 pub(crate) fn depth_dist(l: &LineGeom, y: f32) -> f32 {
-    if y >= l.y_top && y < l.y_top + l.height {
+    let (top, bottom) = (l.top(), l.bottom());
+    if y >= top && y < bottom {
         0.0
     } else {
-        (l.y_top - y).abs().min((l.y_top + l.height - y).abs())
+        (top - y).abs().min((bottom - y).abs())
     }
 }
 
 /// The line a step to the depth `y` lands on from the line at the depth
-/// `from`, `down` or up: the line at that depth, else the nearest by depth;
-/// ties (same-row table cells) by distance to the ideal x.
+/// `from`, `down` or up: the line at that depth in the column under the ideal
+/// x, else the nearest by depth; ties (same-row table cells) by distance to
+/// the ideal x.
 pub(crate) fn line_at_depth(
     geom: &[LineGeom],
     y: f32,
@@ -148,7 +201,8 @@ pub(crate) fn line_at_depth(
         .or_else(|| nearest_at_depth(geom, &everywhere, y, from, ideal, down))
 }
 
-/// [`line_at_depth`] among the lines the ideal x reaches ([`reachable_at_x`]).
+/// [`line_at_depth`] among the lines the ideal x reaches ([`reachable_at_x`])
+/// in the page column under it.
 pub(crate) fn reachable_line_at_depth(
     geom: &[LineGeom],
     y: f32,
@@ -156,7 +210,10 @@ pub(crate) fn reachable_line_at_depth(
     ideal: f32,
     down: bool,
 ) -> Option<&LineGeom> {
-    nearest_at_depth(geom, &reachable_at_x(geom, ideal), y, from, ideal, down)
+    let mut among = reachable_at_x(geom, |_| ideal);
+    let in_column = line_columns::in_column_at(geom, ideal);
+    among.iter_mut().zip(in_column).for_each(|(a, c)| *a &= c);
+    nearest_at_depth(geom, &among, y, from, ideal, down)
 }
 
 fn nearest_at_depth<'a>(
@@ -168,11 +225,13 @@ fn nearest_at_depth<'a>(
     down: bool,
 ) -> Option<&'a LineGeom> {
     let beyond = |l: &LineGeom| {
-        if down {
-            l.y_top > from + 0.5
+        let ahead = if down {
+            l.top() > from + 0.5
         } else {
-            l.y_top + 0.5 < from
-        }
+            l.top() + 0.5 < from
+        };
+        /* Issue #255 — not into text nobody sees. */
+        ahead && l.cut_by.is_none()
     };
     let by = |a: f32, b: f32| a.partial_cmp(&b).unwrap_or(core::cmp::Ordering::Equal);
     geom.iter()
@@ -182,6 +241,8 @@ fn nearest_at_depth<'a>(
         .min_by(|a, b| {
             by(depth_dist(a, y), depth_dist(b, y))
                 .then_with(|| by(x_distance_to_line(a, ideal), x_distance_to_line(b, ideal)))
+                /* A line that begins at `y`, not the end of the one above. */
+                .then_with(|| by((a.top() - y).abs(), (b.top() - y).abs()))
         })
 }
 
@@ -525,18 +586,24 @@ impl Engine {
         let gap = render::scene::PAGE_GAP_PT * scale;
         let caret = &sel.caret;
         let hint = self.caret_line_hint;
-        let (cur_y, cur_h, ideal) = {
+        let (cur_y, cur_h, ideal, column) = {
             let geom = self.geometry_at_caret(caret)?;
             let Some(cur) = caret_line(&geom, caret, hint) else {
                 return Ok((caret.clone(), sel.ideal_x, hint));
             };
+            /* Issue #1061 — the column of turned text is its own. */
             let ideal = sel
                 .ideal_x
-                .unwrap_or_else(|| slot_x_for_byte(cur, caret.offset));
-            (cur.y_top, cur.height, ideal)
+                .filter(|_| cur.turn.is_none())
+                .unwrap_or_else(|| {
+                    cur.page_x(slot_x_for_byte(cur, cut_lines::drawn_at(cur, caret)))
+                });
+            (cur.top(), cur.height, ideal, cur.column)
         };
         let step = (self.lazy_layout.viewport_h * scale).max(cur_h);
-        let target_y = if down { cur_y + step } else { cur_y - step };
+        let run = self.lazy_layout.page_run.filter(|r| r.line == cur_y);
+        let mut run = run.unwrap_or_else(|| PageRun::at(cur_y));
+        let target_y = run.go(step, down);
         if down && self.lazy_nav_active() {
             /* Settled pages down to one line past the target depth. */
             let need = target_y + cur_h;
@@ -546,16 +613,27 @@ impl Engine {
             })?;
         }
         let geom = self.geometry_at_depth(target_y, cur_y, ideal, down)?;
-        Ok(match line_at_depth(&geom, target_y, cur_y, ideal, down) {
+        let line = line_at_depth(&geom, target_y, cur_y, ideal, down)
+            .or_else(|| line_columns::end_of_flow(&geom, &column, down));
+        Ok(match line {
             Some(line) => {
-                let offset =
-                    nearest_slot_by_x(&line.slots, ideal).map_or(line.start_byte, |s| s.byte);
+                /* Past the last (first) line there is nothing to come back
+                from: the next step starts at the line it stopped on. */
+                self.lazy_layout.page_run = Some(match self.is_past_the_text(target_y, down)? {
+                    true => PageRun::at(line.top()),
+                    false => PageRun {
+                        line: line.top(),
+                        ..run
+                    },
+                });
+                let at = line.landing_x(ideal, down);
+                let offset = nearest_slot_by_x(&line.slots, at).map_or(line.start_byte, |s| s.byte);
                 (
                     BridgeLogicalPos {
                         path: line.path.clone(),
                         offset,
                     },
-                    Some(ideal),
+                    Some(ideal).filter(|_| line.turn.is_none()),
                     LineHint::for_line(line, offset),
                 )
             }
@@ -599,7 +677,7 @@ impl Engine {
                 Some(cur) => (
                     geom.iter().position(|l| core::ptr::eq(l, cur)),
                     sel.ideal_x
-                        .unwrap_or_else(|| slot_x_for_byte(cur, caret.offset)),
+                        .unwrap_or_else(|| slot_x_for_byte(cur, cut_lines::drawn_at(cur, caret))),
                 ),
                 None => (None, sel.ideal_x.unwrap_or(0.0)),
             }
@@ -734,6 +812,7 @@ mod tests {
             viewport_y: 0.0,
             viewport_h: 100.0,
             min_target_y: INITIAL_COLD_OPEN_BUDGET_PT,
+            page_run: None,
         };
         engine.invalidate_layout_snapshot();
     }

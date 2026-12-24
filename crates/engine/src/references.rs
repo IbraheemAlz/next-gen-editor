@@ -19,8 +19,8 @@ use crate::numbering::NumFmt;
 use crate::text_input::is_break;
 use crate::toc::{HeadingLevels, entry_text, entry_text_at};
 use crate::{
-    BlockPath, BookmarkRange, DocumentTree, Field, FieldInstruction, InlineKind, LogicalPos,
-    NoteAnchor, NoteKind, PageLabels, Paragraph, SpanStyle, StoryRef, TextDirection, VertAlign,
+    BlockPath, BookmarkRange, DocumentTree, Field, FieldInstruction, LogicalPos, NoteAnchor,
+    NoteKind, PageLabels, Paragraph, SpanStyle, StoryRef, TextDirection, VertAlign,
 };
 use std::collections::HashMap;
 
@@ -101,12 +101,7 @@ fn reference_code(f: &Field) -> Option<FieldInstruction> {
 /// The note whose mark is the character at `at` of `p`.
 fn note_at(p: &Paragraph, at: u32) -> Option<NoteAnchor> {
     let object = p.inline_objects.iter().find(|o| o.at == at)?;
-    let (kind, id) = match &object.kind {
-        InlineKind::FootnoteRef { id, .. } => (NoteKind::Footnote, *id),
-        InlineKind::EndnoteRef { id, .. } => (NoteKind::Endnote, *id),
-        _ => return None,
-    };
-    Some(NoteAnchor { kind, id })
+    object.kind.note_reference()
 }
 
 fn arabic(text: &str) -> bool {
@@ -346,7 +341,7 @@ impl DocumentTree {
                 span: None,
                 source: None,
             });
-            crate::sort::by_key(&mut p.fields, |f| f.start);
+            crate::fields::sort_fields(&mut p.fields);
         })?;
         let filled = match content {
             ReferenceContent::NoteMark => filled.apply_style(

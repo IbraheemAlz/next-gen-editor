@@ -336,7 +336,7 @@ fn settled(band: &Vector<Block>, at: &LogicalPos) -> LogicalPos {
 /// Whether `a` says and shows what `b` does, the numbers aside.
 fn same_line(a: &Paragraph, b: &Paragraph) -> bool {
     let line = |p: &Paragraph| {
-        let mut fields: Vec<&Field> = p.fields.iter().collect();
+        let mut fields: Vec<&Field> = p.fields.iter().filter(|f| f.is_local()).collect();
         crate::sort::by_key(&mut fields, |f| f.start);
         let mut text = p.text.clone();
         for f in fields.iter().rev() {
@@ -385,11 +385,6 @@ impl DocumentTree {
         open: Option<&mut OpenBand>,
     ) -> Option<Self> {
         let sections = self.effective_sections();
-        let has_such_pages = |s: &Section| match new.role {
-            HeaderFooterRole::Default => true,
-            HeaderFooterRole::First => s.title_pg,
-            HeaderFooterRole::Even => self.settings.even_and_odd_headers,
-        };
         let (mut next, style) = self.with_style_for(if new.header { "Header" } else { "Footer" });
         let line = next.page_number_line(new, style);
         let mut open = open.filter(|o| o.header == new.header);
@@ -397,7 +392,7 @@ impl DocumentTree {
         let mut seen = BTreeSet::new();
         let mut changed = false;
         for (i, section) in sections.iter().enumerate() {
-            if !has_such_pages(section) {
+            if !self.has_pages_of(section, new.role) {
                 continue;
             }
             let shown = refs.get(i).and_then(|(header, footer)| {
@@ -546,7 +541,7 @@ impl DocumentTree {
                 p.text.trim().is_empty()
                     && p.inline_objects.is_empty()
                     && p.list_item.is_none()
-                    && p.props.shading.is_none()
+                    && p.props.shade(self.theme.as_deref()).is_none()
                     && !p.props.borders.as_ref().is_some_and(draws)
             }
             Block::Table(t) => {

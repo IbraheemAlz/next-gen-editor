@@ -8,7 +8,7 @@ use super::*;
 use crate::incremental_layout::{FullLayouts, same_page, tally};
 use crate::tests::test_engine_with_doc;
 use crate::varied_documents::{Rng, With, varied_document};
-use bridge::{HeaderFooterArea, ListKind, SectionBreakKind};
+use bridge::{HeaderFooterArea, ListKind, MarkupView, SectionBreakKind};
 use engine::Block;
 
 fn block_on<F: std::future::Future>(fut: F) -> F::Output {
@@ -66,12 +66,19 @@ impl Twins {
         self.compare_pages(what);
         let delta = self.quick.build_a11y_delta();
         a11y_semantics_tests::apply_patches(&mut self.mirror, delta);
-        let nodes = self.full.build_a11y_nodes();
+        let nodes = self.full.in_view(|e| e.build_a11y_nodes());
         assert!(
             self.mirror == nodes,
             "{what}: the mirror\n{}",
             first_difference(&self.mirror, &nodes)
         );
+        /* Issue #1163 — what is kept for the marks over the pages. */
+        let marks = |e: &mut Engine| {
+            let pictures = e.in_view(|e| e.image_geometry()).expect("pictures");
+            format!("{:?} {pictures:?}", e.comment_highlights_event())
+        };
+        let (quick, full) = (marks(&mut self.quick), self.in_full(marks));
+        assert_eq!(quick, full, "{what}: the marks");
     }
 
     fn compare_pages(&mut self, what: &str) {
@@ -82,9 +89,11 @@ impl Twins {
             &[true]
         } {
             let lay = |e: &mut Engine| {
-                let target = e.band_target();
-                e.ensure_layout_snapshot(e.scale(), *with_composition, target)
-                    .expect("a layout");
+                e.in_view(|e| {
+                    let target = e.band_target();
+                    e.ensure_layout_snapshot(e.scale(), *with_composition, target)
+                        .expect("a layout");
+                });
             };
             lay(&mut self.quick);
             self.in_full(lay);
@@ -199,7 +208,7 @@ fn something(rng: &mut Rng, doc: &DocumentTree) -> Vec<Command> {
     let caret = select(at.clone(), at.clone());
     let delete = |forward, by_word| Command::DeleteAtCaret { forward, by_word };
     let table = doc.blocks.iter().position(|b| b.as_table().is_some());
-    match rng.below(26) {
+    match rng.below(28) {
         0..=4 => vec![caret, type_text("a"), type_text("b")],
         5 => vec![
             caret,
@@ -310,11 +319,23 @@ fn something(rng: &mut Rng, doc: &DocumentTree) -> Vec<Command> {
             type_text("x"),
             Command::ExitHeaderFooter,
         ],
-        _ => vec![Command::InsertTextBox {
+        25 => vec![Command::InsertTextBox {
             at: Some(at),
             width_emu: 900_000,
             height_emu: 500_000,
         }],
+        _ => {
+            let (start, end) = ordered(at, place(rng, doc));
+            let point = rng.chance(20);
+            vec![Command::InsertComment {
+                range: Some(BridgeLogicalRange {
+                    end: if point { start.clone() } else { end },
+                    start,
+                }),
+                text: "a comment".into(),
+                author: "Ada".into(),
+            }]
+        }
     }
 }
 
@@ -362,7 +383,7 @@ fn nothing_was_lost() {
 
 #[test]
 fn a_layout_made_from_the_last_one_is_the_one_made_in_full() {
-    for seed in more(&[3]) {
+    for seed in more(&[10]) {
         run(seed, 30, 16, With::EVERYTHING, 1.0e9);
     }
     nothing_was_lost();
@@ -370,7 +391,7 @@ fn a_layout_made_from_the_last_one_is_the_one_made_in_full() {
 
 #[test]
 fn a_band_made_from_the_last_one_is_the_one_made_in_full() {
-    for seed in more(&[5]) {
+    for seed in more(&[5, 3]) {
         run(seed, 30, 16, With::EVERYTHING, 700.0);
     }
     nothing_was_lost();
@@ -415,6 +436,123 @@ fn aligned_pages_are_laid_out_as_in_full() {
         run(seed + 1, 20, 8, with, 700.0);
     }
     nothing_was_lost();
+}
+
+/// Issue #1148 — the page of a review view is another document, made anew for
+/// every edit.
+#[test]
+fn a_review_view_made_from_the_last_one_is_the_one_made_in_full() {
+    for seed in more(&[2, 4]) {
+        let mut rng = Rng::new(seed);
+        let doc = varied_document(&mut rng, 30, With::default());
+        let mut twins = Twins::new(doc, 1.0e9);
+        twins.apply(&Command::ToggleTrackChanges { enabled: true }, "recording");
+        for step in 0..24 {
+            let what = format!("seed {seed} step {step}");
+            if step % 5 == 4 {
+                let view = *rng.pick(&[
+                    MarkupView::SimpleMarkup,
+                    MarkupView::SimpleMarkup,
+                    MarkupView::NoMarkup,
+                    MarkupView::Original,
+                    MarkupView::AllMarkup,
+                ]);
+                twins.apply(
+                    &Command::SetMarkupView { view },
+                    &format!("{what}: {view:?}"),
+                );
+            }
+            /* Places are those of the page. */
+            let page = match twins.quick.lens() {
+                Some(lens) => (**lens.shown()).clone(),
+                None => twins.quick.undo.current().clone(),
+            };
+            for cmd in something(&mut rng, &page) {
+                let name: String = format!("{cmd:?}").chars().take(160).collect();
+                twins.apply(&cmd, &format!("{what}: {name}"));
+            }
+        }
+    }
+    nothing_was_lost();
+}
+
+/// The first change of a document gives its page a bar; the other pages stay as
+/// they are.
+#[test]
+fn the_first_tracked_letter_lays_out_its_own_page() {
+    let text = "many words that fill a line of the page ".repeat(12);
+    let doc = DocumentTree::from_paragraphs((0..90).map(|_| text.clone()));
+    let mut twins = Twins::new(doc, 1.0e9);
+    let at = bpos_top(60, 4);
+    for cmd in [
+        Command::ToggleTrackChanges { enabled: true },
+        select(at.clone(), at),
+    ] {
+        twins.apply(&cmd, "a click");
+    }
+    for cmd in [type_text("a"), Command::Undo, Command::Redo] {
+        let before = tally();
+        twins.apply(&cmd, &format!("{cmd:?}"));
+        let after = tally();
+        let snap = twins.quick.layout_snapshot.borrow();
+        let pages = snap.as_ref().expect("a layout").pages.len();
+        /* The other engine lays out all of them. */
+        let fresh = after.fresh_pages - before.fresh_pages - pages;
+        assert_eq!(after.lost, 0, "{cmd:?}");
+        assert!(
+            pages > 12 && (1..=3).contains(&fresh),
+            "{cmd:?}: {fresh} of {pages}"
+        );
+    }
+}
+
+/// Issue #1148 — and costs its own pages, wherever the document has changes.
+#[test]
+fn a_letter_in_a_review_view_lays_out_its_own_pages() {
+    let text = "many words that fill a line of the page ".repeat(12);
+    let mut doc = DocumentTree::from_paragraphs((0..300).map(|_| text.clone()));
+    let (who, when) = ("Ada", "2026-12-24T00:00:00Z");
+    for block in [0, 299] {
+        let at = |offset| EnginePos::new(EngineBlockPath::top(block), offset);
+        doc = doc.tracked_delete_range(at(5), at(11), who.into(), when.into());
+        doc = doc.tracked_insert_text(at(20), "new ", who.into(), when.into());
+    }
+    let start = EnginePos::new(EngineBlockPath::top(0), 0);
+    let head = DocumentTree::from_text("header");
+    let head = head.tracked_insert_text(start, "new ", who.into(), when.into());
+    doc.headers.insert("rId9".into(), head.blocks.to_vec());
+    doc.body_section.header_refs.default = Some("rId9".into());
+    /* In the third one nothing is edited. */
+    for view in [MarkupView::SimpleMarkup, MarkupView::NoMarkup] {
+        let mut e = test_engine_with_doc(doc.clone());
+        e.lazy_layout.min_target_y = 1.0e9;
+        let apply = |e: &mut Engine, cmd| {
+            let evt = block_on(e.apply(cmd));
+            assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+            e.build_a11y_delta();
+        };
+        apply(&mut e, Command::SetMarkupView { view });
+        apply(&mut e, select(bpos_top(150, 4), bpos_top(150, 4)));
+        let lay = |e: &mut Engine| {
+            e.in_view(|e| {
+                e.ensure_layout_snapshot(e.scale(), true, e.band_target())
+                    .map(|_| ())
+            })
+            .expect("a layout");
+            tally()
+        };
+        let before = lay(&mut e);
+        apply(&mut e, type_text("a"));
+        let after = lay(&mut e);
+        let pages = after.pages - before.pages;
+        let fresh = after.fresh_pages - before.fresh_pages;
+        assert!(
+            pages > 40 && (1..=3).contains(&fresh),
+            "{view:?}: {fresh} of {pages}"
+        );
+        let mirror = e.a11y_cache.as_ref().expect("a mirror").read;
+        assert_eq!(mirror, 1, "{view:?}");
+    }
 }
 
 /// Plain pages, where an edit leaves most of them alone.
@@ -529,7 +667,7 @@ fn boxes_of_borders_are_laid_out_as_in_full() {
                 left: edge.clone(),
                 bottom: edge.clone(),
                 right: edge,
-                between: None,
+                ..Default::default()
             };
             let cmd = Command::SetParagraphBorders {
                 range: Some(range_at(&at)),

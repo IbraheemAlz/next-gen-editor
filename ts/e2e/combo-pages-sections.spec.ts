@@ -196,7 +196,7 @@ test('everything selected and deleted: one paragraph on the last paper, and undo
     await sameAfterReopening(page);
 });
 
-test.fixme('Update sets the numbers of a table of contents to the new margin (#1111)', async ({
+test('Update sets the numbers of a table of contents to the new margin (#1111)', async ({
     page,
 }) => {
     await start(

@@ -17,7 +17,7 @@
 //!
 //! Consumers:
 //! - the engine's `story_gate` reads [`CommandMeta::story`];
-//! - the TS worker (`shouldLogCommand`, the #268 pinning set) and
+//! - the TS worker (`isJournalled`, the #268 pinning set) and
 //!   `EngineClient.writesInFlight` read the generated
 //!   `packages/core/src/commandMeta.generated.ts` ([`render_ts_module`];
 //!   `cargo test -p bridge` fails when the committed file is stale —
@@ -77,6 +77,10 @@ pub enum StoryPolicy {
     /// Rejected with an `Event::Error` while any story is active — the UI
     /// disables the control in story mode; the gate is the backstop.
     BodyOnly,
+    /// Issue #1113 — page setup: handled in the body and in a header or
+    /// footer, whose page says which section it is for; rejected in a note
+    /// or a text box.
+    BodyAndBands,
     /// Tears the story's ground away (a document load / close): the
     /// engine exits to the body first, then handles the command.
     ExitsStory,
@@ -196,12 +200,19 @@ pub enum JournalForm {
     /// Journalled as the engine's RESOLVED effect
     /// (`engine-wasm` `Engine::journal_entry`): the selection session the
     /// command left (`Command::RestoreSelection`), or for a band entry the
-    /// command with the band it resolved (`EnterHeaderFooter.slot`). The
+    /// command with the band it resolved (`EnterHeaderFooter.slot`, and the
+    /// same of the two switches that enter the open band again). The
     /// worker asks the engine right after the reply (the reply goes out
     /// first, D2.8). The resolved form replays without layout:
     /// `RestoreSelection` is [`Self::AsSent`], and a band entry that
     /// carries its `slot` reads no layout.
     Resolved,
+    /// Issue #430 — journalled with the font it picks by the font's name
+    /// (`Engine::journal_entry` too): the id a host loaded it under says
+    /// nothing while no font is loaded. It needs no layout and replays as sent
+    /// as well, the name then guessed from the id: never a reason to stop a
+    /// replay.
+    Named,
 }
 
 /// One `Command` variant's dispatch metadata.
@@ -344,6 +355,13 @@ impl CommandMeta {
         }
     }
 
+    const fn body_and_bands(self) -> Self {
+        CommandMeta {
+            story: StoryPolicy::BodyAndBands,
+            ..self
+        }
+    }
+
     const fn exits_story(self) -> Self {
         CommandMeta {
             story: StoryPolicy::ExitsStory,
@@ -420,6 +438,14 @@ impl CommandMeta {
     const fn journal_resolved(self) -> Self {
         CommandMeta {
             journal: JournalForm::Resolved,
+            ..self
+        }
+    }
+
+    /// Issue #430 — picks a font: the journal records the font's name.
+    const fn journal_named(self) -> Self {
+        CommandMeta {
+            journal: JournalForm::Named,
             ..self
         }
     }
@@ -540,14 +566,14 @@ command_meta! {
     Tick { .. } => M::VIEW.body_only().stub(397) ; (),
     // Issue #339 — Docx, PlainText and Html; Pdf is an export-only format
     // (an honest, specific error).
-    OpenDocument { .. } => M::EDIT.new_document().exits_story().reads_clock() ; (name: T::Line, password: T::Exempt("key-derivation input, never stored")),
+    OpenDocument { .. } => M::EDIT.new_document().exits_story().reads_clock() ; (name: T::Line),
     SaveDocument { .. } => M::QUERY.reads_clock().stored() ; (),
     ExportPdf { .. } => M::QUERY.reads_clock() ; (),
     // Issue #338 — back to the seeded empty document.
     CloseDocument { .. } => M::EDIT.new_document().exits_story() ; (),
     DeleteRange { .. } => M::EDIT.body_only().protection(P::Text) ; (),
     ReplaceRange { .. } => M::EDIT.body_only().protection(P::Text) ; (text: T::Body),
-    ApplyFormatting { .. } => M::FORMAT.protection(P::Formatting) ; (attrs: T::Nested),
+    ApplyFormatting { .. } => M::FORMAT.protection(P::Formatting).journal_named() ; (attrs: T::Nested),
     ToggleFormatting { .. } => M::FORMAT.protection(P::Formatting) ; (),
     SplitParagraph { .. } => M::EDIT.protection(P::Text).inserts() ; (),
     // Issue #396 — stable paragraph ids do not exist yet; Backspace/Delete
@@ -624,7 +650,7 @@ command_meta! {
     SetCellShading { .. } => M::FORMAT ; (),
     SetCellBorders { .. } => M::FORMAT ; (),
     SetTableProperties { .. } => M::FORMAT ; (),
-    SetColumns { .. } => M::FORMAT.body_only() ; (),
+    SetColumns { .. } => M::FORMAT.body_and_bands() ; (),
     InsertPageBreak { .. } => M::EDIT.body_only().inserts() ; (),
     InsertSectionBreak { .. } => M::EDIT.body_only().inserts() ; (),
     // Issue #505 — reveals: the toolbar's Header / Footer buttons enter
@@ -642,8 +668,9 @@ command_meta! {
     // Close keep the view too; the next keystroke reveals the caret).
     ExitHeaderFooter => M::SELECT.no_reveal() ; (),
     SetHeaderFooterLink { .. } => M::FORMAT ; (),
-    SetTitlePage { .. } => M::FORMAT ; (),
-    SetEvenOddHeaders { .. } => M::FORMAT ; (),
+    // Issue #750 - in an open header they enter the band its page now shows.
+    SetTitlePage { .. } => M::FORMAT.journal_resolved() ; (),
+    SetEvenOddHeaders { .. } => M::FORMAT.journal_resolved() ; (),
     InsertField { .. } => M::EDIT.reads_clock().inserts() ; (),
     InsertFootnote { .. } => M::EDIT.body_only().inserts() ; (),
     InsertEndnote { .. } => M::EDIT.body_only().inserts() ; (),
@@ -656,16 +683,16 @@ command_meta! {
     SetControlValue { .. } => M::EDIT.no_reveal().protection(P::Text) ; (),
     InsertToc { .. } => M::EDIT.body_only().inserts() ; (),
     SetParagraphBorders { .. } => M::FORMAT ; (),
-    SetPageMargins { .. } => M::FORMAT.body_only() ; (),
-    SetPageOrientation { .. } => M::FORMAT.body_only() ; (),
-    SetSectionDirection { .. } => M::FORMAT.body_only() ; (),
+    SetPageMargins { .. } => M::FORMAT.body_and_bands() ; (),
+    SetPageOrientation { .. } => M::FORMAT.body_and_bands() ; (),
+    SetSectionDirection { .. } => M::FORMAT.body_and_bands() ; (),
     // Issue #865 - Layout > Page Borders and Line Numbers.
-    SetPageBorders { .. } => M::FORMAT.body_only() ; (),
-    SetLineNumbering { .. } => M::FORMAT.body_only() ; (),
+    SetPageBorders { .. } => M::FORMAT.body_and_bands() ; (),
+    SetLineNumbering { .. } => M::FORMAT.body_and_bands() ; (),
     SuppressLineNumbers { .. } => M::FORMAT.body_only() ; (),
     // The letter's size reads the loaded fonts: journalled with it.
     SetDropCap { .. } => M::EDIT.body_only().no_reveal().journal_resolved() ; (drop_cap: T::Nested),
-    SetPageSetup { .. } => M::FORMAT.body_only() ; (),
+    SetPageSetup { .. } => M::FORMAT.body_and_bands() ; (),
     ToggleList { .. } => M::FORMAT ; (),
     ChangeListLevel { .. } => M::FORMAT ; (),
     // Issue #768 - Tab on a list's first item (through TabKey).
@@ -693,7 +720,7 @@ command_meta! {
     ApplyStyle { .. } => M::FORMAT ; (style_id: T::Line),
     ResolveComment { .. } => M::FORMAT.protection(P::Comment) ; (),
     ReplyToComment { .. } => M::FORMAT.protection(P::Comment) ; (text: T::Body, author: T::Line),
-    ModifyStyle { .. } => M::FORMAT ; (style_id: T::Line, properties: T::Nested),
+    ModifyStyle { .. } => M::FORMAT.journal_named() ; (style_id: T::Line, properties: T::Nested),
     // Issue #472 - font setup, classified like LoadFont (replay needs it;
     // the shell also re-sends it after every boot / recovery).
     SetFontPriority { .. } => M::VIEW ; (priorities: T::Exempt("font registry ids, looked up and never stored")),
@@ -792,6 +819,9 @@ command_meta! {
     // Issue #896 - the description may have several lines; the engine writes
     // them as character references (`engine::object_props`).
     SetImageAltText { .. } => M::FORMAT ; (text: T::Body),
+    // Issue #898.
+    InsertEquation { .. } => M::EDIT.inserts() ; (linear: T::Line),
+    SetEquationLayout { .. } => M::FORMAT ; (),
     // Issue #1064 - DeleteRow / DeleteColumn over the engine's live selection.
     DeleteTableSelection { .. } => M::EDIT ; (),
     // Issue #921 - over the live selection, like the row sort.
@@ -799,11 +829,25 @@ command_meta! {
     GetTextFields { .. } => M::QUERY ; (),
     // Issue #133 - the page of the note is the layout's: as for `GoToMatch`.
     GoToNote => M::SELECT.journal_resolved() ; (),
+    StepOut => M::SELECT.no_reveal().stored() ; (),
+    StepIn => M::SELECT.stored() ; (),
     // Issue #938 - the palettes, and run formatting like ApplyFormatting.
     GetThemeColors => M::QUERY ; (),
     SetTextThemeColor { .. } => M::FORMAT.protection(P::Formatting) ; (),
     // Issue #1180 - the text of one comment, named by its id.
     EditComment { .. } => M::FORMAT.protection(P::Comment) ; (text: T::Body),
+    // Issue #445 - about the file, not the document: no undo step, and no
+    // protection of the text keeps it from being set. The journal keeps it
+    // without the password (`ts/src/engine/journal-safe.ts`).
+    SetDocumentPassword { .. } => M::VIEW.stored() ; (),
+    SetPictureWatermark { .. } => M::FORMAT ; (image: T::Nested),
+    // Issue #1221 - over the live selection, like the list buttons.
+    SetListFormat { .. } => M::FORMAT ; (format: T::Nested),
+    GetNumbering => M::QUERY ; (),
+    // Issue #1224 - the styles, like ModifyStyle.
+    SetHeadingNumbers { .. } => M::FORMAT ; (numbers: T::Nested),
+    // Issue #1261 - paint; the page tells every engine anew (`TOLD_ANEW`).
+    SetFormattingMarks { .. } => M::VIEW ; (names: T::Nested),
 }
 
 impl CommandKind {
@@ -862,6 +906,7 @@ fn ts_story(story: StoryPolicy) -> &'static str {
     match story {
         StoryPolicy::Allowed => "allowed",
         StoryPolicy::BodyOnly => "body_only",
+        StoryPolicy::BodyAndBands => "body_and_bands",
         StoryPolicy::ExitsStory => "exits_story",
     }
 }
@@ -870,6 +915,7 @@ fn ts_journal(form: JournalForm) -> &'static str {
     match form {
         JournalForm::AsSent => "as_sent",
         JournalForm::Resolved => "resolved",
+        JournalForm::Named => "named",
     }
 }
 
@@ -915,12 +961,14 @@ pub fn render_ts_module() -> String {
          \x20   | { readonly kind: 'stub'; readonly issue: number };\n\
          \n\
          /** Story-mode behaviour (`bridge::StoryPolicy`, `Engine::story_gate`). */\n\
-         export type StoryPolicy = 'allowed' | 'body_only' | 'exits_story';\n\
+         export type StoryPolicy = 'allowed' | 'body_only' | 'body_and_bands' | 'exits_story';\n\
          \n\
          /** What the event log records for a logged command (`bridge::JournalForm`,\n\
          \x20*  issue #708): the command as sent, or the engine's resolved effect\n\
-         \x20*  (`Engine.journal_entry`) for a command resolved against the layout. */\n\
-         export type JournalForm = 'as_sent' | 'resolved';\n\
+         \x20*  (`Engine.journal_entry`) for a command resolved against the layout, or\n\
+         \x20*  the command with the font it picks by name (issue #430, also from\n\
+         \x20*  there; as sent it replays too). */\n\
+         export type JournalForm = 'as_sent' | 'resolved' | 'named';\n\
          \n\
          /** What an enforced document protection lets through\n\
          \x20*  (`bridge::ProtectionClass`, issue #345). */\n\
@@ -1094,7 +1142,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 177;
+    const EXPECTED_VARIANT_COUNT: usize = 187;
 
     #[test]
     fn command_meta_is_exhaustive() {
@@ -1340,6 +1388,8 @@ mod tests {
                 K::SelectParagraphAt,
                 K::SelectCellAt,
                 K::EnterHeaderFooter,
+                K::SetTitlePage,
+                K::SetEvenOddHeaders,
                 K::SetDropCap,
                 K::SelectUnitsInPage,
                 K::DistributeTable,
@@ -1357,11 +1407,13 @@ mod tests {
         );
         for k in &resolved {
             let m = k.meta();
-            /* Issues #864 / #1050 / #137 — these carry what they read off the
-            layout; issue #47 — a decision the change it was about. */
+            /* Issues #864 / #1050 / #137 / #750 — these carry what they read
+            off the layout; issue #47 — a decision the change it was about. */
             let carries = matches!(
                 k,
                 K::SetImageWrap
+                    | K::SetTitlePage
+                    | K::SetEvenOddHeaders
                     | K::DistributeTable
                     | K::AutoFitTable
                     | K::InsertPageNumbers
@@ -1369,6 +1421,13 @@ mod tests {
             );
             assert!(m.logged && (m.moves_selection || carries), "{k:?}");
         }
+        /* Issue #430 — these pick a font, and need no layout for it. */
+        let named: Vec<CommandKind> = CommandKind::ALL
+            .iter()
+            .copied()
+            .filter(|k| k.meta().journal == JournalForm::Named)
+            .collect();
+        assert_eq!(named, [K::ApplyFormatting, K::ModifyStyle]);
         let restore = K::RestoreSelection.meta();
         assert_eq!(restore.journal, JournalForm::AsSent);
         assert!(restore.logged && restore.moves_selection && !restore.mutates_doc);

@@ -4,11 +4,14 @@
 //! `settings`, `theme`, `header`, `footer`, `footnotes`, `endnotes`,
 //! `comments`. See `OOXML_ROADMAP.md` §1.1 for the full target layout.
 
+/// Issue #1190 — the parts whose values content controls show.
+pub mod bound_data;
 pub mod chart;
 pub mod comments;
 pub mod core_props;
 pub mod document;
 pub mod endnotes;
+pub(crate) mod external_picture;
 pub mod footer;
 pub mod footnotes;
 pub(crate) mod format_change;
@@ -18,11 +21,12 @@ pub mod numbering;
 pub(crate) mod omml;
 pub(crate) mod page_vml;
 pub mod rels;
+pub(crate) mod row_exceptions;
 pub mod settings;
 pub(crate) mod shape;
 pub(crate) mod shape_color;
 mod shape_text;
-mod shape_tree;
+pub(crate) mod shape_tree;
 pub(crate) mod shape_vml;
 pub mod styles;
 pub mod table;

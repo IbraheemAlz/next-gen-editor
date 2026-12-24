@@ -591,3 +591,151 @@ fn a_sort_keeps_the_section_around_its_rows() {
     assert_eq!(shape(&sorted), want);
     assert_eq!(sorted.to_plain_text().replace(['\n', '\t'], ""), "abc");
 }
+
+/// Random blocks with controls around blocks, rows, cells and text, some of
+/// them without an end; tables in cells down to `depth`.
+struct Nested(u64, u32);
+
+impl Nested {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        (self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) as usize % n
+    }
+
+    /// Markup for `n` neighbours: controls around some runs of them.
+    fn around(&mut self, n: usize) -> Vec<Option<Box<BodyPassthrough>>> {
+        let mut out = vec![BodyPassthrough::default(); n];
+        for _ in 0..self.below(3) {
+            let first = self.below(n);
+            let last = first + self.below(n - first);
+            self.1 += 1;
+            let id = self.1;
+            out[first].before.push(BodyFragment::Open {
+                id,
+                open_xml: head(&format!(r#"<w:alias w:val="{id}"/>"#)),
+                close_xml: CLOSE.to_vec(),
+            });
+            if self.below(5) > 0 {
+                out[last].after.insert(0, BodyFragment::Close { id });
+            }
+        }
+        let some = |b: BodyPassthrough| !(b.before.is_empty() && b.after.is_empty());
+        out.into_iter()
+            .map(|b| some(b.clone()).then(|| Box::new(b)))
+            .collect()
+    }
+
+    fn blocks(&mut self, depth: usize) -> Vec<Block> {
+        let n = 1 + self.below(4);
+        let around = self.around(n);
+        let block = |around| match self.below(3) {
+            0 if depth > 0 => Block::Table(Table {
+                body_xml: around,
+                ..self.table(depth - 1)
+            }),
+            1 => Block::Paragraph(Paragraph {
+                text: "plain".into(),
+                body_xml: around,
+                ..Default::default()
+            }),
+            _ => {
+                let from = self.below(4) as u32;
+                let to = from + self.below(4) as u32;
+                Block::Paragraph(Paragraph {
+                    body_xml: around,
+                    ..para("ab cd ef", from, to, "<w:text/>")
+                })
+            }
+        };
+        around.into_iter().map(block).collect()
+    }
+
+    fn table(&mut self, depth: usize) -> Table {
+        let n = 1 + self.below(3);
+        let around = self.around(n);
+        let row = |body_xml| {
+            let n = 1 + self.below(3);
+            let around = self.around(n);
+            let cell = |body_xml| TableCell {
+                blocks: self.blocks(depth),
+                source_markup: Some(Box::new(crate::CellSourceMarkup {
+                    body_xml,
+                    ..Default::default()
+                })),
+                ..Default::default()
+            };
+            TableRow {
+                cells: around.into_iter().map(cell).collect(),
+                source_markup: Some(Box::new(RowSourceMarkup {
+                    body_xml,
+                    ..Default::default()
+                })),
+                ..Default::default()
+            }
+        };
+        Table {
+            rows: around.into_iter().map(row).collect(),
+            ..Default::default()
+        }
+    }
+}
+
+/// Issue #1144 — a key finds the controls at its place without reading the
+/// cells of the other tables: the same ones as a walk over everything.
+#[test]
+fn a_place_finds_its_controls_without_the_other_tables() {
+    let mut touching = 0;
+    for seed in 1..60 {
+        let mut make = Nested(seed * 0x9E37_79B9, 0);
+        let mut d = DocumentTree::from_text("");
+        d.blocks = (0..4).flat_map(|_| make.blocks(2)).collect();
+        let mut places = Vec::new();
+        crate::nesting::for_each_paragraph_nested(&d.blocks, &mut |path, p| {
+            for offset in [0, 3, p.text.len() as u32] {
+                places.push(LogicalPos::new(path.clone(), offset));
+            }
+        });
+        let mut all = Vec::new();
+        walk(d.blocks.iter(), Reach::default(), &mut Vec::new(), &mut all);
+        for case in 0..60 {
+            let a = make.below(places.len());
+            let b = [a, make.below(places.len())][case % 2];
+            let (start, end) = (&places[a.min(b)], &places[a.max(b)]);
+            let place = |f: &Found<'_>| (f.start.clone(), f.end.clone(), f.xml.to_vec());
+            let want: Vec<_> = all
+                .iter()
+                .filter(|f| at_or_before(&f.start, end) && at_or_before(start, &f.end))
+                .map(place)
+                .collect();
+            let near: Vec<_> = d.controls_touching(start, end).iter().map(place).collect();
+            assert_eq!(near, want, "seed {seed}: {start:?} to {end:?}");
+            touching += want.len();
+        }
+    }
+    assert!(touching > 1_000, "{touching}");
+
+    let mut d = DocumentTree::from_text("body");
+    for i in 0..30 {
+        d = d.insert_table(BlockPath::top(i), 3, 3);
+    }
+    let read = |path: BlockPath| {
+        TABLES_READ.set(0);
+        let at = LogicalPos::new(path, 0);
+        assert!(d.content_controls_at(&at, &at).is_empty());
+        assert!(d.widen_over_placeholders(&at, &at).is_none());
+        assert!(d.control_refusal(&at, &at, true).is_none());
+        TABLES_READ.get()
+    };
+    let is_table = |i: &u32| d.blocks[*i as usize].as_table().is_some();
+    let mut places = 0..d.blocks.len() as u32;
+    let table = places.find(is_table).expect("a table");
+    let mut places = 0..d.blocks.len() as u32;
+    let text = places.find(|i| !is_table(i)).expect("a paragraph");
+    assert_eq!(read(BlockPath::top(text)), 0);
+    let mut cell = BlockPath::top(table);
+    cell.steps.push(PathStep::Cell { row: 1, col: 1 });
+    cell.steps.push(PathStep::Block(0));
+    assert_eq!(read(cell), 3, "its own table, once for each question");
+}

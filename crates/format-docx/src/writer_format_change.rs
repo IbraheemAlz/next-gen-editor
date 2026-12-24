@@ -40,7 +40,10 @@ use engine::{
     ParaProperties, ParaPropsChange, Paragraph, Revision, RevisionKind, SectionChange, SpanStyle,
 };
 
-use super::{fragment_qname, ppr_children, push_escaped_attr, revision_ids, rpr_children};
+use super::change_tags::ChangeTags;
+use super::{
+    fragment_qname, ppr_children, push_escaped_attr, revision_ids, rpr_children, signature_of,
+};
 
 /// `style` (the formatting of the run segment at byte `off`) with the
 /// `<w:rPrChange>` of the first `FormatChange` covering `off`, unless the
@@ -57,11 +60,12 @@ pub(super) fn with_format_change(mut style: SpanStyle, para: &Paragraph, off: us
     if carries_one {
         return style;
     }
+    let made_here = ChangeTags::default().start(rev);
     style
         .grab_bag
         .get_or_insert_with(Default::default)
         .fragments
-        .push(rpr_change_xml(rev).into_bytes());
+        .push(rpr_change_xml(rev, &made_here).into_bytes());
     style
 }
 
@@ -69,13 +73,14 @@ pub(super) fn with_format_change(mut style: SpanStyle, para: &Paragraph, off: us
 /// token, FRESH for one made here.
 fn open_record(name: &str, rev: &Revision) -> String {
     let mut xml = format!("<{name} w:id=\"{}", revision_ids::token(rev.id));
+    let (author, date) = signature_of(rev);
     /* `w:author` is required by CT_TrackChange; `w:date` is optional. */
     xml.push_str("\" w:author=\"");
-    push_escaped_attr(&rev.author, &mut xml);
+    push_escaped_attr(author, &mut xml);
     xml.push('"');
-    if !rev.date.is_empty() {
+    if !date.is_empty() {
         xml.push_str(" w:date=\"");
-        push_escaped_attr(&rev.date, &mut xml);
+        push_escaped_attr(date, &mut xml);
         xml.push('"');
     }
     xml.push('>');
@@ -92,12 +97,12 @@ pub(super) fn sect_change_xml(change: &SectionChange) -> String {
     xml
 }
 
-/// The `<w:rPrChange>` element of the `FormatChange` revision `rev`: a
-/// #295 id token (FRESH for an engine-made record), `w:author`, `w:date`
-/// and the recorded run properties. Issue #372 — also a paragraph MARK's
+/// The `<w:rPrChange>` element of the `FormatChange` revision `rev`: its
+/// start tag without the end ([`ChangeTags::start`]) and the recorded run
+/// properties. Issue #372 — also a paragraph MARK's
 /// (`writer::with_mark_revisions`, the mark `<w:rPr>`'s last child).
-pub(super) fn rpr_change_xml(rev: &Revision) -> String {
-    let mut xml = open_record("w:rPrChange", rev);
+pub(super) fn rpr_change_xml(rev: &Revision, start: &str) -> String {
+    let mut xml = format!("{start}>");
     push_original_rpr(rev.prev_attrs.as_ref(), &mut xml);
     xml.push_str("</w:rPrChange>");
     xml

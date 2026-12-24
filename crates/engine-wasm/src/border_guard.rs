@@ -9,7 +9,7 @@
 //!
 //! | command | field | accepted |
 //! | --- | --- | --- |
-//! | `SetCellBorders` / `SetParagraphBorders` | `borders.{top,left,bottom,right,between}.size_eighth_pt` | `2 ..= 96` for a drawn line, `0 ..= 96` for style `None` |
+//! | `SetCellBorders` / `SetParagraphBorders` | `borders.{top,left,bottom,right,tl2br,tr2bl,between}.size_eighth_pt` | `2 ..= 96` for a drawn line, `0 ..= 96` for style `None` |
 //! | the same two (issue #824) | `borders.*.space_pt` | `0 ..= 31`, what Word's dialog takes |
 //! | `SetTableProperties` (issue #1023) | `patch.cells.borders.….size_eighth_pt` | the same |
 //! | `SetPageBorders` (issue #865) | `borders.size_eighth_pt` | the same, by `borders.style` |
@@ -68,6 +68,8 @@ fn borders(base: &str, b: &BridgeCellBorders) -> Option<Refused> {
         .or_else(|| stroke(&format!("{base}.left"), &b.left))
         .or_else(|| stroke(&format!("{base}.bottom"), &b.bottom))
         .or_else(|| stroke(&format!("{base}.right"), &b.right))
+        .or_else(|| stroke(&format!("{base}.tl2br"), &b.tl2br))
+        .or_else(|| stroke(&format!("{base}.tr2bl"), &b.tr2bl))
         .or_else(|| stroke(&format!("{base}.between"), &b.between))
 }
 

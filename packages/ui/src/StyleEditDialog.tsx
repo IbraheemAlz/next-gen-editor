@@ -17,6 +17,9 @@
  * `undefined` (the same discipline as `emptyPatch()` in @nge/core).
  * A half with no touched field is sent as `undefined` wholesale.
  *
+ * Issue #430 — bold, italic and the size have a set for Latin text and one
+ * for the complex scripts; one box says which of them the dialog changes.
+ *
  * Failure path: the engine resolves `Event::Error` (e.g. unknown
  * style id) as a normal RPC reply, not a rejection — the message is
  * rendered inline and the dialog stays open.
@@ -24,18 +27,23 @@
 import { createSignal, createEffect, For, Show, type Component } from 'solid-js';
 import {
     createEditorCommands,
+    tEngine,
+    tError,
     type Alignment,
     type BridgeParaPropertiesPatch,
     type BridgeSpanStylePatch,
     type BridgeStyleProperties,
     type Color,
+    type FontSlot,
 } from '@nge/core';
+import { t } from './language';
 import { Dialog } from './Dialog';
 import { effectsPatch, effectsProblem, UNTOUCHED_EFFECTS, type EffectsDraft } from './fontEffects';
 import { CharacterSpacing } from './FontEffectsSection';
 import { NumberField } from './NumberField';
 import { AUTOMATIC_COLOR, fromHex } from './pagePalette';
 import { MAX_SPACING_PT, SPACING_STEP_PT, formatSpacingPt, parseSpacingPt } from './spacingPt';
+import { TriCheckbox } from './TriCheckbox';
 import './StyleEditDialog.css';
 
 /** Small fixed swatch row — the discrete-palette discipline from
@@ -49,30 +57,6 @@ const TEXT_SWATCHES: string[] = [
 const colorOf = (chosen: string): Color | undefined =>
     chosen === 'automatic' ? AUTOMATIC_COLOR : fromHex(chosen);
 
-/** Tri-state checkbox: `undefined` renders as the native indeterminate
- *  dash ("Leave unchanged"); a click resolves it to true/false. */
-const TriCheckbox: Component<{
-    id: string;
-    value: boolean | undefined;
-    onChange: (v: boolean) => void;
-}> = (props) => {
-    let el: HTMLInputElement | undefined;
-    createEffect(() => {
-        const v = props.value;
-        if (el) el.indeterminate = v === undefined;
-    });
-    return (
-        <input
-            ref={el}
-            id={props.id}
-            class="nge-style-edit__check"
-            type="checkbox"
-            checked={props.value === true}
-            onChange={(e) => props.onChange(e.currentTarget.checked)}
-        />
-    );
-};
-
 /** Per-field "back to Leave unchanged" affordance — only rendered
  *  once the field is touched, so blank state stays visually quiet. */
 const ResetButton: Component<{
@@ -84,8 +68,8 @@ const ResetButton: Component<{
         <button
             class="nge-style-edit__reset"
             type="button"
-            aria-label={`Reset ${props.field} to "Leave unchanged"`}
-            title={'Reset to "Leave unchanged"'}
+            aria-label={t('Reset {field} to "Leave unchanged"', { field: props.field })}
+            title={t('Reset to "Leave unchanged"')}
             onClick={props.onReset}
         >
             <span aria-hidden="true">↺</span>
@@ -106,7 +90,7 @@ const SpacingField: Component<{
     return (
         <div class="nge-form__row">
             <label class="nge-form__label" for={id()}>
-                Spacing {props.side} (pt)
+                {t(props.side === 'before' ? 'Spacing before (pt)' : 'Spacing after (pt)')}
             </label>
             <div class="nge-form__inline">
                 <input
@@ -117,7 +101,7 @@ const SpacingField: Component<{
                     min={0}
                     max={MAX_SPACING_PT}
                     step={SPACING_STEP_PT}
-                    placeholder="Leave unchanged"
+                    placeholder={t('Leave unchanged')}
                     onInput={(e) => props.onChange(parseSpacingPt(e.currentTarget.value))}
                     onChange={(e) => {
                         e.currentTarget.value = formatSpacingPt(props.value);
@@ -125,7 +109,7 @@ const SpacingField: Component<{
                 />
                 <ResetButton
                     when={props.value !== undefined}
-                    field={`spacing ${props.side}`}
+                    field={t(props.side === 'before' ? 'spacing before' : 'spacing after')}
                     onReset={() => {
                         if (el) el.value = '';
                         props.onChange(undefined);
@@ -137,7 +121,7 @@ const SpacingField: Component<{
 };
 
 const triLabel = (v: boolean | undefined): string =>
-    v === undefined ? 'Leave unchanged' : v ? 'On' : 'Off';
+    t(v === undefined ? 'Leave unchanged' : v ? 'On' : 'Off');
 
 /** An on/off property of the style's text. */
 const TriRow: Component<{
@@ -154,8 +138,9 @@ const TriRow: Component<{
         <div class="nge-form__inline">
             <TriCheckbox
                 id={`nge-style-edit-${props.id}`}
+                class="nge-style-edit__check"
                 value={props.value}
-                onChange={props.onChange}
+                onValue={props.onChange}
             />
             <span class="nge-style-edit__state">{triLabel(props.value)}</span>
             <ResetButton
@@ -165,7 +150,7 @@ const TriRow: Component<{
             />
         </div>
         <Show when={props.hint}>
-            <p class="nge-form__hint">{props.hint}</p>
+            <p class="nge-form__hint nge-style-edit__hint">{props.hint}</p>
         </Show>
     </div>
 );
@@ -189,6 +174,7 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
     const [bold, setBold] = createSignal<boolean | undefined>(undefined);
     const [italic, setItalic] = createSignal<boolean | undefined>(undefined);
     const [fontSize, setFontSize] = createSignal<number | undefined>(undefined);
+    const [fontSlot, setFontSlot] = createSignal<FontSlot>('Both');
     const [colorHex, setColorHex] = createSignal<string | undefined>(undefined);
     const [alignment, setAlignment] = createSignal<Alignment | ''>('');
     const [lineSpacing, setLineSpacing] = createSignal<'' | '1' | '1.15' | '1.5' | '2'>('');
@@ -209,6 +195,7 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
         setBold(undefined);
         setItalic(undefined);
         setFontSize(undefined);
+        setFontSlot('Both');
         setColorHex(undefined);
         setAlignment('');
         setLineSpacing('');
@@ -254,6 +241,7 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                   font_family: undefined,
                   caps: undefined,
                   small_caps: undefined,
+                  font_slot: fontSlot(),
                   ...(change ? { effects: change } : {}),
               }
             : undefined;
@@ -289,7 +277,7 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
         setError(null);
         const fs = fontSize();
         if (fs !== undefined && (!Number.isFinite(fs) || fs < 1)) {
-            setError('Font size must be a number ≥ 1 pt.');
+            setError(t('Font size must be a number ≥ 1 pt.'));
             return;
         }
         const problem = effectsProblem(effects());
@@ -302,7 +290,7 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
             if (evt.type === 'ERROR') {
                 /* Engine refusal (unknown style id, …) resolves as a
                  * normal Event::Error reply — surface it inline. */
-                setError(evt.message);
+                setError(tError(evt.message));
                 return;
             }
             props.onClose();
@@ -314,17 +302,16 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
     return (
         <Dialog
             open={props.open}
-            title={`Edit style — ${props.styleLabel ?? props.styleId}`}
-            description={
-                'Blank fields are left unchanged. Applied changes show ' +
-                'wherever the document uses this style.'
-            }
+            title={t('Edit style — {name}', { name: tEngine(props.styleLabel ?? props.styleId) })}
+            description={t(
+                'Blank fields are left unchanged. Applied changes show wherever the document uses this style.',
+            )}
             onClose={props.onClose}
             size="md"
             footer={
                 <>
                     <button class="nge-btn" type="button" onClick={props.onClose}>
-                        Cancel
+                        {t('Cancel')}
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
@@ -332,12 +319,12 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                         disabled={!touched()}
                         title={
                             touched()
-                                ? `Modify the "${props.styleId}" definition`
-                                : 'Every field is "Leave unchanged" — nothing to apply'
+                                ? t('Modify the "{name}" definition', { name: props.styleId })
+                                : t('Every field is "Leave unchanged" — nothing to apply')
                         }
                         onClick={() => void apply()}
                     >
-                        Apply
+                        {t('Apply')}
                     </button>
                 </>
             }
@@ -345,34 +332,34 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
             <form class="nge-form" onSubmit={(e) => e.preventDefault()}>
                 <div class="nge-form__row">
                     <label class="nge-form__label" for="nge-style-edit-name">
-                        Display name
+                        {t('Display name')}
                     </label>
                     <input
                         id="nge-style-edit-name"
                         class="nge-form__input"
                         type="text"
                         autofocus
-                        placeholder="Leave unchanged"
+                        placeholder={t('Leave unchanged')}
                         value={displayName()}
                         onInput={(e) => setDisplayName(e.currentTarget.value)}
                     />
                 </div>
 
-                <TriRow id="bold" label="Bold" value={bold()} onChange={setBold} />
+                <TriRow id="bold" label={t('Bold')} value={bold()} onChange={setBold} />
 
-                <TriRow id="italic" label="Italic" value={italic()} onChange={setItalic} />
+                <TriRow id="italic" label={t('Italic')} value={italic()} onChange={setItalic} />
 
                 <TriRow
                     id="hidden"
-                    label="Hidden"
-                    hint="Hidden text stays in the document but is not shown, printed or copied."
+                    label={t('Hidden')}
+                    hint={t('Hidden text stays in the document but is not shown, printed or copied.')}
                     value={effects().hidden === 'mixed' ? undefined : effects().hidden === true}
                     onChange={(v) => changeEffects({ hidden: v ?? 'mixed' })}
                 />
 
                 <div class="nge-form__row">
                     <label class="nge-form__label" for="nge-style-edit-size">
-                        Font size (pt)
+                        {t('Font size (pt)')}
                     </label>
                     <div class="nge-form__inline">
                         <NumberField
@@ -380,21 +367,40 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                             class="nge-form__input nge-style-edit__size"
                             min={1}
                             step={0.5}
-                            placeholder="Leave unchanged"
+                            placeholder={t('Leave unchanged')}
                             value={fontSize()}
                             onNumber={(pt) => setFontSize(Number.isFinite(pt) ? pt : undefined)}
                         />
                         <ResetButton
                             when={fontSize() !== undefined}
-                            field="font size"
+                            field={t('font size')}
                             onReset={() => setFontSize(undefined)}
                         />
                     </div>
                 </div>
 
                 <div class="nge-form__row">
+                    <label class="nge-form__label" for="nge-style-edit-script">
+                        {t('For text in')}
+                    </label>
+                    <select
+                        id="nge-style-edit-script"
+                        class="nge-form__select"
+                        title={t(
+                            'Bold, italic and the size are kept apart for Latin text and for the complex scripts',
+                        )}
+                        value={fontSlot()}
+                        onChange={(e) => setFontSlot(e.currentTarget.value as FontSlot)}
+                    >
+                        <option value="Both">{t('All scripts')}</option>
+                        <option value="Latin">{t('Latin script')}</option>
+                        <option value="ComplexScript">{t('Complex scripts (Arabic, Hebrew, …)')}</option>
+                    </select>
+                </div>
+
+                <div class="nge-form__row">
                     <span class="nge-form__label" id="nge-style-edit-color-label">
-                        Text colour
+                        {t('Text colour')}
                     </span>
                     <div class="nge-form__inline">
                         <div
@@ -413,7 +419,7 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                                     )
                                 }
                             >
-                                Automatic
+                                {t('Automatic')}
                             </button>
                             <For each={TEXT_SWATCHES}>
                                 {(sw) => (
@@ -435,11 +441,11 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                             </For>
                         </div>
                         <Show when={colorHex() === undefined}>
-                            <span class="nge-style-edit__state">Leave unchanged</span>
+                            <span class="nge-style-edit__state">{t('Leave unchanged')}</span>
                         </Show>
                         <ResetButton
                             when={colorHex() !== undefined}
-                            field="text colour"
+                            field={t('text colour')}
                             onReset={() => setColorHex(undefined)}
                         />
                     </div>
@@ -448,7 +454,7 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                 <CharacterSpacing
                     id="nge-style-edit"
                     data-nge-command="MODIFY_STYLE"
-                    unset="Leave unchanged"
+                    unset={t('Leave unchanged')}
                     draft={effects()}
                     onChange={changeEffects}
                 />
@@ -456,7 +462,7 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                 <Show when={!props.character}>
                     <div class="nge-form__row">
                         <label class="nge-form__label" for="nge-style-edit-align">
-                            Alignment
+                            {t('Alignment')}
                         </label>
                         <select
                             id="nge-style-edit-align"
@@ -466,17 +472,17 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                                 setAlignment(e.currentTarget.value as Alignment | '')
                             }
                         >
-                            <option value="">Leave unchanged</option>
-                            <option value="Start">Start</option>
-                            <option value="Center">Center</option>
-                            <option value="End">End</option>
-                            <option value="Justify">Justify</option>
+                            <option value="">{t('Leave unchanged')}</option>
+                            <option value="Start">{t('Start')}</option>
+                            <option value="Center">{t('Center')}</option>
+                            <option value="End">{t('End')}</option>
+                            <option value="Justify">{t('Justify')}</option>
                         </select>
                     </div>
 
                     <div class="nge-form__row">
                         <label class="nge-form__label" for="nge-style-edit-spacing">
-                            Line spacing
+                            {t('Line spacing')}
                         </label>
                         <select
                             id="nge-style-edit-spacing"
@@ -493,11 +499,11 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                                 )
                             }
                         >
-                            <option value="">Leave unchanged</option>
-                            <option value="1">Single (1.0)</option>
+                            <option value="">{t('Leave unchanged')}</option>
+                            <option value="1">{t('Single (1.0)')}</option>
                             <option value="1.15">1.15</option>
                             <option value="1.5">1.5</option>
-                            <option value="2">Double (2.0)</option>
+                            <option value="2">{t('Double (2.0)')}</option>
                         </select>
                     </div>
 

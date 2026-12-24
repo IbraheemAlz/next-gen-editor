@@ -12,6 +12,7 @@ import { createMenu } from './createMenu';
 import { focusEditorInput } from './focus';
 import { Chevron, Icon } from './icons';
 import { InsertTableDialog } from './InsertTableDialog';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 import { GRID, moveInGrid, sizeName, type TableSize } from './tableSizeModel';
 import './InsertTableButton.css';
@@ -72,25 +73,25 @@ export const InsertTableButton: Component = () => {
             <button
                 class="nge-btn nge-itable"
                 type="button"
-                aria-label="Insert table"
-                title={gate.title('Insert a table')}
+                aria-label={t('Insert table')}
+                title={gate.title(t('Insert a table'))}
                 disabled={!ready()}
                 {...menu.trigger}
             >
                 <Icon name="table" />
-                <span class="nge-btn__word">Table</span>
+                <span class="nge-btn__word">{t('Table')}</span>
                 <Chevron />
             </button>
             <Show when={menu.open()}>
                 <div class="nge-menu nge-itable__menu" {...menu.list}>
                     <div class="nge-menu__heading" aria-hidden="true">
-                        {marked() ? sizeName(marked() as TableSize) : 'Insert Table'}
+                        {marked() ? sizeName(marked() as TableSize) : t('Insert Table')}
                     </div>
                     <div
                         ref={grid}
                         class="nge-itable__grid"
                         role="group"
-                        aria-label="Columns × rows"
+                        aria-label={t('Columns × rows')}
                         onKeyDown={onGridKey}
                         onFocusOut={() => setMarked(undefined)}
                         onPointerDown={(e) => (pressed = e.target)}
@@ -127,7 +128,7 @@ export const InsertTableButton: Component = () => {
                             setDialogOpen(true);
                         }}
                     >
-                        <span>Insert Table...</span>
+                        <span>{t('Insert Table...')}</span>
                     </button>
                 </div>
             </Show>

@@ -5,6 +5,7 @@
  *
  * Headless and pure: `@nge/ui`'s `RecoveryBanner` renders it.
  */
+import { t, tList, tn } from './i18n';
 import type { RecoveryNotice } from './recovery';
 
 /** What people call the writing. The first match names a character. */
@@ -45,11 +46,14 @@ export function describeMissingText(chars: string): string {
     }
     /* Japanese is written with Han characters too. */
     if (scripts.has('Japanese')) scripts.delete('Chinese');
-    const list = new Intl.ListFormat('en');
-    const text = scripts.size > 0 ? `${list.format(scripts)} text` : '';
-    const rest = [letters ? 'letters' : '', symbols ? 'symbols' : ''].filter((s) => s !== '');
-    if (text === '') return list.format(rest);
-    return rest.length > 0 ? `${text}, and ${list.format(rest)}` : text;
+    const listed = (words: string[]) => tList(words, 'en');
+    const text =
+        scripts.size > 0
+            ? t('{scripts} text', { scripts: listed([...scripts].map((name) => t(name))) })
+            : '';
+    const rest = listed([...(letters ? [t('letters')] : []), ...(symbols ? [t('symbols')] : [])]);
+    if (text === '' || rest === '') return text || rest;
+    return t('{text}, and {rest}', { text, rest });
 }
 
 /** The notice for the characters no font here has; none for no characters. */
@@ -58,11 +62,15 @@ export function missingFontNotice(chars: string): RecoveryNotice | undefined {
     if (what === '') return undefined;
     return {
         kind: 'missing-font',
-        title: `No font for the ${what}`,
-        detail:
-            `This document has ${what}. No font for it is loaded, so it is shown as boxes; ` +
-            'the text itself is kept and saved.',
-        action: 'Another application that has the font, such as Word, shows it in the saved file.',
+        title: t('No font for the {what}', { what }),
+        detail: t(
+            'This document has {what}. No font for it is loaded, so it is shown as boxes; ' +
+                'the text itself is kept and saved.',
+            { what },
+        ),
+        action: t(
+            'Another application that has the font, such as Word, shows it in the saved file.',
+        ),
     };
 }
 
@@ -70,16 +78,26 @@ export function missingFontNotice(chars: string): RecoveryNotice | undefined {
  *  (`FontRegistry.awaited()`); none for no names. */
 export function awaitedFontNotice(names: readonly string[]): RecoveryNotice | undefined {
     if (names.length === 0) return undefined;
-    const one = names.length === 1;
-    const list = new Intl.ListFormat('en').format(names.map((name) => `“${name}”`));
+    const list = tList(
+        names.map((name) => `“${name}”`),
+        'en',
+    );
     return {
         kind: 'awaited-font',
-        title: `The ${one ? 'font' : 'fonts'} ${list} could not be loaded`,
-        detail:
+        title: tn(
+            names.length,
+            'The font {names} could not be loaded',
+            'The fonts {names} could not be loaded',
+            { names: list },
+        ),
+        detail: t(
             'Text is shown in another font for now, so lines and pages may break elsewhere. ' +
-            'The document itself is not changed.',
-        action:
-            `The editor keeps asking for the ${one ? 'font' : 'fonts'}. ` +
-            'Check your internet connection.',
+                'The document itself is not changed.',
+        ),
+        action: tn(
+            names.length,
+            'The editor keeps asking for the font. Check your internet connection.',
+            'The editor keeps asking for the fonts. Check your internet connection.',
+        ),
     };
 }

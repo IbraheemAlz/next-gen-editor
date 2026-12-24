@@ -67,7 +67,7 @@ fn from_file(mut p: Paragraph, id: &str) -> Paragraph {
         attrs: vec![SourceAttr {
             name: "w14:paraId".into(),
             value: id.into(),
-            ws: None,
+            ..SourceAttr::default()
         }],
         ppr: Some(SourcePPr {
             xml: id.into(),

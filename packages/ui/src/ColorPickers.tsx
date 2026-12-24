@@ -21,6 +21,7 @@ import {
 import { ColorPalette } from './ColorPalette';
 import { createPopover } from './createPopover';
 import { Chevron, Icon, type IconName } from './icons';
+import { t } from './language';
 import { AUTOMATIC_COLOR, fromHex, toHex } from './pagePalette';
 import { protectionGate, type ProtectionGate } from './protectionGate';
 import './ColorPickers.css';
@@ -174,7 +175,7 @@ const Palette: Component<
             </Show>
             <div class="nge-color__hexrow">
                 <label class="nge-color__hexlabel">
-                    Hex
+                    {t('Hex')}
                     <input
                         class="nge-color__hexinput"
                         type="text"
@@ -222,11 +223,11 @@ export const ColorPickers: Component = () => {
     return (
         <>
             <ColorButton
-                label="Highlight colour"
+                label={t('Highlight colour')}
                 icon="highlight"
                 swatches={HIGHLIGHT_SWATCHES}
                 color={highlight()}
-                clearLabel="Clear"
+                clearLabel={t('Clear')}
                 gate={gate}
                 onPick={(color) => {
                     setLastHighlight(toHex(color));
@@ -235,10 +236,10 @@ export const ColorPickers: Component = () => {
                 onClear={() => void cmd.setHighlight(0, 0, 0, 0)}
             />
             <ColorButton
-                label="Text colour"
+                label={t('Text colour')}
                 icon="text-color"
                 color={text()}
-                clearLabel="Automatic"
+                clearLabel={t('Automatic')}
                 automatic={state.attrsAtCaret()?.color_automatic ?? false}
                 gate={gate}
                 onPick={({ r, g, b }, theme) =>

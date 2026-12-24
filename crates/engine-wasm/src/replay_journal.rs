@@ -14,7 +14,8 @@
 //!   ([`Engine::journal_entry`], classified once by
 //!   `bridge::CommandMeta::journal`): the selection session it left
 //!   ([`SelectionSession`], replayed by `Command::RestoreSelection`), or
-//!   for a band entry the band it resolved (`EnterHeaderFooter.slot`).
+//!   for a band entry the band it resolved (`EnterHeaderFooter.slot`; the
+//!   two header switches enter the open band again, issue #750).
 //! * The replay counts every tail command into exactly one bucket
 //!   ([`ReplayOutcome`]): applied, refused by an argument guard (#503),
 //!   dependent on the layout it does not have ([`LayoutAudit`] — a raw
@@ -45,6 +46,8 @@ pub(crate) struct SelectionSession {
     active_story: StoryTarget,
     pending_format: Option<TypingFormat>,
     mark_selection: Option<(BridgeLogicalPos, BridgeLogicalPos)>,
+    /// Issue #1195 — [`MarkSelection::by_paragraphs`] of it.
+    marked_paragraphs: bool,
     caret_affinity: CaretAffinity,
     caret_line_hint: LineHint,
     /// Issue #615 — [`Engine::placed_ends`] while they are live: the next
@@ -225,7 +228,11 @@ impl Engine {
             stashed_body_selection: self.stashed_body_selection.clone(),
             active_story: self.active_story.clone(),
             pending_format: self.pending_format.clone(),
-            mark_selection: self.mark_selection.clone(),
+            mark_selection: self.mark_selection.as_ref().map(|m| m.ends.clone()),
+            marked_paragraphs: self
+                .mark_selection
+                .as_ref()
+                .is_some_and(|m| m.by_paragraphs),
             caret_affinity: self.caret_affinity,
             caret_line_hint: self.caret_line_hint,
             placed_ends: self.live_placed_ends().map(|p| JournalPlacedEnds {
@@ -245,6 +252,7 @@ impl Engine {
     /// * `AsSent` — `cmd` itself, and so is a `Resolved` kind's input that
     ///   reads no layout ([`replays_as_sent`]: a cell step, which may
     ///   append a row);
+    /// * `Named` — `cmd` with the font it picks by name (issue #430);
     /// * `Resolved` — what the command resolved against the layout: a
     ///   band entry that succeeded is journalled with the band it entered
     ///   (`EnterHeaderFooter.slot`: the replay must materialize a blank
@@ -257,8 +265,11 @@ impl Engine {
     ///   is unchanged — as the selection session it left
     ///   (`Command::RestoreSelection`).
     pub(crate) fn journal_entry_for(&self, cmd: &Command, ok: bool) -> Command {
-        if cmd.meta().journal == bridge::JournalForm::AsSent || replays_as_sent(cmd) {
-            return cmd.clone();
+        match cmd.meta().journal {
+            bridge::JournalForm::AsSent => return cmd.clone(),
+            bridge::JournalForm::Named => return self.with_named_font(cmd.clone()),
+            bridge::JournalForm::Resolved if replays_as_sent(cmd) => return cmd.clone(),
+            bridge::JournalForm::Resolved => {}
         }
         if ok
             && let Command::EnterHeaderFooter { page, area, .. } = cmd
@@ -269,6 +280,16 @@ impl Engine {
                 area: *area,
                 slot: Some(slot),
             };
+        }
+        /* Issue #750 — the band an open header went to; `None` in the text,
+        where the switch reads no layout. */
+        if ok && let Command::SetTitlePage { enabled, .. } = *cmd {
+            let slot = self.open_band_slot();
+            return Command::SetTitlePage { enabled, slot };
+        }
+        if ok && let Command::SetEvenOddHeaders { enabled, .. } = *cmd {
+            let slot = self.open_band_slot();
+            return Command::SetEvenOddHeaders { enabled, slot };
         }
         if ok && let Some(measured) = self.measured_drop_cap(cmd) {
             return measured;
@@ -315,30 +336,36 @@ impl Engine {
         page: u32,
         area: bridge::HeaderFooterArea,
     ) -> Option<bridge::HeaderFooterSlot> {
-        let (section_block, role) = match (&self.active_story, area) {
-            (
-                StoryTarget::Header {
-                    page: p,
-                    section_block,
-                    role,
-                    ..
-                },
-                bridge::HeaderFooterArea::Header,
-            )
-            | (
-                StoryTarget::Footer {
-                    page: p,
-                    section_block,
-                    role,
-                    ..
-                },
-                bridge::HeaderFooterArea::Footer,
-            ) if *p == page => (*section_block, *role),
-            _ => return None,
+        let entered = match &self.active_story {
+            StoryTarget::Header { page: p, .. } => {
+                *p == page && area == bridge::HeaderFooterArea::Header
+            }
+            StoryTarget::Footer { page: p, .. } => {
+                *p == page && area == bridge::HeaderFooterArea::Footer
+            }
+            _ => false,
+        };
+        entered.then(|| self.open_band_slot())?
+    }
+
+    /// The `(section, role)` of the band being edited.
+    fn open_band_slot(&self) -> Option<bridge::HeaderFooterSlot> {
+        let (StoryTarget::Header {
+            section_block,
+            role,
+            ..
+        }
+        | StoryTarget::Footer {
+            section_block,
+            role,
+            ..
+        }) = &self.active_story
+        else {
+            return None;
         };
         Some(bridge::HeaderFooterSlot {
-            section_block,
-            role: hf_role_to_bridge(role),
+            section_block: *section_block,
+            role: hf_role_to_bridge(*role),
         })
     }
 
@@ -384,7 +411,10 @@ impl Engine {
         self.stashed_body_selection = session.stashed_body_selection;
         self.active_story = session.active_story;
         self.pending_format = session.pending_format;
-        self.mark_selection = session.mark_selection;
+        self.mark_selection = session.mark_selection.map(|ends| MarkSelection {
+            ends,
+            by_paragraphs: session.marked_paragraphs,
+        });
         self.caret_affinity = session.caret_affinity;
         self.caret_line_hint = session.caret_line_hint;
         self.revalidate_selection_session();

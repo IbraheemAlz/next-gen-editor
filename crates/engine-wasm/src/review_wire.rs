@@ -106,14 +106,8 @@ impl Engine {
                     way.rows(&mut cell.table_path, &mut cell.row, &mut last);
                     cell.row_span = last.saturating_sub(cell.row) + 1;
                 }
-                if let (
-                    Some(shown),
-                    StoryTarget::TextBox {
-                        host, at, inner, ..
-                    },
-                ) = (editing_story, &self.active_story)
-                {
-                    shown.rid = text_box_story_rid(host, *at, inner.as_ref());
+                if let Some(shown) = editing_story {
+                    shown.rid = self.active_story.wire_rid();
                 }
                 if let Some(field) = field_at_caret {
                     (field.start, field.end) = way.range(&field.start, &field.end);
@@ -166,13 +160,16 @@ impl Engine {
                 }
             }
             Event::LinkContext {
-                link: Some(link), ..
-            } => link_out(&way, link),
+                link, reference, ..
+            } => {
+                for link in link.iter_mut().chain(reference) {
+                    link_out(&way, link);
+                }
+            }
             Event::TableProperties { table: Some(table) } => {
                 self.table_out(&way, table);
             }
             Event::ClipboardPayload { range: None, .. }
-            | Event::LinkContext { link: None, .. }
             | Event::TableProperties { table: None }
             /* In the handler. */
             | Event::LinkTarget { .. }
@@ -209,13 +206,15 @@ impl Engine {
             | Event::TableStyleGallery { .. }
             | Event::TextFields { .. }
             | Event::ThemeColors { .. }
+            | Event::Numbering { .. }
             | Event::Announcement { .. }
             | Event::CommentHighlights { .. }
             | Event::ChangeBars { .. }
             | Event::CheckpointState { .. }
             | Event::CanvasContext { .. }
             | Event::MissingGlyphs { .. }
-            | Event::MathFontWanted => {}
+            | Event::MathFontWanted
+            | Event::DocumentPassword { .. } => {}
         }
     }
 
@@ -291,13 +290,20 @@ fn image_out(lens: &ReviewLens, image: &mut bridge::ImageRect) {
         let id = image.story_rid.parse().unwrap_or_default();
         StoryRef::of(StoryRoot::Note(kind, id))
     };
+    /* Issue #162 — a box of a header is named after its part. */
+    let part = image.story_rid.rsplit_once(':');
+    let part = part.map(|(rid, _)| rid.to_string()).unwrap_or_default();
     let shown = match image.story_area {
         Some(A::Footnote) => note(engine::NoteKind::Footnote),
         Some(A::Endnote) => note(engine::NoteKind::Endnote),
         Some(A::Header) => StoryRef::of(StoryRoot::Header(image.story_rid.clone())),
         Some(A::Footer) => StoryRef::of(StoryRoot::Footer(image.story_rid.clone())),
         _ => StoryRef {
-            root: StoryRoot::Body,
+            root: match image.band {
+                Some(A::Header) => StoryRoot::Header(part.clone()),
+                Some(A::Footer) => StoryRoot::Footer(part.clone()),
+                _ => StoryRoot::Body,
+            },
             boxes: image
                 .story
                 .iter()
@@ -307,7 +313,11 @@ fn image_out(lens: &ReviewLens, image: &mut bridge::ImageRect) {
     };
     let way = Way::of_shown(lens, &shown);
     if let Some((host, at)) = way.story().boxes.first() {
-        image.story_rid = text_box_story_rid(host, *at, way.story().boxes.get(1));
+        let in_part = text_box_story_rid(host, *at, way.story().boxes.get(1));
+        image.story_rid = match image.band {
+            Some(_) => format!("{part}:{in_part}"),
+            None => in_part,
+        };
         for (hop, (host, at)) in image.story.iter_mut().zip(&way.story().boxes) {
             hop.path = engine_to_bridge_path(host.clone());
             hop.at = *at;

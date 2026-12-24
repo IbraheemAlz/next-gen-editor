@@ -7,11 +7,16 @@
 //! ([`crate::InlineKind::Watermark`]) whose place rides
 //! [`crate::InlineObject::anchor`] like a floating picture's. It takes no
 //! room in the header's text.
+//!
+//! Issue #934 - the other kind is a picture, an ordinary floating one that has
+//! the name Word gives it ([`PICTURE_WATERMARK_NAME`]).
 
+use crate::media::mint_media_key;
 use crate::{
     Block, BlockPath, DocumentTree, FloatAlign, FloatAnchor, FloatOffset, HPosition, HRelativeFrom,
-    HeaderFooterRole, InlineKind, InlineObject, LogicalPos, Paragraph, Section, VPosition,
-    VRelativeFrom, resolve_hf_inheritance, splice_inline_object,
+    HeaderFooterRole, ImageBlob, ImageFraming, InlineKind, InlineObject, LogicalPos,
+    MAX_DRAWING_EMU, Paragraph, Section, VPosition, VRelativeFrom, resolve_hf_inheritance,
+    splice_inline_object, upright_framing,
 };
 use serde::{Deserialize, Serialize};
 
@@ -106,6 +111,54 @@ impl Watermark {
     }
 }
 
+/// A picture behind every page: what Word's "Picture watermark" asks for.
+#[derive(Debug, Clone)]
+pub struct PictureWatermark {
+    pub picture: ImageBlob,
+    /// Its own size in EMU, before a turn.
+    pub size: (i64, i64),
+    /// How large it stands, 1 being its own size; `None` as large as the text
+    /// area lets it be (Word's "Auto").
+    pub scale: Option<f64>,
+    /// Pale, so that the text on it can be read.
+    pub washout: bool,
+}
+
+impl PictureWatermark {
+    /// The object behind a text area of `w` x `h` points; its picture is `key`
+    /// in [`DocumentTree::media`]. A photo stands upright, as anywhere.
+    fn object(&self, key: &str, w: f32, h: f32) -> (InlineKind, FloatAnchor) {
+        let framing = ImageFraming {
+            washout: self.washout,
+            ..upright_framing(&self.picture.data)
+        };
+        let (width, height) = framing.seen_sides(self.size);
+        let (width, height) = (width.max(1) as f64, height.max(1) as f64);
+        let room = |pt: f32| f64::from(pt.max(36.0)) * crate::EMU_PER_PT as f64;
+        let scale = self
+            .scale
+            .unwrap_or((room(w) / width).min(room(h) / height))
+            .min(MAX_DRAWING_EMU as f64 / width.max(height));
+        /* In hundredths of a point, as the file says it: opened again the
+        picture has the same size. */
+        let side = |v: f64| (v * scale / 127.0).round().max(1.0) as i64 * 127;
+        let (width_emu, height_emu) = framing.seen_sides((side(width), side(height)));
+        let kind = InlineKind::Image {
+            rel_id: key.to_string(),
+            width_emu,
+            height_emu,
+            media_key: None,
+            framing,
+        };
+        let name = format!("<wp:docPr id=\"1\" name=\"{PICTURE_WATERMARK_NAME}1\"/>");
+        let anchor = FloatAnchor {
+            doc_pr_xml: Some(name),
+            ..watermark_anchor()
+        };
+        (kind, anchor)
+    }
+}
+
 /// What Word calls the shape of a text watermark, and of a picture one. Its
 /// "Remove Watermark" goes by these names, so any other WordArt or picture of
 /// a header stays.
@@ -116,7 +169,7 @@ pub const PICTURE_WATERMARK_NAME: &str = "WordPictureWatermark";
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum WatermarkRef<'a> {
     Text(&'a Watermark),
-    Picture,
+    Picture(&'a InlineObject),
 }
 
 /// The watermark `o` is: what Word's "Remove Watermark" takes away.
@@ -125,10 +178,14 @@ pub fn as_watermark(o: &InlineObject) -> Option<WatermarkRef<'_>> {
         InlineKind::Watermark(w) if !w.word_art => Some(WatermarkRef::Text(w)),
         InlineKind::Image { .. } => {
             let name = PICTURE_WATERMARK_NAME.as_bytes();
-            let xml = o.source_xml.as_ref().filter(|_| o.anchor.is_some())?;
-            xml.windows(name.len())
-                .any(|w| w == name)
-                .then_some(WatermarkRef::Picture)
+            let named = |xml: &[u8]| xml.windows(name.len()).any(|w| w == name);
+            /* One made here has no source bytes yet, its anchor names it. */
+            let anchor = o.anchor.as_ref()?.doc_pr_xml.as_deref().map(str::as_bytes);
+            [o.source_xml.as_deref(), anchor]
+                .into_iter()
+                .flatten()
+                .any(named)
+                .then_some(WatermarkRef::Picture(o))
         }
         _ => None,
     }
@@ -171,7 +228,7 @@ fn watermarks_of(blocks: &[Block]) -> Vec<WatermarkRef<'_>> {
 pub fn watermark_of(blocks: &[Block]) -> Option<&Watermark> {
     watermarks_of(blocks).into_iter().find_map(|w| match w {
         WatermarkRef::Text(w) => Some(w),
-        WatermarkRef::Picture => None,
+        WatermarkRef::Picture(_) => None,
     })
 }
 
@@ -213,7 +270,7 @@ impl DocumentTree {
     pub fn watermark(&self) -> Option<&Watermark> {
         match self.shown_watermark()? {
             WatermarkRef::Text(w) => Some(w),
-            WatermarkRef::Picture => None,
+            WatermarkRef::Picture(_) => None,
         }
     }
 
@@ -246,7 +303,31 @@ impl DocumentTree {
     /// frame is sized for each section's own text area unless it has a size.
     /// `None` when nothing changes.
     pub fn try_set_watermark(&self, watermark: Option<&Watermark>) -> Option<Self> {
+        let watermark = watermark.filter(|w| !w.text.trim().is_empty());
+        let object = watermark.map(|w| {
+            move |width: f32, height: f32| {
+                let sized = if w.width_emu > 0 && w.height_emu > 0 {
+                    w.clone()
+                } else {
+                    w.clone().sized_for(width, height)
+                };
+                (InlineKind::Watermark(Box::new(sized)), watermark_anchor())
+            }
+        });
+        self.with_watermark(self.clone(), object.as_ref().map(|o| o as &NewMark<'_>))
+    }
+
+    /// Issue #934 - the same with a picture.
+    pub fn try_set_picture_watermark(&self, watermark: &PictureWatermark) -> Option<Self> {
         let mut next = self.clone();
+        let key = mint_media_key(next.media.len(), |k| next.media.contains_key(k));
+        next.media.insert(key.clone(), watermark.picture.clone());
+        let object = |width: f32, height: f32| watermark.object(&key, width, height);
+        self.with_watermark(next, Some(&object))
+    }
+
+    /// `next`, a copy of this document, with `mark` for its watermark.
+    fn with_watermark(&self, mut next: Self, mark: Option<&NewMark<'_>>) -> Option<Self> {
         let mut changed = false;
         let mut parts: Vec<String> = next.headers.keys().cloned().collect();
         crate::sort::natural(&mut parts);
@@ -258,20 +339,14 @@ impl DocumentTree {
                 changed = true;
             }
         }
-        let Some(watermark) = watermark.filter(|w| !w.text.trim().is_empty()) else {
+        let Some(mark) = mark else {
             return changed.then_some(next);
         };
         let sections = next.effective_sections();
         let mut refs = resolve_hf_inheritance(&sections);
         for (i, section) in sections.iter().enumerate() {
             let g = section.geometry;
-            let sized = if watermark.width_emu > 0 && watermark.height_emu > 0 {
-                watermark.clone()
-            } else {
-                watermark
-                    .clone()
-                    .sized_for(g.content_width(), g.height - g.margin_top - g.margin_bottom)
-            };
+            let object = mark(g.content_width(), g.height - g.margin_top - g.margin_bottom);
             let pos = LogicalPos {
                 path: BlockPath::top(section.start_block),
                 offset: 0,
@@ -299,16 +374,17 @@ impl DocumentTree {
                 if !watermarks_of(blocks).is_empty() {
                     continue;
                 }
-                insert_watermark(blocks, sized.clone());
+                insert_watermark(blocks, object.clone());
                 next.hf_dirty.headers.insert(rid);
                 changed = true;
             }
         }
         /* The one there is, chosen again. */
-        fn marks(d: &DocumentTree) -> std::collections::BTreeMap<&str, Vec<WatermarkRef<'_>>> {
+        fn marks(d: &DocumentTree) -> std::collections::BTreeMap<&str, Vec<Shown<'_>>> {
+            let shown = |b| watermarks_of(b).into_iter().map(|w| Shown::of(d, w));
             d.headers
                 .iter()
-                .map(|(rid, b)| (rid.as_str(), watermarks_of(b)))
+                .map(|(rid, b)| (rid.as_str(), shown(b).collect()))
                 .collect()
         }
         let changed = changed && marks(&next) != marks(self);
@@ -316,9 +392,41 @@ impl DocumentTree {
     }
 }
 
-/// Anchor `w` at the start of the part's first paragraph, before its text
-/// like Word does.
-fn insert_watermark(blocks: &mut Vec<Block>, w: Watermark) {
+/// The object of a new watermark, for a text area this wide and high (points).
+type NewMark<'a> = dyn Fn(f32, f32) -> (InlineKind, FloatAnchor) + 'a;
+
+/// What the reader sees of a watermark. The key of a picture is not part of it.
+#[derive(PartialEq)]
+enum Shown<'a> {
+    Text(&'a Watermark),
+    Picture(Option<&'a [u8]>, (i64, i64), ImageFraming),
+}
+
+impl<'a> Shown<'a> {
+    fn of(doc: &'a DocumentTree, mark: WatermarkRef<'a>) -> Self {
+        match mark {
+            WatermarkRef::Text(w) => Self::Text(w),
+            WatermarkRef::Picture(o) => match &o.kind {
+                InlineKind::Image {
+                    rel_id,
+                    width_emu,
+                    height_emu,
+                    media_key,
+                    framing,
+                } => {
+                    let blob = doc.media.get(media_key.as_ref().unwrap_or(rel_id));
+                    let frame = (*width_emu, *height_emu);
+                    Self::Picture(blob.map(|b| &b.data[..]), frame, *framing)
+                }
+                _ => Self::Picture(None, (0, 0), ImageFraming::default()),
+            },
+        }
+    }
+}
+
+/// Anchor a watermark at the start of the part's first paragraph, before its
+/// text like Word does.
+fn insert_watermark(blocks: &mut Vec<Block>, (kind, anchor): (InlineKind, FloatAnchor)) {
     let first = blocks.iter().position(|b| matches!(b, Block::Paragraph(_)));
     let at = first.unwrap_or_else(|| {
         blocks.insert(0, Block::Paragraph(Paragraph::default()));
@@ -327,12 +435,8 @@ fn insert_watermark(blocks: &mut Vec<Block>, w: Watermark) {
     let Some(Block::Paragraph(p)) = blocks.get_mut(at) else {
         return;
     };
-    splice_inline_object(p, 0, InlineKind::Watermark(Box::new(w)));
-    if let Some(o) = p
-        .inline_objects
-        .iter_mut()
-        .find(|o| o.at == 0 && as_watermark(o).is_some())
-    {
-        o.anchor = Some(Box::new(watermark_anchor()));
+    splice_inline_object(p, 0, kind);
+    if let Some(o) = p.inline_objects.iter_mut().find(|o| o.at == 0) {
+        o.anchor = Some(Box::new(anchor));
     }
 }

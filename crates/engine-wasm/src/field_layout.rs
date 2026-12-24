@@ -303,6 +303,7 @@ pub(crate) fn band_block_to_source(
             let splices = resolved_splices(sp, &pb.fields);
             to_source_offsets(&mut fb.lines, sp, &spliced(sp, &splices).text, &splices);
             fb.fields.clone_from(&pb.fields);
+            fb.source.clone_from(&pb.source);
         }
         (LayoutBlock::Table(ft), LayoutBlock::Table(pt), engine::Block::Table(t)) => {
             for (fr, pr) in ft.rows.iter_mut().zip(&pt.rows) {
@@ -319,6 +320,27 @@ pub(crate) fn band_block_to_source(
         }
         _ => {}
     }
+}
+
+/// Issue #1106 — the live composition `c` of the part `source` where it
+/// stands once [`splice_block_fields`] has put the values of `placed` into it.
+pub(crate) fn composition_among_values(
+    c: &CompositionState,
+    source: &[engine::Block],
+    placed: &[LayoutBlock],
+) -> CompositionState {
+    let mut c = c.clone();
+    let at = (source.iter().zip(placed).enumerate()).find(|(i, _)| c.previews_in(*i));
+    if let Some((_, (engine::Block::Paragraph(sp), LayoutBlock::Paragraph(pb)))) = at
+        && fields_match(pb, sp)
+    {
+        let splices = resolved_splices(sp, &pb.fields);
+        c.at.offset = to_live_offset(&splices, c.at.offset);
+        if let Some(replaced) = &mut c.replaces {
+            replaced.end = to_live_offset(&splices, replaced.end);
+        }
+    }
+    c
 }
 
 /// What laying a paragraph out again takes.
@@ -468,7 +490,7 @@ pub(crate) fn reshape_placed_paragraph(
         let same_height = (fresh.text_height() - pb.text_height()).abs() < 0.5;
         if fresh.lines.len() == pb.lines.len() && same_height {
             to_source_offsets(&mut fresh.lines, source, &live.text, &splices);
-            transplant_reshaped_paragraph(pb, fresh, source, relay.scale);
+            transplant_reshaped_paragraph(pb, fresh, source, sctx.theme, relay.scale);
             return;
         }
     }
@@ -718,6 +740,14 @@ fn spliced(source: &engine::Paragraph, splices: &[Splice<'_>]) -> engine::Paragr
     splices.iter().fold(source.clone(), |p, &(s, e, v)| {
         p.with_spliced_range(s, e, v)
     })
+}
+
+/// Where the byte `at` of a paragraph is with every splice applied. Inside a
+/// value, where no caret stands, it is the value's end.
+fn to_live_offset(splices: &[Splice<'_>], at: u32) -> u32 {
+    let passed = splices.iter().filter(|&&(s, _, _)| s < at);
+    let shift = passed.map(|&(s, e, v)| v.len() as i64 - i64::from(at.min(e) - s));
+    u32::try_from(i64::from(at) + shift.sum::<i64>()).unwrap_or(at)
 }
 
 /// Where the byte `laid` of `source` with every splice applied is in `source`

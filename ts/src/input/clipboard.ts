@@ -56,6 +56,15 @@ export interface ClipboardFlavours {
     media?: ClipboardMedia[] | undefined;
     /** Issue #914 — `html` with the hidden text no flavour has. */
     own_html?: string | undefined;
+    /** Issue #1195 — what a cut takes, where that is more: the mark of the
+     *  last paragraph too. */
+    cut_html?: string | undefined;
+}
+
+/** Issue #1195 — the flavours of a cut: what is kept back for its paste is
+ *  what the cut takes out of the document. */
+export function asCut<T extends Pick<ClipboardFlavours, 'own_html' | 'cut_html'>>(copied: T): T {
+    return copied.cut_html === undefined ? copied : { ...copied, own_html: copied.cut_html };
 }
 
 /** Issue #579 — nothing to copy. A selection of pictures alone has an
@@ -306,7 +315,7 @@ export async function cut(client: ClipboardClient): Promise<void> {
     const evt = await copied;
     if (evt.type !== 'CLIPBOARD_PAYLOAD' || isEmptyPayload(evt)) return;
     if (!document.hasFocus()) refocusHiddenInput();
-    await writeRich(client, evt);
+    await writeRich(client, asCut(evt));
     /* The plan and the delete's post share one task: nothing can be posted
        between them. */
     const plan = planCutDelete(before, client.sentWrites, evt.range);
@@ -392,9 +401,9 @@ async function readAsyncText(): Promise<string> {
 }
 
 /** Issue #613 — insert a clipboard picture at the caret, through the
- *  insert-image path (`INSERT_IMAGE`, natural size shrunk to the text
- *  column: `FitWidth`, the toolbar's default). One that does not decode is
- *  reported, never inserted as a placeholder. */
+ *  insert-image path (`INSERT_IMAGE`, as large as the toolbar puts one in:
+ *  `PICTURE_FIT`). One that does not decode is reported, never inserted as a
+ *  placeholder. */
 async function pastePicture(
     client: PasteClient,
     blob: Blob,

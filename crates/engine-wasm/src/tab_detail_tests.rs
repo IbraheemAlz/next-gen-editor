@@ -172,7 +172,7 @@ fn a_document_without_a_decimal_sign_goes_by_its_language() {
         doc.style_run_defaults.lang = language.map(|tag| {
             Box::new(engine::Lang {
                 val: Some(tag.into()),
-                bidi: None,
+                ..Default::default()
             })
         });
         let text = doc.nth_paragraph(0).expect("a paragraph").text.clone();

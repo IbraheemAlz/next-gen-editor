@@ -115,6 +115,7 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     INSERT_TABLE_AT_CARET: 'insertTableAtCaret',
     SET_PAGE_COLOR: 'setPageColor',
     SET_WATERMARK: 'setWatermark',
+    SET_PICTURE_WATERMARK: 'setPictureWatermark',
     INSERT_HORIZONTAL_LINE: 'insertHorizontalLine',
     INSERT_PAGE_NUMBERS: 'insertPageNumbers',
     REMOVE_PAGE_NUMBERS: 'removePageNumbers',
@@ -122,6 +123,8 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SET_IMAGE_FRAMING: 'setImageFraming',
     GET_PICTURE_DETAILS: 'getPictureDetails',
     SET_IMAGE_ALT_TEXT: 'setImageAltText',
+    INSERT_EQUATION: 'insertEquation',
+    SET_EQUATION_LAYOUT: 'setEquationLayout',
     GO_TO_NOTE: 'goToNote',
     DELETE_TABLE: 'deleteTable',
     INSERT_ROW: 'insertRow',
@@ -149,6 +152,7 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SET_RENDER_DATE: 'internal', // worker injects the host clock
     UPDATE_FIELDS: 'updateFields',
     SET_FIELD_CODE_VIEW: 'setFieldCodeView',
+    SET_FORMATTING_MARKS: 'setFormattingMarks',
     SET_FIELD_INSTRUCTION: 'setFieldInstruction',
     INSERT_TOC: 'insertToc',
     ADD_BOOKMARK: 'addBookmark',
@@ -172,6 +176,9 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     CHANGE_LIST_LEVEL: 'internal', // API; the Tab key reaches it engine-side through TAB_KEY (#664)
     SHIFT_LIST_INDENT: 'internal', // Tab on a list's first item, resolved engine-side from TAB_KEY (#768)
     SET_LIST_NUMBERING: 'setListNumbering',
+    SET_LIST_FORMAT: 'setListFormat',
+    GET_NUMBERING: 'getNumbering',
+    SET_HEADING_NUMBERS: 'setHeadingNumbers',
     SET_PARAGRAPH_INDENT: 'setParagraphIndent',
     SET_LINE_SPACING: 'setLineSpacing',
     SET_PARAGRAPH_SPACING: 'setParagraphSpacing',
@@ -223,9 +230,13 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SET_MARKUP_VIEW: 'setMarkupView',
     GO_TO_CHANGE: 'goToChange',
     RESOLVE_SELECTED_CHANGES: 'resolveSelectedChanges',
+    STEP_OUT: 'internal', // key pipeline: Escape (issue #167)
+    STEP_IN: 'internal', // Enter on a text box, resolved engine-side from SPLIT_PARAGRAPH (issue #167)
     /* ---- Theme colours (#938) -------------------------------------------- */
     GET_THEME_COLORS: 'getThemeColors',
     SET_TEXT_THEME_COLOR: 'setTextThemeColor',
+    /* ---- The file's password (#445) ------------------------------------- */
+    SET_DOCUMENT_PASSWORD: 'setDocumentPassword',
 };
 
 /** What a facade member dispatches: live command types, `'host'` (a host
@@ -301,6 +312,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         insertTableAtCaret: ['INSERT_TABLE_AT_CARET'],
         setPageColor: ['SET_PAGE_COLOR'],
         setWatermark: ['SET_WATERMARK'],
+        setPictureWatermark: ['SET_PICTURE_WATERMARK'],
         insertHorizontalLine: ['INSERT_HORIZONTAL_LINE'],
         insertPageNumbers: ['INSERT_PAGE_NUMBERS'],
         removePageNumbers: ['REMOVE_PAGE_NUMBERS'],
@@ -308,6 +320,8 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         setImageFraming: ['SET_IMAGE_FRAMING'],
         getPictureDetails: ['GET_PICTURE_DETAILS'],
         setImageAltText: ['SET_IMAGE_ALT_TEXT'],
+        insertEquation: ['INSERT_EQUATION'],
+        setEquationLayout: ['SET_EQUATION_LAYOUT'],
         deleteTable: ['DELETE_TABLE'],
         insertRow: ['INSERT_ROW'],
         deleteRow: ['DELETE_ROW'],
@@ -332,6 +346,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         insertField: ['INSERT_FIELD'],
         updateFields: ['UPDATE_FIELDS'],
         setFieldCodeView: ['SET_FIELD_CODE_VIEW'],
+        setFormattingMarks: ['SET_FORMATTING_MARKS'],
         setFieldInstruction: ['SET_FIELD_INSTRUCTION'],
         insertToc: ['INSERT_TOC'],
         addBookmark: ['ADD_BOOKMARK'],
@@ -348,6 +363,9 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         clearParagraphBorders: ['SET_PARAGRAPH_BORDERS'],
         toggleList: ['TOGGLE_LIST'],
         setListNumbering: ['SET_LIST_NUMBERING'],
+        setListFormat: ['SET_LIST_FORMAT'],
+        getNumbering: ['GET_NUMBERING'],
+        setHeadingNumbers: ['SET_HEADING_NUMBERS'],
         setParagraphIndent: ['SET_PARAGRAPH_INDENT'],
         increaseIndent: ['FORMAT_SELECTION'],
         decreaseIndent: ['FORMAT_SELECTION'],
@@ -403,6 +421,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         exportPdf: ['EXPORT_PDF'],
         exportHtml: ['SAVE_DOCUMENT'],
         exportPlainText: ['SAVE_DOCUMENT'],
+        setDocumentPassword: ['SET_DOCUMENT_PASSWORD'],
         closeDocument: ['CLOSE_DOCUMENT'],
         goToPage: ['GO_TO_PAGE'],
         getSelectionAsClipboard: ['GET_SELECTION_AS_CLIPBOARD'],

@@ -169,9 +169,16 @@ pub fn package_faults(bytes: &[u8]) -> Vec<String> {
     parts(&package, &mut faults);
     let mut names: Vec<&String> = package.roots.keys().collect();
     names.sort_unstable();
+    let mut drawings = HashSet::new();
     for name in names {
         if name.starts_with("word/") && !name.ends_with(".rels") {
             story(&package, name, &mut faults);
+            package.roots[name].walk(&mut |e| {
+                let id = e.attr("id").filter(|_| e.name == "wp:docPr");
+                if let Some(id) = id.filter(|id| !drawings.insert(*id)) {
+                    faults.push(format!("two drawings are number {id}"));
+                }
+            });
         }
     }
     faults
