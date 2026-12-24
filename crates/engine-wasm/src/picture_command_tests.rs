@@ -106,6 +106,13 @@ fn cropped_and_turned() -> PictureFraming {
 /// ([`EXTENT`]) and showing it: the body, a table cell, a table in a cell, a
 /// header, a footer, both kinds of note, a text box.
 pub(crate) fn every_place() -> Vec<(String, Engine)> {
+    every_place_of(&with_picture)
+}
+
+/// [`every_place`] with what `put` puts at the start of a paragraph.
+pub(crate) fn every_place_of(
+    put: &dyn Fn(&DocumentTree, EngineBlockPath) -> DocumentTree,
+) -> Vec<(String, Engine)> {
     let table = text_doc().insert_table(EngineBlockPath::top(1), 2, 2);
     let cell = in_cell(EngineBlockPath::top(1), 0);
     let nested = table.insert_table(cell.clone(), 1, 2);
@@ -121,7 +128,7 @@ pub(crate) fn every_place() -> Vec<(String, Engine)> {
         ("nested cell", nested_cell, nested),
     ] {
         assert!(doc.paragraph_at_path(&path).is_some(), "{place}: {path:?}");
-        let e = tests::test_engine_with_doc(with_picture(&doc, path));
+        let e = tests::test_engine_with_doc(put(&doc, path));
         out.push((place.to_string(), e));
     }
     /* The stories. */
@@ -153,7 +160,7 @@ pub(crate) fn every_place() -> Vec<(String, Engine)> {
         apply(&mut e, Command::SplitParagraph { at: None });
         let into = caret(&e).path;
         e.story_mutate_changed(
-            |d| Some(with_picture(d, bridge_to_engine_path(into.clone()))),
+            |d| Some(put(d, bridge_to_engine_path(into.clone()))),
             caret(&e),
             true,
         );
@@ -485,8 +492,8 @@ fn refusals_change_nothing() {
     }
 }
 
-/// A shape, a chart and a horizontal line are drawn from their own
-/// description: no crop, no turn, but a size.
+/// A horizontal line is drawn from its own description: no crop, no turn, but
+/// a size. What of the other objects turns: `shape_turn_tests`.
 #[test]
 fn an_object_without_a_picture_has_no_crop_or_turn() {
     let mut e = tests::test_engine_with_doc(text_doc());

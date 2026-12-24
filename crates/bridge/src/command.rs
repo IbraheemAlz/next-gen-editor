@@ -1885,10 +1885,11 @@ pub enum Command {
     /// go along because a crop makes the frame smaller by what it cuts, and
     /// what is left of a floating picture stays where it is: one crop, one
     /// resize by a corner, one dialog is one command and one undo step (none
-    /// when nothing changes). Refused with `OutOfRange` for a value no
-    /// document may hold and for a crop that leaves nothing of the picture,
-    /// with `NoSuchTarget` where no picture stands: a shape, a chart or a
-    /// line has no framing of its own.
+    /// when nothing changes). A shape, a line and a group are turned and
+    /// mirrored by it too (issue #1099, [`ImageRect::can_turn`]); only a
+    /// picture is cropped. Refused with `OutOfRange` for a value no document
+    /// may hold and for a crop that leaves nothing of the picture, with
+    /// `NoSuchTarget` where nothing stands that has such a framing to set.
     SetImageFraming {
         path: BlockPath,
         at: u32,

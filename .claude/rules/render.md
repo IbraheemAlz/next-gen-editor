@@ -1135,11 +1135,11 @@ hard failure so CI catches a new loop instead of a silent recovery.
 - **A drawing is painted at the size of `<wp:extent>`** (`layout::fitted`
   scales the shapes, never their line widths), THEN turned about its centre;
   the line is as high as the extent, and a turned shape may lie over its
-  neighbours. Outlines are centred on the edge. The shell learns the turn of
-  an object that is one shape from `shape_layout::turn_degrees`
-  (`ImageRect::rotation_deg`, as for a picture; a group answers 0). A text box
-  WITH text is drawn upright, shape and text, until its story can turn (#166):
-  `shape_layout::shown`, the one place.
+  neighbours. Outlines are centred on the edge. How a drawing is turned as a
+  whole is `Drawing::turn` (#1099: its one shape's turn, a group's own;
+  `ImageRect::{framing, rotation_deg}`); a turned group is stretched in its own
+  space. A text box WITH text is drawn upright, shape and text, until its story
+  can turn (#166): `shape_layout::shown`, the one place.
 - **A PDF shading pattern stands on the page, not under the current `cm`.**
   Whoever turns a drawing's surroundings (the text of a turned shape) also
   sets `DrawingResources::outer`, or its gradients stay unturned.

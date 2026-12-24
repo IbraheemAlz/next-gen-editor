@@ -59,6 +59,11 @@ paths:
 - **Crop mode is the shell's** (`picture-crop-mode.ts`, `CropOverlay`): the engine hears of it once, when it ends.
 - **The arrows move a floating picture** (`image-keys.ts` `nudge`); a held key is one undo step (`undo_burst.rs`).
 - Roundtrip steps 265 (framing), 267 (description), 268 (wrap). e2e: `picture-{tools,places,wrap,alt-text,drop}`.
+- **A shape, a line and a group are turned and mirrored by `SetImageFraming` too** (#1099): `InlineObject::framing()`
+  says how it stands, or `None` for what stays upright (text box #166, chart, canvas, SmartArt, another program's
+  drawing); `ImageRect.can_turn` is that answer for every tool. A group's turn lies in the frames of its members
+  (`Drawing::turns`), so nothing that paints asks for it; `ShapeFrame::carried` / `uncarried` are the one arithmetic.
+  An importer that builds a `Drawing` for a group hands it to `into_group`.
 
 ## A text box is an object and a story (#167)
 

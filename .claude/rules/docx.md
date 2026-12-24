@@ -273,9 +273,11 @@ paths:
     (`textbox::inside_a_story`), or no snapshot of the document restores.
   - The model is a READ-ONLY view: an object with a drawing is written from
     its source bytes, so a zero-edit save and an edit beside it change nothing
-    in it. A resize, a drag or a new wrap patches the extent, the object's own
-    `<a:ext>`, the positions and the wrap element (`schema::drawing_patch`, the
-    #191 patch). What is VML, and the VML twin in the `mc:Fallback` of an
+    in it. A resize, a drag, a turn or a new wrap patches the extent, the
+    object's own `<a:xfrm>` (the group's, never a member's: #1099), the
+    positions and the wrap element (`schema::drawing_patch`, the #191 patch).
+    A group that names no `<a:chExt>` gets one before its size changes, or its
+    members would not grow with it. What is VML, and the VML twin in the `mc:Fallback` of an
     `mc:AlternateContent`, says it in its `style`, its points and its
     `<w10:wrap>` (`schema::vml_patch`, #941); a text box goes the same way
     (#167). `drawing_patch::is_current` is the ONE question whether bytes still

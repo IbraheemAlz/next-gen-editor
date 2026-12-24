@@ -209,10 +209,15 @@ pub struct ImageRect {
     #[serde(default)]
     pub rotation_deg: f32,
     /// Issue #853 — the crop, turn and mirror of a picture, exactly as the
-    /// document holds them; the default for a shape, a chart or a line,
-    /// which have none to set ([`Self::media_key`] is empty then).
+    /// document holds them. A drawing has no crop, only a turn and mirrors
+    /// (issue #1099), and all zero is what one says that cannot be turned.
     #[serde(default)]
     pub framing: PictureFraming,
+    /// Issue #1099 — `SetImageFraming` turns and mirrors it: a picture, a
+    /// shape, a line, a group. Not a text box (its text would stay upright,
+    /// #166), a chart, a drawing canvas or a horizontal line.
+    #[serde(default)]
+    pub can_turn: bool,
     /// Current display extent in EMU (`<wp:extent>`). Lets the resize
     /// handles scale by a pure CSS-px ratio (`new_emu = emu × new_px /
     /// old_px`) — zoom / DPR independent, no reconstruction of the layout

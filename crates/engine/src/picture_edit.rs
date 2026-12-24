@@ -9,6 +9,8 @@
 //! The rules of the values themselves are [`crate::image_framing`]'s and
 //! `emu_bounds`'; every value is held to them here again, whoever calls.
 
+use std::sync::Arc;
+
 use crate::horizontal_line::{HorizontalLine, HorizontalLineWidth};
 use crate::{
     BlockPath, DocumentTree, FloatAnchor, FloatOffset, HPosition, HRelativeFrom, ImageCrop,
@@ -41,6 +43,47 @@ impl InlineKind {
             self,
             Self::Image { .. } | Self::HorizontalLine(_) | Self::TextBox { .. }
         )
+    }
+}
+
+impl InlineObject {
+    /// `true` for an object that shows a picture file: what can be cropped. A
+    /// shape and a chart are drawn from their own description.
+    pub fn is_picture(&self) -> bool {
+        self.drawing.is_none()
+            && matches!(&self.kind, InlineKind::Image { rel_id, .. } if !rel_id.is_empty())
+    }
+
+    /// What is cropped away of the object, how it is turned and mirrored; `None`
+    /// for one that has no such thing to change. Issue #1099 - a shape, a line
+    /// and a group are turned like a picture; a text box is not, until its text
+    /// turns with it (#166), and a chart and a horizontal line never are.
+    pub fn framing(&self) -> Option<ImageFraming> {
+        match &self.kind {
+            InlineKind::Image { framing, .. } if self.is_picture() => Some(*framing),
+            InlineKind::Image { .. } => self.drawing.as_ref()?.turn(),
+            _ => None,
+        }
+    }
+
+    /// Crops, turns and mirrors the object like `to`, as far as it can be;
+    /// answers whether that changed it. The washout of a watermark picture
+    /// (#934) stays.
+    fn set_framing(&mut self, to: ImageFraming) -> bool {
+        let Some(was) = self.framing() else {
+            return false;
+        };
+        let to = held(to);
+        if let (InlineKind::Image { framing, .. }, true) = (&mut self.kind, self.drawing.is_none())
+        {
+            *framing = ImageFraming {
+                washout: was.washout,
+                ..to
+            };
+            return *framing != was;
+        }
+        let drawing = self.drawing.as_mut().map(Arc::make_mut);
+        drawing.is_some_and(|d| d.set_turn(to))
     }
 }
 
@@ -247,15 +290,8 @@ impl DocumentTree {
     ) -> Option<Self> {
         self.try_edit_picture_at(path, at, |io| {
             let mut changed = false;
-            if let InlineKind::Image { framing, .. } = &mut io.kind
-                && let Some(next) = change.framing
-            {
-                let next = ImageFraming {
-                    washout: framing.washout,
-                    ..held(next)
-                };
-                changed |= *framing != next;
-                *framing = next;
+            if let Some(next) = change.framing {
+                changed |= io.set_framing(next);
             }
             if let Some((w, h)) = change.size_emu {
                 changed |= resize(io, w, h);

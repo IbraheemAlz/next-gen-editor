@@ -25,6 +25,8 @@ pub mod grab_bag;
 pub(crate) mod mce;
 pub(crate) mod measure;
 pub mod ns_normalize;
+#[cfg(test)]
+mod shape_turn_tests;
 pub mod source_markup;
 pub(crate) mod vml_patch;
 #[cfg(test)]

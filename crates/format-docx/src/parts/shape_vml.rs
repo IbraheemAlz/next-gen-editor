@@ -160,12 +160,16 @@ pub(crate) fn lower(
     } else {
         shapes.push(vml.shape(shape, frame, vml.geometry(shape)));
     }
+    let drawing = Drawing {
+        width_emu: extent.0,
+        height_emu: extent.1,
+        shapes,
+        ..Default::default()
+    };
     Some(Lowered {
-        drawing: Drawing {
-            width_emu: extent.0,
-            height_emu: extent.1,
-            shapes,
-            ..Default::default()
+        drawing: match shape.is("group") {
+            true => drawing.into_group(frame.framing()),
+            false => drawing,
         },
         extent: Some(extent),
         anchor,

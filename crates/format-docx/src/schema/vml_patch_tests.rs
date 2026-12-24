@@ -12,7 +12,7 @@ use engine::{
 const PT: i64 = 12_700;
 
 /// A document with `run` as the content of its first paragraph's only run.
-fn package(run: &str) -> (String, DocumentTree) {
+pub(super) fn package(run: &str) -> (String, DocumentTree) {
     let root = SHAPES_DOCUMENT_XML
         .split_once("<w:body>")
         .expect("a body")
@@ -31,7 +31,7 @@ fn package(run: &str) -> (String, DocumentTree) {
     (xml, doc)
 }
 
-fn the_object(doc: &DocumentTree) -> &InlineObject {
+pub(super) fn the_object(doc: &DocumentTree) -> &InlineObject {
     let p = doc.paragraph_at_path(&BlockPath::top(0)).expect("it");
     p.inline_objects.first().expect("an object")
 }
@@ -64,7 +64,7 @@ fn place(doc: &DocumentTree) -> Option<Place> {
 /// Saved and opened again: the document part, and the document, which has the
 /// size and the place of `doc`.
 #[track_caller]
-fn saved(doc: &DocumentTree) -> (String, DocumentTree) {
+pub(super) fn saved(doc: &DocumentTree) -> (String, DocumentTree) {
     let bytes = save_docx(doc).expect("saves");
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).expect("zip");
     let mut xml = String::new();
@@ -77,7 +77,7 @@ fn saved(doc: &DocumentTree) -> (String, DocumentTree) {
     (xml, again.document)
 }
 
-fn resized(doc: &DocumentTree, (w, h): (i64, i64)) -> DocumentTree {
+pub(super) fn resized(doc: &DocumentTree, (w, h): (i64, i64)) -> DocumentTree {
     doc.try_resize_inline_image_at(&BlockPath::top(0), 0, w, h)
         .expect("another size")
 }

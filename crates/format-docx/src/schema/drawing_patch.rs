@@ -16,12 +16,13 @@
 //!   picture went from "in line with text" to floating or back.
 //!
 //! A shape or a group (issue #856) is patched the same way, its own
-//! transform's `<a:ext>` in proportion (a group's members scale with it), and
-//! so are a chart and a text box (issue #167). None of them has a typed
-//! regeneration, so where the patch does not read back their old bytes are
-//! written. Word keeps one in an `<mc:AlternateContent>`: the branch a reader
-//! takes is patched, and so is the VML twin for Word 2007
-//! ([`super::vml_patch`], issue #941), which also patches what is VML alone.
+//! transform's `<a:ext>` in proportion (a group's members scale with it) and
+//! its turn and mirrors in that transform (issue #1099), and so are a chart
+//! and a text box (issue #167). None of them has a typed regeneration, so
+//! where the patch does not read back their old bytes are written. Word keeps
+//! one in an `<mc:AlternateContent>`: the branch a reader takes is patched,
+//! and so is the VML twin for Word 2007 ([`super::vml_patch`], issue #941),
+//! which also patches what is VML alone.
 //!
 //! The result is a prediction like every other splice: the writer reads it
 //! back ([`is_current`]) and regenerates from the typed fields when it does
@@ -39,6 +40,8 @@ use super::wp_anchor::{
     anchor_attrs, emit_effect_extent, emit_placement, emit_position_h, emit_position_v,
     emit_simple_pos, same_placement, wrap_element,
 };
+use crate::parts::shape::turn_of;
+use crate::parts::shape_vml::Turn;
 use crate::parts::textbox::VML_BOX;
 
 /// The replacements to make in the source, and the source.
@@ -108,6 +111,33 @@ fn vml_shape(obj: &InlineObject, src: &[u8]) -> Option<Option<Look>> {
     is_vml(bytes).then(|| vml_patch::look(bytes, unnamed))
 }
 
+/// How a framing turns and mirrors, as VML names it.
+fn turn(framing: &ImageFraming) -> Turn {
+    (framing.rotation, framing.flip_h, framing.flip_v)
+}
+
+/// What `obj` says of its crop, its turn and its mirrors: a shape or a group
+/// (issue #1099) in its drawing. `None` for an object without a word on it.
+fn framing_of(obj: &InlineObject) -> Option<ImageFraming> {
+    match (&obj.kind, &obj.drawing) {
+        (InlineKind::Image { .. } | InlineKind::TextBox { .. }, Some(d)) => d.turn(),
+        (InlineKind::Image { framing, .. }, None) => Some(*framing),
+        _ => None,
+    }
+}
+
+/// The scan of `src`, the bytes of `obj`; how a shape or a group is turned is
+/// no part of a scan and is read by itself.
+fn scan_of(obj: &InlineObject, src: &[u8]) -> DrawingScan {
+    let mut scan = scan_drawing(src);
+    if obj.drawing.as_ref().is_some_and(|d| d.turn().is_some())
+        && let Some(said) = taken(src).and_then(|at| turn_of(src.get(at)?))
+    {
+        scan.framing = said;
+    }
+    scan
+}
+
 /// What `obj` is to look like in VML; what the model does not hold of it
 /// (`read` does) stays.
 fn look_of(obj: &InlineObject, read: &Look) -> Option<Look> {
@@ -116,13 +146,10 @@ fn look_of(obj: &InlineObject, read: &Look) -> Option<Look> {
             rel_id,
             width_emu,
             height_emu,
-            framing,
             ..
         } => {
-            let turn = match rel_id.is_empty() {
-                true => read.turn,
-                false => (framing.rotation, framing.flip_h, framing.flip_v),
-            };
+            let says = framing_of(obj).filter(|_| obj.drawing.is_some() || !rel_id.is_empty());
+            let turn = says.as_ref().map_or(read.turn, turn);
             ((*width_emu, *height_emu), turn)
         }
         InlineKind::TextBox {
@@ -140,13 +167,12 @@ fn look_of(obj: &InlineObject, read: &Look) -> Option<Look> {
 }
 
 /// The look a scan of an object's bytes gives.
-fn scanned(src: &[u8]) -> Look {
-    let scan = scan_drawing(src);
+fn scanned(obj: &InlineObject, src: &[u8]) -> Look {
+    let scan = scan_of(obj, src);
     let (_, w, h) = scan.image_fields();
-    let framing = &scan.framing;
     Look {
         size: (w, h),
-        turn: (framing.rotation, framing.flip_h, framing.flip_v),
+        turn: turn(&scan.framing),
         anchor: scan.anchor,
     }
 }
@@ -157,24 +183,24 @@ fn scanned(src: &[u8]) -> Look {
 /// An edit of any of them makes the model diverge: the writer then changes
 /// only that in the bytes ([`patch_drawing`], checked by this same re-scan)
 /// and regenerates from the typed fields when it cannot. An object that is no
-/// picture (issue #856), a text box included (#167), is held to its size and
-/// place alone.
+/// picture (issue #856), a text box included (#167), is held to its size, its
+/// place and how it is turned (#1099).
 pub(crate) fn is_current(obj: &InlineObject, src: &[u8]) -> bool {
     if let Some(read) = vml_shape(obj, src) {
         return read.is_some_and(|read| {
             look_of(obj, &read).is_some_and(|live| vml_patch::same(&read, &live))
         });
     }
-    let scan = scan_drawing(src);
+    let scan = scan_of(obj, src);
     let (rel_id, cx, cy) = scan.image_fields();
+    let turned = || framing_of(obj).is_some_and(|live| live != scan.framing);
     let same = match &obj.kind {
         InlineKind::Image {
             rel_id: r,
             width_emu: w,
             height_emu: h,
-            framing,
             ..
-        } => (r.is_empty() || *r == rel_id) && (*w, *h) == (cx, cy) && *framing == scan.framing,
+        } => (r.is_empty() || *r == rel_id) && (*w, *h) == (cx, cy) && !turned(),
         InlineKind::TextBox {
             width_emu: w,
             height_emu: h,
@@ -185,7 +211,7 @@ pub(crate) fn is_current(obj: &InlineObject, src: &[u8]) -> bool {
     /* VML has no words for all of an anchor; a picture's is held to those. */
     let place = || match taken(src).and_then(|at| src.get(at)).is_some_and(is_vml) {
         true => {
-            let read = scanned(src);
+            let read = scanned(obj, src);
             look_of(obj, &read).is_some_and(|live| vml_patch::same(&read, &live))
         }
         false => same_placement(scan.anchor.as_deref(), obj.anchor.as_deref()),
@@ -209,7 +235,7 @@ pub fn patch_drawing(obj: &InlineObject, src: &[u8]) -> Option<String> {
         true => {
             let read = match vml_shape(obj, inner) {
                 Some(read) => read?,
-                None => scanned(inner),
+                None => scanned(obj, inner),
             };
             vml_patch::patch(text.get(at.clone())?, &read, &look_of(obj, &read)?)?
         }
@@ -225,7 +251,7 @@ pub fn patch_drawing(obj: &InlineObject, src: &[u8]) -> Option<String> {
     /* The twin says what the drawing says. One that cannot keeps its bytes:
     only Word 2007 reads them. */
     if !is_vml(inner) {
-        let was = scanned(inner);
+        let was = scanned(obj, inner);
         let now = look_of(obj, &was)?;
         for (start, end) in branches(src) {
             let twin = trimmed(src, start..end);
@@ -247,13 +273,13 @@ fn patch_element(obj: &InlineObject, src: &[u8]) -> Option<String> {
         return None;
     }
     let text = core::str::from_utf8(src).ok()?;
-    let scan = scan_drawing(src);
-    let (new, framing) = match &obj.kind {
+    let scan = scan_of(obj, src);
+    let framing = framing_of(obj).unwrap_or(scan.framing);
+    let new = match &obj.kind {
         InlineKind::Image {
             rel_id,
             width_emu,
             height_emu,
-            framing,
             ..
         } => {
             /* A shape or a chart names no picture; one inside a group is not
@@ -265,13 +291,13 @@ fn patch_element(obj: &InlineObject, src: &[u8]) -> Option<String> {
             if !same || scan.framing.washout != framing.washout {
                 return None;
             }
-            ((*width_emu, *height_emu), framing)
+            (*width_emu, *height_emu)
         }
         InlineKind::TextBox {
             width_emu,
             height_emu,
             ..
-        } => ((*width_emu, *height_emu), &scan.framing),
+        } => (*width_emu, *height_emu),
         _ => return None,
     };
     let at = Places::of(text)?;
@@ -280,7 +306,8 @@ fn patch_element(obj: &InlineObject, src: &[u8]) -> Option<String> {
     let (_, old_w, old_h) = scan.image_fields();
     let plan = Plan {
         scan: &scan,
-        now: framing,
+        picture: obj.is_picture(),
+        now: &framing,
         old: (old_w, old_h),
         new,
         at: &at,
@@ -314,6 +341,8 @@ fn is_relative(element: &str) -> bool {
 struct Plan<'a> {
     /// What the source says.
     scan: &'a DrawingScan,
+    /// It shows a picture: a shape's own size is no sign of how it is turned.
+    picture: bool,
     /// The framing it is to say.
     now: &'a ImageFraming,
     old: (i64, i64),
@@ -326,14 +355,23 @@ fn sized(tag: &str, (w, h): (i64, i64)) -> String {
     with_attr(&with_attr(tag, "cx", &w.to_string()), "cy", &h.to_string())
 }
 
+/// The space a group's members of `(w, h)` stand in.
+fn member_space((w, h): (i64, i64)) -> String {
+    format!("<a:chExt cx=\"{w}\" cy=\"{h}\"/>")
+}
+
 impl Plan<'_> {
     fn turned(&self) -> bool {
         self.scan.framing.rotation != self.now.rotation
     }
 
+    fn resized(&self) -> bool {
+        self.old != self.new
+    }
+
     fn size(&self, edits: &mut Edits) {
         let (text, at) = (edits.text, self.at);
-        if self.old == self.new && !self.turned() {
+        if !self.resized() && !self.turned() {
             return;
         }
         if let Some(c) = at.child(text, "wp:extent") {
@@ -358,7 +396,7 @@ impl Plan<'_> {
             by the two being equal, so a new turn writes the size itself. */
             let source = &text[tag.clone()];
             let scaled = |name: &str, old: i64, new: i64| match int_attr(source, name) {
-                Some(v) if v != old && old > 0 && !self.turned() => {
+                Some(v) if v != old && old > 0 && !(self.picture && self.turned()) => {
                     let v = i128::from(v) * i128::from(new) / i128::from(old);
                     v.clamp(0, i128::from(engine::MAX_DRAWING_EMU)) as i64
                 }
@@ -369,6 +407,15 @@ impl Plan<'_> {
                 scaled("cy", self.old.1, self.new.1),
             );
             edits.set(tag, sized(source, new));
+            /* The members of a group that names no space for them stand in one
+            of its size: named now, or they would not grow with it. */
+            if at.group
+                && self.resized()
+                && let Some(end) = at.member_space
+            {
+                let was = (int_attr(source, "cx"), int_attr(source, "cy"));
+                edits.insert(end, member_space((was.0.unwrap_or(0), was.1.unwrap_or(0))));
+            }
         }
         /* A size relative to the page would win over the fixed one the user
         just set. */
@@ -437,10 +484,9 @@ impl Plan<'_> {
                 (None, None) => {}
             }
         }
-        if (was.rotation, was.flip_h, was.flip_v) == (now.rotation, now.flip_h, now.flip_v) {
-            return;
-        }
+        let same = (was.rotation, was.flip_h, was.flip_v) == (now.rotation, now.flip_h, now.flip_v);
         match (&at.transform, &at.properties) {
+            (Some(_), _) if same => {}
             (Some(tag), _) => {
                 let mut out = text[tag.clone()].to_string();
                 for (name, was, now) in [
@@ -459,10 +505,15 @@ impl Plan<'_> {
                 edits.set(tag, out);
             }
             /* No transform: it comes first in the picture's properties. */
-            (None, Some(tag)) => {
+            (None, Some(tag)) if !same || at.group && self.resized() => {
                 let (cx, cy) = self.new;
+                let space = match at.group && self.resized() {
+                    true => member_space(self.old),
+                    false => String::new(),
+                };
                 let transform = format!(
-                    "<a:xfrm{}><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm>",
+                    "<a:xfrm{}><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/>\
+                     {space}</a:xfrm>",
                     transform_attrs(now)
                 );
                 match text[tag.clone()].strip_suffix("/>") {
@@ -476,7 +527,7 @@ impl Plan<'_> {
                     None => edits.insert(tag.end, transform),
                 }
             }
-            (None, None) => {}
+            (None, _) => {}
         }
     }
 }

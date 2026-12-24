@@ -50,14 +50,6 @@ pub(crate) fn aligned_axes(a: &FloatAnchor) -> (bool, bool) {
     (aligned(&a.position_h.offset), aligned(&a.position_v.offset))
 }
 
-/// `true` for an object that shows a picture file: what can be cropped,
-/// turned and mirrored here. A shape and a chart are drawn from their own
-/// description, a horizontal line has no picture either.
-pub(crate) fn is_picture(io: &InlineObject) -> bool {
-    io.drawing.is_none()
-        && matches!(&io.kind, InlineKind::Image { rel_id, .. } if !rel_id.is_empty())
-}
-
 fn no_picture(command: &str, why: &str) -> Event {
     Event::error_kind(bridge::ErrorKind::NoSuchTarget, format!("{command}: {why}"))
 }
@@ -81,12 +73,22 @@ impl Engine {
             Ok(_) => return no_picture(NAME, "no picture at that address"),
             Err(e) => return *e,
         };
-        let picture = is_picture(&io);
-        if !picture && framing != PictureFraming::default() {
+        /* What cannot be framed takes the framing it says it has: none. */
+        let has = io.framing();
+        let turned_only = PictureFraming {
+            rotation: framing.rotation,
+            flip_h: framing.flip_h,
+            flip_v: framing.flip_v,
+            ..PictureFraming::default()
+        };
+        if has.is_none() && framing != PictureFraming::default() {
             return no_picture(
                 NAME,
-                "a shape, a chart and a line have no crop or turn to set",
+                "a text box, a chart and a horizontal line have no crop or turn to set",
             );
+        }
+        if !io.is_picture() && framing != turned_only {
+            return no_picture(NAME, "only a picture can be cropped");
         }
         let offset = offset.unwrap_or_default();
         if !io.is_floating() && offset != PictureOffset::default() {
@@ -96,7 +98,7 @@ impl Engine {
             );
         }
         let change = PictureFrameChange {
-            framing: picture.then(|| to_engine_framing(&framing)),
+            framing: has.is_some().then(|| to_engine_framing(&framing)),
             size_emu: size.map(|s| (s.width_emu, s.height_emu)),
             offset_h_emu: offset.h_emu,
             offset_v_emu: offset.v_emu,
@@ -344,7 +346,7 @@ impl Engine {
         data: bool,
     ) -> PictureDetails {
         let media = &self.undo.current().media;
-        let key = io.kind.image_media_key().filter(|_| is_picture(io));
+        let key = io.kind.image_media_key().filter(|_| io.is_picture());
         let alt = io.alt_text();
         PictureDetails {
             natural_size: key.and_then(|key| self.natural_picture_size(key, path, hops)),

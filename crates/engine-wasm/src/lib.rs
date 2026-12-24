@@ -8558,6 +8558,7 @@ fn collect_paragraph_image_rects(
                         },
                         rotation_deg: framing.degrees() as f32,
                         framing: picture_commands::to_bridge_framing(&framing),
+                        can_turn: false,
                         /* Filled from the document model in
                         `image_geometry` — the layout box doesn't carry
                         the EMU extent. */
@@ -8612,6 +8613,7 @@ fn float_image_rect(
         },
         rotation_deg: f.framing.degrees() as f32,
         framing: picture_commands::to_bridge_framing(&f.framing),
+        can_turn: false,
         width_emu: 0,
         height_emu: 0,
         floating: true,
@@ -17646,10 +17648,13 @@ impl Engine {
                 if io.fits_its_text() {
                     im.height_emu = text_box_fit::shown_height_emu(im.rect.h, self.scale());
                 }
-                /* Issue #856 — a shape carries its turn in its own frame; one
-                with text is drawn upright (#166). */
-                if let Some(d) = io.drawing.as_deref().filter(|_| !im.text_box) {
-                    im.rotation_deg = shape_layout::turn_degrees(d);
+                /* Issues #856 / #1099 — a drawing carries its turn itself; a
+                text box is drawn upright (#166). */
+                let framing = io.framing();
+                im.can_turn = framing.is_some();
+                if let Some(framing) = framing.filter(|_| io.drawing.is_some()) {
+                    im.rotation_deg = framing.degrees() as f32;
+                    im.framing = picture_commands::to_bridge_framing(&framing);
                 }
                 /* Issue #82 — the wrap picker's checked state. */
                 im.wrap = io.anchor.as_deref().map(image_wrap_mode);
@@ -38831,6 +38836,9 @@ mod picture_command_tests;
 /* Issue #137 - Word's Wrap Text menu from both sides. */
 #[cfg(test)]
 mod picture_wrap_tests;
+/* Issue #1099 - a shape, a line and a group are turned and mirrored. */
+#[cfg(test)]
+mod shape_turn_tests;
 
 /* Issue #987 - the keys step over a floating object. */
 #[cfg(test)]

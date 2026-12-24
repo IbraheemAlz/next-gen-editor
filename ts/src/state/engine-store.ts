@@ -254,8 +254,11 @@ export interface ImageRectCss {
     /** Issue #191 — clockwise rotation about the rect's centre, degrees. */
     rotationDeg: number;
     /** Issue #853 — what is cropped away, the turn and the mirror, as the
-     *  picture tools change them. All zero for a drawing. */
+     *  picture tools change them. A drawing has no crop, and all zero is what
+     *  one says that cannot be turned. */
     framing: Framing;
+    /** Issue #1099 — the tools can turn and mirror it. */
+    canTurn: boolean;
     widthEmu: number;
     heightEmu: number;
     /** Issue #69 — `true` for a floating (`<wp:anchor>`) image: the body
@@ -672,6 +675,7 @@ export function createEngineStore(client: EngineClient) {
                 rect: toCssRect(im.rect, dpr),
                 rotationDeg: im.rotation_deg ?? 0,
                 framing: framingOf(im.framing),
+                canTurn: im.can_turn ?? false,
                 widthEmu: im.width_emu,
                 heightEmu: im.height_emu,
                 floating: im.floating,

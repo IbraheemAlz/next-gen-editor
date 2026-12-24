@@ -11,7 +11,7 @@
  *     side. The opposite edge stays where it is (issue #853); a picture in
  *     the line of text has no choice, it grows from its place in the line.
  *   - The round handle above the frame turns the picture, in steps of 15
- *     degrees with Shift. Only a picture that has a file can be turned.
+ *     degrees with Shift; a shape, a line and a group too (issue #1099).
  *   - A floating picture (issue #69) is moved by its body, a floating text box
  *     (issue #167) by its border: a press inside it is for its text. The press
  *     that selects one of them moves it too (`object-grab.ts`). An inline one
@@ -346,7 +346,7 @@ export function ImageHandlesOverlay(props: {
                                     }}
                                 />
                             </Show>
-                            <Show when={selected()?.mediaKey !== '' && refusal() === undefined}>
+                            <Show when={selected()?.canTurn && refusal() === undefined}>
                                 <div
                                     class="image-rotate"
                                     title="Drag to rotate. Hold Shift for steps of 15°."

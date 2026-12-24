@@ -202,25 +202,6 @@ pub(crate) fn shown<'a>(drawing: &'a Drawing, kind: &engine::InlineKind) -> Cow<
     Cow::Owned(upright)
 }
 
-/// How far the one shape a drawing consists of is turned, degrees clockwise:
-/// what its outline, its handles and a click on it turn by, as for a picture
-/// (issue #191). 0 for a group, whose members turn by themselves.
-pub(crate) fn turn_degrees(drawing: &Drawing) -> f32 {
-    match drawing.shapes.as_slice() {
-        [only]
-            if (
-                only.frame.x_emu,
-                only.frame.y_emu,
-                only.frame.width_emu,
-                only.frame.height_emu,
-            ) == (0, 0, drawing.width_emu, drawing.height_emu) =>
-        {
-            only.frame.framing().degrees() as f32
-        }
-        _ => 0.0,
-    }
-}
-
 /// Issue #856 — the text of a text box inside the rectangle its shape's
 /// outline leaves for it; the shape itself is painted by the box's drawing,
 /// of which it may be one of several.
