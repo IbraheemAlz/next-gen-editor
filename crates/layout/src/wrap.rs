@@ -21,16 +21,16 @@
 //!    and produces the per-paragraph cutouts ([`WrapPlan`]) the *next*
 //!    layout pass should use; [`WrapConvergence`] drives the
 //!    anchor → position → wrap → reflow loop *around* the paginator to a
-//!    fixpoint, bounded twice per the layout self-defense doctrine
-//!    (render rules): a per-object **forward-move cap** (an object that
-//!    keeps pushing its own anchor forward is frozen — its cutouts are
-//!    dropped and it paints in front of the text, reported as
-//!    [`DegradeReason::WrapObjectFrozen`]) and the [`Watchdog`] churn
-//!    ladder over the whole float configuration (an oscillating
-//!    configuration is a repeated fingerprint — stage (b) freezes every
-//!    object that moved, [`DegradeReason::WrapOscillation`]), with a
-//!    hard pass cap as the last backstop. Every escape hatch paints
-//!    something and drops no content.
+//!    fixpoint. Some documents have none: an object that reaches above its
+//!    own paragraph makes the text there longer, which moves the paragraph
+//!    and the object down, which makes the text short again (a turned
+//!    picture does it easily). Such an object is HELD ([`WrapConvergence`]):
+//!    it stays at the highest place it had on that page and all text keeps
+//!    clear of it there, reported as [`DegradeReason::WrapOscillation`]. An
+//!    object whose anchor then leaves the page is frozen: its cutouts are
+//!    dropped and it paints in front of the text
+//!    ([`DegradeReason::WrapObjectFrozen`]). A hard pass cap is the last
+//!    backstop. Every escape paints something and drops no content.
 //!
 //! Documents without wrapping floats never enter the loop: the engine
 //! runs one pass with an empty plan, exactly the pre-#82 pipeline.
@@ -524,8 +524,13 @@ pub enum WrapVerdict {
 
 /// The anchor → position → wrap → reflow loop's bookkeeping. One
 /// instance per layout build; the engine calls [`Self::observe`] after
-/// every pass and follows the verdict. See the module docs for the two
-/// termination rules and the hard cap.
+/// every pass and follows the verdict.
+///
+/// An object that will not come to rest is held in place. Two things show
+/// it: it moved forward [`Self::DEFAULT_FORWARD_CAP`] times, or the whole
+/// configuration has been seen before (an oscillation is no progress). Only
+/// the FIRST object in document order that moved is held at a time: what
+/// stands behind it moves because the text does, and finds its own place.
 #[derive(Debug)]
 pub struct WrapConvergence {
     pass: u32,
@@ -534,17 +539,21 @@ pub struct WrapConvergence {
     slab_h: f32,
     prev: HashMap<FloatKey, (usize, f32)>,
     forward_moves: HashMap<FloatKey, u32>,
+    /// The highest place (page-relative y) an object has had on a page.
+    highest: HashMap<(FloatKey, usize), f32>,
+    /// Objects that stay at one y of one page, whatever their anchor does.
+    held: BTreeMap<FloatKey, (usize, f32)>,
     frozen: BTreeSet<FloatKey>,
     watchdog: Watchdog,
 }
 
 impl WrapConvergence {
     /// Hard cap on layout passes (the baseline pass counts). The watchdog
-    /// ladder freezes an A/B oscillation on its 5th pass; a converging
-    /// document needs 2–3.
+    /// sees an A/B oscillation on its 3rd pass; a converging document needs
+    /// 2–3, one with a held object about 5.
     pub const DEFAULT_MAX_PASSES: u32 = 8;
     /// Forward moves (down the flow, or onto a later page) an object may
-    /// make before it is frozen.
+    /// make before it is held.
     pub const DEFAULT_FORWARD_CAP: u32 = 3;
 
     pub fn new(slab_h: f32) -> Self {
@@ -555,6 +564,8 @@ impl WrapConvergence {
             slab_h,
             prev: HashMap::new(),
             forward_moves: HashMap::new(),
+            highest: HashMap::new(),
+            held: BTreeMap::new(),
             frozen: BTreeSet::new(),
             watchdog: Watchdog::default(),
         }
@@ -584,45 +595,111 @@ impl WrapConvergence {
         self.watchdog.take_notes()
     }
 
-    /// Feed the pages of a pass laid out against `current`.
-    pub fn observe(&mut self, pages: &[PageBox], current: &WrapPlan) -> WrapVerdict {
-        self.pass += 1;
-        let positions = float_positions(pages);
-        let page_of = |pi: usize| pi as u32;
-
-        /* Rule 1 — per-object forward-move cap. */
-        for (key, pi, y) in &positions {
-            if let Some(&(ppi, py)) = self.prev.get(key) {
-                let forward = *pi > ppi || (*pi == ppi && *y > py + EPS);
-                if forward && !self.frozen.contains(key) {
-                    let n = self.forward_moves.entry(*key).or_insert(0);
-                    *n += 1;
-                    if *n >= self.forward_cap {
-                        self.frozen.insert(*key);
-                        self.watchdog
-                            .note(DegradeReason::WrapObjectFrozen, page_of(*pi));
-                    }
+    /// Put every held object back at its place. Its reference frame goes
+    /// along, so the distance between the two stays what the document says
+    /// and a later drag does not add the difference to it. An object whose
+    /// anchor has left the page cannot be held: it is frozen.
+    fn place_held(&mut self, pages: &mut [PageBox]) {
+        if self.held.is_empty() {
+            return;
+        }
+        let mut here: BTreeSet<FloatKey> = BTreeSet::new();
+        for (pi, page) in pages.iter_mut().enumerate() {
+            for fi in 0..page.floats.len() {
+                let Some(key) = float_key(page, &page.floats[fi]) else {
+                    continue;
+                };
+                if let Some(&(held_page, y)) = self.held.get(&key)
+                    && held_page == pi
+                {
+                    let f = &mut page.floats[fi];
+                    f.frame_origin.y += y - f.origin.y;
+                    f.origin.y = y;
+                    here.insert(key);
                 }
             }
         }
+        let gone: Vec<(FloatKey, usize)> = self
+            .held
+            .iter()
+            .filter(|(key, _)| !here.contains(key))
+            .map(|(key, at)| (*key, at.0))
+            .collect();
+        for (key, page) in gone {
+            self.held.remove(&key);
+            self.frozen.insert(key);
+            self.watchdog
+                .note(DegradeReason::WrapObjectFrozen, page as u32);
+        }
+    }
 
-        /* Fixpoint test first — a converged pass must not be counted as
-        churn. */
+    /// Hold `key` at the highest place it had on page `pi`, and look at the
+    /// rest anew: what moved because of it is no sign of anything.
+    fn hold(&mut self, key: FloatKey, pi: usize, pages: &mut [PageBox]) {
+        let Some(&y) = self.highest.get(&(key, pi)) else {
+            return;
+        };
+        self.held.insert(key, (pi, y));
+        self.watchdog
+            .note(DegradeReason::WrapOscillation, pi as u32);
+        self.watchdog.begin_block();
+        self.forward_moves.clear();
+        self.place_held(pages);
+    }
+
+    /// [`derive_plan`] of these pages; one polygon report per page, not one
+    /// per pass.
+    fn plan_of(&mut self, pages: &[PageBox]) -> WrapPlan {
         let mut notes = Vec::new();
-        let next = derive_plan(pages, self.slab_h, &self.frozen, &mut notes);
+        let plan = derive_plan(pages, self.slab_h, &self.frozen, &mut notes);
         for n in notes {
-            /* One report per page, not one per pass. */
             if !self.watchdog.notes().contains(&n) {
                 self.watchdog.note(n.reason, n.page);
             }
         }
+        plan
+    }
+
+    /// Feed the pages of a pass laid out against `current`. Held objects are
+    /// put in their place on them.
+    pub fn observe(&mut self, pages: &mut [PageBox], current: &WrapPlan) -> WrapVerdict {
+        self.pass += 1;
+        self.place_held(pages);
+        let mut positions = float_positions(pages);
+        for &(key, pi, y) in &positions {
+            let top = self.highest.entry((key, pi)).or_insert(y);
+            *top = top.min(y);
+        }
+
+        /* Rule 1 — an object that keeps moving forward. */
+        let mut pushing = None;
+        for &(key, pi, y) in &positions {
+            let Some(&(ppi, py)) = self.prev.get(&key) else {
+                continue;
+            };
+            let forward = pi > ppi || (pi == ppi && y > py + EPS);
+            if forward && !self.frozen.contains(&key) {
+                let n = self.forward_moves.entry(key).or_insert(0);
+                *n += 1;
+                if *n >= self.forward_cap {
+                    pushing = pushing.or(Some((key, pi)));
+                }
+            }
+        }
+        if let Some((key, pi)) = pushing {
+            self.hold(key, pi, pages);
+            positions = float_positions(pages);
+        }
+
+        /* Fixpoint test first — a converged pass must not be counted as
+        churn. */
+        let mut next = self.plan_of(pages);
         if plans_equal(&next, current) {
             self.prev = positions.into_iter().map(|(k, p, y)| (k, (p, y))).collect();
             return WrapVerdict::Converged;
         }
 
-        /* Rule 2 — churn ladder over the whole configuration. The same
-        set of positions seen again is an oscillation, not progress. */
+        /* Rule 2 — the same places seen again are an oscillation. */
         let mut h = std::collections::hash_map::DefaultHasher::new();
         for (key, pi, y) in &positions {
             key.hash(&mut h);
@@ -634,19 +711,18 @@ impl WrapConvergence {
             is_table: false,
             fresh: true,
         };
-        let stage = self.watchdog.observe(fp);
-        let mut refrozen = false;
-        if stage >= DegradeStage::Freeze {
-            for (key, pi, y) in &positions {
-                let moved = self
-                    .prev
-                    .get(key)
-                    .is_none_or(|&(ppi, py)| ppi != *pi || !approx(py, *y));
-                if moved && self.frozen.insert(*key) {
-                    refrozen = true;
-                    self.watchdog
-                        .note(DegradeReason::WrapOscillation, page_of(*pi));
-                }
+        if self.watchdog.observe(fp) >= DegradeStage::DropOptional {
+            let moved = positions.iter().find(|(key, pi, y)| {
+                !self.frozen.contains(key)
+                    && self
+                        .prev
+                        .get(key)
+                        .is_none_or(|&(ppi, py)| ppi != *pi || !approx(py, *y))
+            });
+            if let Some(&(key, pi, _)) = moved {
+                self.hold(key, pi, pages);
+                positions = float_positions(pages);
+                next = self.plan_of(pages);
             }
         }
         self.prev = positions.into_iter().map(|(k, p, y)| (k, (p, y))).collect();
@@ -655,13 +731,6 @@ impl WrapConvergence {
             let page = pages.len().saturating_sub(1) as u32;
             self.watchdog.note(DegradeReason::WrapOscillation, page);
             return WrapVerdict::Capped;
-        }
-        if refrozen {
-            /* The frozen set changed: re-derive so the next pass drops
-            the frozen objects' cutouts. */
-            let mut notes = Vec::new();
-            let next = derive_plan(pages, self.slab_h, &self.frozen, &mut notes);
-            return WrapVerdict::Continue(next);
         }
         WrapVerdict::Continue(next)
     }
@@ -1095,68 +1164,144 @@ mod tests {
             block: 0,
             cell: None,
         };
-        let pages = vec![page(vec![para(1, 0.0, 64.0, 4)], vec![f])];
+        let mut pages = vec![page(vec![para(1, 0.0, 64.0, 4)], vec![f])];
         let mut conv = WrapConvergence::new(16.0).strict(true);
         let plan0 = WrapPlan::new();
-        let v = conv.observe(&pages, &plan0);
+        let v = conv.observe(&mut pages, &plan0);
         let WrapVerdict::Continue(plan1) = v else {
             panic!("first pass must ask for a wrapped pass: {v:?}");
         };
         assert_eq!(plan1.len(), 1);
         /* Same pages again (the float did not move): fixpoint. */
-        assert_eq!(conv.observe(&pages, &plan1), WrapVerdict::Converged);
+        assert_eq!(conv.observe(&mut pages, &plan1), WrapVerdict::Converged);
         assert_eq!(conv.passes(), 2);
         assert!(conv.take_notes().is_empty());
     }
 
-    /// The oscillation the issue names: an object that pushes its own
-    /// anchor forward and follows it. Modelled as alternating positions;
-    /// the loop must freeze it within the forward cap and report.
-    #[test]
-    fn oscillating_float_is_frozen_within_bounded_passes_with_a_note() {
-        let mk = |y: f32| {
-            let mut f = float_at(100.0, y, 80.0, 40.0, wrap(WrapKind::Square));
-            f.anchor = FloatAnchorRef::Body {
-                block: 0,
-                cell: None,
-            };
-            vec![page(vec![para(1, 0.0, 64.0, 4)], vec![f])]
-        };
-        let a = mk(130.0);
-        let b = mk(146.0);
+    /// Drive the loop over pages that alternate whatever the plan says.
+    fn alternate(
+        a: &[PageBox],
+        b: &[PageBox],
+    ) -> (Vec<PageBox>, WrapPlan, WrapConvergence, WrapVerdict) {
         let mut conv = WrapConvergence::new(16.0);
         let mut plan = WrapPlan::new();
-        let mut passes = 0;
-        let mut frozen_seen = false;
         loop {
-            passes += 1;
-            let pages = if passes % 2 == 1 { &a } else { &b };
-            match conv.observe(pages, &plan) {
-                WrapVerdict::Converged => break,
-                WrapVerdict::Capped => break,
-                WrapVerdict::Continue(next) => {
-                    if !conv.frozen().is_empty() {
-                        frozen_seen = true;
-                        /* Once frozen the object registers nothing: the
-                        next plan is empty and the following pass
-                        converges. */
-                        assert!(next.is_empty());
-                    }
-                    plan = next;
+            let mut pages = if conv.passes().is_multiple_of(2) {
+                a
+            } else {
+                b
+            }
+            .to_vec();
+            match conv.observe(&mut pages, &plan) {
+                WrapVerdict::Continue(next) => plan = next,
+                end => return (pages, plan, conv, end),
+            }
+            assert!(conv.passes() <= 20, "must terminate");
+        }
+    }
+
+    fn page_with_float_at(y: f32) -> PageBox {
+        let mut f = float_at(100.0, y, 80.0, 40.0, wrap(WrapKind::Square));
+        f.frame_origin.y = y - 10.0;
+        f.anchor = FloatAnchorRef::Body {
+            block: 0,
+            cell: None,
+        };
+        page(vec![para(1, 0.0, 64.0, 4)], vec![f])
+    }
+
+    /// The oscillation the issue names: an object that pushes its own
+    /// anchor forward and follows it. It is held at the higher of its two
+    /// places, text keeps clear of it there, and its reference frame moves
+    /// with it.
+    #[test]
+    fn an_oscillating_float_is_held_at_its_highest_place() {
+        let (a, b) = ([page_with_float_at(130.0)], [page_with_float_at(146.0)]);
+        for (a, b) in [(&a, &b), (&b, &a)] {
+            let (pages, plan, mut conv, end) = alternate(a, b);
+            assert_eq!(end, WrapVerdict::Converged);
+            assert!(conv.passes() <= 4, "{} passes", conv.passes());
+            assert!(conv.frozen().is_empty(), "nothing lost its wrap");
+            let f = &pages[0].floats[0];
+            assert_eq!((f.origin.y, f.frame_origin.y), (130.0, 120.0));
+            /* 130 - 50 (margin) - 2 .. + 40 + 3. */
+            assert_eq!(plan[&1], vec![cut(46.0, 135.0, 78.0, 123.0)]);
+            let reasons: Vec<_> = conv.take_notes().iter().map(|n| n.reason).collect();
+            assert_eq!(reasons, [DegradeReason::WrapOscillation]);
+        }
+    }
+
+    /// An object cannot be held on a page its anchor leaves: it loses its
+    /// wrap, once, and is reported.
+    #[test]
+    fn an_oscillation_between_two_pages_freezes_the_object() {
+        let empty = page(vec![para(2, 0.0, 64.0, 4)], vec![]);
+        let a = [page_with_float_at(130.0), empty.clone()];
+        let b = [empty, page_with_float_at(60.0)];
+        let (_, plan, mut conv, end) = alternate(&a, &b);
+        assert_eq!(end, WrapVerdict::Converged);
+        assert!(conv.passes() <= WrapConvergence::DEFAULT_MAX_PASSES);
+        assert_eq!(conv.frozen().len(), 1);
+        assert!(plan.is_empty(), "a frozen object registers nothing");
+        assert!(
+            conv.take_notes()
+                .iter()
+                .any(|n| n.reason == DegradeReason::WrapObjectFrozen)
+        );
+    }
+
+    /// Two objects that swing together: only the first is held, the second
+    /// moves because the text does.
+    #[test]
+    fn what_stands_behind_a_held_object_is_not_held() {
+        let two = |y: f32| {
+            let mut p = page_with_float_at(y);
+            p.blocks.push(para(2, 300.0 + y, 64.0, 4));
+            let mut f = float_at(100.0, 300.0 + y, 80.0, 40.0, wrap(WrapKind::Square));
+            f.anchor = FloatAnchorRef::Body {
+                block: 1,
+                cell: None,
+            };
+            p.floats.push(f);
+            [p]
+        };
+        let (a, b) = (two(130.0), two(146.0));
+        let mut conv = WrapConvergence::new(16.0);
+        let mut plan = WrapPlan::new();
+        for pages in [&a, &b, &a, &b, &b] {
+            let mut pages = pages.to_vec();
+            match conv.observe(&mut pages, &plan) {
+                WrapVerdict::Continue(next) => plan = next,
+                end => {
+                    assert_eq!(end, WrapVerdict::Converged);
+                    let at: Vec<f32> = pages[0].floats.iter().map(|f| f.origin.y).collect();
+                    assert_eq!(at, [130.0, 446.0], "the second stays with its text");
+                    assert_eq!(conv.take_notes().len(), 1);
+                    return;
                 }
             }
-            assert!(passes <= 20, "must terminate");
         }
-        assert!(frozen_seen, "the oscillating object was frozen");
-        assert!(passes <= WrapConvergence::DEFAULT_MAX_PASSES as usize);
-        let notes = conv.take_notes();
-        assert!(
-            notes.iter().any(|n| matches!(
-                n.reason,
-                DegradeReason::WrapObjectFrozen | DegradeReason::WrapOscillation
-            )),
-            "{notes:?}"
-        );
+        panic!("the loop must converge");
+    }
+
+    /// An object that moves on and on without ever repeating a place is held
+    /// after a few steps, where it began.
+    #[test]
+    fn a_float_that_keeps_moving_on_is_held_where_it_began() {
+        let mut conv = WrapConvergence::new(16.0);
+        let mut plan = WrapPlan::new();
+        for i in 0..10 {
+            let mut pages = [page_with_float_at(130.0 + 16.0 * i as f32)];
+            match conv.observe(&mut pages, &plan) {
+                WrapVerdict::Continue(next) => plan = next,
+                end => {
+                    assert_eq!(end, WrapVerdict::Converged);
+                    assert_eq!(pages[0].floats[0].origin.y, 130.0);
+                    return;
+                }
+            }
+        }
+        panic!("the loop must converge");
     }
 
     #[test]
@@ -1174,8 +1319,8 @@ mod tests {
                 block: 0,
                 cell: None,
             };
-            let pages = vec![page(vec![para(1, 0.0, 64.0, 4)], vec![f])];
-            let v = conv.observe(&pages, &plan);
+            let mut pages = vec![page(vec![para(1, 0.0, 64.0, 4)], vec![f])];
+            let v = conv.observe(&mut pages, &plan);
             if let WrapVerdict::Continue(n) = &v {
                 plan = n.clone();
             }

@@ -3773,7 +3773,7 @@ fn lay_text_box_frame(
         {
             let mut conv = layout::WrapConvergence::new(ctx.cfg.line_height * ctx.scale);
             loop {
-                match conv.observe(std::slice::from_ref(&page), &plan) {
+                match conv.observe(std::slice::from_mut(&mut page), &plan) {
                     layout::WrapVerdict::Converged | layout::WrapVerdict::Capped => break,
                     layout::WrapVerdict::Continue(next) => {
                         plan = next;
@@ -14009,7 +14009,7 @@ impl Engine {
                 .map_or(12.0, |c| c.line_height * scale);
             let mut conv = layout::WrapConvergence::new(slab);
             loop {
-                match conv.observe(&built.0, &plan) {
+                match conv.observe(&mut built.0, &plan) {
                     layout::WrapVerdict::Converged | layout::WrapVerdict::Capped => break,
                     layout::WrapVerdict::Continue(next) => {
                         plan = next;

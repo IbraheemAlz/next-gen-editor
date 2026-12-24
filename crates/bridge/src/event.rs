@@ -2121,13 +2121,13 @@ pub enum LayoutDegradeReason {
     /// The table autofit shrink solver hit its iteration cap; column
     /// floors were used as-is.
     AutofitCap,
-    /// Issue #82 — a floating object kept pushing its own anchor forward
-    /// through the text-wrap loop's per-object cap; its cutouts were
-    /// dropped and it paints over the text where it landed.
+    /// Issue #82 — the anchor of a floating object the text-wrap loop held
+    /// in place left the page; its cutouts were dropped and it paints over
+    /// the text where it landed.
     WrapObjectFrozen,
-    /// Issue #82 — the anchor → position → wrap → reflow loop oscillated
-    /// or hit its pass cap; the moving objects were frozen / the current
-    /// pages accepted.
+    /// Issue #82 — the anchor → position → wrap → reflow loop oscillated: an
+    /// object was held where it had been highest, with the text around it
+    /// there; or the loop hit its pass cap and the current pages were accepted.
     WrapOscillation,
     /// Issue #82 — a tight / through object had no usable wrap polygon;
     /// its bounding box was used (square wrap).
