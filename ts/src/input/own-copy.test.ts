@@ -28,10 +28,11 @@ describe('what a copy keeps back (issue #914)', () => {
     });
 
     it('is looked for once, whatever a page put on the clipboard', () => {
-        const start = performance.now();
+        const start = process.threadCpuUsage();
         const html = '<'.repeat(100_000);
         expect(wholeCopy(html)).toBe(html);
-        /* Linear: about a millisecond. Read to the end from each "<": 10 s. */
-        expect(performance.now() - start).toBeLessThan(1000);
+        /* Linear: about a millisecond. Read to the end from each "<": 10 s. Its own
+           work, not the clock: that also shows what else the machine is doing. */
+        expect(process.threadCpuUsage(start).user / 1000).toBeLessThan(1000);
     });
 });
