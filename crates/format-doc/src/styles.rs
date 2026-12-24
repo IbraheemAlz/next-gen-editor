@@ -159,14 +159,15 @@ fn own_para(grpprl: &[u8], under: &ParaProperties, lists: &NumberingDefinitions)
 }
 
 /// One style's own character properties over the chain under it, as a
-/// style definition holds them (no character style, no grab bag).
+/// style definition holds them (no character style). What the model has no
+/// field for stays in the grab bag, which only the writer reads: the style of
+/// a `.docx` has it in its part, a `.doc` has no such part (issue #1365).
 fn own_run(grpprl: &[u8], under: &SpanStyle, fonts: &FontTable) -> SpanStyle {
     let mut cp = CharProps::default();
     for p in prls(grpprl).filter(|p| p.sgc() == SGC_CHARACTER) {
         cp.apply(&p);
     }
     let mut run = cp.resolve(&SpanStyle::default(), under, fonts);
-    run.grab_bag = None;
     run.char_style = None;
     run
 }

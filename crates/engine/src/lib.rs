@@ -4022,8 +4022,9 @@ impl SpanStyle {
             font_theme,
             /* Issue #84 — same "set field wins" rule as every slot above:
             a formatting patch (no bag) keeps the run's bag; a direct
-            `<w:rPr>` folded onto a cascade baseline (which never carries
-            one) contributes its own. */
+            `<w:rPr>` folded onto a cascade baseline contributes its own. (A
+            style carries one only when it comes from a `.doc`, for the
+            writer: issue #1365.) */
             grab_bag: patch.grab_bag.or(self.grab_bag),
             font_bindings: fonts.bindings,
             color_theme,

@@ -1,9 +1,9 @@
 //! Letters the model has no field for, and one that is none, over files built
 //! in memory.
 
-use engine::{GrabBag, Paragraph};
+use engine::{GrabBag, Paragraph, SpanStyle};
 
-use crate::describe::assert_survives_a_save;
+use crate::describe::{assert_survives_a_save, saved_style};
 use crate::test_builder::{DocSpec, Para, StyleSheetSpec, StyleSpec, build, run, sprm};
 use crate::{NotImported, read_doc};
 
@@ -36,6 +36,66 @@ fn letters_with_an_effect_keep_it() {
     let all = "<w:dstrike/><w:outline/><w:shadow/><w:emboss/><w:imprint/>";
     assert_eq!(bags, [all, "<w:shadow w:val=\"0\"/>"]);
     assert_eq!(p.spans[0].style.strike, Some(true));
+}
+
+/// Issue #1365 — the same said by a paragraph style, by one based on it and by
+/// a character style: the file saved from the `.doc` says it in the style, and
+/// so does the one saved after the style was changed.
+#[test]
+fn a_style_with_an_effect_keeps_it() {
+    let on = |op: u16| sprm::toggle(op, 1);
+    let all: Vec<u8> = [0x2A53, 0x0838, 0x0839, 0x0858, 0x0854]
+        .into_iter()
+        .flat_map(on)
+        .collect();
+    let calm = [sprm::toggle(0x0839, 0), sprm::toggle(0x2A34, 1)].concat();
+    let styles = vec![
+        StyleSpec::paragraph(0, "Normal", 0xFFF, Vec::new(), Vec::new()),
+        StyleSpec::paragraph(62, "Title", 0, Vec::new(), all),
+        StyleSpec::paragraph(74, "Subtitle", 1, Vec::new(), calm),
+        StyleSpec::character(87, "Strong", 0xFFF, on(0x0838)),
+    ];
+    let runs = vec![
+        run("raised", on(0x0858)),
+        run("strong", sprm::char_style(3)),
+        run("as its style", Vec::new()),
+    ];
+    let mut spec = DocSpec::new(vec![
+        Para::new(runs, Vec::new()).styled(1),
+        Para::plain("calm").styled(2),
+    ]);
+    spec.styles = Some(StyleSheetSpec::new(styles.into_iter().map(Some).collect()));
+    let import = read_doc(&build(&spec)).expect("the built document imports");
+    assert_eq!(import.not_imported, Vec::<NotImported>::new());
+
+    let bold = SpanStyle {
+        bold: Some(true),
+        ..SpanStyle::default()
+    };
+    let edited = import
+        .document
+        .try_modify_char_style("Strong", Some(bold), None, None)
+        .expect("a change");
+    for document in [&import.document, &edited] {
+        let d = assert_survives_a_save(document);
+        let title = saved_style(&d, "Title");
+        let all = "<w:strike/><w:dstrike/><w:outline/><w:shadow/><w:emboss/><w:imprint/>";
+        assert!(title.contains(all), "{title}");
+        let calm = saved_style(&d, "Subtitle");
+        for says in ["<w:shadow w:val=\"0\"/>", "<w:em w:val=\"dot\"/>"] {
+            assert!(calm.contains(says), "{calm}");
+        }
+        assert!(!calm.contains("<w:outline"), "its base says that: {calm}");
+        assert!(saved_style(&d, "Strong").contains("<w:outline/>"));
+        /* The text says only what is its own. */
+        let p = d.blocks[0].as_paragraph().expect("a paragraph");
+        let bags: Vec<_> = p
+            .spans
+            .iter()
+            .map(|s| GrabBag::fragments_of(&s.style.grab_bag).concat())
+            .collect();
+        assert_eq!(bags, [b"<w:emboss/>".to_vec(), Vec::new()]);
+    }
 }
 
 /// The character that stands for an object in the model is dropped where the
