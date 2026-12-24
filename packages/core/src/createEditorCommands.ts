@@ -93,7 +93,7 @@ import type {
     Point,
 } from './types';
 import type { LiveCommand } from './facadeMap';
-import { insertPictures } from './pictureFiles';
+import { insertPictures, PICTURE_FIT } from './pictureFiles';
 
 /** Issue #339 — the `DocFormat` a file opens as, from its name: `.txt` →
  *  `plain_text`, `.html` / `.htm` / `.xhtml` → `html`, anything else (and no
@@ -401,7 +401,7 @@ export interface EditorCommands {
     setParagraphAlign(align: Alignment, range?: LogicalRange): Promise<Event>;
     setParagraphDirection(direction: Direction, range?: LogicalRange): Promise<Event>;
 
-    /* Images */
+    /* Images — `fit` defaults to `PICTURE_FIT`. */
     insertImage(image: ImageBlob, at: LogicalPos, fit?: ImageFit): Promise<Event>;
     /** Issue #897 — at the engine's own caret, in whatever story is being
      *  edited, in place of a selection; several pictures one behind the other.
@@ -1187,11 +1187,11 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 direction,
             }),
 
-        insertImage: (image, at, fit = 'FitWidth') =>
+        insertImage: (image, at, fit = PICTURE_FIT) =>
             dispatch({ type: 'INSERT_IMAGE', at, image, fit }, [
                 image.bytes.buffer as ArrayBuffer,
             ]),
-        insertImageAtCaret: async (image, fit = 'FitWidth') => {
+        insertImageAtCaret: async (image, fit) => {
             const insert = insertPictures('bytes' in image ? [image] : image, fit);
             if (!insert) throw new Error('no picture to insert');
             return dispatch(insert.command, insert.transfer);

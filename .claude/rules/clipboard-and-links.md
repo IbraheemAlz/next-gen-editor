@@ -90,7 +90,7 @@ paths:
   HTML — Word's `<style>` `@list` rules survive only there — and a
   screenshot's picture file), else the async clipboard; ONE pure decision,
   `ts/src/input/paste-plan.ts` `planPaste`, picks picture / HTML / plain. A
-  picture alone goes in through `INSERT_IMAGE` (`FitWidth`), and an insert
+  picture alone goes in through `INSERT_IMAGE` (`PICTURE_FIT`), and an insert
   aimed at the live selection REPLACES it (`do_insert_image` → `paste_base`).
   `PASTE_HTML` answers `SELECTION_CHANGED.pictures_not_pasted` (per
   `PictureSkipReason`: too large, unsupported format, web address — never

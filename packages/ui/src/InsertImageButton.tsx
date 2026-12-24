@@ -12,6 +12,7 @@ import { createSignal, For, Show, type Component } from 'solid-js';
 import {
     createEditorCommands,
     createEditorState,
+    PICTURE_FIT,
     readPictures,
     useEngine,
     type ImageFit,
@@ -29,7 +30,7 @@ const FIT_MODES: readonly { fit: ImageFit; label: string; hint: string }[] = [
 ];
 
 export interface InsertImageButtonProps {
-    /** Default fit mode applied at insert. Default: `FitWidth`. */
+    /** Default fit mode applied at insert. Default: `PICTURE_FIT`. */
     defaultFit?: ImageFit;
 }
 
@@ -41,7 +42,7 @@ export const InsertImageButton: Component<InsertImageButtonProps> = (props) => {
     const gate = protectionGate(state, 'insertImageAtCaret');
     const menu = createMenu();
     const [busy, setBusy] = createSignal(false);
-    const [fit, setFit] = createSignal<ImageFit>(props.defaultFit ?? 'FitWidth');
+    const [fit, setFit] = createSignal<ImageFit>(props.defaultFit ?? PICTURE_FIT);
     let inputEl: HTMLInputElement | undefined;
 
     const onPick = async (files: File[]) => {
