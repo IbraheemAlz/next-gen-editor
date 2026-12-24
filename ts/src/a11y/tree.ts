@@ -345,7 +345,7 @@ function buildParagraph(p: A11yParagraph): HTMLParagraphElement {
     /* Issues #892 / #1323 — the runs of one link, of one change, under the same
        comments stand in one element. */
     let open: { key: string; el: HTMLElement }[] = [];
-    let host = el;
+    let host: HTMLElement = el;
     const put = (run: A11yRun): void => {
         if (host !== top()) open = [];
         host = top();

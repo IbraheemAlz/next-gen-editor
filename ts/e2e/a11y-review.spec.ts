@@ -63,7 +63,8 @@ test('commented text leads to the comment, and the comment to its answers', asyn
     const docx = commentedDocx(3, note(0, 'Ada', 'why?') + note(1, 'سارة', 'لماذا؟') + note(2, 'Ada', 'done'), '');
     await openDocx(page, 'comments.docx', docx);
     const mirror = page.locator('.a11y-mirror');
-    await expect(mirror.getByRole('comment')).toHaveCount(3);
+    /* A role Playwright does not know by name yet. */
+    await expect(mirror.locator('[role="comment"]')).toHaveCount(3);
     expect(await told(page, ['mark', 'comment'])).toEqual([
         'mark | text 0 | -> nge-a11y-comment-0',
         'comment | Comment by Ada | why?',
@@ -85,8 +86,9 @@ test('commented text leads to the comment, and the comment to its answers', asyn
     });
     const first = mirror.locator('#nge-a11y-comment-0');
     await expect(first).toHaveAccessibleName('Comment by Ada, resolved');
-    await expect(first.getByRole('comment')).toHaveAccessibleName('Answer by You');
-    await expect(first.getByRole('comment')).toHaveText('because');
+    const answer = first.locator('[role="comment"]');
+    await expect(answer).toHaveAccessibleName('Answer by You');
+    await expect(answer).toHaveText('because');
     await expect(mirror.locator('p[data-kept]')).toHaveCount(1);
 
     /* Typing in front of the text keeps the mark on it. */

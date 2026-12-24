@@ -2,6 +2,7 @@
 //! reader's copy. The twin in the page is `ts/e2e/a11y-nested-tables.spec.ts`.
 
 use super::a11y_review_tests::{Mirror, lines, ok, select, typed};
+use super::caret_reading_tests::paragraphs;
 use super::nested_table_hit_tests::tower_doc;
 use super::story_tab_tests::engine_with;
 use super::*;
@@ -38,7 +39,7 @@ fn tables(nodes: &[A11yNode]) -> Vec<&A11yTable> {
 
 #[test]
 fn a_table_in_a_cell_is_read_in_its_cell() {
-    let mut e = engine_with(DocumentTree::from_text("before\nafter"));
+    let mut e = engine_with(paragraphs("before\nafter"));
     let (path, rows, cols) = (at(1, &[]).path, 2, 2);
     let table = Command::InsertTable {
         at: path,

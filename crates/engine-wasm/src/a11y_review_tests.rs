@@ -2,6 +2,7 @@
 //! twin in the page is `ts/e2e/a11y-review.spec.ts`.
 
 use super::a11y_semantics_tests::apply_patches;
+use super::caret_reading_tests::paragraphs;
 use super::story_tab_tests::{apply, engine_with};
 use super::*;
 use bridge::{A11yChangeKind, PathStep};
@@ -99,7 +100,7 @@ const DELETE: Command = Command::DeleteAtCaret {
 };
 
 fn with_text(text: &str) -> Engine {
-    engine_with(DocumentTree::from_text(text))
+    engine_with(paragraphs(text))
 }
 
 /// A mirror that is kept up to date by the patches alone.
@@ -310,7 +311,7 @@ fn headers_notes_and_text_boxes_tell_theirs() {
     let told = lines(&e.build_a11y_nodes());
     let thread = |id: u32| format!("comment-{id}: Reviewer: comment {id}");
     for (marked, id) in [
-        ("the [#0|body]12", 0),
+        ("the [#0|body]1i", 0),
         ("the [#1|head]", 1),
         ("the [#4|foot]", 4),
         ("the [#5|end]", 5),

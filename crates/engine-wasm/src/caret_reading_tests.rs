@@ -71,14 +71,19 @@ fn over(a: BridgeLogicalPos, b: BridgeLogicalPos) -> Command {
 
 /// One paragraph per line of `text`, the caret at `pos`, the reading on and
 /// everything about that place heard.
-fn reads(text: &str, pos: BridgeLogicalPos) -> Engine {
+/// A paragraph for every line of `text`.
+pub(super) fn paragraphs(text: &str) -> DocumentTree {
     let mut lines = text.split('\n');
     let mut doc = seeded_document(lines.next().unwrap_or(""));
     for line in lines {
         doc.blocks
             .push_back(seeded_document(line).blocks[0].clone());
     }
-    let mut e = engine_with(doc);
+    doc
+}
+
+fn reads(text: &str, pos: BridgeLogicalPos) -> Engine {
+    let mut e = engine_with(paragraphs(text));
     listens(&mut e, pos);
     e
 }
@@ -315,7 +320,10 @@ fn a_heading_a_list_and_a_table_are_named_when_the_caret_comes_in() {
     assert_eq!(said(&mut e, key(D::Right)), "a");
     let next = said(&mut e, Command::TabKey { shift: false });
     assert_eq!(next, "row 1, column 2, price, selected");
-    assert_eq!(said(&mut e, key(D::Down)), "row 2, column 2, blank");
+    assert_eq!(
+        said(&mut e, key(D::Down)),
+        "row 2, column 2, unselected, blank"
+    );
     assert_eq!(said(&mut e, key(D::Down)), "out of the table, after");
 }
 

@@ -22,7 +22,7 @@ async function says(page: Page, key: string): Promise<string> {
     );
 }
 
-/** The commands the page sends, by name. */
+/** The commands the page sends, by name, but for the clock's. */
 async function watchCommands(page: Page): Promise<() => Promise<string[]>> {
     await page.addInitScript(() => {
         const sent: string[] = [];
@@ -30,7 +30,7 @@ async function watchCommands(page: Page): Promise<() => Promise<string[]>> {
         const post = Worker.prototype.postMessage;
         Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
             const { cmd } = args[0] as { cmd?: { type: string } };
-            if (cmd) sent.push(cmd.type);
+            if (cmd && cmd.type !== 'REQUEST_STATS') sent.push(cmd.type);
             return (post as (...all: unknown[]) => void).apply(this, args);
         } as typeof post;
     });
@@ -110,13 +110,13 @@ test('letters, words, lines, a selection, a heading and a table are said', async
         ['ar', 'مرحبا'],
     ]);
     expect(await says(page, 'Shift+ArrowRight')).toBe('capital H, selected');
-    expect(await says(page, 'Shift+ArrowLeft')).toBe('capital H, unselected');
+    expect(await says(page, 'Shift+ArrowLeft')).toBe('unselected, capital H');
     expect(await says(page, 'ArrowDown')).toBe('heading 2, Plan');
     expect(await says(page, 'ArrowDown')).toBe(
         'table with 2 rows and 2 columns, row 1, column 1, Name',
     );
     expect(await says(page, 'Tab')).toBe('row 1, column 2, Price, selected');
-    expect(await says(page, 'ArrowDown')).toBe('row 2, column 2, 3');
+    expect(await says(page, 'ArrowDown')).toBe('row 2, column 2, unselected, 3');
     expect(await says(page, 'ArrowDown')).toBe('out of the table, End');
     expect(await says(page, 'ArrowDown')).toBe('end of the document, End');
     /* Held down: the last message stands alone. */

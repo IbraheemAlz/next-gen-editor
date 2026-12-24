@@ -28,8 +28,9 @@ test('a table in a cell is read there, and heading cells name their columns', as
 
     /* A letter in it, and what the arrows meet is where the copy says. */
     await page.locator('textarea[data-nge-hidden-input]').focus();
-    await page.keyboard.press('Control+Home');
-    for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowDown');
+    for (const key of ['Control+Home', 'Tab', 'ArrowDown', 'ArrowDown', 'Home']) {
+        await page.keyboard.press(key);
+    }
     await page.keyboard.type('very ');
     await answered(page);
     await expect(nested.getByRole('gridcell')).toHaveText(['very Green', 'Black']);
