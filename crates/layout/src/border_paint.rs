@@ -59,14 +59,15 @@
 //! PDF. Widths follow the layout scale (issue #647): the screen painter's
 //! units are the page's own ([`BorderUnits::screen`] of `PageBox::scale`).
 //!
-//! Issue #422 — a dashed or wavy edge tiles at most
-//! [`crate::MAX_PATTERN_TILES`] pieces; one that needs more (a giant
-//! table) or has a non-finite end paints as one solid line instead: the
+//! Issues #422 / #1020 — a dashed or wavy edge tiles at most
+//! [`crate::MAX_PATTERN_TILES`] pieces, and those of one page together
+//! [`PatternBudget::PAGE`]; one that needs more (a giant table, ten thousand
+//! rows) or has a non-finite end paints as one solid line instead: the
 //! border degrades, it never disappears.
 
 use engine::{BorderGap, BorderLine, BorderStroke, CellBorders};
 
-use crate::pattern::pattern_tile_bound;
+use crate::pattern::{PatternBudget, border_tile_bound};
 
 /// Which edge of the bordered box a stroke paints: its direction, and
 /// which way is outside the box (where the corners close from).
@@ -98,40 +99,53 @@ impl BorderSide {
     }
 }
 
-/// A painter's units: layout units per point and the thinnest line (and
-/// gap) it draws.
+/// A painter's units: layout units per point, the thinnest line (and gap)
+/// it draws, and what the page it paints has left for patterns.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct BorderUnits {
+pub struct BorderUnits<'a> {
     pub per_pt: f64,
     pub min_line: f64,
+    pub budget: Option<&'a PatternBudget>,
 }
 
-impl BorderUnits {
+impl BorderUnits<'static> {
     /// The display list (`render::scene`) of a page laid out at `scale`
     /// device pixels per point (`PageBox::scale`: 4/3 × the device pixel
     /// ratio × the zoom in the editor), at least one device pixel per
     /// line.
-    pub fn screen(scale: f32) -> BorderUnits {
+    pub fn screen(scale: f32) -> BorderUnits<'static> {
         BorderUnits {
             per_pt: f64::from(scale),
             min_line: 1.0,
+            budget: None,
         }
     }
     /// The layout at `scale`: widths exactly proportional to the scale (no
     /// minimum line), so the room a border takes never depends on the
     /// zoom.
-    pub fn layout(scale: f32) -> BorderUnits {
+    pub fn layout(scale: f32) -> BorderUnits<'static> {
         BorderUnits {
             per_pt: f64::from(scale),
             min_line: 0.0,
+            budget: None,
         }
     }
     /// PDF user space: 1 unit = 1 pt, at least 1/4 pt per line (still
     /// visible when a viewer renders at low zoom).
-    pub const PDF: BorderUnits = BorderUnits {
+    pub const PDF: BorderUnits<'static> = BorderUnits {
         per_pt: 1.0,
         min_line: 0.25,
+        budget: None,
     };
+
+    /// The same units on a page with this `budget` for its patterns. Every
+    /// painter gives one: a page without is as large as its file wants.
+    pub fn within(self, budget: &PatternBudget) -> BorderUnits<'_> {
+        BorderUnits {
+            budget: Some(budget),
+            ..self
+        }
+    }
 }
 
 /// One axis-aligned piece of a painted border: the centre line from
@@ -393,6 +407,11 @@ impl Profile {
             });
         };
         let finite = a.is_finite() && b.is_finite() && at.is_finite();
+        let tiles = |pitch: f64, each: usize| {
+            finite
+                .then(|| border_tile_bound(a, b, pitch, each, units.budget))
+                .flatten()
+        };
         let centre = at + line.from + line.width / 2.0;
         match self.ink {
             Ink::Solid => {
@@ -402,7 +421,7 @@ impl Profile {
             }
             Ink::Dashes(dashes) => {
                 let pitch = dashes.iter().sum::<f64>() * line.width;
-                let Some(bound) = pattern_tile_bound(a, b, pitch).filter(|_| finite) else {
+                let Some(bound) = tiles(pitch, dashes.len() / 2) else {
                     return piece(a, b, centre, line.width);
                 };
                 tile(dashes, line.width, a, a, b, bound, &mut |s, e| {
@@ -414,7 +433,7 @@ impl Profile {
                 let step = period / WAVE_STEPS as f64;
                 let weight = (WAVE_LINE_PT * units.per_pt).max(units.min_line);
                 let height = WAVE_HEIGHT_PT * units.per_pt;
-                let Some(bound) = pattern_tile_bound(a, b, step).filter(|_| finite) else {
+                let Some(bound) = tiles(step, usize::from(n)) else {
                     return piece(a, b, centre, weight);
                 };
                 /* From the top / left side at the start, over to the other
@@ -442,12 +461,12 @@ impl Profile {
             Ink::Stripes => {
                 let on_off = STRIPES_PT;
                 let pitch = on_off.iter().sum::<f64>() * units.per_pt;
-                let Some(bound) = pattern_tile_bound(a, b, pitch).filter(|_| finite) else {
-                    return piece(a, b, centre, line.width);
-                };
                 let row = (STRIPE_ROW_PT * units.per_pt).max(units.min_line);
                 let rows = (line.width / row).ceil().clamp(1.0, 64.0);
                 let row = line.width / rows;
+                let Some(bound) = tiles(pitch, on_off.len() / 2 * rows as usize) else {
+                    return piece(a, b, centre, line.width);
+                };
                 for r in 0..rows as usize {
                     /* 45 degrees: every step across the band moves the
                     stripes as far back along it. */

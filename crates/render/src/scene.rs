@@ -11,7 +11,7 @@ use crate::ground::Ground;
 use kurbo::{Affine, Point, Rect};
 use layout::{
     BorderUnits, DrawingBox, DrawingItem, InlinePicture, LayoutBlock, NoteBand, PageBox,
-    ParagraphBox, PathItem, TableBox,
+    ParagraphBox, PathItem, PatternBudget, TableBox,
 };
 use peniko::{Brush, Color};
 use std::sync::Arc;
@@ -154,6 +154,8 @@ pub enum DisplayCmd {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DisplayList {
     pub cmds: Vec<DisplayCmd>,
+    /// Issue #1020 — where a page is drawn more simply than it asks for.
+    pub degraded: Vec<layout::LayoutDegradation>,
 }
 
 /* Page chrome colours — fixed in the PoC; configurable in a later batch. */
@@ -204,8 +206,9 @@ pub const PAGE_GAP_PT: f32 = 48.0;
 /// space between them; absolute Y inside a page = `page_top + content_y`.
 pub fn build_document_scene(pages: &[PageBox], gap: f32) -> DisplayList {
     let mut cmds: Vec<DisplayCmd> = Vec::new();
+    let mut degraded = Vec::new();
     let mut top = 0.0_f32;
-    for page in pages {
+    for (index, page) in pages.iter().enumerate() {
         let w = page.size.width as f64;
         let h = page.size.height as f64;
         let t = top as f64;
@@ -230,7 +233,8 @@ pub fn build_document_scene(pages: &[PageBox], gap: f32) -> DisplayList {
         let content_y = top + page.margins.top;
         /* Issue #647 — border widths scale with the page (zoom × device
         pixel ratio), like the text beside them. */
-        let units = BorderUnits::screen(page.scale);
+        let patterns = PatternBudget::page();
+        let units = BorderUnits::screen(page.scale).within(&patterns);
         let boxes = boxes_behind(&page.floats, 0.0, top);
         let host = Host {
             ground: Ground::paper(&boxes),
@@ -240,7 +244,7 @@ pub fn build_document_scene(pages: &[PageBox], gap: f32) -> DisplayList {
         /* Issue #69 — floating objects marked `behindDoc` paint UNDER every
         band and body glyph (right after the page card), lowest z-order
         first. The in-front group closes the page below. */
-        paint_floats(page, top, true, &mut cmds);
+        paint_floats(page, top, true, units, &mut cmds);
         /* Issue #328 — a `w:zOrder="back"` page border sits under every
         band and body glyph. */
         if let Some(b) = page.decor.borders.as_ref().filter(|b| b.behind) {
@@ -290,8 +294,9 @@ pub fn build_document_scene(pages: &[PageBox], gap: f32) -> DisplayList {
         Each opens with a separator rule: 30 % of the content width for
         a fresh band, full width when the band continues a note cut on
         the previous page (Word's continuation separator). */
-        paint_note_band(&page.endnotes, page, top, content_x, host, &mut cmds);
-        paint_note_band(&page.footnotes, page, top, content_x, host, &mut cmds);
+        for notes in [&page.endnotes, &page.footnotes] {
+            paint_note_band(notes, page, top, content_x, host, units, &mut cmds);
+        }
 
         if let Some(hf) = &page.footer {
             let band_top = top + page.footer_band_top();
@@ -302,16 +307,22 @@ pub fn build_document_scene(pages: &[PageBox], gap: f32) -> DisplayList {
         `<wp:anchor>` object NOT marked `behindDoc` paints over the bands,
         body and footnotes, lowest `relativeHeight` first so a higher
         z-order lands on top. */
-        paint_floats(page, top, false, &mut cmds);
+        paint_floats(page, top, false, units, &mut cmds);
         /* Issue #328 — the default (`front`) page border closes the
         page, over the text. */
         if let Some(b) = page.decor.borders.as_ref().filter(|b| !b.behind) {
             paint_page_borders(b, top, units, &mut cmds);
         }
 
+        if patterns.ran_out() {
+            degraded.push(layout::LayoutDegradation {
+                reason: layout::DegradeReason::BorderPatternCapped,
+                page: index as u32,
+            });
+        }
         top += page.size.height + gap;
     }
-    DisplayList { cmds }
+    DisplayList { cmds, degraded }
 }
 
 /// Issue #80 — paint one note band: separator rule + every entry's
@@ -322,12 +333,12 @@ fn paint_note_band(
     page_top: f32,
     content_x: f32,
     host: Host<'_>,
+    units: BorderUnits,
     cmds: &mut Vec<DisplayCmd>,
 ) {
     let Some((x, y, w, h)) = band.separator_rule(page) else {
         return;
     };
-    let units = BorderUnits::screen(page.scale);
     let band_top = page_top + band.y;
     cmds.push(DisplayCmd::FillRect {
         rect: Rect::new(
@@ -353,7 +364,13 @@ fn paint_note_band(
 /// is page-relative (page top-left, not the content area), so only the
 /// page's stacked `top` is added. What paints at all is
 /// [`layout::FloatBox::paints`]'s call.
-fn paint_floats(page: &PageBox, top: f32, behind: bool, cmds: &mut Vec<DisplayCmd>) {
+fn paint_floats(
+    page: &PageBox,
+    top: f32,
+    behind: bool,
+    units: BorderUnits,
+    cmds: &mut Vec<DisplayCmd>,
+) {
     if page.floats.is_empty() {
         return;
     }
@@ -370,17 +387,11 @@ fn paint_floats(page: &PageBox, top: f32, behind: bool, cmds: &mut Vec<DisplayCm
         let x0 = f.origin.x as f64;
         let y0 = (top + f.origin.y) as f64;
         if f.text_box.is_some() {
-            paint_text_box(f, 0.0, top, BorderUnits::screen(page.scale), cmds);
+            paint_text_box(f, 0.0, top, units, cmds);
             continue;
         }
         if let Some(d) = f.drawing.as_deref() {
-            paint_drawing(
-                d,
-                f.origin.x,
-                top + f.origin.y,
-                BorderUnits::screen(page.scale),
-                cmds,
-            );
+            paint_drawing(d, f.origin.x, top + f.origin.y, units, cmds);
             continue;
         }
         push_picture(

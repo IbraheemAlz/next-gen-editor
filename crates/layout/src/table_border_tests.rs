@@ -1,4 +1,5 @@
 use super::*;
+use crate::PatternBudget;
 use crate::boxes::{Point, Size, TableCellBox};
 use engine::{BorderStyle, CellBorders};
 
@@ -461,4 +462,84 @@ fn a_table_without_borders_paints_and_takes_nothing() {
     assert_eq!(border_room(&stroke("none", 24, RED), 2.0), 0.0);
     assert_eq!(cell_inset(5.4, 3.0), 5.4);
     assert_eq!(cell_inset(5.4, 12.0), 6.0);
+}
+
+/// `n` rows of one cell under a row of `cols` cells.
+fn wide_over_tall(cols: usize, n: usize) -> TableBox {
+    let mut t = grid(1, cols, &None, &None);
+    let below = grid(n, 1, &None, &None);
+    t.rows.extend(below.rows.into_iter().map(|mut r| {
+        r.origin.y += H;
+        r
+    }));
+    t
+}
+
+/// Issue #1020 — what the painter keeps of a table follows its cells, not
+/// its rows times its columns.
+#[test]
+fn a_wide_and_tall_table_keeps_only_its_own_lines() {
+    let mut t = wide_over_tall(1000, 13_000);
+    assert!(
+        Grid::new(&t, BorderUnits::PDF).is_none(),
+        "no border at all"
+    );
+    let line = stroke("single", 8, RED);
+    t.rows[5_000].cells[0].borders.top = line.clone();
+    t.rows[0].cells[999].borders.right = line;
+    let g = Grid::new(&t, BorderUnits::PDF).unwrap();
+    let kept = |lists: &[Vec<(u32, u32)>]| lists.iter().map(Vec::len).sum::<usize>();
+    assert_eq!(g.strokes.0.len(), 1);
+    assert_eq!(g.across.iter().map(Vec::len).sum::<usize>(), 1);
+    assert_eq!((kept(&g.down), kept(&g.cells)), (1, 13_001));
+    let ys = 5_000.0 * H;
+    assert_eq!(
+        painted(&t),
+        [
+            ([99_999.5, 0.0, 100_000.5, H], RED),
+            ([0.0, ys, W, ys + 1.0], RED),
+        ]
+    );
+}
+
+/// Where the cells above and below a boundary disagree about where one ends,
+/// every stretch of it has the line that outranks the other there.
+#[test]
+fn lines_of_cells_that_do_not_line_up_meet_on_one_boundary() {
+    let (thin, thick) = (stroke("single", 8, RED), stroke("single", 24, BLUE));
+    let mut t = grid(2, 3, &None, &None);
+    /* Above: one cell over the first two columns. */
+    t.rows[0].cells.remove(1);
+    t.rows[0].cells[0].size.width = 2.0 * W;
+    t.rows[0].cells[0].borders.bottom = thin.clone();
+    t.rows[1].cells[1].borders.top = thick.clone();
+    t.rows[1].cells[2].borders.top = thin;
+    assert_eq!(
+        painted(&t),
+        [
+            ([0.0, H, W, H + 1.0], RED),
+            ([W, H, 2.0 * W, H + 3.0], BLUE),
+            ([2.0 * W, H, 3.0 * W, H + 1.0], RED),
+        ]
+    );
+}
+
+/// Issue #1020 — ten thousand wavy lines on one page: the first ones are
+/// waves, and when the page has had its pieces the rest are solid.
+#[test]
+fn a_page_of_wavy_lines_stays_within_its_budget() {
+    let wave = stroke("wave", 6, RED);
+    let t = grid(13_000, 1, &None, &wave);
+    let budget = PatternBudget::page();
+    let mut pieces = Vec::new();
+    table_border_pieces(&t, [0.0; 2], BorderUnits::PDF.within(&budget), &mut |p| {
+        pieces.push(p.rect());
+    });
+    assert!(budget.ran_out());
+    let solid = pieces.iter().filter(|r| r.2 - r.0 == W).count();
+    assert!(pieces.len() - solid <= PatternBudget::PAGE);
+    assert!(pieces.len() - solid > PatternBudget::PAGE * 9 / 10);
+    /* No line is lost. */
+    assert_eq!(solid + (pieces.len() - solid) / 200, 12_999);
+    assert!(pieces.last().is_some_and(|r| r.2 - r.0 == W));
 }

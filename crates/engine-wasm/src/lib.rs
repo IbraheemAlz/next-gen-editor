@@ -945,6 +945,7 @@ fn bridge_reason(reason: layout::DegradeReason) -> LayoutDegradeReason {
         R::TableCacheMismatch => LayoutDegradeReason::TableCacheMismatch,
         R::FloatWrapCapped => LayoutDegradeReason::FloatWrapCapped,
         R::ColumnBalanceFallback => LayoutDegradeReason::ColumnBalanceFallback,
+        R::BorderPatternCapped => LayoutDegradeReason::BorderPatternCapped,
     }
 }
 
@@ -15203,7 +15204,12 @@ impl Engine {
             page_margin_bottoms,
             page_content_tops,
             page_content_bottoms,
-            layout_degraded: info.degradations,
+            /* What the layout gave up, and what the painter did. */
+            layout_degraded: info
+                .degradations
+                .into_iter()
+                .chain(scene.degraded.iter().copied().map(bridge_degradation))
+                .collect(),
         };
 
         /* Vello path: encode the whole display list and present it over

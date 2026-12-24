@@ -199,8 +199,7 @@ fn turned(page: &PageBox) -> Vec<Turned> {
                 Vec::new(),
             ));
         }
-        if let ([PushTransform(_), FillRect { rect, .. }] | [FillRect { rect, .. }, PopTransform]) =
-            w
+        if let [PushTransform(_), FillRect { rect, .. }] | [FillRect { rect, .. }, PopTransform] = w
         {
             let r = [rect.x0, rect.y0, rect.x1, rect.y1].map(round);
             let into = &mut out.last_mut().unwrap().3;
@@ -328,4 +327,41 @@ fn a_border_of_twelve_points_is_drawn_and_has_its_room() {
     let page = &pages(&body)[0];
     assert_eq!(across(&ink(page, RED)), [(0.0, 12.0), (48.0, 60.0)]);
     assert_eq!(across(&ink(page, BLUE)), [(24.0, 36.0)]);
+}
+
+/// Issue #1020 — a page of wavy lines is cut into so many pieces and no more;
+/// the rest are solid, and the paint says so.
+#[test]
+fn a_page_full_of_waves_is_drawn_and_reported() {
+    let wave =
+        "<w:tblBorders><w:insideH w:val=\"wave\" w:sz=\"6\" w:color=\"FF0000\"/></w:tblBorders>";
+    let low = "<w:trHeight w:val=\"40\" w:hRule=\"exact\"/>";
+    let rows = vec![look_row(low, &[look_cell("", "")]); 300];
+    let body = look_table(&format!("{FIXED}{wave}"), &[9000], &rows);
+    let mut engine = open(&table_look_docx(&body, "", 15));
+    let (pages, ..) = engine.build_pages(1.0, false, None).expect("layout");
+    let scene = render::scene::build_document_scene(&pages, 0.0);
+    let lines = ink(&pages[0], RED);
+    let solid = lines.iter().filter(|r| r[2] - r[0] > 400.0).count();
+    /* 450 pt in steps of half a point. */
+    assert_eq!(lines.len() - solid, (299 - solid) * 900);
+    assert!(solid > 50 && scene.cmds.len() < 201_000, "{solid}");
+
+    let rect = BridgeRect {
+        x: 0.0,
+        y: 0.0,
+        w: 595.0,
+        h: 842.0,
+    };
+    let Event::Painted {
+        layout_degraded, ..
+    } = engine.do_request_paint(rect, None)
+    else {
+        panic!("not painted");
+    };
+    let capped = LayoutDegraded {
+        reason: LayoutDegradeReason::BorderPatternCapped,
+        page: Some(0),
+    };
+    assert_eq!(layout_degraded, [capped]);
 }
