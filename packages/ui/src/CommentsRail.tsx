@@ -48,7 +48,7 @@ import {
     type CommentSnapshot,
     type LogicalPos,
 } from '@nge/core';
-import { commentFocusFor } from './commentFocus';
+import { commentFocusFor, onControl } from './commentFocus';
 import { anchorOf, compareComments, standsIn } from './commentPlace';
 import { CommentText, createCommentEdit } from './CommentText';
 import { createDocumentRows, createRowsInFlight } from './documentRows';
@@ -233,7 +233,9 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
     const submitReply = async (parentId: number) => {
         const text = replyText().trim();
         if (text === '') return;
-        await cmd.replyToComment(parentId, text, props.defaultAuthor ?? 'You');
+        const answer = await cmd.replyToComment(parentId, text, props.defaultAuthor ?? 'You');
+        /* Refused, which the shell shows: the words stay (issue #1166). */
+        if (answer.type === 'ERROR') return;
         setReplyText('');
         setReplyFor(null);
         await refresh();
@@ -290,12 +292,7 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                        selects its text and reveals it, like
                                        "Go to comment"; its controls keep
                                        their own behaviour. */
-                                    const el = e.target;
-                                    if (
-                                        el instanceof HTMLElement &&
-                                        el.closest('button, textarea, input, a')
-                                    )
-                                        return;
+                                    if (onControl(e)) return;
                                     void goTo(t.root);
                                 }}
                             >

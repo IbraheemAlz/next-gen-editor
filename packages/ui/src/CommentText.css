@@ -35,6 +35,10 @@
     color: var(--nge-color-text-muted);
 }
 
+.nge-cm__edit-draft {
+    margin-bottom: var(--nge-space-2);
+}
+
 /* As high as what it holds, where the browser can do that. */
 .nge-cm__edit-box {
     field-sizing: content;
