@@ -48,6 +48,7 @@ mod band_notes;
 mod column_refill;
 mod endnote_bands;
 mod flow_point;
+mod keep_chain;
 mod note_columns;
 mod page_notes;
 mod page_valign;
@@ -57,6 +58,7 @@ mod table_rest;
 use column_refill::Waiting;
 use endnote_bands::EndnoteBand;
 pub use flow_point::{FlowPoint, renumber_paragraphs};
+use keep_chain::least_above_break;
 use note_columns::NoRoom;
 use table_cut::TableFit;
 
@@ -2150,99 +2152,14 @@ impl<'r> Paginator<'r> {
         para_border::detach(block);
     }
 
-    /// Issue #87 — keep-with-next. The trailing run of `keep_next`
-    /// paragraphs in the current column is the chain that must travel
-    /// with the block about to move to the next column / page. Returns
-    /// the detached chain (in flow order), or an empty vector when the
-    /// constraint is released: no chain, the chain already opens the
-    /// column (there is no earlier page it could move back from — the
-    /// constraint is unsatisfiable, Word drops it too), or the watchdog
-    /// is at stage (a) or beyond. Releasing records `KeepChainDropped`.
-    fn detach_keep_chain(&mut self) -> Vec<LayoutBlock> {
-        let (start, has_anchor_before) = self.keep_chain_bounds();
-        if start == self.cur_blocks.len() {
-            return Vec::new();
-        }
-        if !has_anchor_before || self.watchdog.stage() >= DegradeStage::DropOptional {
-            let page = self.cur_page_index();
-            self.watchdog.note(DegradeReason::KeepChainDropped, page);
-            /* Release the flag on the chain so a later block cannot
-            re-trigger the same unsatisfiable move. */
-            for b in self.cur_blocks[start..].iter_mut() {
-                if let LayoutBlock::Paragraph(p) = b {
-                    p.keep_next = false;
-                }
-            }
-            return Vec::new();
-        }
-        let chain: Vec<LayoutBlock> = self.cur_blocks.drain(start..).collect();
-        self.cur_cuts.retain(|cut| cut.end <= start);
-        /* Issue #648 — the box the chain continued ends above it now. */
-        if let Some(anchor) = self.cur_blocks.last_mut() {
-            para_border::close_below(anchor);
-        }
-        let anchors: Vec<NoteAnchor> = chain
-            .iter()
-            .flat_map(collect_note_anchors)
-            .map(|(a, _)| a)
-            .collect();
-        self.uncommit_notes(&anchors);
-        chain
-    }
-
-    /// Issue #87 — the trailing keep-with-next chain of the current
-    /// column: the index in `cur_blocks` where it starts (`len` when there
-    /// is none) and whether an in-column block sits above it — the anchor
-    /// that makes moving to the next column / page *productive* (the
-    /// moved content lands higher up on a fresher column than it leaves).
-    /// Without one the chain (or the block itself, when there is no
-    /// chain) already opens the column and a move could only repeat.
-    ///
-    /// Issue #1003 — a section that starts in the middle of the page: from
-    /// its first column the chain goes on into the section in front, up the
-    /// column it ended in. Then everything above it counts as the anchor (it
-    /// moves to a page of its own); without crossing over, moving on is
-    /// productive too as long as the section's columns
-    /// [open lower](Self::opens_lower) here than on the next page.
-    fn keep_chain_bounds(&self) -> (usize, bool) {
-        /* A bordered table stands half its left line inside the column
-        (#875), a centred one further: its column is the one it was placed
-        from. */
-        let x_of = |b: &LayoutBlock| b.origin().x - b.placement_dx();
-        let mut col_x = self.current_column_origin_x();
-        let mut start = self.cur_blocks.len();
-        let mut above_in_column = false;
-        while let Some(block) = start.checked_sub(1).map(|i| &self.cur_blocks[i]) {
-            if start == self.cur_section_start_idx && self.cur_column_index == 0 {
-                col_x = x_of(block);
-            }
-            above_in_column = (x_of(block) - col_x).abs() < 0.001;
-            match block {
-                LayoutBlock::Paragraph(p) if p.keep_next && above_in_column => start -= 1,
-                _ => break,
-            }
-        }
-        let productive = if start < self.cur_section_start_idx {
-            start > 0
-        } else {
-            (start > 0 && above_in_column) || self.opens_lower()
-        };
-        (start, productive)
-    }
-
     /// Issue #95 — keep-lines and widow / orphan control. Given a split
     /// of `para` after `k` of its `n` flow items (`0 < k < n`), return
-    /// the item count that honours the paragraph's constraints:
-    ///
-    /// - `<w:keepLines/>`: `0` — the paragraph moves whole.
-    /// - widow control, widow (`n - k == 1`): pull one more line over,
-    ///   `k - 1`, when that still leaves at least 2 here.
-    /// - widow control, orphan (`k == 1`, or the widow fix would leave
-    ///   one): `0` — the paragraph moves whole.
+    /// the item count that honours the paragraph's constraints
+    /// ([`ParaFlow::lines_above`]; `0`: the paragraph moves whole).
     ///
     /// Termination / release rules (the #87 ladder): a whole-paragraph
     /// move (`0`) is only taken when it is *productive* — an in-column
-    /// block above the paragraph's keep chain ([`Self::keep_chain_bounds`])
+    /// block above the paragraph's keep chain ([`Self::keep_chain`])
     /// — so the moved paragraph opens the next column, where the same
     /// rule can never fire again. Pulling a widow line over always places
     /// at least 2 lines, so it is progress. An unsatisfiable constraint
@@ -2257,19 +2174,13 @@ impl<'r> Paginator<'r> {
             return k;
         }
         let flow = para.flow;
-        let want = if flow.keep_lines {
-            0
-        } else if flow.widow_control {
-            let k = if n - k == 1 { k - 1 } else { k };
-            if k >= 2 { k } else { 0 }
-        } else {
-            k
-        };
+        let want = flow.lines_above(k, n);
         if want == k {
             return k;
         }
-        let releasing = self.watchdog.stage() >= DegradeStage::DropOptional
-            || (want == 0 && !self.keep_chain_bounds().1);
+        let moves_on = || self.keep_chain(para.least_above_break()).productive;
+        let releasing =
+            self.watchdog.stage() >= DegradeStage::DropOptional || (want == 0 && !moves_on());
         if releasing {
             let page = self.cur_page_index();
             let reason = if flow.keep_lines {
@@ -2304,10 +2215,10 @@ impl<'r> Paginator<'r> {
     /// active section starts below them.
     fn advance_with_keep_chain(&mut self, mut block: LayoutBlock, after: f32) -> Option<Repush> {
         self.undo_join(&mut block);
-        let start = self.keep_chain_bounds().0;
-        let in_front = self.cur_section_start_idx.saturating_sub(start);
-        let columns_in_front = (in_front > 0).then(|| self.columns_of(start));
-        let chain = self.detach_keep_chain();
+        let chain = self.keep_chain(least_above_break(&block));
+        let in_front = self.cur_section_start_idx.saturating_sub(chain.start);
+        let columns_in_front = (in_front > 0).then(|| self.columns_of(chain.start));
+        let chain = self.detach_keep_chain(chain);
         let moves_alone = chain.is_empty();
         let mut chain = chain.into_iter().peekable();
         let mut opens = true;
@@ -2951,7 +2862,7 @@ impl<'r> Paginator<'r> {
     #[allow(clippy::too_many_arguments)]
     fn emit_table_fragments(
         &mut self,
-        table: TableBox,
+        mut table: TableBox,
         cut: usize,
         row_split: Option<(TableRowBox, Option<TableRowBox>)>,
         mut repeat: Vec<TableRowBox>,
@@ -2962,26 +2873,16 @@ impl<'r> Paginator<'r> {
         if goes_on {
             self.keep_cut_block(table.size.height, || LayoutBlock::Table(table.clone()));
         }
-        let TableBox {
-            size,
-            columns,
-            mut rows,
-            outer_borders,
-            placement_dx,
-            origin: _,
-        } = table;
-        let rest = rows.split_off(cut.min(rows.len()));
-        let mut head_rows = rows;
-        let mut cut_tail = None;
         if let Some((head_part, tail_part)) = row_split {
             /* The cut row is the last head row: its head part stays. */
-            if let Some(last) = head_rows.last_mut() {
+            if let Some(last) = cut.checked_sub(1).and_then(|i| table.rows.get_mut(i)) {
                 *last = head_part;
             }
-            cut_tail = tail_part;
+            if let Some(tail_part) = tail_part {
+                table.rows.insert(cut, tail_part);
+            }
         }
-        let tail_is_empty = cut_tail.is_none() && rest.is_empty();
-        if !tail_is_empty
+        if cut < table.rows.len()
             && !repeat.is_empty()
             && self.watchdog.stage() >= DegradeStage::DropOptional
         {
@@ -2989,63 +2890,19 @@ impl<'r> Paginator<'r> {
             self.watchdog.note(DegradeReason::HeaderRepeatDropped, page);
             repeat.clear();
         }
-        let first_body = repeat.len();
-        for row in &mut repeat {
-            row.repeated = true;
-        }
-        let mut tail_rows = repeat;
-        tail_rows.reserve(rest.len() + 1);
-        tail_rows.extend(cut_tail);
-        tail_rows.extend(rest);
-        if cut_in_group {
-            recompute_vmerge_spans(&mut head_rows);
-        }
-        close_last_row(&mut head_rows, &outer_borders);
-        let head_h = restack_rows(&mut head_rows);
+        let (mut head, tail) = table_cut::page_parts(table, cut, repeat, cut_in_group, self.scale);
         /* Issue #173 — every page part keeps the table's resolved
         horizontal placement (the tail re-enters the flow, whose placement
         adds the same offset). */
-        let head = TableBox {
-            origin: Point {
-                x: self.current_column_origin_x() + placement_dx,
-                y: self.cur_y,
-            },
-            size: Size {
-                width: size.width,
-                height: head_h,
-            },
-            columns: columns.clone(),
-            rows: head_rows,
-            outer_borders: outer_borders.clone(),
-            placement_dx,
+        head.origin = Point {
+            x: self.current_column_origin_x() + head.placement_dx,
+            y: self.cur_y,
         };
-        self.advance_past(head_h, 0.0);
+        self.advance_past(head.size.height, 0.0);
         self.cur_blocks.push(LayoutBlock::Table(head));
-        if tail_is_empty {
+        let Some(tail) = tail else {
             self.advance_past(0.0, after);
             return None;
-        }
-        let (headers, body) = tail_rows.split_at_mut(first_body);
-        if let Some(first) = body.first_mut() {
-            match headers.last() {
-                Some(header) => first.stand_under(header, self.scale),
-                None => first.open(&outer_borders),
-            }
-        }
-        if cut_in_group {
-            recompute_vmerge_spans(&mut tail_rows);
-        }
-        let tail_h = restack_rows(&mut tail_rows);
-        let tail = TableBox {
-            origin: Point { x: 0.0, y: 0.0 },
-            size: Size {
-                width: size.width,
-                height: tail_h,
-            },
-            columns,
-            rows: tail_rows,
-            outer_borders,
-            placement_dx,
         };
         /* Audit gap A.H2 — snake into the next column before forcing a
         page; matches the paragraph split policy. */
@@ -4231,6 +4088,11 @@ mod shared_page_tests;
 #[cfg(test)]
 #[path = "page_valign_tests.rs"]
 mod page_valign_tests;
+
+/// Issue #1310 — a table's last row and the text below it.
+#[cfg(test)]
+#[path = "keep_chain_tests.rs"]
+mod keep_chain_tests;
 
 #[cfg(test)]
 mod tests {

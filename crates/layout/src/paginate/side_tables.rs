@@ -46,7 +46,7 @@ impl Paginator<'_> {
         let foot = own.filter_map(|(_, t)| t.below_text()).reduce(f32::max);
         foot.is_some_and(|foot| p.text_top() + foot > self.body_budget())
             && !self.cur_blocks.iter().any(|b| is_paragraph(b, id))
-            && self.keep_chain_bounds().1
+            && self.keep_chain(p.least_above_break()).productive
     }
 
     /// A table in the flow comes: the cursor goes below the tables beside the

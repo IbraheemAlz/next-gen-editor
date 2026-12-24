@@ -15771,8 +15771,10 @@ impl Engine {
                         };
                         side_tables.flow(pag);
                         placed = Some(block_idx);
+                        /* Issue #1310 — a table whose last row keeps with the
+                        text below it is not settled before that text. */
+                        after_keep_next = tb.rows.last().is_some_and(|r| r.keep_next);
                         pag.push_block(LayoutBlock::Table(tb), 0.0, 0.0);
-                        after_keep_next = false;
                     }
                     engine::Block::Paragraph(para) => {
                         if is_collapsed(block_idx) {
