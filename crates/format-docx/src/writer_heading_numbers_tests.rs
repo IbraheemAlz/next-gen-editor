@@ -5,7 +5,10 @@ use super::tests::{at, markers, saved, toggled};
 use crate::test_fixtures::{RICH_NUMBERING_XML, rich_numbering_docx, styles_patch_docx};
 use crate::{build_minimal_docx, read_docx};
 use engine::numbering::ListSynthesisKind;
-use engine::{DocumentTree, HeadingNumbering, HeadingNumbers};
+use engine::{
+    BlockPath, DocumentTree, HeadingNumbering, HeadingNumbers, NewStyle, RangeTarget, SpanStyle,
+    StyleKind,
+};
 
 fn numbers(word: &str, arabic_digits: bool) -> HeadingNumbers {
     HeadingNumbers {
@@ -139,4 +142,48 @@ fn taken_off_the_part_is_as_it_was() {
     assert_eq!(last.document.heading_numbering(), HeadingNumbering::Off);
     assert!(!entry(&last, "word/numbering.xml").contains("<w:pStyle "));
     assert_eq!(markers(&last.document), markers(&archive.document));
+}
+
+/// Issue #1398 — a style made from an item of the second level: the list says
+/// that the level is the style's, or Word shows its text on the first one.
+#[test]
+fn a_style_made_from_a_list_item_owns_its_level() {
+    let doc = DocumentTree::from_paragraphs(["one", "two"].map(str::to_owned));
+    let doc = toggled(
+        &toggled(&doc, 0, ListSynthesisKind::Number),
+        1,
+        ListSynthesisKind::Number,
+    );
+    let doc = doc.change_list_level_on_range(at(1), at(1), 1);
+    let target = RangeTarget {
+        path: BlockPath::top(1),
+        lo: 0,
+        hi: 3,
+        mark: true,
+    };
+    let new = NewStyle {
+        id: "Step",
+        name: "Step",
+        kind: StyleKind::Paragraph,
+        based_on: None,
+        next: None,
+    };
+    let made = doc.try_new_style(&[target], &new, None, &SpanStyle::default(), None);
+    let made = made.expect("a style");
+    let bytes = build_minimal_docx(&made).expect("a package");
+    let again = read_docx(&bytes).expect("read");
+    assert_eq!(markers(&again.document), markers(&doc));
+    let part = entry(&again, "word/numbering.xml");
+    assert_eq!(part.matches("<w:pStyle ").count(), 1, "{part}");
+    let level = part
+        .split("<w:lvl w:ilvl=\"1\">")
+        .nth(1)
+        .expect("a second level");
+    let level = level.split("</w:lvl>").next().expect("its end");
+    assert!(level.contains("<w:pStyle w:val=\"Step\"/>"), "{part}");
+    let styles = entry(&again, "word/styles.xml");
+    assert!(
+        style(&styles, "Step").contains("<w:ilvl w:val=\"1\"/>"),
+        "{styles}"
+    );
 }

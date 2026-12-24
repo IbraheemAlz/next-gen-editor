@@ -108,6 +108,9 @@ paths:
   - **The text the look is from looks the same afterwards, to the letter** (`settled`): what the style gives goes from the text,
     what it cannot give here stays (bold in a style of bold text switches it off, a table's style may lie between). All other
     text of an updated style follows it.
+  - A style made from a list item owns its LEVEL (`NumberingDefinitions::give_level`, `<w:lvl><w:pStyle>`, #1398): Word reads on
+    which level a style stands off the list, never off the style. A level another style has stays its: the new one gets a list
+    of its own that looks the same, and the text it was made from stays in the old one.
   - The id is the Latin letters and digits of the name, else `Style1`, free over ALL tables, the opened file and what text names;
     a name Word has for a style of its own is taken, whatever its case. The writer marks such a style `w:customStyle`.
   - Only the text's change is recorded in review mode. A definition changed in a header or a note reaches the body

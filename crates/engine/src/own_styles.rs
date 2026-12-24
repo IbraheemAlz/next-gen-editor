@@ -40,8 +40,8 @@ use crate::style_gallery::{StyleGallery, is_builtin_name, style_display_name};
 use crate::theme::{FontBinding, RunFontBindings};
 use crate::{
     Alignment, BlockPath, BorderStroke, CellBorders, CharacterStyle, DocumentTree, GrabBag, Indent,
-    LineHeight, NumPr, ParaProperties, Paragraph, ParagraphStyle, RangeTarget, ReviewStamp,
-    SpanStyle, TextDirection, mutate_format_in_top, tab_stops,
+    LineHeight, ListItem, NumPr, ParaProperties, Paragraph, ParagraphStyle, RangeTarget,
+    ReviewStamp, SpanStyle, TextDirection, mutate_format_in_top, tab_stops,
 };
 
 /// What a new style formats.
@@ -747,6 +747,7 @@ impl DocumentTree {
                 ..ParagraphStyle::default()
             },
         );
+        doc.claim_list_level(&id);
         doc.keep_list_indent(&id, para);
         if formats_text {
             doc.add_character_half(&id);
@@ -759,6 +760,24 @@ impl DocumentTree {
     fn source_of(&self, targets: &[RangeTarget]) -> Option<(usize, &Paragraph)> {
         let from = self.first_seen(targets)?;
         Some((from, self.paragraph_at_path(&targets[from].path)?))
+    }
+
+    /// Issue #1398 — the level the style `id` says it stands on in its list
+    /// belongs to it ([`NumberingDefinitions::give_level`]).
+    ///
+    /// [`NumberingDefinitions::give_level`]: crate::numbering::NumberingDefinitions::give_level
+    fn claim_list_level(&mut self, id: &str) {
+        let own = self.styles.get(id).and_then(|s| s.para.list_item);
+        let Some(num) = own.and_then(|own| own.num_id).filter(|&num| num != 0) else {
+            return;
+        };
+        let ilvl = own.and_then(|own| own.ilvl).unwrap_or(0);
+        let num_id = self.numbering_mut().give_level(num, ilvl, id);
+        if num_id != num
+            && let Some(style) = self.styles.get_mut(id)
+        {
+            style.para.list_item = Some(ListItem { num_id, ilvl }.into());
+        }
     }
 
     /// A list a paragraph names itself sets it in over its style, a style's
@@ -810,6 +829,12 @@ impl DocumentTree {
         let paths: Vec<BlockPath> = whole.iter().map(|t| t.path.clone()).collect();
         let source = before.paragraph_at_path(&making.targets[from].path);
         let source = source.map(own_half).unwrap_or_default();
+        /* Issue #1398 — text stays in its list where the style got another. */
+        let list = self.styles.get(id).and_then(|s| s.para.list_item?.num_id);
+        let elsewhere = |own: &NumPr| {
+            let num = own.num_id.filter(|&num| num != 0);
+            num.is_some() && list.is_some() && num != list
+        };
         let cascade = self.style_cascade();
         let mut blocks = self.blocks.clone();
         let changed = mutate_format_in_top(&mut blocks, &paths, |k, para| {
@@ -839,10 +864,12 @@ impl DocumentTree {
                 *para = para.reset_direct_formatting_for_style();
             }
             /* What it says and the source does not. */
-            let own = match k == from {
+            let own_list = own.list_item.filter(&elsewhere);
+            let mut own = match k == from {
                 true => ParaProperties::default(),
                 false => ParaProperties::default().with_layer_delta(&source, own),
             };
+            own.list_item = own.list_item.or(own_list);
             let own = beside(para, own);
             para.restate_properties(&cascade, &self.style_defaults, Some(id.to_owned()), own);
         });
@@ -924,6 +951,9 @@ impl DocumentTree {
         let mut doc = self.clone();
         doc.styles.insert(id.to_owned(), def);
         if words.is_none() {
+            if doc.styles[id].para.list_item != current.para.list_item {
+                doc.claim_list_level(id);
+            }
             doc.keep_list_indent(id, para);
         }
         if let Some(half) = half {
