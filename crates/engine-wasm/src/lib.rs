@@ -2371,9 +2371,12 @@ impl Engine {
 
     /// Issue #1418 — a word is being composed (an input method has it open).
     /// No snapshot holds it, so the worker takes none meanwhile: behind one the
-    /// end of the composition finds nothing to commit, and the word is gone.
+    /// end of the composition finds nothing to commit, and the word is gone. Nor
+    /// does one hold that a change of the story committed it already
+    /// (`composition_flushed`): behind that one the browser's own end of it
+    /// would commit it once more, in the other story.
     pub fn composing(&self) -> bool {
-        self.composition.is_some()
+        self.composition.is_some() || self.composition_flushed
     }
 
     /// Issue #47 — moves whenever the page shows another text: with every

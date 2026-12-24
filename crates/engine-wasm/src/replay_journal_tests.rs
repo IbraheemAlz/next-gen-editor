@@ -984,7 +984,16 @@ fn a_story_switching_click_during_a_composition_replays_the_flush() {
         at: inside,
     });
     assert!(s.e.story_active(), "the click entered the box");
+    /* Issue #1418 — the browser's own end of it is still to come, and a
+    snapshot does not say that the word is in the document already: behind one
+    these two rows would commit it in the box as well. */
+    assert!(s.e.composing(), "no snapshot now");
+    s.run(Command::UpdateComposition {
+        text: "日本語".to_string(),
+        target_range: None,
+    });
     s.run(Command::EndComposition { commit: true });
+    assert!(!s.e.composing());
     s.run(type_text("box"));
     s.run(Command::ExitHeaderFooter);
     s.run(type_text("!"));
