@@ -760,6 +760,11 @@ pub struct ParagraphBox {
     /// border box of a bordered paragraph, else the paragraph's own rect.
     /// `None` ⇒ no shading.
     pub shading: Option<[u8; 4]>,
+    /// Issue #880 — the paragraph's `bar` tab stops, in layout units from
+    /// its leading margin: a vertical line each over the paragraph's whole
+    /// height, painted by [`crate::paragraph_decor`]. Paint-only (not part
+    /// of any fingerprint); both halves of a split keep them.
+    pub bars: Vec<f32>,
     /// Issue #87 — `<w:keepNext/>`: keep this paragraph's last line on
     /// the same page as the next block's first line. The paginator
     /// honours it as an *optional* constraint: a chain of keep-next

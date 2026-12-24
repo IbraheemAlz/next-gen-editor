@@ -1,8 +1,9 @@
-//! Issues #884 / #881 / #882 — the details of tab stops Word was measured at,
-//! one page per group: what a tab takes along to the next line, and where a
-//! word longer than a line is cut behind it ([`word_tab_wraps_docx`]); numbers
-//! with grouped thousands behind a decimal stop ([`decimal_tabs_docx`]);
-//! columns of numbers in table cells ([`word_number_cells_docx`]). The engine
+//! Issues #884 / #881 / #882 / #880 — the details of tab stops Word was
+//! measured at, one page per group: what a tab takes along to the next line,
+//! and where a word longer than a line is cut behind it
+//! ([`word_tab_wraps_docx`]); numbers with grouped thousands behind a decimal
+//! stop ([`decimal_tabs_docx`]); columns of numbers in table cells
+//! ([`word_number_cells_docx`]); bar stops ([`word_bars_docx`]). The engine
 //! tests (`tab_detail_tests`) carry the positions read off Word's print
 //! rendering (Word for the web, Reading View, 2026-12-24).
 //!
@@ -13,6 +14,12 @@ use super::settings::{A4_SECT_PR, package_with_settings, tabbed_para, word_setti
 /// The run properties of every page of this file.
 const ARIAL_10: &str = "<w:rPr><w:rFonts w:ascii=\"Arial\" w:hAnsi=\"Arial\" w:cs=\"Arial\"/>\
                         <w:sz w:val=\"20\"/><w:szCs w:val=\"20\"/></w:rPr>";
+
+/// A4 with 1000-twip margins.
+const NARROW_MARGINS: &str = "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/>\
+                              <w:pgMar w:top=\"1000\" w:right=\"1000\" w:bottom=\"1000\" \
+                              w:left=\"1000\" w:header=\"500\" w:footer=\"500\" \
+                              w:gutter=\"0\"/></w:sectPr>";
 
 /// `<w:tabs>` with one stop of kind `kind` at `twips`.
 fn one_stop(kind: &str, twips: u32) -> String {
@@ -149,8 +156,49 @@ pub fn word_number_cells_docx() -> Vec<u8> {
     let (first, second) = NUMBER_CELL_COLUMNS.split_at(6);
     let between = tabbed_para("", ARIAL_10, "");
     let body = format!("{}{between}{}{between}", table(first), table(second));
-    let sect_pr = "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/>\
-                   <w:pgMar w:top=\"1000\" w:right=\"1000\" w:bottom=\"1000\" w:left=\"1000\" \
-                   w:header=\"500\" w:footer=\"500\" w:gutter=\"0\"/></w:sectPr>";
-    package_with_settings(&body, sect_pr, &word_settings("", "", 720))
+    package_with_settings(&body, NARROW_MARGINS, &word_settings("", "", 720))
+}
+
+/// Issue #880 — where the bar of [`word_bars_docx`] stands, twips.
+pub const BAR_TWIPS: u32 = 2000;
+
+/// Issue #880 — paragraphs with a bar tab stop: three lines with spacing
+/// around them, a plain one, one with tabs to real stops on both sides of the
+/// bar; then one without a bar, a right-to-left one, and one in a table cell.
+pub fn word_bars_docx() -> Vec<u8> {
+    let bar = one_stop("bar", BAR_TWIPS);
+    let spacing = |before: u32, after: u32| {
+        format!(
+            "<w:spacing w:before=\"{before}\" w:after=\"{after}\" w:line=\"280\" \
+             w:lineRule=\"exact\"/>"
+        )
+    };
+    let para = |ppr: String, text: &str| tabbed_para(&ppr, ARIAL_10, text);
+    let real_stops = format!(
+        "<w:tabs><w:tab w:val=\"left\" w:pos=\"1200\"/>\
+         <w:tab w:val=\"bar\" w:pos=\"{BAR_TWIPS}\"/><w:tab w:val=\"left\" w:pos=\"2800\"/></w:tabs>{}",
+        spacing(200, 0)
+    );
+    let body = [
+        para(
+            format!("{bar}{}", spacing(200, 200)),
+            "first 1</w:t><w:br/><w:t>first 2</w:t><w:br/><w:t>first 3",
+        ),
+        para(
+            format!("{bar}{}", spacing(0, 0)),
+            "second paragraph that is long enough to run through the bar line",
+        ),
+        para(real_stops, "third\tx\ty"),
+        para(spacing(0, 0), "no bar"),
+        para(format!("{bar}<w:bidi/>{}", spacing(0, 0)), "from the right"),
+        "<w:tbl><w:tblPr><w:tblW w:w=\"4000\" w:type=\"dxa\"/><w:tblLayout w:type=\"fixed\"/>\
+         </w:tblPr><w:tblGrid><w:gridCol w:w=\"4000\"/></w:tblGrid><w:tr><w:tc><w:tcPr>\
+         <w:tcW w:w=\"4000\" w:type=\"dxa\"/></w:tcPr>"
+            .to_string(),
+        para(format!("{bar}{}", spacing(0, 0)), "in a cell"),
+        "</w:tc></w:tr></w:tbl>".to_string(),
+        para(spacing(0, 0), ""),
+    ]
+    .concat();
+    package_with_settings(&body, NARROW_MARGINS, &word_settings("", "", 720))
 }

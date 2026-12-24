@@ -12,7 +12,9 @@ import { caretRectAt, client, inCell, openDocx, block, p, tbl } from './helpers/
  * - #881: a decimal tab aligns `1,234.50` at its decimal point (it stood at
  *   the comma of the thousands).
  * - #882: in a table cell a decimal tab stop aligns a number that has no tab
- *   in front of it. */
+ *   in front of it.
+ * - #880: a bar tab stop is a vertical line on the page (read back from the
+ *   worker's canvas, `probePagePixels`), and a tab goes past it. */
 
 const INPUT = 'textarea[data-nge-hidden-input]';
 const PAGE = '.editor-page[data-page-index="0"]';
@@ -68,6 +70,11 @@ async function clickStop(page: Page, pt: number, kind: string): Promise<void> {
     const x = ((MARGIN_PT + pt) * strip.width) / PAGE_PT;
     await page.mouse.click(strip.x + x, strip.y + strip.height / 2);
     await settle(page);
+    await clickMarker(page, kind);
+}
+
+/** Click the one marker on the ruler until it is a `kind` stop. */
+async function clickMarker(page: Page, kind: string): Promise<void> {
     const marker = page.locator('.nge-ruler__tab');
     await expect(marker).toHaveCount(1);
     for (let i = 0; i < 5; i++) {
@@ -75,7 +82,7 @@ async function clickStop(page: Page, pt: number, kind: string): Promise<void> {
         await marker.click();
         await settle(page);
     }
-    throw new Error(`no ${kind} stop: ${await marker.getAttribute('title')}`);
+    expect(await marker.getAttribute('title')).toMatch(new RegExp(`^${kind} `));
 }
 
 test('#884: a word too long for any line still takes its tab to the next one', async ({ page }) => {
@@ -196,4 +203,55 @@ test('#882: a number typed into a cell with a decimal tab stop stands at it with
     await page.keyboard.press('Home');
     const longer = await here();
     expect(longer, `one digit more: ${longer} against ${start}`).toBeLessThan(start - 4);
+});
+
+/** How dark the darkest page-0 pixel is around `pt` points from the margin at
+ *  the height of `at` (0 = white, 1 = black): the line is thinner than a
+ *  device pixel, so it may share two of them. */
+async function inkAt(page: Page, pt: number, at: Caret): Promise<number> {
+    const card = (await page.locator(PAGE).boundingBox())!;
+    const dpr = await page.evaluate(() => window.devicePixelRatio || 1);
+    const x = Math.round(((MARGIN_PT + pt) * card.width * dpr) / PAGE_PT);
+    const y = Math.round((at.y + 6) * dpr);
+    const points = [-1, 0, 1, 2].map((dx) => ({ x: x + dx, y }));
+    const px: Array<[number, number, number, number] | null> = await page.evaluate(
+        (pts) => (window as any).__engineClient.probePagePixels(0, pts),
+        points,
+    );
+    return Math.max(...px.map((p) => (p && p[3] > 0 ? 1 - Math.max(p[0], p[1], p[2]) / 255 : 0)));
+}
+
+test('#880: a bar tab made on the ruler is a line on the page; the Tab key goes past it', async ({
+    page,
+}) => {
+    await emptyDocument(page);
+    const first = await caret(page);
+    /* One step before it in the ruler's cycle it is a decimal stop: no line. */
+    await clickStop(page, 100, 'Decimal');
+    expect(await inkAt(page, 100, first), 'a decimal stop').toBeLessThan(0.05);
+    await clickMarker(page, 'Bar');
+    expect(await inkAt(page, 100, first), 'the line').toBeGreaterThan(0.4);
+    expect(await inkAt(page, 92, first), 'left of it').toBeLessThan(0.05);
+    expect(await inkAt(page, 108, first), 'right of it').toBeLessThan(0.05);
+
+    /* No stop: the tabs go on over the half-inch grid (36, 72, 108). */
+    for (const n of [1, 2, 3]) {
+        await page.keyboard.press('Tab');
+        expectAt(await caret(page), n * 36, `Tab ${n}`);
+    }
+    /* Enter keeps the paragraph's stops, so the line runs on without a gap;
+       one undo takes the paragraph and its part of the line away. */
+    await page.keyboard.press('Enter');
+    const second = await caret(page);
+    expect(second.y, 'the second paragraph').toBeGreaterThan(first.y + 5);
+    const between = { at: 0, y: (first.y + second.y) / 2 };
+    expect(await inkAt(page, 100, second), 'beside it').toBeGreaterThan(0.4);
+    expect(await inkAt(page, 100, between), 'between the two').toBeGreaterThan(0.4);
+    await page.keyboard.press('ControlOrMeta+z');
+    await settle(page);
+    expect(await inkAt(page, 100, second), 'after Undo').toBeLessThan(0.05);
+
+    /* The marker goes on to a left stop: no line, and the tab stops there. */
+    await clickMarker(page, 'Left');
+    expect(await inkAt(page, 100, first), 'a left stop').toBeLessThan(0.05);
 });

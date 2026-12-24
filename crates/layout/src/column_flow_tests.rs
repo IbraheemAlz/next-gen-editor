@@ -112,6 +112,7 @@ fn word_paragraph(id: u32, range: Range<usize>, width: f32) -> ParagraphBox {
         page_break_after_line: Vec::new(),
         borders: None,
         shading: None,
+        bars: Vec::new(),
         keep_next: false,
         flow: ParaFlow::default(),
         review_mark: None,

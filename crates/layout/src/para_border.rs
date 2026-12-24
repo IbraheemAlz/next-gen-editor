@@ -392,18 +392,35 @@ pub struct ParagraphDecor {
     /// `<w:shd>` fills, `([x0, y0, x1, y1], rgba)`, under the edges.
     pub fills: Vec<([f32; 4], [u8; 4])>,
     pub edges: Vec<DecorEdge>,
+    /// Issue #880 — the lines of the paragraph's bar tab stops, over the
+    /// fills and under the text.
+    pub bars: Vec<DecorEdge>,
 }
 
 /// The decorations of `blocks[i]`: its shading and, when it opens a border
 /// box, the box of the whole run of blocks joined to it with every
-/// member's shading. Empty for a table, for a plain paragraph, and for a
-/// member whose box an earlier block already painted.
+/// member's shading; the lines of its bar tab stops (issue #880). Empty for a
+/// table and for a plain paragraph; a member whose box an earlier block
+/// already painted has its bars only.
 ///
 /// `units` are the painter's. `clip` is the horizontal extent the box may
 /// paint in, in the blocks' space (a table cell's border box): a left /
 /// right line that does not fit inside it is not drawn, and the box ends at
 /// the cell edge there.
 pub fn paragraph_decor(
+    blocks: &[LayoutBlock],
+    i: usize,
+    units: BorderUnits,
+    clip: Option<(f32, f32)>,
+) -> ParagraphDecor {
+    ParagraphDecor {
+        bars: crate::bar_tabs::bar_lines(blocks, i, units, clip),
+        ..box_decor(blocks, i, units, clip)
+    }
+}
+
+/// The shading and the border box part of [`paragraph_decor`].
+fn box_decor(
     blocks: &[LayoutBlock],
     i: usize,
     units: BorderUnits,

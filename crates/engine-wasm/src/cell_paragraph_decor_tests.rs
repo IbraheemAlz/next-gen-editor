@@ -411,7 +411,7 @@ fn a_decoration_edit_in_a_cell_is_never_served_stale() {
             _ => panic!("cell ({row},{col}) opens with a paragraph"),
         }
     }
-    let mutations: [(&str, Mutation); 5] = [
+    let mutations: [(&str, Mutation); 6] = [
         ("shading colour", |d| {
             cell_paragraph(d, 0, 0).props.shading = Some([0, 255, 0, 255]);
         }),
@@ -429,6 +429,15 @@ fn a_decoration_edit_in_a_cell_is_never_served_stale() {
                     ..Default::default()
                 }),
                 ..Default::default()
+            });
+        }),
+        /* Issue #880 — no stop of the text layout. */
+        ("bar tab stop added", |d| {
+            let stops = &mut cell_paragraph(d, 0, 0).props.tab_stops;
+            stops.push(engine::TabStop {
+                position_pt: 30.0,
+                kind: engine::TabKind::Bar,
+                leader: engine::TabLeader::None,
             });
         }),
         ("mark revision cleared", |d| {

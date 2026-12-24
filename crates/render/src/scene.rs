@@ -528,8 +528,9 @@ fn paint_blocks(
     }
 }
 
-/// `<w:shd>` fills, then `<w:pBdr>` edges — before the text, so the glyphs
-/// draw on top (Word's compositing order).
+/// `<w:shd>` fills, then `<w:pBdr>` edges and the lines of bar tab stops
+/// (issue #880) — before the text, so the glyphs draw on top (Word's
+/// compositing order).
 fn paint_paragraph_decor(
     decor: &layout::ParagraphDecor,
     base_x: f32,
@@ -548,7 +549,7 @@ fn paint_paragraph_decor(
             paint: Paint::solid(Color::from_rgba8(*r, *g, *b, *a)),
         });
     }
-    for e in &decor.edges {
+    for e in decor.edges.iter().chain(&decor.bars) {
         let [x0, y0, x1, y1] = e.line;
         paint_stroke(
             &e.stroke,

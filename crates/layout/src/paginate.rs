@@ -3962,6 +3962,7 @@ pub fn split_paragraph_owned(
         page_break_after_line: tail_pb,
         borders: None,
         shading: para.shading,
+        bars: para.bars.clone(),
         keep_next: para.keep_next,
         /* A continuation has no gap above it, and never re-breaks. */
         flow: ParaFlow {
@@ -4085,6 +4086,7 @@ mod tests {
             page_break_after_line: Vec::new(),
             borders: None,
             shading: None,
+            bars: Vec::new(),
             keep_next: false,
             flow: ParaFlow::default(),
             review_mark: None,
@@ -4351,6 +4353,7 @@ mod tests {
                 page_break_after_line: Vec::new(),
                 borders: None,
                 shading: None,
+                bars: Vec::new(),
                 keep_next: false,
                 flow: ParaFlow::default(),
                 review_mark: None,
@@ -4407,6 +4410,7 @@ mod tests {
             page_break_after_line: Vec::new(),
             borders: None,
             shading: None,
+            bars: Vec::new(),
             keep_next: false,
             flow: ParaFlow::default(),
             review_mark: None,

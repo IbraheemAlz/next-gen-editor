@@ -1,8 +1,8 @@
-//! Issues #884 / #881 / #882 — Word's print rendering of the finer points of
-//! tab stops next to ours: a tab and the word behind it wrap together, and a
-//! word longer than a line is cut behind the tab on the next one; a decimal
-//! stop aligns the document's own decimal sign, and the numbers of a table
-//! column without any tab. The pages are
+//! Issues #884 / #881 / #882 / #880 — Word's print rendering of the finer
+//! points of tab stops next to ours: a tab and the word behind it wrap
+//! together, and a word longer than a line is cut behind the tab on the next
+//! one; a decimal stop aligns the document's own decimal sign, and the numbers
+//! of a table column without any tab; a bar is a line on the page. The pages are
 //! `format_docx::test_fixtures::word_tab_wraps_docx` and its siblings; the
 //! first page of tabs is in `tab_layout_tests`, the rules are pinned in
 //! `layout::tabs` (`tab_tests.rs`).
@@ -12,9 +12,9 @@ use super::tab_layout_tests::{
 };
 use super::*;
 use format_docx::test_fixtures::{
-    DECIMAL_TAB_TWIPS, NUMBER_CELL_COLUMNS, NUMBER_CELL_TEXTS, NUMBER_CELL_TWIPS,
-    WORD_TAB_WRAPS_TEXT_WIDTH_TWIPS, decimal_tabs_docx, word_number_cells_docx, word_tab_wraps,
-    word_tab_wraps_docx,
+    BAR_TWIPS, DECIMAL_TAB_TWIPS, NUMBER_CELL_COLUMNS, NUMBER_CELL_TEXTS, NUMBER_CELL_TWIPS,
+    WORD_TAB_WRAPS_TEXT_WIDTH_TWIPS, decimal_tabs_docx, word_bars_docx, word_number_cells_docx,
+    word_tab_wraps, word_tab_wraps_docx,
 };
 
 /// The lines of a laid-out paragraph, as text.
@@ -438,5 +438,199 @@ fn the_caret_of_a_number_cell_stands_in_front_of_the_number() {
             (last - start - width("12.5")).abs() < 0.1,
             "{start} .. {last}"
         );
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Bar stops (issue #880)                                               */
+
+/// The upright black lines of a page's display list, `[x0, y0, x1, y1]`, each
+/// with its place in the list.
+fn upright_lines(scene: &render::scene::DisplayList) -> Vec<(usize, [f32; 4])> {
+    let cmds = scene.cmds.iter().enumerate();
+    cmds.filter_map(|(i, c)| match c {
+        render::scene::DisplayCmd::FillRect { rect, paint }
+            if paint.solid_rgba8() == Some([0, 0, 0, 255])
+                && rect.width() < 2.0
+                && rect.height() > 5.0 =>
+        {
+            let r = [rect.x0, rect.y0, rect.x1, rect.y1];
+            Some((i, r.map(|v| v as f32)))
+        }
+        _ => None,
+    })
+    .collect()
+}
+
+/// `p`'s band on its page, its own spacing included: `(top, bottom)`.
+fn spaced_band(p: &ParagraphBox, base_y: f32) -> (f32, f32) {
+    let top = base_y + p.origin.y;
+    (
+        top - p.flow.space_before,
+        top + p.size.height + p.flow.space_after,
+    )
+}
+
+#[track_caller]
+fn same_rect(got: [f32; 4], want: [f32; 4], what: &str) {
+    let near = got.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.02);
+    assert!(near, "{what}: {got:?}, not {want:?}");
+}
+
+/// Word's page: half a point wide, at the stop's position, over the paragraph
+/// and its spacing (three paragraphs with one bar show ONE line), under the
+/// text, which it does not move; mirrored in a right-to-left paragraph,
+/// measured from the cell in a table.
+#[test]
+fn a_bar_is_a_line_over_its_paragraph_and_the_spacing() {
+    let doc = read(&word_bars_docx());
+    for scale in SCALES {
+        let e = engine_at(doc.clone(), scale);
+        let (pages, ..) = e.build_pages(scale, true, None).expect("layout");
+        let page = &pages[0];
+        let (left, top) = (page.margins.left, page.margins.top);
+        let bar = BAR_TWIPS as f32 / 20.0 * scale;
+        let width = (0.5 * scale).max(1.0);
+        let scene = render::scene::build_document_scene(&pages[..1], 0.0);
+        let lines = upright_lines(&scene);
+        assert_eq!(lines.len(), 5, "at {scale}: {lines:?}");
+
+        let paragraphs: Vec<&ParagraphBox> = page
+            .blocks
+            .iter()
+            .filter_map(LayoutBlock::as_paragraph)
+            .collect();
+        for i in 0..3 {
+            let (y0, y1) = spaced_band(paragraphs[i], top);
+            let x = left + bar;
+            let what = format!("paragraph {i} at {scale}");
+            same_rect(lines[i].1, [x, y0, x + width, y1], &what);
+        }
+        /* The first paragraph's space-before is on the page, and the three
+        lines meet. */
+        assert!((lines[0].1[1] - top).abs() < 0.02, "at {scale}: {lines:?}");
+        for i in 0..2 {
+            assert!(lines[i].1[3] >= lines[i + 1].1[1] - 0.02, "{lines:?}");
+        }
+        let (y0, y1) = spaced_band(paragraphs[4], top);
+        let x = page.size.width - page.margins.right - bar;
+        same_rect(lines[3].1, [x - width, y0, x, y1], "right to left");
+        let table = page
+            .blocks
+            .iter()
+            .find_map(LayoutBlock::as_table)
+            .expect("table");
+        let cell = &table.rows[0].cells[0];
+        let x = left + table.origin.x + cell.origin.x + cell.padding_left + bar;
+        let y = top + table.origin.y + cell.origin.y + cell.padding_top;
+        let (y0, y1) = spaced_band(cell.content[0].as_paragraph().expect("paragraph"), y);
+        same_rect(lines[4].1, [x, y0, x + width, y1], "in a cell");
+
+        /* Under the text. */
+        let cmds = scene.cmds.iter();
+        let first_text = cmds
+            .into_iter()
+            .position(|c| matches!(c, render::scene::DisplayCmd::DrawGlyphRun(_)));
+        assert!(lines[0].0 < first_text.expect("text"));
+
+        /* It is no stop: the tabs of the third paragraph go to the real ones
+        in front of it and behind it. */
+        let third = &pieces(paragraphs[2], "third\tx\ty", scale)[0];
+        assert!((third[1].lo - 1200.0).abs() < 1.0, "{third:?}");
+        assert!((third[2].lo - 2800.0).abs() < 1.0, "{third:?}");
+    }
+}
+
+/// The page of Word's own tab stops has one bar, at 5000 twips.
+#[test]
+fn the_bar_of_words_tab_page_is_drawn() {
+    let doc = read(&format_docx::test_fixtures::word_tabs_docx());
+    for scale in SCALES {
+        let e = engine_at(doc.clone(), scale);
+        let (pages, ..) = e.build_pages(scale, true, None).expect("layout");
+        let page = &pages[0];
+        let scene = render::scene::build_document_scene(&pages[..1], 0.0);
+        let barred = |b: &&LayoutBlock| b.as_paragraph().is_some_and(|p| !p.bars.is_empty());
+        let block = page
+            .blocks
+            .iter()
+            .find(barred)
+            .expect("the bar's paragraph");
+        let (y0, y1) = spaced_band(block.as_paragraph().expect("paragraph"), page.margins.top);
+        let x = page.margins.left + 250.0 * scale;
+        let lines = upright_lines(&scene);
+        assert_eq!(lines.len(), 1, "at {scale}: {lines:?}");
+        same_rect(
+            lines[0].1,
+            [x, y0, x + (0.5 * scale).max(1.0), y1],
+            "the bar",
+        );
+    }
+}
+
+/// In the PDF: half a point, under the text, an artifact in a tagged export.
+#[test]
+fn a_bar_is_stroked_in_the_pdf_as_an_artifact() {
+    let e = engine_at(read(&word_bars_docx()), 1.0);
+    let stream = |profile| {
+        let Event::PdfExported { bytes, .. } = e.do_export_pdf(profile) else {
+            panic!("export");
+        };
+        format_pdf::test_support::content_streams(&bytes)
+            .iter()
+            .map(|s| String::from_utf8_lossy(s).into_owned())
+            .collect::<String>()
+    };
+    let (pages, ..) = e.build_pages(1.0, false, None).expect("layout");
+    let page = &pages[0];
+    let line = "0 0 0 RG\n0.5 w\n";
+    let plain = stream(format_pdf::PdfProfile::Plain);
+    let lines: Vec<Vec<f32>> = plain
+        .match_indices(line)
+        .map(|(at, _)| {
+            let ops = plain[at + line.len()..].split_whitespace();
+            ops.filter_map(|t| t.parse().ok()).take(4).collect()
+        })
+        .collect();
+    assert_eq!(lines.len(), 5, "{plain}");
+    let first = page.blocks[0].as_paragraph().expect("paragraph");
+    let (y0, y1) = spaced_band(first, page.margins.top);
+    /* `x y m x y l`, up from the page's bottom, the line's centre. */
+    let x = page.margins.left + 100.25;
+    let want = [x, page.size.height - y0, x, page.size.height - y1];
+    let near = lines[0].iter().zip(want).all(|(a, b)| (a - b).abs() < 0.02);
+    assert!(near, "{:?}, not {want:?}", lines[0]);
+    assert!(plain.find(line) < plain.find("BT"), "under the text");
+
+    let tagged = stream(format_pdf::PdfProfile::Ua1);
+    assert_eq!(tagged.matches(line).count(), 5);
+    for (at, _) in tagged.match_indices(line) {
+        let open = tagged[..at].rfind("/Artifact").expect("artifact opened");
+        assert!(!tagged[open..at].contains("EMC"), "outside an artifact");
+    }
+}
+
+/// A paragraph that runs over a page break has the line on both pages.
+#[test]
+fn a_bar_goes_on_over_a_page_break() {
+    let mut doc = DocumentTree::from_text(&vec!["line"; 120].join("\u{2028}"));
+    if let Some(engine::Block::Paragraph(p)) = doc.blocks.get_mut(0) {
+        p.props.tab_stops = vec![engine::TabStop {
+            position_pt: 100.0,
+            kind: engine::TabKind::Bar,
+            leader: engine::TabLeader::None,
+        }];
+    }
+    let e = engine_at(doc, 1.0);
+    let (pages, ..) = e.build_pages(1.0, false, None).expect("layout");
+    assert!(pages.len() > 1);
+    for page in &pages {
+        let part = page.blocks[0].as_paragraph().expect("paragraph");
+        let scene = render::scene::build_document_scene(std::slice::from_ref(page), 0.0);
+        let (y0, y1) = spaced_band(part, page.margins.top);
+        let x = page.margins.left + 100.0;
+        let lines = upright_lines(&scene);
+        assert_eq!(lines.len(), 1);
+        same_rect(lines[0].1, [x, y0, x + 1.0, y1], "one page's part");
     }
 }

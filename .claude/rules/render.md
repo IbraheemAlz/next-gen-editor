@@ -129,7 +129,11 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   `ParagraphConfig::default_tab_px` at every place that builds one, and
   hashed by `paragraph_layout_key` (the table key reaches it through that),
   which hashes the stops as LOWERED (`tab_stops_to_layout_px`), not as stored.
-  `bar` and `clear` are no stops; the bar's line is not drawn yet (#880).
+  `bar` and `clear` are no stops. A bar is a black half-point line over the
+  whole height of its paragraph, its own spacing included, under the text
+  (#880, measured): `ParagraphBox::bars`, stamped with the other decorations
+  and lowered by `layout::paragraph_decor` (`bar_tabs::bar_lines`) for the
+  display list and the PDF alike.
 - **Paragraph direction has ONE resolution (issues #195 / #552 / #731).**
   `paragraph_base_direction(p, styles, base)`: the paragraph's own
   `props.direction` (the reader folds style chain + `<w:docDefaults>`
@@ -597,7 +601,8 @@ hard failure so CI catches a new loop instead of a silent recovery.
   narrower than a nested word is overflowed (words are never broken, #7).
   A page-level table keeps its grid as a hard floor (#820).
 - **Paragraph decorations are stamped by ONE helper (issue #455).**
-  `pBdr` borders, `shd` shading and the tracked-mark pilcrow colour are
+  `pBdr` borders, `shd` shading, the lines of bar tab stops (#880) and the
+  tracked-mark pilcrow colour are
   not inputs of the TEXT layout, so `paragraph_layout_key` leaves them out
   and the paragraph LRU holds an undecorated box (a border's room, #648, is
   added by the stamp, and its joins by the stacking loop: both above the

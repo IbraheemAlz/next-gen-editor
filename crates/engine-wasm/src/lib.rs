@@ -5199,8 +5199,10 @@ fn transplant_reshaped_paragraph(
         keep_next: _,
         flow: _,
         /* The bare box has none; the placed one keeps its own, with the
-        room and the join the paginator gave them (issue #648). */
+        room and the join the paginator gave them (issue #648), and its bar
+        tab stops (issue #880). */
         borders: _,
+        bars: _,
         /* Paint-only decorations: stamped from the model below. */
         shading: _,
         review_mark: _,

@@ -4,6 +4,7 @@
 //! `LineBox` → `VisualRun` → `PositionedGlyph` — with parent-relative origins.
 //! `layout_paragraph` owns all geometry; the renderer is a pure tree walk.
 
+mod bar_tabs;
 pub mod border_paint;
 pub mod boxes;
 pub mod column_flow;

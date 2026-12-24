@@ -1996,9 +1996,8 @@ fn emit_block_shading(
     }
     /* `<w:pPr><w:shd>` — the rects `render/scene.rs` fills, borders and
     glyphs drawn on top in the later passes. */
-    for ([x0, y0, x1, y1], [r, g, b, _]) in
-        layout::paragraph_decor(blocks, i, layout::BorderUnits::PDF, clip).fills
-    {
+    let decor = layout::paragraph_decor(blocks, i, layout::BorderUnits::PDF, clip);
+    for ([x0, y0, x1, y1], [r, g, b, _]) in decor.fills {
         content.set_fill_rgb(
             f32::from(r) / 255.0,
             f32::from(g) / 255.0,
@@ -2007,6 +2006,9 @@ fn emit_block_shading(
         content.rect(origin_x + x0, page_h - (origin_y + y1), x1 - x0, y1 - y0);
         content.fill_nonzero();
     }
+    /* Issue #880 — the lines of bar tab stops belong to this pass: the text
+    runs over them. */
+    stroke_decor_edges(content, page_h, origin_x, origin_y, decor.bars);
 }
 
 /// Pass 3 dispatcher — border strokes for `blocks[i]` (recurses into
@@ -2025,7 +2027,20 @@ fn emit_block_borders(
     if let LayoutBlock::Table(t) = &blocks[i] {
         return emit_table_borders(content, page_h, origin_x, origin_y, t);
     }
-    for e in layout::paragraph_decor(blocks, i, layout::BorderUnits::PDF, clip).edges {
+    let decor = layout::paragraph_decor(blocks, i, layout::BorderUnits::PDF, clip);
+    stroke_decor_edges(content, page_h, origin_x, origin_y, decor.edges);
+}
+
+/// Stroke lines `layout::paragraph_decor` placed in the space of a container
+/// at `(origin_x, origin_y)`.
+fn stroke_decor_edges(
+    content: &mut Content,
+    page_h: f32,
+    origin_x: f32,
+    origin_y: f32,
+    edges: Vec<layout::DecorEdge>,
+) {
+    for e in edges {
         let [x0, y0, x1, y1] = e.line;
         stroke_border_edge(
             content,
@@ -5075,6 +5090,7 @@ mod tests {
             page_break_after_line: vec![],
             borders: None,
             shading: None,
+            bars: Vec::new(),
             keep_next: false,
             flow: layout::ParaFlow::default(),
             review_mark: None,

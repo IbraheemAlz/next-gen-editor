@@ -63,6 +63,11 @@ fn body_doc(cached: &str, break_before: bool) -> DocumentTree {
         engine::ParaProperties {
             shading: Some(YELLOW),
             borders: Some(bottom_rule()),
+            tab_stops: vec![engine::TabStop {
+                position_pt: 100.0,
+                kind: engine::TabKind::Bar,
+                leader: engine::TabLeader::None,
+            }],
             keep_next: Some(true),
             keep_lines: Some(true),
             page_break_before: break_before,
@@ -177,6 +182,7 @@ fn a_page_paragraph_keeps_its_decorations_through_the_reshape() {
     assert_eq!(strokes(restamped), Some(bottom_rule()));
     assert_eq!(restamped.borders, twin.borders, "with their room");
     assert_eq!(restamped.review_mark, Some(REVISION_INSERT_COLOR));
+    assert_eq!(restamped.bars, [100.0], "issue #880: the bar's line");
     /* Placement stamps of the body loop + the paginator survive. */
     assert!(restamped.keep_next, "keep-with-next");
     assert!(restamped.flow.keep_lines, "keep-lines");
