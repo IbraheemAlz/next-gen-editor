@@ -329,30 +329,19 @@ fn a_page_full_of_waves_is_drawn_and_reported() {
     let low = "<w:trHeight w:val=\"40\" w:hRule=\"exact\"/>";
     let rows = vec![look_row(low, &[look_cell("", "")]); 300];
     let body = look_table(&format!("{FIXED}{wave}"), &[9000], &rows);
-    let mut engine = open(&table_look_docx(&body, "", 15));
+    let engine = open(&table_look_docx(&body, "", 15));
     let (pages, ..) = engine.build_pages(1.0, false, None).expect("layout");
-    let scene = render::scene::build_document_scene(&pages, 0.0);
+    let scene = render::scene::build_single_page_scene(&pages[0]);
     let lines = ink(&pages[0], RED);
     let solid = lines.iter().filter(|r| r[2] - r[0] > 400.0).count();
     /* 450 pt in steps of half a point. */
     assert_eq!(lines.len() - solid, (299 - solid) * 900);
     assert!(solid > 50 && scene.cmds.len() < 201_000, "{solid}");
 
-    let rect = BridgeRect {
-        x: 0.0,
-        y: 0.0,
-        w: 595.0,
-        h: 842.0,
-    };
-    let Event::Painted {
-        layout_degraded, ..
-    } = engine.do_request_paint(rect, None)
-    else {
-        panic!("not painted");
-    };
+    /* A page is painted by itself; the paint says which one it is. */
     let capped = LayoutDegraded {
         reason: LayoutDegradeReason::BorderPatternCapped,
-        page: Some(0),
+        page: Some(3),
     };
-    assert_eq!(layout_degraded, [capped]);
+    assert_eq!(drawn_without(&scene, 3).collect::<Vec<_>>(), [capped]);
 }

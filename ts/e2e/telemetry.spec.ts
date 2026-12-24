@@ -1,7 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { telemetrySinkPort } from '../../tools/lib/port.mjs';
+import { SINK_ORIGIN, telemetryBox, type Batch } from './helpers/telemetry';
 
 /* Issue #86 — D5.7 real telemetry transport.
  *
@@ -17,42 +15,13 @@ import { telemetrySinkPort } from '../../tools/lib/port.mjs';
  * `window.__setTelemetryEnabled` / `window.__telemetryFlush` are debug + e2e
  * hooks (see `ts/src/index.tsx` / `ts/src/state/telemetry.ts`). */
 
-/* Issue #205 — the sink's port is derived per-checkout so two worktrees
- * running this suite concurrently don't share one stateful sink process
- * (this file calls `POST /reset` mid-test, which would wipe another
- * worktree's in-flight samples). This spec and `playwright.config.ts` run
- * in separate processes with no shared state, so both compute the port
- * from the one shared definition (issue #470: `tools/lib/port.mjs`). */
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const SINK_PORT = telemetrySinkPort(REPO_ROOT);
-const SINK_ORIGIN = `http://localhost:${SINK_PORT}`;
-
-async function resetSink(page: Page): Promise<void> {
-    const res = await page.request.post(`${SINK_ORIGIN}/reset`);
-    expect(res.ok()).toBe(true);
-}
-
-async function received(page: Page): Promise<unknown[]> {
-    const res = await page.request.get(`${SINK_ORIGIN}/received`);
-    expect(res.ok()).toBe(true);
-    return (await res.json()) as unknown[];
-}
-
 /** Flattened `kind.type` tags across every event in every received batch —
  *  the shape the assertions below care about. */
-function sampleTypes(batches: unknown[]): string[] {
-    const types: string[] = [];
-    for (const batch of batches) {
-        const events = (batch as { events?: { kind?: { type?: string } }[] }).events ?? [];
-        for (const evt of events) {
-            if (evt.kind?.type) types.push(evt.kind.type);
-        }
-    }
-    return types;
-}
+const sampleTypes = (batches: Batch[]): string[] =>
+    batches.flatMap((batch) => batch.events.map((event) => event.kind.type));
 
-async function gotoOptedIn(page: Page): Promise<void> {
-    await page.goto(`/?telemetryEndpoint=${encodeURIComponent(`${SINK_ORIGIN}/telemetry`)}`);
+async function gotoOptedIn(page: Page, query: string): Promise<void> {
+    await page.goto(`/${query}`);
     await page.waitForFunction(() => (window as any).__paintIdle === true, undefined, {
         timeout: 15_000,
     });
@@ -61,8 +30,8 @@ async function gotoOptedIn(page: Page): Promise<void> {
 
 test.describe('D5.7 telemetry transport (Issue #86)', () => {
     test('an opted-in flush reaches the sink', async ({ page }) => {
-        await resetSink(page);
-        await gotoOptedIn(page);
+        const { query, batches } = telemetryBox(page);
+        await gotoOptedIn(page, query);
 
         // A real edit so ENGINE_STATS reflects a live document, then force
         // a flush instead of waiting on the 60 s interval.
@@ -72,13 +41,13 @@ test.describe('D5.7 telemetry transport (Issue #86)', () => {
         });
 
         await expect
-            .poll(async () => sampleTypes(await received(page)), { timeout: 10_000 })
+            .poll(async () => sampleTypes(await batches()), { timeout: 10_000 })
             .toContain('ENGINE_STATS');
     });
 
     test('a forced trap produces a CRASH sample that reaches the sink', async ({ page }) => {
-        await resetSink(page);
-        await gotoOptedIn(page);
+        const { query, batches } = telemetryBox(page);
+        await gotoOptedIn(page, query);
 
         await page.evaluate(() => (window as any).__engineClient.forceTrap());
         // Recovery is best-effort context for the sample, not a precondition
@@ -86,11 +55,11 @@ test.describe('D5.7 telemetry transport (Issue #86)', () => {
         // trap (see `armCrashSample` in telemetry.ts), well before recovery
         // finishes.
         await expect
-            .poll(async () => sampleTypes(await received(page)), { timeout: 10_000 })
+            .poll(async () => sampleTypes(await batches()), { timeout: 10_000 })
             .toContain('CRASH');
 
-        const outcomes = (await received(page))
-            .flatMap((b) => (b as { events: { kind: { type: string; recovery_outcome?: string } }[] }).events)
+        const outcomes = (await batches())
+            .flatMap((b) => b.events)
             .filter((e) => e.kind.type === 'CRASH')
             .map((e) => e.kind.recovery_outcome);
         expect(outcomes.length).toBeGreaterThan(0);
@@ -101,8 +70,8 @@ test.describe('D5.7 telemetry transport (Issue #86)', () => {
            #86 shape. */
         type CrashKind = { type: string; recovery_outcome?: string; recovery?: Record<string, unknown> };
         const crashKinds = async (): Promise<CrashKind[]> =>
-            (await received(page))
-                .flatMap((b) => (b as { events: { kind: CrashKind }[] }).events)
+            (await batches())
+                .flatMap((b) => b.events)
                 .map((e) => e.kind)
                 .filter((k) => k.type === 'CRASH');
         await expect
@@ -133,8 +102,8 @@ test.describe('D5.7 telemetry transport (Issue #86)', () => {
     });
 
     test('a batch flushes on visibilitychange, not just the 60s interval', async ({ page }) => {
-        await resetSink(page);
-        await gotoOptedIn(page);
+        const { query, batches } = telemetryBox(page);
+        await gotoOptedIn(page, query);
 
         // No manual __telemetryFlush() call here — the ONLY thing that
         // should trigger a flush is the simulated tab-hide below. `flush()`
@@ -149,13 +118,13 @@ test.describe('D5.7 telemetry transport (Issue #86)', () => {
         });
 
         await expect
-            .poll(async () => sampleTypes(await received(page)), { timeout: 10_000 })
+            .poll(async () => sampleTypes(await batches()), { timeout: 10_000 })
             .toContain('ENGINE_STATS');
     });
 
     test('opting out sends nothing (network assertion)', async ({ page }) => {
-        await resetSink(page);
-        await page.goto(`/?telemetryEndpoint=${encodeURIComponent(`${SINK_ORIGIN}/telemetry`)}`);
+        const { query, batches } = telemetryBox(page);
+        await page.goto(`/${query}`);
         await page.waitForFunction(() => (window as any).__paintIdle === true, undefined, {
             timeout: 15_000,
         });
@@ -187,7 +156,7 @@ test.describe('D5.7 telemetry transport (Issue #86)', () => {
             (window as any).__setTelemetryEnabled(true);
             await (window as any).__telemetryFlush();
         });
-        await expect.poll(async () => (await received(page)).length, { timeout: 10_000 }).toBe(1);
-        expect(sampleTypes(await received(page))).toContain('ENGINE_STATS');
+        await expect.poll(async () => (await batches()).length, { timeout: 10_000 }).toBe(1);
+        expect(sampleTypes(await batches())).toContain('ENGINE_STATS');
     });
 });

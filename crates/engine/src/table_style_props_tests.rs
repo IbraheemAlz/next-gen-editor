@@ -5,6 +5,7 @@
 use crate::html::{HtmlTarget, from_html_blocks_into, to_clipboard_html};
 use crate::table_style_props::{StyledRowProps, StyledTableProps};
 use crate::*;
+use std::collections::HashMap;
 
 const FIRST_CELL: GridRect = GridRect {
     top: 0,
@@ -94,7 +95,7 @@ fn styles() -> [TableStyle; 2] {
 fn styled() -> DocumentTree {
     let mut doc = DocumentTree::from_text("");
     doc.settings.compatibility_mode = Some(15);
-    doc.table_styles = styles().map(|s| (s.id.clone(), s)).into();
+    doc.table_styles = HashMap::from(styles().map(|s| (s.id.clone(), s))).into();
     let row = TableRow {
         cells: vec![TableCell::default(); 2],
         ..TableRow::default()

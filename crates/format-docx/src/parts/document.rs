@@ -16,6 +16,7 @@ use crate::parts::omml;
 use crate::parts::table::parse_table_bytes_with_events;
 use crate::parts::textbox;
 use crate::schema::block_envelope::BlockEnvelopes;
+use crate::schema::breaks::BreakKind;
 use crate::schema::ct_pbdr::{PbdrLogical, apply_pbdr_edge};
 use crate::schema::ct_ppr::{apply_ppr, ppr_child_is_modeled, ppr_child_is_read_only};
 use crate::schema::ct_rpr::{apply_rpr, attr_val, mark_rpr_style, rpr_child_is_modeled};
@@ -325,10 +326,23 @@ impl FieldSourceTracker {
     }
 }
 
+/// Issue #1051 — what a page number without a result reads as: the overlay
+/// needs a character to stand on, and the layout puts the number there.
+const PAGE_NUMBER: &str = "1";
+
+/// Issue #1051 — Word works out a page number and a page count whenever it lays
+/// a page out, so a file may leave their result out. Word for the web does
+/// (Insert > Page Numbers), and so do the libraries that write such fields,
+/// some without a `separate`.
+fn needs_no_result(instruction: &str) -> bool {
+    let code = engine::FieldInstruction::parse(instruction);
+    matches!(code.keyword.as_str(), "PAGE" | "NUMPAGES")
+}
+
 /// Issue #81 — where the fldChar machine is in the block stream.
 struct FieldCursor<'a> {
     para_text: &'a str,
-    run_text: &'a str,
+    run_text: &'a mut String,
     /// Index the paragraph being parsed will take in `out_blocks`.
     block_idx: usize,
     in_table: bool,
@@ -455,7 +469,8 @@ struct AltFrame {
 /// evaluate to nothing, e.g. `<w:fldSimple w:instr="BIBLIOGRAPHY"/>`
 /// that hasn't been refreshed) still get parsed: the `cached_start`
 /// stays `None`, and `end` discards the entry without emitting an
-/// overlay because there is no byte range to anchor.
+/// overlay because there is no byte range to anchor. A page number is the
+/// exception ([`needs_no_result`]).
 fn handle_fld_char(
     e: &BytesStart<'_>,
     stack: &mut Vec<FieldBuilder>,
@@ -492,9 +507,23 @@ fn handle_fld_char(
             if stack.iter().any(|f| f.cached_start.is_none()) {
                 return;
             }
+            let instruction = top.instruction.trim().to_string();
+            if top.cached_start.is_none_or(|start| start == here)
+                && top.cached_block.is_none_or(|(b, _)| b == cur.block_idx)
+                && needs_no_result(&instruction)
+            {
+                cur.run_text.push_str(PAGE_NUMBER);
+                out_fields.push(engine::Field {
+                    start: here,
+                    end: here + PAGE_NUMBER.len() as u32,
+                    instruction,
+                    span: None,
+                    source: None,
+                });
+                return;
+            }
             if let Some(start) = top.cached_start {
                 let end = here;
-                let instruction = top.instruction.trim().to_string();
                 /* Issue #81 — a result that crossed into a later top-level
                 paragraph: Head on the separate's paragraph (already
                 emitted), Tail here. Tables on either end keep the pre-#81
@@ -642,6 +671,14 @@ pub(crate) fn split_mark_revisions(mut frag: Vec<u8>) -> (Vec<engine::Revision>,
             (None, rest) => return (revs, rest),
         }
     }
+}
+
+/// Whether what [`split_mark_revisions`] left is a start tag and its end tag.
+/// Such an element was there for the changes and goes with them: kept, it
+/// stayed behind as an empty `<w:rPr>` once they were decided.
+fn holds_nothing(frag: &[u8]) -> bool {
+    frag.strip_suffix(b"</w:rPr>")
+        .is_some_and(|open| open.iter().position(|b| *b == b'>') == open.len().checked_sub(1))
 }
 
 /// [`split_mark_revisions`]'s step: the FIRST paragraph-mark revision of
@@ -890,6 +927,32 @@ pub(crate) fn misplaced_block(block: &str, at: usize, place: BlockPlace) -> Docx
     ))
 }
 
+/// Issue #275 — a legacy check box or drop-down list joins the paragraph's
+/// text as one object, in the formatting of its last run. Out of line: the
+/// walk's frame recurses once per nested table.
+#[inline(never)]
+fn push_form_field(
+    (field, source): (engine::form_field::FormField, Vec<u8>),
+    style: SpanStyle,
+    para_text: &mut String,
+    objects: &mut Vec<engine::InlineObject>,
+    spans: &mut Vec<StyleRun>,
+) {
+    let start = para_text.len() as u32;
+    para_text.push('\u{FFFC}');
+    let end = para_text.len() as u32;
+    objects.push(engine::InlineObject {
+        at: start,
+        kind: engine::InlineKind::FormField { field },
+        anchor: None,
+        source_xml: Some(source),
+        drawing: None,
+    });
+    if style != SpanStyle::default() {
+        spans.push(StyleRun { start, end, style });
+    }
+}
+
 /// Issue #719 — the placement rule for a run, the paragraph-content half of
 /// [`misplaced_block`]. A `<w:r>` is paragraph content: the text it carries
 /// (a `<w:t>`, a `<w:br/>`, a tab, a picture or note-reference anchor) joins
@@ -1035,7 +1098,7 @@ fn lower_text_box(
 /// role enum. Unknown / absent values default to `Default` — matches the
 /// spec's behaviour: a `<w:headerReference>` with no `w:type` covers
 /// every page where no more-specific variant is selected.
-fn parse_header_footer_role(v: Option<&str>) -> HeaderFooterRole {
+pub(crate) fn parse_header_footer_role(v: Option<&str>) -> HeaderFooterRole {
     match v.map(str::trim) {
         Some("first") => HeaderFooterRole::First,
         Some("even") => HeaderFooterRole::Even,
@@ -1402,9 +1465,9 @@ impl SectPrAccum {
 /// would lower it in place. The writer runs this over a section's
 /// `source_xml` and compares the result to the live properties: equal ⇒
 /// the bytes still describe the section and are written verbatim (a
-/// *verified* passthrough); different ⇒ page setup or the section type
-/// changed and the element regenerates (another header reference alone is put
-/// into the bytes, issue #102). `source_xml` is left `None` on the result so
+/// *verified* passthrough); different ⇒ page setup, the section type or its
+/// headers changed, and the children that say so are written into the bytes
+/// (issue #102). `source_xml` is left `None` on the result so
 /// the comparison is purely on properties.
 pub(crate) fn parse_sect_pr_fragment(
     xml: &[u8],
@@ -2339,6 +2402,7 @@ pub(crate) fn parse_document_xml_with_events(
                             all of them); the bag keeps the rest and the
                             writer re-injects them. */
                             let (mut marks, frag) = split_mark_revisions(frag);
+                            let only_changes = !marks.is_empty() && holds_nothing(&frag);
                             /* Issue #372 — a recorded unmodeled child is
                             re-emitted with the record: only one whose
                             prefixes the root binds. */
@@ -2365,7 +2429,9 @@ pub(crate) fn parse_document_xml_with_events(
                             if bound_by_root(&frag, &ns) {
                                 para_mark_style = Some(Box::new(mark_rpr_style(&frag)));
                             }
-                            stash(&mut direct_ppr.grab_bag, frag, &ns);
+                            if !only_changes {
+                                stash(&mut direct_ppr.grab_bag, frag, &ns);
+                            }
                         }
                     }
                     b"w:rPr" => {
@@ -2494,7 +2560,7 @@ pub(crate) fn parse_document_xml_with_events(
                             &mut field_stack,
                             FieldCursor {
                                 para_text: &para_text,
-                                run_text: &run_text,
+                                run_text: &mut run_text,
                                 block_idx: out_blocks.len(),
                                 in_table: in_tbl > 0,
                             },
@@ -2768,6 +2834,37 @@ pub(crate) fn parse_document_xml_with_events(
                             }
                         }
                     }
+                    b"w:fldSimple"
+                        if p_start_byte.is_some()
+                            && !in_run
+                            && !in_ppr
+                            && attr_val(&e, b"w:instr").is_some_and(|i| needs_no_result(&i)) =>
+                    {
+                        let instruction = attr_val(&e, b"w:instr").unwrap_or_default();
+                        let instruction = instruction.trim().to_string();
+                        let at = para_text.len() as u32;
+                        markup.wrapper_open(at);
+                        para_text.push_str(PAGE_NUMBER);
+                        markup.wrapper_close(true);
+                        let source = xml
+                            .get(prev_pos..here)
+                            .filter(|t| bound_by_root(t, &ns))
+                            .and_then(|t| t.strip_suffix(b"/>"))
+                            .map(|t| {
+                                Box::new(engine::FieldSource {
+                                    instruction: instruction.clone(),
+                                    open: [t, b">"].concat(),
+                                    close: b"</w:fldSimple>".to_vec(),
+                                })
+                            });
+                        para_fields.push(engine::Field {
+                            start: at,
+                            end: para_text.len() as u32,
+                            instruction,
+                            span: None,
+                            source,
+                        });
+                    }
                     n if in_para
                         && !in_run
                         && !in_ppr
@@ -2954,14 +3051,13 @@ pub(crate) fn parse_document_xml_with_events(
                         class; the paginator inspects the cluster to
                         force a page flush). Issue #871 — a column break
                         is a character of its own, or an edit would save
-                        it as a line break. */
-                        let kind = attr_val(&e, b"w:type").unwrap_or_default();
-                        let ch = match kind.trim() {
-                            "page" => engine::text_input::PAGE_BREAK,
-                            "column" => engine::text_input::COLUMN_BREAK,
-                            _ => engine::text_input::LINE_BREAK,
-                        };
-                        run_text.push(ch);
+                        it as a line break; what else the element says
+                        (`w:clear`) rides the source markup. */
+                        let kind = BreakKind::of_br(&e);
+                        if let Some(xml) = slice_fragment(xml, prev_pos, here) {
+                            markup.run_break(run_text.len() as u32, kind, xml, &ns);
+                        }
+                        run_text.push(kind.character());
                     }
                     /* Issue #719 — like text (#482), a note reference lives
                     only in a RUN (`CT_R`). One outside every run used to
@@ -3188,7 +3284,7 @@ pub(crate) fn parse_document_xml_with_events(
                             &mut field_stack,
                             FieldCursor {
                                 para_text: &para_text,
-                                run_text: &run_text,
+                                run_text: &mut run_text,
                                 block_idx: out_blocks.len(),
                                 in_table: in_tbl > 0,
                             },
@@ -3607,8 +3703,13 @@ pub(crate) fn parse_document_xml_with_events(
                         anchor to re-evaluate; skip it (matches the
                         fldChar machine's guards). */
                         if let Some((instr, start, tag)) = fld_simple_stack.pop() {
-                            let end = (para_text.len() + run_text.len()) as u32;
                             let instr = instr.trim().to_string();
+                            if (para_text.len() + run_text.len()) as u32 == start
+                                && needs_no_result(&instr)
+                            {
+                                para_text.push_str(PAGE_NUMBER);
+                            }
+                            let end = (para_text.len() + run_text.len()) as u32;
                             markup.wrapper_close(end > start && !instr.is_empty());
                             if end > start && !instr.is_empty() {
                                 /* Issue #246 — remember the simple form. */
@@ -3732,6 +3833,18 @@ pub(crate) fn parse_document_xml_with_events(
                                 start,
                                 &ns,
                             );
+                            if let Some((field, source)) = markup.take_form_field(start) {
+                                let mut style =
+                                    SpanStyle::default().merged_with(direct_rpr.clone());
+                                style.char_style = r_style_id.clone();
+                                push_form_field(
+                                    (field, source),
+                                    style,
+                                    &mut para_text,
+                                    &mut para_inline_objects,
+                                    &mut spans,
+                                );
+                            }
                             /* Issue #120 — keep `prev_pos` current (the
                             loop's tail is skipped): the next event may be
                             a captured element whose slice starts here. */
@@ -3881,6 +3994,7 @@ pub(crate) fn parse_document_xml_with_events(
                             body_xml: envelopes.take_before(),
                             source_markup,
                             mark_revisions: std::mem::take(&mut para_mark_revisions),
+                            changed: Vec::new(),
                             mark_style: para_mark_style.take(),
                         }));
                         envelopes.note_block_end(p_end_byte);
@@ -3937,14 +4051,14 @@ pub(crate) fn parse_document_xml_with_events(
         tree.body_section =
             engine::SectionProps::from(&acc.into_section(0, 0, default_page_geometry));
     }
-    tree.comment_ranges = pair_comment_events(&comment_events);
+    tree.comment_ranges = pair_comment_events(&comment_events).into();
     /* Issue #112 — only a complete envelope (root tag, `<w:body>` tag and
     a validated tail) is worth re-emitting; anything less means the
     writer synthesizes the stock header + footer as before. */
     if envelope.is_captured() && !envelope_invalid {
         /* Issue #860 — the page colour stands before the body. */
         tree.settings.page_color = crate::page_background::read_color(&envelope.root_to_body);
-        tree.document_envelope = envelope;
+        tree.document_envelope = envelope.into();
     }
     Ok((tree, comment_events))
 }

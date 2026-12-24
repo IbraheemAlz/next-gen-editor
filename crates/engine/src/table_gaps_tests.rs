@@ -292,6 +292,40 @@ fn a_copied_table_keeps_the_skipped_columns() {
     assert_in_step(&empty, t);
 }
 
+/// Word marks the columns a row skips in its own HTML, with a paragraph in
+/// them. Skipped columns stand at the ends of a row: between cells they are
+/// a cell.
+#[test]
+fn a_table_copied_in_word_keeps_its_skipped_columns() {
+    let skip = |n: u8| {
+        format!(
+            "<td colspan={n} style='border:none;mso-cell-special:placeholder;\
+             padding:0in 0in 0in 0in'><p class=MsoNormal>&nbsp;</td>"
+        )
+    };
+    let html = format!(
+        "<table><tr><td rowspan=2>a</td><td>b</td><td>c</td><td>d</td></tr>\
+         <tr>{}<td>e</td></tr><tr>{}<td>f</td>{}</tr></table>",
+        skip(2),
+        skip(1),
+        skip(2)
+    );
+    let blocks = crate::html::from_html_blocks(&html);
+    let t = blocks[0].as_table().unwrap();
+    assert_eq!(
+        shape(t),
+        [
+            (0, cells(&[("a", 1), ("b", 1), ("c", 1), ("d", 1)]), 0),
+            (0, cells(&[("", 1), ("", 2), ("e", 1)]), 0),
+            (1, cells(&[("f", 1)]), 2),
+        ]
+    );
+    assert_eq!(
+        t.rows[2].props.width_after,
+        Some(CellWidth::Dxa(t.grid[2] + t.grid[3]))
+    );
+}
+
 #[test]
 fn a_copied_column_keeps_only_its_own_skipped_part() {
     let (doc, path) = doc();

@@ -1,0 +1,272 @@
+/* Issue #862 - the content control the caret is in: a frame, a tab with its
+ * title, the button that opens a list or a calendar. Drawn on paper, which is
+ * white in every theme, so the resting colours are fixed ones; a control's
+ * own colour (w15:color) replaces them. */
+.nge-content-controls {
+    --nge-content-control-ink: #475569;
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    overflow: visible;
+}
+
+.nge-content-control__frame {
+    position: absolute;
+    box-sizing: content-box;
+    margin: -2px -3px;
+    padding: 1px 2px;
+    border: 1px solid var(--nge-content-control-color, var(--nge-content-control-ink));
+    border-radius: 1px;
+    pointer-events: none;
+}
+
+.nge-content-control__tab {
+    position: absolute;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--nge-space-1);
+    max-width: 240px;
+    height: 16px;
+    margin: -1px -3px;
+    padding-inline: var(--nge-space-1);
+    transform: translateY(-100%);
+    background: #ffffff;
+    color: var(--nge-content-control-color, var(--nge-content-control-ink));
+    border: 1px solid currentColor;
+    border-radius: 2px 2px 0 0;
+    font: 500 var(--nge-font-size-xs)/1 var(--nge-font-ui);
+    white-space: nowrap;
+    pointer-events: auto;
+    cursor: default;
+    user-select: none;
+}
+
+.nge-content-control__dots {
+    flex: none;
+    width: 6px;
+    height: 10px;
+    fill: currentColor;
+}
+
+.nge-content-control__title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.nge-content-control__end {
+    position: absolute;
+    width: 0;
+}
+
+.nge-content-control__open {
+    position: absolute;
+    inset-block: -2px;
+    inset-inline-start: 3px;
+    display: grid;
+    width: 18px;
+    min-height: 18px;
+    place-items: center;
+    padding: 0;
+    background: #ffffff;
+    color: var(--nge-content-control-color, var(--nge-content-control-ink));
+    border: 1px solid currentColor;
+    border-radius: 0 2px 2px 0;
+    pointer-events: auto;
+    cursor: pointer;
+}
+
+[dir="rtl"] > .nge-content-control__open {
+    border-radius: 2px 0 0 2px;
+}
+
+.nge-content-control__open svg {
+    width: 10px;
+    height: 6px;
+}
+
+.nge-content-control__open:hover:not([disabled]),
+.nge-content-control__open[aria-expanded="true"] {
+    background: #e2e8f0;
+}
+
+.nge-content-control__open:focus-visible {
+    outline: 2px solid var(--nge-color-primary);
+    outline-offset: 1px;
+}
+
+.nge-content-control__open[disabled] {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.nge-content-control__list,
+.nge-content-date {
+    position: absolute;
+    z-index: var(--nge-z-popover);
+    margin: var(--nge-space-1) 0 0;
+    padding: var(--nge-space-1);
+    background: var(--nge-color-surface);
+    color: var(--nge-color-text);
+    border: 1px solid var(--nge-color-border-strong);
+    border-radius: var(--nge-radius-md);
+    box-shadow: var(--nge-shadow-md);
+    pointer-events: auto;
+}
+
+.nge-content-control__list {
+    max-width: 360px;
+    max-height: 280px;
+    overflow-y: auto;
+    list-style: none;
+}
+
+.nge-content-control__item {
+    display: block;
+    width: 100%;
+    padding: 6px var(--nge-space-2);
+    border: none;
+    border-radius: var(--nge-radius-sm);
+    background: transparent;
+    color: inherit;
+    font: 400 var(--nge-font-size-md)/1.3 var(--nge-font-ui);
+    text-align: start;
+    cursor: pointer;
+}
+
+.nge-content-control__item[aria-checked="true"] {
+    font-weight: 600;
+    box-shadow: inset 2px 0 0 var(--nge-color-primary);
+}
+
+[dir="rtl"] .nge-content-control__item[aria-checked="true"] {
+    box-shadow: inset -2px 0 0 var(--nge-color-primary);
+}
+
+.nge-content-control__item:hover,
+.nge-content-control__item:focus-visible {
+    background: var(--nge-color-primary);
+    color: #ffffff;
+    outline: none;
+}
+
+.nge-content-control__none {
+    padding: var(--nge-space-2);
+    color: var(--nge-color-text-muted);
+    font: 400 var(--nge-font-size-sm)/1.3 var(--nge-font-ui);
+}
+
+.nge-content-date {
+    padding: var(--nge-space-2);
+    font: 400 var(--nge-font-size-sm)/1 var(--nge-font-ui);
+}
+
+.nge-content-date__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-block-end: var(--nge-space-1);
+}
+
+.nge-content-date__month {
+    font-weight: 600;
+}
+
+.nge-content-date__step {
+    display: grid;
+    width: 28px;
+    height: 28px;
+    place-items: center;
+    padding: 0;
+    border: none;
+    border-radius: var(--nge-radius-sm);
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+}
+
+.nge-content-date__step svg {
+    width: 6px;
+    height: 10px;
+}
+
+[dir="rtl"] .nge-content-date__step svg {
+    transform: scaleX(-1);
+}
+
+.nge-content-date__row {
+    display: grid;
+    grid-template-columns: repeat(7, 30px);
+}
+
+.nge-content-date__weekday {
+    display: grid;
+    height: 22px;
+    place-items: center;
+    color: var(--nge-color-text-muted);
+}
+
+.nge-content-date__day {
+    display: grid;
+    width: 30px;
+    height: 28px;
+    place-items: center;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: var(--nge-radius-sm);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+}
+
+.nge-content-date__day--other {
+    color: var(--nge-color-text-muted);
+}
+
+.nge-content-date__day--today {
+    border-color: var(--nge-color-primary);
+}
+
+.nge-content-date__day--chosen {
+    background: var(--nge-color-primary);
+    color: #ffffff;
+}
+
+.nge-content-date__step:hover,
+.nge-content-date__day:hover:not(.nge-content-date__day--chosen),
+.nge-content-date__today:hover {
+    background: var(--nge-color-surface-alt);
+}
+
+.nge-content-date__step:focus-visible,
+.nge-content-date__day:focus-visible,
+.nge-content-date__today:focus-visible {
+    outline: 2px solid var(--nge-color-primary);
+    outline-offset: -1px;
+}
+
+.nge-content-date__day--chosen:focus-visible {
+    outline-color: var(--nge-color-text);
+}
+
+.nge-content-date__today {
+    display: block;
+    width: 100%;
+    margin-block-start: var(--nge-space-1);
+    padding: 7px;
+    border: none;
+    border-radius: var(--nge-radius-sm);
+    background: transparent;
+    color: inherit;
+    font: 600 var(--nge-font-size-sm)/1 var(--nge-font-ui);
+    cursor: pointer;
+}
+
+.nge-content-controls__status {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}

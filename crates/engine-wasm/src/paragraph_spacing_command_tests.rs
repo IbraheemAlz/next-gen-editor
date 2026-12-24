@@ -7,7 +7,7 @@ use super::*;
 
 fn set(range: BridgeLogicalRange, before_pt: Option<f32>, after_pt: Option<f32>) -> Command {
     Command::SetParagraphSpacing {
-        range,
+        range: Some(range),
         before_pt,
         after_pt,
     }

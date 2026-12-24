@@ -92,7 +92,14 @@ fn insert(
             caret: at.clone(),
         },
     );
-    apply(e, Command::InsertImage { at, image, fit });
+    apply(
+        e,
+        Command::InsertImage {
+            at: Some(at),
+            image,
+            fit,
+        },
+    );
     let doc = e.undo.current();
     let para = doc
         .paragraph_at_path(&bridge_to_engine_path(path))

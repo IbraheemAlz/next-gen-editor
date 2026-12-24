@@ -117,30 +117,27 @@ impl Engine {
     /// of its own (the blank page an odd-page section break leaves, a page
     /// that holds only the rest of a note) gives the next line after it,
     /// else the last one before it.
-    fn page_start(&self, idx: usize) -> Result<Option<BridgeLogicalPos>, Box<Event>> {
-        let geom = self.document_geometry()?;
-        let tops = self.laid_page_tops();
-        let top = tops
-            .get(idx)
-            .or_else(|| tops.last())
-            .copied()
-            .unwrap_or(0.0);
+    pub(crate) fn page_start(&self, idx: usize) -> Result<Option<BridgeLogicalPos>, Box<Event>> {
         let start_of = |l: &LineGeom| BridgeLogicalPos {
             path: l.path.clone(),
             offset: l.start_byte,
         };
-        let drawn_here = |l: &&LineGeom| {
-            caret_line(&geom, &start_of(l), LineHint::Following)
-                .is_some_and(|drawn| core::ptr::eq(drawn, *l))
-        };
-        /* Lines come page by page. */
-        let (before, from_here): (Vec<&LineGeom>, Vec<&LineGeom>) =
-            geom.iter().partition(|l| l.y_top < top);
-        Ok(from_here
-            .iter()
-            .copied()
-            .find(drawn_here)
-            .or_else(|| before.iter().rev().copied().find(drawn_here))
-            .map(start_of))
+        self.find_near_page(idx, |laid, pages, geom, in_front| {
+            let drawn_here = |l: &&LineGeom| {
+                caret_line(geom, &start_of(l), LineHint::Following)
+                    .is_some_and(|drawn| core::ptr::eq(drawn, *l))
+                    && laid
+                        .first_page_at(&l.path)
+                        .is_none_or(|first| pages.start <= first)
+            };
+            let (before, from_here) = geom.split_at(in_front);
+            let last = || {
+                (pages.end >= laid.pages.len())
+                    .then(|| before.iter().rev().find(drawn_here))
+                    .flatten()
+            };
+            let next = from_here.iter().find(drawn_here);
+            next.or_else(last).map(start_of)
+        })
     }
 }

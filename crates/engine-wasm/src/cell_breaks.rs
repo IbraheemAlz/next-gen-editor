@@ -7,7 +7,9 @@
 //! (`StyleContext::cell_paragraph`, so the paragraph and table caches key it
 //! too), the column widths and the accessibility tree.
 
-use engine::text_input::{COLUMN_BREAK, PAGE_BREAK};
+use crate::A11ySentinelMark;
+use bridge::A11yObjectKind;
+use engine::text_input::{COLUMN_BREAK, LINE_BREAK, PAGE_BREAK};
 
 /// `text` as a cell lays it out: every page break is
 /// [`layout::INERT_BREAK`], and a column break (issue #871) only ends its
@@ -22,24 +24,62 @@ pub(crate) fn laid_out(text: &str) -> Option<String> {
         .then(|| text.chars().map(as_laid).collect())
 }
 
-/// `text` as it reads in a cell: without its page breaks.
-pub(crate) fn read(text: &str) -> std::borrow::Cow<'_, str> {
-    if text.contains(PAGE_BREAK) {
-        std::borrow::Cow::Owned(text.replace(PAGE_BREAK, ""))
-    } else {
-        std::borrow::Cow::Borrowed(text)
+/// Issue #871 — the page and column breaks of `text` for a screen reader,
+/// which says what they are: the characters themselves say nothing and join the
+/// words on both sides.
+pub(crate) fn marks(text: &str) -> impl Iterator<Item = A11ySentinelMark> + '_ {
+    text.match_indices([PAGE_BREAK, COLUMN_BREAK])
+        .map(|(at, c)| A11ySentinelMark {
+            at: at as u32,
+            text: String::new(),
+            note_ref: None,
+            object: Some(bridge::A11yObjectRef {
+                kind: if c.starts_with(PAGE_BREAK) {
+                    A11yObjectKind::PageBreak
+                } else {
+                    A11yObjectKind::ColumnBreak
+                },
+                id: String::new(),
+                alt: None,
+            }),
+        })
+}
+
+/// The accessibility `nodes` of one cell: a page break is not there, so the
+/// text on both sides of it is one run again; a column break is the end of a
+/// line.
+pub(crate) fn read_nodes(nodes: &mut [bridge::A11yNode]) {
+    for node in nodes {
+        let bridge::A11yNode::Paragraph(p) = node else {
+            continue;
+        };
+        let mut runs: Vec<bridge::A11yRun> = Vec::with_capacity(p.runs.len());
+        let mut behind_break = false;
+        for mut run in std::mem::take(&mut p.runs) {
+            match run.object.as_ref().map(|o| o.kind) {
+                Some(A11yObjectKind::PageBreak) => {
+                    behind_break = true;
+                    continue;
+                }
+                Some(A11yObjectKind::ColumnBreak) => {
+                    run.object = None;
+                    run.text = LINE_BREAK.to_string();
+                }
+                _ => {}
+            }
+            match runs.last_mut() {
+                Some(last) if behind_break && reads_on(last, &run) => last.text += &run.text,
+                _ => runs.push(run),
+            }
+            behind_break = false;
+        }
+        p.runs = runs;
     }
 }
 
-/// The accessibility `nodes` of one cell, their own text read by [`read`].
-pub(crate) fn read_nodes(nodes: &mut [bridge::A11yNode]) {
-    for node in nodes {
-        if let bridge::A11yNode::Paragraph(p) = node {
-            for run in &mut p.runs {
-                if let std::borrow::Cow::Owned(text) = read(&run.text) {
-                    run.text = text;
-                }
-            }
-        }
-    }
+/// Whether `b` is text that looks like the text `a`.
+fn reads_on(a: &bridge::A11yRun, b: &bridge::A11yRun) -> bool {
+    let is_text = |r: &bridge::A11yRun| r.object.is_none() && r.note_ref.is_none();
+    let look = |r: &bridge::A11yRun| (r.bold, r.italic, r.underline);
+    is_text(a) && is_text(b) && look(a) == look(b)
 }

@@ -11,11 +11,12 @@
  */
 import { chromium } from 'playwright';
 import { mkdirSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { PNG } from 'pngjs';
 import pixelmatch from 'pixelmatch';
 import { ensureDevServerOrExit } from '../lib/dev-server.mjs';
 
-const OUT = '/tmp/visual-diff';
+const OUT = fileURLToPath(new URL('diff', import.meta.url));
 mkdirSync(OUT, { recursive: true });
 
 function pixelDelta(aPath, bPath) {

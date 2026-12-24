@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { boot, settle } from './helpers/editor';
 import { docxPackage, pictureRun, png, REL, sectPr, type Rel } from './helpers/picture-docx';
 import { prints, recordPrints } from './helpers/print';
+import { openFile } from './helpers/files';
 
 /* Issue #190 - what a PDF could not carry is said, once per kind, after an
  * export and after a print; before, a blank rectangle looked like a complete
@@ -38,7 +39,7 @@ const good = png(64, 32, [32, 176, 64]);
 type Picture = [name: string, bytes: Uint8Array];
 
 async function open(page: Page, name: string, pictures: Picture[]): Promise<void> {
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name,
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         buffer: Buffer.from(pictureDocument(pictures)),

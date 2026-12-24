@@ -659,7 +659,7 @@ fn a_lowered_letter_stands_on_its_line() {
 /// Pinned geometry of `drop_cap_docx`. Issue #702 — a word that fits
 /// only without its trailing space no longer wraps; was
 /// `0xff4a28c0d2fa2602`.
-const DROP_CAP_FINGERPRINT: &str = "0x565b0ac62d50b167";
+const DROP_CAP_FINGERPRINT: &str = "0x21c7c9fe54c9e0ce";
 
 /// veraPDF probe: the three decoration fixtures exported as PDF/A-1b
 /// (untagged) and PDF/UA-1 (tagged — the borders and numbers must be

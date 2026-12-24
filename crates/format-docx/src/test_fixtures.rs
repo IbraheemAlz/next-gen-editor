@@ -1635,6 +1635,10 @@ mirror describes. */
 mod lists_headings;
 pub use lists_headings::*;
 
+/* Issue #862 — a content control of every kind. */
+#[path = "test_fixtures_controls.rs"]
+mod controls;
+pub use controls::*;
 /// Issue #858 — Office Math.
 #[path = "test_fixtures_formulas.rs"]
 pub mod formulas;

@@ -16,7 +16,8 @@ use crate::hidden_text::{HiddenText, SeamSide};
 use crate::page_decor::{drop_cap_from_bag, replace_in_bag};
 use crate::{
     Block, BlockPath, CharAdvanced, DocumentTree, DropCap, DropCapKind, GrabBag, LineHeight,
-    LogicalPos, ParaProperties, Paragraph, PathStep, SpanStyle, text_input::OBJECT_SENTINEL,
+    LogicalPos, ParaProperties, Paragraph, PathStep, SpanStyle,
+    text_input::{OBJECT_SENTINEL, is_space_or_break},
 };
 
 /// What a drop cap is made of.
@@ -100,14 +101,16 @@ fn first_letter(p: &Paragraph, hidden: &HiddenText<'_>) -> Option<u32> {
         .map(char::len_utf8)
         .sum();
     let first = seen.text[start..].chars().next()?;
-    if first.is_whitespace() || first == OBJECT_SENTINEL {
+    if is_space_or_break(first) || first == OBJECT_SENTINEL {
         return None;
     }
     let end = seen.paragraph(p).next_offset(start as u32);
     let goes_on = end < seen.text.len() as u32;
     let end = seen.to_stored(end, SeamSide::Before);
-    let cuts_a_field = p.fields.iter().any(|f| f.span.is_some() || f.start < end);
-    (goes_on && !cuts_a_field).then_some(end)
+    /* A field, and a content control in the line, are in one paragraph. */
+    let cuts = p.fields.iter().any(|f| f.span.is_some() || f.start < end)
+        || crate::content_control::begins_in_control(p, end);
+    (goes_on && !cuts).then_some(end)
 }
 
 /// The font fields of `style`.

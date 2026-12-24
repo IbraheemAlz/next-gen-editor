@@ -1,7 +1,6 @@
-import { readFileSync } from 'node:fs';
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { boot, settle } from './helpers/editor';
-import { readZipEntry } from './zip-append';
+import { openThroughFileMenu, partXml, saveThroughFileMenu } from './helpers/review';
 
 /* Issue #372 — formatting a whole paragraph with Track Changes on records
  * the paragraph MARK's change too. Since #489 Ctrl+A formats every mark,
@@ -18,27 +17,7 @@ import { readZipEntry } from './zip-append';
 
 const input = (page: Page): Locator => page.locator('textarea[data-nge-hidden-input]');
 
-/** File → Save; the downloaded `.docx` bytes. */
-async function saveThroughFileMenu(page: Page): Promise<Buffer> {
-    const download = page.waitForEvent('download');
-    await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm__item[data-nge-command="SAVE_DOCUMENT"]').first().click();
-    return readFileSync(await (await download).path());
-}
-
-/** File → Open of `bytes`. */
-async function openThroughFileMenu(page: Page, bytes: Buffer): Promise<void> {
-    await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
-        name: 'tracked-marks.docx',
-        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-        buffer: bytes,
-    });
-    await expect(page.locator('.nge-fm__error')).toHaveCount(0);
-}
-
-const documentXml = (bytes: Buffer): string =>
-    new TextDecoder().decode(readZipEntry(bytes, 'word/document.xml'));
+const documentXml = (bytes: Buffer): string => partXml(bytes, 'word/document.xml');
 
 /** How many paragraph MARKS of `xml` carry a `<w:rPrChange>` (it is the
  *  mark `<w:rPr>`'s last child, right before `</w:pPr>`). */
@@ -83,10 +62,6 @@ test('Ctrl+A + Ctrl+B in review mode records each paragraph mark, saves it and r
 
     /* Reopened: the marks are review items again; Reject one by its row. */
     await openThroughFileMenu(page, saved);
-    await expect(page.locator('.a11y-mirror > p').first()).toHaveText('first paragraph', {
-        timeout: 15_000,
-    });
-    await refresh();
     await expect(rows).toHaveCount(4);
     await expect(markRows).toHaveCount(2);
     await markRows.first().getByRole('button', { name: 'Reject revision' }).click();

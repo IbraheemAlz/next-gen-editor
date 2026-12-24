@@ -17,19 +17,23 @@
 //!   two of its cells — contributes the rows by the grid columns it
 //!   reaches.
 //! - Hidden text stays behind (issue #857, [`crate::HiddenText`]), and so
-//!   does a paragraph nothing of which shows.
+//!   does a paragraph nothing of which shows. What a move within the editor
+//!   must not lose is asked for by name
+//!   ([`DocumentTree::slice_with_hidden`]).
 //! - A merged cell counts once, by its first cell. A merge the cut
 //!   shortens spans the rows that are left; a covered cell whose merge
 //!   starts above the cut is an empty cell of its own.
+//! - A field over several paragraphs (a table of contents) is one when all
+//!   of it is covered, else its text (issue #1002).
 //!
 //! The fragment is new content wherever it lands: no section break, block
 //! envelope, source markup or structural revision travels
 //! ([`strip_section_marker`]).
 
 use crate::{
-    Block, BlockPath, CellWidth, DocumentTree, HiddenText, LogicalPos, Paragraph, PathStep,
-    RangeTarget, Table, TableCell, TableRow, VMergeRole, for_each_image_mut, row_extents,
-    strip_section_marker,
+    Block, BlockPath, CellWidth, DocumentTree, FieldSpan, HiddenText, InlineObject, LogicalPos,
+    Paragraph, PathStep, RangeTarget, SpanStyle, Table, TableCell, TableRow, VMergeRole,
+    for_each_image_mut, row_extents, strip_section_marker,
 };
 use std::collections::HashMap;
 
@@ -53,7 +57,11 @@ fn push_clipped(
         return;
     }
     let len = p.text.len() as u32;
-    let mut clip = p.clone();
+    let mut clip = if hidden.is_shown() {
+        saying_what_is_hidden(doc, hidden.shown(false), p, target)
+    } else {
+        p.clone()
+    };
     if target.hi < len {
         clip = clip.split_at(target.hi).0;
     }
@@ -61,6 +69,81 @@ fn push_clipped(
         clip = clip.split_at(target.lo).1;
     }
     out.push(Block::Paragraph(strip_section_marker(clip)));
+}
+
+/// `p` with what a style hides of it hidden by its own formatting: where it
+/// is pasted, text that does not say it is hidden shows.
+fn saying_what_is_hidden(
+    doc: &DocumentTree,
+    rules: HiddenText<'_>,
+    p: &Paragraph,
+    target: &RangeTarget,
+) -> Paragraph {
+    let hide = || SpanStyle {
+        vanish: Some(true),
+        ..SpanStyle::default()
+    };
+    rules.at(doc, &target.path, |h| {
+        let styled = |p: Paragraph, (lo, hi): (u32, u32)| p.apply_style(lo, hi, hide());
+        let mut out = h.ranges(p).into_iter().fold(p.clone(), styled);
+        if h.mark(p) {
+            let mark = out.mark_style.take().map(|m| *m).unwrap_or_default();
+            out.mark_style = Some(Box::new(mark.merged_with(hide())));
+        }
+        out
+    })
+}
+
+/// How many paragraphs `blocks` hold, at any depth, and how many bytes of
+/// text.
+fn amount(blocks: &[Block]) -> (usize, usize) {
+    let sum = |a: (usize, usize), b: (usize, usize)| (a.0 + b.0, a.1 + b.1);
+    let one = |b: &Block| match b {
+        Block::Paragraph(p) => {
+            let stories = p.inline_objects.iter().flat_map(InlineObject::stories);
+            let inside = stories.map(|s| amount(&s.body));
+            inside.fold((1, p.text.len()), sum)
+        }
+        Block::Table(t) => {
+            let cells = t.rows.iter().flat_map(|r| &r.cells);
+            cells.map(|c| amount(&c.blocks)).fold((0, 0), sum)
+        }
+    };
+    blocks.iter().map(one).fold((0, 0), sum)
+}
+
+/// A field over several of `blocks` of which the cut left one end is text.
+fn drop_half_fields(blocks: &mut [Block]) {
+    let ends = |b: &Block| match b {
+        Block::Paragraph(p) => p.fields.iter().filter_map(|f| f.span).collect(),
+        Block::Table(_) => Vec::new(),
+    };
+    let mut heads = Vec::new();
+    let mut whole = Vec::new();
+    for (i, block) in blocks.iter().enumerate() {
+        for (n, end) in ends(block).into_iter().enumerate() {
+            match end {
+                FieldSpan::Head => heads.push((i, n)),
+                FieldSpan::Tail => {
+                    if let Some(head) = heads.pop() {
+                        whole.extend([head, (i, n)]);
+                    }
+                }
+            }
+        }
+    }
+    for (i, block) in blocks.iter_mut().enumerate() {
+        if let Block::Paragraph(p) = block {
+            let mut n = 0;
+            p.fields.retain(|f| {
+                if f.span.is_none() {
+                    return true;
+                }
+                n += 1;
+                whole.contains(&(i, n - 1))
+            });
+        }
+    }
 }
 
 /// The part of a table a range reaches: rows `r0..=r1` by grid columns
@@ -221,11 +304,26 @@ impl DocumentTree {
     /// [`Self::range_targets`] or [`Self::cell_rect_targets`] resolved, in
     /// document order) as standalone blocks. Rules: the module docs.
     pub fn slice_targets(&self, targets: &[RangeTarget]) -> Vec<Block> {
+        self.slice(targets, self.hidden_text())
+    }
+
+    /// Issue #914 — [`Self::slice_targets`] with the hidden text among it,
+    /// for this editor alone: a cut takes it out, so the paste of that cut
+    /// brings it back. `None` when `slice`, the ordinary one, is all of it.
+    pub fn slice_with_hidden(
+        &self,
+        targets: &[RangeTarget],
+        slice: &[Block],
+    ) -> Option<Vec<Block>> {
+        let whole = self.slice(targets, self.hidden_text().shown(true));
+        (amount(&whole) != amount(slice)).then_some(whole)
+    }
+
+    fn slice(&self, targets: &[RangeTarget], hidden: HiddenText<'_>) -> Vec<Block> {
         let mut out = Vec::new();
         let (Some(first), Some(last)) = (targets.first(), targets.last()) else {
             return out;
         };
-        let hidden = self.hidden_text();
         let (fs, ls) = (&first.path.steps, &last.path.steps);
         /* The innermost container both ends live in: their common steps up
         to the last one that leads into a block list. */
@@ -241,6 +339,7 @@ impl DocumentTree {
             None => {
                 let block = |i: usize| self.blocks.get(i);
                 self.slice_into(&hidden, &block, targets, 0, inside_table, &mut out);
+                drop_half_fields(&mut out);
             }
             Some((PathStep::Cell { row, col }, table)) => {
                 let table = BlockPath {
@@ -369,7 +468,7 @@ impl DocumentTree {
             }
         });
         let mut out = DocumentTree::from_blocks(blocks);
-        out.media = media;
+        out.media = media.into();
         out.numbering = self.numbering.clone();
         out.adopt_styles_of(self);
         out.style_defaults = self.style_defaults.clone();

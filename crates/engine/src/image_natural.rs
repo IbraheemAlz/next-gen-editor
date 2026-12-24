@@ -123,7 +123,7 @@ fn scale_side(side: i64, numerator: i64, denominator: i64) -> i64 {
 /// EMU per point (`914 400 / 72`).
 const EMU_PER_PT: f64 = 12_700.0;
 /// EMU per twip (`914 400 / 1 440`).
-const EMU_PER_TWIP: i64 = 635;
+pub(crate) const EMU_PER_TWIP: i64 = 635;
 
 /// The room a picture has at one position of the document, in EMU.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,6 +191,69 @@ impl DocumentTree {
 }
 
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+
+/// JPEG segments looked at for the frame header.
+const MAX_JPEG_HEADERS: usize = 256;
+
+/// The size in pixels a PNG, GIF, JPEG or WebP file declares, read off its
+/// headers: a picture that arrives without a decoder (pasted markup that
+/// gives its `<img>` no size).
+pub fn pixel_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let be32 = |at: usize| Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+    let le16 = |at: usize| Some(u16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?));
+    let (w, h) = if bytes.starts_with(&PNG_SIGNATURE) {
+        (be32(16)?, be32(20)?)
+    } else if bytes.starts_with(b"GIF8") {
+        (u32::from(le16(6)?), u32::from(le16(8)?))
+    } else if bytes.starts_with(&[0xFF, 0xD8]) {
+        jpeg_pixel_size(bytes)?
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12)? == b"WEBP" {
+        match bytes.get(12..16)? {
+            b"VP8 " => (u32::from(le16(26)? & 0x3FFF), u32::from(le16(28)? & 0x3FFF)),
+            b"VP8L" => {
+                let bits = u32::from_le_bytes(bytes.get(21..25)?.try_into().ok()?);
+                ((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1)
+            }
+            b"VP8X" => {
+                let side = |at: usize| {
+                    let b = bytes.get(at..at + 3)?;
+                    Some(u32::from_le_bytes([b[0], b[1], b[2], 0]) + 1)
+                };
+                (side(24)?, side(27)?)
+            }
+            _ => return None,
+        }
+    } else {
+        return None;
+    };
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+/// The frame header of a JPEG (`SOFn`), its segments skipped by their length.
+fn jpeg_pixel_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let mut at = 2usize;
+    for _ in 0..MAX_JPEG_HEADERS {
+        let head = bytes.get(at..at.checked_add(4)?)?;
+        if head[0] != 0xFF {
+            return None;
+        }
+        match head[1] {
+            0xFF => at += 1,
+            0x01 | 0xD0..=0xD7 => at += 2,
+            0xD9 | 0xDA => return None,
+            0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF => {
+                let frame = bytes.get(at + 5..at.checked_add(9)?)?;
+                let side = |i: usize| u32::from(u16::from_be_bytes([frame[i], frame[i + 1]]));
+                return Some((side(2), side(0)));
+            }
+            _ => {
+                let len = usize::from(u16::from_be_bytes([head[2], head[3]]));
+                at = at.checked_add(2)?.checked_add(len.max(2))?;
+            }
+        }
+    }
+    None
+}
 
 /// PNG `pHYs`: `u32` x pixels-per-unit, `u32` y pixels-per-unit, `u8` unit
 /// (1 = metre; 0 = unknown, an aspect ratio only). Chunks are `length(4)

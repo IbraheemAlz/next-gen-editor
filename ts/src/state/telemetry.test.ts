@@ -428,12 +428,12 @@ describe('DOC_EXPORT (#190)', () => {
         notes,
     });
 
-    it('samples an INCOMPLETE export: counts per kind, no format name', async () => {
+    it('samples an INCOMPLETE export: counts per kind, nothing of the document', async () => {
         start();
         client.emit(
             exported([
                 { kind: 'PictureFormatUnsupported', count: 2, formats: ['EMF', 'SVG'] },
-                { kind: 'TextNotDrawable', count: 7 },
+                { kind: 'TextNotDrawable', count: 7, characters: ['\u2714'] },
             ]),
         );
         await tick();

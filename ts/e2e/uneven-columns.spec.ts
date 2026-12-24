@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { boot, documentText, scrollViewportTo, settle, viewportScroll } from './helpers/editor';
+import { openFile } from './helpers/files';
 
 /* Issue #460 — uneven text columns (`<w:cols w:equalWidth="0">` with one
  * `<w:col w:w w:space>` per column) used to lay out as EQUAL columns: the
@@ -108,7 +109,7 @@ test('each uneven column wraps and hit-tests at its own x and width, RTL section
 }) => {
     test.setTimeout(90_000);
     await boot(page);
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name: 'uneven_columns.docx',
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         buffer: readFileSync(FIXTURE),

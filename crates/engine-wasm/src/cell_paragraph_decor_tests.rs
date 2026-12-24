@@ -136,10 +136,10 @@ fn cell_paragraphs_carry_borders_shading_and_the_review_mark() {
 
     /* Row 1: the tracked marks take the revision tints. */
     let inserted = cell_para(t, 1, 0, 0);
-    assert_eq!(inserted.review_mark, Some(REVISION_INSERT_COLOR));
+    assert_eq!(inserted.pilcrow(), Some(REVISION_INSERT_COLOR));
     assert!(inserted.borders.is_none() && inserted.shading.is_none());
     let deleted = cell_para(t, 1, 1, 0);
-    assert_eq!(deleted.review_mark, Some(REVISION_DELETE_COLOR));
+    assert_eq!(deleted.pilcrow(), Some(REVISION_DELETE_COLOR));
     assert!(deleted.borders.is_none() && deleted.shading.is_none());
 }
 
@@ -384,7 +384,7 @@ fn a_body_edit_keeps_a_decorated_table_cached() {
         Some(YELLOW)
     );
     assert_eq!(
-        cell_para(cached, 1, 0, 0).review_mark,
+        cell_para(cached, 1, 0, 0).pilcrow(),
         Some(REVISION_INSERT_COLOR)
     );
     let fresh = {

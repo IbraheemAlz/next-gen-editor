@@ -21,11 +21,15 @@
 //! with its linked character half (`Heading1Char`, issue #801,
 //! [`crate::char_styles`]).
 
-use crate::{DocumentTree, LineHeight, ParaProperties, ParagraphStyle, SpanStyle, StyleCascade};
+use crate::{
+    DocumentTree, LineHeight, ParaProperties, ParagraphStyle, SpanStyle, StyleCascade, TabKind,
+    TabLeader, TabStop,
+};
 
 /// Word's built-in paragraph-style ids a style menu offers before a
 /// document defines them. [`builtin_paragraph_style`] also knows the ones
-/// only a command of their own brings in (`Caption`, `TableofFigures`).
+/// only a command of their own brings in (`Caption`, `TableofFigures`,
+/// `Header`, `Footer`).
 pub const BUILTIN_PARAGRAPH_STYLES: [&str; 12] = [
     "Normal", "Title", "Subtitle", "Heading1", "Heading2", "Heading3", "Heading4", "Heading5",
     "Heading6", "Heading7", "Heading8", "Heading9",
@@ -127,6 +131,24 @@ pub fn builtin_paragraph_style(id: &str, normal: &str) -> Option<ParagraphStyle>
             spaced(0, 0),
             SpanStyle::default(),
         ),
+        /* Issue #1050 — what Insert Page Numbers uses: a tab stop in the
+        middle and one at the right of Word's default text area. */
+        "Header" | "Footer" => {
+            let stop = |position_pt, kind| TabStop {
+                position_pt,
+                kind,
+                leader: TabLeader::None,
+            };
+            (
+                id.to_ascii_lowercase(),
+                ParaProperties {
+                    line_height: Some(LineHeight::Auto { twips: 240 }),
+                    tab_stops: vec![stop(234.0, TabKind::Center), stop(468.0, TabKind::Right)],
+                    ..spaced(0, 0)
+                },
+                SpanStyle::default(),
+            )
+        }
         _ => {
             let level = id.strip_prefix("Heading")?.parse::<u8>().ok()?;
             if !(1..=9).contains(&level) {
@@ -140,7 +162,8 @@ pub fn builtin_paragraph_style(id: &str, normal: &str) -> Option<ParagraphStyle>
         based_on: Some(normal.into()),
         para,
         run,
-        next: Some(normal.into()),
+        /* Enter in a header goes on in it. */
+        next: (!matches!(id, "Header" | "Footer")).then(|| normal.into()),
         is_default: false,
         /* Issue #658 — Word's own definition carries its gallery
         metadata (uiPriority, qFormat): the style stays in the gallery

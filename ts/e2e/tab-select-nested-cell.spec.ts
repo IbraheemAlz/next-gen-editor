@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { copied } from './helpers/clipboard';
 import { boot, settle } from './helpers/editor';
 import { documentXml, readZipEntry, storedDocx } from './helpers/docx';
 
@@ -205,32 +206,12 @@ test('typing over a Tab-selected cell that ends with a nested table replaces all
 
 test('Ctrl+C on a Tab-selected cell holding a nested table copies all of it (#561)', async ({ page, context }) => {
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);
-    await page.evaluate(() => navigator.clipboard.writeText('before'));
     await clickInto(page, ALPHA, 2);
     await page.keyboard.press('Tab');
     await expectCellSelected(page, INNER1, AFTER, 'after'.length);
-    await page.keyboard.press('Control+c');
+    const clip = await copied(page, () => page.keyboard.press('Control+c'));
     /* Before the fix: `inner1`, the span's first paragraph alone. */
-    await expect
-        .poll(
-            () =>
-                page.evaluate(async () => {
-                    /* A read racing the shell's write throws "Clipboard
-                       data has changed": poll again. */
-                    try {
-                        for (const item of await navigator.clipboard.read()) {
-                            if (item.types.includes('text/plain')) {
-                                return (await item.getType('text/plain')).text();
-                            }
-                        }
-                    } catch {
-                        /* fall through */
-                    }
-                    return '';
-                }),
-            { timeout: 10_000 },
-        )
-        .toBe('inner1\tinner2\nafter');
+    expect(clip['text/plain']).toBe('inner1\tinner2\nafter');
 });
 
 test('Shift+Tab back into the cell holding the nested table selects its content', async ({ page }) => {

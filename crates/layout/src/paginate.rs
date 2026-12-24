@@ -35,6 +35,10 @@ use crate::watchdog::{BlockFingerprint, DegradeReason, DegradeStage, LayoutDegra
 use engine::{ColumnLayout, ColumnSpec};
 use engine::{NoteAnchor, NotePosition};
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+
+mod flow_point;
+pub use flow_point::{FlowPoint, renumber_paragraphs};
 
 /// Per-role header / footer bands the paginator picks from for each
 /// page (Phase 2 audit — C.1 / C.2 / C.3). `default` covers pages
@@ -47,7 +51,7 @@ use std::collections::{HashMap, VecDeque};
 /// engine resolves that before bands are built), and Word observably
 /// shows an empty first-page header when titlePg is on with no first
 /// part.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct HeaderBands {
     pub default: Option<HeaderFooterBox>,
     pub first: Option<HeaderFooterBox>,
@@ -133,7 +137,7 @@ pub type NoteBody = Vec<LayoutBlock>;
 pub const NOTE_BODY_RESERVE_FRACTION: f32 = 0.2;
 
 /// Issue #80 — one note committed to the page being filled.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct PendingNote {
     anchor: NoteAnchor,
     marker: String,
@@ -210,7 +214,7 @@ impl NoteRoom {
 
 /// Issue #80 — the remainder of a split note, waiting for the next
 /// page's band.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct NoteCarry {
     anchor: NoteAnchor,
     marker: String,
@@ -263,7 +267,7 @@ struct BalancePlan {
     /// it continues the border box of the block above it there (#648; one
     /// that opens a column continues none).
     slots: Vec<(usize, f32, BorderJoin)>,
-    /// The last column was bounded and something did not fit under it.
+    /// Something did not fit into the last column.
     overflow: bool,
     /// The smallest column height at which some column would take one
     /// more block than in this arrangement (`INFINITY`: none would).
@@ -284,7 +288,7 @@ pub const DEFAULT_PAGE_CAP: usize = 65_536;
 
 /// Concrete geometry for one paginated page. Mirrors `engine::PageGeometry`
 /// without taking a dependency on the engine crate.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PageGeometry {
     pub width: f32,
     pub height: f32,
@@ -312,13 +316,21 @@ impl PageGeometry {
 /// `'r` is the lifetime of the optional [`ColumnReflow`] (issue #460) the
 /// paginator re-lays paragraph fragments through when they move between
 /// columns of different widths.
+#[derive(Clone)]
 pub struct Paginator<'r> {
+    /// The setup of the page being filled: that of the section it was opened
+    /// for, whatever a continuous section brings that starts on it.
     geometry: PageGeometry,
     /// Per-role header bands the paginator picks from for each page.
-    headers: HeaderBands,
-    footers: HeaderBands,
+    headers: Arc<HeaderBands>,
+    footers: Arc<HeaderBands>,
     /// `<w:titlePg/>` — first page of current section uses `First` slot.
     title_pg: bool,
+    /// Issue #1003 — the page setup of the active section while the page
+    /// being filled is another section's: it holds from the next page on.
+    next_geometry: Option<PageGeometry>,
+    /// Issue #1003 — likewise its headers, footers and `<w:titlePg/>`.
+    next_bands: Option<(Arc<HeaderBands>, Arc<HeaderBands>, bool)>,
     /// `<w:evenAndOddHeaders/>` — even-numbered pages use `Even` slot.
     even_and_odd_headers: bool,
     /// Issue #354 — `<w:mirrorMargins/>`: even-numbered pages swap the
@@ -366,6 +378,10 @@ pub struct Paginator<'r> {
     /// section break terminates a multi-column section; reset to 0
     /// on every page flush (when [`Self::cur_blocks`] is taken).
     cur_section_start_idx: usize,
+    /// Issue #1003 — where the active section starts on the page being
+    /// filled, when that is below another one's text: each of its columns
+    /// opens there. `None`: at the top of the page.
+    cur_section_top: Option<f32>,
     /// Cursor inside the current column's content area, in content-relative
     /// pt (0.0 at the top of the content rect). Reset on every column
     /// advance + page flush.
@@ -392,14 +408,19 @@ pub struct Paginator<'r> {
     page_break_before_gap: bool,
     /// Finished pages.
     pages: Vec<PageBox>,
+    /// Their heights added up, in page order ([`Self::emitted_pages_height`]).
+    pages_height: f32,
+    /// Issue #922 — so many of them were handed to a resumed flow and are
+    /// done in every respect ([`Self::resumed`]).
+    pages_kept: usize,
     /// Issue #80 — pre-laid-out note bodies keyed by `(kind, w:id)`.
     /// The engine builds these once per paint with the same block
     /// layout pipeline the body uses; the paginator only splits and
     /// places.
-    note_bodies: HashMap<NoteAnchor, NoteBody>,
+    note_bodies: Arc<HashMap<NoteAnchor, NoteBody>>,
     /// Issue #80 — the laid-out `continuationNotice` story, appended
     /// to a note's head when it is cut. `None` ⇒ no notice.
-    continuation_notice: Option<NoteBody>,
+    continuation_notice: Option<Arc<NoteBody>>,
     /// Issue #80 — `<w:footnotePr><w:pos>`: page bottom (default) or
     /// beneath the body's last line.
     footnote_position: NotePosition,
@@ -482,9 +503,11 @@ impl<'r> Paginator<'r> {
         let content_width = geometry.width - geometry.margins.left - geometry.margins.right;
         let mut p = Self {
             geometry,
-            headers,
-            footers,
+            headers: Arc::new(headers),
+            footers: Arc::new(footers),
             title_pg,
+            next_geometry: None,
+            next_bands: None,
             even_and_odd_headers,
             mirror_margins: false,
             scale: 1.0,
@@ -499,6 +522,7 @@ impl<'r> Paginator<'r> {
             opens_column: false,
             cur_blocks: Vec::new(),
             cur_section_start_idx: 0,
+            cur_section_top: None,
             cur_y: 0.0,
             cur_below: 0.0,
             cur_column_start_idx: 0,
@@ -507,7 +531,9 @@ impl<'r> Paginator<'r> {
             column_broken: false,
             page_break_before_gap: true,
             pages: Vec::new(),
-            note_bodies: HashMap::new(),
+            pages_height: 0.0,
+            pages_kept: 0,
+            note_bodies: Arc::default(),
             continuation_notice: None,
             footnote_position: NotePosition::PageBottom,
             cur_notes: Vec::new(),
@@ -674,7 +700,7 @@ impl<'r> Paginator<'r> {
     /// Without a restart the count just goes on (§17.6.12); a restart counts
     /// the shared page as the section's first, so the next one is `start + 1`.
     pub fn continue_page_numbering(&mut self, page_num: engine::PageNumType) {
-        if self.cur_blocks.is_empty() {
+        if self.page_is_empty() {
             self.take_page_numbering(page_num, self.pages.len());
             return;
         }
@@ -698,23 +724,80 @@ impl<'r> Paginator<'r> {
         }
     }
 
-    /// Audit gap A.M12 — install the section's column descriptor + the
-    /// paginator's existing cursor state. `continue_in_place=true`
-    /// (continuous section break) preserves `cur_y` / `cur_blocks` so
-    /// the new section's first block flows directly below the previous
-    /// section on the SAME page. `false` (NextPage default) is handled
-    /// by the engine-wasm flush path instead.
+    /// Audit gap A.M12 — a continuous section starts at the cursor, below
+    /// the text of the section in front on the SAME page.
+    ///
+    /// Issue #1003 — that page keeps the setup it was opened with: its top
+    /// and bottom margins, its header and its footer. Of `geometry` only the
+    /// side margins count on it (they are where the section's columns stand,
+    /// [`Self::section_shift`]); the rest holds from the next page on. A page
+    /// nothing stands on yet is the new section's own at once.
     ///
     /// Issue #879 — the new section's first paragraph does not weigh its
     /// space-before against the space after the paragraph above, as two
     /// paragraphs of one section do: the two add up (Word's page: 10 after
     /// and 30 before are 40).
     pub fn set_section_cursor(&mut self, geometry: PageGeometry) {
+        if self.page_is_empty() {
+            self.geometry = geometry;
+            self.open_column();
+            self.columns = self.resolve_columns();
+        } else {
+            self.next_geometry = Some(geometry);
+            self.start_section_here();
+        }
+    }
+
+    /// Issue #1003 — the headers, footers and `<w:titlePg/>` of the section
+    /// [`Self::set_section_cursor`] started, from the next page on: a page
+    /// shows those of the section at its top.
+    pub fn set_section_bands(&mut self, headers: HeaderBands, footers: HeaderBands, title: bool) {
+        self.next_bands = Some((Arc::new(headers), Arc::new(footers), title));
+        if self.page_is_empty() {
+            self.take_section_bands(true);
+            self.open_column();
+        }
+    }
+
+    /// `first`: the page being opened is the first one with text of the
+    /// section.
+    fn take_section_bands(&mut self, first: bool) {
+        if let Some((headers, footers, title_pg)) = self.next_bands.take() {
+            self.headers = headers;
+            self.footers = footers;
+            self.title_pg = title_pg;
+            self.section_first_page_pending = first;
+        }
+    }
+
+    /// Nothing stands on the page being filled yet.
+    fn page_is_empty(&self) -> bool {
+        self.cur_blocks.is_empty() && self.cur_endnotes.is_empty()
+    }
+
+    /// The active section starts at the cursor, below what the page holds.
+    fn start_section_here(&mut self) {
+        self.end_section_here();
         self.cur_below = 0.0;
         self.cur_follows_break = false;
-        self.geometry = geometry;
+        self.cur_column_index = 0;
         /* Issue #460 — the columns are a function of the text area. */
         self.columns = self.resolve_columns();
+    }
+
+    /// The page setup of the active section.
+    fn section_geometry(&self) -> &PageGeometry {
+        self.next_geometry.as_ref().unwrap_or(&self.geometry)
+    }
+
+    /// Issue #1003 — how far right of the page's text area that of the active
+    /// section starts (negative: left of it).
+    fn section_shift(&self) -> f32 {
+        let number = self.current_formatted_page_no();
+        self.next_geometry.map_or(0.0, |own| {
+            own.margins.for_page(number, self.mirror_margins).left
+                - self.current_page_margins().left
+        })
     }
 
     /// Audit gap A.H2 — install `count` equal columns `gutter` apart (in
@@ -743,29 +826,55 @@ impl<'r> Paginator<'r> {
         self.open_column_region();
     }
 
-    /// THE resolution of the installed descriptor against the current
-    /// text area ([`ColumnLayout::resolve`]).
+    /// THE resolution of the installed descriptor against the text area of
+    /// the active section ([`ColumnLayout::resolve`]), where that stands on
+    /// the page being filled.
     fn resolve_columns(&self) -> ColumnLayout {
-        ColumnLayout::resolve(
+        let columns = ColumnLayout::resolve(
             &self.column_spec,
             self.content_width(),
             self.column_scale,
             self.column_rtl,
-        )
+        );
+        match self.section_shift() {
+            0.0 => columns,
+            dx => columns.shifted(dx),
+        }
     }
 
     /// Issue #460 — the active column layout starts at the next block of
     /// the in-progress page. A page that only ever flowed in one column
-    /// records nothing.
+    /// across its text area records nothing.
     fn open_column_region(&mut self) {
         let at = self.cur_blocks.len();
         if let Some((first, layout)) = self.cur_regions.last_mut()
             && *first == at
         {
             *layout = self.columns.clone();
-        } else if self.columns.is_multi() || !self.cur_regions.is_empty() {
+        } else if !self.fills_page(&self.columns) || !self.cur_regions.is_empty() {
             self.cur_regions.push((at, self.columns.clone()));
         }
+    }
+
+    /// One column across the text area of the page being filled.
+    fn page_column(&self) -> ColumnLayout {
+        let g = &self.geometry;
+        ColumnLayout::single(g.width - g.margins.left - g.margins.right)
+    }
+
+    /// Is `columns` that one column?
+    fn fills_page(&self, columns: &ColumnLayout) -> bool {
+        !columns.is_multi() && columns.column(0) == self.page_column().column(0)
+    }
+
+    /// Issue #1003 — the columns block `i` of the page being filled was
+    /// placed in.
+    fn columns_of(&self, i: usize) -> ColumnLayout {
+        let regions = self.cur_regions.iter().rev();
+        regions
+            .into_iter()
+            .find(|(first, _)| *first <= i)
+            .map_or_else(|| self.page_column(), |(_, columns)| columns.clone())
     }
 
     /// The active section's resolved columns.
@@ -781,11 +890,11 @@ impl<'r> Paginator<'r> {
     /// Walks the blocks in `cur_blocks[cur_section_start_idx..]`
     /// (i.e. every block pushed since the prior section started on
     /// this page) and redistributes them across the section's
-    /// columns using a greedy snake-fill targeting the section's
-    /// stacked height over the column count. Each block's `origin.x` is
-    /// rewritten to the column's x offset; `origin.y` to the block's
-    /// running position within the column, anchored at the section's
-    /// top-of-page y baseline.
+    /// columns: the least column height at which they all fit, the first
+    /// columns filled first ([`Self::plan_balance`]). Each block's
+    /// `origin.x` is rewritten to the column's x offset; `origin.y` to the
+    /// block's running position within the column, anchored at the
+    /// section's top-of-page y baseline.
     ///
     /// `cur_y` is updated to the bottom edge of the deepest column (plus
     /// its last block's space after) so the next section's first block
@@ -803,11 +912,9 @@ impl<'r> Paginator<'r> {
     ///   column takes no space before, as in the flow. The target counts
     ///   the gaps too.
     /// * **The page.** No column may run past the room the page has (the
-    ///   body bottom above the footnote band and the footer). When the
-    ///   greedy at the target would, the smallest column height that
-    ///   keeps the LAST column under it as well is searched upward
-    ///   ([`Self::plan_balance`], each step the least height at which
-    ///   some column takes one more block). When no height within the
+    ///   body bottom above the footnote band and the footer). The search
+    ///   goes up from an even share, each step the least height at which
+    ///   some column takes one more block; when no height within the
     ///   room works (a block taller than the room — the flow already
     ///   clipped it), the flow's own placement stands and a
     ///   `ColumnBalanceFallback` note says so.
@@ -825,7 +932,7 @@ impl<'r> Paginator<'r> {
         boundary so any subsequent push lands in the "new" section
         and short-circuit. */
         if !self.columns.is_multi() {
-            self.cur_section_start_idx = end;
+            self.end_section_here();
             return;
         }
         let start = self.cur_section_start_idx;
@@ -840,24 +947,27 @@ impl<'r> Paginator<'r> {
         let n = self.columns.count();
         let uniform = self.columns.is_uniform();
         let mut blocks: Vec<LayoutBlock> = self.cur_blocks.split_off(start);
-        /* Section's y-baseline = origin.y of the first block placed
-        by this section. Captures the bottom of any prior same-page
-        section (e.g. a 1-col title above the 2-col body). Issue #648 —
-        when its first block continued the border box of the section above
-        it, that box closes and the section starts below it. */
+        /* The section's columns open below any prior same-page section (e.g.
+        a 1-col title above the 2-col body). Issue #648 — when its first
+        block continued the border box of the section above it, that box
+        closes and the section starts below it. Issue #1003 — the space
+        before its first paragraph is the first column's alone (`lead`): a
+        paragraph that opens another column goes without its own. */
         let first_join = para_border::join_of(&blocks[0]);
-        let section_top_y = blocks[0].origin().y
+        let first_top = blocks[0].origin().y
             + self
                 .cur_blocks
                 .last()
                 .filter(|_| first_join != BorderJoin::None)
                 .map_or(0.0, para_border::closing_delta);
+        let section_top_y = self.column_top().min(first_top);
+        let lead = first_top - section_top_y;
         let gaps: Vec<(f32, f32)> = blocks.iter().map(stored_gaps).collect();
         /* The gap ABOVE each block when it does not open a column. */
         let rule = self.gap_rule;
         let gap_above = |j: usize| -> f32 {
             if j == 0 {
-                0.0
+                lead
             } else {
                 rule.between(gaps[j - 1].1, gaps[j].0)
             }
@@ -874,7 +984,7 @@ impl<'r> Paginator<'r> {
                 .sum();
             if total_h <= 0.0 {
                 self.cur_blocks.extend(blocks);
-                self.cur_section_start_idx = end;
+                self.end_section_here();
                 return;
             }
             total_h / n as f32
@@ -898,7 +1008,7 @@ impl<'r> Paginator<'r> {
             let total_width: f32 = self.columns.bands().iter().map(|b| b.width).sum();
             if area <= 0.0 || total_width <= 0.0 {
                 self.cur_blocks.extend(blocks);
-                self.cur_section_start_idx = end;
+                self.end_section_here();
                 return;
             }
             area / total_width
@@ -929,41 +1039,31 @@ impl<'r> Paginator<'r> {
             vec![vec![None; n]; blocks.len()]
         };
 
-        /* The greedy the pass has always run (the last column takes
-        whatever remains) — kept whenever it stays on the page. */
-        let mut plan = self.plan_balance(&blocks, &gaps, &mut refits, target_h, false);
-        if !at_most(plan.max_bottom, room) {
-            /* Search upward for the least height whose arrangement keeps
-            every column, the last one included, under it and on the
-            page. */
-            let mut found = None;
-            let mut h = target_h;
-            for _ in 0..=blocks.len() * n {
-                let p = self.plan_balance(&blocks, &gaps, &mut refits, h, true);
-                if !p.overflow && at_most(p.max_bottom, room) {
-                    found = Some(p);
-                    break;
-                }
-                if !(p.next_height > h && at_most(p.next_height, room)) {
-                    break;
-                }
-                h = p.next_height;
+        /* The least height, from an even share of the text upward, at which
+        every column holds its part and stays on the page. */
+        let mut plan = None;
+        let mut h = target_h;
+        for _ in 0..=blocks.len() * n {
+            let p = self.plan_balance(&blocks, &gaps, lead, &mut refits, h);
+            if !p.overflow {
+                plan = Some(p).filter(|p| at_most(p.max_bottom, room));
+                break;
             }
-            match found {
-                Some(p) => plan = p,
-                None => {
-                    /* No arrangement fits: the flow's placement (which
-                    did) stands. */
-                    let page = self.cur_page_index();
-                    self.watchdog
-                        .note(DegradeReason::ColumnBalanceFallback, page);
-                    para_border::restore(&mut blocks, &flow_boxes);
-                    self.cur_blocks.extend(blocks);
-                    self.keep_flow_columns();
-                    return;
-                }
+            if !(p.next_height > h && at_most(p.next_height, room)) {
+                break;
             }
+            h = p.next_height;
         }
+        let Some(plan) = plan else {
+            /* No arrangement fits: the flow's placement (which did) stands. */
+            let page = self.cur_page_index();
+            self.watchdog
+                .note(DegradeReason::ColumnBalanceFallback, page);
+            para_border::restore(&mut blocks, &flow_boxes);
+            self.cur_blocks.extend(blocks);
+            self.keep_flow_columns();
+            return;
+        };
 
         if first_join != BorderJoin::None
             && let Some(prev) = self.cur_blocks.last_mut()
@@ -1004,7 +1104,7 @@ impl<'r> Paginator<'r> {
         /* Section boundary stamp — subsequent push_blocks belong to
         the NEW section. `set_section_cursor` + `set_columns` run
         after this call. */
-        self.cur_section_start_idx = self.cur_blocks.len();
+        self.end_section_here();
     }
 
     /// The active section's blocks on this page stay where the flow placed
@@ -1019,28 +1119,35 @@ impl<'r> Paginator<'r> {
             .fold(self.cur_y, f32::max);
         self.cur_y = deepest;
         self.cur_below = deepest - lowest;
+        self.end_section_here();
+    }
+
+    /// What is placed from here on belongs to the next section, whose columns
+    /// open at the cursor.
+    fn end_section_here(&mut self) {
         self.cur_section_start_idx = self.cur_blocks.len();
+        self.cur_section_top = (!self.page_is_empty()).then_some(self.cur_y);
     }
 
     /// Issue #669 — one greedy arrangement of a section's `blocks` over
     /// the columns at column height `limit_h`: blocks go in order, each
     /// below the last one in its column (with the gap between them), and
-    /// a block that would end below `limit_h` opens the next column. The
-    /// last column takes whatever remains unless `bound_last`, where a
-    /// block that does not fit under `limit_h` there marks the
-    /// arrangement `overflow`. A block opening a column is never moved on
+    /// a block that would end below `limit_h` opens the next column; one that
+    /// does not fit there in the last column marks the arrangement
+    /// `overflow`. A block opening a column is never moved on
     /// (so a block taller than `limit_h` stands alone). Issue #648 — the
     /// `blocks` come with closed border boxes; one stacked under the
     /// block whose box it continues is measured with the joined room, and
     /// one whose box goes on in the next block needs no room to close it
-    /// (issue #923).
+    /// (issue #923). The first one stands `lead` below the top of the first
+    /// column.
     fn plan_balance(
         &self,
         blocks: &[LayoutBlock],
         gaps: &[(f32, f32)],
+        lead: f32,
         refits: &mut [Vec<Option<Option<LayoutBlock>>>],
         limit_h: f32,
-        bound_last: bool,
     ) -> BalancePlan {
         let n = self.columns.count();
         /* Block `j`'s height in column `col`, and — when it goes under
@@ -1092,6 +1199,8 @@ impl<'r> Paginator<'r> {
             let (mut h, mut join, reclaimed, open) = measure(j, col, y_in_col > 0.0);
             let mut top = if y_in_col > 0.0 {
                 y_in_col + self.gap_rule.between(prev_after, before) - reclaimed
+            } else if j == 0 {
+                lead
             } else {
                 0.0
             };
@@ -1105,7 +1214,7 @@ impl<'r> Paginator<'r> {
                     col += 1;
                     top = 0.0;
                     (h, join, ..) = measure(j, col, false);
-                } else if bound_last {
+                } else {
                     plan.overflow = true;
                 }
             }
@@ -1122,13 +1231,14 @@ impl<'r> Paginator<'r> {
 
     /// Issue #460 — the flushed page's [`ColumnRegion`]s: every recorded
     /// layout that kept at least one block, with the top of its first
-    /// line and the bottom of its deepest column. Empty when no region
-    /// is multi-column (the page is one column throughout).
+    /// line and the bottom of its deepest column. Empty when the page is
+    /// one column across its text area throughout.
     fn column_regions(
+        &self,
         regions: Vec<(usize, ColumnLayout)>,
         blocks: &[LayoutBlock],
     ) -> Vec<ColumnRegion> {
-        if !regions.iter().any(|(_, l)| l.is_multi()) {
+        if regions.iter().all(|(_, l)| self.fills_page(l)) {
             return Vec::new();
         }
         let ends: Vec<usize> = regions
@@ -1282,10 +1392,23 @@ impl<'r> Paginator<'r> {
         self.header_intrusion(self.page_role())
     }
 
+    /// Issue #1003 — where the active section's columns open on the page
+    /// being filled: below the text of the section in front, or at its top.
+    fn column_top(&self) -> f32 {
+        self.cur_section_top.unwrap_or_else(|| self.opening_cur_y())
+    }
+
+    /// Issue #1003 — do they open further down than on a page of the
+    /// section's own? What does not fit into one then may still fit there.
+    fn opens_lower(&self) -> bool {
+        self.cur_section_top
+            .is_some_and(|top| top > self.opening_cur_y())
+    }
+
     /// Put the cursor at the top of the column / page being opened: no
     /// block is above it, so no space-after is pending (issue #826).
     fn open_column(&mut self) {
-        self.cur_y = self.opening_cur_y();
+        self.cur_y = self.column_top();
         self.cur_below = 0.0;
         self.cur_follows_break = false;
         self.cur_column_start_idx = self.cur_blocks.len();
@@ -1308,8 +1431,11 @@ impl<'r> Paginator<'r> {
     /// paginator looks each reference anchor up here when it places
     /// the line carrying it and grows the footnote band before
     /// deciding whether the next line still fits.
-    pub fn with_note_bodies(mut self, bodies: HashMap<NoteAnchor, NoteBody>) -> Self {
-        self.note_bodies = bodies;
+    pub fn with_note_bodies(
+        mut self,
+        bodies: impl Into<Arc<HashMap<NoteAnchor, NoteBody>>>,
+    ) -> Self {
+        self.note_bodies = bodies.into();
         self
     }
 
@@ -1324,8 +1450,12 @@ impl<'r> Paginator<'r> {
     /// Issue #80 — install the laid-out `continuationNotice` story
     /// (appended to a note's head on the page where it is cut).
     pub fn with_continuation_notice(mut self, notice: Option<NoteBody>) -> Self {
-        self.continuation_notice = notice.filter(|n| !n.is_empty());
+        self.continuation_notice = notice.filter(|n| !n.is_empty()).map(Arc::new);
         self
+    }
+
+    fn notice(&self) -> Option<&[LayoutBlock]> {
+        self.continuation_notice.as_ref().map(|n| n.as_slice())
     }
 
     /// Issue #130 — swap the note body table (and the continuation
@@ -1335,11 +1465,11 @@ impl<'r> Paginator<'r> {
     /// carried to the next one) keep the blocks they were placed with.
     pub fn set_note_bodies(
         &mut self,
-        bodies: HashMap<NoteAnchor, NoteBody>,
+        bodies: impl Into<Arc<HashMap<NoteAnchor, NoteBody>>>,
         notice: Option<NoteBody>,
     ) {
-        self.note_bodies = bodies;
-        self.continuation_notice = notice.filter(|n| !n.is_empty());
+        self.note_bodies = bodies.into();
+        self.continuation_notice = notice.filter(|n| !n.is_empty()).map(Arc::new);
     }
 
     /// Issue #80 — `<w:footnotePr><w:pos>` for the active section.
@@ -1387,7 +1517,7 @@ impl<'r> Paginator<'r> {
     /// page break, so without this term a single-section document never
     /// trips the cull budget no matter how many pages it has flushed.
     pub fn emitted_pages_height(&self) -> f32 {
-        self.pages.iter().map(|p| p.size.height).sum()
+        self.pages_height
     }
 
     /// The pages finalised so far (the in-progress page excluded).
@@ -1410,8 +1540,10 @@ impl<'r> Paginator<'r> {
         &self.cur_blocks
     }
 
+    /// The width of the active section's text area.
     pub fn content_width(&self) -> f32 {
-        self.geometry.width - self.geometry.margins.left - self.geometry.margins.right
+        let g = self.section_geometry();
+        g.width - g.margins.left - g.margins.right
     }
 
     /// Audit gap A.H2 / issue #460 — width (in layout pt) of the column
@@ -1467,9 +1599,11 @@ impl<'r> Paginator<'r> {
         title_pg: bool,
     ) {
         self.flush_page();
+        self.next_geometry = None;
+        self.next_bands = None;
         self.geometry = new_geom;
-        self.headers = new_headers;
-        self.footers = new_footers;
+        self.headers = Arc::new(new_headers);
+        self.footers = Arc::new(new_footers);
         self.title_pg = title_pg;
         /* New section ⇒ next page emitted is its first page; reset
         the flag so `page_role` picks `First` (if `title_pg`) before
@@ -1777,10 +1911,7 @@ impl<'r> Paginator<'r> {
         };
         let mut reserve = 0.0_f32;
         let mut band_open = !self.cur_notes.is_empty();
-        let notice_h = self
-            .continuation_notice
-            .as_deref()
-            .map_or(0.0, blocks_height);
+        let notice_h = self.notice().map_or(0.0, blocks_height);
         for (i, item) in items.iter().enumerate() {
             let mut bodies: Vec<(NoteAnchor, String, Vec<LayoutBlock>)> = Vec::new();
             for (anchor, marker) in &item.anchors {
@@ -1907,7 +2038,7 @@ impl<'r> Paginator<'r> {
                 }
                 let continues = !tail.is_empty();
                 if continues {
-                    if let Some(notice) = self.continuation_notice.as_deref() {
+                    if let Some(notice) = self.notice() {
                         append_stacked(&mut head, notice);
                     }
                     carry.push(NoteCarry {
@@ -2054,10 +2185,7 @@ impl<'r> Paginator<'r> {
         } else {
             (budget * (1.0 - NOTE_BODY_RESERVE_FRACTION) - sep).max(0.0)
         };
-        let notice_h = self
-            .continuation_notice
-            .as_deref()
-            .map_or(0.0, blocks_height);
+        let notice_h = self.notice().map_or(0.0, blocks_height);
         let mut used = 0.0_f32;
         let mut split_done = false;
         for (anchor, marker, blocks) in fresh {
@@ -2102,7 +2230,7 @@ impl<'r> Paginator<'r> {
             }
             let continues = !tail.is_empty();
             if continues {
-                if let Some(notice) = self.continuation_notice.as_deref() {
+                if let Some(notice) = self.notice() {
                     append_stacked(&mut head, notice);
                 }
                 self.footnote_carry.push(NoteCarry {
@@ -2148,10 +2276,7 @@ impl<'r> Paginator<'r> {
         } else {
             (budget * (1.0 - NOTE_BODY_RESERVE_FRACTION) - self.note_separator_height()).max(0.0)
         };
-        let notice_h = self
-            .continuation_notice
-            .as_deref()
-            .map_or(0.0, blocks_height);
+        let notice_h = self.notice().map_or(0.0, blocks_height);
         let mut used = 0.0_f32;
         let mut rest: Vec<NoteCarry> = Vec::new();
         let mut split_done = false;
@@ -2190,7 +2315,7 @@ impl<'r> Paginator<'r> {
             }
             let continues = !tail.is_empty();
             if continues {
-                if let Some(notice) = self.continuation_notice.as_deref() {
+                if let Some(notice) = self.notice() {
                     append_stacked(&mut head, notice);
                 }
                 rest.push(NoteCarry {
@@ -2238,10 +2363,7 @@ impl<'r> Paginator<'r> {
             self.cur_below = 0.0;
             self.cur_column_index = 0;
         }
-        let notice_h = self
-            .continuation_notice
-            .as_deref()
-            .map_or(0.0, blocks_height);
+        let notice_h = self.notice().map_or(0.0, blocks_height);
         let mut queue: VecDeque<NoteCarry> = notes
             .into_iter()
             .filter(|(_, _, b)| !b.is_empty())
@@ -2299,7 +2421,7 @@ impl<'r> Paginator<'r> {
             }
             let continues = !tail.is_empty();
             if continues {
-                if let Some(notice) = self.continuation_notice.as_deref() {
+                if let Some(notice) = self.notice() {
                     append_stacked(&mut head, notice);
                 }
                 queue.push_front(NoteCarry {
@@ -2477,25 +2599,37 @@ impl<'r> Paginator<'r> {
     /// moved content lands higher up on a fresher column than it leaves).
     /// Without one the chain (or the block itself, when there is no
     /// chain) already opens the column and a move could only repeat.
+    ///
+    /// Issue #1003 — a section that starts in the middle of the page: from
+    /// its first column the chain goes on into the section in front, up the
+    /// column it ended in. Then everything above it counts as the anchor (it
+    /// moves to a page of its own); without crossing over, moving on is
+    /// productive too as long as the section's columns
+    /// [open lower](Self::opens_lower) here than on the next page.
     fn keep_chain_bounds(&self) -> (usize, bool) {
-        let col_x = self.current_column_origin_x();
         /* A bordered table stands half its left line inside the column
         (#875), a centred one further: its column is the one it was placed
         from. */
-        let in_column = |b: &LayoutBlock| (b.origin().x - b.placement_dx() - col_x).abs() < 0.001;
+        let x_of = |b: &LayoutBlock| b.origin().x - b.placement_dx();
+        let mut col_x = self.current_column_origin_x();
         let mut start = self.cur_blocks.len();
-        while start > 0 {
-            match &self.cur_blocks[start - 1] {
-                LayoutBlock::Paragraph(p)
-                    if p.keep_next && in_column(&self.cur_blocks[start - 1]) =>
-                {
-                    start -= 1;
-                }
+        let mut above_in_column = false;
+        while let Some(block) = start.checked_sub(1).map(|i| &self.cur_blocks[i]) {
+            if start == self.cur_section_start_idx && self.cur_column_index == 0 {
+                col_x = x_of(block);
+            }
+            above_in_column = (x_of(block) - col_x).abs() < 0.001;
+            match block {
+                LayoutBlock::Paragraph(p) if p.keep_next && above_in_column => start -= 1,
                 _ => break,
             }
         }
-        let has_anchor_before = start > 0 && in_column(&self.cur_blocks[start - 1]);
-        (start, has_anchor_before)
+        let productive = if start < self.cur_section_start_idx {
+            start > 0
+        } else {
+            (start > 0 && above_in_column) || self.opens_lower()
+        };
+        (start, productive)
     }
 
     /// Issue #95 — keep-lines and widow / orphan control. Given a split
@@ -2565,30 +2699,56 @@ impl<'r> Paginator<'r> {
     /// same content opening that column.
     /// Issue #666 — the moved block itself is handed back to the caller's
     /// flow loop (it re-enters right after its chain, as before).
+    ///
+    /// Issue #1003 — a chain that starts in the section in front (a heading
+    /// over the columns of the next section) takes a page of THAT section:
+    /// its blocks stand there as they were laid out, in its columns, and the
+    /// active section starts below them.
     fn advance_with_keep_chain(&mut self, mut block: LayoutBlock, after: f32) -> Option<Repush> {
         self.undo_join(&mut block);
+        let start = self.keep_chain_bounds().0;
+        let in_front = self.cur_section_start_idx.saturating_sub(start);
+        let columns_in_front = (in_front > 0).then(|| self.columns_of(start));
         let chain = self.detach_keep_chain();
-        self.advance_column_or_flush_page();
         let follower_before = if chain.is_empty() {
             0.0
         } else {
             block_space_before(&block)
         };
-        for (i, b) in chain.into_iter().enumerate() {
-            let (before, after) = match &b {
-                LayoutBlock::Paragraph(p) => (
-                    if i == 0 { 0.0 } else { p.flow.space_before },
-                    p.flow.space_after,
-                ),
-                LayoutBlock::Table(_) => (0.0, 0.0),
-            };
-            self.push_block_inner(b, before, after, false);
+        let mut chain = chain.into_iter().peekable();
+        let mut opens = true;
+        if let Some(columns) = columns_in_front.filter(|_| chain.peek().is_some()) {
+            self.columns = columns;
+            self.turn_page(true);
+            for b in chain.by_ref().take(in_front) {
+                self.push_moved(b, std::mem::take(&mut opens));
+            }
+            self.start_section_here();
+            self.open_column_region();
+        } else {
+            self.advance_column_or_flush_page();
+        }
+        for b in chain {
+            self.push_moved(b, std::mem::take(&mut opens));
         }
         Some(Repush {
             block,
             before: follower_before,
             after,
         })
+    }
+
+    /// Place a block of a moved keep-with-next chain; the one that `opens`
+    /// the column goes without its space-before.
+    fn push_moved(&mut self, block: LayoutBlock, opens: bool) {
+        let (before, after) = match &block {
+            LayoutBlock::Paragraph(p) => (
+                if opens { 0.0 } else { p.flow.space_before },
+                p.flow.space_after,
+            ),
+            LayoutBlock::Table(_) => (0.0, 0.0),
+        };
+        self.push_block_inner(block, before, after, false);
     }
 
     fn push_paragraph_split(
@@ -3314,6 +3474,13 @@ impl<'r> Paginator<'r> {
     }
 
     fn flush_page(&mut self) {
+        self.turn_page(false);
+    }
+
+    /// Close the page being filled and open the next one: the active
+    /// section's own, or (`front_goes_on`, issue #1003) one more page of the
+    /// section in front, which the active one shares again further down.
+    fn turn_page(&mut self, front_goes_on: bool) {
         /* Issue #278 — a page flushed before any block reached it (a
         section's blank page, the note-drain pages of `finish`) still
         shows its bands, and so their notes. */
@@ -3328,17 +3495,15 @@ impl<'r> Paginator<'r> {
         one. */
         self.cur_column_index = 0;
         self.opens_column = true;
-        /* Issue #460 — the page's column regions; the next page opens in
-        the active section's layout. */
-        let column_regions = Self::column_regions(std::mem::take(&mut self.cur_regions), &blocks);
-        if self.columns.is_multi() {
-            self.cur_regions.push((0, self.columns.clone()));
-        }
+        /* Issue #460 — the page's column regions. */
+        let regions = std::mem::take(&mut self.cur_regions);
+        let column_regions = self.column_regions(regions, &blocks);
         /* Issue #927 — does the active section have text on this page? */
         let section_is_here = blocks.len() > self.cur_section_start_idx;
         /* L2.3 (#8) — `cur_blocks` was just emptied; the next push
         starts the section's first-on-this-page block at index 0. */
         self.cur_section_start_idx = 0;
+        self.cur_section_top = None;
         self.column_broken = false;
         /* Pick the role *before* pushing the page — `page_role` reads
         `pages.len()` to derive the 1-based page number, and the
@@ -3481,20 +3646,31 @@ impl<'r> Paginator<'r> {
                 self.watchdog.note(DegradeReason::FloatClampedByNotes, at);
             }
         }
+        self.pages_height += page.size.height;
         self.pages.push(page);
         self.number_in_front = page_number;
-        if let Some(next) = self.next_page_num.take() {
-            if section_is_here {
-                self.number_in_front = next.start.unwrap_or(page_number);
-            }
-            let first = self.pages.len() - usize::from(section_is_here);
-            self.take_page_numbering(next, first);
-        }
-
         /* Clear the section-first-page flag once a page has flushed for
         the section. Subsequent pages in the same section pick
         `Default` or `Even`. */
         self.section_first_page_pending = false;
+        if !front_goes_on {
+            if let Some(next) = self.next_page_num.take() {
+                if section_is_here {
+                    self.number_in_front = next.start.unwrap_or(page_number);
+                }
+                let first = self.pages.len() - usize::from(section_is_here);
+                self.take_page_numbering(next, first);
+            }
+            /* Issue #1003 — the next page is the active section's own. */
+            self.take_section_bands(!section_is_here);
+            if let Some(own) = self.next_geometry.take() {
+                self.geometry = own;
+                self.columns = self.resolve_columns();
+            }
+        }
+        if !self.fills_page(&self.columns) {
+            self.cur_regions.push((0, self.columns.clone()));
+        }
         /* Issue #278 — the next page seeds its own band notes. */
         self.band_notes_seeded = false;
         /* Design review B3 — NOW the next page's role is computable
@@ -3561,7 +3737,7 @@ impl<'r> Paginator<'r> {
         /* Issue #77 — frozen fields (field-code view) skip the pass. */
         if !self.fields_frozen {
             let total = self.pages.len() as u32;
-            stamp_page_count(&mut self.pages, total);
+            stamp_page_count(&mut self.pages[self.pages_kept..], total);
         }
         std::mem::take(&mut self.pages)
     }
@@ -4239,6 +4415,11 @@ pub fn split_paragraph_owned(
         .map(|l| l.origin.y + l.height)
         .unwrap_or(0.0);
     let (head_pb, tail_pb) = split_page_breaks(&para.page_break_after_line, split_idx);
+    let tail_start = tail_lines.first().map_or(0, |l| l.source_start);
+    let (head_marks, tail_marks) = match para.review_mark.take() {
+        Some(marks) => marks.split_at(tail_start),
+        None => (None, None),
+    };
     let mut tail = ParagraphBox {
         origin: Point { x: 0.0, y: 0.0 },
         size: Size {
@@ -4267,8 +4448,7 @@ pub fn split_paragraph_owned(
             page_break_before: false,
             ..para.flow
         },
-        /* Issue #262 — the paragraph mark ends the tail. */
-        review_mark: para.review_mark,
+        review_mark: tail_marks,
     };
     let mut head = ParagraphBox {
         size: Size {
@@ -4283,7 +4463,7 @@ pub fn split_paragraph_owned(
             space_after: 0.0,
             ..para.flow
         },
-        review_mark: None,
+        review_mark: head_marks,
         ..para
     };
     if borders.is_some() {
@@ -4328,6 +4508,10 @@ mod gap_rule_tests;
 mod note_room_tests;
 
 #[cfg(test)]
+#[path = "shared_page_tests.rs"]
+mod shared_page_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::boxes::{LayoutField, ParagraphBox};
@@ -4362,7 +4546,7 @@ mod tests {
                 baseline: line_height * 0.8,
                 height: line_height,
                 width: 200.0,
-                runs: Vec::new(),
+                runs: Default::default(),
                 alignment: text_pipeline::Alignment::Start,
                 source_start: 0,
                 segments: Vec::new(),
@@ -4637,7 +4821,7 @@ mod tests {
     /// Build a one-line `HeaderFooterBox` carrying `tag` as the only
     /// run's source range — lets a test fingerprint which band landed
     /// on a page by reading back `tag` from the emitted `PageBox`.
-    fn fake_band(tag: u32) -> HeaderFooterBox {
+    pub(super) fn fake_band(tag: u32) -> HeaderFooterBox {
         HeaderFooterBox {
             blocks: vec![LayoutBlock::Paragraph(ParagraphBox {
                 origin: Point { x: 0.0, y: 0.0 },
@@ -4691,7 +4875,7 @@ mod tests {
                 baseline: line_height * 0.8,
                 height: line_height,
                 width: 200.0,
-                runs: Vec::new(),
+                runs: Default::default(),
                 alignment: text_pipeline::Alignment::Start,
                 source_start: 0,
                 segments: Vec::new(),
@@ -5393,45 +5577,28 @@ mod tests {
         }
     }
 
-    /// L2.3 (#8) — uneven block sizes in a 2-col section: the last
-    /// column accepts overflow because it cannot snake further.
-    /// Greedy v1 pins the documented imbalance behaviour; LP-style
-    /// balance is a follow-up.
+    /// L2.3 (#8), issue #1003 — blocks of uneven sizes: the least height
+    /// both columns stay under, the first one filled first.
     #[test]
-    fn continuous_section_uneven_blocks_respect_last_column_overflow() {
+    fn continuous_section_balances_uneven_blocks_under_the_least_height() {
         let geom = a4_geometry();
         let mut pag = Paginator::with_default_bands(geom, None, None);
         pag.set_columns(2, 12.0);
-        /* One 80 pt block + three 40 pt blocks = 200 pt total →
-        target 100 pt. Block 0 (80) lands in col 0 (y_in_col=80).
-        Block 1 (40): 80+40=120 > 100 → advance to col 1.
-        Blocks 1, 2, 3 chain in col 1 → col 1 tail = 120. */
-        let heights = [80.0_f32, 40.0, 40.0, 40.0];
-        for h in heights {
-            let para = fake_paragraph(1, h);
-            pag.push_block(LayoutBlock::Paragraph(para), 0.0, 0.0);
+        /* 200 pt: an even share is 100, which 80 | 40 + 40 + 40 is not; at
+        120 the first column takes 80 + 40. */
+        for h in [80.0_f32, 40.0, 40.0, 40.0] {
+            pag.push_block(LayoutBlock::Paragraph(fake_paragraph(1, h)), 0.0, 0.0);
         }
         pag.balance_current_section_columns();
         let pages = pag.finish();
-        let blocks = &pages[0].blocks;
-        assert_eq!(blocks.len(), 4);
-
-        /* Block 0 (the 80 pt block) is alone in col 0. */
-        let col0_first_x = blocks[0].origin().x;
-        let col1_first_x = blocks[1].origin().x;
-        assert!(
-            col1_first_x > col0_first_x + 0.5,
-            "block 1 must snake into col 1; col0_x={col0_first_x}, col1_x={col1_first_x}"
-        );
-        let col0_tail = blocks[0].origin().y + blocks[0].size().height;
-        let col1_tail = blocks[3].origin().y + blocks[3].size().height;
-        assert!(
-            (col0_tail - 80.0).abs() < 0.5,
-            "col 0 ends at the 80 pt block's bottom; got {col0_tail}"
-        );
-        assert!(
-            (col1_tail - 120.0).abs() < 0.5,
-            "col 1 absorbs the three 40 pt blocks; got {col1_tail}"
+        let tops: Vec<(bool, f32)> = pages[0]
+            .blocks
+            .iter()
+            .map(|b| (b.origin().x > 0.5, b.origin().y))
+            .collect();
+        assert_eq!(
+            tops,
+            [(false, 0.0), (false, 80.0), (true, 0.0), (true, 40.0)]
         );
     }
 

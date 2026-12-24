@@ -5,7 +5,8 @@
  *
  * `Save` is the default (it has the focus, so Enter saves); Escape, × and a
  * click beside the box are Cancel. A save that fails is said in the box and
- * leaves the document where it is.
+ * leaves the document where it is; when another place may take it (a full disk,
+ * a file the browser may not change, issue #895), the box offers that too.
  */
 import { Show, type Component } from 'solid-js';
 import { Dialog } from './Dialog';
@@ -23,6 +24,8 @@ export interface UnsavedChangesDialogProps {
     /** Why that save did not work. */
     error?: string | undefined;
     onSave: () => void;
+    /** Choose another place, when that may help. */
+    onSaveAs?: (() => void) | undefined;
     onDiscard: () => void;
     onCancel: () => void;
 }
@@ -45,6 +48,16 @@ export const UnsavedChangesDialog: Component<UnsavedChangesDialogProps> = (props
                 >
                     Don’t save
                 </button>
+                <Show when={props.onSaveAs}>
+                    <button
+                        class="nge-btn"
+                        type="button"
+                        disabled={props.saving}
+                        onClick={() => props.onSaveAs?.()}
+                    >
+                        Save as…
+                    </button>
+                </Show>
                 <button
                     class="nge-btn nge-btn--primary"
                     type="button"

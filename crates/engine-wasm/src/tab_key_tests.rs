@@ -43,10 +43,10 @@ fn bullets(texts: &[&str]) -> Engine {
     apply(
         &mut e,
         Command::ToggleList {
-            range: BridgeLogicalRange {
+            range: Some(BridgeLogicalRange {
                 start: bpos_top(0, 0),
-                end: bpos_top(last, 0),
-            },
+                end: bpos_top(last, 1),
+            }),
             kind: ListKind::Bullet,
         },
     );
@@ -140,10 +140,10 @@ fn tab_in_a_cell_moves_between_cells_inside_a_list_items_text() {
     apply(
         &mut e,
         Command::ToggleList {
-            range: BridgeLogicalRange {
+            range: Some(BridgeLogicalRange {
                 start: cell(0, 0),
                 end: cell(0, 0),
-            },
+            }),
             kind: ListKind::Bullet,
         },
     );
@@ -201,10 +201,10 @@ fn tab_in_a_header_list_item_demotes_it() {
     apply(
         &mut e,
         Command::ToggleList {
-            range: BridgeLogicalRange {
+            range: Some(BridgeLogicalRange {
                 start: bpos_top(0, 0),
-                end: bpos_top(1, 0),
-            },
+                end: bpos_top(1, 1),
+            }),
             kind: ListKind::Bullet,
         },
     );
@@ -324,10 +324,10 @@ fn tab_at_an_items_start_in_a_cell_demotes_it() {
     apply(
         &mut e,
         Command::ToggleList {
-            range: BridgeLogicalRange {
+            range: Some(BridgeLogicalRange {
                 start: cell(0, 1),
                 end: second(2),
-            },
+            }),
             kind: ListKind::Number,
         },
     );

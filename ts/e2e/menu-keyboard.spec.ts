@@ -234,9 +234,11 @@ test('#682 Styles menu: a pointer drifting off the list does not close it; a pre
     await expect(page.getByRole('menuitemradio', { name: 'Normal' })).toBeFocused();
 
     const box = (await menu.boundingBox())!;
+    await page.clock.install();
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.move(box.x + box.width + 120, box.y + box.height + 200, { steps: 6 });
-    await page.waitForTimeout(400);
+    /* Nor a moment later. */
+    await page.clock.runFor(1_000);
     await expect(menu).toBeVisible();
 
     /* An outside press closes it (and does not steal focus from where the
@@ -283,7 +285,7 @@ test('#682 the Underline-style, Field, Columns, Breaks and Margins menus share t
             trigger: page.getByRole('button', { name: 'Insert break' }),
             menu: page.locator('.nge-layout-menu__list'),
             first: page.getByRole('menuitem', { name: /^Page Break/ }),
-            second: page.getByRole('menuitem', { name: /Section Break \(Next Page\)/ }),
+            second: page.getByRole('menuitem', { name: /^Column Break/ }),
             last: page.getByRole('menuitem', { name: /Section Break \(Odd Page\)/ }),
         },
     ];

@@ -1,8 +1,9 @@
 import { test, expect, type Page } from '@playwright/test';
-import { readFileSync } from 'node:fs';
 import { boot, settle } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
 import { pixels } from './helpers/images';
+import { openFile, saveFile } from './helpers/files';
+import { pickTableSize } from './helpers/tables';
 
 /* Issue #864 - the table tools: "Table design" (Word's table style gallery,
  * Table Color, Style Options), "Table layout" (alignment, header rows,
@@ -53,7 +54,7 @@ async function withTable(page: Page): Promise<void> {
     await expect(design(page)).toBeDisabled();
     await expect(design(page)).toHaveAttribute('title', /place the cursor in a table/);
     await expect(layout(page)).toBeDisabled();
-    await page.getByRole('button', { name: 'Insert 3×3 table' }).click();
+    await pickTableSize(page);
     await settle(page);
     await page.locator(INPUT).focus();
     await expect(design(page)).toBeEnabled();
@@ -80,10 +81,7 @@ async function undo(page: Page, times = 1): Promise<void> {
 
 /** File -> Save: the downloaded package. */
 async function save(page: Page): Promise<Uint8Array> {
-    const download = page.waitForEvent('download', { timeout: 20_000 });
-    await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm__item[data-nge-command="SAVE_DOCUMENT"]').first().click();
-    return new Uint8Array(readFileSync(await (await download).path()));
+    return saveFile(page);
 }
 
 const documentXml = (docx: Uint8Array) => readZipEntry(docx, 'word/document.xml');
@@ -179,7 +177,7 @@ test('a table style from the gallery: drawn, switched, recoloured, saved, undone
     expect((await table(page)).style_id).toBe('TableGrid');
 
     /* The saved file opens with its style, and the gallery knows it. */
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name: 'styled.docx',
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         buffer: Buffer.from(saved),

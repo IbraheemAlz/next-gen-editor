@@ -24,6 +24,7 @@ use crate::schema::grab_bag::{
 };
 use crate::schema::ns_normalize::canonicalize_prefixes;
 use crate::schema::{comment_anchors, family, mce};
+use engine::html_field::may_be_pasted;
 use engine::math::{
     BoxLines, FractionKind, LimitPlace, MAX_MATH_COLUMNS, MathAlphabet, MathArg, MathBlockAlign,
     MathBuilder, MathColumnAlign, MathFormat, MathFormula, MathGap, MathJustify, MathKind, MathRun,
@@ -173,10 +174,11 @@ fn self_bound(xml: &[u8], ns: &NamespaceScope) -> Vec<u8> {
 /// read.
 ///
 /// The bytes come from outside the document, so only what makes the formula
-/// is taken: its own elements, its runs' text and formatting. What means
-/// something only where it was written — a relationship, an annotation, a
-/// bookmark, a tracked change's record — is left out, and the namespaces are
-/// declared on the element itself: it may land in any part.
+/// is taken: its own elements, its runs' text and formatting, and whole
+/// fields (the number of an equation, issue #1002). What means something only
+/// where it was written — a relationship, an annotation, a bookmark, a tracked
+/// change's record — is left out, and the namespaces are declared on the
+/// element itself: it may land in any part.
 pub fn pasted_formula(xml: &str) -> Option<InlineObject> {
     let xml = transplanted(xml.as_bytes())?;
     if well_formed::defects(&xml).is_some() {
@@ -198,8 +200,10 @@ enum Transplant {
     Leave,
 }
 
-fn transplant(name: &[u8], parent: Option<&[u8]>) -> Transplant {
+fn transplant(name: &[u8], parent: Option<&[u8]>, fields: bool) -> Transplant {
     match name {
+        b"w:fldChar" | b"w:instrText" if fields => Transplant::Keep,
+        b"w:fldSimple" => Transplant::Content,
         b"w:ins" | b"w:moveTo" if parent != Some(b"w:rPr") => Transplant::Content,
         b"w:ins" | b"w:moveTo" | b"w:del" | b"w:moveFrom" | b"w:rPrChange" => Transplant::Leave,
         b"w:r" | b"w:rPr" | b"w:t" | b"w:br" | b"w:cr" | b"w:tab" | b"w:sym"
@@ -214,7 +218,50 @@ fn transplant(name: &[u8], parent: Option<&[u8]>) -> Transplant {
     }
 }
 
+/// Issue #1002 — whether every complex field in `xml` begins and ends there
+/// and is one a paste may bring.
+fn has_whole_fields(xml: &[u8]) -> Option<bool> {
+    let mut reader = Reader::from_reader(xml);
+    reader.config_mut().trim_text(false);
+    let mut buf = Vec::new();
+    /* The codes of the open fields, `None` past the separator. */
+    let mut open: Vec<Option<String>> = Vec::new();
+    let mut in_code = false;
+    loop {
+        match reader.read_event_into(&mut buf).ok()? {
+            Event::Start(e) | Event::Empty(e) if e.name().as_ref() == b"w:fldChar" => {
+                let kind = e.try_get_attribute("w:fldCharType").ok()??.value;
+                let ends_code = matches!(&*kind, b"separate" | b"end");
+                if ends_code && let Some(code) = open.last_mut()?.take() {
+                    if !may_be_pasted(code.trim()) {
+                        return Some(false);
+                    }
+                } else if &*kind == b"separate" {
+                    return Some(false);
+                }
+                match &*kind {
+                    b"begin" if open.len() < MAX_PASTED_DEPTH => open.push(Some(String::new())),
+                    b"separate" => {}
+                    b"end" => drop(open.pop()),
+                    _ => return Some(false),
+                }
+            }
+            Event::Start(e) if e.name().as_ref() == b"w:instrText" => in_code = true,
+            Event::End(e) if e.name().as_ref() == b"w:instrText" => in_code = false,
+            Event::Text(t) if in_code => {
+                if let Some(Some(code)) = open.last_mut() {
+                    code.push_str(&t.unescape().ok()?);
+                }
+            }
+            Event::Eof => return Some(open.is_empty()),
+            _ => {}
+        }
+        buf.clear();
+    }
+}
+
 fn transplanted(xml: &[u8]) -> Option<Vec<u8>> {
+    let fields = has_whole_fields(xml).unwrap_or(false);
     let mut reader = Reader::from_reader(xml);
     reader.config_mut().trim_text(false);
     let mut writer = Writer::new(Vec::with_capacity(xml.len() + 80));
@@ -238,7 +285,7 @@ fn transplanted(xml: &[u8]) -> Option<Vec<u8>> {
                 }
                 let parent = open.iter().rev().flatten().next().map(Vec::as_slice);
                 let empty = matches!(event, Event::Empty(_));
-                match transplant(&name, parent) {
+                match transplant(&name, parent, fields) {
                     Transplant::Keep => {
                         let mut tag = BytesStart::new(std::str::from_utf8(&name).ok()?);
                         if open.is_empty() {

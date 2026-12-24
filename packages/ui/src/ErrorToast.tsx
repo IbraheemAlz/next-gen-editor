@@ -27,7 +27,7 @@
  *   page box, a PDF export - `errorOwners.ts`) is not toasted either.
  */
 import { createEffect, createSignal, onCleanup, Show, type Component } from 'solid-js';
-import { createEditorState, type EditorError, type ErrorKind } from '@nge/core';
+import { createEditorState, type ErrorEventLike, type ErrorKind } from '@nge/core';
 import { isShownByItsControl } from './errorOwners';
 import './ErrorToast.css';
 
@@ -41,6 +41,8 @@ export const ERROR_TOAST_COPY: Partial<Record<ErrorKind, string>> = {
         'This deletion could not be tracked, so nothing was changed — select the text again, or turn off Track Changes.',
     CannotTrackChange:
         'This change cannot be tracked yet, so nothing was changed — turn off Track Changes to make it.',
+    OriginalView:
+        'The page shows the original, where an edit would not show, so nothing was changed — choose another markup view to edit.',
     NoSelection: 'Nothing is selected, so nothing was changed — click in the text and try again.',
     NotInParagraph:
         'That spot is no longer in a paragraph, so nothing was changed — click in the text and try again.',
@@ -63,6 +65,13 @@ export const ERROR_TOAST_COPY: Partial<Record<ErrorKind, string>> = {
         'Something went wrong inside the editor and nothing was changed — try again, and save your work if it persists.',
     InvalidArgument:
         'A value was not valid (a number, or text holding a character a document cannot contain), so nothing was changed — try again, and save your work if it keeps happening.',
+    ControlContentLocked:
+        'The content of this control is locked, so nothing was changed.',
+    ControlLocked:
+        'This control is locked and cannot be deleted. Its content can still be changed.',
+    ControlNotTypable:
+        'Nothing can be typed here — choose a value from the list, or tick the box with Space.',
+    FormFieldFull: 'This field is full: it takes no more characters.',
 };
 
 /** Kinds the toast deliberately does not cover: a surface of their own
@@ -84,6 +93,7 @@ export const ERROR_KINDS_WITH_OWN_PRESENTATION = [
 export const ERROR_KIND_PRESENTATION: Record<ErrorKind, 'toast' | 'own'> = {
     TrackedDeletionRefused: 'toast',
     CannotTrackChange: 'toast',
+    OriginalView: 'toast',
     NoSelection: 'toast',
     NotInParagraph: 'toast',
     InStory: 'toast',
@@ -99,6 +109,10 @@ export const ERROR_KIND_PRESENTATION: Record<ErrorKind, 'toast' | 'own'> = {
     Unimplemented: 'toast',
     Internal: 'toast',
     InvalidArgument: 'toast',
+    ControlContentLocked: 'toast',
+    ControlLocked: 'toast',
+    ControlNotTypable: 'toast',
+    FormFieldFull: 'toast',
     PackageTooLarge: 'own',
     EncryptedDocument: 'own',
     WrongPassword: 'own',
@@ -127,7 +141,7 @@ export interface ErrorToastProps {
  *  mode-specific explanation ("This document is protected (filling in
  *  forms): only form fields …"), its `<Command>: ` prefix dropped. */
 export function toastMessageFor(
-    error: EditorError | undefined,
+    error: (ErrorEventLike & { kind?: ErrorKind | undefined }) | undefined,
     copy: Partial<Record<ErrorKind, string>> = ERROR_TOAST_COPY,
 ): string | undefined {
     if (!error || error.kind === undefined || isShownByItsControl(error)) return undefined;

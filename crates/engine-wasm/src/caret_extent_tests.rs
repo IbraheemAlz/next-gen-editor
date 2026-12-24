@@ -179,7 +179,7 @@ fn line_spacing_extra_stays_out_of_the_caret() {
     let single = caret_at(&mut e, pos(top(0), 3));
     let (_, single_line_h, _) = line_at(&e, &pos(top(0), 3));
     let evt = e.apply_sync(Command::SetLineSpacing {
-        range: range(&top(0), 0, 11),
+        range: Some(range(&top(0), 0, 11)),
         multiplier: 2.0,
     });
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");

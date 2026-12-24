@@ -82,7 +82,9 @@ impl Engine {
 /// and formulas show are read from the objects: in the text each is a
 /// U+FFFC, which needs no glyph.
 fn note_paragraph(para: &engine::Paragraph, fonts: &FontStack, seen: &mut HashSet<char>) {
-    layout::note_unseen_text(&para.displayed_slice(0, para.text.len()), fonts, seen);
+    let shown = para.displayed_slice(0, para.text.len());
+    /* Issue #862 — a check box is drawn, whatever faces there are. */
+    layout::note_unseen_text(&layout::without_drawn_boxes(&shown), fonts, seen);
     for object in &para.inline_objects {
         match &object.kind {
             InlineKind::Symbol { font, char } => {

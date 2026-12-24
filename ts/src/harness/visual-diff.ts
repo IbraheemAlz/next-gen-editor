@@ -141,7 +141,13 @@ export function runVisualDiffHarness(testCase: string): void {
                 break;
             }
             case 'IDLE':
-                window.__paintIdle = true;
+                /* Issue #958 — the picture has left the worker; this page
+                   shows it with its next frame. */
+                requestAnimationFrame(() =>
+                    requestAnimationFrame(() => {
+                        window.__paintIdle = true;
+                    }),
+                );
                 break;
             case 'ERROR':
                 console.error('[harness] worker error:', msg.error);

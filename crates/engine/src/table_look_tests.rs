@@ -128,6 +128,32 @@ fn a_copied_table_keeps_its_cell_spacing() {
     assert_eq!(t.props.borders, table(&d).props.borders);
 }
 
+/// The frame around cells that stand apart is its style's where the paste
+/// knows the style, and the table's own where it does not.
+#[test]
+fn a_copied_frame_is_the_styles_or_the_tables() {
+    let mut d = doc(2, 2, |t| {
+        t.props.borders = None;
+        t.props.cell_spacing = Some(CellWidth::Dxa(40));
+        t.props.table_style_id = Some("X".into());
+    });
+    let style = TableStyle {
+        table_borders: Some(red_and_blue()),
+        ..TableStyle::default()
+    };
+    d.table_styles.insert("X".into(), style);
+    let (html, there) = pasted(&d);
+    let own = there.props.borders.expect("its frame");
+    assert_eq!(colours(&own), [Some(RED); 4], "{html}");
+    assert_eq!(there.props.table_style_id, None);
+
+    let mut target = crate::html::HtmlTarget::new(&d);
+    let blocks = crate::html::from_html_blocks_into(&html, &mut target);
+    let here = blocks.iter().find_map(Block::as_table).unwrap();
+    assert_eq!(here.props.borders, None, "{html}");
+    assert_eq!(here.rows[0].cells[0].props.borders, None, "{html}");
+}
+
 /// Issue #923 — which lines are the table's: at a page break they show its
 /// outer border, a cell's own line stays.
 #[test]

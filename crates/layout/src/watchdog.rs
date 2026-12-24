@@ -1067,7 +1067,7 @@ mod tests {
                     baseline: 8.0,
                     height: 10.0,
                     width: 100.0,
-                    runs: Vec::new(),
+                    runs: Default::default(),
                     alignment: Alignment::Start,
                     source_start: 0,
                     segments: Vec::new(),
