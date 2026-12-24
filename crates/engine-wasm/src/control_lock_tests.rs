@@ -791,6 +791,11 @@ fn a_table_command_leaves_a_locked_control_alone_or_takes_it_whole() {
             .filter(|(p, _)| *p == place)
             .map(|(_, n)| n.clone())
             .collect();
+        let mut names = names.clone();
+        if place == "paragraph" {
+            /* Its cell would become a part of a line, and cut the control. */
+            names.remove("ConvertTableToText");
+        }
         assert_eq!(done, names, "around the {place}");
     }
 }
