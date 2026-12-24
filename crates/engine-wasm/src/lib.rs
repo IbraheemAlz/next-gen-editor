@@ -117,6 +117,8 @@ mod references;
 /// layout (the resolved selection session, the layout audit, the replay
 /// outcome of each tail command).
 mod replay_journal;
+/// Issue #831 — what time a command records its changes at.
+mod review_clock;
 /// Issues #47 / #67 — the page through a review view (All Markup, Simple
 /// Markup, No Markup, Original).
 mod review_nav;
@@ -2164,6 +2166,13 @@ impl Engine {
             .map_err(|e| JsValue::from_str(&format!("encode journal entry: {e}")))
     }
 
+    /// Issue #831 — the time the command that just ran recorded its changes
+    /// at, `undefined` when it recorded none by the clock. The worker writes it
+    /// in front of the command's journal row.
+    pub fn review_clock(&self) -> Option<String> {
+        self.review.clock.read()
+    }
+
     /// Issue #557 — the live selection as the `Event::SelectionChanged` a
     /// selection command would answer (never a reveal). The worker
     /// broadcasts it after a command that replaced the document without
@@ -2573,7 +2582,8 @@ const POC_BASELINE_Y: f64 = 200.0;
 /// so no handler ever calls a wasm-bindgen import off-wasm. Every
 /// timestamp the engine mints — tracked revisions, comments, replies —
 /// goes through `Engine::current_review_date`, which prefers the
-/// `SetReviewIdentity` override and falls back to this.
+/// `SetReviewIdentity` override and falls back to this, read once per
+/// command (`review_clock`).
 fn now_iso8601() -> String {
     #[cfg(target_arch = "wasm32")]
     {
@@ -11526,6 +11536,7 @@ impl Engine {
     /// `push` / `undo` / `redo` / `replace_current`) or a new stack was
     /// installed ([`Engine::install_undo_stack`] bumps the seq itself).
     async fn apply(&mut self, cmd: Command) -> Event {
+        self.review.clock.begin();
         /* Issue #664 — the Tab key becomes the command it means HERE,
         against the live selection, before anything reads its metadata:
         the gates, the line-hint reset, the caret reveal and the error
@@ -12562,9 +12573,11 @@ impl Engine {
 
             // Sprint 14 (#14) — review recording commands.
             Command::ToggleTrackChanges { enabled } => self.do_toggle_track_changes(enabled),
-            Command::SetReviewIdentity { author, date } => {
-                self.do_set_review_identity(author, date)
-            }
+            Command::SetReviewIdentity {
+                author,
+                date,
+                next_only,
+            } => self.do_set_review_identity(author, date, next_only),
             Command::AcceptRevision {
                 block,
                 start,
@@ -13529,6 +13542,7 @@ impl Engine {
         self.composition = None;
         self.composition_flushed = false;
         self.pending_announcements.clear();
+        self.review.clock = review_clock::CommandClock::default();
         self.a11y_cache = None;
         self.layout_cache.get_mut().clear();
         self.invalidate_layout_snapshot();
@@ -23334,14 +23348,14 @@ impl Engine {
 
     /// Sprint 14 (#14) — best-effort current review date stamp.
     /// Prefers the explicit value `Command::SetReviewIdentity` set;
-    /// otherwise falls back to the engine clock (`now_iso8601`, issue
-    /// #118 — `Date` in the browser, `SystemTime` natively). The ONLY
-    /// timestamp source for every handler that stamps a date.
+    /// otherwise the time of the running command
+    /// ([`review_clock::CommandClock`], issue #831). The ONLY timestamp
+    /// source for every handler that stamps a date.
     fn current_review_date(&self) -> String {
         if !self.review_date.is_empty() {
             return self.review_date.clone();
         }
-        now_iso8601()
+        self.review.clock.now()
     }
 
     /// Sprint 14 (#14) — `Command::ToggleTrackChanges`. Flips the
@@ -23376,11 +23390,13 @@ impl Engine {
     /// leaves the engine's stored date untouched so the worker can
     /// stamp `Date.now()` per-mutation; empty `author` keeps the
     /// existing author.
-    fn do_set_review_identity(&mut self, author: String, date: String) -> Event {
+    fn do_set_review_identity(&mut self, author: String, date: String, next_only: bool) -> Event {
         if !author.is_empty() {
             self.review_author = author;
         }
-        if !date.is_empty() {
+        if next_only {
+            self.review.clock.set_next(date);
+        } else if !date.is_empty() {
             self.review_date = date;
         }
         self.selection_changed()
@@ -34743,6 +34759,7 @@ mod tests {
                 Command::SetReviewIdentity {
                     author: text.to_string(),
                     date: text.to_string(),
+                    next_only: false,
                 },
             ];
             for carrier in carriers {
@@ -38965,6 +38982,10 @@ mod review_table_tests;
 /// (issue #814).
 #[cfg(test)]
 mod recorded_class_tests;
+
+/// Issue #831 — ... and the time a replayed command records at.
+#[cfg(test)]
+mod review_clock_tests;
 
 /// ... of a new line that runs on in an old one (issue #1219).
 #[cfg(test)]
