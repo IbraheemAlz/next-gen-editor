@@ -2573,6 +2573,8 @@ export const ARABIC: Words = {
     },
     'The editor keeps asking for the font. Check your internet connection.':
         'يواصل المحرر طلب الخط. تحقق من اتصالك بالإنترنت.',
+    'The font “{name}” could not be loaded. Check your internet connection, or choose another font.':
+        'تعذّر تحميل الخط «{name}». تحقق من اتصالك بالإنترنت، أو اختر خطًا آخر.',
     'The editor keeps asking for the fonts. Check your internet connection.': {
         one: 'يواصل المحرر طلب الخط. تحقق من اتصالك بالإنترنت.',
         two: 'يواصل المحرر طلب الخطين. تحقق من اتصالك بالإنترنت.',

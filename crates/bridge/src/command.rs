@@ -2411,6 +2411,14 @@ pub enum Command {
         from: u32,
         to: u32,
     },
+    /// Issue #1345 — several patches for the selected text (or for what is
+    /// typed next), the later one laid over the earlier, as ONE change: one
+    /// undo step. The Font dialog gives Latin text and complex scripts values
+    /// of their own ([`TextAttrsPatch::font_slot`]). In every other respect
+    /// [`Command::ApplyFormatting`] over the live selection.
+    ApplyFormattingPatches {
+        patches: Vec<TextAttrsPatch>,
+    },
 }
 
 /// Issue #1339 — how the footnotes or the endnotes are numbered: what

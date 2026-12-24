@@ -324,6 +324,9 @@ fn on_characters() -> Vec<Value> {
         json!({"type": "TOGGLE_FORMATTING", "attr": "Italic"}),
         json!({"type": "APPLY_FORMATTING", "range": null, "attrs": attrs(json!({"font_size": 20.0}))}),
         json!({"type": "APPLY_FORMATTING", "range": null, "attrs": attrs(json!({"color": red()}))}),
+        json!({"type": "APPLY_FORMATTING_PATCHES", "patches": [
+            attrs(json!({"font_size": 20.0, "font_slot": "Latin"})),
+            attrs(json!({"font_size": 22.0, "font_slot": "ComplexScript"}))]}),
         json!({"type": "SET_TEXT_THEME_COLOR", "color": {"slot": "Accent1", "shade": 0}}),
         json!({"type": "APPLY_CHARACTER_STYLE", "range": null, "style_id": "Strong"}),
         json!({"type": "CHANGE_CASE", "to": "Upper"}),

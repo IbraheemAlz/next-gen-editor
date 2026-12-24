@@ -12560,7 +12560,9 @@ impl Engine {
             Command::CloseDocument { defaults } => self.do_close_document(defaults),
             Command::DeleteRange { range } => self.do_delete_range(range),
             Command::ReplaceRange { range, text } => self.do_replace_range(range, text),
-            Command::ApplyFormatting { range, attrs } => self.apply_formatting(range, attrs),
+            Command::ApplyFormatting { range, attrs } => {
+                self.apply_formatting("ApplyFormatting", range, &[attrs])
+            }
             Command::ApplyCharacterStyle { range, style_id } => {
                 self.do_apply_character_style(range, style_id)
             }
@@ -12936,6 +12938,9 @@ impl Engine {
             Command::SetPageColor { color, theme } => self.do_set_page_color(color, theme),
             Command::SetWatermark { watermark } => self.do_set_watermark(watermark),
             Command::SetCaretReading { on, passed } => self.do_set_caret_reading(on, passed),
+            Command::ApplyFormattingPatches { patches } => {
+                self.apply_formatting("ApplyFormattingPatches", None, &patches)
+            }
             Command::SetPictureWatermark {
                 image,
                 scale,
@@ -13462,15 +13467,22 @@ impl Engine {
         }
     }
 
+    /// `Command::ApplyFormatting` and (issue #1345) `ApplyFormattingPatches`:
+    /// `patches` as one, the later laid over the earlier.
     fn apply_formatting(
         &mut self,
+        cmd: &str,
         range: Option<BridgeLogicalRange>,
-        attrs: TextAttrsPatch,
+        patches: &[TextAttrsPatch],
     ) -> Event {
         let default_size = self.layout_cfg.as_ref().map_or(16.0, |c| c.px_size);
-        let (family, slot) = self.picked_font(attrs.font_family.as_deref(), attrs.font_slot);
-        let patch = patch_to_span_style(&attrs, family, slot);
-        self.format_text("ApplyFormatting", range, patch, |range| {
+        let style = |attrs: &TextAttrsPatch| {
+            let (family, slot) = self.picked_font(attrs.font_family.as_deref(), attrs.font_slot);
+            patch_to_span_style(attrs, family, slot)
+        };
+        let patch = patches.iter().map(style).reduce(SpanStyle::merged_with);
+        self.format_text(cmd, range, patch.unwrap_or_default(), |range| {
+            let attrs = patches.first().cloned().unwrap_or_default();
             Event::FormattingChanged {
                 range,
                 attrs: resolved_attrs(&attrs, default_size),
@@ -13718,7 +13730,7 @@ impl Engine {
                 }
             }
         }
-        self.apply_formatting(None, patch)
+        self.apply_formatting("ApplyFormatting", None, &[patch])
     }
 
     fn do_undo(&mut self) -> Event {
@@ -39786,6 +39798,10 @@ mod formula_look_tests;
 /// Issue #899 — a formula in review mode, and one too wide for its column.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod formula_change_tests;
+
+/// Issue #1345 — values for two script sets are one change.
+#[cfg(test)]
+mod formatting_patches_tests;
 
 /// What review mode records of a command, and what a decision makes of it.
 #[cfg(test)]

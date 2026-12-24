@@ -2957,6 +2957,7 @@ classify_variants! {
     GetTableFrames { .. } => true, // gen_table_command (#1175)
     MoveTableLine { .. } => true, // gen_table_command (#1175)
     SelectTableLines { .. } => true, // gen_table_command (#1175)
+    ApplyFormattingPatches { .. } => false, // #1345 - the blind draw reaches it
 }
 
 thread_local! {
@@ -3759,7 +3760,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 207;
+        const EXPECTED_VARIANT_COUNT: usize = 208;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,
