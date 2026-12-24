@@ -62,6 +62,8 @@ pub(crate) struct DrawingResources {
     /// PDF/A-1b and PDF/X-3: no transparency.
     flatten: bool,
     page: usize,
+    /// Issue #860 — the page's colour; `None` is white.
+    paper: Option<[u8; 3]>,
     states: Vec<State>,
     patterns: Vec<Gradient>,
     pages: Vec<BTreeSet<Used>>,
@@ -77,13 +79,14 @@ fn rgb([r, g, b, _]: [u8; 4]) -> [f32; 3] {
     [unit(r), unit(g), unit(b)]
 }
 
-/// `c` over white paper.
-fn on_white([r, g, b, a]: [u8; 4]) -> [u8; 4] {
-    let mix = |v: u8| {
+/// `c` over the paper (issue #860: of the page's colour, else white).
+fn on_paper([r, g, b, a]: [u8; 4], paper: Option<[u8; 3]>) -> [u8; 4] {
+    let [pr, pg, pb] = paper.unwrap_or([255; 3]);
+    let mix = |v: u8, p: u8| {
         let a = u32::from(a);
-        ((u32::from(v) * a + 255 * (255 - a) + 127) / 255) as u8
+        ((u32::from(v) * a + u32::from(p) * (255 - a) + 127) / 255) as u8
     };
-    [mix(r), mix(g), mix(b), 255]
+    [mix(r, pr), mix(g, pg), mix(b, pb), 255]
 }
 
 /// The stops of a shading function: they start at 0 and end at 1.
@@ -188,6 +191,7 @@ impl DrawingResources {
         Self {
             flatten,
             page: 0,
+            paper: None,
             states: Vec::new(),
             patterns: Vec::new(),
             pages: Vec::new(),
@@ -195,8 +199,14 @@ impl DrawingResources {
         }
     }
 
-    pub(crate) fn begin_page(&mut self, page: usize) {
+    pub(crate) fn begin_page(&mut self, page: usize, paper: Option<[u8; 3]>) {
         self.page = page;
+        self.paper = paper;
+    }
+
+    /// The colour the page is filled with first.
+    pub(crate) fn paper(&self) -> Option<[u8; 3]> {
+        self.paper
     }
 
     /// How many semi-transparent paints were made opaque.
@@ -488,7 +498,8 @@ fn set_paint(
 ) {
     let mut drawings = res.drawings.borrow_mut();
     let flatten = drawings.flatten;
-    let color = |c: [u8; 4]| rgb(if flatten { on_white(c) } else { c });
+    let paper = drawings.paper;
+    let color = |c: [u8; 4]| rgb(if flatten { on_paper(c, paper) } else { c });
     let alphas: Vec<u8> = match (paint.as_solid(), paint.stops()) {
         (Some(c), _) => vec![c[3]],
         (None, Some(stops)) => stops.iter().map(|s| s.color[3]).collect(),

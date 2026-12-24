@@ -213,6 +213,15 @@ fn hash_inline_object<H: Hasher>(io: &engine::InlineObject, h: &mut H) {
             relative_to.hash(h);
             leader.hash(h);
         }
+        /* Issue #860 — both derive `Hash` over every field. */
+        engine::InlineKind::Watermark(w) => {
+            8u8.hash(h);
+            w.hash(h);
+        }
+        engine::InlineKind::HorizontalLine(l) => {
+            9u8.hash(h);
+            l.hash(h);
+        }
     }
     match anchor.as_deref() {
         None => 0u8.hash(h),
@@ -508,7 +517,9 @@ pub(crate) fn paragraph_layout_key(
             }
             engine::InlineKind::Image { .. }
             | engine::InlineKind::Symbol { .. }
-            | engine::InlineKind::PositionalTab { .. } => {}
+            | engine::InlineKind::PositionalTab { .. }
+            | engine::InlineKind::Watermark(_)
+            | engine::InlineKind::HorizontalLine(_) => {}
         }
     }
 

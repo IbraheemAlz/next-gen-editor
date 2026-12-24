@@ -3,10 +3,11 @@
 //!
 //! The part rides the package passthrough byte-identical (zoom,
 //! proofState, compat, rsids, … are never modelled). The writer owns
-//! three on/off settings: `<w:evenAndOddHeaders/>` (issue #74, the
+//! four on/off settings: `<w:evenAndOddHeaders/>` (issue #74, the
 //! `SetEvenOddHeaders` command), `<w:trackRevisions/>` (the engine's review
-//! mode, stamped onto the saved tree) and `<w:mirrorMargins/>` (read for
-//! layout; no command changes it yet). Each is compared with what the ONE
+//! mode, stamped onto the saved tree), `<w:mirrorMargins/>` (read for
+//! layout; no command changes it yet) and `<w:displayBackgroundShape/>`
+//! (issue #860, `SetPageColor`). Each is compared with what the ONE
 //! settings parse ([`crate::parts::settings::parse_settings_xml`]) reads
 //! from the source part:
 //!
@@ -148,7 +149,12 @@ struct Toggle {
 }
 
 /// Every toggle the writer owns, in schema order.
-const TOGGLES: [Toggle; 3] = [
+const TOGGLES: [Toggle; 4] = [
+    Toggle {
+        qname: "w:displayBackgroundShape",
+        live: |s| s.display_background,
+        source: |s| s.display_background,
+    },
     Toggle {
         qname: "w:mirrorMargins",
         live: |s| s.mirror_margins,

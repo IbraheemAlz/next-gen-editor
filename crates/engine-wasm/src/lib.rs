@@ -62,6 +62,8 @@ mod grapheme_slots;
 mod media_registry;
 /// Issue #491 — open-time `DocxError` → typed `Event::Error` (one table).
 mod open_error;
+/// Issue #860 — the drawings of a text watermark and a horizontal line.
+mod page_marks;
 /// Issue #379 — the content-keyed table layout cache that survives
 /// between paints.
 mod paragraph_cache;
@@ -3180,16 +3182,53 @@ fn inline_picture_bounds(size: layout::Size, framing: &engine::ImageFraming) -> 
 /// one inch, one inch is 72 pt, so `px = emu * scale / 12700`. The
 /// resulting `width_px` / `height_px` flow through to the line's ascent
 /// and the renderer's image-paint command.
+///
+/// Issue #860 — `room` is `(content width, first-line indent)` of the
+/// paragraph: a horizontal line is as wide as the text line it stands in.
 fn build_inline_object_infos(
     para: &engine::Paragraph,
-    cfg: &RenderConfig,
+    fonts: &FontStack,
     scale: f32,
     sctx: StyleContext,
+    room: (f32, f32),
 ) -> Vec<layout::paragraph::InlineObjectInfo> {
-    let _ = cfg;
     para.inline_objects
         .iter()
         .map(|obj| match &obj.kind {
+            /* Issue #860 — a watermark is a drawing that floats behind the
+            text and takes no room in it. */
+            engine::InlineKind::Watermark(w) => {
+                let drawing = page_marks::watermark_drawing(w, fonts, scale);
+                let stock = engine::watermark::watermark_anchor();
+                let anchor = obj.anchor.as_deref().unwrap_or(&stock);
+                layout::paragraph::InlineObjectInfo {
+                    at: obj.at,
+                    width_px: drawing.size.width,
+                    height_px: drawing.size.height,
+                    kind: layout::paragraph::InlineObjectInfoKind::FloatingImage {
+                        picture: layout::InlinePicture::Drawing(std::sync::Arc::new(drawing)),
+                        spec: float_spec_from_anchor(anchor, scale),
+                        wrap: float_wrap_from_anchor(anchor, scale),
+                    },
+                }
+            }
+            engine::InlineKind::HorizontalLine(l) => {
+                let (content, first_line) = room;
+                let indent = if obj.at == 0 {
+                    first_line.max(0.0)
+                } else {
+                    0.0
+                };
+                let drawing = page_marks::line_drawing(l, content - indent, scale);
+                layout::paragraph::InlineObjectInfo {
+                    at: obj.at,
+                    width_px: drawing.size.width,
+                    height_px: drawing.size.height,
+                    kind: layout::paragraph::InlineObjectInfoKind::Image {
+                        picture: layout::InlinePicture::Drawing(std::sync::Arc::new(drawing)),
+                    },
+                }
+            }
             /* Issue #188 — layout, the display list, the canvas image
             cache and the PDF all key pictures by the part-resolved MEDIA
             key (`word/media/image2.png`), never by the part-scoped
@@ -4597,7 +4636,9 @@ fn layout_note_paragraph_with_composition(
         scale,
     );
     let (text, spans) = (preview.text, preview.spans);
-    let mut infos = build_inline_object_infos(&preview.base, cfg, scale, sctx);
+    let (ind_s, ind_e, ind_fl, ind_h) = effective_layout_indents(para, scale);
+    let room = (max_width - ind_s - ind_e, ind_fl);
+    let mut infos = build_inline_object_infos(&preview.base, fonts, scale, sctx, room);
     for info in &mut infos {
         if info.at >= off {
             info.at += ins;
@@ -4606,7 +4647,6 @@ fn layout_note_paragraph_with_composition(
     /* Issue #731 — previews in the direction the commit gives the
     paragraph it lands in (the replaced selection taken out). */
     let base_direction = composition_base_direction(&preview.base, &c.text, cfg, sctx);
-    let (ind_s, ind_e, ind_fl, ind_h) = effective_layout_indents(para, scale);
     let (lh_px, lh_exact, font_line) =
         paragraph_line_rule(para, cfg, scale, sctx, fonts, base_direction);
     layout_paragraph(ParagraphConfig {
@@ -5277,9 +5317,10 @@ fn lay_out_header_footer_box(
                 time. A composition preview shifts the anchors after it. */
                 let mut inline_infos = build_inline_object_infos(
                     preview.as_ref().map_or(para, |p| &p.base),
-                    cfg,
+                    fonts,
                     scale,
                     sctx,
+                    (content_width - ind_s - ind_e, ind_fl),
                 );
                 if let Some(c) = comp {
                     for info in &mut inline_infos {
@@ -7150,7 +7191,8 @@ fn with_paragraph_config<R>(
 ) -> R {
     let base_direction = resolve_base_direction(para, cfg, sctx);
     let (ind_s, ind_e, ind_fl, ind_h) = effective_layout_indents(para, scale);
-    let inline_infos = build_inline_object_infos(para, cfg, scale, sctx);
+    let room = (max_width - ind_s - ind_e, ind_fl);
+    let inline_infos = build_inline_object_infos(para, fonts, scale, sctx, room);
     let (lh_px, lh_exact, font_line) =
         paragraph_line_rule(para, cfg, scale, sctx, fonts, base_direction);
     let (spans, mark_lh) =
@@ -14271,6 +14313,11 @@ impl Engine {
                 decor: Default::default(),
             });
             emitted_paths.push(Vec::new());
+        }
+        /* Issue #860 — the page colour, one for the whole document. */
+        let background = doc.settings.shown_page_color();
+        for page in &mut emitted_pages {
+            page.decor.background = background;
         }
         /* Audit gap C.H1 — fold the cull bookkeeping into the result. */
         degradations.extend(drain_layout_notes());
@@ -35723,6 +35770,10 @@ mod image_fit_tests;
 #[cfg(test)]
 mod band_picture_tests;
 
+/// Issue #860 — page colour, watermarks and horizontal lines from the opened
+/// document to the display list and the PDF.
+#[cfg(test)]
+mod page_marks_tests;
 /// Issue #191 — cropped, turned and mirrored pictures from the opened file to
 /// the display list, the PDF, the reported rects and the saved file.
 #[cfg(test)]

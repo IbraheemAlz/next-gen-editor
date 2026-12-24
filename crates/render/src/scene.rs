@@ -117,8 +117,12 @@ pub enum DisplayCmd {
     /// (`ctx.shadow*` on Canvas2D); the standalone command keeps
     /// the renderer free of paint-state side effects that a plain
     /// `FillRect` would leak to subsequent draws.
+    ///
+    /// Issue #860 — `color` is the paper: the document's page colour, white
+    /// without one.
     DrawPageCard {
         rect: Rect,
+        color: Color,
     },
     PushClip {
         rect: Rect,
@@ -194,11 +198,14 @@ pub fn build_document_scene(pages: &[PageBox], gap: f32) -> DisplayList {
         edge separation work. */
         cmds.push(DisplayCmd::DrawPageCard {
             rect: Rect::new(0.0, t, w, t + h),
+            color: match page.decor.background {
+                Some([r, g, b]) => Color::from_rgba8(r, g, b, 0xff),
+                None => page_color(),
+            },
         });
         /* Avoid unused-function lints — both helpers are kept available
         for callers that want the legacy chrome (e.g. PDF preview thumbs
         that don't want a shadow). */
-        let _ = page_color();
         let _ = border_color();
 
         let content_x = page.margins.left;

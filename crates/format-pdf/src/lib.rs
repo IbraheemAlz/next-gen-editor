@@ -664,6 +664,10 @@ pub struct PdfExportOptions {
     /// PDF/A-2u, whose untagged output stays byte-identical to the
     /// pre-#360 exporter (and smaller); `Ua1` *is* the tagged A-2u.
     pub tagged: bool,
+    /// Issue #860 — fill the pages with the document's page colour, as they
+    /// look on screen. On by default (Word's own PDF of a page shows it);
+    /// off is Word's print option "Print background colors" unticked.
+    pub page_background: bool,
 }
 
 impl PdfExportOptions {
@@ -672,7 +676,14 @@ impl PdfExportOptions {
         Self {
             profile,
             tagged: profile == PdfProfile::Ua1,
+            page_background: true,
         }
+    }
+
+    /// Issue #860 — with or without the page colour.
+    pub fn with_page_background(mut self, on: bool) -> Self {
+        self.page_background = on;
+        self
     }
 
     /// Tag the export (or not — `Ua1` stays tagged regardless).
@@ -929,7 +940,8 @@ pub fn export_pdf_document(
             .enumerate()
             .map(|(i, page)| {
                 sem_ctx.begin_page(i, page.size.height);
-                drawings.borrow_mut().begin_page(i);
+                let paper = page.decor.background.filter(|_| options.page_background);
+                drawings.borrow_mut().begin_page(i, paper);
                 build_page_content(page, &res)
             })
             .collect();
@@ -1505,6 +1517,18 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
     let content_y = page.margins.top;
     let mut content = Content::new();
 
+    /* Issue #860 — the page colour, edge to edge, under everything. */
+    let paper = res.drawings.borrow().paper();
+    if let Some([r, g, b]) = paper {
+        decoration_pass(&mut content, res, |c| {
+            c.save_state();
+            let unit = |v: u8| f32::from(v) / 255.0;
+            c.set_fill_rgb(unit(r), unit(g), unit(b));
+            c.rect(0.0, 0.0, page.size.width, page_h);
+            c.fill_nonzero();
+            c.restore_state();
+        });
+    }
     /* Issue #83 / #121 — the behind-text float group (pictures + text
     boxes, z-ordered) paints first (scene.rs order). */
     emit_floats(&mut content, page, true, res);

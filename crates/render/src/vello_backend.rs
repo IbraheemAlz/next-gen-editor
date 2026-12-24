@@ -90,13 +90,13 @@ pub fn render_vello(
                         );
                 }
             }
-            DisplayCmd::DrawPageCard { rect } => {
+            DisplayCmd::DrawPageCard { rect, color } => {
                 /* UI polish — Vello has no built-in CSS-style shadow
                 primitive; paint the white page only. The full shadow
                 ships with the Vello activation (BACKLOG #4); Canvas2D
                 is the active renderer until then. */
-                let white = peniko::Brush::Solid(peniko::Color::from_rgba8(0xff, 0xff, 0xff, 0xff));
-                scene.fill(Fill::NonZero, transform, &white, None, rect);
+                let paper = peniko::Brush::Solid(*color);
+                scene.fill(Fill::NonZero, transform, &paper, None, rect);
             }
             DisplayCmd::DrawImage {
                 rect,

@@ -472,6 +472,34 @@ fn repair_object<'a>(io: &'a mut InlineObject, children: &mut Vec<&'a mut Block>
             n += repair_text_box_story(story);
             children.extend(story.body.iter_mut());
         }
+        /* Issue #860. */
+        InlineKind::Watermark(w) => {
+            let crate::watermark::Watermark {
+                text: _,
+                font: _,
+                bold: _,
+                italic: _,
+                color: _,
+                width_emu,
+                height_emu,
+                /* An angle in 60 000ths of a degree: every value is one. */
+                rotation: _,
+            } = w.as_mut();
+            n += clamp_i64(width_emu, 0, MAX_EMU) + clamp_i64(height_emu, 0, MAX_EMU);
+        }
+        InlineKind::HorizontalLine(l) => {
+            let crate::horizontal_line::HorizontalLine {
+                width,
+                height_emu,
+                align: _,
+                color: _,
+            } = l;
+            n += clamp_i64(height_emu, 0, MAX_EMU);
+            /* A part of the text line is clamped where it is drawn. */
+            if let crate::horizontal_line::HorizontalLineWidth::Emu(w) = width {
+                n += clamp_i64(w, 0, MAX_EMU);
+            }
+        }
         /* Note ids key the note stories (a dangling one paints no
         number); a symbol / positional tab carries no measure. */
         InlineKind::FootnoteRef {

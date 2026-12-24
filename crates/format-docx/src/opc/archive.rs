@@ -835,6 +835,9 @@ fn read_docx_scoped(
         a save writes the live mode back) and mirrored margins (layout). */
         document.settings.track_revisions = settings.track_revisions;
         document.settings.mirror_margins = settings.mirror_margins;
+        /* Issue #860 — whether the page colour shows (the colour itself
+        was read with `document.xml`). */
+        document.settings.display_background = settings.display_background;
         /* Issue #326 — hyphenation (read-only: the part passes through). */
         document.settings.auto_hyphenation = settings.auto_hyphenation;
         document.settings.hyphenation_zone = settings.hyphenation_zone;

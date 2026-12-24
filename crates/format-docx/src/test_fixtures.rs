@@ -1604,3 +1604,9 @@ mirror describes. */
 #[path = "test_fixtures_lists_headings.rs"]
 mod lists_headings;
 pub use lists_headings::*;
+
+/* Issue #860 — a page colour, a watermark in every kind of header and
+Word's horizontal lines. */
+#[path = "test_fixtures_page_marks.rs"]
+mod page_marks;
+pub use page_marks::*;

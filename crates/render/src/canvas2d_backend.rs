@@ -238,7 +238,7 @@ pub fn render_canvas2d(
                     }
                 }
             }
-            DisplayCmd::DrawPageCard { rect } => {
+            DisplayCmd::DrawPageCard { rect, color } => {
                 /* Phase 6c multi-canvas — the page card's white fill +
                 drop shadow are now drawn by the wrapping
                 `.editor-page` CSS element (each page is its own DOM
@@ -248,8 +248,15 @@ pub fn render_canvas2d(
                 shadow — Canvas2D's `shadow*` would blur outside the
                 canvas bounds (which are sized exactly to the page)
                 and clip invisibly. */
-                ctx.set_fill_style_str("#ffffff");
+                let paper = Paint::solid(*color);
+                ctx.set_fill_style_str(&css_color(&paper));
                 ctx.fill_rect(rect.x0, rect.y0, rect.width(), rect.height());
+                /* Issue #860 — the element's white shows through the clear
+                box a glyph blit leaves: on coloured paper every run is
+                composited instead. */
+                if paint_rgb(&paper) != [0xff; 3] {
+                    painted.add(*rect);
+                }
             }
             DisplayCmd::DrawImage {
                 rect,
