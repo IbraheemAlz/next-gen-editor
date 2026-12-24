@@ -290,6 +290,8 @@ mod range_slice;
 mod range_slice_tests;
 #[cfg(test)]
 mod range_target_tests;
+/// What the recorded changes of properties share.
+mod recorded;
 mod resolve_map;
 #[cfg(test)]
 mod revision_tests;
@@ -302,6 +304,10 @@ pub use review_view::{ReviewLens, ReviewView};
 #[cfg(test)]
 mod review_view_tests;
 mod revisions;
+/// Issue #967 — a tracked change of a section's page setup.
+mod section_change;
+#[cfg(test)]
+mod section_change_tests;
 /// Issue #715 — a section re-addressed across one Undo / Redo.
 mod section_history;
 pub use section_history::section_after_history_step;
@@ -391,7 +397,9 @@ pub use nesting::{
     fit_fragment_at, flatten_tables_beyond, for_each_paragraph_nested, max_cell_depth,
     path_cell_depth,
 };
-pub use para_change::{FormatReview, ParaPropsChange, ReviewStamp};
+pub use para_change::{FormatReview, ParaPropsChange};
+pub use recorded::ReviewStamp;
+pub use section_change::SectionChange;
 use text_remap::join_at_seam;
 pub use text_remap::{
     TextEdit, check_revision_ranges, hyperlinks_through_edit, revisions_through_edit,
@@ -1293,6 +1301,12 @@ pub struct Section {
     /// Issue #328 — `<w:lnNumType>`; `None` = no line numbering.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line_numbering: Option<LineNumbering>,
+    /// Issue #967 — see [`SectionProps::change`].
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "recorded::de_change"
+    )]
+    pub change: Option<Box<SectionChange>>,
     /// Issue #112 — the raw `<w:sectPr>…</w:sectPr>` bytes this section
     /// was read from (see [`SectionProps::source_xml`]).
     #[serde(default, with = "serde_bytes")]
@@ -1455,6 +1469,14 @@ pub struct SectionProps {
     /// Issue #328 — `<w:lnNumType>`; `None` = no line numbering.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line_numbering: Option<LineNumbering>,
+    /// Issue #967 — `<w:sectPrChange>`: what these properties were before a
+    /// reviewer changed them ([`section_change`]). One level deep, like
+    /// [`ParaProperties::change`].
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "recorded::de_change"
+    )]
+    pub change: Option<Box<SectionChange>>,
     /// Issue #112 — the raw `<w:sectPr>…</w:sectPr>` bytes these
     /// properties were read from. The `.docx` writer re-emits them
     /// verbatim as long as a re-parse of the bytes still yields these
@@ -1485,6 +1507,7 @@ impl SectionProps {
             endnote_props: self.endnote_props,
             page_borders: self.page_borders,
             line_numbering: self.line_numbering,
+            change: self.change,
             source_xml: self.source_xml,
             gutter_at_top: false,
         }
@@ -1516,6 +1539,7 @@ impl From<&Section> for SectionProps {
             endnote_props: s.endnote_props,
             page_borders: s.page_borders.clone(),
             line_numbering: s.line_numbering,
+            change: s.change.clone(),
             source_xml: s.source_xml.clone(),
         }
     }
@@ -2729,9 +2753,10 @@ impl SourceMarkup {
 
     /// Split for [`Paragraph::split_at`] at byte `at` of a text `old_len`
     /// bytes long. The left half keeps the paragraph identity
-    /// (`w14:paraId` / `w14:textId`); the right half gets the remaining
-    /// attributes (rsids) only. Markers at the split point stay left, but
-    /// for the element of a break that stands there: the character goes right.
+    /// (`w14:paraId` / `w14:textId`) unless all the text is in the right one;
+    /// the other gets the remaining attributes (rsids) only. Markers at the
+    /// split point stay left, but for the element of a break that stands
+    /// there: the character goes right.
     pub fn split_at(
         slot: &Option<Box<Self>>,
         old_len: u32,
@@ -2742,25 +2767,21 @@ impl SourceMarkup {
         };
         text_remap::debug_assert_in_step(m, old_len);
         let valid = m.text_len == old_len;
-        let mut left = Self {
-            text_len: at,
-            attrs: m.attrs.clone(),
-            ppr: m.ppr.clone(),
-            runs: Vec::new(),
-            markers: Vec::new(),
-        };
-        let mut right = Self {
-            text_len: old_len - at,
+        let half = |text_len, keeps_identity: bool| Self {
+            text_len,
             attrs: m
                 .attrs
                 .iter()
-                .filter(|a| !PARAGRAPH_IDENTITY_ATTRS.contains(&a.name.as_str()))
+                .filter(|a| keeps_identity || !PARAGRAPH_IDENTITY_ATTRS.contains(&a.name.as_str()))
                 .cloned()
                 .collect(),
             ppr: m.ppr.clone(),
             runs: Vec::new(),
             markers: Vec::new(),
         };
+        let moves_down = at == 0 && old_len > 0;
+        let mut left = half(at, !moves_down);
+        let mut right = half(old_len - at, moves_down);
         if valid {
             for r in &m.runs {
                 if r.start < at {
@@ -2814,7 +2835,8 @@ impl SourceMarkup {
 
     /// Merge for [`Paragraph::concat`]: the head's attributes and `<w:pPr>`
     /// record survive (the head keeps its paragraph identity); the tail's
-    /// runs and markers shift right by `head_len`.
+    /// runs and markers shift right by `head_len`. The two halves of a run a
+    /// split cut are one again.
     pub fn concat(
         head: &Option<Box<Self>>,
         head_len: u32,
@@ -2848,12 +2870,28 @@ impl SourceMarkup {
         }
         out.runs.extend(h.runs.iter().cloned());
         out.markers.extend(h.markers.iter().cloned());
+        let nothing_between =
+            out.markers.iter().all(|mk| mk.at < head_len) && t.markers.iter().all(|mk| mk.at > 0);
         for r in &t.runs {
-            out.runs.push(SourceRun {
+            let r = SourceRun {
                 start: r.start + head_len,
                 end: r.end + head_len,
                 ..r.clone()
-            });
+            };
+            let halved = |h: &&mut SourceRun| {
+                nothing_between
+                    && h.end == head_len
+                    && r.start == head_len
+                    && SourceRun {
+                        start: h.start,
+                        end: h.end,
+                        ..r.clone()
+                    } == **h
+            };
+            match out.runs.last_mut().filter(halved) {
+                Some(h) => h.end = r.end,
+                None => out.runs.push(r),
+            }
         }
         for mk in &t.markers {
             out.markers.push(SourceMarker {
@@ -4859,10 +4897,10 @@ pub struct ParaProperties {
     /// encodes unchanged. Issue #378 — one level deep by the model's own
     /// rule (a recorded `<w:pPr>` holds no change record): the reader
     /// reads none inside a recorded one, and a snapshot's decode drops one
-    /// ([`para_change::de_change`]), so the type's recursion never nests.
+    /// ([`recorded::de_change`]), so the type's recursion never nests.
     #[serde(
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "para_change::de_change"
+        deserialize_with = "recorded::de_change"
     )]
     pub change: Option<Box<ParaPropsChange>>,
 }
@@ -6487,11 +6525,19 @@ impl Paragraph {
         text.push_str(&other.text);
         let mut spans = self.spans.clone();
         for run in &other.spans {
-            spans.push(StyleRun {
-                start: run.start + shift,
-                end: run.end + shift,
-                style: run.style.clone(),
-            });
+            let (start, end) = (run.start + shift, run.end + shift);
+            let halved = |h: &&mut StyleRun| {
+                start == shift && h.end == shift && h.start < shift && h.style == run.style
+            };
+            /* The two halves of a span a split cut are one again. */
+            match spans.last_mut().filter(halved) {
+                Some(h) => h.end = end,
+                None => spans.push(StyleRun {
+                    start,
+                    end,
+                    style: run.style.clone(),
+                }),
+            }
         }
         /* FIELDS remap (issue #43): both sides' fields survive, tail's
         shifted right. */
@@ -10098,13 +10144,13 @@ impl DocumentTree {
         if let Some(mi) = next_marker {
             let _ = mutate_paragraph_in_top(&mut blocks, &BlockPath::top(mi), |para| {
                 if let Some(props) = &mut para.section_end {
-                    props.section_type = kind;
+                    props.begin_with(kind);
                     props.header_refs = HeaderFooterRefs::default();
                     props.footer_refs = HeaderFooterRefs::default();
                 }
             });
         } else {
-            body_section.section_type = kind;
+            body_section.begin_with(kind);
             body_section.header_refs = HeaderFooterRefs::default();
             body_section.footer_refs = HeaderFooterRefs::default();
         }
@@ -22154,7 +22200,7 @@ mod source_markup_tests {
         let (l, r) = para().split_at(8);
         let joined = l.concat(&r);
         let m = markup(&joined);
-        assert_eq!(ranges(m), vec![(0, 6), (6, 8), (8, 11)]);
+        assert_eq!(ranges(m), vec![(0, 6), (6, 11)], "one run again");
         assert_eq!(
             m.markers.iter().map(|k| k.at).collect::<Vec<_>>(),
             vec![6, 11]

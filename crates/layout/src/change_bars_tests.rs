@@ -89,6 +89,22 @@ fn a_bar_stands_beside_each_line_a_change_touches() {
 }
 
 #[test]
+fn what_ends_with_the_text_marks_its_last_line() {
+    let paragraphs = [para(0.0, 3, &[(1, 2)]), para(30.0, 3, &[])];
+    let mut page = page(paragraphs.map(LayoutBlock::Paragraph).into());
+    mark_end(&mut page);
+    mark_end(&mut page);
+    mark_changed_lines(&mut page, STYLE);
+    let tops = page
+        .decor
+        .change_bars
+        .bars
+        .iter()
+        .map(|&(_, y, _, h)| (y, h));
+    assert_eq!(tops.collect::<Vec<_>>(), [(50.0, 10.0), (100.0, 10.0)]);
+}
+
+#[test]
 fn changed_lines_in_a_row_share_a_bar_and_an_unchanged_one_parts_it() {
     let all = (0, u32::MAX);
     let two = vec![para(0.0, 2, &[all]), para(60.0, 2, &[all])];

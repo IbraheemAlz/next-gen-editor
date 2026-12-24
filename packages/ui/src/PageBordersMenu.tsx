@@ -9,9 +9,8 @@
  * the page's own, so the buttons do not mirror in a right-to-left document.
  *
  * The borders belong to the section ("This section": every one the selection
- * touches, issue #998), and a tracked section change is one the engine cannot
- * record yet: with Track Changes on the menu is closed and says so
- * (`untrackedReason`).
+ * touches, issue #998); with Track Changes on the change is recorded with it
+ * (issue #967).
  */
 import { createMemo, For, Show, type Component, type JSX } from 'solid-js';
 import {
@@ -37,7 +36,6 @@ import {
     pageChoices,
 } from './pageBordersModel';
 import { protectionGate } from './protectionGate';
-import { untrackedReason } from './reviewGate';
 import './LayoutMenu.css';
 
 /** A sample of the line a choice draws. */
@@ -101,13 +99,8 @@ export const PageBordersMenu: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                title={
-                    untrackedReason(state) ??
-                    gate.title('Page Borders: draw a border around the page')
-                }
-                disabled={
-                    view() === undefined || gate.locked() || untrackedReason(state) !== undefined
-                }
+                title={gate.title('Page Borders: draw a border around the page')}
+                disabled={view() === undefined || gate.locked()}
                 {...menu.trigger}
             >
                 <PageBordersIcon sides={BOX} size={20} />

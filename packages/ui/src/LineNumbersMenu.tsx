@@ -3,11 +3,9 @@
  * count to the end, one per page or one per section for the sections the
  * selection touches (`Command::SetLineNumbering`; none is checked while they
  * differ, issue #998), "Suppress for Current Paragraph"
- * (`Command::SuppressLineNumbers`) and the options dialog.
- *
- * With Track Changes on, the section's numbering is closed with the reason
- * (`untrackedReason`); the suppression is paragraph formatting and is
- * recorded like any other.
+ * (`Command::SuppressLineNumbers`) and the options dialog. All of it is
+ * recorded while Track Changes is on: the numbering with the section (issue
+ * #967), the suppression with the paragraph.
  */
 import { createMemo, createSignal, For, Show, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState, type LineNumberRestart } from '@nge/core';
@@ -18,7 +16,6 @@ import { LineNumbersDialog } from './LineNumbersDialog';
 import { LINE_NUMBER_RESTARTS } from './lineNumbersModel';
 import { differ } from './pageSetupModel';
 import { protectionGate } from './protectionGate';
-import { untrackedReason } from './reviewGate';
 import './LayoutMenu.css';
 
 export const LineNumbersMenu: Component = () => {
@@ -31,7 +28,6 @@ export const LineNumbersMenu: Component = () => {
     const section = createMemo(() =>
         state.editingStory() === undefined ? state.sectionGeometry() : undefined,
     );
-    const untracked = () => untrackedReason(state);
     /** `null` = no numbers, `undefined` = the selected sections differ. */
     const current = (): LineNumberRestart | null | undefined => {
         const g = section();
@@ -69,8 +65,6 @@ export const LineNumbersMenu: Component = () => {
                             aria-checked={current() === null}
                             class="nge-menu__item"
                             type="button"
-                            disabled={untracked() !== undefined}
-                            title={untracked()}
                             onClick={() => void choose(undefined)}
                         >
                             <span>None</span>
@@ -84,8 +78,6 @@ export const LineNumbersMenu: Component = () => {
                                     aria-checked={current() === r.id}
                                     class="nge-menu__item"
                                     type="button"
-                                    disabled={untracked() !== undefined}
-                                    title={untracked()}
                                     onClick={() => void choose(r.id)}
                                 >
                                     <span>{r.item}</span>
@@ -110,8 +102,6 @@ export const LineNumbersMenu: Component = () => {
                             role="menuitem"
                             class="nge-menu__item"
                             type="button"
-                            disabled={untracked() !== undefined}
-                            title={untracked()}
                             onClick={() => {
                                 menu.close();
                                 setDialogOpen(true);

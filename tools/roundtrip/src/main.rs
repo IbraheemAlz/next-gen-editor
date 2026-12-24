@@ -65,6 +65,7 @@ mod regen;
 mod revision_ids;
 mod revisions;
 mod run_content;
+mod section_changes;
 mod sections_and_notes;
 mod settings_toggles;
 mod shapes;
@@ -548,6 +549,10 @@ fn run_default() -> Result<()> {
     /* Steps 270 - 279 — breaks, columns, sections and notes. */
     sections_and_notes::run_breaks_roundtrip()?;
     sections_and_notes::run_page_setup_over_sections()?;
+
+    /* Steps 285 / 286 — issue #967: a tracked change of a section. */
+    section_changes::run_section_change_roundtrip()?;
+    section_changes::run_foreign_section_change_roundtrip()?;
 
     /* Steps 297 - 299 — what crosses the clipboard, and typed links. */
     clipboard::run_clipboard_roundtrip()?;

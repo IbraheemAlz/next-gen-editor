@@ -257,6 +257,14 @@ fn scan_props(p: &ParaProperties) -> Option<String> {
 }
 
 fn scan_section(s: &SectionProps) -> Option<String> {
+    scan_section_props(s).or_else(|| {
+        /* Issue #967 — rejecting the change makes these live. */
+        let why = scan_section_props(&s.change.as_deref()?.before)?;
+        Some(format!("tracked section change: {why}"))
+    })
+}
+
+fn scan_section_props(s: &SectionProps) -> Option<String> {
     let g = &s.geometry;
     for (name, v) in [("width", g.width), ("height", g.height)] {
         if !page_side_in_bound(v) {

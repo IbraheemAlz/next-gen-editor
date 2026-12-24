@@ -88,7 +88,7 @@ impl Engine {
             .undo
             .current()
             .try_set_page_numbering_at(scope, numbering);
-        self.commit_section_decor(doc, "SetPageNumbering: how pages are numbered")
+        self.commit_page_setup(doc)
     }
 
     fn commit_page_numbers(

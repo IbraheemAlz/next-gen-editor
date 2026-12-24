@@ -52,6 +52,27 @@ pub fn mark_changed_lines(page: &mut PageBox, style: ChangeBarStyle) {
     };
 }
 
+/// Something changed at the end of the page's text that is no part of any
+/// paragraph: the section that ends there (issue #967).
+pub fn mark_end(page: &mut PageBox) {
+    fn last(block: &mut LayoutBlock) -> Option<&mut ParagraphBox> {
+        match block {
+            LayoutBlock::Paragraph(p) => Some(p),
+            LayoutBlock::Table(t) => {
+                let cell = t.rows.last_mut()?.cells.last_mut()?;
+                last(cell.content.last_mut()?)
+            }
+        }
+    }
+    const END: (u32, u32) = (u32::MAX - 1, u32::MAX - 1);
+    if let Some(p) = page.blocks.last_mut().and_then(last) {
+        let marks = p.review_mark.get_or_insert_default();
+        if !marks.changed.contains(&END) {
+            marks.changed.push(END);
+        }
+    }
+}
+
 /// The flows of `page` with the band each stands in: the lines of one are
 /// above each other.
 fn flows(page: &PageBox) -> Vec<(engine::ColumnBand, Lines)> {

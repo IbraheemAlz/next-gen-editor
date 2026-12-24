@@ -136,7 +136,11 @@ fn scan_props(p: &ParaProperties) -> Option<String> {
 }
 
 fn scan_section(s: &SectionProps) -> Option<String> {
-    scan_page_borders(&s.page_borders)
+    let recorded = s.change.as_deref();
+    scan_page_borders(&s.page_borders).or_else(|| {
+        let why = scan_page_borders(&recorded?.before.page_borders)?;
+        Some(format!("tracked change: {why}"))
+    })
 }
 
 /// Every block reachable from `roots` - table cells and text-box stories at

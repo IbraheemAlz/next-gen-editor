@@ -1018,9 +1018,8 @@ pub enum Command {
     /// see [`Command::SetPageSetup`]). Where the lines
     /// stand stays each section's own (`w:offsetFrom`, `w:space`); a
     /// section without borders gets Word's 24 pt from the page's edge.
-    /// Pages that have these borders already push no undo step. Refused
-    /// (`ErrorKind::CannotTrackChange`) with review mode on: the engine
-    /// writes no `<w:sectPrChange>` yet.
+    /// Pages that have these borders already push no undo step. Review mode
+    /// records it with the section (issue #967).
     SetPageBorders {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
@@ -1032,8 +1031,7 @@ pub enum Command {
     /// Issue #865 — Word's Layout > Line Numbers (`<w:sectPr>
     /// <w:lnNumType>`): number the lines of the sections `at` says (issue
     /// #998, see [`Command::SetPageSetup`]), or
-    /// stop (absent `numbering`). Refused with review mode on like
-    /// [`Command::SetPageBorders`].
+    /// stop (absent `numbering`).
     SetLineNumbering {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]

@@ -1928,8 +1928,8 @@ mod tests {
         let (snap, pkg) = snapshot_gen::parse_seed(&v2).unwrap();
         assert!(key_of(snap).starts_with("sha256-"));
         let mut e = engine_wasm::Engine::new_headless(engine::DocumentTree::new());
-        let current = engine::snapshot::FORMAT_VERSION;
-        assert_eq!(e.restore_for_fuzzing(snap, pkg), Ok((current, false)));
+        /* The version the seed was written with, whatever is written now. */
+        assert_eq!(e.restore_for_fuzzing(snap, pkg), Ok((snap[4], false)));
         // The package missing / mismatched is reported, not fatal.
         for n in [
             "seed_v2_detached_package_missing",
@@ -1938,7 +1938,7 @@ mod tests {
             let b = read(n);
             let (snap, pkg) = snapshot_gen::parse_seed(&b).unwrap();
             let mut e = engine_wasm::Engine::new_headless(engine::DocumentTree::new());
-            assert_eq!(e.restore_for_fuzzing(snap, pkg), Ok((current, true)), "{n}");
+            assert_eq!(e.restore_for_fuzzing(snap, pkg), Ok((snap[4], true)), "{n}");
         }
     }
 

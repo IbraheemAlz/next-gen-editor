@@ -84,6 +84,7 @@ mod numbering;
 /// Issues #60 / #242 / #285 — the relationships of the links a save writes.
 #[path = "writer_links.rs"]
 mod links;
+
 use links::{LinkIds, any_paragraph, has_external_link, open_hyperlink};
 
 /// Standard OOXML document namespace boilerplate (matches what Word emits).
@@ -4541,6 +4542,7 @@ fn emit_trailing_sect_pr(doc: &DocumentTree, captured: bool, out: &mut String) {
         || !trailing.endnote_props.is_empty()
         || trailing.page_borders.is_some()
         || trailing.line_numbering.is_some()
+        || trailing.change.is_some()
         || !geometry_is_stock_a4(&trailing.geometry);
     /* Issue #865 — a section the file spelled out stays spelled out: taking
     a page border off a stock A4 section used to write `<w:sectPr/>` and with
@@ -4587,7 +4589,11 @@ fn sect_pr_from_source(props: &engine::SectionProps) -> Option<Cow<'_, str>> {
     let spliced = ppr_splice::splice_sect_pr(src, &sect_pr_children(&read), &live)?;
     /* Compared as it is written: a margin typed between two twips reads back
     as the twip it was rounded to. */
-    let again = parse_sect_pr_fragment(spliced.as_bytes(), default_geometry);
+    let mut again = parse_sect_pr_fragment(spliced.as_bytes(), default_geometry);
+    if !same_section_change(again.change.as_deref(), props.change.as_deref()) {
+        return None;
+    }
+    again.change.clone_from(&props.change);
     (sect_pr_children(&again) == live).then_some(Cow::Owned(spliced))
 }
 
@@ -4611,6 +4617,7 @@ fn same_section_props(a: &engine::SectionProps, b: &engine::SectionProps) -> boo
         endnote_props,
         page_borders,
         line_numbering,
+        change,
         source_xml: _,
     } = a;
     let same = |x: f32, y: f32| x.to_bits() == y.to_bits();
@@ -4672,6 +4679,25 @@ fn same_section_props(a: &engine::SectionProps, b: &engine::SectionProps) -> boo
         && *endnote_props == b.endnote_props
         && *page_borders == b.page_borders
         && same_line_numbering(line_numbering, &b.line_numbering)
+        && same_section_change(change.as_deref(), b.change.as_deref())
+}
+
+/// Whether two records of a section change (issue #967) say the same. The
+/// `w:id` is not asked: what is being written has a token for it
+/// ([`revision_ids`]).
+fn same_section_change(
+    a: Option<&engine::SectionChange>,
+    b: Option<&engine::SectionChange>,
+) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            a.revision.author == b.revision.author
+                && a.revision.date == b.revision.date
+                && same_section_props(&a.before, &b.before)
+        }
+        _ => false,
+    }
 }
 
 /// Issue #328 — `<w:lnNumType>` equality with the distance compared by
@@ -5053,6 +5079,9 @@ fn sect_pr_children(props: &engine::SectionProps) -> Vec<(u16, String)> {
         if on {
             push(xml.to_string());
         }
+    }
+    if let Some(change) = props.change.as_deref() {
+        push(format_change::sect_change_xml(change));
     }
     children
 }
@@ -11425,7 +11454,7 @@ mod tests {
     /// Issue #112 — the trailing `<w:sectPr>` is the source's bytes; issue
     /// #102 — a page setup change writes what changed into them.
     #[test]
-    fn section_source_is_verbatim_until_page_setup_changes() {
+    fn section_source_is_verbatim_but_for_what_page_setup_changes() {
         let xml = word_document(r#"<w:p><w:r><w:t>x</w:t></w:r></w:p>"#);
         let parsed = read_docx(&zip_minimal_docx(&xml, None)).expect("read");
         assert_eq!(

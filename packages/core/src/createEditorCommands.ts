@@ -884,8 +884,7 @@ export interface EditorCommands {
     /** Issue #865 — Word's Layout > Page Borders: change the lines around
      *  the page (`borders`; a field left out keeps what is there, and a
      *  line choice on a page without a border draws the box) and give them
-     *  to `pages` (default: the whole document). All sides off = no border.
-     *  Refused (`CannotTrackChange`) while Track Changes is on. */
+     *  to `pages` (default: the whole document). All sides off = no border. */
     setPageBorders(
         borders: PageBordersPatch,
         pages?: PageBorderPages,
@@ -893,8 +892,7 @@ export interface EditorCommands {
     ): Promise<Event>;
     /** Issue #865 — Word's Layout > Line Numbers for the section at `at`
      *  (default: the selected ones): `undefined` stops numbering, a field left
-     *  out keeps the section's value. Refused (`CannotTrackChange`) while
-     *  Track Changes is on. */
+     *  out keeps the section's value. */
     setLineNumbering(
         numbering: LineNumberingPatch | undefined,
         at?: LogicalPos,

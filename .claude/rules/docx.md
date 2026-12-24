@@ -853,11 +853,12 @@ the writer replays:
   no regeneration and is ALWAYS written from its bytes — never dropped. Text
   boxes are stories
   (`InlineKind::TextBox`, issue #83) and splice through `parts::textbox`.
-- **What a section was is not what it is (issue #865).** `<w:sectPrChange>`
-  holds a whole `<w:sectPr>`, the page setup the section HAD: both section
-  readers step over it and its bytes ride `source_xml` (it used to become the
-  section). No section change is recorded yet (#967). A section the file
-  spelled out stays spelled out: `emit_trailing_sect_pr` never writes the bare
+- **What a section was is not what it is (issues #865 / #967).**
+  `<w:sectPrChange>` holds a whole `<w:sectPr>`, the page setup the section
+  HAD: it is read into `SectionProps::change` (`engine/src/section_change.rs`:
+  one record per section, listed, accepted and rejected like a paragraph's)
+  and is the last child `sect_pr_children` writes. Harness: `tools/roundtrip`
+  steps 285 / 286. A section the file spelled out stays spelled out: `emit_trailing_sect_pr` never writes the bare
   `<w:sectPr/>` in its place.
 - **Page borders, line numbers and drop caps by command (issue #865).** A page
   border is for PAGES (`PageBorderScope`: the document, its first page, all
@@ -1314,7 +1315,7 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   text box (`Engine::settle_story_after_resolution`, `review_story.rs`).
   `trackedChanges` protection admits text edits and run formatting there
   (`ProtectionClass::admitted_in_story_by`). Harness: `tools/roundtrip`
-  step 85. Open: paragraph-property changes in a story, the pane's Go-to.
+  step 85. Open: paragraph-property changes in a story.
 - **A story edit carries what the stories share, both ways.** The ONE list is
   `DocumentTree::take_shared` (styles, table styles, link styles, lists, theme,
   settings; exhaustive over the document's fields): `story_tree` takes it out

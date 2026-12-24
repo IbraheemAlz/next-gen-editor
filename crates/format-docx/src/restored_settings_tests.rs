@@ -53,7 +53,7 @@ fn a_setting_the_build_did_not_read_comes_from_the_file() {
         "<w:gutterAtTop/>",
         "<w:doNotExpandShiftReturn/><w:doNotUseHTMLParagraphAutoSpacing/>",
     );
-    for format in [1, 2, 3] {
+    for format in [1, 2, 3, 4] {
         let (doc, old) = recovered(&docx, format, |s| *s = DocumentSettings::default());
         assert_eq!(old.settings, doc.settings, "format {format}");
         let s = &old.settings;
@@ -74,6 +74,42 @@ fn what_the_user_took_away_does_not_come_back() {
     let s = &old.settings;
     assert_eq!(s.page_color, None);
     assert!(!s.display_background && !s.even_and_odd_headers);
+}
+
+/// Issue #967 — a section whose change was never decided would lose it with
+/// the next save; one whose change was accepted has none.
+#[test]
+fn an_older_sessions_section_change_survives_the_next_save() {
+    let was = "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/></w:sectPr>";
+    let changed = |size: &str| {
+        format!(
+            "<w:sectPr><w:pgSz {size}/>\
+             <w:sectPrChange w:id=\"4\" w:author=\"Ada\">{was}</w:sectPrChange></w:sectPr>"
+        )
+    };
+    let body = format!(
+        "<w:p><w:pPr>{}</w:pPr></w:p><w:p/>",
+        changed("w:w=\"9000\" w:h=\"9000\"")
+    );
+    let docx = settings_docx(&body, &changed("w:w=\"8000\" w:h=\"8000\""), "", "");
+    let doc = read_docx(&docx).expect("read").document;
+    assert_eq!(doc.revision_entries().len(), 2);
+    let mut forgotten = doc.clone();
+    forgotten.body_section.change = None;
+    let mut first = doc.nth_paragraph(0).expect("a paragraph").clone();
+    first.section_end.as_mut().expect("a section").change = None;
+    forgotten.blocks.set(0, engine::Block::Paragraph(first));
+    for (format, changes) in [(3, 2), (4, 0)] {
+        let mut history = vec![forgotten.clone()];
+        complete_restored_settings(&mut history, format);
+        let old = history.remove(0);
+        assert_eq!(old.revision_entries().len(), changes, "format {format}");
+        if changes > 0 {
+            let saved = save_docx(&old).expect("save");
+            let name = "word/document.xml";
+            assert!(part(&saved, name) == part(&docx, name));
+        }
+    }
 }
 
 #[test]
