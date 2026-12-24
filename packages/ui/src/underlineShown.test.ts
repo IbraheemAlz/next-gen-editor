@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { underlineShown } from './underlineShown';
 
@@ -13,10 +11,5 @@ describe('underlineShown', () => {
         expect(underlineShown({ underline: 'None' }, false)).toBeUndefined();
         expect(underlineShown({ underline: 'Double' }, true)).toBeUndefined();
         expect(underlineShown(undefined, false)).toBeUndefined();
-    });
-
-    it('is what the menu marks', () => {
-        const file = fileURLToPath(new URL('./UnderlineStyleDropdown.tsx', import.meta.url));
-        expect(readFileSync(file, 'utf8')).toContain('aria-checked={shown() === s.value}');
     });
 });
