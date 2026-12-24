@@ -1214,7 +1214,8 @@ pub(crate) fn controls_where<'a>(
     pick: &dyn Fn(&[u8]) -> bool,
 ) -> Vec<(PlacedControl, &'a [u8])> {
     let mut found = Vec::new();
-    walk(blocks.iter().copied(), &mut Vec::new(), &mut found);
+    let all = Reach::default();
+    walk(blocks.iter().copied(), all, &mut Vec::new(), &mut found);
     let picked = found.into_iter().filter(|f| pick(f.xml));
     picked
         .filter_map(|f| {
