@@ -1373,8 +1373,8 @@ error_kinds! {
     /// The command is body-only (or text-box-only) and a note, text box,
     /// header or footer is being edited.
     InStory,
-    /// The command is not supported inside a table cell (fields, notes,
-    /// text boxes, page / section breaks).
+    /// The command is not supported inside a table cell (text boxes,
+    /// section breaks).
     InTableCell,
     /// `SetFieldInstruction` found no field at the caret.
     NoFieldAtCaret,
