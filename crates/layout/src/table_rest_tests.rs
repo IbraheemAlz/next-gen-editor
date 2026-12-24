@@ -72,7 +72,7 @@ fn table(rng: &mut Rng, rows: usize, notes: &mut Notes) -> TableBox {
             })
             .collect();
         let mut b = row(cells);
-        b.header = r < headers;
+        b.header = r < headers || rng.below(12) == 0;
         b.cant_split = rng.below(8) == 0;
         b.keep_next = rng.below(4) == 0;
         b.source_row = r as u32;

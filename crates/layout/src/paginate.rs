@@ -2927,7 +2927,7 @@ impl<'r> Paginator<'r> {
             return None;
         }
         let budget = self.body_budget();
-        let lead_headers = table.rows.iter().take_while(|r| r.header).count();
+        let lead_headers = table_cut::heading_rows(&table.rows);
         let repeat = match lead_headers {
             0 => copies,
             n => table.rows[..n].to_vec(),
@@ -8033,6 +8033,35 @@ mod tests {
             assert_eq!(tables_on(&pages[0])[0].rows[1].cells[0].size.height, 20.0);
             assert_eq!(tables_on(&pages[1])[0].rows[0].cells[0].size.height, 20.0);
         }
+    }
+
+    /// Two tables that became one: the heading row of the second one is a row
+    /// like any other, also on a page that begins with it.
+    #[test]
+    fn a_heading_row_further_down_is_repeated_on_no_page() {
+        let mut pag = Paginator::with_default_bands(a4_geometry(), None, None);
+        let rows = [
+            (100.0, true),
+            (300.0, false),
+            (290.0, false),
+            (90.0, true),
+            (300.0, false),
+            (310.0, false),
+        ];
+        pag.push_block(LayoutBlock::Table(fake_table(&rows)), 0.0, 0.0);
+        let (pages, notes) = pag.finish_with_notes();
+        assert!(notes.is_empty(), "{notes:?}");
+        let heights = |p: &PageBox| -> Vec<f32> {
+            tables_on(p)[0].rows.iter().map(|r| r.size.height).collect()
+        };
+        assert_eq!(
+            pages.iter().map(heights).collect::<Vec<_>>(),
+            vec![
+                vec![100.0, 300.0, 290.0],
+                vec![100.0, 90.0, 300.0],
+                vec![100.0, 310.0],
+            ]
+        );
     }
 
     /// Issue #91 — a merge group taller than a page is cut at a row

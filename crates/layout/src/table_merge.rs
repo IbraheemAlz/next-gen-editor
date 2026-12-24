@@ -21,8 +21,8 @@ use engine::VMergeRole;
 use crate::boxes::{GapRule, Point, TableCellBox, TableRowBox, stacked_height};
 use crate::table_border::grow_below;
 use crate::table_split::{
-    RowSplit, SplitRule, raised, restack_rows, shows, split_cell_blocks, split_content,
-    split_row_in_cells, top_aligned,
+    RowSplit, SplitRule, raised, restack_rows, shows, split_content, split_row_in_cells,
+    top_aligned,
 };
 
 /// Rounding between a height that was made to hold a content and the sum of
@@ -186,9 +186,8 @@ pub(crate) fn part_merged_cells(
             continue;
         };
         let end = merge_end(rows, r, cell.grid_col);
-        /* The line that closes the table is below the last part only. */
         let closing = rows[end - 1].closing();
-        let region = height_of(&rows[r..cut]);
+        let room = room_above(rows, r..end, cut, &rows[r].cells[s]);
         let (above, below) = rows.split_at_mut(cut);
         let (from, to) = (&mut above[r], &mut below[0]);
         let (spaced, lower) = (from.spaced, to.border_above - from.border_above);
@@ -197,15 +196,13 @@ pub(crate) fn part_merged_cells(
         let mut content = std::mem::take(&mut start.content);
         let mut rest = start.clone();
         grow_below(start, -closing, spaced);
-        let room = region - start.padding_top - start.padding_bottom;
         let mut first = 0;
         if let Cow::Owned(raised) = top_aligned(&content) {
             content = raised;
         }
         start.content = content;
-        if stacked_height(&start.content) > room + ROUNDING {
-            (start.content, rest.content, first) =
-                split_content(&start.content, room + ROUNDING, rule, gap);
+        if stacked_height(&start.content) > room {
+            (start.content, rest.content, first) = split_content(&start.content, room, rule, gap);
         }
         rest.padding_top += lower;
         if spaced {
@@ -226,24 +223,50 @@ pub(crate) fn part_merged_cells(
     fit_merged_cells(&mut rows[cut..]);
 }
 
+/// The room a break in front of row `cut` leaves for the content of `c`, which
+/// is merged over `rows`: the line that closes the table is below its last part
+/// only.
+fn room_above(all: &[TableRowBox], rows: Range<usize>, cut: usize, c: &TableCellBox) -> f32 {
+    let closing = all[rows.end - 1].closing();
+    let high = height_of(&all[rows.start..cut]);
+    high - c.padding_top - (c.padding_bottom - closing) + ROUNDING
+}
+
 /// Whether something of the rows above `cut` is there to read when a page
 /// break falls there: a row in front of the last one of a merge can be as low
 /// as its borders ([`fit_merged_cells`]).
-fn shows_above(rows: &[TableRowBox], cut: usize, gap: GapRule) -> bool {
+fn shows_above(rows: &[TableRowBox], cut: usize, rule: SplitRule, gap: GapRule) -> bool {
     let shown = |(r, row): (usize, &TableRowBox)| {
         row.cells.iter().any(|c| {
             if c.v_merge == VMergeRole::Continue || !shows(&c.content) {
                 return false;
             }
-            if c.v_merge == VMergeRole::None || merge_end(rows, r, c.grid_col) <= cut {
+            let end = merge_end(rows, r, c.grid_col);
+            if c.v_merge == VMergeRole::None || end <= cut {
                 return true;
             }
-            let room = height_of(&rows[r..cut]) - c.padding_top - c.padding_bottom;
-            let content = top_aligned(&c.content);
-            shows(&split_cell_blocks(&content, room + ROUNDING, gap, false).0)
+            let room = room_above(rows, r..end, cut, c);
+            shows(&split_content(&top_aligned(&c.content), room, rule, gap).0)
         })
     };
     rows[..cut].iter().enumerate().any(shown)
+}
+
+/// Whether nothing of the text of `rows` would be there to read above a break
+/// that parts row `k` like this: its cells go on below it, and what they have
+/// above it is less than a line.
+fn hides_all(rows: &[TableRowBox], k: usize, split: &RowSplit, gap: GapRule) -> bool {
+    let has_text = |row: &TableRowBox| {
+        let own = |c: &&TableCellBox| c.v_merge != VMergeRole::Continue;
+        row.cells.iter().filter(own).any(|c| shows(&c.content))
+    };
+    if !rows[..=k].iter().any(has_text) {
+        return false;
+    }
+    let mut parted = rows[..k].to_vec();
+    parted.push(split.head.clone());
+    parted.extend(split.tail.clone().or_else(|| rows.get(k + 1).cloned()));
+    !shows_above(&parted, k + 1, SplitRule::AnyCell, gap)
 }
 
 /// [`split_row_in_cells`] for row `k` of `rows`, a group that vertical merges
@@ -340,11 +363,14 @@ pub(crate) fn part_rows(
     let mut rule = SplitRule::EveryCell;
     if cut < group.end {
         let used = height_of(&tied[..k]);
-        let above = shows_above(tied, k, gap);
+        let above = shows_above(tied, k, rule, gap);
         if !above && !may_move {
             rule = SplitRule::AnyCell;
         }
         match split_tied_row(tied, k, avail - used, rule, gap) {
+            Some(split) if rule == SplitRule::AnyCell && hides_all(tied, k, &split, gap) => {
+                return None;
+            }
             Some(split) => {
                 rows[cut] = split.head;
                 cut += 1;

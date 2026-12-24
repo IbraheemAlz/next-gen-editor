@@ -45,6 +45,17 @@ impl TableFit<'_> {
     }
 }
 
+/// The heading rows that `rows`, a table or what is left of one, begin with:
+/// copies of them, or its own first rows. A row further down that is marked as
+/// one (two tables that became one) is none, also where a page begins with it.
+pub(super) fn heading_rows(rows: &[TableRowBox]) -> usize {
+    let copies = rows.iter().take_while(|r| r.repeated).count();
+    if copies > 0 || rows.first().is_some_and(|r| r.source_row > 0) {
+        return copies;
+    }
+    rows.iter().take_while(|r| r.header).count()
+}
+
 /// How many of the rows `group` can lie above a cut in the next `avail`, with
 /// the one behind them: a merge can tie a whole long table together.
 pub(super) fn rows_near(group: &[TableRowBox], avail: f32) -> usize {
@@ -155,7 +166,7 @@ impl Paginator<'_> {
 
     /// Issue #155 — Word's default "allow row to break across pages": the
     /// first unit that does not land whole (`units[k]`) is, when it is a
-    /// single splittable body row (not `<w:cantSplit>`, not a header), cut at
+    /// single splittable body row (not `<w:cantSplit>`, no heading row), cut at
     /// a line boundary so its first lines stay on this page. Returns its two
     /// parts (every row before it stays whole) and the note plan to commit —
     /// or `None` for "move the row whole" (the caller's pre-#155 paths).
@@ -183,7 +194,7 @@ impl Paginator<'_> {
     ) -> Option<(RowSplit, FitPlan)> {
         let (s, _) = fit.units[k];
         let row = &fit.table.rows[s];
-        if s < fit.headers || row.header || row.cant_split {
+        if s < fit.headers || row.cant_split {
             return None;
         }
         let (used, avail) = self.room_for_part(fit, plan, k)?;
@@ -235,7 +246,7 @@ impl Paginator<'_> {
     ) -> Option<(f32, FitPlan)> {
         let (s, e) = fit.units[k];
         let group = &fit.table.rows[s..e];
-        if s < fit.headers || group.iter().any(|r| r.header) {
+        if s < fit.headers {
             return None;
         }
         let (used, avail) = self.room_for_part(fit, plan, k)?;
