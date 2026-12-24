@@ -8,8 +8,8 @@
 
 use super::*;
 use bridge::{
-    BlockPath as WirePath, FieldKind, FormattingToggle, HeaderFooterArea, InsertSide, ListKind,
-    TocSwitches,
+    BlockPath as WirePath, FieldKind, FormattingToggle, HeaderFooterArea, ImageFit, InsertSide,
+    ListKind, TocSwitches,
 };
 
 fn block_on<F: std::future::Future>(fut: F) -> F::Output {
@@ -509,6 +509,7 @@ fn mutating_cases() -> Vec<Case> {
                 at: Some(bpos_top(0, 5)),
                 image: image(),
                 fit: ImageFit::Original,
+                more: Vec::new(),
             },
         ),
         case(
@@ -1781,6 +1782,38 @@ fn a_picture_command_that_sets_what_is_there_is_not_an_edit() {
                 path: path(),
                 at: 1,
                 wrap: bridge::ImageWrapMode::TopAndBottom,
+                story: Vec::new(),
+            },
+        ),
+        (
+            "picture: framing",
+            Command::SetImageFraming {
+                path: path(),
+                at: 1,
+                framing: bridge::PictureFraming {
+                    crop_left: 25_000,
+                    rotation: 90 * 60_000,
+                    flip_h: true,
+                    ..Default::default()
+                },
+                size: Some(bridge::PictureSize {
+                    width_emu: 685_800,
+                    height_emu: 914_400,
+                }),
+                offset: Some(bridge::PictureOffset {
+                    h_emu: Some(457_200),
+                    v_emu: Some(228_600),
+                }),
+                story: Vec::new(),
+            },
+        ),
+        (
+            "picture: alternative text",
+            Command::SetImageAltText {
+                path: path(),
+                at: 1,
+                text: "A red square".into(),
+                decorative: false,
                 story: Vec::new(),
             },
         ),

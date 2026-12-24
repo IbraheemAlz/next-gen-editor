@@ -197,7 +197,9 @@ impl HtmlTarget<'_> {
         for story in pasted.object.stories_mut() {
             /* The paragraph around it is another one. */
             story.host_range = None;
-            for_each_paragraph_mut(&mut story.body, &mut |p| self.restyle(p));
+            if !story.unstyled {
+                for_each_paragraph_mut(&mut story.body, &mut |p| self.restyle(p));
+            }
         }
         Some(pasted.object)
     }

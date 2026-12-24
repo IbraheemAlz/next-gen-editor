@@ -15,6 +15,14 @@
       "types": "./src/errorOwners.ts",
       "import": "./src/errorOwners.ts"
     },
+    "./picture-model": {
+      "types": "./src/pictureModel.ts",
+      "import": "./src/pictureModel.ts"
+    },
+    "./picture-tools": {
+      "types": "./src/pictureToolsState.ts",
+      "import": "./src/pictureToolsState.ts"
+    },
     "./theme.css": "./src/theme.css"
   },
   "files": [

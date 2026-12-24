@@ -47,6 +47,9 @@ import type {
     ImageFit,
     ImageWrapMode,
     TextBoxHop,
+    PictureFraming,
+    PictureOffset,
+    PictureSize,
     MoveDirection,
     ControlValue,
     LogicalPos,
@@ -87,6 +90,7 @@ import type {
     Point,
 } from './types';
 import type { LiveCommand } from './facadeMap';
+import { insertPictures } from './pictureFiles';
 
 /** Issue #339 — the `DocFormat` a file opens as, from its name: `.txt` →
  *  `plain_text`, `.html` / `.htm` / `.xhtml` → `html`, anything else (and no
@@ -243,6 +247,14 @@ export interface SlotFormatPatch {
     effects?: TextEffectsPatch;
 }
 
+/** Issue #853 — which picture a picture tool means: an `ImageRect`'s own
+ *  address. */
+export interface PictureAddress {
+    readonly path: BlockPath;
+    readonly at: number;
+    readonly story?: TextBoxHop[];
+}
+
 /** Issue #866 — what `insertCaption` writes; unset parts take Word's
  *  defaults (1, 2, 3; below; with the label). */
 export interface CaptionOptions {
@@ -383,7 +395,10 @@ export interface EditorCommands {
 
     /* Images */
     insertImage(image: ImageBlob, at: LogicalPos, fit?: ImageFit): Promise<Event>;
-    insertImageAtCaret(image: ImageBlob, fit?: ImageFit): Promise<Event>;
+    /** Issue #897 — at the engine's own caret, in whatever story is being
+     *  edited, in place of a selection; several pictures one behind the other.
+     *  One undo step. `readPictures` makes them of files. */
+    insertImageAtCaret(image: ImageBlob | readonly ImageBlob[], fit?: ImageFit): Promise<Event>;
     /** Issue #44 — overwrite the display extent of the inline image at
      *  `(path, at)` (its `U+FFFC` sentinel byte offset). Dimensions are
      *  EMU, the model's native `<wp:extent>` unit. */
@@ -426,8 +441,28 @@ export interface EditorCommands {
      *  argument of `resizeImage` / `moveImage` / `setImageWrap`. Issue
      *  #573 — while a header / footer is edited its pictures are listed
      *  as well (`story_area` `'Header'` / `'Footer'`, `story_rid` the
-     *  part): their `story` is empty, and so is the address they take. */
+     *  part): their `story` is empty, and so is the address they take.
+     *  Issue #853 — the same for the footnote / endnote being edited. */
     getImageRects(): Promise<Event>;
+    /** Issue #853 — crop, turn and mirror a picture (`SET_IMAGE_FRAMING`);
+     *  `frame` carries the size and the place that change with it (a crop
+     *  makes the frame smaller, what is left stays where it is). One undo
+     *  step, none when nothing changes. An axis `frame.offset` leaves out
+     *  keeps its place, an alignment included. */
+    setImageFraming(
+        picture: PictureAddress,
+        framing: PictureFraming,
+        frame?: { readonly size?: PictureSize; readonly offset?: PictureOffset },
+    ): Promise<Event>;
+    /** Issue #853 — what a picture tool asks before it opens (a
+     *  `PICTURE_DETAILS` reply): the natural size here and, with `data`,
+     *  the picture's file. A pure read. */
+    getPictureDetails(picture: PictureAddress, data?: boolean): Promise<Event>;
+    /** Issue #896 — describe a picture, a shape or a chart for somebody who
+     *  cannot see it (`SET_IMAGE_ALT_TEXT`), or mark it as decorative: a
+     *  screen reader then passes it over. One undo step, none when it says
+     *  so already. */
+    setImageAltText(picture: PictureAddress, text: string, decorative?: boolean): Promise<Event>;
 
     /** Issues #850 / #846 — every heading of the document in order (path,
      *  level, text, number) and every bookmark, wherever it is (`hidden`:
@@ -1129,10 +1164,11 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             dispatch({ type: 'INSERT_IMAGE', at, image, fit }, [
                 image.bytes.buffer as ArrayBuffer,
             ]),
-        insertImageAtCaret: (image, fit = 'FitWidth') =>
-            dispatch({ type: 'INSERT_IMAGE', image, fit }, [
-                image.bytes.buffer as ArrayBuffer,
-            ]),
+        insertImageAtCaret: async (image, fit = 'FitWidth') => {
+            const insert = insertPictures('bytes' in image ? [image] : image, fit);
+            if (!insert) throw new Error('no picture to insert');
+            return dispatch(insert.command, insert.transfer);
+        },
         resizeImage: (path, at, widthEmu, heightEmu, story) =>
             dispatch({
                 type: 'RESIZE_IMAGE',
@@ -1154,6 +1190,33 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         setImageWrap: (path, at, wrap, story) =>
             dispatch({ type: 'SET_IMAGE_WRAP', path, at, wrap, story: story ?? [] }),
         getImageRects: () => dispatch({ type: 'GET_IMAGE_RECTS' }),
+        setImageFraming: (picture, framing, frame) =>
+            dispatch({
+                type: 'SET_IMAGE_FRAMING',
+                path: picture.path,
+                at: picture.at,
+                framing,
+                ...(frame?.size === undefined ? {} : { size: frame.size }),
+                ...(frame?.offset === undefined ? {} : { offset: frame.offset }),
+                story: picture.story ?? [],
+            }),
+        getPictureDetails: (picture, data = false) =>
+            dispatch({
+                type: 'GET_PICTURE_DETAILS',
+                path: picture.path,
+                at: picture.at,
+                data,
+                story: picture.story ?? [],
+            }),
+        setImageAltText: (picture, text, decorative = false) =>
+            dispatch({
+                type: 'SET_IMAGE_ALT_TEXT',
+                path: picture.path,
+                at: picture.at,
+                text,
+                decorative,
+                story: picture.story ?? [],
+            }),
         getDocumentOutline: () => dispatch({ type: 'GET_DOCUMENT_OUTLINE' }),
         setLink: (target, text) =>
             dispatch({

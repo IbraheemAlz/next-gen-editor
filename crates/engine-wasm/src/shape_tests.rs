@@ -226,6 +226,49 @@ fn a_shape_is_resized_and_deleted_like_a_picture() {
     assert_eq!(xml, SHAPES_DOCUMENT_XML);
 }
 
+/// Issue #941 - a new wrap of a floating shape is in the file: opened again,
+/// the shape has it, and is painted as before.
+#[test]
+fn a_new_wrap_of_a_shape_is_saved() {
+    let mut e = open(&shapes_docx());
+    let floating = |e: &mut Engine| {
+        let all = rects(e).into_iter();
+        all.filter(|im| im.floating && im.media_key.is_empty())
+            .collect::<Vec<_>>()
+    };
+    let before = floating(&mut e);
+    assert!(!before.is_empty());
+    let wrap = bridge::ImageWrapMode::TopAndBottom;
+    for im in &before {
+        assert_ne!(im.wrap, Some(wrap));
+        apply(
+            &mut e,
+            Command::SetImageWrap {
+                path: im.path.clone(),
+                at: im.at,
+                wrap,
+                story: im.story.clone(),
+            },
+        );
+    }
+    let Event::DocumentSaved { bytes, .. } = apply(&mut e, Command::SaveDocx) else {
+        panic!("save");
+    };
+    let mut again = open(&bytes);
+    let after = floating(&mut again);
+    assert_eq!(after.len(), before.len());
+    for (im, was) in after.iter().zip(&before) {
+        assert_eq!(im.wrap, Some(wrap), "{im:?}");
+        let size = |im: &bridge::ImageRect| (im.width_emu, im.height_emu, im.rotation_deg);
+        assert_eq!(size(im), size(was));
+    }
+    let fills = |e: &Engine| {
+        let shapes = painted(&scene(e)).into_iter();
+        shapes.map(|(i, _)| solid(&i)).collect::<Vec<_>>()
+    };
+    assert_eq!(fills(&again), fills(&e));
+}
+
 /// Letterheads: the shapes of a header, and one in a table cell.
 #[test]
 fn shapes_stand_in_headers_and_cells() {

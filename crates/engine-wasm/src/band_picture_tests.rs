@@ -40,7 +40,7 @@ fn apply(e: &mut Engine, cmd: Command) -> Event {
 fn blob() -> engine::ImageBlob {
     engine::ImageBlob {
         content_type: "image/png".into(),
-        data: format_pdf::test_images::png_rgba(2, 2, &[200; 16]),
+        data: format_pdf::test_images::png_rgba(2, 2, &[200; 16]).into(),
     }
 }
 

@@ -656,9 +656,10 @@ impl Edit<'_> {
             p.drop_restored_format_changes(lo, hi, &look(p));
         }
         if let Some(own) = marks.end {
+            /* A mark put in under review too: taken back, it hands its first
+            look to the mark behind it (`take_back_mark`). */
             if let Some(review) = self.review
                 && marks.knows_end
-                && !p.mark_revisions.iter().any(|r| is_insertion(r.kind))
             {
                 p.record_mark_format_change(review.author, review.date);
             }

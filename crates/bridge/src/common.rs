@@ -204,10 +204,15 @@ pub struct ImageRect {
     /// `new_emu = emu × new_px / old_px` keeps holding.
     pub rect: Rect,
     /// Issue #191 — the picture's clockwise rotation in degrees
-    /// (`0.0..360.0`); absent / `0` for an upright one. A crop or a mirror
-    /// does not move the frame and is not reported.
+    /// (`0.0..360.0`); absent / `0` for an upright one. What a crop or a
+    /// mirror did to it is in [`Self::framing`].
     #[serde(default)]
     pub rotation_deg: f32,
+    /// Issue #853 — the crop, turn and mirror of a picture, exactly as the
+    /// document holds them; the default for a shape, a chart or a line,
+    /// which have none to set ([`Self::media_key`] is empty then).
+    #[serde(default)]
+    pub framing: PictureFraming,
     /// Current display extent in EMU (`<wp:extent>`). Lets the resize
     /// handles scale by a pure CSS-px ratio (`new_emu = emu × new_px /
     /// old_px`) — zoom / DPR independent, no reconstruction of the layout
@@ -227,6 +232,13 @@ pub struct ImageRect {
     /// — zoom / DPR independent, like the resize handles.
     pub frame_x: f32,
     pub frame_y: f32,
+    /// Issue #853 — the floating picture stands at an ALIGNMENT on that axis
+    /// ("centred on the page"), not at a distance: a crop or a resize leaves
+    /// it aligned, a drag or a typed distance places it.
+    #[serde(default)]
+    pub aligned_h: bool,
+    #[serde(default)]
+    pub aligned_v: bool,
     /// Issue #82 — the floating image's text-wrap mode (`None` for an
     /// inline image, which flows with the text). Drives the wrap picker's
     /// checked state; changed through `Command::SetImageWrap`.
@@ -268,6 +280,83 @@ pub struct ImageRect {
     /// empty `story` (positions resolve in the active part).
     #[serde(default)]
     pub story_area: Option<crate::HeaderFooterArea>,
+    /// Issue #896 — Word's horizontal line: it has a size, and nothing else a
+    /// picture tool could change (no description, no wrap, no place).
+    #[serde(default)]
+    pub line: bool,
+}
+
+/// Issue #853 — how a picture sits in its frame (`<a:srcRect>`, `<a:xfrm rot
+/// flipH flipV>`): mirrored first, then turned clockwise about the centre of
+/// the frame. The default is the whole picture, upright.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(default)]
+pub struct PictureFraming {
+    /// What each edge cuts away, in 1000ths of a percent of the picture's
+    /// own size on that axis; negative = an empty margin on that side.
+    pub crop_left: i32,
+    pub crop_top: i32,
+    pub crop_right: i32,
+    pub crop_bottom: i32,
+    /// Clockwise turn in 60 000ths of a degree; a command may name any
+    /// angle, the document holds the equal one in one turn.
+    pub rotation: i32,
+    pub flip_h: bool,
+    pub flip_v: bool,
+}
+
+/// Issue #853 — the size of a picture's unrotated frame in EMU.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct PictureSize {
+    pub width_emu: i64,
+    pub height_emu: i64,
+}
+
+/// Issue #853 — where a floating picture goes: the distance of its frame's
+/// left / top edge from what the axis is measured from
+/// ([`ImageRect::frame_x`] / [`ImageRect::frame_y`]), in EMU. An absent axis
+/// stays as it is, an alignment included.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(default)]
+pub struct PictureOffset {
+    #[tsify(optional)]
+    pub h_emu: Option<i64>,
+    #[tsify(optional)]
+    pub v_emu: Option<i64>,
+}
+
+/// Issue #853 — the bytes of a picture's file.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct PictureData {
+    pub mime: String,
+    #[serde(with = "serde_bytes")]
+    #[tsify(type = "Uint8Array")]
+    pub bytes: Vec<u8>,
+}
+
+/// Issue #853 — what the picture tools ask about ONE picture before they
+/// open ([`crate::Command::GetPictureDetails`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct PictureDetails {
+    /// The size Insert > Picture would give it here: its pixels at the
+    /// density the file declares, scaled down to the room there is. Absent
+    /// while the picture was not decoded (or cannot be).
+    #[tsify(optional)]
+    pub natural_size: Option<PictureSize>,
+    /// The picture's file, when it was asked for and the document has it.
+    #[tsify(optional)]
+    pub data: Option<PictureData>,
+    /// Issue #896 — its alternative text (empty: it has none); absent for an
+    /// object that cannot be described, a horizontal line.
+    #[tsify(optional)]
+    pub description: Option<String>,
+    /// Marked as decorative; absent where the object cannot be marked.
+    #[tsify(optional)]
+    pub decorative: Option<bool>,
 }
 
 /// Issue #206 — one step into a text-box story: the text box anchored at

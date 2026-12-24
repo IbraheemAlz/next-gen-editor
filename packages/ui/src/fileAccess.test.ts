@@ -86,6 +86,20 @@ describe('droppedFile', () => {
         }
     });
 
+    it('is the one asked for, of several', async () => {
+        const [first, second] = [handle(), handle()];
+        const data = {
+            files: [new File([], 'a.png'), file],
+            items: [
+                { kind: 'file', getAsFileSystemHandle: async () => first },
+                { kind: 'string' },
+                { kind: 'file', getAsFileSystemHandle: async () => second },
+            ],
+        } as unknown as DataTransfer;
+        expect(await droppedFile(data, 1)).toEqual({ file, onDisk: second });
+        expect(droppedFile(data, 2)).toBeUndefined();
+    });
+
     it('is nothing when no file was dropped', () => {
         expect(droppedFile(null)).toBeUndefined();
         expect(droppedFile({ files: [], items: [] } as unknown as DataTransfer)).toBeUndefined();

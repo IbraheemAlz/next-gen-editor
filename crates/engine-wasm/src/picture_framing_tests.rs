@@ -573,3 +573,53 @@ fn a_pasted_copy_keeps_its_framing() {
         apply(&mut e, Command::Undo);
     }
 }
+
+/// The tilted picture covers 4 pt above its own paragraph. At the editor's
+/// text size that pushes the line above onto a second row, which moves the
+/// paragraph and the picture down, which frees the line again: no layout is
+/// at rest. The picture then stays at the place it had before the text gave
+/// way, and every line keeps clear of it; the text used to run beneath it.
+#[test]
+fn text_keeps_clear_of_a_picture_that_moves_its_own_paragraph() {
+    let mut e = open();
+    for scale in [1.0, 2.0] {
+        {
+            let cfg = e.layout_cfg.as_mut().expect("layout config");
+            (cfg.px_size, cfg.line_height) = (24.0, 36.0);
+            (cfg.scale, cfg.base_scale) = (scale, scale);
+        }
+        let (pages, _, _, info) = e.build_pages(scale, false, None).expect("layout");
+        assert_eq!(
+            info.degradations
+                .iter()
+                .map(|d| d.reason)
+                .collect::<Vec<_>>(),
+            [LayoutDegradeReason::WrapOscillation]
+        );
+        let page = &pages[0];
+        let float = &page.floats[0];
+        let (at, size) = float.painted_rect();
+        let mut beside = 0;
+        for p in page.blocks.iter().filter_map(|b| b.as_paragraph()) {
+            for l in &p.lines {
+                let top = page.margins.top + p.origin.y + l.origin.y;
+                if top + l.height <= at.y || top >= at.y + size.height {
+                    continue;
+                }
+                beside += 1;
+                let left = page.margins.left + p.origin.x + l.origin.x;
+                /* A space a wrapped line ends with hangs (#702). */
+                let space = 8.0 * scale;
+                assert!(
+                    left + l.width - space <= at.x,
+                    "the line at {top} runs beneath the picture at {at:?}"
+                );
+            }
+        }
+        assert!(beside >= 5, "{beside} lines stand beside the picture");
+        /* What the document says about its place still holds: 27 pt between
+        the paragraph and the unrotated frame. */
+        let offset = float.origin.y - float.frame_origin.y;
+        assert!((offset - 27.0 * scale).abs() < 0.01, "{offset}");
+    }
+}

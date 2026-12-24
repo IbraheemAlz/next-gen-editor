@@ -77,12 +77,6 @@ pub enum StoryPolicy {
     /// Rejected with an `Event::Error` while any story is active — the UI
     /// disables the control in story mode; the gate is the backstop.
     BodyOnly,
-    /// Picture edits: allowed while the active story is a text box (they
-    /// carry an explicit body-rooted address, issue #206) or a header /
-    /// footer (issue #573 — an empty `story` then addresses a picture of
-    /// the part being edited, `path` rooted in it: only the active story's
-    /// drawings are objects); rejected in note stories.
-    PictureStories,
     /// Tears the story's ground away (a document load / close): the
     /// engine exits to the body first, then handles the command.
     ExitsStory,
@@ -348,13 +342,6 @@ impl CommandMeta {
         }
     }
 
-    const fn picture_stories(self) -> Self {
-        CommandMeta {
-            story: StoryPolicy::PictureStories,
-            ..self
-        }
-    }
-
     const fn exits_story(self) -> Self {
         CommandMeta {
             story: StoryPolicy::ExitsStory,
@@ -561,12 +548,15 @@ command_meta! {
     // Issue #396 — stable paragraph ids do not exist yet; Backspace/Delete
     // across a boundary (`DeleteAtCaret`) is the interactive merge.
     MergeParagraph { .. } => M::EDIT.body_only().stub(396) ; (),
-    InsertImage { .. } => M::EDIT.body_only().inserts() ; (image: T::Nested),
-    ResizeImage { .. } => M::FORMAT.picture_stories() ; (),
-    MoveImage { .. } => M::FORMAT.picture_stories() ; (),
+    InsertImage { .. } => M::EDIT.inserts() ; (image: T::Nested, more: T::Nested),
+    // Issues #206 / #573 / #853 — a picture command names the story its
+    // picture is in: a text box by the chain from the body, a picture of the
+    // header, footer or note being edited by an empty chain.
+    ResizeImage { .. } => M::FORMAT ; (),
+    MoveImage { .. } => M::FORMAT ; (),
     // Issue #137 — an inline picture has no wrap mode until inline →
     // floating conversion ships (ImageWrapPicker's "Engine pending" badge).
-    SetImageWrap { .. } => M::FORMAT.picture_stories().partial(137) ; (),
+    SetImageWrap { .. } => M::FORMAT.partial(137) ; (),
     SetSelection { .. } => M::SELECT ; (),
     ExtendSelection { .. } => M::SELECT ; (),
     // Issue #387 — Word / Docs keep the view on Ctrl+A.
@@ -789,6 +779,12 @@ command_meta! {
     // the view may change: the journal keeps the session it left.
     GoToChange { .. } => M::SELECT.stored().journal_resolved() ; (),
     ResolveSelectedChanges { .. } => M::EDIT.protection(P::Resolve).journal_resolved() ; (),
+    // Issue #853 - crop, turn, mirror, size and place of a picture in one step.
+    SetImageFraming { .. } => M::FORMAT ; (),
+    GetPictureDetails { .. } => M::QUERY.stored() ; (),
+    // Issue #896 - the description may have several lines; the engine writes
+    // them as character references (`engine::object_props`).
+    SetImageAltText { .. } => M::FORMAT ; (text: T::Body),
     // Issue #1064 - DeleteRow / DeleteColumn over the engine's live selection.
     DeleteTableSelection { .. } => M::EDIT ; (),
 }
@@ -849,7 +845,6 @@ fn ts_story(story: StoryPolicy) -> &'static str {
     match story {
         StoryPolicy::Allowed => "allowed",
         StoryPolicy::BodyOnly => "body_only",
-        StoryPolicy::PictureStories => "picture_stories",
         StoryPolicy::ExitsStory => "exits_story",
     }
 }
@@ -903,7 +898,7 @@ pub fn render_ts_module() -> String {
          \x20   | { readonly kind: 'stub'; readonly issue: number };\n\
          \n\
          /** Story-mode behaviour (`bridge::StoryPolicy`, `Engine::story_gate`). */\n\
-         export type StoryPolicy = 'allowed' | 'body_only' | 'picture_stories' | 'exits_story';\n\
+         export type StoryPolicy = 'allowed' | 'body_only' | 'exits_story';\n\
          \n\
          /** What the event log records for a logged command (`bridge::JournalForm`,\n\
          \x20*  issue #708): the command as sent, or the engine's resolved effect\n\
@@ -1082,7 +1077,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 168;
+    const EXPECTED_VARIANT_COUNT: usize = 171;
 
     #[test]
     fn command_meta_is_exhaustive() {

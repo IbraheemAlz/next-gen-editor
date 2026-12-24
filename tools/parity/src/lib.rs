@@ -777,7 +777,6 @@ fn story_name(s: StoryPolicy) -> &'static str {
     match s {
         StoryPolicy::Allowed => "allowed",
         StoryPolicy::BodyOnly => "body only",
-        StoryPolicy::PictureStories => "picture stories",
         StoryPolicy::ExitsStory => "exits story",
     }
 }

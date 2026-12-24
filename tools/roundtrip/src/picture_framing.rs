@@ -49,7 +49,7 @@ fn framings() -> [ImageFraming; 5] {
 
 /// The picture of paragraph `block`: its offset, extent (the UNROTATED frame)
 /// and framing.
-fn picture(doc: &DocumentTree, block: usize) -> Result<(u32, (i64, i64), ImageFraming)> {
+pub(crate) fn picture(doc: &DocumentTree, block: usize) -> Result<(u32, (i64, i64), ImageFraming)> {
     let object: &InlineObject = doc
         .blocks
         .get(block)
@@ -68,7 +68,7 @@ fn picture(doc: &DocumentTree, block: usize) -> Result<(u32, (i64, i64), ImageFr
 }
 
 /// `doc` saved on both paths; each part well-formed and re-read.
-fn save(
+pub(crate) fn save(
     step: &str,
     archive: &format_docx::DocxArchive,
     doc: &DocumentTree,
@@ -93,7 +93,7 @@ fn save(
 }
 
 /// `source` with paragraph `block` rewritten by `edit`.
-fn with_paragraph(source: &str, block: usize, edit: impl Fn(&str) -> String) -> String {
+pub(crate) fn with_paragraph(source: &str, block: usize, edit: impl Fn(&str) -> String) -> String {
     source
         .split("<w:p>")
         .enumerate()
@@ -110,7 +110,7 @@ fn with_paragraph(source: &str, block: usize, edit: impl Fn(&str) -> String) -> 
 }
 
 /// The first byte where two parts differ, with what stands there.
-fn first_difference(got: &str, want: &str) -> String {
+pub(crate) fn first_difference(got: &str, want: &str) -> String {
     let at = got
         .bytes()
         .zip(want.bytes())

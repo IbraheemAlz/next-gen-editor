@@ -352,7 +352,7 @@ pub(super) fn float_over_band_doc() -> DocumentTree {
         "rIdBandPic".into(),
         engine::ImageBlob {
             content_type: "image/jpeg".to_string(),
-            data: format_pdf::test_images::jpeg(24, 16, 3),
+            data: format_pdf::test_images::jpeg(24, 16, 3).into(),
         },
     );
     d

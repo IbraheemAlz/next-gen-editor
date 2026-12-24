@@ -45,8 +45,9 @@ use bridge::{
     BridgeDropCap, BridgePageMargins, BridgeParaPropertiesPatch, BridgeStyleProperties,
     BridgeTabKind, BridgeTabStop, Command, Direction, DocumentPlace, FieldKind, HeaderFooterArea,
     ImageBlob, ImageFit, ImageWrapMode, InsertSide, LineNumberingPatch, ListKind, LogicalPos,
-    LogicalRange, MoveDirection, PageBordersPatch, PageOrientation, PaperSize, SectionBreakKind,
-    SelectionModifier, TablePropertiesPatch, TextAttrsPatch, TextBoxHop, UnderlineStyle,
+    LogicalRange, MoveDirection, PageBordersPatch, PageOrientation, PaperSize, PictureFraming,
+    PictureOffset, PictureSize, SectionBreakKind, SelectionModifier, TablePropertiesPatch,
+    TextAttrsPatch, TextBoxHop, UnderlineStyle,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -861,6 +862,7 @@ impl Scenario {
                             height: 261_489_430,
                         },
                         fit: ImageFit::Original,
+                        more: Vec::new(),
                     },
                     Command::SelectAll,
                     underline(UnderlineStyle::Wavy),
@@ -1962,7 +1964,7 @@ fn gen_note_command(u: &mut Unstructured) -> Option<Command> {
 /// path + byte offset — curated so it actually hits an image often,
 /// with every wrap mode, instead of only the blind half's reject path.
 fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
-    Some(match small(u, 3) {
+    Some(match small(u, 5) {
         0 => Command::InsertImage {
             at: Some(pos(u)),
             image: ImageBlob {
@@ -1982,6 +1984,7 @@ fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
             fit: *u
                 .choose(&[ImageFit::Original, ImageFit::FitWidth, ImageFit::FitPage])
                 .ok()?,
+            more: Vec::new(),
         },
         /* Issue #459 - `ResizeImage` with hostile integer extents: the
         `i64` extremes, zero, and the 22 in bound +-1 (the guard refuses the
@@ -1997,6 +2000,54 @@ fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
             },
             width_emu: emu_or_hostile(u, 5_000_000),
             height_emu: emu_or_hostile(u, 5_000_000),
+            story: story_chain(u),
+        },
+        /* Issue #853 - crops from none to beyond the whole picture (and as
+        far outwards), any angle, a size and a place that may be hostile. */
+        3 => Command::SetImageFraming {
+            path: BlockPath::top(small(u, 3)),
+            at: if u.ratio(1, 2).unwrap_or(true) {
+                0
+            } else {
+                small(u, 40)
+            },
+            framing: PictureFraming {
+                crop_left: small_i64(u, 60_000) as i32,
+                crop_top: small_i64(u, 60_000) as i32,
+                crop_right: small_i64(u, 60_000) as i32,
+                crop_bottom: if u.ratio(1, 8).unwrap_or(false) {
+                    i32::arbitrary(u).ok()?
+                } else {
+                    small_i64(u, 60_000) as i32
+                },
+                rotation: i32::arbitrary(u).ok()?,
+                flip_h: u.ratio(1, 2).unwrap_or(false),
+                flip_v: u.ratio(1, 2).unwrap_or(false),
+            },
+            size: u.ratio(1, 2).unwrap_or(false).then(|| PictureSize {
+                width_emu: emu_or_hostile(u, 5_000_000),
+                height_emu: emu_or_hostile(u, 5_000_000),
+            }),
+            offset: u.ratio(1, 3).unwrap_or(false).then(|| PictureOffset {
+                h_emu: Some(emu_or_hostile(u, 2_000_000)),
+                v_emu: u
+                    .ratio(1, 2)
+                    .unwrap_or(false)
+                    .then(|| emu_or_hostile(u, 2_000_000)),
+            }),
+            story: story_chain(u),
+        },
+        /* Issue #896 - described, undescribed and marked again and again:
+        the same markup is rewritten each time. */
+        5 => Command::SetImageAltText {
+            path: BlockPath::top(small(u, 3)),
+            at: if u.ratio(1, 2).unwrap_or(true) {
+                0
+            } else {
+                small(u, 40)
+            },
+            text: text(u),
+            decorative: u.ratio(1, 2).unwrap_or(false),
             story: story_chain(u),
         },
         _ => {
@@ -2429,6 +2480,9 @@ classify_variants! {
     SetMarkupView { .. } => false,
     GoToChange { .. } => false,
     ResolveSelectedChanges { .. } => false,
+    SetImageFraming { .. } => true, // gen_image_command (#853)
+    GetPictureDetails { .. } => false,
+    SetImageAltText { .. } => true, // gen_image_command (#896)
     DeleteTableSelection { .. } => true, // gen_table_command (#1064)
 }
 
@@ -3232,7 +3286,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 168;
+        const EXPECTED_VARIANT_COUNT: usize = 171;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

@@ -1,11 +1,27 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect } from '@playwright/test';
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { boot, settle } from './helpers/editor';
+import { settle } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
-import { drag, openDocx } from './helpers/tables';
-import { clientPoint, pixels, waitForImages, type Img } from './helpers/images';
-import { saveFile } from './helpers/files';
+import { drag } from './helpers/tables';
+import { clientPoint, pixels } from './helpers/images';
+import {
+    BLUE,
+    FIXTURE,
+    FRAME,
+    GREEN,
+    PAPER,
+    RED,
+    YELLOW,
+    at,
+    dragHandle,
+    drawings,
+    expectColours,
+    framed,
+    openFixture,
+    saveXml,
+    select,
+    type Framed,
+} from './helpers/framed-pictures';
 
 /* Issue #191 — a picture's crop (`<a:srcRect>`), rotation and mirror
  * (`<a:xfrm rot flipH>`) are painted, and working on the picture keeps them.
@@ -23,68 +39,10 @@ import { saveFile } from './helpers/files';
  * of a frame and taken through the frame's own rotation, so the spec does not
  * depend on zoom or on where the line breaks. */
 
-const FIXTURE = fileURLToPath(
-    new URL('../../crates/format-docx/tests/fixtures/framed_pictures.docx', import.meta.url),
-);
-
 test.use({ viewport: { width: 1280, height: 1400 } });
-
-const RED = [208, 32, 32];
-const BLUE = [32, 64, 208];
-const GREEN = [32, 176, 64];
-const YELLOW = [240, 200, 32];
-const PAPER = [255, 255, 255];
 
 /** `<a:srcRect>` of the cropped picture, as the source spells it. */
 const CROP = '<a:srcRect l="25000" r="25000" b="15000"/>';
-/** The frame's size in the file. */
-const FRAME = { w: 1_828_800, h: 914_400 };
-
-type Framed = Img & { rotation_deg: number; floating: boolean };
-
-/** The five pictures by paragraph: whole, cropped, turned, padded, tilted. */
-async function framed(page: Page): Promise<Framed[]> {
-    const all = (await waitForImages(page, 5)) as Framed[];
-    return all.sort((a, b) => a.path.steps[0]!.idx - b.path.steps[0]!.idx);
-}
-
-/** Page point of the picture's own `(fx, fy)`: a fraction of the unrotated
- *  frame, turned clockwise with it about its centre. */
-function at(img: Framed, fx: number, fy: number): { x: number; y: number } {
-    const a = (img.rotation_deg * Math.PI) / 180;
-    const [dx, dy] = [(fx - 0.5) * img.rect.w, (fy - 0.5) * img.rect.h];
-    return {
-        x: img.rect.x + img.rect.w / 2 + dx * Math.cos(a) - dy * Math.sin(a),
-        y: img.rect.y + img.rect.h / 2 + dx * Math.sin(a) + dy * Math.cos(a),
-    };
-}
-
-/** The colour under each `(fx, fy)` of picture `index`, waited for: the
- *  bitmap is decoded after the open's own first paint. */
-async function expectColours(
-    page: Page,
-    index: number,
-    want: Array<[fx: number, fy: number, colour: number[], what: string]>,
-): Promise<void> {
-    await expect
-        .poll(
-            async () => {
-                const img = (await framed(page))[index]!;
-                const got = await pixels(
-                    page,
-                    want.map(([fx, fy]) => at(img, fx, fy)),
-                );
-                return want
-                    .filter(([, , colour], i) =>
-                        colour.some((c, k) => Math.abs((got[i]?.[k] ?? -1) - c) > 12),
-                    )
-                    .map(([, , colour, what]) => `${what} is not ${colour}`);
-            },
-            { message: `picture ${index}`, timeout: 15_000 },
-        )
-        .toEqual([]);
-}
-
 /** The cropped picture shows the flag's middle half without the band: red and
  *  blue up to every edge. An uncropped one shows green at the first point and
  *  yellow at the last two. */
@@ -95,50 +53,6 @@ const CROPPED: Array<[number, number, number[], string]> = [
     [0.25, 0.95, RED, 'its lower left edge'],
     [0.75, 0.95, BLUE, 'its lower right edge'],
 ];
-
-async function openFixture(page: Page): Promise<void> {
-    await boot(page);
-    await page.locator('.nge-fm__trigger').click();
-    await openDocx(page, 'framed_pictures.docx', new Uint8Array(readFileSync(FIXTURE)));
-    await framed(page);
-    await settle(page);
-}
-
-/** File > Save, the downloaded package's `word/document.xml`. */
-async function saveXml(page: Page): Promise<string> {
-    const bytes = await saveFile(page);
-    return readZipEntry(bytes, 'word/document.xml');
-}
-
-/** The `<w:drawing>` elements of a saved part, in document order. */
-const drawings = (xml: string): string[] => xml.match(/<w:drawing>.*?<\/w:drawing>/gs) ?? [];
-
-/** A real click on picture `index`; its handles show. */
-async function select(page: Page, index: number): Promise<void> {
-    await expect(async () => {
-        const c = at((await framed(page))[index]!, 0.5, 0.5);
-        const p = await clientPoint(page, c.x, c.y);
-        await page.mouse.click(p.x, p.y);
-        await expect(page.locator('.image-handles')).toBeVisible({ timeout: 1_000 });
-    }).toPass({ timeout: 15_000 });
-}
-
-/** Drag the handle at `(fx, fy)` of picture `index` along the picture's OWN
- *  axes: `right` along its width, `down` along its height, page device px. */
-async function dragHandle(
-    page: Page,
-    index: number,
-    [fx, fy]: [number, number],
-    right: number,
-    down: number,
-): Promise<void> {
-    const img = (await framed(page))[index]!;
-    await drag(
-        page,
-        at(img, fx, fy),
-        at(img, fx + right / img.rect.w, fy + down / img.rect.h),
-    );
-}
 
 test('an opened document paints its pictures cropped, turned, padded and mirrored', async ({
     page,

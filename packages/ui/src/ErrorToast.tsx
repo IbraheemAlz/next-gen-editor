@@ -72,6 +72,8 @@ export const ERROR_TOAST_COPY: Partial<Record<ErrorKind, string>> = {
     ControlNotTypable:
         'Nothing can be typed here — choose a value from the list, or tick the box with Space.',
     FormFieldFull: 'This field is full: it takes no more characters.',
+    PicturesTooLarge:
+        'With these pictures the document would get too large to be opened again, so nothing was changed — make the pictures smaller first.',
 };
 
 /** Kinds the toast deliberately does not cover: a surface of their own
@@ -113,6 +115,7 @@ export const ERROR_KIND_PRESENTATION: Record<ErrorKind, 'toast' | 'own'> = {
     ControlLocked: 'toast',
     ControlNotTypable: 'toast',
     FormFieldFull: 'toast',
+    PicturesTooLarge: 'toast',
     PackageTooLarge: 'own',
     EncryptedDocument: 'own',
     WrongPassword: 'own',

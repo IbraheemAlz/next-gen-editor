@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { alongFrame, frameBounds, handleCursor, onFrame, resizedFrame } from './picture-frame';
+import {
+    alongFrame,
+    boundsWithKnob,
+    frameBounds,
+    handleCursor,
+    offsetAfter,
+    onFrame,
+    resizedAbout,
+    resizedFrame,
+    turnedTo,
+    type FrameRect,
+} from './picture-frame';
 
 /* Issue #191 - a 200 x 100 frame at (100, 100): centre (200, 150). */
 const FRAME = { x: 100, y: 100, w: 200, h: 100 };
@@ -82,6 +93,94 @@ describe('resizedFrame', () => {
         expect(now.y).toBeCloseTo(was.y);
         expect(now.w).toBeCloseTo(50);
         expect(now.h).toBeCloseTo(100);
+    });
+});
+
+/* Issue #853 */
+describe('resizedAbout', () => {
+    /** The page point at a fraction of the turned frame. */
+    const at = (r: FrameRect, deg: number, fx: number, fy: number): { x: number; y: number } => {
+        const c = alongFrame((fx - 0.5) * r.w, (fy - 0.5) * r.h, -deg);
+        return { x: r.x + r.w / 2 + c.dx, y: r.y + r.h / 2 + c.dy };
+    };
+
+    it('grows an upright picture away from the opposite edge', () => {
+        /* The left handle: the right edge (1, 0.5) stays. */
+        expect(resizedAbout(FRAME, 0, 250, 100, 1, 0.5)).toEqual({ x: 50, y: 100, w: 250, h: 100 });
+        /* The bottom-right one: the top-left corner stays. */
+        expect(resizedAbout(FRAME, 0, 50, 25, 0, 0)).toEqual({ x: 100, y: 100, w: 50, h: 25 });
+    });
+
+    it('keeps the opposite corner of a turned picture on its spot', () => {
+        for (const deg of [30, 90, 200, 315]) {
+            for (const [fx, fy] of [[0, 0], [1, 0], [0.5, 1], [1, 1]] as const) {
+                const was = at(FRAME, deg, fx, fy);
+                const r = resizedAbout(FRAME, deg, 260, 170, fx, fy);
+                const now = at(r, deg, fx, fy);
+                expect(now.x, `${deg} ${fx} ${fy}`).toBeCloseTo(was.x);
+                expect(now.y, `${deg} ${fx} ${fy}`).toBeCloseTo(was.y);
+                expect([r.w, r.h]).toEqual([260, 170]);
+            }
+        }
+    });
+});
+
+/* Issue #853 */
+describe('turnedTo', () => {
+    const up = { dx: 0, dy: -80 };
+
+    it('follows the pointer round the centre', () => {
+        expect(turnedTo(0, up, { dx: 80, dy: 0 }, false)).toBe(90);
+        expect(turnedTo(0, up, { dx: 0, dy: 50 }, false)).toBe(180);
+        expect(turnedTo(0, up, { dx: -30, dy: 0 }, false)).toBe(270);
+        /* From where it was, not from where the handle is. */
+        expect(turnedTo(30, { dx: 40, dy: -69.282 }, { dx: 69.282, dy: 40 }, false)).toBe(120);
+    });
+
+    it('goes past a full turn to the same angle within one', () => {
+        expect(turnedTo(300, { dx: -80, dy: -40 }, { dx: 80, dy: 40 }, false)).toBe(120);
+        expect(turnedTo(0, up, { dx: -0.01, dy: -80 }, false)).toBe(0);
+    });
+
+    it('stops at every 15 degrees with Shift, whatever it started from', () => {
+        const to = (deg: number): { dx: number; dy: number } => {
+            const a = ((deg - 90) * Math.PI) / 180;
+            return { dx: 100 * Math.cos(a), dy: 100 * Math.sin(a) };
+        };
+        expect(turnedTo(0, up, to(41), true)).toBe(45);
+        expect(turnedTo(0, up, to(37), true)).toBe(30);
+        expect(turnedTo(8, to(8), to(20), true)).toBe(15);
+        expect(turnedTo(0, up, to(355), true)).toBe(0);
+        expect(turnedTo(0, up, to(33.33), false)).toBe(33.3);
+    });
+});
+
+describe('offsetAfter', () => {
+    const placed = { offset: { h_emu: 1_000, v_emu: -500 }, alignedH: false, alignedV: false };
+    const moved = { ...FRAME, x: 110.5, y: 95 };
+
+    it('moves the distances by what the frame moved', () => {
+        expect(offsetAfter(placed, 100, FRAME, moved)).toEqual({ h_emu: 2_050, v_emu: -1_000 });
+        expect(offsetAfter(placed, 100, FRAME, { ...moved, y: 100.001 })).toEqual({ h_emu: 2_050 });
+        expect(offsetAfter(placed, 100, FRAME, { ...FRAME, w: 5 })).toBeUndefined();
+    });
+
+    it('leaves an aligned axis alone', () => {
+        const centred = { ...placed, alignedH: true };
+        expect(offsetAfter(centred, 100, FRAME, moved)).toEqual({ v_emu: -1_000 });
+        expect(offsetAfter({ ...centred, alignedV: true }, 100, FRAME, moved)).toBeUndefined();
+    });
+});
+
+describe('boundsWithKnob', () => {
+    it('adds the rotation handle where it points to', () => {
+        /* 24 px above the frame and 8 px of its own. */
+        expect(boundsWithKnob(FRAME, 0)).toEqual({ x: 100, y: 68, w: 200, h: 132 });
+        const down = boundsWithKnob(FRAME, 180);
+        expect([down.y, down.h].map(Math.round)).toEqual([100, 132]);
+        const right = boundsWithKnob(FRAME, 90);
+        const plain = frameBounds(FRAME, 90);
+        expect([right.y, right.h]).toEqual([plain.y, plain.h]);
     });
 });
 

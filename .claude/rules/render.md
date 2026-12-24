@@ -1,3 +1,16 @@
+---
+paths:
+  - "crates/layout/**"
+  - "crates/render/**"
+  - "crates/text-pipeline/**"
+  - "crates/format-pdf/**"
+  - "crates/engine-wasm/src/**"
+  - "ts/public/fonts.json"
+  - "tools/harness-fonts/**"
+  - "packages/core/src/*ont*"
+  - "tools/visual-diff/**"
+---
+
 # Render / layout rules
 
 Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.

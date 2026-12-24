@@ -34,6 +34,7 @@
  * Issue #914 — hidden text is on no flavour; the paste of a cut brings it
  * back in the same page (`own-copy.ts`). */
 import type { EngineClient, SentWrites } from '../engine/engine-client';
+import { insertPictures, readPicture } from '@nge/core/picture-files';
 import type { ClipboardMedia, Event, LogicalRange } from '../engine/types';
 import { keepBack, wholeCopy } from './own-copy';
 import { planPaste, type PasteFlavours } from './paste-plan';
@@ -333,18 +334,6 @@ async function readAsyncFlavours(): Promise<PasteFlavours & { files: Blob[] }> {
     return out;
 }
 
-/** Issue #613 — a picture's pixel size, or `null` when it does not decode. */
-async function pictureSize(blob: Blob): Promise<{ width: number; height: number } | null> {
-    try {
-        const bmp = await createImageBitmap(blob);
-        const size = { width: bmp.width, height: bmp.height };
-        bmp.close();
-        return size;
-    } catch {
-        return null;
-    }
-}
-
 /** Issue #613 — insert a clipboard picture at the caret, through the
  *  insert-image path (`INSERT_IMAGE`, natural size shrunk to the text
  *  column: `FitWidth`, the toolbar's default). One that does not decode is
@@ -354,22 +343,14 @@ async function pastePicture(
     blob: Blob,
     opts: PasteOptions,
 ): Promise<Event | undefined> {
-    const size = await pictureSize(blob);
-    if (!size || size.width <= 0 || size.height <= 0) {
+    const picture = await readPicture(blob);
+    const insert = typeof picture === 'object' ? insertPictures([picture]) : undefined;
+    if (!insert) {
         client.reportPasteNotes?.([{ reason: 'UNSUPPORTED_FORMAT', count: 1 }]);
         return undefined;
     }
-    const bytes = new Uint8Array(await blob.arrayBuffer());
-    const mime = blob.type.toLowerCase() === 'image/jpg' ? 'image/jpeg' : blob.type.toLowerCase();
     opts.beforePicture?.();
-    return client.dispatch(
-        {
-            type: 'INSERT_IMAGE',
-            image: { bytes, mime, width: size.width, height: size.height },
-            fit: 'FitWidth',
-        },
-        [bytes.buffer],
-    );
+    return client.dispatch(insert.command, insert.transfer);
 }
 
 /** Paste the system clipboard at the caret: a picture-only clipboard as a

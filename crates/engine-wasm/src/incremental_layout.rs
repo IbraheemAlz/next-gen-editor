@@ -183,6 +183,8 @@ pub(super) struct Reuse {
     passes: Vec<Pass>,
     run: Run,
     lost: Option<Lost>,
+    /// A float is held in its place ([`Self::held`]).
+    held: bool,
 }
 
 /// Why a layout is made in full after all.
@@ -193,6 +195,8 @@ enum Lost {
     Mismatch(Option<u32>),
     /// The number of pages changed, and every page may show it.
     PageTotal,
+    /// See [`Reuse::held`].
+    Held,
 }
 
 /// The pass being made.
@@ -575,6 +579,7 @@ impl Reuse {
             passes: Vec::new(),
             run: Run::default(),
             lost: None,
+            held: false,
         };
         if let Some(last) = last
             && reuse.inputs.same_beside_blocks(&last.inputs)
@@ -598,6 +603,18 @@ impl Reuse {
 
     pub(super) fn is_lost(&self) -> bool {
         self.lost.is_some()
+    }
+
+    /// A float does not come to rest and is held in its place
+    /// ([`layout::WrapConvergence`]), so these pages are not what the flow
+    /// made of them: this layout is not made from the last one, nor the next
+    /// one from this. Whether it is lost now.
+    pub(super) fn held(&mut self) -> bool {
+        self.held = true;
+        if self.change.is_some() {
+            self.lost = Some(Lost::Held);
+        }
+        self.is_lost()
     }
 
     /// Open a pass against `plan` that goes `cull` deep. The notes laid out
@@ -961,7 +978,7 @@ impl Reuse {
     /// Check what the last layout knew of the fresh pages, and give every page
     /// its facts. A page that came out the same keeps its name, so nobody
     /// paints it again.
-    fn finish(mut self, mut built: Built) -> Result<(Laid, LayoutMemory), Box<Self>> {
+    fn finish(mut self, mut built: Built) -> Result<(Laid, Option<LayoutMemory>), Box<Self>> {
         let (pages, paths) = (&built.0, &built.2);
         let total = pages.len();
         let fresh = self.fresh(total);
@@ -1025,11 +1042,11 @@ impl Reuse {
             t.pages += total;
             t.fresh_pages += fresh.len();
         });
-        let memory = LayoutMemory {
+        let memory = (!self.held).then_some(LayoutMemory {
             inputs: self.inputs,
             passes: self.passes,
             note_tables: self.note_tables,
-        };
+        });
         let laid = Laid {
             pages: std::mem::take(&mut built.0),
             paths: std::mem::take(&mut built.2),
@@ -1139,7 +1156,7 @@ impl Engine {
                 match reuse.finish(built) {
                     Ok((mut laid, memory)) => {
                         laid.info.degradations.extend(lost);
-                        *self.layout_memory.borrow_mut() = Some(memory);
+                        *self.layout_memory.borrow_mut() = memory;
                         return Ok(Some(laid));
                     }
                     Err(again) => reuse = *again,

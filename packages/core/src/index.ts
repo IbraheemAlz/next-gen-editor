@@ -44,6 +44,7 @@ export type {
     EditorCommands,
     PageSetupPatch,
     ParagraphStyleId,
+    PictureAddress,
     SlotFormatPatch,
 } from './createEditorCommands';
 
@@ -189,7 +190,18 @@ export {
     describePictureNotPasted,
     pasteNotices,
     pictureNotPastedCount,
+    type LeftOutReason,
+    type PictureLeftOut,
 } from './pasteNotes';
+
+/* Issue #897 - picture files: which are, reading them, inserting them. */
+export {
+    insertPictures,
+    looksLikePicture,
+    readPicture,
+    readPictures,
+    type PictureFiles,
+} from './pictureFiles';
 
 /* Issue #861 - text no font here has (`FontRegistry.unavailable()`), worded. */
 export { describeMissingText, missingFontNotice } from './missingFontNotice';
@@ -246,6 +258,11 @@ export type {
     ImageRect,
     ImageWrapMode,
     TextBoxHop,
+    PictureFraming,
+    PictureSize,
+    PictureOffset,
+    PictureDetails,
+    PictureData,
     SelectionModifier,
     SelectionUnit,
     MoveDirection,

@@ -93,6 +93,12 @@ impl RelIds {
         }
     }
 
+    /// `rId7`: what Word calls a relationship, never what the engine does.
+    pub(crate) fn is_word_shaped(id: &str) -> bool {
+        let number = id.strip_prefix("rId").unwrap_or_default();
+        !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+    }
+
     /// A fresh id (never handed out twice).
     pub(crate) fn mint(&mut self) -> String {
         loop {

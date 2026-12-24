@@ -113,6 +113,13 @@ mod image_natural;
 pub use image_natural::{
     DEFAULT_IMAGE_DPI, EmuPerPixel, TextArea, declared_density, natural_extent_emu, shrink_to_fit,
 };
+/// Issue #853 — crop, turn, mirror, size and place of a picture, in one edit.
+mod picture_edit;
+/* Issue #896 — alternative text, the decorative mark: what an object's own
+markup says about it. */
+mod object_props;
+pub use object_props::AltText;
+pub use picture_edit::PictureFrameChange;
 /// Issue #825 — how a counter is spelled (letters, Roman numerals, words), once.
 mod counter_format;
 pub use counter_format::{MAX_LETTER_COUNTER, PageNumFormat};
@@ -509,6 +516,8 @@ mod math_linear;
 /// Issue #579 — picture blobs across the clipboard boundary (key minting,
 /// the size bound, the content fingerprint, the `data:` URI gate).
 pub mod media;
+#[cfg(test)]
+mod media_sharing_tests;
 pub mod numbering;
 pub mod package;
 mod page_breaks;
@@ -3822,6 +3831,11 @@ pub struct TextBoxStory {
     /// `true` once the engine mutated the story: the writer regenerates
     /// the `<w:txbxContent>` elements.
     pub dirty: bool,
+    /// DrawingML text (`<a:p>`: SmartArt, a locked canvas): the paragraph
+    /// styles and defaults of the document are not for it, so nothing
+    /// cascades it again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unstyled: bool,
 }
 
 impl Default for TextBoxStory {
@@ -3840,6 +3854,7 @@ impl Default for TextBoxStory {
             story_ranges: Vec::new(),
             host_range: None,
             dirty: false,
+            unstyled: false,
         }
     }
 }
@@ -3927,87 +3942,6 @@ impl InlineObject {
     pub fn is_floating(&self) -> bool {
         self.anchor.is_some()
     }
-
-    /// Issue #165 — the accessible `(name, description)` of a text box:
-    /// its `<wp:docPr name descr>` (read from the anchor's verbatim
-    /// `doc_pr_xml`, else from the first `<wp:docPr>` in the box's
-    /// verbatim source container — an in-line box keeps it there), or
-    /// the VML `<v:shape alt>` as the description for a bare VML box.
-    /// Blank values are `None`; `None` for anything but a text box.
-    pub fn text_box_label(&self) -> Option<(Option<String>, Option<String>)> {
-        let InlineKind::TextBox { story, .. } = &self.kind else {
-            return None;
-        };
-        let from_anchor = self
-            .anchor
-            .as_deref()
-            .and_then(|a| a.doc_pr_xml.as_deref())
-            .and_then(|x| start_tag(x, "<wp:docPr"));
-        let from_source = || {
-            story
-                .source_xml
-                .as_deref()
-                .and_then(|x| start_tag(x, "<wp:docPr"))
-        };
-        if let Some(tag) = from_anchor.or_else(from_source) {
-            return Some((xml_attr(tag, "name"), xml_attr(tag, "descr")));
-        }
-        let alt = story
-            .source_xml
-            .as_deref()
-            .and_then(|x| start_tag(x, "<v:shape"))
-            .and_then(|tag| xml_attr(tag, "alt"));
-        Some((None, alt))
-    }
-
-    /// Issue #215 — the accessible `(name, description)` of a picture,
-    /// mirroring [`Self::text_box_label`]: its `<wp:docPr name descr>`
-    /// (read from the anchor's verbatim `doc_pr_xml` for a float, else
-    /// from the object's OWN verbatim `source_xml` — an inline picture
-    /// keeps it there), or the VML `<v:shape alt>` as the description for
-    /// a bare VML picture. Blank values are `None`; `None` for anything
-    /// but an image.
-    pub fn image_label(&self) -> Option<(Option<String>, Option<String>)> {
-        if !matches!(self.kind, InlineKind::Image { .. }) {
-            return None;
-        }
-        let source = || {
-            self.source_xml
-                .as_deref()
-                .and_then(|b| core::str::from_utf8(b).ok())
-        };
-        let from_anchor = self
-            .anchor
-            .as_deref()
-            .and_then(|a| a.doc_pr_xml.as_deref())
-            .and_then(|x| start_tag(x, "<wp:docPr"));
-        let from_source = || source().and_then(|x| start_tag(x, "<wp:docPr"));
-        if let Some(tag) = from_anchor.or_else(from_source) {
-            return Some((xml_attr(tag, "name"), xml_attr(tag, "descr")));
-        }
-        let alt = source()
-            .and_then(|x| start_tag(x, "<v:shape"))
-            .and_then(|tag| xml_attr(tag, "alt"));
-        Some((None, alt))
-    }
-}
-
-/// Issue #165 — the first start tag in `xml` opening with `open` (e.g.
-/// `"<wp:docPr"`), up to its `>`: the element name must end right after
-/// `open` (so `<v:shape` never matches `<v:shapetype`).
-fn start_tag<'a>(xml: &'a str, open: &str) -> Option<&'a str> {
-    let mut from = 0;
-    while let Some(rel) = xml[from..].find(open) {
-        let start = from + rel;
-        let after = start + open.len();
-        let next = xml[after..].chars().next()?;
-        if next.is_whitespace() || next == '>' || next == '/' {
-            let end = after + xml[after..].find('>')?;
-            return Some(&xml[start..end]);
-        }
-        from = after;
-    }
-    None
 }
 
 /// Issue #165 — the unescaped value of attribute `key` in a start tag
@@ -4539,8 +4473,7 @@ pub struct Revision {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct ImageBlob {
     pub content_type: String,
-    #[serde(with = "serde_bytes")]
-    pub data: Vec<u8>,
+    pub data: media::SharedBytes,
 }
 
 /// Paragraph text alignment (Backlog #9). `Start` / `End` are
@@ -11962,31 +11895,8 @@ impl DocumentTree {
         width_emu: i64,
         height_emu: i64,
     ) -> Option<Self> {
-        /* Issue #459 - never past Word's 22 in, whoever calls. */
-        let extent = (clamp_extent_emu(width_emu), clamp_extent_emu(height_emu));
         self.try_edit_picture_at(path, at, |io| {
-            if let InlineKind::Image {
-                width_emu: w,
-                height_emu: h,
-                ..
-            } = &mut io.kind
-                && (*w, *h) != extent
-            {
-                (*w, *h) = extent;
-                return true;
-            }
-            /* Issue #860 - the handles of a horizontal line set its own size. */
-            if let InlineKind::HorizontalLine(l) = &mut io.kind {
-                let sized = horizontal_line::HorizontalLine {
-                    width: horizontal_line::HorizontalLineWidth::Emu(extent.0),
-                    height_emu: extent.1,
-                    ..l.clone()
-                };
-                let changed = *l != sized;
-                *l = sized;
-                return changed;
-            }
-            false
+            picture_edit::resize(io, width_emu, height_emu)
         })
     }
 
@@ -12053,13 +11963,7 @@ impl DocumentTree {
     ) -> Option<Self> {
         self.try_edit_picture_at(path, at, |io| {
             edit_anchor(io, |anchor| {
-                if anchor.simple_pos {
-                    anchor.position_h.relative_from = HRelativeFrom::Page;
-                    anchor.position_v.relative_from = VRelativeFrom::Page;
-                }
-                anchor.position_h.offset = FloatOffset::Emu(clamp_offset_emu(offset_h_emu));
-                anchor.position_v.offset = FloatOffset::Emu(clamp_offset_emu(offset_v_emu));
-                anchor.simple_pos = false;
+                picture_edit::place_anchor(anchor, Some(offset_h_emu), Some(offset_v_emu));
             })
         })
     }
@@ -18358,7 +18262,7 @@ mod tests {
     fn split_at_keeps_each_inline_object_with_its_sentinel() {
         let img = |rel: &str| ImageBlob {
             content_type: "image/png".into(),
-            data: rel.as_bytes().to_vec(),
+            data: rel.as_bytes().to_vec().into(),
         };
         let at = |off: u32| LogicalPos::new(BlockPath::top(0), off);
         let d = DocumentTree::from_text("abcd")

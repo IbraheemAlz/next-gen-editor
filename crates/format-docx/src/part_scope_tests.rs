@@ -39,7 +39,9 @@ fn bytes_of(doc: &DocumentTree, object: &InlineObject) -> Vec<u8> {
     else {
         panic!("no picture: {object:?}");
     };
-    doc.media[media_key.as_ref().unwrap_or(rel_id)].data.clone()
+    doc.media[media_key.as_ref().unwrap_or(rel_id)]
+        .data
+        .to_vec()
 }
 
 /// Put `object` at the end of the first paragraph of `blocks`.
@@ -144,7 +146,7 @@ fn a_new_picture_is_not_the_one_whose_old_id_it_has() {
     one has its number. */
     let unused = ImageBlob {
         content_type: "image/png".into(),
-        data: HEADER.to_vec(),
+        data: HEADER.to_vec().into(),
     };
     doc.media.insert("word/media/image1.png".into(), unused);
     let at = engine::LogicalPos {
@@ -154,7 +156,7 @@ fn a_new_picture_is_not_the_one_whose_old_id_it_has() {
     let picture = |doc: &DocumentTree, bytes: &[u8]| {
         let blob = ImageBlob {
             content_type: "image/png".into(),
-            data: bytes.to_vec(),
+            data: bytes.to_vec().into(),
         };
         let at = at.clone();
         doc.insert_inline_image_at(at, blob, 914_400, 914_400)
@@ -208,7 +210,7 @@ fn what_an_object_names_by_part_gets_a_row_or_a_part() {
         "word/media/nge_img_7.png".into(),
         ImageBlob {
             content_type: "image/png".into(),
-            data: PASTED.to_vec(),
+            data: PASTED.to_vec().into(),
         },
     );
     media.insert(
@@ -216,7 +218,8 @@ fn what_an_object_names_by_part_gets_a_row_or_a_part() {
         ImageBlob {
             content_type: CHART_CONTENT_TYPE.into(),
             data: b"<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"/>"
-                .to_vec(),
+                .to_vec()
+                .into(),
         },
     );
     for bytes in [

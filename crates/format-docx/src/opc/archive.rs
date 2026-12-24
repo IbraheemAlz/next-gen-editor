@@ -1320,7 +1320,7 @@ fn register_part_media(
                 entry.clone(),
                 ImageBlob {
                     content_type: guess_image_mime(&entry).to_string(),
-                    data: bytes,
+                    data: bytes.into(),
                 },
             );
         }

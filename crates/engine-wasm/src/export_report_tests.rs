@@ -31,7 +31,7 @@ fn export(e: &mut Engine, conformance: PdfConformance) -> (Vec<u8>, u32, Vec<Exp
 fn blob(content_type: &str, data: Vec<u8>) -> engine::ImageBlob {
     engine::ImageBlob {
         content_type: content_type.to_string(),
-        data,
+        data: data.into(),
     }
 }
 

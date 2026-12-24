@@ -3,6 +3,8 @@
  * its centre. Pure geometry for the hit test, the selection outline and the
  * resize handles; no DOM, unit-tested. */
 
+import type { PictureOffset } from '../engine/types';
+
 export interface FrameRect {
     x: number;
     y: number;
@@ -62,6 +64,86 @@ export function resizedFrame(
     if (floating || degrees === 0) return sized;
     const [was, now] = [frameBounds(r, degrees), frameBounds(sized, degrees)];
     return { x: r.x + was.x - now.x, y: r.y + was.y - now.y, w, h };
+}
+
+/** The frame `r`, turned by `degrees`, made `w x h` while the point at
+ *  fraction `(fx, fy)` of it keeps its place on the page: what pulling the
+ *  handle opposite that point does to a floating picture (issue #853). */
+export function resizedAbout(
+    r: FrameRect,
+    degrees: number,
+    w: number,
+    h: number,
+    fx: number,
+    fy: number,
+): FrameRect {
+    /* The centre moves by what the point would have moved, the other way; along
+       the frame first, then on the page. */
+    const c = alongFrame((fx - 0.5) * (r.w - w), (fy - 0.5) * (r.h - h), -degrees);
+    return {
+        x: r.x + (r.w - w) / 2 + c.dx,
+        y: r.y + (r.h - h) / 2 + c.dy,
+        w,
+        h,
+    };
+}
+
+/** The distances of a floating picture whose frame goes from `was` to `now`;
+ *  `undefined` when it stays where it is. An axis it does not move along is
+ *  left out, and so is an aligned one: a picture centred on the page stays
+ *  centred on it (issue #853). */
+export function offsetAfter(
+    placed: {
+        offset: { readonly h_emu: number; readonly v_emu: number };
+        alignedH: boolean;
+        alignedV: boolean;
+    },
+    emuPerPx: number,
+    was: FrameRect,
+    now: FrameRect,
+): PictureOffset | undefined {
+    const h = placed.alignedH ? 0 : Math.round((now.x - was.x) * emuPerPx);
+    const v = placed.alignedV ? 0 : Math.round((now.y - was.y) * emuPerPx);
+    if (h === 0 && v === 0) return undefined;
+    return {
+        ...(h === 0 ? {} : { h_emu: placed.offset.h_emu + h }),
+        ...(v === 0 ? {} : { v_emu: placed.offset.v_emu + v }),
+    };
+}
+
+/** How far above the frame the rotation handle stands, and how much room it
+ *  takes there (CSS px; `.image-rotate` in `editor.css`). */
+export const KNOB_REACH = 24;
+const KNOB_ROOM = 8;
+
+/** `frameBounds`, taller by what the rotation handle of the turned frame
+ *  reaches above or below it: what the picture's toolbar keeps clear of. */
+export function boundsWithKnob(r: FrameRect, degrees: number): FrameRect {
+    const b = frameBounds(r, degrees);
+    const knob = r.y + r.h / 2 - (r.h / 2 + KNOB_REACH) * Math.cos((degrees * Math.PI) / 180);
+    const top = Math.min(b.y, knob - KNOB_ROOM);
+    const bottom = Math.max(b.y + b.h, knob + KNOB_ROOM);
+    return { ...b, y: top, h: bottom - top };
+}
+
+/** The angle a frame has once its rotation handle, grabbed with the pointer
+ *  `from`, is dragged to `to` (both relative to the frame's centre), in
+ *  degrees within one turn, to a tenth. `snap`: the nearest multiple of 15
+ *  (Shift, as in Word). */
+export function turnedTo(
+    degrees: number,
+    from: { dx: number; dy: number },
+    to: { dx: number; dy: number },
+    snap: boolean,
+): number {
+    const angle = (p: { dx: number; dy: number }): number =>
+        (Math.atan2(p.dy, p.dx) * 180) / Math.PI;
+    const turned = degrees + angle(to) - angle(from);
+    const [step, per] = snap ? [15, 1] : [1, 10];
+    /* Whole steps first: the remainder of a tenth is no tenth. */
+    const steps = Math.round((turned * per) / step);
+    const turn = (360 * per) / step;
+    return ((((steps % turn) + turn) % turn) * step) / per;
 }
 
 /** The resize cursors by the direction they point in, clockwise from north;

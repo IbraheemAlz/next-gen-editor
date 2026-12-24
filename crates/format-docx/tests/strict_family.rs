@@ -97,7 +97,7 @@ fn insert_picture(doc: &DocumentTree) -> DocumentTree {
         },
         ImageBlob {
             content_type: "image/jpeg".into(),
-            data: vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, b'J', b'F', b'I', b'F'],
+            data: vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, b'J', b'F', b'I', b'F'].into(),
         },
         914_400,
         914_400,

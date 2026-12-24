@@ -54,7 +54,7 @@ describe('saveNoteCount / saveNotices (#485)', () => {
         expect(n?.kind).toBe('save-notes');
         expect(n?.lines).toEqual([describeSaveNote(replaced(2)), describeSaveNote(widened(1))]);
         expect(n?.lines?.[0]).toContain('2 characters could not be saved and were replaced');
-        expect(n?.action.length).toBeGreaterThan(5);
+        expect(n?.action?.length).toBeGreaterThan(5);
     });
 });
 
