@@ -34,8 +34,8 @@ const WHAT: {
     markup: RegExp;
     /** A part of the package that is there only because of it. */
     part?: string;
-    /** What the review pane calls it, one row each: `Inserted`. */
-    kinds?: string[];
+    /** What the card in the review pane says behind `Inserted`. */
+    words?: string;
 }[] = [
     {
         name: 'a footnote',
@@ -82,12 +82,12 @@ const WHAT: {
             await page.getByRole('menuitem', { name: /^Page break/i }).click();
         },
         markup: /<w:br w:type="page"\/>/,
-        /* It stands in a paragraph of its own (#1041). */
-        kinds: ['Paragraph split', 'Inserted', 'Paragraph split'],
+        /* In a paragraph of its own (#1041), and one change with it. */
+        words: 'Page break',
     },
 ];
 
-for (const { name, insert, markup, part, kinds = ['Inserted'] } of WHAT) {
+for (const { name, insert, markup, part, words } of WHAT) {
     test(`${name} is listed, saved as an insertion and gone when rejected (#830)`, async ({
         page,
     }) => {
@@ -98,15 +98,12 @@ for (const { name, insert, markup, part, kinds = ['Inserted'] } of WHAT) {
         await insert(page);
         await settle(page);
         const rows = reviewRows(page);
-        const listed = () => expect(rows.locator('.nge-tc__kind')).toHaveText(kinds);
-        /* One row with its own button, several in one step with the toolbar's. */
+        const listed = async () => {
+            await expect(rows.locator('.nge-tc__kind')).toHaveText(['Inserted']);
+            if (words) await expect(rows.locator('.nge-tc__words')).toHaveText(words);
+        };
         const decideIt = async (what: 'Accept' | 'Reject'): Promise<void> => {
-            if (kinds.length > 1) {
-                await openTab(page, 'Review');
-                await decideAll(page, what);
-            } else {
-                await decide(rows.first(), what);
-            }
+            await decide(rows.first(), what);
             await expect(rows).toHaveCount(0);
         };
         await listed();

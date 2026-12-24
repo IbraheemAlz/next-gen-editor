@@ -2349,6 +2349,18 @@ struct RevisionOut {
     /// `path` are rooted in it); absent for the body.
     #[serde(skip_serializing_if = "Option::is_none")]
     story: Option<review_story::RevisionStoryOut>,
+    /// The first `revision_id` of the change (`engine::Change`) this record is
+    /// part of: the records of one card of the review pane share it.
+    change: u32,
+    /// The text it covers, on one line (`engine::ChangeWords`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    text: String,
+    /// What else it covers (`engine::HELD`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    holds: Vec<&'static str>,
+    /// Which formatting it changed (`engine::LOOKS`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    look: Vec<&'static str>,
 }
 
 fn is_zero_u32(v: &u32) -> bool {
@@ -2357,9 +2369,10 @@ fn is_zero_u32(v: &u32) -> bool {
 
 /// The `revisions_snapshot()` rows: every tracked change the resolver
 /// reaches — the body's, then every other story's (issue #368), each row
-/// naming its `story`. Within a story, in document order: per paragraph its
-/// text revisions, then its mark's changes (issue #262: the empty range at
-/// the paragraph end; issue #303: one row per change, in order) — and, issue
+/// naming its `story`. Within a story, change by change in the order Next
+/// goes to them ([`engine::ChangeWords::place`]): the text revisions, the
+/// marks' changes (issue #262: the empty range at the paragraph end; issue
+/// #303: one row per change, in order) — and, issue
 /// #365, every row change of a table — each with its issue #304
 /// `revision_id` (the range alone addresses only a mark's FIRST change, and
 /// no row change; the id addresses each). Issue #440 — table cells at every
@@ -2375,9 +2388,11 @@ fn revision_rows(doc: &DocumentTree) -> Vec<RevisionOut> {
     } else {
         HashMap::new()
     };
-    entries
-        .into_iter()
-        .filter_map(|e| {
+    let words = doc.change_words(&entries);
+    let mut said: Vec<_> = entries.into_iter().zip(words).collect();
+    said.sort_by_key(|(_, words)| words.place);
+    said.into_iter()
+        .filter_map(|(e, words)| {
             let block = match e.at.path.steps.first() {
                 Some(EnginePathStep::Block(b)) => *b,
                 _ => return None,
@@ -2428,6 +2443,10 @@ fn revision_rows(doc: &DocumentTree) -> Vec<RevisionOut> {
                 path: engine_to_bridge_path(e.at.path.clone()),
                 depth,
                 story: review_story::revision_story(&e.at.story, &markers),
+                change: words.change,
+                text: words.text,
+                holds: words.holds,
+                look: words.look,
             })
         })
         .collect()

@@ -73,8 +73,11 @@ test('"Restart at 1" is recorded on every item it moves (#867)', async ({ page }
     await page.getByRole('button', { name: 'Numbering options' }).click();
     await page.getByRole('menuitem', { name: 'Restart at 1' }).click();
 
-    await expect(reviewRows(page)).toHaveCount(2);
+    await expect(reviewRows(page)).toHaveCount(1);
+    await expect(reviewRows(page)).toContainText('List');
     expect(await markers(page)).toEqual(['1.', '1.', '2.']);
+    const saved = partXml(await saveThroughFileMenu(page), 'word/document.xml');
+    expect(saved.match(/<w:pPrChange /g), 'one for each item').toHaveLength(2);
     await openTab(page, 'Review');
     await page.getByRole('button', { name: 'Reject all revisions' }).click();
     await expect(reviewRows(page)).toHaveCount(0);

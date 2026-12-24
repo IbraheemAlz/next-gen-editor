@@ -130,3 +130,12 @@ export async function pickTableSize(page: Page, cols = 3, rows = 3): Promise<voi
     await page.getByRole('menuitem', { name: `${cols} × ${rows} table`, exact: true }).click();
     await openTab(page, before);
 }
+
+/** The table context menu, for the cell the caret is in. */
+export async function openTableMenu(page: Page): Promise<void> {
+    await page.evaluate(() => {
+        document.body.dispatchEvent(
+            new MouseEvent('contextmenu', { clientX: 200, clientY: 200, bubbles: true, cancelable: true }),
+        );
+    });
+}

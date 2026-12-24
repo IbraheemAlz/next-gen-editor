@@ -18,7 +18,7 @@ import type {
     Event,
     RendererDowngrade,
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
-import type { FileSave, SessionAside } from '@nge/core';
+import type { FileSave, RevisionSnapshot, SessionAside } from '@nge/core';
 import { commandMeta } from '@nge/core/command-meta';
 import type { PictureLeftOut } from '@nge/core/paste-notes';
 import { clockFor } from './render-clock';
@@ -128,30 +128,6 @@ export interface CommentSnapshot {
     /** Issue #27 — parent comment `w:id` when this row is a threaded
      *  reply; `undefined` on top-level comments. */
     parent_id?: number;
-}
-
-/** Phase 8b — read-only snapshot row for revision tooltips. */
-export interface RevisionSnapshot {
-    block: number;
-    start: number;
-    end: number;
-    /** Issue #247 — `move-from` / `move-to` are the two halves of a
-     *  tracked move; `format` a tracked formatting change. */
-    kind: 'insert' | 'delete' | 'format' | 'move-from' | 'move-to';
-    author: string;
-    date: string;
-    /** Issue #247 — the move's range name; both halves share it. */
-    move_name?: string;
-    /** Issue #262 — a paragraph-MARK revision (a tracked paragraph split
-     *  or merge), addressed by the empty range at the paragraph end. */
-    mark?: boolean;
-    /** Issue #365 — a tracked table-ROW insertion / deletion: the row's
-     *  index in the top-level table at `block` (`start == end == 0`). */
-    row?: number;
-    /** Issue #304 — the revision's stable id (`ACCEPT_REVISION` /
-     *  `REJECT_REVISION` `revision_id`): unique per row, unchanged by
-     *  edits elsewhere. */
-    revision_id?: number;
 }
 
 /** Issue #85 — what the most recent `recover()` achieved. */

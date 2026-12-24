@@ -965,9 +965,6 @@ impl DocumentTree {
     /// every picture's U+FFFC sentinel and the hidden text (issue #857)
     /// included.
     pub(crate) fn targets_text(&self, targets: &[RangeTarget], stored: bool) -> String {
-        let (Some(first), Some(last)) = (targets.first(), targets.last()) else {
-            return String::new();
-        };
         let hidden = self.hidden_text().shown(stored);
         let noted = |t: &RangeTarget| {
             let paragraph = self.paragraph_at_path(&t.path);
@@ -991,6 +988,21 @@ impl DocumentTree {
         } else {
             ObjectText::Notes(&markers)
         };
+        self.targets_text_as(targets, &hidden, objects)
+    }
+
+    /// [`Self::targets_text`] for who asks many times: `hidden` and `objects`
+    /// are made once.
+    pub(crate) fn targets_text_as(
+        &self,
+        targets: &[RangeTarget],
+        hidden: &crate::HiddenText<'_>,
+        objects: ObjectText<'_>,
+    ) -> String {
+        let (Some(first), Some(last)) = (targets.first(), targets.last()) else {
+            return String::new();
+        };
+        let stored = matches!(objects, ObjectText::Stored);
         let (fs, ls) = (&first.path.steps, &last.path.steps);
         /* A cell (a step prefix ending in its `Cell` step) the range
         crosses: not every target lies inside it. */
