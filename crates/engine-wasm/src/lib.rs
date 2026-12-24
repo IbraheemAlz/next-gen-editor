@@ -14413,49 +14413,49 @@ impl Engine {
             (`SheetSides`). It consumes a page number — PAGE fields count
             it — and paints as an empty sheet: no bands, no body, no page
             decoration. */
-            if sect_idx > 0 && !is_continuous {
-                if section_start::SheetSides::of(&doc.settings)
+            if sect_idx > 0
+                && !is_continuous
+                && section_start::SheetSides::of(&doc.settings)
                     .blank_sheet_before(section, number_in_front)
-                {
-                    let incoming = number_in_front.saturating_add(1);
-                    number_in_front = incoming;
-                    let filler_geom = emitted_pages
-                        .last()
-                        .map(|p| (p.size, p.header_offset, p.footer_offset))
-                        .unwrap_or((
-                            Size {
-                                width: geom.width,
-                                height: geom.height,
-                            },
-                            geom.header_offset,
-                            geom.footer_offset,
-                        ));
-                    /* Issue #354 — the filler is the previous section's
-                    page: its nominal margins at the filler's OWN number,
-                    through the one per-page helper (the last page's
-                    margins are mirrored for that page's parity). */
-                    let nominal = sections.get(sect_idx - 1).map_or(geom.margins, |s| {
-                        scaled_paginator_geometry(s, scale).margins
-                    });
-                    emitted_pages.push(PageBox {
-                        size: filler_geom.0,
-                        margins: nominal.for_page(incoming, doc.settings.mirror_margins),
-                        scale,
-                        blocks: Vec::new(),
-                        header: None,
-                        footer: None,
-                        header_offset: filler_geom.1,
-                        footer_offset: filler_geom.2,
-                        footnotes: layout::NoteBand::default(),
-                        endnotes: layout::NoteBand::default(),
-                        hf_role: layout::HeaderRole::Default,
-                        page_number: incoming,
-                        floats: Vec::new(),
-                        decor: Default::default(),
-                    });
-                    blank_sheets.push(emitted_paths.len());
-                    emitted_paths.push(Vec::new());
-                }
+            {
+                let incoming = number_in_front.saturating_add(1);
+                number_in_front = incoming;
+                let filler_geom = emitted_pages
+                    .last()
+                    .map(|p| (p.size, p.header_offset, p.footer_offset))
+                    .unwrap_or((
+                        Size {
+                            width: geom.width,
+                            height: geom.height,
+                        },
+                        geom.header_offset,
+                        geom.footer_offset,
+                    ));
+                /* Issue #354 — the filler is the previous section's
+                page: its nominal margins at the filler's OWN number,
+                through the one per-page helper (the last page's
+                margins are mirrored for that page's parity). */
+                let nominal = sections.get(sect_idx - 1).map_or(geom.margins, |s| {
+                    scaled_paginator_geometry(s, scale).margins
+                });
+                emitted_pages.push(PageBox {
+                    size: filler_geom.0,
+                    margins: nominal.for_page(incoming, doc.settings.mirror_margins),
+                    scale,
+                    blocks: Vec::new(),
+                    header: None,
+                    footer: None,
+                    header_offset: filler_geom.1,
+                    footer_offset: filler_geom.2,
+                    footnotes: layout::NoteBand::default(),
+                    endnotes: layout::NoteBand::default(),
+                    hf_role: layout::HeaderRole::Default,
+                    page_number: incoming,
+                    floats: Vec::new(),
+                    decor: Default::default(),
+                });
+                blank_sheets.push(emitted_paths.len());
+                emitted_paths.push(Vec::new());
             }
             /* Phase 6b — resolve header / footer text the parser stashed
             on `doc.headers` / `doc.footers` (keyed by `r:id`) into laid-

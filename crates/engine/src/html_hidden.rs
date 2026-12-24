@@ -50,8 +50,8 @@ fn next_tag(html: &str, mut from: usize) -> Option<Tag<'_>> {
     loop {
         let at = from + html.get(from..)?.find('<')?;
         let rest = &html[at..];
-        if rest.starts_with("<!--") {
-            from = at + 4 + rest[4..].find("-->")? + 3;
+        if let Some(comment) = rest.strip_prefix("<!--") {
+            from = at + 4 + comment.find("-->")? + 3;
             continue;
         }
         let end = rest[1..].starts_with('/');
