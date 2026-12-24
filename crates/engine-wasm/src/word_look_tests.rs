@@ -3,6 +3,8 @@
 
 use super::*;
 
+#[path = "note_mark_tests.rs"]
+mod note_mark;
 #[path = "typography_tests.rs"]
 mod typography;
 

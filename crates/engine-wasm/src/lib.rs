@@ -4542,8 +4542,8 @@ fn materialize_span(
     let vert = style.vert_align.unwrap_or(engine::VertAlign::Baseline);
     let (px_factor, shift_factor) = match vert {
         engine::VertAlign::Baseline => (1.0_f32, 0.0_f32),
-        engine::VertAlign::Superscript => (0.65, 0.33),
-        engine::VertAlign::Subscript => (0.65, -0.15),
+        engine::VertAlign::Superscript => (layout::SUPERSCRIPT_SCALE, layout::SUPERSCRIPT_RAISE),
+        engine::VertAlign::Subscript => (layout::SUPERSCRIPT_SCALE, -0.15),
     };
     let base_px = (raw_base_px * px_factor).max(1.0);
     /* Issue #355 — a theme colour supersedes the cached `w:val`. Issue #1019

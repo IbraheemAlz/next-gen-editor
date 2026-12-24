@@ -112,9 +112,9 @@ pub use para_border::{
     paragraph_decor, text_inset,
 };
 pub use paragraph::{
-    FontLinePitch, InlineObjectInfo, ParagraphConfig, WrappedParagraph, layout_paragraph,
-    layout_paragraph_fragment, layout_paragraph_wrapped, layout_paragraph_wrapped_with_cap,
-    wrap_band_cap,
+    FontLinePitch, InlineObjectInfo, ParagraphConfig, SUPERSCRIPT_RAISE, SUPERSCRIPT_SCALE,
+    WrappedParagraph, layout_paragraph, layout_paragraph_fragment, layout_paragraph_wrapped,
+    layout_paragraph_wrapped_with_cap, wrap_band_cap,
 };
 pub use pattern::{MAX_PATTERN_TILES, PatternBudget, pattern_tile_bound};
 pub use row_cells::{Reach, RowCells, RowFacts};

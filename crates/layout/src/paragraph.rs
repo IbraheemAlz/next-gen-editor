@@ -117,11 +117,10 @@ pub enum InlineObjectInfoKind {
     Math(std::sync::Arc<crate::math::MathBox>),
 }
 
-/// Issue #80 — note markers shape at this fraction of the span size…
-pub const NOTE_MARK_SCALE: f32 = 0.65;
-/// …raised by this fraction of the span size above the baseline (the
-/// same superscript geometry `<w:vertAlign w:val="superscript"/>` uses).
-pub const NOTE_MARK_RAISE: f32 = 0.33;
+/// A superscript is this large, of the size of its run …
+pub const SUPERSCRIPT_SCALE: f32 = 0.65;
+/// … and raised by this much of it above the baseline.
+pub const SUPERSCRIPT_RAISE: f32 = 0.33;
 /// UTF-8 length of the U+FFFC anchor sentinel.
 pub(crate) const SENTINEL_LEN: u32 = 3;
 
@@ -2356,6 +2355,20 @@ pub(crate) fn build_line(
     }
 }
 
+/// Issue #1115 — how large the number of a note is and how far it is raised
+/// beyond what its run says. A super- or subscript run (Word's "Footnote
+/// Reference" style) has both already; one that says nothing, as a note just
+/// inserted, becomes a superscript here.
+fn note_mark_size(sf: SpanFace<'_>) -> (f32, f32) {
+    if sf.baseline_shift_px != 0.0 {
+        return (sf.px_size, 0.0);
+    }
+    (
+        (sf.px_size * SUPERSCRIPT_SCALE).max(1.0),
+        sf.px_size * SUPERSCRIPT_RAISE,
+    )
+}
+
 /// Issue #80 — shape a note marker (`"1"`, `"iv"`, …) into one superscript
 /// [`VisualRun`] standing in for its U+FFFC anchor. Every glyph maps to
 /// cluster 0 (the sentinel's byte); the first carries the marker metadata
@@ -2378,8 +2391,7 @@ fn shape_note_marker(
     faux_italic: bool,
     source_range: std::ops::Range<u32>,
 ) -> VisualRun {
-    let px_size = (sf.px_size * NOTE_MARK_SCALE).max(1.0);
-    let raise = sf.px_size * NOTE_MARK_RAISE;
+    let (px_size, raise) = note_mark_size(sf);
     let mut glyphs: Vec<PositionedGlyph> = Vec::new();
     if !drawn.is_empty() {
         /* Digits and letters are direction-neutral; shape them LTR so
@@ -2576,12 +2588,11 @@ fn shape_form_text(
 
 /// Issue #80 — advance a note marker contributes to a line, measured the
 /// way [`shape_note_marker`] will shape it.
-fn measure_note_marker(face: &text_pipeline::LoadedFont, text: &str, px_size: f32) -> f32 {
+fn measure_note_marker(face: &text_pipeline::LoadedFont, text: &str, sf: SpanFace<'_>) -> f32 {
     if text.is_empty() {
         return 0.0;
     }
-    let px = (px_size * NOTE_MARK_SCALE).max(1.0);
-    shape_text(face, text, ShapingDirection::Ltr, px).total_advance
+    shape_text(face, text, ShapingDirection::Ltr, note_mark_size(sf).0).total_advance
 }
 
 /// Sum of every glyph advance across a line's runs.
@@ -2697,7 +2708,7 @@ pub(crate) fn measure_text(
                     Some(InlineObjectInfoKind::NoteMarker { text: mark, .. }) => {
                         let (_, mark_face, drawn) =
                             symbol_face(fonts, mark, (resolved.id, resolved.face));
-                        measure_note_marker(mark_face, &drawn, sf.px_size)
+                        measure_note_marker(mark_face, &drawn, sf)
                     }
                     Some(InlineObjectInfoKind::FormBox { size_px, .. }) => {
                         form_box_measure(*size_px, sf.px_size).1
