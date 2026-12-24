@@ -834,8 +834,7 @@ fn toc_switches_from_bridge(s: &bridge::TocSwitches) -> engine::TocSwitches {
         hide_in_web: s.hide_in_web,
         use_outline_levels: s.use_outline_levels,
         no_page_numbers: (!s.page_numbers).then_some((1, 9)),
-        custom_styles: Vec::new(),
-        captions: None,
+        ..Default::default()
     }
 }
 
@@ -21265,12 +21264,9 @@ impl Engine {
         }
     }
 
-    /// The page every paragraph of the body starts on, from a full layout of
-    /// `doc`; `None` before there can be one (no fonts yet).
-    pub(crate) fn first_pages(
-        &self,
-        doc: &DocumentTree,
-    ) -> Option<HashMap<EngineBlockPath, String>> {
+    /// The page the text of the body is on, from a full layout of `doc`;
+    /// `None` before there can be one (no fonts yet).
+    pub(crate) fn page_labels(&self, doc: &DocumentTree) -> Option<engine::PageLabels> {
         let (pages, _fonts, page_paths, _info) = self
             .build_pages_of(
                 doc.clone(),
@@ -21281,7 +21277,7 @@ impl Engine {
                 BandScope::Saved,
             )
             .ok()?;
-        Some(field_layout::first_page_labels(doc, &pages, &page_paths))
+        Some(field_layout::page_labels(doc, &pages, &page_paths))
     }
 
     /// Issue #81 — every TOC regenerated with live page numbers. The
@@ -21296,34 +21292,27 @@ impl Engine {
         if !doc.has_toc() {
             return (doc.clone(), false);
         }
-        type Refs = Option<Vec<Option<String>>>;
-        let stamp = |refs: Option<&Refs>| -> DocumentTree {
-            match refs {
+        type Refs = Option<std::collections::BTreeMap<engine::TocPlace, String>>;
+        let stamp = |refs: &Refs| {
+            doc.regenerate_tocs(&|at| refs.as_ref().and_then(|refs| refs.get(&at).cloned()))
+        };
+        let measure = |d: &DocumentTree| -> Refs {
+            let labels = self.page_labels(d)?;
+            let shown = |(place, at)| Some((place, labels.at(&at)?.to_owned()));
+            Some(d.toc_places().into_iter().filter_map(shown).collect())
+        };
+        let result = layout::converge_page_refs(1, |prev: Option<&Refs>| {
+            measure(&match prev {
                 /* Initial guess: a one-digit placeholder — the common
                 case, so round 1 usually confirms round 0. */
                 None => doc.regenerate_tocs(&|_| Some("0".to_string())).0,
-                Some(Some(v)) => doc.regenerate_tocs(&|ord| v.get(ord).cloned().flatten()).0,
-                Some(None) => doc.regenerate_tocs(&|_| None).0,
-            }
-        };
-        let measure = |d: &DocumentTree| -> Refs {
-            let labels = self.first_pages(d)?;
-            Some(
-                d.toc_content_paths()
-                    .iter()
-                    .map(|path| labels.get(path).cloned())
-                    .collect(),
-            )
-        };
-        let result = layout::converge_page_refs(1, |prev: Option<&Refs>| measure(&stamp(prev)));
+                Some(refs) => stamp(refs).0,
+            })
+        });
         if result.degraded.is_some() {
             note_layout_degradation(LayoutDegradeReason::PageRefCap);
         }
-        let final_refs = result.refs;
-        match final_refs {
-            Some(v) => doc.regenerate_tocs(&|ord| v.get(ord).cloned().flatten()),
-            None => doc.regenerate_tocs(&|_| None),
-        }
+        stamp(&result.refs)
     }
 
     /// `Command::InsertToc` (issue #81) — insert a TOC stub at `at` and
@@ -35064,7 +35053,7 @@ mod tests {
             let want = format!(
                 "{}\t{}",
                 h.text,
-                page_of(h.path.last_block_index().unwrap()).expect("heading laid out")
+                page_of(h.at.path.last_block_index().unwrap()).expect("heading laid out")
             );
             assert_eq!(e, &want, "entry for `{}`", h.text);
         }
@@ -35123,8 +35112,10 @@ mod tests {
         assert_eq!(fp, PINNED_TOC_FINGERPRINT, "TOC fixture geometry changed");
     }
 
-    /// Recorded on this change via `--nocapture` (issue #81).
-    const PINNED_TOC_FINGERPRINT: u64 = 0xf80dba0148668bac;
+    /// Recorded via `--nocapture` (issue #81); issue #146 moved it from
+    /// `0xf80dba0148668bac`: a level steps in by the size of the body text,
+    /// 240 twips here, and no longer by 220 in every document.
+    const PINNED_TOC_FINGERPRINT: u64 = 0x6df697e2b9f2424e;
 
     #[test]
     fn f9_regenerates_after_a_heading_edit_and_a_page_shift() {
@@ -37115,6 +37106,10 @@ mod visible_text_tests;
 /// test's `layout_paragraph`-simulated TOC-entry-shaped paragraph).
 #[cfg(test)]
 mod toc_pdf_export_tests;
+
+/// Issues #154 / #147 — the page a table of contents names for a heading.
+#[cfg(test)]
+mod toc_page_tests;
 
 /// Issue #258 — the rest of the `tools/pdf-validate` tier-a corpus:
 /// images, a bordered/shaded table, justified Arabic (Kashida), and

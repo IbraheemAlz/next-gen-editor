@@ -515,6 +515,7 @@ mod page_breaks;
 #[cfg(test)]
 mod page_breaks_tests;
 pub mod page_decor;
+mod page_labels;
 /// Issue #1050 — the page numbers of the headers and footers.
 pub mod page_numbers;
 pub use drop_cap::{DropCapSettings, DropCapSite, DropCapSize};
@@ -533,6 +534,8 @@ pub mod text_ground;
 pub mod text_input;
 pub mod theme;
 
+/// Issue #148 — `TC` fields, the entries marked in the text.
+mod tc_fields;
 pub mod toc;
 /// Issue #860 — the text watermark of the headers.
 pub mod watermark;
@@ -543,16 +546,17 @@ pub mod word_defaults;
 pub mod words;
 pub use fields::{
     FieldCodeRefusal, FieldEnv, FieldInstruction, FieldSite, FieldStory, FieldSwitch, PageContext,
-    TocCaptions, TocSwitches, TypedField, render_date_time_picture,
+    TocCaptions, TocMarked, TocSwitches, TypedField, render_date_time_picture,
 };
 pub use package::{MediaRef, PackageEntry, SourcePackage};
+pub use page_labels::PageLabels;
 pub use protection::{DocumentProtection, FormEdit, FormRegion, ProtectionEdit};
 pub use theme::{
     ColorScheme, ColorSchemeMapping, DocumentTheme, FontBinding, FontClass, FontScheme,
     ResolvedFont, RunFontBindings, SchemeColor, ThemeColorRef, ThemeFontLang, ThemeFontRef,
     ThemeFonts,
 };
-pub use toc::{TocEntry, TocHeading};
+pub use toc::{TocEntry, TocHeading, TocPlace};
 
 /// Top-level document block (Phase 5 PR 1). Tables sit alongside
 /// paragraphs in the body; future block variants (Phase 7 floating
@@ -5920,7 +5924,11 @@ impl Paragraph {
         grows the field (the cached result was hand-edited — the next
         resolution overwrites it wholesale). */
         for f in &mut self.fields {
-            if f.start >= off {
+            /* Issue #984 — the end of a multi-paragraph field is a point,
+            and text typed at it follows it: below the entries of a table of
+            contents it is the document's own. */
+            let ends_here = f.span == Some(FieldSpan::Tail) && f.end == off;
+            if f.start >= off && !ends_here {
                 f.start += len;
                 f.end += len;
             } else if f.end > off {

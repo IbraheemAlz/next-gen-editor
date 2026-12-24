@@ -10782,7 +10782,7 @@ mod tests {
         let doc = parsed
             .document
             .insert_text(engine::LogicalPos::new(engine::BlockPath::top(4), 4), "Two");
-        let (doc, changed) = doc.regenerate_tocs(&|ord| Some((ord + 3).to_string()));
+        let (doc, changed) = doc.regenerate_tocs(&|at| Some((at.paragraph + 3).to_string()));
         assert!(changed);
         let entries: Vec<String> = (0..2)
             .map(|i| doc.nth_paragraph(i).unwrap().text.clone())
@@ -10821,7 +10821,7 @@ mod tests {
             "#_Toc222"
         );
         /* A second regeneration with the same numbers is a no-op. */
-        let (_, changed) = d2.regenerate_tocs(&|ord| Some((ord + 3).to_string()));
+        let (_, changed) = d2.regenerate_tocs(&|at| Some((at.paragraph + 3).to_string()));
         assert!(!changed, "a read-back regenerated TOC is already current");
     }
 
@@ -10848,7 +10848,7 @@ mod tests {
         let doc = &parsed.document;
         let r = &doc.toc_regions()[0];
         assert_eq!((r.first, r.last, r.tail_kept), (0, 2, true));
-        let (doc, changed) = doc.regenerate_tocs(&|ord| Some((ord + 1).to_string()));
+        let (doc, changed) = doc.regenerate_tocs(&|at| Some((at.paragraph + 1).to_string()));
         assert!(changed);
         let texts: Vec<String> = (0..doc.blocks.len() as u32)
             .map(|i| doc.nth_paragraph(i).unwrap().text.clone())
@@ -10885,7 +10885,7 @@ mod tests {
             d2.nth_paragraph(2).unwrap().style_id.as_deref(),
             Some("Heading1")
         );
-        let (_, again_changed) = d2.regenerate_tocs(&|ord| Some((ord + 1).to_string()));
+        let (_, again_changed) = d2.regenerate_tocs(&|at| Some((at.paragraph + 1).to_string()));
         assert!(!again_changed, "the saved TOC is current");
     }
 
@@ -12082,6 +12082,10 @@ mod table_toggle_tests;
 #[cfg(test)]
 #[path = "writer_regen_tests.rs"]
 mod regen_tests;
+
+#[cfg(test)]
+#[path = "writer_toc_tests.rs"]
+mod toc_tests;
 
 /// Issue #419 — per-child verified reuse inside a regenerated `<w:pPr>`.
 #[cfg(test)]

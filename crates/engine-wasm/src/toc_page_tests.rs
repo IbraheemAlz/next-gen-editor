@@ -1,0 +1,162 @@
+//! Issues #154 / #147 — the page a table of contents names for a heading is
+//! the one it is on, as its number shows there: behind balanced columns, in a
+//! section numbered in Roman numerals or letters, in a table cell, in the
+//! part of a paragraph that a page break moved on.
+
+use super::shared_page_tests::{CONTINUOUS, INCH, LETTER, apply, at_scale_1, sect};
+use super::*;
+use format_docx::test_fixtures::settings_docx;
+
+fn words(n: usize) -> String {
+    let word = |i: usize| format!("word{i:03}");
+    (0..n).map(word).collect::<Vec<_>>().join(" ")
+}
+
+fn paragraph(style: &str, text: &str, sect: &str) -> String {
+    let style = match style {
+        "" => String::new(),
+        s => format!("<w:pStyle w:val=\"{s}\"/>"),
+    };
+    format!("<w:p><w:pPr>{style}{sect}</w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>")
+}
+
+fn heading(text: &str) -> String {
+    paragraph("Heading1", text, "")
+}
+
+/// `body` opened with a table of contents in front.
+fn open(body: &str, last: &str) -> Engine {
+    let mut e = at_scale_1(DocumentTree::from_text(""));
+    let open = Command::OpenDocument {
+        bytes: settings_docx(body, last, "", ""),
+        format: DocFormat::Docx,
+        name: Some("contents.docx".into()),
+        defaults: None,
+        limits: None,
+        password: None,
+    };
+    apply(&mut e, open);
+    let insert = Command::InsertToc {
+        at: Some(bridge::LogicalPos {
+            path: bridge::BlockPath::top(0),
+            offset: 0,
+        }),
+        switches: bridge::TocSwitches::default(),
+    };
+    apply(&mut e, insert);
+    e
+}
+
+fn entries(e: &Engine) -> Vec<String> {
+    let doc = e.undo.current();
+    let r = &doc.toc_regions()[0];
+    (r.first..=r.last)
+        .filter_map(|b| Some(doc.nth_paragraph(b)?.text.clone()))
+        .collect()
+}
+
+/// The page (counted from 1) the paragraph `text` is on.
+fn page_of(e: &Engine, text: &str) -> usize {
+    let doc = e.undo.current();
+    let (_, _, paths, _) = e.build_pages(1.0, false, None).expect("layout");
+    let is_it =
+        |path: &EngineBlockPath| doc.paragraph_at_path(path).is_some_and(|p| p.text == text);
+    let on = |paths: &Vec<EngineBlockPath>| paths.iter().any(is_it);
+    paths.iter().position(on).expect("on a page") + 1
+}
+
+const COLUMNS: &str = "<w:cols w:num=\"2\" w:space=\"720\"/>";
+
+#[test]
+fn behind_balanced_columns_and_in_the_numbers_of_the_section() {
+    let ends = |front: &str, back: &str| sect(front, LETTER, INCH, back);
+    let numbered = |format: &str, start: u32| {
+        let front = "<w:type w:val=\"nextPage\"/>";
+        ends(
+            front,
+            &format!("<w:pgNumType w:fmt=\"{format}\" w:start=\"{start}\"/>"),
+        )
+    };
+    let body = [
+        heading("First"),
+        paragraph("", &words(30), &ends("", "")),
+        heading("Left"),
+        paragraph("", &words(500), ""),
+        heading("Right"),
+        paragraph("", &words(60), &ends(CONTINUOUS, COLUMNS)),
+        heading("After"),
+        paragraph("", &words(500), ""),
+        heading("Late"),
+        paragraph("", "text", &ends(CONTINUOUS, "")),
+        heading("Preface"),
+        paragraph("", &words(700), ""),
+        heading("More"),
+        paragraph("", "text", &numbered("lowerRoman", 1)),
+        heading("Index"),
+    ]
+    .concat();
+    let mut e = open(&body, &numbered("upperLetter", 3));
+    let pages = [
+        "First", "Left", "Right", "After", "Late", "Preface", "More", "Index",
+    ]
+    .map(|text| page_of(&e, text));
+    assert_eq!(pages, [1, 1, 2, 2, 3, 4, 5, 6]);
+    let want = [
+        "First\t1",
+        "Left\t1",
+        "Right\t2",
+        "After\t2",
+        "Late\t3",
+        "Preface\ti",
+        "More\tii",
+        "Index\tC",
+    ];
+    assert_eq!(entries(&e), want);
+
+    /* What a `PAGEREF` in the text says is the same, and an update with
+    nothing to update is no step. */
+    let steps = e.undo.depth();
+    apply(&mut e, Command::UpdateFields);
+    assert_eq!(
+        (entries(&e), e.undo.depth()),
+        (want.map(str::to_owned).to_vec(), steps)
+    );
+}
+
+#[test]
+fn a_heading_in_a_table_cell_and_behind_the_break_of_a_table() {
+    let cell = |content: &str| {
+        format!("<w:tc><w:tcPr><w:tcW w:w=\"4680\" w:type=\"dxa\"/></w:tcPr>{content}</w:tc>")
+    };
+    let row = |a: &str, b: &str| format!("<w:tr>{}{}</w:tr>", cell(a), cell(b));
+    let text = |n: usize| paragraph("", &words(n), "");
+    let rows = [
+        row(&heading("In a cell"), &text(4)),
+        row(&text(150), &text(4)),
+        /* This row goes over the page break: the heading below the text of
+        its cell is on the next page, the one beside it is not. */
+        row(
+            &[text(100), heading("Moved on")].concat(),
+            &heading("Beside it"),
+        ),
+    ]
+    .concat();
+    let table = format!(
+        "<w:tbl><w:tblPr><w:tblW w:w=\"9360\" w:type=\"dxa\"/><w:tblLayout w:type=\"fixed\"/></w:tblPr>\
+         <w:tblGrid><w:gridCol w:w=\"4680\"/><w:gridCol w:w=\"4680\"/></w:tblGrid>{rows}</w:tbl>"
+    );
+    let body = [heading("Before"), table, heading("After")].concat();
+    let e = open(&body, &sect("", LETTER, INCH, ""));
+    let (pages, _, _, _) = e.build_pages(1.0, false, None).expect("layout");
+    assert_eq!(pages.len(), 2, "the table goes over a page break");
+    assert_eq!(
+        entries(&e),
+        [
+            "Before\t1",
+            "In a cell\t1",
+            "Moved on\t2",
+            "Beside it\t1",
+            "After\t2"
+        ]
+    );
+}

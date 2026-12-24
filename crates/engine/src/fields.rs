@@ -42,6 +42,7 @@ use crate::Vector;
 use crate::captions::sequence_name;
 use crate::date_language::MonthForm;
 use crate::nesting::for_each_paragraph_nested;
+use crate::tc_fields::CONTENTS_LIST;
 use crate::{
     Block, BlockPath, DateCalendar, DateLanguage, DocumentTree, Field, LogicalPos, Paragraph,
     PathStep, SourceMarkup, StoryRef, TextEdit,
@@ -180,6 +181,7 @@ fn switch_argument(keyword: &str, name: &str) -> SwitchArgument {
         "HYPERLINK" => matches!(name, "m" | "n"),
         "DATE" | "TIME" => matches!(name, "h" | "l" | "s" | "u"),
         "SEQ" => matches!(name, "c" | "h" | "n"),
+        "TC" => name == "n",
         _ => false,
     };
     if flag {
@@ -281,20 +283,29 @@ pub struct TocCaptions {
     pub with_number: bool,
 }
 
-/// Issue #81 — the `TOC` switches the engine honours. TC-entry switches
-/// (`\f`, `\l`) and bookmark scoping (`\b`) are out of scope and
-/// round-trip verbatim in the instruction.
+/// Issue #148 — the `TC` fields a table of contents lists: those of one
+/// list (`\f`), of some levels (`\l`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TocMarked {
+    pub list: String,
+    pub levels: (u8, u8),
+}
+
+/// Issue #81 — the `TOC` switches the engine honours. The chapter number in
+/// front of a page number (`\s`, `\d`) is not one of them; it stays in the
+/// instruction as it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TocSwitches {
-    /// `\o "a-b"` — heading outline levels, 1-based inclusive. `None`
-    /// when `\o` is absent (only `\t` / `\u` sources contribute).
+    /// `\o "a-b"` — the built-in heading styles of these levels, 1-based
+    /// inclusive. `None` when `\o` is absent.
     pub outline_levels: Option<(u8, u8)>,
     /// `\h` — entries are internal hyperlinks to `_Toc*` bookmarks.
     pub hyperlinks: bool,
     /// `\z` — hide tab leaders and page numbers in Web layout. Carried
     /// verbatim; print layout (the only view) ignores it.
     pub hide_in_web: bool,
-    /// `\u` — also collect paragraphs by their DIRECT outline level.
+    /// `\u` — also collect paragraphs by their outline level, their own or
+    /// their style's.
     pub use_outline_levels: bool,
     /// `\n "a-b"` — omit page numbers for these levels (1-based). A
     /// bare `\n` omits them for every level.
@@ -304,6 +315,16 @@ pub struct TocSwitches {
     /// `\c` / `\a`: a table of figures. It lists these captions, no
     /// headings.
     pub captions: Option<TocCaptions>,
+    /// `\f` / `\l` — entries marked in the text.
+    pub marked: Option<TocMarked>,
+    /// `\b Name` — only what this bookmark covers is listed.
+    pub bookmark: Option<String>,
+    /// `\p "x"` — stands between an entry and its page number instead of
+    /// the tab.
+    pub separator: Option<String>,
+    /// `\w` / `\x` — tabs, and line breaks, stay in the entries.
+    pub keep_tabs: bool,
+    pub keep_breaks: bool,
 }
 
 impl Default for TocSwitches {
@@ -317,9 +338,17 @@ impl Default for TocSwitches {
             no_page_numbers: None,
             custom_styles: Vec::new(),
             captions: None,
+            marked: None,
+            bookmark: None,
+            separator: None,
+            keep_tabs: false,
+            keep_breaks: false,
         }
     }
 }
+
+/// The longest text `\p` puts in front of a page number, in characters.
+const MAX_TOC_SEPARATOR_CHARS: usize = 5;
 
 fn parse_level_range(arg: Option<&str>) -> Option<(u8, u8)> {
     let a = arg?.trim();
@@ -359,9 +388,10 @@ impl TocSwitches {
         };
         let mut custom_styles = Vec::new();
         if let Some(arg) = ins.switch_arg("t") {
-            /* Word writes `Style,level` pairs with the list separator
-            (`,` or `;`). */
-            let parts: Vec<&str> = arg.split([',', ';']).map(str::trim).collect();
+            /* `Style,level` pairs with the list separator of whoever wrote
+            it: where that is `;`, a comma belongs to a style's name. */
+            let separator = if arg.contains(';') { ';' } else { ',' };
+            let parts: Vec<&str> = arg.split(separator).map(str::trim).collect();
             for pair in parts.chunks(2) {
                 let Some(name) = pair.first() else {
                     continue;
@@ -379,6 +409,10 @@ impl TocSwitches {
                 with_number: switch == "c",
             })
         };
+        let marked = (ins.has_switch("f") || ins.has_switch("l")).then(|| TocMarked {
+            list: ins.switch_arg("f").unwrap_or(CONTENTS_LIST).to_owned(),
+            levels: parse_level_range(ins.switch_arg("l")).unwrap_or((1, 9)),
+        });
         Self {
             captions: captions("c").or_else(|| captions("a")),
             outline_levels,
@@ -387,6 +421,13 @@ impl TocSwitches {
             use_outline_levels: ins.has_switch("u"),
             no_page_numbers,
             custom_styles,
+            marked,
+            bookmark: ins.switch_arg("b").map(str::to_owned),
+            separator: ins
+                .switch_arg("p")
+                .map(|p| p.chars().take(MAX_TOC_SEPARATOR_CHARS).collect()),
+            keep_tabs: ins.has_switch("w"),
+            keep_breaks: ins.has_switch("x"),
         }
     }
 
@@ -417,6 +458,23 @@ impl TocSwitches {
                 .map(|(n, l)| format!("{n},{l}"))
                 .collect();
             out.push_str(&format!(" \\t \"{}\"", joined.join(",")));
+        }
+        if let Some(m) = &self.marked {
+            out.push_str(&format!(" \\f {}", m.list));
+            if m.levels != (1, 9) {
+                out.push_str(&format!(" \\l \"{}-{}\"", m.levels.0, m.levels.1));
+            }
+        }
+        if let Some(name) = &self.bookmark {
+            out.push_str(&format!(" \\b {name}"));
+        }
+        if let Some(separator) = &self.separator {
+            out.push_str(&format!(" \\p \"{separator}\""));
+        }
+        for (on, switch) in [(self.keep_tabs, 'w'), (self.keep_breaks, 'x')] {
+            if on {
+                out.push_str(&format!(" \\{switch}"));
+            }
         }
         if self.use_outline_levels {
             out.push_str(" \\u");
@@ -1657,9 +1715,7 @@ mod tests {
                     hyperlinks: false,
                     hide_in_web: false,
                     use_outline_levels: false,
-                    no_page_numbers: None,
-                    custom_styles: vec![],
-                    captions: None,
+                    ..Default::default()
                 }
             }
         );

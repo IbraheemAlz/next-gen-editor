@@ -116,22 +116,18 @@ fn model_cell(table: &engine::Table, row: u32, col: u32) -> Option<&engine::Tabl
     table.rows.get(row as usize)?.cells.get(col as usize)
 }
 
-/// Visit every paragraph box inside `block` that carries fields, with the
-/// model paragraph it renders and that paragraph's path (`path` is
-/// `source`'s own). Recursion follows the box tree, which the layout caps
-/// at [`MAX_TABLE_LAYOUT_DEPTH`].
-pub(crate) fn for_each_field_paragraph(
+/// Visit every paragraph box inside `block`, with the model paragraph it
+/// renders and that paragraph's path (`path` is `source`'s own). Recursion
+/// follows the box tree, which the layout caps at
+/// [`MAX_TABLE_LAYOUT_DEPTH`].
+fn for_each_placed_paragraph(
     block: &LayoutBlock,
     source: &engine::Block,
     path: &EngineBlockPath,
     f: &mut impl FnMut(&EngineBlockPath, &engine::Paragraph, &ParagraphBox),
 ) {
     match (block, source) {
-        (LayoutBlock::Paragraph(pb), engine::Block::Paragraph(sp))
-            if !pb.fields.is_empty() && fields_match(pb, sp) =>
-        {
-            f(path, sp, pb);
-        }
+        (LayoutBlock::Paragraph(pb), engine::Block::Paragraph(sp)) => f(path, sp, pb),
         (LayoutBlock::Table(tb), engine::Block::Table(t)) => {
             for tr in &tb.rows {
                 for (i, cell) in tr.cells.iter().enumerate() {
@@ -147,7 +143,7 @@ pub(crate) fn for_each_field_paragraph(
                             .clone()
                             .push(EnginePathStep::Cell { row, col })
                             .push(EnginePathStep::Block(bi));
-                        for_each_field_paragraph(inner, source_block, &inner_path, f);
+                        for_each_placed_paragraph(inner, source_block, &inner_path, f);
                     }
                 }
             }
@@ -156,43 +152,51 @@ pub(crate) fn for_each_field_paragraph(
     }
 }
 
-/// The page each body block and each paragraph with a field starts on, as
-/// its number shows there: what a table of contents or of figures (issue
-/// #866: a caption in a table cell too) and a `PAGEREF` print.
-pub(crate) fn first_page_labels(
+/// [`for_each_placed_paragraph`] over the ones that carry fields.
+pub(crate) fn for_each_field_paragraph(
+    block: &LayoutBlock,
+    source: &engine::Block,
+    path: &EngineBlockPath,
+    f: &mut impl FnMut(&EngineBlockPath, &engine::Paragraph, &ParagraphBox),
+) {
+    for_each_placed_paragraph(block, source, path, &mut |path, sp, pb| {
+        if !pb.fields.is_empty() && fields_match(pb, sp) {
+            f(path, sp, pb);
+        }
+    });
+}
+
+/// The page the text of the body is on, table cells included, as its number
+/// shows there: what a table of contents or of figures and a `PAGEREF`
+/// print. The spelling of the number is that of the section the text is in.
+pub(crate) fn page_labels(
     doc: &DocumentTree,
     pages: &[PageBox],
     page_paths: &[Vec<EngineBlockPath>],
-) -> HashMap<EngineBlockPath, String> {
+) -> engine::PageLabels {
     let language = doc.text_language();
-    let mut first: HashMap<EngineBlockPath, usize> = HashMap::new();
-    for (pi, (page, paths)) in pages.iter().zip(page_paths).enumerate() {
+    let sections = doc.effective_sections();
+    let mut out = engine::PageLabels::default();
+    for (page, paths) in pages.iter().zip(page_paths) {
         for (block, path) in page.blocks.iter().zip(paths) {
-            if let [EnginePathStep::Block(b)] = path.steps.as_slice() {
-                first.entry(path.clone()).or_insert(pi);
-                if let (LayoutBlock::Table(_), Some(source)) = (block, doc.blocks.get(*b as usize))
-                {
-                    for_each_field_paragraph(block, source, path, &mut |inner, _, _| {
-                        first.entry(inner.clone()).or_insert(pi);
-                    });
-                }
-            }
+            let [EnginePathStep::Block(b)] = path.steps.as_slice() else {
+                continue;
+            };
+            let Some(source) = doc.blocks.get(*b as usize) else {
+                continue;
+            };
+            let section = sections.partition_point(|s| s.end_block <= *b);
+            let format = sections
+                .get(section)
+                .map_or_else(Default::default, |s| s.page_num.format);
+            let label = format.render(page.page_number, language);
+            for_each_placed_paragraph(block, source, path, &mut |path, _, pb| {
+                let from = pb.lines.first().map_or(0, |line| line.source_start);
+                out.add(path, from, &label);
+            });
         }
     }
-    first
-        .into_iter()
-        .filter_map(|(path, pi)| {
-            let [EnginePathStep::Block(b), ..] = path.steps.as_slice() else {
-                return None;
-            };
-            let section = doc.section_for_block(*b);
-            let label = section
-                .page_num
-                .format
-                .render(pages[pi].page_number, language);
-            Some((path, label))
-        })
-        .collect()
+    out
 }
 
 /// Splice every value the paginator resolved inside `block` into `source`,

@@ -275,6 +275,17 @@ impl<'a> Head<'a> {
         self.attr(i, b"val")
     }
 
+    /// The text element `i` starts with (`<w:instrText>`, `<w:t>`).
+    pub(crate) fn text(&self, i: usize) -> String {
+        let n = &self.nodes[i];
+        if n.empty {
+            return String::new();
+        }
+        let inner = &self.xml[n.tag.end..n.end.max(n.tag.end)];
+        let to = inner.iter().position(|&b| b == b'<');
+        decode(&inner[..to.unwrap_or(inner.len())])
+    }
+
     /// `ST_OnOff`: an element without a value is on.
     pub(crate) fn on(&self, i: usize) -> bool {
         !matches!(self.val(i).as_deref(), Some("0" | "false" | "off"))
