@@ -61,8 +61,8 @@ test('a click on a letter over a picture behind the text goes into the text', as
     );
     const im = (await images(page))[0]!;
 
-    /* On the letters of the first line: the text's. */
-    await clickAt(page, im, 300, 2, 9);
+    /* On the first letter, in its left half: the text's. */
+    await clickAt(page, im, 300, 1, 9);
     await expect(handles(page)).toHaveCount(0);
     await page.keyboard.type('X');
     await expect.poll(() => documentText(page)).toContain('Xfirst words');
@@ -71,7 +71,7 @@ test('a click on a letter over a picture behind the text goes into the text', as
        overlay leaves the letters to the text. */
     await clickAt(page, im, 300, 200, 9);
     await expect(handles(page)).toBeVisible();
-    await clickAt(page, im, 300, 2, 9);
+    await clickAt(page, im, 300, 1, 9);
     await expect(handles(page)).toHaveCount(0);
     await page.keyboard.type('Y');
     await expect.poll(() => documentText(page)).toContain('YXfirst words');
