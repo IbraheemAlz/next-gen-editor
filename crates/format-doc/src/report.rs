@@ -11,7 +11,7 @@ pub enum LegacyContent {
     /// of those levels were imported as plain paragraphs of the deepest
     /// imported cell.
     Tables,
-    /// List numbering / bullets: the paragraphs came in without markers.
+    /// The lists are damaged: some paragraphs came in without their markers.
     Lists,
     /// Pictures and drawn objects (`0x01` / `0x08` anchors).
     Pictures,
@@ -39,8 +39,8 @@ impl LegacyContent {
                  paragraphs"
             }
             LegacyContent::Lists => {
-                "list numbering and bullets: the list paragraphs were imported without their \
-                 markers"
+                "lists, which are damaged: some paragraphs were imported without their number or \
+                 bullet"
             }
             LegacyContent::Pictures => "pictures and drawn objects",
             LegacyContent::HeadersFooters => "headers and footers, which are damaged",

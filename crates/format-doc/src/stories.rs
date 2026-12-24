@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
+use engine::numbering::resolve_story_markers;
 use engine::{
     Block, BlockPath, CommentDef, CommentRange, DocumentTree, HeaderFooterRefs, LogicalPos,
     NoteKind, NoteStory, NoteType, Paragraph, PathStep, SectionProps,
@@ -26,7 +27,8 @@ const PER_SECTION: usize = 6;
 
 impl Walk<'_> {
     /// The paragraphs of a story as the blocks of a container: tables
-    /// assembled, a paragraph last, everything formatted by the styles.
+    /// assembled, a paragraph last, everything formatted by the styles, the
+    /// lists counted.
     pub(crate) fn blocks(&mut self, paragraphs: Vec<ParaOut>) -> Vec<Block> {
         let assembled = assemble(paragraphs);
         self.report.add(LegacyContent::Tables, assembled.flattened);
@@ -35,6 +37,7 @@ impl Walk<'_> {
             blocks.push(Block::Paragraph(Paragraph::default()));
         }
         self.styles().recompute_all(&mut blocks);
+        resolve_story_markers(&mut blocks, self.lists());
         blocks
     }
 

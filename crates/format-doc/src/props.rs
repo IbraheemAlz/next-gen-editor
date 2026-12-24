@@ -25,12 +25,16 @@
 //! sprms only and the engine's one cascade (`engine::StyleCascade`) folds
 //! the chain, exactly like a `.docx` style's `<w:pPr>` / `<w:rPr>`.
 
+use engine::numbering::NumberingDefinitions;
 use engine::{
-    Alignment, GrabBag, LineHeight, MAX_POINT_FIELD_TWIPS, ParaProperties, SpanStyle,
-    TextDirection, UnderlineStyle, VertAlign,
+    Alignment, BorderStroke, CellBorders, GrabBag, LineHeight, MAX_POINT_FIELD_TWIPS,
+    MAX_TAB_STOPS, NumPr, ParaProperties, SpanStyle, TabKind, TabLeader, TabStop, TextDirection,
+    UnderlineStyle, VertAlign,
 };
 
+use crate::borders::{brc, brc80, shd, shd80};
 use crate::ffn::FontTable;
+use crate::le::u16_at;
 use crate::sprm::Prl;
 
 // Character sprms (2.6.1).
@@ -63,6 +67,8 @@ const C_F_SPEC: u16 = 0x0855;
 const C_F_DATA: u16 = 0x0806;
 const C_PIC_LOCATION: u16 = 0x6A03;
 const C_SYMBOL: u16 = 0x6A09;
+const C_SHD80: u16 = 0x4866;
+const C_SHD: u16 = 0xCA71;
 
 // Paragraph sprms (2.6.2).
 const P_ISTD: u16 = 0x4600;
@@ -83,8 +89,32 @@ const P_DYA_BEFORE: u16 = 0xA413;
 const P_DYA_AFTER: u16 = 0xA414;
 const P_DYA_LINE: u16 = 0x6412;
 const P_F_BIDI: u16 = 0x2441;
-/// List membership — read only to report what is not imported.
-pub(crate) const P_ILFO: u16 = 0x460B;
+const P_ILVL: u16 = 0x260A;
+const P_ILFO: u16 = 0x460B;
+const P_F_NO_LINE_NUMB: u16 = 0x240C;
+const P_F_NO_AUTO_HYPH: u16 = 0x242A;
+const P_CHG_TABS_PAPX: u16 = 0xC60D;
+const P_CHG_TABS: u16 = 0xC615;
+/// The top, leading, bottom, trailing and between borders ([`Edge`]), as
+/// Word 97 wrote them and as later versions do.
+const P_BRC_TOP80: u16 = 0x6424;
+const P_BRC_BETWEEN80: u16 = 0x6428;
+const P_BRC_TOP: u16 = 0xC64E;
+const P_BRC_BETWEEN: u16 = 0xC652;
+const P_SHD80: u16 = 0x442D;
+const P_SHD: u16 = 0xC64D;
+const P_F_DYA_BEFORE_AUTO: u16 = 0x245B;
+const P_F_DYA_AFTER_AUTO: u16 = 0x245C;
+const P_F_CONTEXTUAL_SPACING: u16 = 0x246D;
+
+/// `sprmPIlfo`: "no list", as Word 97 converted it from older files.
+const ILFO_NONE: i16 = -2047;
+/// `sprmPIlvl`: the list skips the paragraph.
+const ILVL_SKIPPED: u8 = 0x0C;
+/// The deepest list level.
+const MAX_ILVL: u8 = 8;
+/// A tab stop is taken away by a position at most this far from it.
+const TAB_REACH: i32 = 25;
 
 /// Word's 16-colour `Ico` palette (2.9.119 Ico); index 0 is "automatic".
 const ICO: [[u8; 3]; 17] = [
@@ -230,10 +260,18 @@ pub(crate) struct CharProps {
     ftc_ascii: Option<u16>,
     ftc_other: Option<u16>,
     ftc_bi: Option<u16>,
+    /// `sprmCShd80` / `sprmCShd`: the colour behind the text where no
+    /// highlight is.
+    shading: Option<[u8; 4]>,
     pub(crate) special: Special,
 }
 
 impl CharProps {
+    /// The font of a list marker: the ASCII one, else another it names.
+    pub(crate) fn font(&self) -> Option<u16> {
+        self.ftc_ascii.or(self.ftc_other).or(self.ftc_bi)
+    }
+
     /// Apply one character sprm (any other sprm is ignored).
     pub(crate) fn apply(&mut self, p: &Prl) {
         let toggle = Toggle::of(p);
@@ -309,6 +347,8 @@ impl CharProps {
                     s.advanced = s.advanced.clamped();
                 }
             }
+            C_SHD80 => self.shading = shd80(p.operand).flatten(),
+            C_SHD => self.shading = after_size(p).and_then(shd).flatten().flatten(),
             C_ISTD => self.istd = u16_of(p),
             C_RG_FTC0 => self.ftc_ascii = u16_of(p),
             C_RG_FTC2 => self.ftc_other = u16_of(p),
@@ -351,6 +391,7 @@ impl CharProps {
         fonts: &FontTable,
     ) -> SpanStyle {
         let mut own = self.style.clone();
+        own.bg_color = own.bg_color.or(self.shading);
         let (mut base_view, mut shown_view) = (base.clone(), shown.clone());
         for (i, t) in self.toggles.iter().enumerate() {
             if let Some(t) = t {
@@ -396,10 +437,117 @@ pub(crate) struct ParaProps {
     /// Table membership: the paragraph's table depth and whether its
     /// mark ends a cell or a row ([`crate::table`]).
     pub(crate) table: crate::table::Membership,
-    /// `sprmPIlfo`: `Some(true)` a list paragraph (list numbering is not
-    /// imported: reported instead), `Some(false)` an explicit "no list" (it
-    /// cancels a style's list), `None` unset.
-    pub(crate) list: Option<bool>,
+    /// `sprmPIlfo` and `sprmPIlvl`, which [`Self::finish`] reads.
+    ilfo: Option<i16>,
+    ilvl: Option<u8>,
+    /// The borders by [`P_BRC_TOP80`]'s order.
+    edges: [Option<BorderStroke>; 5],
+    /// What the level does to the tab stops under it.
+    tabs: Vec<TabChange>,
+}
+
+/// One step of `sprmPChgTabs` / `sprmPChgTabsPapx` (2.9.182, 2.9.183).
+#[derive(Debug, Clone, Copy)]
+enum TabChange {
+    /// Take away the stops within `reach` of `at`, in twips.
+    Clear {
+        at: i32,
+        reach: i32,
+    },
+    Set(TabStop),
+}
+
+/// The bytes behind the size byte of an operand of variable size.
+fn after_size<'b>(p: &Prl<'b>) -> Option<&'b [u8]> {
+    p.operand.get(1..)
+}
+
+/// The steps in a `PChgTabsDel` (2.9.180; `PChgTabsDelClose`, 2.9.181, when
+/// `reaches`) and the `PChgTabsAdd` (2.9.179) behind it. An operand cut short
+/// ends where its bytes do.
+fn tab_changes(b: &[u8], reaches: bool, out: &mut Vec<TabChange>) -> Option<()> {
+    let twips = |b: &[u8], i: usize| u16_at(b, 2 * i).map(|v| i32::from(v as i16));
+    let n = usize::from(*b.first()?);
+    let gone = b.get(1..1 + 2 * n)?;
+    let mut rest = b.get(1 + 2 * n..)?;
+    let reach = match reaches {
+        true => {
+            let reach = rest.get(..2 * n)?;
+            rest = &rest[2 * n..];
+            reach
+        }
+        false => &[],
+    };
+    for i in 0..n {
+        out.push(TabChange::Clear {
+            at: twips(gone, i)?,
+            reach: twips(reach, i).unwrap_or(0).max(TAB_REACH),
+        });
+    }
+    let n = usize::from(*rest.first()?);
+    let kinds = rest.get(1 + 2 * n..1 + 3 * n)?;
+    for (i, tbd) in kinds.iter().enumerate() {
+        let at = twips(&rest[1..], i)?.clamp(-MAX_POINT_FIELD_TWIPS, MAX_POINT_FIELD_TWIPS);
+        /* TBD (2.9.310): jc (2.9.300) in three bits, tlc (2.9.301) in the
+        next three. */
+        let kind = match tbd & 7 {
+            1 => TabKind::Center,
+            2 => TabKind::Right,
+            3 => TabKind::Decimal,
+            4 => TabKind::Bar,
+            _ => TabKind::Left,
+        };
+        let leader = match (tbd >> 3) & 7 {
+            _ if kind == TabKind::Bar => TabLeader::None,
+            1 => TabLeader::Dot,
+            2 => TabLeader::Hyphen,
+            3 => TabLeader::Underscore,
+            4 => TabLeader::Heavy,
+            5 => TabLeader::MiddleDot,
+            _ => TabLeader::None,
+        };
+        out.push(TabChange::Set(TabStop {
+            position_pt: at as f32 / 20.0,
+            kind,
+            leader,
+        }));
+    }
+    Some(())
+}
+
+/// The tab stops of a level that changes those `under` it. As in a `.docx`,
+/// a level that names any names all: its own, the inherited ones it leaves,
+/// and each one it takes away as a cleared one.
+fn tab_stops(under: &[TabStop], changes: &[TabChange]) -> Vec<TabStop> {
+    if changes.is_empty() {
+        return Vec::new();
+    }
+    let twips = |s: &TabStop| (s.position_pt * 20.0).round() as i32;
+    let set = |s: &&TabStop| s.kind != TabKind::Clear;
+    let mut stops: Vec<TabStop> = under.iter().filter(set).copied().collect();
+    for change in changes {
+        match *change {
+            TabChange::Clear { at, reach } => stops.retain(|s| (twips(s) - at).abs() > reach),
+            TabChange::Set(stop) => {
+                stops.retain(|s| twips(s) != twips(&stop));
+                if stops.len() < MAX_TAB_STOPS {
+                    stops.push(stop);
+                }
+            }
+        }
+    }
+    for s in under.iter().filter(set) {
+        if !stops.iter().any(|t| twips(t) == twips(s)) {
+            stops.push(TabStop {
+                kind: TabKind::Clear,
+                leader: TabLeader::None,
+                ..*s
+            });
+        }
+    }
+    stops.sort_by(|a, b| a.position_pt.total_cmp(&b.position_pt));
+    stops.truncate(MAX_TAB_STOPS);
+    stops
 }
 
 impl ParaProps {
@@ -491,26 +639,68 @@ impl ParaProps {
                     Some(_) => TextDirection::Rtl,
                 });
             }
-            P_ILFO => self.list = i16_of(p).map(|v| v != 0 && v != -2047),
+            P_ILFO => self.ilfo = i16_of(p),
+            P_ILVL => self.ilvl = p.operand.first().copied(),
+            /* The number beside an automatic gap does not count. */
+            P_F_DYA_BEFORE_AUTO => props.auto_spacing.before = bool8(p),
+            P_F_DYA_AFTER_AUTO => props.auto_spacing.after = bool8(p),
+            P_F_CONTEXTUAL_SPACING => props.contextual_spacing = bool8(p),
+            P_F_NO_LINE_NUMB => props.suppress_line_numbers = bool8(p),
+            P_F_NO_AUTO_HYPH => props.suppress_auto_hyphens = bool8(p),
+            P_SHD80 => props.shading = shd80(p.operand).flatten(),
+            P_SHD => props.shading = after_size(p).and_then(shd).flatten().flatten(),
+            P_BRC_TOP80..=P_BRC_BETWEEN80 => {
+                self.edges[usize::from(p.op - P_BRC_TOP80)] = brc80(p.operand, true);
+            }
+            P_BRC_TOP..=P_BRC_BETWEEN => {
+                let stroke = after_size(p).and_then(|b| brc(b, true));
+                self.edges[usize::from(p.op - P_BRC_TOP)] = stroke;
+            }
+            P_CHG_TABS_PAPX | P_CHG_TABS => {
+                if let Some(b) = after_size(p) {
+                    tab_changes(b, p.op == P_CHG_TABS, &mut self.tabs);
+                }
+            }
             _ => {
                 self.table.apply(p);
             }
         }
     }
 
-    /// The final properties of this level. `inherited_rtl` is the
-    /// direction the styles under it give the paragraph when the level
-    /// sets none itself. Jc (2.9.130): 0 left, 1 center, 2 right, 3 both,
-    /// 4 distributed, 5 / 7 / 8 the Kashida justifications, 9 Thai
-    /// distributed. A logical value (sprmPJc) is relative to the reading
-    /// order, like the engine's `Start` / `End`; a physical one
-    /// (sprmPJc80) is turned around for a right-to-left paragraph.
-    pub(crate) fn finish(mut self, inherited_rtl: bool) -> ParaProps {
+    /// The final properties of this level over `under`, what the styles
+    /// under it give, in a document with these `lists`. Jc (2.9.130): 0 left,
+    /// 1 center, 2 right, 3 both, 4 distributed, 5 / 7 / 8 the Kashida
+    /// justifications, 9 Thai distributed. A logical value (sprmPJc) is
+    /// relative to the reading order, like the engine's `Start` / `End`; a
+    /// physical one (sprmPJc80) is turned around for a right-to-left
+    /// paragraph.
+    pub(crate) fn finish(
+        mut self,
+        under: &ParaProperties,
+        lists: &NumberingDefinitions,
+    ) -> ParaProps {
+        let direction = self.props.direction.or(under.direction);
+        let rtl = direction == Some(TextDirection::Rtl);
+        self.props.list_item = self.list(lists);
+        self.props.tab_stops = tab_stops(&under.tab_stops, &self.tabs);
+        if self.edges.iter().any(Option::is_some) {
+            /* The leading edge is the right one of a right-to-left
+            paragraph. */
+            let [top, leading, bottom, trailing, between] = std::mem::take(&mut self.edges);
+            let (left, right) = match rtl {
+                true => (trailing, leading),
+                false => (leading, trailing),
+            };
+            self.props.borders = Some(CellBorders {
+                top,
+                left,
+                bottom,
+                right,
+                inside_h: between,
+                inside_v: None,
+            });
+        }
         if let Some((jc, physical)) = self.jc {
-            let rtl = self
-                .props
-                .direction
-                .map_or(inherited_rtl, |d| d == TextDirection::Rtl);
             let flip = physical && rtl;
             self.props.alignment = Some(match jc {
                 1 => Alignment::Center,
@@ -522,5 +712,53 @@ impl ParaProps {
             });
         }
         self
+    }
+
+    /// The list this level puts the paragraph in, or takes it out of. A
+    /// negative index is one whose level leaves the paragraph's own indents
+    /// alone, which own indents always are here.
+    fn list(&self, lists: &NumberingDefinitions) -> Option<NumPr> {
+        if self.ilvl == Some(ILVL_SKIPPED) || matches!(self.ilfo, Some(0 | ILFO_NONE)) {
+            return Some(NumPr::NO_LIST);
+        }
+        let num_id = self.ilfo.map(|v| u32::from(v.unsigned_abs()));
+        let list = NumPr {
+            num_id: num_id.filter(|id| lists.num_instances.contains_key(id)),
+            ilvl: self.ilvl.filter(|&l| l <= MAX_ILVL),
+        };
+        (list != NumPr::default()).then_some(list)
+    }
+
+    /// `true` for a paragraph in a list the document does not define.
+    pub(crate) fn has_lost_list(&self, lists: &NumberingDefinitions) -> bool {
+        self.ilfo.is_some_and(|v| {
+            v != 0 && v != ILFO_NONE && !lists.num_instances.contains_key(&v.unsigned_abs().into())
+        })
+    }
+
+    /// The properties as a paragraph's own. Those a `.docx` paragraph keeps
+    /// as the bytes it was read from
+    /// (`format_docx::schema::ct_ppr::ppr_child_is_read_only`) get theirs, or
+    /// a save would lose them.
+    pub(crate) fn direct(self) -> ParaProperties {
+        let mut props = self.props;
+        let bag = &mut props.grab_bag;
+        let mut on_off = |name: &str, value: Option<bool>| {
+            let off = match value {
+                None => return,
+                Some(true) => "",
+                Some(false) => " w:val=\"0\"",
+            };
+            GrabBag::push_into(bag, format!("<w:{name}{off}/>").into_bytes());
+        };
+        on_off("widowControl", props.widow_control);
+        on_off("suppressLineNumbers", props.suppress_line_numbers);
+        on_off("suppressAutoHyphens", props.suppress_auto_hyphens);
+        on_off("contextualSpacing", props.contextual_spacing);
+        if let Some(level) = props.outline_level {
+            let xml = format!("<w:outlineLvl w:val=\"{level}\"/>");
+            GrabBag::push_into(bag, xml.into_bytes());
+        }
+        props
     }
 }

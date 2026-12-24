@@ -22,6 +22,8 @@
 //!   [`props`] reads it) apart from what their styles give ([`stsh`],
 //!   [`styles`], [`ffn`]): the engine's one cascade puts the two together, as
 //!   for a `.docx`;
+//! - lists as the engine's numbering definitions, which count them
+//!   ([`lists`]);
 //! - tables from the cell and row marks ([`table`], [`tap`], [`borders`]);
 //! - fields and links ([`fields`]); the notes, the bookmarks and the text the
 //!   comments are about, which the table stream attaches to places in the
@@ -55,7 +57,10 @@ mod fib;
 mod fields;
 mod fkp;
 mod le;
+mod lists;
 mod nfc;
+#[cfg(test)]
+mod paragraph_tests;
 mod piece;
 mod plc;
 mod props;
@@ -201,7 +206,9 @@ fn read_streams(fib: &fib::Fib, streams: &Streams) -> Result<DocImport, DocError
         LegacyContent::Styles,
         u32::from(stsh_damaged || fonts_damaged),
     );
-    let styles = styles::StyleSheet::new(stsh.as_ref(), fonts);
+    let (lists, lists_damaged) = lists::read(table, fib, &fonts);
+    report.add(LegacyContent::Lists, u32::from(lists_damaged));
+    let styles = styles::StyleSheet::new(stsh.as_ref(), fonts, &lists);
     let anchors = Anchors::read(table, fib, &mut report);
     let dop = {
         let (fc, lcb) = fib.pair(pair::DOP);
@@ -216,6 +223,7 @@ fn read_streams(fib: &fib::Fib, streams: &Streams) -> Result<DocImport, DocError
         papx: &papx,
         sect_ends: &sect_ends,
         styles: &styles,
+        lists: &lists,
         anchors: &anchors,
     };
     let mut walk = Walk::new(source, budget, report);
@@ -260,6 +268,7 @@ fn read_streams(fib: &fib::Fib, streams: &Streams) -> Result<DocImport, DocError
     bands.install(&mut document);
     stories::notes_and_comments(&mut walk, &mut document)?;
     let not_imported = walk.finish();
+    *document.numbering_mut() = lists;
 
     /* The style table and the document defaults, exactly where the
     `.docx` reader puts its `styles.xml` (set after the tree is built: the

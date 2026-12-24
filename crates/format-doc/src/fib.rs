@@ -84,6 +84,9 @@ pub(crate) mod pair {
     /// `fcPlcfendRef` / `fcPlcfendTxt` — the endnotes.
     pub(crate) const PLCF_END_REF: usize = 46;
     pub(crate) const PLCF_END_TXT: usize = 47;
+    /// `fcPlfLst`, `fcPlfLfo` — the lists, and what paragraphs name them by.
+    pub(crate) const PLF_LST: usize = 73;
+    pub(crate) const PLF_LFO: usize = 74;
     /// `fcAtrdExtra` — when each comment was made and what it answers.
     pub(crate) const ATRD_EXTRA: usize = 112;
 }

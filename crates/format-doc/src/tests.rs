@@ -1357,36 +1357,16 @@ fn a_physical_justification_reads_against_the_style_direction() {
     assert_eq!(ps[1].props.alignment, Some(Alignment::End));
 }
 
-/// A paragraph whose style is a list style is a list paragraph for the
-/// import report; an `istd` naming no style formats it with Normal.
+/// An `istd` naming no style formats the paragraph with Normal.
 #[test]
-fn style_lists_are_reported_and_an_unknown_istd_is_normal() {
+fn an_unknown_istd_is_normal() {
     let mut spec = styled_sample();
-    let sheet = spec.styles.as_mut().expect("sheet");
-    sheet.styles[2] = Some(StyleSpec::paragraph(
-        48,
-        "List Bullet",
-        0,
-        sprm::list(1),
-        Vec::new(),
-    ));
     spec.paragraphs = vec![
-        Para::plain("bullet").styled(2),
-        Para::new(vec![run("not a bullet", Vec::new())], sprm::list(0)).styled(2),
         Para::plain("unknown").styled(9),
         Para::plain("far").styled(700),
     ];
     let out = import(&spec);
-    assert_eq!(
-        out.not_imported,
-        vec![NotImported {
-            content: LegacyContent::Lists,
-            count: 1
-        }]
-    );
-    let ps = paragraphs(&out.document);
-    assert_eq!(ps[0].style_id.as_deref(), Some("ListBullet"));
-    for p in &ps[2..] {
+    for p in paragraphs(&out.document) {
         assert_eq!(p.style_id, None);
         assert_eq!(p.props.direction, Some(TextDirection::Rtl), "Normal");
     }

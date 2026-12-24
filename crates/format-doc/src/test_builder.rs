@@ -42,6 +42,7 @@
 //! later Word the FIB has 0x88 pairs and an `nFibNew`, and the text starts at
 //! byte 2048.
 
+pub mod lists;
 pub mod stories;
 
 use crate::cp1252;
@@ -210,6 +211,7 @@ pub struct DocSpec {
     pub bookmarks: Vec<BookmarkSpec>,
     /// The document properties (2.7.1 `Dop`), raw; empty writes none.
     pub dop: Vec<u8>,
+    pub lists: lists::ListsSpec,
 }
 
 impl DocSpec {
@@ -236,6 +238,7 @@ impl DocSpec {
             header_text_boxes: Vec::new(),
             bookmarks: Vec::new(),
             dop: Vec::new(),
+            lists: lists::ListsSpec::default(),
         }
     }
 
@@ -309,6 +312,12 @@ pub struct StyleSpec {
     pub papx: Vec<u8>,
     /// The `UpxChpx` grpprl (paragraph and character styles).
     pub chpx: Vec<u8>,
+    /// `StdfBase.grfstd`.
+    pub flags: u16,
+    /// `StdfPost2000`: `istdLink` and `iPriority`, written when the sheet
+    /// has room for it ([`StyleSheetSpec::std_base`]).
+    pub link: u16,
+    pub priority: u16,
 }
 
 impl StyleSpec {
@@ -322,6 +331,9 @@ impl StyleSpec {
             name: name.to_string(),
             papx,
             chpx,
+            flags: 0,
+            link: 0,
+            priority: 0,
         }
     }
 
@@ -335,6 +347,9 @@ impl StyleSpec {
             name: name.to_string(),
             papx: Vec::new(),
             chpx,
+            flags: 0,
+            link: 0,
+            priority: 0,
         }
     }
 }
@@ -392,12 +407,17 @@ impl StyleSheetSpec {
             };
             /* StdfBase: sti | flags, stk | istdBase, cupx | istdNext,
             bchUpe (patched below), grfstd; then StdfPost2000 (istdLink,
-            rsid, iftcHtml + iPriority) as zeros when the sheet says so. */
+            rsid, iftcHtml + iPriority) when the sheet says so. */
             std.extend_from_slice(&(s.sti & 0x0FFF).to_le_bytes());
             std.extend_from_slice(&(u16::from(s.stk & 0x0F) | (s.base << 4)).to_le_bytes());
             std.extend_from_slice(&(cupx | (s.next << 4)).to_le_bytes());
-            std.extend_from_slice(&[0, 0, 0, 0]);
+            std.extend_from_slice(&[0, 0]);
+            std.extend_from_slice(&s.flags.to_le_bytes());
             std.resize(usize::from(self.std_base.max(10)), 0);
+            if self.std_base >= 18 {
+                std[10..12].copy_from_slice(&s.link.to_le_bytes());
+                std[16..18].copy_from_slice(&(s.priority << 4).to_le_bytes());
+            }
             /* xstzName. */
             let name: Vec<u16> = s.name.encode_utf16().collect();
             std.extend_from_slice(&(name.len() as u16).to_le_bytes());
@@ -632,6 +652,72 @@ pub mod sprm {
     /// `sprmPIlfo`: list membership.
     pub fn list(ilfo: i16) -> Vec<u8> {
         prl(0x460B, &ilfo.to_le_bytes())
+    }
+    /// `sprmPIlvl`: the level (from 0; 12 = no number).
+    pub fn list_level(ilvl: u8) -> Vec<u8> {
+        prl(0x260A, &[ilvl])
+    }
+    /// `sprmPBrcTop80` (0), leading, bottom, trailing, `sprmPBrcBetween80`
+    /// (4): a paragraph border as Word 97 wrote it.
+    pub fn paragraph_border80(edge: u16, brc: [u8; 4]) -> Vec<u8> {
+        prl(0x6424 + edge, &brc)
+    }
+    /// `sprmPBrcTop` … `sprmPBrcBetween`: the same with an RGB colour.
+    pub fn paragraph_border(edge: u16, brc: [u8; 8]) -> Vec<u8> {
+        prl(0xC64E + edge, &[&[8u8][..], &brc].concat())
+    }
+    /// `sprmPShd`: clear shading in `rgb`.
+    pub fn paragraph_shading([r, g, b]: [u8; 3]) -> Vec<u8> {
+        prl(0xC64D, &[10, 0, 0, 0, 0xFF, r, g, b, 0, 0, 0])
+    }
+    /// `sprmPShd80`.
+    pub fn paragraph_shading80(shd: u16) -> Vec<u8> {
+        prl(0x442D, &shd.to_le_bytes())
+    }
+    /// `sprmCShd`: clear shading in `rgb` behind text.
+    pub fn char_shading([r, g, b]: [u8; 3]) -> Vec<u8> {
+        prl(0xCA71, &[10, 0, 0, 0, 0xFF, r, g, b, 0, 0, 0])
+    }
+    /// The `PChgTabsAdd` of `stops` (position, `TBD`).
+    fn added_tabs(stops: &[(i16, u8)]) -> Vec<u8> {
+        let mut v = vec![stops.len() as u8];
+        v.extend(stops.iter().flat_map(|(at, _)| at.to_le_bytes()));
+        v.extend(stops.iter().map(|(_, tbd)| tbd));
+        v
+    }
+    /// `sprmPChgTabsPapx`: take away the stops at `gone`, add `stops`.
+    pub fn tabs_papx(gone: &[i16], stops: &[(i16, u8)]) -> Vec<u8> {
+        let mut v = vec![gone.len() as u8];
+        v.extend(gone.iter().flat_map(|at| at.to_le_bytes()));
+        v.extend(added_tabs(stops));
+        v.insert(0, v.len() as u8);
+        prl(0xC60D, &v)
+    }
+    /// `sprmPChgTabs`: take away the stops near `gone` (position, reach),
+    /// add `stops`; its size byte is `cb`, or the real size.
+    pub fn tabs(gone: &[(i16, i16)], stops: &[(i16, u8)], cb: Option<u8>) -> Vec<u8> {
+        let mut v = vec![gone.len() as u8];
+        v.extend(gone.iter().flat_map(|(at, _)| at.to_le_bytes()));
+        v.extend(gone.iter().flat_map(|(_, reach)| reach.to_le_bytes()));
+        v.extend(added_tabs(stops));
+        v.insert(0, cb.unwrap_or(v.len() as u8));
+        prl(0xC615, &v)
+    }
+    /// `sprmPFDyaBeforeAuto`, `sprmPFDyaAfterAuto`.
+    pub fn auto_spacing(before: bool, after: bool) -> Vec<u8> {
+        let mut v = prl(0x245B, &[u8::from(before)]);
+        v.extend(prl(0x245C, &[u8::from(after)]));
+        v
+    }
+    /// `sprmPFContextualSpacing`.
+    pub fn contextual_spacing(on: bool) -> Vec<u8> {
+        prl(0x246D, &[u8::from(on)])
+    }
+    /// `sprmPFNoLineNumb`, `sprmPFNoAutoHyph`.
+    pub fn no_line_number_no_hyphens() -> Vec<u8> {
+        let mut v = prl(0x240C, &[1]);
+        v.extend(prl(0x242A, &[1]));
+        v
     }
     /// `sprmSXaPage` / `sprmSYaPage` (twips).
     pub fn page_size(w: u16, h: u16) -> Vec<u8> {
@@ -1275,6 +1361,13 @@ pub fn streams(spec: &DocSpec) -> (Vec<u8>, Vec<u8>) {
         put(23, ends);
     }
     put(31, spec.dop.clone());
+    if !spec.lists.lists.is_empty() {
+        let (lists, cb) = spec.lists.plf_lst();
+        put(73, lists);
+        put(74, spec.lists.plf_lfo());
+        let lst = found.iter_mut().find(|(i, _)| *i == 73).expect("put");
+        lst.1.1 = cb as u32;
+    }
 
     /* The FIB. */
     put_u16(&mut word, 0x00, 0xA5EC); // wIdent

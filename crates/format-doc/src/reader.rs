@@ -34,10 +34,11 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
+use engine::numbering::NumberingDefinitions;
 use engine::text_input::{COLUMN_BREAK, LINE_BREAK, PAGE_BREAK, REPLACEMENT};
 use engine::{
-    Bookmark, InlineKind, InlineObject, NoteKind, Paragraph, SourceMarker, SourceMarkup, SpanStyle,
-    StyleCascade, StyleRun, TextDirection,
+    Bookmark, InlineKind, InlineObject, NoteKind, ParaProperties, Paragraph, SourceMarker,
+    SourceMarkup, SpanStyle, StyleCascade, StyleRun,
 };
 
 use crate::anchors::{Anchors, What};
@@ -79,6 +80,8 @@ pub(crate) struct Source<'a> {
     pub(crate) sect_ends: &'a [u32],
     /// The paragraph / character styles and the font table.
     pub(crate) styles: &'a StyleSheet,
+    /// The lists.
+    pub(crate) lists: &'a NumberingDefinitions,
     /// The notes, the comments and the bookmarks.
     pub(crate) anchors: &'a Anchors,
 }
@@ -187,8 +190,7 @@ struct CharCache {
 /// What a paragraph style gives, before the paragraph's own formatting.
 struct StyleView {
     id: Option<String>,
-    /// The paragraph reads from right to left.
-    rtl: bool,
+    para: ParaProperties,
     /// What its runs show: the document defaults and the style chain.
     run: SpanStyle,
 }
@@ -271,6 +273,10 @@ impl<'a> Walk<'a> {
 
     pub(crate) fn styles(&self) -> &'a StyleSheet {
         self.src.styles
+    }
+
+    pub(crate) fn lists(&self) -> &'a NumberingDefinitions {
+        self.src.lists
     }
 
     pub(crate) fn anchors(&self) -> &'a Anchors {
@@ -381,9 +387,8 @@ impl<'a> Walk<'a> {
         let (styles, cascade) = (self.src.styles, &self.cascade);
         let view = self.views.entry(istd).or_insert_with(|| {
             let id = styles.paragraph_style_id(istd);
-            let para = cascade.para(&styles.para_defaults, id.as_deref());
             Rc::new(StyleView {
-                rtl: para.direction == Some(TextDirection::Rtl),
+                para: cascade.para(&styles.para_defaults, id.as_deref()),
                 run: cascade.run(&styles.run_defaults, id.as_deref()),
                 id,
             })
@@ -414,9 +419,7 @@ impl<'a> Walk<'a> {
         found: Overlays,
     ) -> Paragraph {
         let view = self.view(pp.istd);
-        /* The direction the style gives decides a physical
-        justification's side (`ParaProps::finish`). */
-        let direct_overrides = pp.finish(view.rtl).props;
+        let direct_overrides = pp.finish(&view.para, self.src.lists).direct();
         let mut spans: Vec<StyleRun> = Vec::new();
         for (start, end, p) in &build.runs {
             let (start, end) = (*start, *end);
@@ -498,9 +501,8 @@ impl<'a> Walk<'a> {
             true => Some(Box::new(self.tap(at)?)),
             false => None,
         };
-        if pp.list.or(self.src.styles.paragraph_list(pp.istd)) == Some(true) {
-            self.report.add(LegacyContent::Lists, 1);
-        }
+        let lost = pp.has_lost_list(self.src.lists);
+        self.report.add(LegacyContent::Lists, u32::from(lost));
         story.fields.paragraph_ends();
         let mut build = std::mem::take(&mut story.build);
         if is_row && build.text.is_empty() {
