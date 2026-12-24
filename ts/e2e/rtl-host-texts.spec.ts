@@ -4,6 +4,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { documentXml, storedDocx } from './helpers/docx';
 import { boot, openTab, ribbonTool, rightToLeftHost, settle, type RibbonTab } from './helpers/editor';
+import { insertPng } from './helpers/images';
 import { block, caretRectAt, openDocx } from './helpers/tables';
 
 test.beforeEach(({ page }) => rightToLeftHost(page));
@@ -54,9 +55,8 @@ test('every tab of the ribbon and what opens from it', async ({ page }) => {
         const texts = await misread(page);
         if (texts.length > 0) all[where] = texts;
     };
-    const tabs = await page.locator('.nge-ribbon').getByRole('tab').allTextContents();
     let opened = 0;
-    for (const tab of tabs) {
+    const lookThrough = async (tab: string): Promise<void> => {
         await openTab(page, tab as RibbonTab);
         await look(tab);
         const openers = page.locator('.nge-ribbon [aria-haspopup]:visible:enabled');
@@ -66,8 +66,13 @@ test('every tab of the ribbon and what opens from it', async ({ page }) => {
             await look(`${tab}, ${await openers.nth(i).getAttribute('aria-label')}`);
             await page.keyboard.press('Escape');
         }
-    }
+    };
+    const tabs = await page.locator('.nge-ribbon').getByRole('tab').allTextContents();
+    for (const tab of tabs) await lookThrough(tab);
     expect(opened, 'menus and boxes looked at').toBeGreaterThan(30);
+    /* A selected picture has a tab of its own. */
+    await insertPng(page, 'teal');
+    await lookThrough('Picture');
     expect(all).toEqual({});
 });
 
