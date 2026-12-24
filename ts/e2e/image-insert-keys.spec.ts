@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { boot, burst, documentText, settle, viewportScroll } from './helpers/editor';
 import { bootWithoutSnapshots, crash, snapshotted } from './helpers/event-log';
+import { toldSelection, watchSelection } from './helpers/selection';
 import {
     GREEN,
     RED,
@@ -61,13 +62,8 @@ async function seed(page: Page): Promise<void> {
         });
         if (t.type === 'ERROR') throw new Error(`INSERT_TABLE: ${t.message}`);
         await d({ type: 'MOVE_CARET', direction: 'DocEnd', extend: false });
-        /* Every SELECTION_CHANGED, for the caret assertions. */
-        const log: any[] = [];
-        (window as any).__selLog = log;
-        (window as any).__engineClient.subscribe((e: any) => {
-            if (e.type === 'SELECTION_CHANGED') log.push(e);
-        });
     });
+    await watchSelection(page);
 }
 
 /** Park the engine's caret at the very top of the document, far from the
@@ -90,12 +86,9 @@ async function clickPicture(page: Page, r: Img['rect']): Promise<void> {
 /** The engine's last reported caret address. */
 async function lastCaret(page: Page): Promise<{ block: number; row?: number }> {
     await settle(page);
-    return page.evaluate(() => {
-        const log = (window as any).__selLog as any[];
-        const steps = log[log.length - 1].range.end.path.steps as any[];
-        const cell = steps.find((s) => s.kind === 'CELL');
-        return { block: steps[0].idx as number, row: cell?.row as number | undefined };
-    });
+    const steps = (await toldSelection(page)).range.end.path.steps as any[];
+    const cell = steps.find((s) => s.kind === 'CELL');
+    return { block: steps[0].idx as number, row: cell?.row as number | undefined };
 }
 
 test.describe('an inserted picture (#506, #554)', () => {

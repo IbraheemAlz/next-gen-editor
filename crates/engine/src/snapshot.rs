@@ -226,15 +226,31 @@ pub struct Decoded<T> {
 
 /// Serialize `payload` behind the versioned header.
 pub fn encode<T: Serialize + ?Sized>(payload: &T) -> Result<Vec<u8>, SnapshotError> {
-    let mut out = Vec::with_capacity(4096);
+    write(payload, 4096)
+}
+
+/// [`encode`] of a whole document or package. Issue #1071 — its bytes are
+/// counted first: a buffer that doubles as it fills leaves holes behind that
+/// the next one does not fit into, and wasm memory never shrinks again. The
+/// first snapshot of a table of 15,000 cells took 96 MiB of heap that way.
+pub fn encode_document<T: Serialize + ?Sized>(payload: &T) -> Result<Vec<u8>, SnapshotError> {
+    let len = crate::msgpack::encoded_len(payload).map_err(not_encoded)?;
+    write(payload, HEADER_LEN + len)
+}
+
+fn write<T: Serialize + ?Sized>(payload: &T, room: usize) -> Result<Vec<u8>, SnapshotError> {
+    let mut out = Vec::with_capacity(room);
     out.extend_from_slice(&MAGIC);
     out.push(FORMAT_VERSION);
     /* Named fields. Positional (array) structs would be ~30 % smaller but
     only tolerate APPENDED fields; named maps tolerate any addition, which is
     the whole point of `#[serde(default)]`. */
-    crate::msgpack::encode_named(payload, &mut out)
-        .map_err(|e| SnapshotError::Encode(e.to_string()))?;
+    crate::msgpack::encode_named(payload, &mut out).map_err(not_encoded)?;
     Ok(out)
+}
+
+fn not_encoded(e: crate::msgpack::Error) -> SnapshotError {
+    SnapshotError::Encode(e.to_string())
 }
 
 /// Validate the header and return the version byte without decoding.
@@ -676,7 +692,8 @@ mod tests {
                     ..Default::default()
                 }],
                 ..Default::default()
-            }],
+            }]
+            .into(),
             ..Default::default()
         });
         let doc = raw(&DocumentTree::from_blocks([table.clone()]));
@@ -1169,6 +1186,7 @@ mod tests {
                     instruction: "FILENAME".into(),
                     span: None,
                     source: Some(Box::new(crate::FieldSource {
+                        locked: true,
                         instruction: "FILENAME".into(),
                         open: br#"<w:fldSimple w:instr=" FILENAME ">"#.to_vec(),
                         close: b"</w:fldSimple>".to_vec(),

@@ -341,6 +341,20 @@ fn a_file_of_word_97_has_comments_without_dates() {
     assert_eq!(d.comment_defs[&0].date, "");
     assert_eq!(d.comment_defs[&0].author, "بيتا");
     assert_eq!(d.comment_defs[&1].parent_id, None);
+    /* Issue #1211 — a `.docx` made of it does not say either: an empty
+    `w:date` is no date. */
+    let saved = format_docx::save_docx(&d).expect("it saves");
+    let saved = format_docx::read_docx(&saved).expect("it opens");
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let part = |name: &str| {
+        let mut parts = saved.other_entries.iter();
+        let found = parts.find(|(entry, _)| entry == name);
+        text(&found.expect("the part is there").1)
+    };
+    assert!(part("word/comments.xml").contains("w:author=\"بيتا\""));
+    for (name, bytes) in &saved.other_entries {
+        assert!(!text(bytes).contains("w:date="), "{name}");
+    }
 }
 
 #[test]

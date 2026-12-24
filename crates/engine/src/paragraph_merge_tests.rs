@@ -236,9 +236,8 @@ fn split_at_carries_straddling_overlays_to_both_halves() {
 
 /// A paste lands between the halves of the target paragraph: the
 /// single-paragraph paste keeps the target's style (it used to clear
-/// it); in a multi-paragraph paste the first piece keeps the target's
-/// style and the tail piece the last pasted paragraph's (the left side
-/// of each merge), never nothing.
+/// it); in a multi-paragraph paste both pieces of the target keep its style
+/// (issue #373: what the target's own mark ends is still the target).
 #[test]
 fn rich_paste_edges_keep_a_paragraph_style() {
     let mut d = doc(vec![heading("Title")]);
@@ -269,7 +268,7 @@ fn rich_paste_edges_keep_a_paragraph_style() {
     assert_heading(multi.nth_paragraph(0).unwrap());
     let tail = multi.nth_paragraph(1).unwrap();
     assert_eq!(tail.text, "Btle");
-    assert_eq!(tail.style_id.as_deref(), Some("Quote"));
+    assert_heading(tail);
     assert_eq!(caret, pos(1, 1));
 
     /* Pasting into an EMPTY paragraph: the pasted heading stays one. */

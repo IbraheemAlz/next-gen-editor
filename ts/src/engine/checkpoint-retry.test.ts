@@ -306,6 +306,48 @@ describe('journal retry (#390)', () => {
         expect(t.written).toEqual([1]);
     });
 
+    /* Issue #1128 - "row zero": the browser may not even open the log. */
+    it('a log that does not open is tried again on the same clock, rows or not', async () => {
+        const clock = fakeClock();
+        const health: number[] = [];
+        const written: number[] = [];
+        let opens = false;
+        const retry = createJournalRetry<string>({
+            timers: clock,
+            open: async () => {
+                if (!opens) throw new Error('blocked');
+            },
+            write: async (seq) => void written.push(seq),
+            recordGap: async () => undefined,
+            clearGap: async () => undefined,
+            onHealth: (f) => health.push(f),
+            onError: () => undefined,
+        });
+        retry.noteOpenFailed(new Error('blocked'));
+        expect(health).toEqual([1]);
+        for (const ms of [2000, 4000, 8000]) {
+            clock.advance(ms);
+            await flush();
+        }
+        expect(retry.exhausted, 'nothing was typed, and still it is said').toBe(true);
+
+        opens = true;
+        retry.noteWriteOk();
+        await flush();
+        expect(retry.exhausted, 'the first row that lands ends it').toBe(false);
+        expect(health).toEqual([1, 2, 3, 4, 0]);
+
+        opens = false;
+        retry.noteWriteFailed(7, 'a', 'x');
+        clock.advance(2000);
+        await flush();
+        expect(written, 'no row before it is open').toEqual([]);
+        opens = true;
+        clock.advance(4000);
+        await flush();
+        expect(written).toEqual([7]);
+    });
+
     it('bounds the backlog by dropping the oldest rows', () => {
         const t = setup({ backlogMax: 3 });
         for (const seq of [1, 2, 3, 4, 5]) t.retry.noteWriteFailed(seq, 'c', 'x');

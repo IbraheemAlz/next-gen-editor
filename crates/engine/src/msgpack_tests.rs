@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 fn named<T: Serialize + ?Sized>(value: &T) -> Vec<u8> {
     let mut out = Vec::new();
     encode_named(value, &mut out).expect("encodes");
+    assert_eq!(encoded_len(value).expect("counts"), out.len());
     out
 }
 

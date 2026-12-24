@@ -311,6 +311,7 @@ fn stroke(color: bridge::Color) -> Option<bridge::BridgeBorderStroke> {
         style: bridge::BridgeBorderStyle::Single,
         size_eighth_pt: 8,
         color: Some(color),
+        space_pt: None,
     })
 }
 
@@ -320,6 +321,7 @@ fn borders(e: &mut Engine, borders: BridgeCellBorders) {
         Command::SetParagraphBorders {
             range: None,
             borders,
+            edges: None,
         },
     );
 }

@@ -83,7 +83,14 @@ export class ScrollIntentLedger {
     /** Whether a scroll intent has arrived that the reveal for `req` must
      *  yield to. */
     supersedes(req: RevealRequest): boolean {
-        return this.lastDirectAt >= req.sentAt || this.lastScrollAt >= req.eventAt;
+        return this.touchedSince(req.sentAt) || this.lastScrollAt >= req.eventAt;
+    }
+
+    /** Whether the user acted on the scroller at `at` or later. A bare
+     *  `scroll` event does not say so: the browser scrolls too when the
+     *  content changes its height (issue #1112). */
+    touchedSince(at: number): boolean {
+        return this.lastDirectAt >= at;
     }
 }
 
