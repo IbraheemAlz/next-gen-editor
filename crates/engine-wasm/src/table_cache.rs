@@ -41,6 +41,7 @@
 
 use super::*;
 use crate::paragraph_cache::{ParagraphCache, paragraph_box_bytes};
+use crate::shown_rows::layout_table_box_uncached;
 use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
 
@@ -732,9 +733,12 @@ pub(crate) fn cached_table_tree_is_consistent(
     scale: f32,
     sctx: StyleContext,
 ) -> bool {
-    if !cached_table_is_consistent(cached, table) {
+    /* Issue #915 — the layout left out the rows that take no room. */
+    let shown = sctx.hidden.shown_table(table);
+    if !cached_table_is_consistent(cached, table, shown.as_ref()) {
         return false;
     }
+    let table = shown.as_ref().map_or(table, |(seen, _)| seen);
     /* Issue #356 — the cells' paragraphs were laid out (and stamped)
     with their table-style layer: checked against the same view. */
     let styled = StyledTable::new(table, &sctx, depth, scale);

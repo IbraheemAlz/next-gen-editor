@@ -463,6 +463,118 @@ fn a_hidden_paragraph_takes_a_line_only_where_its_container_shows_nothing_else()
     assert_eq!(h.collapsed(&t.rows[0].cells[0].blocks), [true, false]);
 }
 
+/// Issue #915 — a table of one column per letter of a row: `h` a hidden
+/// cell, `s` one that shows, `m` a shown one that starts a merged cell, `n`
+/// a hidden one that does, `c` the rest of it, `t` a cell with a table of
+/// hidden rows.
+fn table_of(rows: &[&str]) -> Table {
+    let secret = || Block::Paragraph(mark_hidden(runs(&[(SECRET, true)])));
+    let seen = || Block::Paragraph(runs(&[("seen", false)]));
+    let merged = |role: VMergeRole, block: Block| {
+        let mut c = cell(vec![block]);
+        c.props.v_merge = role;
+        c
+    };
+    let of = |what: char| match what {
+        'h' => cell(vec![secret(), secret()]),
+        'm' => merged(VMergeRole::Restart, seen()),
+        'n' => merged(VMergeRole::Restart, secret()),
+        'c' => merged(VMergeRole::Continue, seen()),
+        't' => cell(vec![
+            Block::Table(one_row(vec![cell(vec![secret()])])),
+            secret(),
+        ]),
+        _ => cell(vec![seen()]),
+    };
+    Table {
+        grid: vec![1000; rows[0].len()],
+        rows: rows
+            .iter()
+            .map(|row| TableRow {
+                cells: row.chars().map(of).collect(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_row_nothing_of_which_shows_takes_no_room() {
+    let d = doc(vec![runs(&[("body", false)])]);
+    let gone = |rows: &[&str]| -> String {
+        let h = d.hidden_text();
+        let t = table_of(rows);
+        let gone = h.collapsed_rows(&t);
+        for r in 0..t.rows.len() {
+            assert_eq!(h.row_collapses(&t, r), gone.get(r) == Some(&true), "{r}");
+        }
+        gone.iter().map(|&g| if g { 'x' } else { '.' }).collect()
+    };
+    assert_eq!(gone(&["ss", "ss"]), "", "an ordinary table");
+    assert_eq!(gone(&["ss", "hh", "ss"]), ".x.");
+    assert_eq!(gone(&["hh", "ss", "hh"]), "x.x");
+    assert_eq!(gone(&["ss", "hs", "ss"]), "", "one cell of the row shows");
+    assert_eq!(gone(&["hh", "hh"]), "x.", "the caret keeps a place");
+    assert_eq!(gone(&["ss", "th", "ss"]), ".x.", "a hidden table in it");
+    // A merged cell that goes through the row, begins in it, or lies in
+    // hidden rows only.
+    assert_eq!(gone(&["ms", "ch", "cs"]), ".x.");
+    assert_eq!(
+        gone(&["ss", "nh", "cs"]),
+        "",
+        "the merged cell stands there"
+    );
+    assert_eq!(gone(&["ss", "nh", "ch", "ss"]), ".xx.");
+    assert_eq!(
+        gone(&["ss", "nhh", "cnh", "scs"]),
+        "",
+        "one keeps the other"
+    );
+    // The table without them, and which rows are left.
+    let h = d.hidden_text();
+    let (shown, rows) = h.shown_table(&table_of(&["ms", "ch", "cs"])).unwrap();
+    assert_eq!((shown.rows.len(), rows), (2, vec![0, 2]));
+    assert!(h.shown_table(&table_of(&["ss", "ss"])).is_none());
+}
+
+#[test]
+fn the_caret_rests_in_no_row_that_takes_no_room() {
+    let mut d = doc(vec![runs(&[("body", false)])]);
+    let mut t = table_of(&["ss", "th", "hs"]);
+    let mut outer = one_row(vec![cell(vec![Block::Table(table_of(&["hh", "ss"]))])]);
+    outer.rows.push(table_of(&["t"]).rows.remove(0));
+    d.blocks.push_back(Block::Table(std::mem::take(&mut t)));
+    d.blocks.push_back(Block::Table(outer));
+    let h = d.hidden_text();
+    let takes = |steps: &[(u32, u32, u32)], top: u32| {
+        let mut path = BlockPath::top(top);
+        for &(row, col, at) in steps {
+            path = path
+                .push(PathStep::Cell { row, col })
+                .push(PathStep::Block(at));
+        }
+        h.takes_a_line(&d, &path, d.paragraph_at_path(&path).unwrap())
+    };
+    assert!(takes(&[(0, 0, 0)], 1));
+    assert!(!takes(&[(1, 1, 1)], 1), "the last paragraph of its cell");
+    assert!(!takes(&[(1, 0, 1)], 1));
+    assert!(!takes(&[(1, 0, 0), (0, 0, 0)], 1), "a table in the row");
+    assert!(
+        takes(&[(2, 0, 1)], 1),
+        "the row shows, so its cell has a line"
+    );
+    // A nested table's own row, and a nested table all of whose rows hide
+    // in a row that goes.
+    assert!(!takes(&[(0, 0, 0), (0, 1, 1)], 2));
+    assert!(takes(&[(0, 0, 0), (1, 1, 0)], 2));
+    assert!(!takes(&[(1, 0, 0), (0, 0, 0)], 2));
+    // Who gets the text gets the table without the row.
+    let out = d.without_hidden_text();
+    let rows = |at: usize| out.blocks.get(at).unwrap().as_table().unwrap().rows.len();
+    assert_eq!([rows(1), rows(2)], [2, 1]);
+}
+
 #[test]
 fn text_typed_beside_hidden_text_shows_in_the_formatting_of_the_visible_text() {
     let bold = SpanStyle {

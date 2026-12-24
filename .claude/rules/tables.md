@@ -83,15 +83,18 @@ paths:
   across it as well; a merged cell that reaches past the changed ones keeps its
   line, cells that stand apart (`tblCellSpacing`) are on their own. What already
   looks right is not stored; a line switched off is an explicit removal (#432),
-  and "No Color" (`CellFill::None`, `NO_COLOR` in the model, `w:fill="auto"`)
-  is stored only where a style would paint. In `TableCellsPatch.borders` an
-  absent line stays and style `None` takes it away; in the older
-  `SET_CELL_BORDERS` an absent side is no line, an absent diagonal stays. The
-  report (`Table::shared_cell_look`) says what the cells SHOW, a line drawn by
-  the cell across included; absent = they differ. Left and right in the dialog
-  and the menu are the PAGE's: `turned()` in `cellPropertiesForm.ts` is the only
-  place that maps them for a right-to-left table; the diagonals are the page's
-  everywhere. e2e: `cell-borders.spec.ts`.
+  "No Color" (`NO_COLOR`, `w:fill="auto"`) only where a style would paint. In
+  `TableCellsPatch.borders` an absent line stays, in the older
+  `SET_CELL_BORDERS` an absent side is no line. Left and right in the dialog
+  and the menu are the PAGE's (`turned()` in `cellPropertiesForm.ts`).
+- **Turned, unwrapped and fitted text (#1061)** is laid out upright and turned
+  (`engine-wasm/src/cell_flow.rs`). Whoever reads a `LineGeom` asks its methods
+  (`turned_lines.rs`), never `y_top` / `start_x`: the line may run up or down.
+- **A row may differ from its table (#1062)**: table < `<w:tblPrEx>` / `<w:jc>`
+  of the row (`engine/src/row_exceptions.rs`) < regions of the style < cell.
+- **A row nothing of which shows (#915)** is left out of the layout
+  (`HiddenText::shown_table`): find a row by `TableRowBox::source_row`, never by
+  the place of its box.
 - **Sort of paragraphs and of rows share `table_sort.rs` (#921);**
   `paragraph_run.rs` says which paragraphs a selection reaches and what their
   fields are. Whether a table has a heading row is asked of what its style draws

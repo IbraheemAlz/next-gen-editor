@@ -158,6 +158,10 @@ mod page_setup_commands;
 mod point_guard;
 #[cfg(test)]
 mod row_exceptions_tests;
+/// Issue #915 — rows nothing of which shows.
+mod shown_rows;
+#[cfg(test)]
+mod shown_rows_tests;
 mod table_cache;
 /// Issue #864 — table styles, Table Properties, distribute, AutoFit, sort.
 mod table_commands;
@@ -2845,6 +2849,8 @@ fn cell_tab_step(
             .and_then(|row| row.cells.get(cc as usize))
             .is_some_and(|cell| matches!(cell.props.v_merge, engine::VMergeRole::Continue))
     };
+    /* Issue #915 — nor into a row that takes no room. */
+    let gone = doc.hidden_text().collapsed_rows(table);
     /* A destination cell's own path. */
     let cell_path = |row: u32, col: u32| {
         let mut steps = table_path.steps.clone();
@@ -2889,7 +2895,7 @@ fn cell_tab_step(
         } else {
             return stay();
         }
-        if !is_continue(rr, cc) {
+        if !is_continue(rr, cc) && gone.get(rr as usize) != Some(&true) {
             /* Issue #551 — the first paragraph in document order, not
             `Block(0)`: a cell may start with a nested table. */
             let cell = cell_path(rr, cc);
@@ -6517,6 +6523,9 @@ struct TableLayout<'r, 'a> {
     /// Issue #356 / #875 — table address → its cells' resolved formatting
     /// and the room of their borders ([`Self::styled`]).
     styled: HashMap<usize, std::rc::Rc<StyledTable>>,
+    /// Issue #915 — table address → the table without its rows that take no
+    /// room ([`Self::shown`]); `None` where every row takes some.
+    shown: HashMap<usize, Option<std::rc::Rc<shown_rows::ShownTable>>>,
     /// Table past the cap address → its flattened paragraphs'
     /// `(min_content, max_content)`.
     flat_intrinsic: HashMap<usize, (f32, f32)>,
@@ -6569,6 +6578,7 @@ impl<'r, 'a> TableLayout<'r, 'a> {
             intrinsic: HashMap::new(),
             asked: HashMap::new(),
             styled: HashMap::new(),
+            shown: HashMap::new(),
             flat_intrinsic: HashMap::new(),
             nesting_capped: false,
             content_keys: HashMap::new(),
@@ -6645,8 +6655,9 @@ fn layout_table_box_at(
         available_width_px.to_bits(),
         tl.sctx.ground,
     );
+    let shown = tl.shown(table);
     if let Some(hit) = tl.boxes.get(&key) {
-        if cached_table_is_consistent(hit, table) {
+        if cached_table_is_consistent(hit, table, shown.as_deref()) {
             return hit.clone();
         }
         tl.boxes.remove(&key);
@@ -6660,10 +6671,20 @@ fn layout_table_box_at(
 
 /// Issue #318 — post-conditions a memoized `TableBox` must satisfy for
 /// the table it is about to stand in for (the [`cached_paragraph_is_consistent`]
-/// counterpart): one row box per model row, in order, each with one cell
-/// box per model cell carrying the cell's span and vertical-merge role.
-/// O(rows + cells).
-fn cached_table_is_consistent(cached: &TableBox, table: &engine::Table) -> bool {
+/// counterpart): one row box per model row that takes room (issue #915,
+/// `shown`: the table without the others, when there are any), in order,
+/// each with one cell box per model cell carrying the cell's span and
+/// vertical-merge role. O(rows + cells).
+fn cached_table_is_consistent(
+    cached: &TableBox,
+    table: &engine::Table,
+    shown: Option<&shown_rows::ShownTable>,
+) -> bool {
+    let table = shown.map_or(table, |(seen, _)| seen);
+    let source = |i: usize| match shown {
+        Some((_, rows)) => rows.get(i).copied(),
+        None => Some(i as u32),
+    };
     cached.rows.len() == table.rows.len()
         && cached
             .rows
@@ -6671,7 +6692,7 @@ fn cached_table_is_consistent(cached: &TableBox, table: &engine::Table) -> bool 
             .zip(&table.rows)
             .enumerate()
             .all(|(i, (row_box, row))| {
-                row_box.source_row == i as u32
+                Some(row_box.source_row) == source(i)
                     && row_box.cells.len() == row.cells.len()
                     && row_box.cells.iter().zip(row.grid_extents()).all(
                         |(cell_box, (ci, start, span))| {
@@ -6776,9 +6797,9 @@ fn table_width_of(columns: &[f32], available_width_px: f32) -> f32 {
     }
 }
 
-/// One grid layout of `table` (nesting level `depth`) — the body of
-/// [`layout_table_box`], reached through the memo for inner tables.
-fn layout_table_box_uncached(
+/// The grid layout of `table` (nesting level `depth`), all of whose rows
+/// take room — the body of [`shown_rows::layout_table_box_uncached`].
+fn layout_shown_table(
     tl: &mut TableLayout<'_, '_>,
     table: &engine::Table,
     available_width_px: f32,
@@ -11316,7 +11337,17 @@ fn build_a11y_table(
     its first grid column. Continue cells are skipped from the DOM — the
     Restart cell carries the span. */
     let mut rows: Vec<A11yRow> = Vec::with_capacity(t.rows.len());
+    /* Issue #915 — a row that takes no room is not read, and no merged cell
+    counts it. */
+    let gone = scope
+        .sctx
+        .map(|s| s.hidden.collapsed_rows(t))
+        .unwrap_or_default();
+    let shows = |r: u32| gone.get(r as usize) != Some(&true);
     for (r, row) in t.rows.iter().enumerate() {
+        if !shows(r as u32) {
+            continue;
+        }
         let mut out_cells: Vec<A11yCell> = Vec::with_capacity(row.cells.len());
         for (c, cell) in row.cells.iter().enumerate() {
             /* Continue rows are visually owned by the Restart above —
@@ -11329,7 +11360,7 @@ fn build_a11y_table(
             let region = t.cell_region(r as u32, c as u32);
             let row_span = match region {
                 Some(g) if cell.props.v_merge == engine::VMergeRole::Restart => {
-                    g.bottom - g.top + 1
+                    (g.top..=g.bottom).filter(|&r| shows(r)).count() as u32
                 }
                 _ => 1,
             };
