@@ -251,6 +251,8 @@ mod shown_rows_tests;
 mod table_cache;
 /// Issue #864 — table styles, Table Properties, distribute, AutoFit, sort.
 mod table_commands;
+/// Issue #1175 — the lines of a table under the pointer.
+mod table_frames;
 mod table_rooms;
 /// Issue #1249 — what is selected after cells moved, merged or went.
 mod table_selection;
@@ -1877,6 +1879,10 @@ pub struct Engine {
     /// for every selection-moving command except the ones that set it
     /// from geometry.
     caret_line_hint: LineHint,
+    /// Issue #1175 — how far the last `MoveTableLine` moved its line, and the
+    /// sizes it started from: what the journal needs of it. `None` when the
+    /// line stayed.
+    dragged_line: Option<(i32, Vec<i32>)>,
     /// Issue #1050 — the kind of page the last `InsertPageNumbers` went to,
     /// for the journal.
     numbered_role: engine::HeaderFooterRole,
@@ -2085,6 +2091,7 @@ fn assemble_engine(
         lazy_layout: LazyLayoutState::default(),
         caret_affinity: CaretAffinity::default(),
         caret_line_hint: LineHint::default(),
+        dragged_line: None,
         numbered_role: Default::default(),
         undo_carets: HashMap::new(),
         pending_announcements: Vec::new(),
@@ -12747,6 +12754,19 @@ impl Engine {
                 keys,
                 header,
             } => self.do_sort_table(table_path, (from, to), keys, header),
+            Command::GetTableFrames { page } => self.do_get_table_frames(page),
+            Command::MoveTableLine {
+                table_path,
+                line,
+                by,
+                measured,
+            } => self.do_move_table_line(table_path, line, by, measured),
+            Command::SelectTableLines {
+                table_path,
+                axis,
+                from,
+                to,
+            } => self.do_select_table_lines(table_path, axis, from, to),
             Command::SelectWordAt { at } => self.do_select_word_at(at),
             Command::SelectParagraphAt { at } => self.do_select_paragraph_at(at),
             Command::SelectUnitsInPage {
@@ -12933,6 +12953,7 @@ impl Engine {
                 data,
                 story,
             } => self.do_set_chart(path, at, data, &story),
+            Command::InsertChart { data } => self.do_insert_chart(data),
             Command::InsertHorizontalLine => self.do_insert_horizontal_line(),
             Command::SelectObject {
                 path,
@@ -23742,6 +23763,17 @@ impl Engine {
         paragraph mark it creates) is a tracked insertion. */
         let date = self.tracking_changes.then(|| self.current_review_date());
         let review = self.review_stamp(date.as_deref());
+        /* Issue #1120 — over a content control's first words: its text (a
+        control of the copy stands beside it, issue #1088). */
+        let over = (&replaced.0, &replaced.1);
+        let begins = match blocks_in.first() {
+            Some(engine::Block::Paragraph(p0)) if !p0.holds_a_control() => Some(p0.text.len()),
+            _ => None,
+        };
+        let one = blocks_in.len() == 1;
+        if begins.is_some() && !one {
+            base = into.with_room_in_its_control(base, over, &from);
+        }
         let (new_doc, caret) = match review {
             Some(r) => {
                 base.tracked_insert_rich_blocks(to_engine_pos(start), &blocks_in, r.author, r.date)
@@ -23753,14 +23785,9 @@ impl Engine {
             true => new_doc.with_pasted_comments(),
             false => new_doc,
         };
-        /* Issue #1120 — over a content control's first words: its text (a
-        control of the copy stands beside it, issue #1088). */
-        let new_doc = match blocks_in.first() {
-            Some(engine::Block::Paragraph(p0)) if !p0.holds_a_control() => {
-                let len = p0.text.len() as u32;
-                into.text_in_its_control(new_doc, (&replaced.0, &replaced.1), &from, len)
-            }
-            _ => new_doc,
+        let new_doc = match begins.filter(|_| one) {
+            Some(len) => into.text_in_its_control(new_doc, over, &from, len as u32),
+            None => new_doc,
         };
         /* Issue #1086 — the notes of the references among it. */
         let new_doc = new_doc.with_pasted_notes(&notes, review);
@@ -26467,6 +26494,7 @@ mod tests {
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
             caret_line_hint: LineHint::default(),
+            dragged_line: None,
             numbered_role: Default::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
@@ -27340,6 +27368,7 @@ mod tests {
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
             caret_line_hint: LineHint::default(),
+            dragged_line: None,
             numbered_role: Default::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
@@ -27424,6 +27453,7 @@ mod tests {
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
             caret_line_hint: LineHint::default(),
+            dragged_line: None,
             numbered_role: Default::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
@@ -27499,6 +27529,7 @@ mod tests {
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
             caret_line_hint: LineHint::default(),
+            dragged_line: None,
             numbered_role: Default::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
@@ -27662,6 +27693,7 @@ mod tests {
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
             caret_line_hint: LineHint::default(),
+            dragged_line: None,
             numbered_role: Default::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
@@ -28406,6 +28438,7 @@ mod tests {
                 lazy_layout: LazyLayoutState::default(),
                 caret_affinity: CaretAffinity::default(),
                 caret_line_hint: LineHint::default(),
+                dragged_line: None,
                 numbered_role: Default::default(),
                 undo_carets: HashMap::new(),
                 pending_announcements: Vec::new(),
@@ -32251,6 +32284,7 @@ mod tests {
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
             caret_line_hint: LineHint::default(),
+            dragged_line: None,
             numbered_role: Default::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
@@ -38056,6 +38090,9 @@ mod table_commands_tests;
 /// Issue #1064 — Delete Rows / Delete Columns over the selection.
 #[cfg(test)]
 mod table_delete_command_tests;
+/// Issue #1175 — what the pointer learns of a page's tables, and the drag.
+#[cfg(test)]
+mod table_frames_tests;
 /// Issue #1249 — the selection after cells moved, merged or went.
 #[cfg(all(test, feature = "fuzz-native"))]
 mod table_selection_tests;
@@ -39712,6 +39749,8 @@ mod photo_upright_tests;
 mod alt_text_tests;
 #[cfg(test)]
 mod chart_commands_tests;
+#[cfg(test)]
+mod insert_chart_tests;
 
 /// Issue #901 — a selection that ends at the very start of a paragraph
 /// formats the one above it only.

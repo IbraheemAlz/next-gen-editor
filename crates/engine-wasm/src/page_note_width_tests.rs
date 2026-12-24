@@ -60,7 +60,8 @@ fn notes(page: &PageBox) -> Vec<(u32, f32, f32)> {
     page.footnotes.entries.iter().map(of).collect()
 }
 
-const PLAIN: &[u32] = &[];
+/// A line without a note.
+pub(super) const PLAIN: &[u32] = &[];
 
 #[test]
 fn all_notes_of_a_page_stand_in_the_margins_it_begins_with() {
@@ -70,7 +71,8 @@ fn all_notes_of_a_page_stand_in_the_margins_it_begins_with() {
         behind[29] = &[3];
         let doc = document([first, second], [&[&[1]], &behind], &[30, 30, 30]);
         let pages = build(&at_scale_1(doc));
-        let (page, next) = (&pages[0], &pages[1]);
+        assert!(pages.len() > 1);
+        let (page, next) = (&pages[0], pages.last().expect("a page"));
         let here = width_between(first);
         assert_eq!(notes(page), [(1, first, here), (2, first, here)]);
         let (x, _, rule, _) = page.footnotes.separator_rule(page).expect("a line");
@@ -94,6 +96,7 @@ fn a_note_goes_on_in_the_width_of_the_next_page() {
             let pages = build(&e);
             assert!(pages.len() > 1);
             let mut at = 0;
+            let mut filled = Vec::new();
             for (i, page) in pages.iter().enumerate() {
                 let margin = if i == 0 { first } else { second };
                 for (id, x, width) in notes(page) {
@@ -101,12 +104,21 @@ fn a_note_goes_on_in_the_width_of_the_next_page() {
                 }
                 let long = page.footnotes.entries.iter().filter(|entry| entry.id == 1);
                 for line in long.flat_map(|entry| &entry.blocks[0].as_paragraph().unwrap().lines) {
-                    assert!(line.width <= width_between(margin) + 0.01);
+                    filled.push((line.width, width_between(margin)));
                     let bytes = line.runs.iter().map(|r| &r.source_range);
                     let begins = bytes.clone().map(|r| r.start).min().expect("text");
                     assert_eq!(begins, at, "no word twice, none left out");
                     at = bytes.map(|r| r.end).max().expect("text");
                 }
+            }
+            /* A word is some 25 points long, the space behind the last one of a
+            line hangs over its end. */
+            filled.pop();
+            for (line, width) in filled {
+                assert!(
+                    (width - 40.0..width + 5.0).contains(&line),
+                    "{line} of {width}"
+                );
             }
             let anchor = engine::NoteAnchor {
                 kind: engine::NoteKind::Footnote,

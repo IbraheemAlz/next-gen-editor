@@ -66,6 +66,9 @@ export const ARABIC: Words = {
     'The numbers of the chart, its type, title and legend':
         'أرقام المخطط ونوعه وعنوانه ووسيلة الإيضاح',
     'Edit Chart Data': 'تحرير بيانات المخطط',
+    'Insert Chart': 'إدراج مخطط',
+    'Insert a chart at the caret': 'إدراج مخطط عند المؤشر',
+    'Chart Title': 'عنوان المخطط',
     'Chart type': 'نوع المخطط',
     'Column chart': 'مخطط عمودي',
     'Bar chart': 'مخطط شريطي',
@@ -2859,6 +2862,8 @@ export const ENGINE_ARABIC: Words = {
     'Cell borders updated': 'تم تحديث حدود الخلية',
     'Rows distributed evenly': 'تم توزيع الصفوف بالتساوي',
     'Columns distributed evenly': 'تم توزيع الأعمدة بالتساوي',
+    'Column width changed': 'تم تغيير عرض العمود',
+    'Row height changed': 'تم تغيير ارتفاع الصف',
     'Table fitted to its contents': 'تمت ملاءمة الجدول لمحتوياته',
     'Table fitted to the page width': 'تمت ملاءمة الجدول لعرض الصفحة',
     'Column widths fixed': 'تم تثبيت عرض الأعمدة',
@@ -2964,6 +2969,7 @@ export const ENGINE_ARABIC: Words = {
     'No markup shown': 'لا تظهر الآن أي علامات',
     'Original shown': 'يظهر الآن الأصل',
     'Picture inserted': 'تم إدراج الصورة',
+    'Chart inserted': 'تم إدراج المخطط',
     '{n} pictures inserted': {
         two: 'تم إدراج صورتين',
         few: 'تم إدراج {n} صور',

@@ -273,12 +273,15 @@ impl ShapeTheme {
         };
         let angle = |name: &str| cast.number(name).unwrap_or(0);
         let align = cast.attr("algn");
-        let align = align.as_deref().unwrap_or("b");
-        let along = |near: char, far: char| match () {
-            () if align == "ctr" => FULL_SCALE / 2,
-            () if align.contains(near) => 0,
-            () if align.contains(far) => FULL_SCALE,
-            () => FULL_SCALE / 2,
+        let align = match align.as_deref() {
+            None => "b",
+            Some("ctr") => "",
+            Some(side) => side,
+        };
+        let along = |near: char, far: char| match (align.contains(near), align.contains(far)) {
+            (true, _) => 0,
+            (_, true) => FULL_SCALE,
+            _ => FULL_SCALE / 2,
         };
         Some(Box::new(ShapeShadow {
             color: self.color(cast, None)?,
