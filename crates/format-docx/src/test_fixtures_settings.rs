@@ -38,7 +38,7 @@ pub const MIRROR_RIGHT_TWIPS: i32 = 720;
 /// right after `<w:zoom>` (where `w:mirrorMargins` belongs), `after_proof`
 /// right after `<w:proofState>` (where `w:trackRevisions` belongs).
 /// `tab_grid`: `<w:defaultTabStop>`, twips (Word writes 720).
-fn word_settings(before_proof: &str, after_proof: &str, tab_grid: u32) -> String {
+pub(super) fn word_settings(before_proof: &str, after_proof: &str, tab_grid: u32) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n\
          <w:settings xmlns:w=\"{W_NS}\" \
@@ -61,7 +61,7 @@ fn word_settings(before_proof: &str, after_proof: &str, tab_grid: u32) -> String
 /// A package around `body` (block content) and `sect_pr` (the trailing
 /// `<w:sectPr>`), carrying `settings` as `word/settings.xml` — related and
 /// declared the way Word writes it.
-fn package_with_settings(body: &str, sect_pr: &str, settings: &str) -> Vec<u8> {
+pub(super) fn package_with_settings(body: &str, sect_pr: &str, settings: &str) -> Vec<u8> {
     let document = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
          <w:document xmlns:w=\"{W_NS}\"><w:body>{body}{sect_pr}</w:body></w:document>"
@@ -176,7 +176,7 @@ pub fn default_tab_stop_docx() -> Vec<u8> {
 
 /// A paragraph of runs with the properties `rpr`: every U+0009 of `text` a
 /// `<w:tab/>` run of its own, as Word splits them.
-fn tabbed_para(ppr: &str, rpr: &str, text: &str) -> String {
+pub(super) fn tabbed_para(ppr: &str, rpr: &str, text: &str) -> String {
     let runs: Vec<String> = text
         .split('\t')
         .map(|t| match t {

@@ -104,12 +104,14 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   (2) Automatic stops reach up to the trailing indent, custom ones up to the
   trailing margin; an aligned stop past the margin is a right stop at the
   indent. (3) With no stop in reach the tab starts the next line; already
-  first there, it takes the whole line. (4) A word that does not fit behind a
-  tab takes the tab along, unless the tab is first on its line. (5) An
-  aligned tab gives way to its text; only text behind the last tab is
-  justified. ECMA-376 defines (1); the rest is Word's print rendering, pinned
-  by `word_tabs.docx` in `tab_layout_tests` (two cases Word was not measured
-  for: #884). The grid is `DocumentSettings::default_tab_stop_twips`
+  first there, it takes the whole line. (4) A line never ends between a tab
+  and the word behind it (#884): a word that does not fit takes the tab
+  along, however long it is, and is cut behind a tab that opens its line;
+  the text in front of the tab stays. (5) An aligned tab gives way to its
+  text; only text behind the last tab is justified. ECMA-376 defines (1);
+  the rest is Word's print rendering, pinned by `word_tabs_docx` in
+  `tab_layout_tests` and `word_tab_wraps_docx` in `tab_detail_tests`. The
+  grid is `DocumentSettings::default_tab_stop_twips`
   (720 when absent, 1..=31 680), scaled by `StyleContext::default_tab_px`
   into `ParagraphConfig::default_tab_px` at every place that builds one, and
   hashed by `paragraph_layout_key` (the table key reaches it through that).

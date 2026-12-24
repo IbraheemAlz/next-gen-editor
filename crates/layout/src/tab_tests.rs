@@ -8,7 +8,9 @@
 //! * #808 — the breaker fills a line with the advance the tab is painted
 //!   with: no line runs past its column, none wraps early, a tab without a
 //!   stop in reach and a word that does not fit behind a tab start the next
-//!   line, whatever the stop list.
+//!   line, whatever the stop list;
+//! * #884 — the word behind a tab moves with it, however long it is, and is
+//!   cut behind a tab that opens its line.
 
 use crate::boxes::{LineBox, ParagraphBox, StyleSpan, TabLeaderKind};
 use crate::paragraph::{
@@ -689,8 +691,9 @@ fn a_tab_without_a_stop_takes_a_line() {
     }
 }
 
-/// When the tab opens its line already only the word moves: the tab would
-/// not fare better on the next line.
+/// Issue #884 — a line never ends between a tab and the word behind it. The
+/// tab that opens its line has no better one to go to, so the word is cut
+/// behind it, even where a line of its own would hold it.
 #[test]
 fn a_tab_that_opens_its_line_stays() {
     let fonts = stack();
@@ -699,15 +702,25 @@ fn a_tab_that_opens_its_line_stays() {
     assert!(width(&fonts, &word) > 20.0 && width(&fonts, &word) < 100.0);
     let text = format!("\t{word} x");
     let laid = lay(&fonts, &text, &k);
-    assert_eq!(laid.lines(), ["\t", &format!("{word} x")[..]]);
+    assert_eq!(laid.lines(), ["\tww", "wwwwww x"]);
+    near(laid.word("ww").1, 80.0, "at the stop");
     let text = format!("a\t{word}");
     let laid = lay(&fonts, &text, &k);
+    assert_eq!(laid.lines(), ["a", "\tww", "wwwwww"]);
+    /* No room for one letter: the tab has the line to itself. */
+    let k = Knobs::ltr(100.0).stop(98.0, TabKind::Left);
+    let laid = lay(&fonts, &text, &k);
     assert_eq!(laid.lines(), ["a", "\t", &word[..]]);
+    /* Right-to-left the same. */
+    let k = Knobs::rtl(100.0).stop(80.0, TabKind::Left);
+    let laid = lay(&fonts, &text, &k);
+    assert_eq!(laid.lines(), ["a", "\tww", "wwwwww"]);
+    near(laid.word("ww").1, 80.0, "from the right");
 }
 
-/// A word longer than a whole line is cut anyway: it starts right behind
-/// its tab — `[1]`, a tab, a long address — instead of leaving the label
-/// alone.
+/// Issue #884 — a word longer than a whole line moves down with its tab like
+/// any other, and is cut there: `[1]`, a tab, a long address leaves the label
+/// alone on its line. Behind an aligned tab it fills the line from its start.
 #[test]
 fn a_word_longer_than_a_line_is_cut_behind_its_tab() {
     let fonts = stack();
@@ -719,18 +732,21 @@ fn a_word_longer_than_a_line_is_cut_behind_its_tab() {
     };
     let text = format!("[1]\t{long}");
     let laid = lay(&fonts, &text, &k);
-    assert!(laid.lines()[0].len() > 20, "{:?}", laid.lines());
-    near(laid.word("xxx").1, 30.0, "at the hanging stop");
-    for i in 0..laid.para.lines.len() {
+    assert_eq!(laid.lines()[0], "[1]");
+    assert_eq!(laid.word("xxx").0, 1, "{:?}", laid.lines());
+    near(laid.word("xxx").1, 36.0, "the first stop past the indent");
+    for i in 1..laid.para.lines.len() {
         assert!(laid.ink(i).1 <= 200.0 + EPS, "line {i}: {}", laid.ink(i).1);
         assert!(i + 1 == laid.para.lines.len() || laid.ink(i).1 > 200.0 - 6.0);
     }
-    /* No room for a letter of it: it moves like any word. */
-    let k = Knobs::ltr(100.0).stop(98.0, TabKind::Left);
     let text = format!("a\t{long}");
-    let laid = lay(&fonts, &text, &k);
-    assert_eq!(laid.lines()[..2], ["a", "\t"]);
-    assert_eq!(laid.word("xxx").0, 2);
+    for kind in [TabKind::Center, TabKind::Right, TabKind::Decimal] {
+        let laid = lay(&fonts, &text, &Knobs::ltr(200.0).stop(100.0, kind));
+        assert_eq!(laid.lines()[0], "a", "{kind:?}");
+        let (start, end) = laid.ink(1);
+        near(start, 0.0, "the tab gives way");
+        assert!(end > 200.0 - 5.0 && end <= 200.0 + EPS, "{kind:?}: {end}");
+    }
 }
 
 /// Center, right and decimal stops: the text is placed against the stop as

@@ -11,7 +11,7 @@ use format_docx::test_fixtures::{
 
 /// Screen at 100 % on an ordinary display (and the PDF), at 150 %, and on a
 /// high-DPI display.
-const SCALES: [f32; 3] = [1.0, 1.5, 2.0];
+pub(super) const SCALES: [f32; 3] = [1.0, 1.5, 2.0];
 
 fn block_on<F: std::future::Future>(fut: F) -> F::Output {
     use std::task::{Context, Poll, Waker};
@@ -31,7 +31,7 @@ fn apply(e: &mut Engine, cmd: Command) -> Event {
 
 /// A native engine at `scale` holding `doc`, with the faces of the page
 /// under test: Liberation Sans (Arial's advances) and an Arabic face.
-fn engine_at(doc: DocumentTree, scale: f32) -> Engine {
+pub(super) fn engine_at(doc: DocumentTree, scale: f32) -> Engine {
     let mut e = tests::test_engine_with_doc(doc);
     let amiri = include_bytes!("../../../ts/fonts/Amiri-Regular.ttf").to_vec();
     let font = LoadedFont::parse("test-arabic".to_string(), amiri).expect("amiri");
@@ -45,7 +45,7 @@ fn engine_at(doc: DocumentTree, scale: f32) -> Engine {
     e
 }
 
-fn read(bytes: &[u8]) -> DocumentTree {
+pub(super) fn read(bytes: &[u8]) -> DocumentTree {
     format_docx::read_docx(bytes).expect("read").document
 }
 
@@ -53,14 +53,14 @@ fn read(bytes: &[u8]) -> DocumentTree {
 /// glyphs (a trailing space hangs), in twips from the leading text margin:
 /// from the left edge of an LTR paragraph, from the right of an RTL one.
 #[derive(Debug, Clone, PartialEq)]
-struct Piece {
-    text: String,
-    lo: f32,
-    hi: f32,
+pub(super) struct Piece {
+    pub(super) text: String,
+    pub(super) lo: f32,
+    pub(super) hi: f32,
 }
 
 /// `p`'s lines, each cut at its tabs. `text` is the paragraph's source.
-fn pieces(p: &ParagraphBox, text: &str, scale: f32) -> Vec<Vec<Piece>> {
+pub(super) fn pieces(p: &ParagraphBox, text: &str, scale: f32) -> Vec<Vec<Piece>> {
     let twips = 20.0 / scale;
     let rtl = p.direction == ShapingDirection::Rtl;
     p.lines
@@ -128,7 +128,7 @@ fn one_cell_table(text: &str) -> engine::Block {
 
 /// The body's paragraphs, laid out at `scale` as the screen shows them (an
 /// IME preview included).
-fn body_paragraphs(e: &Engine, scale: f32) -> Vec<ParagraphBox> {
+pub(super) fn body_paragraphs(e: &Engine, scale: f32) -> Vec<ParagraphBox> {
     let (pages, ..) = e.build_pages(scale, true, None).expect("layout");
     pages
         .iter()

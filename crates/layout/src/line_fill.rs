@@ -14,8 +14,8 @@
 //!   (#703, [`char_break_fit_width`]);
 //! * a tab takes its REAL advance while the line is filled (#808), from the
 //!   one tab rule ([`crate::tabs`]): a line breaks in front of a tab whose
-//!   stop is out of reach, and a word that does not fit behind a tab takes
-//!   it along.
+//!   stop is out of reach, and never between a tab and the word behind it
+//!   (#884): the two move on together, or the word is cut there.
 //!
 //! Cost: every segment is measured once and its width added to the line's,
 //! so a paragraph costs O(breaks) measurements, not the O(breaks²) of
@@ -132,23 +132,19 @@ pub(crate) struct LineFiller<'c, 'a> {
     /// Every tab of the text, ascending, and the stops they choose from.
     tabs: Vec<TabAt>,
     rules: TabRules<'a>,
-    /// The width of a line in the middle of the paragraph: what a word has
-    /// to fit in to be worth moving down whole.
-    whole_line: f32,
     /// The last segment measured, `(from, to, advance)`. The one that
     /// overflows a line opens the next one, which asks for it again.
     measured: Cell<(usize, usize, f32)>,
 }
 
 impl<'c, 'a> LineFiller<'c, 'a> {
-    pub(crate) fn new(cfg: &'c ParagraphConfig<'a>, whole_line: f32) -> Self {
+    pub(crate) fn new(cfg: &'c ParagraphConfig<'a>) -> Self {
         LineFiller {
             cfg,
             bidi: paragraph_bidi(cfg),
             breaks: break_opportunities(cfg.text),
             tabs: tabs_of(cfg.text, cfg.inline_objects),
             rules: TabRules::of(cfg),
-            whole_line,
             measured: Cell::new((0, 0, 0.0)),
         }
     }
@@ -282,8 +278,8 @@ impl<'c, 'a> LineFiller<'c, 'a> {
         Some(f.end(end, LineHyphen::None))
     }
 
-    /// Issue #808 — the first word behind `tab`, which ends at `to`, does
-    /// not fit. Rule 4 of [`crate::tabs`].
+    /// Issues #808 / #884 — the first word behind `tab`, which ends at `to`,
+    /// does not fit. Rule 4 of [`crate::tabs`]: the two stay together.
     fn wrap_behind_tab(
         &self,
         mut f: Filling,
@@ -292,21 +288,24 @@ impl<'c, 'a> LineFiller<'c, 'a> {
         width: f32,
         whole: bool,
     ) -> Option<LineFit> {
-        let word = self.measure(tab.end, ink_end(self.cfg.text, tab.end, to));
-        if whole && word > self.whole_line {
-            /* No line holds the word, so it is cut anyway: right here, when
-            the line has room for a cluster of it. */
-            let room = width - tab.text_from();
-            let end = char_break_fit_width(self.cfg, &self.bidi, tab.end, to, room);
-            if self.measure(tab.end, end) <= room {
-                return Some(f.end(end, LineHyphen::None));
-            }
-        }
         if tab.at > f.start {
             f.tabs.pop();
             return Some(f.end(tab.at, LineHyphen::None));
         }
-        whole.then(|| f.end(tab.end, LineHyphen::None))
+        if !whole {
+            return None;
+        }
+        /* The tab opens its line, so the next one would not hold the word
+        any better: cut it where this one ends. Without room for a single
+        cluster the tab has the line to itself. */
+        let room = width - tab.text_from();
+        let cut = char_break_fit_width(self.cfg, &self.bidi, tab.end, to, room);
+        let end = if self.measure(tab.end, cut) <= room {
+            cut
+        } else {
+            tab.end
+        };
+        Some(f.end(end, LineHyphen::None))
     }
 
     /// Where the tab `tab` starts on the line `f`, everything in front of it

@@ -30,10 +30,12 @@
 //! 3. **No stop in reach.** The tab starts the next line. When it is the
 //!    first thing on its line already, it takes the whole line and the text
 //!    behind it goes on below.
-//! 4. **A word that does not fit behind a tab** takes the tab with it to
-//!    the next line, unless the tab is the first thing on its line (then
-//!    only the word moves). A word longer than a whole line is cut where it
-//!    starts, right behind the tab.
+//! 4. **A word that does not fit behind a tab** stays with it: a line never
+//!    ends between the two. They start the next line together, however long
+//!    the word is; where the tab is the first thing on its line already,
+//!    the word is cut at the end of that line, whether or not a line of its
+//!    own would hold it. Only a tab that leaves no room for one letter has
+//!    its line to itself. (Text in front of the tab never goes along.)
 //! 5. **An aligned tab** (center / right / decimal) gives way to its text:
 //!    it is as wide as the alignment asks, never less than nothing, and
 //!    never pushes the text past the end of the line.
@@ -42,10 +44,10 @@
 //! §17.3.3.23), that a location behind the tab is taken on the next line;
 //! it says nothing about a plain tab past the last stop or a word that does
 //! not fit behind one. (2) to (5) are what Word was measured to do
-//! (compatibility mode 15); a page of it, printed by Word, is the fixture
-//! `format_docx::test_fixtures::word_tabs_docx`, compared with ours in
-//! engine-wasm's `tab_layout_tests`. One thing was not measured in Word:
-//! WHERE a word no line can hold is cut (4) is OnlyOffice's choice.
+//! (compatibility mode 15); two pages of it, printed by Word, are the
+//! fixtures `format_docx::test_fixtures::word_tabs_docx` and
+//! `word_tab_wraps_docx`, compared with ours in engine-wasm's
+//! `tab_layout_tests` and `tab_detail_tests`.
 
 use crate::boxes::{LineBox, TabLeaderKind};
 use crate::paragraph::{

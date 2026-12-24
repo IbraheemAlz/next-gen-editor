@@ -678,7 +678,7 @@ pub fn layout_paragraph_wrapped_with_cap(
         12.0
     };
     let min_seg = MIN_SEGMENT_LINE_HEIGHTS * band_h;
-    let filler = LineFiller::new(&cfg, content_width);
+    let filler = LineFiller::new(&cfg);
     let soft = soft_break_segments(cfg.text);
 
     let mut lines: Vec<LineBox> = Vec::new();
@@ -1083,7 +1083,7 @@ fn compose_fragment(
     let segments = soft_break_segments(cfg.text);
     /* Issue #706 — the filler holds the WHOLE paragraph's levels; the
     fragment's lines are reordered from them. */
-    let filler = LineFiller::new(cfg, widths.content);
+    let filler = LineFiller::new(cfg);
     let first_line_index = usize::from(range.start != 0);
     let mut lines: Vec<ComposedLine> = vec![];
     for (lo, hi) in segments {
@@ -1361,7 +1361,7 @@ fn compose_lines(cfg: &ParagraphConfig<'_>, widths: LineWidths) -> Vec<ComposedL
         return vec![];
     }
     let segments = soft_break_segments(cfg.text);
-    let filler = LineFiller::new(cfg, widths.content);
+    let filler = LineFiller::new(cfg);
 
     /* Each U+2028 LINE SEPARATOR (inserted by Shift+Enter) forces a line
     break WITHOUT splitting the paragraph block. Width-break every hard

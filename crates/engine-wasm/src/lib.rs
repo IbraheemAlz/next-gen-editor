@@ -37292,3 +37292,8 @@ grid, where a tab starts, and the breaker that knows its advance, against
 Word's print rendering of the same page. */
 #[cfg(test)]
 mod tab_layout_tests;
+
+/* Issue #884 — what a tab takes along to the next line and where a long word
+is cut behind it, against Word's print rendering. */
+#[cfg(test)]
+mod tab_detail_tests;
