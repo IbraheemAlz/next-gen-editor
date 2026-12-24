@@ -45,11 +45,9 @@ fn fill_of(
 ) -> Option<layout::ParagraphFill> {
     let rgba = para.props.shading?;
     let indents: [f32; 4] = effective_layout_indents(para, scale).into();
-    Some(layout::ParagraphFill {
-        rgba,
-        inset: layout::text_inset(direction, indents),
-        scale,
-    })
+    Some(layout::ParagraphFill::around_indents(
+        rgba, direction, indents, scale,
+    ))
 }
 
 /// The `<w:pBdr>` of `para` around the text area its resolved indents
@@ -89,7 +87,9 @@ pub(crate) fn decor_key(para: &engine::Paragraph) -> u64 {
 pub(crate) fn decor_matches(pb: &ParagraphBox, para: &engine::Paragraph, scale: f32) -> bool {
     let same_borders = match (&pb.borders, borders_of(para, pb.direction, scale)) {
         (None, None) => true,
-        (Some(a), Some(b)) => a.strokes == b.strokes && a.inset == b.inset && a.scale == b.scale,
+        (Some(a), Some(b)) => {
+            a.strokes == b.strokes && a.inset == b.inset && a.lines == b.lines && a.scale == b.scale
+        }
         _ => false,
     };
     same_borders

@@ -76,6 +76,7 @@ fn fill(rgba: [u8; 4], inset: [f32; 2]) -> Option<ParagraphFill> {
     Some(ParagraphFill {
         rgba,
         inset,
+        lines: [[0.0; 2]; 2],
         scale: 1.0,
     })
 }
@@ -770,6 +771,35 @@ fn a_box_beside_a_float_follows_the_wrapped_lines() {
         near(&f[1].0, [-1.5, 2.0 * LINE, WIDTH + 1.5, 60.0]),
         "{f:?}"
     );
+
+    /* The paragraph's own indents are no float: with one on the right, a
+    hanging and a first-line indent keep the left line whole. */
+    for (indents, first, later) in [
+        ([36.0, 0.0, 0.0, 36.0], 0.0, 36.0),
+        ([0.0, 0.0, 24.0, 0.0], 24.0, 0.0),
+    ] {
+        let mut p = bare(3, 1);
+        for (i, l) in p.lines[..2].iter_mut().enumerate() {
+            let x0 = if i == 0 { first } else { later };
+            l.segments = vec![crate::boxes::LineSegment { x0, x1: 300.0 }];
+        }
+        let ltr = ShapingDirection::Ltr;
+        p.set_borders(ParagraphBorders::around_indents(
+            &boxed(),
+            ltr,
+            indents,
+            1.0,
+        ));
+        p.shading = Some(ParagraphFill::around_indents(YELLOW, ltr, indents, 1.0));
+        let e = edges(&[block(p.clone())], 0);
+        let left = e.iter().find(|e| e.side == BorderSide::Left).expect("left");
+        assert_eq!((left.line[1], left.line[3]), (1.0, 71.0), "{indents:?}");
+        p.set_borders(None);
+        let f = fills(&[block(p)], None);
+        assert_eq!(f.len(), 2, "{f:?}");
+        assert_eq!((f[0].0[0], f[1].0[0]), (-1.5, -1.5), "{indents:?}");
+        assert_eq!((f[0].0[2], f[1].0[2]), (301.5, WIDTH + 1.5));
+    }
 
     /* A float the text runs around on both sides leaves the box whole. */
     let mut p = bare(1, 1);

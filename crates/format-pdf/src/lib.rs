@@ -5069,6 +5069,7 @@ mod tests {
         para.shading = Some(layout::ParagraphFill {
             rgba: [0xE8, 0xF0, 0xFF, 0xFF],
             inset: [0.0; 2],
+            lines: [[0.0; 2]; 2],
             scale: 1.0,
         });
         para.set_borders(layout::ParagraphBorders::new(

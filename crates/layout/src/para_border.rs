@@ -75,8 +75,28 @@ pub struct ParagraphFill {
     /// How far inside the paragraph box's left / right side the text area
     /// starts, in layout units ([`text_inset`]).
     pub inset: [f32; 2],
+    /// [`line_insets`].
+    pub lines: [[f32; 2]; 2],
     /// Layout units per point.
     pub scale: f32,
+}
+
+impl ParagraphFill {
+    /// The fill of a paragraph laid out in `direction` with `indents`
+    /// ([`text_inset`]).
+    pub fn around_indents(
+        rgba: [u8; 4],
+        direction: ShapingDirection,
+        indents: [f32; 4],
+        scale: f32,
+    ) -> Self {
+        ParagraphFill {
+            rgba,
+            inset: text_inset(direction, indents),
+            lines: line_insets(direction, indents),
+            scale,
+        }
+    }
 }
 
 /// How far inside its box's left / right side the text area of a paragraph
@@ -92,6 +112,20 @@ pub fn text_inset(
         ShapingDirection::Ltr => [lead, end],
         ShapingDirection::Rtl => [end, lead],
     }
+}
+
+/// How much further in than the text area ([`text_inset`]) the paragraph's
+/// first line and every later one starts, on its left / right side: a
+/// first-line indent, a hanging one. What a float takes comes on top.
+fn line_insets(
+    direction: ShapingDirection,
+    [_, _, first_line, hanging]: [f32; 4],
+) -> [[f32; 2]; 2] {
+    let later = hanging.max(0.0) - first_line.min(0.0);
+    [first_line.max(0.0), later].map(|lead| match direction {
+        ShapingDirection::Ltr => [lead, 0.0],
+        ShapingDirection::Rtl => [0.0, lead],
+    })
 }
 
 /// How a bordered paragraph continues the box of the block right above it.
@@ -117,6 +151,8 @@ pub struct ParagraphBorders {
     /// starts, in layout units: the resolved indents, less a hanging first
     /// line. Members of one group share it.
     pub inset: [f32; 2],
+    /// [`line_insets`].
+    pub lines: [[f32; 2]; 2],
     /// Layout units per point.
     pub scale: f32,
     /// Room above the first line, inside the box.
@@ -156,6 +192,7 @@ impl ParagraphBorders {
         let mut b = Box::new(Self {
             strokes: strokes.clone(),
             inset,
+            lines: [[0.0; 2]; 2],
             scale,
             above: 0.0,
             below: 0.0,
@@ -175,7 +212,9 @@ impl ParagraphBorders {
         indents: [f32; 4],
         scale: f32,
     ) -> Option<Box<Self>> {
-        Self::new(strokes, text_inset(direction, indents), scale)
+        let mut b = Self::new(strokes, text_inset(direction, indents), scale)?;
+        b.lines = line_insets(direction, indents);
+        Some(b)
     }
 
     fn space(&self, s: &BorderStroke) -> f32 {
@@ -567,11 +606,7 @@ pub fn paragraph_decor(
     };
     let Some(b) = &head.borders else {
         if let (Some(f), Some(rect)) = (head.shading, lone_fill(blocks, i, clip)) {
-            let text = [
-                head.origin.x + f.inset[0],
-                head.origin.x + head.size.width - f.inset[1],
-            ];
-            Steps::of(&[head], text, f.scale).fill(rect, f.rgba, &mut out.fills);
+            Steps::of(&[head], f.scale).fill(rect, f.rgba, &mut out.fills);
         }
         return out;
     };
@@ -649,7 +684,7 @@ pub fn paragraph_decor(
         side(&b.strokes.bottom, text_bottom, 1.0, None)
     };
 
-    let steps = Steps::of(&members, [text_l, text_r], b.scale);
+    let steps = Steps::of(&members, b.scale);
     for (k, p) in members.iter().enumerate() {
         let Some(ParagraphFill { rgba, .. }) = p.shading else {
             continue;
@@ -719,20 +754,25 @@ pub fn paragraph_decor(
 struct Steps(Vec<(f32, [Option<f32>; 2])>);
 
 impl Steps {
-    /// The steps of the stacked `members`, whose text area is `text`.
-    fn of(members: &[&ParagraphBox], text: [f32; 2], scale: f32) -> Steps {
+    /// The steps of the stacked `members`.
+    fn of(members: &[&ParagraphBox], scale: f32) -> Steps {
         let out = FILL_OUTSET_PT * scale;
         let mut steps: Vec<(f32, [Option<f32>; 2])> = Vec::new();
         for p in members {
-            for l in &p.lines {
+            /* Where the first line and the later ones run without a float. */
+            let (inset, lines) = match (&p.borders, &p.shading) {
+                (Some(b), _) => (b.inset, b.lines),
+                (None, Some(f)) => (f.inset, f.lines),
+                (None, None) => continue,
+            };
+            for (i, l) in p.lines.iter().enumerate() {
+                let own = lines[usize::from(i > 0 || l.source_start > 0)];
                 let cut = match (l.segments.first(), l.segments.last()) {
-                    (Some(a), Some(b)) => {
-                        let (x0, x1) = (p.origin.x + a.x0, p.origin.x + b.x1);
-                        [
-                            (x0 > text[0] + 0.01).then_some(x0 - out),
-                            (x1 < text[1] - 0.01).then_some(x1 + out),
-                        ]
-                    }
+                    (Some(a), Some(b)) => [
+                        (a.x0 > inset[0] + own[0] + 0.01).then_some(p.origin.x + a.x0 - out),
+                        (b.x1 < p.size.width - inset[1] - own[1] - 0.01)
+                            .then_some(p.origin.x + b.x1 + out),
+                    ],
                     _ => [None, None],
                 };
                 if steps.last().is_none_or(|(_, last)| *last != cut) {
