@@ -18,7 +18,8 @@ import type {
     TableWidth,
 } from '@nge/core';
 import { t } from './language';
-import { toWesternDigits, typedDecimal } from './typedNumber';
+import { typedLength } from './measure';
+import { typedDecimal } from './typedNumber';
 
 /** `''` = the selection is mixed. */
 export type Mixed<T extends string> = T | '';
@@ -139,9 +140,6 @@ export function suggestedMeasure(kind: string, shownPt: number | undefined): str
 const MAX_PT = 1584;
 const MAX_PERCENT = 600;
 
-/** Points per unit a measure may be typed in, as in Word's boxes. */
-const UNITS: Record<string, number> = { pt: 1, in: 72, '"': 72, cm: 72 / 2.54, mm: 72 / 25.4 };
-
 /** The number in `raw`, or why it is none. A measure in points also takes
  *  "2 cm", "20 mm", "1 in"; a percentage its sign. */
 function measure(
@@ -151,11 +149,8 @@ function measure(
     unit: 'pt' | 'percent',
     min = 0,
 ): number | { error: string } {
-    const [, digits = '', suffix = ''] =
-        toWesternDigits(raw.trim()).match(/^(-?[\d.,\u066B]+)\s*(\D*)$/) ?? [];
-    const factor =
-        suffix === '' ? 1 : unit === 'pt' ? UNITS[suffix.toLowerCase()] : suffix === '%' ? 1 : undefined;
-    const value = typedDecimal(digits) * (factor ?? NaN);
+    const value =
+        unit === 'pt' ? typedLength(raw, 'pt') : typedDecimal(raw.trim().replace(/\s*[%٪]$/, ''));
     return !Number.isFinite(value) || value < min || value > max
         ? {
               error: t(

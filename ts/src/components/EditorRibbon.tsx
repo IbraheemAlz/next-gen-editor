@@ -47,6 +47,7 @@ import {
     HeaderFooterTools,
     HistoryButtons,
     HorizontalLineButton,
+    HyphenationMenu,
     Icon,
     IndentBoxes,
     IndentButtons,
@@ -67,6 +68,7 @@ import {
     PageSetupButton,
     PageSetupMenus,
     ParagraphBordersButton,
+    ParagraphDialogButton,
     ParagraphShadingButton,
     PictureSizeBoxes,
     PictureSizeButton,
@@ -177,6 +179,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                             <ParagraphShadingButton />
                             <RemoveListButton />
                             <SortButton />
+                            <ParagraphDialogButton />
                         </>
                     }
                 >
@@ -249,6 +252,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                     more={
                         <>
                             <LineNumbersMenu />
+                            <HyphenationMenu />
                             <PageSetupButton />
                         </>
                     }

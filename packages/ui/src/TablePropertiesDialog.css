@@ -16,10 +16,6 @@
     min-width: 116px;
 }
 
-.nge-tprops__number {
-    width: 84px;
-}
-
 /* Top and left over bottom and right, as in Word. */
 .nge-tprops__margins {
     display: grid;

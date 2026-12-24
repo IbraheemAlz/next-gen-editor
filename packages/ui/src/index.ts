@@ -115,6 +115,7 @@ export type { ColumnsDialogProps } from './ColumnsDialog';
 export { LineNumbersMenu } from './LineNumbersMenu';
 export { LineNumbersDialog } from './LineNumbersDialog';
 export type { LineNumbersDialogProps } from './LineNumbersDialog';
+export { HyphenationMenu } from './HyphenationMenu';
 export { PageBordersMenu } from './PageBordersMenu';
 export { DropCapMenu } from './DropCapMenu';
 export { DropCapDialog } from './DropCapDialog';
@@ -156,6 +157,8 @@ export {
     ParagraphShadingButton,
     SpacingBoxes,
 } from './ParagraphControls';
+export { ParagraphDialog, ParagraphDialogButton } from './ParagraphDialog';
+export type { ParagraphReport } from './ParagraphDialog';
 export {
     AllRevisionsButtons,
     CommentTools,

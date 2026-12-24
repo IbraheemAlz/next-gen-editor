@@ -242,6 +242,8 @@ export interface EditorState {
     /** Issue #860 — the page colour and the watermark every page shows;
      *  `undefined` when there is neither. */
     pageMarks: Accessor<BridgePageMarks | undefined>;
+    /** Issue #1215 — the document divides words at the ends of its lines. */
+    autoHyphenation: Accessor<boolean>;
     /**
      * Sprint 10 — shading + per-edge borders for the active cell when
      * the caret is inside a table. `undefined` outside any table —
@@ -986,6 +988,7 @@ export function createEditorState(): EditorState {
         createSignal<BridgeSectionGeometry | undefined>(undefined);
     const [pageMarks, setPageMarks] =
         createSignal<BridgePageMarks | undefined>(undefined);
+    const [autoHyphenation, setAutoHyphenation] = createSignal(false);
     const [cellProperties, setCellProperties] =
         createSignal<BridgeCellProperties | undefined>(undefined);
     const [tabStops, setTabStops] = createSignal<BridgeTabStop[]>([]);
@@ -1049,6 +1052,7 @@ export function createEditorState(): EditorState {
                 setCanRedo(evt.can_redo);
                 setSectionGeometry(evt.section_geometry);
                 setPageMarks(evt.page_marks);
+                setAutoHyphenation(evt.auto_hyphenation === true);
                 setCellProperties(evt.cell_properties);
                 setTabStops(evt.tab_stops);
                 setParagraphIndent(evt.paragraph_indent ?? ZERO_INDENT);
@@ -1161,6 +1165,7 @@ export function createEditorState(): EditorState {
         selectionWords,
         sectionGeometry,
         pageMarks,
+        autoHyphenation,
         cellProperties,
         tabStops,
         paragraphIndent,

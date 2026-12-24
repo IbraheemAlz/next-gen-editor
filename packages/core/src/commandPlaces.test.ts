@@ -53,6 +53,8 @@ const RANGE: Record<string, (cmd: Commands, range?: LogicalRange) => unknown> = 
     setParagraphIndent: (cmd, r) => cmd.setParagraphIndent({ startPt: 36 }, r),
     setLineSpacing: (cmd, r) => cmd.setLineSpacing(1.5, r),
     setParagraphSpacing: (cmd, r) => cmd.setParagraphSpacing({ beforePt: 6 }, r),
+    setParagraphProperties: (cmd, r) =>
+        cmd.setParagraphProperties({ set: { keep_next: true } }, r),
     setParagraphShading: (cmd, r) => cmd.setParagraphShading(undefined, r),
     setTabStops: (cmd, r) => cmd.setTabStops([], r),
     insertComment: (cmd, r) => cmd.insertComment('text', 'author', r),
