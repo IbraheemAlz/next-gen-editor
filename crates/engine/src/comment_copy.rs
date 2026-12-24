@@ -12,12 +12,13 @@
 //! have some.
 
 use crate::content_control::hash;
+use crate::envelope::Enveloped;
 use crate::html::{HtmlTarget, PastePlace, push_attr};
 use crate::html_tags::attr;
 use crate::{
     Block, BlockPath, BodyFragment, BodyPassthrough, CommentAnchor, CommentAnchorKind, CommentDef,
     CommentRange, DocumentTree, LogicalPos, Paragraph, RangeTarget, SourceMarker, SourceMarkup,
-    for_each_paragraph_nested, mutate_paragraph_in_top,
+    TableCell, TableRow, for_each_paragraph_nested, mutate_paragraph_in_top,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -129,12 +130,17 @@ impl Paragraph {
     }
 }
 
+/// The number in the tag of a mark.
+fn number_in(tag: &str) -> Option<u32> {
+    let (_, id) = tag.split_once("w:id=\"")?;
+    id.split_once('"')?.0.trim().parse().ok()
+}
+
 /// The comment `xml`, markup between two paragraphs, is a mark of.
 fn marked_by(xml: &[u8]) -> Option<u32> {
     let mark = std::str::from_utf8(xml).ok()?.trim();
     let mark = mark.strip_prefix("<w:commentRange")?;
-    let (_, id) = mark.split_once("w:id=\"").filter(|_| !mark.contains('<'))?;
-    id.split_once('"')?.0.trim().parse().ok()
+    number_in(mark).filter(|_| !mark.contains('<'))
 }
 
 /// The marks of the comments that are asked about: in a line, and between
@@ -153,67 +159,107 @@ impl Marks<'_> {
         }
     }
 
-    fn are_at(&self, p: &Paragraph) -> bool {
-        let mut markers = p.source_markup.iter().flat_map(|m| &m.markers);
-        let mut around = (p.body_xml.iter()).flat_map(|b| b.before.iter().chain(&b.after));
-        markers.any(|mk| self.in_line(mk)) || around.any(|f| self.between(f))
+    fn are_around(&self, markup: Option<&BodyPassthrough>) -> bool {
+        let fragments = markup.map(|b| b.before.iter().chain(&b.after));
+        fragments.into_iter().flatten().any(|f| self.between(f))
     }
 
-    fn drop_around(&self, block: &mut Option<Box<BodyPassthrough>>) {
-        if let Some(around) = block.as_deref_mut() {
+    fn are_on(&self, p: &Paragraph) -> bool {
+        let mut markers = p.source_markup.iter().flat_map(|m| &m.markers);
+        markers.any(|mk| self.in_line(mk))
+    }
+
+    /// Whether the bytes a paragraph or a table was read from have one. A mark
+    /// without a number may be any.
+    fn are_in_bytes(&self, source_xml: Option<&[u8]>) -> bool {
+        const MARK: &[u8] = b"<w:comment";
+        let xml = source_xml.unwrap_or_default();
+        let mut tags = xml.windows(MARK.len()).enumerate().filter(|t| t.1 == MARK);
+        tags.any(|(at, _)| {
+            let tag = xml[at..].split(|b| *b == b'>').next();
+            let number = tag.and_then(|tag| number_in(std::str::from_utf8(tag).ok()?));
+            number.is_none_or(self.0)
+        })
+    }
+
+    /// Whether one is in `block` or around it. Between the rows and the cells
+    /// of a table there are some too.
+    fn are_in(&self, block: &Block) -> bool {
+        let in_cell = |cell: &TableCell| {
+            let markup = cell.source_markup.as_deref();
+            self.are_around(markup.and_then(|m| m.body_xml.as_deref()))
+                || cell.blocks.iter().any(|b| self.are_in(b))
+        };
+        let in_row =
+            |row: &TableRow| self.are_around(row.envelope()) || row.cells.iter().any(in_cell);
+        self.are_around(block.body_xml())
+            || match block {
+                Block::Paragraph(p) => self.are_on(p),
+                Block::Table(t) => t.rows.iter().any(in_row),
+            }
+    }
+
+    fn drop_around(&self, markup: &mut Option<Box<BodyPassthrough>>) -> bool {
+        let found = self.are_around(markup.as_deref());
+        if let Some(around) = markup.as_deref_mut().filter(|_| found) {
             around.before.retain(|f| !self.between(f));
             around.after.retain(|f| !self.between(f));
+            if around.is_empty() {
+                *markup = None;
+            }
         }
-        if block.as_ref().is_some_and(|b| b.is_empty()) {
-            *block = None;
-        }
+        found
     }
 
-    fn drop_at(&self, p: &mut Paragraph) {
-        if let Some(markup) = p.source_markup.as_deref_mut() {
-            markup.markers.retain(|mk| !self.in_line(mk));
-        }
-        self.drop_around(&mut p.body_xml);
+    /// Take them out of `block` and away from around it: whether there were
+    /// any. Whose own bytes have one is written anew.
+    fn drop_in(&self, block: &mut Block) -> bool {
+        let around = self.drop_around(block.body_xml_mut());
+        let inside = match block {
+            Block::Paragraph(p) => {
+                let inside = self.are_on(p) || self.are_in_bytes(p.source_xml.as_deref());
+                if inside {
+                    if let Some(markup) = p.source_markup.as_deref_mut() {
+                        markup.markers.retain(|mk| !self.in_line(mk));
+                    }
+                    if p.source_markup.as_deref().is_some_and(says_nothing) {
+                        p.source_markup = None;
+                    }
+                    (p.dirty, p.source_xml) = (true, None);
+                }
+                inside
+            }
+            Block::Table(t) => {
+                let mut inside = self.are_in_bytes(t.source_xml.as_deref());
+                for row in t.rows.iter_mut() {
+                    let markup = row.source_markup.as_deref_mut();
+                    inside |= markup.is_some_and(|m| self.drop_around(&mut m.body_xml));
+                    for cell in &mut row.cells {
+                        let markup = cell.source_markup.as_deref_mut();
+                        inside |= markup.is_some_and(|m| self.drop_around(&mut m.body_xml));
+                        for block in &mut cell.blocks {
+                            inside |= self.drop_in(block);
+                        }
+                    }
+                }
+                if inside {
+                    (t.dirty, t.source_xml) = (true, None);
+                }
+                inside
+            }
+        };
+        around || inside
     }
-}
-
-/// Whether the bytes a paragraph or a table was read from name a comment.
-fn bytes_name_one(source_xml: Option<&[u8]>) -> bool {
-    const MARK: &[u8] = b"<w:comment";
-    source_xml.is_some_and(|xml| xml.windows(MARK.len()).any(|at| at == MARK))
 }
 
 /// `blocks` are for a file of their own, where nothing says what the comments
 /// on them are: their marks stay behind, or that file refers to comments it
-/// does not have. Whether there were any: the bytes a paragraph or a table was
-/// read from have them still, so it is written anew.
-pub(crate) fn name_no_comments(blocks: &mut [Block]) -> bool {
+/// does not have.
+pub(crate) fn name_no_comments(blocks: &mut [Block]) {
     let any = |_: u32| true;
-    let all = Marks(&any);
-    let mut found = false;
     for block in blocks {
-        match block {
-            Block::Paragraph(p) => {
-                if all.are_at(p) || bytes_name_one(p.source_xml.as_deref()) {
-                    all.drop_at(p);
-                    crate::control_copy::written_anew(p);
-                    found = true;
-                }
-            }
-            Block::Table(t) => {
-                all.drop_around(&mut t.body_xml);
-                let mut inside = bytes_name_one(t.source_xml.as_deref());
-                for cell in t.rows.iter_mut().flat_map(|r| &mut r.cells) {
-                    inside |= name_no_comments(&mut cell.blocks);
-                }
-                if inside {
-                    (t.dirty, t.source_xml) = (true, None);
-                    found = true;
-                }
-            }
-        }
+        Marks(&any).drop_in(block);
     }
-    found
 }
 
 impl DocumentTree {
@@ -387,15 +433,13 @@ impl DocumentTree {
         }
         let asked = |id: u32| ids.contains(&id);
         let theirs = Marks(&asked);
-        let mut marked = Vec::new();
-        for_each_paragraph_nested(&self.blocks, &mut |path, p| {
-            if theirs.are_at(p) {
-                marked.push(path);
+        let marked = self.blocks.iter().enumerate();
+        let marked = marked.filter(|(_, block)| theirs.are_in(block));
+        let marked: Vec<usize> = marked.map(|(i, _)| i).collect();
+        for i in marked {
+            if let Some(block) = self.blocks.get_mut(i) {
+                theirs.drop_in(block);
             }
-        });
-        for path in marked {
-            let drop = |p: &mut Paragraph| theirs.drop_at(p);
-            let _ = mutate_paragraph_in_top(&mut self.blocks, &path, drop);
         }
     }
 

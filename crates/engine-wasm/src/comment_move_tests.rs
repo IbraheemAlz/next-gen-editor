@@ -262,6 +262,116 @@ fn whole_paragraphs_take_it_along_too() {
     saved_whole(&mut e, &[1, 2]);
 }
 
+/// [`letter`] with the marks of its comment around `text` in `body`, where a
+/// `[` is the start of it, a `]` the end and a `*` the reference.
+fn marked_as(body: &str) -> Engine {
+    let mut parts = parts(&letter());
+    let xml = parts.get_mut("word/document.xml").expect("a body");
+    let from = xml.find("<w:body>").expect("a body") + "<w:body>".len();
+    let to = xml.rfind("<w:sectPr").expect("a section");
+    let one = |mark: &str, id: u32| match mark {
+        "commentReference" => format!("<w:r><w:{mark} w:id=\"{id}\"/></w:r>"),
+        _ => format!("<w:{mark} w:id=\"{id}\"/>"),
+    };
+    let both = |mark: &str| [1, 2].map(|id| one(mark, id)).concat();
+    let body = body
+        .replace('[', &both("commentRangeStart"))
+        .replace(']', &both("commentRangeEnd"))
+        .replace('*', &both("commentReference"));
+    xml.replace_range(from..to, &body);
+    let entries = parts.iter();
+    let entries = entries.map(|(name, text)| (name.as_str(), text.as_bytes()));
+    open(&fixtures::zip_entries(entries.collect()))
+}
+
+/// Issue #1401 — a file can have the marks of a comment in front of a table
+/// and between its rows and its cells. They go along: one that stays is taken
+/// for the mark of the new place, and the comment has no reference there.
+#[test]
+fn marks_between_blocks_cells_and_rows_go_along() {
+    const TEXT: &str = "<w:r><w:t>text</w:t></w:r>";
+    let table = |marks: [&str; 10]| {
+        let [first, a, between, b, rest, behind, c, under, d, last] = marks;
+        let cell = |text: &str| format!("<w:tc><w:tcPr/><w:p>{text}</w:p></w:tc>");
+        let (a, b, c, d) = (cell(a), cell(b), cell(c), cell(d));
+        format!(
+            "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"3000\"/><w:gridCol w:w=\"3000\"/>\
+             </w:tblGrid>{first}<w:tr>{a}{between}{b}{rest}</w:tr>{behind}<w:tr>{c}{under}{d}\
+             </w:tr>{last}</w:tbl>"
+        )
+    };
+    let plain = table([""; 10]);
+    let all = &format!("[{TEXT}]*");
+    let begun = &format!("[{TEXT}*");
+    let ended = &format!("{TEXT}]*");
+    let (line, end) = (|text: &str| format!("<w:p>{text}</w:p>"), p("The end."));
+    let in_table = |marks| format!("{}{}{end}", line(""), table(marks));
+    let first_cell = table(["", ended, "", "", "", "", "", "", "", ""]);
+    let top = (bpos_top(0, 0), bpos_top(0, 4));
+    let at = |row: u32, col: u32| {
+        let place = |offset: u32| {
+            let mut at = cell(col, offset);
+            at.path.steps[0] = BridgePathStep::Block { idx: 1 };
+            at.path.steps[1] = BridgePathStep::Cell { row, col };
+            at
+        };
+        (place(0), place(4))
+    };
+    let cases = [
+        (format!("{}{plain}{end}", line(all)), top.clone()),
+        (format!("[{}{plain}{end}", line(ended)), top.clone()),
+        (format!("{}]{plain}{end}", line(begun)), top),
+        (format!("{}[{first_cell}{end}", line("")), at(0, 0)),
+        (
+            in_table(["[", ended, "", "", "", "", "", "", "", ""]),
+            at(0, 0),
+        ),
+        (
+            in_table(["", "", "[", ended, "", "", "", "", "", ""]),
+            at(0, 1),
+        ),
+        (
+            in_table(["", "", "", begun, "]", "", "", "", "", ""]),
+            at(0, 1),
+        ),
+        (
+            in_table(["", "", "", "", "", "[", ended, "", "", ""]),
+            at(1, 0),
+        ),
+        (
+            in_table(["", "", "", "", "", "", "", "", begun, "]"]),
+            at(1, 1),
+        ),
+    ];
+    for (body, (start, end)) in cases {
+        let mut e = marked_as(&body);
+        assert_eq!(comments(&e), thread(1, "text"), "{body}");
+        let before = parts(&save(&mut e));
+        let edit = |e: &mut Engine| {
+            let (start, end) = (start.clone(), end.clone());
+            select(e, BridgeLogicalRange { start, end });
+            let own = cut(e);
+            paste(e, bpos_top(2, 4), &own);
+        };
+        let moved = |e: &mut Engine| {
+            assert_eq!(comments(e), thread(1, "text"), "{body}");
+            let there = e.undo.current().comment_ranges[0].start.clone();
+            assert_eq!(there, to_engine_pos(bpos_top(2, 4)), "{body}");
+            saved_whole(e, &[1, 2]);
+        };
+        edit(&mut e);
+        moved(&mut e);
+        done(apply(&mut e, Command::Undo));
+        done(apply(&mut e, Command::Undo));
+        assert_eq!(parts(&save(&mut e)), before, "{body}");
+        /* In review mode it moves when the change is accepted. */
+        track(&mut e, true);
+        edit(&mut e);
+        done(apply(&mut e, Command::AcceptAllRevisions));
+        moved(&mut e);
+    }
+}
+
 /// Where only some of its text is copied the comment stays with the rest.
 #[test]
 fn a_part_of_the_text_takes_no_comment() {
