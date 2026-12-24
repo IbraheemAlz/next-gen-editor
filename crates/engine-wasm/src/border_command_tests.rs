@@ -356,7 +356,8 @@ fn every_story_takes_them() {
             },
         ));
     };
-    let stories: [(&str, &dyn Fn(&mut Engine)); 3] = [
+    type Story<'a> = (&'a str, &'a dyn Fn(&mut Engine));
+    let stories: [Story; 3] = [
         ("word/header", &into_header),
         ("word/footnotes", &into_note),
         ("word/document", &into_box),

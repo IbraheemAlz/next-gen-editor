@@ -45,7 +45,7 @@ export interface CommentEdit {
 
 /** Once per column of comments; `refresh` asks for its list again. */
 export function createCommentEdit(
-    state: Pick<EditorState, 'protectionRefusal'>,
+    state: Pick<EditorState, 'protectionRefusal' | 'editingStory'>,
     refresh: () => Promise<void>,
 ): CommentEdit {
     const cmd = createEditorCommands();
