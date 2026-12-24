@@ -66,9 +66,11 @@ pub(crate) fn text_doc() -> DocumentTree {
 
 /// The one picture `GetImageRects` lists.
 pub(crate) fn the_picture(e: &mut Engine) -> bridge::ImageRect {
-    let Event::ImageRects { images } = apply(e, Command::GetImageRects) else {
+    let Event::ImageRects { mut images } = apply(e, Command::GetImageRects) else {
         panic!("rects");
     };
+    /* The text box it may stand in is listed as well (#167). */
+    images.retain(|im| !im.text_box);
     assert_eq!(images.len(), 1, "{images:?}");
     images.into_iter().next().expect("one")
 }
@@ -163,7 +165,8 @@ pub(crate) fn every_place() -> Vec<(String, Engine)> {
             assert!(im.story.is_empty() && !im.story_rid.is_empty(), "{im:?}");
         }
         /* The shell asks for the pictures only when a paint counts one. */
-        assert_eq!(e.picture_count(), 1, "{area:?}");
+        let listed = 1 + u32::from(area == Area::TextBox);
+        assert_eq!(e.picture_count(), listed, "{area:?}");
         out.push((format!("{area:?}"), e));
     }
     out
@@ -219,7 +222,8 @@ fn a_review_view_names_the_same_picture() {
         apply(&mut e, Command::SetMarkupView { view });
         let shown = the_picture(&mut e);
         assert_eq!(shown.rect.x, im.rect.x, "{place}: the words are not there");
-        assert_eq!(e.picture_count(), 1, "{place}");
+        let boxes = shown.story.len() as u32;
+        assert_eq!(e.picture_count(), 1 + boxes, "{place}");
         let details = Command::GetPictureDetails {
             path: shown.path.clone(),
             at: shown.at,

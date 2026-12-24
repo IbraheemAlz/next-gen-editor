@@ -30720,7 +30720,10 @@ mod tests {
     #[test]
     fn image_geometry_reports_pictures_inside_text_box_stories() {
         let engine = test_engine_with_doc(boxed_pictures_doc());
-        let rects = engine.image_geometry().expect("image geometry");
+        let mut rects = engine.image_geometry().expect("image geometry");
+        /* The boxes themselves are `text_box_object_tests`' (#167). */
+        assert_eq!(rects.iter().filter(|r| r.text_box).count(), 2, "{rects:?}");
+        rects.retain(|r| !r.text_box);
         assert_eq!(rects.len(), 3, "{rects:?}");
 
         let outer = rect_of(&rects, "rIdBoxPic");
@@ -30804,9 +30807,9 @@ mod tests {
         );
         assert!((moved.rect.y - moved.frame_y - quarter / 2.0).abs() < 0.05);
 
-        /* Wrong chains: the body paragraph holds no floating picture; a
-        hop that names no box addresses nothing. */
-        let evt = engine.do_move_image(before.path.clone(), before.at, 1, 1, Vec::new());
+        /* Wrong chains: beside its text box the body paragraph holds no
+        object; a hop that names no box addresses nothing. */
+        let evt = engine.do_move_image(before.path.clone(), before.at + 3, 1, 1, Vec::new());
         assert!(matches!(evt, Event::Error { .. }), "{evt:?}");
         let evt = engine.do_move_image(before.path.clone(), before.at, 1, 1, vec![hop(0, 9)]);
         assert!(matches!(evt, Event::Error { .. }), "{evt:?}");
@@ -30903,7 +30906,8 @@ mod tests {
         let archive = format_docx::read_docx(bytes).expect("fixture");
         let engine = test_engine_with_doc(archive.document);
         let px = |inches: f32| inches * 72.0 * engine.scale();
-        let rects = engine.image_geometry().expect("geometry");
+        let mut rects = engine.image_geometry().expect("geometry");
+        rects.retain(|r| !r.text_box);
         assert_eq!(rects.len(), 2, "{rects:?}");
         let near = |a: f32, b: f32| (a - b).abs() < 0.5;
         let outer = rects.iter().find(|r| r.story.len() == 1).expect("outer");
