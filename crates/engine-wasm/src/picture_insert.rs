@@ -27,21 +27,16 @@ const NAME: &str = "InsertImage";
 impl Engine {
     pub(crate) fn do_insert_images(
         &mut self,
-        at: Option<BridgeLogicalPos>,
+        at: BridgeLogicalPos,
         images: Vec<BridgeImageBlob>,
         fit: ImageFit,
     ) -> Event {
-        let selected = self
-            .selection
-            .as_ref()
-            .map(|s| ordered(s.anchor.clone(), s.caret.clone()));
+        let selected = self.settled_selection().map(|s| ordered(s.anchor, s.caret));
         /* Issue #613 - an insert at the caret replaces a selection and takes
         the caret along; at any other place both stay where they are. */
-        let (start, end, at_caret) = match (at, selected) {
-            (None, Some((start, end))) => (start, end, true),
-            (None, None) => (crate::bpos_top(0, 0), crate::bpos_top(0, 0), true),
-            (Some(at), Some((start, end))) if at == start || at == end => (start, end, true),
-            (Some(at), _) => (at.clone(), at, false),
+        let (start, end, at_caret) = match selected {
+            Some((start, end)) if at == start || at == end => (start, end, true),
+            _ => (at.clone(), at, false),
         };
         /* A story's tree on its page: a picture is made to fit there. */
         let doc = self.with_selection_page(DocumentTree::clone);

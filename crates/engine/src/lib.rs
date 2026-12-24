@@ -1,7 +1,7 @@
 //! `engine` — document model + undo stack.
 //!
 //! Phase 1 weeks 15–18: plain-text paragraphs, in-place text insertion,
-//! cheap snapshots via `im::Vector` for undo/redo.
+//! cheap snapshots via [`Vector`] for undo/redo.
 //!
 //! # Wire-value validation policy (issues #114–#117)
 //!
@@ -55,10 +55,14 @@
 //!   year `1..=9999`, month `1..=12`, day valid for that month (leap
 //!   years included), hour `0..=23`, minute `0..=59`.
 
-use im::Vector;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+/// Issue #922 — the list of top-level blocks, its elements shared one by one.
+mod persistent;
+pub use persistent::Vector;
+mod shared;
+pub use shared::Shared;
 /// Issue #776 — a Backspace takes one combining mark, not its letter.
 mod backspace;
 #[cfg(test)]
@@ -135,7 +139,7 @@ pub use point_bounds::{
     MIN_LINE_SPACING_MULTIPLE, MIN_PAGE_SIDE_PT, MIN_TEXT_AREA_PT, TextAreaAxis,
     column_gutter_in_bound, column_width_in_bound, first_point_field_beyond_bound,
     fit_margins_to_text_area, indent_in_bound, line_spacing_multiple_in_bound, margin_in_bound,
-    margins_leave_text_area, paragraph_spacing_in_bound, tab_position_in_bound,
+    margins_leave_text_area, page_side_in_bound, paragraph_spacing_in_bound, tab_position_in_bound,
 };
 /// Issue #503 (residue) - Word's 2..=48 eighth-point border stroke width.
 mod border_bounds;
@@ -179,6 +183,13 @@ mod format_steps;
 #[cfg(test)]
 mod format_steps_tests;
 pub use format_steps::{AlignTo, FONT_SIZE_LIST, FontSizeStep};
+mod change_steps;
+#[cfg(test)]
+mod change_steps_tests;
+mod changed_places;
+#[cfg(test)]
+mod changed_places_tests;
+pub use changed_places::ALL_CHANGED;
 /// Issue #630 — the list a paragraph is in: its own `<w:numPr>`, else
 /// its style's.
 #[cfg(test)]
@@ -187,6 +198,7 @@ mod list_binding_tests;
 pub mod replace;
 #[cfg(test)]
 mod replace_tests;
+pub use change_steps::Change;
 mod revision_refs;
 /// Issue #623 — paragraph spacing cascades per gap, explicit zeros included.
 #[cfg(test)]
@@ -218,9 +230,15 @@ mod count_tests;
 /// results, field-code kinds, the instruction tokenizer, `_Toc` names).
 #[cfg(test)]
 mod field_audit_tests;
+#[cfg(test)]
+mod html_field_tests;
 /// Issues #781 / #749 — other word processors' clipboard HTML.
 #[cfg(test)]
 mod html_paste_tests;
+#[cfg(test)]
+mod html_sources_tests;
+#[cfg(test)]
+mod html_table_tests;
 /// Issue #803 — the ONE counting rule of list markers, and the markers
 /// (re-exported by [`numbering`]).
 mod list_count;
@@ -246,7 +264,7 @@ mod page_decor_command_tests;
 mod page_setup;
 #[cfg(test)]
 mod page_setup_tests;
-pub use page_setup::{NoTextArea, PageMargins, PageSetupChange};
+pub use page_setup::{NoTextArea, PageMargins, PageSetupChange, PaperSize, same_page_length};
 #[cfg(test)]
 mod para_border_cascade_tests;
 mod para_change;
@@ -260,6 +278,11 @@ mod paragraph_merge_tests;
 /// snapped to whole rows of a table it enters, cleared or removed.
 mod range_delete;
 pub use range_delete::RowDelete;
+/// Issue #901 — which paragraphs of a selection a paragraph tool acts on.
+#[cfg(test)]
+mod paragraph_targets_tests;
+#[cfg(test)]
+mod plain_text_tests;
 #[cfg(test)]
 mod range_delete_tests;
 /// Issue #617 — a selection as standalone blocks, over the same targets as
@@ -269,12 +292,25 @@ mod range_slice;
 mod range_slice_tests;
 #[cfg(test)]
 mod range_target_tests;
+mod resolve_map;
 #[cfg(test)]
 mod revision_tests;
+pub use resolve_map::{PlacedAt, Reach, ResolveMap};
+#[cfg(test)]
+mod resolve_map_tests;
+/// Issues #47 / #67 — what the four views of the Review tab show.
+mod review_view;
+pub use review_view::{ReviewLens, ReviewView};
+#[cfg(test)]
+mod review_view_tests;
 mod revisions;
 /// Issue #715 — a section re-addressed across one Undo / Redo.
 mod section_history;
 pub use section_history::section_after_history_step;
+mod section_scope;
+#[cfg(test)]
+mod section_scope_tests;
+pub use section_scope::SectionScope;
 /// Issue #787 — a text box re-addressed across one Undo / Redo.
 mod text_box_history;
 #[cfg(test)]
@@ -342,6 +378,10 @@ mod tracked_paste_tests;
 mod tracked_table_tests;
 #[cfg(test)]
 mod tracked_tests;
+mod typing_format;
+#[cfg(test)]
+mod typing_format_tests;
+pub use typing_format::TypingFormat;
 /// Issue #757 — Backspace over every cell of a table deletes the table.
 #[cfg(test)]
 mod whole_table_delete_tests;
@@ -372,7 +412,7 @@ mod char_advanced;
 pub use char_advanced::{CharAdvanced, MAX_CHAR_OFFSET_PT, MAX_CHAR_SCALE_PCT};
 /// Issue #857 — which text is hidden, and the text a reader sees.
 mod hidden_text;
-pub use hidden_text::{HiddenText, SeamSide, VisibleText, visible_pieces};
+pub use hidden_text::{Gaps, HiddenText, SeamSide, VisibleText, visible_pieces};
 /// Issue #782 — the language of DATE / TIME names (tables + resolution).
 pub mod date_language;
 /// Issue #856 — shapes, groups, lines and SmartArt as they are painted.
@@ -388,12 +428,27 @@ pub mod horizontal_line;
 pub mod html;
 /// Issue #801 — a run's character style across the HTML clipboard.
 mod html_char_style;
+/// Issue #1042 — the class rules of a page's style sheets.
+mod html_css;
+/// Issue #1002 — a field across the HTML clipboard.
+pub mod html_field;
+/// Issue #716 — a pasted table on its grid.
+mod html_grid;
 mod html_hidden;
+/// The one writer of a paragraph's content.
+mod html_inline;
 /// Issues #970 / #993 — a list across the HTML clipboard.
 mod html_list;
 /// Issue #858 — a formula across the HTML clipboard.
 pub mod html_math;
+mod html_para;
+/// The one reader of pasted HTML and `.html` files.
+mod html_reader;
+mod html_run;
 mod html_table;
+mod html_tags;
+/// Issue #1038 — breaks, tabs and spaces of text in HTML.
+mod html_text;
 /// Issue #858 — Office Math formulas: the bounded, flat tree an
 /// [`InlineKind::Math`] object holds, and its one-line text form.
 pub mod math;
@@ -406,7 +461,12 @@ pub mod media;
 mod media_sharing_tests;
 pub mod numbering;
 pub mod package;
+mod page_breaks;
+#[cfg(test)]
+mod page_breaks_tests;
 pub mod page_decor;
+/// Issue #1050 — the page numbers of the headers and footers.
+pub mod page_numbers;
 pub use drop_cap::{DropCapSettings, DropCapSite, DropCapSize};
 pub use page_decor::{
     BorderSides, DropCap, DropCapKind, LineNumberRestart, LineNumbering, LineNumberingPatch,
@@ -451,7 +511,7 @@ pub use toc::{TocEntry, TocHeading};
 /// Boxing `Paragraph` here would touch every `Block::Paragraph(p)`
 /// match site across nine crates; the trade-off is not worth the
 /// memory savings for the typical 50-page document the engine
-/// targets (the persistent `im::Vector` shares structurally between
+/// targets (the persistent [`Vector`] shares structurally between
 /// snapshots anyway). Allowing the lint here is the documented
 /// pragmatic choice.
 #[allow(clippy::large_enum_variant)]
@@ -522,8 +582,9 @@ pub fn snap_offset(text: &str, offset: u32) -> u32 {
 pub struct DocumentTree {
     /// Top-level block sequence. Previously a flat `Vector<Paragraph>`;
     /// Phase 5 PR 1 widened it to `Vector<Block>` so tables can appear at
-    /// any document position. Still `im::Vector` so undo snapshots clone
-    /// in O(1) — table cells use plain `Vec<Block>` instead.
+    /// any document position. A persistent [`Vector`] so undo snapshots
+    /// clone in O(1) and share every block an edit did not touch — table
+    /// cells use plain `Vec<Block>` instead.
     /// Issue #422 — decoded through [`snapshot::de_bounded_vector`], so a
     /// hostile declared count cannot drive `im`'s uncapped preallocation.
     #[serde(deserialize_with = "crate::snapshot::de_bounded_vector")]
@@ -545,14 +606,14 @@ pub struct DocumentTree {
     /// blocks in the top margin band. `section_end` markers are
     /// meaningless inside a part and are stripped at every write path.
     #[serde(serialize_with = "crate::snapshot::ser_sorted_map")]
-    pub headers: std::collections::HashMap<String, Vec<Block>>,
+    pub headers: Shared<std::collections::HashMap<String, Vec<Block>>>,
     /// Mirror of `headers` for `<w:footerReference>`. Carries the full
     /// block model: style spans, inline objects, hyperlinks, revisions,
     /// `Field` overlays and tables. The paginator's per-page field
     /// evaluator stamps PAGE/NUMPAGES on the laid-out copies these
     /// blocks produce.
     #[serde(serialize_with = "crate::snapshot::ser_sorted_map")]
-    pub footers: std::collections::HashMap<String, Vec<Block>>,
+    pub footers: Shared<std::collections::HashMap<String, Vec<Block>>>,
     /// Phase 7 — image blobs keyed by MEDIA KEY. Issue #188 — the archive
     /// reader keys them by the resolved target entry name
     /// (`word/media/image2.png`), registering the picture rels of every
@@ -560,7 +621,8 @@ pub struct DocumentTree {
     /// relationship id, which is scoped per part. Engine-inserted blobs
     /// (and pre-#188 snapshots) are keyed by their `rel_id`. Pictures
     /// look up through [`InlineKind::image_media_key`].
-    pub media: media::MediaMap,
+    #[serde(serialize_with = "crate::snapshot::ser_sorted_map")]
+    pub media: Shared<std::collections::HashMap<String, ImageBlob>>,
     /// Issue #80 — `word/footnotes.xml` note stories keyed by the OOXML
     /// `w:id` (an `i32`: Word's separator sentinels are `-1` / `0`). Every
     /// entry the part carries lands here — the special separator /
@@ -575,10 +637,10 @@ pub struct DocumentTree {
     /// default here is the correct reading of an older snapshot — the old
     /// plain-text table was a render cache, never authoritative content.
     #[serde(serialize_with = "crate::snapshot::ser_sorted_map")]
-    pub footnote_stories: std::collections::HashMap<i32, NoteStory>,
+    pub footnote_stories: Shared<std::collections::HashMap<i32, NoteStory>>,
     /// Issue #80 — `word/endnotes.xml` twin of [`Self::footnote_stories`].
     #[serde(serialize_with = "crate::snapshot::ser_sorted_map")]
-    pub endnote_stories: std::collections::HashMap<i32, NoteStory>,
+    pub endnote_stories: Shared<std::collections::HashMap<i32, NoteStory>>,
     /// Issue #80 — document-level `<w:settings><w:footnotePr>`: numbering
     /// format / start / restart rule + position. Section-level
     /// `<w:sectPr><w:footnotePr>` overrides ride [`SectionProps`].
@@ -592,12 +654,12 @@ pub struct DocumentTree {
     /// Phase 8a — parsed `word/comments.xml` entries keyed by `w:id`.
     /// Plain text + author / date metadata for the sidebar UI.
     #[serde(serialize_with = "crate::snapshot::ser_sorted_map")]
-    pub comment_defs: std::collections::HashMap<u32, CommentDef>,
+    pub comment_defs: Shared<std::collections::HashMap<u32, CommentDef>>,
     /// Phase 8a — comment range overlays. Each entry is the byte-range
     /// span of one `<w:commentRangeStart>` / `<w:commentRangeEnd>` pair
     /// expressed in `LogicalPos` so a comment can span across paragraph
     /// (and table-cell) boundaries.
-    pub comment_ranges: Vec<CommentRange>,
+    pub comment_ranges: Shared<Vec<CommentRange>>,
     /// Issue #282 — tombstones: the `w:id` of every comment
     /// [`Self::delete_comment`] removed (whole threads), sorted. A
     /// document read from `.docx` keeps untouched paragraphs as their
@@ -623,7 +685,7 @@ pub struct DocumentTree {
     /// (`DocumentTree::resolve_style_cascade`) folds a `style_id`
     /// chain through `based_on` into a flat `ParaProperties`.
     #[serde(serialize_with = "crate::snapshot::ser_sorted_map")]
-    pub styles: std::collections::HashMap<String, ParagraphStyle>,
+    pub styles: Shared<std::collections::HashMap<String, ParagraphStyle>>,
     /// Issue #356 — the `<w:style w:type="table">` entries keyed by
     /// `w:styleId`, mirrored by the reader for the table-style resolver
     /// ([`resolve_table_format`]: conditional formatting, the paragraph /
@@ -634,7 +696,7 @@ pub struct DocumentTree {
         serialize_with = "crate::snapshot::ser_sorted_map",
         skip_serializing_if = "std::collections::HashMap::is_empty"
     )]
-    pub table_styles: std::collections::HashMap<String, TableStyle>,
+    pub table_styles: Shared<std::collections::HashMap<String, TableStyle>>,
     /// Sprint 12 (#11) — document-wide `<w:docDefaults>`. Sits at
     /// the bottom of every paragraph's resolved cascade. The
     /// resolver merges `defaults → style chain → direct_overrides`
@@ -686,7 +748,7 @@ pub struct DocumentTree {
     /// `w14:paraId` and root-bound grab-bag fragments stay
     /// namespace-well-formed — including on the live editor's save path,
     /// which has only this tree, not the source `DocxArchive`.
-    pub document_root_attrs: Vec<(String, String)>,
+    pub document_root_attrs: Shared<Vec<(String, String)>>,
     /// Issue #100 — root attributes of the OTHER parts the writer may
     /// regenerate from the tree alone, keyed by archive entry name
     /// (`word/footnotes.xml`, `word/endnotes.xml`). A note part's root can
@@ -694,14 +756,14 @@ pub struct DocumentTree {
     /// paragraph's `w14:paraId`); the UI save path has no archive to read
     /// them from, so the reader records them here. Empty for an
     /// engine-authored document.
-    pub part_root_attrs: std::collections::BTreeMap<String, Vec<(String, String)>>,
+    pub part_root_attrs: Shared<std::collections::BTreeMap<String, Vec<(String, String)>>>,
     /// Issue #112 — the source `word/document.xml`'s prolog, root start
     /// tag, `<w:body>` tag and tail, verbatim (see [`DocumentEnvelope`]).
     /// Every writer path re-emits them so a zero-edit resave is
     /// byte-identical; empty (synthesized header) for an engine-authored
     /// document. Rides the tree — like [`Self::document_root_attrs`] —
     /// because the live editor saves without the source archive.
-    pub document_envelope: DocumentEnvelope,
+    pub document_envelope: Shared<DocumentEnvelope>,
     /// Issue #134 — every entry of the source `.docx` package except
     /// `word/document.xml`, verbatim (see [`package`]). `Some` for a
     /// document opened from `.docx`: the live editor's save path hands it
@@ -770,7 +832,7 @@ pub struct DocumentTree {
         serialize_with = "crate::snapshot::ser_sorted_map",
         skip_serializing_if = "std::collections::HashMap::is_empty"
     )]
-    pub char_styles: char_styles::CharacterStyles,
+    pub char_styles: Shared<char_styles::CharacterStyles>,
 }
 
 /// Sprint 12 (#11) — one `<w:style w:type="paragraph">` entry,
@@ -1186,7 +1248,7 @@ pub fn resolve_hf_inheritance(sections: &[Section]) -> Vec<(HeaderFooterRefs, He
 /// reference structs carry the relationship ids the reader captured —
 /// the header / footer XML parts live in the archive's `other_entries`
 /// for the passthrough writer.
-#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 #[serde(default)]
 pub struct Section {
     pub geometry: PageGeometry,
@@ -1344,15 +1406,6 @@ impl Section {
     }
 }
 
-/// Issue #865 — the section [`DocumentTree::try_update_sections`] is at.
-#[derive(Debug, Clone, Copy)]
-struct SectionAt {
-    /// 0-based, in document order.
-    index: usize,
-    /// It is the one the command's position is in.
-    covers_pos: bool,
-}
-
 /// Phase 3 (#40) — the range-free payload of one `<w:sectPr>`: everything
 /// a [`Section`] carries except the derived `[start_block, end_block)`
 /// coverage. Two homes:
@@ -1404,12 +1457,11 @@ pub struct SectionProps {
     /// Issue #112 — the raw `<w:sectPr>…</w:sectPr>` bytes these
     /// properties were read from. The `.docx` writer re-emits them
     /// verbatim as long as a re-parse of the bytes still yields these
-    /// exact properties (a *verified* passthrough: `<w:docGrid>`,
-    /// `w:rsidSect` and every other unmodeled child survive a zero-edit
-    /// resave), with the new references in them when only the section's
-    /// headers and footers changed, and regenerates from the typed fields
-    /// the moment page setup or the section type changed. `None` for an
-    /// engine-authored section. Ignored by equality-of-properties checks.
+    /// exact properties (a *verified* passthrough), and else writes the
+    /// children that say something else now into them (issue #102), so
+    /// `<w:docGrid>`, `w:rsidSect` and every other unmodeled child stay with
+    /// the section whatever is edited. `None` for an engine-authored section.
+    /// Ignored by equality-of-properties checks.
     #[serde(default, with = "serde_bytes")]
     pub source_xml: Option<Vec<u8>>,
 }
@@ -1839,6 +1891,15 @@ pub struct ResolvedNoteProps {
 pub struct NotesDirty {
     pub footnotes: bool,
     pub endnotes: bool,
+}
+
+impl NotesDirty {
+    pub(crate) fn mark(&mut self, kind: NoteKind) {
+        match kind {
+            NoteKind::Footnote => self.footnotes = true,
+            NoteKind::Endnote => self.endnotes = true,
+        }
+    }
 }
 
 /// Issue #80 — the key every numbering / layout table uses for one
@@ -2482,11 +2543,16 @@ impl SourceMarker {
 ///   closer without an opener is skipped, and a range that would cross a
 ///   regenerated wrapper (hyperlink, revision, field) is widened to
 ///   enclose it. Tier 3 like [`Self::Content`].
+/// - [`Self::Break`] (issue #871): the `<w:br …/>` the break character AT the
+///   offset was read from, kept when it says more than its kind (`w:clear`).
+///   It belongs to that character: it goes where the character goes, and with
+///   it.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 pub enum MarkerRole {
     #[default]
     Verbatim,
     Content,
+    Break,
     Open {
         id: u32,
         #[serde(with = "serde_bytes")]
@@ -2504,7 +2570,10 @@ impl MarkerRole {
 
     /// `true` for markup that must survive stale offsets.
     pub fn must_survive(&self) -> bool {
-        !self.is_verbatim()
+        match self {
+            Self::Content | Self::Open { .. } | Self::Close { .. } => true,
+            Self::Verbatim | Self::Break => false,
+        }
     }
 }
 
@@ -2640,6 +2709,7 @@ impl SourceMarkup {
             r.end = map(r.end);
         }
         m.runs.retain(|r| r.start < r.end);
+        m.drop_breaks(s, e);
         bookmarks::drop_emptied(&mut m.markers, s, e);
         /* Issue #862 — a content control removed with its surroundings. */
         content_control::drop_covered_controls(&mut m.markers, s, e);
@@ -2649,10 +2719,18 @@ impl SourceMarkup {
         m.text_len -= gap;
     }
 
+    /// Issue #871 — the break characters of `[s, e)` leave the text, and
+    /// their source elements with them.
+    pub(crate) fn drop_breaks(&mut self, s: u32, e: u32) {
+        self.markers
+            .retain(|mk| mk.role != MarkerRole::Break || mk.at < s || mk.at >= e);
+    }
+
     /// Split for [`Paragraph::split_at`] at byte `at` of a text `old_len`
     /// bytes long. The left half keeps the paragraph identity
     /// (`w14:paraId` / `w14:textId`); the right half gets the remaining
-    /// attributes (rsids) only. Markers at the split point stay left.
+    /// attributes (rsids) only. Markers at the split point stay left, but
+    /// for the element of a break that stands there: the character goes right.
     pub fn split_at(
         slot: &Option<Box<Self>>,
         old_len: u32,
@@ -2699,7 +2777,7 @@ impl SourceMarkup {
                 }
             }
             for mk in &m.markers {
-                if mk.at <= at {
+                if mk.at < at || (mk.at == at && mk.role != MarkerRole::Break) {
                     left.markers.push(mk.clone());
                 } else {
                     right.markers.push(SourceMarker {
@@ -5336,6 +5414,12 @@ pub struct Paragraph {
     /// clones constantly.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mark_style: Option<Box<SpanStyle>>,
+    /// Issue #47 — only in a document a review view shows: the places (bytes
+    /// of `text`) a change was, now that the view shows it as decided. The
+    /// stored document has none ([`Self::changed_places`] reads its tracked
+    /// changes); derived, never saved.
+    #[serde(skip)]
+    pub changed: Vec<(u32, u32)>,
 }
 
 /// Issue #303 — snapshot encoding of a paragraph mark's tracked changes
@@ -5795,6 +5879,7 @@ impl Paragraph {
             each run's recorded `<w:rPr>` against the new style. */
             source_markup: self.source_markup.clone(),
             mark_revisions: self.mark_revisions.clone(),
+            changed: Vec::new(),
             mark_style: self.mark_style.clone(),
         }
     }
@@ -5848,37 +5933,30 @@ impl Paragraph {
     /// Issue #730 — [`Self::displayed_slice`] with every `<w:sym>` anchor
     /// in the range read as its Unicode character too (a clipboard's plain
     /// text), every form field as what it shows (#275) and every formula as
-    /// its linear text (#858). Issue #579 — a picture's U+FFFC sentinel is
-    /// left out unless `keep_pictures` (the other objects' sentinels stay as
-    /// stored). ONE pass: the edits move bytes, so they cannot be applied one
-    /// after the other over stored offsets.
+    /// its linear text (#858); `objects` says what the other objects are. ONE
+    /// pass: the edits move bytes, so they cannot be applied one after the
+    /// other over stored offsets.
     pub fn displayed_slice_with_symbols(
         &self,
         lo: usize,
         hi: usize,
-        keep_pictures: bool,
+        objects: ObjectText<'_>,
     ) -> std::borrow::Cow<'_, str> {
-        const SENTINEL: char = '\u{FFFC}';
+        const SENTINEL: char = text_input::OBJECT_SENTINEL;
         let mut edits: Vec<(usize, String)> = self
             .inline_objects
             .iter()
             .filter_map(|o| {
                 let at = snap_offset(&self.text, o.at) as usize;
-                match &o.kind {
+                let shown = match &o.kind {
                     InlineKind::Symbol { font, char } => {
-                        Some((at, run_content::symbol_char(font, char).to_string()))
+                        run_content::symbol_char(font, char).to_string()
                     }
-                    InlineKind::FormField { field } => Some((at, field.shown_text())),
-                    InlineKind::Math { formula } => Some((at, formula.linear_text())),
-                    InlineKind::Image { .. }
-                    | InlineKind::HorizontalLine(_)
-                    | InlineKind::Watermark(_)
-                        if !keep_pictures =>
-                    {
-                        Some((at, String::new()))
-                    }
-                    _ => None,
-                }
+                    InlineKind::FormField { field } => field.shown_text(),
+                    InlineKind::Math { formula } => formula.linear_text(),
+                    kind => objects.of(kind)?,
+                };
+                Some((at, shown))
             })
             .filter(|(at, _)| {
                 (lo..hi.min(self.text.len())).contains(at)
@@ -5889,7 +5967,7 @@ impl Paragraph {
             })
             .collect();
         if edits.is_empty() {
-            return self.displayed_slice(lo, hi);
+            return objects.without_orphans(self.displayed_slice(lo, hi));
         }
         edits.sort_by_key(|(at, _)| *at);
         let mut out = String::with_capacity(hi.saturating_sub(lo));
@@ -5905,7 +5983,7 @@ impl Paragraph {
         if cursor < hi {
             out.push_str(&self.displayed_slice(cursor, hi));
         }
-        std::borrow::Cow::Owned(out)
+        objects.without_orphans(std::borrow::Cow::Owned(out))
     }
 
     /// Byte range `[start, end)` of the word holding caret position
@@ -6002,6 +6080,24 @@ impl Paragraph {
                 }
             }
         }
+        /* Issue #1002 — unless both ends are here and nothing is left
+        between them: the whole field was deleted, and one nobody sees would
+        come back with the next update. */
+        let point = |fields: &[Field], span| {
+            let f = fields.iter().find(|f| f.span == Some(span))?;
+            Some(if span == FieldSpan::Head {
+                f.start
+            } else {
+                f.end
+            })
+        };
+        let room = |fields: &[Field]| {
+            let head = point(fields, FieldSpan::Head)?;
+            point(fields, FieldSpan::Tail)?.checked_sub(head)
+        };
+        if room(&fields) == Some(0) && room(&self.fields) != Some(0) {
+            fields.retain(Field::is_local);
+        }
         /* Issue #69 — INLINE OBJECTS are remapped like fields: an anchor
         strictly before the gap is unchanged, one at/after the gap's end
         shifts left, and one whose sentinel byte lies inside the gap is
@@ -6062,6 +6158,7 @@ impl Paragraph {
             source_markup: markup,
             /* Issue #262 — the paragraph mark is untouched. */
             mark_revisions: self.mark_revisions.clone(),
+            changed: Vec::new(),
             mark_style: self.mark_style.clone(),
         };
         out.remap_range_overlays(TextEdit {
@@ -6217,6 +6314,7 @@ impl Paragraph {
                 source_markup: markup_left,
                 /* Issue #262 — a fresh mark for the left half. */
                 mark_revisions: Vec::new(),
+                changed: Vec::new(),
                 mark_style: left_mark,
             },
             Paragraph {
@@ -6247,6 +6345,7 @@ impl Paragraph {
                 source_markup: markup_right,
                 /* Issue #262 — the original mark ends the right half. */
                 mark_revisions: self.mark_revisions.clone(),
+                changed: Vec::new(),
                 mark_style: right_mark,
             },
         );
@@ -6408,6 +6507,7 @@ impl Paragraph {
             /* Issue #262 — the head's mark is the one deleted: the
             surviving mark (and its tracked change) is the tail's. */
             mark_revisions: other.mark_revisions.clone(),
+            changed: Vec::new(),
             mark_style: fmt.mark_style.clone(),
         }
     }
@@ -8118,31 +8218,31 @@ impl DocumentTree {
         Self {
             blocks: Vector::new(),
             body_section: SectionProps::default(),
-            headers: std::collections::HashMap::new(),
-            footers: std::collections::HashMap::new(),
+            headers: Default::default(),
+            footers: Default::default(),
             media: Default::default(),
-            footnote_stories: std::collections::HashMap::new(),
-            endnote_stories: std::collections::HashMap::new(),
+            footnote_stories: Default::default(),
+            endnote_stories: Default::default(),
             footnote_props: NoteProps::default(),
             endnote_props: NoteProps::default(),
             notes_dirty: NotesDirty::default(),
-            comment_defs: std::collections::HashMap::new(),
-            comment_ranges: Vec::new(),
+            comment_defs: Default::default(),
+            comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
             settings: DocumentSettings::default(),
-            styles: std::collections::HashMap::new(),
-            table_styles: std::collections::HashMap::new(),
+            styles: Default::default(),
+            table_styles: Default::default(),
             style_defaults: ParaProperties::default(),
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
             default_char_style: None,
-            char_styles: std::collections::HashMap::new(),
+            char_styles: Default::default(),
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
             hf_copied_from: Default::default(),
             settings_dirty: false,
-            document_root_attrs: Vec::new(),
+            document_root_attrs: Default::default(),
             part_root_attrs: Default::default(),
             document_envelope: Default::default(),
             source_package: None,
@@ -8174,36 +8274,37 @@ impl DocumentTree {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         }));
         Self {
             blocks,
             body_section: SectionProps::default(),
-            headers: std::collections::HashMap::new(),
-            footers: std::collections::HashMap::new(),
+            headers: Default::default(),
+            footers: Default::default(),
             media: Default::default(),
-            footnote_stories: std::collections::HashMap::new(),
-            endnote_stories: std::collections::HashMap::new(),
+            footnote_stories: Default::default(),
+            endnote_stories: Default::default(),
             footnote_props: NoteProps::default(),
             endnote_props: NoteProps::default(),
             notes_dirty: NotesDirty::default(),
-            comment_defs: std::collections::HashMap::new(),
-            comment_ranges: Vec::new(),
+            comment_defs: Default::default(),
+            comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
             settings: DocumentSettings::default(),
-            styles: std::collections::HashMap::new(),
-            table_styles: std::collections::HashMap::new(),
+            styles: Default::default(),
+            table_styles: Default::default(),
             style_defaults: ParaProperties::default(),
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
             default_char_style: None,
-            char_styles: std::collections::HashMap::new(),
+            char_styles: Default::default(),
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
             hf_copied_from: Default::default(),
             settings_dirty: false,
-            document_root_attrs: Vec::new(),
+            document_root_attrs: Default::default(),
             part_root_attrs: Default::default(),
             document_envelope: Default::default(),
             source_package: None,
@@ -8236,37 +8337,38 @@ impl DocumentTree {
                 body_xml: None,
                 source_markup: None,
                 mark_revisions: Vec::new(),
+                changed: Vec::new(),
                 mark_style: None,
             }));
         }
         Self {
             blocks,
             body_section: SectionProps::default(),
-            headers: std::collections::HashMap::new(),
-            footers: std::collections::HashMap::new(),
+            headers: Default::default(),
+            footers: Default::default(),
             media: Default::default(),
-            footnote_stories: std::collections::HashMap::new(),
-            endnote_stories: std::collections::HashMap::new(),
+            footnote_stories: Default::default(),
+            endnote_stories: Default::default(),
             footnote_props: NoteProps::default(),
             endnote_props: NoteProps::default(),
             notes_dirty: NotesDirty::default(),
-            comment_defs: std::collections::HashMap::new(),
-            comment_ranges: Vec::new(),
+            comment_defs: Default::default(),
+            comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
             settings: DocumentSettings::default(),
-            styles: std::collections::HashMap::new(),
-            table_styles: std::collections::HashMap::new(),
+            styles: Default::default(),
+            table_styles: Default::default(),
             style_defaults: ParaProperties::default(),
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
             default_char_style: None,
-            char_styles: std::collections::HashMap::new(),
+            char_styles: Default::default(),
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
             hf_copied_from: Default::default(),
             settings_dirty: false,
-            document_root_attrs: Vec::new(),
+            document_root_attrs: Default::default(),
             part_root_attrs: Default::default(),
             document_envelope: Default::default(),
             source_package: None,
@@ -8285,31 +8387,31 @@ impl DocumentTree {
         Self {
             blocks,
             body_section: SectionProps::default(),
-            headers: std::collections::HashMap::new(),
-            footers: std::collections::HashMap::new(),
+            headers: Default::default(),
+            footers: Default::default(),
             media: Default::default(),
-            footnote_stories: std::collections::HashMap::new(),
-            endnote_stories: std::collections::HashMap::new(),
+            footnote_stories: Default::default(),
+            endnote_stories: Default::default(),
             footnote_props: NoteProps::default(),
             endnote_props: NoteProps::default(),
             notes_dirty: NotesDirty::default(),
-            comment_defs: std::collections::HashMap::new(),
-            comment_ranges: Vec::new(),
+            comment_defs: Default::default(),
+            comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
             settings: DocumentSettings::default(),
-            styles: std::collections::HashMap::new(),
-            table_styles: std::collections::HashMap::new(),
+            styles: Default::default(),
+            table_styles: Default::default(),
             style_defaults: ParaProperties::default(),
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
             default_char_style: None,
-            char_styles: std::collections::HashMap::new(),
+            char_styles: Default::default(),
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
             hf_copied_from: Default::default(),
             settings_dirty: false,
-            document_root_attrs: Vec::new(),
+            document_root_attrs: Default::default(),
             part_root_attrs: Default::default(),
             document_envelope: Default::default(),
             source_package: None,
@@ -8328,31 +8430,31 @@ impl DocumentTree {
         Self {
             blocks,
             body_section: SectionProps::default(),
-            headers: std::collections::HashMap::new(),
-            footers: std::collections::HashMap::new(),
+            headers: Default::default(),
+            footers: Default::default(),
             media: Default::default(),
-            footnote_stories: std::collections::HashMap::new(),
-            endnote_stories: std::collections::HashMap::new(),
+            footnote_stories: Default::default(),
+            endnote_stories: Default::default(),
             footnote_props: NoteProps::default(),
             endnote_props: NoteProps::default(),
             notes_dirty: NotesDirty::default(),
-            comment_defs: std::collections::HashMap::new(),
-            comment_ranges: Vec::new(),
+            comment_defs: Default::default(),
+            comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
             settings: DocumentSettings::default(),
-            styles: std::collections::HashMap::new(),
-            table_styles: std::collections::HashMap::new(),
+            styles: Default::default(),
+            table_styles: Default::default(),
             style_defaults: ParaProperties::default(),
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
             default_char_style: None,
-            char_styles: std::collections::HashMap::new(),
+            char_styles: Default::default(),
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
             hf_copied_from: Default::default(),
             settings_dirty: false,
-            document_root_attrs: Vec::new(),
+            document_root_attrs: Default::default(),
             part_root_attrs: Default::default(),
             document_envelope: Default::default(),
             source_package: None,
@@ -8424,31 +8526,31 @@ impl DocumentTree {
         Self {
             blocks,
             body_section,
-            headers: std::collections::HashMap::new(),
-            footers: std::collections::HashMap::new(),
+            headers: Default::default(),
+            footers: Default::default(),
             media: Default::default(),
-            footnote_stories: std::collections::HashMap::new(),
-            endnote_stories: std::collections::HashMap::new(),
+            footnote_stories: Default::default(),
+            endnote_stories: Default::default(),
             footnote_props: NoteProps::default(),
             endnote_props: NoteProps::default(),
             notes_dirty: NotesDirty::default(),
-            comment_defs: std::collections::HashMap::new(),
-            comment_ranges: Vec::new(),
+            comment_defs: Default::default(),
+            comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
             settings: DocumentSettings::default(),
-            styles: std::collections::HashMap::new(),
-            table_styles: std::collections::HashMap::new(),
+            styles: Default::default(),
+            table_styles: Default::default(),
             style_defaults: ParaProperties::default(),
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
             default_char_style: None,
-            char_styles: std::collections::HashMap::new(),
+            char_styles: Default::default(),
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
             hf_copied_from: Default::default(),
             settings_dirty: false,
-            document_root_attrs: Vec::new(),
+            document_root_attrs: Default::default(),
             part_root_attrs: Default::default(),
             document_envelope: Default::default(),
             source_package: None,
@@ -8466,8 +8568,8 @@ impl DocumentTree {
         headers: std::collections::HashMap<String, Vec<Block>>,
         footers: std::collections::HashMap<String, Vec<Block>>,
     ) -> Self {
-        self.headers = headers;
-        self.footers = footers;
+        self.headers = headers.into();
+        self.footers = footers.into();
         self
     }
 
@@ -8799,8 +8901,7 @@ impl DocumentTree {
     }
 
     /// Replace (or create) the body of note `id` of `kind` and mark the
-    /// entry + its part dirty for the writer — the only mutation path into
-    /// the story maps, so `notes_dirty` can never desync from the content.
+    /// entry + its part dirty for the writer.
     /// Section markers are stripped: a note body is not the body.
     pub fn with_updated_note_story(&self, kind: NoteKind, id: i32, body: Vec<Block>) -> Self {
         let mut next = self.clone();
@@ -8826,10 +8927,7 @@ impl DocumentTree {
                 );
             }
         }
-        match kind {
-            NoteKind::Footnote => next.notes_dirty.footnotes = true,
-            NoteKind::Endnote => next.notes_dirty.endnotes = true,
-        }
+        next.notes_dirty.mark(kind);
         next
     }
 
@@ -9342,7 +9440,7 @@ impl DocumentTree {
 
     /// Insert `text` at `at`. Out-of-range positions are clamped to end of
     /// document. Returns the new tree (the old one is structurally shared via
-    /// `im::Vector`).
+    /// [`Vector`]).
     /// Sprint 14 (#14) — track-changes-aware text insertion.
     ///
     /// Boundary math:
@@ -9753,10 +9851,8 @@ impl DocumentTree {
             })
     }
 
-    /// Issue #503 - the page geometry of the section covering `pos`, picked
-    /// the way [`Self::try_update_section_props_at`] picks the section it
-    /// writes, so a command can validate a new margin against the page it
-    /// is about to change.
+    /// Issue #503 - the page geometry of the section covering `pos`: the
+    /// one a command for that position changes ([`SectionScope::At`]).
     pub fn section_geometry_at(&self, pos: &LogicalPos) -> PageGeometry {
         self.section_props_at(pos).1.geometry
     }
@@ -9782,86 +9878,6 @@ impl DocumentTree {
             Some((idx, props)) => (Some(idx), props),
             None => (None, &self.body_section),
         }
-    }
-
-    /// Phase 3 (#40) — THE per-section mutation: `f` runs on the
-    /// properties of the section covering `pos`, written back where they
-    /// are stored ([`Self::section_props_at`]; an interior section's marker
-    /// paragraph goes dirty, so the writer regenerates its `<w:pPr>` with
-    /// the mutated sectPr).
-    ///
-    /// Issue #812 — `None` when `f` left them as they were: only the
-    /// section's own properties are compared, the marker paragraph is not
-    /// touched (it keeps its source bytes), and the caller answers without
-    /// an undo step ([`UndoStack::push_if_changed`]).
-    fn try_update_section_props_at(
-        &self,
-        pos: &LogicalPos,
-        f: impl FnOnce(&mut SectionProps),
-    ) -> Option<Self> {
-        let (marker, current) = self.section_props_at(pos);
-        let mut props = current.clone();
-        f(&mut props);
-        if props == *current {
-            return None;
-        }
-        let mut next = self.clone();
-        match marker {
-            Some(idx) => {
-                mutate_paragraph_in_top(&mut next.blocks, &BlockPath::top(idx), |para| {
-                    para.section_end = Some(Box::new(props));
-                })?;
-            }
-            None => next.body_section = props,
-        }
-        Some(next)
-    }
-
-    /// Every section's properties, in document order.
-    pub(crate) fn section_props(&self) -> impl Iterator<Item = &SectionProps> {
-        self.blocks
-            .iter()
-            .filter_map(|b| b.as_paragraph()?.section_end.as_deref())
-            .chain(std::iter::once(&self.body_section))
-    }
-
-    /// Issue #865 — [`Self::try_update_section_props_at`] over every section
-    /// of the document, in order: `f` runs on each one's properties and only
-    /// the sections it changed are written (the others keep their source
-    /// bytes). `None` when it changed none.
-    fn try_update_sections(
-        &self,
-        pos: &LogicalPos,
-        mut f: impl FnMut(SectionAt, &mut SectionProps),
-    ) -> Option<Self> {
-        let covering = self.covering_section_marker(pos);
-        let mut next: Option<Self> = None;
-        let mut index = 0;
-        for (i, block) in self.blocks.iter().enumerate() {
-            let Block::Paragraph(p) = block else {
-                continue;
-            };
-            let Some(current) = p.section_end.as_deref() else {
-                continue;
-            };
-            let mut props = current.clone();
-            let covers_pos = covering == Some(i as u32);
-            f(SectionAt { index, covers_pos }, &mut props);
-            index += 1;
-            if props != *current {
-                let next = next.get_or_insert_with(|| self.clone());
-                mutate_paragraph_in_top(&mut next.blocks, &BlockPath::top(i as u32), |para| {
-                    para.section_end = Some(Box::new(props));
-                });
-            }
-        }
-        let mut props = self.body_section.clone();
-        let covers_pos = covering.is_none();
-        f(SectionAt { index, covers_pos }, &mut props);
-        if props != self.body_section {
-            next.get_or_insert_with(|| self.clone()).body_section = props;
-        }
-        next
     }
 
     /// Issue #43 — author a dynamic field at `at`: splice `cached`
@@ -10070,8 +10086,8 @@ impl DocumentTree {
         role: HeaderFooterRole,
         rid: Option<&str>,
     ) -> Option<Self> {
-        let rid = rid.map(str::to_string);
-        self.try_update_section_props_at(&pos, move |props| {
+        self.try_update_sections_in(&pos.into(), |props| {
+            let rid = rid.map(str::to_string);
             let refs = if header {
                 &mut props.header_refs
             } else {
@@ -10095,9 +10111,7 @@ impl DocumentTree {
     /// Issue #812 — [`Self::set_section_title_pg_at`], `None` when the
     /// section already says so.
     pub fn try_set_section_title_pg_at(&self, pos: LogicalPos, enabled: bool) -> Option<Self> {
-        self.try_update_section_props_at(&pos, move |props| {
-            props.title_pg = enabled;
-        })
+        self.try_update_sections_in(&pos.into(), |props| props.title_pg = enabled)
     }
 
     /// Issue #74 — document-wide `<w:evenAndOddHeaders/>` toggle
@@ -10144,24 +10158,24 @@ impl DocumentTree {
             .unwrap_or_else(|| self.clone())
     }
 
-    /// Issues #705 / #812 — give the section covering `pos` the columns
+    /// Issues #705 / #812 / #998 — give the sections of `at` the columns
     /// `spec` describes (equal ones, or explicit widths stored so that they
-    /// fill its text area, [`ColumnSpec::fit_to`]). `separator` sets the
-    /// line between them, `None` leaves it as it is; `spec`'s own flag is
-    /// not read. The paginator picks the new geometry up on the next
-    /// reflow. `None` when the section's columns already lay out like that
-    /// ([`ColumnSpec::lays_out_like`]) — nothing to undo.
+    /// fill each section's own text area, [`ColumnSpec::fit_to`]).
+    /// `separator` sets the line between them, `None` leaves it as it is;
+    /// `spec`'s own flag is not read. The paginator picks the new geometry up
+    /// on the next reflow. `None` when their columns already lay out like
+    /// that ([`ColumnSpec::lays_out_like`]) — nothing to undo.
     pub fn try_set_section_columns_at(
         &self,
-        pos: LogicalPos,
+        at: impl Into<SectionScope>,
         spec: ColumnSpec,
         separator: Option<bool>,
     ) -> Option<Self> {
-        let width = self.text_width_of(self.section_geometry_at(&pos));
-        self.try_update_section_props_at(&pos, |props| {
+        self.try_update_sections_in(&at.into(), |props| {
+            let width = self.text_width_of(props.geometry);
             let mut next = ColumnSpec {
                 separator: separator.unwrap_or(props.columns.separator),
-                ..spec
+                ..spec.clone()
             };
             next.fit_to(width);
             if !next.lays_out_like(&props.columns, width) {
@@ -10171,62 +10185,20 @@ impl DocumentTree {
     }
 
     /// Issue #705 — `<w:sectPr><w:bidi/>`: the reading direction of the
-    /// section covering `pos` (its columns run right to left; no paragraph
-    /// changes direction). `None` when it already has it.
-    pub fn try_set_section_direction_at(&self, pos: LogicalPos, rtl: bool) -> Option<Self> {
+    /// sections of `at` (their columns run right to left; no paragraph
+    /// changes direction). `None` when they already have it.
+    pub fn try_set_section_direction_at(
+        &self,
+        at: impl Into<SectionScope>,
+        rtl: bool,
+    ) -> Option<Self> {
         self.with_page_setup_at(
-            &pos,
+            &at.into(),
             &PageSetupChange {
                 rtl: Some(rtl),
                 ..PageSetupChange::default()
             },
         )
-    }
-
-    /// Sprint 2 (UI Edition) — set `ParaProperties.page_break_before`
-    /// on the paragraph identified by `pos`. The flag is already
-    /// honoured by the paginator (renders from `<w:pageBreakBefore>`
-    /// on `.docx` load); this method is what the editor calls when the
-    /// user inserts a page break via `Ctrl+Enter`.
-    pub fn set_page_break_before(&self, pos: LogicalPos, value: bool) -> Self {
-        let mut blocks = self.blocks.clone();
-        let _ = mutate_paragraph_in_top(&mut blocks, &pos.path, |para| {
-            para.props.page_break_before = value;
-        });
-        Self {
-            blocks,
-            body_section: self.body_section.clone(),
-            headers: self.headers.clone(),
-            footers: self.footers.clone(),
-            media: self.media.clone(),
-            footnote_stories: self.footnote_stories.clone(),
-            endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
-            notes_dirty: self.notes_dirty.clone(),
-            comment_defs: self.comment_defs.clone(),
-            comment_ranges: self.comment_ranges.clone(),
-            deleted_comments: self.deleted_comments.clone(),
-            settings: self.settings.clone(),
-            styles: self.styles.clone(),
-            table_styles: self.table_styles.clone(),
-            style_defaults: self.style_defaults.clone(),
-            style_run_defaults: self.style_run_defaults.clone(),
-            line_number_style: self.line_number_style.clone(),
-            default_char_style: self.default_char_style.clone(),
-            char_styles: self.char_styles.clone(),
-            styles_dirty: self.styles_dirty,
-            numbering: self.numbering.clone(),
-            hf_dirty: self.hf_dirty.clone(),
-            hf_copied_from: self.hf_copied_from.clone(),
-            settings_dirty: self.settings_dirty,
-            document_root_attrs: self.document_root_attrs.clone(),
-            part_root_attrs: self.part_root_attrs.clone(),
-            document_envelope: self.document_envelope.clone(),
-            source_package: self.source_package.clone(),
-            theme: self.theme.clone(),
-            charts: self.charts.clone(),
-        }
     }
 
     /* ===========================================================
@@ -11035,13 +11007,12 @@ impl DocumentTree {
         visit_rendered_paragraphs(self.blocks.iter(), &mut steps, 0, &mut |_, p| {
             items.push(p.list_item);
         });
-        /* Two passes so `im::Vector` structural sharing survives the hot
-        edit path: compute the expected stamps immutably, then path-copy
-        ONLY the paragraphs whose stamps actually changed. An Enter inside
+        /* Two passes so the blocks stay shared on the hot edit path:
+        compute the expected stamps immutably, then copy ONLY the
+        paragraphs whose stamps actually changed. An Enter inside
         a bullet list changes nothing ("•" stays "•"); a numbered-list
         edit touches only the renumbered tail — a blanket `iter_mut()`
-        would thaw every chunk of the shared tree (and un-share every
-        UndoStack snapshot) on each split/merge/paste. */
+        would copy every block of the document on each split/merge/paste. */
         let expected = numbering::compute_markers(&items, &self.numbering);
         let mut stale: Vec<(BlockPath, Option<String>, Option<Indent>)> = Vec::new();
         let mut k = 0;
@@ -11438,24 +11409,17 @@ impl DocumentTree {
         left_pt: f32,
     ) -> Option<Self> {
         self.with_page_setup_at(
-            &pos,
+            &pos.into(),
             &PageSetupChange {
-                margins: Some(PageMargins {
-                    top: top_pt,
-                    right: right_pt,
-                    bottom: bottom_pt,
-                    left: left_pt,
-                }),
+                margins: PageMargins::all(top_pt, right_pt, bottom_pt, left_pt),
                 ..PageSetupChange::default()
             },
         )
     }
 
     /// Sprint 4 (UI Edition) — force the orientation of the section
-    /// containing `pos`. `landscape == true` swaps width and height
-    /// when width <= height; `landscape == false` swaps the other
-    /// way. Margins are NOT rotated — Word treats `<w:pgMar>` as
-    /// edge-labelled, not paper-relative.
+    /// containing `pos`. Its margins turn with the page (issue #974,
+    /// [`PageSetupChange::landscape`]).
     pub fn set_section_orientation_at(&self, pos: LogicalPos, landscape: bool) -> Self {
         self.try_set_section_orientation_at(pos, landscape)
             .unwrap_or_else(|| self.clone())
@@ -11465,7 +11429,7 @@ impl DocumentTree {
     /// page already lies that way.
     pub fn try_set_section_orientation_at(&self, pos: LogicalPos, landscape: bool) -> Option<Self> {
         self.with_page_setup_at(
-            &pos,
+            &pos.into(),
             &PageSetupChange {
                 landscape: Some(landscape),
                 ..PageSetupChange::default()
@@ -12059,7 +12023,7 @@ impl DocumentTree {
             p.map_or(0, |p| p.text.len() as u32)
         };
         let cut = envelope::Cut::new((s_snap, len(sp_idx)), (e_snap, len(ep_idx)));
-        let siblings = envelope::Blocks::Slice(&container);
+        let siblings = envelope::Blocks::Body(&container);
         let joined = match envelope::seam(siblings, sp_idx as usize, ep_idx as usize, cut) {
             Some(envelope::Seam::Two { a, b }) => {
                 return self.delete_beside_edge(&start.path, ep_idx, (s_snap, e_snap), (a, b));
@@ -14106,15 +14070,66 @@ const DEFAULT_A4_CONTENT_TWIPS: i32 = 9026;
 
 /* ---- Sprint 9 plain-text flattening helpers ------------------------- */
 
+/// Issue #835 — what stands in a text for an object that is not one of its
+/// characters.
+#[derive(Clone, Copy)]
+pub enum ObjectText<'a> {
+    /// Its U+FFFC, as the model has it.
+    Stored,
+    /// Nothing: a sentinel without its object says nothing to anyone.
+    Left,
+    /// Nothing, but for a note's reference the number the page shows, in
+    /// brackets, as Word writes it into plain text.
+    Notes(&'a std::collections::HashMap<NoteAnchor, String>),
+}
+
+impl ObjectText<'_> {
+    /// `None`: what is stored.
+    fn of(self, kind: &InlineKind) -> Option<String> {
+        if let ObjectText::Stored = self {
+            return None;
+        }
+        let note = |kind, id| {
+            let ObjectText::Notes(markers) = self else {
+                return None;
+            };
+            let marker = markers.get(&NoteAnchor { kind, id })?;
+            /* A mark of the author's own is text behind the reference. */
+            (!marker.is_empty()).then(|| format!("[{marker}]"))
+        };
+        let shown = match kind {
+            InlineKind::FootnoteRef { id, .. } => note(NoteKind::Footnote, *id),
+            InlineKind::EndnoteRef { id, .. } => note(NoteKind::Endnote, *id),
+            InlineKind::PositionalTab { .. } => Some("\t".to_owned()),
+            _ => None,
+        };
+        Some(shown.unwrap_or_default())
+    }
+
+    /// `text` without the characters no object stands behind.
+    fn without_orphans(self, text: std::borrow::Cow<'_, str>) -> std::borrow::Cow<'_, str> {
+        if matches!(self, ObjectText::Stored) || !text.contains(text_input::OBJECT_SENTINEL) {
+            return text;
+        }
+        text.replace(text_input::OBJECT_SENTINEL, "").into()
+    }
+}
+
 /// Flatten one paragraph's text + inline objects into the running plain-
 /// text buffer (no trailing newline). U+FFFC anchors render as marker
 /// strings so the caller never silently drops an image / footnote ref.
+///
+/// Issue #1038 — a line break is a new line.
 fn push_paragraph_plain(p: &Paragraph, out: &mut String) {
+    let push = |lo: usize, hi: usize, out: &mut String| {
+        let text = p.displayed_slice(lo, hi);
+        out.extend(text.chars().map(html_text::plain_char));
+    };
     let mut cursor: usize = 0;
     for obj in &p.inline_objects {
         let at = snap_offset(&p.text, obj.at) as usize;
         if at > cursor {
-            out.push_str(&p.displayed_slice(cursor, at));
+            push(cursor, at, out);
         }
         match &obj.kind {
             InlineKind::Image { .. } if obj.stories().next().is_none() => out.push_str("[image]"),
@@ -14152,14 +14167,10 @@ fn push_paragraph_plain(p: &Paragraph, out: &mut String) {
         cursor = cursor.max(snap_offset(&p.text, (at as u32).saturating_add(3)) as usize);
     }
     if cursor < p.text.len() {
-        out.push_str(&p.displayed_slice(cursor, p.text.len()));
+        push(cursor, p.text.len(), out);
     }
 }
 
-/// Flatten a table — one tab-separated row per `TableRow`, with a
-/// leading + trailing blank line so the surrounding paragraphs do not
-/// glue against the table. `VMergeRole::Continue` cells emit an empty
-/// column so the row width matches the document grid.
 /// The number or bullet of a list item and a tab, where `markers` are asked
 /// for.
 fn push_marker_plain(p: &Paragraph, markers: bool, out: &mut String) {
@@ -14169,6 +14180,10 @@ fn push_marker_plain(p: &Paragraph, markers: bool, out: &mut String) {
     }
 }
 
+/// Flatten a table — one tab-separated row per `TableRow`, with a
+/// leading + trailing blank line so the surrounding paragraphs do not
+/// glue against the table. `VMergeRole::Continue` cells emit an empty
+/// column so the row width matches the document grid.
 fn push_table_plain(t: &Table, markers: bool, out: &mut String) {
     if !out.is_empty() && !out.ends_with('\n') {
         out.push('\n');
@@ -14184,14 +14199,12 @@ fn push_table_plain(t: &Table, markers: bool, out: &mut String) {
                 continue;
             }
             let cell_text = flatten_blocks_plain(&cell.blocks, markers);
-            /* Within a cell, newlines + tabs would break the row layout —
+            /* Within a cell, breaks + tabs would break the row layout —
             collapse them to spaces. */
-            for ch in cell_text.chars() {
-                match ch {
-                    '\n' | '\r' | '\t' => out.push(' '),
-                    other => out.push(other),
-                }
-            }
+            out.extend(cell_text.chars().map(|ch| match ch {
+                '\n' | '\r' | '\t' | text_input::PAGE_BREAK => ' ',
+                other => other,
+            }));
         }
         out.push('\n');
     }
@@ -15400,16 +15413,16 @@ fn mutate_cell_blocks_in_top<R>(
     })
 }
 
-/// Resolve `path`'s parent container into an owned snapshot
-/// (`Vec<Block>` cloned out of the document). Used by range methods
+/// Resolve `path`'s parent container into an owned snapshot (the body's
+/// blocks are shared with it, a cell's cloned). Used by range methods
 /// that need to walk the paragraphs between two same-container
 /// endpoints; structural sharing is preserved by mutating through
 /// the dedicated splice helpers above (`replace_block_in_*`,
 /// `insert_block_after_path_in_*`), not by writing this snapshot
 /// back.
-pub fn parent_container_snapshot(doc: &DocumentTree, path: &BlockPath) -> Option<Vec<Block>> {
+pub fn parent_container_snapshot(doc: &DocumentTree, path: &BlockPath) -> Option<Vector<Block>> {
     if path.steps.len() == 1 {
-        return Some(doc.blocks.iter().cloned().collect());
+        return Some(doc.blocks.clone());
     }
     if path.steps.len() < 3 {
         return None;
@@ -15426,7 +15439,7 @@ pub fn parent_container_snapshot(doc: &DocumentTree, path: &BlockPath) -> Option
         return None;
     };
     let cell = t.rows.get(row as usize)?.cells.get(col as usize)?;
-    Some(cell.blocks.clone())
+    Some(cell.blocks.iter().cloned().collect())
 }
 
 /// Issue #422 — [`parent_container_snapshot`]'s length, without the clone:
@@ -15804,11 +15817,36 @@ impl DocumentTree {
 
     /// The paths of [`Self::range_targets`] — what the paragraph-level
     /// range commands (alignment, indent, list, style, borders, …) act on.
+    /// Every paragraph the range reaches: a caller that acts on a SELECTION
+    /// first leaves out what it does not hold ([`Self::paragraph_targets`]).
     pub fn range_paragraph_paths(&self, a: &LogicalPos, b: &LogicalPos) -> Vec<BlockPath> {
         self.range_targets(a, b)
             .into_iter()
             .map(|t| t.path)
             .collect()
+    }
+
+    /// Issue #901 — the targets of a selection a PARAGRAPH tool (alignment,
+    /// indents, spacing, a list, a style …) acts on and reads: all of them
+    /// but a last paragraph the selection merely ends at the start of. A
+    /// paragraph's formatting belongs to its mark, and such a selection holds
+    /// neither that mark nor anything a reader sees of the paragraph:
+    /// Shift+Down over one line selects ONE paragraph. A bare caret's
+    /// paragraph stays, and so does the empty last cell of rows selected from
+    /// outside the table (issue #615 made the selection end there because it
+    /// holds the whole row).
+    pub fn paragraph_targets<'t>(&self, targets: &'t [RangeTarget]) -> &'t [RangeTarget] {
+        let [first, .., last] = targets else {
+            return targets;
+        };
+        let container = last.path.steps.split_last().map_or(&[][..], |(_, up)| up);
+        let ends_at_start = !last.mark
+            && first.path.steps.starts_with(container)
+            && self.paragraph_at_path(&last.path).is_some_and(|p| {
+                let shown = self.hidden_text().visible_at(self, &last.path, p);
+                shown.at_start(last.hi)
+            });
+        &targets[..targets.len() - usize::from(ends_at_start)]
     }
 
     /// Issue #783 — the ONE mutation behind every paragraph-level range
@@ -16094,9 +16132,9 @@ fn delete_block_in_vec(blocks: &mut Vec<Block>, steps: &[PathStep]) -> Option<()
 /// push older edits out of the history one character at a time.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct UndoStack {
-    /// Each element is a complete document snapshot. `im::Vector` clones in O(1)
+    /// Each element is a complete document snapshot. [`Vector`] clones in O(1)
     /// so pushing a snapshot is cheap structurally; only the modified
-    /// `Paragraph.text` allocates.
+    /// block allocates.
     snapshots: Vec<DocumentTree>,
     /// Index of the current document in `snapshots`. Always `< snapshots.len()`.
     cursor: usize,
@@ -16126,6 +16164,10 @@ pub struct UndoStack {
     /// disarms it. Transient, never persisted.
     #[serde(skip)]
     coalesce: bool,
+    /// Issue #47 — the document [`UndoStack::show`] put in front of the
+    /// current one, and the tag of its [`UndoStack::revision`].
+    #[serde(skip)]
+    shown: Option<(Arc<DocumentTree>, u64)>,
 }
 
 /// Epic #555 row 35 — a process-wide fresh [`UndoStack`] step id.
@@ -16144,6 +16186,7 @@ impl UndoStack {
             revision: 0,
             step_ids: vec![next_undo_step_id()],
             coalesce: false,
+            shown: None,
         }
     }
 
@@ -16160,17 +16203,62 @@ impl UndoStack {
         self.step_ids.contains(&id)
     }
 
+    /// The document: the shown one while there is one ([`Self::show`]).
     pub fn current(&self) -> &DocumentTree {
+        match &self.shown {
+            Some((doc, _)) => doc,
+            None => self.stored(),
+        }
+    }
+
+    /// The document as it is stored, whatever a view shows.
+    pub fn stored(&self) -> &DocumentTree {
         &self.snapshots[self.cursor]
     }
 
     /// See the `revision` field: bumped on every mutation of the
-    /// current document; stable across read-only access.
+    /// current document; stable across read-only access. A shown document
+    /// has a revision of its own.
     pub fn revision(&self) -> u64 {
+        match self.shown {
+            Some((_, tag)) => self.revision | (tag << Self::TAG_SHIFT),
+            None => self.revision,
+        }
+    }
+
+    /// [`Self::revision`] of the stored document.
+    pub fn stored_revision(&self) -> u64 {
         self.revision
     }
 
+    /// Where a shown document's tag stands in its revision (a counter no
+    /// session brings that far).
+    const TAG_SHIFT: u32 = 56;
+
+    /// Issue #47 — until [`Self::hide`], everybody who asks for the document
+    /// reads `doc`: what a review view shows of it. Nothing edits it; `tag`
+    /// (1..=255) tells the documents shown of one revision apart.
+    pub fn show(&mut self, doc: Arc<DocumentTree>, tag: u8) {
+        self.shown = Some((doc, u64::from(tag)));
+    }
+
+    /// The end of [`Self::show`].
+    pub fn hide(&mut self) {
+        self.shown = None;
+    }
+
+    /// Whether a document is shown in place of the stored one. An edit
+    /// meanwhile would be made on what is shown and lose the rest: it is
+    /// refused, and a mistake of the caller.
+    fn refuses_edits(&self) -> bool {
+        debug_assert!(self.shown.is_none(), "an edit of a document on show");
+        self.shown.is_some()
+    }
+
     pub fn replace_current(&mut self, doc: DocumentTree) {
+        if self.refuses_edits() {
+            return;
+        }
         text_remap::debug_assert_tree_in_step(&doc);
         self.snapshots[self.cursor] = doc;
         self.revision += 1;
@@ -16208,6 +16296,9 @@ impl UndoStack {
     }
 
     pub fn push(&mut self, doc: DocumentTree) {
+        if self.refuses_edits() {
+            return;
+        }
         /* Issue #250 — test builds: no committed mutation may leave a
         paragraph's source markup out of step with its text. */
         text_remap::debug_assert_tree_in_step(&doc);
@@ -16242,7 +16333,7 @@ impl UndoStack {
     }
 
     pub fn undo(&mut self) -> bool {
-        if self.cursor == 0 {
+        if self.cursor == 0 || self.refuses_edits() {
             return false;
         }
         self.cursor -= 1;
@@ -16251,7 +16342,7 @@ impl UndoStack {
     }
 
     pub fn redo(&mut self) -> bool {
-        if self.cursor + 1 >= self.snapshots.len() {
+        if self.cursor + 1 >= self.snapshots.len() || self.refuses_edits() {
             return false;
         }
         self.cursor += 1;
@@ -16345,6 +16436,7 @@ impl UndoStack {
             revision: 0,
             step_ids,
             coalesce: false,
+            shown: None,
         }
     }
 }
@@ -18660,6 +18752,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         /* Issue #598 — a word carries its trailing space (memo §6). */
@@ -18693,6 +18786,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         assert_eq!(p.word_bounds(4), (0, 11));
@@ -18722,6 +18816,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         assert_eq!(p.word_bounds(0), (0, 0));
@@ -18829,6 +18924,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         assert_eq!(p.next_offset(0), 1);
@@ -18872,6 +18968,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         /* Forward from 'a' jumps over the whole يً cluster, not just 'ي'. */
@@ -19372,6 +19469,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         let doc = DocumentTree::from_rich_paragraphs([para]);
@@ -19422,6 +19520,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         }];
         let (out, caret) = doc.insert_rich(
@@ -19470,6 +19569,7 @@ mod tests {
                 body_xml: None,
                 source_markup: None,
                 mark_revisions: Vec::new(),
+                changed: Vec::new(),
                 mark_style: None,
             },
             Paragraph {
@@ -19496,6 +19596,7 @@ mod tests {
                 body_xml: None,
                 source_markup: None,
                 mark_revisions: Vec::new(),
+                changed: Vec::new(),
                 mark_style: None,
             },
         ];
@@ -20250,31 +20351,31 @@ mod tests {
         let d = DocumentTree {
             blocks,
             body_section: SectionProps::default(),
-            headers: std::collections::HashMap::new(),
-            footers: std::collections::HashMap::new(),
+            headers: Default::default(),
+            footers: Default::default(),
             media: Default::default(),
-            footnote_stories: std::collections::HashMap::new(),
-            endnote_stories: std::collections::HashMap::new(),
+            footnote_stories: Default::default(),
+            endnote_stories: Default::default(),
             footnote_props: NoteProps::default(),
             endnote_props: NoteProps::default(),
             notes_dirty: NotesDirty::default(),
-            comment_defs: std::collections::HashMap::new(),
-            comment_ranges: Vec::new(),
+            comment_defs: Default::default(),
+            comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
             settings: DocumentSettings::default(),
-            styles: std::collections::HashMap::new(),
-            table_styles: std::collections::HashMap::new(),
+            styles: Default::default(),
+            table_styles: Default::default(),
             style_defaults: ParaProperties::default(),
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
             default_char_style: None,
-            char_styles: std::collections::HashMap::new(),
+            char_styles: Default::default(),
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
             hf_copied_from: Default::default(),
             settings_dirty: false,
-            document_root_attrs: Vec::new(),
+            document_root_attrs: Default::default(),
             part_root_attrs: Default::default(),
             document_envelope: Default::default(),
             source_package: None,

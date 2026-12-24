@@ -321,7 +321,7 @@ fn a_document_edit_changes_one_picture_and_only_when_it_says_something_new() {
         p.inline_objects.push(io);
     }
     let doc = DocumentTree {
-        blocks: im::Vector::unit(crate::Block::Paragraph(p)),
+        blocks: vec![crate::Block::Paragraph(p)].into(),
         ..Default::default()
     };
     let path = BlockPath::top(0);

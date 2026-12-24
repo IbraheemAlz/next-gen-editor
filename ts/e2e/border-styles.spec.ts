@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { boot, documentText } from './helpers/editor';
 import { pixels } from './helpers/images';
+import { openFile } from './helpers/files';
 
 /* Issue #487 — border line styles. Every border (page `<w:pgBorders>`,
  * paragraph `<w:pBdr>`, table cell) is lowered by ONE routine,
@@ -61,7 +62,7 @@ test('a double page border paints two lines and a dashed paragraph border many d
     await boot(page);
 
     /* The real File -> Open flow. */
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name: 'border_styles.docx',
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         buffer: readFileSync(FIXTURE),

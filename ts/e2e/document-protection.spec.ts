@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { boot, burst, documentText, settle } from './helpers/editor';
+import { expectNoMessage, toast } from './helpers/messages';
 
 /* Issue #345 — encrypted packages and document protection through the
  * real shell + worker + WASM engine.
@@ -87,12 +88,12 @@ test('File → Open asks for the password of an encrypted document and opens it'
     await expect(dialog).toContainText('encrypted_agile.docx');
     await expect(dialog).toContainText('Saving writes this document without a password');
     /* The banner stays quiet: the dialog owns the encryption errors. */
-    await expect(page.locator('.nge-fm__error')).toHaveCount(0);
+    await expectNoMessage(page.locator('.nge-fm__error'));
 
     await dialog.getByLabel('Document password').fill('wrong');
     await dialog.getByRole('button', { name: 'Open' }).click();
     await expect(dialog.locator('.nge-fm__pw-error')).toContainText('incorrect');
-    await expect(page.locator('.nge-fm__error')).toHaveCount(0);
+    await expectNoMessage(page.locator('.nge-fm__error'));
 
     await dialog.getByLabel('Document password').fill('pass');
     await dialog.getByRole('button', { name: 'Open' }).click();
@@ -101,9 +102,9 @@ test('File → Open asks for the password of an encrypted document and opens it'
 
     /* The password never reaches the durable event log. */
     await settle(page);
-    const leaked = await page.evaluate(
+    const opens = await page.evaluate(
         () =>
-            new Promise<number>((resolve, reject) => {
+            new Promise<string[][]>((resolve, reject) => {
                 const open = indexedDB.open('engine-log');
                 open.onerror = () => reject(open.error);
                 open.onsuccess = () => {
@@ -111,17 +112,16 @@ test('File → Open asks for the password of an encrypted document and opens it'
                     const all = db.transaction('commands').objectStore('commands').getAll();
                     all.onerror = () => reject(all.error);
                     all.onsuccess = () => {
-                        const rows = all.result as { cmd: { type: string; password?: string } }[];
+                        const commands = all.result.map((row) => row.cmd as { type: string });
                         resolve(
-                            rows.filter(
-                                (r) => r.cmd.type === 'OPEN_DOCUMENT' && 'password' in r.cmd,
-                            ).length,
+                            commands.filter((c) => c.type === 'OPEN_DOCUMENT').map(Object.keys),
                         );
                     };
                 };
             }),
     );
-    expect(leaked).toBe(0);
+    expect(opens.length, 'the open is in the log').toBeGreaterThan(0);
+    for (const fields of opens) expect(fields).not.toContain('password');
     await expect(page.locator('.nge-trap')).toHaveCount(0);
 });
 
@@ -149,7 +149,7 @@ test('forms protection: typing outside a field is refused, inside it lands', asy
     await expect(page.locator('.nge-toast__message')).toContainText(
         'This document is protected (filling in forms): only form fields and content controls can be edited',
     );
-    await expect(page.locator('.nge-fm__error')).toHaveCount(0);
+    await expectNoMessage(page.locator('.nge-fm__error'));
     expect(await documentText(page)).toBe(before);
     const refused = await page.evaluate(async () => {
         await window.__dispatch({
@@ -249,6 +249,6 @@ test('forms protection: an IME commit inside a text form field leaves no preview
     const text = await documentText(page);
     expect(text).toContain('City: Cairo');
     expect(text).not.toContain('Cairoro');
-    await expect(page.locator('.nge-toast__message')).toHaveCount(0);
+    await expectNoMessage(toast(page));
     await expect(page.locator('.nge-trap')).toHaveCount(0);
 });

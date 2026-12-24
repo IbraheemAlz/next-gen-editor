@@ -12,6 +12,7 @@ use crate::common::{
     FontPriority, ImageRect, LogicalPos, LogicalRange, PictureDetails, Rect, RendererDowngrade,
     Script, SelectionKind, TextAttrs,
 };
+use crate::review::{ChangeBar, MarkupView};
 
 /// `serde(default)` for the user-zoom fields: an absent value means the
 /// engine's cold default (100 %), never `0.0`.
@@ -650,6 +651,21 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         control: Option<ControlState>,
+        /// Issue #47 — how the page shows tracked changes; absent for All
+        /// Markup. Every position in this event addresses the stored
+        /// document whatever the page shows.
+        #[serde(default, skip_serializing_if = "MarkupView::is_default")]
+        #[tsify(optional)]
+        markup_view: MarkupView,
+        /// The document has a tracked change; absent when it has none.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[tsify(optional)]
+        has_changes: bool,
+        /// Moves whenever the page shows another text: with the document,
+        /// and with the view.
+        #[serde(default)]
+        #[tsify(optional)]
+        page_revision: u64,
     },
     /// Issue #239 — reply to `SetZoom` / `SetDeviceScale` when no
     /// `RenderPage` has run yet: there is no layout config to fold the
@@ -910,6 +926,14 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         range: Option<LogicalRange>,
+        /// Issue #914 — `html` with the hidden text the copy leaves out of
+        /// every flavour (#857), present only when it leaves some out. It
+        /// never goes on the clipboard: the shell keeps it, and a paste of
+        /// this copy in the same page inserts it in the place of `html`, so
+        /// a cut and pasted passage has its hidden text again. Additive.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        own_html: Option<String>,
     },
 
     /// Sprint 10 — broadcast a short, human-readable message describing
@@ -937,6 +961,13 @@ pub enum Event {
     /// layout reaches it.
     CommentHighlights {
         highlights: Vec<CommentHighlight>,
+    },
+    /// Issue #47 — the bars beside changed lines, in the views that have
+    /// them. Broadcast like [`Event::CommentHighlights`]: unsolicited, after
+    /// every command that changed the document, its view or its painted
+    /// geometry, and one empty list when the last bar goes.
+    ChangeBars {
+        bars: Vec<ChangeBar>,
     },
 
     /// Issue #390 - health of the worker's durable event log, broadcast
@@ -1390,6 +1421,10 @@ error_kinds! {
     /// numbers, a drop cap). Nothing was changed: an edit the reviewer
     /// cannot see is worse than none.
     CannotTrackChange,
+    /// Issue #47 — the page shows the Original
+    /// ([`crate::MarkupView::Original`]), where an edit would not show.
+    /// Nothing was changed.
+    OriginalView,
 }
 
 /// Issue #345 — an enforced editing restriction (`w:documentProtection`
@@ -1682,6 +1717,12 @@ pub struct ExportNote {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[tsify(optional)]
     pub formats: Vec<String>,
+    /// The characters a [`ExportNoteKind::TextNotDrawable`] entry stands for
+    /// (issue #1025), each once: the first few, then `\u{2026}`. Text of the
+    /// document: never sent anywhere. Skipped when empty (every other kind).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[tsify(optional)]
+    pub characters: Vec<String>,
 }
 
 impl Event {
@@ -1889,11 +1930,47 @@ pub struct BridgeSectionGeometry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub line_numbering: Option<BridgeLineNumbering>,
+    /// Issue #1050 — how the section's pages are counted (`<w:pgNumType>`):
+    /// the format, a `w:fmt` value, and the number its first page starts at;
+    /// absent when the count goes on from the section in front. Additive.
+    #[serde(default)]
+    pub page_number_format: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub page_number_start: Option<u32>,
     /// Issue #610 — the DOCUMENT-wide `<w:mirrorMargins/>` state:
     /// `margin_left_pt` / `margin_right_pt` are the inside / outside
     /// margins, and an even page has them the other way round. Additive.
     #[serde(default)]
     pub mirror_margins: bool,
+    /// Issue #998 — how many sections a page setup command changes that
+    /// names no place: the ones the selection touches, 1 for a caret. When
+    /// the caret's own is not among them (the selection ends right where it
+    /// starts) everything above but `section_index` is of the last one that
+    /// is. Additive.
+    #[serde(default)]
+    pub selected_sections: u32,
+    /// Issue #998 — what these sections do not agree on: a control that
+    /// shows it has no one value to show. Absent when they agree. Additive.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[tsify(optional)]
+    pub mixed: Vec<SectionPart>,
+}
+
+/// A part of a section's page setup the selected sections can differ in
+/// ([`BridgeSectionGeometry::mixed`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SectionPart {
+    PaperSize,
+    Orientation,
+    MarginTop,
+    MarginRight,
+    MarginBottom,
+    MarginLeft,
+    Direction,
+    Columns,
+    LineNumbering,
+    PageBorders,
 }
 
 /// Issue #865 — a section's line numbers (Word's dialog "Line Numbers").
@@ -2338,6 +2415,11 @@ pub enum A11yObjectKind {
     /// Issue #860 — a horizontal line, mirrored as a `role="separator"`
     /// (no `id`, no `alt`).
     HorizontalLine,
+    /// Issue #871 — a manual page break, a `role="separator"` that says what
+    /// it is (no `id`, no `alt`).
+    PageBreak,
+    /// Issue #871 — a manual column break, likewise.
+    ColumnBreak,
 }
 
 /// Issue #215 — the inline image / text box a run's `U+FFFC` placeholder
@@ -2811,11 +2893,13 @@ mod a11y_note_wire_tests {
                     kind: ExportNoteKind::PictureFormatUnsupported,
                     count: 2,
                     formats: vec!["EMF".into(), "SVG".into()],
+                    characters: vec![],
                 },
                 ExportNote {
                     kind: ExportNoteKind::TextNotDrawable,
                     count: 7,
                     formats: vec![],
+                    characters: vec!["\u{2714}".into()],
                 },
             ],
         })
@@ -2824,7 +2908,7 @@ mod a11y_note_wire_tests {
             partial["notes"],
             serde_json::json!([
                 { "kind": "PictureFormatUnsupported", "count": 2, "formats": ["EMF", "SVG"] },
-                { "kind": "TextNotDrawable", "count": 7 },
+                { "kind": "TextNotDrawable", "count": 7, "characters": ["\u{2714}"] },
             ])
         );
         let back: Event = serde_json::from_value(partial).unwrap();
@@ -2841,9 +2925,11 @@ mod a11y_note_wire_tests {
             docx_fragment: vec![],
             media: vec![],
             range: None,
+            own_html: None,
         })
         .unwrap();
         assert!(text.get("media").is_none(), "{text}");
+        assert!(text.get("own_html").is_none(), "{text}");
         let old: Event = serde_json::from_value(serde_json::json!({
             "type": "CLIPBOARD_PAYLOAD",
             "plain": "a",
@@ -2862,6 +2948,7 @@ mod a11y_note_wire_tests {
                 data: vec![0x89, b'P'],
             }],
             range: None,
+            own_html: None,
         })
         .unwrap();
         assert_eq!(

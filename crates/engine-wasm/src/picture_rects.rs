@@ -17,7 +17,7 @@ impl Engine {
     /// of the header, footer or note being edited: a logo that is the only
     /// picture of its document is listed while its header is open.
     pub(crate) fn picture_count(&self) -> u32 {
-        let body = self.undo.current().count_inline_images();
+        let body = self.shown_image_count();
         match &self.active_story {
             StoryTarget::Body | StoryTarget::TextBox { .. } => body,
             StoryTarget::Header { .. } | StoryTarget::Footer { .. } | StoryTarget::Note { .. } => {

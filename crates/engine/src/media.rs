@@ -11,7 +11,6 @@
 //! ([`media_fingerprint`], also the shell's bitmap registry's), and the
 //! untrusted-input gate for a `data:` URI ([`decode_image_data_uri`]).
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::ImageBlob;
@@ -52,51 +51,6 @@ impl std::fmt::Debug for SharedBytes {
 impl<T: AsRef<[u8]> + ?Sized> PartialEq<T> for SharedBytes {
     fn eq(&self, other: &T) -> bool {
         self[..] == *other.as_ref()
-    }
-}
-
-/// The pictures of a document by their media key
-/// ([`crate::DocumentTree::media`]): a map to whoever reads or changes it,
-/// one map for every state and story of the document that did not change it.
-#[derive(Clone, Debug, Default)]
-pub struct MediaMap(Arc<HashMap<String, ImageBlob>>);
-
-impl std::ops::Deref for MediaMap {
-    type Target = HashMap<String, ImageBlob>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl std::ops::DerefMut for MediaMap {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        Arc::make_mut(&mut self.0)
-    }
-}
-
-impl From<HashMap<String, ImageBlob>> for MediaMap {
-    fn from(map: HashMap<String, ImageBlob>) -> Self {
-        Self(Arc::new(map))
-    }
-}
-
-impl FromIterator<(String, ImageBlob)> for MediaMap {
-    fn from_iter<I: IntoIterator<Item = (String, ImageBlob)>>(pictures: I) -> Self {
-        HashMap::from_iter(pictures).into()
-    }
-}
-
-/// Sorted, so equal documents are equal snapshots.
-impl serde::Serialize for MediaMap {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        crate::snapshot::ser_sorted_map(&self.0, serializer)
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for MediaMap {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        HashMap::deserialize(deserializer).map(Self::from)
     }
 }
 

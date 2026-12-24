@@ -18,9 +18,6 @@ import { test, expect } from '@playwright/test';
 declare global {
     interface Window {
         __dispatch: (cmd: unknown) => Promise<any>;
-        __engineClient: {
-            subscribe: (fn: (e: any) => void) => () => void;
-        };
         __paintIdle?: boolean;
     }
 }

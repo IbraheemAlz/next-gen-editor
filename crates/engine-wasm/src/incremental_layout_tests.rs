@@ -1,0 +1,410 @@
+//! Issue #922 — the layout made from the last one is the layout made in full.
+//!
+//! Two engines get the same random commands on the same random document. One
+//! lays out as it does for a user, the other in full every time; after every
+//! command their pages are compared box for box.
+
+use super::*;
+use crate::incremental_layout::{FullLayouts, same_page, tally};
+use crate::tests::test_engine_with_doc;
+use crate::varied_documents::{Rng, With, varied_document};
+use bridge::{HeaderFooterArea, ListKind, SectionBreakKind};
+use engine::Block;
+
+fn block_on<F: std::future::Future>(fut: F) -> F::Output {
+    use std::task::{Context, Poll, Waker};
+    let mut cx = Context::from_waker(Waker::noop());
+    match Box::pin(fut).as_mut().poll(&mut cx) {
+        Poll::Ready(v) => v,
+        Poll::Pending => panic!("Engine::apply suspended in a native test"),
+    }
+}
+
+struct Twins {
+    quick: Engine,
+    full: Engine,
+    /// Every page the quick one gave a name, by its name.
+    named: HashMap<u64, PageBox>,
+}
+
+impl Twins {
+    /// Two engines on `doc`, laid out `depth` points deep.
+    fn new(doc: DocumentTree, depth: f32) -> Self {
+        let engine = |doc| {
+            let mut e = test_engine_with_doc(doc);
+            e.lazy_layout.min_target_y = depth;
+            e
+        };
+        Self {
+            quick: engine(doc.clone()),
+            full: engine(doc),
+            named: HashMap::new(),
+        }
+    }
+
+    /// Both do the same; the full one borrows what the other has shaped (the
+    /// caches go by content, so they are the same for both).
+    fn in_full<T>(&mut self, f: impl FnOnce(&mut Engine) -> T) -> T {
+        let _full = FullLayouts::on();
+        std::mem::swap(&mut self.quick.layout_cache, &mut self.full.layout_cache);
+        let out = f(&mut self.full);
+        std::mem::swap(&mut self.quick.layout_cache, &mut self.full.layout_cache);
+        out
+    }
+
+    fn apply(&mut self, cmd: &Command, what: &str) {
+        let a = block_on(self.quick.apply(cmd.clone()));
+        let b = self.in_full(|e| block_on(e.apply(cmd.clone())));
+        assert_eq!(format!("{a:?}"), format!("{b:?}"), "{what}: the reply");
+        self.compare(what);
+    }
+
+    fn compare(&mut self, what: &str) {
+        let composing = self.quick.composition.is_some();
+        for with_composition in if composing {
+            &[true, false][..]
+        } else {
+            &[true]
+        } {
+            let lay = |e: &mut Engine| {
+                let target = e.band_target();
+                e.ensure_layout_snapshot(e.scale(), *with_composition, target)
+                    .expect("a layout");
+            };
+            lay(&mut self.quick);
+            self.in_full(lay);
+            let (a, b) = (
+                self.quick.layout_snapshot.borrow(),
+                self.full.layout_snapshot.borrow(),
+            );
+            let (a, b) = (a.as_ref().expect("quick"), b.as_ref().expect("full"));
+            assert_eq!(a.pages.len(), b.pages.len(), "{what}: pages");
+            for (i, (x, y)) in a.pages.iter().zip(&b.pages).enumerate() {
+                assert!(
+                    same_page(x, y),
+                    "{what}: page {i}\n{}",
+                    first_difference(x, y)
+                );
+            }
+            assert_eq!(a.page_paths, b.page_paths, "{what}: paths");
+            assert_eq!(
+                (a.info.is_full_layout, a.info.remaining_blocks),
+                (b.info.is_full_layout, b.info.remaining_blocks),
+                "{what}: the end"
+            );
+            assert_eq!(a.info.open_from_page, b.info.open_from_page, "{what}: open");
+            assert_eq!(a.info.degradations, b.info.degradations, "{what}: notes");
+            for (i, (x, y)) in a.facts.iter().zip(&b.facts).enumerate() {
+                assert_eq!(x.unnamed(), y.unnamed(), "{what}: facts of page {i}");
+            }
+            for (facts, page) in a.facts.iter().zip(&a.pages) {
+                let known = self
+                    .named
+                    .entry(facts.stamp)
+                    .or_insert_with(|| page.clone());
+                /* The numbers of its paragraphs are not on it. */
+                let shown = render::scene::build_single_page_scene;
+                assert!(
+                    same_page(known, page) || shown(known) == shown(page),
+                    "{what}: two pages of one name"
+                );
+            }
+        }
+    }
+}
+
+/// Where two pages differ, short enough to read.
+fn first_difference(a: &PageBox, b: &PageBox) -> String {
+    let (a, b) = (format!("{a:#?}"), format!("{b:#?}"));
+    let line = a.lines().zip(b.lines()).position(|(x, y)| x != y);
+    let from = line.unwrap_or(0).saturating_sub(12);
+    let part = |s: &str| s.lines().skip(from).take(20).collect::<Vec<_>>().join("\n");
+    format!("quick:\n{}\nfull:\n{}", part(&a), part(&b))
+}
+
+/// Any place in the body's text.
+fn place(rng: &mut Rng, doc: &DocumentTree) -> BridgeLogicalPos {
+    let top = rng.below(doc.blocks.len());
+    let mut steps = vec![BridgePathStep::Block { idx: top as u32 }];
+    let mut block = &doc.blocks[top];
+    while let Block::Table(t) = block {
+        let row = rng.below(t.rows.len());
+        let col = rng.below(t.rows[row].cells.len());
+        let idx = rng.below(t.rows[row].cells[col].blocks.len());
+        steps.push(BridgePathStep::Cell {
+            row: row as u32,
+            col: col as u32,
+        });
+        steps.push(BridgePathStep::Block { idx: idx as u32 });
+        block = &t.rows[row].cells[col].blocks[idx];
+    }
+    let text = block.as_paragraph().map_or("", |p| &p.text);
+    let stops: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+    let stop = rng.below(stops.len() + 1);
+    BridgeLogicalPos {
+        path: BridgeBlockPath { steps },
+        offset: stops.get(stop).copied().unwrap_or(text.len()) as u32,
+    }
+}
+
+fn select(a: BridgeLogicalPos, b: BridgeLogicalPos) -> Command {
+    Command::SetSelection {
+        range: BridgeLogicalRange {
+            start: a,
+            end: b.clone(),
+        },
+        caret: b,
+    }
+}
+
+fn range_at(at: &BridgeLogicalPos) -> BridgeLogicalRange {
+    BridgeLogicalRange {
+        start: at.clone(),
+        end: at.clone(),
+    }
+}
+
+fn type_text(text: &str) -> Command {
+    Command::InsertText {
+        at: None,
+        text: text.to_string(),
+    }
+}
+
+/// What a user may do next.
+fn something(rng: &mut Rng, doc: &DocumentTree) -> Vec<Command> {
+    let at = place(rng, doc);
+    let caret = select(at.clone(), at.clone());
+    let delete = |forward, by_word| Command::DeleteAtCaret { forward, by_word };
+    let table = doc.blocks.iter().position(|b| b.as_table().is_some());
+    match rng.below(26) {
+        0..=4 => vec![caret, type_text("a"), type_text("b")],
+        5 => vec![
+            caret,
+            type_text(&"many more words ".repeat(1 + rng.below(20))),
+        ],
+        6 | 7 => vec![caret, Command::SplitParagraph { at: None }],
+        8 => vec![caret, delete(rng.chance(50), rng.chance(30))],
+        9 => {
+            /* To the start of a paragraph, and into the one in front. */
+            let at = BridgeLogicalPos {
+                offset: 0,
+                ..at.clone()
+            };
+            vec![select(at.clone(), at), delete(false, false)]
+        }
+        10 => {
+            let near = rng.below(3) as u32;
+            let mut end = at.clone();
+            if let [BridgePathStep::Block { idx }] = end.path.steps[..]
+                && (idx + near) < doc.blocks.len() as u32
+                && doc.blocks[(idx + near) as usize].as_paragraph().is_some()
+            {
+                end = BridgeLogicalPos {
+                    path: BridgeBlockPath::top(idx + near),
+                    offset: 0,
+                };
+            }
+            vec![select(at, end), delete(false, false)]
+        }
+        11 => vec![Command::InsertPageBreak { at: Some(at) }],
+        12 => {
+            let kind = *rng.pick(&[
+                SectionBreakKind::NextPage,
+                SectionBreakKind::Continuous,
+                SectionBreakKind::EvenPage,
+                SectionBreakKind::OddPage,
+            ]);
+            vec![Command::InsertSectionBreak { at: Some(at), kind }]
+        }
+        13 => vec![caret, Command::InsertTableAtCaret { rows: 3, cols: 2 }],
+        14 => {
+            let Some(i) = table else { return vec![caret] };
+            let table_path = BridgeBlockPath::top(i as u32);
+            vec![if rng.chance(50) {
+                Command::InsertRow {
+                    table_path,
+                    row: 0,
+                    side: bridge::InsertSide::After,
+                }
+            } else {
+                Command::DeleteRow { table_path, row: 0 }
+            }]
+        }
+        15 => vec![Command::Undo],
+        16 => vec![Command::Undo, Command::Undo, Command::Redo],
+        17 => vec![Command::ToggleList {
+            range: Some(range_at(&at)),
+            kind: *rng.pick(&[ListKind::Bullet, ListKind::Number]),
+        }],
+        18 => vec![Command::SetParagraphSpacing {
+            range: Some(range_at(&at)),
+            before_pt: Some(3.0 * rng.below(8) as f32),
+            after_pt: Some(3.0 * rng.below(8) as f32),
+        }],
+        19 => vec![Command::ApplyStyle {
+            range: Some(range_at(&at)),
+            style_id: Some((*rng.pick(&["Heading1", "Tight", "Quote"])).to_string()),
+        }],
+        20 => vec![Command::SetColumns {
+            at: Some(at),
+            count: 1 + rng.below(3) as u8,
+            gutter_pt: 12.0,
+            cols: Vec::new(),
+            separator: None,
+        }],
+        21 => vec![
+            Command::InsertFootnote { at: Some(at) },
+            type_text("a note"),
+            Command::ExitHeaderFooter,
+        ],
+        22 => vec![Command::InsertField {
+            at: Some(at),
+            kind: *rng.pick(&[bridge::FieldKind::Page, bridge::FieldKind::NumPages]),
+        }],
+        23 => vec![
+            caret,
+            Command::BeginComposition { at: None },
+            Command::UpdateComposition {
+                text: "composed".to_string(),
+                target_range: None,
+            },
+            Command::EndComposition {
+                commit: rng.chance(60),
+            },
+        ],
+        24 => vec![
+            Command::EnterHeaderFooter {
+                page: 0,
+                area: HeaderFooterArea::Footer,
+                slot: None,
+            },
+            type_text("x"),
+            Command::ExitHeaderFooter,
+        ],
+        _ => vec![Command::InsertTextBox {
+            at: Some(at),
+            width_emu: 900_000,
+            height_emu: 500_000,
+        }],
+    }
+}
+
+fn run(seed: u64, blocks: usize, steps: usize, with: With, depth: f32) {
+    let mut rng = Rng::new(seed);
+    let doc = varied_document(&mut rng, blocks, with);
+    let mut twins = Twins::new(doc, depth);
+    twins.compare(&format!("seed {seed}: opened"));
+    for step in 0..steps {
+        let doc = twins.quick.undo.current().clone();
+        let more_shown = depth < 1.0e6 && rng.chance(15);
+        for cmd in something(&mut rng, &doc) {
+            let name = format!("{cmd:?}");
+            let name: String = name.chars().take(160).collect();
+            twins.apply(&cmd, &format!("seed {seed} step {step}: {name}"));
+        }
+        if more_shown {
+            for e in [&mut twins.quick, &mut twins.full] {
+                e.lazy_layout.min_target_y += 700.0;
+            }
+            twins.compare(&format!("seed {seed} step {step}: a longer band"));
+        }
+    }
+}
+
+/// The seeds of a test; `SEEDS=200` tries that many from there, `SEED=7` one.
+fn more(seeds: &[u64]) -> Vec<u64> {
+    let number = |name| std::env::var(name).ok().and_then(|n| n.parse::<u64>().ok());
+    match (number("SEED"), number("SEEDS")) {
+        (Some(one), _) => vec![one],
+        (None, Some(many)) => (seeds[0]..seeds[0] + many).collect(),
+        (None, None) => seeds.to_vec(),
+    }
+}
+
+/// Every layout of this thread held what it was made from.
+fn nothing_was_lost() {
+    let tally = tally();
+    println!("{tally:?}");
+    assert_eq!(tally.lost, 0, "a rule is missing");
+    assert!(tally.kept > 2 && tally.joined > 2, "{tally:?}");
+}
+
+#[test]
+fn a_layout_made_from_the_last_one_is_the_one_made_in_full() {
+    for seed in more(&[3]) {
+        run(seed, 30, 16, With::EVERYTHING, 1.0e9);
+    }
+    nothing_was_lost();
+}
+
+#[test]
+fn a_band_made_from_the_last_one_is_the_one_made_in_full() {
+    for seed in more(&[5]) {
+        run(seed, 30, 16, With::EVERYTHING, 700.0);
+    }
+    nothing_was_lost();
+}
+
+/// Plain pages, where an edit leaves most of them alone.
+#[test]
+fn an_edit_in_a_longer_text_lays_out_its_own_pages() {
+    for seed in more(&[4]) {
+        run(seed, 150, 16, With::default(), 1.0e9);
+    }
+    nothing_was_lost();
+    let tally = tally();
+    assert!(tally.fresh_pages * 3 < tally.pages * 2, "{tally:?}");
+}
+
+/// A picture that moves its own paragraph finds no rest and is held where it
+/// was (`layout::WrapConvergence`): pages the flow did not make. Of two of
+/// them the first one's text changes, so it is held now and then; the pages of
+/// the second one must not say it stands where it was only held.
+#[test]
+fn a_layout_with_a_held_float_is_made_in_full() {
+    let framed = format_docx::test_fixtures::framed_pictures_docx();
+    let mut doc = format_docx::read_docx(&framed).expect("read").document;
+    let pictures = doc.blocks.len() as u32;
+    let filler = |n: u32| {
+        let text = format!("Paragraph {n} of the text around the pictures, a few words long.");
+        Block::Paragraph(engine::Paragraph {
+            text,
+            ..Default::default()
+        })
+    };
+    let framed = doc.blocks.clone();
+    let mut blocks: Vec<Block> = framed.iter().cloned().collect();
+    blocks.extend((0..60).map(filler));
+    blocks.extend(framed.iter().cloned());
+    blocks.extend((60..70).map(filler));
+    doc.blocks = blocks.into();
+    let mut twins = Twins::new(doc, 1.0e9);
+    for e in [&mut twins.quick, &mut twins.full] {
+        let cfg = e.layout_cfg.as_mut().expect("a layout config");
+        (cfg.px_size, cfg.line_height) = (24.0, 36.0);
+    }
+    let held = |e: &Engine| {
+        let snapshot = e.layout_snapshot.borrow();
+        let notes = &snapshot.as_ref().expect("a layout").info.degradations;
+        let oscillates = LayoutDegradeReason::WrapOscillation;
+        notes.iter().filter(|n| n.reason == oscillates).count()
+    };
+    twins.compare("opened");
+    let mut seen = std::collections::HashSet::from([held(&twins.quick)]);
+    for round in 0..4 {
+        for block in 0..pictures {
+            let at = crate::bpos_top(block, 0);
+            let what = format!("round {round}, block {block}");
+            twins.apply(&select(at.clone(), at), &what);
+            twins.apply(&type_text("some more words "), &what);
+            seen.insert(held(&twins.quick));
+        }
+    }
+    println!("{:?}, held at once: {seen:?}", tally());
+    assert!(
+        seen.contains(&1) && seen.contains(&2),
+        "held at once: {seen:?}"
+    );
+    assert_eq!(tally().lost, 0, "a rule is missing");
+}

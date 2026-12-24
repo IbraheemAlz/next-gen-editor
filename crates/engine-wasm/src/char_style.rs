@@ -133,19 +133,9 @@ impl Engine {
     }
 
     /// Formatting armed for typing (Backlog #11): `patch` over what is already
-    /// armed at the caret. "In no character style" stays said — the text there
-    /// may be in one — where a formatting patch on text only empties the name.
+    /// armed at the caret.
     pub(crate) fn arm_typing_format(&mut self, patch: SpanStyle) {
-        let char_style = patch.char_style.clone();
-        let mut armed = self
-            .pending_format
-            .take()
-            .unwrap_or_default()
-            .merged_with(patch);
-        if char_style.is_some() {
-            armed.char_style = char_style;
-        }
-        self.pending_format = Some(armed);
+        self.pending_format.get_or_insert_default().arm(patch);
     }
 }
 
@@ -155,7 +145,7 @@ pub(crate) fn with_typing_format(
     doc: DocumentTree,
     start: &BridgeLogicalPos,
     len: usize,
-    armed: Option<SpanStyle>,
+    armed: Option<TypingFormat>,
 ) -> DocumentTree {
     let Some(mut armed) = armed else {
         return doc;
@@ -164,9 +154,6 @@ pub(crate) fn with_typing_format(
     /* Issue #512 audit: `start` is the live selection's start (every selection
     store is clamped) or a `clamp_pos`'d position, never a raw wire offset, so
     the add cannot wrap. */
-    let to = EnginePos {
-        offset: from.offset + len as u32,
-        ..from.clone()
-    };
-    defined_for(&doc, &mut armed).apply_style(from, to, armed)
+    let end = from.offset + len as u32;
+    defined_for(&doc, &mut armed.patch).with_typing_format(&from, end, &armed)
 }

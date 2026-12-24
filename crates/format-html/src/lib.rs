@@ -41,20 +41,24 @@
 //!   bespoke plain-text join that silently dropped a box's own
 //!   formatting, images and nested boxes).
 
-use engine::html::{OpenLists, list_tag, number_attributes};
-use engine::{
-    Block, BorderStyle, CellBorders, CellProperties, DocumentTree, FontFamily, InlineKind,
-    InlineObject, Paragraph, SpanStyle, StyleRun, Table, TextDirection, UnderlineStyle,
+use engine::html::{
+    CellContent, InlineWriter, OpenLists, TableHtml, escape_attr_into, escape_text_into, list_tag,
+    number_attributes, paragraph_direction, push_attr, push_direction, push_inline, push_table,
+    push_text, safe_link_target,
 };
+use engine::{
+    Block, DocumentTree, InlineKind, InlineObject, Paragraph, ParagraphLink, Table, TextDirection,
+};
+use std::cell::Cell;
 use std::collections::HashMap;
 
 /// Top-level entry point — render the whole `DocumentTree` as a
 /// standalone HTML5 document. UTF-8 encoded, with a `<meta>` declaring
 /// the encoding so a downstream tool that re-opens the file picks the
-/// right codec. Body wraps the blocks in a `dir="auto"` container so a
-/// per-paragraph `dir` override always wins. Note markers are document
-/// order — see [`to_html_with_note_markers`] for a caller with a live
-/// layout snapshot.
+/// right codec. The body has the document's direction, never `auto`: what
+/// says nothing runs from the left in a document, whatever its text is. Note
+/// markers are document order — see [`to_html_with_note_markers`] for a
+/// caller with a live layout snapshot.
 pub fn to_html(doc: &DocumentTree) -> String {
     to_html_with_note_markers(doc, &doc.note_markers())
 }
@@ -72,11 +76,13 @@ pub fn to_html_with_note_markers(
     note_markers: &HashMap<engine::NoteAnchor, String>,
 ) -> String {
     let mut out = String::with_capacity(1024);
+    let rtl = doc.style_cascade().direction(None) == Some(TextDirection::Rtl);
     out.push_str(
         "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\">\
-         <title>Document</title></head><body dir=\"auto\">",
+         <title>Document</title></head><body dir=\"",
     );
-    emit_document_body(doc, note_markers, &mut out);
+    out.push_str(if rtl { "rtl\">" } else { "ltr\">" });
+    emit_document_body(doc, note_markers, rtl, &mut out);
     out.push_str("</body></html>");
     out
 }
@@ -97,22 +103,24 @@ pub fn to_html_fragment_with_note_markers(
     note_markers: &HashMap<engine::NoteAnchor, String>,
 ) -> String {
     let mut out = String::with_capacity(512);
-    emit_document_body(doc, note_markers, &mut out);
+    emit_document_body(doc, note_markers, false, &mut out);
     out
 }
 
 /// Shared body for [`to_html_with_note_markers`] /
 /// [`to_html_fragment_with_note_markers`]: header band, body blocks,
 /// trailing notes, footer band. Issue #857 — the document a reader sees:
-/// hidden text never leaves it this way.
+/// hidden text never leaves it this way. `rtl`: the markup around it runs from
+/// the right.
 fn emit_document_body(
     doc: &DocumentTree,
     note_markers: &HashMap<engine::NoteAnchor, String>,
+    rtl: bool,
     out: &mut String,
 ) {
     let shown = doc.without_hidden_text();
     let doc = &*shown;
-    let media = Media::new(doc, note_markers);
+    let media = Media::new(doc, note_markers, rtl);
     emit_hf_band("header", doc, &doc.headers, |s| &s.header_refs, &media, out);
     emit_blocks(&doc.blocks_slice(), &media, out);
     emit_trailing_notes(doc, &media, out);
@@ -136,18 +144,25 @@ struct Media<'a> {
     headings: engine::toc::HeadingLevels<'a>,
     blobs: &'a HashMap<String, engine::ImageBlob>,
     markers: &'a HashMap<engine::NoteAnchor, String>,
-    /// Issue #786 — a table's direction may come from its table style.
-    table_styles: &'a HashMap<String, engine::TableStyle>,
+    /// The markup around the blocks being written runs from the right.
+    rtl: Cell<bool>,
+    /// They stand in a link, and HTML has none in another.
+    in_link: Cell<bool>,
 }
 
 impl<'a> Media<'a> {
-    fn new(doc: &'a DocumentTree, markers: &'a HashMap<engine::NoteAnchor, String>) -> Self {
+    fn new(
+        doc: &'a DocumentTree,
+        markers: &'a HashMap<engine::NoteAnchor, String>,
+        rtl: bool,
+    ) -> Self {
         Self {
             doc,
             headings: engine::toc::HeadingLevels::of(doc),
             blobs: &doc.media,
             markers,
-            table_styles: &doc.table_styles,
+            rtl: Cell::new(rtl),
+            in_link: Cell::new(false),
         }
     }
 }
@@ -272,7 +287,7 @@ fn push_note_marker(marker: &str, out: &mut String) {
 }
 
 fn emit_blocks(blocks: &[Block], media: &Media<'_>, out: &mut String) {
-    let mut lists = OpenLists::default();
+    let mut lists = OpenLists::new(media.rtl.get());
     for b in blocks {
         match b {
             Block::Paragraph(p) => emit_paragraph(p, &mut lists, media, out),
@@ -288,14 +303,6 @@ fn emit_blocks(blocks: &[Block], media: &Media<'_>, out: &mut String) {
 /* --------------------------------------------------------------------- */
 /* Paragraph                                                             */
 /* --------------------------------------------------------------------- */
-
-fn dir_attr(dir: Option<TextDirection>) -> &'static str {
-    match dir {
-        Some(TextDirection::Rtl) => " dir=\"rtl\"",
-        Some(TextDirection::Ltr) => " dir=\"ltr\"",
-        None => "",
-    }
-}
 
 /// A list item shows the marker the page shows: the `<ol>` says where it
 /// starts for a reader that counts by itself, and the item its exact
@@ -329,23 +336,22 @@ fn emit_paragraph(p: &Paragraph, lists: &mut OpenLists, media: &Media<'_>, out: 
     let marker = p.resolved_marker.as_deref().unwrap_or_default();
     let item = p.list_item.filter(|_| heading.is_none());
     let mut element = heading.unwrap_or("p");
+    let rtl = paragraph_direction(p, Some(media.doc)) == Some(TextDirection::Rtl);
     if let Some(item) = item {
         let tag = list_tag(Some(media.doc), item.num_id, item.ilvl.min(8));
         let mut attributes = |own: bool, out: &mut String| {
-            /* The room for the markers is on the list's own start side. */
-            out.push_str(dir_attr(p.props.direction));
             if own && tag == "ol" {
                 out.push_str(&number_attributes(media.doc, p, item));
             }
         };
-        lists.next_item(item, tag, &mut attributes, out);
+        lists.next_item(item, tag, rtl, &mut attributes, out);
         element = "";
     } else {
         lists.close(out);
         out.push('<');
         out.push_str(element);
     }
-    out.push_str(dir_attr(p.props.direction));
+    push_direction(p, Some(media.doc), lists.rtl(), out);
     if item.is_some() {
         push_marker_style(marker, out);
     }
@@ -354,42 +360,7 @@ fn emit_paragraph(p: &Paragraph, lists: &mut OpenLists, media: &Media<'_>, out: 
         escape_text_into(marker, out);
         out.push(' ');
     }
-    /* Walk paragraph spans + inline-object anchors in document order.
-    Each inline object owns one OBJECT REPLACEMENT CHARACTER in `text`
-    (UTF-8 3 bytes); we skip those bytes and emit the object instead. */
-    let text_len = p.text.len();
-    let mut cursor: usize = 0;
-    let mut obj_idx: usize = 0;
-    for run in &p.spans {
-        let (rs, re) = (run.start as usize, run.end as usize);
-        if rs > cursor {
-            emit_text_segment(
-                p,
-                media,
-                &mut obj_idx,
-                cursor,
-                rs,
-                &SpanStyle::default(),
-                out,
-            );
-        }
-        if re > rs {
-            let style = media.doc.run_look(p.style_id.as_deref(), &run.style);
-            emit_text_segment(p, media, &mut obj_idx, rs, re, &style, out);
-        }
-        cursor = re;
-    }
-    if cursor < text_len {
-        emit_text_segment(
-            p,
-            media,
-            &mut obj_idx,
-            cursor,
-            text_len,
-            &SpanStyle::default(),
-            out,
-        );
-    }
+    push_inline(p, Some(media.doc), &mut Inline(media), out);
     /* `OpenLists` closes an item: a deeper list goes inside it. */
     if !element.is_empty() {
         out.push_str("</");
@@ -398,129 +369,40 @@ fn emit_paragraph(p: &Paragraph, lists: &mut OpenLists, media: &Media<'_>, out: 
     }
 }
 
-/// Emit `p.text[lo..hi]` styled by `style`, interleaving any inline
-/// objects anchored within that range. Each object's anchor is a
-/// 3-byte U+FFFC; we split the text emit around it.
-fn emit_text_segment(
-    p: &Paragraph,
-    media: &Media<'_>,
-    obj_idx: &mut usize,
-    lo: usize,
-    hi: usize,
-    style: &SpanStyle,
-    out: &mut String,
-) {
-    let mut start = lo;
-    while *obj_idx < p.inline_objects.len() {
-        let obj = &p.inline_objects[*obj_idx];
-        let at = obj.at as usize;
-        if at < start {
-            *obj_idx += 1;
-            continue;
+/// What the exported file writes for what is not text.
+struct Inline<'m, 'd>(&'m Media<'d>);
+
+impl InlineWriter for Inline<'_, '_> {
+    fn object(&mut self, object: &InlineObject, in_link: bool, out: &mut String) {
+        let around = &self.0.in_link;
+        let outer = around.replace(in_link || around.get());
+        emit_inline_object(object, self.0, out);
+        around.set(outer);
+    }
+
+    /// Issue #918 — a link goes where it goes in the document: the web, or a
+    /// place of this file ([`Self::places`]).
+    fn link(&self, link: &ParagraphLink) -> Option<String> {
+        if self.0.in_link.get() {
+            return None;
         }
-        if at >= hi {
-            break;
+        let mut attributes = String::new();
+        push_attr(&mut attributes, "href", safe_link_target(&link.address)?);
+        if let Some(tip) = link.tooltip.as_deref().filter(|t| !t.is_empty()) {
+            push_attr(&mut attributes, "title", tip);
         }
-        if at > start {
-            emit_styled_run(&p.text[start..at], style, out);
-        }
-        emit_inline_object(obj, media, out);
-        start = at.saturating_add(3).min(hi);
-        *obj_idx += 1;
+        Some(attributes)
     }
-    if start < hi {
-        emit_styled_run(&p.text[start..hi], style, out);
-    }
-}
 
-/* --------------------------------------------------------------------- */
-/* Styled run                                                            */
-/* --------------------------------------------------------------------- */
-
-fn emit_styled_run(text: &str, style: &SpanStyle, out: &mut String) {
-    if text.is_empty() {
-        return;
+    fn places(&self, p: &Paragraph) -> Vec<(u32, String)> {
+        let place = |(name, at): (String, u32)| {
+            let mut open = String::from("<a");
+            push_attr(&mut open, "id", &name);
+            open.push_str("></a>");
+            (at, open)
+        };
+        p.bookmarks_at().into_iter().map(place).collect()
     }
-    let css = build_inline_style(style);
-    let open_span = !css.is_empty();
-    if open_span {
-        out.push_str("<span style=\"");
-        out.push_str(&css);
-        out.push_str("\">");
-    }
-    /* Emit decoration tags innermost so the visual nesting (b > i > u > s)
-    matches the typical browser collapse. */
-    let mut closers: Vec<&str> = Vec::new();
-    if style.bold == Some(true) {
-        out.push_str("<b>");
-        closers.push("</b>");
-    }
-    if style.italic == Some(true) {
-        out.push_str("<i>");
-        closers.push("</i>");
-    }
-    if style.underline.is_some_and(UnderlineStyle::is_visible) {
-        out.push_str("<u>");
-        closers.push("</u>");
-    }
-    if style.strike == Some(true) {
-        out.push_str("<s>");
-        closers.push("</s>");
-    }
-    escape_text_into(text, out);
-    for tag in closers.into_iter().rev() {
-        out.push_str(tag);
-    }
-    if open_span {
-        out.push_str("</span>");
-    }
-}
-
-fn build_inline_style(s: &SpanStyle) -> String {
-    let mut css = String::new();
-    if let Some(c) = s.color {
-        css.push_str(&format!("color:{};", color_to_hex(c)));
-    }
-    if let Some(c) = s.shading() {
-        css.push_str(&format!("background-color:{};", color_to_hex(c)));
-    }
-    if let Some(fam) = &s.font_family {
-        match fam {
-            /* Seed faces have known, CSS-safe names — emit bare (matches the
-            prior output + the round-trip expectation). */
-            FontFamily::Amiri | FontFamily::LiberationSans | FontFamily::NotoNaskhArabic => {
-                css.push_str(&format!("font-family:{};", family_css_name(fam)));
-            }
-            /* Issue #23 — a Custom face's display is an arbitrary author string;
-            quote + escape it like the raw branch so spaces/specials can't break
-            out of the `style="..."` attribute. */
-            FontFamily::Custom { .. } => {
-                css.push_str("font-family:\"");
-                escape_attr_into(family_css_name(fam), &mut css);
-                css.push_str("\";");
-            }
-        }
-    } else if let Some(name) = s.raw_font_family.as_deref() {
-        /* Raw font name: a `<w:rFonts w:ascii>` value the engine could not
-        resolve to a loaded face. Quote so spaces/specials are safe. */
-        css.push_str("font-family:\"");
-        escape_attr_into(name, &mut css);
-        css.push_str("\";");
-    }
-    /* Issue #781 - the model's size is in points; `px` would be read as
-    3/4 of it by every browser and by the editor's own `.html` open. */
-    if let Some(pt) = s.font_size {
-        css.push_str(&format!("font-size:{pt}pt;"));
-    }
-    css
-}
-
-fn family_css_name(f: &FontFamily) -> &str {
-    f.display_name()
-}
-
-fn color_to_hex(c: [u8; 4]) -> String {
-    format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
 }
 
 /* --------------------------------------------------------------------- */
@@ -594,11 +476,15 @@ fn emit_inline_object(obj: &InlineObject, media: &Media<'_>, out: &mut String) {
                 .get(&anchor)
                 .cloned()
                 .unwrap_or_else(|| id.to_string());
-            out.push_str("<sup><a role=\"doc-noteref\" href=\"#");
-            escape_attr_into(&note_dom_id(anchor), out);
-            out.push_str("\">");
+            let in_link = media.in_link.get();
+            out.push_str("<sup>");
+            if !in_link {
+                out.push_str("<a role=\"doc-noteref\" href=\"#");
+                escape_attr_into(&note_dom_id(anchor), out);
+                out.push_str("\">");
+            }
             escape_text_into(&marker, out);
-            out.push_str("</a></sup>");
+            out.push_str(if in_link { "</sup>" } else { "</a></sup>" });
         }
         InlineKind::NoteSelfRef { .. } => {}
         /* Issue #226 — a text box exports as an `<aside>` at its anchor
@@ -623,7 +509,7 @@ fn emit_inline_object(obj: &InlineObject, media: &Media<'_>, out: &mut String) {
             );
         }
         /* Issue #357 — a positional tab exports as a tab character. */
-        InlineKind::PositionalTab { .. } => out.push('\t'),
+        InlineKind::PositionalTab { .. } => push_text("\t", 0, 1, out),
         /* Issue #275 — a form field exports as what it shows. */
         InlineKind::FormField { field } => escape_text_into(&field.shown_text(), out),
         InlineKind::Math { formula } => engine::html_math::formula_html(formula, None, out),
@@ -694,106 +580,19 @@ fn emu_to_css_px(emu: i64) -> i64 {
 /* --------------------------------------------------------------------- */
 
 fn emit_table(t: &Table, media: &Media<'_>, out: &mut String) {
-    out.push_str("<table");
-    // Issue #176 — `<w:tblPr><w:bidiVisual/>` (ECMA-376 §17.4.1) is purely
-    // visual: the browser needs `dir="rtl"` to mirror columns the same way
-    // Word does. Recursing through `emit_blocks` for cell contents means a
-    // nested table (its own `Block::Table`) picks up its own `bidi_visual`
-    // independently here — no separate nested-table handling needed.
-    if t.props.is_bidi_visual(media.table_styles) {
-        out.push_str(" dir=\"rtl\"");
-    }
-    out.push_str(" style=\"border-collapse:collapse;\">");
-    /* Issue #716 — the rows every cell spans, through the ONE reading of
-    a vertical merge ([`engine::Table::row_spans`], by grid column): `0`
-    for a cell a merge above covers (HTML writes none there). */
-    let spans = t.row_spans();
-    for (row, row_spans) in t.rows.iter().zip(&spans) {
-        out.push_str("<tr>");
-        for (cell, &rowspan) in row.cells.iter().zip(row_spans) {
-            if rowspan == 0 {
-                continue;
-            }
-            emit_table_cell(cell, media, rowspan, out);
-        }
-        out.push_str("</tr>");
-    }
-    out.push_str("</table>");
+    let around = media.rtl.get();
+    let how = TableHtml {
+        doc: Some(media.doc),
+        around,
+        lists: false,
+    };
+    let mut content = |cell: CellContent<'_>, out: &mut String| {
+        media.rtl.set(cell.rtl);
+        emit_blocks(cell.blocks, media, out);
+    };
+    push_table(t, how, &mut content, out);
+    media.rtl.set(around);
 }
-
-fn emit_table_cell(cell: &engine::TableCell, media: &Media<'_>, rowspan: u32, out: &mut String) {
-    out.push_str("<td");
-    let colspan = u32::from(cell.props.grid_span.max(1));
-    if colspan > 1 {
-        out.push_str(&format!(" colspan=\"{colspan}\""));
-    }
-    if rowspan > 1 {
-        out.push_str(&format!(" rowspan=\"{rowspan}\""));
-    }
-    let style = cell_inline_style(&cell.props);
-    if !style.is_empty() {
-        out.push_str(" style=\"");
-        out.push_str(&style);
-        out.push('"');
-    }
-    out.push('>');
-    emit_blocks(&cell.blocks, media, out);
-    out.push_str("</td>");
-}
-
-fn cell_inline_style(props: &CellProperties) -> String {
-    let mut css = String::new();
-    if let Some(shade) = props.shading {
-        css.push_str(&format!("background-color:{};", color_to_hex(shade)));
-    }
-    if let Some(borders) = &props.borders {
-        emit_border_edges(borders, &mut css);
-    }
-    css
-}
-
-fn emit_border_edges(b: &CellBorders, css: &mut String) {
-    for (edge, name) in [
-        (&b.top, "top"),
-        (&b.left, "left"),
-        (&b.bottom, "bottom"),
-        (&b.right, "right"),
-    ] {
-        if let Some(stroke) = edge {
-            let style_token = border_css_style(&stroke.style);
-            if style_token == "none" {
-                css.push_str(&format!("border-{name}:none;"));
-                continue;
-            }
-            let px = (f32::from(stroke.size_eighth_pt)) / 6.0;
-            let color = stroke
-                .color
-                .map(color_to_hex)
-                .unwrap_or_else(|| "#000000".to_string());
-            css.push_str(&format!("border-{name}:{px}px {style_token} {color};"));
-        }
-    }
-}
-
-fn border_css_style(style: &BorderStyle) -> &'static str {
-    match style {
-        BorderStyle::Single => "solid",
-        BorderStyle::Double => "double",
-        BorderStyle::Dotted => "dotted",
-        BorderStyle::Dashed => "dashed",
-        BorderStyle::None => "none",
-        BorderStyle::Other(_) => "solid",
-    }
-}
-
-/* --------------------------------------------------------------------- */
-/* Text/attribute escaping                                               */
-/* --------------------------------------------------------------------- */
-
-/* Issue #713 — the engine's escapers are the ONE implementation: the
-clipboard HTML and this export escape attribute values alike (`&`, `<`,
-`>`, `"`, `'`). */
-use engine::html::{escape_attr_into, escape_text_into};
 
 /* --------------------------------------------------------------------- */
 /* Base64 — issue #579: the engine's codec is the ONE implementation       */
@@ -823,14 +622,12 @@ impl DocBlocksSlice for DocumentTree {
     }
 }
 
-/* Make `StyleRun` reachable for tests through the public re-export
-trail; not used by the emit logic above but pulled in via tests. */
-#[allow(dead_code)]
-fn _ensure_use_of_style_run(_r: &StyleRun) {}
-
 /* ===================================================================== */
 /* Tests                                                                 */
 /* ===================================================================== */
+
+#[cfg(test)]
+mod link_tests;
 
 #[cfg(test)]
 mod tests {
@@ -855,7 +652,7 @@ mod tests {
     fn empty_document_emits_envelope_only() {
         let html = to_html(&DocumentTree::default());
         assert!(html.starts_with("<!DOCTYPE html>"));
-        assert!(html.contains("<body dir=\"auto\"></body>"));
+        assert!(html.contains("<body dir=\"ltr\"></body>"));
         assert!(html.trim_end().ends_with("</html>"));
     }
 
@@ -1013,7 +810,7 @@ mod tests {
             source_markup: None,
         };
         let html = to_html_fragment(&doc_with(vec![Block::Table(table)]));
-        assert!(html.starts_with("<table style=\"border-collapse:collapse;\">"));
+        assert!(html.starts_with("<table ") && html.contains("border-collapse:collapse;"));
         assert_eq!(html.matches("<tr>").count(), 2);
         assert_eq!(html.matches("<td").count(), 4);
         assert!(
@@ -1057,7 +854,7 @@ mod tests {
         );
         let html = to_html_fragment(&doc_with(vec![Block::Table(table)]));
         assert!(
-            html.starts_with("<table dir=\"rtl\" style=\"border-collapse:collapse;\">"),
+            html.starts_with("<table dir=\"rtl\" "),
             "bidiVisual table missing dir=\"rtl\": {html}"
         );
     }
@@ -1073,8 +870,10 @@ mod tests {
             }],
         );
         let html = to_html_fragment(&doc_with(vec![Block::Table(table)]));
-        assert!(html.starts_with("<table style=\"border-collapse:collapse;\">"));
-        assert!(!html.contains("dir=\"rtl\""));
+        assert!(
+            html.starts_with("<table ") && !html.contains(" dir="),
+            "{html}"
+        );
     }
 
     #[test]
@@ -1109,12 +908,14 @@ mod tests {
         );
         let html = to_html_fragment(&doc_with(vec![Block::Table(outer)]));
         assert!(
-            html.starts_with("<table style=\"border-collapse:collapse;\">"),
+            html.starts_with("<table cell"),
             "outer table wrongly picked up dir=\"rtl\": {html}"
         );
+        assert_eq!(html.matches("<table dir=\"rtl\" ").count(), 1, "{html}");
+        /* Nothing gives the paragraph a direction: it runs from the left. */
         assert!(
-            html.contains("<table dir=\"rtl\" style=\"border-collapse:collapse;\"><tr><td><p>inner</p></td></tr></table>"),
-            "nested bidiVisual table missing its own dir=\"rtl\": {html}"
+            html.contains("<p dir=\"ltr\" data-nge-no-dir=\"1\">inner</p>"),
+            "{html}"
         );
     }
 
@@ -1352,7 +1153,7 @@ mod tests {
             Block::Paragraph(raw),
         ]));
         assert!(html.contains("font-family:Amiri;"));
-        assert!(html.contains("font-family:\"Cambria\";"));
+        assert!(html.contains("font-family:&quot;Cambria&quot;;"));
     }
 
     /* Issue #23 — a Custom (string-backed) face emits its display name QUOTED +
@@ -1394,9 +1195,11 @@ mod tests {
             Block::Paragraph(multiword),
             Block::Paragraph(nasty),
         ]));
-        assert!(html.contains("font-family:\"Times New Roman\";"));
-        // The double-quote in the display is escaped, not left to close the attr.
-        assert!(html.contains("font-family:\"Ev&quot;il\";"));
+        /* No quote closes the attribute: not CSS's own, not the name's. */
+        let family = "font-family:&quot;Times New Roman&quot;;";
+        assert!(html.contains(family), "{html}");
+        let family = "font-family:&quot;Ev\\&quot;il&quot;;";
+        assert!(html.contains(family), "{html}");
     }
 
     /* ===================================================================

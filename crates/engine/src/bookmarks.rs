@@ -21,7 +21,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use im::Vector;
+use crate::Vector;
 
 use crate::html::escape_attr_into;
 use crate::{
@@ -154,7 +154,7 @@ pub(crate) fn make_room(markers: &mut [SourceMarker], stay: usize, off: u32, len
             if i < stay {
                 continue;
             }
-            behind |= !m.role.is_verbatim();
+            behind |= m.role.must_survive();
             if !behind && m.is_bookmark_end() && !follows_the_typing(m) {
                 continue;
             }

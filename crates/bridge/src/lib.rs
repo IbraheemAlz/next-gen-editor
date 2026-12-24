@@ -15,6 +15,7 @@
 //! - [`meta`] — issue #342 per-`Command` metadata (`CommandMeta`), the one
 //!   source of truth for logged / read-only / story-safe / status.
 //! - [`table`] — issue #864 the table tools' patches and read-back.
+//! - [`review`] — issue #47 the views of tracked changes and the way to one.
 //!
 //! `tsify-next` notes: `Option<T>` renders as `T | undefined` in the generated
 //! `.d.ts` — TS callers MUST pass `undefined`, not `null`. Binary `Vec<u8>`
@@ -26,6 +27,7 @@ mod common;
 mod event;
 mod finite;
 mod meta;
+mod review;
 mod table;
 mod telemetry;
 mod text_fields;
@@ -35,6 +37,7 @@ pub use common::*;
 pub use event::*;
 pub use finite::*;
 pub use meta::*;
+pub use review::*;
 pub use table::*;
 pub use telemetry::*;
 pub use text_fields::*;

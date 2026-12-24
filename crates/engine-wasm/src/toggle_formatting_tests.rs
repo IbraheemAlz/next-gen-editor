@@ -85,7 +85,7 @@ fn is_bold(e: &Engine, offset: u32) -> bool {
     style_at(e, offset).bold == Some(true)
 }
 
-fn toolbar(e: &Engine) -> TextAttrs {
+fn toolbar(e: &mut Engine) -> TextAttrs {
     let Event::SelectionChanged { attrs_at_caret, .. } = e.selection_changed() else {
         panic!("expected SelectionChanged");
     };
@@ -123,7 +123,7 @@ fn toggle_type_toggle_type_gives_two_runs() {
     for off in 6..10 {
         assert!(!is_bold(&e, off), "byte {off} of ' end' is plain");
     }
-    assert!(!toolbar(&e).bold);
+    assert!(!toolbar(&mut e).bold);
 }
 
 /// No pending style armed: the caret after a bold run inherits bold
@@ -133,9 +133,9 @@ fn toggle_after_a_bold_run_turns_bold_off() {
     let d = DocumentTree::from_text("plain BOLD").apply_style(pos0(6), pos0(10), bold_style());
     let mut e = engine_with(d);
     select(&mut e, 10, 10);
-    assert!(toolbar(&e).bold);
+    assert!(toolbar(&mut e).bold);
     toggle(&mut e, FormattingToggle::Bold);
-    assert!(!toolbar(&e).bold, "pending bold-off previewed");
+    assert!(!toolbar(&mut e).bold, "pending bold-off previewed");
     type_text(&mut e, "x");
     assert!(!is_bold(&e, 10));
     assert!(is_bold(&e, 9), "the run itself is untouched");
@@ -164,9 +164,9 @@ fn toggle_reads_the_style_cascade() {
     d.blocks = vec![engine::Block::Paragraph(h)].into_iter().collect();
     let mut e = engine_with(d);
     select(&mut e, 5, 5);
-    assert!(toolbar(&e).bold);
+    assert!(toolbar(&mut e).bold);
     toggle(&mut e, FormattingToggle::Bold);
-    assert!(!toolbar(&e).bold);
+    assert!(!toolbar(&mut e).bold);
     type_text(&mut e, "x");
     assert_eq!(style_at(&e, 5).bold, Some(false), "explicit bold-off");
 }
@@ -279,7 +279,7 @@ fn header_story_toggle_arms_and_applies_pending_formatting() {
     );
     assert!(e.story_active());
     toggle(&mut e, FormattingToggle::Bold);
-    assert!(toolbar(&e).bold, "toolbar previews the armed bold");
+    assert!(toolbar(&mut e).bold, "toolbar previews the armed bold");
     type_text(&mut e, "Hi");
     toggle(&mut e, FormattingToggle::Bold);
     type_text(&mut e, " there");

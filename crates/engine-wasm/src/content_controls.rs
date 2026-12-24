@@ -601,27 +601,36 @@ impl Engine {
         let selection = self.selection.as_ref();
         let selected = || selection.map(|s| ordered(s.anchor.clone(), s.caret.clone()));
         let at = match cmd {
-            Command::InsertHorizontalLine | Command::InsertReference { .. } => return selected(),
-            Command::InsertPageBreak { at } => match selected() {
-                Some((start, end)) if start != end => return Some((start, end)),
-                _ => at.clone(),
+            Command::InsertHorizontalLine
+            | Command::InsertReference { .. }
+            | Command::InsertColumnBreak => return selected(),
+            Command::InsertPageBreak { at } => match (selected()?, at) {
+                ((start, end), Some(at)) if start == end => at.clone(),
+                (range, _) => return Some(range),
             },
-            Command::InsertImage { at: None, .. } => return selected(),
-            Command::InsertImage { at: Some(at), .. } => match selected() {
-                Some((start, end)) if start == *at || end == *at => return Some((start, end)),
-                _ => at.clone(),
+            Command::InsertSectionBreak { at, .. } => match at {
+                Some(at) => at.clone(),
+                None => selected()?.0,
             },
+            Command::InsertImage { at, .. } => {
+                let at = self.caret_place(at)?;
+                match selected() {
+                    Some((start, end)) if start == at || end == at => return Some((start, end)),
+                    _ => at,
+                }
+            }
             Command::InsertField { at, .. }
             | Command::SetFieldInstruction { at, .. }
             | Command::InsertFootnote { at }
             | Command::InsertEndnote { at }
             | Command::InsertTextBox { at, .. }
-            | Command::InsertSectionBreak { at, .. }
-            | Command::InsertToc { at, .. }
-            | Command::InsertCaption {
+            | Command::InsertToc { at, .. } => self.caret_place(at)?,
+            Command::InsertCaption {
                 picture: Some(at), ..
+            } => at.clone(),
+            Command::SetDropCap { at, .. } => {
+                at.clone().or_else(|| self.shown_paragraph_start())?
             }
-            | Command::SetDropCap { at, .. } => at.clone(),
             Command::InsertTable { .. }
             | Command::InsertTableAtCaret { .. }
             | Command::InsertCaption { .. }

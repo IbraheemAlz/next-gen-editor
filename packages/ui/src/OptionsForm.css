@@ -8,6 +8,12 @@
     cursor: pointer;
 }
 
+/* A choice with a number of its own. */
+.nge-options__check > .nge-form__input {
+    flex: none;
+    width: 96px;
+}
+
 .nge-options__grid {
     display: grid;
     grid-template-columns: 1fr 96px;

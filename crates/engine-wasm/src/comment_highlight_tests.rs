@@ -37,14 +37,14 @@ fn comment(e: &mut Engine, a: (u32, u32), b: (u32, u32)) {
     apply(
         e,
         Command::InsertComment {
-            range: range(a, b),
+            range: Some(range(a, b)),
             text: "note".into(),
             author: "Ada".into(),
         },
     );
 }
 
-fn highlights(e: &Engine) -> Vec<bridge::CommentHighlight> {
+fn highlights(e: &mut Engine) -> Vec<bridge::CommentHighlight> {
     match e.comment_highlights_event() {
         Some(Event::CommentHighlights { highlights }) => highlights,
         other => panic!("expected CommentHighlights, got {other:?}"),
@@ -73,7 +73,7 @@ fn caret_to(e: &mut Engine, para: u32, offset: u32) {
 
 #[test]
 fn a_document_without_comments_broadcasts_nothing() {
-    let e = engine_of(&["alpha beta gamma"]);
+    let mut e = engine_of(&["alpha beta gamma"]);
     assert!(e.comment_highlights_event().is_none());
 }
 
@@ -81,7 +81,7 @@ fn a_document_without_comments_broadcasts_nothing() {
 fn a_comment_highlights_exactly_its_selection_rects() {
     let mut e = engine_of(&["alpha beta gamma"]);
     comment(&mut e, (0, 6), (0, 10));
-    let hs = highlights(&e);
+    let hs = highlights(&mut e);
     assert_eq!(hs.len(), 1);
     assert_eq!(hs[0].author, "Ada");
     assert!(!hs[0].resolved);
@@ -98,7 +98,7 @@ fn a_comment_highlights_exactly_its_selection_rects() {
 fn the_highlight_follows_typing_before_the_anchor() {
     let mut e = engine_of(&["alpha beta gamma"]);
     comment(&mut e, (0, 6), (0, 10));
-    let before = highlights(&e)[0].rects[0];
+    let before = highlights(&mut e)[0].rects[0];
     caret_to(&mut e, 0, 0);
     apply(
         &mut e,
@@ -107,7 +107,7 @@ fn the_highlight_follows_typing_before_the_anchor() {
             text: "xx ".into(),
         },
     );
-    let after = highlights(&e)[0].rects[0];
+    let after = highlights(&mut e)[0].rects[0];
     assert!(after.x > before.x, "{before:?} -> {after:?}");
     assert!((after.w - before.w).abs() < 0.01, "{before:?} -> {after:?}");
     /* Still the commented word, now three bytes later. */
@@ -119,7 +119,7 @@ fn the_highlight_follows_typing_before_the_anchor() {
 fn a_comment_across_paragraphs_gets_one_rect_per_line() {
     let mut e = engine_of(&["first line", "second line"]);
     comment(&mut e, (0, 6), (1, 6));
-    let rects = &highlights(&e)[0].rects;
+    let rects = &highlights(&mut e)[0].rects;
     assert_eq!(rects.len(), 2, "{rects:?}");
     assert!(rects[1].y > rects[0].y);
 }
@@ -128,7 +128,7 @@ fn a_comment_across_paragraphs_gets_one_rect_per_line() {
 fn replies_ride_their_roots_range() {
     let mut e = engine_of(&["alpha beta gamma"]);
     comment(&mut e, (0, 6), (0, 10));
-    let root = highlights(&e)[0].id;
+    let root = highlights(&mut e)[0].id;
     apply(
         &mut e,
         Command::ReplyToComment {
@@ -137,7 +137,7 @@ fn replies_ride_their_roots_range() {
             author: "Bob".into(),
         },
     );
-    let hs = highlights(&e);
+    let hs = highlights(&mut e);
     assert_eq!(hs.len(), 1, "a reply is not a second highlight");
     assert_eq!(hs[0].id, root);
 }
@@ -146,7 +146,7 @@ fn replies_ride_their_roots_range() {
 fn a_point_comment_gets_a_narrow_marker() {
     let mut e = engine_of(&["alpha beta gamma"]);
     comment(&mut e, (0, 6), (0, 6));
-    let rects = &highlights(&e)[0].rects;
+    let rects = &highlights(&mut e)[0].rects;
     assert_eq!(rects.len(), 1);
     assert!(rects[0].w > 0.0 && rects[0].w < 10.0, "{rects:?}");
     assert!(rects[0].h > 0.0);
@@ -156,7 +156,7 @@ fn a_point_comment_gets_a_narrow_marker() {
 fn deleting_the_last_comment_returns_to_no_highlights() {
     let mut e = engine_of(&["alpha beta gamma"]);
     comment(&mut e, (0, 6), (0, 10));
-    let id = highlights(&e)[0].id;
+    let id = highlights(&mut e)[0].id;
     apply(&mut e, Command::DeleteComment { id });
     assert!(e.comment_highlights_event().is_none());
 }

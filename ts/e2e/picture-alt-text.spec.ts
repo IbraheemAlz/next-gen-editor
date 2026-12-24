@@ -4,7 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { boot, settle } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
 import { clickRect, images } from './helpers/images';
-import { drawings, openFixture, savePackage, select } from './helpers/framed-pictures';
+import { saveFile } from './helpers/files';
+import { drawings, openFixture, select } from './helpers/framed-pictures';
 import { PLACES, open, pictureOf, selectIn } from './helpers/picture-places';
 import { bar, tool, undoButton } from './helpers/picture-tools';
 import { docxOfDocumentXml } from '../src/harness/stored-zip';
@@ -79,7 +80,7 @@ test('a picture is described: the mirror, one undo step, the file and back', asy
     await page.keyboard.press('Control+y');
     await expect.poll(() => spoken(page)).toEqual(after);
 
-    const saved = await savePackage(page);
+    const saved = await saveFile(page);
     const drawing = drawings(readZipEntry(saved, 'word/document.xml'))[1]!;
     expect(drawing).toContain(
         'descr="The &quot;middle&quot; &lt;half&gt; &amp; more&#xA;علم أحمر وأزرق"',
@@ -107,7 +108,7 @@ test('a decorative picture is passed over, and keeps its text for later', async 
     await ok(page).click();
     await expect.poll(() => spoken(page)).toEqual(others);
 
-    const saved = await savePackage(page);
+    const saved = await saveFile(page);
     const drawing = drawings(readZipEntry(saved, 'word/document.xml'))[0]!;
     expect(drawing).toContain('descr="The whole flag"');
     expect(drawing).toContain('<a:ext uri="{C183D7F6-B498-43B3-948B-1728B52AA6E4}">');
@@ -141,7 +142,7 @@ for (const place of PLACES) {
         await ok(page).click();
         await expect.poll(() => spoken(page)).toContain(`Seen in ${place.name}`);
 
-        const saved = await savePackage(page);
+        const saved = await saveFile(page);
         expect(readZipEntry(saved, place.part)).toContain(`descr="Seen in ${place.name}"`);
         await open(page, saved);
         await place.enter(page);
@@ -192,7 +193,7 @@ test('a shape is described like a picture; a horizontal line has nothing to say'
     await box(page).fill('A blue rectangle');
     await ok(page).click();
     await expect.poll(() => spoken(page)).toContain('A blue rectangle');
-    const saved = await savePackage(page);
+    const saved = await saveFile(page);
     expect(readZipEntry(saved, 'word/document.xml')).toContain('descr="A blue rectangle"');
 
     const rule = (all as Array<(typeof all)[number] & { line?: boolean }>).find((i) => i.line)!;

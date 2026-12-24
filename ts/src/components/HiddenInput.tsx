@@ -93,6 +93,13 @@ function mapInputEventToCommand(e: InputEvent): Command | null {
  *  (about two lines). */
 const PAGE_SCROLL_OVERLAP_PX = 40;
 
+/** The shortcut commands that put a character where the user types. */
+const TYPES_AT_CARET: ReadonlySet<Command['type']> = new Set([
+    'INSERT_TEXT',
+    'INSERT_PAGE_BREAK',
+    'INSERT_COLUMN_BREAK',
+]);
+
 export function HiddenInput(props: { client: EngineClient; store: EngineStore }) {
     let ref: HTMLTextAreaElement | undefined;
 
@@ -522,10 +529,11 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
        the picture stands in, while the engine's caret is wherever it was
        before the click (issue #554): the picture becomes the engine's
        selection first, and stays selected. A key that types (a no-break
-       space) types behind it, like a letter (issue #780). */
+       space, a page or column break) types behind it, like a letter (issue
+       #780). */
     const postFormatting = (cmd: Command): void => {
         const picture = selectedImageForKeys();
-        if (cmd.type === 'INSERT_TEXT') {
+        if (TYPES_AT_CARET.has(cmd.type)) {
             if (!placeCaretForTyping(props.client)) return;
         } else if (picture && !selectPictureInEngine(picture)) {
             return;

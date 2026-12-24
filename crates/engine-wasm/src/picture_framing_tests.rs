@@ -250,7 +250,7 @@ fn a_turned_picture_is_broken_by_the_width_it_covers() {
     apply(
         &mut e,
         Command::SetPageMargins {
-            at: bpos_top(0, 0),
+            at: Some(bpos_top(0, 0)),
             top_pt: 72.0,
             right_pt: page_width - 72.0 - 180.0,
             bottom_pt: 72.0,

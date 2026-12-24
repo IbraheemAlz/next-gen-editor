@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, documentText, settle } from './helpers/editor';
 import { documentXml, storedDocx, stylesXml } from './helpers/docx';
-import { client, openDocx, p, tbl } from './helpers/tables';
+import { client, openDocx, p, pickTableSize, tbl } from './helpers/tables';
 
 /* Borders, boxes and shading measure like Word's own page rendering.
  *
@@ -179,7 +179,7 @@ test('the toolbar’s table: a row is its text and its half-point line (#875)', 
     await page.locator(INPUT).focus();
     await page.keyboard.press('ControlOrMeta+a');
     await page.keyboard.press('Backspace');
-    await page.getByRole('button', { name: 'Insert 3×3 table' }).click();
+    await pickTableSize(page);
     await settle(page);
     await page.locator(INPUT).focus();
     await page.keyboard.type('one');

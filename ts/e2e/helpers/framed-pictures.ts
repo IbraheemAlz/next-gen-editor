@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { boot, settle } from './editor';
 import { readZipEntry } from './docx';
+import { saveFile } from './files';
 import { drag, openDocx } from './tables';
 import { clientPoint, pixels, waitForImages, type Img } from './images';
 
@@ -98,17 +99,9 @@ export async function openFixture(page: Page): Promise<void> {
     await settle(page);
 }
 
-/** File > Save: the downloaded package. */
-export async function savePackage(page: Page): Promise<Uint8Array> {
-    const download = page.waitForEvent('download', { timeout: 20_000 });
-    await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm__item[data-nge-command="SAVE_DOCUMENT"]').first().click();
-    return new Uint8Array(readFileSync(await (await download).path()));
-}
-
 /** File > Save, the downloaded package's `word/document.xml`. */
 export const saveXml = async (page: Page): Promise<string> =>
-    readZipEntry(await savePackage(page), 'word/document.xml');
+    readZipEntry(await saveFile(page), 'word/document.xml');
 
 /** The `<w:drawing>` elements of a saved part, in document order. */
 export const drawings = (xml: string): string[] => xml.match(/<w:drawing>.*?<\/w:drawing>/gs) ?? [];

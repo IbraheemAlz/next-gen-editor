@@ -214,7 +214,8 @@ fn decorated() -> DocumentTree {
         id: 0,
         start: pos(0, 4),
         end: pos(0, 12),
-    }];
+    }]
+    .into();
     d
 }
 
@@ -326,7 +327,8 @@ fn review_mode_records_a_replacement() {
         id: 0,
         start: pos(0, 10),
         end: pos(0, 14),
-    }];
+    }]
+    .into();
     let c = d
         .try_change_case(&[whole(&d, 0)], LetterCase::Lower, Some(stamp()))
         .expect("changed");

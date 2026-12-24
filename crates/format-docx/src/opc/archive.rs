@@ -787,8 +787,8 @@ fn read_docx_scoped(
             stories.insert(story.id, story);
         }
         match kind {
-            engine::NoteKind::Footnote => document.footnote_stories = stories,
-            engine::NoteKind::Endnote => document.endnote_stories = stories,
+            engine::NoteKind::Footnote => document.footnote_stories = stories.into(),
+            engine::NoteKind::Endnote => document.endnote_stories = stories.into(),
         }
     }
     /* Issue #803 — a `<w:numPr>` may name a num the part does not define:
@@ -812,7 +812,7 @@ fn read_docx_scoped(
         .map(|(_, b)| b.as_slice())
         && let Ok(defs) = parse_comments_xml(bytes)
     {
-        document.comment_defs = defs.comments;
+        document.comment_defs = defs.comments.into();
     }
 
     /* Sprint 9 — second pass: `word/commentsExtended.xml` carries the
@@ -942,7 +942,7 @@ fn read_docx_scoped(
     save path is `build_minimal_docx(&DocumentTree)`), so the tree must
     carry the root bindings too, or every Word paragraph's `w14:paraId`
     is written unbound. */
-    document.document_root_attrs = document_root_attrs.clone();
+    document.document_root_attrs = document_root_attrs.clone().into();
     /* Issue #134 — the live editor keeps only the tree, so the tree also
     carries the source package: the UI save path (`writer::save_docx`)
     re-emits every sibling part through `write_docx` instead of

@@ -138,10 +138,10 @@ pub(crate) fn every_place() -> Vec<(String, Engine)> {
                 area,
                 slot: None,
             },
-            Area::Footnote => Command::InsertFootnote { at },
-            Area::Endnote => Command::InsertEndnote { at },
+            Area::Footnote => Command::InsertFootnote { at: Some(at) },
+            Area::Endnote => Command::InsertEndnote { at: Some(at) },
             Area::TextBox => Command::InsertTextBox {
-                at,
+                at: Some(at),
                 width_emu: 2_743_200,
                 height_emu: 1_371_600,
             },
@@ -175,6 +175,62 @@ pub(crate) fn every_place() -> Vec<(String, Engine)> {
 #[test]
 fn a_picture_is_framed_wherever_it_stands() {
     for (place, e) in every_place() {
+        check_framing(&place, e);
+    }
+}
+
+/// Issue #47 - a page that does not show the deleted words in front of a
+/// picture still names the picture by its place in the document, and what is
+/// asked and changed there is that picture.
+#[test]
+fn a_review_view_names_the_same_picture() {
+    let place_of = |im: bridge::ImageRect| (im.path, im.at, im.story, im.story_area, im.story_rid);
+    for (place, mut e) in every_place() {
+        let im = the_picture(&mut e);
+        let select = |from: u32, to: u32| {
+            let at = |offset| bridge::LogicalPos {
+                path: im.path.clone(),
+                offset,
+            };
+            let (start, end) = (at(from), at(to));
+            Command::SetSelection {
+                range: bridge::LogicalRange {
+                    start,
+                    end: end.clone(),
+                },
+                caret: end,
+            }
+        };
+        apply(&mut e, select(im.at, im.at));
+        let text = "gone ".to_string();
+        apply(&mut e, Command::InsertText { at: None, text });
+        e.tracking_changes = true;
+        apply(&mut e, select(im.at, im.at + 5));
+        let delete = Command::DeleteAtCaret {
+            forward: false,
+            by_word: false,
+        };
+        apply(&mut e, delete);
+        e.tracking_changes = false;
+
+        let marked = the_picture(&mut e);
+        assert_eq!(marked.at, im.at + 5, "{place}");
+        let view = bridge::MarkupView::NoMarkup;
+        apply(&mut e, Command::SetMarkupView { view });
+        let shown = the_picture(&mut e);
+        assert_eq!(shown.rect.x, im.rect.x, "{place}: the words are not there");
+        assert_eq!(e.picture_count(), 1, "{place}");
+        let details = Command::GetPictureDetails {
+            path: shown.path.clone(),
+            at: shown.at,
+            data: true,
+            story: shown.story.clone(),
+        };
+        let Event::PictureDetails { details } = apply(&mut e, details) else {
+            panic!("{place}: details");
+        };
+        assert!(details.is_some_and(|d| d.data.is_some()), "{place}");
+        assert_eq!(place_of(shown), place_of(marked), "{place}");
         check_framing(&place, e);
     }
 }

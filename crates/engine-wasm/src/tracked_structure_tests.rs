@@ -325,7 +325,7 @@ fn a_tracked_section_break_is_an_inserted_mark_and_resolves() {
         run(
             &mut e,
             Command::InsertSectionBreak {
-                at: bpos_top(0, 5),
+                at: Some(bpos_top(0, 5)),
                 kind: bridge::SectionBreakKind::NextPage,
             },
         );
@@ -378,7 +378,7 @@ fn untracked_structural_edits_record_nothing() {
     run(
         &mut e,
         Command::InsertSectionBreak {
-            at: bpos_top(0, 2),
+            at: Some(bpos_top(0, 2)),
             kind: bridge::SectionBreakKind::Continuous,
         },
     );

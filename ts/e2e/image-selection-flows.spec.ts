@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { copied } from './helpers/clipboard';
 import { boot, burst, documentText, settle } from './helpers/editor';
 import {
     RED,
@@ -311,16 +312,6 @@ test.describe('copy / cut with a picture selected (#506 item 2)', () => {
         await seed(page);
     });
 
-    /** Every MIME type on the system clipboard, as text. */
-    const clipboard = (page: Page): Promise<Record<string, string>> =>
-        page.evaluate(async () => {
-            const out: Record<string, string> = {};
-            for (const item of await navigator.clipboard.read()) {
-                for (const t of item.types) out[t] = await (await item.getType(t)).text();
-            }
-            return out;
-        });
-
     /** Insert the picture, then leave a TEXT selection over `above` in the
      *  engine (setup) and click the picture: the engine's selection is the
      *  stale text range, the shell shows the object selection. */
@@ -330,7 +321,7 @@ test.describe('copy / cut with a picture selected (#506 item 2)', () => {
         await expectPainted(page, img!.rect, RED);
         const p = (offset: number) => ({ path: { steps: [{ kind: 'BLOCK', idx: 0 }] }, offset });
         await dispatch(page, { type: 'SET_SELECTION', range: { start: p(0), end: p(5) }, caret: p(5) });
-        await page.evaluate(() => navigator.clipboard.writeText('before'));
+        await expect(page.locator('.selection-rect')).toHaveCount(1);
         await clickRect(page, img!.rect);
         await expect(handles(page)).toHaveCount(1);
         /* Object selection replaces the text highlight too. */
@@ -342,11 +333,8 @@ test.describe('copy / cut with a picture selected (#506 item 2)', () => {
         page,
     }) => {
         await selectPictureOverStaleText(page);
-        await page.keyboard.press('Control+c');
-        await expect
-            .poll(async () => (await clipboard(page))['text/html'] ?? '', { timeout: 10_000 })
-            .toContain('<img');
-        const clip = await clipboard(page);
+        const clip = await copied(page, () => page.keyboard.press('Control+c'));
+        expect(clip['text/html']).toContain('<img');
         expect(clip['text/html']).not.toContain('above');
         /* Issue #579 — a picture has no plain-text form (no U+FFFC). */
         expect(clip['text/plain'] ?? '').toBe('');
@@ -361,14 +349,14 @@ test.describe('copy / cut with a picture selected (#506 item 2)', () => {
         page,
     }) => {
         await selectPictureOverStaleText(page);
-        await page.keyboard.press('Control+x');
+        const clip = await copied(page, () => page.keyboard.press('Control+x'));
+        expect(clip['text/html']).toContain('<img');
         await waitForImages(page, 0);
         await expect(handles(page)).toHaveCount(0);
         expect(await caretBox(page), 'the caret is back at the old anchor').not.toBeNull();
         const text = await documentText(page);
         expect(text, 'the stale text selection was not cut').toContain('above');
         expect(text).not.toContain('\u{FFFC}');
-        expect((await clipboard(page))['text/html']).toContain('<img');
 
         /* The caret sits at the picture's old anchor: paste puts it back. */
         const p = (offset: number) => ({ path: { steps: [{ kind: 'BLOCK', idx: 1 }] }, offset });

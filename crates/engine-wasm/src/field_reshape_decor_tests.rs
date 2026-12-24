@@ -181,7 +181,7 @@ fn a_page_paragraph_keeps_its_decorations_through_the_reshape() {
     assert_eq!(restamped.shading.map(|f| f.rgba), Some(YELLOW));
     assert_eq!(strokes(restamped), Some(bottom_rule()));
     assert_eq!(restamped.borders, twin.borders, "with their room");
-    assert_eq!(restamped.review_mark, Some(REVISION_INSERT_COLOR));
+    assert_eq!(restamped.pilcrow(), Some(REVISION_INSERT_COLOR));
     assert_eq!(restamped.bars, [100.0], "issue #880: the bar's line");
     /* Placement stamps of the body loop + the paginator survive. */
     assert!(restamped.keep_next, "keep-with-next");

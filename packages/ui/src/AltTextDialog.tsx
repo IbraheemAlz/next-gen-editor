@@ -20,6 +20,7 @@ import {
 import {
     createEditorCommands,
     createEditorState,
+    shortcutChord,
     useEngine,
     type PictureAddress,
     type PictureDetails,
@@ -157,7 +158,7 @@ export const AltTextDialog: Component<AltTextDialogProps> = (props) => {
                         onKeyDown={(e) => {
                             /* Enter writes a line, as in Word; with Ctrl or
                                Cmd it is OK. */
-                            if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return;
+                            if (e.key !== 'Enter' || shortcutChord(e) !== 'ctrl') return;
                             e.preventDefault();
                             void apply();
                         }}

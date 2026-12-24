@@ -320,6 +320,9 @@ pub(crate) fn paragraph_layout_key(
         // Review-mark pilcrow tint: stamped onto the box after the cache
         // lookup (`review_mark_color`), paint-only.
         mark_revisions: _,
+        // Issue #47 — where a decided change was: paint-only like the
+        // mark's (`paragraph_decor`).
+        changed: _,
         mark_style,
     } = para;
 

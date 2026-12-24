@@ -270,10 +270,10 @@ fn an_explicit_direction_is_never_auto_flipped() {
     ok(
         &mut e,
         Command::SetParagraphDirection {
-            range: BridgeLogicalRange {
+            range: Some(BridgeLogicalRange {
                 start: pos(top(0), 0),
                 end: pos(top(0), 0),
-            },
+            }),
             direction: Direction::Ltr,
         },
     );

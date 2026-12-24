@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { test, expect, type Page } from '@playwright/test';
 import { boot, documentText } from './helpers/editor';
 import { images, type Img } from './helpers/images';
+import { openFile } from './helpers/files';
 
 /* Issue #859 — the charts of an opened document are drawn, not grey boxes.
  *
@@ -56,7 +57,7 @@ test('the charts of an opened document are drawn on the page', async ({ page }) 
     test.setTimeout(60_000);
     await boot(page);
     /* The real File -> Open flow. */
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name: 'charts.docx',
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         buffer: readFileSync(FIXTURE),

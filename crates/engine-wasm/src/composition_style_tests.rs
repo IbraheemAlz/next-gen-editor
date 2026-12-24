@@ -35,7 +35,11 @@ fn sized(pt: f32) -> SpanStyle {
     }
 }
 
-fn paragraph(text: &str, style: Option<&str>, run: Option<SpanStyle>) -> engine::Paragraph {
+pub(super) fn paragraph(
+    text: &str,
+    style: Option<&str>,
+    run: Option<SpanStyle>,
+) -> engine::Paragraph {
     engine::Paragraph {
         text: text.to_string(),
         style_id: style.map(str::to_string),
@@ -52,7 +56,7 @@ fn paragraph(text: &str, style: Option<&str>, run: Option<SpanStyle>) -> engine:
 }
 
 /// 11 pt by the document defaults; a 20 pt, bold, blue heading style.
-fn document(paragraphs: Vec<engine::Paragraph>) -> Engine {
+pub(super) fn document(paragraphs: Vec<engine::Paragraph>) -> Engine {
     let blocks: Vec<_> = paragraphs
         .into_iter()
         .map(engine::Block::Paragraph)
@@ -79,7 +83,7 @@ fn document(paragraphs: Vec<engine::Paragraph>) -> Engine {
     e
 }
 
-fn park(e: &mut Engine, block: u32, offset: u32) {
+pub(super) fn park(e: &mut Engine, block: u32, offset: u32) {
     select(e, block, offset, offset);
 }
 
@@ -341,7 +345,7 @@ fn a_composition_in_a_header_or_a_footnote_has_the_document_defaults() {
     let mut e = document(vec![paragraph("Some text", None, None)]);
     park(&mut e, 0, 9);
     let at = bpos_top(0, 9);
-    let evt = apply(&mut e, Command::InsertFootnote { at });
+    let evt = apply(&mut e, Command::InsertFootnote { at: Some(at) });
     assert!(e.story_active(), "{evt:?}");
     commits_unchanged(&mut e, "note", "in a footnote");
     commits_unchanged(&mut e, " more", "at the end of a footnote");

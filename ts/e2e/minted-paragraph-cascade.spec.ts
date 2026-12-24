@@ -2,6 +2,8 @@ import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { boot, documentText, settle } from './helpers/editor';
+import { openFile, saveFile } from './helpers/files';
+import { pickTableSize } from './helpers/tables';
 
 /* Issue #560 — paragraphs the ENGINE creates (an inserted table's cells
  * and the paragraph after it) take the document's style cascade when they
@@ -38,7 +40,7 @@ async function caretY(page: Page): Promise<number> {
 }
 
 async function open(page: Page, name: string, buffer: Buffer): Promise<void> {
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({ name, mimeType: DOCX, buffer });
+    await openFile(page, { name, mimeType: DOCX, buffer });
 }
 
 test('an inserted table lays out the same before and after save + reopen', async ({ page }) => {
@@ -54,7 +56,7 @@ test('an inserted table lays out the same before and after save + reopen', async
     const input = page.locator(INPUT);
     await input.focus();
     await page.keyboard.press('Control+End');
-    await page.getByRole('button', { name: 'Insert 3×3 table' }).click();
+    await pickTableSize(page);
     await expect(mirror.locator('td[role="gridcell"]')).toHaveCount(9);
     await input.focus();
     const firstRow = await caretY(page);
@@ -64,11 +66,7 @@ test('an inserted table lays out the same before and after save + reopen', async
     expect(height, 'the paragraph after the table is below it').toBeGreaterThan(0);
 
     /* File -> Save, then open the very bytes that were saved. */
-    const download = page.waitForEvent('download');
-    await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm__item[data-nge-command="SAVE_DOCUMENT"]').first().click();
-    const saved = await (await download).path();
-    await open(page, 'reopened.docx', readFileSync(saved));
+    await open(page, 'reopened.docx', await saveFile(page));
     await expect.poll(() => mirror.locator('td[role="gridcell"]').count(), { timeout: 15_000 }).toBe(9);
 
     await input.focus();

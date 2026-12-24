@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { boot, burst, settle } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
 import { pixels } from './helpers/images';
+import { pickTableSize } from './helpers/tables';
 
 /* The toolbar's Insert Table and Enter above a table, against Word for the
  * web (oracle epic #733; `.agent-scratch/oracle/RESULTS.md`).
@@ -38,7 +39,6 @@ declare global {
 test.use({ viewport: { width: 1280, height: 1400 } });
 
 const INPUT = 'textarea[data-nge-hidden-input]';
-const INSERT_TABLE = 'Insert 3×3 table';
 
 type Step = { kind: 'BLOCK'; idx: number } | { kind: 'CELL'; row: number; col: number };
 interface Pos {
@@ -85,7 +85,7 @@ async function press(page: Page, key: string, times = 1): Promise<void> {
 }
 
 async function insertTable(page: Page): Promise<void> {
-    await page.getByRole('button', { name: INSERT_TABLE }).click();
+    await pickTableSize(page);
     await settle(page);
     await page.locator(INPUT).focus();
 }
@@ -235,6 +235,7 @@ test('a click followed at once by the toolbar inserts at the CLICKED caret (#600
         { pointerdown: { x: target.x, y: target.y + target.h / 2 } },
         { pointerup: true },
         { click: 'button.nge-itable' },
+        { click: '[data-size="3x3"]' },
     ]);
     expect(await savedShape(page), 'split at the clicked caret, not after `Before`').toEqual([
         '"Before"',

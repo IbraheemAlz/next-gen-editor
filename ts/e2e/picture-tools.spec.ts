@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { settle } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
 import { clientPoint, dispatch, pixels } from './helpers/images';
+import { saveFile } from './helpers/files';
 import { drag, openDocx } from './helpers/tables';
 import {
     BLUE,
@@ -15,7 +16,6 @@ import {
     expectColours,
     framed,
     openFixture,
-    savePackage,
     saveXml,
     select,
     type Framed,
@@ -558,7 +558,7 @@ test('what was done is in the file, and the file shows the same picture again', 
     ];
     await expectColours(page, 0, colours);
 
-    const saved = await savePackage(page);
+    const saved = await saveFile(page);
     const xml = drawings(readZipEntry(saved, 'word/document.xml'));
     const source = drawings(await originalXml());
     /* In Word's terms; the other pictures are untouched. */

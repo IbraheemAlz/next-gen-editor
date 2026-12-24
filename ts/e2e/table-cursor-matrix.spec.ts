@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, settle } from './helpers/editor';
+import { answered, boot, settle } from './helpers/editor';
 import { documentXml, storedDocx } from './helpers/docx';
+import { pickTableSize } from './helpers/tables';
 
 /* Epic #555 — the TABLE rows of the cursor-behaviour matrix (rows 18, 24,
  * 25, 26, 27, 28), pinned through the REAL UI. The expected behaviour is the
@@ -65,7 +66,7 @@ async function watchSelection(page: Page): Promise<void> {
 
 /** The engine's selection after every command already posted. */
 async function selection(page: Page): Promise<Sel> {
-    await settle(page);
+    await answered(page);
     const sel = await page.evaluate(() => (window as any).__lastSel);
     expect(sel, 'a SELECTION_CHANGED was observed').toBeTruthy();
     return sel as Sel;
@@ -73,7 +74,7 @@ async function selection(page: Page): Promise<Sel> {
 
 /** The selected text, read without moving the selection. */
 async function selectedText(page: Page): Promise<string> {
-    await settle(page);
+    await answered(page);
     return page.evaluate(async () => {
         const clip = await (window as any).__dispatch({ type: 'GET_SELECTION_AS_CLIPBOARD' });
         return clip.type === 'CLIPBOARD_PAYLOAD' ? (clip.plain as string) : `<${clip.type}>`;
@@ -97,7 +98,7 @@ async function caretPos(page: Page): Promise<string> {
 
 async function press(page: Page, key: string): Promise<void> {
     await page.keyboard.press(key);
-    await settle(page);
+    await answered(page);
 }
 
 /** The caret overlay's top-left in the viewport's scroll content (CSS px). */
@@ -149,7 +150,7 @@ async function tableDoc(page: Page, empty: string[] = []): Promise<void> {
     await input.focus();
     await page.keyboard.press('Control+A');
     await page.keyboard.type('Intro');
-    await page.getByRole('button', { name: 'Insert 3×3 table' }).click();
+    await pickTableSize(page);
     await expect(page.locator('.a11y-mirror td[role="gridcell"]')).toHaveCount(9);
     await input.focus();
     for (let r = 0; r < 3; r++) {
@@ -313,7 +314,7 @@ test('row 25: Left/Right skip a vertical merge continuation and cross a horizont
     await input.focus();
     await page.keyboard.press('Control+A');
     await page.keyboard.type('Intro');
-    await page.getByRole('button', { name: 'Insert 3×3 table' }).click();
+    await pickTableSize(page);
     await expect(page.locator('.a11y-mirror td[role="gridcell"]')).toHaveCount(9);
     await input.focus();
 

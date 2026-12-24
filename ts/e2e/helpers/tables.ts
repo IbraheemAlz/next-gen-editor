@@ -3,6 +3,7 @@
  * page canvas, read the selection overlay's line boxes. */
 import { expect, type Page } from '@playwright/test';
 import { settle } from './editor';
+import { openFile } from './files';
 
 export type Step = { kind: 'BLOCK'; idx: number } | { kind: 'CELL'; row: number; col: number };
 
@@ -44,27 +45,39 @@ export const block = (idx: number): Step[] => [{ kind: 'BLOCK', idx }];
 
 /** Open `docx` through the File menu's file input. */
 export async function openDocx(page: Page, name: string, docx: Uint8Array): Promise<void> {
-    await page
-        .locator('.nge-fm input[type="file"]')
-        .setInputFiles({ name, mimeType: DOCX_MIME, buffer: Buffer.from(docx) });
+    await openFile(page, { name, mimeType: DOCX_MIME, buffer: Buffer.from(docx) });
 }
 
-/** Page-0 device-px caret rect at `offset` of the paragraph at `steps`
- *  (setup read-back: it moves the selection, nothing else). */
-export async function caretRectAt(page: Page, steps: Step[], offset = 0): Promise<Rect> {
+/** Page-0 device-px caret rects at `places` (setup read-back: it moves the
+ *  selection, nothing else). All of them in one page call: a paragraph read
+ *  offset by offset waits for the page once per offset, and a test of 360 such
+ *  reads ran into its 30 s on a busy machine (issue #963). */
+export async function caretRectsAt(
+    page: Page,
+    places: Array<{ steps: Step[]; offset?: number }>,
+): Promise<Rect[]> {
     return page.evaluate(
-        async ({ steps, offset }) => {
-            const at = { path: { steps }, offset };
-            const sel = await (window as any).__dispatch({
-                type: 'SET_SELECTION',
-                range: { start: at, end: at },
-                caret: at,
-            });
-            if (sel.type !== 'SELECTION_CHANGED') throw new Error(sel.type);
-            return sel.caret as Rect;
-        },
-        { steps, offset },
+        (places) =>
+            Promise.all(
+                places.map(async ({ steps, offset = 0 }) => {
+                    const at = { path: { steps }, offset };
+                    const sel = await (window as any).__dispatch({
+                        type: 'SET_SELECTION',
+                        range: { start: at, end: at },
+                        caret: at,
+                    });
+                    if (sel.type !== 'SELECTION_CHANGED') throw new Error(sel.type);
+                    return sel.caret as Rect;
+                }),
+            ),
+        places,
     );
+}
+
+/** The caret rect at one place. */
+export async function caretRectAt(page: Page, steps: Step[], offset = 0): Promise<Rect> {
+    const [rect] = await caretRectsAt(page, [{ steps, offset }]);
+    return rect!;
 }
 
 /** Client coordinates of the page-0 device-px point `(x, y)`. */
@@ -104,4 +117,10 @@ export async function selectionBoxes(page: Page, n: number): Promise<Rect[]> {
             .map((r) => ({ x: r.left, y: r.top, w: r.width, h: r.height }))
             .sort((a, b) => a.y - b.y || a.x - b.x),
     );
+}
+
+/** Insert > Table at the caret: the square `cols` x `rows` of its grid. */
+export async function pickTableSize(page: Page, cols = 3, rows = 3): Promise<void> {
+    await page.getByRole('button', { name: 'Insert table' }).click();
+    await page.getByRole('menuitem', { name: `${cols} × ${rows} table`, exact: true }).click();
 }

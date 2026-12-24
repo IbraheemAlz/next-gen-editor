@@ -759,9 +759,10 @@ export function createEngineStore(client: EngineClient) {
 
     /* Issue #506 — after inserting a picture, the picture is object-selected
        (clean-room memo `onlyoffice-cursor-memo.md` §9), exactly as if it had
-       been clicked: handles, no caret. The engine puts it at its own caret,
-       in the story being edited (issue #897), and answers with the caret
-       behind it (of several, behind the last); an address that names no
+       been clicked: handles, no caret. The command names no place (it goes to
+       the engine's caret, in the story being edited, issues #964 / #897), so
+       the picture's is read off the REPLY, which leaves the caret right behind
+       it (of several, behind the last); an address that names no
        picture is dropped by the first rect refresh that does not list it.
        Runs before the reply fans out, so the caret the reply moves is never
        drawn behind the new picture. */

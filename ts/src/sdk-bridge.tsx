@@ -59,6 +59,7 @@ import {
     TableLayoutButton,
     SymbolPicker,
     HeaderFooterButtons,
+    PageNumbersMenu,
     FieldButtons,
     ReferencesMenu,
     LinkButton,
@@ -164,12 +165,15 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
                         />
                         <HorizontalLineButton />
                         <HeaderFooterButtons />
+                        <PageNumbersMenu />
                         <FieldButtons />
                         <ReferencesMenu selectedPicture={props.selectedPicture} />
                         <LinkButton />
                         <NoteButtons />
                         <TextBoxButton />
-                        <LayoutControls />
+                        <LayoutControls
+                            beforeInsert={() => placeCaretForTyping(props.client)}
+                        />
                         <PageColorMenu />
                         <WatermarkMenu />
                         <ReviewControls />

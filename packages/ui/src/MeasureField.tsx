@@ -16,8 +16,13 @@ import type { Component } from 'solid-js';
 import { MEASURE_STEP, measureText, readMeasure, type FieldUnit } from './measure';
 
 export interface MeasureFieldProps {
-    /** The length in points; `undefined` = an empty, disabled field. */
+    /** The length in points; `undefined` = an empty field, disabled unless
+     *  it is `mixed`. */
     value: number | undefined;
+    /** The field can be about several things at once (selected sections):
+     *  without a `value` they differ, it says "Mixed" and takes one for all
+     *  of them. */
+    mixed?: boolean | undefined;
     unit: FieldUnit;
     /** The accepted range, like the value. */
     min: number;
@@ -46,11 +51,15 @@ export const MeasureField: Component<MeasureFieldProps> = (props) => {
             max={measureText(props.max, props.unit)}
             step={MEASURE_STEP[props.unit]}
             value={text()}
-            disabled={props.disabled === true || props.value === undefined}
+            placeholder={props.mixed ? 'Mixed' : undefined}
+            disabled={
+                props.disabled === true || (props.value === undefined && props.mixed !== true)
+            }
             autofocus={props.autofocus === true}
             onChange={(e) => {
                 const input = e.currentTarget;
-                if (input.value !== text()) {
+                /* Text that is no number reads as an empty value. */
+                if (input.value !== text() || input.validity.badInput) {
                     const value = readMeasure(input.value, props.unit, props.min, props.max);
                     if (value === undefined) props.onReject?.();
                     else props.onCommit(value);

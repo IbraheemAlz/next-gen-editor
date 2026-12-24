@@ -69,15 +69,14 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
     const state = createEditorState();
     const engine = useEngine();
     /* Issue #388 - "Recover previous document?" is dismissed per offer
-       (the session stays archived: the next boot offers it again). */
-    const [previousDismissed, setPreviousDismissed] = createSignal(false);
+       (the session stays archived: the next boot offers it again). Issue
+       #1022 - a document set aside after that is a new offer. */
+    const [previousDismissed, setPreviousDismissed] = createSignal(0);
+    const newestPrevious = () => state.previousSessions()[0]?.archivedAt ?? 0;
     const [busy, setBusy] = createSignal(false);
     /* Issue #649 - a Recover / Discard that failed says why (Recover refuses
        when the current session's unsaved edits cannot be set aside). */
     const [decisionError, setDecisionError] = createSignal<string | undefined>(undefined);
-    createEffect(() => {
-        if (state.previousSession() === undefined) setPreviousDismissed(false);
-    });
     const decide = async (action: 'recover' | 'discard', id?: string): Promise<void> => {
         if (busy()) return;
         setBusy(true);
@@ -141,9 +140,10 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
         const checkpoint = checkpointDismissed()
             ? []
             : checkpointNotices(!health.ok, health.journalFailing);
-        const previous = previousDismissed()
-            ? []
-            : previousSessionNotice(state.previousSessions(), options);
+        const previous =
+            newestPrevious() > previousDismissed()
+                ? previousSessionNotice(state.previousSessions(), options)
+                : [];
         const saved =
             saveDismissed() === state.lastSaveNotes() ? [] : saveNotices(state.lastSaveNotes());
         const pasted =
@@ -257,7 +257,7 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                         setPasteDismissed(() => state.lastPasteNotes());
                         setMissingFontDismissed(missingFont()?.title);
                         setExportDismissed(() => state.lastExportNotes());
-                        setPreviousDismissed(true);
+                        setPreviousDismissed(newestPrevious());
                         void engine.dismissPreviousSessions?.();
                     }}
                 >

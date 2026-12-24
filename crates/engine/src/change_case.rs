@@ -41,6 +41,7 @@
 
 use std::collections::HashMap;
 
+use crate::text_input::is_break;
 use crate::text_remap::TextEdit;
 use crate::words::{WordClass, word_units};
 use crate::{
@@ -155,7 +156,7 @@ fn sentence_starts(text: &str) -> Vec<usize> {
             (start, ended) = (false, false);
         } else if ends_sentence(c) {
             ended = true;
-        } else if matches!(c, '\n' | '\r' | '\u{2028}' | '\u{000C}' | '\u{000E}') {
+        } else if is_break(c) {
             (start, ended) = (true, false);
         } else if c.is_whitespace() {
             start |= ended;

@@ -172,7 +172,7 @@ impl Engine {
         };
         open.kind == kind
             && open.revision == self.undo.revision()
-            && entry.story == self.active_story
+            && *entry.story_after() == self.active_story
             && kind.selection_left(sel, &entry.after)
     }
 
@@ -203,7 +203,7 @@ impl Engine {
         };
         if let Some(kind) = burst
             && (step != step_before || continued)
-            && entry.story == active
+            && *entry.story_after() == active
             && live.is_some_and(|sel| kind.selection_left(&sel, &entry.after))
         {
             entry.burst = Some(OpenBurst { kind, revision });

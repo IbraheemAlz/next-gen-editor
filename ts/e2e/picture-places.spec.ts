@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { boot, settle } from './helpers/editor';
 import { protectionSettingsXml, readZipEntry } from './helpers/docx';
-import { savePackage } from './helpers/framed-pictures';
+import { saveFile } from './helpers/files';
 import { REL, docxPackage, floatingPictureRun, sectPr } from './helpers/picture-docx';
 import { PLACES, open, picture, pictureOf, pictureRel, selectIn } from './helpers/picture-places';
 import { UNFRAMED, handle, pull, share, startCrop, tool, undoButton } from './helpers/picture-tools';
@@ -55,7 +55,7 @@ for (const place of PLACES) {
         await page.keyboard.press('Control+y');
         await expect.poll(now).toEqual(turned);
 
-        const saved = await savePackage(page);
+        const saved = await saveFile(page);
         const xml = readZipEntry(saved, place.part);
         expect(xml).toMatch(/<a:srcRect r="2[45]\d{3}"\/>/);
         expect(xml).toMatch(/<a:xfrm rot="5400000">/);

@@ -306,10 +306,10 @@ fn comment_and_review_identity_text_is_cleaned() {
     let evt = apply(
         &mut e,
         Command::InsertComment {
-            range: BridgeLogicalRange {
+            range: Some(BridgeLogicalRange {
                 start: bpos_top(0, 0),
                 end: bpos_top(0, 4),
-            },
+            }),
             text: "see\u{2} this".into(),
             author: "B\u{1}ob".into(),
         },

@@ -54,8 +54,6 @@ describe('DocumentUnreadable presentation', () => {
                 kind: 'DocumentUnreadable',
                 command: 'OPEN_DOCUMENT',
                 message: 'OpenDocument: word/document.xml: x',
-                count: 1,
-                at: 0,
             }),
         ).toBeUndefined();
     });

@@ -73,6 +73,9 @@ export type { TableContextMenuProps } from './TableContextMenu';
 export { LayoutControls } from './LayoutControls';
 export { PageColorMenu } from './PageColorMenu';
 export { WatermarkMenu } from './WatermarkMenu';
+export { PageNumbersMenu } from './PageNumbersMenu';
+export { PageNumberingDialog } from './PageNumberingDialog';
+export type { PageNumberingDialogProps } from './PageNumberingDialog';
 export { HorizontalLineButton } from './HorizontalLineButton';
 export type { LayoutControlsProps } from './LayoutControls';
 
@@ -109,13 +112,18 @@ export type { ParagraphBordersDialogProps } from './ParagraphBordersDialog';
 export { BorderEditor } from './BorderEditor';
 export type { BorderEditorProps } from './BorderEditor';
 
+export { OrientationMenu } from './OrientationMenu';
 export { PageSetupDialog } from './PageSetupDialog';
 export type { PageSetupDialogProps } from './PageSetupDialog';
+export { SizeMenu } from './SizeMenu';
+export type { SizeMenuProps } from './SizeMenu';
 
 export { StylesDropdown } from './StylesDropdown';
 export { ListButtons } from './ListButtons';
 export { ParagraphControls } from './ParagraphControls';
 export { ReviewControls } from './ReviewControls';
+export { ChangeBars } from './ChangeBars';
+export type { ChangeBarsProps } from './ChangeBars';
 export type { ReviewControlsProps } from './ReviewControls';
 
 export { StatusBar } from './StatusBar';
@@ -149,7 +157,6 @@ export type { FontDialogProps } from './FontDialog';
 export { ColorPickers } from './ColorPickers';
 export { AlignmentButtons } from './AlignmentButtons';
 export { InsertTableButton } from './InsertTableButton';
-export type { InsertTableButtonProps } from './InsertTableButton';
 export { SymbolPicker } from './SymbolPicker';
 export type { SymbolPickerProps } from './SymbolPicker';
 export { TableDesignButton } from './TableDesignButton';
