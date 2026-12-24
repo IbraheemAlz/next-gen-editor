@@ -39,6 +39,7 @@ use crate::boxes::{
     FloatAnchorRef, FloatBox, LayoutBlock, LineSegment, PageBox, ParagraphBox, Point, WrapSide,
 };
 use crate::dropped_letter;
+use crate::table_beside;
 use crate::watchdog::{BlockFingerprint, DegradeReason, DegradeStage, LayoutDegradation, Watchdog};
 use crate::wrap_through::openings;
 use engine::WrapKind;
@@ -67,6 +68,15 @@ impl WrapCutout {
     pub const MOVES_ON: Self = Self {
         x0: 0.0,
         x1: 0.0,
+        y0: f32::MIN,
+        y1: f32::MIN,
+    };
+
+    /// Issue #185 — no cutout: the tables that belong to this paragraph find
+    /// no place beside the text, they stand in the flow in front of it.
+    pub const TABLES_IN_FLOW: Self = Self {
+        x0: 1.0,
+        x1: 1.0,
         y0: f32::MIN,
         y1: f32::MIN,
     };
@@ -498,6 +508,14 @@ pub fn float_key(page: &PageBox, f: &FloatBox) -> Option<FloatKey> {
     })
 }
 
+/// What of `page` text runs around: its floating objects and the tables beside
+/// the text (issue #185).
+fn objects(page: &PageBox) -> impl Iterator<Item = &FloatBox> {
+    let tables = page.decor.beside.iter().map(|t| &t.float);
+    let all = page.floats.iter().chain(tables);
+    all.filter(|f| f.wrap.cuts_text() && !f.hidden)
+}
+
 /// Read a finished page list and produce the plan the next pass should
 /// lay out against. Only top-level paragraphs of the pages' flow are wrapped
 /// (the text of a cell, a header or a text box flows around the objects of its
@@ -523,10 +541,7 @@ pub fn derive_plan(
     /* Issue #922 — most pages have no such float, most documents none. */
     let beside: HashSet<u32> = pages
         .iter()
-        .filter(|page| {
-            let mut floats = page.floats.iter();
-            !page.decor.letters.is_empty() || floats.any(|f| f.wrap.cuts_text() && !f.hidden)
-        })
+        .filter(|page| !page.decor.letters.is_empty() || objects(page).next().is_some())
         .flat_map(|page| &page.blocks)
         .filter_map(LayoutBlock::as_paragraph)
         .map(|p| p.source_paragraph_id)
@@ -585,10 +600,7 @@ pub fn derive_plan(
             });
             letters.extend(beside.filter_map(of_fragment));
             let mut fallback = false;
-            for f in &page.floats {
-                if !f.wrap.cuts_text() || f.hidden {
-                    continue;
-                }
+            for f in objects(page) {
                 if let Some(key) = float_key(page, f)
                     && frozen.contains(&key)
                 {
@@ -628,10 +640,7 @@ pub fn derive_plan(
 fn float_positions(pages: &[PageBox]) -> Vec<(FloatKey, usize, f32)> {
     let mut out = Vec::new();
     for (pi, page) in pages.iter().enumerate() {
-        for f in &page.floats {
-            if !f.wrap.cuts_text() || f.hidden {
-                continue;
-            }
+        for f in objects(page) {
             if let Some(key) = float_key(page, f) {
                 out.push((key, pi, f.origin.y));
             }
@@ -674,6 +683,8 @@ pub struct WrapConvergence {
     /// Objects that stay at one y of one page, whatever their anchor does.
     held: BTreeMap<FloatKey, (usize, f32)>,
     frozen: BTreeSet<FloatKey>,
+    /// Issue #185 — the paragraphs whose tables could not be held.
+    in_flow: BTreeSet<u32>,
     /// Issue #983 — where the paragraphs beside a letter began in the last
     /// pass, and those with no room there once they are cut: whole they fit
     /// again, so they would come and go.
@@ -702,6 +713,7 @@ impl WrapConvergence {
             highest: HashMap::new(),
             held: BTreeMap::new(),
             frozen: BTreeSet::new(),
+            in_flow: BTreeSet::new(),
             beside: BTreeMap::new(),
             moved_on: BTreeSet::new(),
             watchdog: Watchdog::default(),
@@ -762,6 +774,17 @@ impl WrapConvergence {
                     here.insert(key);
                 }
             }
+            for ti in 0..page.decor.beside.len() {
+                let key = float_key(page, &page.decor.beside[ti].float);
+                if let Some(key) = key
+                    && let Some(&(held_page, y)) = self.held.get(&key)
+                    && held_page == pi
+                {
+                    page.decor.beside[ti].float.origin.y = y;
+                    here.insert(key);
+                }
+            }
+            table_beside::stand_blocks(page);
         }
         let gone: Vec<(FloatKey, usize)> = self
             .held
@@ -771,7 +794,12 @@ impl WrapConvergence {
             .collect();
         for (key, page) in gone {
             self.held.remove(&key);
-            self.frozen.insert(key);
+            /* A table in front of the text would hide it. */
+            if table_beside::is_table(key.1) {
+                self.in_flow.insert(key.0);
+            } else {
+                self.frozen.insert(key);
+            }
             self.watchdog
                 .note(DegradeReason::WrapObjectFrozen, page as u32);
         }
@@ -811,6 +839,9 @@ impl WrapConvergence {
         }
         for &id in &self.moved_on {
             plan.entry(id).or_default().push(WrapCutout::MOVES_ON);
+        }
+        for &id in &self.in_flow {
+            plan.entry(id).or_default().push(WrapCutout::TABLES_IN_FLOW);
         }
         plan
     }

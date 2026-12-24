@@ -74,6 +74,7 @@ mod squeeze_tests;
 pub mod story_wrap;
 #[cfg(test)]
 mod tab_tests;
+pub mod table_beside;
 pub mod table_bidi;
 pub mod table_border;
 mod table_merge;
@@ -142,6 +143,7 @@ pub use pattern::{MAX_PATTERN_TILES, PatternBudget, pattern_tile_bound};
 pub use row_cells::{Reach, RowCells, RowFacts};
 pub use shade::{ShadeFill, shade_fill};
 pub use story_wrap::{BandPlace, band_frame_page, cell_content_height, cell_frame_page};
+pub use table_beside::{SideTable, TableBeside, TablePlace};
 pub use table_bidi::{mirror_bidi_visual, mirror_rows};
 pub use table_border::{
     border_room, cell_inset, close_last_row, seen_in_cell, table_border_pieces,

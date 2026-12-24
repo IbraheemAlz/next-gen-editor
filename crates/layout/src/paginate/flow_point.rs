@@ -91,6 +91,7 @@ impl<'r> Paginator<'r> {
             fingerprint_base,
             /* A point is at the top of a block: no table is in the flow. */
             rest: _,
+            beside,
             page_cap,
             capped,
             band_notes_seeded,
@@ -159,6 +160,7 @@ impl<'r> Paginator<'r> {
                 watchdog: watchdog.clone(),
                 fingerprint_base: *fingerprint_base,
                 rest: Default::default(),
+                beside: beside.clone(),
                 page_cap: *page_cap,
                 capped: *capped,
                 band_notes_seeded: *band_notes_seeded,
@@ -213,6 +215,11 @@ impl FlowPoint {
         &self.state.cur_blocks
     }
 
+    /// Issue #185 — the tables beside the text of that page.
+    pub fn tables_beside(&self) -> impl Iterator<Item = &TableBox> {
+        self.state.beside.iter().map(|(_, side)| &side.table)
+    }
+
     /// The laid-out notes the flow takes from. Those on the page being filled
     /// it has taken already.
     pub fn note_bodies_mut(&mut self) -> &mut Arc<HashMap<NoteAnchor, NoteBody>> {
@@ -226,8 +233,13 @@ impl FlowPoint {
             cur_blocks,
             cur_cuts,
             front,
+            beside,
             ..
         } = &mut *self.state;
+        for (anchor, side) in beside {
+            *anchor = (i64::from(*anchor) + by) as u32;
+            renumber_table(&mut side.table, by);
+        }
         let cut = cur_cuts.iter_mut().filter_map(|cut| cut.whole.as_mut());
         for block in cur_blocks.iter_mut().chain(cut).chain(front) {
             renumber_paragraphs(block, by);
@@ -306,6 +318,7 @@ impl FlowPoint {
             watchdog: _,
             fingerprint_base,
             rest: _,
+            beside,
             page_cap,
             capped,
             band_notes_seeded,
@@ -365,6 +378,7 @@ impl FlowPoint {
             && *footnote_carry == b.footnote_carry
             && *cur_endnotes == b.cur_endnotes
             && *cur_blocks == b.cur_blocks
+            && *beside == b.beside
             && *cur_cuts == b.cur_cuts
             && *front == b.front
             && same(headers, &b.headers)
@@ -394,10 +408,12 @@ pub fn renumber_paragraphs(block: &mut LayoutBlock, by: i64) {
             p.source_paragraph_id = moved(p.source_paragraph_id);
         }
         LayoutBlock::Paragraph(_) => {}
-        LayoutBlock::Table(t) => {
-            for row in &mut t.rows {
-                row.first_paragraph = moved(row.first_paragraph);
-            }
-        }
+        LayoutBlock::Table(t) => renumber_table(t, by),
+    }
+}
+
+fn renumber_table(t: &mut TableBox, by: i64) {
+    for row in &mut t.rows {
+        row.first_paragraph = (i64::from(row.first_paragraph) + by) as u32;
     }
 }

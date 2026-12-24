@@ -24,19 +24,19 @@ use engine::{FloatAlign, HRelativeFrom, VRelativeFrom};
 /// Where the anchor glyph of a float sits, in page-relative px, plus the
 /// frames derived from its paragraph / line.
 #[derive(Debug, Clone, Copy)]
-struct AnchorSite {
+pub(crate) struct AnchorSite {
     /// Left edge of the anchor glyph.
-    glyph_x: f32,
+    pub glyph_x: f32,
     /// Top edge and height of the anchor line.
-    line_top: f32,
-    line_height: f32,
+    pub line_top: f32,
+    pub line_height: f32,
     /// Top edge and height of the anchor paragraph box.
-    para_top: f32,
-    para_height: f32,
+    pub para_top: f32,
+    pub para_height: f32,
     /// Left edge and width of the block the paragraph lays in — the
     /// column for body paragraphs, the cell content box inside a table.
-    column_x: f32,
-    column_w: f32,
+    pub column_x: f32,
+    pub column_w: f32,
 }
 
 /// Resolve every float anchored on `page` into positioned boxes. Pure:
@@ -328,7 +328,7 @@ fn is_odd_page(page: &PageBox) -> bool {
 /// Resolve one float against its reference frames. Every frame is a
 /// `(start, extent)` pair along its axis in page-relative px; the offset
 /// mode then picks the object's edge inside it.
-fn place_float(
+pub(crate) fn place_float(
     page: &PageBox,
     f: &FloatGlyph,
     site: &AnchorSite,

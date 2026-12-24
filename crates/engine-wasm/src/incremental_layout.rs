@@ -479,12 +479,13 @@ impl Inputs {
     }
 
     /// Whether block `i` of the document ends a neighbour's search
-    /// ([`paragraph_gap::is_neighbour`]).
+    /// ([`paragraph_gap::is_neighbour`]). Issue #185 — a table beside the text
+    /// is laid out by what is around it.
     fn holds(&self, i: u32, sctx: StyleContext) -> bool {
         self.doc
             .blocks
             .get(i as usize)
-            .is_some_and(|b| paragraph_gap::is_neighbour(b, sctx))
+            .is_some_and(|b| paragraph_gap::is_neighbour(b, sctx) && !floating_table::is_beside(b))
     }
 
     /// What of `old` is the same in `self`, where the text of `notes` differs.
@@ -866,7 +867,9 @@ impl Reuse {
             next_para_id: *flow.next_para_id,
             note_width: *flow.note_width,
             endnotes_placed: Rc::clone(&run.endnotes),
-            paths: flow.block_paths.of_blocks(state.blocks()),
+            paths: flow
+                .block_paths
+                .of_blocks(state.blocks(), state.tables_beside()),
             reflow,
             number_in_front: *flow.number_in_front,
             blank_sheets: flow.blank_sheets.len(),

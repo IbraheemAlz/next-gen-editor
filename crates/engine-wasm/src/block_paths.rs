@@ -38,9 +38,16 @@ impl BlockPaths {
         paths.extend(self.of_pages(more));
     }
 
-    /// Issue #922 — what of it `blocks`, the page being filled, needs.
-    pub(crate) fn of_blocks(&self, blocks: &[LayoutBlock]) -> Self {
-        let starts = blocks.iter().find_map(id_of).map_or(&[][..], |id| {
+    /// Issue #922 — what of it `blocks`, the page being filled, and `beside`,
+    /// the tables beside its text (issue #185), need.
+    pub(crate) fn of_blocks<'a>(
+        &self,
+        blocks: &[LayoutBlock],
+        beside: impl Iterator<Item = &'a TableBox>,
+    ) -> Self {
+        let first = blocks.iter().find_map(id_of);
+        let first = first.into_iter().chain(beside.filter_map(id_of_table));
+        let starts = first.min().map_or(&[][..], |id| {
             let after = self.starts.partition_point(|&(first, _)| first <= id);
             &self.starts[after.saturating_sub(1)..]
         });
@@ -78,10 +85,13 @@ impl BlockPaths {
 /// The id of a paragraph of the block of the document that `b`, a block on a
 /// page, is or is a part of.
 fn id_of(b: &LayoutBlock) -> Option<u32> {
-    let t = match b {
-        LayoutBlock::Paragraph(p) => return own_id(p),
-        LayoutBlock::Table(t) => t,
-    };
+    match b {
+        LayoutBlock::Paragraph(p) => own_id(p),
+        LayoutBlock::Table(t) => id_of_table(t),
+    }
+}
+
+fn id_of_table(t: &TableBox) -> Option<u32> {
     let first = t.rows.first()?;
     match first.first_paragraph {
         /* The cells have the numbers of the document. */
