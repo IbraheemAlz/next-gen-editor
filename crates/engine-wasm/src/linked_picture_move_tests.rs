@@ -3,7 +3,7 @@
 //! What others get of a copy never holds the address, and no other document
 //! takes one from the clipboard.
 
-use super::review_record_tests::{caret, done, open, parts, save};
+use super::review_record_tests::{assert_same_package, caret, done, open, parts, save, track};
 use super::story_tab_tests::{apply, engine_with};
 use super::*;
 use bridge::{PictureNotPasted, PictureSkipReason};
@@ -236,6 +236,44 @@ fn every_linked_picture_keeps_its_link() {
             (object.external_picture(), object.anchor.is_some())
         };
         assert_eq!(look(0), look(block as usize), "paragraph {block}");
+    }
+}
+
+/// In review mode the picture that was cut is still there, struck. Accepted the
+/// file is the one of a move without it, rejected the one there was: the header
+/// has no row for the picture any more.
+#[test]
+fn review_mode_records_the_move() {
+    let source = external_pictures_docx();
+    for in_header in [false, true] {
+        let edit = |e: &mut Engine| {
+            let own = cut(e, IN_LINE, (7, 10)).own;
+            if in_header {
+                into_header(e);
+                assert_eq!(paste(e, 0, 3, &own), []);
+                done(apply(e, Command::ExitHeaderFooter));
+            } else {
+                assert_eq!(paste(e, FLOATING, 9, &own), []);
+            }
+        };
+        let mut plain = open(&source);
+        let before = parts(&save(&mut plain));
+        edit(&mut plain);
+        let moved = parts(&save(&mut plain));
+
+        let mut e = open(&source);
+        track(&mut e, true);
+        edit(&mut e);
+        let place = if in_header { HEADER } else { BODY };
+        let [disk, ..] = EXTERNAL_PICTURES;
+        let (_, there) = links(&before, place, disk);
+        let (_, now) = links(&parts(&save(&mut e)), place, disk);
+        assert_eq!(now, there + 1, "{place}");
+        done(apply(&mut e, Command::RejectAllRevisions));
+        assert_same_package(&before, &parts(&save(&mut e)), "rejected");
+        undo(&mut e);
+        done(apply(&mut e, Command::AcceptAllRevisions));
+        assert_same_package(&moved, &parts(&save(&mut e)), "accepted");
     }
 }
 
