@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { clipboardText } from './helpers/clipboard';
+import { clipboardText, copied } from './helpers/clipboard';
 import { boot, documentText, settle } from './helpers/editor';
 import { RED, clickRect, insertPng, waitForImages } from './helpers/images';
 
@@ -49,12 +49,11 @@ test('Ctrl+Shift+V of a bare U+FFFC inserts no orphan sentinel; a copied picture
 
     /* Copy the picture: the HTML flavour carries its bytes, the plain one
        no sentinel (#579). */
-    await page.evaluate(() => navigator.clipboard.writeText('before'));
     await clickRect(page, img!.rect);
     await expect(page.locator('.image-handles')).toHaveCount(1);
-    await page.keyboard.press('Control+c');
-    await expect.poll(() => clipboardText(page, 'text/html'), { timeout: 10_000 }).toContain('data:image/png;base64,');
-    expect(sentinels(await clipboardText(page))).toBe(0);
+    const clip = await copied(page, () => page.keyboard.press('Control+c'));
+    expect(clip['text/html']).toContain('data:image/png;base64,');
+    expect(sentinels(String(clip['text/plain'] ?? ''))).toBe(0);
 
     /* Another application's text holding a bare sentinel. */
     await page.evaluate(() => navigator.clipboard.writeText('\u{FFFC}'));

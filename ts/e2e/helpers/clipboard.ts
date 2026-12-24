@@ -1,5 +1,8 @@
-import type { Page } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
+import { expect, type Page } from '@playwright/test';
 import { replyTo, type Reply } from './replies';
+
+type Flavours = Record<string, string | number>;
 
 /**
  * What is on the system clipboard: texts as they are, a picture as its size in
@@ -9,10 +12,10 @@ import { replyTo, type Reply } from './replies';
  * refuses the second (`InvalidStateError`, issue #951). That is "not there
  * yet", an empty answer; every other refusal fails the test.
  */
-export async function clipboardFlavours(page: Page): Promise<Record<string, string | number>> {
+export async function clipboardFlavours(page: Page): Promise<Flavours> {
     return page.evaluate(async () => {
         try {
-            const out: Record<string, string | number> = {};
+            const out: Flavours = {};
             for (const item of await navigator.clipboard.read()) {
                 for (const type of item.types) {
                     const blob = await item.getType(type);
@@ -33,6 +36,30 @@ export async function clipboardText(
     type: 'text/plain' | 'text/html' = 'text/plain',
 ): Promise<string> {
     return String((await clipboardFlavours(page))[type] ?? '');
+}
+
+/**
+ * Does `act`, a copy or a cut, and answers what it puts on the clipboard.
+ *
+ * What the test before has copied is still there, and a check that waits for a
+ * text both of them copy passes without any copy. So a mark goes on the
+ * clipboard first, and the copy is what takes its place.
+ */
+export async function copied(page: Page, act: () => Promise<unknown>): Promise<Flavours> {
+    const mark = `nothing is copied yet ${randomUUID()}`;
+    await page.evaluate((mark) => navigator.clipboard.writeText(mark), mark);
+    await act();
+    let now: Flavours = {};
+    await expect
+        .poll(
+            async () => {
+                now = await clipboardFlavours(page);
+                return Object.keys(now).length > 0 && now['text/plain'] !== mark;
+            },
+            { message: 'the copy reaches the clipboard', timeout: 10_000 },
+        )
+        .toBe(true);
+    return now;
 }
 
 /**

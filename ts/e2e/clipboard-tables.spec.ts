@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { copied } from './helpers/clipboard';
 import { boot, settle } from './helpers/editor';
 
 /* Issues #617 / #810 — a selection that crosses containers survives the
@@ -157,14 +158,9 @@ async function merge(
     await settle(page);
 }
 
-/** Put `marker` on the clipboard, press `key`, and wait for its write. */
-async function copyKey(page: Page, key: 'Control+c' | 'Control+x'): Promise<string> {
-    await page.evaluate(() => navigator.clipboard.writeText('marker'));
-    await page.keyboard.press(key);
-    const plain = (): Promise<string> =>
-        page.evaluate(() => navigator.clipboard.readText().catch(() => 'marker'));
-    await expect.poll(plain, { timeout: 10_000 }).not.toBe('marker');
-    return plain();
+/** Press `key`; the plain text it puts on the clipboard. */
+async function copyKey(page: Page, key: 'Control+c' | 'Control+x'): Promise<unknown> {
+    return (await copied(page, () => page.keyboard.press(key)))['text/plain'];
 }
 
 /** Press Ctrl+V and wait for `want` (the paste lands asynchronously). */
