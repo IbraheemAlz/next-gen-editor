@@ -27,6 +27,12 @@
 //!
 //! And what any other style says about its text (issue #1182): the next change
 //! of one style compares them all with the file's.
+//!
+//! What a COMMAND can take away is asked of the version: a snapshot of a build
+//! that knew the value says it, and one without it says that it is gone. Read
+//! as "not recorded", a protection somebody had ended was back after a crash,
+//! and refused what was typed since the snapshot (issue #1426); letters in the
+//! place of bullets got the bullets' Symbol font again (issue #1424).
 
 use crate::media_plan::Package;
 use crate::opc::archive::part_media_keys;
@@ -60,6 +66,15 @@ const RECORDS_NOTE_NUMBERING: u8 = 8;
 /// The first one that records what lies over the page colour.
 const RECORDS_PAGE_FILL: u8 = 9;
 
+/// The first one all of whose builds recorded the document's protection.
+const RECORDS_PROTECTION: u8 = 3;
+
+/// The first one all of whose builds recorded the levels of the lists and the
+/// styles as this build reads them. Commands take from both, so from here on a
+/// value that is not there is an answer. One that a later build learns to read
+/// needs a version of its own.
+const RECORDS_LISTS_AND_STYLES: u8 = 9;
+
 /// Give every entry of a restored undo history, its source package attached,
 /// the settings its snapshot lacks. `format` is the version the snapshot was
 /// written with (`engine::snapshot::Decoded::version`).
@@ -80,7 +95,8 @@ pub fn complete_restored_settings(history: &mut [DocumentTree], format: u8) {
             }
             lists
         });
-    if let Some(lists) = &lists {
+    let knows_lists_and_styles = format >= RECORDS_LISTS_AND_STYLES;
+    if let Some(lists) = lists.as_ref().filter(|_| !knows_lists_and_styles) {
         complete_lists(history, lists);
     }
     let knows_color = format >= RECORDS_PAGE_COLOR;
@@ -94,16 +110,21 @@ pub fn complete_restored_settings(history: &mut [DocumentTree], format: u8) {
     };
     for doc in history {
         complete_table_styles(doc, &styles);
-        complete_text_styles(doc, &styles);
-        doc.complete_style_tab_stops(|id| match id {
-            None => styles.defaults.para.tab_stops.clone(),
-            Some(id) => {
-                let file = styles.by_id.get(id);
-                file.map_or_else(Vec::new, |def| def.para.tab_stops.clone())
-            }
-        });
+        if !knows_lists_and_styles {
+            complete_text_styles(doc, &styles);
+            doc.complete_style_tab_stops(|id| match id {
+                None => styles.defaults.para.tab_stops.clone(),
+                Some(id) => {
+                    let file = styles.by_id.get(id);
+                    file.map_or_else(Vec::new, |def| def.para.tab_stops.clone())
+                }
+            });
+        }
         if let Some(part) = &part {
             fill_absent(&mut doc.settings, part);
+            if format < RECORDS_PROTECTION && doc.settings.protection.is_none() {
+                doc.settings.protection.clone_from(&part.protection);
+            }
             /* A build of that time knew no command for hyphenation either. */
             doc.settings.display_background |= !knows_color && part.display_background;
             doc.settings.auto_hyphenation |= !knows_color && part.auto_hyphenation;
@@ -227,11 +248,11 @@ fn fill_absent(settings: &mut DocumentSettings, part: &SettingsPart) {
         hyphenation_zone,
         consecutive_hyphen_limit,
         do_not_hyphenate_caps,
-        protection,
         footnote_separators,
         endnote_separators,
         /* A command, or the review switch, changes these: what the snapshot
         says stands ("off" is an answer). */
+        protection: _,
         even_and_odd_headers: _,
         track_revisions: _,
         mirror_margins: _,
@@ -256,15 +277,12 @@ fn fill_absent(settings: &mut DocumentSettings, part: &SettingsPart) {
     s.hyphenation_zone = s.hyphenation_zone.or(*hyphenation_zone);
     s.consecutive_hyphen_limit = s.consecutive_hyphen_limit.or(*consecutive_hyphen_limit);
     s.do_not_hyphenate_caps |= do_not_hyphenate_caps;
-    if s.protection.is_none() {
-        s.protection.clone_from(protection);
-    }
     s.footnote_separators.named.clone_from(footnote_separators);
     s.endnote_separators.named.clone_from(endnote_separators);
 }
 
-/// What no command changes in a list definition and its levels, taken from
-/// the file's `lists` where the history has none. The entries that shared one
+/// What an older build did not read of a list definition and its levels, taken
+/// from the file's `lists` where the history has none. The entries that shared one
 /// set of definitions share one again.
 fn complete_lists(history: &mut [DocumentTree], lists: &NumberingDefinitions) {
     let mut done: Vec<(Arc<NumberingDefinitions>, Arc<NumberingDefinitions>)> = Vec::new();
@@ -340,7 +358,7 @@ fn complete_definitions(own: &mut NumberingDefinitions, lists: &NumberingDefinit
 }
 
 fn fill_level(level: &mut LvlDef, source: &LvlDef) {
-    /* Exhaustive, like `fill_absent`. */
+    /* Exhaustive, like `fill_absent`; commands change all of it. */
     let LvlDef {
         suffix,
         align,
