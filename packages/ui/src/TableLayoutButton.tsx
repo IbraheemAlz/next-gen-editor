@@ -2,7 +2,8 @@
  * TableLayoutButton — issue #864: "Table layout": repeat header rows, row
  * breaks, distribute, AutoFit, the nine-button cell alignment, Sort, Convert
  * to Text (issue #920) and Table Properties, for the table the selection is in.
- * `TableCellButtons` — issue #863: rows and columns in and out, merge, split.
+ * `TableCellButtons` — issue #863: rows and columns in and out, merge, split
+ * (issue #1355).
  */
 import { createEffect, createSignal, For, Show, type Component } from 'solid-js';
 import {
@@ -13,13 +14,14 @@ import {
     type TablePropertiesReport,
 } from '@nge/core';
 import { createMenu } from './createMenu';
-import { createTableTools } from './createTableTools';
+import { createTableTools, type TableCells } from './createTableTools';
 import { Chevron, Icon, Tick, type IconName } from './icons';
 import { t } from './language';
 import { protectionGate } from './protectionGate';
 import { untrackedReason } from './reviewGate';
 import { SortDialog } from './SortDialog';
 import type { SortTarget } from './sortForm';
+import { SplitCellsDialog } from './SplitCellsDialog';
 import { TablePropertiesDialog } from './TablePropertiesDialog';
 import { TableToTextDialog } from './TableToTextDialog';
 import './TableLayoutButton.css';
@@ -236,8 +238,9 @@ export const TableCellButtons: Component = () => {
     const gate = protectionGate(state, 'insertRow', 'deleteTableSelection', 'deleteTable');
     /* Issue #488 — columns, merged and split cells cannot be tracked, so a
        document for tracked changes keeps them closed too. */
-    const shapeGate = protectionGate(state, 'insertColumn', 'mergeCells', 'splitCell');
+    const shapeGate = protectionGate(state, 'insertColumn', 'mergeCells', 'splitCells');
     const shapeClosed = () => shapeGate.refusal()?.title ?? untrackedReason(state);
+    const [splitting, setSplitting] = createSignal<TableCells>();
     const run = (action: () => Promise<void>) => {
         menu.close();
         void action();
@@ -348,14 +351,16 @@ export const TableCellButtons: Component = () => {
                 onPick={tools.merge}
             />
             <Button
-                label={t('Split cell')}
-                word={t('Split Cell')}
-                title={t(tools.canSplit() ? 'Split the merged cell' : 'Only a merged cell can be split')}
+                label={t('Split cells')}
+                word={t('Split Cells')}
+                title={t('Split the cell, or the selected cells, into columns and rows')}
                 icon="split-cell"
-                disabled={!tools.canSplit()}
                 closed={shapeClosed()}
-                onPick={tools.split}
+                onPick={async () => {
+                    setSplitting(await tools.askCells());
+                }}
             />
+            <SplitCellsDialog cells={splitting()} onClose={() => setSplitting(undefined)} />
         </>
     );
 };

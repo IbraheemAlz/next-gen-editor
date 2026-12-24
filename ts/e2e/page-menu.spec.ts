@@ -453,7 +453,7 @@ test('in a table: its rows stand below the text\'s, all of them in the window', 
     expect(shown.slice(TEXT.length)).toEqual([
         ...['-', 'Insert row above', 'Insert row below', 'Delete row'],
         ...['-', 'Insert column left', 'Insert column right', 'Delete column'],
-        ...['-', 'Merge cells', 'Split cell', 'Cell Properties…'],
+        ...['-', 'Merge cells', 'Split Cells…', 'Cell Properties…'],
         ...['-', 'Repeat header rows', 'Distribute rows', 'Distribute columns', 'Sort…'],
         ...['Table Properties…', 'Right-to-left table', 'Delete table'],
     ]);

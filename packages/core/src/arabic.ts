@@ -1824,10 +1824,14 @@ export const ARABIC: Words = {
     'Merge Cells': 'دمج الخلايا',
     'Merge the selected cells': 'دمج الخلايا المحددة',
     'Select several cells to merge': 'حدد عدة خلايا لدمجها',
-    'Split cell': 'تقسيم الخلية',
-    'Split Cell': 'تقسيم الخلية',
-    'Split the merged cell': 'تقسيم الخلية المدمجة',
-    'Only a merged cell can be split': 'لا يمكن تقسيم سوى خلية مدمجة',
+    'Split cells': 'تقسيم الخلايا',
+    'Split Cells': 'تقسيم الخلايا',
+    'Split Cells…': 'تقسيم الخلايا…',
+    'Split the cell, or the selected cells, into columns and rows':
+        'تقسيم الخلية أو الخلايا المحددة إلى أعمدة وصفوف',
+    'Merge cells before split': 'دمج الخلايا قبل التقسيم',
+    'Possible numbers of rows for this cell: {numbers}.':
+        'أعداد الصفوف الممكنة لهذه الخلية: {numbers}.',
     'Points, or a number with cm, mm or in': 'نقاط، أو رقم بعده سم أو مم أو بوصة',
     'Table Properties': 'خصائص الجدول',
     Alignment: 'المحاذاة',

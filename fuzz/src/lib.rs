@@ -862,6 +862,7 @@ fn keeps_tables_square(cmd: &bridge::Command) -> bool {
         cmd,
         C::MergeCells { .. }
             | C::SplitCell { .. }
+            | C::SplitCells { .. }
             | C::InsertRow { .. }
             | C::DeleteRow { .. }
             | C::InsertColumn { .. }

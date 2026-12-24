@@ -61,6 +61,7 @@ const UNRECORDED: (keyof EditorCommands)[] = [
     'insertColumn',
     'mergeCells',
     'splitCell',
+    'splitCells',
     'setDropCap',
     'sortParagraphs',
     'modifyStyle',
