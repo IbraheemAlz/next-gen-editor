@@ -26,6 +26,8 @@ const pick = (page: Page, name: string, buffer: Buffer) =>
     page.locator('.nge-fm input[type="file"]').setInputFiles({ name, mimeType: WORD, buffer });
 const offer = (page: Page) => page.getByRole('button', { name: 'Open what can be read' });
 const refusal = (page: Page) => page.locator('.nge-fm__error');
+/** "Saved" or "Not saved", beside the name of the document. */
+const state = (page: Page) => page.locator('.nge-docname__state');
 
 test('a file that broke off opens up to the break and saves as a new document', async ({ page }) => {
     test.setTimeout(90_000);
@@ -47,6 +49,7 @@ test('a file that broke off opens up to the break and saves as a new document', 
     const report = page.locator('.nge-open-warnings');
     await expect(report).toContainText('This file is damaged.');
     await expect(report).toContainText('the file itself was not changed');
+    await expect(state(page), 'it is in no file yet').toHaveText('Not saved');
 
     /* An edit and a save: a sound file under a name of its own. */
     await page.locator('textarea[data-nge-hidden-input]').focus();
@@ -58,6 +61,7 @@ test('a file that broke off opens up to the break and saves as a new document', 
     expect(saved.suggestedFilename()).toBe('Report (repaired).docx');
     const chunks: Buffer[] = [];
     for await (const chunk of await saved.createReadStream()) chunks.push(chunk as Buffer);
+    await expect(state(page)).toHaveText('Saved');
     await pick(page, 'again.docx', Buffer.concat(chunks));
     await expect(report).toHaveCount(0);
     await expect.poll(() => documentText(page)).toContain('New Line 1 of the report');
@@ -73,6 +77,13 @@ test('Save never goes into the damaged file', async ({ page }) => {
     await page.getByRole('menuitem', { name: /^Open/ }).click();
     await offer(page).click();
     await expect.poll(() => documentText(page)).toContain('Line 11 of the report');
+
+    /* It is in no file yet: another document asks before it takes its place. */
+    await page.locator('.nge-fm__trigger').click();
+    await page.getByRole('menuitem', { name: /^New/ }).click();
+    const question = page.getByRole('dialog', { name: 'Save your changes?' });
+    await question.getByRole('button', { name: 'Cancel' }).click();
+    expect(await documentText(page)).toContain('Line 11 of the report');
 
     await page.locator('textarea[data-nge-hidden-input]').focus();
     await page.keyboard.press('Control+s');

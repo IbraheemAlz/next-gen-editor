@@ -476,7 +476,10 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                  * open, its name and its file alone. Still in the reply's own
                  * task: no other document can be in the window yet. */
                 if (evt.type !== 'ERROR') {
-                    setDocName(name);
+                    setDocName(repair ? undefined : name);
+                    /* Issue #496 - what was read of a damaged file is in no
+                     * file yet: "Not saved", and asked about before it goes. */
+                    if (repair) names.rename(name);
                     /* A save must not take the place of a file that is not
                      * all here: it asks for a name of its own. */
                     if (readAsWritten(evt)) saving.replaced(ours, known);
