@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, burst, ribbonTool, settle } from './helpers/editor';
+import { reviewRows } from './helpers/review';
 import { documentXml, protectionSettingsXml, readZipEntry, storedDocx } from './helpers/docx';
 
 /* Issues #745 / #601 - the real Tab key in a table's LAST cell appends a row
@@ -110,12 +111,6 @@ async function trackChangesOn(page: Page): Promise<void> {
     await expect(track).toHaveAttribute('aria-pressed', 'true');
 }
 
-/** The review pane's rows, freshly read. */
-async function reviewRows(page: Page) {
-    const pane = page.getByRole('complementary', { name: 'Track changes' });
-    await pane.getByRole('button', { name: 'Refresh' }).click();
-    return pane.locator('.nge-tc__row');
-}
 
 for (const [edit, why] of [
     ['readOnly', 'read-only'],
@@ -160,7 +155,7 @@ test('review mode: the row Tab appends is listed, saved as inserted, and rejecte
     expect(await caretCell(page)).toEqual([1, 0]);
     await expect(tableRows(page)).toHaveCount(2);
 
-    const rows = await reviewRows(page);
+    const rows = reviewRows(page);
     await expect(rows).toHaveCount(1);
     await expect(rows.first()).toContainText('Table row inserted');
     await expect(rows.first()).toContainText('row 2');
@@ -170,7 +165,7 @@ test('review mode: the row Tab appends is listed, saved as inserted, and rejecte
     await page.keyboard.type('new');
     await (await ribbonTool(page, 'Review', 'Reject all revisions')).click();
     await expect(tableRows(page)).toHaveCount(1);
-    await expect(await reviewRows(page)).toHaveCount(0);
+    await expect(reviewRows(page)).toHaveCount(0);
     const xml = await savedXml(page);
     expect(xml).not.toContain('new');
     expect(xml).toContain('right');

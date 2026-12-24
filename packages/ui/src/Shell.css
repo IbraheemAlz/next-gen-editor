@@ -1,8 +1,9 @@
 /*
  * @nge/ui — shell grid.
  *
- * Classic word-processor frame: the ribbon, the ruler, the main row (canvas
- * and, while it is open, the review column), the status bar. CSS Grid with
+ * Classic word-processor frame: the ribbon, a notice when there is one, the
+ * ruler, the main row (canvas and, while it is open, the review column), the
+ * status bar. CSS Grid with
  * named template areas owns the page layout; child `.editor-*` styles (in
  * `ts/src/styles/editor.css`) own the desk and the page cards inside
  * `.nge-shell__canvas`.
@@ -18,10 +19,11 @@
     display: grid;
     grid-template-areas:
         "topbar topbar"
+        "notice notice"
         "ruler  ruler"
         "main   rails"
         "status status";
-    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    grid-template-rows: auto auto auto minmax(0, 1fr) auto;
     grid-template-columns: minmax(0, 1fr) auto;
     background: var(--nge-color-surface);
     color: var(--nge-color-text);
@@ -115,19 +117,36 @@
     }
 }
 
-/* A notice about the document stands where Word's message bar does: under the
- * ribbon, never over a button of it. The menus of the ribbon lie over it. */
+/* A notice about the document is a bar under the ribbon, as in Word: it takes
+ * its room, instead of lying over the page or a button. One line where it
+ * fits. */
 .nge-shell > .nge-recovery-banner {
-    position: relative;
-    inset: auto;
-    grid-area: main;
-    justify-self: center;
-    align-self: start;
-    z-index: var(--nge-z-overlay);
+    position: static;
+    grid-area: notice;
     box-sizing: border-box;
-    width: min(640px, 100% - 2 * var(--nge-space-4));
-    margin-block-start: var(--nge-space-3);
+    width: auto;
+    max-height: 40vh;
+    overflow-y: auto;
+    padding: var(--nge-space-2) var(--nge-space-4);
     transform: none;
+    border-width: 0 0 1px;
+    border-color: var(--nge-color-border);
+    border-radius: 0;
+    background: var(--nge-color-warning-tint);
+    box-shadow: none;
+}
+
+/* The text and the mark on the line of the Dismiss button. */
+.nge-shell > .nge-recovery-banner :is(.nge-recovery-banner__body, .nge-recovery-banner__icon) {
+    margin-block-start: var(--nge-space-1);
+}
+
+.nge-shell > .nge-recovery-banner
+    :is(.nge-recovery-banner__title, .nge-recovery-banner__detail, .nge-recovery-banner__action) {
+    display: inline;
+    margin: 0;
+    margin-inline-end: 1ch;
+    color: var(--nge-color-text);
 }
 
 .nge-shell__statusbar {

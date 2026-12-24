@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { test, expect, type Page } from '@playwright/test';
-import { boot, ribbonTool, settle } from './helpers/editor';
+import { boot, openTab, ribbonTool, settle } from './helpers/editor';
 import { documentXml, readZipEntry, storedDocx } from './helpers/docx';
 import { pickTableSize } from './helpers/tables';
 
@@ -96,6 +96,7 @@ for (const action of ['Reject', 'Accept'] as const) {
         await seedTwoParagraphs(page);
         await trackChangesOn(page);
 
+        await openTab(page, 'Home');
         const centre = page.getByRole('button', { name: 'Align center' });
         const start = page.getByRole('button', { name: 'Align start' });
         await centre.click();

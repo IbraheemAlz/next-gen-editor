@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { boot, documentText, settle } from './helpers/editor';
+import { boot, documentText, ribbonTool, settle } from './helpers/editor';
 
 /* Issue #742 - an accepted command that changed nothing must not mark the
  * document unsaved.
@@ -274,7 +274,7 @@ test('flipping Track Changes is a saved change even though it is no history step
     test.setTimeout(90_000);
     watchDialogs(page);
     await boot(page);
-    const track = page.locator('.nge-review__btn--track');
+    const track = await ribbonTool(page, 'Review', 'Track changes');
     await expect(track).toBeEnabled();
     expect(await hasUnsaved(page)).toBe(false);
 

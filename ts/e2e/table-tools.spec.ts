@@ -71,6 +71,8 @@ const tile = (page: Page, name: string) =>
 
 /** Pick `name` from the "Table layout" menu. */
 async function pick(page: Page, name: string, role: 'menuitem' | 'menuitemcheckbox' | 'menuitemradio' = 'menuitem') {
+    /* The tab went if the caret was out of the table in between. */
+    await openTab(page, 'Table');
     await layout(page).click();
     await page.getByRole(role, { name, exact: true }).click();
     await settle(page);
@@ -101,6 +103,8 @@ async function firstCell(page: Page): Promise<void> {
     await page.keyboard.press('Control+Home');
     await page.keyboard.press('ArrowDown');
     await settle(page);
+    /* Out of the table on the way: its tab closed. */
+    await openTab(page, 'Table');
 }
 
 /** Type `rows` into the table from its first cell, Tab between cells. */

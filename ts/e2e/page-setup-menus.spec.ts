@@ -560,6 +560,7 @@ test('OK, Apply and the checked menu items change nothing: no Undo step, no bann
     await expect(page.locator(BANNER)).toHaveCount(0);
 
     /* The same controls, with a change: both are back. */
+    await openTab(page, 'Layout');
     await page.locator('.editor-page').first().click({ position: { x: 120, y: 110 } });
     await chooseColumns(page, 'Two');
     await expect.poll(() => hasUnsaved(page)).toBe(true);

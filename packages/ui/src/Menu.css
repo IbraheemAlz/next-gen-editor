@@ -101,12 +101,13 @@
 
 .nge-menu--sub {
     inset-block-start: calc(-1 * var(--nge-space-1));
-    inset-inline-start: 100%;
+    /* Edge to edge with the list it belongs to. */
+    inset-inline-start: calc(100% + var(--nge-space-1));
     min-width: 176px;
 }
 
 .nge-menu--sub[data-flip] {
-    inset-inline: auto 100%;
+    inset-inline: auto calc(100% + var(--nge-space-1));
 }
 
 .nge-menu__item {

@@ -30,7 +30,7 @@ export const BoldItalicButtons: Component = () => (
             label="Bold"
             icon="bold"
             shortcut="bold"
-            class="nge-tfmt__btn--bold"
+            class="nge-tfmt__btn nge-tfmt__btn--bold"
             on={(a) => a.bold}
             mixed={(m) => m.bold}
         />
@@ -39,7 +39,7 @@ export const BoldItalicButtons: Component = () => (
             label="Italic"
             icon="italic"
             shortcut="italic"
-            class="nge-tfmt__btn--italic"
+            class="nge-tfmt__btn nge-tfmt__btn--italic"
             on={(a) => a.italic}
             mixed={(m) => m.italic}
         />

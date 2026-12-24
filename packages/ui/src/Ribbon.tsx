@@ -141,8 +141,10 @@ const inlineSpace = (el: Element, of: 'padding' | 'margin'): number => {
 
 const isRtl = (el: Element): boolean => getComputedStyle(el).direction === 'rtl';
 
-/** What one types into or chooses from: it needs the focus. */
-const TAKES_FOCUS = 'input, select, textarea, label, [contenteditable="true"]';
+/** What one types into or chooses from: it needs the focus. So does a button
+ *  in a box that has taken it from the document already. */
+const TAKES_FOCUS =
+    'input, select, textarea, label, [contenteditable="true"], [role="dialog"] button';
 
 export interface RibbonProps {
     /** Before the tabs, on every tab: File, undo, redo. */

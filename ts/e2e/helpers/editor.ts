@@ -87,14 +87,17 @@ export async function ribbonTool(
     role: 'button' | 'combobox' | 'spinbutton' | 'textbox' = 'button',
 ): Promise<Locator> {
     await openTab(page, tab);
-    const by = { name, exact: true, includeHidden: true };
+    /* A folded group may be called like a control in it. */
+    const control = page
+        .getByRole(role, { name, exact: true, includeHidden: true })
+        .and(page.locator(':not(.nge-ribbon__dots, .nge-ribbon__fold)'));
     const groups = page
         .getByRole('tabpanel', { name: tab, exact: true, includeHidden: true })
         .locator('.nge-ribbon__group');
-    const tool = groups.getByRole(role, by).first();
+    const tool = groups.locator(control).first();
     if (!(await tool.isVisible())) {
         await groups
-            .filter({ has: page.getByRole(role, by) })
+            .filter({ has: control })
             .locator('.nge-ribbon__dots, .nge-ribbon__fold')
             .filter({ visible: true })
             .click();

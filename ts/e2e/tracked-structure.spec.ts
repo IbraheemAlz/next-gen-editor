@@ -80,7 +80,6 @@ test('review mode: Insert row below from the table menu is tracked, listed, and 
 
     const sidebar = page.getByRole('complementary', { name: 'Track changes' });
     const rows = sidebar.locator('.nge-tc__row');
-    await sidebar.getByRole('button', { name: 'Refresh' }).click();
     await expect(rows).toHaveCount(0);
 
     /* The caret is in a cell: the context menu offers the row commands. */
@@ -99,8 +98,6 @@ test('review mode: Insert row below from the table menu is tracked, listed, and 
     await expect(rows.first()).toHaveAttribute('data-depth', '1');
 
     await (await ribbonTool(page, 'Review', 'Accept all revisions')).click();
-    await settle(page);
-    await sidebar.getByRole('button', { name: 'Refresh' }).click();
     await expect(rows).toHaveCount(0);
     /* Accepted: the row stays. */
     await expect(tableRows).toHaveCount(3);

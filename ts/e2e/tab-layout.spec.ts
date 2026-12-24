@@ -67,6 +67,8 @@ async function emptyDocument(
     await page.keyboard.press('ControlOrMeta+a');
     await page.keyboard.press('Backspace');
     await (await ribbonTool(page, 'Home', direction)).click();
+    /* Its box would lie over the ruler. */
+    await page.keyboard.press('Escape');
     await page.locator(INPUT).focus();
     await settle(page);
 }
