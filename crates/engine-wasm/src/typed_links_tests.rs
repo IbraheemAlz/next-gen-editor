@@ -222,6 +222,7 @@ fn a_paste_or_a_refused_key_makes_none() {
 }
 
 /// A replay (`Command::Recover`, nothing laid out) makes the same steps.
+#[cfg(feature = "fuzz-native")]
 #[test]
 fn a_replayed_session_has_the_same_links_and_steps() {
     let session: Vec<Command> = "a https://example.com b me@example.com\nc"

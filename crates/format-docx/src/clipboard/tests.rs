@@ -117,7 +117,9 @@ fn look(object: &InlineObject) -> String {
 #[test]
 fn every_drawing_of_a_page_is_the_same_in_another_document() {
     let source = read(&shapes_docx());
-    let target = said("There");
+    /* Two documents of one look: neither has a styles part (the text of a
+    pasted shape follows the document it is in). */
+    let target = doc_of("<w:r><w:t>There</w:t></w:r>");
     let all = objects(&source);
     assert!(all.len() > 15, "{}", all.len());
     for object in &all {
