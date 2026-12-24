@@ -65,6 +65,15 @@ pub(crate) mod pair {
     pub(crate) const PLCF_BTE_PAPX: usize = 13;
     /// `fcSttbfFfn` — the font table (2.9.293 SttbfFfn).
     pub(crate) const STTBF_FFN: usize = 15;
+    /// `fcPlcfFldMom`, `fcPlcfFldHdr`, `fcPlcfFldFtn`, `fcPlcfFldEdn`,
+    /// `fcPlcfFldTxbx`, `fcPlcffldHdrTxbx` — the field characters of the
+    /// parts. (19 are those of the comments, which are plain text here.)
+    pub(crate) const PLCF_FLD_MOM: usize = 16;
+    pub(crate) const PLCF_FLD_HDR: usize = 17;
+    pub(crate) const PLCF_FLD_FTN: usize = 18;
+    pub(crate) const PLCF_FLD_EDN: usize = 48;
+    pub(crate) const PLCF_FLD_TXBX: usize = 57;
+    pub(crate) const PLCF_FLD_HDR_TXBX: usize = 59;
     /// `fcSttbfBkmk`, `fcPlcfBkf`, `fcPlcfBkl` — the bookmarks: names,
     /// starts, ends.
     pub(crate) const STTBF_BKMK: usize = 21;
