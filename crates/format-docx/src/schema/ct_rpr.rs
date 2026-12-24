@@ -244,11 +244,12 @@ pub fn family_from_docx(name: &str) -> Option<FontFamily> {
 
 /// `<w:sz>` / `<w:szCs>` `w:val` (half-points) as points.
 ///
-/// Issue #501 - clamped into Word's `1..=1638` pt
-/// ([`engine::MAX_FONT_SIZE_PT`]: `w:val` 2..=3276) so a hostile
-/// `w:val="4294967295"` (2.1 billion pt) never reaches layout; a clamped
-/// value is reported as [`DocxWarning::MeasureClamped`] (in twips, like
-/// every measure; the source bytes are kept).
+/// Issue #501 - clamped into what Word shows, `0.5..=1638` pt
+/// ([`engine::clamp_font_size_pt`]: `w:val` 1..=3276, and 0 is shown like 1,
+/// issue #1039) so a hostile `w:val="4294967295"` (2.1 billion pt) never
+/// reaches layout; a clamped value is reported as
+/// [`DocxWarning::MeasureClamped`] (in twips, like every measure; the source
+/// bytes are kept).
 fn half_points(e: &BytesStart) -> Option<f32> {
     let raw = attr_val(e, b"w:val")?;
     let half_pts = match raw.trim().parse::<u32>() {
@@ -343,11 +344,9 @@ pub fn apply_rpr(name: &[u8], e: &BytesStart, style: &mut SpanStyle) {
             let raw = attr_val(e, b"w:val");
             let pct = raw
                 .as_deref()
-                .and_then(|v| v.trim().trim_end_matches('%').parse::<f64>().ok())
-                .filter(|v| v.is_finite());
-            if let Some(v) = pct {
-                let max = f64::from(engine::MAX_CHAR_SCALE_PCT);
-                style.advanced.scale_pct = Some(v.round().clamp(1.0, max) as u16);
+                .and_then(|v| v.trim().trim_end_matches('%').parse::<f64>().ok());
+            if let Some(v) = pct.and_then(engine::said_char_scale) {
+                style.advanced.scale_pct = Some(v);
             }
         }
         b"w:vertAlign" => {

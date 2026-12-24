@@ -471,10 +471,9 @@ impl RunLook {
                     }
                 }
                 "mso-font-width" => {
-                    s.advanced.scale_pct = v
-                        .strip_suffix('%')
-                        .and_then(|n| n.trim().parse().ok())
-                        .or(s.advanced.scale_pct);
+                    let said = v.strip_suffix('%').and_then(|n| n.trim().parse().ok());
+                    let scale = said.and_then(crate::said_char_scale);
+                    s.advanced.scale_pct = scale.or(s.advanced.scale_pct);
                 }
                 "mso-text-raise" => {
                     if let Some(tw) = signed_twips(v) {

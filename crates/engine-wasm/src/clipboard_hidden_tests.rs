@@ -196,4 +196,13 @@ fn spacing_scale_and_position_cross() {
         let p = doc.blocks[0].as_paragraph().expect("a paragraph");
         assert_eq!(p.spans[0].style.advanced, look.advanced, "{html}");
     }
+    /* Issue #1039 — a width out of range says nothing, as in a file. */
+    for odd in ["0%", "601%", "NaN%"] {
+        let mut e = engine(vec![paragraph("", 0, 0)]);
+        let html = word.replace("150%", odd);
+        ok(&mut e, Command::PasteHtml { html });
+        let doc = e.undo.current();
+        let p = doc.blocks[0].as_paragraph().expect("a paragraph");
+        assert_eq!(p.spans[0].style.advanced.scale_pct, None, "{odd}");
+    }
 }

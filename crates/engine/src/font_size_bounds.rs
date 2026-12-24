@@ -10,34 +10,45 @@
 //! - the command path (`ApplyFormatting`, `ModifyStyle` - engine-wasm
 //!   `font_size_guard`) REFUSES a size outside `1..=1638` with
 //!   `ErrorKind::OutOfRange`;
-//! - the `.docx` reader (`<w:sz>` / `<w:szCs>`) and the HTML paste door
-//!   (`font-size:Npx`) CLAMP into it - a document or a clipboard is not
-//!   the user's to re-type - the reader with `DocxWarning::MeasureClamped`;
+//! - the readers (`<w:sz>` / `<w:szCs>`, a `.doc`) and the HTML paste door
+//!   (`font-size:Npx`) CLAMP - a document or a clipboard is not the user's
+//!   to re-type - the `.docx` reader with `DocxWarning::MeasureClamped`.
+//!   What a document SAYS may be half a point (issues #1039 / #503: Word
+//!   draws `<w:sz w:val="0"/>` and `"1"` at 0.5 pt), which no tool sets;
 //! - the `.docx` writer clamps what it spells, so a size that bypassed a
 //!   door cannot become an out-of-schema `w:val`.
 //!
-//! One number, so "too large" means the same thing everywhere.
+//! One pair of numbers, so "too large" means the same thing everywhere.
 
 /// Word's largest font size, in points (`w:val="3276"` half-points).
 pub const MAX_FONT_SIZE_PT: f32 = 1638.0;
 
-/// Word's smallest font size, in points.
+/// The smallest font size a tool sets, in points.
 pub const MIN_FONT_SIZE_PT: f32 = 1.0;
 
-/// `true` for a size Word can hold: finite and inside
+/// The smallest font size a document holds, in points: `<w:sz w:val="1"/>`,
+/// and 0 is shown the same.
+pub const MIN_STORED_FONT_SIZE_PT: f32 = 0.5;
+
+/// `true` for a size a person can set: finite and inside
 /// [`MIN_FONT_SIZE_PT`]`..=`[`MAX_FONT_SIZE_PT`].
 pub fn font_size_in_bound(pt: f32) -> bool {
     (MIN_FONT_SIZE_PT..=MAX_FONT_SIZE_PT).contains(&pt)
 }
 
-/// A font size inside the bound. A NaN (which `f32::clamp` would pass
+/// `true` for a size a document can hold.
+pub(crate) fn stored_size_in_bound(pt: f32) -> bool {
+    (MIN_STORED_FONT_SIZE_PT..=MAX_FONT_SIZE_PT).contains(&pt)
+}
+
+/// A font size as a document holds it. A NaN (which `f32::clamp` would pass
 /// through) becomes the minimum; callers that can tell "unusable" from
 /// "too small" drop a non-finite value instead.
 pub fn clamp_font_size_pt(pt: f32) -> f32 {
     if pt.is_nan() {
-        MIN_FONT_SIZE_PT
+        MIN_STORED_FONT_SIZE_PT
     } else {
-        pt.clamp(MIN_FONT_SIZE_PT, MAX_FONT_SIZE_PT)
+        pt.clamp(MIN_STORED_FONT_SIZE_PT, MAX_FONT_SIZE_PT)
     }
 }
 
@@ -46,7 +57,7 @@ pub fn clamp_font_size_pt(pt: f32) -> f32 {
 const MAX_SCAN_DEPTH: u32 = 32;
 
 /// The first run, paragraph-mark, tracked-format or style size in `doc`
-/// outside [`MIN_FONT_SIZE_PT`]`..=`[`MAX_FONT_SIZE_PT`], described for a
+/// outside [`MIN_STORED_FONT_SIZE_PT`]`..=`[`MAX_FONT_SIZE_PT`], described for a
 /// failure message; `None` when every size is inside it. The executable
 /// form of the rule for the `rpc_command` and `snapshot_decode` fuzz
 /// targets: no command may leave - and no restored snapshot may hold - a
@@ -144,10 +155,10 @@ fn scan_style(style: &crate::SpanStyle) -> Option<String> {
         ("font_size_cs", style.font_size_cs),
     ] {
         if let Some(pt) = size
-            && !font_size_in_bound(pt)
+            && !stored_size_in_bound(pt)
         {
             return Some(format!(
-                "{name} {pt} is outside {MIN_FONT_SIZE_PT}..={MAX_FONT_SIZE_PT}"
+                "{name} {pt} is outside {MIN_STORED_FONT_SIZE_PT}..={MAX_FONT_SIZE_PT}"
             ));
         }
     }
@@ -189,6 +200,7 @@ mod tests {
         assert_eq!(MAX_FONT_SIZE_PT, 1638.0);
         assert_eq!((MAX_FONT_SIZE_PT * 2.0) as u32, 3276);
         assert_eq!(MIN_FONT_SIZE_PT, 1.0);
+        assert_eq!((MIN_STORED_FONT_SIZE_PT * 2.0) as u32, 1);
     }
 
     #[test]
@@ -213,12 +225,12 @@ mod tests {
         };
         assert_eq!(first_font_size_beyond_bound(&doc_with(None, None)), None);
         assert_eq!(
-            first_font_size_beyond_bound(&doc_with(Some(1638.0), Some(1.0))),
+            first_font_size_beyond_bound(&doc_with(Some(1638.0), Some(0.5))),
             None
         );
         let run = first_font_size_beyond_bound(&doc_with(Some(1638.5), None)).expect("run");
         assert!(run.contains("run 0..5") && run.contains("1638.5"), "{run}");
-        let mark = first_font_size_beyond_bound(&doc_with(None, Some(0.5))).expect("mark");
+        let mark = first_font_size_beyond_bound(&doc_with(None, Some(0.25))).expect("mark");
         assert!(mark.contains("paragraph mark"), "{mark}");
     }
 
@@ -238,13 +250,15 @@ mod tests {
             (f32::NEG_INFINITY, false),
         ] {
             assert_eq!(font_size_in_bound(pt), inside, "{pt}");
-            assert!(font_size_in_bound(clamp_font_size_pt(pt)), "{pt}");
+            assert!(stored_size_in_bound(clamp_font_size_pt(pt)), "{pt}");
         }
-        assert_eq!(clamp_font_size_pt(0.0), 1.0);
+        assert!(stored_size_in_bound(0.5) && !stored_size_in_bound(0.4));
+        assert_eq!(clamp_font_size_pt(0.0), 0.5);
+        assert_eq!(clamp_font_size_pt(0.5), 0.5);
         assert_eq!(clamp_font_size_pt(1e33), 1638.0);
         assert_eq!(clamp_font_size_pt(f32::INFINITY), 1638.0);
-        assert_eq!(clamp_font_size_pt(f32::NEG_INFINITY), 1.0);
-        assert_eq!(clamp_font_size_pt(f32::NAN), 1.0);
+        assert_eq!(clamp_font_size_pt(f32::NEG_INFINITY), 0.5);
+        assert_eq!(clamp_font_size_pt(f32::NAN), 0.5);
         assert_eq!(clamp_font_size_pt(10.5), 10.5);
     }
 }

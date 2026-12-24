@@ -21,6 +21,15 @@ pub const MAX_CHAR_OFFSET_PT: f32 = 1584.0;
 /// The widest character scale (`ST_TextScale`: 1..=600 percent).
 pub const MAX_CHAR_SCALE_PCT: u16 = 600;
 
+/// The character scale a file's `pct` percent stands for. Out of Word's range
+/// it says nothing: 0, 601 and 1000 show the letters at their own width
+/// (measured in Word for the web, issue #1039).
+pub fn said_char_scale(pct: f64) -> Option<u16> {
+    let pct = pct.round();
+    let says = (1.0..=f64::from(MAX_CHAR_SCALE_PCT)).contains(&pct);
+    says.then_some(pct as u16)
+}
+
 /// See the module docs. Every field folds like [`crate::SpanStyle::bold`]:
 /// `None` leaves it to the level below, a set value replaces it.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
