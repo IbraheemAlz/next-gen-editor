@@ -49,8 +49,12 @@ paths:
     lower than its text. The sizes come off the page: journalled resolved.
   - A heading shown again names the real row: its lines move it, but it is no row to pick. A row that a page cuts has no
     line to drag under any of its parts: its rest is as high as its text, whatever height is stated (#1357).
+  - A drag is formatting like any other: recorded in review mode (`apply_table_format`). Where the document may not be
+    changed (protection, the Original view) no line is there for the pointer (`TableFrames.fixed`); picking always works.
   - `SELECT_TABLE_LINES` is about the stored document, rows a review view hides included; `to` past the end is the end. It
     states the rectangle itself: where rows skip columns, the two corners would say less.
+  - A picture or a text box over the table and the brush of the Format Painter come first, a finger scrolls. No lines in a
+    text box and in turned cells (#1358). e2e: `table-mouse.spec.ts`.
 
 ## Rules that stood in CLAUDE.md until 2026-12-24
 

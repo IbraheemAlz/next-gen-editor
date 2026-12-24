@@ -248,6 +248,25 @@ test('a table in a cell has its own lines', async ({ page }) => {
     near((await saved(page)).columns, [3600, 1800, 1140, 660]);
 });
 
+test('a table in a footnote has its lines while the note is open', async ({ page }) => {
+    await boot(page);
+    await page.evaluate(async () => {
+        const dispatch = (window as any).__dispatch;
+        await dispatch({ type: 'INSERT_FOOTNOTE' });
+        await dispatch({ type: 'INSERT_TABLE_AT_CARET', rows: 2, cols: 2 });
+    });
+    await settle(page);
+    const width = async (): Promise<number> => {
+        const first = (await frames(page))[0]!.rows[0]!.cells[0]!;
+        return first.right - first.left;
+    };
+    const was = await width();
+    await drag(page, await behind(page, 0), { x: 40 });
+    expect(Math.abs((await width()) - was - 40)).toBeLessThan(1.5);
+    await press(page, 'Control+z');
+    expect(Math.abs((await width()) - was)).toBeLessThan(1);
+});
+
 /** Where a press picks column `c`, row `r`, or all: beside the table. */
 async function above(page: Page, c: number, { n = 0 } = {}) {
     const [frame] = await frames(page, n);
