@@ -12,6 +12,8 @@ use bridge::HeaderFooterArea as Area;
 use format_docx::test_fixtures::docx_with_styles;
 
 type Place = (u32, u32);
+/// What is selected, the key (forward, by word), where the caret comes to.
+type Case = ((Place, Place), (bool, bool), Place);
 
 fn press(e: &mut Engine, forward: bool, by_word: bool) {
     done(apply(e, Command::DeleteAtCaret { forward, by_word }));
@@ -58,7 +60,7 @@ fn a_key_over_struck_text_moves_the_caret_alone() {
 
         let (back, on) = (false, true);
         let (letter, word) = (false, true);
-        let cases: [((Place, Place), (bool, bool), Place); 12] = [
+        let cases: [Case; 12] = [
             (((0, 8), (0, 8)), (back, letter), (0, 7)),
             (((0, 8), (0, 8)), (back, word), (0, 4)),
             (((0, 4), (0, 4)), (on, letter), (0, 5)),
