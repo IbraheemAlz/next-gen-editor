@@ -1123,6 +1123,10 @@ export const ARABIC: Words = {
         'أُغلقت الصفحة أو أُعيد تحميلها وفيها تغييرات غير محفوظة (آخر تعديل نحو {time}). تم الاحتفاظ بها جانبًا؛ وتبدأ هذه الجلسة الجديدة بمستند فارغ.',
     'Recover them to carry on where you left off, or discard them.':
         'استردها لتتابع من حيث توقفت، أو تجاهلها.',
+    'The previous session could not be recovered.': 'تعذّر استرداد الجلسة السابقة.',
+    'The previous session could not be discarded.': 'تعذّر تجاهل الجلسة السابقة.',
+    'The current document could not be set aside, so the previous one was not recovered (the browser storage may be full). Save your work first.':
+        'تعذّر الاحتفاظ بالمستند الحالي جانبًا، لذلك لم يُسترد المستند السابق (ربما امتلأ تخزين المستعرض). احفظ عملك أولًا.',
 
     /* The ribbon: Home */
     Undo: 'تراجع',
@@ -2459,6 +2463,9 @@ export const ENGINE_ARABIC: Words = {
     'Comment resolved': 'تم حل التعليق',
     'Comment reopened': 'أُعيد فتح التعليق',
     'Reply added': 'تمت إضافة الرد',
+    'Comment edited': 'تم تحرير التعليق',
+    'Reply edited': 'تم تحرير الرد',
+    'unknown comment id {id}': 'لم يعد التعليق رقم {id} موجودًا في المستند',
     'All markup shown': 'تظهر الآن كافة العلامات',
     'Simple markup shown': 'تظهر الآن علامات بسيطة',
     'No markup shown': 'لا تظهر الآن أي علامات',

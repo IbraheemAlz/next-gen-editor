@@ -121,8 +121,12 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
             console.error(`[recovery] previous session ${action} failed`, e);
             setDecisionError(
                 e instanceof Error && e.message
-                    ? e.message
-                    : `The previous session could not be ${action === 'recover' ? 'recovered' : 'discarded'}.`,
+                    ? t(e.message)
+                    : t(
+                          action === 'recover'
+                              ? 'The previous session could not be recovered.'
+                              : 'The previous session could not be discarded.',
+                      ),
             );
         } finally {
             setBusy(false);

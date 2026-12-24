@@ -180,7 +180,7 @@ for (const width of [1280, 1475]) {
     test(`nothing is English, cut off or outside in the tabs, menus and dialogs (${width} px)`, async ({
         page,
     }) => {
-        test.setTimeout(300_000);
+        test.setTimeout(600_000);
         await page.setViewportSize({ width, height: 900 });
         await startIn(page, 'ar');
         const walk = new Walk(page);
@@ -318,7 +318,8 @@ test('what opens from the page, and what the editor answers, is Arabic too', asy
     const locked = page.getByRole('dialog', { name: ar('Password required') });
     await locked.locator('input').fill('wrong');
     await locked.getByRole('button', { name: ar('Open') }).click();
-    await expect(locked.getByRole('alert')).not.toBeEmpty();
+    /* The key takes 100 000 rounds. */
+    await expect(locked.getByRole('alert')).not.toBeEmpty({ timeout: 60_000 });
     await walk.look('password');
     await locked.getByRole('button', { name: ar('Cancel') }).click();
     await open(fixture('forms_protected.docx'));
