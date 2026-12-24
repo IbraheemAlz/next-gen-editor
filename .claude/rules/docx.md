@@ -1995,8 +1995,8 @@ Moved to `.claude/rules/doc-import.md`.
   target that is gone shows Word's error text. A `STYLEREF` in the text is
   one of them (`Places::styled`, #1317). A paragraph number in context
   joins the levels above it unless its `lvlText` spells them (`%1.%2`).
-- F9 order, `Engine::updated_references_and_tocs`: `SEQ`, `REF` / `NOTEREF`,
-  the tables, then `PAGEREF`. A save updates none of them.
+- F9 order, `Engine::updated_references_and_tocs`: `SEQ`, `STYLEREF`, `REF` /
+  `NOTEREF`, the tables, then `PAGEREF`. A save updates none of them.
 - **A bookmark goes along with text that is cut** (#1035): `Covered` in
   `bookmarks.rs` says which ones a range covers whole, `html_bookmark.rs` writes
   their ends, `settle_pasted_bookmarks` gives one its name only while it is free
