@@ -8,7 +8,7 @@
 //! the bytes stay as they are.
 
 use crate::error::DocxError;
-use crate::media_plan::{Package, StoryPart, target_from};
+use crate::media_plan::{Package, StoryPart, is_linked_picture, target_from};
 use crate::opc::content_types::{ContentTypes, DefaultType, OverrideType, parse_content_types};
 use crate::opc::part_names::{PartNames, rels_entry_name};
 use crate::opc::relationships::Relationship;
@@ -28,6 +28,8 @@ pub(crate) struct Source<'a> {
     types: ContentTypes,
     /// The type of a relationship that leads to a part, by its name.
     leads_to: OnceCell<HashMap<String, String>>,
+    /// The pictures that are only linked ([`Package::linked_pictures`]).
+    linked: OnceCell<BTreeMap<String, Relationship>>,
 }
 
 impl<'a> Source<'a> {
@@ -52,7 +54,32 @@ impl<'a> Source<'a> {
             rows,
             types,
             leads_to: OnceCell::new(),
+            linked: OnceCell::new(),
         }
+    }
+
+    fn linked(&self) -> &BTreeMap<String, Relationship> {
+        self.linked.get_or_init(|| self.package.linked_pictures())
+    }
+
+    /// Issue #1236 — the row of the picture that is only linked behind `id`, a
+    /// relationship of the part or a name pasted markup has.
+    pub(crate) fn linked_picture(&self, id: &str) -> Option<&Relationship> {
+        match id.strip_prefix('/') {
+            Some(name) => self.linked().get(name),
+            None => {
+                let (row, _) = self.row(id)?;
+                is_linked_picture(row).then_some(row)
+            }
+        }
+    }
+
+    /// The name of a row of the package that links to the picture at
+    /// `address`.
+    pub(crate) fn link_to(&self, address: &str) -> Option<&str> {
+        let mut rows = self.linked().iter();
+        let (name, _) = rows.find(|(_, row)| row.target == address)?;
+        Some(name)
     }
 
     /// The relationship `id`, and the part it leads to.

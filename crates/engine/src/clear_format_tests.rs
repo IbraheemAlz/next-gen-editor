@@ -254,6 +254,31 @@ fn clear_all_treats_a_partly_selected_paragraph_as_characters() {
     assert_eq!(p.style_at(6), SpanStyle::default());
 }
 
+/// Struck text is no text: a page may not show it, and whoever selects all
+/// the rest selects the paragraph.
+#[test]
+fn a_paragraph_is_selected_whole_without_its_struck_text() {
+    let gone = |from, to| {
+        let mut d = dressed();
+        d.tracked_delete_text(&BlockPath::top(0), from, to, "Ann", "2026-12-24T00:00:00Z");
+        d
+    };
+    let style = |d: &DocumentTree, from, to| {
+        let cleared = clear(d, pos(0, from), pos(0, to), ClearScope::All);
+        para(&cleared, 0).style_id.clone()
+    };
+    let heading = Some("Heading1".to_owned());
+    let front = gone(0, 6);
+    assert_eq!(style(&front, 6, 11), None);
+    assert_eq!(style(&front, 7, 11), heading);
+    let behind = gone(6, 11);
+    assert_eq!(style(&behind, 0, 6), None);
+    /* Nothing else is there: all of it, as ever. */
+    let all = gone(0, 11);
+    assert_eq!(style(&all, 0, 11), None);
+    assert_eq!(style(&all, 0, 6), heading);
+}
+
 #[test]
 fn highlight_language_script_and_direction_stay() {
     let kept: [&[u8]; 3] = [LANG, b"<w:noProof/>", b"<w:cs/>"];

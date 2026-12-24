@@ -1106,7 +1106,9 @@ hard failure so CI catches a new loop instead of a silent recovery.
   check boxes, the lines between columns and above notes. `span` / `line` /
   `thick` round (two that touch still do), nothing is a literal pixel. Turned
   text has no rows: `units_under` hands it exact units, as the PDF's painter
-  has. `whole_pixel_tests` reads whole pages: a new kind of line joins it.
+  has. `whole_pixel_tests` reads whole pages: a new kind of line joins it. A
+  drawing's paths stay where they are, its `DrawingItem::Rule` does not: Word's
+  horizontal line (#1372).
 - What text lands on is noticed by the back end (`canvas2d_text::Painted`, #900,
   above); the scene says nothing about it.
 

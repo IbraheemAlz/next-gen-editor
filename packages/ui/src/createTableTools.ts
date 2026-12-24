@@ -51,9 +51,8 @@ export interface TableTools {
     deleteTable: () => Promise<void>;
     canMerge: () => boolean;
     merge: () => Promise<void>;
-    /** Only a merged cell has anything to split (issue #642). */
-    canSplit: () => boolean;
-    split: () => Promise<void>;
+    /** The cells as they are now, for a dialog about them. */
+    askCells: () => Promise<TableCells | undefined>;
     /** Ask the engine about the table; `undefined` outside one. */
     read: () => Promise<TablePropertiesReport | undefined>;
     distribute: (axis: TableAxis) => Promise<void>;
@@ -118,10 +117,6 @@ export function createTableTools(cmd: EditorCommands, state: EditorState): Table
         };
     });
     const canMerge = () => cells()?.multi === true;
-    const canSplit = () => {
-        const c = cells();
-        return c !== undefined && !c.multi && (c.bottom > c.top || c.right > c.left);
-    };
     /** One edit of the selected cells. */
     const setCells = async (look: CellLook) => {
         const t = await read();
@@ -169,10 +164,11 @@ export function createTableTools(cmd: EditorCommands, state: EditorState): Table
             const c = cells();
             if (c?.multi) await cmd.mergeCells(c.tablePath, c.top, c.left, c.bottom, c.right);
         },
-        canSplit,
-        async split() {
-            const c = cells();
-            if (c) await cmd.splitCell(c.tablePath, c.top, c.left);
+        /* The answer comes behind every click made before it, and `cells`
+         * with it. */
+        async askCells() {
+            await read();
+            return cells();
         },
         async distribute(axis) {
             const t = await read();

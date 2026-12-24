@@ -16,7 +16,6 @@
  * cell is a region, so "Insert column right" goes after its LAST grid
  * column (before its first one in a right-to-left table) and "Insert row
  * below" after the last row of its vertical merge.
- * "Split cell" is enabled only on a merged cell (issue #642).
  */
 import { createSignal, type Component } from 'solid-js';
 import {
@@ -25,13 +24,14 @@ import {
     type TablePropertiesReport,
 } from '@nge/core';
 import { CellPropertiesDialog } from './CellPropertiesDialog';
-import { createTableTools } from './createTableTools';
+import { createTableTools, type TableCells } from './createTableTools';
 import { t } from './language';
 import type { MenuRow } from './MenuRow';
 import { protectionGate } from './protectionGate';
 import { untrackedReason } from './reviewGate';
 import { SortDialog } from './SortDialog';
 import type { SortTarget } from './sortForm';
+import { SplitCellsDialog } from './SplitCellsDialog';
 import { TablePropertiesDialog } from './TablePropertiesDialog';
 
 export function createTableMenu() {
@@ -43,6 +43,7 @@ export function createTableMenu() {
     const [cellProps, setCellProps] = createSignal<TablePropertiesReport>();
     const [tableProps, setTableProps] = createSignal<TablePropertiesReport>();
     const [sorting, setSorting] = createSignal<SortTarget>();
+    const [splitting, setSplitting] = createSignal<TableCells>();
 
     const ctx = tools.cells;
 
@@ -61,7 +62,7 @@ export function createTableMenu() {
     );
 
     /* Issue #488 — columns, merged and split cells cannot be tracked. */
-    const shapeGate = protectionGate(state, 'insertColumn', 'mergeCells', 'splitCell');
+    const shapeGate = protectionGate(state, 'insertColumn', 'mergeCells', 'splitCells');
     const shapeClosed = () => shapeGate.refusal()?.title ?? untrackedReason(state);
     const locked = () => gate.refusal()?.title;
 
@@ -105,13 +106,13 @@ export function createTableMenu() {
                 run: tools.merge,
             },
             {
-                label: 'Split cell',
+                label: 'Split Cells…',
                 icon: 'split-cell',
-                hint: 'Split the merged cell',
-                why: () =>
-                    shapeClosed() ??
-                    (tools.canSplit() ? undefined : t('Only a merged cell can be split')),
-                run: tools.split,
+                hint: 'Split the cell, or the selected cells, into columns and rows',
+                why: shapeClosed,
+                run: async () => {
+                    setSplitting(await tools.askCells());
+                },
             },
             { label: 'Cell Properties…', why: locked, run: () => openWith(setCellProps) },
         ],
@@ -153,6 +154,7 @@ export function createTableMenu() {
         <CellPropertiesDialog table={cellProps()} onClose={() => setCellProps(undefined)} />
         <TablePropertiesDialog table={tableProps()} onClose={() => setTableProps(undefined)} />
         <SortDialog target={sorting()} onClose={() => setSorting(undefined)} />
+        <SplitCellsDialog cells={splitting()} onClose={() => setSplitting(undefined)} />
         </>
     );
 

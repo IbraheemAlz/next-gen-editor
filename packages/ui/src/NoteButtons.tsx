@@ -5,7 +5,9 @@
  *     `Command::InsertFootnote` / `Command::InsertEndnote` at the caret.
  *     The engine splices the reference, renumbers every later marker
  *     and ENTERS the new note, so typing lands in the note immediately
- *     (Word parity), from a table cell too (issue #131).
+ *     (Word parity), from a table cell too (issue #131). Ctrl+Alt+F and
+ *     Ctrl+Alt+D post the same two commands (issue #1380); where a button is
+ *     closed, the engine refuses its key and the toast says why.
  *   - Note mode (`state.editingStory()?.area` is `'Footnote'` /
  *     `'Endnote'`): a "Close" button returns to the body right
  *     after the reference and shows it (`Command::GoToNote`, issue #133;
@@ -18,7 +20,7 @@
  * story gate rejects them; notes cannot nest in another story).
  */
 import { Show, createMemo, type Component } from 'solid-js';
-import { createEditorCommands, createEditorState } from '@nge/core';
+import { createEditorCommands, createEditorState, withShortcut } from '@nge/core';
 import { focusEditorInput } from './focus';
 import { Icon } from './icons';
 import { t } from './language';
@@ -74,7 +76,9 @@ export const NoteButtons: Component = () => {
                         class="nge-btn"
                         type="button"
                         aria-label={t('Insert footnote')}
-                        title={why() ?? t('Insert a footnote at the caret')}
+                        title={
+                            why() ?? withShortcut(t('Insert a footnote at the caret'), 'footnote')
+                        }
                         disabled={!canInsert()}
                         onClick={() => void insert('Footnote')}
                     >
@@ -85,7 +89,9 @@ export const NoteButtons: Component = () => {
                         class="nge-btn"
                         type="button"
                         aria-label={t('Insert endnote')}
-                        title={why() ?? t('Insert an endnote at the caret')}
+                        title={
+                            why() ?? withShortcut(t('Insert an endnote at the caret'), 'endnote')
+                        }
                         disabled={!canInsert()}
                         onClick={() => void insert('Endnote')}
                     >

@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, burst, ribbonTool, settle } from './helpers/editor';
+import { boot, burst, ENGINE_START, ribbonTool, settle } from './helpers/editor';
 import { reviewRows } from './helpers/review';
 import { documentXml, protectionSettingsXml, readZipEntry, storedDocx } from './helpers/docx';
 import { expectNoMessage, toast } from './helpers/messages';
@@ -182,7 +182,7 @@ test('review mode: the row Tab appends is listed, saved as inserted, and rejecte
 });
 
 test('review mode: the appended row survives a crash as an inserted row', async ({ page }) => {
-    test.setTimeout(60_000);
+    test.setTimeout(2 * ENGINE_START);
     await open(page);
     await trackChangesOn(page);
     /* The caret goes in by position, not by a click: the replay has no
@@ -193,7 +193,9 @@ test('review mode: the appended row survives a crash as an inserted row', async 
         await (window as any).__engineClient.armTrap(2);
     }, inCell(1));
     await burst(page, [{ key: 'Tab' }, 'crash']);
-    await page.waitForFunction(() => (window as any).__recovered === true, undefined, { timeout: 30_000 });
+    await page.waitForFunction(() => (window as any).__recovered === true, undefined, {
+        timeout: ENGINE_START,
+    });
     const info = await page.evaluate(() => (window as any).__engineClient.lastRecovery);
     expect(info.appliedCommands).toBeGreaterThanOrEqual(2);
 
