@@ -515,3 +515,43 @@ fn shading_runs_from_indent_to_indent_and_over_the_gap() {
     near(ops[0], left / 2.0 + 36.0 - 1.5);
     near(ops[2], (right - left) / 2.0 - 72.0 + 3.0);
 }
+
+/// `w:left` / `w:right` of a paragraph border are the PHYSICAL sides, in a
+/// right-to-left paragraph too (checked in Word's page rendering). Its
+/// indents are logical: the start indent moves the right line.
+#[test]
+fn the_sides_of_a_right_to_left_paragraph_stay_physical() {
+    const BLUE: [u8; 4] = [0, 0, 0xC0, 0xFF];
+    let borders = engine::CellBorders {
+        left: stroke(8, 4),
+        right: Some(engine::BorderStroke {
+            color: Some(BLUE),
+            ..stroke(24, 4).expect("a stroke")
+        }),
+        ..Default::default()
+    };
+    let engine::Block::Paragraph(mut p) = para("text", Some(borders)) else {
+        unreachable!();
+    };
+    p.props.direction = Some(engine::TextDirection::Rtl);
+    p.props.indent.start_twips = 720;
+    let engine = tests::test_engine_with_doc(doc_of(vec![engine::Block::Paragraph(p)]));
+    let pages = pages_at(&engine, 1.0);
+    let (left, right) = (
+        f64::from(pages[0].margins.left),
+        f64::from(pages[0].size.width - pages[0].margins.right),
+    );
+    let (_, red) = red_strokes(&pages);
+    assert_eq!(red.len(), 1);
+    assert!((red[0].x1 - (left - 4.0)).abs() < 0.01, "{red:?}");
+    let blue = render::scene::build_document_scene(&pages, 0.0)
+        .cmds
+        .into_iter()
+        .find_map(|c| match c {
+            DisplayCmd::FillRect { rect, paint } if paint.solid_rgba8() == Some(BLUE) => Some(rect),
+            _ => None,
+        })
+        .expect("the right line");
+    assert!((blue.x0 - (right - 36.0 + 4.0)).abs() < 0.01, "{blue:?}");
+    assert!((blue.width() - 3.0).abs() < 0.01);
+}

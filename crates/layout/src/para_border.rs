@@ -63,7 +63,8 @@ use text_pipeline::ShapingDirection;
 const MAX_SPACE_PT: u16 = 31;
 
 /// How far the fill of a shaded paragraph without borders reaches outside
-/// its text area on both sides, in points (issue #822, measured in Word).
+/// its text area on both sides, in points (issue #822, measured in Word) —
+/// and the box beside a float outside the lines it shortens (issue #823).
 const FILL_OUTSET_PT: f32 = 1.5;
 
 /// A paragraph's `<w:shd>` fill (issue #822): from its left indent to its
@@ -565,7 +566,13 @@ pub fn paragraph_decor(
         return out;
     };
     let Some(b) = &head.borders else {
-        out.fills.extend(lone_fill(blocks, i, head, clip));
+        if let (Some(f), Some(rect)) = (head.shading, lone_fill(blocks, i, clip)) {
+            let text = [
+                head.origin.x + f.inset[0],
+                head.origin.x + head.size.width - f.inset[1],
+            ];
+            Steps::of(&[head], text, f.scale).fill(rect, f.rgba, &mut out.fills);
+        }
         return out;
     };
     if b.join != BorderJoin::None {
@@ -642,13 +649,14 @@ pub fn paragraph_decor(
         side(&b.strokes.bottom, text_bottom, 1.0, None)
     };
 
+    let steps = Steps::of(&members, [text_l, text_r], b.scale);
     for (k, p) in members.iter().enumerate() {
         let Some(ParagraphFill { rgba, .. }) = p.shading else {
             continue;
         };
         let y0 = if k == 0 { y_t } else { p.origin.y };
         let y1 = members.get(k + 1).map_or(y_b, |n| n.origin.y);
-        out.fills.push(([x_l, y0, x_r, y1], rgba));
+        steps.fill([x_l, y0, x_r, y1], rgba, &mut out.fills);
     }
 
     let mut push = |s: &BorderStroke, side, line, meets: [&Option<BorderStroke>; 2]| {
@@ -659,19 +667,35 @@ pub fn paragraph_decor(
             meets: meets.map(Clone::clone),
         });
     };
-    let across = [&left, &right];
-    let down = [&top, &bottom];
+    /* A line across the box at `y`, with the side lines it meets; beside a
+    float it starts at the text and meets none. */
+    let sides = [&left, &right];
+    let across = |y: f32| {
+        let cut = steps.at(y);
+        let meets = [0, 1].map(|i: usize| if cut[i].is_some() { &None } else { sides[i] });
+        let line = [cut[0].unwrap_or(x_l), y, cut[1].unwrap_or(x_r), y];
+        (line, meets)
+    };
     if let Some(s) = &top {
-        push(s, BorderSide::Top, [x_l, y_t, x_r, y_t], across);
+        let (line, meets) = across(y_t);
+        push(s, BorderSide::Top, line, meets);
     }
-    if let Some(s) = &left {
-        push(s, BorderSide::Left, [x_l, y_t, x_l, y_b], down);
-    }
-    if let Some(s) = &right {
-        push(s, BorderSide::Right, [x_r, y_t, x_r, y_b], down);
+    for (i, side, stroke, x) in [
+        (0, BorderSide::Left, &left, x_l),
+        (1, BorderSide::Right, &right, x_r),
+    ] {
+        let Some(s) = stroke else { continue };
+        for (y0, y1) in steps.uncut(i, y_t, y_b) {
+            let meets = [
+                if y0 == y_t { &top } else { &None },
+                if y1 == y_b { &bottom } else { &None },
+            ];
+            push(s, side, [x, y0, x, y1], meets);
+        }
     }
     if let Some(s) = &bottom {
-        push(s, BorderSide::Bottom, [x_l, y_b, x_r, y_b], across);
+        let (line, meets) = across(y_b);
+        push(s, BorderSide::Bottom, line, meets);
     }
     if let Some(s) = paints(&b.strokes.inside_h) {
         for p in &members {
@@ -680,23 +704,102 @@ pub fn paragraph_decor(
                 .is_some_and(|b| b.join == BorderJoin::Member || b.cut[0] == BorderJoin::Member)
             {
                 let y = p.origin.y + p.text_top() - centre_off(s);
-                push(s, BorderSide::Top, [x_l, y, x_r, y], [&None, &None]);
+                push(s, BorderSide::Top, across(y).0, [&None, &None]);
             }
         }
     }
     out
 }
 
-/// Issue #822 — the fill of `blocks[i]`, the shaded paragraph `p` without
-/// borders: from indent to indent. The spacing down to a shaded paragraph
-/// with the same indents right under it is filled too, in THIS paragraph's
-/// colour; under any other neighbour it stays bare.
-fn lone_fill(
-    blocks: &[LayoutBlock],
-    i: usize,
-    p: &ParagraphBox,
-    clip: Option<(f32, f32)>,
-) -> Option<([f32; 4], [u8; 4])> {
+/// Issue #823 — how a box follows the lines a float shortens: from each `y`
+/// down, where its left and right side stand when lines beside a float pull
+/// them in (`None`: at the box's own side line, or fill edge). No step: no
+/// float beside it.
+#[derive(Default)]
+struct Steps(Vec<(f32, [Option<f32>; 2])>);
+
+impl Steps {
+    /// The steps of the stacked `members`, whose text area is `text`.
+    fn of(members: &[&ParagraphBox], text: [f32; 2], scale: f32) -> Steps {
+        let out = FILL_OUTSET_PT * scale;
+        let mut steps: Vec<(f32, [Option<f32>; 2])> = Vec::new();
+        for p in members {
+            for l in &p.lines {
+                let cut = match (l.segments.first(), l.segments.last()) {
+                    (Some(a), Some(b)) => {
+                        let (x0, x1) = (p.origin.x + a.x0, p.origin.x + b.x1);
+                        [
+                            (x0 > text[0] + 0.01).then_some(x0 - out),
+                            (x1 < text[1] - 0.01).then_some(x1 + out),
+                        ]
+                    }
+                    _ => [None, None],
+                };
+                if steps.last().is_none_or(|(_, last)| *last != cut) {
+                    steps.push((p.origin.y + l.origin.y, cut));
+                }
+            }
+        }
+        if steps.iter().all(|(_, cut)| *cut == [None, None]) {
+            steps.clear();
+        }
+        Steps(steps)
+    }
+
+    /// The sides at `y`: those of the last step at or above it (above the
+    /// first line: the first one's).
+    fn at(&self, y: f32) -> [Option<f32>; 2] {
+        self.0
+            .iter()
+            .rev()
+            .find(|(top, _)| *top <= y)
+            .or(self.0.first())
+            .map_or([None, None], |(_, cut)| *cut)
+    }
+
+    /// The stretches of `y0..y1` where side `i` is not pulled in.
+    fn uncut(&self, i: usize, y0: f32, y1: f32) -> Vec<(f32, f32)> {
+        if self.0.is_empty() {
+            return vec![(y0, y1)];
+        }
+        let mut out: Vec<(f32, f32)> = Vec::new();
+        for (k, (top, cut)) in self.0.iter().enumerate() {
+            let from = if k == 0 { y0 } else { *top };
+            let to = self.0.get(k + 1).map_or(y1, |n| n.0);
+            if cut[i].is_some() || to <= from {
+                continue;
+            }
+            match out.last_mut() {
+                Some(last) if last.1 == from => last.1 = to,
+                _ => out.push((from, to)),
+            }
+        }
+        out
+    }
+
+    /// `rect`, following the steps.
+    fn fill(&self, [x0, y0, x1, y1]: [f32; 4], rgba: [u8; 4], out: &mut Vec<([f32; 4], [u8; 4])>) {
+        if self.0.is_empty() {
+            out.push(([x0, y0, x1, y1], rgba));
+            return;
+        }
+        for (k, (top, cut)) in self.0.iter().enumerate() {
+            let from = if k == 0 { y0 } else { top.max(y0) };
+            let to = self.0.get(k + 1).map_or(y1, |n| n.0.min(y1));
+            if to > from {
+                let (l, r) = (cut[0].unwrap_or(x0), cut[1].unwrap_or(x1));
+                out.push(([l, from, r, to], rgba));
+            }
+        }
+    }
+}
+
+/// Issue #822 — what `blocks[i]`, a shaded paragraph without borders, fills:
+/// from indent to indent. The spacing down to a shaded paragraph with the
+/// same indents right under it is filled too, in THIS paragraph's colour;
+/// under any other neighbour it stays bare.
+fn lone_fill(blocks: &[LayoutBlock], i: usize, clip: Option<(f32, f32)>) -> Option<[f32; 4]> {
+    let p = blocks.get(i)?.as_paragraph()?;
     let f = p.shading?;
     let near = |a: f32, b: f32| (a - b).abs() < 0.01;
     let out = FILL_OUTSET_PT * f.scale;
@@ -717,7 +820,7 @@ fn lone_fill(
         /* Never upward: the next column starts at the top again. */
         y1 = y1.max(n.origin.y);
     }
-    (x1 > x0).then_some(([x0, p.origin.y, x1, y1], f.rgba))
+    (x1 > x0).then_some([x0, p.origin.y, x1, y1])
 }
 
 #[cfg(test)]

@@ -724,3 +724,61 @@ fn the_upper_paragraph_fills_the_gap_between_equal_indents() {
     blocks[1].set_origin(Point { x: 500.0, y: 0.0 });
     assert_eq!(fills(&blocks, None)[0].0[3], 120.0);
 }
+
+/* ------------------------------------------------------------------ */
+/* Beside a float (issue #823)                                         */
+/* ------------------------------------------------------------------ */
+
+/// Three lines, the first two shortened to `x0..x1` by a float.
+fn beside_a_float(id: u32, x0: f32, x1: f32) -> ParagraphBox {
+    let mut p = bare(3, id);
+    for l in &mut p.lines[..2] {
+        l.origin.x = x0;
+        l.segments = vec![crate::boxes::LineSegment { x0, x1 }];
+    }
+    p
+}
+
+/// Word's own page: the top line starts at the wrapped text, no line runs
+/// down between the float and the text, the left line comes back at the top
+/// of the first full-width line; the right line is whole.
+#[test]
+fn a_box_beside_a_float_follows_the_wrapped_lines() {
+    let mut p = beside_a_float(1, 100.0, WIDTH);
+    p.set_borders(ParagraphBorders::new(&boxed(), [0.0; 2], 1.0));
+    p.shading = fill(YELLOW, [0.0; 2]);
+    let blocks = [block(p)];
+    let e = edges(&blocks, 0);
+    let got: Vec<[f32; 4]> = e.iter().flat_map(rects).collect();
+    assert_eq!(got.len(), 4, "{got:?}");
+    let full = 6.0 + 2.0 * LINE;
+    assert!(near(&got[0], [98.5, 0.0, 408.0, 2.0]), "top {got:?}");
+    assert!(near(&got[1], [-8.0, full, -6.0, 72.0]), "left {got:?}");
+    assert!(near(&got[2], [406.0, 0.0, 408.0, 72.0]), "right {got:?}");
+    assert!(near(&got[3], [-8.0, 70.0, 408.0, 72.0]), "bottom {got:?}");
+    let f = fills(&blocks, None);
+    assert_eq!(f.len(), 2);
+    assert!(near(&f[0].0, [98.5, 1.0, 407.0, full]), "{f:?}");
+    assert!(near(&f[1].0, [-7.0, full, 407.0, 71.0]), "{f:?}");
+
+    /* On the right, with shading alone. */
+    let mut p = beside_a_float(1, 0.0, 300.0);
+    p.shading = fill(YELLOW, [0.0; 2]);
+    let f = fills(&[block(p)], None);
+    assert!(near(&f[0].0, [-1.5, 0.0, 301.5, 2.0 * LINE]), "{f:?}");
+    assert!(
+        near(&f[1].0, [-1.5, 2.0 * LINE, WIDTH + 1.5, 60.0]),
+        "{f:?}"
+    );
+
+    /* A float the text runs around on both sides leaves the box whole. */
+    let mut p = bare(1, 1);
+    p.lines[0].segments = [(0.0, 100.0), (250.0, WIDTH)]
+        .map(|(x0, x1)| crate::boxes::LineSegment { x0, x1 })
+        .to_vec();
+    p.set_borders(ParagraphBorders::new(&boxed(), [0.0; 2], 1.0));
+    assert_eq!(
+        edges(&[block(p)], 0),
+        edges(&[block(para(1, 1, &boxed()))], 0)
+    );
+}

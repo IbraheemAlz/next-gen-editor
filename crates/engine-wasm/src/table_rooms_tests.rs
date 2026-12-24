@@ -361,3 +361,33 @@ fn a_cached_table_keeps_its_rooms() {
     assert_eq!(fp(&e), want, "a thicker frame lays out again");
     assert_ne!(want, cold);
 }
+
+/// In a right-to-left table `left` is the START side of the table's and of
+/// a cell's borders: it is drawn, and takes its room, on the right (checked
+/// in Word's page rendering).
+#[test]
+fn the_left_border_of_a_right_to_left_table_is_on_the_right() {
+    let frame = engine::CellBorders {
+        left: stroke("single", 96),
+        right: stroke("single", 8),
+        ..Default::default()
+    };
+    let mut t = table(1, 0, Some(frame));
+    t.props.bidi_visual = true;
+    /* The first cell — the rightmost — names its own end (left) side. */
+    t.rows[0].cells[0].props.borders = Some(engine::CellBorders {
+        right: stroke("single", 24),
+        ..Default::default()
+    });
+    let t = lay_out(t);
+    let mut lines = Vec::new();
+    layout::table_border_pieces(&t, [0.0, 0.0], layout::BorderUnits::screen(1.0), &mut |p| {
+        let (l, _, r, _) = p.rect();
+        lines.push([l, r]);
+    });
+    lines.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    assert_eq!(lines, [[-0.5, 0.5], [148.5, 151.5], [294.0, 306.0]]);
+    let first = &t.rows[0].cells[0];
+    assert_eq!(first.origin.x, 150.0, "column 1 is the rightmost");
+    assert_eq!((first.padding_left, first.padding_right), (1.5, 6.0));
+}
