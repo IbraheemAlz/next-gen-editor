@@ -134,6 +134,59 @@ fn a_struck_table_is_struck_once() {
     }
 }
 
+/// The table tools over rows that are struck already: nothing is deleted, and
+/// nothing is said to be.
+#[test]
+fn a_struck_row_is_struck_once() {
+    for header in [false, true] {
+        let mut e = engine_with(DocumentTree::from_text("body text"));
+        select(&mut e, false, (0, 9), (0, 9));
+        if header {
+            enter_story(&mut e, Area::Header);
+        }
+        let outside = caret(&e);
+        done(apply(
+            &mut e,
+            Command::InsertTableAtCaret { rows: 2, cols: 2 },
+        ));
+        let first = caret(&e);
+        let text = "cell".to_owned();
+        done(apply(&mut e, Command::InsertText { at: None, text }));
+        let last = caret(&e);
+        track(&mut e, true);
+        let mut table = first.path.clone();
+        table.steps.truncate(outside.path.steps.len());
+        let (table_path, path) = (table.clone(), table);
+        let axis = bridge::TableAxis::Rows;
+        for cmd in [
+            Command::DeleteRow { table_path, row: 0 },
+            Command::DeleteTableSelection { axis },
+            Command::DeleteTable { path },
+        ] {
+            let go = |e: &mut Engine, caret: &BridgeLogicalPos| {
+                let (start, end) = (caret.clone(), caret.clone());
+                let range = BridgeLogicalRange { start, end };
+                let caret = caret.clone();
+                done(apply(e, Command::SetSelection { range, caret }));
+            };
+            go(&mut e, &last);
+            done(apply(&mut e, cmd.clone()));
+            e.pending_announcements.clear();
+            let selection = matches!(cmd, Command::DeleteTableSelection { .. });
+            for (at, lands) in [(&last, &first), (&outside, &outside)] {
+                if selection && at == &outside {
+                    continue;
+                }
+                let what = format!("{cmd:?}, header {header}, from {at:?}");
+                go(&mut e, at);
+                only_moves(&mut e, &what, &|e| done(apply(e, cmd.clone())));
+                assert_eq!(&caret(&e), lands, "{what}");
+                assert!(e.pending_announcements.is_empty(), "{what}");
+            }
+        }
+    }
+}
+
 /// A key held down goes over struck text on its way: one step to undo.
 #[test]
 fn a_key_held_down_over_struck_text_is_one_step() {

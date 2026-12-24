@@ -986,9 +986,18 @@ impl Engine {
                 engine::TableLines::Columns(a, b) => a == 0 && b as usize + 1 >= t.grid_width(),
             };
             let (doc, caret) = d.delete_table_lines(&epath, lines, col, review)?;
+            /* Issue #1446 — rows that are struck already stay as they are. */
+            let doc = (!doc.blocks.ptr_eq(&d.blocks)).then_some(doc);
             Some((doc, caret, whole))
         }) else {
             return self.selection_changed();
+        };
+        let Some(doc) = doc else {
+            let caret = self.selection.as_ref().map(|s| &s.caret);
+            return match caret.is_some_and(|c| c.path.steps.starts_with(&table.steps)) {
+                true => self.caret_goes_over(to_bridge_pos(place)),
+                false => self.selection_changed(),
+            };
         };
         let (n, one, many) = match lines {
             engine::TableLines::Rows(a, b) => (b - a + 1, "Row deleted", "rows deleted"),
