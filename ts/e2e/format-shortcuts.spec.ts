@@ -104,6 +104,7 @@ const ROWS: Row[] = [
     { keys: 'Control+Alt+Minus', has: '<w:softHyphen/>' },
     { keys: 'Control+Enter', has: '<w:br w:type="page"/>' },
     { keys: 'Control+Shift+Enter', has: '<w:br w:type="column"/>' },
+    { keys: 'Alt+Equal', has: /<m:oMath [^>]*>.*alpha.*<\/m:oMath>/ },
 ];
 
 test('each formatting key does what it does in Word, in one undo step', async ({ page }) => {

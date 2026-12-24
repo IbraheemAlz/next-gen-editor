@@ -546,7 +546,7 @@ impl DocumentTree {
                 p.text.trim().is_empty()
                     && p.inline_objects.is_empty()
                     && p.list_item.is_none()
-                    && p.props.fill().is_none()
+                    && p.props.shade(self.theme.as_deref()).is_none()
                     && !p.props.borders.as_ref().is_some_and(draws)
             }
             Block::Table(t) => {

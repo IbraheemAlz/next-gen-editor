@@ -75,7 +75,7 @@ fn page_borders_to_bridge(b: &engine::PageBorders) -> BridgeCellBorders {
         left: boxed_stroke(&b.left),
         bottom: boxed_stroke(&b.bottom),
         right: boxed_stroke(&b.right),
-        between: None,
+        ..BridgeCellBorders::default()
     }
 }
 

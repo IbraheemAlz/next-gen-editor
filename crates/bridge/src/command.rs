@@ -10,6 +10,7 @@ use crate::common::{
     ThemeColor, UnderlineStyle, VerticalScript,
 };
 use crate::paragraph::ParagraphPropertiesPatch;
+use crate::password::Password;
 use crate::review::{ChangeTarget, MarkupView};
 use crate::table::{
     CellMarginSides, ParagraphSortKey, TableAlignment, TableAutoFit, TableAxis, TableCellsPatch,
@@ -220,17 +221,17 @@ pub enum Command {
         #[serde(default)]
         #[tsify(optional)]
         limits: Option<PackageLimitsOverride>,
-        /// Issue #345 — the password of an encrypted (MS-OFFCRYPTO agile or
-        /// standard) `.docx`. Without one an encrypted package answers
-        /// `Event::Error { kind: EncryptedDocument }`; a wrong one `kind:
-        /// WrongPassword`. Ignored for a plain package and the text
-        /// formats. Additive (`None` = the pre-#345 shape) and NEVER
+        /// Issue #345 — the password of an encrypted `.docx` (MS-OFFCRYPTO
+        /// agile or standard) or `.doc` (issue #582). Without one such a file
+        /// answers `Event::Error { kind: EncryptedDocument }`; a wrong one
+        /// `kind: WrongPassword`. Ignored for a file without a password and
+        /// the text formats. Additive (`None` = the pre-#345 shape) and NEVER
         /// journaled: the worker strips it before the command reaches the
-        /// event log. Opening decrypts in memory only — a later save writes
-        /// an unencrypted package.
+        /// event log. A later save writes the file with it again (issue
+        /// #445, [`crate::Event::DocumentPassword`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
-        password: Option<String>,
+        password: Option<Password>,
     },
     SaveDocument {
         format: DocFormat,
@@ -884,9 +885,10 @@ pub enum Command {
         #[tsify(optional)]
         at: Option<LogicalPos>,
     },
-    /// Issue #83 — insert a floating text box anchored at `at` (a body
-    /// paragraph; rejected with `Event::Error` inside table cells and
-    /// while a story is being edited). `width_emu` × `height_emu` is the
+    /// Issue #83 — insert a floating text box anchored at `at` (a paragraph
+    /// of the body or of a table's cell; rejected with `Event::Error` in a
+    /// table inside a table and while a story is being edited).
+    /// `width_emu` × `height_emu` is the
     /// shape extent (914400 EMU per inch). The box gets Word's "Draw Text
     /// Box" defaults — white fill, 0.75 pt black outline, square wrap,
     /// column / paragraph-relative at zero offset — and the engine ENTERS
@@ -1902,10 +1904,11 @@ pub enum Command {
     /// go along because a crop makes the frame smaller by what it cuts, and
     /// what is left of a floating picture stays where it is: one crop, one
     /// resize by a corner, one dialog is one command and one undo step (none
-    /// when nothing changes). Refused with `OutOfRange` for a value no
-    /// document may hold and for a crop that leaves nothing of the picture,
-    /// with `NoSuchTarget` where no picture stands: a shape, a chart or a
-    /// line has no framing of its own.
+    /// when nothing changes). A shape, a line and a group are turned and
+    /// mirrored by it too (issue #1099, [`ImageRect::can_turn`]); only a
+    /// picture is cropped. Refused with `OutOfRange` for a value no document
+    /// may hold and for a crop that leaves nothing of the picture, with
+    /// `NoSuchTarget` where nothing stands that has such a framing to set.
     SetImageFraming {
         path: BlockPath,
         at: u32,
@@ -1951,6 +1954,29 @@ pub enum Command {
         #[serde(default)]
         story: Vec<TextBoxHop>,
     },
+    /// Issue #898 — Word's Insert > Equation. `linear` is the equation in
+    /// UnicodeMath, the linear form of Word (Unicode Technical Note #28), built
+    /// up at once: `(a+b)/c`, `\sqrt(x)`; `⬚` is an argument still to be
+    /// written; empty = an equation to type into. It takes the place of the
+    /// selection, on a line of its own when its paragraph holds nothing else,
+    /// and the caret stands in it. With the caret already in an equation
+    /// ([`crate::SelectionKind::Equation`]) `linear` goes in there, around the
+    /// selected part of it; `replace` puts it in the place of everything the
+    /// equation says. One undo step, recorded in review mode.
+    InsertEquation {
+        #[serde(default)]
+        linear: String,
+        #[serde(default)]
+        replace: bool,
+    },
+    /// Issue #898 — the equation the selection is in (or covers) in the text
+    /// or on a line of its own, there at the left, in the middle or at the
+    /// right. One undo step, none when it stands so already.
+    SetEquationLayout {
+        display: bool,
+        #[serde(default)]
+        align: crate::EquationAlign,
+    },
     /// Issue #1064 — Word's "Delete Rows" / "Delete Columns": every row (grid
     /// column) of the innermost table the selection touches goes, in one
     /// undo step; the engine knows the selection, so nothing is passed. With
@@ -1988,6 +2014,16 @@ pub enum Command {
     /// its note, and from a note back behind its reference; the view follows.
     /// Answers `SelectionChanged`; anywhere else nothing moves.
     GoToNote,
+    /// Issue #167 — Escape: one step outwards. From the text of a text box to
+    /// the box as an object ([`crate::SelectionKind::Object`], in the story
+    /// it stands in); from a selected object to the caret in front of it; from
+    /// a header or footer to the body, from a note behind its reference. In
+    /// the body's text nothing happens. The engine says which: its selection
+    /// is the live one.
+    StepOut,
+    /// Issue #167 — the way back in: a selected text box gives its text the
+    /// caret, at the end. Nothing happens when none is selected.
+    StepIn,
     /// Issue #938 — the theme colours a palette offers for this document. A
     /// pure read; replies `Event::ThemeColors`.
     GetThemeColors,
@@ -2026,6 +2062,36 @@ pub enum Command {
     /// (`auto_hyphenation`).
     SetAutoHyphenation {
         on: bool,
+    },
+    /// Issue #445 — Word's "Encrypt with Password": the next save writes the
+    /// file with this password, with none (or an empty one) a file everybody
+    /// can read. The document has unsaved changes until then; no undo step.
+    /// Replies [`crate::Event::DocumentPassword`]; `OutOfRange` for one that
+    /// is too long.
+    SetDocumentPassword {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        password: Option<Password>,
+        /// A password was given and is not told here: what the journal keeps
+        /// of this command. The engine knows from it that the file must not
+        /// be written without one ([`crate::FilePasswordState::Forgotten`]).
+        #[serde(default)]
+        #[tsify(optional)]
+        withheld: bool,
+    },
+    /// Issue #934 — put a picture behind every page, in place of the
+    /// watermark there is (`SetWatermark` takes it away again). One undo
+    /// step, none for the picture that is there already. Replies
+    /// [`crate::Event::SelectionChanged`], `page_marks` with it.
+    SetPictureWatermark {
+        image: ImageBlob,
+        /// How large it stands, 1 being its own size (0.01 to 10); absent: as
+        /// large as the page's margins allow.
+        #[serde(default)]
+        #[tsify(optional)]
+        scale: Option<f32>,
+        /// Pale, so that the text on it can be read.
+        washout: bool,
     },
 }
 
@@ -2191,6 +2257,9 @@ pub enum DocumentPlace {
     Bookmark { name: String },
     /// A heading ([`crate::OutlineHeading::path`]).
     Heading { path: BlockPath },
+    /// Issue #264 — the text comment `id` is about, in the body or in a
+    /// header, footer, note or text box. No link can point there.
+    Comment { id: u32 },
 }
 
 /// Issue #846 — where a link goes ([`Command::SetLink`]).
@@ -2268,6 +2337,11 @@ pub struct TablePropertiesPatch {
 /// Wire shape for `engine::CellBorders` — per-edge strokes for one
 /// cell or paragraph. Phase 5 PR 3b: cell-level only; the `inside_*` edges
 /// apply only at table level and have no wire path yet.
+///
+/// In [`Command::SetCellBorders`] a side that is absent has no line; in
+/// [`crate::TableCellsPatch`] it stays as it is and a stroke of style `None`
+/// takes the line away, and [`crate::TablePropertiesReport`] says so in the
+/// same words, an absent one being a line the cells do not share.
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct BridgeCellBorders {
@@ -2275,6 +2349,16 @@ pub struct BridgeCellBorders {
     pub left: Option<BridgeBorderStroke>,
     pub bottom: Option<BridgeBorderStroke>,
     pub right: Option<BridgeBorderStroke>,
+    /// Issue #1067 — `<w:tl2br>`: from the top left corner to the bottom
+    /// right one. Absent in a command: it stays as it is, also in
+    /// [`Command::SetCellBorders`]. Cells only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub tl2br: Option<BridgeBorderStroke>,
+    /// `<w:tr2bl>`: from the top right corner to the bottom left one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub tr2bl: Option<BridgeBorderStroke>,
     /// Issue #824 — the line between two paragraphs in one box
     /// (`<w:between>`). Paragraphs only: a cell and a page have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2859,6 +2943,12 @@ pub struct BridgeSpanStylePatch {
     pub font_family: Option<String>,
     pub caps: Option<bool>,
     pub small_caps: Option<bool>,
+    /// Issue #430 — which script slot `font_size` / `bold` / `italic` /
+    /// `font_family` write ([`TextAttrsPatch::font_slot`]'s rule); absent =
+    /// [`FontSlot::Both`].
+    #[serde(default)]
+    #[tsify(optional)]
+    pub font_slot: Option<FontSlot>,
     /// Issue #917 — as [`TextAttrsPatch::effects`]: hidden text, character
     /// spacing, scale and position.
     #[serde(default)]
@@ -2916,6 +3006,10 @@ pub enum FontSlot {
     /// The complex-script set only — the `cs_only` flag (Word's Font
     /// dialog, "Complex scripts").
     ComplexScript,
+    /// Issue #415 — [`FontSlot::Both`], and the font for East Asian text too
+    /// (`w:eastAsia`). A font without a slot is taken so when it is loaded and
+    /// has East Asian letters, as in Word; the journal says it in this way.
+    All,
 }
 
 /// unchanged. The resolved counterpart is [`crate::TextAttrs`].
@@ -2990,9 +3084,10 @@ pub enum ImageFit {
     Original,
     /// The natural size, shrunk to the width of the text column at the
     /// insertion point - the section's column, or the table cell's content
-    /// width - keeping the aspect ratio. The UI default.
+    /// width - keeping the aspect ratio.
     FitWidth,
-    /// As `FitWidth`, and also no taller than the page's text area.
+    /// As `FitWidth`, and also no taller than the page's text area. The UI
+    /// default.
     FitPage,
 }
 
@@ -3091,6 +3186,9 @@ pub enum MoveDirection {
     /// NEXT paragraph in document order; in the story's last paragraph, to
     /// its end. With `extend` both select paragraph-wise.
     ParagraphDown,
+    /// Issue #898 — Escape in an equation: the caret goes behind it. Anywhere
+    /// else it stays where it is.
+    OutOfEquation,
 }
 
 #[cfg(test)]

@@ -35,6 +35,7 @@ import type {
     BridgeStoryRef,
     BridgeFieldRef,
     ControlState,
+    EquationState,
     LinkInfo,
     BridgeCellProperties,
     BridgeFontSources,
@@ -52,6 +53,7 @@ import type {
     ErrorKind,
     Event,
     ExportNote,
+    FilePasswordState,
     FontSlot,
     FontSubstitution,
     LayoutDegraded,
@@ -364,6 +366,10 @@ export interface EditorState {
      * the calendar from it.
      */
     contentControl: Accessor<ControlState | undefined>;
+    /** Issue #898 — the equation the caret is in, or the one that is all of
+     *  the selection: its frame (absolute document device px like `rects`),
+     *  what it reads as and how it stands. */
+    equation: Accessor<EquationState | undefined>;
     /**
      * Issue #52 — the ENGINE's user zoom fraction (`1` = 100 %), read
      * back from `SELECTION_CHANGED.zoom` (every `SET_ZOOM` /
@@ -467,6 +473,13 @@ export interface EditorState {
      * like `zoom`.
      */
     lastSaveNotes: Accessor<SaveNote[]>;
+    /**
+     * Issue #445 - whether a save writes the file with a password (`Set`).
+     * `Forgotten`: the document has one that the engine does not know any more
+     * (the page was reloaded: a password is never stored); a save is refused
+     * until `cmd.setDocumentPassword()` says it again. Shared like `zoom`.
+     */
+    filePassword: Accessor<FilePasswordState>;
     /**
      * Issue #190 - what the LAST PDF export left out of the file
      * (`PDF_EXPORTED.notes`, one entry per kind): pictures a PDF cannot
@@ -614,6 +627,7 @@ interface ViewState {
     previousSession: Accessor<PreviousSessionInfo | undefined>;
     openWarnings: Accessor<ReadWarning[]>;
     lastSaveNotes: Accessor<SaveNote[]>;
+    filePassword: Accessor<FilePasswordState>;
     lastExportNotes: Accessor<ExportNote[]>;
     lastPasteNotes: Accessor<PictureLeftOut[]>;
     clearOpenWarnings: () => void;
@@ -702,6 +716,10 @@ function viewStateFor(engine: EngineHandle): ViewState {
         /* Issue #485 - the last save's write notes; a new document (open,
            close, restored session) leaves nothing to report about. */
         const [lastSaveNotes, setLastSaveNotes] = createSignal<SaveNote[]>([]);
+        /* Issue #445 - told ahead of the reply of the command that changed it. */
+        const [filePassword, setFilePassword] = createSignal<FilePasswordState>(
+            engine.filePassword ?? 'None',
+        );
         /* Issue #190 - the last PDF export's missing pictures and text. */
         const [lastExportNotes, setLastExportNotes] = createSignal<ExportNote[]>([]);
         /* Issue #616 - the last paste's left-behind pictures (engine reply
@@ -853,6 +871,8 @@ function viewStateFor(engine: EngineHandle): ViewState {
                 /* Issue #485 - every save replaces the report (a clean
                    save, an HTML / plain-text export, sends none). */
                 setLastSaveNotes(evt.notes ?? []);
+            } else if (evt.type === 'DOCUMENT_PASSWORD') {
+                setFilePassword(evt.state);
             } else if (evt.type === 'PDF_EXPORTED') {
                 /* Issue #190 - every export (a print too) replaces the
                    report; a complete one sends none. */
@@ -939,6 +959,7 @@ function viewStateFor(engine: EngineHandle): ViewState {
             previousSession,
             openWarnings,
             lastSaveNotes,
+            filePassword,
             lastExportNotes,
             lastPasteNotes,
             clearOpenWarnings: () => {
@@ -1035,6 +1056,7 @@ export function createEditorState(): EditorState {
     const [fieldAtCaret, setFieldAtCaret] =
         createSignal<BridgeFieldRef | undefined>(undefined);
     const [contentControl, setContentControl] = createSignal<ControlState | undefined>(undefined);
+    const [equation, setEquation] = createSignal<EquationState | undefined>(undefined);
     const [linkAtCaret, setLinkAtCaret] = createSignal<LinkInfo | undefined>(undefined);
 
     /** Issue #557 — the caret the previous `SELECTION_CHANGED` left. */
@@ -1084,6 +1106,7 @@ export function createEditorState(): EditorState {
                 setFieldCodeView(evt.field_code_view);
                 setFieldAtCaret(evt.field_at_caret);
                 setContentControl(evt.control);
+                setEquation(evt.equation);
                 setLinkAtCaret(evt.link_at_caret);
                 /* Issue #387 — last, so a reveal effect reads the new caret.
                    Issue #557 — and only when the caret moved: a reply that
@@ -1209,6 +1232,7 @@ export function createEditorState(): EditorState {
         fieldCodeView,
         fieldAtCaret,
         contentControl,
+        equation,
         linkAtCaret,
         zoom: view.zoom,
         deviceScale: view.deviceScale,
@@ -1222,6 +1246,7 @@ export function createEditorState(): EditorState {
         previousSession: view.previousSession,
         openWarnings: view.openWarnings,
         lastSaveNotes: view.lastSaveNotes,
+        filePassword: view.filePassword,
         lastExportNotes: view.lastExportNotes,
         lastPasteNotes: view.lastPasteNotes,
         previousSessions: view.previousSessions,

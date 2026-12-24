@@ -84,6 +84,8 @@ test('a journal failure that heals within the retries never raises the warning (
 test('a page that goes away with changes nobody could store says so when it is back (#390)', async ({
     page,
 }) => {
+    /* The browser asks before (#98): this user leaves all the same. */
+    page.on('dialog', (question) => void question.accept());
     await boot(page);
     await snapshotted(page);
     /* No snapshot lands either: it would hold the edit whose row failed. And the

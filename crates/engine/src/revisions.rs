@@ -170,7 +170,7 @@ impl DocumentTree {
         if !accept {
             out.drop_notes_gone_since(self);
         }
-        (out, map)
+        (out.with_whole_fields(self), map)
     }
 
     /// Issue #830 — a rejected note is gone whole: the story of every note
@@ -786,11 +786,13 @@ fn child(container: &[PathStep], i: u32) -> BlockPath {
     BlockPath { steps }
 }
 
-/// An empty paragraph with nothing positioned in it: merging it away
-/// leaves the next paragraph exactly as it was.
+/// An empty paragraph with nothing positioned in it (an end of a field over
+/// several paragraphs is something): merging it away leaves the next paragraph
+/// exactly as it was.
 fn vanishes_whole(p: &Paragraph) -> bool {
     p.text.is_empty()
         && p.inline_objects.is_empty()
+        && p.fields.is_empty()
         && p.bookmarks.is_empty()
         && p.body_xml.is_none()
         && p.source_markup

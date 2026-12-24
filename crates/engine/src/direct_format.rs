@@ -42,8 +42,8 @@ use crate::text_ground::{NO_COLOR, painted};
 use crate::theme::{FontBinding, RunFontBindings};
 use crate::tracked_format::Look;
 use crate::{
-    DocumentTree, FontFamily, LogicalPos, ParaProperties, SpanStyle, StyleCascade,
-    mutate_format_in_top, order_positions,
+    DocumentTree, FontFamily, LogicalPos, Shade, SpanStyle, StyleCascade, mutate_format_in_top,
+    order_positions,
 };
 
 /// What becomes of the value something has of its own.
@@ -127,6 +127,7 @@ impl Look<'_> {
             underline: _,
             strike: _,
             bg_color: _,
+            bg_pattern: _,
             highlight: _,
             font_family: _,
             raw_font_family: _,
@@ -167,7 +168,17 @@ impl Look<'_> {
             bold; bold_cs; italic; italic_cs; strike; caps; small_caps; vanish;
             underline; vert_align;
             advanced.spacing_twips; advanced.scale_pct; advanced.position_half_pt;
-            highlight; bg_color;
+            highlight;
+        }
+        if patch.bg_color.is_some() || patch.bg_pattern.is_some() {
+            let said = |s: &SpanStyle| (s.bg_color, s.bg_pattern.clone());
+            match settled(&said(&out), &said(&shown), &said(&beneath)) {
+                Own::Stays => {
+                    (out.bg_color, out.bg_pattern) = (own.bg_color, own.bg_pattern.take())
+                }
+                Own::Goes => (out.bg_color, out.bg_pattern) = (None, None),
+                Own::Is => {}
+            }
         }
         if patch.says_color() {
             let said = |s: &SpanStyle| (s.color, s.color_theme.clone());
@@ -226,17 +237,17 @@ impl StyleCascade<'_> {
 impl DocumentTree {
     /// Set the shading (`<w:shd>`) of every paragraph the range reaches by
     /// hand; `None` or a transparent colour is "No Color". `None` when each of
-    /// them shows it already (issue #783).
-    ///
-    /// A new colour keeps the pattern drawn over it (issue #419: `pct25` and
-    /// its colour); no colour takes both away.
+    /// them shows it already (issue #783). It is asked of the colour one sees,
+    /// so the colour of the theme a paragraph names stays its own; a colour
+    /// picked takes the place of a pattern, as Word's shading button does it.
     pub fn try_set_paragraph_shading(
         &self,
         start: LogicalPos,
         end: LogicalPos,
         color: Option<[u8; 4]>,
     ) -> Option<Self> {
-        let fill = painted(color).unwrap_or(NO_COLOR);
+        let want = painted(color);
+        let theme = self.theme.as_deref();
         let (start, end) = order_positions(start, end);
         let paths = self.range_paragraph_paths(&start, &end);
         let cascade = self.style_cascade();
@@ -245,24 +256,16 @@ impl DocumentTree {
         mutate_format_in_top(&mut blocks, &paths, |k, para| {
             let here = places.at(&paths[k]);
             let defaults = &self.style_defaults;
-            let says = |p: &ParaProperties| {
-                let pattern = p.shading_pattern.clone().filter(|p| p.val != "nil");
-                (p.fill().unwrap_or(NO_COLOR), pattern)
-            };
-            let shown = says(
-                &here
-                    .cell_props(para, defaults)
-                    .unwrap_or(para.props.clone()),
-            );
-            let beneath = says(&here.para(defaults, para.style_id.as_deref()));
-            let want = (fill, shown.1.clone().filter(|_| fill != NO_COLOR));
-            let own = match settled(&want, &shown, &beneath) {
+            let shown = here.cell_props(para, defaults);
+            let shown = shown.as_ref().unwrap_or(&para.props).shade(theme);
+            let beneath = here.para(defaults, para.style_id.as_deref()).shade(theme);
+            let own = match settled(&want.map(Shade::from), &shown, &beneath) {
                 Own::Stays => return,
-                Own::Goes => (None, None),
-                Own::Is => (Some(fill), want.1),
+                Own::Goes => None,
+                Own::Is => Some(want.unwrap_or(NO_COLOR)),
             };
             let direct = &mut para.direct_overrides;
-            (direct.shading, direct.shading_pattern) = own;
+            (direct.shading, direct.shading_pattern) = (own, None);
             cascade.recompute(para, defaults);
         })
         .then(|| self.with_blocks(blocks))

@@ -76,17 +76,25 @@ fn a_fill_and_lines_on_several_cells_are_one_undo_step() {
             left: line(4),
             bottom: line(4),
             right: line(4),
-            between: None,
+            ..Default::default()
         }),
         ..cells()
     };
     set(&mut e, both.clone());
     assert_eq!(e.undo.depth(), depth + 1);
     let (yes, no) = ((true, true), (false, false));
+    let beside = (false, true);
     assert_eq!(
         look(&e),
-        [[no; 3], [yes, yes, no], [no, yes, no], [no; 3], [no; 3]],
-        "the merged cell once, through its first row"
+        [
+            [beside, beside, no],
+            [yes, yes, beside],
+            [no, yes, beside],
+            [beside, beside, no],
+            [no; 3]
+        ],
+        "the merged cell once, through its first row; the cells around have \
+         the line on their side of it (issue #954)"
     );
     /* The same again changes nothing and is no step. */
     set(&mut e, both);

@@ -66,7 +66,7 @@ const CAPITAL_WORD = /^\p{Lu}\p{Ll}+/u;
 /** `nge-btn nge-btn--sm`, `1px solid var(--x)`, `[role="dialog"] button`:
  *  code with spaces in it. */
 const CODE =
-    /(?:^|\s)(?:nge-|\.|#[\w-]+\b)|--[\w-]+|^[a-z-]+(?: [a-z-]+)*:|\bvar\(|\bcalc\(|=>|^\w+\(|\[[\w-]+\W?=|^\(prefers-|^[a-z]+-\S+ [a-z]+-|^(?:[\da-f]{6} ?)+$/;
+    /(?:^|\s)(?:nge-|\.[a-z]|#[\w-]+\b)|--[\w-]+|^[a-z-]+(?: [a-z-]+)*:|\bvar\(|\bcalc\(|=>|^\w+\(|\[[\w-]+\W?=|^\(prefers-|^[a-z]+-\S+ [a-z]+-|^(?:[\da-f]{6} ?)+$/;
 /** Names of keys and of kinds of files are the same in every language. */
 const NAMES = /(?:(?:Ctrl|Shift|Alt|Esc)\b\+?)+(?:F?\d+|Enter|[A-Z])?\b|\bF\d+\b|(?<!\w)\.[a-z]+\b/g;
 const readsAsWords = (text: string): boolean => LETTERS.test(text.replace(NAMES, ''));

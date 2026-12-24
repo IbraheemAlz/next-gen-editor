@@ -425,7 +425,8 @@ fn toggle_bold_on_arabic_text_reads_and_writes_both_twins() {
 fn mixed_detection_reads_each_script_class_with_its_twin() {
     let mut e = engine_for_run("<w:bCs/>");
     let len = BCS_TEXT.len() as u32;
-    let mixed = e.attrs_mixed_over(&bpos_top(0, 0), &bpos_top(0, len));
+    let range = (bpos_top(0, 0), bpos_top(0, len));
+    let mixed = e.attrs_mixed_over(&range.0, &range.1, "Arab").shown;
     assert!(mixed.bold, "regular Latin + bCs Arabic is mixed");
     assert!(!mixed.italic);
     select(&mut e, 0, 0, len);

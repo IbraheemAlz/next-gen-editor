@@ -4,18 +4,20 @@
  *   - Body mode: "Text Box" dispatches `Command::InsertTextBox` at the
  *     caret (2" × 1", Word's "Draw Text Box" defaults: white fill,
  *     0.75 pt outline, square wrap). The engine ENTERS the new box, so
- *     typing lands in it immediately. Disabled inside table cells (the
- *     engine rejects them — text boxes in cells are a follow-up) and
- *     inside any other story (text boxes cannot nest).
+ *     typing lands in it immediately. Disabled in a table inside a table
+ *     (what floats there is not laid out yet, #1100) and inside any other
+ *     story (text boxes cannot nest).
  *   - Text-box mode (`state.editingStory()?.area === 'TextBox'`): a
  *     "Close Text Box" button returns to the body right after the box's
- *     anchor (`Command::ExitHeaderFooter`); a click outside every box
- *     does the same, and a click inside any box enters it.
+ *     anchor (`Command::ExitHeaderFooter`), from a box in a header or
+ *     footer into that part (issue #162); a click outside every box
+ *     does the same, and a click inside any box enters it. Escape selects
+ *     the box first, then leaves it (`Command::StepOut`, issue #167).
  *
  * Every path here is real engine behaviour — no "Engine pending" gate.
  */
 import { Show, createMemo, type Component } from 'solid-js';
-import { createEditorCommands, createEditorState } from '@nge/core';
+import { bandOf, createEditorCommands, createEditorState } from '@nge/core';
 import { focusEditorInput } from './focus';
 import { Icon } from './icons';
 import { t } from './language';
@@ -26,20 +28,24 @@ export const TextBoxButton: Component = () => {
     const state = createEditorState();
 
     const ready = createMemo(() => state.selection() !== undefined);
-    const inCell = createMemo(() => state.cellProperties() !== undefined);
+    /* A paragraph in a table in a table is five steps away. */
+    const inNestedTable = createMemo(
+        () => (state.selection()?.end.path.steps.length ?? 0) > 3,
+    );
     const story = () => state.editingStory();
     const inTextBox = createMemo(() => story()?.area === 'TextBox');
+    const band = () => bandOf(story());
     /* Issue #449 - INSERT_TEXT_BOX is refused by every protection mode. */
     const gate = protectionGate(state, 'insertTextBox');
     const canInsert = createMemo(
-        () => ready() && !inCell() && story() === undefined && !gate.locked(),
+        () => ready() && !inNestedTable() && story() === undefined && !gate.locked(),
     );
 
     const why = (): string | undefined => {
         const refusal = gate.refusal();
         if (refusal !== undefined) return refusal.title;
         if (story() !== undefined) return t('Return to the document body first');
-        if (inCell()) return t('Text boxes inside table cells aren’t supported yet');
+        if (inNestedTable()) return t('A table inside a table cannot hold a text box yet');
         return undefined;
     };
 
@@ -50,7 +56,10 @@ export const TextBoxButton: Component = () => {
     };
 
     const close = async () => {
-        await cmd.exitHeaderFooter();
+        const from = story();
+        const into = bandOf(from);
+        if (from && into) await cmd.enterHeaderFooter(from.page, into);
+        else await cmd.exitHeaderFooter();
         focusEditorInput();
     };
 
@@ -75,7 +84,13 @@ export const TextBoxButton: Component = () => {
                 class="nge-btn"
                 type="button"
                 aria-label={t('Close text box editing')}
-                title={t('Return to the document body (Esc)')}
+                title={t(
+                    band() === 'Header'
+                        ? 'Return to the header'
+                        : band() === 'Footer'
+                          ? 'Return to the footer'
+                          : 'Return to the document body',
+                )}
                 onClick={() => void close()}
             >
                 <Icon name="close" />

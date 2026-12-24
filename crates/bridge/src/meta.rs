@@ -17,7 +17,7 @@
 //!
 //! Consumers:
 //! - the engine's `story_gate` reads [`CommandMeta::story`];
-//! - the TS worker (`shouldLogCommand`, the #268 pinning set) and
+//! - the TS worker (`isJournalled`, the #268 pinning set) and
 //!   `EngineClient.writesInFlight` read the generated
 //!   `packages/core/src/commandMeta.generated.ts` ([`render_ts_module`];
 //!   `cargo test -p bridge` fails when the committed file is stale —
@@ -202,6 +202,12 @@ pub enum JournalForm {
     /// `RestoreSelection` is [`Self::AsSent`], and a band entry that
     /// carries its `slot` reads no layout.
     Resolved,
+    /// Issue #430 — journalled with the font it picks by the font's name
+    /// (`Engine::journal_entry` too): the id a host loaded it under says
+    /// nothing while no font is loaded. It needs no layout and replays as sent
+    /// as well, the name then guessed from the id: never a reason to stop a
+    /// replay.
+    Named,
 }
 
 /// One `Command` variant's dispatch metadata.
@@ -424,6 +430,14 @@ impl CommandMeta {
         }
     }
 
+    /// Issue #430 — picks a font: the journal records the font's name.
+    const fn journal_named(self) -> Self {
+        CommandMeta {
+            journal: JournalForm::Named,
+            ..self
+        }
+    }
+
     /// Issue #485 - attach the entry's text-field declaration (what
     /// `command_meta!` expands `; (field: class, ...)` into).
     const fn with_text(self, text: &'static [TextField]) -> Self {
@@ -540,14 +554,14 @@ command_meta! {
     Tick { .. } => M::VIEW.body_only().stub(397) ; (),
     // Issue #339 — Docx, PlainText and Html; Pdf is an export-only format
     // (an honest, specific error).
-    OpenDocument { .. } => M::EDIT.new_document().exits_story().reads_clock() ; (name: T::Line, password: T::Exempt("key-derivation input, never stored")),
+    OpenDocument { .. } => M::EDIT.new_document().exits_story().reads_clock() ; (name: T::Line),
     SaveDocument { .. } => M::QUERY.reads_clock().stored() ; (),
     ExportPdf { .. } => M::QUERY.reads_clock() ; (),
     // Issue #338 — back to the seeded empty document.
     CloseDocument { .. } => M::EDIT.new_document().exits_story() ; (),
     DeleteRange { .. } => M::EDIT.body_only().protection(P::Text) ; (),
     ReplaceRange { .. } => M::EDIT.body_only().protection(P::Text) ; (text: T::Body),
-    ApplyFormatting { .. } => M::FORMAT.protection(P::Formatting) ; (attrs: T::Nested),
+    ApplyFormatting { .. } => M::FORMAT.protection(P::Formatting).journal_named() ; (attrs: T::Nested),
     ToggleFormatting { .. } => M::FORMAT.protection(P::Formatting) ; (),
     SplitParagraph { .. } => M::EDIT.protection(P::Text).inserts() ; (),
     // Issue #396 — stable paragraph ids do not exist yet; Backspace/Delete
@@ -693,7 +707,7 @@ command_meta! {
     ApplyStyle { .. } => M::FORMAT ; (style_id: T::Line),
     ResolveComment { .. } => M::FORMAT.protection(P::Comment) ; (),
     ReplyToComment { .. } => M::FORMAT.protection(P::Comment) ; (text: T::Body, author: T::Line),
-    ModifyStyle { .. } => M::FORMAT ; (style_id: T::Line, properties: T::Nested),
+    ModifyStyle { .. } => M::FORMAT.journal_named() ; (style_id: T::Line, properties: T::Nested),
     // Issue #472 - font setup, classified like LoadFont (replay needs it;
     // the shell also re-sends it after every boot / recovery).
     SetFontPriority { .. } => M::VIEW ; (priorities: T::Exempt("font registry ids, looked up and never stored")),
@@ -792,6 +806,9 @@ command_meta! {
     // Issue #896 - the description may have several lines; the engine writes
     // them as character references (`engine::object_props`).
     SetImageAltText { .. } => M::FORMAT ; (text: T::Body),
+    // Issue #898.
+    InsertEquation { .. } => M::EDIT.inserts() ; (linear: T::Line),
+    SetEquationLayout { .. } => M::FORMAT ; (),
     // Issue #1064 - DeleteRow / DeleteColumn over the engine's live selection.
     DeleteTableSelection { .. } => M::EDIT ; (),
     // Issue #921 - over the live selection, like the row sort.
@@ -799,6 +816,8 @@ command_meta! {
     GetTextFields { .. } => M::QUERY ; (),
     // Issue #133 - the page of the note is the layout's: as for `GoToMatch`.
     GoToNote => M::SELECT.journal_resolved() ; (),
+    StepOut => M::SELECT.no_reveal().stored() ; (),
+    StepIn => M::SELECT.stored() ; (),
     // Issue #938 - the palettes, and run formatting like ApplyFormatting.
     GetThemeColors => M::QUERY ; (),
     SetTextThemeColor { .. } => M::FORMAT.protection(P::Formatting) ; (),
@@ -809,6 +828,11 @@ command_meta! {
     SetParagraphProperties { .. } => M::FORMAT ; (),
     // Issue #1215 - a setting of the document, like the page colour.
     SetAutoHyphenation { .. } => M::FORMAT ; (),
+    // Issue #445 - about the file, not the document: no undo step, and no
+    // protection of the text keeps it from being set. The journal keeps it
+    // without the password (`ts/src/engine/journal-safe.ts`).
+    SetDocumentPassword { .. } => M::VIEW.stored() ; (),
+    SetPictureWatermark { .. } => M::FORMAT ; (image: T::Nested),
 }
 
 impl CommandKind {
@@ -875,6 +899,7 @@ fn ts_journal(form: JournalForm) -> &'static str {
     match form {
         JournalForm::AsSent => "as_sent",
         JournalForm::Resolved => "resolved",
+        JournalForm::Named => "named",
     }
 }
 
@@ -924,8 +949,10 @@ pub fn render_ts_module() -> String {
          \n\
          /** What the event log records for a logged command (`bridge::JournalForm`,\n\
          \x20*  issue #708): the command as sent, or the engine's resolved effect\n\
-         \x20*  (`Engine.journal_entry`) for a command resolved against the layout. */\n\
-         export type JournalForm = 'as_sent' | 'resolved';\n\
+         \x20*  (`Engine.journal_entry`) for a command resolved against the layout, or\n\
+         \x20*  the command with the font it picks by name (issue #430, also from\n\
+         \x20*  there; as sent it replays too). */\n\
+         export type JournalForm = 'as_sent' | 'resolved' | 'named';\n\
          \n\
          /** What an enforced document protection lets through\n\
          \x20*  (`bridge::ProtectionClass`, issue #345). */\n\
@@ -1099,7 +1126,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 180;
+    const EXPECTED_VARIANT_COUNT: usize = 186;
 
     #[test]
     fn command_meta_is_exhaustive() {
@@ -1374,6 +1401,13 @@ mod tests {
             );
             assert!(m.logged && (m.moves_selection || carries), "{k:?}");
         }
+        /* Issue #430 — these pick a font, and need no layout for it. */
+        let named: Vec<CommandKind> = CommandKind::ALL
+            .iter()
+            .copied()
+            .filter(|k| k.meta().journal == JournalForm::Named)
+            .collect();
+        assert_eq!(named, [K::ApplyFormatting, K::ModifyStyle]);
         let restore = K::RestoreSelection.meta();
         assert_eq!(restore.journal, JournalForm::AsSent);
         assert!(restore.logged && restore.moves_selection && !restore.mutates_doc);

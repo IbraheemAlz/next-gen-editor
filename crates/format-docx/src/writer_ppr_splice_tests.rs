@@ -90,8 +90,9 @@ fn an_explicit_zero_indent_survives_a_change_beside_it() {
     );
 }
 
-/// A changed fill keeps the modeled pattern; a changed edge keeps its
-/// `w:space` and drops the stale theme colour; the other edges stay.
+/// A picked fill takes the place of the pattern (issue #1060, as Word's
+/// shading button does it); a changed edge keeps its `w:space` and drops the
+/// stale theme colour; the other edges stay.
 #[test]
 fn a_changed_child_keeps_what_the_model_does_not_change() {
     let (xml, archive) = open();
@@ -103,7 +104,7 @@ fn a_changed_child_keeps_what_the_model_does_not_change() {
         out,
         xml.replacen(
             r#"<w:shd w:val="pct25" w:color="FF0000" w:fill="00FF00"/>"#,
-            r#"<w:shd w:val="pct25" w:color="FF0000" w:fill="0000FF"/>"#,
+            r#"<w:shd w:val="clear" w:color="auto" w:fill="0000FF"/>"#,
             1
         )
     );
@@ -116,7 +117,8 @@ fn a_changed_child_keeps_what_the_model_does_not_change() {
         .borders
         .clone()
         .unwrap();
-    borders.left.as_mut().unwrap().color = Some([0, 0, 0xFF, 0xFF]);
+    let left = borders.left.as_mut().unwrap();
+    (left.color, left.color_theme) = (Some([0, 0, 0xFF, 0xFF]), None);
     let doc = archive
         .document
         .set_paragraph_borders(at(0, 0), at(0, 0), Some(borders));

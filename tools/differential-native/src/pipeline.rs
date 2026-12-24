@@ -250,35 +250,44 @@ fn mark_line_extents(
         italic.unwrap_or(false),
     ) {
         Some(r) => {
-            let face = r.metrics_id.and_then(|id| fonts.face(id)).unwrap_or(r.face);
-            face.line_metrics().scaled(px)
+            let measured = r.metrics_id.and_then(|id| fonts.line_metrics(id));
+            measured.unwrap_or(r.face.line_metrics()).scaled(px)
         }
         None => (DEFAULT_LINE_HEIGHT_PT * 0.82, DEFAULT_LINE_HEIGHT_PT * 0.18),
     }
 }
 
-/// `style` as a layout span over `[start, end)` of `text`. Issue #329 —
-/// the families are resolved as engine-wasm resolves them
-/// (`SpanStyle::resolve_font`: the slot's theme binding through the
-/// document theme, else its explicit name), so a document naming Calibri
-/// — directly or through the theme — reaches the font stack's
+/// `style` as layout spans over `[start, end)` of `text`, one for each font
+/// its characters show. Issue #329 — the families are resolved as
+/// engine-wasm resolves them (`SpanStyle::font_stretches`: the slot's theme
+/// binding through the document theme, else its explicit name), so a document
+/// naming Calibri — directly or through the theme — reaches the font stack's
 /// substitution table instead of the per-script fallback.
-fn span_from_style(
+fn push_spans(
     style: &SpanStyle,
     start: u32,
     end: u32,
     text: &str,
     theme: Option<&engine::DocumentTheme>,
-) -> StyleSpan {
+    out: &mut Vec<StyleSpan>,
+) {
+    let run_text = text.get(start as usize..end as usize).unwrap_or("");
     /* Issues #359 / #852 — a run shows ONE of its two sets, picked by its
     mark, exactly as engine-wasm's `StyleContext::run_face` does. */
-    let run_text = text.get(start as usize..end as usize).unwrap_or("");
-    let font_family = match style.forces_complex_script() {
-        true => style.resolve_font(theme, engine::FontClass::ComplexScript, Some("Arab")),
-        false => style.resolve_font(theme, engine::FontClass::latin_for(run_text), None),
-    }
-    .map(|r| r.family.id().to_string());
-    let style = style.clone().shown_set();
+    let shown = style.clone().shown_set();
+    style.font_stretches(theme, run_text, &mut |r, font| {
+        let (from, to) = (start + r.start as u32, start + r.end as u32);
+        let family = font.map(|f| f.id().to_string());
+        out.push(span_from_style(&shown, from, to, family));
+    });
+}
+
+fn span_from_style(
+    style: &SpanStyle,
+    start: u32,
+    end: u32,
+    font_family: Option<String>,
+) -> StyleSpan {
     StyleSpan {
         start,
         end,
@@ -288,7 +297,7 @@ fn span_from_style(
         italic: style.italic.unwrap_or(false),
         underline: style.underline.unwrap_or(engine::UnderlineStyle::None),
         strike: style.strike.unwrap_or(false),
-        bg_color: style.shading(),
+        bg_color: style.shading(None),
         font_family,
         caps_transform: style.caps.unwrap_or(false),
         baseline_shift_px: 0.0,
@@ -326,10 +335,10 @@ fn build_style_spans(p: &Paragraph, doc: &DocumentTree) -> Vec<StyleSpan> {
             continue;
         }
         if start > cursor {
-            out.push(span_from_style(&plain, cursor, start, &p.text, theme));
+            push_spans(&plain, cursor, start, &p.text, theme, &mut out);
         }
         let merged = styles.text_style(&base, Some(&run.style));
-        out.push(span_from_style(&merged, start, end, &p.text, theme));
+        push_spans(&merged, start, end, &p.text, theme, &mut out);
         cursor = end;
     }
     if cursor < text_len || out.is_empty() {
@@ -346,7 +355,7 @@ fn build_style_spans(p: &Paragraph, doc: &DocumentTree) -> Vec<StyleSpan> {
             ),
             _ => plain.clone(),
         };
-        out.push(span_from_style(&style, cursor, text_len, &p.text, theme));
+        push_spans(&style, cursor, text_len, &p.text, theme, &mut out);
     }
     out
 }
@@ -428,7 +437,7 @@ fn build_paragraph_box(
             .and_then(|b| layout::ParagraphBorders::around_indents(b, direction, indents, 1.0)),
     );
     pbox.shading = props
-        .fill()
+        .shade(None)
         .map(|rgba| layout::ParagraphFill::around_indents(rgba, direction, indents, 1.0));
     pbox
 }

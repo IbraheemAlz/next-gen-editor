@@ -17,7 +17,12 @@ const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 /** Sources nobody reads the words of: tools for developers, and what runs
  *  without a window. */
 const NO_INTERFACE =
-    /\.test\.|\.generated\.|^ts\/src\/(?:engine|harness)\/|dev-hooks|interface-words|facadeMap|\/DevHud\.tsx$|\/arabic\.ts$/;
+    /\.test\.|\.generated\.|^ts\/src\/harness\/|\/engine\.worker\.ts$|dev-hooks|interface-words|facadeMap|\/DevHud\.tsx$|\/arabic\.ts$/;
+
+/** What the client of the engine says is for the log, but for whole sentences:
+ *  a failure the user is told of. */
+const isForTheLog = (word: { file: string; text: string }): boolean =>
+    word.file.startsWith('ts/src/engine/') && !/^\p{Lu}.*\.$/su.test(word.text);
 
 /** Words that stay as they are, and why. */
 const AS_THEY_ARE: Readonly<Record<string, readonly string[]>> = {
@@ -59,6 +64,9 @@ const AS_THEY_ARE: Readonly<Record<string, readonly string[]>> = {
     /* Mistakes and faults for the console. */
     'packages/core/src/fetchFace.ts': ['the server stopped answering'],
     'packages/ui/src/documentRows.ts': ['The engine does not list'],
+    /* How a colour is written, and the name of a font. */
+    'packages/ui/src/CellPropertiesDialog.tsx': ['#RRGGBB'],
+    'ts/src/emojiFaces.ts': ['NGE Emoji'],
     /* The text of the test server's first page. */
     'ts/src/App.tsx': ['Hello world مرحبا بالعالم'],
 };
@@ -72,9 +80,11 @@ const files = ['packages/ui/src', 'packages/core/src', 'ts/src']
     .filter((file) => /\.tsx?$/.test(file) && !NO_INTERFACE.test(file))
     .sort();
 
-const said = files.flatMap((file) =>
-    wordsOf(file, readFileSync(`${ROOT}${file}`, 'utf8')).map((word) => ({ file, ...word })),
-);
+const said = files
+    .flatMap((file) =>
+        wordsOf(file, readFileSync(`${ROOT}${file}`, 'utf8')).map((word) => ({ file, ...word })),
+    )
+    .filter((word) => !isForTheLog(word));
 
 const staysAsItIs = (word: { file: string; text: string }): boolean =>
     AS_THEY_ARE[word.file]?.includes(word.text) === true;
@@ -106,6 +116,21 @@ describe('every word of the interface has its Arabic (issue #454)', () => {
         );
         const lines = new Map(missing.map((word) => [word.text, `${word.file}:${word.line}`]));
         expect([...lines].map(([text, at]) => `${JSON.stringify(text)}: '', // ${at}`)).toEqual([]);
+    });
+
+    it('knows the Arabic for the names of the equations', () => {
+        interface Named {
+            name: string;
+            title?: string;
+            items?: Named[];
+        }
+        const file = readFileSync(`${ROOT}packages/ui/src/equations.json`, 'utf8');
+        const { equations, structures } = JSON.parse(file) as Record<string, Named[]>;
+        const names = [...equations!, ...structures!]
+            .flatMap((one) => [one, ...(one.items ?? [])])
+            .flatMap(({ name, title }) => (title === undefined ? [name] : [name, title]));
+        expect(names.length).toBeGreaterThan(70);
+        expect(names.filter((name) => !(name in ARABIC))).toEqual([]);
     });
 
     it('knows the Arabic for what the engine announces', () => {

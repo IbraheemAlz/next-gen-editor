@@ -147,9 +147,10 @@ impl SourceMarker {
 /// `len` bytes were typed at `off`: what stands behind them moves on. Of
 /// what stands exactly there, the ends of bookmarks stay in front of the
 /// new text, so it is inside a bookmark it was typed at the start of and
-/// outside one it was typed at the end of. Two of them move: one behind the
+/// outside one it was typed at the end of. Some of them move: one behind the
 /// end of a content control or a form field, which the text goes in front
-/// of, and `_GoBack`, Word's mark of the last edit. The first `stay` markers
+/// of, one inside a link, a change or a field that starts here, and
+/// `_GoBack`, Word's mark of the last edit. The first `stay` markers
 /// do not move whatever they are: the text goes in behind them (issue #862,
 /// `content_control::markers_before_insertion`).
 pub(crate) fn make_room(markers: &mut [SourceMarker], stay: usize, off: u32, len: u32) {
@@ -175,7 +176,7 @@ pub(crate) fn make_room(markers: &mut [SourceMarker], stay: usize, off: u32, len
             if i < stay {
                 continue;
             }
-            behind |= m.role.must_survive();
+            behind |= m.role.must_survive() || m.opens_before > 0;
             if !behind && m.is_bookmark_end() && !follows_the_typing(m) {
                 continue;
             }
