@@ -87,7 +87,7 @@ const TOOLS = [
 ] as const;
 
 test('the tools are closed in locked content and say why, and open beside it', async ({ page }) => {
-    test.setTimeout(90_000);
+    test.slow();
     const before = await open(page);
     for (const [at, offset] of [
         [block(TERMS), 3],
@@ -127,7 +127,7 @@ test('the tools are closed in locked content and say why, and open beside it', a
 });
 
 test('a selection across locked content changes nothing of it', async ({ page }) => {
-    test.setTimeout(90_000);
+    test.slow();
     const before = await open(page);
     await clickIn(page, block(FREE), 2);
     await page.keyboard.press('ControlOrMeta+a');
@@ -142,7 +142,7 @@ test('a selection across locked content changes nothing of it', async ({ page })
 });
 
 test('a locked row stays in its table and a locked table as it is', async ({ page }) => {
-    test.setTimeout(90_000);
+    test.slow();
     const before = await open(page);
     const table = block(ROWS);
     const tool = (name: string) => page.locator('.nge-ribbon').getByRole('button', { name, exact: true });
