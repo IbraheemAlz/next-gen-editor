@@ -23083,7 +23083,7 @@ impl Engine {
         let (blocks_in, mut adopted) = {
             let doc = self.undo.current();
             let room = into.text_area_at(&to_engine_pos(at.clone()).path);
-            let objects = format_docx::ObjectPaster::new(doc);
+            let objects = format_docx::ObjectPaster::new(doc).in_line(place.in_line());
             let mut target = engine::html::HtmlTarget::new(doc)
                 .with_text_width(room.width_twips())
                 .landing_in(place)
@@ -24498,13 +24498,17 @@ impl Engine {
         snapped (issue #115). The live selection is then shifted past
         the 3-byte U+FFFC like any other insertion — otherwise a caret
         at/after the insertion point in that paragraph would end up
-        INSIDE the sentinel scalar. (InsertImage is story-gated, so the
-        selection always addresses the body here.) */
+        INSIDE the sentinel scalar. */
         /* Issue #613 — an insert aimed at the live selection (the shell
         sends the caret: a pasted picture, the toolbar's Insert → Image)
-        REPLACES a non-empty selection, as a paste does (`paste_base`: the
+        REPLACES a non-empty selection, as a paste does (`replace_base`: the
         range removed, or recorded as a tracked deletion in review mode),
         and the picture lands where the range's start landed. */
+        if self.story_active() && self.story_blocks().is_none() {
+            return self.story_vanished();
+        }
+        /* Issue #1084 — the story being edited, on its page. */
+        let into = self.with_selection_page(DocumentTree::clone);
         let replaced = self
             .selection
             .as_ref()
@@ -24512,11 +24516,11 @@ impl Engine {
             .map(|s| ordered(s.anchor.clone(), s.caret.clone()));
         let replacing = replaced.is_some();
         let (base, at) = match replaced {
-            Some((start, end)) => match self.paste_base("InsertImage", &start, end) {
+            Some((start, end)) => match self.replace_base("InsertImage", &into, &start, end) {
                 Ok(d) => d,
                 Err(e) => return *e,
             },
-            None => (self.undo.current().clone(), at),
+            None => (into, at),
         };
         let (ins_epath, ins_off) = {
             let doc = &base;
@@ -24570,6 +24574,10 @@ impl Engine {
         let behind = BridgeLogicalPos {
             path: ins_path.clone(),
             offset: ins_off + SENTINEL_LEN,
+        };
+        let new_doc = match self.active_story.part() {
+            Some(part) => write_story(self.undo.current(), &part, &new_doc),
+            None => new_doc,
         };
         /* Issue #862 — as after typing in a content control. */
         let (new_doc, _) = self.settle_live_story(new_doc, &behind);

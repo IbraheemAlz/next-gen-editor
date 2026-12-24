@@ -192,10 +192,8 @@ impl HtmlTarget<'_> {
             self.media.skipped.push(PictureSkip::Drawing);
             return None;
         };
-        if matches!(pasted.object.kind, InlineKind::TextBox { .. })
-            && !self.place.holds_text_boxes()
-        {
-            self.media.skipped.push(PictureSkip::TextBox);
+        if let Some(why) = self.place.refuses(&pasted.object) {
+            self.media.skipped.push(why);
             return None;
         }
         self.media.added.extend(pasted.parts);

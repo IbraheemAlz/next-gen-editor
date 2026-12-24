@@ -457,14 +457,8 @@ fn line(e: &Engine, path: &BridgeBlockPath) -> String {
 fn a_paste_replaces_the_picture_or_follows_one_just_put_in() {
     for name in PLACES {
         for cmd in paste("new") {
-            let (mut e, reply) = session(name, |at| vec![at.select(), cmd.clone()]);
+            let (mut e, _) = session(name, |at| vec![at.select(), cmd.clone()]);
             let path = e.selection.clone().expect("a caret").caret.path;
-            if matches!(reply, Event::Error { .. }) {
-                /* Text with its look goes into the body only, for now. */
-                assert!(e.story_active() && matches!(cmd, Command::PasteHtml { .. }));
-                assert_eq!((kind(&e), ends(&e)), (CLICKED, (AT, AT + LEN)), "{name}");
-                continue;
-            }
             assert_eq!(line(&e, &path), "abnewcd", "{name}: {cmd:?}");
             assert_eq!(ends(&e), (5, 5), "{name}: {cmd:?}");
             ok(&mut e, Command::Undo);

@@ -1270,7 +1270,7 @@ pub enum PictureSkip {
     /// form field, which could not come along: its text stands for it.
     Drawing,
     /// Issue #1084 — a text box where none can stand
-    /// ([`PastePlace::holds_text_boxes`]): its text stands for it.
+    /// ([`PastePlace::refuses`]): its text stands for it.
     TextBox,
 }
 
@@ -1286,9 +1286,24 @@ pub enum PastePlace {
 }
 
 impl PastePlace {
-    /// Word has text boxes in the text, in headers and in footers only.
-    pub(crate) fn holds_text_boxes(self) -> bool {
-        matches!(self, PastePlace::Body | PastePlace::HeaderFooter)
+    /// Whether an object can only stand in the line there: nothing floats in
+    /// a note or in a text box.
+    pub fn in_line(self) -> bool {
+        matches!(self, PastePlace::Note | PastePlace::TextBox)
+    }
+
+    /// Why `object` cannot stand there. Word has text boxes in the text, in
+    /// headers and in footers only, and no shape in a text box.
+    pub(crate) fn refuses(self, object: &InlineObject) -> Option<PictureSkip> {
+        let shape = object.drawing.is_some() && object.kind.chart_part().is_none();
+        match object.kind {
+            _ if !self.in_line() => None,
+            InlineKind::TextBox { .. } => Some(PictureSkip::TextBox),
+            _ if object.is_floating() || shape && self == PastePlace::TextBox => {
+                Some(PictureSkip::Drawing)
+            }
+            _ => None,
+        }
     }
 }
 

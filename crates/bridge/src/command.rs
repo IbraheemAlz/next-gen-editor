@@ -302,8 +302,8 @@ pub enum Command {
         left: ParagraphId,
         right: ParagraphId,
     },
-    /// Insert a picture at `at` (`fit`: its natural size, or shrunk to the
-    /// text column / page). Issue #613 — without an `at` (the toolbar's
+    /// Insert a picture at `at` of the body or of the story being edited
+    /// (`fit`: its natural size, or shrunk to the text column / page). Issue #613 — without an `at` (the toolbar's
     /// Insert → Image, a pasted screenshot), or with one that is an end of
     /// the live non-empty selection, it REPLACES that selection, as a paste
     /// does, in one undo step; any other `at` inserts beside it.
@@ -607,7 +607,8 @@ pub enum Command {
     // ===================================================================
     /// Paste HTML at the caret, replacing any non-empty selection. The engine
     /// parses the markup into styled paragraphs (`engine::html`) and splices
-    /// them in — the rich counterpart of [`Command::PastePlain`].
+    /// them in, in the story being edited too (issue #1084) — the rich
+    /// counterpart of [`Command::PastePlain`].
     PasteHtml {
         html: String,
     },

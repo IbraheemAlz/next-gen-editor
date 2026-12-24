@@ -65,7 +65,6 @@ export interface InsertImageButtonProps {
 export const InsertImageButton: Component<InsertImageButtonProps> = (props) => {
     const cmd = createEditorCommands();
     const state = createEditorState();
-    const inStory = () => state.editingStory() !== undefined;
     /* Issue #449 - INSERT_IMAGE is refused by every protection mode. */
     const gate = protectionGate(state, 'insertImageAtCaret');
     const menu = createMenu();
@@ -74,7 +73,7 @@ export const InsertImageButton: Component<InsertImageButtonProps> = (props) => {
     let inputEl: HTMLInputElement | undefined;
 
     const onPick = async (file: File) => {
-        if (inStory() || gate.locked()) return;
+        if (gate.locked()) return;
         setBusy(true);
         try {
             const bytes = new Uint8Array(await file.arrayBuffer());
@@ -92,10 +91,8 @@ export const InsertImageButton: Component<InsertImageButtonProps> = (props) => {
         }
     };
 
-    const disabled = () => busy() || inStory() || gate.locked();
-    const title = (base: string) =>
-        gate.refusal()?.title ??
-        (inStory() ? 'Not available while editing a header or footer' : base);
+    const disabled = () => busy() || gate.locked();
+    const title = (base: string) => gate.refusal()?.title ?? base;
     const choose = (mode: ImageFit) => {
         menu.close();
         setFit(mode);
