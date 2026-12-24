@@ -22,7 +22,8 @@
  * free for the next key. What a key costs follows from what it changes and
  * from the pages on screen, never from the length of the document: --strict
  * gates both the time (`PINS`) and the ratio of the two states
- * (`LONG_DOC_GROWTH`), which does not depend on the machine. The same keys
+ * (`LONG_DOC_GROWTH`), which does not depend on the machine. So do a click
+ * and one step of a drag on that page (issue #1144). The same keys
  * (issue #1071) in a table of 5,000 rows (`table-5000r.docx`), which is one
  * block, and in the paragraph above it, with the wasm heap a hundred undo
  * steps leave behind. Its columns state no width, so a letter in the widest
@@ -32,6 +33,10 @@
  *   node run.mjs                    — report only, Tier-2 budgets
  *   node run.mjs --hardware tier-1  — Tier-1 (stricter) budgets
  *   node run.mjs --strict           — a budget breach exits non-zero
+ *   node run.mjs --book             - a book of 300 pages worked in, near its
+ *                                     beginning and near page 200 (`book.mjs`);
+ *                                     printed, never a gate, and nothing else
+ *                                     (`--lang ar`: the same book in Arabic)
  *
  * Issue #470 — needs the Vite dev server (the `window.__dispatch` hooks), and
  * finds it the way `ts/playwright.config.ts` does (`tools/lib/port.mjs`): the
@@ -166,6 +171,14 @@ const LONG_KEYS = {
 /* Issue #1071 - above the table: neither key that moves the caret, which
    would end up in it. */
 const { arrow: _arrow, down: _down, ...EDIT_KEYS } = LONG_KEYS;
+/* Issue #1144 - and with the pointer: one step of a drag from the caret, then
+   a click, which leaves a caret for the next letter. Held to the ratio alone:
+   no pin has been measured. `page` counts from 1. */
+const keysAndPointer = (page) => ({
+    ...LONG_KEYS,
+    drag: { type: 'EXTEND_SELECTION_TO_POINT', page: page - 1, at: { x: 400, y: 520 } },
+    click: { type: 'PLACE_CARET_AT_POINT', page: page - 1, at: { x: 300, y: 500 } },
+});
 
 function percentile(samples, p) {
     const sorted = [...samples].sort((a, b) => a - b);
@@ -176,12 +189,12 @@ function percentile(samples, p) {
 /**
  * Issue #922 — type in a long document: open `file` in a page of its own, lay
  * it out to its end (`whole`) or leave it at its first pages, put the caret
- * where `caret` says (a command, given the page count) and time each of
- * `keys` until the engine has answered it AND is free again (a `PING`
+ * where `caret` says and time each of `keys` (commands, both given the page
+ * count) until the engine has answered it AND is free again (a `PING`
  * behind it): the next key waits for that, not for the reply alone. `heapMb`
  * is the wasm heap at the end, `undoSteps` what it holds.
  */
-async function keysInLongDocument(browser, origin, file, { whole, caret, rounds, keys = LONG_KEYS }) {
+async function keysInLongDocument(browser, origin, file, { whole, caret, rounds, keys }) {
     const context = await browser.newContext();
     const page = await context.newPage();
     try {
@@ -234,7 +247,7 @@ async function keysInLongDocument(browser, origin, file, { whole, caret, rounds,
                     undoSteps: stats.undo_stack_depth,
                 };
             },
-            { caret: caret(pages), keys, rounds },
+            { caret: caret(pages), keys: keys(pages), rounds },
         );
         return { pages, ...timed };
     } finally {
@@ -247,6 +260,12 @@ const ORIGIN = devServer.origin;
 console.log(
     `[perf] origin=${devServer.describe()} hardware=${hardware} mode=${strict ? 'strict' : 'report'}`,
 );
+
+if (argv.includes('--book')) {
+    const { measureBook } = await import('./book.mjs');
+    await measureBook(ORIGIN, { lang: argValue('--lang', 'en') });
+    process.exit(0);
+}
 
 const browser = await chromium.launch({ headless: true, channel: 'chrome' });
 let coldStartMs = 0;
@@ -395,17 +414,21 @@ try {
     }
 
     /* --- Issue #922: typing in a long document --- */
-    const onPage = (pages) => ({ type: 'GO_TO_PAGE', page: Math.max(1, Math.floor((pages * 4) / 5)) });
+    const far = (pages) => Math.max(1, Math.floor((pages * 4) / 5));
+    const onPage = (pages) => ({ type: 'GO_TO_PAGE', page: far(pages) });
+    const pointerToo = (pages) => keysAndPointer(far(pages));
     longDoc = {
         first: await keysInLongDocument(browser, ORIGIN, LONG_DOC, {
             whole: false,
             caret: onPage,
             rounds: LONG_ROUNDS,
+            keys: pointerToo,
         }),
         all: await keysInLongDocument(browser, ORIGIN, LONG_DOC, {
             whole: true,
             caret: onPage,
             rounds: LONG_ROUNDS,
+            keys: pointerToo,
         }),
     };
     longTable = {
@@ -413,12 +436,13 @@ try {
             whole: true,
             caret: onPage,
             rounds: LONG_ROUNDS,
+            keys: () => LONG_KEYS,
         }),
         above: await keysInLongDocument(browser, ORIGIN, LONG_TABLE, {
             whole: true,
             caret: () => ({ type: 'GO_TO_PAGE', page: 1 }),
             rounds: LONG_ROUNDS,
-            keys: EDIT_KEYS,
+            keys: () => EDIT_KEYS,
         }),
     };
 } finally {
@@ -557,6 +581,8 @@ if (longDoc !== null) {
         for (const [key, pin] of [
             ['letter', PINS.longDocLetterP50Ms],
             ['arrow', PINS.longDocArrowP50Ms],
+            ['drag', Infinity],
+            ['click', Infinity],
         ]) {
             const few = percentile(first.samples[key], 50);
             const whole = percentile(all.samples[key], 50);

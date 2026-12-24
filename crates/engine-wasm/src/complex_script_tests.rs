@@ -158,7 +158,7 @@ fn a_run_is_laid_out_in_the_size_its_mark_names() {
 /// trailing space no longer wraps (the space hangs past the margin); was
 /// `0x8a3f12e0281b9b45`. Issue #852 — the unmarked runs are 11 pt all through,
 /// their Arabic was 14 and 16 pt; was `0xbddff9adca74e1af`.
-const PINNED_CS_SIZE: u64 = 0x2ab54db8bbdd43a5;
+const PINNED_CS_SIZE: u64 = 0x549e3279a98eea10;
 
 /// The old single slot let `w:szCs` win: the same paragraph with BOTH
 /// sizes at 14 pt needs more room — the twin split is what moves the
@@ -232,11 +232,11 @@ fn apply_formatting_routes_the_size_by_font_slot() {
         &mut e,
         Command::ApplyFormatting {
             range: None,
-            attrs: patch(12.0, None),
+            attrs: patch(13.0, None),
         },
     );
-    assert_eq!(style(&e).font_size, Some(12.0));
-    assert_eq!(style(&e).font_size_cs, Some(12.0), "no slot = both");
+    assert_eq!(style(&e).font_size, Some(13.0));
+    assert_eq!(style(&e).font_size_cs, Some(13.0), "no slot = both");
 }
 
 /// The toolbar read-back reports the size the caret's text is laid out
@@ -399,11 +399,7 @@ fn toggle_bold_on_arabic_text_reads_and_writes_both_twins() {
         .nth_paragraph(0)
         .unwrap()
         .style_at(arabic_start);
-    assert_eq!(
-        (s.bold, s.bold_cs),
-        (Some(false), Some(false)),
-        "bold Arabic turns off"
-    );
+    assert_eq!((s.bold, s.bold_cs), (None, None), "bold Arabic turns off");
     assert!(faces(&e).iter().all(|f| !f.1), "nothing bold any more");
 
     toggle_bold(&mut e);

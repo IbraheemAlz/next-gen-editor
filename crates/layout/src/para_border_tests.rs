@@ -50,6 +50,7 @@ fn bare(lines: usize, id: u32) -> ParagraphBox {
                 },
                 baseline: 15.0,
                 height: LINE,
+                spare: 0.0,
                 width: 200.0,
                 runs: Default::default(),
                 alignment: text_pipeline::Alignment::Start,
@@ -70,6 +71,7 @@ fn bare(lines: usize, id: u32) -> ParagraphBox {
         keep_next: false,
         flow: ParaFlow::default(),
         review_mark: None,
+        source: None,
     }
 }
 

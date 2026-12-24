@@ -83,7 +83,8 @@ test('the highlight tool writes Word’s highlight, and takes it away again', as
 
     await pick('button:text-is("Clear")');
     const none = await save();
-    expect(none).not.toContain('w:val="yellow"');
-    expect(none).toContain('<w:highlight w:val="none"/>');
-    expect(none).toContain('<w:shd w:val="clear" w:color="auto" w:fill="auto"/>');
+    /* No style colours the text: nothing is left that says so (#1199). */
+    expect(none).toContain('marked text');
+    expect(none).not.toContain('<w:highlight');
+    expect(none).not.toContain('<w:shd');
 });

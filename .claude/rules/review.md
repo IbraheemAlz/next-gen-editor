@@ -1,13 +1,12 @@
 ---
-description: Review mode — the four markup views, going from change to change, what is recorded.
+description: Review mode — the four markup views, going from change to change, what is recorded; the column with changes and comments.
 paths:
   - "crates/engine/src/{review_view,change_steps,change_words,changed_places,recorded,section_change,para_change,revision*}*.rs"
   - "crates/engine-wasm/src/{review_*,change_bar*}.rs"
   - "crates/layout/src/change_bars.rs"
-  - "packages/ui/src/{Markup,Change,change,TrackChanges,Review}*"
+  - "packages/ui/src/{Markup,Change,change,TrackChanges,Review,review,Comment,comment,card,documentRows}*"
   - "crates/engine/src/comment_*.rs"
-  - "packages/ui/src/{Comment,comment}*"
-  - "ts/e2e/{markup-views,change-steps,tracked-*,comment*}.spec.ts"
+  - "ts/e2e/{markup-views,change-steps,tracked-*,review-*,comment*}.spec.ts"
 ---
 
 # Review mode (issues #47 / #67 / #368 / #830 / #967 / #867 / #1101)
@@ -16,7 +15,9 @@ paths:
   document with everything accepted, Original with everything rejected: the ONE
   resolver makes that tree and a position map (`Engine::in_view`), layout is
   told nothing. The page shows the resolved tree; the wire, the session, the
-  save, the snapshot and the undo stack are the STORED one.
+  save, the snapshot and the undo stack are the STORED one. Two views may show
+  the same text (No Markup and Simple Markup) and still are two pages: the bars
+  beside changed lines belong to one of them (#1126).
 - A command that reads the page (`CommandMeta::reads_page`: clicks, arrows,
   find, copy) runs whole inside the view; an edit runs on the stored document
   (`decide_on_page`). Caches ask `Engine::page_revision()`, never
@@ -40,7 +41,11 @@ paths:
 - **A change nobody recorded must not exist, in any story.** Text goes through
   the tracked recorders, a paragraph's properties through
   `settle_paragraph_changes`, a section's through `Engine::commit_page_setup`:
-  one record, of how it was at first, gone when it is like that again. What
+  one record, of how it was at first, gone when it is like that again. So is the
+  look a paragraph's mark takes from the first text typed or pasted into it
+  (`mark_follows_text`) and from an Enter at the end of a line that is empty
+  (#294) or all new (#1158): a rejection leaves nothing but that mark. Backspace
+  over one's own Enter takes it back (`delete_own_mark`, #1110). What
   cannot be recorded is refused (`refuse_untracked`) and its control closed
   (`untrackedReason`): a drop cap, a page number's line in a header. Neither
   yet: table, row and cell properties (#660), columns and merged cells (#488),
@@ -50,6 +55,27 @@ paths:
 - **One harness checks every recorded command**, `review_record_tests::check`:
   Reject All = the package before, byte for byte; Accept All = the command
   without review mode; the same after a reopen; one undo step.
+
+## The column beside the page (#1164 / #1165 / #1168 / #1169)
+
+- **A list is a walk over the whole document**, so `createDocumentRows` asks
+  when the edits pause, one question at a time, and for no list in a closed
+  column (`ListsShown`). A command of the column itself calls `refresh()`.
+- **A card stays the same element while its id is listed** (`createKeptList`),
+  with its focus and its open boxes. The command that takes a card away goes
+  through `holdPlace`: the keyboard is on the next card then.
+- **What somebody writes in a comment box is in `commentDrafts.ts`**, not in the
+  box: the document that took it, Cancel and another document end it, never a
+  click beside it, a refusal, an undo or a crash.
+- **Going to a comment puts a caret in front of its text and selects nothing:**
+  the document has the focus after a click on a card, and the next letter would
+  replace a selection. It is sent in the task of the click and names the comment
+  (`GoToPlace { Comment }`), so a list that is a key behind does no harm.
+- **With the keyboard:** Ctrl+F6 goes round the text, the ribbon and the column
+  (`landmarks.ts`; a new part of the window calls `addLandmark`), Up / Down /
+  Home / End go over whatever carries `data-nge-card`, Escape goes back to the
+  text. e2e: `review-keyboard.spec.ts`.
+- **One name** signs comments, answers and recorded changes: `reviewer.ts`.
 
 ## Comments (issues #1180 / #1166 / #264 / #692 / #1201 / #465)
 

@@ -386,12 +386,7 @@ impl CharProps {
                 }
             }
             C_SHD80 => self.shading = shd80(p.operand).flatten(),
-            /* No fill is "none" over what a style gives; nil says nothing
-            (as `<w:shd>`, issue #1026). */
-            C_SHD => {
-                let said = after_size(p).and_then(shd).flatten();
-                self.shading = said.map(|fill| fill.unwrap_or(NO_COLOR));
-            }
+            C_SHD => self.shading = fill_said(p),
             C_ISTD => {
                 self.reset();
                 self.istd = u16_of(p);
@@ -534,6 +529,14 @@ fn permuted(p: &Prl, istd: u16) -> Option<u16> {
     let (first, last) = (u16_at(b, 1)?, u16_at(b, 3)?);
     let i = istd.checked_sub(first).filter(|_| istd <= last)?;
     u16_at(b, 5 + 2 * usize::from(i))
+}
+
+/// The colour behind text a `Shd` says, a run's (issue #1026) or a paragraph's
+/// (#1146): no fill is "none" over what a style gives; nil says nothing (as
+/// `<w:shd>`).
+fn fill_said(p: &Prl<'_>) -> Option<[u8; 4]> {
+    let said = after_size(p).and_then(shd).flatten();
+    said.map(|fill| fill.unwrap_or(NO_COLOR))
 }
 
 /// The bytes behind the size byte of an operand of variable size.
@@ -682,10 +685,7 @@ impl ParaProps {
             P_JC => self.jc = p.operand.first().map(|&v| (v, false)),
             P_F_KEEP => props.keep_lines = bool8(p),
             P_F_KEEP_FOLLOW => props.keep_next = bool8(p),
-            P_F_PAGE_BREAK_BEFORE => {
-                props.page_break_before = bool8(p) == Some(true);
-                props.page_break_before_off = bool8(p) == Some(false);
-            }
+            P_F_PAGE_BREAK_BEFORE => props.page_break_before = bool8(p),
             P_F_WIDOW_CONTROL => props.widow_control = bool8(p),
             /* sprmPOutLvl: 0-8 an outline level, 9 body text — the values
             OOXML's `w:outlineLvl` takes. */
@@ -761,7 +761,7 @@ impl ParaProps {
             P_F_NO_LINE_NUMB => props.suppress_line_numbers = bool8(p),
             P_F_NO_AUTO_HYPH => props.suppress_auto_hyphens = bool8(p),
             P_SHD80 => props.shading = shd80(p.operand).flatten(),
-            P_SHD => props.shading = after_size(p).and_then(shd).flatten().flatten(),
+            P_SHD => props.shading = fill_said(p),
             P_BRC_TOP80..=P_BRC_BETWEEN80 => {
                 self.edges[usize::from(p.op - P_BRC_TOP80)] = brc80(p.operand, true);
             }

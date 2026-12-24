@@ -8,6 +8,7 @@
  */
 import { createMemo, For, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState, deviceRatioFor } from '@nge/core';
+import { t } from './language';
 import './ChangeBars.css';
 
 export interface ChangeBarsProps {
@@ -42,7 +43,7 @@ export const ChangeBars: Component<ChangeBarsProps> = (props) => {
                 {(bar) => (
                     <div
                         class="nge-change-bar"
-                        title={marked() ? 'Hide the changes' : 'Show the changes'}
+                        title={t(marked() ? 'Hide the changes' : 'Show the changes')}
                         style={{
                             left: `${bar.left}px`,
                             top: `${bar.top}px`,

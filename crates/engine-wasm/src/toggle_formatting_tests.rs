@@ -209,10 +209,7 @@ fn underline_script_and_caps_toggles() {
         Some(engine::UnderlineStyle::Double)
     );
     toggle(&mut e, FormattingToggle::Underline);
-    assert_eq!(
-        style_at(&e, 1).underline,
-        Some(engine::UnderlineStyle::None)
-    );
+    assert_eq!(style_at(&e, 1).underline, None);
 
     toggle(&mut e, FormattingToggle::Superscript);
     assert_eq!(
@@ -225,16 +222,13 @@ fn underline_script_and_caps_toggles() {
         Some(engine::VertAlign::Subscript)
     );
     toggle(&mut e, FormattingToggle::Subscript);
-    assert_eq!(
-        style_at(&e, 1).vert_align,
-        Some(engine::VertAlign::Baseline)
-    );
+    assert_eq!(style_at(&e, 1).vert_align, None);
 
     toggle(&mut e, FormattingToggle::Caps);
     assert_eq!(style_at(&e, 1).caps, Some(true));
     toggle(&mut e, FormattingToggle::SmallCaps);
     assert_eq!(style_at(&e, 1).small_caps, Some(true));
-    assert_eq!(style_at(&e, 1).caps, Some(false), "caps pair is exclusive");
+    assert_eq!(style_at(&e, 1).caps, None, "caps pair is exclusive");
     toggle(&mut e, FormattingToggle::Italic);
     toggle(&mut e, FormattingToggle::Strike);
     assert_eq!(style_at(&e, 1).italic, Some(true));

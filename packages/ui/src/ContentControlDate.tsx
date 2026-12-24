@@ -27,6 +27,7 @@ import {
     type Ymd,
 } from './controlCalendar';
 import { createFocusTrap } from './focusTrap';
+import { t } from './language';
 
 export interface DatePopupProps {
     label: string;
@@ -100,8 +101,8 @@ export const DatePopup: Component<DatePopupProps> = (props) => {
                 <button
                     type="button"
                     class="nge-content-date__step"
-                    aria-label="Previous month"
-                    title="Previous month"
+                    aria-label={t('Previous month')}
+                    title={t('Previous month')}
                     onClick={() => month(-1)}
                 >
                     <svg viewBox="0 0 6 10" aria-hidden="true">
@@ -112,8 +113,8 @@ export const DatePopup: Component<DatePopupProps> = (props) => {
                 <button
                     type="button"
                     class="nge-content-date__step"
-                    aria-label="Next month"
-                    title="Next month"
+                    aria-label={t('Next month')}
+                    title={t('Next month')}
                     onClick={() => month(1)}
                 >
                     <svg viewBox="0 0 6 10" aria-hidden="true">
@@ -179,7 +180,7 @@ export const DatePopup: Component<DatePopupProps> = (props) => {
                 class="nge-content-date__today"
                 onClick={() => props.onChoose(now)}
             >
-                Today
+                {t('Today')}
             </button>
         </div>
     );

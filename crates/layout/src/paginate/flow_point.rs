@@ -62,6 +62,10 @@ impl<'r> Paginator<'r> {
             cur_cuts,
             cut_goes_on,
             keeps_cut_blocks,
+            /* A point is between two blocks: nothing waits. */
+            moved_on: _,
+            /* Text that is tried out makes no points. */
+            refused: _,
             front,
             page_break_before_gap,
             pages,
@@ -75,8 +79,6 @@ impl<'r> Paginator<'r> {
             cur_footnote_height,
             footnote_carry,
             cur_endnotes,
-            cur_endnote_band_y,
-            cur_endnote_band_continuation,
             page_num,
             doc_page_offset,
             numbered_from,
@@ -91,6 +93,9 @@ impl<'r> Paginator<'r> {
             page_cap,
             capped,
             band_notes_seeded,
+            note_once,
+            footer_notes,
+            footer_room,
             band_notes_placed,
         } = self;
         FlowPoint {
@@ -127,6 +132,8 @@ impl<'r> Paginator<'r> {
                 cur_cuts: cur_cuts.clone(),
                 cut_goes_on: *cut_goes_on,
                 keeps_cut_blocks: *keeps_cut_blocks,
+                moved_on: Default::default(),
+                refused: Default::default(),
                 front: front.clone(),
                 page_break_before_gap: *page_break_before_gap,
                 pages: Vec::new(),
@@ -140,8 +147,6 @@ impl<'r> Paginator<'r> {
                 cur_footnote_height: *cur_footnote_height,
                 footnote_carry: footnote_carry.clone(),
                 cur_endnotes: cur_endnotes.clone(),
-                cur_endnote_band_y: *cur_endnote_band_y,
-                cur_endnote_band_continuation: *cur_endnote_band_continuation,
                 page_num: *page_num,
                 doc_page_offset: *doc_page_offset,
                 numbered_from: *numbered_from,
@@ -155,6 +160,9 @@ impl<'r> Paginator<'r> {
                 page_cap: *page_cap,
                 capped: *capped,
                 band_notes_seeded: *band_notes_seeded,
+                note_once: Arc::clone(note_once),
+                footer_notes: footer_notes.clone(),
+                footer_room: *footer_room,
                 band_notes_placed: band_notes_placed.clone(),
             }),
         }
@@ -212,7 +220,7 @@ impl FlowPoint {
             front,
             ..
         } = &mut *self.state;
-        let cut = cur_cuts.iter_mut().map(|cut| &mut cut.whole);
+        let cut = cur_cuts.iter_mut().filter_map(|cut| cut.whole.as_mut());
         for block in cur_blocks.iter_mut().chain(cut).chain(front) {
             renumber_paragraphs(block, by);
         }
@@ -264,6 +272,8 @@ impl FlowPoint {
             cur_cuts,
             cut_goes_on,
             keeps_cut_blocks,
+            moved_on: _,
+            refused: _,
             front,
             page_break_before_gap,
             pages: _,
@@ -277,8 +287,6 @@ impl FlowPoint {
             cur_footnote_height,
             footnote_carry,
             cur_endnotes,
-            cur_endnote_band_y,
-            cur_endnote_band_continuation,
             page_num,
             doc_page_offset,
             numbered_from,
@@ -292,6 +300,9 @@ impl FlowPoint {
             page_cap,
             capped,
             band_notes_seeded,
+            note_once,
+            footer_notes,
+            footer_room,
             band_notes_placed,
         } = &**a;
         finished_a == finished_b
@@ -309,8 +320,6 @@ impl FlowPoint {
             && *keeps_cut_blocks == b.keeps_cut_blocks
             && *note_separators == b.note_separators
             && *cur_footnote_height == b.cur_footnote_height
-            && *cur_endnote_band_y == b.cur_endnote_band_y
-            && *cur_endnote_band_continuation == b.cur_endnote_band_continuation
             && *geometry == b.geometry
             && *title_pg == b.title_pg
             && *next_geometry == b.next_geometry
@@ -337,6 +346,9 @@ impl FlowPoint {
             && *page_cap == b.page_cap
             && *capped == b.capped
             && *band_notes_seeded == b.band_notes_seeded
+            && *footer_notes == b.footer_notes
+            && *footer_room == b.footer_room
+            && same(note_once, &b.note_once)
             && *field_env == b.field_env
             && *band_notes_placed == b.band_notes_placed
             && *cur_notes == b.cur_notes

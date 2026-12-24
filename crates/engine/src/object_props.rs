@@ -15,12 +15,22 @@
 //! editor has no markup; standing in the line of text its `source_xml` then
 //! is the `<wp:docPr>` alone, which the writer puts into the drawing it makes
 //! ([`InlineObject::doc_pr_xml`]).
+//!
+//! Issue #894 - the object's own link stands there too, `<a:hlinkClick r:id>`
+//! in the `<wp:docPr>` with a copy in the `<pic:cNvPr>`; the VML of a fallback
+//! says the address itself, in `href`. The address is a row of the part's
+//! relationships, so the paragraph holds it like that of any other link
+//! ([`Hyperlink::in_drawing`](crate::Hyperlink::in_drawing)): taking the link
+//! away takes the elements away, and a save writes the id of the row that has
+//! the address ([`with_link_row`]).
 
 use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::content_control::{Head, attr_range, decode, encode, find, tag_end};
-use crate::{BlockPath, DocumentTree, InlineKind, InlineObject, TextBoxStory};
+use crate::{
+    BlockPath, DocumentTree, Hyperlink, InlineKind, InlineObject, SourceAttr, TextBoxStory,
+};
 
 /// The `<wp:docPr>` of a picture that says nothing about itself.
 const STOCK_DOC_PR: &str = "<wp:docPr id=\"1\" name=\"Picture\"/>";
@@ -283,6 +293,17 @@ impl<'a> Edits<'a> {
         }
     }
 
+    /// `child` as the first child of element `i`.
+    fn prepend(&mut self, i: usize, child: &str) {
+        let n = &self.head.nodes[i];
+        if n.empty {
+            self.append(i, child);
+        } else {
+            let at = n.tag.end;
+            self.set(at..at, child);
+        }
+    }
+
     /// `child` as the last child of element `i`.
     fn append(&mut self, i: usize, child: &str) {
         let n = &self.head.nodes[i];
@@ -420,6 +441,98 @@ impl Describe<'_> {
     }
 }
 
+/// What becomes of an object's own link.
+#[derive(Clone, Copy)]
+enum OwnLink<'a> {
+    Gone,
+    /// It is the link to `address`, which the relationship `row` holds.
+    To {
+        row: &'a str,
+        address: &'a str,
+    },
+}
+
+impl OwnLink<'_> {
+    /// `xml` (an object's markup, or a `<wp:docPr>` alone) with this link in
+    /// every place where the object speaks of itself.
+    fn write(self, xml: &[u8]) -> Vec<u8> {
+        let mut edits = Edits::of(xml);
+        for own in own(&edits.head) {
+            match own {
+                Own::DocPr(i) => self.element(&mut edits, i, true),
+                Own::Copy(i) => self.element(&mut edits, i, false),
+                /* An address, not the name of a row. */
+                Own::Vml(i) => {
+                    let tag = edits.head.nodes[i].tag.clone();
+                    if attr_range(xml, &tag, b"href").is_some() {
+                        let new = match self {
+                            Self::Gone => None,
+                            Self::To { address, .. } => Some(value(address)),
+                        };
+                        edits.attr(i, "href", new.as_deref(), "");
+                    }
+                }
+                Own::Missing(_) => {}
+            }
+        }
+        edits.apply()
+    }
+
+    /// The `<a:hlinkClick>` of element `i`, made where there is none only when
+    /// `may_add`.
+    fn element(self, edits: &mut Edits<'_>, i: usize, may_add: bool) {
+        let old: Vec<usize> = edits
+            .head
+            .children(i)
+            .filter(|&c| edits.head.name(c) == b"hlinkClick")
+            .collect();
+        let Self::To { row, .. } = self else {
+            for c in old {
+                let node = &edits.head.nodes[c];
+                let all = node.tag.start..node.end;
+                edits.set(all, "");
+            }
+            return;
+        };
+        let row = value(row);
+        if let Some(&c) = old.first() {
+            let tag = edits.head.nodes[c].tag.clone();
+            match attr_range(edits.xml, &tag, b"id") {
+                Some(at) => edits.set(at, row),
+                None => {
+                    let at = edits.tag_close(c);
+                    edits.set(at..at, format!(" r:id=\"{row}\""));
+                }
+            }
+        } else if may_add {
+            let ns = ns_a(edits.xml);
+            let ns = ns.as_deref().unwrap_or(NS_A);
+            /* CT_NonVisualDrawingProps: the link in front of all else. */
+            edits.prepend(
+                i,
+                &format!("<a:hlinkClick xmlns:a=\"{ns}\" r:id=\"{row}\"/>"),
+            );
+        }
+    }
+}
+
+/// `xml` - an object's markup, or a `<wp:docPr>` alone - with the object's own
+/// link in the relationship `row`, which leads to `address`. `None`: it names
+/// that row already, or it has no place for a link.
+pub fn with_link_row(xml: &str, row: &str, address: &str) -> Option<String> {
+    let head = Head::of_field(xml.as_bytes());
+    let named = own(&head).into_iter().any(|own| {
+        let Own::DocPr(i) = own else { return false };
+        let link = head.child(i, b"hlinkClick");
+        link.and_then(|c| head.attr(c, b"id")).as_deref() == Some(row)
+    });
+    if named {
+        return None;
+    }
+    let new = OwnLink::To { row, address }.write(xml.as_bytes());
+    (new != xml.as_bytes()).then(|| String::from_utf8_lossy(&new).into_owned())
+}
+
 /// The namespace the bytes bind to `a:`.
 fn ns_a(xml: &[u8]) -> Option<String> {
     let start = find(xml, 0, b"xmlns:a=")? + 8;
@@ -471,6 +584,12 @@ impl InlineObject {
         }
     }
 
+    /// Issue #1305 - its number among the drawings (`<wp:docPr id>`).
+    pub(crate) fn drawing_id(&self) -> Option<u32> {
+        let head = Head::of_field(self.own_doc_pr(self.markup())?);
+        head.attr(0, b"id")?.trim().parse().ok()
+    }
+
     /// The anchor's `<wp:docPr>`, else the one in `source`.
     fn own_doc_pr<'a>(&'a self, source: Option<&'a [u8]>) -> Option<&'a [u8]> {
         self.anchor
@@ -508,6 +627,53 @@ impl InlineObject {
             text: cleaned(&text.unwrap_or_default()),
             decorative,
         })
+    }
+
+    /// Issue #894 - the link of a picture, a shape or a chart itself, as its
+    /// `<wp:docPr>` has it: over the object, with what Word shows there
+    /// (`tooltip`). Its target is the id of the relationship that holds the
+    /// address, for the reader to look up. `None` when it has none or is
+    /// anything else.
+    pub fn own_link(&self) -> Option<Hyperlink> {
+        if !matches!(self.kind, InlineKind::Image { .. }) {
+            return None;
+        }
+        let xml = self.own_doc_pr(self.source_xml.as_deref())?;
+        let head = Head::of_field(xml);
+        let link = head.child(0, b"hlinkClick")?;
+        let row = head.attr(link, b"id").filter(|id| !id.is_empty())?;
+        let spelled = |name: &str, local: &[u8]| {
+            let at = attr_range(xml, &head.nodes[link].tag, local)?;
+            Some(SourceAttr {
+                name: name.into(),
+                value: String::from_utf8_lossy(&xml[at]).into_owned(),
+                ..Default::default()
+            })
+        };
+        Some(Hyperlink {
+            start: self.at,
+            end: self.at + crate::text_input::OBJECT_SENTINEL.len_utf8() as u32,
+            target: row,
+            attrs: [spelled("r:id", b"id"), spelled("tooltip", b"tooltip")]
+                .into_iter()
+                .flatten()
+                .collect(),
+            in_drawing: true,
+        })
+    }
+
+    /// The object leads nowhere of itself any more; every other byte stays.
+    pub(crate) fn drop_own_link(&mut self) {
+        if !matches!(self.kind, InlineKind::Image { .. }) {
+            return;
+        }
+        if let Some(xml) = &mut self.source_xml {
+            *xml = OwnLink::Gone.write(xml);
+        }
+        if let Some(xml) = self.anchor.as_mut().and_then(|a| a.doc_pr_xml.as_mut()) {
+            let gone = OwnLink::Gone.write(xml.as_bytes());
+            *xml = String::from_utf8_lossy(&gone).into_owned();
+        }
     }
 
     /// Whether the object is marked as decorative.

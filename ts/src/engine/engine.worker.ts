@@ -3,6 +3,7 @@
 import init, { Engine, detect_backend } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 import type {
     A11yPatch,
+    BandDrawing,
     Command,
     Event,
     FilePasswordState,
@@ -2274,9 +2275,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
                stayed stale until the next real edit. `paint_geometry_seq`
                is the engine's own "a repaint just happened" counter,
                independent of `page_text_seq` (see
-               `Engine::paint_geometry_seq`); broadcast whenever it moved.
-               No accessibility delta here — the document's text didn't
-               change, only its painted scale / laid-out extent. */
+               `Engine::paint_geometry_seq`); broadcast whenever it moved. */
             const geometrySeq = engine.paint_geometry_seq();
             if (geometrySeq !== broadcastGeometrySeq) {
                 broadcastGeometrySeq = geometrySeq;
@@ -2290,6 +2289,14 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
                 }
                 /* Issue #387 — a zoom / expand repaint moves every rect. */
                 broadcastPageMarks();
+                /* Issue #237 — the text is what it was, but footnotes that
+                   count anew on each page have their numbers from the pages,
+                   and more of them may be laid out now. */
+                if (engine.note_numbers_moved()) {
+                    self.postMessage({
+                        evt: await dispatch({ type: 'REQUEST_ACCESSIBILITY_DELTA' }),
+                    });
+                }
             }
         }
         /* Issue #557 — a command that replaced the document without
@@ -2342,6 +2349,7 @@ function broadcastPaintDims(): void {
             page_margin_bottoms: number[];
             page_content_tops: number[];
             page_content_bottoms: number[];
+            band_drawings: BandDrawing[];
             layout_degraded: { reason: string; page: number | undefined }[];
             /** Issue #86 — real cost (ms) of the last actual paint, replayed
              *  here since this side-channel doesn't repaint. */
@@ -2376,6 +2384,7 @@ function broadcastPaintDims(): void {
                 truth once a band intrudes past its margin. */
                 page_content_tops: dims.page_content_tops,
                 page_content_bottoms: dims.page_content_bottoms,
+                band_drawings: dims.band_drawings,
                 /* Issue #87 — the last real paint's degradation notes
                 ride the synthetic side-channel too, so a consumer never
                 sees a degraded paint "heal" on the next mutation. */
@@ -2411,7 +2420,11 @@ function broadcastSelection(): void {
 function broadcastCommentHighlights(): void {
     if (!engine) return;
     try {
-        const evt = engine.comment_highlights() as Event | undefined;
+        const evt = engine.comment_highlights() as Event | null | undefined;
+        if (evt === null) {
+            /* Issue #1163 — every range is where it was posted last. */
+            return;
+        }
         if (evt) {
             self.postMessage({ evt });
             broadcastHadHighlights = true;

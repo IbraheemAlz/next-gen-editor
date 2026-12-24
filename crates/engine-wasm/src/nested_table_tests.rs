@@ -10,6 +10,7 @@
 //! a table past [`MAX_TABLE_LAYOUT_DEPTH`] is flattened to its
 //! paragraphs with a `NestingCapped` note.
 
+use super::table_page_break_tests::glyphs_above;
 use super::*;
 
 fn para(text: &str) -> engine::Paragraph {
@@ -153,16 +154,39 @@ fn nested_tower_geometry_is_pinned() {
 
     /* A multi-page table whose rows each carry a small nested tower: the
     paginator splits rows around nested content (#91 / #159 shapes). */
-    let engine = tests::test_engine_with_doc(doc_with(rows_of_towers(40)));
+    let towers = rows_of_towers(40);
+    let written = letters(&towers);
+    let engine = tests::test_engine_with_doc(doc_with(towers));
     let (pages, _, _, info) = engine.build_pages(2.0, false, None).expect("layout");
     assert!(info.degradations.is_empty(), "{:?}", info.degradations);
     assert!(pages.len() > 1, "the fixture must span pages");
+    let (mut shown, mut placed) = (0, 0);
+    for page in &pages {
+        for t in page.blocks.iter().filter_map(LayoutBlock::as_table) {
+            let y = page.margins.top + t.origin.y;
+            shown += glyphs_above(t, y, page.body_bottom());
+            placed += glyphs_above(t, y, f32::INFINITY);
+        }
+    }
+    assert_eq!((shown, placed), (written, written), "between the margins");
     let fp = layout::geometry_fingerprint(&pages);
     eprintln!(
         "NESTED TABLE FINGERPRINT rows_of_towers_40 = {fp:#x} ({} pages)",
         pages.len()
     );
     assert_eq!(fp, PINNED_ROWS_OF_TOWERS_40, "nested-table fixture moved");
+}
+
+/// How many characters the cells of `t` hold, at any depth.
+fn letters(t: &engine::Table) -> usize {
+    let cells = t.rows.iter().flat_map(|r| &r.cells);
+    let blocks = cells.flat_map(|c| &c.blocks);
+    blocks
+        .map(|b| match b {
+            engine::Block::Paragraph(p) => p.text.chars().count(),
+            engine::Block::Table(t) => letters(t),
+        })
+        .sum()
 }
 
 /// `rows` rows: a 3-deep mixed tower beside a prose cell in each.
@@ -210,9 +234,14 @@ fn rows_of_towers(rows: usize) -> engine::Table {
 /// Issue #924 — level 5, a fixed-layout table that says nothing about its
 /// two columns, shares its 199.79 pt in whole twips (was
 /// `0x8b9904289fa97a0d`); no line moved.
-const PINNED_MIXED_TOWER_7: u64 = 0xe62bdbbee6f758b9;
+///
+/// Issue #1274 — a word exactly as wide as its column stays whole in both
+/// mixed towers (were `0xe62bdbbee6f758b9` / `0x3f1f2bc701da8122`); issue
+/// #159 — a tower at a page end is cut where its lines end instead of moving
+/// on whole.
+const PINNED_MIXED_TOWER_7: u64 = 0x989e666b5baf579e;
 const PINNED_PLAIN_TOWER_9: u64 = 0xa85fb93315b4310d;
-const PINNED_ROWS_OF_TOWERS_40: u64 = 0x3f1f2bc701da8122;
+const PINNED_ROWS_OF_TOWERS_40: u64 = 0xfe6a1fad19ee58e7;
 
 /// Grid layouts (memo misses) the body build of `doc` runs.
 fn grid_layouts_for(doc: DocumentTree) -> (u64, Vec<PageBox>, LazyLayoutInfo) {

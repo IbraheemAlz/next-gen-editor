@@ -3,6 +3,7 @@
 //! ([`Para`]).
 
 use crate::html::{HtmlTarget, NO_DIRECTION, css_background_color};
+use crate::html_control::LineControls;
 use crate::html_css::{declarations, value_of};
 use crate::html_list_read::{ItemTag, ListTag};
 use crate::html_para_look::{Declared, Origin};
@@ -16,13 +17,44 @@ use crate::{
     SpanStyle, StyleRun, TextDirection,
 };
 use std::rc::Rc;
+use text_pipeline::{ShapingDirection, first_strong_direction};
+
+/// What the markup says about the direction of a paragraph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Dir {
+    To(TextDirection),
+    /// `dir="auto"` (issue #398): that of its own first strong character,
+    /// whatever the elements around it say.
+    Auto,
+    /// None: our clipboard's word for a paragraph that says nothing itself
+    /// ([`NO_DIRECTION`]).
+    Unsaid,
+}
+
+impl Dir {
+    /// The one direction it is, whatever the text.
+    pub(crate) fn fixed(self) -> Option<TextDirection> {
+        match self {
+            Dir::To(d) => Some(d),
+            Dir::Auto | Dir::Unsaid => None,
+        }
+    }
+}
+
+/// The direction of the first strong character of `text`.
+fn first_strong(text: &str) -> Option<TextDirection> {
+    first_strong_direction(text).map(|d| match d {
+        ShapingDirection::Rtl => TextDirection::Rtl,
+        ShapingDirection::Ltr => TextDirection::Ltr,
+    })
+}
 
 /// What the open block elements declare for a paragraph in them; the
 /// innermost one that says something wins.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ParaLook {
-    /// `dir` / CSS `direction` (issue #339): `Some(None)` is `dir="auto"`.
-    pub dir: Option<Option<TextDirection>>,
+    /// `dir` / CSS `direction` (issue #339).
+    pub dir: Option<Dir>,
     /// Issue #714 — CSS `text-align`, or the legacy `align` attribute.
     pub align: Option<CssAlign>,
     /// Issue #714 — `data-nge-style`.
@@ -54,7 +86,7 @@ impl ParaLook {
     pub(crate) fn enter(&mut self, name: &str, body: &str, css: &str, origin: Origin) {
         self.declared.enter(name, body, css, origin);
         if raw_attr(body, NO_DIRECTION).is_some() {
-            self.dir = Some(None);
+            self.dir = Some(Dir::Unsaid);
         } else if let Some(dir) = declared_direction(body, css) {
             self.dir = Some(dir);
         }
@@ -117,14 +149,13 @@ pub(crate) fn declared_background(css: &str) -> Option<[u8; 4]> {
         .flatten()
 }
 
-/// The base direction a start tag declares: `dir="rtl|ltr"` (any case),
-/// else a CSS `direction: rtl|ltr` declaration. `Some(None)` is an explicit
-/// `dir="auto"` (first-strong); `None` declares nothing.
-pub(crate) fn declared_direction(body: &str, css: &str) -> Option<Option<TextDirection>> {
+/// The base direction a start tag declares: `dir="rtl|ltr|auto"` (any case),
+/// else a CSS `direction: rtl|ltr` declaration; `None` declares nothing.
+pub(crate) fn declared_direction(body: &str, css: &str) -> Option<Dir> {
     let parse = |v: &str| match v.trim().to_ascii_lowercase().as_str() {
-        "rtl" => Some(Some(TextDirection::Rtl)),
-        "ltr" => Some(Some(TextDirection::Ltr)),
-        "auto" => Some(None),
+        "rtl" => Some(Dir::To(TextDirection::Rtl)),
+        "ltr" => Some(Dir::To(TextDirection::Ltr)),
+        "auto" => Some(Dir::Auto),
         _ => None,
     };
     attr(body, "dir")
@@ -212,23 +243,6 @@ pub(crate) fn declares_mso_list_ignore(css: &str) -> bool {
     value_of(css, "mso-list").is_some_and(|v| v.eq_ignore_ascii_case("ignore"))
 }
 
-/// Issue #714 — the first strong direction of `text`, for reading a
-/// physical `text-align: left / right` on a paragraph that declares no
-/// direction (Google Docs writes `right` on an Arabic paragraph): a
-/// character of the Hebrew / Arabic / Syriac / Thaana / NKo blocks (and
-/// their presentation forms) is right-to-left, any other letter
-/// left-to-right. A reading of foreign markup only — never a paragraph's
-/// layout direction (that is the bidi pipeline's, `.claude/rules/render.md`).
-fn first_strong_is_rtl(text: &str) -> bool {
-    text.chars()
-        .find_map(|c| {
-            let rtl = matches!(u32::from(c),
-                0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x1_0800..=0x1_0FFF | 0x1_E800..=0x1_EFFF);
-            (rtl || c.is_alphabetic()).then_some(rtl)
-        })
-        .unwrap_or(false)
-}
-
 /// Make `p` what the elements around it declare: its direction (issue #339 —
 /// an explicit, DIRECT direction, so `ApplyStyle` keeps it, issue #218, and
 /// the `.docx` writer emits `<w:bidi>`), and, issue #714, its alignment
@@ -246,7 +260,10 @@ pub(crate) fn finish_paragraph(
     item: Option<(&mut ListTag, &mut ItemTag)>,
     target: &mut HtmlTarget<'_>,
 ) {
-    let declared = look.dir.flatten();
+    let declared = match look.dir {
+        Some(Dir::Auto) => first_strong(&p.text),
+        said => said.and_then(Dir::fixed),
+    };
     let known = look.style.as_ref().and_then(|s| target.paragraph_style(s));
     /* Its own style and its table's say the rest here as they did there. */
     let styled = styled && known.is_some() == look.style.is_some();
@@ -261,7 +278,8 @@ pub(crate) fn finish_paragraph(
     if let Some(d) = declared {
         p.direct_overrides.direction = Some(d);
     }
-    let rtl = declared.map_or_else(|| first_strong_is_rtl(&p.text), |d| d == TextDirection::Rtl);
+    /* Google Docs writes `right` on an Arabic paragraph without a direction. */
+    let rtl = declared.or_else(|| first_strong(&p.text)) == Some(TextDirection::Rtl);
     let in_list = item.is_some() || look.mso_list.is_some();
     let given = target.given_to(p);
     let own = look.declared.direct(rtl, (styled, in_list), &given);
@@ -304,6 +322,8 @@ pub(crate) struct Para {
     objects: Vec<InlineObject>,
     links: Vec<Hyperlink>,
     fields: Vec<Field>,
+    /// Issue #1088 — the content controls in it.
+    pub controls: LineControls,
     /// The look of its `<o:p>`: Word writes the paragraph's mark as one.
     pub mark: Option<Rc<Look>>,
     /// The look of its last line break, the only thing a blank line has.
@@ -463,6 +483,7 @@ impl Para {
             field.start = crate::snap_offset(&self.text, field.start);
             field.end = crate::snap_offset(&self.text, field.end).max(field.start);
         }
+        let source_markup = self.controls.finish(&self.text);
         let mut p = Paragraph {
             text: self.text,
             spans,
@@ -482,7 +503,7 @@ impl Para {
             section_end: None,
             bookmarks: Vec::new(),
             body_xml: None,
-            source_markup: None,
+            source_markup,
             mark_revisions: Vec::new(),
             changed: Vec::new(),
             mark_style: None,

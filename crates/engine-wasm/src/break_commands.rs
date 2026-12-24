@@ -8,7 +8,7 @@
 //! entries in a table; the refusals here are what a key press gets. Header /
 //! footer, note and text-box stories are refused before, by `story_gate`.
 
-use crate::{BridgeLogicalPos, Engine, clamp_pos, ordered, to_engine_pos};
+use crate::{BridgeLogicalPos, Engine, SplitParagraph, clamp_pos, ordered, to_engine_pos};
 use crate::{bridge_to_engine_path, engine_to_bridge_path};
 use bridge::{AnnouncementPriority, ErrorKind, Event, SectionBreakKind};
 use engine::text_input::COLUMN_BREAK;
@@ -57,25 +57,25 @@ impl Engine {
     /// new page leaves the old one alone.
     pub(crate) fn do_insert_page_break(&mut self, at: Option<BridgeLogicalPos>) -> Event {
         let evt = match self.page_broken(at) {
-            Ok((doc, tail)) => self.commit_split(doc, tail),
+            Ok(split) => self.commit_split(split),
             Err(e) => *e,
         };
         self.break_inserted(evt, "Page break inserted")
     }
 
-    /// The document with the page break in it, and the paragraph behind it.
-    fn page_broken(
-        &self,
-        at: Option<BridgeLogicalPos>,
-    ) -> Result<(engine::DocumentTree, engine::BlockPath), Box<Event>> {
+    /// The paragraph split, the page break in front of its second half.
+    fn page_broken(&self, at: Option<BridgeLogicalPos>) -> Result<SplitParagraph, Box<Event>> {
         let (start, end) = self.body_break_range("InsertPageBreak", at)?;
         let (base, at) = self.paste_base("InsertPageBreak", &start, end)?;
         let split = self.split_paragraph_of(&base, &at);
         let head = bridge_to_engine_path(at.path);
         let date = self.tracking_changes.then(|| self.current_review_date());
-        let doc = split.insert_page_break_behind(&head, self.review_stamp(date.as_deref()));
-        let tail = engine::bump_last_block_index(&engine::bump_last_block_index(&head));
-        Ok((doc, tail))
+        let review = self.review_stamp(date.as_deref());
+        Ok(SplitParagraph {
+            doc: split.doc.insert_page_break_behind(&head, review),
+            tail: engine::bump_last_block_index(&split.tail),
+            ..split
+        })
     }
 
     /// `Command::InsertColumnBreak` (issue #871): typed like a character, the

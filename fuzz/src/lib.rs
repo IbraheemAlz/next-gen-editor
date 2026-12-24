@@ -11,6 +11,7 @@
 pub mod command_gen;
 pub mod doc_gen;
 pub mod docx_gen;
+pub mod html_gen;
 pub mod layout_gen;
 pub mod metafile_gen;
 pub mod package_check;
@@ -73,6 +74,55 @@ pub fn run_doc_reader(data: &[u8]) {
     }
     if let Some(bytes) = doc_gen::spliced(data) {
         check_doc_import(&bytes);
+    }
+}
+
+/// `html_reader` (issue #1145) — HTML of generated pieces (see `html_gen`),
+/// opened as a file and pasted: the readers end, and a table they build has
+/// rows with cells, inside the grid a table may have.
+/// An input that is markup (a committed seed, a mutation of one) is read as
+/// it stands too.
+pub fn run_html_reader(data: &[u8]) {
+    if data.starts_with(b"<") {
+        check_html(&String::from_utf8_lossy(data));
+    }
+    check_html(&html_gen::gen_html(&mut Unstructured::new(data)));
+}
+
+fn check_html(html: &str) {
+    let page = engine::html::from_html_document(html);
+    let notes = page.notes.iter().flat_map(|note| &note.body);
+    for block in page.blocks.iter().chain(notes) {
+        check_read_table(block);
+    }
+    let pasted = engine::html::from_html_blocks(html);
+    pasted.iter().for_each(check_read_table);
+    if let Some(cells) = engine::copied_cells(&pasted) {
+        let doc = engine::DocumentTree::from_text("x");
+        let table = engine::BlockPath::top(0);
+        let doc = doc.insert_table(table.clone(), 1, 1);
+        let _ = doc.paste_cells(&table, (0, 0), cells, None);
+    }
+}
+
+fn check_read_table(block: &engine::Block) {
+    let Some(table) = block.as_table() else {
+        return;
+    };
+    let spans = table.row_spans();
+    assert_eq!(spans.len(), table.rows.len());
+    assert!(table.grid_width() <= engine::MAX_TABLE_COLS as usize);
+    for row in &table.rows {
+        assert!(!row.cells.is_empty(), "html_reader: a row without cells");
+        for (_, start, span) in row.grid_extents() {
+            assert!(
+                start + span <= table.grid_width(),
+                "html_reader: a cell outside the grid"
+            );
+        }
+        for cell in &row.cells {
+            cell.blocks.iter().for_each(check_read_table);
+        }
     }
 }
 
@@ -676,6 +726,7 @@ fn touches_point_fields(cmd: &bridge::Command) -> bool {
             | C::SetParagraphIndent { .. }
             | C::SetLineSpacing { .. }
             | C::SetParagraphSpacing { .. }
+            | C::SetParagraphProperties { .. }
             | C::SetTabStops { .. }
             | C::SetCellBorders { .. }
             | C::SetTableProperties { .. }
@@ -730,6 +781,8 @@ fn touches_images(cmd: &bridge::Command) -> bool {
             | C::SetImageWrap { .. }
             | C::SetImageFraming { .. }
             | C::SetImageAltText { .. }
+            | C::SetShapeLook { .. }
+            | C::InsertShape { .. }
             | C::PasteHtml { .. }
     )
 }

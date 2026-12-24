@@ -7,22 +7,25 @@
  */
 import { type Component } from 'solid-js';
 import { FormatToggle } from './FormatToggle';
+import { t } from './language';
 
 export const CapsButtons: Component = () => (
     <>
         <FormatToggle
             attr="Caps"
-            label="All caps"
+            label={t('All caps')}
             icon="caps"
             shortcut="caps"
             on={(a) => a.caps}
+            mixed={(m) => m.caps === true}
         />
         <FormatToggle
             attr="SmallCaps"
-            label="Small caps"
+            label={t('Small caps')}
             icon="small-caps"
             shortcut="small-caps"
             on={(a) => a.small_caps}
+            mixed={(m) => m.small_caps === true}
         />
     </>
 );

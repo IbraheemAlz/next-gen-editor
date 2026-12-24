@@ -109,7 +109,7 @@ fn spacing_scale_and_position_are_read_and_written_from_the_model() {
     let doc = archive.document.insert_text(at(0, 4), "X");
     assert_eq!(saved(&archive, &doc), xml.replace("wide<", "wideX<"));
 
-    // Taken back to Word's normal, explicitly.
+    // Taken back to Word's normal: nothing is left of it (issue #1199).
     let normal = SpanStyle {
         advanced: CharAdvanced {
             spacing_twips: Some(0),
@@ -119,10 +119,14 @@ fn spacing_scale_and_position_are_read_and_written_from_the_model() {
         ..SpanStyle::default()
     };
     let doc = archive.document.apply_style(at(0, 0), at(0, 4), normal);
-    let xml = saved(&archive, &doc);
-    let part =
-        r#"<w:spacing w:val="0"/><w:w w:val="100"/><w:kern w:val="28"/><w:position w:val="0"/>"#;
-    assert!(xml.contains(part), "{xml}");
+    let without = [
+        r#"<w:spacing w:val="-15"/>"#,
+        r#"<w:w w:val="150"/>"#,
+        r#"<w:position w:val="-12"/>"#,
+    ]
+    .iter()
+    .fold(xml, |xml, value| xml.replace(value, ""));
+    assert_eq!(saved(&archive, &doc), without);
 }
 
 #[test]

@@ -345,8 +345,10 @@ fn another_code_keeps_the_lock_and_the_result() {
     let xml = &parts(&bytes)["word/document.xml"];
     let count = |what: &str| xml.matches(what).count();
     let locked = "<w:fldChar w:fldCharType=\"begin\" w:fldLock=\"1\"/>";
-    assert_eq!((count(locked), count("w:fldLock")), (3, 3), "{xml}");
-    assert_eq!(count("DATE \\@ \"yyyy\""), 3, "{xml}");
+    assert_eq!((count(locked), count("w:fldLock")), (2, 3), "{xml}");
+    /* Each is written the way the file wrote it (issue #274). */
+    let code = DATE.replace("d MMMM ", "");
+    assert_eq!(count(&format!(" {code} ")), 3, "{xml}");
     let e = open(&bytes);
     assert_eq!(text(&e), [SIGNED; 3].join("\n"));
     assert!((0..3).all(|n| field_of(&e, n).is_locked()));

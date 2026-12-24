@@ -7,6 +7,7 @@ import { createEditorCommands } from '@nge/core';
 import { Dialog } from './Dialog';
 import { refusalText } from './ErrorToast';
 import { focusEditorInput } from './focus';
+import { t } from './language';
 import { LIMITS, typedSize } from './tableSizeModel';
 import './OptionsForm.css';
 
@@ -49,17 +50,22 @@ export const InsertTableDialog: Component<InsertTableDialogProps> = (props) => {
         if (evt.type === 'ERROR') setMessage(refusalText(evt));
         else close();
     };
-    const field = (label: string, max: number, value: () => string, set: (v: string) => void) => (
+    const field = (
+        of: keyof typeof LIMITS,
+        label: string,
+        value: () => string,
+        set: (v: string) => void,
+    ) => (
         <>
-            <label class="nge-form__label" for={`${id}-${label}`}>
+            <label class="nge-form__label" for={`${id}-${of}`}>
                 {label}
             </label>
             <input
-                id={`${id}-${label}`}
+                id={`${id}-${of}`}
                 class="nge-form__input"
                 type="number"
                 min={1}
-                max={max}
+                max={LIMITS[of]}
                 step={1}
                 value={value()}
                 onInput={(e) => {
@@ -73,13 +79,13 @@ export const InsertTableDialog: Component<InsertTableDialogProps> = (props) => {
     return (
         <Dialog
             open={props.open}
-            title="Insert Table"
+            title={t('Insert Table')}
             onClose={close}
             size="sm"
             footer={
                 <>
                     <button class="nge-btn" type="button" onClick={close}>
-                        Cancel
+                        {t('Cancel')}
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
@@ -87,7 +93,7 @@ export const InsertTableDialog: Component<InsertTableDialogProps> = (props) => {
                         form={`${id}-form`}
                         data-nge-command="INSERT_TABLE_AT_CARET"
                     >
-                        OK
+                        {t('OK')}
                     </button>
                 </>
             }
@@ -102,8 +108,8 @@ export const InsertTableDialog: Component<InsertTableDialogProps> = (props) => {
                 }}
             >
                 <div class="nge-options__grid nge-options__grid--names">
-                    {field('Columns', LIMITS.cols, cols, setCols)}
-                    {field('Rows', LIMITS.rows, rows, setRows)}
+                    {field('cols', t('Columns'), cols, setCols)}
+                    {field('rows', t('Rows'), rows, setRows)}
                 </div>
                 <p class="nge-form__message" role="alert">
                     <bdi>{message()}</bdi>

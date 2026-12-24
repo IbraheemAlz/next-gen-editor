@@ -55,19 +55,32 @@ export type { StyleKeyEvent } from './styleShortcuts';
 /* Issue #848 - the formatting shortcuts, and the keys that open a dialog. */
 export {
     FORMAT_SHORTCUT_IDS,
+    chordLabel,
     formatShortcut,
+    formatShortcutKeys,
     formatShortcutLabel,
     onApple,
     withShortcut,
 } from './formatShortcuts';
-export type { FormatKeyEvent, FormatShortcutAction, FormatShortcutId } from './formatShortcuts';
+export type {
+    FormatKeyEvent,
+    FormatShortcutAction,
+    FormatShortcutId,
+    KeyChord,
+} from './formatShortcuts';
 export { onUiRequest, requestUi } from './uiRequests';
 export type { UiRequest } from './uiRequests';
+/* Issue #1186 - whether something is in no file yet, as a signal. */
+export { unsavedChangesOf } from './unsavedChanges';
+export type { UnsavedChanges } from './unsavedChanges';
 /* Issue #847 - the Format Painter's state. */
 export { createFormatPainter, formatPainterFor } from './formatPainter';
+export type { FormatPainter, PainterMode } from './formatPainter';
+/* Issue #259 - what is typed while a file is being opened is for that file. */
+export { nextDocumentFor } from './nextDocument';
+export type { NextDocument } from './nextDocument';
 /* Issue #938 - the theme colours of the document, for the palettes. */
 export { createThemeColors } from './themeColors';
-export type { FormatPainter, PainterMode } from './formatPainter';
 export { errorCommand } from './errorCommand';
 export type { ErrorEventLike } from './errorCommand';
 export type {
@@ -124,6 +137,21 @@ export type {
 
 export { FontRegistryProvider, useFontRegistry } from './FontRegistryProvider';
 export type { FontRegistryProviderProps } from './FontRegistryProvider';
+
+/* Issue #454 - the words of the interface, in its language. */
+export {
+    interfaceDirection,
+    interfaceLanguage,
+    interfaceLocale,
+    tList,
+    setInterfaceLanguage,
+    t,
+    tEngine,
+    tError,
+    tn,
+    tParts,
+} from './i18n';
+export type { InterfaceLanguage, TextValues } from './i18n';
 
 export { createTelemetryConfig } from './createTelemetryConfig';
 export type { TelemetryConfig } from './createTelemetryConfig';
@@ -190,7 +218,13 @@ export type {
 export type { RecoveryNotice, RecoveryNoticeKind, RecoveryNoticeOptions } from './recovery';
 
 /* Issue #485 - the writer's save report (`lastSaveNotes()`), worded. */
-export { describeSaveNote, saveNoteCount, saveNoteKind, saveNotices } from './saveNotes';
+export {
+    describeSaveNote,
+    isSaveRepair,
+    saveNoteCount,
+    saveNoteKind,
+    saveNotices,
+} from './saveNotes';
 
 /* Issue #190 - what a PDF export or a print left out (`lastExportNotes()`), worded. */
 export { describeExportNote, exportNotices, isMissingFromExport } from './exportNotes';
@@ -214,6 +248,7 @@ export {
     readPictures,
     type PictureFiles,
 } from './pictureFiles';
+export { isWordFormat, WORD_FILES, wordFormatOf, type WordFormat } from './wordFiles';
 
 /* Issue #861 - text no font here has (`FontRegistry.unavailable()`), and
    #1135 - a font that did not come (`FontRegistry.awaited()`), worded. */
@@ -232,9 +267,13 @@ export type { LayoutCacheFigures, LayoutCacheStats } from './layoutCaches';
 /* Issue #406 — the reader's warning report for the open document. */
 export {
     READ_WARNING_LABELS,
+    openFacts,
+    openIssues,
     openWarningCount,
     openWarningSummary,
     describeReadWarning,
+    readAsWritten,
+    type OpenFact,
 } from './openWarnings';
 
 export type {
@@ -277,6 +316,13 @@ export type {
     PictureOffset,
     PictureDetails,
     PictureData,
+    ShapeDash,
+    ShapeInsets,
+    ShapeLook,
+    ShapeLookPatch,
+    ShapePaint,
+    ShapePreset,
+    TextBoxFit,
     SelectionModifier,
     SelectionUnit,
     MoveDirection,
@@ -287,7 +333,11 @@ export type {
     CellFill,
     CellTextDirection,
     CellMarginSides,
+    LineDistance,
+    ParagraphPropertiesPatch,
+    ParagraphSetting,
     ParagraphSortKey,
+    ParagraphValues,
     TextFieldsReport,
     TextSeparator,
     TableCellsPatch,
@@ -311,7 +361,12 @@ export type {
     FieldKind,
     TocSwitches,
     ListKind,
+    HeadingNumbering,
+    HeadingNumbers,
     ListNumbering,
+    ListFormat,
+    ListFormatInUse,
+    ListScheme,
     LogicalPos,
     LogicalRange,
     BlockPath,
@@ -377,6 +432,7 @@ export type {
     RendererDowngradeReason,
     CommentHighlight,
     MarkupView,
+    FormattingMarkNames,
     ChangeTarget,
     ChangeBar,
     StyleGalleryEntry,

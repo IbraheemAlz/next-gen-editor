@@ -58,18 +58,24 @@ fn separator(
     };
     /* Its lines are empty: the width decides nothing. */
     let width = engine::PageGeometry::a4().content_width() * scale;
-    let laid = layout_note_blocks(body, width, fonts, cfg, scale, sctx, cache, None);
+    let laid = layout_note_blocks(body, width, fonts, cfg, scale, sctx, cache);
     let height = layout::boxes::stacked_height(&laid);
     let first = laid.first().map_or(0.0, |b| b.origin().y + b.size().height);
-    let (insets, left_share) = match body.first() {
-        Some(engine::Block::Paragraph(p)) => side(p, cfg, scale, sctx),
-        _ => ((0.0, 0.0), 0.0),
+    let ((insets, left_share), exact) = match body.first() {
+        Some(engine::Block::Paragraph(p)) => {
+            let exact = match p.props.line_height {
+                Some(engine::LineHeight::Exact { twips }) => Some(twips_to_layout_px(twips, 1.0)),
+                _ => None,
+            };
+            (side(p, cfg, scale, sctx), exact)
+        }
+        _ => (((0.0, 0.0), 0.0), None),
     };
     NoteSeparator {
         height,
         rise: story
             .is_none_or(holds_its_line)
-            .then_some(height - first + layout::NOTE_RULE_RISE_PT * scale),
+            .then_some(height - first + layout::note_rule_rise(exact) * scale),
         insets,
         left_share,
     }

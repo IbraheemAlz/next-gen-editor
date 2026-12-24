@@ -64,6 +64,10 @@
 //! * **v5** (issue #1080) — so did the vertical alignment of a section
 //!   (`SectionProps::v_align`), in the same way and for the same reason: an
 //!   older snapshot without it means "as the section's bytes say".
+//! * **v6** (issue #1115) — the mark of a note looks as its run says. Older
+//!   builds drew every mark small and raised, and gave the ones they made no
+//!   formatting: the same function puts those into Word's character style
+//!   ([`crate::DocumentTree::complete_note_marks`]).
 //!
 //! ## Untrusted input — declared lengths are checked first (issue #422)
 //!
@@ -107,7 +111,7 @@ use serde::{Serialize, Serializer};
 /// MessagePack decoder as if it were a document.
 pub const MAGIC: [u8; 4] = *b"NGES";
 /// Format version this build writes.
-pub const FORMAT_VERSION: u8 = 5;
+pub const FORMAT_VERSION: u8 = 6;
 /// Oldest format version this build can still read.
 pub const MIN_SUPPORTED_VERSION: u8 = 1;
 /// Bytes preceding the payload: `MAGIC` + the version byte.
@@ -438,6 +442,51 @@ where
     let mut sorted: Vec<(&K, &V)> = map.iter().collect();
     crate::sort::by(&mut sorted, |a, b| a.0.cmp(b.0));
     serializer.collect_map(sorted)
+}
+
+/// `#[serde(with)]` for a yes or no that could not be left unsaid before
+/// (issue #1143): an older snapshot has `false` where nothing was said, so a
+/// "no" somebody said is the number 0.
+pub(crate) mod late_toggle {
+    use std::fmt;
+
+    use serde::de::{Deserializer, Error, Visitor};
+    use serde::ser::Serializer;
+
+    pub(crate) fn serialize<S: Serializer>(said: &Option<bool>, to: S) -> Result<S::Ok, S::Error> {
+        match said {
+            Some(true) => to.serialize_bool(true),
+            Some(false) => to.serialize_u8(0),
+            None => to.serialize_none(),
+        }
+    }
+
+    pub(crate) fn deserialize<'de, D>(from: D) -> Result<Option<bool>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct Said;
+        impl Visitor<'_> for Said {
+            type Value = Option<bool>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a yes, a no or nothing")
+            }
+
+            fn visit_bool<E: Error>(self, on: bool) -> Result<Self::Value, E> {
+                Ok(on.then_some(true))
+            }
+
+            fn visit_u64<E: Error>(self, on: u64) -> Result<Self::Value, E> {
+                Ok(Some(on != 0))
+            }
+
+            fn visit_unit<E: Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+        }
+        from.deserialize_any(Said)
+    }
 }
 
 /// Issue #422 — the most bytes [`de_bounded_vector`] reserves up front

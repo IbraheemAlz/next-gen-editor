@@ -4,18 +4,29 @@
 //! `w:type="separator"` and `"continuationSeparator"`, ECMA-376 §17.11.23)
 //! whose text is a line (§17.3.3.23, §17.3.3.1). So the paragraph's formatting
 //! says how much room it takes and on which side the line stands. Measured on
-//! Word's pages: the line is 2 inches long and stands 3.9 pt above the end of
-//! its paragraph, whether that is 11.5 pt or exactly 4 pt high. Over a note
-//! that goes on from the page before it is as wide as the text.
+//! Word's pages: the line is 2 inches long and stands a fixed way above the
+//! baseline of its paragraph's line ([`note_rule_rise`]). Over a note that goes
+//! on from the page before it is as wide as the text.
 
 use engine::NoteKind;
 
 /// How long the line is, where the column is not narrower.
 const RULE_LENGTH_PT: f32 = 144.0;
-/// How far it stands above the end of its paragraph's line.
-pub const NOTE_RULE_RISE_PT: f32 = 3.9;
+/// How far it stands above the end of its paragraph's line: 1.6 pt above the
+/// baseline, below which a line of 10 pt text has 2.3 pt.
+const RULE_RISE_PT: f32 = 3.9;
+const ABOVE_BASELINE_PT: f32 = 1.6;
 /// How thick it is (not measured: ours since issue #80).
 const RULE_WIDTH_PT: f32 = 0.75;
+
+/// How far above the end of its paragraph's line the rule stands, in points;
+/// `exact`: the height of a line of "exactly" so many, a fifth of which lies
+/// below the baseline. Measured (issue #931): against an ordinary line the rule
+/// is 1.5 pt lower in one of exactly 4 pt, as high in one of 12, 2.8 pt higher
+/// in one of 24.
+pub fn note_rule_rise(exact: Option<f32>) -> f32 {
+    exact.map_or(RULE_RISE_PT, |height| ABOVE_BASELINE_PT + height * 0.2)
+}
 
 /// One separator paragraph, in layout units.
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -127,6 +127,8 @@ pub struct PageBordersPatch {
     pub size_eighth_pt: Option<u16>,
     /// `Some(None)` = automatic.
     pub color: Option<Option<[u8; 4]>>,
+    /// Issue #1170 — with a shadow, or a plain box; neither is Word's "3-D".
+    pub shadow: Option<bool>,
 }
 
 /// The width of a new page border: 1 pt, as Word for the web draws it.
@@ -257,6 +259,9 @@ impl PageBorders {
                 stroke.color = color;
                 stroke.color_theme = None;
             }
+            if let Some(shadow) = patch.shadow {
+                (stroke.shadow, stroke.frame) = (shadow, false);
+            }
             *edge = Some(stroke);
         };
         line(&mut next.top, sides.top);
@@ -381,31 +386,22 @@ impl crate::DocumentTree {
         end: crate::LogicalPos,
         suppress: bool,
     ) -> Option<Self> {
-        self.try_format_range_paragraphs(start, end, |para| {
-            if paragraph_suppresses_line_numbers(&para.props) == suppress {
-                return;
-            }
-            let by_style = para.props.suppress_line_numbers == Some(true);
-            let element: Option<&[u8]> = match (by_style == suppress, suppress) {
-                (true, _) => None,
-                (false, true) => Some(b"<w:suppressLineNumbers/>"),
-                (false, false) => Some(b"<w:suppressLineNumbers w:val=\"0\"/>"),
-            };
-            for props in [&mut para.props, &mut para.direct_overrides] {
-                replace_in_bag(&mut props.grab_bag, "w:suppressLineNumbers", element);
-            }
-        })
+        let patch = crate::ParagraphPatch {
+            suppress_line_numbers: crate::Ask::Is(suppress),
+            ..Default::default()
+        };
+        self.try_set_paragraph_settings(start, end, &patch)
     }
 }
 
 /// `element` as the bag's only `qname` child (`None` = the bag has none).
-pub(crate) fn replace_in_bag(bag: &mut Option<Box<GrabBag>>, qname: &str, element: Option<&[u8]>) {
+pub(crate) fn replace_in_bag(bag: &mut Option<Box<GrabBag>>, qname: &str, element: Option<&str>) {
     if let Some(b) = bag.as_deref_mut() {
         b.fragments
             .retain(|f| !std::str::from_utf8(f).is_ok_and(|s| is_element(s.trim_start(), qname)));
     }
     if let Some(element) = element {
-        GrabBag::push_into(bag, element.to_vec());
+        GrabBag::push_into(bag, element.as_bytes().to_vec());
     }
     if bag.as_deref().is_some_and(GrabBag::is_empty) {
         *bag = None;
@@ -609,6 +605,12 @@ fn suppress_line_numbers_in_bag(bag: &Option<Box<GrabBag>>) -> Option<bool> {
     })
 }
 
+/// What a paragraph's own properties say about its line numbers (a command of
+/// before issue #1214 changed the grab bag alone, so that has the first word).
+pub(crate) fn own_line_number_switch(own: &crate::ParaProperties) -> Option<bool> {
+    suppress_line_numbers_in_bag(&own.grab_bag).or(own.suppress_line_numbers)
+}
+
 /// Issue #487 — whether a paragraph's RESOLVED properties keep it out
 /// of the line numbering: the paragraph's own `<w:suppressLineNumbers>`
 /// (the grab-bag element, a `w:val="0"` switching it off) wins, else the
@@ -616,8 +618,7 @@ fn suppress_line_numbers_in_bag(bag: &Option<Box<GrabBag>>) -> Option<bool> {
 /// `basedOn` chain folded) — the same precedence as every other pPr
 /// toggle.
 pub fn paragraph_suppresses_line_numbers(props: &crate::ParaProperties) -> bool {
-    suppress_line_numbers_in_bag(&props.grab_bag)
-        .unwrap_or_else(|| props.suppress_line_numbers == Some(true))
+    own_line_number_switch(props) == Some(true)
 }
 
 #[cfg(test)]

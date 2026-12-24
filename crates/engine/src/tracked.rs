@@ -21,7 +21,9 @@
 
 use std::fmt;
 
+use crate::section_change::all_inserted;
 use crate::text_remap::TextEdit;
+use crate::tracked_format::Looks;
 use crate::{
     Block, BlockPath, DocumentTree, ImageBlob, LogicalPos, Paragraph, PathStep, ReviewStamp,
     Revision, RevisionKind, RowDelete, SourceMarkup, SpanStyle, bump_last_block_index,
@@ -304,15 +306,25 @@ impl DocumentTree {
             None
         };
         let original = self.paragraph_at_path(&at.path).cloned();
-        let mut out = self.split_paragraph(at);
+        let mut out = self.split_paragraph_at(at, true);
         if let Some(path) = target {
             /* Issue #677 — the original mark's paragraph (the right half)
-            records the next-style switch, if any. */
+            records the next-style switch, if any. Of an empty paragraph, and of
+            one that is all new, a rejection leaves this mark alone: it records
+            what it lost to that switch (issue #294: a size, a superscript) and
+            to the look of the text in front of it (issue #1158). */
             let right_path = bump_last_block_index(&path);
-            let review = Some(ReviewStamp { author, date });
+            let review = ReviewStamp { author, date };
             let right = original.as_ref().and_then(|original| {
                 let mut right = out.paragraph_at_path(&right_path)?.clone();
-                right.settle_props_change(original, review).then_some(right)
+                let mut changed = right.settle_props_change(original, Some(review));
+                if all_inserted(original) && right.mark_style != original.mark_style {
+                    let mut looks = Looks::of(self);
+                    let look = looks.at(&path, right.style_id.as_deref());
+                    right.settle_mark_change(original, Some(review), &look);
+                    changed = true;
+                }
+                changed.then_some(right)
             });
             /* The new mark looks like the old one, and what is pending about
             that look is pending here too: a rejection finds the first one
@@ -760,7 +772,7 @@ impl DocumentTree {
     /// Issue #756 — this tree with the mark of the paragraph at `para`
     /// recorded as deleted by `review`'s author. `None` at a path that is
     /// no paragraph.
-    pub(crate) fn with_mark_recorded_deleted(
+    pub fn with_mark_recorded_deleted(
         &self,
         para: &BlockPath,
         review: ReviewStamp<'_>,

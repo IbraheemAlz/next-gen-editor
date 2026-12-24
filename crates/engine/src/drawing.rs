@@ -25,6 +25,9 @@ use std::sync::Arc;
 /// has a few hundred.)
 pub const MAX_SHAPES: usize = 10_000;
 
+/// Characters of [`Drawing::file`], as many as a file system allows.
+pub const MAX_FILE_NAME: usize = 255;
+
 /// 100 % in the unit of gradient positions.
 pub const FULL_SCALE: i64 = 100_000;
 
@@ -45,6 +48,9 @@ pub struct Drawing {
     /// draws a labelled box instead of [`Self::shapes`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unsupported: Option<UnsupportedDrawing>,
+    /// Issue #225 — the name of the file a picture is only linked to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
 }
 
 /// What a resize of the object does to its shapes: on the page what the
@@ -90,6 +96,9 @@ pub enum UnsupportedDrawing {
     WordArt,
     EmbeddedObject,
     Other,
+    /// Issue #225 — a picture whose file is not in the document (Word's
+    /// "Link to File"). Nothing is ever fetched for it.
+    LinkedPicture,
 }
 
 impl UnsupportedDrawing {
@@ -102,6 +111,7 @@ impl UnsupportedDrawing {
             UnsupportedDrawing::WordArt => "WordArt",
             UnsupportedDrawing::EmbeddedObject => "Embedded object",
             UnsupportedDrawing::Other => "Drawing",
+            UnsupportedDrawing::LinkedPicture => "Linked picture",
         }
     }
 }
@@ -489,6 +499,15 @@ impl Drawing {
         true
     }
 
+    /// What the frame says that stands for an object the page does not draw.
+    pub fn label(&self) -> Option<String> {
+        let what = self.unsupported?.label();
+        Some(match &self.file {
+            Some(file) => format!("{what}: {file}"),
+            None => what.into(),
+        })
+    }
+
     /// Every media key the drawing paints from.
     pub fn media_keys(&self) -> impl Iterator<Item = &str> {
         self.shapes.iter().flat_map(|s| {
@@ -536,6 +555,7 @@ impl Drawing {
             on_resize: _,
             turns,
             unsupported: _,
+            file,
         } = self;
         let mut n =
             into_bound(width_emu, 0, MAX_DRAWING_EMU) + into_bound(height_emu, 0, MAX_DRAWING_EMU);
@@ -543,6 +563,12 @@ impl Drawing {
             let kept = turn_alone(*turn);
             n += u32::from(kept != *turn);
             *turn = kept;
+        }
+        if let Some(name) = file
+            && let Some((end, _)) = name.char_indices().nth(MAX_FILE_NAME)
+        {
+            name.truncate(end);
+            n += 1;
         }
         if shapes.len() > MAX_SHAPES {
             shapes.truncate(MAX_SHAPES);

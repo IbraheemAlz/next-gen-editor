@@ -83,6 +83,7 @@ fn lay(text: &str, dir: ShapingDirection, breaks: BreakRules) -> ParagraphBox {
 
 const KEEP: BreakRules = BreakRules {
     expand_soft_break: false,
+    squeeze_spaces: true,
 };
 
 /// The advances of every glyph of `line` that stands for `ch`.

@@ -1,0 +1,95 @@
+/* Issue #1186 — the document's name in the line above the ribbon. It lives on
+ * the room the tabs and the buttons at the end leave, and never asks for more. */
+.nge-ribbon__name {
+    display: flex;
+    flex: 1 1 0;
+    min-width: 0;
+    /* One more in the strip, not one more gap: the strip is measured without. */
+    margin-inline-start: calc(-1 * var(--nge-space-2));
+}
+
+.nge-docname {
+    position: relative;
+    display: flex;
+    flex: 1 1 0;
+    align-items: center;
+    justify-content: center;
+    min-width: 0;
+    font: 500 var(--nge-font-size-md)/1 var(--nge-font-ui);
+    white-space: nowrap;
+}
+
+/* 2 x 8 px beside the name, 16 px before the word: SPACE in DocumentName.tsx. */
+.nge-ribbon .nge-docname .nge-docname__name.nge-btn {
+    flex: none;
+    padding-inline: var(--nge-space-2);
+    font-weight: 500;
+}
+
+.nge-docname__state {
+    flex: none;
+    margin-inline-start: var(--nge-space-1);
+    color: var(--nge-color-text-muted);
+}
+
+.nge-docname__sample {
+    position: absolute;
+    visibility: hidden;
+    white-space: pre;
+}
+
+.nge-docname__edit {
+    position: relative;
+    display: flex;
+    align-items: center;
+    width: min(100%, 320px);
+    border: 1px solid var(--nge-color-primary);
+    border-radius: var(--nge-radius-md);
+    background: var(--nge-color-bg);
+}
+
+.nge-docname__box {
+    flex: 1 1 0;
+    min-width: 0;
+    height: 30px;
+    padding: 0 var(--nge-space-2);
+    border: none;
+    border-radius: var(--nge-radius-md);
+    background: transparent;
+    color: var(--nge-color-text);
+    font: inherit;
+}
+
+.nge-docname__box:focus {
+    outline: none;
+}
+
+.nge-docname__edit:focus-within {
+    outline: 2px solid var(--nge-color-primary);
+    outline-offset: -1px;
+}
+
+.nge-docname__extension {
+    flex: none;
+    padding-inline-end: var(--nge-space-2);
+    color: var(--nge-color-text-muted);
+}
+
+.nge-docname__hint {
+    position: absolute;
+    inset-block-start: calc(100% + var(--nge-space-1));
+    inset-inline-start: 0;
+    z-index: var(--nge-z-popover);
+    margin: 0;
+    padding: var(--nge-space-2);
+    border: 1px solid var(--nge-color-border);
+    border-radius: var(--nge-radius-md);
+    background: var(--nge-color-bg);
+    box-shadow: var(--nge-shadow-md);
+    color: var(--nge-color-text-muted);
+    font-size: var(--nge-font-size-sm);
+}
+
+.nge-docname__hint[role='alert'] {
+    color: var(--nge-color-danger);
+}

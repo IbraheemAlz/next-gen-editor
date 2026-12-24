@@ -25,10 +25,9 @@
 use std::cell::RefCell;
 
 use super::*;
-use engine::{Reach, ReviewLens, ReviewView, StoryRef};
+use engine::{BlockTally, ChangeTally, Reach, ReviewLens, ReviewView, StoryRef};
 
 /// How the page shows tracked changes.
-#[derive(Default)]
 pub(crate) struct ReviewPage {
     pub(crate) view: ReviewView,
     /// Counts the switches ([`Engine::page_revision`]).
@@ -37,19 +36,37 @@ pub(crate) struct ReviewPage {
     lens: Option<(LensKey, Option<Arc<ReviewLens>>)>,
     /// `Some` while the shown document stands in front of the stored one.
     viewing: Option<Box<Viewing>>,
-    /// The document of this state, and whether it has changes
-    /// ([`Engine::has_changes`]).
-    changes: RefCell<Option<(StateKey, DocumentTree, bool)>>,
+    /// Asked after every key ([`Engine::has_changes`],
+    /// [`Engine::shown_image_count`]).
+    changes: RefCell<ChangeTally>,
+    pictures: RefCell<BlockTally>,
     /// Where the reviewer is among the changes (`review_nav.rs`), and what the
     /// last decision was about.
     pub(crate) at_hand: Option<crate::review_nav::ChangeAtHand>,
     pub(crate) decided: Option<Vec<u32>>,
 }
 
+impl Default for ReviewPage {
+    fn default() -> Self {
+        ReviewPage {
+            view: ReviewView::default(),
+            switches: 0,
+            lens: None,
+            viewing: None,
+            changes: RefCell::default(),
+            pictures: RefCell::new(BlockTally::of_pictures()),
+            at_hand: None,
+            decided: None,
+        }
+    }
+}
+
 /// A state of the stored document: the undo step, and the revision in it.
 type StateKey = (Option<u64>, u64);
-/// And the decision its changes are shown with.
-type LensKey = (StateKey, bool);
+/// And the view its changes are shown in: Simple Markup and No Markup show the
+/// same text, but only one of them knows which of its lines changed (issue
+/// #1126).
+type LensKey = (StateKey, ReviewView);
 
 /// What the engine keeps that names places in the document.
 #[derive(Clone)]
@@ -57,10 +74,23 @@ pub(crate) struct Session {
     pub(crate) selection: Option<SelectionState>,
     stash: Option<SelectionState>,
     pub(crate) story: StoryTarget,
-    mark: Option<(BridgeLogicalPos, BridgeLogicalPos)>,
+    mark: Option<MarkSelection>,
     placed: Option<PlacedEnds>,
     pub(crate) composition: Option<CompositionState>,
     pub(crate) tracking: bool,
+}
+
+/// The note that the selection between `ends` holds its last mark, where it
+/// was `live` on the other side ([`MarkSelection::by_paragraphs`]).
+fn mark_between(
+    ends: Option<(&BridgeLogicalPos, &BridgeLogicalPos)>,
+    live: Option<bool>,
+) -> Option<MarkSelection> {
+    let ((anchor, caret), by_paragraphs) = ends.zip(live)?;
+    Some(MarkSelection {
+        ends: ordered(anchor.clone(), caret.clone()),
+        by_paragraphs,
+    })
 }
 
 /// One stay in the view.
@@ -283,7 +313,14 @@ impl Engine {
         let key = self.lens_key()?;
         match &self.review.lens {
             Some((k, lens)) if *k == key => lens.clone(),
-            _ => ReviewLens::new(self.undo.stored(), self.review.view).map(Arc::new),
+            before => {
+                let lens = ReviewLens::new(self.undo.stored(), self.review.view)?;
+                let before = before.as_ref().and_then(|(_, lens)| lens.as_ref());
+                Some(Arc::new(match before {
+                    Some(before) => lens.sharing(before),
+                    None => lens,
+                }))
+            }
         }
     }
 
@@ -292,30 +329,26 @@ impl Engine {
     }
 
     fn lens_key(&self) -> Option<LensKey> {
-        Some((self.state_key(), self.review.view.resolution()?))
+        let view = self.review.view;
+        view.resolution()?;
+        Some((self.state_key(), view))
     }
 
     /// How many pictures the body shows, and its text boxes
     /// ([`Self::picture_count`]).
     pub(crate) fn shown_image_count(&self) -> u32 {
-        match self.lens() {
-            Some(lens) => lens.shown().count_framed_objects(),
-            None => self.undo.current().count_framed_objects(),
-        }
+        let lens = self.lens();
+        let blocks = match &lens {
+            Some(lens) => &lens.shown().blocks,
+            None => &self.undo.current().blocks,
+        };
+        self.review.pictures.borrow_mut().sum(blocks)
     }
 
     /// Whether the document holds a tracked change.
     pub(crate) fn has_changes(&self) -> bool {
-        let key = self.state_key();
-        let doc = self.undo.stored();
-        let mut known = self.review.changes.borrow_mut();
-        let has = match &*known {
-            Some((k, _, has)) if *k == key => return *has,
-            Some((_, before, false)) => doc.has_revisions_since(before),
-            _ => doc.has_revisions(),
-        };
-        *known = Some((key, doc.clone(), has));
-        has
+        let mut changes = self.review.changes.borrow_mut();
+        changes.holds(self.undo.stored())
     }
 
     /// The lens, and the stored story that was open when the page was put up.
@@ -351,9 +384,10 @@ impl Engine {
             self.exit_story_to_body();
         }
         let stored = self.session();
-        let mark_live = self.live_mark_selection().is_some();
+        let mark_live = self.live_mark().map(|m| m.by_paragraphs);
         let placed_live = self.live_placed_ends().is_some();
-        let tag = 1 + u8::from(self.review.view == ReviewView::Original);
+        /* What is laid out is kept under it, the bars of the view with it. */
+        let tag = self.review.view as u8;
         self.undo.show(lens.shown().clone(), tag);
 
         let story = stored.story.part().unwrap_or_default();
@@ -372,9 +406,7 @@ impl Engine {
             .as_ref()
             .map(|sel| self.selection_in(&lens, &body, sel).0);
         let ends = self.selection.as_ref().map(|s| (&s.anchor, &s.caret));
-        self.mark_selection = ends
-            .filter(|_| mark_live)
-            .map(|(a, c)| ordered(a.clone(), c.clone()));
+        self.mark_selection = mark_between(ends, mark_live);
         self.placed_ends = match (ends, &stored.placed) {
             (Some((anchor, caret)), Some(placed)) if placed_live => Some(PlacedEnds {
                 shown: (anchor.clone(), caret.clone()),
@@ -430,7 +462,7 @@ impl Engine {
             shown,
             displaced,
         } = *viewing;
-        let mark_live = self.live_mark_selection().is_some();
+        let mark_live = self.live_mark().map(|m| m.by_paragraphs);
         let placed_live = self.live_placed_ends().is_some();
         let now = self.session();
         self.undo.hide();
@@ -458,7 +490,7 @@ impl Engine {
         } else {
             now.selection
                 .as_ref()
-                .map(|sel| self.selection_out(&lens, &story, sel, mark_live))
+                .map(|sel| self.selection_out(&lens, &story, sel, mark_live.is_some()))
         };
         self.selection = if unchanged && !settle {
             stored.selection.clone()
@@ -478,8 +510,7 @@ impl Engine {
         self.mark_selection = if unchanged && now.mark == shown.mark {
             stored.mark
         } else {
-            ends.filter(|_| mark_live)
-                .map(|(a, c)| ordered(a.clone(), c.clone()))
+            mark_between(ends, mark_live)
         };
         self.placed_ends = match (ends, &now.placed) {
             _ if unchanged && now.placed == shown.placed => stored.placed,
@@ -649,21 +680,8 @@ impl Engine {
         let story = c.origin.story.part().unwrap_or_default();
         lens.story_shown(&story)?;
         let (at, _) = shown_place(lens, &story, &c.at);
-        let replaces = c.replaces.map(|r| {
-            let end = BridgeLogicalPos {
-                path: c.at.path.clone(),
-                offset: r.end,
-            };
-            let (end, _) = shown_place(lens, &story, &end);
-            ReplacedRange {
-                end: if end.path == at.path {
-                    end.offset.max(at.offset)
-                } else {
-                    at.offset
-                },
-                tracked: false,
-            }
-        });
+        let end = c.replaces.as_ref();
+        let replaces = end.map(|end| ordered(at.clone(), shown_place(lens, &story, end).0).1);
         let selection = c.origin.selection.as_ref();
         Some(CompositionState {
             at,

@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 
 use crate::table_props::{even_columns, grid_sum, restate_cell_width, row_states_widths};
 use crate::{
-    Block, BlockPath, CellMove, CellProperties, DocumentTree, LogicalPos, PathStep, ReviewStamp,
-    Table, TableCell, TableRow, VMergeRole, replace_block_in_top, row_extents,
+    Block, BlockPath, CellMove, CellProperties, CommentRange, DocumentTree, LogicalPos, PathStep,
+    ReviewStamp, Table, TableCell, TableRow, VMergeRole, replace_block_in_top, row_extents,
     strip_section_marker,
 };
 
@@ -105,27 +105,33 @@ impl DocumentTree {
         if let Some(r) = review {
             out.stamp_rows_inserted(table, had..rows, r.author, r.date);
         }
-        let before = out.table_at_path(table)?.clone();
-        let mut t = before.clone();
-        if review.is_none() {
-            let placeholder = self.new_paragraph();
-            for (r0, r1, g0, g1) in merged_rects(source) {
-                let (r0, r1, g0, g1) = (row + r0, row + r1, col + g0, col + g1);
-                if t.check_merge_rect(r0, g0, r1, g1).is_ok() {
-                    t.merge_rect(r0, r1, g0, g1, &placeholder);
+        let merged = |t: &Table| {
+            let mut t = t.clone();
+            if review.is_none() {
+                let placeholder = self.new_paragraph();
+                for (r0, r1, g0, g1) in merged_rects(source) {
+                    let (r0, r1, g0, g1) = (row + r0, row + r1, col + g0, col + g1);
+                    if t.check_merge_rect(r0, g0, r1, g1).is_ok() {
+                        t.merge_rect(r0, r1, g0, g1, &placeholder);
+                    }
                 }
             }
-        }
+            t
+        };
+        let before = out.table_at_path(table)?.clone();
+        let mut t = merged(&before);
         let mut landings: BTreeMap<(u32, usize), Landing> = BTreeMap::new();
         let mut last = None;
+        let owners = t.merge_owners();
         for (r, from) in (row..).zip(&source.rows) {
             for (i, start, span) in row_extents(from) {
                 let cell = &from.cells[i];
                 let shown = cell.props.v_merge != VMergeRole::Continue;
                 for g in start..start + span {
-                    let Some(owner) = t.owner_at_grid(r, col + g as u32) else {
+                    let Some(there) = t.cell_at_grid(r, col + g as u32) else {
                         continue;
                     };
+                    let owner = owners[r as usize][there];
                     let landing = landings.entry(owner).or_default();
                     if g == start && shown {
                         landing.take(cell);
@@ -135,7 +141,30 @@ impl DocumentTree {
             }
         }
         let last = last?;
+        let landed: Vec<(u32, usize)> = landings.keys().copied().collect();
+        /* A bookmark that begins or ends in a cell pasted over and marks
+        something besides goes around the new text there. */
+        let mut bookmarks = Vec::new();
+        if review.is_none() {
+            let of_row = |(r, row): (u32, &TableRow)| {
+                let place = |(_, start, _)| {
+                    let cell = t.cell_at_grid(r, start as u32)?;
+                    let place = landed.binary_search(&owners[r as usize][cell]);
+                    place.ok().map(|place| place as u32)
+                };
+                row_extents(row).map(place).collect()
+            };
+            let places: Vec<Vec<Option<u32>>> = (0..).zip(&before.rows).map(of_row).collect();
+            if let Some((free, ends)) = out.lift_cell_bookmarks(table, &places) {
+                t = merged(free.table_at_path(table)?);
+                (out, bookmarks) = (free, ends);
+            }
+        }
         let mut caret = None;
+        /* With `review` the text of a cell is edited, and the comments on it
+        move with it (issue #1134). */
+        let commented = review.map(|_| commented_cells(&out.comment_ranges, table));
+        let commented = commented.unwrap_or_default();
         for (&(r, c), landing) in &landings {
             let at = cell_path(table, r, c);
             let first = at.clone().push(PathStep::Block(0));
@@ -143,7 +172,13 @@ impl DocumentTree {
             let cell = &mut t.rows[r as usize].cells[c];
             match review {
                 Some(stamp) => {
-                    let end = self.record_over(cell, &at, &blocks, stamp);
+                    let own = commented.get(&(r, c)).map_or(&[][..], Vec::as_slice);
+                    let ranges = own.iter().map(|&i| out.comment_ranges[i].clone());
+                    let mut ranges: Vec<CommentRange> = ranges.collect();
+                    let end = self.record_over(cell, &at, &blocks, stamp, &mut ranges);
+                    for (&i, range) in own.iter().zip(ranges) {
+                        out.comment_ranges[i] = range;
+                    }
                     if (r, c) == last {
                         caret = end;
                     }
@@ -159,6 +194,14 @@ impl DocumentTree {
         if review.is_none() {
             out.remap_table_cells(table, |r, c| {
                 moved_by_paste(&before, &t, (r, c), |cell| landings.contains_key(&cell))
+            });
+            out = out.set_down_cell_bookmarks(bookmarks, |doc, end| {
+                let (r, c) = *landed.get(end.place as usize)?;
+                let (first, last) = doc.cell_paragraph_bounds(&cell_path(table, r, c))?;
+                Some(match end.is_start {
+                    true => LogicalPos::new(first, 0),
+                    false => doc.end_position_of(&last),
+                })
             });
             caret = out
                 .cell_paragraph_bounds(&cell_path(table, last.0, last.1))
@@ -227,19 +270,30 @@ impl DocumentTree {
     }
 
     /// Review mode: what `cell`, at `at`, holds is recorded as deleted and
-    /// `blocks` as inserted behind it (so the anchors in it stay where they
-    /// are). Answers the end of the new text.
+    /// `blocks` as inserted behind it. The reviewer's own new text really
+    /// goes, so the ends of `comments` that are in the cell move, as with any
+    /// deletion. Answers the end of the new text.
     fn record_over(
         &self,
         cell: &mut TableCell,
         at: &BlockPath,
         blocks: &[Block],
         review: ReviewStamp<'_>,
+        comments: &mut [CommentRange],
     ) -> Option<LogicalPos> {
         /* In a document of its own: the edits cost what the cell holds, not
         what the table does. It carries the style tables, so a paragraph it
         mints is formatted like the document's (issue #560). */
         let alone = BlockPath::top(0);
+        let its_cell = cell_path(&alone, 0, 0);
+        let re_root = |pos: &LogicalPos, from: &BlockPath, to: &BlockPath| {
+            let inner = pos.path.steps.strip_prefix(&from.steps[..])?;
+            let steps = [&to.steps, inner].concat();
+            Some(LogicalPos::new(BlockPath { steps }, pos.offset))
+        };
+        /* An end of a comment outside the cell: where nothing is. */
+        let elsewhere = LogicalPos::new(BlockPath::top(1), 0);
+        let there = |pos: &LogicalPos| re_root(pos, at, &its_cell).unwrap_or(elsewhere.clone());
         let table = Table {
             grid: vec![1],
             rows: vec![TableRow {
@@ -254,6 +308,13 @@ impl DocumentTree {
         };
         let mut doc = DocumentTree {
             blocks: [Block::Table(table)].into_iter().collect(),
+            comment_ranges: (comments.iter())
+                .map(|c| CommentRange {
+                    id: c.id,
+                    start: there(&c.start),
+                    end: there(&c.end),
+                })
+                .collect(),
             styles: self.styles.clone(),
             style_defaults: self.style_defaults.clone(),
             style_run_defaults: self.style_run_defaults.clone(),
@@ -263,18 +324,45 @@ impl DocumentTree {
         };
         doc.tracked_delete_cell_content(&alone, 0, 0, review.author, review.date);
         let end = doc
-            .cell_paragraph_bounds(&cell_path(&alone, 0, 0))
+            .cell_paragraph_bounds(&its_cell)
             .map(|(_, last)| doc.end_position_of(&last))?;
         let mut caret = end.clone();
         if !blocks.iter().all(is_blank) {
             (doc, caret) = doc.tracked_insert_rich_blocks(end, blocks, review.author, review.date);
         }
-        let done = doc.cell_at_path(&cell_path(&alone, 0, 0))?;
-        cell.blocks.clone_from(&done.blocks);
-        let mut steps = at.steps.clone();
-        steps.extend(caret.path.steps.into_iter().skip(alone.steps.len() + 1));
-        Some(LogicalPos::new(BlockPath { steps }, caret.offset))
+        cell.blocks.clone_from(&doc.cell_at_path(&its_cell)?.blocks);
+        for (comment, now) in comments.iter_mut().zip(doc.comment_ranges.iter()) {
+            for (pos, now) in [
+                (&mut comment.start, &now.start),
+                (&mut comment.end, &now.end),
+            ] {
+                if let Some(now) = re_root(now, &its_cell, at) {
+                    *pos = now;
+                }
+            }
+        }
+        re_root(&caret, &its_cell, at)
     }
+}
+
+/// Which of `comments` have an end in each cell of the table at `table`.
+fn commented_cells(
+    comments: &[CommentRange],
+    table: &BlockPath,
+) -> BTreeMap<(u32, usize), Vec<usize>> {
+    let mut out: BTreeMap<(u32, usize), Vec<usize>> = BTreeMap::new();
+    for (i, range) in comments.iter().enumerate() {
+        for pos in [&range.start, &range.end] {
+            let inner = pos.path.steps.strip_prefix(&table.steps[..]);
+            if let Some([PathStep::Cell { row, col }, ..]) = inner {
+                let own = out.entry((*row, *col as usize)).or_default();
+                if own.last() != Some(&i) {
+                    own.push(i);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The merged cells of `source`: first and last row, first and last GRID

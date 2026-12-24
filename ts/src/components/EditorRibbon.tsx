@@ -7,7 +7,7 @@
  * group stays whole the longest in a narrow window.
  */
 import { Show, type Component } from 'solid-js';
-import { createEditorState } from '@nge/core';
+import { createEditorState, useEngine } from '@nge/core';
 import {
     AlignmentButtons,
     AllRevisionsButtons,
@@ -29,6 +29,7 @@ import {
     CropButton,
     CrossReferenceButton,
     DirectionButtons,
+    DocumentName,
     DropCapMenu,
     editedBand,
     EditingModeMenu,
@@ -46,11 +47,13 @@ import {
     FontPickers,
     FontStepButtons,
     FormatPainterButton,
+    FormattingMarksButton,
     FullSizeButton,
     HeaderFooterButtons,
     HeaderFooterTools,
     HistoryButtons,
     HorizontalLineButton,
+    HyphenationMenu,
     Icon,
     IndentBoxes,
     IndentButtons,
@@ -59,10 +62,12 @@ import {
     LineNumbersMenu,
     LineSpacingMenu,
     LinkButton,
+    HeadingNumbersMenu,
     ListButtons,
     MarkupViewMenu,
     NavigationButton,
     NewCommentButton,
+    NewCommentKey,
     NoteButtons,
     PageBordersMenu,
     PageBreakButton,
@@ -71,6 +76,7 @@ import {
     PageSetupButton,
     PageSetupMenus,
     ParagraphBordersButton,
+    ParagraphDialogButton,
     ParagraphShadingButton,
     PictureSizeBoxes,
     PictureSizeButton,
@@ -81,6 +87,9 @@ import {
     RibbonTab,
     RotateMenu,
     RulerButton,
+    ShapeFillMenu,
+    ShapeOutlineMenu,
+    ShapesMenu,
     ShowCommentsButton,
     SortButton,
     SpacingBoxes,
@@ -93,6 +102,7 @@ import {
     TableLayoutButton,
     TextBoxButton,
     TextDirectionButton,
+    TextMarginsButton,
     ThemeMenu,
     TocButton,
     TrackChangesButton,
@@ -105,6 +115,7 @@ import {
     type FileMenuProps,
 } from '@nge/ui';
 import type { ImageRectCss } from '../state/engine-store';
+import { followDocumentName } from '../state/tab-title';
 
 export interface EditorRibbonProps {
     /** The picture or shape that is selected in the page. */
@@ -115,6 +126,7 @@ export interface EditorRibbonProps {
 
 export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
     const state = createEditorState();
+    followDocumentName(useEngine());
     /* A shape has no picture file behind it. */
     const isPicture = () => (props.selectedObject()?.mediaKey ?? '') !== '';
     const isShape = () => props.selectedObject()?.mediaKey === '';
@@ -129,9 +141,12 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                     <HistoryButtons />
                 </>
             }
+            name={<DocumentName />}
             end={
                 <>
-                    <ShowCommentsButton word="Comments" />
+                    <NewCommentKey>
+                        <ShowCommentsButton word="Comments" />
+                    </NewCommentKey>
                     <EditingModeMenu />
                 </>
             }
@@ -180,8 +195,10 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                             <LineSpacingMenu />
                             <ParagraphBordersButton />
                             <ParagraphShadingButton />
+                            <HeadingNumbersMenu />
                             <RemoveListButton />
                             <SortButton />
+                            <ParagraphDialogButton />
                         </>
                     }
                 >
@@ -243,6 +260,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                     }
                 >
                     <TextBoxButton />
+                    <ShapesMenu />
                     <DropCapMenu />
                 </RibbonGroup>
             </RibbonTab>
@@ -255,6 +273,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                     more={
                         <>
                             <LineNumbersMenu />
+                            <HyphenationMenu />
                             <PageSetupButton />
                         </>
                     }
@@ -325,6 +344,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                 </RibbonGroup>
                 <RibbonGroup label="Show" icon={<Icon name="ruler" />}>
                     <RulerButton />
+                    <FormattingMarksButton />
                     <NavigationButton />
                 </RibbonGroup>
                 <RibbonGroup label="Header and footer" icon={<Icon name="header-footer" />}>
@@ -380,6 +400,13 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
 
             <RibbonTab label="Shape" when={isShape()}>
                 <Show when={isDrawing()}>
+                    <RibbonGroup label="Shape styles" icon={<Icon name="shape-fill" />} keep={4}>
+                        <ShapeFillMenu />
+                        <ShapeOutlineMenu />
+                    </RibbonGroup>
+                    <RibbonGroup label="Text" icon={<Icon name="text-margins" />} keep={0}>
+                        <TextMarginsButton />
+                    </RibbonGroup>
                     <RibbonGroup label="Accessibility" icon={<Icon name="alt-text" />} keep={1}>
                         <AltTextButton />
                     </RibbonGroup>

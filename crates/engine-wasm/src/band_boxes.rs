@@ -271,14 +271,8 @@ impl Engine {
 
     pub(super) fn caret_to_story_start(&mut self) {
         let doc = self.story_doc();
-        let first = doc.and_then(|d| d.path_to_first_paragraph_deep());
-        self.selection = Some(caret_at(first.map_or_else(
-            || bpos_top(0, 0),
-            |path| BridgeLogicalPos {
-                path: engine_to_bridge_path(path),
-                offset: 0,
-            },
-        )));
+        let first = doc.map_or_else(|| bpos_top(0, 0), |d| first_caret(&d));
+        self.selection = Some(caret_at(first));
         self.caret_affinity = CaretAffinity::default();
         self.pending_format = None;
     }
