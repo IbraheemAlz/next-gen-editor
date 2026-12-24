@@ -3335,13 +3335,7 @@ fn build_inline_object_infos(
                 if drawing.is_some()
                     && let Some([shape]) = obj.drawing.as_ref().map(|d| d.shapes.as_slice())
                 {
-                    shape_layout::fit_text_box(
-                        &mut glyph,
-                        shape,
-                        *width_emu,
-                        *height_emu,
-                        scale,
-                    );
+                    shape_layout::fit_text_box(&mut glyph, shape, *width_emu, *height_emu, scale);
                 }
                 let (spec, wrap) = match obj.anchor.as_deref() {
                     Some(anchor) => (

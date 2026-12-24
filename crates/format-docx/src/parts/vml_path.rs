@@ -247,7 +247,11 @@ impl Outline {
     fn put(&mut self, letter: char, points: &[(f64, f64)]) {
         self.body.push(letter);
         for (x, y) in points {
-            let _ = write!(self.body, " {} {}", x - self.origin.0, y - self.origin.1);
+            /* A ten-thousandth of a path unit: far below what is drawn, and
+            it leaves no rounding noise in the text. */
+            let at = |v: f64, origin: f64| ((v - origin) * 10_000.0).round() / 10_000.0;
+            let (x, y) = (at(x, self.origin.0), at(y, self.origin.1));
+            let _ = write!(self.body, " {x} {y}");
         }
         self.body.push('\n');
         if let Some(p) = points.last() {
@@ -262,7 +266,9 @@ impl Outline {
         let mut at = 0;
         while let Some(token) = tokens.get(at) {
             at += 1;
-            let Token::Command(name) = token else { continue };
+            let Token::Command(name) = token else {
+                continue;
+            };
             let from = at;
             while matches!(tokens.get(at), Some(Token::Value(_))) {
                 at += 1;
@@ -449,7 +455,10 @@ mod tests {
         let text = of(xml);
         let parts: Vec<&str> = text.split("p w=").skip(1).collect();
         assert_eq!(parts.len(), 2, "{text}");
-        assert!(parts[0].starts_with("100 h=100\nM 0 50\nC 0 22.38"), "{text}");
+        assert!(
+            parts[0].starts_with("100 h=100\nM 0 50\nC 0 22.38"),
+            "{text}"
+        );
         assert!(parts[1].starts_with("100 h=100 fill=none\nM 0 0\nL 10 20\nC 11 21 12 22 13 23"));
     }
 
@@ -457,10 +466,7 @@ mod tests {
     fn an_arc_runs_the_way_its_command_says() {
         /* A half circle over the box 0,0..100,100 from the left to the right. */
         let over = of(r#"<v:shape coordsize="100,100" path="wr0,0,100,100,0,50,100,50e"/>"#);
-        assert_eq!(
-            over,
-            "p w=100 h=100\nM 0 50\nA 50 50 10800000 10800000\n"
-        );
+        assert_eq!(over, "p w=100 h=100\nM 0 50\nA 50 50 10800000 10800000\n");
         let under = of(r#"<v:shape coordsize="100,100" path="ar0,0,100,100,0,50,100,50e"/>"#);
         assert!(under.ends_with("A 50 50 10800000 -10800000\n"), "{under}");
     }

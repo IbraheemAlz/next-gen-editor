@@ -1132,9 +1132,7 @@ fn lower_shapes(
         bytes_of(&part_names.theme),
     );
     let mut media = std::mem::take(&mut document.media);
-    let mut lower = |blocks: &mut [engine::Block],
-                     part: &str,
-                     rels: &HashMap<String, String>| {
+    let mut lower = |blocks: &mut [engine::Block], part: &str, rels: &HashMap<String, String>| {
         let keys = register_part_media(entries, part, rels, &mut media);
         let extra = std::cell::RefCell::new(&mut media);
         /* The data model of a diagram names the drawing Word saved for it

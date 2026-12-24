@@ -29,7 +29,15 @@ const MAX_TYPES: usize = 1_000;
 
 /// The elements that draw.
 const SHAPES: [&str; 9] = [
-    "shape", "rect", "roundrect", "oval", "line", "polyline", "arc", "curve", "group",
+    "shape",
+    "rect",
+    "roundrect",
+    "oval",
+    "line",
+    "polyline",
+    "arc",
+    "curve",
+    "group",
 ];
 
 /// Lower the first VML shape of a `<w:pict>` / `<w:object>`. `None` leaves
@@ -75,7 +83,10 @@ pub(crate) fn lower(
         return Some(vml.rule(shape, &style).into());
     }
     let anchor = style.anchor(shape.child("wrap").and_then(|w| w.attr("type")).as_deref());
-    if shape.child("textpath").is_some_and(|t| t.on_vml("on", true)) {
+    if shape
+        .child("textpath")
+        .is_some_and(|t| t.on_vml("on", true))
+    {
         /* WordArt; a text watermark is issue #860. It paints nothing rather
         than a box across the page. */
         return Some(Lowered {

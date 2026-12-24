@@ -134,7 +134,14 @@ fn lower_object(io: &mut InlineObject, scope: &PartScope<'_>, types: &mut VmlTyp
 /// A cheap look at the bytes: a plain picture is not parsed again.
 fn may_hold_a_shape(source: &[u8]) -> bool {
     const MARKS: [&[u8]; 8] = [
-        b"<wps:", b"<wpg:", b"<wpc:", b"<v:", b":relIds", b":chart", b":contentPart", b":lockedCanvas",
+        b"<wps:",
+        b"<wpg:",
+        b"<wpc:",
+        b"<v:",
+        b":relIds",
+        b":chart",
+        b":contentPart",
+        b":lockedCanvas",
     ];
     let has = |mark: &[u8]| source.windows(mark.len()).any(|w| w == mark);
     MARKS.iter().any(|m| has(m)) || has(b"<w:object")
@@ -279,7 +286,18 @@ impl Reader<'_> {
         if content.is("pic") {
             return None;
         } else if content.is("wsp") {
-            shapes.push(self.shape(content, ShapeFrame { x_emu: 0, y_emu: 0, width_emu: w, height_emu: h, ..own_frame(content) }, None, text_box));
+            shapes.push(self.shape(
+                content,
+                ShapeFrame {
+                    x_emu: 0,
+                    y_emu: 0,
+                    width_emu: w,
+                    height_emu: h,
+                    ..own_frame(content)
+                },
+                None,
+                text_box,
+            ));
         } else if content.is("wgp") || content.is("lockedCanvas") {
             self.group(content, &whole, true, None, &mut shapes);
         } else if content.is("wpc") {
@@ -499,9 +517,8 @@ impl PartScope<'_> {
     /// The blocks of a `<w:txbxContent>` that is only painted: with its list
     /// markers and picture keys, no source ties.
     pub fn story(&self, content: &[u8]) -> Vec<Block> {
-        let mut blocks =
-            textbox::parse_story(content, self.resolver, &NamespaceScope::default())
-                .unwrap_or_default();
+        let mut blocks = textbox::parse_story(content, self.resolver, &NamespaceScope::default())
+            .unwrap_or_default();
         if !self.numbering.num_instances.is_empty() {
             resolve_markers_blocks(&mut blocks, self.numbering);
         }
@@ -575,7 +592,10 @@ fn geometry(props: &Node) -> ShapeGeometry {
                 .filter_map(|g| {
                     let formula = g.attr("fmla")?;
                     let value = formula.trim().strip_prefix("val")?.trim().parse::<f64>();
-                    Some((g.attr("name")?, value.ok().filter(|v| v.is_finite())? as i64))
+                    Some((
+                        g.attr("name")?,
+                        value.ok().filter(|v| v.is_finite())? as i64,
+                    ))
                 })
                 .collect()
         }),

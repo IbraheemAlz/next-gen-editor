@@ -8,8 +8,8 @@
 //! (`paragraph_cache_key::hash_inline_object`) and what its text depends on.
 
 use crate::{
-    FontStack, LayoutCache, RenderConfig, StyleContext, layout_story_blocks_cut,
-    stamp_block_texts, walk_block_texts,
+    FontStack, LayoutCache, RenderConfig, StyleContext, layout_story_blocks_cut, stamp_block_texts,
+    walk_block_texts,
 };
 use engine::drawing::{
     Drawing, FULL_SCALE, HorizontalRule, RuleAlign, RuleWidth, Shape, ShapeFill, ShapeFrame,
@@ -70,10 +70,7 @@ impl ShapeContext<'_> {
         } = paint_shape(shape, self.px());
         items.extend(paths);
         if let Some(t) = shape.text.as_deref() {
-            items.extend(
-                self.text(t, text, shape.text_color)
-                    .map(DrawingItem::Text),
-            );
+            items.extend(self.text(t, text, shape.text_color).map(DrawingItem::Text));
         }
     }
 
@@ -255,7 +252,10 @@ pub(crate) fn fit_text_box(
         px,
     )
     .text_rect;
-    let (w, h) = ((width_emu as f64 * px) as f32, (height_emu as f64 * px) as f32);
+    let (w, h) = (
+        (width_emu as f64 * px) as f32,
+        (height_emu as f64 * px) as f32,
+    );
     for (inset, by) in glyph.insets.iter_mut().zip([l, t, w - r, h - b]) {
         *inset += by.max(0.0);
     }

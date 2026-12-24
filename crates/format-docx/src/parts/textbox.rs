@@ -546,7 +546,10 @@ impl VmlStyle {
             _ => VRelativeFrom::Paragraph,
         };
         let off = |k: &str| self.len(k, EMU_COORD).unwrap_or(0);
-        let z: i64 = self.get("z-index").and_then(|z| z.parse().ok()).unwrap_or(0);
+        let z: i64 = self
+            .get("z-index")
+            .and_then(|z| z.parse().ok())
+            .unwrap_or(0);
         Some(Box::new(FloatAnchor {
             position_h: HPosition {
                 relative_from: h_rel,

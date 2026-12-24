@@ -415,8 +415,7 @@ fn modified(c: Rgba, m: &Node) -> Rgba {
         b"comp" => return hsl(&|[h, s, l]| [(h + 0.5).rem_euclid(1.0), s, l]),
         b"inv" => return light(&|v| 1.0 - v),
         b"gray" => {
-            let y =
-                0.2126 * decode(rgb[0]) + 0.7152 * decode(rgb[1]) + 0.0722 * decode(rgb[2]);
+            let y = 0.2126 * decode(rgb[0]) + 0.7152 * decode(rgb[1]) + 0.0722 * decode(rgb[2]);
             let y = encode(y);
             return [y, y, y, a];
         }
@@ -678,7 +677,11 @@ mod tests {
         };
         let line = theme.line(Some(own), Some(style), &media).expect("a line");
         assert_eq!(line.width_emu, 19_050, "its own");
-        assert_eq!(line.paint, ShapeFill::Solid([255, 0, 0, 255]), "the style's");
+        assert_eq!(
+            line.paint,
+            ShapeFill::Solid([255, 0, 0, 255]),
+            "the style's"
+        );
         assert_eq!(line.dash, [3_000, 4_000], "round caps lengthen a dash");
         assert_eq!(line.join, ShapeLineJoin::Miter);
         let tail = line.tail.expect("arrow");
