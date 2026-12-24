@@ -2027,7 +2027,7 @@ export const ARABIC: Words = {
     },
     'Row {row}, Column {column}': 'الصف {row}، العمود {column}',
     'Shading colour picker': 'منتقي لون التظليل',
-    '#RRGGBB or blank to clear': '#RRGGBB أو فارغ للمسح',
+    '#RRGGBB or blank to clear': '⁧#RRGGBB أو فارغ للمسح\u2069',
 
     /* The Font dialog: effects */
     'Effects and character spacing': 'التأثيرات وتباعد الأحرف',
