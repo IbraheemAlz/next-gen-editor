@@ -206,3 +206,29 @@ fn a_value_chosen_over_tracked_changes_outlives_the_decision() {
         assert_eq!(shown(&open(&save(&mut e))), chosen);
     }
 }
+
+/// A control that holds nothing but another control: the inner one shows its
+/// prompt, and that is what the outer one holds.
+#[test]
+fn of_two_controls_emptied_in_each_other_one_shows_a_prompt() {
+    let inner = "<w:sdt><w:sdtPr><w:id w:val=\"42\"/><w:text/></w:sdtPr><w:sdtContent>\
+                 <w:ins w:id=\"90\" w:author=\"A\" w:date=\"2026-12-24T09:00:00Z\"><w:r>\
+                 <w:t>old</w:t></w:r></w:ins></w:sdtContent></w:sdt>";
+    let body = format!(
+        "<w:p>{}<w:sdt><w:sdtPr><w:id w:val=\"41\"/></w:sdtPr><w:sdtContent>{inner}\
+         </w:sdtContent></w:sdt>{}</w:p>",
+        run("Name: "),
+        run(" .")
+    );
+    let text = |e: &Engine| {
+        let at = engine::BlockPath::top(0);
+        let line = e.undo.stored().paragraph_at_path(&at).expect("a line");
+        line.text.to_string()
+    };
+    let mut e = open(&docx_with_styles(&body, STYLES));
+    done(apply(&mut e, Command::RejectAllRevisions));
+    let line = format!("Name: {PROMPT} .");
+    assert_eq!(text(&e), line);
+    assert_eq!(shown(&e).iter().filter(|(_, prompt)| *prompt).count(), 1);
+    assert_eq!(text(&open(&save(&mut e))), line);
+}

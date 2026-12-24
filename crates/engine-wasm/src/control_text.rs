@@ -173,6 +173,12 @@ impl Engine {
             });
             emptied.retain(|c| !known.contains(&c.control.id));
             for c in emptied.iter().rev() {
+                /* One that holds another one is not empty any more once that
+                one shows its prompt. */
+                let shares = emptied.iter().any(|o| o != c && o.start == c.start);
+                if shares && !tree.controls_without_prompt().contains(c) {
+                    continue;
+                }
                 if let Some((with, start, end)) = self.with_placeholder(&tree, c) {
                     tree = with;
                     prompts.0.push((at.clone(), start, end));
