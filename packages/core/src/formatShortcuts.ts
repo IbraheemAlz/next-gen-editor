@@ -1,6 +1,6 @@
 /**
- * Issue #848 — Word's formatting shortcuts, and the breaks (issues #871 /
- * #1041), as ONE table. The host's key
+ * Issue #848 — Word's formatting shortcuts, the breaks (issues #871 / #1041)
+ * and the new comment (issue #1280), as ONE table. The host's key
  * handler asks {@link formatShortcut} what a press does; a toolbar button
  * writes its key into its tooltip with {@link withShortcut}, so the two
  * never disagree. The table with its sources is UX_BEHAVIOR_SPEC §IX.
@@ -16,6 +16,7 @@
  * position, so the engine acts on its LIVE selection and a key pressed
  * right after typing needs no state of the shell's.
  */
+import { t } from './i18n';
 import { shortcutChord, shortcutCode, typesAltGrCharacter, type ChordKeyEvent } from './keyChord';
 import type { Command, FormattingToggle, SelectionFormat } from './types';
 
@@ -25,13 +26,14 @@ export interface FormatKeyEvent extends ChordKeyEvent {
 }
 
 /** `ctrl` is Cmd on a Mac too (`shortcutChord`). `cmd-shift` is a Mac
- *  binding only; `alt-shift` is none there (Option types a character). */
-type Mods = 'ctrl' | 'ctrl-shift' | 'ctrl-alt' | 'cmd-shift' | 'alt-shift' | 'shift';
+ *  binding only; `alt` and `alt-shift` are none there (Option types a
+ *  character). */
+type Mods = 'ctrl' | 'ctrl-shift' | 'ctrl-alt' | 'cmd-shift' | 'alt' | 'alt-shift' | 'shift';
 
 interface Row {
     /** The first chord a platform has is the one the tooltip shows. */
     readonly keys: readonly (readonly [Mods, string])[];
-    readonly run: Command | 'font-dialog';
+    readonly run: Command | 'font-dialog' | 'formatting-marks' | 'new-comment';
 }
 
 const op = (what: SelectionFormat): Command => ({ type: 'FORMAT_SELECTION', op: what });
@@ -99,6 +101,7 @@ const TABLE = {
         run: type('\u2011'),
     },
     'optional-hyphen': { keys: [['ctrl-alt', 'Minus']], run: type('\u00ad') },
+    'new-comment': { keys: [['ctrl-alt', 'KeyM']], run: 'new-comment' },
     'page-break': {
         keys: [
             ['ctrl', 'Enter'],
@@ -113,10 +116,13 @@ const TABLE = {
         ],
         run: { type: 'INSERT_COLUMN_BREAK' },
     },
+    equation: { keys: [['alt', 'Equal']], run: { type: 'INSERT_EQUATION' } },
+    'formatting-marks': { keys: [['ctrl-shift', 'KeyP']], run: 'formatting-marks' },
 } as const satisfies Readonly<Record<string, Row>>;
 
 export type FormatShortcutId = keyof typeof TABLE;
-/** What a formatting key does: post this command, or open a dialog. */
+/** What a key does: post this command, or ask the control that owns it
+ *  (`requestUi`). */
 export type FormatShortcutAction = Row['run'];
 
 const ROWS: Readonly<Record<FormatShortcutId, Row>> = TABLE;
@@ -139,6 +145,9 @@ function holds(mods: Mods, e: FormatKeyEvent, apple: boolean): boolean {
             return chord === 'ctrl-alt' && !e.shiftKey;
         case 'cmd-shift':
             return chord === 'ctrl' && e.metaKey && e.shiftKey;
+        case 'alt':
+            if (e.ctrlKey || e.metaKey || apple || typesAltGrCharacter(e)) return false;
+            return e.altKey && (!e.shiftKey || e.key === '=');
         default: {
             if (e.ctrlKey || e.metaKey || !e.shiftKey || typesAltGrCharacter(e)) return false;
             return mods === 'shift' ? !e.altKey : e.altKey && !apple;
@@ -157,7 +166,8 @@ export function formatShortcut(
     apple = onApple(),
 ): FormatShortcutAction | undefined {
     if (isLayoutZoomKey(e)) return undefined;
-    const pressed = shortcutCode(e);
+    /* Alt+= is where the layout types `=` (German: Shift+0). */
+    const pressed = e.altKey && e.key === '=' ? 'Equal' : shortcutCode(e);
     for (const id of FORMAT_SHORTCUT_IDS) {
         const row = ROWS[id];
         if (row.keys.some(([mods, code]) => code === pressed && holds(mods, e, apple))) {
@@ -167,18 +177,31 @@ export function formatShortcut(
     return undefined;
 }
 
+/** A key and what is held with it: also those outside this table, for the
+ *  list of all keys (`@nge/ui` `keyList.ts`). */
+export type KeyChord = readonly [Mods | 'none' | 'alt' | 'cmd-alt-shift', string];
+
 const KEY_NAMES: Readonly<Record<string, string>> = {
     Equal: '=',
     Minus: '-',
     Slash: '/',
     BracketLeft: '[',
     BracketRight: ']',
+    ArrowLeft: '←',
+    ArrowRight: '→',
+    ArrowUp: '↑',
+    ArrowDown: '↓',
+    PageUp: 'Page Up',
+    PageDown: 'Page Down',
+    Escape: 'Esc',
+    ContextMenu: 'Menu',
 };
-/** macOS keeps these with Cmd (Spotlight, Quit, Minimise): there the key is
- *  Control. */
-const CONTROL_ON_APPLE = new Set(['Space', 'KeyQ', 'KeyM']);
+/** macOS keeps these with Cmd (Spotlight, Quit, Minimise, Hide): there the key
+ *  is Control. */
+const CONTROL_ON_APPLE = new Set(['Space', 'KeyQ', 'KeyM', 'KeyH']);
 
-function chordLabel(mods: Mods, code: string, apple: boolean): string {
+/** `Ctrl+Shift+>`, on a Mac `⇧⌘>`. */
+export function chordLabel([mods, code]: KeyChord, apple = onApple()): string {
     const shifted = mods.includes('shift');
     const name =
         code === 'Period'
@@ -189,25 +212,30 @@ function chordLabel(mods: Mods, code: string, apple: boolean): string {
               ? shifted
                   ? '<'
                   : ','
-              : (KEY_NAMES[code] ?? code.replace(/^(Key|Digit)/, ''));
-    if (!apple) {
-        const parts = mods.split('-').map((m) => m[0]!.toUpperCase() + m.slice(1));
-        return [...parts, name].join('+');
-    }
+              : (KEY_NAMES[code] ?? code.replace(/^(Key|Digit|Numpad)/, ''));
+    const held = mods === 'none' ? [] : mods.split('-');
+    if (!apple) return [...held.map((m) => m[0]!.toUpperCase() + m.slice(1)), name].join('+');
     const ctrl = CONTROL_ON_APPLE.has(code) ? '⌃' : '';
     const cmd = /ctrl|cmd/.test(mods) && !ctrl ? '⌘' : '';
     return `${ctrl}${mods.includes('alt') ? '⌥' : ''}${shifted ? '⇧' : ''}${cmd}${name}`;
 }
 
+/** The chords of a row that this platform has. */
+export function formatShortcutKeys(id: FormatShortcutId, apple = onApple()): readonly KeyChord[] {
+    return ROWS[id].keys.filter(([mods]) =>
+        apple ? !mods.startsWith('alt') : mods !== 'cmd-shift',
+    );
+}
+
 /** The key as a tooltip or a menu row shows it (`Ctrl+Shift+>`, `⌥⌘C`), if
  *  this platform has one. */
 export function formatShortcutLabel(id: FormatShortcutId, apple = onApple()): string | undefined {
-    const chord = ROWS[id].keys.find(([mods]) => mods !== (apple ? 'alt-shift' : 'cmd-shift'));
-    return chord && chordLabel(chord[0], chord[1], apple);
+    const [first] = formatShortcutKeys(id, apple);
+    return first && chordLabel(first, apple);
 }
 
 /** `title` with the shortcut behind it: `Bold (Ctrl+B)`. */
 export function withShortcut(title: string, id: FormatShortcutId, apple = onApple()): string {
     const label = formatShortcutLabel(id, apple);
-    return label ? `${title} (${label})` : title;
+    return label ? t('{what} ({keys})', { what: title, keys: label }) : title;
 }

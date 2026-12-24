@@ -23,6 +23,7 @@
  * — an empty 0x07 mark with `sprmPFInTable` + `sprmPFTtp`, the row's
  * `sprmTDefTable` (its cell edges, no TC80s) and single 1/2 pt table borders
  * (`sprmTTableBorders80`). */
+import { DocCipher } from './doc-password';
 
 export interface DocRun {
     text: string;
@@ -284,6 +285,7 @@ function streams(
     paras: DocPara[],
     sheet?: DocStyleSheet,
     reviewers?: string[],
+    encryption: number[] = [],
 ): { word: Uint8Array; table: Uint8Array } {
     const word = new Bytes();
     word.padTo(TEXT_AT);
@@ -330,6 +332,7 @@ function streams(
     word.bytes(fkpPage(papx, true));
 
     const table = new Bytes();
+    table.bytes(encryption);
     /* Clx: one Pcdt (clxt 2, lcb) holding PlcPcd = aCp[2] + one Pcd. */
     table.u8(0x02);
     table.u32(4 * 2 + 8);
@@ -338,7 +341,7 @@ function streams(
     table.u16(0); // Pcd flags
     table.u32(TEXT_AT); // FcCompressed: fCompressed 0, fc = byte offset
     table.u16(0); // Prm
-    const clx = [0, table.length];
+    const clx = [encryption.length, table.length - encryption.length];
     const bin = (pn: number) => {
         table.align(2);
         const at = table.length;
@@ -363,8 +366,9 @@ function streams(
     word.put16(0x00, 0xa5ec); // wIdent
     word.put16(0x02, 0x00c1); // nFib
     word.put16(0x06, 0x0409); // lid
-    word.put16(0x0a, 0x0200); // fWhichTblStm: 1Table
+    word.put16(0x0a, encryption.length > 0 ? 0x0300 : 0x0200); // fWhichTblStm: 1Table (fEncrypted)
     word.put16(0x0c, 0x00bf); // nFibBack
+    word.put32(0x0e, encryption.length); // lKey
     word.put16(0x20, 0x000e); // csw
     word.put16(0x3e, 0x0016); // cslw
     word.padTo(4096);
@@ -474,14 +478,18 @@ function compoundFile(entries: [string, Uint8Array][]): Uint8Array {
     return out;
 }
 
-/** The `.doc` file of `paras`, with `sheet`'s style sheet and font table and
- *  the names of its `reviewers` (the first one is nobody known) when given. */
+/** The `.doc` file of `paras`, with `sheet`'s style sheet and font table, the
+ *  names of its `reviewers` (the first one is nobody known) and the `password`
+ *  it opens with, when given. */
 export function buildDoc(
     paras: DocPara[],
     sheet?: DocStyleSheet,
     reviewers?: string[],
+    password?: string,
 ): Uint8Array {
-    const { word, table } = streams(paras, sheet, reviewers);
+    const cipher = password === undefined ? undefined : new DocCipher(password);
+    const { word, table } = streams(paras, sheet, reviewers, cipher?.header());
+    cipher?.encrypt(word, table);
     return compoundFile([
         ['WordDocument', word],
         ['1Table', table],

@@ -30,12 +30,17 @@ paths:
   2048 bytes, objects 500 and 64 MiB of them unpacked) and looks at a byte a fixed number of times. Addresses go
   through `safe_link_target`, a field code through the allow-list `html_field::PASTED`: nothing that reads a file,
   runs, asks or fetches is pasted as a field, only as its text.
+- **A budget that is used up ends its loop (#1145):** what waited for it is given up (merges end, a style is not read
+  again), never asked for once more. What a paste may add or have read again is ONE amount for its text and all its
+  notes (`HtmlTarget::{fill, again}`), and a whole table's merges are read by `Table::merge_owners`, not cell by cell.
+  The fuzz target `html_reader` makes such markup.
 - **Three audiences, three texts.** Other programs get CSS they know, our reader the same markup plus `data-nge-*`,
   a text field the plain text (a line break is a new line, no U+FFFC). Chrome keeps `data-nge-*`, `mso-*`,
   comments and empty spans on all four clipboard paths; the async ones turn `href="#x"` into an address of the
   page, so a place in the document is also in `data-nge-href`.
 - **Hidden text is on no flavour.** The copy that has it (`CLIPBOARD_PAYLOAD.own_html`) stays in the page
-  (`own-copy.ts`) and only the paste of that very copy, in that page, gets it. Deleted text is on none.
+  (`own-copy.ts`) and only the paste of that very copy, in that page, gets it. Deleted text is on none. A cut of
+  whole paragraphs keeps `cut_html` there instead (`asCut`, #1195): it ends with the mark the cut took.
 - **A field** is `data-nge-field` (and Word's `mso-field-code`, `mso-field-lock`) around its result; one over several
   paragraphs is written as Word's `supportFields` comments; a `HYPERLINK` is a link. A text form field also has its
   settings.
@@ -56,7 +61,8 @@ paths:
 - **A pasted line of plain text is typed text** (`paste_lines.rs`, #1094 / #309 / #1124): every line is a paragraph like
   the one it goes into, all in the ONE look typing has at that place (the first replaced character's, armed formatting,
   a link's without the link). One line goes the way of typing itself (`plain_paste.rs`). The blocks are made first and
-  put in at once (`put_in`): a paste never inserts in a loop.
+  put in at once (`put_in`): a paste never inserts in a loop. So a line costs what an HTML paragraph does, and both have
+  one bound (`MAX_PASTE_PIECES`, `paste-plan.ts`).
 - **A paste goes into the content control it is pasted into** (`control_text.rs`, #1120), in the place of its prompt. Of
   several paragraphs the first goes into a control in the line, the rest behind it. A control that holds text alone gets
   the text of it in its own look, its lines joined by a line break where it takes several, else by a space; what is no
@@ -92,6 +98,13 @@ paths:
   `linkPlace.ts` puts them. The PDF's side table (`walk_story_semantics`) holds EVERY story, in the order of
   `para_texts`, and `bookmarks_of` is the one reading of where a bookmark is, for an exported HTML file too: it asks
   once per story and gives a name one `id` (`Media::story`).
+- **Two readings of links (#1035):** `Paragraph::links()` is what an edit may touch, `followed_links()` adds the
+  cross-references, for whoever follows, shows or exports. A reference has the card without its tools.
+- **The link of a picture (#894)** is `Hyperlink::in_drawing`, over exactly its U+FFFC: Word writes it into the object's
+  own `<wp:docPr>` (`object_props.rs` alone edits that), its row belongs to the part the picture stands in. A
+  `<w:hyperlink>` around the picture wins, and is what a NEW link on one becomes. A floating picture is found at its
+  turned frame, before the text under it, one behind the text after it (`links.rs` `link_under`); its card and its
+  mirror are the picture's. In review mode the link changes in place: no text does.
 
 ## Rules that stood in CLAUDE.md until 2026-12-24
 
@@ -106,7 +119,7 @@ paths:
   HTML — Word's `<style>` `@list` rules survive only there — and a
   screenshot's picture file), else the async clipboard; ONE pure decision,
   `ts/src/input/paste-plan.ts` `planPaste`, picks picture / HTML / plain. A
-  picture alone goes in through `INSERT_IMAGE` (`FitWidth`), and an insert
+  picture alone goes in through `INSERT_IMAGE` (`PICTURE_FIT`), and an insert
   aimed at the live selection REPLACES it (`do_insert_image` → `paste_base`).
   `PASTE_HTML` answers `SELECTION_CHANGED.pictures_not_pasted` (per
   `PictureSkipReason`: too large, unsupported format, web address — never

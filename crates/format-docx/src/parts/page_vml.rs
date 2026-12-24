@@ -1,5 +1,6 @@
-//! Issue #860 — the two VML objects Word still writes for its own
-//! commands: the text watermark of a header and the horizontal line.
+//! Issue #860 — the VML objects Word still writes for its own commands: the
+//! text watermark of a header, the horizontal line and (issue #934) the
+//! picture watermark.
 //!
 //! ```xml
 //! <w:pict><v:shapetype id="_x0000_t136" …>…</v:shapetype>
@@ -11,18 +12,22 @@
 //!                 fillcolor="#a0a0a0" stroked="f"/></w:pict>
 //! ```
 //!
-//! Exactly these shapes are read; every other VML shape stays what the
-//! general readers make of it. The object keeps its source element, and the
-//! writer uses it while it still says what the model says ([`is_current`]).
+//! Exactly these two shapes are read; every other VML shape stays what the
+//! general readers make of it, a picture watermark a picture with a name. The
+//! object keeps its source element, and the writer uses it while it still says
+//! what the model says ([`is_current`]).
 
 use crate::parts::textbox::vml_color;
 use crate::schema::drawing::vml_length_emu;
 use crate::schema::measure::{EMU_COORD, css_length_emu, vml_angle};
 use engine::horizontal_line::{HorizontalLine, HorizontalLineAlign, HorizontalLineWidth};
-use engine::watermark::{MAX_WATERMARK_CHARS, TEXT_WATERMARK_NAME, Watermark};
+use engine::watermark::{
+    MAX_WATERMARK_CHARS, PICTURE_WATERMARK_NAME, TEXT_WATERMARK_NAME, Watermark, as_watermark,
+    watermark_anchor,
+};
 use engine::{
-    EMU_PER_PT, FloatAlign, FloatAnchor, FloatOffset, HRelativeFrom, InlineKind, InlineObject,
-    VRelativeFrom,
+    EMU_PER_PT, FloatAlign, FloatAnchor, FloatOffset, HRelativeFrom, ImageFraming, InlineKind,
+    InlineObject, VRelativeFrom,
 };
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
@@ -183,7 +188,7 @@ pub(crate) fn picture_anchor(style: &str) -> FloatAnchor {
 }
 
 fn anchor(style: &[(String, String)]) -> FloatAnchor {
-    let mut a = engine::watermark::watermark_anchor();
+    let mut a = watermark_anchor();
     a.position_h.relative_from = match get(style, "mso-position-horizontal-relative") {
         Some("margin") => HRelativeFrom::Margin,
         Some("page") => HRelativeFrom::Page,
@@ -331,19 +336,91 @@ fn watermark_element(w: &Watermark, id: u32) -> String {
         font.push_str(";font-style:italic");
     }
     format!(
-        "<w:pict{NS}>{TEXT_PATH_TYPE}<v:shape id=\"{name}{id}\" \
-o:spid=\"_x0000_s{}\" type=\"#_x0000_t136\" style=\"position:absolute;margin-left:0;\
-margin-top:0;width:{}pt;height:{}pt;{rotation}z-index:-251658240;\
-mso-position-horizontal:center;mso-position-horizontal-relative:margin;\
-mso-position-vertical:center;mso-position-vertical-relative:margin\" o:allowincell=\"f\" \
-fillcolor=\"#{r:02x}{g:02x}{b:02x}\" stroked=\"f\">{fill}<v:textpath style=\"{}\" \
-string=\"{}\"/><w10:wrap anchorx=\"margin\" anchory=\"margin\"/></v:shape></w:pict>",
-        2048 + id,
-        pt(w.width_emu),
-        pt(w.height_emu),
+        "<w:pict{NS}>{TEXT_PATH_TYPE}{} fillcolor=\"#{r:02x}{g:02x}{b:02x}\" stroked=\"f\">\
+{fill}<v:textpath style=\"{}\" string=\"{}\"/>{IN_THE_MARGINS}</v:shape></w:pict>",
+        shape_head(name, id, 136, (w.width_emu, w.height_emu), &rotation),
         escaped(&font),
         escaped(&w.text),
     )
+}
+
+/// The start tag of a watermark's shape in the middle of the margins, up to
+/// the attributes of its kind.
+fn shape_head(name: &str, id: u32, spt: u32, (w, h): (i64, i64), turn: &str) -> String {
+    format!(
+        "<v:shape id=\"{name}{id}\" o:spid=\"_x0000_s{}\" type=\"#_x0000_t{spt}\" \
+style=\"position:absolute;margin-left:0;margin-top:0;width:{}pt;height:{}pt;{turn}\
+z-index:-251658240;mso-position-horizontal:center;mso-position-horizontal-relative:margin;\
+mso-position-vertical:center;mso-position-vertical-relative:margin\" o:allowincell=\"f\"",
+        2048 + id,
+        pt(w),
+        pt(h),
+    )
+}
+
+const IN_THE_MARGINS: &str = "<w10:wrap anchorx=\"margin\" anchory=\"margin\"/>";
+
+/// The shape type of a picture, as Word declares it.
+const PICTURE_TYPE: &str = concat!(
+    r##"<v:shapetype id="_x0000_t75" coordsize="21600,21600" o:spt="75" o:preferrelative="t" "##,
+    r##"path="m@4@5l@4@11@9@11@9@5xe" filled="f" stroked="f"><v:stroke joinstyle="miter"/>"##,
+    r##"<v:formulas><v:f eqn="if lineDrawn pixelLineWidth 0"/><v:f eqn="sum @0 1 0"/>"##,
+    r##"<v:f eqn="sum 0 0 @1"/><v:f eqn="prod @2 1 2"/><v:f eqn="prod @3 21600 pixelWidth"/>"##,
+    r##"<v:f eqn="prod @3 21600 pixelHeight"/><v:f eqn="sum @0 0 1"/><v:f eqn="prod @6 1 2"/>"##,
+    r##"<v:f eqn="prod @7 21600 pixelWidth"/><v:f eqn="sum @8 21600 0"/>"##,
+    r##"<v:f eqn="prod @7 21600 pixelHeight"/><v:f eqn="sum @10 21600 0"/></v:formulas>"##,
+    r##"<v:path o:extrusionok="f" gradientshapeok="t" o:connecttype="rect"/>"##,
+    r##"<o:lock v:ext="edit" aspectratio="t"/></v:shapetype>"##,
+);
+
+/// Issue #934 — the `<w:pict>` of a picture watermark made here. `None` for
+/// any other picture, and for one that says more than Word's own does (it was
+/// moved, turned, cropped or described): that one is written as a drawing,
+/// under the same name.
+pub(crate) fn picture_watermark(obj: &InlineObject, id: impl FnOnce() -> u32) -> Option<String> {
+    let InlineKind::Image {
+        rel_id,
+        width_emu,
+        height_emu,
+        framing,
+        ..
+    } = &obj.kind
+    else {
+        return None;
+    };
+    as_watermark(obj).filter(|_| obj.source_xml.is_none())?;
+    let place = FloatAnchor {
+        doc_pr_xml: obj.anchor.as_ref()?.doc_pr_xml.clone(),
+        ..watermark_anchor()
+    };
+    let look = ImageFraming {
+        washout: framing.washout,
+        ..Default::default()
+    };
+    let described = |a: engine::AltText| !a.text.is_empty() || a.decorative == Some(true);
+    if obj.anchor.as_deref() != Some(&place)
+        || *framing != look
+        || obj.alt_text().is_some_and(described)
+    {
+        return None;
+    }
+    let pale = if framing.washout {
+        " gain=\"19661f\" blacklevel=\"22938f\""
+    } else {
+        ""
+    };
+    Some(format!(
+        "<w:pict{NS}>{PICTURE_TYPE}{}><v:imagedata r:id=\"{}\" o:title=\"\"{pale}/>\
+{IN_THE_MARGINS}</v:shape></w:pict>",
+        shape_head(
+            PICTURE_WATERMARK_NAME,
+            id(),
+            75,
+            (*width_emu, *height_emu),
+            ""
+        ),
+        escaped(rel_id),
+    ))
 }
 
 fn pt_free(v: f64) -> String {

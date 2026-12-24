@@ -1,5 +1,5 @@
-/* Issue #438 - `takeSnapshot`'s decisions (#85 / #212 / #268 / #314 / #333),
- * with the engine reply and the IndexedDB write scripted. */
+/* Issue #438 - `takeSnapshot`'s decisions (#85 / #212 / #268 / #314 / #333 /
+ * #446), with the engine reply and the IndexedDB write scripted. */
 import { describe, expect, it } from 'vitest';
 import {
     newSnapshotState,
@@ -18,6 +18,7 @@ interface Persisted {
     bytes: Uint8Array;
     pkg: SnapshotPackage | undefined;
     pin: boolean;
+    alone: boolean;
 }
 
 function harness(opts: { reply?: (seq: number, known: string | undefined) => SnapshotReply | Error } = {}) {
@@ -40,7 +41,7 @@ function harness(opts: { reply?: (seq: number, known: string | undefined) => Sna
             return r;
         },
         persist: (seq, b, pkg, o) => {
-            persisted.push({ seq, bytes: b, pkg, pin: o.pin });
+            persisted.push({ seq, bytes: b, pkg, ...o });
             if (autoFail !== undefined) return Promise.reject(autoFail);
             return new Promise<void>((resolve, reject) => settle.push({ resolve, reject }));
         },
@@ -112,7 +113,9 @@ describe('takeSnapshotFlow', () => {
         const h = harness();
         expect(await takeSnapshotFlow(7, h.state, h.deps)).toBe('persisting');
         expect(h.state.lastSnapshotAt).toBe(7);
-        expect(h.persisted).toEqual([{ seq: 7, bytes: bytes(7), pkg: undefined, pin: false }]);
+        expect(h.persisted).toEqual([
+            { seq: 7, bytes: bytes(7), pkg: undefined, pin: false, alone: false },
+        ]);
         h.settle[0]!.resolve();
         await h.flush();
         expect(h.oks()).toBe(1);
@@ -194,6 +197,48 @@ describe('takeSnapshotFlow', () => {
         h.settle[0]!.resolve();
         await h.flush();
         expect(h.state.pinNextSnapshot).toBe(false);
+    });
+
+    /* Issue #446 - the document got a password, or lost it. */
+    describe('the snapshot that is alone', () => {
+        const engine = () =>
+            harness({
+                reply: (seq, known) => ({
+                    type: 'SNAPSHOT',
+                    bytes: bytes(seq),
+                    package_hash: 'h1',
+                    ...(known === 'h1' ? {} : { package: bytes(99) }),
+                }),
+            });
+
+        it('is the pinned base and brings the package along, which goes with the rest', async () => {
+            const h = engine();
+            h.state.committedPackageHash = 'h1';
+            h.state.aloneNextSnapshot = true;
+            await takeSnapshotFlow(1, h.state, h.deps);
+            await takeSnapshotFlow(2, h.state, h.deps);
+            expect(h.known).toEqual([undefined, 'h1']);
+            const pkg = { hash: 'h1', bytes: bytes(99) };
+            expect(h.persisted).toMatchObject([
+                { seq: 1, pin: true, alone: true, pkg },
+                { seq: 2, pin: false, alone: false, pkg },
+            ]);
+        });
+
+        it('is still to come when its write failed, or the engine gave none', async () => {
+            const h = engine();
+            h.state.aloneNextSnapshot = true;
+            await takeSnapshotFlow(1, h.state, h.deps);
+            expect(h.state.aloneNextSnapshot).toBe(false);
+            h.settle[0]!.reject(new Error('x'));
+            await Promise.allSettled(h.writes);
+            expect(h.state).toMatchObject({ aloneNextSnapshot: true, pinNextSnapshot: true });
+
+            const refused = harness({ reply: () => new Error('not now') });
+            refused.state.aloneNextSnapshot = true;
+            await takeSnapshotFlow(1, refused.state, refused.deps);
+            expect(refused.state.aloneNextSnapshot).toBe(true);
+        });
     });
 
     describe('package bookkeeping (#212 / #314)', () => {

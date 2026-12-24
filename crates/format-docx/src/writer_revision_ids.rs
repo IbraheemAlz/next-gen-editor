@@ -98,6 +98,20 @@ pub(super) fn token(id: Option<u32>) -> String {
     }
 }
 
+/// Issue #306 — the start tag `tag` of an annotation, as a file spells it and
+/// without its end, with [`token`]`(id)` for its id.
+pub(super) fn with_token(tag: &str, id: Option<u32>) -> String {
+    let mut out = tag.to_owned();
+    let Some(found) = start_tags(tag.as_bytes()).next() else {
+        return out;
+    };
+    match found.id {
+        Some((s, e, _)) => out.replace_range(s..e, &token(id)),
+        None => out.insert_str(1 + found.name.len(), &format!(" w:id=\"{}\"", token(id))),
+    }
+    out
+}
+
 /// Issue #282 — `xml` with every token written as the number it stands
 /// for (a KEEP `n` as `n`, a FRESH one as `0`): what a re-read of
 /// not-yet-finalized content sees, for verification only. Issue #656 —
@@ -309,7 +323,7 @@ fn start_tags(xml: &[u8]) -> impl Iterator<Item = StartTag<'_>> {
 
 /// The `>` that ends the tag whose name starts at `from`: the first one
 /// outside a quoted attribute value (`xml.len()` when the tag never ends).
-fn tag_end(xml: &[u8], from: usize) -> usize {
+pub(super) fn tag_end(xml: &[u8], from: usize) -> usize {
     let mut quote: Option<u8> = None;
     for (k, &b) in xml[from..].iter().enumerate() {
         match quote {
@@ -324,11 +338,23 @@ fn tag_end(xml: &[u8], from: usize) -> usize {
 }
 
 /// The `w:id` attribute value within `xml[from..to)` (one start tag's
-/// attribute list). Issue #656 — the list is read attribute by attribute
-/// (`name = "value"`), so a ` w:id='7'` spelled INSIDE another value (an
-/// author's name) is never taken for the tag's id; a malformed list ends
-/// the read.
+/// attribute list).
 fn id_attr(xml: &[u8], from: usize, to: usize) -> Option<(usize, usize, IdValue)> {
+    let (s, e) = attr_span(xml, from, to, b"w:id")?;
+    Some((s, e, id_value(&xml[s..e])))
+}
+
+/// Where the value of the attribute `wanted` stands within `xml[from..to)`
+/// (one start tag's attribute list). Issue #656 — the list is read attribute
+/// by attribute (`name = "value"`), so a ` w:id='7'` spelled INSIDE another
+/// value (an author's name) is never taken for the tag's id; a malformed list
+/// ends the read.
+pub(super) fn attr_span(
+    xml: &[u8],
+    from: usize,
+    to: usize,
+    wanted: &[u8],
+) -> Option<(usize, usize)> {
     let skip_ws = |mut j: usize| {
         while j < to && xml[j].is_ascii_whitespace() {
             j += 1;
@@ -357,8 +383,8 @@ fn id_attr(xml: &[u8], from: usize, to: usize) -> Option<(usize, usize, IdValue)
         }
         let vs = j + 1;
         let ve = vs + xml[vs..to].iter().position(|&b| b == quote)?;
-        if name == b"w:id" {
-            return Some((vs, ve, id_value(&xml[vs..ve])));
+        if name == wanted {
+            return Some((vs, ve));
         }
         j = ve + 1;
     }

@@ -5,13 +5,15 @@ use tsify_next::Tsify;
 
 use crate::command::{
     BorderEdges, BridgeCellBorders, BridgeDropCap, BridgeTabStop, FontSlot, HeaderFooterArea,
-    LineNumberRestart, ListKind, PageBorderPages, PageOrientation, PageVerticalAlignment,
+    LineNumberRestart, ListFormat, ListKind, ListScheme, PageBorderPages, PageOrientation,
+    PageVerticalAlignment,
 };
 use crate::common::{
     Alignment, BlockPath, BridgeColumn, BridgePageMarks, Color, ControlState, Direction, DocFormat,
     FontPriority, ImageRect, LogicalPos, LogicalRange, PictureDetails, Rect, RendererDowngrade,
     Script, SelectionKind, TextAttrs,
 };
+use crate::password::FilePasswordState;
 use crate::review::{ChangeBar, MarkupView};
 
 /// `serde(default)` for the user-zoom fields: an absent value means the
@@ -134,6 +136,11 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[tsify(optional)]
         notes: Vec<SaveNote>,
+        /// Issue #1193 - what the bytes are: which of Word's files, or an
+        /// export. Whoever hands them out names the file after it. An older
+        /// payload is a `.docx`.
+        #[serde(default)]
+        format: DocFormat,
     },
     Error {
         message: String,
@@ -646,8 +653,10 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         replaced: Option<ReplaceReport>,
-        /// Issue #846 — the link the collapsed caret touches (its text or
-        /// either end). Additive: skipped on the wire when there is none.
+        /// Issue #846 — the link or cross-reference the collapsed caret
+        /// touches (its text or either end), or the selected picture is in
+        /// or has itself (issue #894). Additive: skipped on the wire when
+        /// there is none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         link_at_caret: Option<LinkInfo>,
@@ -678,6 +687,10 @@ pub enum Event {
         #[serde(default)]
         #[tsify(optional)]
         page_revision: u64,
+        /// Issue #898 — the equation the selection is in or covers alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        equation: Option<crate::EquationState>,
     },
     /// Issue #239 — reply to `SetZoom` / `SetDeviceScale` when no
     /// `RenderPage` has run yet: there is no layout config to fold the
@@ -845,10 +858,15 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         text: Option<String>,
+        /// Issue #1035 — no link to edit, but the cross-reference the caret
+        /// is in: it can be followed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        reference: Option<LinkInfo>,
     },
 
     /// Issue #149 — reply to [`crate::Command::ResolveLinkAtPoint`]; no
-    /// `link` when the point is on none.
+    /// `link` when the point is on none (nor on a cross-reference, #1035).
     LinkTarget {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
@@ -897,6 +915,33 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         fields: Option<crate::TextFieldsReport>,
+    },
+    /// Issue #1221 — reply to [`crate::Command::GetNumbering`]: what the
+    /// list menus show as chosen.
+    Numbering {
+        /// What stands in front of the item at the caret. Absent outside a
+        /// list, and for a marker [`crate::Command::SetListFormat`] cannot
+        /// make by itself (`1.1` holds the numbers of two levels).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        marker: Option<ListFormat>,
+        /// The markers all levels of its list have, when they are one of the
+        /// schemes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        scheme: Option<ListScheme>,
+        /// The bullets and number formats the document's lists have, in the
+        /// order a reader meets them. A bounded number of them.
+        #[serde(default)]
+        used: Vec<crate::ListFormatInUse>,
+        /// Issue #1222 — the number of the item at the caret. Absent for a
+        /// bullet, and outside a list.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        number: Option<i32>,
+        /// Issue #1224 — how the headings number themselves.
+        #[serde(default)]
+        headings: crate::HeadingNumbering,
     },
     /// Issue #864 — reply to [`crate::Command::GetTableStyleGallery`].
     TableStyleGallery {
@@ -964,6 +1009,14 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         own_html: Option<String>,
+        /// Issue #1195 — what a CUT of this selection takes, where that is
+        /// more than a copy: the mark of its last paragraph too, for a
+        /// selection of whole paragraphs. Kept by the shell in the place of
+        /// `own_html` when the selection is cut, so the paste brings back a
+        /// paragraph, not only its letters. Additive.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        cut_html: Option<String>,
     },
 
     /// Sprint 10 — broadcast a short, human-readable message describing
@@ -1064,6 +1117,24 @@ pub enum Event {
         text: String,
         /// Meant as colour emoji: a colour face is wanted.
         emoji: String,
+        /// Issue #908 - the same, emoji by emoji: of each the characters one
+        /// colour face must have to draw it (a family is one picture, or it
+        /// falls apart into people). Additive: skipped on the wire when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        emoji_clusters: Vec<String>,
+        /// Issue #474 - the bold and italic text whose family has no such
+        /// file loaded: it is painted thickened or slanted, in letters of
+        /// another width. Additive: skipped on the wire when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        styles: Vec<MissingStyle>,
+        /// Issue #1196 - the font families the document names, as it spells
+        /// them, that no loaded face is of: their text is drawn in another
+        /// font. Additive: skipped on the wire when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        families: Vec<String>,
     },
 
     /// Issue #858 — the document holds a formula, on whatever page, and no
@@ -1073,6 +1144,14 @@ pub enum Event {
     /// `subscribe()` like [`Event::MissingGlyphs`]: right after it and ahead
     /// of the reply, so whoever awaits the command can wait for the face.
     MathFontWanted,
+
+    /// Issue #445 — whether the open document's file has a password. The
+    /// reply to `SetDocumentPassword`; broadcast ahead of the reply to every
+    /// other command that changed it (another document, a recovery). It never
+    /// holds the password.
+    DocumentPassword {
+        state: FilePasswordState,
+    },
 }
 
 /// Defines [`ErrorKind`], `ErrorKind::ALL` and `ErrorKind::name()` from ONE
@@ -1159,7 +1238,8 @@ pub struct NoteTip {
     pub rect: Option<Rect>,
 }
 
-/// Issues #846 / #149 — one link of the document.
+/// Issues #846 / #149 / #1035 — one link of the document, or a
+/// cross-reference that can be followed like one.
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq)]
 pub struct LinkInfo {
     /// Its paragraph, in the story the link is in.
@@ -1174,11 +1254,18 @@ pub struct LinkInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub tooltip: Option<String>,
-    /// The part of the link on the line of the caret or the pointer, in
-    /// absolute document device px (as `SelectionChanged.rects`).
+    /// The part of the link on the line of the caret or the pointer, or the
+    /// selected or floating picture that has it, in absolute document device
+    /// px (as `SelectionChanged.rects`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub rect: Option<Rect>,
+    /// Issue #1035 — a cross-reference: it is followed like a link, but its
+    /// field decides what it says and where it leads, so no link command
+    /// changes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[tsify(optional)]
+    pub reference: bool,
 }
 
 /// Issue #149 — what following a link does.
@@ -1313,7 +1400,7 @@ pub struct FindRow {
     #[tsify(optional)]
     pub area: Option<crate::HeaderFooterArea>,
     /// `false`: found, but the caret cannot be put there (a text box inside
-    /// a header, a footer or a note). `GoToMatch` steps over it.
+    /// a note, or in a table inside a table). `GoToMatch` steps over it.
     pub reachable: bool,
 }
 
@@ -1342,7 +1429,7 @@ pub struct ReplaceReport {
 /// Issue #387 — one top-level comment's on-canvas highlight
 /// ([`Event::CommentHighlights`]). Replies ride their thread root's range
 /// and are not listed separately.
-#[derive(Serialize, Deserialize, Tsify, Clone, Debug)]
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq)]
 pub struct CommentHighlight {
     /// The comment's `w:id` (the comments rail's `CommentSnapshot.id`).
     pub id: u32,
@@ -1356,6 +1443,11 @@ pub struct CommentHighlight {
     /// yields one narrow marker at its anchor; an anchor the laid-out
     /// lines do not reach yields none.
     pub rects: Vec<Rect>,
+    /// Issue #465 — the paragraph it begins in reads from the right: the
+    /// first rect begins at its right edge.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[tsify(optional)]
+    pub rtl: bool,
 }
 
 error_kinds! {
@@ -1379,7 +1471,9 @@ error_kinds! {
     /// Issue #345 — the file is an encrypted (password-protected) Office
     /// document: an OLE compound file (`D0 CF 11 E0 A1 B1 1A E1`) carrying
     /// an MS-OFFCRYPTO / ECMA-376 Part 2 `EncryptedPackage`, not a ZIP. The
-    /// open was refused; the previous document stays open.
+    /// open was refused; the previous document stays open. Issue #445 — a
+    /// save answers it while the file's password is not known
+    /// ([`crate::FilePasswordState::Forgotten`]).
     EncryptedDocument,
     /// Issue #345 — the document's enforced `w:documentProtection` refused
     /// the command (a read-only document, comments-only, tracked-changes
@@ -1405,6 +1499,9 @@ error_kinds! {
     InTableCell,
     /// `SetFieldInstruction` found no field at the caret.
     NoFieldAtCaret,
+    /// Issue #898 — the equation holds something the editor does not read, and
+    /// a change would lose it. Nothing changed.
+    EquationReadOnly,
     /// The command's target (a comment, style, picture, field, table, text
     /// box chain) does not exist (any more).
     NoSuchTarget,
@@ -1598,6 +1695,12 @@ pub enum ReadWarningKind {
     /// Issue #805 — a `.html` file has pictures the document does not: one
     /// entry per reason (the detail), the count how many.
     PictureNotLoaded,
+    /// Issue #1197 — nothing went wrong: the file is digitally signed. The
+    /// signature stays until a change is saved; it was not checked.
+    DigitallySigned,
+    /// Issue #1193 — nothing went wrong: the file has macros. They stay in
+    /// it and are never run here.
+    MacrosNotRun,
 }
 
 /// Issue #579 - one picture blob a [`Event::ClipboardPayload`] carries:
@@ -1677,6 +1780,16 @@ pub enum SaveNote {
     /// control after an edit and were widened to enclose it so the part
     /// stays well-formed.
     InlineWrapperWidened { count: u32 },
+    /// Issue #1193 - the file asked for may not hold macros, so the
+    /// document's are not in it.
+    MacrosLeftOut,
+    /// Issue #1197 - the document's digital signature does not hold for what
+    /// was changed, so it is not in the file.
+    SignatureRemoved,
+    /// Issue #1190 - `count` content controls were changed whose connection
+    /// to the document's data the editor cannot follow: each is a control of
+    /// its own now, or Word would put the old value back.
+    BindingsRemoved { count: u32 },
 }
 
 /// Issue #485 - the class of a [`SaveNote`], the telemetry code
@@ -1689,6 +1802,9 @@ pub enum SaveNoteKind {
     ForbiddenCharactersReplaced,
     StaleMarkupClamped,
     InlineWrapperWidened,
+    MacrosLeftOut,
+    SignatureRemoved,
+    BindingsRemoved,
 }
 
 impl SaveNote {
@@ -1700,6 +1816,9 @@ impl SaveNote {
             }
             SaveNote::StaleMarkupClamped { .. } => SaveNoteKind::StaleMarkupClamped,
             SaveNote::InlineWrapperWidened { .. } => SaveNoteKind::InlineWrapperWidened,
+            SaveNote::MacrosLeftOut => SaveNoteKind::MacrosLeftOut,
+            SaveNote::SignatureRemoved => SaveNoteKind::SignatureRemoved,
+            SaveNote::BindingsRemoved { .. } => SaveNoteKind::BindingsRemoved,
         }
     }
 
@@ -1707,8 +1826,10 @@ impl SaveNote {
     pub const fn count(&self) -> u32 {
         match self {
             SaveNote::ForbiddenCharactersReplaced { count }
-            | SaveNote::InlineWrapperWidened { count } => *count,
+            | SaveNote::InlineWrapperWidened { count }
+            | SaveNote::BindingsRemoved { count } => *count,
             SaveNote::StaleMarkupClamped { markers } => *markers,
+            SaveNote::MacrosLeftOut | SaveNote::SignatureRemoved => 1,
         }
     }
 }
@@ -1911,6 +2032,11 @@ pub struct BridgeStoryRef {
     /// Issue #70 — 0-based index of the story's owning section; the
     /// UI disables Link-to-Previous at index 0 (nothing precedes it).
     pub section_index: u32,
+    /// Issue #162 — the header or footer the edited TEXT BOX stands in; the
+    /// fields above are then that part's slot. Absent for a box of the body
+    /// and for every other story.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub band: Option<HeaderFooterArea>,
 }
 
 /// Issue #77 — wire shape for the field under the selection
@@ -2180,6 +2306,16 @@ pub struct FontSubstitution {
     pub metric_compatible: bool,
 }
 
+/// Issue #474 — a weight and slant the document asks of a family and no loaded
+/// face of it has ([`Event::MissingGlyphs`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct MissingStyle {
+    /// The loaded id of the family's regular face (`"liberation-serif"`).
+    pub font_id: String,
+    pub bold: bool,
+    pub italic: bool,
+}
+
 /// Issue #423 — [`FontSource`] per script slot.
 ///
 /// Issue #474 — `*_from_theme` records the theme origin independently of
@@ -2217,6 +2353,23 @@ pub struct BridgeSlotFormat {
     pub font_family: String,
     /// Points.
     pub font_size: f32,
+    pub bold: bool,
+    pub italic: bool,
+    /// Issue #430 — what the selected text does not agree on in this slot;
+    /// absent when it agrees on everything, and for a caret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub mixed: Option<BridgeSlotMixed>,
+}
+
+/// Issue #430 — the values of one script slot that differ within the
+/// selection. Unlike [`AttrsMixed`], which reads each run in the set its text
+/// SHOWS, this reads the slot of every run: it is what a write to the slot
+/// (the Font dialog's section for it) replaces.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BridgeSlotMixed {
+    pub font_family: bool,
+    pub font_size: bool,
     pub bold: bool,
     pub italic: bool,
 }
@@ -2346,6 +2499,10 @@ pub enum LayoutDegradeReason {
     /// more pieces than a page may have (a crafted table with thousands of
     /// rows); the rest of them were drawn as solid lines.
     BorderPatternCapped,
+    /// Issue #1159 — a justified line asks for more Kashida strokes than a
+    /// line may hold (Arabic text at a character scale of a few percent); the
+    /// room they were to fill stays white.
+    KashidaCapped,
 }
 
 /// Issue #87 — one degradation note on `Event::Painted`. `page` is the
@@ -2951,6 +3108,7 @@ mod a11y_note_wire_tests {
             bytes: vec![1, 2],
             size: 2,
             notes: vec![],
+            format: DocFormat::Docx,
         })
         .unwrap();
         assert!(clean.get("notes").is_none(), "{clean}");
@@ -2960,7 +3118,10 @@ mod a11y_note_wire_tests {
             "size": 2,
         }))
         .unwrap();
-        assert!(matches!(old, Event::DocumentSaved { notes, .. } if notes.is_empty()));
+        assert!(
+            matches!(old, Event::DocumentSaved { notes, format: DocFormat::Docx, .. }
+            if notes.is_empty())
+        );
         let repaired = serde_json::to_value(Event::DocumentSaved {
             bytes: vec![],
             size: 0,
@@ -2968,7 +3129,11 @@ mod a11y_note_wire_tests {
                 SaveNote::ForbiddenCharactersReplaced { count: 3 },
                 SaveNote::StaleMarkupClamped { markers: 1 },
                 SaveNote::InlineWrapperWidened { count: 2 },
+                SaveNote::MacrosLeftOut,
+                SaveNote::SignatureRemoved,
+                SaveNote::BindingsRemoved { count: 4 },
             ],
+            format: DocFormat::Dotx,
         })
         .unwrap();
         assert_eq!(
@@ -2977,13 +3142,17 @@ mod a11y_note_wire_tests {
                 { "type": "FORBIDDEN_CHARACTERS_REPLACED", "count": 3 },
                 { "type": "STALE_MARKUP_CLAMPED", "markers": 1 },
                 { "type": "INLINE_WRAPPER_WIDENED", "count": 2 },
+                { "type": "MACROS_LEFT_OUT" },
+                { "type": "SIGNATURE_REMOVED" },
+                { "type": "BINDINGS_REMOVED", "count": 4 },
             ])
         );
+        assert_eq!(repaired["format"], "dotx");
         let back: Event = serde_json::from_value(repaired).unwrap();
         let Event::DocumentSaved { notes, .. } = back else {
             panic!("not a DocumentSaved");
         };
-        assert_eq!(notes.len(), 3);
+        assert_eq!(notes.len(), 6);
         assert_eq!(notes[0].kind(), SaveNoteKind::ForbiddenCharactersReplaced);
         assert_eq!(notes[1].count(), 1);
     }
@@ -3046,6 +3215,7 @@ mod a11y_note_wire_tests {
             media: vec![],
             range: None,
             own_html: None,
+            cut_html: None,
         })
         .unwrap();
         assert!(text.get("media").is_none(), "{text}");
@@ -3069,6 +3239,7 @@ mod a11y_note_wire_tests {
             }],
             range: None,
             own_html: None,
+            cut_html: None,
         })
         .unwrap();
         assert_eq!(
@@ -3113,6 +3284,7 @@ mod a11y_note_wire_tests {
                     w: 30.0,
                     h: 12.0,
                 }],
+                rtl: false,
             }],
         })
         .unwrap();

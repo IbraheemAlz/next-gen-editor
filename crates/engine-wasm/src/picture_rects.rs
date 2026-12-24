@@ -7,9 +7,17 @@
 //! `collect_table_line_geom_at`, the note walk `Engine::note_geometry`.
 
 use crate::{
-    BridgeBlockPath, BridgePathStep, Engine, LayoutBlock, MAX_TABLE_LAYOUT_DEPTH, StoryTarget,
-    TableBox, collect_paragraph_image_rects,
+    BridgeBlockPath, BridgePathStep, Engine, EngineBlockPath, LayoutBlock, MAX_TABLE_LAYOUT_DEPTH,
+    TableBox, collect_paragraph_image_rects, collect_text_box_image_rects, engine_to_bridge_path,
+    float_host_path, float_image_rect,
 };
+use layout::FloatBox;
+
+#[cfg(test)]
+thread_local! {
+    /// The pages whose lines were read for pictures.
+    pub(crate) static PAGES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 impl Engine {
     /// `Event::Painted::image_count`: the pictures `GetImageRects` can list
@@ -18,13 +26,112 @@ impl Engine {
     /// picture of its document is listed while its header is open.
     pub(crate) fn picture_count(&self) -> u32 {
         let body = self.shown_image_count();
-        match &self.active_story {
-            StoryTarget::Body | StoryTarget::TextBox { .. } => body,
-            StoryTarget::Header { .. } | StoryTarget::Footer { .. } | StoryTarget::Note { .. } => {
-                body.saturating_add(self.with_selection_doc(|d| d.count_inline_images()))
+        let part = engine::StoryRef::of(self.picture_root());
+        if part.is_body() {
+            return body;
+        }
+        let tree = self.undo.current().story_tree(&part);
+        body.saturating_add(tree.map_or(0, |tree| tree.count_framed_objects()))
+    }
+}
+
+/// The floats of a page or of a text box as they are painted, the lowest
+/// first: the group behind the text, then the one in front of it, each by its
+/// layer.
+pub(crate) fn from_below(floats: &[FloatBox]) -> Vec<&FloatBox> {
+    let mut out: Vec<&FloatBox> = floats.iter().collect();
+    engine::sort::by_key(&mut out, |f| (!f.behind_doc, f.z_order));
+    out
+}
+
+/// Of the text boxes `of_story` the one seen at `(x, y)`, in the space the
+/// floats stand in.
+pub(crate) fn text_box_under(
+    floats: &[FloatBox],
+    (x, y): (f32, f32),
+    of_story: impl Fn(&FloatBox) -> bool,
+) -> Option<&FloatBox> {
+    let within = |at: f32, from: f32, size: f32| at >= from && at <= from + size;
+    from_below(floats).into_iter().rev().find(|f| {
+        f.text_box.is_some()
+            && !f.hidden
+            && within(x, f.origin.x, f.size.width)
+            && within(y, f.origin.y, f.size.height)
+            && of_story(f)
+    })
+}
+
+/// The float `f`, anchored in the paragraph `host` of the story `chain` leads
+/// to; of a text box also what stands in its text, on top of it. A hidden box
+/// shows nothing.
+pub(crate) fn list_float(
+    f: &FloatBox,
+    host: EngineBlockPath,
+    base: (f32, f32),
+    chain: &[(EngineBlockPath, u32)],
+    out: &mut Vec<bridge::ImageRect>,
+) {
+    let boxed = f.text_box.is_some();
+    if boxed && f.hidden {
+        return;
+    }
+    out.push(float_image_rect(
+        f,
+        engine_to_bridge_path(host.clone()),
+        base,
+    ));
+    if boxed {
+        let mut inside = chain.to_vec();
+        inside.push((host, f.at));
+        collect_text_box_image_rects(f, base, &inside, out);
+    }
+}
+
+/// Every picture the body has on `page`, whose absolute top is `page_top` and
+/// whose blocks are at `paths`: in its lines and cells, beside its text and in
+/// its text boxes, which are objects too (issues #83 / #167). The list is in
+/// paint order: of the objects under a point the last one is seen.
+pub(crate) fn collect_body(
+    page: &layout::PageBox,
+    paths: &[EngineBlockPath],
+    page_top: f32,
+    out: &mut Vec<bridge::ImageRect>,
+) {
+    #[cfg(test)]
+    PAGES_READ.set(PAGES_READ.get() + 1);
+    let content_x = page.margins.left;
+    let content_y = page_top + page.margins.top;
+    /* Issue #69 — the paginator placed the floats (`PageBox::floats`,
+    page-relative px); one whose anchor has no path in the body belongs to a
+    header or footer and is an object only while that part is edited (#573). */
+    let floats = from_below(&page.floats);
+    let list = |behind: bool, out: &mut Vec<bridge::ImageRect>| {
+        for f in floats.iter().filter(|f| f.behind_doc == behind) {
+            if let Some(host) = float_host_path(paths, f) {
+                list_float(f, host, (0.0, page_top), &[], out);
             }
         }
+    };
+    list(true, out);
+    for (i, (block, path)) in page.blocks.iter().zip(paths).enumerate() {
+        match block {
+            LayoutBlock::Paragraph(p) => {
+                let column_x = content_x + page.column_band_of(i).x;
+                let path = engine_to_bridge_path(path.clone());
+                collect_paragraph_image_rects(p, (content_x, column_x), content_y, &path, out);
+            }
+            LayoutBlock::Table(t) => collect_table(
+                t,
+                &[BridgePathStep::Block {
+                    idx: path.last_block_index().unwrap_or(0),
+                }],
+                (content_x + t.origin.x, content_y + t.origin.y),
+                0,
+                out,
+            ),
+        }
     }
+    list(false, out);
 }
 
 /// Every picture in the cells of `table`, nested tables included. `path` is
@@ -47,9 +154,14 @@ pub(crate) fn collect_table(
             if cell.v_merge == engine::VMergeRole::Continue {
                 continue;
             }
-            /* Issue #377 - the padded content origin, where it is painted. */
-            let content_x = x + row.origin.x + cell.origin.x + cell.padding_left;
-            let content_y = y + row.origin.y + cell.origin.y + cell.padding_top;
+            /* Where the content is painted; turned text (issue #1061) is
+            walked in its own space and its pictures put on the page after. */
+            let inside = cell.content_transform().then(layout::Transform::translate(
+                x + row.origin.x,
+                y + row.origin.y,
+            ));
+            let (content_x, content_y) = inside.as_translation().unwrap_or((0.0, 0.0));
+            let first = out.len();
             /* Issue #91 - a fragment of a split table re-bases its rows and a
             cut cell its content: the model's own numbers. */
             let (source_row, col) = row.source_cell(c);
@@ -65,15 +177,9 @@ pub(crate) fn collect_table(
                 });
                 match content {
                     LayoutBlock::Paragraph(p) => {
-                        let start = out.len();
                         let column = (content_x, content_x);
                         let path = BridgeBlockPath { steps };
                         collect_paragraph_image_rects(p, column, content_y, &path, out);
-                        /* Issue #1100 - what floats in a table inside a table
-                        is not laid out. */
-                        for im in &mut out[start..] {
-                            im.can_float = level == 0;
-                        }
                     }
                     LayoutBlock::Table(inner) => collect_table(
                         inner,
@@ -84,8 +190,40 @@ pub(crate) fn collect_table(
                     ),
                 }
             }
+            /* Issue #255 — a picture the cell has no room for is not there to
+            be clicked. */
+            if row.clips(cell) {
+                let limit = content_y + cell.content_limit();
+                let here = out.split_off(first);
+                out.extend(here.into_iter().filter(|im| im.rect.y < limit));
+            }
+            if cell.turn.is_some() {
+                out[first..]
+                    .iter_mut()
+                    .for_each(|im| turn_picture(im, inside));
+            }
         }
     }
+}
+
+/// `im`, found in the space `inside` lays on the page: the frame keeps its
+/// size about its centre and is turned with the text.
+fn turn_picture(im: &mut bridge::ImageRect, inside: layout::Transform) {
+    let map = |x: f32, y: f32| inside.apply(layout::Point { x, y });
+    let [a, b, ..] = inside.0;
+    let (w, h) = (im.rect.w, im.rect.h);
+    let centre = map(im.rect.x + w / 2.0, im.rect.y + h / 2.0);
+    im.rect = bridge::Rect {
+        x: centre.x - w / 2.0,
+        y: centre.y - h / 2.0,
+        w,
+        h,
+    };
+    let frame = map(im.frame_x, im.frame_y);
+    (im.frame_x, im.frame_y) = (frame.x, frame.y);
+    im.rotation_deg = (im.rotation_deg + b.atan2(a).to_degrees()).rem_euclid(360.0);
+    /* What floats is placed on the page, not in turned text. */
+    im.can_float = false;
 }
 
 /// The note being edited, as the layout and the wire name it.

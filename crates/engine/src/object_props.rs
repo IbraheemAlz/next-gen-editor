@@ -15,15 +15,27 @@
 //! editor has no markup; standing in the line of text its `source_xml` then
 //! is the `<wp:docPr>` alone, which the writer puts into the drawing it makes
 //! ([`InlineObject::doc_pr_xml`]).
+//!
+//! Issue #894 - the object's own link stands there too, `<a:hlinkClick r:id>`
+//! in the `<wp:docPr>` with a copy in the `<pic:cNvPr>`; the VML of a fallback
+//! says the address itself, in `href`. The address is a row of the part's
+//! relationships, so the paragraph holds it like that of any other link
+//! ([`Hyperlink::in_drawing`](crate::Hyperlink::in_drawing)): taking the link
+//! away takes the elements away, and a save writes the id of the row that has
+//! the address ([`with_link_row`]).
 
 use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::content_control::{Head, attr_range, decode, encode, find, tag_end};
-use crate::{BlockPath, DocumentTree, InlineKind, InlineObject};
+use crate::{
+    BlockPath, DocumentTree, Hyperlink, InlineKind, InlineObject, SourceAttr, TextBoxStory,
+};
 
 /// The `<wp:docPr>` of a picture that says nothing about itself.
 const STOCK_DOC_PR: &str = "<wp:docPr id=\"1\" name=\"Picture\"/>";
+/// The same of a text box.
+const STOCK_BOX_DOC_PR: &str = "<wp:docPr id=\"1\" name=\"Text Box\"/>";
 
 /// The namespace an `a:` element is written in where the object's own markup
 /// does not tell (a Strict document spells it differently).
@@ -281,6 +293,17 @@ impl<'a> Edits<'a> {
         }
     }
 
+    /// `child` as the first child of element `i`.
+    fn prepend(&mut self, i: usize, child: &str) {
+        let n = &self.head.nodes[i];
+        if n.empty {
+            self.append(i, child);
+        } else {
+            let at = n.tag.end;
+            self.set(at..at, child);
+        }
+    }
+
     /// `child` as the last child of element `i`.
     fn append(&mut self, i: usize, child: &str) {
         let n = &self.head.nodes[i];
@@ -296,6 +319,15 @@ impl<'a> Edits<'a> {
             let at = n.tag.end + at;
             self.set(at..at, child);
         }
+    }
+
+    /// Where byte `at` of the old markup stands in the new one; it lies in no
+    /// replaced range.
+    fn moved(&self, at: usize) -> usize {
+        self.list
+            .iter()
+            .filter(|(r, _)| r.end <= at)
+            .fold(at, |at, (r, new)| at + new.len() - r.len())
     }
 
     fn apply(mut self) -> Vec<u8> {
@@ -326,6 +358,24 @@ struct Describe<'a> {
 impl Describe<'_> {
     /// `xml` (an object's markup, or a `<wp:docPr>` alone) saying this.
     fn write(&self, xml: &[u8]) -> Vec<u8> {
+        self.edits(xml).apply()
+    }
+
+    /// The text box `story` saying this: its container's bytes, and where the
+    /// text stands in them.
+    fn write_box(&self, story: &mut TextBoxStory) {
+        let Some(xml) = story.source_xml.take() else {
+            return;
+        };
+        let edits = self.edits(xml.as_bytes());
+        for (start, end) in &mut story.story_ranges {
+            *start = edits.moved(*start as usize) as u32;
+            *end = edits.moved(*end as usize) as u32;
+        }
+        story.source_xml = String::from_utf8(edits.apply()).ok();
+    }
+
+    fn edits<'x>(&self, xml: &'x [u8]) -> Edits<'x> {
         let mut edits = Edits::of(xml);
         let text = value(self.text);
         let text = (!text.is_empty()).then_some(text.as_str());
@@ -350,7 +400,7 @@ impl Describe<'_> {
                 Own::Vml(i) => edits.attr(i, "alt", text, "id"),
             }
         }
-        edits.apply()
+        edits
     }
 
     /// The decorative mark of element `i`, made where there is none only when
@@ -391,6 +441,98 @@ impl Describe<'_> {
     }
 }
 
+/// What becomes of an object's own link.
+#[derive(Clone, Copy)]
+enum OwnLink<'a> {
+    Gone,
+    /// It is the link to `address`, which the relationship `row` holds.
+    To {
+        row: &'a str,
+        address: &'a str,
+    },
+}
+
+impl OwnLink<'_> {
+    /// `xml` (an object's markup, or a `<wp:docPr>` alone) with this link in
+    /// every place where the object speaks of itself.
+    fn write(self, xml: &[u8]) -> Vec<u8> {
+        let mut edits = Edits::of(xml);
+        for own in own(&edits.head) {
+            match own {
+                Own::DocPr(i) => self.element(&mut edits, i, true),
+                Own::Copy(i) => self.element(&mut edits, i, false),
+                /* An address, not the name of a row. */
+                Own::Vml(i) => {
+                    let tag = edits.head.nodes[i].tag.clone();
+                    if attr_range(xml, &tag, b"href").is_some() {
+                        let new = match self {
+                            Self::Gone => None,
+                            Self::To { address, .. } => Some(value(address)),
+                        };
+                        edits.attr(i, "href", new.as_deref(), "");
+                    }
+                }
+                Own::Missing(_) => {}
+            }
+        }
+        edits.apply()
+    }
+
+    /// The `<a:hlinkClick>` of element `i`, made where there is none only when
+    /// `may_add`.
+    fn element(self, edits: &mut Edits<'_>, i: usize, may_add: bool) {
+        let old: Vec<usize> = edits
+            .head
+            .children(i)
+            .filter(|&c| edits.head.name(c) == b"hlinkClick")
+            .collect();
+        let Self::To { row, .. } = self else {
+            for c in old {
+                let node = &edits.head.nodes[c];
+                let all = node.tag.start..node.end;
+                edits.set(all, "");
+            }
+            return;
+        };
+        let row = value(row);
+        if let Some(&c) = old.first() {
+            let tag = edits.head.nodes[c].tag.clone();
+            match attr_range(edits.xml, &tag, b"id") {
+                Some(at) => edits.set(at, row),
+                None => {
+                    let at = edits.tag_close(c);
+                    edits.set(at..at, format!(" r:id=\"{row}\""));
+                }
+            }
+        } else if may_add {
+            let ns = ns_a(edits.xml);
+            let ns = ns.as_deref().unwrap_or(NS_A);
+            /* CT_NonVisualDrawingProps: the link in front of all else. */
+            edits.prepend(
+                i,
+                &format!("<a:hlinkClick xmlns:a=\"{ns}\" r:id=\"{row}\"/>"),
+            );
+        }
+    }
+}
+
+/// `xml` - an object's markup, or a `<wp:docPr>` alone - with the object's own
+/// link in the relationship `row`, which leads to `address`. `None`: it names
+/// that row already, or it has no place for a link.
+pub fn with_link_row(xml: &str, row: &str, address: &str) -> Option<String> {
+    let head = Head::of_field(xml.as_bytes());
+    let named = own(&head).into_iter().any(|own| {
+        let Own::DocPr(i) = own else { return false };
+        let link = head.child(i, b"hlinkClick");
+        link.and_then(|c| head.attr(c, b"id")).as_deref() == Some(row)
+    });
+    if named {
+        return None;
+    }
+    let new = OwnLink::To { row, address }.write(xml.as_bytes());
+    (new != xml.as_bytes()).then(|| String::from_utf8_lossy(&new).into_owned())
+}
+
 /// The namespace the bytes bind to `a:`.
 fn ns_a(xml: &[u8]) -> Option<String> {
     let start = find(xml, 0, b"xmlns:a=")? + 8;
@@ -405,18 +547,31 @@ impl InlineObject {
     /// description. Blank values are `None`; `None` for anything but a text
     /// box.
     pub fn text_box_label(&self) -> Option<(Option<String>, Option<String>)> {
-        let InlineKind::TextBox { story, .. } = &self.kind else {
-            return None;
-        };
-        Some(self.label_in(story.source_xml.as_deref().map(str::as_bytes)))
+        matches!(self.kind, InlineKind::TextBox { .. }).then(|| self.label_in(self.markup()))
     }
 
     /// Issue #215 - the accessible `(name, description)` of a picture, a
     /// shape or a chart, as [`Self::text_box_label`] has it; `None` for
     /// anything else.
     pub fn image_label(&self) -> Option<(Option<String>, Option<String>)> {
-        matches!(self.kind, InlineKind::Image { .. })
-            .then(|| self.label_in(self.source_xml.as_deref()))
+        matches!(self.kind, InlineKind::Image { .. }).then(|| self.label_in(self.markup()))
+    }
+
+    /// The object's own markup; a text box keeps it beside its text, one made
+    /// in the editor has a `<wp:docPr>` at most, like a picture.
+    pub(crate) fn markup(&self) -> Option<&[u8]> {
+        let boxed = match &self.kind {
+            InlineKind::TextBox { story, .. } => story.source_xml.as_deref(),
+            _ => None,
+        };
+        boxed.map(str::as_bytes).or(self.source_xml.as_deref())
+    }
+
+    fn stock_doc_pr(&self) -> &'static str {
+        match self.kind {
+            InlineKind::TextBox { .. } => STOCK_BOX_DOC_PR,
+            _ => STOCK_DOC_PR,
+        }
     }
 
     fn label_in(&self, source: Option<&[u8]>) -> (Option<String>, Option<String>) {
@@ -438,13 +593,16 @@ impl InlineObject {
             .or_else(|| source.and_then(doc_pr))
     }
 
-    /// The alternative text of a picture, a shape or a chart; `None` for
-    /// anything else.
+    /// The alternative text of a picture, a shape, a chart or a text box;
+    /// `None` for anything else.
     pub fn alt_text(&self) -> Option<AltText> {
-        if !matches!(self.kind, InlineKind::Image { .. }) {
+        if !matches!(
+            self.kind,
+            InlineKind::Image { .. } | InlineKind::TextBox { .. }
+        ) {
             return None;
         }
-        let source = self.source_xml.as_deref();
+        let source = self.markup();
         let (text, decorative) = match self.own_doc_pr(source) {
             Some(xml) => {
                 let head = Head::of_field(xml);
@@ -465,14 +623,61 @@ impl InlineObject {
         })
     }
 
+    /// Issue #894 - the link of a picture, a shape or a chart itself, as its
+    /// `<wp:docPr>` has it: over the object, with what Word shows there
+    /// (`tooltip`). Its target is the id of the relationship that holds the
+    /// address, for the reader to look up. `None` when it has none or is
+    /// anything else.
+    pub fn own_link(&self) -> Option<Hyperlink> {
+        if !matches!(self.kind, InlineKind::Image { .. }) {
+            return None;
+        }
+        let xml = self.own_doc_pr(self.source_xml.as_deref())?;
+        let head = Head::of_field(xml);
+        let link = head.child(0, b"hlinkClick")?;
+        let row = head.attr(link, b"id").filter(|id| !id.is_empty())?;
+        let spelled = |name: &str, local: &[u8]| {
+            let at = attr_range(xml, &head.nodes[link].tag, local)?;
+            Some(SourceAttr {
+                name: name.into(),
+                value: String::from_utf8_lossy(&xml[at]).into_owned(),
+                ..Default::default()
+            })
+        };
+        Some(Hyperlink {
+            start: self.at,
+            end: self.at + crate::text_input::OBJECT_SENTINEL.len_utf8() as u32,
+            target: row,
+            attrs: [spelled("r:id", b"id"), spelled("tooltip", b"tooltip")]
+                .into_iter()
+                .flatten()
+                .collect(),
+            in_drawing: true,
+        })
+    }
+
+    /// The object leads nowhere of itself any more; every other byte stays.
+    pub(crate) fn drop_own_link(&mut self) {
+        if !matches!(self.kind, InlineKind::Image { .. }) {
+            return;
+        }
+        if let Some(xml) = &mut self.source_xml {
+            *xml = OwnLink::Gone.write(xml);
+        }
+        if let Some(xml) = self.anchor.as_mut().and_then(|a| a.doc_pr_xml.as_mut()) {
+            let gone = OwnLink::Gone.write(xml.as_bytes());
+            *xml = String::from_utf8_lossy(&gone).into_owned();
+        }
+    }
+
     /// Whether the object is marked as decorative.
     pub fn is_decorative(&self) -> bool {
         self.alt_text().is_some_and(|a| a.decorative == Some(true))
     }
 
-    /// Give a picture, a shape or a chart this description and mark; answers
-    /// whether that changed it. The mark is left out where the markup has no
-    /// room for it ([`AltText::decorative`]).
+    /// Give a picture, a shape, a chart or a text box this description and
+    /// mark; answers whether that changed it. The mark is left out where the
+    /// markup has no room for it ([`AltText::decorative`]).
     pub fn set_alt_text(&mut self, text: &str, decorative: bool) -> bool {
         let Some(now) = self.alt_text() else {
             return false;
@@ -495,25 +700,35 @@ impl InlineObject {
     }
 
     fn write_alt_text(&mut self, next: &AltText) {
-        let ns = self.source_xml.as_deref().and_then(ns_a);
+        let ns = self.markup().and_then(ns_a);
         let says = Describe {
             text: &next.text,
             decorative: next.decorative == Some(true),
             ns_a: ns.as_deref().unwrap_or(NS_A),
         };
-        if let Some(xml) = &mut self.source_xml {
-            *xml = says.write(xml);
+        match &mut self.kind {
+            InlineKind::TextBox { story, .. } if story.source_xml.is_some() => {
+                says.write_box(story);
+            }
+            _ => {
+                if let Some(xml) = &mut self.source_xml {
+                    *xml = says.write(xml);
+                }
+            }
         }
+        let stock = self.stock_doc_pr().as_bytes();
+        let marked_up = self.markup().is_some();
+        let source = self.markup().and_then(doc_pr).map(<[u8]>::to_vec);
         let Some(anchor) = self.anchor.as_deref_mut() else {
-            if self.source_xml.is_none() {
-                self.source_xml = Some(says.write(STOCK_DOC_PR.as_bytes()));
+            if !marked_up {
+                self.source_xml = Some(says.write(stock));
             }
             return;
         };
-        let copy = match (&anchor.doc_pr_xml, &self.source_xml) {
-            (Some(xml), _) => Some(says.write(xml.as_bytes())),
-            (None, Some(source)) => doc_pr(source).map(<[u8]>::to_vec),
-            (None, None) => Some(says.write(STOCK_DOC_PR.as_bytes())),
+        let copy = match &anchor.doc_pr_xml {
+            Some(xml) => Some(says.write(xml.as_bytes())),
+            None if marked_up => source,
+            None => Some(says.write(stock)),
         };
         anchor.doc_pr_xml = copy.map(|x| String::from_utf8_lossy(&x).into_owned());
     }
@@ -522,28 +737,28 @@ impl InlineObject {
     /// ([`FloatAnchor::doc_pr_xml`](crate::FloatAnchor::doc_pr_xml)); `None`
     /// when it says nothing about itself.
     pub(crate) fn doc_pr_for_anchor(&self) -> Option<String> {
-        let own = self.own_doc_pr(self.source_xml.as_deref()).is_some();
+        let own = self.own_doc_pr(self.markup()).is_some();
         let says = own || self.alt_text().is_some_and(|a| !a.text.is_empty());
         says.then(|| self.doc_pr_xml().into_owned())
     }
 
-    /// The `<wp:docPr>` of the drawing a writer makes for this picture: its
-    /// own one, else one that says what a VML picture said.
+    /// The `<wp:docPr>` of the drawing a writer makes for this object: its
+    /// own one, else one that says what a VML shape said.
     pub fn doc_pr_xml(&self) -> Cow<'_, str> {
-        let source = self.source_xml.as_deref();
-        if let Some(own) = self.own_doc_pr(source) {
+        if let Some(own) = self.own_doc_pr(self.markup()) {
             return String::from_utf8_lossy(own);
         }
+        let stock = self.stock_doc_pr();
         let text = self.alt_text().map(|a| a.text).unwrap_or_default();
         if text.is_empty() {
-            return Cow::Borrowed(STOCK_DOC_PR);
+            return Cow::Borrowed(stock);
         }
         let says = Describe {
             text: &text,
             decorative: false,
             ns_a: NS_A,
         };
-        Cow::Owned(String::from_utf8_lossy(&says.write(STOCK_DOC_PR.as_bytes())).into_owned())
+        Cow::Owned(String::from_utf8_lossy(&says.write(stock.as_bytes())).into_owned())
     }
 }
 

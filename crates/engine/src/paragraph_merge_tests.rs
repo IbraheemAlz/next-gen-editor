@@ -290,7 +290,7 @@ fn identity(para_id: &str, len: u32) -> Option<Box<SourceMarkup>> {
         attrs: vec![SourceAttr {
             name: "w14:paraId".into(),
             value: para_id.into(),
-            ws: None,
+            ..Default::default()
         }],
         ..SourceMarkup::default()
     }))

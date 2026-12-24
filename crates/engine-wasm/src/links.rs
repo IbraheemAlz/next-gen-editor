@@ -48,20 +48,14 @@ fn on_line(line: &LineGeom, y: f32) -> bool {
     line.y_top <= y && y < line.y_top + line.height
 }
 
-/// The part of `[start, end)` of `path` on `line`, as one rectangle.
-fn rect_on_line(
-    geom: &[LineGeom],
-    line: &LineGeom,
-    path: &BridgeBlockPath,
-    (start, end): (u32, u32),
-) -> Option<BridgeRect> {
+/// The part of `[start, end)` of its paragraph on `line`, as one rectangle.
+fn rect_on_line(line: &LineGeom, (start, end): (u32, u32)) -> Option<BridgeRect> {
     let pos = |offset| BridgeLogicalPos {
-        path: path.clone(),
+        path: line.path.clone(),
         offset,
     };
-    selection_rects_geom(geom, &pos(start), &pos(end))
+    selection_rects_geom(core::slice::from_ref(line), &pos(start), &pos(end))
         .into_iter()
-        .filter(|r| r.y == line.y_top)
         .reduce(|a, b| {
             let (x, y) = (a.x.min(b.x), a.y.min(b.y));
             BridgeRect {
@@ -71,6 +65,29 @@ fn rect_on_line(
                 h: (a.y + a.h).max(b.y + b.h) - y,
             }
         })
+}
+
+/// Issue #894 — the box around the frame of `im`, turned as it is.
+fn picture_box(im: &bridge::ImageRect) -> BridgeRect {
+    let (sin, cos) = im.rotation_deg.to_radians().sin_cos();
+    let (sin, cos) = (sin.abs(), cos.abs());
+    let w = im.rect.w * cos + im.rect.h * sin;
+    let h = im.rect.w * sin + im.rect.h * cos;
+    BridgeRect {
+        x: im.rect.x + (im.rect.w - w) / 2.0,
+        y: im.rect.y + (im.rect.h - h) / 2.0,
+        w,
+        h,
+    }
+}
+
+/// Whether the point is on the turned picture itself: where a press takes it
+/// (`onFrame` in the shell).
+fn on_picture(im: &bridge::ImageRect, x: f32, y: f32) -> bool {
+    let (sin, cos) = im.rotation_deg.to_radians().sin_cos();
+    let dx = x - (im.rect.x + im.rect.w / 2.0);
+    let dy = y - (im.rect.y + im.rect.h / 2.0);
+    (dx * cos + dy * sin).abs() <= im.rect.w / 2.0 && (dy * cos - dx * sin).abs() <= im.rect.h / 2.0
 }
 
 /* ---- making, changing and removing (issue #846) ---------------------- */
@@ -98,14 +115,35 @@ impl Engine {
                 }
                 _ => None,
             };
+            let reference = match &link {
+                None => self.selected_reference(doc),
+                Some(_) => None,
+            };
             /* Issue #862 — a link takes the place of a selected prompt, as
             typed text does: the prompt is not what it shows. */
             let text = match self.selected_placeholder(doc) {
                 Some(_) => Some(String::new()),
                 None => scope.and_then(|s| doc.link_text(&s)),
             };
-            Event::LinkContext { link, text }
+            Event::LinkContext {
+                link,
+                text,
+                reference,
+            }
         })
+    }
+
+    /// Issue #1035 — the cross-reference of `doc` the caret touches or the
+    /// selection lies in.
+    fn selected_reference(&self, doc: &DocumentTree) -> Option<bridge::LinkInfo> {
+        let sel = self.selection.as_ref()?;
+        let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
+        let path = bridge_to_engine_path(start.path.clone());
+        let link = doc
+            .paragraph_at_path(&path)?
+            .followed_touching(start.offset)?;
+        let inside = start == end || (start.path == end.path && end.offset <= link.end);
+        (inside && link.is_reference()).then(|| self.link_info(&path, &link, None))
     }
 
     /// `Command::SetLink`.
@@ -214,8 +252,9 @@ impl Engine {
                 edited = edited.mark_follows_text(&path, review);
             }
         }
-        /* Issue #903 — a picture stays selected. */
-        let kept = text.is_none() && review.is_none() && self.object_is_selected();
+        /* Issue #903 — a picture stays selected. No text moved, in review
+        mode neither: a link over an object is changed in place. */
+        let kept = text.is_none() && self.object_is_selected();
         self.commit_link_edit(&base, edited, (!kept).then_some(caret))
     }
 
@@ -227,8 +266,9 @@ impl Engine {
         let removed = self
             .link_scope(&tree)
             .and_then(|scope| tree.try_remove_links(&scope, self.review_stamp(date.as_deref())));
+        let kept = self.object_is_selected();
         match removed {
-            Some((edited, caret)) => self.commit_link_edit(&base, edited, caret),
+            Some((edited, caret)) => self.commit_link_edit(&base, edited, caret.filter(|_| !kept)),
             None => self.selection_changed(),
         }
     }
@@ -291,6 +331,7 @@ fn link_place(
             let title = title.unwrap_or_else(|| name.clone());
             Some((doc, name, title))
         }
+        bridge::DocumentPlace::Comment { .. } => None,
     }
 }
 
@@ -336,23 +377,35 @@ impl Engine {
             destination,
             tooltip: link.tooltip.clone(),
             rect,
+            reference: link.is_reference(),
         }
     }
 
-    /// `SelectionChanged.link_at_caret`: the link a collapsed caret touches.
+    /// `SelectionChanged.link_at_caret`: the link or cross-reference a
+    /// collapsed caret touches, or the selected picture is in or has itself
+    /// (issue #894).
     pub(crate) fn link_at_caret(
         &self,
         geom: &[LineGeom],
         sel: &SelectionState,
     ) -> Option<bridge::LinkInfo> {
+        if matches!(sel.kind, SelectionKind::Object { .. }) {
+            let (at, _) = ordered(sel.anchor.clone(), sel.caret.clone());
+            let path = bridge_to_engine_path(at.path.clone());
+            let link = self.link_over(&path, at.offset)?;
+            let rect = self.picture_at(&at).map(|im| picture_box(&im));
+            return Some(self.link_info(&path, &link, rect));
+        }
         if sel.anchor != sel.caret {
             return None;
         }
         let path = bridge_to_engine_path(sel.caret.path.clone());
-        let link = self
-            .with_selection_doc(|d| d.paragraph_at_path(&path)?.link_touching(sel.caret.offset))?;
+        let link = self.with_selection_doc(|d| {
+            let p = d.paragraph_at_path(&path)?;
+            p.followed_touching(sel.caret.offset)
+        })?;
         let rect = caret_line(geom, &sel.caret, self.caret_line_hint)
-            .and_then(|line| rect_on_line(geom, line, &sel.caret.path, (link.start, link.end)));
+            .and_then(|line| rect_on_line(line, (link.start, link.end)));
         Some(self.link_info(&path, &link, rect))
     }
 
@@ -392,23 +445,11 @@ impl Engine {
     /// The story a click at `at` of `page` would reach
     /// ([`Self::do_place_caret_at_point`]).
     fn story_under(&self, page: u32, at: BridgePoint) -> StoryTarget {
-        if matches!(
-            self.active_story,
-            StoryTarget::Header { .. } | StoryTarget::Footer { .. }
-        ) {
-            return self.active_story.clone();
+        if let Some(addr) = self.text_box_at_point(page, at) {
+            return self.box_story(addr, page);
         }
-        if let Some((host, box_at, inner)) = self.text_box_at_point(page, at) {
-            return StoryTarget::TextBox {
-                section_block: match host.steps.first() {
-                    Some(EnginePathStep::Block(i)) => *i,
-                    _ => 0,
-                },
-                host,
-                at: box_at,
-                page,
-                inner,
-            };
+        if let Some(band) = self.active_story.band() {
+            return band.story();
         }
         match self.note_entry_at(page, at) {
             Some(anchor) => StoryTarget::Note {
@@ -421,8 +462,55 @@ impl Engine {
         }
     }
 
-    /// The link of the active story whose text or picture is at `at` of
-    /// `page`.
+    /// The link or cross-reference over byte `at` of the paragraph at `path`
+    /// of the active story.
+    fn link_over(&self, path: &EngineBlockPath, at: u32) -> Option<engine::ParagraphLink> {
+        self.with_selection_doc(|d| {
+            let links = d.paragraph_at_path(path)?.followed_links();
+            links.into_iter().find(|l| l.start <= at && at < l.end)
+        })
+    }
+
+    /// Whether the picture `im` is one of the active story.
+    fn in_live_story(&self, im: &bridge::ImageRect) -> bool {
+        let live = self.bridge_story_ref().map(|s| (s.area, s.rid));
+        live == im.story_area.map(|area| (area, im.story_rid.clone()))
+    }
+
+    /// The laid-out picture at `at` of the active story.
+    fn picture_at(&self, at: &BridgeLogicalPos) -> Option<bridge::ImageRect> {
+        let pages = match self.bridge_story_ref() {
+            Some(story) => Some(story.page as usize..story.page as usize + 1),
+            None => self.layout_snapshot.borrow().as_ref()?.pages_at(&at.path),
+        };
+        let is_it = |im: &bridge::ImageRect| {
+            im.at == at.offset && im.path == at.path && self.in_live_story(im)
+        };
+        let find = |pages| self.image_geometry_on(pages).ok()?.into_iter().find(is_it);
+        (pages.and_then(|pages| find(Some(pages)))).or_else(|| find(None))
+    }
+
+    /// Issue #894 — the link of the floating picture of the active story that a
+    /// press at `(x, y)` of `page` takes, and whether the picture lies behind
+    /// the text. One in the line of text is found with its line.
+    fn link_of_float_under(
+        &self,
+        page: usize,
+        (x, y): (f32, f32),
+    ) -> Result<Option<(bridge::LinkInfo, bool)>, Box<Event>> {
+        let pictures = self.image_geometry_on(Some(page..page + 1))?;
+        let hit = (pictures.into_iter()).rfind(|im| on_picture(im, x, y) && self.in_live_story(im));
+        Ok(hit.filter(|im| im.floating).and_then(|im| {
+            let path = bridge_to_engine_path(im.path.clone());
+            let link = self.link_over(&path, im.at)?;
+            let behind = im.wrap == Some(bridge::ImageWrapMode::BehindText);
+            Some((self.link_info(&path, &link, Some(picture_box(&im))), behind))
+        }))
+    }
+
+    /// What of the active story is at `at` of `page`: the link of a picture over
+    /// the text in front of the link, cross-reference or note's reference in the
+    /// text there, that of a picture behind the text after them.
     fn link_under(&self, page: u32, at: BridgePoint) -> Result<Option<Under>, Box<Event>> {
         let page_top = {
             let snap = self.layout_snapshot.borrow();
@@ -435,26 +523,33 @@ impl Engine {
             above.map(|p| p.size.height + gap).sum::<f32>()
         };
         let (x, y) = (at.x, at.y + page_top);
-        let geom = self.geometry_at_point(BridgePoint { x, y })?;
-        let Some(line) = nearest_line(&geom, x, y).filter(|l| on_line(l, y)) else {
-            return Ok(None);
+        let picture = match self.link_of_float_under(page as usize, (x, y))? {
+            Some((link, false)) => return Ok(Some((Some(link), None))),
+            behind => behind.map(|(link, _)| link),
         };
-        let Some(byte) = char_start_under_x(line, x) else {
-            return Ok(None);
+        let (link, note) = self.text_under((x, y))?;
+        Ok(Some((link.or(picture), note)))
+    }
+
+    /// The link or cross-reference of the active story over the character or
+    /// the in-line picture at `(x, y)`, and the note whose reference that is.
+    fn text_under(&self, (x, y): (f32, f32)) -> Result<Under, Box<Event>> {
+        let geom = self.geometry_at_point(BridgePoint { x, y })?;
+        let Some(line) = nearest_line(&geom, x, y) else {
+            return Ok((None, None));
+        };
+        let (x, y) = line.local(x, y);
+        let Some(byte) = char_start_under_x(line, x).filter(|_| on_line(line, y)) else {
+            return Ok((None, None));
         };
         let path = bridge_to_engine_path(line.path.clone());
-        let (link, note) = self.with_selection_doc(|d| {
-            let Some(p) = d.paragraph_at_path(&path) else {
-                return (None, None);
-            };
-            let mut links = p.links().into_iter();
-            let link = links.find(|l| l.start <= byte && byte < l.end);
-            (link, note_nav::reference_at(p, byte))
-        });
-        let rect = |start, end| rect_on_line(&geom, line, &line.path, (start, end));
+        let rect = |start, end| rect_on_line(line, (start, end));
+        let link = self.link_over(&path, byte);
         let link = link.map(|l| self.link_info(&path, &l, rect(l.start, l.end)));
-        let note = note.map(|anchor| (anchor, rect(byte, byte + note_nav::MARK)));
-        Ok(Some((link, note)))
+        let note = self
+            .with_selection_doc(|d| note_nav::reference_at(d.paragraph_at_path(&path)?, byte))
+            .map(|anchor| (anchor, rect(byte, byte + note_nav::MARK)));
+        Ok((link, note))
     }
 
     /// The story `place` is in, and what it covers.
@@ -474,6 +569,7 @@ impl Engine {
                 let at = EnginePos { path, offset: 0 };
                 Some((StoryRef::body(), at.clone(), at))
             }
+            bridge::DocumentPlace::Comment { id } => doc.comment_place(*id),
         }
     }
 

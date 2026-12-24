@@ -19,21 +19,25 @@
  * Issue #254 — threads are listed in DOCUMENT order of their anchors
  * (full `start_path`s: a comment inside a table cell sorts at its cell,
  * not under the cell paragraph's index read as a top-level block), and a
- * card's location button selects the commented text through the same
- * path (`SET_SELECTION`), then asks the host to reveal it
- * (`onNavigate`). The rail refetches on every document mutation
- * (`PAINTED.mutation_seq`), so typing before an anchor keeps the listed
- * position on the same text.
+ * card's location button puts the caret in front of the commented text
+ * (`GO_TO_PLACE`), then asks the host to reveal it (`onNavigate`). Typing
+ * before an anchor moves it: the rail asks again when the keys pause; the
+ * engine finds a comment by its number at any time. Issue #264 — the comments
+ * of headers, footers, notes and text boxes come behind those of the body
+ * (`commentPlace`).
  *
  * Issue #387 — the active thread is the shared comment focus
  * (`commentFocusFor`): clicking a comment's on-canvas highlight
  * (`CommentHighlights`) selects its card here and scrolls it into view;
  * "Go to comment" sets the same focus, which emphasizes the highlight.
+ *
+ * Issue #1164 — an answer that is being written is kept outside the rail
+ * (`commentDrafts`): only the document that has taken it, Cancel and another
+ * document end it.
  */
 import {
     createEffect,
     createMemo,
-    createSignal,
     For,
     Show,
     onCleanup,
@@ -43,35 +47,40 @@ import {
     createEditorCommands,
     createEditorState,
     useEngine,
-    type BlockPath,
+    type BridgeStoryRef,
     type CommentSnapshot,
     type LogicalPos,
-    type LogicalRange,
 } from '@nge/core';
-import { commentFocusFor } from './commentFocus';
+import { holdPlace } from './cardFocus';
+import { answerOf, answerTo, commentDraftsFor } from './commentDrafts';
+import { commentFocusFor, onControl } from './commentFocus';
+import { anchorOf, compareComments, standsIn } from './commentPlace';
 import { CommentText, createCommentEdit } from './CommentText';
-import { createDocumentRows, createRowsInFlight } from './documentRows';
+import { createDocumentRows, createKeptList, createRowsInFlight } from './documentRows';
 import { Icon } from './icons';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 import { reviewDate } from './reviewDate';
+import { authorName, signature } from './reviewer';
 import { reviewPaneFor } from './reviewPane';
-import { activeCommentId, comparePos } from './commentConnector';
+import { activeCommentId } from './commentConnector';
 import './CommentsRail.css';
 
 export interface CommentsRailProps {
     title?: string;
-    /** Author stamped on replies composed in the rail. Mirrors
-     *  `ReviewControlsProps.defaultAuthor`; falls back to the
-     *  engine's own `"You"` default. */
+    /** Who signs the replies written in the rail, for a host that knows its
+     *  user; else the name the user gave (`reviewer`, issue #1169). */
     defaultAuthor?: string;
-    /** Issue #254 — called once a card's location button has moved the
-     *  editor selection onto the comment's anchored text; the host
-     *  scrolls it into view (the rail does not own the viewport). */
+    /** Issue #254 — called once a card has put the caret in front of its
+     *  commented text; the host scrolls it into view (the rail does not
+     *  own the viewport). */
     onNavigate?: (comment: CommentSnapshot) => void;
 }
 
 /** One top-level comment plus its replies (ordered by id). */
 interface CommentThread {
+    /** The root's. */
+    readonly id: number;
     root: CommentSnapshot;
     replies: CommentSnapshot[];
 }
@@ -82,22 +91,8 @@ function fmtDate(iso: string): string {
 
 function authorInitials(author: string): string {
     if (!author) return '?';
-    const parts = author.trim().split(/\s+/).slice(0, 2);
+    const parts = authorName(author).trim().split(/\s+/).slice(0, 2);
     return parts.map((p) => p[0]?.toUpperCase() ?? '').join('') || '?';
-}
-
-/** Issue #254 — the anchored range of a row: its full paths when the
- *  engine reports them, else the flat index read as a top-level block
- *  (implementations that pre-date the paths). */
-function anchorOf(c: CommentSnapshot): LogicalRange {
-    const pos = (path: BlockPath | undefined, block: number, offset: number): LogicalPos => ({
-        path: path ?? { steps: [{ kind: 'BLOCK', idx: block }] },
-        offset,
-    });
-    return {
-        start: pos(c.start_path, c.start_block, c.start_offset),
-        end: pos(c.end_path, c.end_block, c.end_offset),
-    };
 }
 
 /** Human-readable anchor position: `block 2 › cell 1,0 › block 0:6`. */
@@ -128,22 +123,18 @@ function groupThreads(rows: readonly CommentSnapshot[]): CommentThread[] {
     };
     const threads = new Map<number, CommentThread>();
     for (const c of rows) {
-        if (c.parent_id == null) threads.set(c.id, { root: c, replies: [] });
+        if (c.parent_id == null) threads.set(c.id, { id: c.id, root: c, replies: [] });
     }
     for (const c of rows) {
         if (c.parent_id == null) continue;
         const root = rootOf(c);
         const t = threads.get(root.id);
         if (t) t.replies.push(c);
-        else threads.set(c.id, { root: c, replies: [] });
+        else threads.set(c.id, { id: c.id, root: c, replies: [] });
     }
     for (const t of threads.values()) t.replies.sort((a, b) => a.id - b.id);
     /* Issue #254 — document order of the thread anchors. */
-    return [...threads.values()].sort(
-        (a, b) =>
-            comparePos(anchorOf(a.root).start, anchorOf(b.root).start) ||
-            a.root.id - b.root.id,
-    );
+    return [...threads.values()].sort((a, b) => compareComments(a.root, b.root));
 }
 
 export const CommentsRail: Component<CommentsRailProps> = (props) => {
@@ -156,27 +147,37 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
     const replyGate = protectionGate(editorState, 'replyToComment');
     const resolveGate = protectionGate(editorState, 'resolveComment');
     const deleteGate = protectionGate(editorState, 'deleteComment');
+    /* Asked for behind a closed column too: the buttons of the Review tab and
+       the highlight of the comment at the caret go by these places. */
     const { rows, error, refresh } = createDocumentRows(engine, 'commentsSnapshot');
     const edit = createCommentEdit(editorState, refresh);
-    /* Issue #27 — one reply draft open at a time, keyed by the
-     * top-level comment id it replies to. */
-    const [replyFor, setReplyFor] = createSignal<number | null>(null);
-    const [replyText, setReplyText] = createSignal('');
+    const drafts = commentDraftsFor(engine);
+    createEffect(() => drafts.listed(rows() ?? []));
+    const answer = (c: CommentSnapshot) => drafts.words(answerTo(c));
     /* Issue #254 — the thread whose anchor the selection was moved to;
        issue #387 — shared with the on-canvas highlights. */
     const focus = commentFocusFor(engine);
     const activeId = focus.activeId;
     const setActiveId = focus.setActiveId;
     let listEl: HTMLUListElement | undefined;
-    const threads = createMemo(() => groupThreads(rows() ?? []));
-    const places = createMemo(() =>
-        threads().map((t) => ({ id: t.root.id, range: anchorOf(t.root) })),
-    );
+    const threads = createKeptList(() => groupThreads(rows() ?? []));
+    /* Issue #264 — a place in a header or a note says nothing in the body. */
+    const placesIn = (story: BridgeStoryRef | undefined) =>
+        threads()
+            .filter((thread) => standsIn(thread.root, story))
+            .map((thread) => ({ id: thread.id, range: anchorOf(thread.root) }));
+    const places = createMemo(() => placesIn(undefined));
     /* Issue #465 - the caret drives the active card: the thread whose
        range holds the selection start (innermost wins). The shared focus
        follows it, so the card, the on-canvas highlight and the connector
        agree, and leaving the range clears all three. */
-    const caretThreadId = createMemo(() => activeCommentId(editorState.selection(), places()));
+    const caretThreadId = createMemo(() =>
+        activeCommentId(
+            editorState.selection(),
+            placesIn(editorState.editingStory()),
+            focus.pressedId(),
+        ),
+    );
     createEffect(() => {
         setActiveId(caretThreadId());
     });
@@ -192,22 +193,31 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
     /* Issue #690 — a second press never reaches the engine as a delete of an
        id that no longer exists (a `NoSuchTarget` toast). */
     const deleting = createRowsInFlight<number>();
-    const remove = (id: number) =>
-        deleting.run(id, async () => {
+    const remove = async (id: number) => {
+        const goOn = holdPlace(() => listEl);
+        await deleting.run(id, async () => {
             await cmd.deleteComment(id);
             await refresh();
         });
+        goOn();
+    };
     const toggleResolved = async (c: CommentSnapshot) => {
         await cmd.resolveComment(c.id, !c.resolved);
         await refresh();
     };
-    /* Issue #254 — select the commented text through its full anchor
-     * path (a cell comment lands in its cell), then let the host reveal
-     * it. Focus stays in the rail: typing must not replace the text. */
-    const goTo = async (c: CommentSnapshot) => {
-        const range = anchorOf(c);
-        await cmd.setSelection(range, range.end);
-        setActiveId(c.id);
+    /* Issue #254 — the caret in front of the commented text, then the host
+     * reveals it. The engine finds the comment by its number, so it does not
+     * matter whether the list is a key behind, and it knows the way: into a
+     * cell, to a page nobody has reached yet (issue #1282), and (issue #264)
+     * into a header or a note and out of one. The text is not selected (issue
+     * #1165): the document has the focus after a click on a card, and the next
+     * letter would replace it. Its highlight says how far the comment reaches. */
+    const goTo = async (id: number) => {
+        const reply = await cmd.goToPlace({ type: 'COMMENT', id });
+        if (reply.type === 'ERROR') return;
+        setActiveId(id);
+        const c = rows()?.find((row) => row.id === id);
+        if (c === undefined) return;
         props.onNavigate?.(c);
     };
     /* Issue #863 — the buttons of the Review tab act on this list. */
@@ -215,127 +225,126 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
     createEffect(() => pane.report('comments', rows()?.length ?? 0));
     focus.setList({
         threads: places,
-        goTo: (id) => {
-            const comment = rows()?.find((c) => c.id === id);
-            if (comment) void goTo(comment);
-        },
+        goTo: (id) => void goTo(id),
         remove: (id) => void remove(id),
+        refresh: () => void refresh(),
     });
     onCleanup(() => focus.setList(undefined));
 
-    const toggleReplyDraft = (id: number) => {
-        setReplyText('');
-        setReplyFor((cur) => (cur === id ? null : id));
+    const inCard = (id: number, selector: string) =>
+        listEl?.querySelector<HTMLElement>(`[data-comment-id="${id}"] ${selector}`);
+    /** Reply: the box with the answer begun there, or an empty one, which a
+     *  second press closes. An empty one elsewhere closes, one with words in it
+     *  stays in sight. */
+    const openAnswer = (c: CommentSnapshot) => {
+        const begun = answer(c);
+        for (const { root } of threads()) {
+            if (answer(root) === '') drafts.drop(answerTo(root));
+        }
+        if (begun === '') return;
+        if (begun === undefined) drafts.write(answerTo(c), '');
+        inCard(c.id, '.nge-cm__reply-textarea')?.focus();
     };
-
-    /* Focus the reply textarea only on an actual open (issue #35
-     * family). A creation-time ref would also re-fire when refresh()
-     * rebuilds the referentially-keyed thread list and remounts an
-     * open draft — yanking focus from wherever the user put it. The
-     * effect runs post-render, so the textarea ref is connected. */
-    let replyTextareaEl: HTMLTextAreaElement | undefined;
-    createEffect(() => {
-        if (replyFor() !== null) replyTextareaEl?.focus();
-    });
-    const submitReply = async (parentId: number) => {
-        const text = replyText().trim();
+    /** The box goes; the focus that was in it goes to the button it hangs
+     *  from. */
+    const closeAnswer = (c: CommentSnapshot) => {
+        const held = inCard(c.id, '.nge-cm__reply-draft')?.contains(document.activeElement);
+        drafts.drop(answerTo(c));
+        if (held) inCard(c.id, '.nge-cm__answer')?.focus();
+    };
+    const sending = createRowsInFlight<string>();
+    const submitAnswer = (c: CommentSnapshot) => {
+        const text = answer(c)?.trim() ?? '';
         if (text === '') return;
-        await cmd.replyToComment(parentId, text, props.defaultAuthor ?? 'You');
-        setReplyText('');
-        setReplyFor(null);
-        await refresh();
+        void sending.run(answerTo(c), async () => {
+            const reply = await answerOf(
+                cmd.replyToComment(c.id, text, props.defaultAuthor ?? signature()),
+            );
+            /* Refused, or the engine stopped: the words stay in the box. */
+            if (reply === undefined || reply.type === 'ERROR') return;
+            closeAnswer(c);
+            await refresh();
+        });
     };
 
-    /* Issue #254 / #266 — refetch on every document mutation, not only on
-       load: a comment added from the toolbar must appear, and typing
-       before an anchor moves its listed offset. `PAINTED.mutation_seq`
-       moves exactly when the document changed (never on caret moves or
-       view commands); a plain closure variable, read only in the
-       callback, so nothing reactive re-subscribes. */
-    let lastMutationSeq: number | null = null;
-    createEffect(() => {
-        const unsub = engine.subscribe((evt) => {
-            if (evt.type === 'DOCUMENT_LOADED' || evt.type === 'DOCUMENT_CLOSED') {
+    onCleanup(
+        engine.subscribe((evt) => {
+            if (
+                evt.type === 'DOCUMENT_LOADED' ||
+                evt.type === 'DOCUMENT_CLOSED' ||
+                evt.type === 'RECOVERED'
+            ) {
                 setActiveId(null);
-                /* The draft answers a comment of the last document. */
-                setReplyFor(null);
-            } else if (evt.type === 'RECOVERED') {
-                setActiveId(null);
-            } else if (evt.type === 'PAINTED') {
-                const seq = evt.mutation_seq ?? null;
-                if (lastMutationSeq !== null && seq !== lastMutationSeq) {
-                    void refresh();
-                }
-                lastMutationSeq = seq;
             }
-        });
-        onCleanup(unsub);
-    });
+        }),
+    );
 
     return (
-        <aside class="nge-cm" aria-label="Comments">
+        <aside class="nge-cm" aria-label={t('Comments')}>
             <header class="nge-cm__head">
-                <h3 class="nge-cm__title">{props.title ?? 'Comments'}</h3>
+                <h3 class="nge-cm__title">{props.title ?? t('Comments')}</h3>
                 <span class="nge-cm__count">{rows()?.length}</span>
             </header>
             <Show when={error()}>
                 <div class="nge-cm__error" role="alert">{error()}</div>
             </Show>
             <Show when={rows()?.length === 0}>
-                <div class="nge-cm__empty">No comments in this document.</div>
+                <div class="nge-cm__empty">{t('No comments in this document.')}</div>
             </Show>
             <Show when={threads().length > 0}>
                 <ul class="nge-cm__list" ref={(el) => (listEl = el)}>
                     <For each={threads()}>
-                        {(t) => (
+                        {(thread) => (
                             <li
-                                class={`nge-cm__card ${t.root.resolved ? 'nge-cm__card--resolved' : ''} ${activeId() === t.root.id ? 'nge-cm__card--active' : ''}`}
-                                data-comment-id={t.root.id}
-                                data-anchor={describePos(anchorOf(t.root).start)}
+                                class={`nge-cm__card ${thread.root.resolved ? 'nge-cm__card--resolved' : ''} ${activeId() === thread.root.id ? 'nge-cm__card--active' : ''}`}
+                                tabindex={-1}
+                                aria-label={`${authorName(thread.root.author)}: ${thread.root.text}`}
+                                data-nge-card
+                                data-comment-id={thread.root.id}
+                                data-anchor={describePos(anchorOf(thread.root).start)}
                                 onClick={(e) => {
                                     /* Issue #465 - a click on the card itself
-                                       selects its text and reveals it, like
-                                       "Go to comment"; its controls keep
+                                       is "Go to comment"; its controls keep
                                        their own behaviour. */
-                                    const el = e.target;
-                                    if (
-                                        el instanceof HTMLElement &&
-                                        el.closest('button, textarea, input, a')
-                                    )
-                                        return;
-                                    void goTo(t.root);
+                                    if (onControl(e)) return;
+                                    void goTo(thread.id);
+                                }}
+                                onKeyDown={(e) => {
+                                    if (e.key !== 'Enter' || e.target !== e.currentTarget) return;
+                                    e.preventDefault();
+                                    void goTo(thread.id);
                                 }}
                             >
                                 <div class="nge-cm__card-head">
                                     <div
                                         class="nge-cm__avatar"
                                         aria-hidden="true"
-                                        title={t.root.author || 'Anonymous'}
+                                        title={authorName(thread.root.author)}
                                     >
-                                        {authorInitials(t.root.author)}
+                                        {authorInitials(thread.root.author)}
                                     </div>
                                     <div class="nge-cm__byline">
                                         <span class="nge-cm__author">
-                                            {t.root.author || 'Anonymous'}
+                                            {authorName(thread.root.author)}
                                         </span>
-                                        <time class="nge-cm__date">{fmtDate(t.root.date)}</time>
+                                        <time class="nge-cm__date">{fmtDate(thread.root.date)}</time>
                                     </div>
                                 </div>
-                                <CommentText comment={t.root} edit={edit} />
+                                <CommentText comment={thread.root} edit={edit} />
                                 <div class="nge-cm__loc">
                                     <button
                                         class="nge-cm__goto"
                                         type="button"
-                                        aria-label="Go to comment"
-                                        title="Select the commented text"
-                                        onClick={() => void goTo(t.root)}
+                                        aria-label={t('Go to comment')}
+                                        title={t('Go to the commented text')}
+                                        onClick={() => void goTo(thread.id)}
                                     >
-                                        Show in the document
+                                        {t('Show in the document')}
                                     </button>
                                 </div>
-                                <Show when={t.replies.length > 0}>
+                                <Show when={thread.replies.length > 0}>
                                     <ul class="nge-cm__replies">
-                                        <For each={t.replies}>
+                                        <For each={thread.replies}>
                                             {(r) => (
                                                 <li
                                                     class="nge-cm__reply"
@@ -345,13 +354,13 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                                         <div
                                                             class="nge-cm__avatar nge-cm__avatar--reply"
                                                             aria-hidden="true"
-                                                            title={r.author || 'Anonymous'}
+                                                            title={authorName(r.author)}
                                                         >
                                                             {authorInitials(r.author)}
                                                         </div>
                                                         <div class="nge-cm__byline">
                                                             <span class="nge-cm__author">
-                                                                {r.author || 'Anonymous'}
+                                                                {authorName(r.author)}
                                                             </span>
                                                             <time class="nge-cm__date">
                                                                 {fmtDate(r.date)}
@@ -366,68 +375,76 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                 </Show>
                                 <div class="nge-cm__actions">
                                     <button
-                                        class="nge-btn nge-cm__action"
+                                        class="nge-btn nge-cm__action nge-cm__answer"
                                         type="button"
-                                        aria-label="Reply to comment"
-                                        aria-expanded={replyFor() === t.root.id}
+                                        aria-label={t('Reply to comment')}
+                                        aria-expanded={answer(thread.root) !== undefined}
                                         disabled={replyGate.locked()}
-                                        title={replyGate.title('Reply')}
-                                        onClick={() => toggleReplyDraft(t.root.id)}
+                                        title={replyGate.title(t('Reply'))}
+                                        onClick={() => openAnswer(thread.root)}
                                     >
-                                        Reply
+                                        {t('Reply')}
                                     </button>
                                     <button
                                         class="nge-btn nge-cm__action"
                                         type="button"
-                                        aria-label={t.root.resolved ? 'Reopen comment' : 'Resolve comment'}
+                                        aria-label={t(thread.root.resolved ? 'Reopen comment' : 'Resolve comment')}
                                         disabled={resolveGate.locked()}
-                                        title={resolveGate.title(t.root.resolved ? 'Reopen' : 'Resolve')}
-                                        onClick={() => void toggleResolved(t.root)}
+                                        title={resolveGate.title(t(thread.root.resolved ? 'Reopen' : 'Resolve'))}
+                                        onClick={() => void toggleResolved(thread.root)}
                                     >
-                                        {t.root.resolved ? 'Reopen' : 'Resolve'}
+                                        {t(thread.root.resolved ? 'Reopen' : 'Resolve')}
                                     </button>
                                     <button
                                         class="nge-btn nge-cm__action nge-cm__action--danger"
                                         type="button"
-                                        aria-label="Delete comment"
-                                        disabled={deleteGate.locked() || deleting.has(t.root.id)}
-                                        title={deleteGate.title('Delete comment (removes its replies too)')}
-                                        onClick={() => void remove(t.root.id)}
+                                        aria-label={t('Delete comment')}
+                                        disabled={deleteGate.locked() || deleting.has(thread.root.id)}
+                                        title={deleteGate.title(t('Delete comment (removes its replies too)'))}
+                                        onClick={() => void remove(thread.root.id)}
                                     >
                                         <Icon name="comment-delete" size={16} />
-                                        Delete
+                                        {t('Delete')}
                                     </button>
                                 </div>
-                                <Show when={replyFor() === t.root.id}>
+                                <Show when={answer(thread.root) !== undefined}>
                                     <div
                                         class="nge-cm__reply-draft"
                                         role="form"
-                                        aria-label="Reply to comment"
+                                        aria-label={t('Reply to comment')}
                                     >
                                         <textarea
-                                            ref={(el) => (replyTextareaEl = el)}
                                             class="nge-cm__reply-textarea"
-                                            dir={replyText() === '' ? undefined : 'auto'}
-                                            placeholder="Reply…"
+                                            dir={answer(thread.root) === '' ? undefined : 'auto'}
+                                            placeholder={t('Reply…')}
                                             rows={2}
-                                            value={replyText()}
-                                            onInput={(e) => setReplyText(e.currentTarget.value)}
+                                            readOnly={sending.has(answerTo(thread.root))}
+                                            value={answer(thread.root) ?? ''}
+                                            onInput={(e) =>
+                                                drafts.write(
+                                                    answerTo(thread.root),
+                                                    e.currentTarget.value,
+                                                )
+                                            }
                                         />
                                         <div class="nge-cm__reply-draft-actions">
                                             <button
                                                 class="nge-btn nge-cm__action"
                                                 type="button"
-                                                onClick={() => toggleReplyDraft(t.root.id)}
+                                                onClick={() => closeAnswer(thread.root)}
                                             >
-                                                Cancel
+                                                {t('Cancel')}
                                             </button>
                                             <button
                                                 class="nge-btn nge-btn--primary nge-cm__action"
                                                 type="button"
-                                                disabled={replyText().trim() === '' || replyGate.locked()}
-                                                onClick={() => void submitReply(t.root.id)}
+                                                disabled={
+                                                    !answer(thread.root)?.trim() ||
+                                                    replyGate.locked()
+                                                }
+                                                onClick={() => submitAnswer(thread.root)}
                                             >
-                                                Reply
+                                                {t('Reply')}
                                             </button>
                                         </div>
                                     </div>

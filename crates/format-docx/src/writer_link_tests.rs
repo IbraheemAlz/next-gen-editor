@@ -343,6 +343,23 @@ fn a_save_without_the_package_declares_every_link_it_writes() {
     }
 }
 
+/// Neither does an element that is kept as bytes: a subdocument or an imported
+/// file goes with the package that holds it.
+#[test]
+fn a_save_without_the_package_names_no_part_that_is_gone() {
+    let sub = r#"<w:p><w:r><w:t>one</w:t></w:r><w:subDoc r:id="rId4"/></w:p>"#;
+    let p = format!(r#"{sub}<w:altChunk r:id="rId4"/>{sub}"#);
+    let mut doc = read_docx(&package(&p, true)).expect("read").document;
+    for lost in [false, true] {
+        if lost {
+            doc.source_package = None;
+        }
+        let xml = entry(&save_docx(&doc).expect("save"), "word/document.xml");
+        assert_eq!(xml.contains("rId4"), !lost, "{xml}");
+        assert_eq!(xml.matches("one</w:t>").count(), 4, "{xml}");
+    }
+}
+
 /// "Link to Previous" off: the section's own header starts as a copy of the
 /// inherited one. Its markup names rows of the original's rels (links,
 /// pictures, charts), so the new part has every one of them; a link added to
@@ -934,3 +951,7 @@ fn a_relationship_id_is_written_as_a_value() {
     let embed = r#"<a:blip r:embed="a&amp;b"/>"#;
     assert!(picture.contains(embed), "{picture}");
 }
+
+/// Issue #894 — the link an object has itself.
+#[path = "writer_object_link_tests.rs"]
+mod object_links;

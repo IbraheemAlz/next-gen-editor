@@ -20,7 +20,7 @@ use crate::content_control::Head;
 use crate::nesting::for_each_paragraph_nested;
 use crate::{
     Block, BlockPath, DocumentTree, Field, FieldSpan, InlineKind, MAX_TABLE_NESTING, NoteStory,
-    Paragraph, SourceMarker, StoryRef, mutate_paragraph_in_top, mutate_paragraph_in_vec,
+    Paragraph, SourceMarker, StoryRef, Vector, mutate_paragraph_in_top, mutate_paragraph_in_vec,
 };
 
 /// What a piece of a field is to it.
@@ -34,7 +34,7 @@ enum Part {
 
 /// Where a paragraph holds a piece: among its fields, or its markers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Place {
+pub(crate) enum Place {
     Field(usize),
     Marker(usize),
 }
@@ -52,12 +52,12 @@ struct Piece<'a> {
 /// The pieces `p` holds, in document order.
 fn pieces(p: &Paragraph) -> Vec<Piece<'_>> {
     let ends = p.fields.iter().enumerate().filter_map(|(i, f)| {
-        let (at, parts) = match f.span? {
-            FieldSpan::Head => (f.start, vec![Part::Begin, Part::Code]),
-            FieldSpan::Tail => (f.end, vec![Part::End]),
+        let parts = match f.span? {
+            FieldSpan::Head => vec![Part::Begin, Part::Code],
+            FieldSpan::Tail => vec![Part::End],
         };
         Some(Piece {
-            at,
+            at: f.place()?,
             place: Place::Field(i),
             parts,
             says: f.instruction.as_bytes(),
@@ -231,7 +231,7 @@ fn reaches_a_field(before: &DocumentTree, now: &DocumentTree) -> bool {
 }
 
 /// A piece that goes: its story, its paragraph and its place there.
-type Gone = (usize, BlockPath, Place);
+pub(crate) type Gone = (usize, BlockPath, Place);
 
 /// `p` without the pieces `gone`.
 fn without(p: &mut Paragraph, gone: &[Gone]) {
@@ -259,43 +259,71 @@ pub(crate) fn drop_halves(blocks: &mut Vec<Block>) {
     take_out(blocks, &half);
 }
 
+/// [`take_out`] of a body, in place: every other block stays the one it was.
+pub(crate) fn take_out_of_body(blocks: &mut Vector<Block>, gone: &[Gone]) {
+    for here in gone.chunk_by(|a, b| a.1 == b.1) {
+        mutate_paragraph_in_top(blocks, &here[0].1, |p| without(p, here));
+    }
+}
+
+/// The pieces of `p`, the paragraph at `path`, inside a gap a decided change
+/// leaves over several paragraphs. `cuts` are the stretches of its text that
+/// go, `marks` whether the marks in front of the paragraph and behind its text
+/// do. As in a plain deletion, a piece right at the edge stays
+/// ([`beside_gap`]), and so does one in a gap within the paragraph
+/// ([`Paragraph::delete_text`]).
+pub(crate) fn pieces_inside(
+    path: &BlockPath,
+    p: &Paragraph,
+    cuts: &[(u32, u32)],
+    marks: (bool, bool),
+) -> Vec<Gone> {
+    let goes = |at: u32| {
+        let gap = cuts.iter().find(|(from, to)| (*from..=*to).contains(&at));
+        let (from, to) = *gap.unwrap_or(&(at, at));
+        let front = from == 0 && marks.0;
+        let back = to as usize == p.text.len() && marks.1;
+        match (front, back) {
+            (true, true) => true,
+            (true, false) => at < to,
+            (false, true) => from < at,
+            (false, false) => false,
+        }
+    };
+    let inside = pieces(p).into_iter().filter(|piece| goes(piece.at));
+    inside.map(|piece| (0, path.clone(), piece.place)).collect()
+}
+
 /// What is left beside a gap from a byte of one paragraph to a byte of a later
 /// one. An end of a field right at the edge is not in the gap, as in
 /// [`Paragraph::delete_text`]: a list loses its first or its last entries and
-/// stays a list. [`Paragraph::split_at`] gives a beginning at the cut to its
-/// second half, an end and all markup to its first.
+/// stays a list. [`Paragraph::split_at`] cuts between the ends at the edge, and
+/// gives all markup there to the first half.
 pub(crate) fn beside_gap(
     (first, from): (&Paragraph, u32),
     (last, to): (&Paragraph, u32),
 ) -> (Paragraph, Paragraph) {
-    let (mut head, mut tail) = (first.split_at(from).0, last.split_at(to).1);
-    let from = head.text.len() as u32;
-    let to = (last.text.len() - tail.text.len()) as u32;
+    let (mut head, behind) = first.split_at(from);
+    let (before, mut tail) = last.split_at(to);
+    let (from, to) = (head.text.len() as u32, before.text.len() as u32);
 
-    let begins = first.fields.iter();
-    let begins = begins.filter(|f| f.span == Some(FieldSpan::Head) && f.start == from);
-    head.fields.extend(begins.map(|f| Field {
-        end: from,
-        ..f.clone()
-    }));
+    let ends = |p: &Paragraph, at: u32, place: u32| -> Vec<Field> {
+        let here = p.fields.iter().filter(|f| f.place() == Some(at));
+        here.map(|f| f.clone().moved_to(place)).collect()
+    };
+    head.fields.extend(ends(&behind, 0, from));
+    tail.fields.splice(0..0, ends(&before, to, 0));
 
+    let last_markup = last.source_markup.as_deref();
     let here = pieces(last).into_iter().filter(|piece| piece.at == to);
-    let (mut ends, mut runs) = (Vec::new(), Vec::new());
-    for piece in here {
-        match (piece.place, last.source_markup.as_deref()) {
-            (Place::Field(i), _) if piece.parts == [Part::End] => ends.push(Field {
-                start: 0,
-                end: 0,
-                ..last.fields[i].clone()
-            }),
-            (Place::Marker(i), Some(markup)) => runs.push(SourceMarker {
-                at: 0,
-                ..markup.markers[i].clone()
-            }),
-            _ => {}
-        }
-    }
-    tail.fields.splice(0..0, ends);
+    let runs = here.filter_map(|piece| match piece.place {
+        Place::Marker(i) => Some(SourceMarker {
+            at: 0,
+            ..last_markup?.markers[i].clone()
+        }),
+        Place::Field(_) => None,
+    });
+    let runs: Vec<SourceMarker> = runs.collect();
     if let Some(markup) = tail.source_markup.as_deref_mut() {
         markup.markers.splice(0..0, runs);
     }
@@ -356,10 +384,7 @@ impl DocumentTree {
         for gone in gone.chunk_by(|a, b| a.0 == b.0).rev() {
             let at = &stories[gone[0].0];
             if at.is_body() {
-                /* In place: every other block stays the one it was. */
-                for here in gone.chunk_by(|a, b| a.1 == b.1) {
-                    mutate_paragraph_in_top(&mut doc.blocks, &here[0].1, |p| without(p, here));
-                }
+                take_out_of_body(&mut doc.blocks, gone);
             } else if let Some(mut blocks) = doc.story_blocks(at) {
                 take_out(&mut blocks, gone);
                 doc = doc.with_story_blocks(at, blocks).unwrap_or(doc);

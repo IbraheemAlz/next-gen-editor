@@ -8,19 +8,25 @@
 //! `content_types` and `relationships` are read-only typed parsers
 //! (Phase 1): we parse them so later phases can navigate the package
 //! structurally; the bytes themselves still ride the pass-through. `rows` is
-//! the one way a save adds a row to either (issue #636).
+//! the one way a save adds a row to either (issue #636), `row_edit` the one
+//! way it takes one out or changes one (issue #1193).
 
 pub mod archive;
 pub(crate) mod brought;
 pub mod cfb;
+pub mod cfb_write;
 pub mod content_types;
+pub(crate) mod encrypt;
 pub mod limits;
 pub mod offcrypto;
 pub mod part_names;
 pub mod relationships;
+pub(crate) mod row_edit;
 pub(crate) mod rows;
+pub(crate) mod signature;
 pub mod splice;
 pub(crate) mod well_formed;
+pub mod word_file;
 
 use crate::error::DocxError;
 use std::io::{Cursor, Write};

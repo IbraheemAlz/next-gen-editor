@@ -32,19 +32,17 @@ export const PASTE_IMAGE_TYPES: readonly string[] = [
 ];
 
 /** Issue #653 — what one paste may hold: the engine takes it in one piece and
- *  the event log keeps it in one row. Every tag that opens can become a
- *  paragraph: 250,000 are in after 3 s, with 500,000 the engine is out of
- *  memory. Lines of plain text cost it far more (issue #1124): 50,000 take about
- *  half a minute. */
+ *  the event log keeps it in one row. Every tag that opens and every line of
+ *  plain text can become a paragraph: 250,000 are in after a few seconds, with
+ *  500,000 the engine is out of memory. */
 export const MAX_PASTE_CHARS = 32 * 1024 * 1024;
-export const MAX_PASTE_TAGS = 250_000;
-export const MAX_PASTE_LINES = 50_000;
+export const MAX_PASTE_PIECES = 250_000;
 
 /** Is `text` longer than that, or does it match `piece` (a global expression)
- *  more than `most` times? */
-function tooMuch(text: string, piece: RegExp, most: number): boolean {
+ *  too often? */
+function tooMuch(text: string, piece: RegExp): boolean {
     if (text.length > MAX_PASTE_CHARS) return true;
-    let left = most;
+    let left = MAX_PASTE_PIECES;
     while (piece.test(text)) if (--left < 0) return true;
     return false;
 }
@@ -97,7 +95,7 @@ export function htmlCarriesPictureData(html: string): boolean {
 /** The plain text, if there is any and it is not too much. */
 function planText(text: string): PastePlan {
     if (text === '') return { kind: 'none' };
-    if (tooMuch(text, /\r\n?|\n/g, MAX_PASTE_LINES)) return { kind: 'too-much' };
+    if (tooMuch(text, /\r\n?|\n/g)) return { kind: 'too-much' };
     return { kind: 'plain', text };
 }
 
@@ -113,7 +111,7 @@ export function planPaste(f: PasteFlavours, forcePlain = false): PastePlan {
         return { kind: 'image', index };
     }
     if (f.html === '') return planText(f.plain);
-    if (!tooMuch(f.html, /<[a-z]/gi, MAX_PASTE_TAGS)) return { kind: 'html', html: f.html };
+    if (!tooMuch(f.html, /<[a-z]/gi)) return { kind: 'html', html: f.html };
     const text = planText(f.plain);
     return text.kind === 'plain' ? { ...text, unformatted: true } : { kind: 'too-much' };
 }

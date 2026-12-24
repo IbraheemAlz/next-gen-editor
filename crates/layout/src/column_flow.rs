@@ -100,6 +100,7 @@ pub fn refit_fragment(
         keep_next,
         flow,
         review_mark,
+        source,
     } = fragment;
     let page_break_after_line = page_break_after_line
         .iter()
@@ -126,6 +127,7 @@ pub fn refit_fragment(
         keep_next: *keep_next,
         flow: *flow,
         review_mark: review_mark.clone(),
+        source: source.clone(),
     };
     /* Issue #648 — the new lines take the fragment's border room. */
     fitted.set_borders(borders.clone());

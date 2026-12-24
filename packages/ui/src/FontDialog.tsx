@@ -15,7 +15,9 @@
  * `resolvedFontCs()` + `fontSource()` (the display name and whether a
  * theme supplied it, issue #423). A family the font registry does not
  * ship (a theme's Calibri) shows by name as a disabled placeholder; it
- * is kept unless the user picks a registry font.
+ * is kept unless the user picks a registry font. Issue #430 — a value the
+ * selected text does not agree on is an empty box or an undecided check
+ * mark (`fontSlots.ts`).
  *
  * Apply: per slot, only the fields the user changed go out, as ONE
  * `APPLY_FORMATTING` with that slot (`cmd.setSlotFormat`) — at most two
@@ -39,6 +41,7 @@ import { createStore } from 'solid-js/store';
 import {
     createEditorCommands,
     createEditorState,
+    tError,
     useFontRegistry,
     type FontSlot,
     type SlotFormatPatch,
@@ -46,29 +49,36 @@ import {
 import { Dialog } from './Dialog';
 import { effectsPatch, effectsProblem, effectsSeed, NO_EFFECTS } from './fontEffects';
 import { FontEffectsSection } from './FontEffectsSection';
+import {
+    MAX_PT,
+    MIN_PT,
+    roundPt,
+    sizeProblem,
+    slotPatch,
+    slotSeed,
+    type SlotDraft,
+} from './fontSlots';
 import { slotFromTheme } from './fontSourceMarkers';
+import { t } from './language';
 import { NumberField } from './NumberField';
+import { TriCheckbox } from './TriCheckbox';
 import './FontDialog.css';
 
 type SlotKey = 'latin' | 'complex_script';
 
-interface SlotDraft {
-    /** Font-registry / resolution id of the family. */
-    family: string;
+interface SlotSeed extends SlotDraft {
     /** Display name of the resolved family (the placeholder's label). */
     name: string;
     /** The resolved family comes from the document theme. */
     fromTheme: boolean;
-    /** Points. */
-    size: number;
-    bold: boolean;
-    italic: boolean;
 }
 
 const SLOTS: ReadonlyArray<{
     key: SlotKey;
     slot: FontSlot;
     legend: string;
+    /** The name of its Bold and Italic boxes. */
+    style: string;
     hint: string;
     /** Element-id stem. */
     id: string;
@@ -77,6 +87,7 @@ const SLOTS: ReadonlyArray<{
         key: 'latin',
         slot: 'Latin',
         legend: 'Latin text',
+        style: 'Latin text style',
         hint: 'Latin, Greek, Cyrillic and other non-complex scripts.',
         id: 'nge-font-dialog-latin',
     },
@@ -84,12 +95,13 @@ const SLOTS: ReadonlyArray<{
         key: 'complex_script',
         slot: 'ComplexScript',
         legend: 'Complex scripts',
+        style: 'Complex scripts style',
         hint: 'Arabic, Hebrew, Thai and other complex scripts.',
         id: 'nge-font-dialog-cs',
     },
 ];
 
-const EMPTY: SlotDraft = {
+const EMPTY: SlotSeed = {
     family: '',
     name: '',
     fromTheme: false,
@@ -97,15 +109,6 @@ const EMPTY: SlotDraft = {
     bold: false,
     italic: false,
 };
-
-/** Word's size range (pt). */
-const MIN_PT = 1;
-const MAX_PT = 1638;
-
-/** f32 → f64 noise (`10.5000001`) must not count as an edit. */
-function roundPt(pt: number): number {
-    return Math.round(pt * 100) / 100;
-}
 
 export interface FontDialogProps {
     open: boolean;
@@ -123,7 +126,7 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
     });
     /* What the dialog opened with — the baseline "changed" is measured
        against, and the placeholder / theme marker's source. */
-    const [seeds, setSeeds] = createSignal<Record<SlotKey, SlotDraft>>({
+    const [seeds, setSeeds] = createSignal<Record<SlotKey, SlotSeed>>({
         latin: { ...EMPTY },
         complex_script: { ...EMPTY },
     });
@@ -132,18 +135,14 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
     const [busy, setBusy] = createSignal(false);
     const [error, setError] = createSignal<string | null>(null);
 
-    const seedOf = (key: SlotKey): SlotDraft => {
+    const seedOf = (key: SlotKey): SlotSeed => {
         const format = state.slotFormats()?.[key];
-        const attrs = state.attrsAtCaret();
+        if (!format) return { ...EMPTY };
         const name = key === 'latin' ? state.resolvedFontLatin() : state.resolvedFontCs();
-        const family = format?.font_family || attrs?.font_family || '';
         return {
-            family,
-            name: name ?? family,
+            ...slotSeed(format),
+            name: name ?? format.font_family,
             fromTheme: slotFromTheme(state.fontSource(), key),
-            size: roundPt(format?.font_size ?? attrs?.font_size ?? 12),
-            bold: format?.bold ?? false,
-            italic: format?.italic ?? false,
         };
     };
 
@@ -163,16 +162,10 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
         });
     });
 
-    const inRegistry = (id: string) => registry.fonts().some((f) => f.id === id);
+    const inRegistry = (id: string | undefined) => registry.fonts().some((f) => f.id === id);
 
     const patchFor = (key: SlotKey): SlotFormatPatch => {
-        const d = drafts[key];
-        const s = seeds()[key];
-        const patch: SlotFormatPatch = {};
-        if (d.family !== s.family && d.family !== '') patch.fontFamily = d.family;
-        if (d.size !== s.size) patch.fontSize = d.size;
-        if (d.bold !== s.bold) patch.bold = d.bold;
-        if (d.italic !== s.italic) patch.italic = d.italic;
+        const patch = slotPatch(seeds()[key], drafts[key]);
         const changed = key === 'latin' && effectsPatch(effectsWere(), effects());
         if (changed) patch.effects = changed;
         return patch;
@@ -180,9 +173,9 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
 
     const apply = async () => {
         for (const { key, legend } of SLOTS) {
-            const pt = drafts[key].size;
-            if (!Number.isFinite(pt) || pt < MIN_PT || pt > MAX_PT) {
-                setError(`${legend}: size must be between ${MIN_PT} and ${MAX_PT} pt.`);
+            const refused = sizeProblem(seeds()[key], drafts[key]);
+            if (refused !== null) {
+                setError(`${t(legend)}: ${refused}`);
                 return;
             }
         }
@@ -199,7 +192,7 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
                 if (Object.keys(patch).length === 0) continue;
                 if (patch.fontFamily !== undefined) await registry.ensureFont(patch.fontFamily);
                 const evt = await cmd.setSlotFormat(slot, patch);
-                if (evt.type === 'ERROR') throw new Error(evt.message);
+                if (evt.type === 'ERROR') throw new Error(tError(evt.message));
             }
             props.onClose();
         } catch (e) {
@@ -212,14 +205,16 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
     return (
         <Dialog
             open={props.open}
-            title="Font"
-            description="Format Latin text and complex-script text (Arabic, Hebrew, …) separately. The toolbar changes both."
+            title={t('Font')}
+            description={t(
+                'Format Latin text and complex-script text (Arabic, Hebrew, …) separately. The toolbar changes both.',
+            )}
             onClose={props.onClose}
             size="lg"
             footer={
                 <>
                     <button class="nge-btn" type="button" onClick={props.onClose}>
-                        Cancel
+                        {t('Cancel')}
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
@@ -228,7 +223,7 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
                         data-nge-command="APPLY_FORMATTING"
                         onClick={() => void apply()}
                     >
-                        Apply
+                        {t('Apply')}
                     </button>
                 </>
             }
@@ -245,6 +240,7 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
                         {(s) => (
                             <SlotSection
                                 legend={s.legend}
+                                style={s.style}
                                 hint={s.hint}
                                 id={s.id}
                                 slot={s.slot}
@@ -276,11 +272,12 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
 
 const SlotSection: Component<{
     legend: string;
+    style: string;
     hint: string;
     id: string;
     slot: FontSlot;
     draft: SlotDraft;
-    seed: SlotDraft;
+    seed: SlotSeed;
     fonts: ReadonlyArray<{ id: string; label: string }>;
     /** The seed family is not a registry font: offer it as a disabled
      *  placeholder option so the select can show it. */
@@ -298,16 +295,22 @@ const SlotSection: Component<{
         void props.fonts.length;
         void props.placeholder;
         void props.seed.family;
-        if (familyEl && familyEl.value !== id) familyEl.value = id;
+        if (!familyEl) return;
+        /* Nothing selected: any font of the list is a choice. */
+        if (id === undefined) familyEl.selectedIndex = -1;
+        else if (familyEl.value !== id) familyEl.value = id;
     });
-    const themeMarker = () => props.draft.family === props.seed.family && props.seed.fromTheme;
+    const themeMarker = () =>
+        props.seed.fromTheme &&
+        props.seed.family !== undefined &&
+        props.draft.family === props.seed.family;
     return (
         <fieldset class="nge-font-dialog__slot" data-nge-font-slot={props.slot}>
-            <legend class="nge-font-dialog__legend">{props.legend}</legend>
-            <p class="nge-form__hint nge-font-dialog__hint">{props.hint}</p>
+            <legend class="nge-font-dialog__legend">{t(props.legend)}</legend>
+            <p class="nge-form__hint nge-font-dialog__hint">{t(props.hint)}</p>
             <div class="nge-font-dialog__field">
                 <label class="nge-form__label" for={`${props.id}-family`}>
-                    Font
+                    {t('Font')}
                 </label>
                 <div class="nge-font-dialog__family">
                     <select
@@ -319,7 +322,7 @@ const SlotSection: Component<{
                         data-nge-field="family"
                         onChange={(e) => props.onFamily(e.currentTarget.value)}
                     >
-                        <Show when={props.placeholder && props.seed.family !== ''}>
+                        <Show when={props.placeholder && props.seed.family}>
                             <option value={props.seed.family} disabled>
                                 {props.seed.name}
                             </option>
@@ -331,16 +334,16 @@ const SlotSection: Component<{
                     <Show when={themeMarker()}>
                         <span
                             class="nge-font-dialog__source"
-                            title="This font comes from the document theme"
+                            title={t('This font comes from the document theme')}
                         >
-                            (theme)
+                            {t('(theme)')}
                         </span>
                     </Show>
                 </div>
             </div>
             <div class="nge-font-dialog__field">
                 <label class="nge-form__label" for={`${props.id}-size`}>
-                    Size (pt)
+                    {t('Size (pt)')}
                 </label>
                 <NumberField
                     id={`${props.id}-size`}
@@ -355,31 +358,29 @@ const SlotSection: Component<{
                     onNumber={(pt) => props.onSize(roundPt(pt))}
                 />
             </div>
-            <div class="nge-font-dialog__styles" role="group" aria-label={`${props.legend} style`}>
+            <div class="nge-font-dialog__styles" role="group" aria-label={t(props.style)}>
                 <label class="nge-font-dialog__check">
-                    <input
-                        type="checkbox"
-                        checked={props.draft.bold}
+                    <TriCheckbox
+                        value={props.draft.bold}
                         data-nge-command="APPLY_FORMATTING"
                         data-nge-font-slot={props.slot}
                         data-nge-field="bold"
-                        onChange={(e) => props.onBold(e.currentTarget.checked)}
+                        onValue={props.onBold}
                     />
                     <span class="nge-font-dialog__check-label nge-font-dialog__check-label--bold">
-                        Bold
+                        {t('Bold')}
                     </span>
                 </label>
                 <label class="nge-font-dialog__check">
-                    <input
-                        type="checkbox"
-                        checked={props.draft.italic}
+                    <TriCheckbox
+                        value={props.draft.italic}
                         data-nge-command="APPLY_FORMATTING"
                         data-nge-font-slot={props.slot}
                         data-nge-field="italic"
-                        onChange={(e) => props.onItalic(e.currentTarget.checked)}
+                        onValue={props.onItalic}
                     />
                     <span class="nge-font-dialog__check-label nge-font-dialog__check-label--italic">
-                        Italic
+                        {t('Italic')}
                     </span>
                 </label>
             </div>

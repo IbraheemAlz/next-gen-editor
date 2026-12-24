@@ -261,6 +261,24 @@ pub(crate) fn split_row_in_cells(
         }
         let pads = cell.padding_top + cell.padding_bottom;
         let inner = avail - pads - closing;
+        if cell.turn.is_some() && shows(&cell.content) {
+            /* Issue #1061 — turned lines are not cut: they stand above the
+            break, or the row goes on whole. */
+            if rule == SplitRule::EveryCell && !cell.turned_fits(inner) {
+                return None;
+            }
+            let mut above = cell.clone();
+            above.shorten(inner);
+            progressed = true;
+            head_h = head_h.max(above.longest_reach().min(inner) + pads);
+            let mut below = cell.clone();
+            below.content.clear();
+            below.turn = None;
+            below.content_offset = cell.content_offset + cell.content.len() as u32;
+            head_cells.push(above);
+            tail_cells.push(below);
+            continue;
+        }
         let content = top_aligned(&cell.content);
         let (head, tail, tail_first) = if inner > 0.0 {
             let mut cut = split_cell_blocks(&content, inner, gap, false);
@@ -304,6 +322,7 @@ pub(crate) fn split_row_in_cells(
         r.size.height = h;
         for c in r.cells.iter_mut() {
             c.size.height = h;
+            c.shorten(h - c.padding_top - c.padding_bottom);
         }
         r
     };
@@ -318,7 +337,8 @@ pub(crate) fn split_row_in_cells(
         the shorter row. */
         let h = (avail - closing).min(row.size.height).max(head_h);
         for (part, cell) in head_cells.iter_mut().zip(&row.cells) {
-            if content_bottom(&cell.content) + cell.padding_top + cell.padding_bottom <= h {
+            let bottom = content_bottom(&cell.content);
+            if cell.turn.is_none() && bottom + cell.padding_top + cell.padding_bottom <= h {
                 part.content.clone_from(&cell.content);
             }
         }
@@ -368,6 +388,11 @@ pub(crate) fn cut_depths(rows: &[TableRowBox], limit: f32) -> Vec<f32> {
             .filter(|c| !matches!(c.v_merge, engine::VMergeRole::Continue));
         for cell in shown {
             let around = top + cell.padding_top + cell.padding_bottom + row.closing_room();
+            if cell.turn.is_some() {
+                /* Issue #1061 — turned lines all begin at its top. */
+                depths.push(around + cell.longest_reach());
+                continue;
+            }
             for block in top_aligned(&cell.content).iter() {
                 let from = around + block.origin().y;
                 if from > limit {
@@ -385,7 +410,7 @@ pub(crate) fn cut_depths(rows: &[TableRowBox], limit: f32) -> Vec<f32> {
         depths.push(top + row.closing_room());
     }
     depths.retain(|d| *d <= limit);
-    depths.sort_by(f32::total_cmp);
+    engine::sort::by(&mut depths, f32::total_cmp);
     depths.dedup_by(|b, a| *b - *a < CUT_SLACK);
     /* Heights add up in another order in the row than here. */
     for d in &mut depths {

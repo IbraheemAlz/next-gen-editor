@@ -5,7 +5,8 @@ use super::semantic_tests::{contains, count, export_with, object, page, para, re
 use super::*;
 use layout::{
     DrawingImage, DrawingItem, DrawingText, FloatAnchorRef, FloatBox, FloatWrap, GradientStop,
-    LineCap, LineJoin, PathItem, Point, Size, Transform, VectorPaint, VectorPath, VectorStroke,
+    InlinePicture, LineCap, LineJoin, PathItem, Point, Size, Transform, VectorPaint, VectorPath,
+    VectorStroke,
 };
 use std::sync::Arc;
 
@@ -635,6 +636,7 @@ pub(crate) fn every_paint(profile: PdfProfile) -> Vec<u8> {
         rect: [0.0, 0.0, 40.0, 40.0],
         crop: Default::default(),
         transform: Transform::rotate(-0.3).then(Transform::translate(220.0, 170.0)),
+        washout: false,
     }));
     let anchor = "A paragraph with a drawing.";
     let mut p = page(vec![LayoutBlock::Paragraph(para(
@@ -771,6 +773,7 @@ fn a_picture_in_a_drawing_is_embedded_and_placed() {
         rect: [0.0, 0.0, 10.0, 20.0],
         crop: Default::default(),
         transform: Transform::translate(5.0, 1.0),
+        washout: false,
     });
     let p = page_with(vec![picture.clone(), picture]);
     let (pdf, report) = export_media(&[p], PdfProfile::Plain, &media);
@@ -865,4 +868,34 @@ fn a_gradient_in_turned_text_turns_with_it() {
     /* The ends of the gradient lie on the ends of the shape's upper edge. */
     let ends = [0.0, 40.0].map(|x| matrix.apply(Point { x, y: 0.0 }));
     near(&ends.map(|q| (q.x, q.y)), &shape.points[..2]);
+}
+
+/// Issue #1060 — a striped shading: its paper, then every stripe in the colour
+/// of the pattern, from the page's top on.
+#[test]
+fn a_striped_shading_is_its_paper_and_its_lines() {
+    let pattern = engine::ShadingPattern {
+        val: "horzStripe".to_string(),
+        color: Some(RED),
+        ..Default::default()
+    };
+    let shade = engine::Shade::of(Some([255, 255, 0, 255]), Some(&pattern), None);
+    let mut content = Content::new();
+    let area = [72.0, 100.0, 144.0, 130.0];
+    let units = layout::BorderUnits::PDF;
+    drawing::emit_shade(&mut content, PAGE_H, area, shade.expect("a shade"), units);
+    let ops = painted(&String::from_utf8_lossy(&content.finish()));
+    let colors: Vec<&str> = ops.iter().map(|op| op.fill.as_str()).collect();
+    assert_eq!(colors, ["1 1 0", "1 0 0"]);
+    /* 100 pt is a third of the way through a period of 3. */
+    let mut tops: Vec<f32> = ops[1].points.chunks(4).map(|c| PAGE_H - c[0].1).collect();
+    tops.sort_by(f32::total_cmp);
+    let want: Vec<f32> = (0..11)
+        .map(|i| (99.0 + 3.0 * i as f32).max(100.0))
+        .collect();
+    assert_eq!(tops, want);
+    let inside = |&(x, y): &(f32, f32)| {
+        (72.0..=144.0).contains(&x) && (PAGE_H - 130.0..=PAGE_H - 100.0).contains(&y)
+    };
+    assert!(ops[1].points.iter().all(inside));
 }

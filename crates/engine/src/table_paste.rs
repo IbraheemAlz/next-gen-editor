@@ -118,14 +118,16 @@ impl DocumentTree {
         }
         let mut landings: BTreeMap<(u32, usize), Landing> = BTreeMap::new();
         let mut last = None;
+        let owners = t.merge_owners();
         for (r, from) in (row..).zip(&source.rows) {
             for (i, start, span) in row_extents(from) {
                 let cell = &from.cells[i];
                 let shown = cell.props.v_merge != VMergeRole::Continue;
                 for g in start..start + span {
-                    let Some(owner) = t.owner_at_grid(r, col + g as u32) else {
+                    let Some(there) = t.cell_at_grid(r, col + g as u32) else {
                         continue;
                     };
+                    let owner = owners[r as usize][there];
                     let landing = landings.entry(owner).or_default();
                     if g == start && shown {
                         landing.take(cell);
@@ -217,9 +219,11 @@ impl DocumentTree {
         if let Some(from) = props {
             let to = &mut cell.props;
             to.shading = from.shading;
+            to.shading_pattern.clone_from(&from.shading_pattern);
             to.borders.clone_from(&from.borders);
             to.v_align = from.v_align;
             to.v_align_top = from.v_align_top;
+            to.text = from.text;
             to.cell_margins = from.cell_margins;
         }
     }

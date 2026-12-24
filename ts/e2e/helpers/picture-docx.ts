@@ -5,8 +5,9 @@
 import { crc32, deflateSync } from 'node:zlib';
 import { appendStoredEntry } from '../zip-append';
 
-/** A solid `w` x `h` RGB PNG. */
-export function png(w: number, h: number, rgb: [number, number, number]): Uint8Array {
+/** A solid `w` x `h` PNG: RGB, or RGBA where `alpha` (0..255) is said. */
+export function png(w: number, h: number, rgb: [number, number, number], alpha?: number): Uint8Array {
+    const pixel = alpha === undefined ? rgb : [...rgb, alpha];
     const chunk = (type: string, data: Buffer): Buffer => {
         const len = Buffer.alloc(4);
         len.writeUInt32BE(data.length);
@@ -19,10 +20,11 @@ export function png(w: number, h: number, rgb: [number, number, number]): Uint8A
     ihdr.writeUInt32BE(w, 0);
     ihdr.writeUInt32BE(h, 4);
     ihdr[8] = 8; // bit depth
-    ihdr[9] = 2; // RGB
-    const raw = Buffer.alloc((w * 3 + 1) * h);
+    ihdr[9] = alpha === undefined ? 2 : 6; // RGB, RGBA
+    const row = w * pixel.length + 1;
+    const raw = Buffer.alloc(row * h);
     for (let y = 0; y < h; y++) {
-        for (let x = 0; x < w; x++) raw.set(rgb, y * (w * 3 + 1) + 1 + x * 3);
+        for (let x = 0; x < w; x++) raw.set(pixel, y * row + 1 + x * pixel.length);
     }
     return new Uint8Array(
         Buffer.concat([
@@ -49,7 +51,7 @@ export const sectPr = (top: number, refs = ''): string =>
     `<w:pgMar w:top="${top}" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>` +
     '</w:sectPr>';
 
-export type Rel = [id: string, type: string, target: string];
+export type Rel = [id: string, type: string, target: string, mode?: 'External'];
 
 /** A minimal STORED `.docx`: `body` (already holding its `<w:sectPr>`),
  *  an optional header part, and media parts. It has no `word/styles.xml`
@@ -73,7 +75,12 @@ export function docxPackage(p: {
 }): Uint8Array {
     const rels = (rows: Rel[]): string =>
         `${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
-        rows.map(([id, type, target]) => `<Relationship Id="${id}" Type="${type}" Target="${target}"/>`).join('') +
+        rows
+            .map(([id, type, target, mode]) => {
+                const outside = mode ? ` TargetMode="${mode}"` : '';
+                return `<Relationship Id="${id}" Type="${type}" Target="${target}"${outside}/>`;
+            })
+            .join('') +
         '</Relationships>';
     const text = (s: string): Uint8Array => new TextEncoder().encode(s);
     const entries: Array<[string, Uint8Array]> = [
