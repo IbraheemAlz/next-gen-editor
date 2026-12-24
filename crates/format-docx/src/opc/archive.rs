@@ -936,9 +936,9 @@ fn read_docx_scoped(
     carries the source package: the UI save path (`writer::save_docx`)
     re-emits every sibling part through `write_docx` instead of
     synthesizing a minimal package that drops them. */
-    document.source_package = Some(std::sync::Arc::new(engine::SourcePackage::from_entries(
-        other_entries.iter().cloned(),
-    )));
+    let package = engine::SourcePackage::from_entries(other_entries.iter().cloned());
+    package.share_with(&mut document.media);
+    document.source_package = Some(std::sync::Arc::new(package));
     if document.numbering.has_words() {
         document.restamp_lists();
     }

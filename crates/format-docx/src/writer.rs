@@ -6084,7 +6084,7 @@ pub fn save_docx_with_notes(doc: &DocumentTree) -> Result<(Vec<u8>, Vec<WriteNot
     let other_entries: Vec<(String, Vec<u8>)> = package
         .entries
         .iter()
-        .map(|e| (e.name.clone(), e.data.clone()))
+        .map(|e| (e.name.clone(), e.data.to_vec()))
         .collect();
     /* Issue #353 — the package carries every entry but the main part, so
     its name is re-derived from `_rels/.rels` (the main part is trusted to

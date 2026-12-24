@@ -24,6 +24,7 @@ import {
     appendCommand,
     archiveLog,
     persistSnapshot,
+    storePart,
     sealStored,
     writeCleanMarker,
     writeFirstWords,
@@ -66,7 +67,13 @@ import { namesPictures, type NamedPicture } from './large-copy';
 import { pasteNamedPictures, picturesOf, type LargePasteIo } from './large-paste';
 import { latestMark, openedOnce } from './session-log';
 import { ANSWER_MS, SESSION_MS, within } from './time-limit';
-import type { LoggedCommand, LogStart, RecoveryCandidate, RowKeeping } from './event-log';
+import type {
+    LoggedCommand,
+    LogStart,
+    RecoveryCandidate,
+    RowKeeping,
+    SnapshotPackage,
+} from './event-log';
 /* Fonts are imported as Vite `?url` assets, NOT fetched from absolute
    `/fonts/...` paths. Absolute paths break under a deploy subpath (e.g.
    GitHub Pages /next-gen-editor/); `?url` imports are hashed + base-aware. */
@@ -169,6 +176,8 @@ type ClientRecoverMsg = {
     /** Issue #241 — bases to try, newest snapshot first, ending with the
      *  snapshot-less log base (see `event-log.ts` `loadRecoveryLog`). */
     candidates: RecoveryCandidate[];
+    /** Issue #1150 — see `RecoveryLog.parts`. */
+    parts?: Map<string, Uint8Array>;
     /** Every retained logged command, ascending by seq. */
     commands: LoggedCommand[];
     lastSeq: number;
@@ -1802,6 +1811,7 @@ async function handleClientInit(msg: ClientInitMsg): Promise<void> {
         cleanMark = { clean: true };
         snap.committedPackageHash = undefined;
         snap.pendingPackage = undefined;
+        snap.storedParts.clear();
         /* Issue #268 — the session's first snapshot is its pinned base. */
         snap.pinNextSnapshot = true;
         snap.aloneNextSnapshot = false;
@@ -1892,8 +1902,13 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
            ranks below any full-tail base. Every attempt starts from a
            reset engine, so the best one is re-dispatched when a later,
            worse attempt left the engine in its state. */
-        const attempt = (candidate: RecoveryCandidate): Promise<Event> =>
-            dispatch({
+        const attempt = (candidate: RecoveryCandidate): Promise<Event> => {
+            /* Issue #1150 — and the pictures it names. */
+            for (const name of candidate.parts ?? []) {
+                const bytes = msg.parts?.get(name);
+                if (bytes) engine?.hand_over_part(name, bytes);
+            }
+            return dispatch({
                 type: 'RECOVER',
                 snapshot: candidate.snapshot,
                 /* A gapped tail (pruning passed a pinned base) would replay
@@ -1906,6 +1921,7 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
                 /* Issue #212 — the detached package the snapshot names. */
                 ...(candidate.package ? { package: candidate.package } : {}),
             });
+        };
         const {
             evt,
             base,
@@ -1938,6 +1954,9 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
                 ? base.packageHash
                 : undefined;
         snap.pendingPackage = undefined;
+        snap.storedParts = new Set(
+            (snap.lastSnapshotAt > 0 && base.parts?.filter((name) => msg.parts?.has(name))) || [],
+        );
         /* Issue #268 — re-pin when the pinned base proved unreadable or
            nothing was restored (the document now descends from no
            persisted base). */
@@ -2666,8 +2685,10 @@ async function takeSnapshot(seq: number): Promise<void> {
                 type: 'SNAPSHOT',
                 seq: at,
                 detach_package: true,
+                detach_parts: true,
                 ...(known !== undefined ? { known_package_hash: known } : {}),
             }),
+        partToStore,
         persist: async (at, bytes, pkg, opts) => {
             await inLog(persistSnapshot)(at, bytes, pkg, {
                 ...opts,
@@ -2708,6 +2729,36 @@ function postCheckpointState(failures: number): void {
     });
 }
 
+function partToStore(stored: string[]): Required<SnapshotPackage> | undefined {
+    const part = engine?.part_to_store(stored) as { name: string; bytes: Uint8Array } | undefined;
+    return part && { hash: part.name, bytes: part.bytes };
+}
+
+let storingParts: Promise<void> | undefined;
+
+/** Issue #1150 — what the next snapshot will name goes to the log first, a photo
+ *  in a turn of its own: nobody who types on waits for fifty of them. */
+function partsStored(): Promise<void> {
+    storingParts ??= storeParts()
+        .catch((e: unknown) => console.warn('[worker] a picture is not in the log yet', e))
+        .finally(() => {
+            storingParts = undefined;
+        });
+    return storingParts;
+}
+
+async function storeParts(): Promise<void> {
+    for (;;) {
+        /* The snapshot that takes everything older out brings its own. */
+        const part = await enqueue(async () =>
+            snap.aloneNextSnapshot ? undefined : partToStore([...snap.storedParts]),
+        );
+        if (part === undefined) return;
+        await inLog(storePart)(part, sealing());
+        snap.storedParts.add(part.hash);
+    }
+}
+
 /** Issue #85 — (re)arm the idle snapshot timer after a logged command. */
 function armIdleSnapshot(): void {
     if (idleSnapshotTimer !== undefined) clearTimeout(idleSnapshotTimer);
@@ -2716,7 +2767,7 @@ function armIdleSnapshot(): void {
         /* Read `logSequence` INSIDE the queued task: commands already
            queued ahead of it advance the sequence before it runs, and the
            snapshot must be stamped with the position it really captures. */
-        void enqueue(() => takeSnapshot(logSequence));
+        void partsStored().then(() => enqueue(() => takeSnapshot(logSequence)));
     }, SNAPSHOT_IDLE_MS);
 }
 

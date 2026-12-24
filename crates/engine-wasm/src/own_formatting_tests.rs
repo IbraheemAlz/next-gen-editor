@@ -709,6 +709,7 @@ fn a_style_edited_later_reaches_an_edited_paragraph() {
             seq: None,
             detach_package: None,
             known_package_hash: None,
+            detach_parts: None,
         },
     ) else {
         panic!("expected a snapshot");

@@ -26,6 +26,11 @@ impl SharedBytes {
     pub fn as_slice(&self) -> &[u8] {
         &self.0
     }
+
+    /// Where the bytes are: two that share them say the same.
+    pub fn address(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
 }
 
 impl std::ops::Deref for SharedBytes {

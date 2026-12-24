@@ -638,6 +638,7 @@ pub use page_decor::{
 pub mod protection;
 pub mod run_content;
 pub mod snapshot;
+pub mod snapshot_parts;
 pub mod sort;
 /// Issues #1019 / #1026 — the colours behind text, and that of text without one.
 pub mod text_ground;

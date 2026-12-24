@@ -16,20 +16,20 @@
 //! crash-recovery snapshot (`engine-wasm` `EngineSnapshotV1`) persists it
 //! ONCE per snapshot, not once per undo entry.
 //!
-//! **Snapshot size.** The package is the file minus `document.xml`, so for
-//! a picture-heavy document its media parts would be persisted twice: once
-//! here and once in `DocumentTree::media` (the same bytes, keyed by the
-//! resolved target path since #188). The snapshot writes a media entry as a
-//! [`MediaRef`] — the `media` key plus the length and a SHA-256 content
-//! digest (issue #269; FNV-1a 64 in format-v1 snapshots) — instead of its
-//! bytes ([`SourcePackage::deduplicated_against`]),
-//! and restore re-hydrates it from the restored tree's `media`
+//! **Snapshot size.** The package is the file minus `document.xml`, and its
+//! pictures stand in `DocumentTree::media` too (the same bytes, keyed by the
+//! resolved target path since #188). Since snapshot format v6 (issue #1150)
+//! the larger parts stand beside the snapshot, once and by content, with the
+//! pictures of every undo step (`snapshot_parts`).
+//!
+//! An older snapshot wrote a media entry as a [`MediaRef`] — the `media` key
+//! plus the length and a SHA-256 content digest (issue #269; FNV-1a 64 in
+//! format v1) — and is still restored from the tree's `media`
 //! ([`SourcePackage::rehydrated_from`]). **Fallback:** a reference that no
 //! longer resolves to bytes of the recorded length and hash drops the whole
 //! package — the recovered session then saves through the minimal-package
 //! writer, exactly the pre-#134 behavior, rather than writing a package
-//! with a wrong or missing part. Non-media binaries (embedded fonts,
-//! OLE objects) have no second copy and ride the snapshot verbatim.
+//! with a wrong or missing part.
 //!
 //! **Content keys (issue #269).** The detached-package key
 //! ([`package_key`], #212) and the media-reference check are SHA-256.
@@ -43,6 +43,7 @@
 //! build recovers; nothing writes them any more.
 
 use crate::ImageBlob;
+use crate::media::SharedBytes;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -62,11 +63,11 @@ pub struct SourcePackage {
 pub struct PackageEntry {
     /// Archive entry name (`word/styles.xml`, `word/media/image1.png`).
     pub name: String,
-    #[serde(with = "serde_bytes")]
-    pub data: Vec<u8>,
-    /// Snapshot-only: `data` is empty and the bytes are the tree's
-    /// `media` blob this names (see the module docs). Always `None` on a
-    /// live package.
+    /// Issue #410 — shared with the picture the reader found in it.
+    pub data: SharedBytes,
+    /// Snapshot-only: `data` is empty and the bytes stand elsewhere: beside the
+    /// snapshot, since format v6 (`snapshot_parts`), before that in the tree's
+    /// `media` (see the module docs). Always `None` on a live package.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_ref: Option<MediaRef>,
 }
@@ -182,7 +183,7 @@ impl SourcePackage {
                 .into_iter()
                 .map(|(name, data)| PackageEntry {
                     name,
-                    data,
+                    data: data.into(),
                     media_ref: None,
                 })
                 .collect(),
@@ -236,7 +237,7 @@ impl SourcePackage {
                             let digest = *digests.entry(key).or_insert_with(|| sha256(&e.data));
                             return PackageEntry {
                                 name: e.name.clone(),
-                                data: Vec::new(),
+                                data: SharedBytes::default(),
                                 media_ref: Some(MediaRef {
                                     key: key.to_string(),
                                     len: e.data.len() as u64,
@@ -267,7 +268,7 @@ impl SourcePackage {
                     }
                     entries.push(PackageEntry {
                         name: e.name.clone(),
-                        data: data.to_vec(),
+                        data: data.clone(),
                         media_ref: None,
                     });
                 }

@@ -286,6 +286,12 @@ pub enum Event {
         #[serde(default, with = "serde_bytes")]
         #[tsify(type = "Uint8Array", optional)]
         package: Option<Vec<u8>>,
+        /// Issue #1150 — with `Command::Snapshot.detach_parts`: the names of
+        /// the pictures and the larger package parts that stand beside
+        /// `bytes`, all of them, the stored ones too.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        parts: Vec<String>,
     },
 
     /* Document */

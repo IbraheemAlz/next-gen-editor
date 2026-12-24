@@ -49,6 +49,7 @@ fn snapshot(e: &mut Engine) -> Vec<u8> {
         seq: Some(1),
         detach_package: Some(true),
         known_package_hash: None,
+        detach_parts: None,
     };
     match block_on(e.apply(cmd)) {
         Event::Snapshot { bytes, .. } => bytes,
@@ -102,15 +103,19 @@ fn a_snapshot_is_counted_before_it_is_written() {
     doc.source_package = Some(std::sync::Arc::new(engine::SourcePackage {
         entries: vec![engine::PackageEntry {
             name: "word/document.xml".into(),
-            data: vec![b'x'; 100_000],
+            data: vec![b'x'; 100_000].into(),
             media_ref: None,
         }],
     }));
     let e = test_engine_with_doc(doc);
-    let (bytes, key, package) = e.detached_snapshot(None).expect("encodes");
-    let package = package.expect("not stored yet");
-    assert!(key.is_some() && package.len() > 100_000);
-    for (what, bytes) in [("document", bytes), ("package", package)] {
+    let detach = snapshot_apart::Detach {
+        package: true,
+        parts: false,
+    };
+    let snapshot = e.snapshot_apart(detach, None).expect("encodes");
+    let package = snapshot.package.expect("not stored yet");
+    assert!(snapshot.package_hash.is_some() && package.len() > 100_000);
+    for (what, bytes) in [("document", snapshot.bytes), ("package", package)] {
         assert_eq!(bytes.capacity(), bytes.len(), "{what}");
     }
 }

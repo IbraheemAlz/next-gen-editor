@@ -64,6 +64,10 @@
 //! * **v5** (issue #1080) — so did the vertical alignment of a section
 //!   (`SectionProps::v_align`), in the same way and for the same reason: an
 //!   older snapshot without it means "as the section's bytes say".
+//! * **v6** (issue #1150) — the documents name their pictures and the source
+//!   package its larger parts; the bytes stand once beside them
+//!   ([`crate::snapshot_parts`]). In an older one every undo step holds the
+//!   bytes themselves, and the package refers to those of the current step.
 //!
 //! ## Untrusted input — declared lengths are checked first (issue #422)
 //!
@@ -107,7 +111,7 @@ use serde::{Serialize, Serializer};
 /// MessagePack decoder as if it were a document.
 pub const MAGIC: [u8; 4] = *b"NGES";
 /// Format version this build writes.
-pub const FORMAT_VERSION: u8 = 5;
+pub const FORMAT_VERSION: u8 = 6;
 /// Oldest format version this build can still read.
 pub const MIN_SUPPORTED_VERSION: u8 = 1;
 /// Bytes preceding the payload: `MAGIC` + the version byte.

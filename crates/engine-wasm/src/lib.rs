@@ -146,6 +146,8 @@ mod run_marks;
 mod save_report;
 mod section_start;
 mod shape_layout;
+/// Issues #212 / #1150 — the pictures and the package beside a snapshot.
+mod snapshot_apart;
 mod text_box_fit;
 mod text_box_object;
 mod text_effects;
@@ -524,12 +526,11 @@ struct EngineSnapshotV1 {
     /// written down ([`file_password`]).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     file_has_password: bool,
-}
-
-/// Issue #212 — the cached detached package (see `Engine::detached_package`).
-struct DetachedPackage {
-    package: Arc<engine::SourcePackage>,
-    key: String,
+    /// Issue #1150 — the pictures the documents name and the larger parts of
+    /// the package, by their names; empty where the caller keeps them
+    /// (`Command::Snapshot.detach_parts`). See `engine::snapshot_parts`.
+    #[serde(skip_serializing_if = "engine::snapshot_parts::Parts::is_empty")]
+    parts: engine::snapshot_parts::Parts,
 }
 
 impl EngineSnapshotV1 {
@@ -1659,13 +1660,11 @@ pub struct Engine {
     /// pattern as `layout_snapshot`, cleared at the same out-of-band
     /// chokepoint (`invalidate_layout_snapshot`).
     sections_memo: RefCell<Option<(u64, Vec<engine::Section>)>>,
-    /// Issue #212 — the source package last handed out by a detached
-    /// snapshot (`Command::Snapshot.detach_package`) and its content key,
-    /// so the 2–7 MB package is encoded and hashed once per document, not
-    /// once per snapshot. Keyed by `Arc` identity: the package is set at
-    /// open and shared (never mutated) by every undo entry. `RefCell`
-    /// because the snapshot handler borrows the engine immutably.
-    detached_package: RefCell<Option<DetachedPackage>>,
+    /// Issues #212 / #1150 — what stands beside a snapshot, the source package
+    /// and the pictures, with their content keys: each is encoded and hashed
+    /// once per document, not once per snapshot. `RefCell` because the snapshot
+    /// handler borrows the engine immutably.
+    detached_package: RefCell<Option<snapshot_apart::Apart>>,
     /// Phase 3 (#39) — the active content story. `Body` outside
     /// header/footer editing.
     active_story: StoryTarget,
@@ -12338,9 +12337,13 @@ impl Engine {
                 seq,
                 detach_package,
                 known_package_hash,
+                detach_parts,
             } => self.do_snapshot(
                 seq,
-                detach_package.unwrap_or(false),
+                snapshot_apart::Detach {
+                    package: detach_package.unwrap_or(false),
+                    parts: detach_parts.unwrap_or(false),
+                },
                 known_package_hash.as_deref(),
             ),
             Command::Dispose => phase3_stub("Dispose"),
@@ -13973,85 +13976,24 @@ impl Engine {
         }
     }
 
-    /// Issue #85 — `Command::Snapshot` handler. Issue #212 — with
-    /// `detach` the retained source package stays out of `bytes` (see
-    /// [`Self::detached_snapshot`]).
+    /// Issue #85 — `Command::Snapshot` handler (`snapshot_apart.rs`).
     fn do_snapshot(
         &self,
         seq: Option<u64>,
-        detach: bool,
+        detach: snapshot_apart::Detach,
         known_package_hash: Option<&str>,
     ) -> Event {
-        let result = if detach {
-            self.detached_snapshot(known_package_hash)
-        } else {
-            self.snapshot_bytes().map(|bytes| (bytes, None, None))
-        };
-        match result {
-            Ok((bytes, package_hash, package)) => Event::Snapshot {
-                bytes,
+        match self.snapshot_apart(detach, known_package_hash) {
+            Ok(snapshot) => Event::Snapshot {
+                bytes: snapshot.bytes,
                 seq: seq.unwrap_or(0),
                 format_version: engine::snapshot::FORMAT_VERSION,
-                package_hash,
-                package,
+                package_hash: snapshot.package_hash,
+                package: snapshot.package,
+                parts: snapshot.parts,
             },
             Err(e) => Event::error_kind(bridge::ErrorKind::Internal, format!("Snapshot: {e}")),
         }
-    }
-
-    /// Issue #212 — a snapshot WITHOUT the retained source package: the
-    /// envelope records the package's content key instead, and the
-    /// encoded package is returned beside it only when the caller does
-    /// not already store that key. The package is encoded and hashed
-    /// once per document (cached by `Arc` identity in
-    /// `detached_package`), so a snapshot's size and cost no longer scale
-    /// with embedded fonts / OLE parts. Returns `(bytes, key, package)`.
-    #[allow(clippy::type_complexity)]
-    fn detached_snapshot(
-        &self,
-        known_package_hash: Option<&str>,
-    ) -> Result<(Vec<u8>, Option<String>, Option<Vec<u8>>), SnapshotError> {
-        /* Issue #269 — no media-reference pass for a package that stays
-        out of the envelope (it would hash every referenced blob only to be
-        thrown away). */
-        let mut state = self.capture_snapshot_with(false);
-        let Some(package) = self.undo.current().source_package.clone() else {
-            /* No package (engine-authored document): nothing to detach. */
-            return Ok((engine::snapshot::encode_document(&state)?, None, None));
-        };
-        let mut cache = self.detached_package.borrow_mut();
-        let cached_key = cache
-            .as_ref()
-            .filter(|c| Arc::ptr_eq(&c.package, &package))
-            .map(|c| c.key.clone());
-        let (key, encoded) = match cached_key {
-            Some(key) => (key, None),
-            None => {
-                let encoded = engine::snapshot::encode_document(&*package)?;
-                let key = engine::package::package_key(&encoded);
-                *cache = Some(DetachedPackage {
-                    package: package.clone(),
-                    key: key.clone(),
-                });
-                (key, Some(encoded))
-            }
-        };
-        drop(cache);
-        let shipped = if known_package_hash == Some(key.as_str()) {
-            None
-        } else {
-            match encoded {
-                Some(bytes) => Some(bytes),
-                None => Some(engine::snapshot::encode_document(&*package)?),
-            }
-        };
-        state.source_package = None;
-        state.package_hash = Some(key.clone());
-        Ok((
-            engine::snapshot::encode_document(&state)?,
-            Some(key),
-            shipped,
-        ))
     }
 
     /// Issue #52 — the user zoom fraction the engine renders at; `1.0`
@@ -14085,33 +14027,24 @@ impl Engine {
     }
 
     /// Issue #85 — assemble the session state the snapshot persists.
+    #[cfg(test)]
     fn capture_snapshot(&self) -> EngineSnapshotV1 {
-        self.capture_snapshot_with(true)
+        let state = self.capture_apart(snapshot_apart::Detach::default(), None);
+        state.expect("nothing is encoded").0
     }
 
-    /// [`Self::capture_snapshot`]; `inline_package: false` (a detached
-    /// snapshot, #212) skips building the media-deduplicated inline
-    /// package — the caller replaces it with a key anyway.
-    fn capture_snapshot_with(&self, inline_package: bool) -> EngineSnapshotV1 {
+    /// The session, its documents whole and without the source package of the
+    /// current one (issue #134: it rides once, `snapshot_apart.rs` says where).
+    fn capture_session(&self) -> EngineSnapshotV1 {
         let window = self.snapshot_undo_entries();
         let (mut doc_history, undo_cursor) = self.undo.history_window(window);
         let undo_carets = self.window_undo_carets(window);
-        /* Issue #134 — the package rides the envelope once, not once per
-        undo entry (the entries share one `Arc`). */
         let current = doc_history.get(undo_cursor);
-        let source_package = current.and_then(|d| d.source_package.clone());
-        /* Media parts ride by reference to the current entry's `media`
-        (the same bytes) — see `engine::package`'s snapshot-size notes. */
-        let persisted_package = current.filter(|_| inline_package).and_then(|d| {
-            d.source_package
-                .as_ref()
-                .map(|p| Arc::new(p.deduplicated_against(&d.media)))
-        });
-        if let Some(pkg) = &source_package {
+        if let Some(pkg) = current.and_then(|d| d.source_package.clone()) {
             for d in &mut doc_history {
                 if d.source_package
                     .as_ref()
-                    .is_some_and(|p| Arc::ptr_eq(p, pkg) || **p == **pkg)
+                    .is_some_and(|p| Arc::ptr_eq(p, &pkg) || **p == *pkg)
                 {
                     d.source_package = None;
                 }
@@ -14130,7 +14063,7 @@ impl Engine {
             }
         }
         EngineSnapshotV1 {
-            source_package: persisted_package,
+            source_package: None,
             doc_history,
             undo_cursor: undo_cursor as u32,
             selection: self.selection.clone(),
@@ -14150,6 +14083,7 @@ impl Engine {
             undo_carets,
             markup_view: self.markup_view(),
             file_has_password: self.file_password != file_password::FilePassword::None,
+            parts: Default::default(),
         }
     }
 
@@ -14203,9 +14137,10 @@ impl Engine {
     }
 
     /// Issue #85 — `Engine::snapshot()`: the versioned envelope
-    /// (`engine::snapshot`) of [`Self::capture_snapshot`].
+    /// (`engine::snapshot`) of the session, self-contained.
     fn snapshot_bytes(&self) -> Result<Vec<u8>, SnapshotError> {
-        engine::snapshot::encode_document(&self.capture_snapshot())
+        let alone = self.snapshot_apart(snapshot_apart::Detach::default(), None)?;
+        Ok(alone.bytes)
     }
 
     /// Issue #85 — `Engine::restore()`: decode `bytes`, apply that
@@ -14256,59 +14191,6 @@ impl Engine {
         Ok((decoded.version, report))
     }
 
-    /// Issue #212 — the detached package a snapshot names by `key`, if
-    /// `bytes` are exactly that package. `None` (warned) when it is
-    /// missing, mismatched or unreadable: the session then saves through
-    /// the minimal-package writer, the pre-#134 fallback.
-    fn attach_detached_package(
-        &self,
-        key: &str,
-        bytes: Option<&[u8]>,
-    ) -> Option<Arc<engine::SourcePackage>> {
-        let Some(bytes) = bytes else {
-            warn_console(&format!(
-                "[engine] recovery: detached source package {key} not supplied; \
-                 saving through the minimal-package writer"
-            ));
-            return None;
-        };
-        /* Issue #269 — SHA-256 keys; a format-v1 (`pkg-` FNV) key from a
-        snapshot persisted by the previous build is still verified, for one
-        release (see `engine::snapshot`'s migration notes). */
-        if !engine::package::package_key_matches(key, bytes) {
-            warn_console(&format!(
-                "[engine] recovery: supplied source package does not match {key}; \
-                 saving through the minimal-package writer"
-            ));
-            return None;
-        }
-        match engine::snapshot::decode::<engine::SourcePackage>(bytes) {
-            Ok(decoded) => {
-                let package = Arc::new(decoded.payload);
-                /* Prime the cache: the next detached snapshot need not
-                re-encode or re-ship what the caller already stores.
-                Issue #269 — except under a legacy key: those bytes are a
-                v1 envelope, so the cache stays empty and the next detached
-                snapshot re-encodes the package, names it by the SHA-256 of
-                the bytes it ships, and ships them (the caller's legacy
-                `known_package_hash` never matches). */
-                *self.detached_package.borrow_mut() =
-                    (!engine::package::is_legacy_package_key(key)).then(|| DetachedPackage {
-                        package: package.clone(),
-                        key: key.to_string(),
-                    });
-                Some(package)
-            }
-            Err(e) => {
-                warn_console(&format!(
-                    "[engine] recovery: source package {key} unreadable ({e}); \
-                     saving through the minimal-package writer"
-                ));
-                None
-            }
-        }
-    }
-
     /// Install a decoded snapshot. The report says whether it named a
     /// source package (inline or detached) that could not be re-attached
     /// — the session then saves through the minimal-package writer
@@ -14321,7 +14203,6 @@ impl Engine {
         detached: Option<&[u8]>,
         version: u8,
     ) -> RestoreReport {
-        let named_package = s.source_package.is_some() || s.package_hash.is_some();
         /* Issue #687 (items 4-5) — the entry the rebuilt stack installs as
         CURRENT, asked of the stack's own rule (`UndoStack::
         history_current`: the cursor clamped to the window, past the
@@ -14331,23 +14212,9 @@ impl Engine {
         counted the repairs of an entry the cap then dropped. */
         let current =
             UndoStack::history_current(s.doc_history.len(), s.undo_cursor as usize, UNDO_CAP);
-        /* Issue #134 — re-attach the once-persisted source package to every
-        history entry (see `EngineSnapshotV1::source_package`). */
-        /* Media entries were persisted by reference to the current
-        entry's `media`; an unresolvable reference drops the package (the
-        session then saves through the minimal-package writer). */
-        let inline = s.source_package.take().and_then(|p| {
-            let media = &s.doc_history.get(current?)?.media;
-            p.rehydrated_from(media).map(Arc::new)
-        });
-        /* Issue #212 — a detached snapshot names its package by key; the
-        bytes arrive beside it. */
-        let package = match (inline, s.package_hash.take()) {
-            (Some(p), _) => Some(p),
-            (None, Some(key)) => self.attach_detached_package(&key, detached),
-            (None, None) => None,
-        };
-        let package_lost = named_package && package.is_none();
+        /* Issues #134 / #212 / #1150 — the pictures of every history entry and
+        the once-persisted source package (see `EngineSnapshotV1::parts`). */
+        let (package, package_lost) = self.put_back(&mut s, current, detached, version);
         /* Snapshot bytes may come from anywhere. Issues #283 / #686 /
         #687 — every byte offset (style spans, inline objects on their
         U+FFFC, revisions, hyperlinks, fields, comment anchors) is held to
@@ -23514,7 +23381,7 @@ impl Engine {
         in THIS document (`engine::html::HtmlTarget`), not referenced by
         the source document's key, which names nothing here — or another
         picture. The worker decodes the new blob after the reply
-        (`pending_media_entries`). Issue #714 — a list item names a list
+        (`page_pictures.rs`). Issue #714 — a list item names a list
         of THIS document (its own list when it is still defined here,
         else a new one), and every paragraph is formatted through this
         document's style cascade. */
@@ -25080,8 +24947,9 @@ impl Engine {
     /// `Command::ResizeImage` (Issue #44) — overwrite the inline image's
     /// `<wp:extent>` at `(path, at)` with new EMU dimensions. Clears the
     /// layout cache (the reserved image box changed size) and repaints.
-    /// Issue #206 — `story` addresses a picture inside a text-box story;
-    /// there an address holding no picture is an honest `Event::Error`.
+    /// Issue #206 — `story` addresses a picture inside a text-box story. An
+    /// address that holds no picture is a typed error, there and in the body
+    /// (issue #219).
     fn do_resize_image(
         &mut self,
         path: BridgeBlockPath,
@@ -36179,6 +36047,7 @@ mod snapshot_tests {
                 seq: Some(42),
                 detach_package: None,
                 known_package_hash: None,
+                detach_parts: None,
             },
         ) {
             Event::Snapshot {
@@ -36187,8 +36056,10 @@ mod snapshot_tests {
                 format_version,
                 package_hash,
                 package,
+                parts,
             } => {
                 /* Not detached: self-contained, nothing beside it. */
+                assert!(parts.is_empty());
                 assert_eq!(package_hash, None);
                 assert_eq!(package, None);
                 assert_eq!(seq, 42);
@@ -36204,6 +36075,7 @@ mod snapshot_tests {
                     seq: None,
                     detach_package: None,
                     known_package_hash: None,
+                    detach_parts: None,
                 }
             ),
             Event::Snapshot { seq: 0, .. }
@@ -36899,6 +36771,7 @@ mod snapshot_tests {
                 seq: Some(7),
                 detach_package: Some(true),
                 known_package_hash: known.map(str::to_string),
+                detach_parts: None,
             },
         ) {
             Event::Snapshot {
@@ -37176,6 +37049,7 @@ mod snapshot_tests {
                 seq: None,
                 detach_package: Some(true),
                 known_package_hash: None,
+                detach_parts: None,
             },
         ) {
             Event::Snapshot {
@@ -37220,6 +37094,7 @@ mod snapshot_tests {
                     seq: None,
                     detach_package: Some(true),
                     known_package_hash: None,
+                    detach_parts: None,
                 },
             ) {
                 Event::Snapshot { bytes, .. } => bytes.len(),

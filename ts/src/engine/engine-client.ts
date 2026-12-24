@@ -1739,6 +1739,7 @@ export class EngineClient {
                 ...(stored ? {} : { log: this.newLog() }),
                 ...(stored?.session ? { session: stored.session } : {}),
                 candidates: recoveryLog.candidates,
+                ...(recoveryLog.parts ? { parts: recoveryLog.parts } : {}),
                 commands: tail.commands,
                 lastSeq: tail.lastSeq,
                 logComplete,
@@ -1755,11 +1756,12 @@ export class EngineClient {
                 /* Issue #212 — candidates naming one package share its
                    bytes: each buffer is transferred once. */
                 ...new Set(
-                    recoveryLog.candidates.flatMap((c) =>
-                        [c.snapshot, c.package]
-                            .filter((b): b is Uint8Array => b !== undefined)
-                            .map((b) => b.buffer as ArrayBuffer),
-                    ),
+                    [
+                        ...recoveryLog.candidates.flatMap((c) => [c.snapshot, c.package]),
+                        ...(recoveryLog.parts?.values() ?? []),
+                    ]
+                        .filter((b): b is Uint8Array => b !== undefined)
+                        .map((b) => b.buffer as ArrayBuffer),
                 ),
             ],
             /* Issue #260 — RECOVER rebuilds the whole engine: a write. */
