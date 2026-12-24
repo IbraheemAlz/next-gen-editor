@@ -11958,7 +11958,7 @@ impl Engine {
                             if let Some(styled) = &parsed.styled {
                                 doc.adopt_styles_of(styled);
                             }
-                            doc
+                            doc.with_pasted_notes(&parsed.notes, None)
                         };
                         doc.with_new_document_look(true)
                     } else {
@@ -22920,12 +22920,18 @@ impl Engine {
         `.docx` markup of the story they stand in. */
         let from = self.active_story.package_part();
         let objects = format_docx::ObjectCopier::new(source, &from);
+        /* Issue #1086 — the notes it refers to. */
+        let notes = source.copied_notes(&block_slice, false);
         let engine::html::ClipboardHtml { html, media } =
-            engine::html::to_clipboard_html_with(&block_slice, source, &objects);
+            engine::html::to_clipboard_html_with(&block_slice, source, &objects, &notes);
         /* Issue #914 — what the copy leaves out, for the paste of a cut. */
-        let own_html = doc.slice_with_hidden(&targets, &block_slice).map(|whole| {
+        let whole = doc.slice_with_hidden(&targets, &block_slice);
+        let all = whole.as_deref().unwrap_or(&block_slice);
+        let all_notes = source.copied_notes(all, true);
+        let hides = whole.is_some() || engine::html::CopiedNote::say_more(&all_notes, &notes);
+        let own_html = hides.then(|| {
             let objects = objects.with_hidden_text();
-            engine::html::to_clipboard_html_with(&whole, source, &objects).html
+            engine::html::to_clipboard_html_with(all, source, &objects, &all_notes).html
         });
         let media = media
             .into_iter()
@@ -22949,7 +22955,7 @@ impl Engine {
             (`w14:paraId`, …): the fragment's synthesized root re-declares
             the source root's bindings (the #100 rule, as on the save
             path), or the save-side gate refuses the fragment. */
-            let fragment_doc = self.with_shown_look(source.clipboard_fragment(block_slice));
+            let fragment_doc = self.with_shown_look(source.clipboard_fragment(block_slice, notes));
             let package = source.source_package.as_deref();
             format_docx::build_clipboard_fragment_docx(&fragment_doc, package, &from)
                 .unwrap_or_default()
@@ -23177,6 +23183,8 @@ impl Engine {
             }
             None => base.insert_rich_blocks(to_engine_pos(start), &blocks_in),
         };
+        /* Issue #1086 — the notes of the references among it. */
+        let new_doc = new_doc.with_pasted_notes(&adopted.notes, review);
         let new_doc = hidden_view::shown_paste(new_doc, &from, &caret);
         /* Issue #662 — with review mode on the stamp is recorded. */
         let new_doc = with_typed_direction(new_doc, &landing, &landing, typed, review);
@@ -37026,6 +37034,9 @@ mod clipboard_fragment_tests;
 /// headless engine, paste into another under a NEW key (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod clipboard_media_tests;
+/// Issue #1086 — notes on the clipboard (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod clipboard_note_tests;
 /// Issue #968 — shapes, charts, text boxes and form fields cross the
 /// clipboard whole (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]

@@ -27,6 +27,8 @@ pub use crate::html_list::{OpenLists, list_tag, number_attributes};
 use crate::html_list_read::{
     FragmentList, FragmentLists, InItem, ItemTag, ListElement, ListTag, Wanted,
 };
+use crate::html_note::{self, NoteTexts};
+pub use crate::html_note::{CopiedNote, PastedNote};
 use crate::html_object::{self, ObjectReader, ObjectWriter, Objects};
 use crate::html_para::{MsoList, PStyle, STYLE_NAME, declared_direction, implied_mark};
 use crate::html_para_look::{Standing, push_look};
@@ -625,26 +627,26 @@ fn emit_inline_object(obj: &InlineObject, w: &mut Writer<'_>, out: &mut String) 
                 out.push_str(f.close);
             }
         }
-        InlineKind::FootnoteRef { id, .. } | InlineKind::EndnoteRef { id, .. } => {
-            /* Note references render as a superscript marker in the
-            HTML payload: the number the document shows for the note
-            (issue #718), its id where there is no document. Not yet a
-            paste target (issue #80 keeps note authoring on the
-            `InsertFootnote` / `InsertEndnote` command path). */
-            let kind = if matches!(obj.kind, InlineKind::FootnoteRef { .. }) {
-                "footnote"
-            } else {
-                "endnote"
+        InlineKind::FootnoteRef { .. } | InlineKind::EndnoteRef { .. } => {
+            /* The number the document shows for the note (issue #718), its
+            id where there is no document. */
+            let Some((at, custom)) = html_note::referred(&obj.kind) else {
+                return;
             };
-            out.push_str(&format!(
-                "<sup data-nge-note=\"{kind}\" data-nge-note-id=\"{id}\">"
-            ));
-            escape_text_into(&w.note_marker(&obj.kind, *id), out);
-            out.push_str("</sup>");
+            let marker = w.note_marker(at);
+            if w.within.is_none() && w.notes.iter().any(|note| note.at == at) {
+                html_note::push_number(at, false, (!custom).then_some(&marker), out);
+            } else {
+                out.push_str("<sup>");
+                escape_text_into(&marker, out);
+                out.push_str("</sup>");
+            }
         }
         InlineKind::NoteSelfRef { .. } => {
-            /* The self-mark inside a note body carries no number of its
-            own on the clipboard. */
+            /* Copied out of a note, it is no number of anything. */
+            if let Some(at) = w.within {
+                html_note::push_number(at, true, Some(&w.note_marker(at)), out);
+            }
         }
         InlineKind::TextBox { story, .. } => {
             /* Issue #83 — a text box copies as its story text. */
@@ -811,24 +813,29 @@ pub struct ClipboardHtml {
 /// bulleted (`<ul>`) or numbered (`<ol>`) and which paragraphs are
 /// headings (`<h1>`…`<h6>`).
 pub fn to_clipboard_html(blocks: &[Block], source: &crate::DocumentTree) -> ClipboardHtml {
-    clipboard_html(blocks, source, None)
+    clipboard_html(blocks, source, None, &[])
 }
 
 /// Issue #968 — [`to_clipboard_html`] with `objects` to write what HTML has no
-/// element for.
+/// element for, and (issue #1086) the `notes` that go along
+/// ([`crate::DocumentTree::copied_notes`]).
 pub fn to_clipboard_html_with(
     blocks: &[Block],
     source: &crate::DocumentTree,
     objects: &dyn ObjectWriter,
+    notes: &[CopiedNote],
 ) -> ClipboardHtml {
-    clipboard_html(blocks, source, Some(objects))
+    clipboard_html(blocks, source, Some(objects), notes)
 }
 
 fn clipboard_html(
     blocks: &[Block],
     source: &crate::DocumentTree,
     objects: Option<&dyn ObjectWriter>,
+    notes: &[CopiedNote],
 ) -> ClipboardHtml {
+    let in_notes = [crate::NoteKind::Footnote, crate::NoteKind::Endnote]
+        .map(|kind| (kind, objects.map(|write| write.in_notes(kind))));
     let mut w = Writer {
         source: Some(source),
         objects: Objects::new(objects),
@@ -837,7 +844,9 @@ fn clipboard_html(
         embedded: Vec::new(),
         fragment: blocks,
         named: Vec::new(),
-        notes: OnceCell::new(),
+        markers: OnceCell::new(),
+        notes,
+        within: None,
         rtl: false,
         cell: None,
         alike: [false; 2],
@@ -855,6 +864,13 @@ fn clipboard_html(
         html.push_str(COPIED_MARK);
         html.push('>');
     }
+    html_note::push_notes(notes, &mut html, |note, out| {
+        w.within = Some(note.at);
+        let part = in_notes.iter().find(|(kind, _)| *kind == note.at.kind);
+        w.objects
+            .written_by(part.and_then(|(_, write)| write.as_deref()));
+        emit_blocks_into(&note.body, &mut w, out);
+    });
     ClipboardHtml {
         html,
         media: w.embedded,
@@ -887,7 +903,11 @@ struct Writer<'a> {
     /// carries it.
     named: Vec<u32>,
     /// What the document shows for its notes, once one is copied.
-    notes: OnceCell<HashMap<crate::NoteAnchor, String>>,
+    markers: OnceCell<HashMap<crate::NoteAnchor, String>>,
+    /// Issue #1086 — the notes that are written behind the text.
+    notes: &'a [CopiedNote],
+    /// The one that is being written.
+    within: Option<crate::NoteAnchor>,
     /// The markup around the next element runs from the right.
     rtl: bool,
     /// What the table around it gives the text (issue #836).
@@ -920,24 +940,22 @@ impl Writer<'_> {
             embedded: Vec::new(),
             fragment: &[],
             named: Vec::new(),
-            notes: OnceCell::new(),
+            markers: OnceCell::new(),
+            notes: &[],
+            within: None,
             rtl: false,
             cell: None,
             alike: [false; 2],
         }
     }
 
-    /// The number the note `id` of a reference of `kind` shows.
-    fn note_marker(&self, kind: &InlineKind, id: u32) -> String {
-        let note = match kind {
-            InlineKind::EndnoteRef { .. } => crate::NoteKind::Endnote,
-            _ => crate::NoteKind::Footnote,
-        };
+    /// The number the note `at` shows.
+    fn note_marker(&self, at: crate::NoteAnchor) -> String {
         let shown = self.source.and_then(|doc| {
-            let markers = self.notes.get_or_init(|| doc.note_markers());
-            markers.get(&crate::NoteAnchor { kind: note, id }).cloned()
+            let markers = self.markers.get_or_init(|| doc.note_markers());
+            markers.get(&at).cloned()
         });
-        shown.unwrap_or_else(|| id.to_string())
+        shown.unwrap_or_else(|| at.id.to_string())
     }
 
     /// Issue #970 — how to recognise the list `num_id` where the fragment
@@ -1276,6 +1294,8 @@ pub struct HtmlTarget<'a> {
     /// Issue #1085 — likewise each paragraph style that is not the target's
     /// by its id.
     paragraph_styles: HashMap<PStyle, Option<String>>,
+    /// Issue #1086 — the notes the fragment brings.
+    pub(crate) notes: html_note::Notes,
 }
 
 /// Issue #616 — why a picture of an adopted fragment did not come across
@@ -1360,6 +1380,9 @@ pub struct HtmlAdoption {
     /// Issues #801 / #1085 — the target with the styles the fragment needed
     /// ([`crate::DocumentTree::adopt_styles_of`]); `None` when it lacked none.
     pub styled: Option<crate::DocumentTree>,
+    /// Issue #1086 — the notes its references name, for the target's stories
+    /// ([`crate::DocumentTree::with_pasted_notes`]).
+    pub notes: Vec<PastedNote>,
     /// Issue #616 — the pictures the fragment carried that did not come
     /// across, counted per reason (in [`PictureSkip`] order; no entry for a
     /// reason with none).
@@ -1432,6 +1455,7 @@ impl<'a> HtmlTarget<'a> {
             styled: None,
             character_styles: HashMap::new(),
             paragraph_styles: HashMap::new(),
+            notes: html_note::Notes::default(),
         }
     }
 
@@ -1451,6 +1475,7 @@ impl<'a> HtmlTarget<'a> {
             charts: self.charts,
             numbering: self.numbering.filter(|_| self.lists.grew()),
             styled: self.styled,
+            notes: self.notes.finish(),
             skipped,
         }
     }
@@ -1895,7 +1920,14 @@ fn adopt_html(html: &str, source: Source, target: &mut HtmlTarget<'_>) -> Vec<Bl
         target.mso_lists = mso_list_kinds(&sheets);
     }
     let sheet = Sheet::new(&sheets);
-    read_html(&displayed(html, &sheet), &sheet, source, target)
+    let html = displayed(html, &sheet);
+    let notes = NoteTexts::of(&html);
+    let blocks = read_html(&html, &sheet, source, &notes, target);
+    let none = NoteTexts::default();
+    target.read_notes(&notes, |html, target| {
+        read_html(html, &sheet, Source::Page(None), &none, target)
+    });
+    blocks
 }
 
 /// Issue #339 — a whole HTML document parsed for `OpenDocument`.
@@ -1918,6 +1950,8 @@ pub struct HtmlDocument {
     /// Issue #801 — the character styles its text is in, when there are any
     /// (the opened document takes them: [`crate::DocumentTree::adopt_styles_of`]).
     pub styled: Option<crate::DocumentTree>,
+    /// Issue #1086 — its notes ([`HtmlAdoption::notes`]).
+    pub notes: Vec<PastedNote>,
     /// Issue #805 — the pictures the file has and the document does not
     /// ([`HtmlAdoption::skipped`]).
     pub skipped: Vec<(PictureSkip, u32)>,
@@ -1948,6 +1982,7 @@ pub fn from_html_document(html: &str) -> HtmlDocument {
         media: adopted.media,
         numbering: adopted.numbering.unwrap_or_default(),
         styled: adopted.styled,
+        notes: adopted.notes,
         skipped: adopted.skipped,
     }
 }

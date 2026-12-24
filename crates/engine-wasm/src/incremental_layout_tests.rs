@@ -186,6 +186,13 @@ fn type_text(text: &str) -> Command {
     }
 }
 
+/// A copied word with its footnote (issue #1086).
+const PASTED_NOTE: &str = "<p>copied<a style=\"mso-footnote-id:ftn7\">\
+    <sup style=\"mso-special-character:footnote\">7</sup></a> word</p>\
+    <div style=\"mso-element:footnote-list\"><div style=\"mso-element:footnote\" id=\"ftn7\">\
+    <p><a style=\"mso-footnote-id:ftn7\"><sup style=\"mso-special-character:footnote\">7</sup>\
+    </a> a copied note</p></div></div>";
+
 /// What a user may do next.
 fn something(rng: &mut Rng, doc: &DocumentTree) -> Vec<Command> {
     let at = place(rng, doc);
@@ -268,6 +275,12 @@ fn something(rng: &mut Rng, doc: &DocumentTree) -> Vec<Command> {
             cols: Vec::new(),
             separator: None,
         }],
+        21 if rng.chance(50) => vec![
+            caret,
+            Command::PasteHtml {
+                html: PASTED_NOTE.to_string(),
+            },
+        ],
         21 => vec![
             Command::InsertFootnote { at: Some(at) },
             type_text("a note"),

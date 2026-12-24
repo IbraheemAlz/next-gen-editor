@@ -1350,23 +1350,29 @@ pub(crate) fn stamp_inserted(block: &Block, author: &str, date: &str) -> Block {
                 row.props.revisions = vec![mark_change(RevisionKind::Insert, author, date)];
             }
             for cell in t.rows.iter_mut().flat_map(|r| r.cells.iter_mut()) {
-                let n = cell.blocks.len();
-                for (i, b) in cell.blocks.iter_mut().enumerate() {
-                    let mut stamped = stamp_inserted(b, author, date);
-                    if let Block::Paragraph(p) = &mut stamped {
-                        p.mark_revisions = if i + 1 < n {
-                            vec![mark_change(RevisionKind::Insert, author, date)]
-                        } else {
-                            Vec::new()
-                        };
-                    }
-                    *b = stamped;
-                }
+                stamp_container_inserted(&mut cell.blocks, author, date);
             }
             t.dirty = true;
             t.source_xml = None;
             Block::Table(t)
         }
+    }
+}
+
+/// [`stamp_inserted`] for all that is in a cell or a note: the last mark ends
+/// the container, every other one was pasted too.
+pub(crate) fn stamp_container_inserted(blocks: &mut [Block], author: &str, date: &str) {
+    let n = blocks.len();
+    for (i, b) in blocks.iter_mut().enumerate() {
+        let mut stamped = stamp_inserted(b, author, date);
+        if let Block::Paragraph(p) = &mut stamped {
+            p.mark_revisions = if i + 1 < n {
+                vec![mark_change(RevisionKind::Insert, author, date)]
+            } else {
+                Vec::new()
+            };
+        }
+        *b = stamped;
     }
 }
 

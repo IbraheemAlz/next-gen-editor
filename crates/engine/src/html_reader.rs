@@ -23,6 +23,7 @@ use crate::html_field::{FieldPart, OpenField, declared_code, field_parts};
 use crate::html_grid::{Fill, TableBuild};
 use crate::html_hidden::{Hiding, hides};
 use crate::html_list_read::{ListElement, innermost_item, innermost_list, is_list_element};
+use crate::html_note::{self, NoteTexts};
 use crate::html_para::{Para, ParaLook, declared_direction, declares_mso_list_ignore};
 use crate::html_para_look::Origin;
 use crate::html_run::RunLook;
@@ -326,6 +327,7 @@ pub(crate) fn read_html(
     html: &str,
     sheet: &Sheet,
     source: Source,
+    notes: &NoteTexts<'_>,
     target: &mut HtmlTarget<'_>,
 ) -> Vec<Block> {
     let para = ParaLook {
@@ -338,6 +340,7 @@ pub(crate) fn read_html(
     let mut reader = Reader {
         html,
         sheet,
+        notes,
         target,
         open: Vec::new(),
         scopes: vec![Scope::new(0, Rc::default(), Rc::new(para))],
@@ -370,6 +373,8 @@ pub(crate) fn read_html(
 struct Reader<'h, 'r, 't> {
     html: &'h str,
     sheet: &'r Sheet,
+    /// Issue #1086 — the notes at its end.
+    notes: &'r NoteTexts<'r>,
     target: &'r mut HtmlTarget<'t>,
     open: Vec<Open<'h>>,
     /// The document, and a cell of each open table that has one open.
@@ -593,6 +598,10 @@ impl<'h> Reader<'h, '_, '_> {
         if self.ended {
             return None;
         }
+        let behind = self.target.behind_notes(&tag, self.notes);
+        if let Some(behind) = behind.or_else(|| self.note_number(&tag)) {
+            return Some(behind);
+        }
         match tag.name.as_ref() {
             "br" => self.line_break(&tag),
             "img" => self.picture(tag.body),
@@ -615,6 +624,32 @@ impl<'h> Reader<'h, '_, '_> {
             _ => self.open_inline(tag.name, tag.body),
         }
         None
+    }
+
+    /// Issue #1086 — put in the number of the note `tag` begins. Where to go
+    /// on: behind the element, or in it when its text is all that is pasted.
+    fn note_number(&mut self, tag: &Tag<'h>) -> Option<usize> {
+        let note = html_note::number_of(tag)?;
+        let look = self.look();
+        if look.shows != Shows::All {
+            return None;
+        }
+        let (html, mut behind) = (self.html, None);
+        let custom = || {
+            behind = html_note::behind_counted(html, tag);
+            behind.is_none()
+        };
+        if let Some(kind) = self.target.note_number(note, custom, self.notes) {
+            let number = InlineObject {
+                at: 0,
+                kind,
+                anchor: None,
+                source_xml: None,
+                drawing: None,
+            };
+            self.cur.push_object(number, &look);
+        }
+        Some(behind.unwrap_or(tag.after))
     }
 
     fn skip(&mut self, tag: &Tag<'h>) -> Option<usize> {

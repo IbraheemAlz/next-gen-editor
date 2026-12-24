@@ -25,7 +25,7 @@ paths:
 
 - **One writer, one reader, one module per matter** (`engine/src/html*.rs`): `html_css` (the ONE answer to what
   CSS an element gets), `html_text` (white space, `<br>`), `html_run`, `html_para`, `html_list`, `html_table` +
-  `html_grid`, `html_field`, `html_object`, `html_hidden`. Whoever adds a property adds it to both directions.
+  `html_grid`, `html_field`, `html_object`, `html_note`, `html_hidden`. Whoever adds a property adds it to both directions.
 - **HTML that comes in is untrusted.** Every reader has its bounds beside it (sheet, nesting, spans, a field's code
   2048 bytes, objects 500 and 64 MiB of them unpacked) and looks at a byte a fixed number of times. Addresses go
   through `safe_link_target`, a field code through the allow-list `html_field::PASTED`: nothing that reads a file,
@@ -58,6 +58,11 @@ paths:
 - **A paste goes into the story being edited** (`HtmlTarget::landing_in`), and `PastePlace` is the one list of what
   a story cannot hold: in a note and in a text box everything stands in the line (`clipboard/filter.rs` `in_line`),
   a text box there and a shape in a text box become their text, told as `PictureSkipReason::TextBox` / `Drawing`.
+- **A note goes with its reference** (`html_note`, #1086), written as Word writes it: the reference is an `<a>` with
+  `mso-footnote-id`, the notes stand behind the copied text in `mso-element:footnote-list`. `copied_notes` says which
+  go along, in the `.docx` flavour too. Each reference pasted into the body or a cell of it gets a story of its own
+  (`HtmlAdoption::notes` -> `with_pasted_notes`, new text in review mode); in a header, a note or a text box the number
+  stays text and the notes stay out.
 - **The `.docx` flavour** (`include_docx`, for hosts) is `build_clipboard_fragment_docx`: the parts and styles its
   blocks name come along (`opc::brought`), nothing else.
 - **A picture's key is a part name or a minted key, never a relationship id** (`media_plan`): the same `rIdN`
