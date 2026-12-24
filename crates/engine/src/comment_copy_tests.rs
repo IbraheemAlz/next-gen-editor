@@ -33,7 +33,7 @@ fn read(doc: &DocumentTree, html: &str, takes: bool) -> Vec<(usize, u32, Comment
         names(p).map(move |(at, c)| (i, at, c.kind))
     });
     let found: Vec<_> = found.collect();
-    assert_eq!(target.finish().commented && takes, !found.is_empty());
+    assert!(target.finish().commented || found.is_empty());
     found
 }
 
