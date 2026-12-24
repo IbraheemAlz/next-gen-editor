@@ -18,6 +18,7 @@ import {
 } from '@nge/core';
 import { Dialog } from './Dialog';
 import { BorderEditor } from './BorderEditor';
+import { t } from './language';
 
 const EMPTY_BORDERS: BridgeCellBorders = {
     top: undefined,
@@ -67,27 +68,27 @@ export const ParagraphBordersDialog: Component<ParagraphBordersDialogProps> = (
     return (
         <Dialog
             open={props.open}
-            title="Paragraph Borders"
+            title={t('Paragraph Borders')}
             onClose={props.onClose}
             size="md"
             footer={
                 <>
                     <button class="nge-btn" type="button" onClick={props.onClose}>
-                        Cancel
+                        {t('Cancel')}
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
                         type="button"
                         onClick={() => void apply()}
                     >
-                        Apply
+                        {t('Apply')}
                     </button>
                 </>
             }
         >
             <form class="nge-form" onSubmit={(e) => e.preventDefault()}>
                 <div class="nge-form__row nge-form__row--block">
-                    <span class="nge-form__label">Borders</span>
+                    <span class="nge-form__label">{t('Borders')}</span>
                     <BorderEditor
                         value={borders()}
                         onChange={setBorders}

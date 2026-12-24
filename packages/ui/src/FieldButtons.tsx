@@ -207,7 +207,7 @@ export const FieldButtons: Component = () => {
                             type="button"
                             disabled={!actions.canUpdate()}
                             title={actions.updateTitle(
-                                'Bring every field of the document up to date (F9)',
+                                t('Bring every field of the document up to date (F9)'),
                             )}
                             onClick={() => run(actions.update)}
                         >
@@ -222,7 +222,7 @@ export const FieldButtons: Component = () => {
                             aria-checked={actions.codes()}
                             class="nge-menu__item"
                             type="button"
-                            title={CODES_TITLE}
+                            title={t(CODES_TITLE)}
                             onClick={() => run(actions.toggleCodes)}
                         >
                             <Tick on={actions.codes()} />
@@ -277,7 +277,9 @@ export const FieldAtCaret: Component = () => {
                             type="button"
                             disabled={!actions.canUpdate()}
                             title={actions.updateTitle(
-                                'Rebuild the table of contents from the current headings and page numbers (F9)',
+                                t(
+                                    'Rebuild the table of contents from the current headings and page numbers (F9)',
+                                ),
                             )}
                             onClick={() => void actions.update()}
                         >
@@ -369,7 +371,7 @@ export const UpdateFieldsButton: Component = () => {
             class="nge-btn"
             type="button"
             title={actions.updateTitle(
-                'Bring the table of contents and every other field up to date (F9)',
+                t('Bring the table of contents and every other field up to date (F9)'),
             )}
             disabled={!actions.canUpdate()}
             onClick={() => void actions.update()}
@@ -388,7 +390,7 @@ export const FieldCodesButton: Component = () => {
             type="button"
             aria-pressed={actions.codes()}
             data-active={actions.codes()}
-            title={CODES_TITLE}
+            title={t(CODES_TITLE)}
             disabled={!actions.ready()}
             onClick={() => void actions.toggleCodes()}
         >

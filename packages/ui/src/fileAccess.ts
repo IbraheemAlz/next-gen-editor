@@ -8,6 +8,7 @@
  * boxes nor what a drop gives, so both are described here. Every function
  * takes the object it reads them from: unit-tested without a browser.
  */
+import { t } from './language';
 import type { DiskFile } from './saveFlow';
 
 export const WORD_MIME =
@@ -66,7 +67,7 @@ export function fileBoxes(host: BoxHost): FileBoxes {
     if (typeof host.showOpenFilePicker === 'function') {
         boxes.askFile = async () => {
             const [chosen] = await host.showOpenFilePicker!({
-                types: [{ description: 'Documents', accept: DOCUMENTS }],
+                types: [{ description: t('Documents'), accept: DOCUMENTS }],
                 multiple: false,
             });
             return { file: await chosen!.getFile(), onDisk: chosen! };
@@ -77,7 +78,7 @@ export function fileBoxes(host: BoxHost): FileBoxes {
         boxes.askPlace = (suggestedName) =>
             host.showSaveFilePicker!({
                 suggestedName,
-                types: [{ description: 'Word document', accept: { [WORD_MIME]: ['.docx'] } }],
+                types: [{ description: t('Word document'), accept: { [WORD_MIME]: ['.docx'] } }],
                 excludeAcceptAllOption: true,
             });
     }

@@ -107,6 +107,9 @@ export const ERROR_KIND_PRESENTATION: Record<ErrorKind, 'toast' | 'own'> = {
     OutOfRange: 'toast',
     EmptyInput: 'toast',
     NestingTooDeep: 'toast',
+    /* Issue #454 - these three are said like the others: somebody gave a
+       command and it did not happen. What the app asks for by itself is said
+       by a surface of its own (`errorOwners.ts`) or asked again. */
     NotReady: 'toast',
     Unimplemented: 'toast',
     Internal: 'toast',

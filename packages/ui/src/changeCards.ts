@@ -151,9 +151,9 @@ function label(first: RevisionSnapshot, records: readonly RevisionSnapshot[]): s
     if (row !== undefined && !text.some((r) => r.text || r.holds)) {
         /* A table in a deleted row goes with it. */
         const n = rows.filter((r) => r.depth === row.depth).length;
-        return kindLabel(row) === ROW_DELETED
+        return kindLabel(row) === t(ROW_DELETED)
             ? tn(n, ROW_DELETED, '{n} table rows deleted')
             : tn(n, 'Table row inserted', '{n} table rows inserted');
     }
-    return t(kindLabel(text[0] ?? first));
+    return kindLabel(text[0] ?? first);
 }

@@ -18,6 +18,7 @@ import {
     type Offset,
     type Way,
 } from './fontEffects';
+import { t } from './language';
 import { NumberField } from './NumberField';
 
 export const FontEffectsSection: Component<{
@@ -33,7 +34,7 @@ export const FontEffectsSection: Component<{
     });
     return (
         <fieldset class="nge-font-dialog__slot">
-            <legend class="nge-font-dialog__legend">Effects and character spacing</legend>
+            <legend class="nge-font-dialog__legend">{t('Effects and character spacing')}</legend>
             <label class="nge-font-dialog__check">
                 <input
                     ref={hiddenEl}
@@ -43,16 +44,17 @@ export const FontEffectsSection: Component<{
                     data-nge-field="hidden"
                     onChange={(e) => props.onChange({ hidden: e.currentTarget.checked })}
                 />
-                <span class="nge-font-dialog__check-label">Hidden</span>
+                <span class="nge-font-dialog__check-label">{t('Hidden')}</span>
             </label>
             <p id="nge-font-dialog-hidden-hint" class="nge-form__hint nge-font-dialog__hint">
-                Hidden text stays in the document but is not shown, printed or copied. To bring it
-                back, select the text around it and clear this box.
+                {t(
+                    'Hidden text stays in the document but is not shown, printed or copied. To bring it back, select the text around it and clear this box.',
+                )}
             </p>
             <div class="nge-font-dialog__offsets">
                 <div class="nge-font-dialog__field">
                     <label class="nge-form__label" for="nge-font-dialog-scale">
-                        Scale (%)
+                        {t('Scale (%)')}
                     </label>
                     <NumberField
                         id="nge-font-dialog-scale"
@@ -69,7 +71,8 @@ export const FontEffectsSection: Component<{
                 <OffsetField
                     id="nge-font-dialog-spacing"
                     field="spacing"
-                    label="Spacing"
+                    label={t('Spacing')}
+                    by={t('Spacing: by (pt)')}
                     ways={{ normal: 'Normal', more: 'Expanded', less: 'Condensed' }}
                     first={FIRST_SPACING_PT}
                     value={props.draft.spacing}
@@ -78,7 +81,8 @@ export const FontEffectsSection: Component<{
                 <OffsetField
                     id="nge-font-dialog-position"
                     field="position"
-                    label="Position"
+                    label={t('Position')}
+                    by={t('Position: by (pt)')}
                     ways={{ normal: 'Normal', more: 'Raised', less: 'Lowered' }}
                     first={FIRST_POSITION_PT}
                     value={props.draft.position}
@@ -94,6 +98,8 @@ const OffsetField: Component<{
     id: string;
     field: string;
     label: string;
+    /** The name of the number beside it. */
+    by: string;
     ways: Record<Way, string>;
     first: number;
     value: Offset;
@@ -118,7 +124,7 @@ const OffsetField: Component<{
                 <For each={['normal', 'more', 'less'] as const}>
                     {(way) => (
                         <option value={way} selected={props.value.way === way}>
-                            {props.ways[way]}
+                            {t(props.ways[way])}
                         </option>
                     )}
                 </For>
@@ -130,7 +136,7 @@ const OffsetField: Component<{
                     max={MAX_OFFSET_PT}
                     step="0.1"
                     value={props.value.by}
-                    aria-label={`${props.label}: by (pt)`}
+                    aria-label={props.by}
                     data-nge-command="APPLY_FORMATTING"
                     data-nge-field={`${props.field}-by`}
                     onNumber={(by) => props.onChange({ ...props.value, by })}

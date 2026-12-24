@@ -20,11 +20,7 @@ export type TypedLinkAddress =
     /** `empty`: nothing typed yet. `reason` is for the user. */
     | { ok: false; empty: boolean; reason: string };
 
-const refuse = (reason: string): TypedLinkAddress => ({
-    ok: false,
-    empty: false,
-    reason: t(reason),
-});
+const refuse = (reason: string): TypedLinkAddress => ({ ok: false, empty: false, reason });
 
 /* eslint-disable-next-line no-control-regex -- the point of the test */
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
@@ -39,11 +35,11 @@ export function normalizeLinkAddress(raw: string): TypedLinkAddress {
     const typed = raw.trim();
     if (typed === '') return { ok: false, empty: true, reason: '' };
     if (CONTROL.test(typed)) {
-        return refuse('This address contains characters that are not allowed.');
+        return refuse(t('This address contains characters that are not allowed.'));
     }
     if (typed.startsWith('#')) {
         const name = typed.slice(1);
-        if (name === '') return refuse('Type the name of a bookmark after #.');
+        if (name === '') return refuse(t('Type the name of a bookmark after #.'));
         return { ok: true, target: { type: 'PLACE', place: { type: 'BOOKMARK', name } } };
     }
     /* A space inside an address would end it in most readers. */
@@ -57,15 +53,17 @@ export function normalizeLinkAddress(raw: string): TypedLinkAddress {
     if (scheme?.[1] !== undefined && !isPort(scheme[1], scheme[2] ?? '')) {
         if (!LINK_SCHEMES.includes(scheme[1].toLowerCase())) {
             return refuse(
-                'Only web (https://), e-mail (mailto:), ftp and phone (tel:) addresses can be linked.',
+                t(
+                    'Only web (https://), e-mail (mailto:), ftp and phone (tel:) addresses can be linked.',
+                ),
             );
         }
         const rest = (scheme[2] ?? '').replace(/^\/\//, '');
-        return rest === '' ? refuse('This address is not complete.') : url(address);
+        return rest === '' ? refuse(t('This address is not complete.')) : url(address);
     }
     if (address.startsWith('//')) return url(`https:${address}`);
     if (/^[/\\.?]/.test(address)) {
-        return refuse('Type a full address, such as https://example.com.');
+        return refuse(t('Type a full address, such as https://example.com.'));
     }
     if (/^[^/?#]+@[^/?#@]+$/.test(address)) return url(`mailto:${address}`);
     return url(`https://${address}`);
