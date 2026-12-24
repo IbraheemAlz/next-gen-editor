@@ -20,6 +20,7 @@ use crate::clear_break::Cleared;
 use crate::format_marks::ParagraphSource;
 use crate::glyph_fallback::{GapContext, ShapedText, fill_gaps, needs_filling};
 use crate::line_fill::{ComposedLine, LineFiller, LineFit, blank_lead};
+use crate::line_pitch::LineRoom;
 use crate::marker::{ListMarker, MarkerLead, ShapedMarker};
 use crate::missing_text::text_face;
 use crate::probe::Probe;
@@ -32,7 +33,7 @@ use text_pipeline::{
     SymbolFont, grapheme_boundaries,
     justify::is_arabic_codepoint,
     justify_kashida::{JoinRole, KashidaPriority, join_role, kashida_point},
-    segment_by_script_class, segment_by_script_class_in, shape_text,
+    segment_by_script_class_in, shape_text,
 };
 
 /// Phase 7 — per-paragraph inline object metadata (image dimensions). The
@@ -119,6 +120,10 @@ pub enum InlineObjectInfoKind {
     Math(std::sync::Arc<crate::math::MathBox>),
 }
 
+/// A superscript is this large, of the size of its run …
+pub const SUPERSCRIPT_SCALE: f32 = 0.65;
+/// … and raised by this much of it above the baseline.
+pub const SUPERSCRIPT_RAISE: f32 = 0.33;
 /// UTF-8 length of the U+FFFC anchor sentinel.
 pub(crate) const SENTINEL_LEN: u32 = 3;
 
@@ -149,41 +154,6 @@ fn character_box(ch: char, px: f32) -> (char, (f32, f32), f32) {
     let advance = check_box::BOX_ADVANCE_EM * px;
     let offset = (check_box::BOX_ADVANCE_EM - check_box::BOX_SIDE_EM) / 2.0 * px;
     (ch, (px, advance), offset)
-}
-
-/// Issue #275 — the face the text of a legacy drop-down is set in and the
-/// direction it is shaped in (its first strong letter's). ONE face for the
-/// whole entry: the run's when it has all of it, else the first loaded one that
-/// does, else the one that has the first letter.
-fn form_text_face<'f>(
-    fonts: &'f FontStack,
-    text: &str,
-    run_face: (&'f text_pipeline::FontId, &'f text_pipeline::LoadedFont),
-) -> (
-    (&'f text_pipeline::FontId, &'f text_pipeline::LoadedFont),
-    ShapingDirection,
-) {
-    let direction = text_pipeline::first_strong_direction(text).unwrap_or(ShapingDirection::Ltr);
-    let missing = |f: &text_pipeline::LoadedFont| {
-        text.chars()
-            .find(|&c| text_pipeline::needs_glyph(c) && !f.covers(c))
-    };
-    if missing(run_face.1).is_none() {
-        return (run_face, direction);
-    }
-    let whole = fonts.resolve_cluster(text, false, false);
-    let letter = || {
-        text.chars()
-            .find(|c| c.is_alphabetic())
-            .filter(|&c| !run_face.1.covers(c))
-            .and_then(|c| fonts.resolve_covering(c))
-    };
-    let face = whole
-        .map(|r| (r.id, r.face))
-        .or_else(letter)
-        .unwrap_or(run_face);
-    crate::missing_text::note_undrawn(text, face.1);
-    (face, direction)
 }
 
 /// The size and advance of a legacy form field's box in a run of `px`: Word
@@ -299,12 +269,13 @@ fn symbol_face<'f>(
 /// Issues #763 / #790 — the face whose metrics a symbol or note mark drawn
 /// in `drawn` takes (`VisualRun::metrics_font`): the run's own, so a glyph
 /// borrowed from another face never moves a line. `None` when it draws in
-/// the run's own face.
+/// the run's own face and the document names no other.
 fn borrowed_metrics(
     own: &text_pipeline::Resolved<'_>,
     drawn: &text_pipeline::FontId,
 ) -> Option<text_pipeline::FontId> {
-    (own.id != drawn).then(|| own.metrics_id.unwrap_or(own.id).to_string())
+    let named = own.metrics_id.or((own.id != drawn).then_some(own.id));
+    named.map(str::to_string)
 }
 
 /// Issue #730 — the symbol font (Symbol, Wingdings, Wingdings 2 / 3) a
@@ -415,7 +386,7 @@ pub struct ParagraphConfig<'a> {
 /// configured pitch): a line's single height is the largest
 /// `ascent + line gap` plus the largest `descent` among its runs' faces
 /// (each run's [`VisualRun::metrics_font`], else its own face), at the
-/// run's size.
+/// run's size. What a line makes of it is [`crate::line_pitch`]'s rule.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FontLinePitch {
     /// `lineRule="auto"` multiple (`w:line / 240`); `1.0` is single.
@@ -424,10 +395,8 @@ pub struct FontLinePitch {
     pub at_least: f32,
     /// `(ascent + line gap, descent)` in layout px of one line in the
     /// paragraph MARK's face at its size: what sizes a line with no text
-    /// run — an empty paragraph, a doubled soft break — and, issue #463,
-    /// what the paragraph's LAST line holds besides its text (Word sizes
-    /// the last line by the pilcrow too, so a smaller mark never props it
-    /// up past its text and a larger one raises it).
+    /// run: an empty paragraph, a doubled soft break. A line with text never
+    /// follows the mark ([`crate::line_pitch`]).
     pub empty: (f32, f32),
 }
 
@@ -508,6 +477,10 @@ fn layout_paragraph_in(
     if cfg.alignment == Alignment::Justify {
         let last = composed.len().saturating_sub(1);
         for (i, line) in composed.iter_mut().enumerate() {
+            if line.squeezed {
+                squeeze_line(&mut line.line, line.width - line.lead, &cfg, line.last_tab);
+                continue;
+            }
             /* Issue #460 — a fragment's last line is the paragraph's last
             only when the fragment ends the paragraph. */
             if i == last && ends_paragraph {
@@ -558,7 +531,6 @@ fn layout_paragraph_in(
     let mut y = 0.0_f32;
     /* How far the first line's text stands behind the line's start. */
     let mut first_lead = 0.0_f32;
-    let last_line = composed.len().saturating_sub(1);
     for (i, composed) in composed.into_iter().enumerate() {
         let ComposedLine {
             mut line,
@@ -566,21 +538,15 @@ fn layout_paragraph_in(
             width: avail,
             to_margin,
             last_tab: _,
+            squeezed: _,
             lead,
             needs: _,
         } = composed;
         if i == 0 {
             first_lead = lead;
         }
-        let (ascent, descent) = line_extents(
-            &line,
-            number.as_ref().filter(|_| i == 0).map(|n| &n.line),
-            cfg.fonts,
-            cfg.line_height,
-            cfg.line_height_exact,
-            cfg.font_line.as_ref(),
-            i == last_line && ends_paragraph,
-        );
+        let on_it = number.as_ref().filter(|_| i == 0).map(|n| &n.line);
+        LineRoom::of(&cfg, &line, on_it).give(&mut line);
         /* First-line indent / hanging: hanging shifts the first line *back*
         toward the leading edge; firstLine shifts it *forward* into the body.
         Both already in layout px. Subsequent lines — soft-wrapped OR forced
@@ -611,8 +577,6 @@ fn layout_paragraph_in(
             x: left + first_line_origin_shift + inner_origin,
             y,
         };
-        line.baseline = ascent;
-        line.height = ascent + descent;
         y += line.height;
         lines.push(line);
         /* `trailing_off` participates only by shrinking `content_width`. */
@@ -650,6 +614,7 @@ fn layout_paragraph_in(
             origin: Point::default(),
             baseline,
             height,
+            spare: 0.0,
             width: 0.0,
             runs: Default::default(),
             alignment: cfg.alignment,
@@ -663,24 +628,12 @@ fn layout_paragraph_in(
         /* Issue #329 — under the font-derived pitch the empty line takes
         the paragraph mark's face (`FontLinePitch::empty`). */
         let number_line = number.as_ref().map(|n| &n.line);
-        if let Some(pitch) = cfg.font_line.as_ref()
-            && !cfg.line_height_exact
-        {
-            let (a, d) = font_line_extents(&line, number_line, cfg.fonts, pitch, true);
-            line.baseline = a;
-            line.height = a + d;
+        if cfg.font_line.is_some() || cfg.line_height_exact {
+            LineRoom::of(&cfg, &line, number_line).give(&mut line);
         } else if let Some(number) = number_line {
-            let (a, d) = line_extents(
-                number,
-                None,
-                cfg.fonts,
-                cfg.line_height,
-                cfg.line_height_exact,
-                None,
-                true,
-            );
-            let descent = (line.height - line.baseline).max(d);
-            line.baseline = line.baseline.max(a);
+            let room = LineRoom::of(&cfg, number, None);
+            let descent = (line.height - line.baseline).max(room.descent);
+            line.baseline = line.baseline.max(room.ascent);
             line.height = line.baseline + descent;
         }
         let frame = widths.frame(first_line_index);
@@ -1104,8 +1057,7 @@ fn compose_band(
     }
     let last_in_band = band.len() - 1;
     let band_lead = band[0].0.lead;
-    let mut ascent = 0.0_f32;
-    let mut descent = 0.0_f32;
+    let mut room = LineRoom::default();
     let mut laid: Vec<LineBox> = Vec::with_capacity(band.len());
     let mut strokes_capped = false;
     for (k, (composed, si, seg)) in band.into_iter().enumerate() {
@@ -1115,24 +1067,17 @@ fn compose_band(
             width,
             to_margin,
             last_tab,
+            squeezed,
             lead,
             needs: _,
         } = composed;
         let paragraph_last = ended_paragraph && k == last_in_band;
-        if cfg.alignment == Alignment::Justify && !paragraph_last {
+        if squeezed {
+            squeeze_line(&mut line, width - lead, cfg, last_tab);
+        } else if cfg.alignment == Alignment::Justify && !paragraph_last {
             strokes_capped |= justify_ended_line(&mut line, broke, width - lead, cfg, last_tab);
         }
-        let (a, d) = line_extents(
-            &line,
-            number.filter(|_| k == 0),
-            cfg.fonts,
-            cfg.line_height,
-            cfg.line_height_exact,
-            cfg.font_line.as_ref(),
-            paragraph_last,
-        );
-        ascent = ascent.max(a);
-        descent = descent.max(d);
+        room = room.beside(LineRoom::of(cfg, &line, number.filter(|_| k == 0)));
         /* Issue #702 / #808 — see `layout_paragraph`. */
         let hang = hanging_advance(&line, cfg.text, broke, width);
         let inner = text_origin_x(&line, lead, hang, width, cfg.base_direction);
@@ -1147,14 +1092,13 @@ fn compose_band(
         laid.push(line);
     }
     for line in &mut laid {
-        line.baseline = ascent;
-        line.height = ascent + descent;
+        room.give(line);
     }
     Some(Band {
         lines: laid,
         lead: band_lead,
         all,
-        height: ascent + descent,
+        height: room.height(),
         soft_idx,
         start,
         cleared,
@@ -1209,197 +1153,6 @@ fn compose_fragment(
         ));
     }
     lines
-}
-
-/// Compute one line's `(ascent, descent)` — the line box's height split at
-/// the baseline. The configured `line_height` is the author's target
-/// (the `<w:spacing w:line>`-equivalent at the engine boundary, matching
-/// Word's `lineRule="auto"`): the line box matches it, with the baseline
-/// placed so font ascender / descender fit inside.
-///
-/// Naskh fonts (Amiri, Noto Naskh) ship intrinsic ascent + descent of
-/// 2-3× the em size to leave room for tashkeel + verse marks. Before the
-/// original fix the layer used the raw font metrics directly — a 24 pt
-/// Amiri paragraph rendered at ~70 CSS px per line instead of the
-/// configured 36 pt, blowing the page out vertically.
-///
-/// Policy (mirrors Word's default Auto rule, with a floor for huge runs):
-/// - The line box is **at least** `line_height` tall, with baseline at
-///   `0.82 × line_height` from the top when font metrics fit inside.
-/// - When a run's resolved font envelope (`max ascent + max descent`)
-///   exceeds `line_height` — e.g. a 300 pt font in a 36 pt paragraph
-///   — the line **expands to fit the envelope** instead of clipping
-///   into the top margin or overlapping the next line. The baseline
-///   sits at the run's max ascent so the glyph never crosses the line's
-///   top edge.
-/// - If `line_height` is zero (defensive), fall back to font metrics.
-/// - Phase 7 inline images grow the line above `line_height` when an
-///   image's height exceeds the box.
-///
-/// Closes Issue #22 symptoms (1) and (2): top-padding clip + overlapping
-/// line wrap on massive `font_size`.
-///
-/// `number` is the list item's on this line: the line is as high as the
-/// bigger of the two (issue #886).
-fn line_extents(
-    line: &LineBox,
-    number: Option<&LineBox>,
-    fonts: &FontStack,
-    line_height: f32,
-    exact: bool,
-    font_line: Option<&FontLinePitch>,
-    last: bool,
-) -> (f32, f32) {
-    if let Some(pitch) = font_line
-        && !exact
-    {
-        return font_line_extents(line, number, fonts, pitch, last);
-    }
-    let mut font_ascent = 0.0_f32;
-    let mut font_descent = 0.0_f32;
-    let mut inline_image_h = 0.0_f32;
-    for run in line.runs.iter().chain(number.iter().flat_map(|n| &n.runs)) {
-        if let Some(face) = fonts.face(&run.font) {
-            let m = face.metrics(run.attrs.px_size);
-            font_ascent = font_ascent.max(m.ascent);
-            font_descent = font_descent.max(m.descent.abs());
-        }
-        if let Some(math) = &run.math {
-            font_ascent = font_ascent.max(math.ascent);
-            font_descent = font_descent.max(math.descent);
-        }
-        /* Phase 7 — inline images can grow the line beyond `line_height`. */
-        for g in &run.glyphs {
-            if g.inline_picture.is_some() {
-                inline_image_h = inline_image_h.max(g.inline_object_height);
-            }
-        }
-    }
-
-    /* Defensive fallback: callers pass `cfg.line_height * scale` which is
-    always > 0 in production, but if it slipped to 0, use font metrics. */
-    if line_height <= 0.0 {
-        if font_ascent + font_descent <= 0.0 {
-            return (0.0, 0.0);
-        }
-        return (font_ascent.max(inline_image_h), font_descent);
-    }
-
-    /* Issue #22 — the line must accommodate the tallest glyph in any
-    of its runs. When `font_ascent + font_descent > line_height` the
-    `line_height` target alone clips the glyph into the previous line
-    or the top margin. Take the max so the line box grows under massive
-    font sizes; small sizes stay on the original Auto path. */
-    /* Issue #25 — Word "Exactly" spacing: the line box is precisely
-    `line_height` tall; tall glyphs and inline images clip into the band
-    instead of growing it. Baseline keeps the 82% rule so text inside
-    the band sits consistently. */
-    if exact {
-        let ascent = line_height * 0.82;
-        return (ascent, line_height - ascent);
-    }
-
-    let glyph_envelope = font_ascent + font_descent;
-    let inline_floor = inline_image_h + line_height * 0.18;
-    let total = line_height.max(glyph_envelope).max(inline_floor);
-
-    if glyph_envelope > line_height {
-        /* Big glyph — baseline at the run's actual ascent so the top of
-        the glyph aligns with the line box top. Descender fills the
-        remainder; if the total grew further (inline image floor),
-        the slack goes to the descent band. */
-        let ascent = font_ascent.max(inline_image_h);
-        let descent = (total - ascent).max(font_descent);
-        return (ascent, descent);
-    }
-
-    /* Small glyph (the original Word Auto path): baseline at 82% of the
-    line box height. */
-    let ascent = (total * 0.82).max(inline_image_h);
-    let descent = total - ascent;
-    (ascent, descent)
-}
-
-/// Issue #329 — [`line_extents`] under Word's font-derived pitch: the
-/// single height is the largest `ascent + line gap` plus the largest
-/// `descent` among the line's runs (Word's rule, `text_pipeline::
-/// LineMetrics`; a run's [`VisualRun::metrics_font`] stands in for its
-/// face); a line with no text run takes [`FontLinePitch::empty`]. Issue #463 — the paragraph's `last`
-/// line also holds the paragraph mark ([`FontLinePitch::empty`] folded
-/// into the maxima, as Word sizes it), and nothing else floors a line:
-/// no document default, so 8 pt text gets an 8 pt line. The line is
-/// `multiple ×` that, at least [`FontLinePitch::at_least`], and the extra
-/// (or missing) space goes ABOVE the text, as in Word: the baseline sits
-/// one descent above the line's bottom. Issue #932 — a picture stands on the
-/// baseline and gets the room it needs, no more: line spacing stretches the
-/// text of a line, not the pictures in it (measured on Word's pages: a
-/// 170 pt chart in 278/240 lines takes 173 pt, not 200).
-///
-/// `number` is the list item's on this line. Its faces count like the text's
-/// (issue #886).
-fn font_line_extents(
-    line: &LineBox,
-    number: Option<&LineBox>,
-    fonts: &FontStack,
-    pitch: &FontLinePitch,
-    last: bool,
-) -> (f32, f32) {
-    let mut raised: Vec<(f32, f32, f32)> = Vec::new();
-    let bigger = |x: (f32, f32), y: (f32, f32)| (x.0.max(y.0), x.1.max(y.1));
-    let mut of_faces = |line: &LineBox| {
-        let mut most: Option<(f32, f32)> = None;
-        for run in &line.runs {
-            let metrics = run
-                .metrics_font
-                .as_deref()
-                .and_then(|id| fonts.line_metrics(id))
-                .or_else(|| fonts.line_metrics(&run.font));
-            if let Some(metrics) = metrics
-                && run.glyphs.iter().any(|g| g.inline_picture.is_none())
-            {
-                let (a, d) = metrics.scaled(run.attrs.px_size);
-                most = Some(most.map_or((a, d), |m| bigger(m, (a, d))));
-                if run.attrs.fx.raise_px != 0.0 {
-                    raised.push((a, d, run.attrs.fx.raise_px));
-                }
-            }
-        }
-        most
-    };
-    let text = of_faces(line);
-    let number = number.and_then(&mut of_faces);
-    let mark = (last || text.is_none()).then_some(pitch.empty);
-    let (mut ascent, mut descent) = [text, number, mark]
-        .into_iter()
-        .flatten()
-        .fold((0.0, 0.0), bigger);
-    let mut inline_image_h = 0.0_f32;
-    for run in &line.runs {
-        /* Issue #858 — a formula stands on the baseline like one letter. */
-        if let Some(math) = &run.math {
-            ascent = ascent.max(math.ascent);
-            descent = descent.max(math.descent);
-        }
-        for g in &run.glyphs {
-            if g.inline_picture.is_some() {
-                inline_image_h = inline_image_h.max(g.inline_object_height);
-            }
-        }
-    }
-    let single = ascent + descent;
-    /* Issue #855 — a raised or lowered run makes room on top of that. */
-    let (above, below) = crate::char_fx::growth(&raised, (ascent, descent));
-    let picture = if inline_image_h > 0.0 {
-        inline_image_h + descent + below
-    } else {
-        0.0
-    };
-    let total = (single * pitch.multiple + above + below)
-        .max(picture)
-        .max(pitch.at_least)
-        .max(0.0);
-    let line_ascent = (total - descent - below).max(0.0);
-    (line_ascent, total - line_ascent)
 }
 
 /// Leading-edge offset applied to one line for `<w:ind w:firstLine>` /
@@ -1609,6 +1362,11 @@ pub(crate) fn ink_end(text: &str, from: usize, to: usize) -> usize {
     from + text[from..to].trim_end_matches(is_hanging_space).len()
 }
 
+/// A line holds text that is this much wider than it (layout units). Both
+/// widths are sums of single-precision numbers, added up in another order: a
+/// table column made exactly as wide as its longest word cut the word.
+const FIT_SLACK: f32 = 0.01;
+
 /// Issue #702 — does the segment `[seg_from..b]` (natural width
 /// `seg_width`) fit on a line already holding `line_width`? The white space
 /// the segment ends with would end the line, where it hangs past the
@@ -1623,7 +1381,8 @@ pub(crate) fn segment_fits(
     b: usize,
     seg_width: f32,
 ) -> bool {
-    if line_width + seg_width <= max_width {
+    let room = max_width + FIT_SLACK;
+    if line_width + seg_width <= room {
         return true;
     }
     let ink = probe.ink_end(seg_from, b);
@@ -1634,7 +1393,7 @@ pub(crate) fn segment_fits(
         /* Nothing but white space: the line's ink does not grow. */
         return true;
     }
-    line_width + probe.advance(line_start, seg_from..ink) <= max_width
+    line_width + probe.advance(line_start, seg_from..ink) <= room
 }
 
 /// Issue #702 — `(ink end, advance)` of the white space `line` ends with:
@@ -1687,22 +1446,26 @@ fn hanging_advance(line: &LineBox, text: &str, broke: bool, avail: f32) -> f32 {
 /// U+2028 is (same byte length, so every offset holds), not as the class-B
 /// paragraph separator that would end the embeddings and the W / N rules.
 pub(crate) fn paragraph_bidi(cfg: &ParagraphConfig<'_>) -> ParagraphBidi {
+    bidi_of(cfg.text, cfg.spans, cfg.base_direction)
+}
+
+/// [`paragraph_bidi`] of any `text` in `spans`, set in the direction `base`.
+fn bidi_of(text: &str, spans: &[StyleSpan], base: ShapingDirection) -> ParagraphBidi {
     const BREAKS: [char; 2] = [
         engine::run_content::CARRIAGE_RETURN,
         engine::text_input::COLUMN_BREAK,
     ];
-    let text = match cfg.text.contains(BREAKS) {
-        true => Cow::Owned(cfg.text.replace(BREAKS, " ")),
-        false => Cow::Borrowed(cfg.text),
+    let text = match text.contains(BREAKS) {
+        true => Cow::Owned(text.replace(BREAKS, " ")),
+        false => Cow::Borrowed(text),
     };
-    let runs: Vec<(std::ops::Range<usize>, RunOrder)> = cfg
-        .spans
+    let runs: Vec<(std::ops::Range<usize>, RunOrder)> = spans
         .iter()
         .filter_map(|s| Some((s.start as usize..s.end as usize, s.fx.order?)))
         .collect();
     match runs.is_empty() {
-        true => ParagraphBidi::new(&text, cfg.base_direction),
-        false => ParagraphBidi::of_runs(&text, cfg.base_direction, &runs),
+        true => ParagraphBidi::new(&text, base),
+        false => ParagraphBidi::of_runs(&text, base, &runs),
     }
 }
 
@@ -1948,15 +1711,6 @@ fn plan_pieces<'o>(
                     None => {}
                 }
             }
-            /* Issue #275 — a drop-down's text takes the font and size of its
-            own script, not of the object character. */
-            let (script, complex) = match marker.map(|m| &m.kind) {
-                Some(InlineObjectInfoKind::FormText { text }) => segment_by_script_class(text)
-                    .into_iter()
-                    .find(|(_, s, _)| !matches!(s, Script::Common))
-                    .map_or((script, complex), |(_, s, c)| (s, c)),
-                _ => (script, complex),
-            };
             out.push(Piece {
                 range: cursor..piece_end,
                 script,
@@ -2103,6 +1857,7 @@ fn shape_stretch<'f, 'o>(
                     italic: sf.italic,
                     caps: piece.span.caps_transform,
                     apart: crate::char_fx::stands_apart(&piece.span.fx, piece.complex),
+                    unkerned: crate::char_fx::unkerned(&piece.span.fx, piece.complex),
                     formula: None,
                     name_missing: true,
                 };
@@ -2207,22 +1962,32 @@ fn shape_group(
             .next()
             .is_some_and(text_pipeline::continues_cluster)
     });
-    /* Issue #855 — the bytes of `text` whose letters stand apart. */
+    /* Issues #855 / #912 — the bytes of `text` whose letters stand apart,
+    and those whose pairs are not kerned. */
     let in_text = |byte: u32| {
         let src = byte - abs - g_start as u32;
         map.as_deref()
             .map_or(src, |m| m.partition_point(|&s| s < src) as u32)
     };
-    let apart: Vec<std::ops::Range<u32>> = members
-        .iter()
-        .filter(|p| crate::char_fx::stands_apart(&p.span.fx, p.complex))
-        .map(|p| in_text(p.range.start)..in_text(p.range.end))
-        .collect();
+    let bytes_of = |are: fn(&crate::boxes::SpanFx, bool) -> bool| -> Vec<std::ops::Range<u32>> {
+        let mut out: Vec<std::ops::Range<u32>> = Vec::new();
+        for p in members.iter().filter(|p| are(&p.span.fx, p.complex)) {
+            let bytes = in_text(p.range.start)..in_text(p.range.end);
+            match out.last_mut() {
+                Some(last) if last.end == bytes.start => last.end = bytes.end,
+                _ => out.push(bytes),
+            }
+        }
+        out
+    };
+    let apart = bytes_of(crate::char_fx::stands_apart);
+    let unkerned = bytes_of(crate::char_fx::unkerned);
     let context = text_pipeline::ShapeContext {
         pre: &stretch[..g_start],
         post: &stretch[g_end..],
         mark_clusters: seam_in_grapheme,
         no_ligatures: &apart,
+        no_kerning: &unkerned,
     };
     let mut shaped = text_pipeline::shape_text_in_context(face, &text, direction, px_size, context);
     #[cfg(test)]
@@ -2291,9 +2056,45 @@ pub(crate) fn build_line(
     start: usize,
     end: usize,
 ) -> LineBox {
-    let line_text = &cfg.text[start..end];
+    let own = RunInputs {
+        fonts: cfg.fonts,
+        spans: cfg.spans,
+        inline_objects: cfg.inline_objects,
+    };
     let bidi = para_bidi.line(cfg.text, start..end);
+    let runs = line_runs(&own, &cfg.text[start..end], start, &bidi);
+    LineBox {
+        width: line_advance(&runs),
+        origin: Point::default(),
+        baseline: 0.0,
+        height: 0.0,
+        spare: 0.0,
+        runs: runs.into(),
+        alignment: cfg.alignment,
+        /* The line's source offset — load-bearing when the range is empty
+        (a soft-break placeholder line) and `runs` carries no byte info. */
+        source_start: start as u32,
+        segments: Vec::new(),
+        segment: 0,
+        hyphen: crate::boxes::LineHyphen::None,
+    }
+}
 
+/// What the runs of a line are made from, beside its text.
+struct RunInputs<'a> {
+    fonts: &'a FontStack,
+    spans: &'a [StyleSpan],
+    inline_objects: &'a [InlineObjectInfo],
+}
+
+/// The runs of `line_text`, which starts at byte `start` of its paragraph,
+/// from left to right.
+fn line_runs(
+    cfg: &RunInputs<'_>,
+    line_text: &str,
+    start: usize,
+    bidi: &text_pipeline::BidiAnalysis,
+) -> Vec<VisualRun> {
     let mut runs: Vec<VisualRun> = Vec::new();
     for brun in &bidi.visual_runs {
         let brun_text = &line_text[brun.range.clone()];
@@ -2452,39 +2253,30 @@ pub(crate) fn build_line(
             };
             if let Some(info) = marker
                 && let InlineObjectInfoKind::FormText { text } = &info.kind
+                && !text.is_empty()
             {
-                let ((id, text_face), shaping) = form_text_face(cfg.fonts, text, (font_id, face));
-                runs.push(VisualRun {
-                    metrics_font: borrowed_metrics(&resolved, id),
-                    ..shape_form_text(
-                        shape_text(text_face, text, shaping, sf.px_size),
-                        id.clone(),
-                        text,
-                        brun.direction,
-                        TextAttrs {
-                            px_size: sf.px_size,
-                            color: span.color,
-                            faux_bold: synth.faux_bold,
-                            faux_italic: synth.faux_italic,
-                            underline: span.underline,
-                            strike: span.strike,
-                            bg_color: span.bg_color,
-                            baseline_shift_px: sf.baseline_shift_px + span.fx.raise_px,
-                            fx: span.fx.only_raised(),
-                        },
-                        piece_range,
-                    )
-                });
+                runs.extend(entry_runs(
+                    cfg.fonts,
+                    text,
+                    span,
+                    brun.direction,
+                    piece_range,
+                ));
                 continue;
             }
             if let Some(info) = marker
                 && (math.is_some()
-                    || matches!(info.kind, InlineObjectInfoKind::PositionalTab { .. }))
+                    || matches!(
+                        info.kind,
+                        InlineObjectInfoKind::PositionalTab { .. }
+                            | InlineObjectInfoKind::FormText { .. }
+                    ))
             {
                 /* Issue #357 — a positional tab: one glyph that draws
                 nothing (id 0 is never painted) and takes its advance
                 (and leader) from the tab pass (`crate::tabs`). Issue #858 — a
-                formula: the same, as wide as its box. */
+                formula: the same, as wide as its box. A list without an entry
+                to show is still a place for the caret. */
                 runs.push(VisualRun {
                     glyphs: vec![PositionedGlyph {
                         id: 0,
@@ -2635,21 +2427,7 @@ pub(crate) fn build_line(
             });
         }
     }
-
-    LineBox {
-        width: line_advance(&runs),
-        origin: Point::default(),
-        baseline: 0.0,
-        height: 0.0,
-        runs: runs.into(),
-        alignment: cfg.alignment,
-        /* The line's source offset — load-bearing when the range is empty
-        (a soft-break placeholder line) and `runs` carries no byte info. */
-        source_start: start as u32,
-        segments: Vec::new(),
-        segment: 0,
-        hyphen: crate::boxes::LineHyphen::None,
-    }
+    runs
 }
 
 /// Issue #80 — shape a note marker (`"1"`, `"iv"`, …) into one
@@ -2822,52 +2600,52 @@ fn shape_symbol(
     }
 }
 
-/// Issue #275 — the shown entry of a legacy drop-down as one run standing in
-/// for its U+FFFC anchor: one caret stop at its start, one at its end. Its
-/// text rides the first glyph (`inline_footnote_marker`), where the PDF text
-/// layer reads what an object's glyphs spell.
-fn shape_form_text(
-    shaped: text_pipeline::ShapedRun,
-    font: String,
+/// Issues #275 / #1014 — the shown entry of a legacy drop-down, which stands
+/// in for its U+FFFC anchor. It is set like any text in the formatting `span`
+/// and in a line of the direction `around`: every script in its own face, a
+/// mixed one in its reading order. Yet it is ONE object: its runs all have the
+/// anchor's bytes, with one caret stop, at the edge a reader comes from, and
+/// each says on its first glyph what it spells
+/// ([`PositionedGlyph::inline_footnote_marker`], where the PDF text layer reads
+/// what an object's glyphs spell).
+fn entry_runs(
+    fonts: &FontStack,
     text: &str,
-    direction: ShapingDirection,
-    attrs: TextAttrs,
-    source_range: std::ops::Range<u32>,
-) -> VisualRun {
-    let mut glyphs: Vec<PositionedGlyph> = shaped
-        .glyphs
-        .iter()
-        .map(|g| PositionedGlyph {
-            id: g.glyph_id as u16,
-            x_advance: g.x_advance,
-            y_advance: g.y_advance,
-            x_offset: g.x_offset,
-            y_offset: g.y_offset,
-            synthetic: true,
-            ..PositionedGlyph::placeholder()
-        })
-        .collect();
-    if glyphs.is_empty() {
-        glyphs.push(PositionedGlyph::placeholder());
-    }
-    /* The caret in front of the object stands at its reading edge: the left
-    one in a left-to-right line, else the right one. */
-    let at = match direction {
-        ShapingDirection::Ltr => 0,
-        ShapingDirection::Rtl => glyphs.len() - 1,
+    span: &StyleSpan,
+    around: ShapingDirection,
+    anchor: std::ops::Range<u32>,
+) -> Vec<VisualRun> {
+    let spans = [StyleSpan {
+        start: 0,
+        end: text.len() as u32,
+        ..span.clone()
+    }];
+    let own = RunInputs {
+        fonts,
+        spans: &spans,
+        inline_objects: &[],
     };
-    glyphs[at].synthetic = false;
-    glyphs[0].inline_footnote_marker = Some(text.to_string());
-    VisualRun {
-        glyphs,
-        font,
-        direction,
-        source_range,
-        attrs,
-        metrics_font: None,
-        reads_as: None,
-        math: None,
+    let order = bidi_of(text, &spans, around).line(text, 0..text.len());
+    let mut runs = line_runs(&own, text, 0, &order);
+    runs.retain(|run| !run.glyphs.is_empty());
+    for run in &mut runs {
+        let spells = run.source_range.start as usize..run.source_range.end as usize;
+        for glyph in &mut run.glyphs {
+            glyph.cluster = 0;
+            glyph.synthetic = true;
+        }
+        run.glyphs[0].inline_footnote_marker = text.get(spells).map(str::to_string);
+        run.direction = around;
+        run.source_range = anchor.clone();
     }
+    let stop = match around {
+        ShapingDirection::Ltr => runs.first_mut().and_then(|r| r.glyphs.first_mut()),
+        ShapingDirection::Rtl => runs.last_mut().and_then(|r| r.glyphs.last_mut()),
+    };
+    if let Some(glyph) = stop {
+        glyph.synthetic = false;
+    }
+    runs
 }
 
 /// Sum of every glyph advance across a line's runs.
@@ -2958,7 +2736,9 @@ pub(crate) fn measure_text(
     );
     for unit in &shaped {
         total += match unit {
-            ShapedPiece::Object { piece, resolved } => object_advance(fonts, piece, resolved),
+            ShapedPiece::Object { piece, resolved } => {
+                object_advance(fonts, piece, resolved, direction)
+            }
             ShapedPiece::Text { glyphs, range, .. } => glyphs
                 .iter()
                 .map(|g| painted_advance(inline_objects, range.start, g))
@@ -2990,7 +2770,7 @@ pub(crate) fn measure_clusters(
     for unit in &shaped {
         match unit {
             ShapedPiece::Object { piece, resolved } => {
-                let advance = object_advance(cfg.fonts, piece, resolved);
+                let advance = object_advance(cfg.fonts, piece, resolved, direction);
                 out.push((piece.range.start as usize, advance));
             }
             ShapedPiece::Text { glyphs, range, .. } => {
@@ -3031,6 +2811,7 @@ fn object_advance(
     fonts: &FontStack,
     piece: &Piece<'_>,
     resolved: &text_pipeline::Resolved<'_>,
+    direction: ShapingDirection,
 ) -> f32 {
     let sf = piece.span.face_for(piece.complex);
     /* Issue #730 — a symbol code of an unloaded symbol font measures the
@@ -3048,10 +2829,13 @@ fn object_advance(
         Some(InlineObjectInfoKind::FormBox { size_px, .. }) => {
             form_box_measure(*size_px, sf.px_size).1
         }
-        Some(InlineObjectInfoKind::FormText { text: shown }) => {
-            let ((_, face), shaping) = form_text_face(fonts, shown, (resolved.id, resolved.face));
-            shape_text(face, shown, shaping, sf.px_size).total_advance
-        }
+        Some(InlineObjectInfoKind::FormText { text: shown }) => line_advance(&entry_runs(
+            fonts,
+            shown,
+            &piece.span,
+            direction,
+            piece.range.clone(),
+        )),
         Some(InlineObjectInfoKind::Symbol { text: sym })
             if sym
                 .chars()
@@ -3187,6 +2971,40 @@ fn justify_ended_line(
     stretches && justify_line(line, width, cfg.text, kashida, last_tab)
 }
 
+/// Issue #1241 — `line` took one word more than fits `width`: the spaces
+/// justification moves become narrower until the line's ink ends there.
+fn squeeze_line(
+    line: &mut LineBox,
+    width: f32,
+    cfg: &ParagraphConfig<'_>,
+    last_tab: Option<PlacedTab>,
+) {
+    let (slots, hang) = justify_slots(line, cfg.text, last_tab);
+    let over = (line.width - hang) - width;
+    if over > 0.0 {
+        distribute_to_spaces(line, &slots, -over);
+        line.width = line_advance(&line.runs);
+    }
+}
+
+/// The glyphs of `line` justification may move: those behind its last tab and
+/// in front of the white space it ends with, which hangs past the margin
+/// (issue #702) and whose advance comes second.
+fn justify_slots(
+    line: &LineBox,
+    source_text: &str,
+    last_tab: Option<PlacedTab>,
+) -> (Vec<JustifySlot>, f32) {
+    let (ink_end, hang) = trailing_white_space(line, source_text);
+    let from = last_tab.map_or(0, |tab| tab.end);
+    let mut slots = line_glyph_slots(line, source_text);
+    slots.retain(|s| {
+        let run = &line.runs[s.run];
+        (from..ink_end).contains(&((run.source_range.start + run.glyphs[s.glyph].cluster) as usize))
+    });
+    (slots, hang)
+}
+
 /// Pick a justify strategy for the line — Kashida for Arabic, spaces for Latin,
 /// a weighted split for mixed — and stretch the line to `target_width`. Without
 /// `kashida` (the faces its strokes are drawn from) only spaces stretch.
@@ -3205,15 +3023,8 @@ fn justify_line(
     kashida: Option<&FontStack>,
     last_tab: Option<PlacedTab>,
 ) -> bool {
-    /* Issue #702 — the white space the line ends with hangs past the
-    margin: it is neither part of the width to fill nor a stretch target. */
-    let (ink_end, hang) = trailing_white_space(line, source_text);
+    let (slots, hang) = justify_slots(line, source_text, last_tab);
     let from = last_tab.map_or(0, |tab| tab.end);
-    let mut slots = line_glyph_slots(line, source_text);
-    slots.retain(|s| {
-        let run = &line.runs[s.run];
-        (from..ink_end).contains(&((run.source_range.start + run.glyphs[s.glyph].cluster) as usize))
-    });
     if let Some(tab) = last_tab
         && tab.is_aligned()
         && slots.iter().any(|s| is_justify_space(s.ch))
@@ -3776,6 +3587,7 @@ mod tests {
             origin: Point::default(),
             baseline: 0.0,
             height: 0.0,
+            spare: 0.0,
             width: 0.0,
             runs: runs.into(),
             alignment: Alignment::Start,
@@ -4394,8 +4206,8 @@ mod tests {
     /// A line is as tall as its face says under Word's rule — Liberation
     /// Sans (Arial's metrics): 1.149 em, its 67-unit external leading above
     /// the ascent — never the configured `line_height`; a multiple scales
-    /// it with the extra space above the text (the baseline stays one
-    /// descent above the line's bottom); `atLeast` floors it.
+    /// it, the baseline stays where it is ([`crate::line_pitch`]);
+    /// `atLeast` floors it.
     #[test]
     fn font_pitch_takes_the_line_height_from_the_face() {
         let fonts = substitution_stack();
@@ -4421,10 +4233,8 @@ mod tests {
         );
         let d = &double.lines[0];
         assert!((d.height - 2.0 * l.height).abs() < 1e-3);
-        assert!(
-            (d.baseline - (d.height - descent)).abs() < 1e-3,
-            "extra space above"
-        );
+        assert!((d.baseline - ascent).abs() < 1e-3, "extra space below");
+        assert!((d.spare - l.height).abs() < 1e-3, "{}", d.spare);
 
         let floored = pitch_layout(
             &fonts,
@@ -4523,6 +4333,11 @@ mod run_content_layout_tests;
 #[cfg(test)]
 #[path = "check_box_tests.rs"]
 mod check_box_tests;
+
+/* Issue #1014 — a legacy list's entry is set like any text. */
+#[cfg(test)]
+#[path = "form_list_tests.rs"]
+mod form_list_tests;
 
 /* Issue #730 — symbol-font runs and markers in the line composer. */
 #[cfg(test)]

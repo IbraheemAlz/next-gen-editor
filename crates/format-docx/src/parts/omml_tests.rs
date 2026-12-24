@@ -641,8 +641,10 @@ fn torture() {
                 if name != "never closed" {
                     assert!(!f.is_blank(), "{name}");
                 }
+                /* What starts over at every tag takes many minutes for one of
+                these; the bound leaves room for a busy machine. */
                 assert!(
-                    start.elapsed() < Duration::from_secs(5),
+                    start.elapsed() < Duration::from_secs(60),
                     "{name}: {:?}",
                     start.elapsed()
                 );

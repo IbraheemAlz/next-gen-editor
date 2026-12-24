@@ -352,10 +352,10 @@ export function attachPointer(
            layer is hit-tested; "a point inside a header or footer drawing
            counts as that band", so a floating picture that reaches past
            the band still selects). Resolved BEFORE the zone gate, which
-           would swallow the lower half of such a picture as a body press.
-           Only the active part's pictures are candidates (`imageAtPoint`
-           filters by the active story); a press that misses them goes on
-           to the gate below. */
+           knows bands and no objects. Only the active part's pictures are
+           candidates (`imageAtPoint` filters by the active story), on the
+           page it is edited on; a press that misses them goes on to the
+           gate below. */
         if (bandOf(editingStoryForPointer()) && pressPicture(e)) return false;
         /* Phase 3 (#39) — header/footer zone gate, BEFORE any caret
            placement (mirrors the image-hit early-return below). Rules:

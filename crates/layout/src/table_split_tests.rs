@@ -21,6 +21,7 @@ fn paragraph(n: usize) -> LayoutBlock {
             },
             baseline: 12.0,
             height: 16.0,
+            spare: 0.0,
             width: 50.0,
             runs: Default::default(),
             alignment: text_pipeline::Alignment::Start,

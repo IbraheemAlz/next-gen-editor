@@ -45,6 +45,13 @@ pub fn rpr_child_is_modeled(name: &[u8]) -> bool {
     )
 }
 
+/// The unmodeled children that are read too: [`apply_rpr`] keeps a copy for
+/// layout (hyphenation, issue #326; kerning and ligatures, issue #912), the
+/// bytes ride the grab bag and are the writer's only source.
+pub fn rpr_child_is_read(name: &[u8]) -> bool {
+    matches!(name, b"w:lang" | b"w:kern" | b"w14:ligatures")
+}
+
 /// Issue #84 — rank of a `<w:rPr>` child in the `EG_RPrBase` listing
 /// (ECMA-376 §17.3.2). The Transitional schema declares the group as an
 /// unbounded choice, so any order validates; Word nonetheless writes the
@@ -467,6 +474,16 @@ pub fn apply_rpr(name: &[u8], e: &BytesStart, style: &mut SpanStyle) {
             };
             style.lang = (lang != engine::Lang::default()).then(|| Box::new(lang));
         }
+        /* Issue #912 — READ-ONLY, the same way. */
+        b"w:kern" => {
+            if let Some(from) = char_measure(e, 2.0) {
+                style.typography.kern_from_half_pt = Some(from.max(0) as u16);
+            }
+        }
+        b"w14:ligatures" => {
+            let kinds = attr_val(e, b"w14:val").unwrap_or_default();
+            style.typography.ligatures = Some(engine::Typography::ligatures_of(kinds.trim()));
+        }
         _ => {}
     }
 }
@@ -507,7 +524,9 @@ mod tests {
         assert!(rpr_child_is_modeled(b"w:rStyle"));
         assert!(rpr_child_is_modeled(b"w:bCs"));
         assert!(rpr_child_is_modeled(b"w:iCs"));
-        assert!(!rpr_child_is_modeled(b"w:lang"));
+        for read in [&b"w:lang"[..], b"w:kern", b"w14:ligatures"] {
+            assert!(rpr_child_is_read(read) && !rpr_child_is_modeled(read));
+        }
     }
 
     /// Issue #84 — folding a captured paragraph-mark `<w:rPr>` applies

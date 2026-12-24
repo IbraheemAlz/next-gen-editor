@@ -27,6 +27,12 @@ export const INSERTS: ReadonlyArray<Insert> = [
     ['an endnote', 'References', [labelled('Insert endnote')], (a, b) => [`${a}[endnote]${b}`]],
     ['a text box', 'Insert', [labelled('Insert text box')], (a, b) => [`${a}[text box]${b}`]],
     [
+        'a shape',
+        'Insert',
+        ['button[title="Insert a shape at the caret"]', menuItem(5)],
+        (a, b) => [`${a}[shape]${b}`],
+    ],
+    [
         'a table',
         'Insert',
         [labelled('Insert table'), labelled('3 × 3 table')],

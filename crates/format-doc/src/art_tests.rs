@@ -200,6 +200,7 @@ fn a_turned_picture_behind_the_text_is_aligned() {
 fn text_boxes_have_their_text_in_the_body_and_in_a_header() {
     let shape = |id: u32| ShapeSpec {
         id,
+        form: Some(202),
         props: vec![
             (0x0081, 0),
             (0x0087, 1),

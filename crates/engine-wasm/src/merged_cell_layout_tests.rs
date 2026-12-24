@@ -212,8 +212,7 @@ fn a_merged_paragraph_goes_on_beside_later_rows() {
     }
 }
 
-/// A group that fits a page still goes to the next one whole, and a text
-/// that fits above the break leaves an empty part below it.
+/// A text that fits above the break leaves an empty part below it.
 #[test]
 fn a_short_merged_cell_stays_above_the_break() {
     let start = look_cell(

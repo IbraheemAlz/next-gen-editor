@@ -1,5 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
+import { documentXml, storedDocx } from './helpers/docx';
 import { boot, openTab, settle } from './helpers/editor';
+import { block, caretRectsAt, client, openDocx, p } from './helpers/tables';
 
 /* Issue #722 - the footnotes of a page with two columns stand in two columns:
  * the second note beside the first one, and a click in either column edits the
@@ -80,4 +82,42 @@ test('two notes under two columns stand beside each other', async ({ page }) => 
     const notes = page.locator('.a11y-mirror > [role="doc-footnote"]');
     await expect(notes.nth(0)).toContainText('first note');
     await expect(notes.nth(1)).toContainText('second note');
+});
+
+/* Issue #1056 - the notes of a page stand under all of its columns: a note
+ * from the second one takes its room from the first one, too. */
+test('a note from the second column shortens both columns', async ({ page }) => {
+    const count = 120;
+    const lines = Array.from({ length: count }, (_, i) => p(`Line ${i}`)).join('');
+    const sect =
+        '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" ' +
+        'w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/>' +
+        '<w:cols w:num="2" w:space="720"/></w:sectPr>';
+    await boot(page);
+    await openDocx(page, 'columns.docx', storedDocx(documentXml(lines + sect)));
+
+    /* How many lines the columns of the first page hold, and where they end. */
+    const dpr = await page.evaluate(() => window.devicePixelRatio || 1);
+    const columns = async (): Promise<{ left: number; right: number; foot: number }> => {
+        const places = Array.from({ length: count }, (_, i) => ({ steps: block(i) }));
+        const first = (await caretRectsAt(page, places)).filter((r) => r.y / dpr < 1123);
+        const left = first.filter((r) => r.x / dpr < SECOND - 5).length;
+        const foot = Math.max(...first.map((r) => r.y + r.h)) / dpr;
+        return { left, right: first.length - left, foot };
+    };
+    const before = await columns();
+    expect(before.left).toBeGreaterThan(20);
+    expect(before.right).toBe(before.left);
+
+    const [line] = await caretRectsAt(page, [{ steps: block(before.left + 10) }]);
+    const at = await client(page, line!.x + 3, line!.y + line!.h / 2);
+    await page.mouse.click(at.x, at.y);
+    await settle(page);
+    await addNote(page, 'A note with enough words in it for two lines of a column.');
+    const note = await caret(page);
+    await closeNote(page);
+    const after = await columns();
+    expect(after.left).toBeLessThan(before.left);
+    expect(after.right).toBe(after.left);
+    expect(after.foot).toBeLessThan(note.y);
 });

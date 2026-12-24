@@ -238,11 +238,12 @@ pub(crate) fn run_content_controls_roundtrip() -> Result<()> {
     ] {
         assert_document_xml_well_formed(&bytes).context("step 28d: split")?;
         let out = String::from_utf8(extract_doc_xml(&bytes)?).context("utf8")?;
-        if out.matches("<w:sdt>").count() != 3 || out.matches("</w:sdt>").count() != 3 {
-            bail!("step 28d: split lost or duplicated a control\n{out}");
+        /* Issue #273: each half stands in a control, the second in its own. */
+        if out.matches("<w:sdt>").count() != 4 || out.matches("</w:sdt>").count() != 4 {
+            bail!("step 28d: a split did not leave one control in each half\n{out}");
         }
     }
-    println!("[roundtrip] step 28d OK — a split inside a control stays well-formed");
+    println!("[roundtrip] step 28d OK — a split inside a control leaves one in each half");
     Ok(())
 }
 

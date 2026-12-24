@@ -131,8 +131,9 @@ fn line_height(e: &Engine, at: &BridgeLogicalPos) -> f32 {
     line.expect("its line").height
 }
 
-/// A drag from the first letter to behind the end of the text takes the mark
-/// and the line shrinks with it; one that stops at the last letter does not.
+/// A drag from the first letter to behind the end of the text takes the mark;
+/// one that stops at the last letter does not. The line is as high as its text
+/// either way: beside text the mark has no height (issue #1232).
 #[test]
 fn a_drag_past_the_end_of_a_paragraph_takes_its_mark() {
     let mut e = three();
@@ -150,7 +151,7 @@ fn a_drag_past_the_end_of_a_paragraph_takes_its_mark() {
     drag(&mut e, from, &[to]);
     assert_eq!(e.selection.clone().expect("selection").caret.offset, 4);
     assert_eq!(marks_reached(&mut e), [false; 3]);
-    assert_eq!(line_height(&e, &at), before);
+    assert!(line_height(&e, &at) < before * 0.8);
 }
 
 /// The mark is selected as long as the pointer is on it.

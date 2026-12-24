@@ -270,6 +270,12 @@ fn inserts() -> Vec<Command> {
             linear: "x/y".into(),
             replace: false,
         },
+        Command::InsertShape {
+            at: None,
+            shape: bridge::ShapePreset::Arrow,
+            width_emu: 914_400,
+            height_emu: 914_400,
+        },
         Command::InsertTextWrappingBreak,
     ]
 }

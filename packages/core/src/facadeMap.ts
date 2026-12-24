@@ -123,6 +123,8 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SET_IMAGE_FRAMING: 'setImageFraming',
     GET_PICTURE_DETAILS: 'getPictureDetails',
     SET_IMAGE_ALT_TEXT: 'setImageAltText',
+    SET_SHAPE_LOOK: 'setShapeLook',
+    INSERT_SHAPE: 'insertShape',
     INSERT_EQUATION: 'insertEquation',
     SET_EQUATION_LAYOUT: 'setEquationLayout',
     GO_TO_NOTE: 'goToNote',
@@ -227,6 +229,8 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SORT_PARAGRAPHS: 'sortParagraphs',
     GET_TEXT_FIELDS: 'getTextFields',
     EDIT_COMMENT: 'editComment',
+    CONVERT_TEXT_TO_TABLE: 'convertTextToTable',
+    CONVERT_TABLE_TO_TEXT: 'convertTableToText',
     /* ---- Review: views and steps (#47 / #67) ---------------------------- */
     SET_MARKUP_VIEW: 'setMarkupView',
     GO_TO_CHANGE: 'goToChange',
@@ -236,6 +240,10 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     /* ---- Theme colours (#938) -------------------------------------------- */
     GET_THEME_COLORS: 'getThemeColors',
     SET_TEXT_THEME_COLOR: 'setTextThemeColor',
+    /* ---- The Paragraph dialog and hyphenation (#1214 / #1215) ----------- */
+    GET_PARAGRAPH_PROPERTIES: 'getParagraphProperties',
+    SET_PARAGRAPH_PROPERTIES: 'setParagraphProperties',
+    SET_AUTO_HYPHENATION: 'setAutoHyphenation',
     /* ---- The file's password (#445) ------------------------------------- */
     SET_DOCUMENT_PASSWORD: 'setDocumentPassword',
 };
@@ -321,6 +329,8 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         setImageFraming: ['SET_IMAGE_FRAMING'],
         getPictureDetails: ['GET_PICTURE_DETAILS'],
         setImageAltText: ['SET_IMAGE_ALT_TEXT'],
+        setShapeLook: ['SET_SHAPE_LOOK'],
+        insertShape: ['INSERT_SHAPE'],
         insertEquation: ['INSERT_EQUATION'],
         setEquationLayout: ['SET_EQUATION_LAYOUT'],
         deleteTable: ['DELETE_TABLE'],
@@ -401,6 +411,8 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         deleteTableSelection: ['DELETE_TABLE_SELECTION'],
         sortParagraphs: ['SORT_PARAGRAPHS'],
         getTextFields: ['GET_TEXT_FIELDS'],
+        convertTextToTable: ['CONVERT_TEXT_TO_TABLE'],
+        convertTableToText: ['CONVERT_TABLE_TO_TEXT'],
         setMarkupView: ['SET_MARKUP_VIEW'],
         goToChange: ['GO_TO_CHANGE'],
         resolveSelectedChanges: ['RESOLVE_SELECTED_CHANGES'],
@@ -431,4 +443,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         pasteHtml: ['PASTE_HTML'],
         raw: 'raw',
         goToNote: ['GO_TO_NOTE'],
+        getParagraphProperties: ['GET_PARAGRAPH_PROPERTIES'],
+        setParagraphProperties: ['SET_PARAGRAPH_PROPERTIES'],
+        setAutoHyphenation: ['SET_AUTO_HYPHENATION'],
     };

@@ -2,10 +2,11 @@
 //! §17.18.3): a line break behind which the text goes on below the floating
 //! objects beside its line, not between them.
 //!
-//! In the text it is the line break it also is (U+2028), so typing, deleting,
-//! copying and review need no rule for it. What it says beyond that stands in
-//! the element it is saved as, the [`MarkerRole::Break`] of its character
-//! (issue #871), which goes where the character goes. Nothing else holds it.
+//! In the text it is the line break it also is (U+2028), so typing, deleting
+//! and review need no rule for it. What it says beyond that stands in the
+//! element it is saved as, the [`MarkerRole::Break`] of its character (issue
+//! #871), which goes where the character goes. Nothing else holds it; a copy
+//! is an ordinary line break so far (#1352).
 
 use crate::text_input::LINE_BREAK;
 use crate::{DocumentTree, LogicalPos, MarkerRole, Paragraph, SourceMarker};

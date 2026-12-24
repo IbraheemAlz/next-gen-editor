@@ -149,7 +149,7 @@ pub(crate) fn collect_table(
     if level.saturating_add(1) >= MAX_TABLE_LAYOUT_DEPTH {
         return;
     }
-    for row in &table.rows {
+    for row in table.own_rows() {
         for (c, cell) in row.cells.iter().enumerate() {
             if cell.v_merge == engine::VMergeRole::Continue {
                 continue;
