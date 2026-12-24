@@ -12918,6 +12918,7 @@ impl Engine {
             .filter_map(engine::Block::as_paragraph)
             .map(|p| p.text.len())
             .sum();
+        let counts = doc.text_counts();
         /* Issue #500 — a paint holds the cache borrow only while it runs,
         never across a dispatch; a (impossible) overlap reads as zeros. */
         let caches = self
@@ -12934,8 +12935,8 @@ impl Engine {
             last_paint_ms: self.last_paint_ms,
             last_command_ms: self.last_command_ms,
             paragraph_count: doc.paragraph_count(),
-            word_count: doc.word_count(),
-            character_count: doc.character_count(),
+            word_count: counts.words,
+            character_count: counts.characters,
             paragraph_cache_bytes: caches.paragraph_bytes,
             paragraph_cache_entries: caches.paragraph_entries,
             paragraph_cache_hits: caches.paragraph_hits,
@@ -17360,6 +17361,10 @@ impl Engine {
             reveal_caret: false,
             /* Issue #616 — set by the paste that left pictures behind. */
             pictures_not_pasted: Vec::new(),
+            /* Issue #788 — counted only while something is selected. */
+            selection_words: (start != end).then(|| {
+                self.with_selection_doc(|d| d.words_in(&self.format_targets_in(d, &start, &end)))
+            }),
         }
     }
 

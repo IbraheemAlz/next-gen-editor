@@ -4,7 +4,8 @@
  * that previously lived in disparate toolbar slots:
  *
  *   - Live paragraph / word / character counts from `state.stats()`.
- *     EngineStats was extended this sprint to carry these fields.
+ *     Issue #788 — while text is selected the words read `3 of 104 words`
+ *     (Word for the web), the first number from `state.selectionWords()`.
  *   - BCP-47 language tag picker (`en-US`, `ar-EG`, …) dispatching
  *     `Command::ApplyFormatting { patch.language }` against the
  *     current selection.
@@ -19,7 +20,7 @@
  * Component is purely visual; mutations all go through the SDK
  * commands or the embedded `ZoomControls` / `SettingsMenu`.
  */
-import { createEffect, createSignal, onCleanup, type Component } from 'solid-js';
+import { createEffect, createMemo, createSignal, on, onCleanup, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
 import { ZoomControls } from './ZoomControls';
 import { SettingsMenu } from './SettingsMenu';
@@ -53,18 +54,20 @@ export const StatusBar: Component<StatusBarProps> = (props) => {
     const languageGate = protectionGate(state, 'applyAttrs');
     const [lang, setLang] = createSignal('en-US');
 
+    const refresh = async (): Promise<void> => {
+        try {
+            await cmd.requestStats();
+        } catch {
+            /* worker may have trapped — recovery handles it */
+        }
+    };
     /* Poll stats so the counts update as the user types. The DevHud
      * polls separately when visible; the cadences cooperate. */
     createEffect(() => {
         const ms = props.pollMs ?? 1500;
         let cancelled = false;
         const tick = async () => {
-            if (cancelled) return;
-            try {
-                await cmd.requestStats();
-            } catch {
-                /* worker may have trapped — recovery handles it */
-            }
+            if (!cancelled) await refresh();
         };
         void tick();
         const id = window.setInterval(tick, ms);
@@ -73,6 +76,18 @@ export const StatusBar: Component<StatusBarProps> = (props) => {
             window.clearInterval(id);
         });
     });
+
+    /* Issue #788 — a selection made right after typing must not be compared
+       with the total of a poll ago ("5 of 3 words"): one refresh when a
+       selection appears, none while it grows. */
+    const selecting = createMemo(() => state.selectionWords() !== undefined);
+    createEffect(on(selecting, (yes) => void (yes && refresh()), { defer: true }));
+    /** `104 words`, or `3 of 104 words` while words are selected. */
+    const words = (): string => {
+        const total = state.stats()?.word_count ?? '–';
+        const selected = state.selectionWords();
+        return selected ? `${selected} of ${total} words` : `${total} words`;
+    };
 
     const applyLanguage = async (v: string) => {
         setLang(v);
@@ -94,8 +109,11 @@ export const StatusBar: Component<StatusBarProps> = (props) => {
                     ¶ {state.stats()?.paragraph_count ?? '–'}
                 </span>
                 <span class="nge-statusbar__sep" aria-hidden="true">·</span>
-                <span class="nge-statusbar__stat" title="Words">
-                    {state.stats()?.word_count ?? '–'} words
+                <span
+                    class="nge-statusbar__stat"
+                    title="Words, without headers, footers, text boxes and tracked deletions"
+                >
+                    {words()}
                 </span>
                 <span class="nge-statusbar__sep" aria-hidden="true">·</span>
                 <span class="nge-statusbar__stat" title="Characters (with spaces)">

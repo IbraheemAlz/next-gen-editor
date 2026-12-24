@@ -588,3 +588,36 @@ fn review_mode_delete_marks_the_rows_cells_text() {
         assert_eq!(marked, r < 2, "row {r} text marked: {marked}");
     }
 }
+
+/// Issue #788 — the reply counts the words of what is selected (snapped rows,
+/// a cell rectangle, a story's own text) and carries nothing for a caret, so
+/// typing costs no count.
+#[test]
+fn the_reply_counts_the_selected_words() {
+    fn words(evt: Event) -> Option<u32> {
+        match evt {
+            Event::SelectionChanged {
+                selection_words, ..
+            } => selection_words,
+            other => panic!("{other:?}"),
+        }
+    }
+    let mut e = engine();
+    assert_eq!(
+        words(apply(&mut e, Command::SelectAll)),
+        Some(1 + 9 + 1),
+        "Before, nine cells, After"
+    );
+    let home = Command::MoveCaret {
+        direction: MoveDirection::DocHome,
+        extend: false,
+    };
+    assert_eq!(words(apply(&mut e, home)), None);
+
+    /* From `Before` into b2: rows 1 and 2 are selected whole. */
+    select(&mut e, top(0, 0), cell(1, 1, 1));
+    assert_eq!(words(e.selection_changed()), Some(1 + 6));
+    /* From a1 to b2: four cells, not the six the document order passes. */
+    select(&mut e, cell(0, 0, 0), cell(1, 1, 2));
+    assert_eq!(words(e.selection_changed()), Some(4));
+}

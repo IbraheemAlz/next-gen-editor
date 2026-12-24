@@ -153,6 +153,7 @@ mod list_edit;
 /// Issue #689 — which list a list toggle continues or starts.
 #[cfg(test)]
 mod list_toggle_tests;
+mod text_count;
 pub use list_edit::INDENT_STOP_TWIPS;
 #[cfg(test)]
 mod list_edit_tests;
@@ -8356,105 +8357,6 @@ impl DocumentTree {
         n
     }
 
-    /// Sprint 8 (UI Edition) — total character count across every
-    /// paragraph the document counts ([`Self::for_each_counted_paragraph`]).
-    /// Counts Unicode scalars (`char`s), not bytes — matches Word's
-    /// "Characters (with spaces)". Cheap O(n) walk.
-    ///
-    /// Issue #717 — the inline-object sentinel `U+FFFC` (a picture, a text
-    /// box anchor, a note reference or a note's own mark) is an object,
-    /// not a character: it does not count; a text box's TEXT does.
-    pub fn character_count(&self) -> u32 {
-        let mut n = 0u32;
-        self.for_each_counted_paragraph(&mut |p| {
-            let chars = p
-                .text
-                .chars()
-                .filter(|c| *c != text_input::OBJECT_SENTINEL)
-                .count();
-            n = n.saturating_add(u32::try_from(chars).unwrap_or(u32::MAX));
-        });
-        n
-    }
-
-    /// Sprint 11 (#17) — total word count via UAX-#29 word
-    /// segmentation. Replaces the Sprint 8 whitespace-split
-    /// fallback so CJK / Thai / Khmer (scripts without inter-word
-    /// whitespace) report a meaningful count.
-    ///
-    /// `icu_segmenter::WordSegmenter::new_auto` shares its data
-    /// tables with `text-pipeline`'s `LineSegmenter::new_auto`, so
-    /// the wasm artifact does not grow beyond the icu data already
-    /// linked for line breaking. We filter `WordType::Word` so
-    /// punctuation and inter-word whitespace runs don't count as
-    /// words.
-    ///
-    /// Covers the paragraphs [`Self::for_each_counted_paragraph`] visits,
-    /// like [`Self::character_count`]. `count_inline_images` deliberately
-    /// stays body-only (body + text-box stories, issue #206): the shell's
-    /// image-rect/selection pipeline is body-scoped, and the count gates
-    /// exactly that pipeline.
-    pub fn word_count(&self) -> u32 {
-        let mut n = 0u32;
-        self.for_each_counted_paragraph(&mut |p| {
-            n = n.saturating_add(u32::try_from(count_uax_words(&p.text)).unwrap_or(u32::MAX));
-        });
-        n
-    }
-
-    /// Issues #73 / #717 — the paragraphs the status-bar counts cover,
-    /// each visited once: the body, every header / footer part a section
-    /// REFERENCES ([`Self::for_each_referenced_story`]; shared parts once,
-    /// orphans never — they do not render), the footnote / endnote stories
-    /// the document references ([`Self::note_references`]; the separator
-    /// notes are never referenced), and the text-box stories anchored in
-    /// any of those paragraphs (nested boxes too). Tables at any depth
-    /// ([`walk_paragraphs`]).
-    ///
-    /// Word counts text boxes, footnotes and endnotes by default (its
-    /// "Include textboxes, footnotes and endnotes" option); headers and
-    /// footers are counted here since issue #73 (typing in a band moves
-    /// the count), where Word leaves them out.
-    fn for_each_counted_paragraph(&self, f: &mut impl FnMut(&Paragraph)) {
-        /* `depth` = text-box stories entered; the model holds at most
-        `MAX_TEXT_BOX_NESTING` of them (issue #378), so the walk never
-        needs to go deeper. */
-        fn visit<'a, F: FnMut(&Paragraph)>(
-            blocks: impl IntoIterator<Item = &'a Block>,
-            depth: u32,
-            f: &mut F,
-        ) {
-            walk_paragraphs(blocks, &mut |p: &'a Paragraph| {
-                f(p);
-                if depth >= MAX_TEXT_BOX_NESTING {
-                    return;
-                }
-                for io in &p.inline_objects {
-                    if let InlineKind::TextBox { story, .. } = &io.kind {
-                        visit(&story.body, depth + 1, f);
-                    }
-                }
-            });
-        }
-        visit(&self.blocks, 0, f);
-        self.for_each_referenced_story(&mut |_, _, blocks| visit(blocks, 0, f));
-        let mut seen = std::collections::HashSet::new();
-        for r in self.note_references() {
-            if !seen.insert(r.anchor) {
-                continue;
-            }
-            let stories = match r.anchor.kind {
-                NoteKind::Footnote => &self.footnote_stories,
-                NoteKind::Endnote => &self.endnote_stories,
-            };
-            if let Ok(id) = i32::try_from(r.anchor.id)
-                && let Some(story) = stories.get(&id)
-            {
-                visit(&story.body, 0, f);
-            }
-        }
-    }
-
     /// Issue #73 — every header/footer part REFERENCED by some
     /// section's own ref slots, visited once per rid (shared parts
     /// dedup), headers then footers, rid-sorted for determinism.
@@ -13560,25 +13462,6 @@ pub fn recompute_paragraph_props(
     StyleCascade::new(styles).recompute(para, style_defaults);
 }
 
-/// Sprint 11 — UAX-#29 word count for one paragraph's text. Shares
-/// the `WordSegmenter::new_auto` thread-local with the line-break
-/// path so the icu data tables compile in exactly once; subsequent
-/// calls are pure boundary walks.
-fn count_uax_words(text: &str) -> usize {
-    use icu_segmenter::options::WordBreakInvariantOptions;
-    use icu_segmenter::{WordSegmenter, WordSegmenterBorrowed};
-    thread_local! {
-        static SEGMENTER: WordSegmenterBorrowed<'static> =
-            WordSegmenter::new_auto(WordBreakInvariantOptions::default());
-    }
-    SEGMENTER.with(|seg| {
-        seg.segment_str(text)
-            .iter_with_word_type()
-            .filter(|(_, ty)| ty.is_word_like())
-            .count()
-    })
-}
-
 /// Word-style default cell-edge stroke — single 0.5 pt black.
 pub fn default_word_stroke() -> BorderStroke {
     BorderStroke {
@@ -16660,37 +16543,6 @@ mod tests {
         );
     }
 
-    /* ---- Sprint 11 (#17): UAX-#29 word_count ---------------------- */
-
-    #[test]
-    fn word_count_latin_matches_word_like_split() {
-        let d = DocumentTree::from_text("Hello, brave new world!");
-        assert_eq!(d.word_count(), 4);
-    }
-
-    #[test]
-    fn word_count_cjk_segments_chars() {
-        /* Mandarin "我喜欢编程" (I like programming) — 5 Han chars.
-        Whitespace-split would return 1; UAX-#29 with dictionary
-        segmentation returns a CJK-meaningful count > 1. The exact
-        count varies with the segmenter's dictionary; assert > 1 so
-        the test survives dictionary updates without sacrificing
-        regression coverage for "CJK reports a meaningful value". */
-        let d = DocumentTree::from_text("我喜欢编程");
-        assert!(
-            d.word_count() > 1,
-            "CJK word_count should segment, got {}",
-            d.word_count()
-        );
-    }
-
-    #[test]
-    fn word_count_punctuation_excluded() {
-        /* Five word-like tokens; commas + period must NOT count. */
-        let d = DocumentTree::from_text("one, two, three, four, five.");
-        assert_eq!(d.word_count(), 5);
-    }
-
     /* ---- Sprint 10: section + cell read-back helpers --------------- */
 
     #[test]
@@ -19730,44 +19582,6 @@ mod tests {
             source: None,
         };
         assert_eq!(bare.date_picture(), None);
-    }
-
-    #[test]
-    fn counts_include_referenced_stories_once() {
-        let mut d = DocumentTree::from_text("one two");
-        d.headers.insert(
-            "rH".into(),
-            vec![Block::Paragraph(Paragraph {
-                text: "three four five".into(),
-                ..Default::default()
-            })],
-        );
-        d.headers.insert(
-            "orphan".into(),
-            vec![Block::Paragraph(Paragraph {
-                text: "never counted words here".into(),
-                ..Default::default()
-            })],
-        );
-        /* Unreferenced parts don't count. */
-        assert_eq!(d.word_count(), 2);
-        /* Referenced once → counted once. */
-        let d = d.set_section_hf_ref_at(
-            LogicalPos::new(BlockPath::top(0), 0),
-            true,
-            HeaderFooterRole::Default,
-            Some("rH"),
-        );
-        assert_eq!(d.word_count(), 5);
-        /* A second role slot referencing the SAME rid still counts once. */
-        let d = d.set_section_hf_ref_at(
-            LogicalPos::new(BlockPath::top(0), 0),
-            true,
-            HeaderFooterRole::First,
-            Some("rH"),
-        );
-        assert_eq!(d.word_count(), 5);
-        assert_eq!(d.character_count(), 7 + 15);
     }
 
     #[test]

@@ -636,6 +636,16 @@ flag. The SDK packages (`@nge/core`, `@nge/ui`) install no globals.
   web's `*_MSFontService` / `*_EmbeddedFont` aliases are their base family,
   generic families are none) are ONE each: run styles, cell shading and
   border colours share them. Spec: UX_BEHAVIOR_SPEC §V.2 / §V.2a.
+- **The word count is Word for the web's, from ONE module (issue #788,
+  `engine/src/text_count.rs`).** What counts: the body (tables, hidden text,
+  tracked insertions) and its footnotes / endnotes; NOT headers, footers, text
+  boxes or tracked deletions. A word ends at white space (NBSP included) and at
+  an en / em dash, never at a hyphen, apostrophe, slash, comma or full stop;
+  every CJK ideograph is one; a sign standing alone is one. The total
+  (`EngineStats`, polled every 1.5 s) and the selection
+  (`SELECTION_CHANGED.selection_words`, over `Engine::format_targets_in`; absent
+  for a caret, so typing costs no count) use the same counter; `StatusBar` shows
+  `3 of 104 words`. e2e: `word-count.spec.ts`.
 - **Table commands and the `TABLE_CELLS` rectangle address GRID columns (issues
   #484 / #175).** `InsertColumn`, `DeleteColumn`, `MergeCells`, `SplitCell`,
   `SetCellShading`, `SetCellBorders` and the selection rectangle take the
