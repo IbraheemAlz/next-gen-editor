@@ -19,6 +19,12 @@ paths:
 - `lto = "thin"` for the wasm artifact. **Never `"fat"`** — `compiler-builtins` ships precompiled object files for some intrinsics and fat LTO rejects them.
 - `panic = "abort"`, `opt-level = "z"`, `codegen-units = 1`, `strip = true`.
 
+## Size of the engine file
+- CI refuses a file of 15 MiB or more and prints what is left. `node tools/lib/wasm-size.mjs --build` (3 minutes) says who takes it: by crate, by generic function, the largest functions.
+- A generic function is compiled once for every type it meets. Keep it a thin shell and put its body into a function without type parameters (`engine::msgpack` is the pattern: 3.3 MB became 0.5).
+- `rmp-serde` is a test dependency only. A snapshot goes through `engine::msgpack`, which writes the same bytes.
+- `icu_segmenter`: `WordSegmenter::new_lstm`, never `new_auto`, `new_dictionary` or `load_dictionary`: those link dictionaries of 1.8 to 2.0 MB.
+
 ## `.cargo/config.toml`
 - **Do not** set `[build] target = "wasm32-unknown-unknown"` at the global level. Breaks `cargo check --workspace` on native tooling.
 - Wasm stack size: `-z` then `stack-size=N` (two separate link-args). The old `--stack-size=N` form is rejected by modern `wasm-ld`.
