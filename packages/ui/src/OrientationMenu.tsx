@@ -7,7 +7,7 @@
 import { createMemo, For, Show, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState, type PageOrientation } from '@nge/core';
 import { createMenu } from './createMenu';
-import { Chevron } from './icons';
+import { Chevron, Icon } from './icons';
 import { PageIcon } from './layoutIcons';
 import { differ, sectionWords } from './pageSetupModel';
 import { laid, LETTER } from './pageSizes';
@@ -43,7 +43,7 @@ export const OrientationMenu: Component = () => {
                 disabled={section() === undefined || gate.locked()}
                 {...menu.trigger}
             >
-                <PageIcon page={laid(LETTER, current() ?? 'Portrait')} size={20} />
+                <Icon name="orientation" />
                 <span class="nge-btn__word">Orientation</span>
                 <Chevron />
             </button>

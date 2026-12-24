@@ -57,7 +57,7 @@ const INSERTS: ReadonlyArray<[string, RibbonTab, string[], string[]]> = [
     ['a text box', 'Insert', [labelled('Insert text box')], ['fixy[text box]rst']],
     ['a table', 'Insert', [labelled('Insert table'), labelled('3 × 3 table')], ['fixy', '[table]', 'rst']],
     ['a horizontal line', 'Insert', [labelled('Horizontal line')], ['fixy[line]rst']],
-    ['a symbol', 'Insert', [labelled('Insert symbol'), '.nge-symbols [aria-label="Em dash"]'], ['fixy\u2014rst']],
+    ['a symbol', 'Insert', [labelled('Insert symbol'), '.nge-symbols__box [aria-label="Em dash"]'], ['fixy\u2014rst']],
 ];
 
 test.describe('a click, two letters and the control in one task', () => {
