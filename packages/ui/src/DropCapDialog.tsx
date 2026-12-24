@@ -172,7 +172,10 @@ export const DropCapDialog: Component<DropCapDialogProps> = (props) => {
                         )}
                     </For>
                 </div>
-                <fieldset class="nge-options__grid" disabled={draft().kind === 'None'}>
+                <fieldset
+                    class="nge-options__grid nge-options__grid--names"
+                    disabled={draft().kind === 'None'}
+                >
                     <label class="nge-form__label" for={`${id}-font`}>
                         Font
                     </label>

@@ -45,12 +45,12 @@ export const LineNumbersMenu: Component = () => {
             <button
                 class="nge-btn nge-layout__btn"
                 type="button"
-                title={gate.title('Number the lines in the margin')}
+                title={gate.title('Line Numbers: number the lines in the margin')}
                 disabled={section() === undefined || gate.locked()}
                 {...menu.trigger}
             >
                 <LineNumbersIcon size={16} />
-                <span>Line Numbers</span>
+                <span class="nge-layout__label">Line Numbers</span>
                 <span aria-hidden="true">▾</span>
             </button>
             <Show when={menu.open() ? section() : undefined}>

@@ -44,12 +44,14 @@ export const DropCapMenu: Component = () => {
             <button
                 class="nge-btn nge-layout__btn"
                 type="button"
-                title={gate.title(closed() ?? 'Make the first letter of the paragraph a large one')}
+                title={gate.title(
+                    closed() ?? 'Drop Cap: make the first letter of the paragraph a large one',
+                )}
                 disabled={closed() !== undefined || gate.locked()}
                 {...menu.trigger}
             >
                 <DropCapIcon size={16} />
-                <span>Drop Cap</span>
+                <span class="nge-layout__label">Drop Cap</span>
                 <span aria-hidden="true">▾</span>
             </button>
             <Show when={menu.open() ? state.dropCap() : undefined}>

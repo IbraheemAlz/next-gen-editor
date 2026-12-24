@@ -99,14 +99,17 @@ export const PageBordersMenu: Component = () => {
             <button
                 class="nge-btn nge-layout__btn"
                 type="button"
-                title={untrackedReason(state) ?? gate.title('Draw a border around the page')}
+                title={
+                    untrackedReason(state) ??
+                    gate.title('Page Borders: draw a border around the page')
+                }
                 disabled={
                     view() === undefined || gate.locked() || untrackedReason(state) !== undefined
                 }
                 {...menu.trigger}
             >
                 <PageBordersIcon sides={BOX} size={16} />
-                <span>Page Borders</span>
+                <span class="nge-layout__label">Page Borders</span>
                 <span aria-hidden="true">▾</span>
             </button>
             <Show when={menu.open() ? view() : undefined}>

@@ -19,11 +19,16 @@
     border: none;
 }
 
+/* Boxes that hold a name (a font) rather than a number. */
+.nge-options__grid--names {
+    grid-template-columns: 1fr 168px;
+}
+
 .nge-options__grid[disabled] {
     opacity: 0.5;
 }
 
-.nge-options__grid[disabled] :is(label, input) {
+.nge-options__grid[disabled] :is(label, input, select) {
     cursor: not-allowed;
 }
 
