@@ -92,7 +92,7 @@ export const LineNumbersMenu: Component = () => {
                             aria-checked={state.lineNumbersSuppressed()}
                             class="nge-menu__item"
                             type="button"
-                            title={lines.title('Leave this paragraph out of the numbers')}
+                            title={lines.title(t('Leave this paragraph out of the numbers'))}
                             disabled={lines.closed()}
                             onClick={() => void suppress(!state.lineNumbersSuppressed())}
                         >

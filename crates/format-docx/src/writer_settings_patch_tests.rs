@@ -2,6 +2,7 @@
 
 use super::patch_settings_xml;
 use crate::parts::settings::parse_settings_xml;
+use engine::protection::{DocumentProtection, ProtectionEdit};
 use engine::{DocumentSettings, NoteNumRestart, NotePosition, NoteProps, PageNumFormat};
 
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
@@ -259,6 +260,33 @@ fn a_minted_part_names_the_compatibility_mode() {
     assert_eq!(build_settings_xml(&alone), None);
     alone.compatibility_mode = Some(15);
     assert!(build_settings_xml(&alone).is_some());
+}
+
+/// Issue #1083 - an imported `.doc` that is protected is written protected, at
+/// the element's place in the schema order, and without a password's hash: the
+/// tree does not say which family of attributes one belongs to.
+#[test]
+fn a_minted_part_keeps_the_protection() {
+    let mut s = settings(true, false, false);
+    s.default_tab_stop = Some(708);
+    s.protection = Some(DocumentProtection {
+        edit: Some(ProtectionEdit::Forms),
+        enforcement: true,
+        hash: Some("aGFzaA==".into()),
+        ..DocumentProtection::default()
+    });
+    let xml = build_settings_xml(&s).expect("minted");
+    assert!(
+        xml.contains(
+            "<w:trackRevisions/><w:documentProtection w:edit=\"forms\" w:enforcement=\"1\"/>\
+             <w:defaultTabStop "
+        ),
+        "{xml}"
+    );
+    let back = parse_settings_xml(xml.as_bytes()).unwrap().protection;
+    let mode = back.as_ref().and_then(DocumentProtection::enforced_mode);
+    assert_eq!(mode, Some(ProtectionEdit::Forms));
+    assert_eq!(back.and_then(|p| p.hash), None);
 }
 
 /// Issue #873 - a document that never had a package (an imported `.doc`) says

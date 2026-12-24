@@ -10,6 +10,7 @@ import { Icon } from './icons';
 import { t } from './language';
 import { protectionGate } from './protectionGate';
 import { untrackedReason } from './reviewGate';
+import { readFields } from './SeparatorSelect';
 import { SortDialog } from './SortDialog';
 import type { SortTarget } from './sortForm';
 
@@ -36,8 +37,7 @@ export const SortButton: Component = () => {
     };
     const open = async () => {
         const cells = state.selectionKind()?.kind === 'TABLE_CELLS';
-        const evt = cells ? undefined : await cmd.getTextFields();
-        const fields = evt?.type === 'TEXT_FIELDS' ? evt.fields : undefined;
+        const fields = cells ? undefined : await readFields(cmd);
         if (fields && fields.paragraphs > 1) {
             setTarget({ of: 'paragraphs', fields });
             return;

@@ -98,7 +98,9 @@ fn a_side_resolves_per_paragraph_direction() {
         .try_align_to(pos(0, 0), pos(1, 1), AlignTo::Right)
         .expect("aligned");
     assert_eq!(para(&right, 0).props.alignment, Some(Alignment::End));
-    assert_eq!(para(&right, 1).props.alignment, Some(Alignment::Start));
+    /* Its start side again, as if nobody had touched it. */
+    assert_eq!(para(&right, 1).props.alignment, None);
+    assert_eq!(para(&right, 1).direct_overrides.alignment, None);
     assert!(
         right
             .try_align_to(pos(0, 0), pos(1, 1), AlignTo::Right)

@@ -139,10 +139,8 @@ fn an_existing_table_is_respected() {
         !normal.styles.contains_key("Normal"),
         "`a` is this document's Normal"
     );
-    assert_eq!(
-        normal.nth_paragraph(0).unwrap().style_id.as_deref(),
-        Some("a")
-    );
+    /* The default style is what a paragraph has that names none. */
+    assert_eq!(normal.nth_paragraph(0).unwrap().style_id, None);
 
     /* A localized Word stores the built-in NAME under its own id: the
     menu's `Heading1` applies that style, no duplicate is minted. */

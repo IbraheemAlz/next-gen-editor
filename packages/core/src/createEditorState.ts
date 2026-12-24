@@ -34,6 +34,7 @@ import type {
     BridgeDropCap,
     BridgeStoryRef,
     BridgeFieldRef,
+    Command,
     ControlState,
     EquationState,
     LinkInfo,
@@ -75,6 +76,7 @@ import type {
     TextAttrs,
 } from './types';
 import type { PictureLeftOut } from './pasteNotes';
+import { Waiting } from './waiting';
 
 /** Issue #864 — the table style gallery (`Event::TableStyleGallery`). */
 export interface TableStyleGallery {
@@ -97,12 +99,13 @@ export interface EditorState {
     /**
      * Issue #387 — bumps once per `SELECTION_CHANGED` whose command moved
      * the caret by keyboard or programmatically (navigation, typing, an
-     * edit, undo — `reveal_caret`), never for a pointer gesture, Ctrl+A or
-     * a zoom. A host scrolls {@link EditorState.caret} into view when it
-     * moves (`createCaretReveal`, which `EditorSurface` uses). `0` until
-     * the first such event. Issue #557 — and only when the caret actually
-     * moved (`caretMoved`: another rect or story, or an edit): a reply
-     * that leaves it in place never scrolls.
+     * edit, undo — `reveal_caret`) and as the text an input method composes
+     * grows (#132), never for a pointer gesture, Ctrl+A or a zoom. A host
+     * scrolls {@link EditorState.caret} into view when it moves
+     * (`createCaretReveal`, which `EditorSurface` uses). `0` until the first
+     * such event. Issue #557 — and only when the caret actually moved
+     * (`caretMoved`: another rect or story, or an edit): a reply that leaves
+     * it in place never scrolls.
      */
     caretRevealSeq: Accessor<number>;
     /** Per-line selection rectangles in device px. */
@@ -246,6 +249,8 @@ export interface EditorState {
     /** Issue #860 — the page colour and the watermark every page shows;
      *  `undefined` when there is neither. */
     pageMarks: Accessor<BridgePageMarks | undefined>;
+    /** Issue #1215 — the document divides words at the ends of its lines. */
+    autoHyphenation: Accessor<boolean>;
     /**
      * Sprint 10 — shading + per-edge borders for the active cell when
      * the caret is inside a table. `undefined` outside any table —
@@ -550,6 +555,9 @@ export interface EditorState {
      * like `zoom`.
      */
     documentRevision: Accessor<number>;
+    /** Somebody has waited more than a second for the engine's answer. Shared
+     *  like `zoom`. */
+    working: Accessor<boolean>;
     /** Issue #864 — the table the selection was in when
      *  `cmd.getTableProperties()` last asked; `undefined` outside a table and
      *  after a document opens / closes. */
@@ -634,6 +642,7 @@ interface ViewState {
     styleGallery: Accessor<StyleGalleryEntry[] | undefined>;
     characterStyleGallery: Accessor<StyleGalleryEntry[] | undefined>;
     documentRevision: Accessor<number>;
+    working: Accessor<boolean>;
     tableProperties: Accessor<TablePropertiesReport | undefined>;
     tableStyleGallery: Accessor<TableStyleGallery | undefined>;
     /** The newest `SELECTION_CHANGED` (not a signal). */
@@ -800,6 +809,9 @@ function viewStateFor(engine: EngineHandle): ViewState {
            never shown. */
         const [documentRevision, setDocumentRevision] = createSignal(0);
         let engineRevision: number | undefined;
+        const [working, setWorking] = createSignal(false);
+        const waiting = new Waiting<Command>(setWorking);
+        engine.observeCommands?.(waiting);
         /* Issue #864 — the table tools' read-backs. */
         const [tableProperties, setTableProperties] = createSignal<
             TablePropertiesReport | undefined
@@ -809,6 +821,7 @@ function viewStateFor(engine: EngineHandle): ViewState {
         >(undefined);
         let lastSelectionChanged: Event | undefined;
         engine.subscribe((evt: Event) => {
+            if (evt.type === 'RECOVERED') waiting.forget();
             if (evt.type === 'SELECTION_CHANGED') {
                 lastSelectionChanged = evt;
                 const revision = evt.page_revision ?? evt.document_revision;
@@ -976,6 +989,7 @@ function viewStateFor(engine: EngineHandle): ViewState {
             styleGallery,
             characterStyleGallery,
             documentRevision,
+            working,
             tableProperties,
             tableStyleGallery,
             lastSelectionChanged: () => lastSelectionChanged,
@@ -1020,6 +1034,7 @@ export function createEditorState(): EditorState {
         createSignal<BridgeSectionGeometry | undefined>(undefined);
     const [pageMarks, setPageMarks] =
         createSignal<BridgePageMarks | undefined>(undefined);
+    const [autoHyphenation, setAutoHyphenation] = createSignal(false);
     const [cellProperties, setCellProperties] =
         createSignal<BridgeCellProperties | undefined>(undefined);
     const [tabStops, setTabStops] = createSignal<BridgeTabStop[]>([]);
@@ -1031,6 +1046,9 @@ export function createEditorState(): EditorState {
         line: undefined,
         start_pt: undefined,
         end_pt: undefined,
+        align: undefined,
+        left_pt: undefined,
+        right_pt: undefined,
     };
     const [paragraphSpacing, setParagraphSpacing] =
         createSignal<BridgeParagraphSpacing>(NO_SPACING);
@@ -1083,6 +1101,7 @@ export function createEditorState(): EditorState {
                 setCanRedo(evt.can_redo);
                 setSectionGeometry(evt.section_geometry);
                 setPageMarks(evt.page_marks);
+                setAutoHyphenation(evt.auto_hyphenation === true);
                 setCellProperties(evt.cell_properties);
                 setTabStops(evt.tab_stops);
                 setParagraphIndent(evt.paragraph_indent ?? ZERO_INDENT);
@@ -1114,6 +1133,25 @@ export function createEditorState(): EditorState {
                 const moved = caretMoved(lastPlacement, placement);
                 lastPlacement = placement;
                 if (evt.reveal_caret === true && moved) setCaretRevealSeq((n) => n + 1);
+                break;
+            }
+            case 'COMPOSITION_UPDATED': {
+                /* Issue #132 — the caret goes along with what an input method
+                   composes, and the view with it. Without one the selection has
+                   moved away, or nothing of it shows. */
+                const at = evt.caret_behind;
+                if (!at) break;
+                setCaret(at);
+                const placement: CaretPlacement = {
+                    x: at.x,
+                    y: at.y,
+                    h: at.h,
+                    story: lastPlacement?.story ?? '',
+                    revision: lastPlacement?.revision,
+                };
+                const moved = caretMoved(lastPlacement, placement);
+                lastPlacement = placement;
+                if (moved) setCaretRevealSeq((n) => n + 1);
                 break;
             }
             case 'UNDO_STATE_CHANGED': {
@@ -1197,6 +1235,7 @@ export function createEditorState(): EditorState {
         selectionWords,
         sectionGeometry,
         pageMarks,
+        autoHyphenation,
         cellProperties,
         tabStops,
         paragraphIndent,
@@ -1212,6 +1251,7 @@ export function createEditorState(): EditorState {
                     mode: protection(),
                     inStory: editingStory() !== undefined,
                     contentLocked: contentControl()?.content_locked === true,
+                    tableLocked: contentControl()?.table_locked === true,
                     original: markupView() === 'ORIGINAL',
                 },
                 ...methods,
@@ -1247,6 +1287,7 @@ export function createEditorState(): EditorState {
         styleGallery: view.styleGallery,
         characterStyleGallery: view.characterStyleGallery,
         documentRevision: view.documentRevision,
+        working: view.working,
         tableProperties: view.tableProperties,
         tableStyleGallery: view.tableStyleGallery,
     };

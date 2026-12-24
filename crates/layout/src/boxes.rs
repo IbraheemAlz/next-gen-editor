@@ -196,6 +196,12 @@ pub struct SpanFx {
     /// Issue #1019 — the run names no colour: [`StyleSpan::color`] is the one
     /// that shows on what it stands on, and an overlay's colour goes over it.
     pub automatic: bool,
+    /// Issue #912 — the pairs of its letters are not kerned (`<w:kern>`), and
+    /// no ligature forms that its script can do without
+    /// (`<w14:ligatures>`): see [`crate::char_fx`]. Off for text no document
+    /// says anything about.
+    pub unkerned: bool,
+    pub unjoined: bool,
 }
 
 impl SpanFx {
@@ -219,6 +225,8 @@ impl Default for SpanFx {
             raise_px: 0.0,
             order: None,
             automatic: false,
+            unkerned: false,
+            unjoined: false,
         }
     }
 }
@@ -817,6 +825,10 @@ pub struct LineBox {
     /// Baseline offset below `origin.y`.
     pub baseline: f32,
     pub height: f32,
+    /// The part of [`Self::height`] at the line's bottom that a line spacing
+    /// above single adds. Nothing stands in it, and a page may end in it:
+    /// what must have room is [`Self::needs`].
+    pub spare: f32,
     /// Content width — natural, or the justified target.
     pub width: f32,
     pub runs: crate::LineRuns,
@@ -876,6 +888,12 @@ impl LineBox {
     /// band was cut by a float. `None` for a full-width line.
     pub fn segment_range(&self) -> Option<LineSegment> {
         self.segments.get(self.segment).copied()
+    }
+
+    /// What of the line must have room on a page: all of it but the extra
+    /// space of its line spacing, which may hang over the end of the page.
+    pub fn needs(&self) -> f32 {
+        self.height - self.spare
     }
 }
 
@@ -940,8 +958,7 @@ pub struct ParagraphBox {
     /// layout time; the paginator preserves it through paragraph splits
     /// (head and tail share the same id, both lookup the same full source
     /// text — glyph clusters are byte offsets into that full text).
-    /// `u32::MAX` ⇒ unset (the layout-only synthetic paragraphs the
-    /// composition preview produces, plus older callers).
+    /// `u32::MAX` ⇒ unset (a paragraph no document holds, and older callers).
     pub source_paragraph_id: u32,
     /// Phase 2 audit (gap D.1) — complex-field overlays the paginator
     /// re-evaluates per page. Layout fills this from
@@ -1182,6 +1199,15 @@ pub enum LayoutBlock {
 }
 
 impl LayoutBlock {
+    /// What of the block's height must have room on a page (`LineBox::needs`
+    /// of its last line).
+    pub fn needs(&self) -> f32 {
+        match self {
+            LayoutBlock::Paragraph(p) => p.size.height - p.hangs(),
+            LayoutBlock::Table(t) => t.size.height,
+        }
+    }
+
     /// Issues #83 / #169 — overflow clipping for a container that does
     /// not grow (a text box, an exact-height table row): this block with
     /// every line starting at or past `limit` (container-content-relative
@@ -1460,6 +1486,9 @@ pub struct TableRowBox {
     /// flag. The layout pass also sets it for `<w:trHeight
     /// w:hRule="exact">` rows: an exact-height row never breaks.
     pub cant_split: bool,
+    /// Issue #156 — the row stays on the page of the next one: its first
+    /// paragraph says "Keep with next".
+    pub keep_next: bool,
     /// Issue #91 — index of the model row (`engine::Table::rows`) this
     /// box renders. Equal to the row's position in an unsplit table; a
     /// continuation fragment re-bases its rows and a repeated header
@@ -1573,6 +1602,15 @@ pub struct TableCellBox {
     /// Issue #1061 — its text is turned: `content` lies in a space of its own
     /// ([`Self::content_transform`]).
     pub turn: Option<crate::cell_turn::CellTurn>,
+}
+
+impl TableBox {
+    /// The rows without the copies of heading rows a page repeats. Word locks
+    /// those (a heading row is changed on the first page of its table), so no
+    /// caret, click or selection knows them (issue #1072).
+    pub fn own_rows(&self) -> impl DoubleEndedIterator<Item = &TableRowBox> + Clone {
+        self.rows.iter().filter(|r| !r.repeated)
+    }
 }
 
 impl TableRowBox {

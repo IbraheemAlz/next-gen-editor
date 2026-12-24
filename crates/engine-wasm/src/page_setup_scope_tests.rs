@@ -3,7 +3,7 @@
 //! for several, and what the saved file has of it.
 
 use super::*;
-use bridge::{BridgePageMargins, PaperSize, SectionPart};
+use bridge::{BridgePageMargins, PageSetupScope, PaperSize, SectionPart};
 use format_docx::test_fixtures::settings_docx;
 
 fn block_on<F: std::future::Future>(fut: F) -> F::Output {

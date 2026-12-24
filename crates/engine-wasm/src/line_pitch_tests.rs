@@ -251,11 +251,11 @@ fn small_and_large_paragraphs_take_their_own_line_height() {
 /// Recorded on the #463 change via `--nocapture`.
 const PINNED_SMALL_AND_LARGE: u64 = 0xe222ae71844870dc;
 
-/// Word sizes the LAST line by the paragraph mark too: 8 pt text over
-/// several lines with the default 11 pt mark keeps 8 pt lines except the
-/// last, which the 11 pt pilcrow raises; a 20 pt mark raises it further.
+/// The paragraph mark sizes no line that holds text, the last one neither
+/// (measured in Word's own PDF, `layout::line_pitch`): 8 pt text keeps 8 pt
+/// lines with the default 11 pt mark and with one of 20 pt.
 #[test]
-fn the_mark_sizes_the_last_line_only() {
+fn the_mark_sizes_no_line_of_text() {
     let text = "small text that wraps over several lines of the page because it \
                 goes on and on and on for quite a while longer than one line can hold \
                 at this width, so the paragraph has at least two lines";
@@ -271,30 +271,19 @@ fn the_mark_sizes_the_last_line_only() {
     };
     let doc = doc_11pt(vec![run_only(None), run_only(Some(sized(20.0)))]);
     let boxes = page_one(&tests::test_engine_with_doc(doc));
-    for (b, mark_pt) in boxes.iter().zip([11.0, 20.0]) {
-        let n = b.lines.len();
-        assert!(n >= 2, "{n} lines");
-        for l in &b.lines[..n - 1] {
+    for b in &boxes {
+        assert!(b.lines.len() >= 2, "{} lines", b.lines.len());
+        for l in &b.lines {
             assert!(close(l.height, single(8.0)), "{}", l.height);
+            assert!(close(l.height - l.baseline, 8.0 * 434.0 / 2048.0), "{l:?}");
         }
-        assert!(
-            close(b.lines[n - 1].height, single(mark_pt)),
-            "last line {} vs {}",
-            b.lines[n - 1].height,
-            single(mark_pt)
-        );
-        /* The extra space goes above the text: the baseline sits one
-        (mark-size) descent above the bottom. */
-        let descent = mark_pt * 434.0 / 2048.0;
-        let last = &b.lines[n - 1];
-        assert!(close(last.height - last.baseline, descent), "{last:?}");
     }
 }
 
 /// The #370 follow-up: an empty paragraph with an 8 pt mark is an 8 pt
 /// line, and typing one character into it does NOT jump the line back
 /// to the 11 pt default — the typed character takes the mark's
-/// formatting and the mark keeps sizing the (now last) line.
+/// formatting.
 #[test]
 fn typing_into_a_small_mark_empty_paragraph_keeps_its_height() {
     let doc = doc_11pt(vec![

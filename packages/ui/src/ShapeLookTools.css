@@ -1,0 +1,27 @@
+/* Issue #1304 — the lists and the box of the Shape tab's paint tools. */
+.nge-shape-line {
+    flex: none;
+    margin-inline-start: auto;
+    color: var(--nge-color-text);
+}
+
+.nge-shape-line__name {
+    padding-inline-end: var(--nge-space-3);
+}
+
+.nge-text-margins {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--nge-space-2) var(--nge-space-3);
+}
+
+.nge-text-margins > .nge-ribbon__label {
+    justify-content: space-between;
+}
+
+.nge-text-margins__fit {
+    display: flex;
+    grid-column: 1 / -1;
+    align-items: center;
+    gap: var(--nge-space-2);
+}

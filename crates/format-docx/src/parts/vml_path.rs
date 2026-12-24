@@ -29,6 +29,59 @@ fn written(v: f64) -> f64 {
     (v.clamp(-MAX_WRITTEN, MAX_WRITTEN) * 10_000.0).round() / 10_000.0
 }
 
+/// A path with everything its numbers may name. The drawing records of a
+/// binary Word file hold the same path in arrays instead of attributes
+/// ([MS-ODRAW] 2.3.6): their reader spells it like this, so there is one
+/// interpreter.
+#[derive(Debug, Clone, Default)]
+pub struct PathSource<'a> {
+    /// The commands: `m@0,0l21600,#1xe`.
+    pub path: &'a str,
+    /// `<v:f eqn>` in order: what `@0`, `@1`, … stand for.
+    pub formulas: Vec<String>,
+    /// What `#0`, `#1`, … stand for.
+    pub adjust: Vec<f64>,
+    /// The left top corner of the shape's box in the path's coordinates, and
+    /// the size it has in them.
+    pub origin: (f64, f64),
+    pub size: (f64, f64),
+    /// The inside of the outline is never filled; the outline is never drawn.
+    pub no_fill: bool,
+    pub no_line: bool,
+}
+
+/// Formulas one path may have.
+pub const MAX_FORMULAS: usize = 512;
+
+impl PathSource<'_> {
+    /// The outline in the notation of `layout::shape_geometry`.
+    pub fn outline(self) -> String {
+        let mut values = Values {
+            adjust: self.adjust,
+            size: self.size,
+            formulas: Vec::new(),
+        };
+        for eqn in self.formulas.iter().take(MAX_FORMULAS) {
+            let v = values.formula(eqn);
+            values.formulas.push(v);
+        }
+        let mut out = Outline {
+            text: String::new(),
+            origin: self.origin,
+            size: self.size,
+            body: String::new(),
+            no_fill: self.no_fill,
+            no_line: self.no_line,
+            always: (self.no_fill, self.no_line),
+            pen: (0.0, 0.0),
+            start: (0.0, 0.0),
+        };
+        out.run(&tokens(self.path), &values);
+        out.flush();
+        out.text
+    }
+}
+
 /// The outline of `shape`, whose `<v:shapetype>` is `kind`; `None` without
 /// a path.
 pub(crate) fn outline(shape: &Node, kind: Option<&Node>) -> Option<String> {
@@ -54,8 +107,6 @@ pub(crate) fn outline(shape: &Node, kind: Option<&Node>) -> Option<String> {
             (of(x, d.0), of(y, d.1))
         })
     };
-    let size = pair("coordsize", (1_000.0, 1_000.0));
-    let origin = pair("coordorigin", (0.0, 0.0));
     let mut adjust: Vec<f64> = Vec::new();
     for v in both.iter().rev().flatten().filter_map(|n| n.attr("adj")) {
         /* The shape's own values over its type's; an empty place keeps it. */
@@ -68,31 +119,22 @@ pub(crate) fn outline(shape: &Node, kind: Option<&Node>) -> Option<String> {
             }
         }
     }
-    let mut values = Values {
-        adjust,
-        size,
-        formulas: Vec::new(),
-    };
     let formulas = both.iter().flatten().find_map(|n| n.child("formulas"));
-    for f in formulas.iter().flat_map(|f| &f.children).take(512) {
-        let v = values.formula(&f.attr("eqn").unwrap_or_default());
-        values.formulas.push(v);
-    }
+    let formulas = formulas.iter().flat_map(|f| &f.children);
     let off = |k: &str| detail(k).is_some_and(|v| matches!(v.as_str(), "f" | "false" | "0"));
-    let mut out = Outline {
-        text: String::new(),
-        origin,
-        size,
-        body: String::new(),
+    let source = PathSource {
+        path: &path,
+        formulas: formulas
+            .take(MAX_FORMULAS)
+            .map(|f| f.attr("eqn").unwrap_or_default())
+            .collect(),
+        adjust,
+        origin: pair("coordorigin", (0.0, 0.0)),
+        size: pair("coordsize", (1_000.0, 1_000.0)),
         no_fill: off("fillok"),
         no_line: off("strokeok"),
-        always: (off("fillok"), off("strokeok")),
-        pen: (0.0, 0.0),
-        start: (0.0, 0.0),
     };
-    out.run(&tokens(&path), &values);
-    out.flush();
-    Some(out.text)
+    Some(source.outline())
 }
 
 fn number(v: &str) -> Option<f64> {

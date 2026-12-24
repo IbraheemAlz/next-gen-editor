@@ -255,6 +255,7 @@ mod tests {
                     },
                     baseline: line_h * 0.8,
                     height: line_h,
+                    spare: 0.0,
                     width: 50.0,
                     runs: Default::default(),
                     alignment: text_pipeline::Alignment::Start,

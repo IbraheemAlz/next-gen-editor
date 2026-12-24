@@ -7,15 +7,7 @@
  *
  * Its openers name the gated command (`protectionGate`).
  */
-import {
-    createComputed,
-    createEffect,
-    createSignal,
-    For,
-    Show,
-    type Component,
-    type JSX,
-} from 'solid-js';
+import { createComputed, createSignal, For, Show, type Component, type JSX } from 'solid-js';
 import {
     createEditorCommands,
     type TableAlignment,
@@ -24,6 +16,7 @@ import {
 } from '@nge/core';
 import { Dialog } from './Dialog';
 import { refusalText } from './ErrorToast';
+import { Flag, NumberBox } from './FormFields';
 import { t } from './language';
 import {
     canRepeat,
@@ -88,27 +81,6 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
         props.onClose();
     };
 
-    const NumberBox = (p: {
-        label: string;
-        value: string;
-        unit: string;
-        disabled?: boolean;
-        onInput: (v: string) => void;
-    }): JSX.Element => (
-        <span class="nge-form__inline">
-            <input
-                class="nge-form__input nge-tprops__number"
-                type="text"
-                inputmode="decimal"
-                aria-label={p.label}
-                title={p.unit === 'pt' ? t('Points, or a number with cm, mm or in') : undefined}
-                value={p.value}
-                disabled={p.disabled ?? false}
-                onInput={(e) => p.onInput(e.currentTarget.value)}
-            />
-            <span class="nge-form__hint">{t(p.unit)}</span>
-        </span>
-    );
     /** The four margins, named by the sides they are on on the page. */
     const MarginBoxes = (p: {
         label: string;
@@ -134,26 +106,6 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
             </For>
         </div>
     );
-    /** A flag the selected rows may not share: a third, empty state. */
-    const Flag = (p: {
-        label: string;
-        value: Mixed<'yes' | 'no'>;
-        onChange: (v: 'yes' | 'no') => void;
-        /** Why the box cannot be used now. */
-        refused?: string | undefined;
-    }): JSX.Element => (
-        <label class="nge-form__inline" title={p.refused}>
-            <input
-                type="checkbox"
-                disabled={p.refused !== undefined}
-                ref={(el) => createEffect(() => (el.indeterminate = p.value === ''))}
-                checked={p.value === 'yes'}
-                onChange={(e) => p.onChange(e.currentTarget.checked ? 'yes' : 'no')}
-            />
-            {p.label}
-        </label>
-    );
-
     return (
         <Dialog
             open={props.table !== undefined}
