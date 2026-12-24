@@ -1,6 +1,9 @@
 /**
  * Issue #748 — the paragraph-style shortcuts: Ctrl+Alt+1 / 2 / 3 (Cmd+Option
  * on a Mac) apply Heading 1 / 2 / 3, as in Word for the web and Google Docs.
+ * Issue #848 — Ctrl+Alt+0 applies Normal (Google Docs' key): Word's own
+ * Ctrl+Shift+N (`formatShortcuts.ts`) opens a private window in Chrome
+ * before the page sees it, except in an installed app's window.
  * ONE table: the host's key handler asks `headingShortcut`, a style menu
  * labels its rows with `styleShortcutLabel`.
  *
@@ -21,7 +24,8 @@ export interface StyleKeyEvent extends ChordKeyEvent {
     readonly shiftKey: boolean;
 }
 
-const HEADINGS: Readonly<Record<string, string>> = {
+const STYLES: Readonly<Record<string, string>> = {
+    Digit0: 'Normal',
     Digit1: 'Heading1',
     Digit2: 'Heading2',
     Digit3: 'Heading3',
@@ -30,13 +34,13 @@ const HEADINGS: Readonly<Record<string, string>> = {
 /** The paragraph style id the key applies, or `undefined`. */
 export function headingShortcut(e: StyleKeyEvent): string | undefined {
     if (e.shiftKey || shortcutChord(e) !== 'ctrl-alt') return undefined;
-    return HEADINGS[e.code];
+    return STYLES[e.code];
 }
 
 /** The shortcut label a style menu row shows (`Ctrl+Alt+1`, `⌘⌥1` on a
  *  Mac), if the style has one. */
 export function styleShortcutLabel(styleId: string, mac: boolean): string | undefined {
-    const code = Object.keys(HEADINGS).find((k) => HEADINGS[k] === styleId);
+    const code = Object.keys(STYLES).find((k) => STYLES[k] === styleId);
     if (!code) return undefined;
     return `${mac ? '⌘⌥' : 'Ctrl+Alt+'}${code.slice('Digit'.length)}`;
 }

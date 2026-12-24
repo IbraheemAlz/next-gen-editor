@@ -38,10 +38,12 @@ mod inline_spans;
 mod list_style;
 mod malformed;
 mod note_containers;
+mod numbering_part;
 mod package_families;
 mod package_rows;
 mod page_setup;
 mod paragraph_format;
+mod paragraph_spacing;
 mod picture_framing;
 mod ppr_splice;
 mod protection;
@@ -461,6 +463,11 @@ fn run_default() -> Result<()> {
     tracked_stories::run_tracked_stories_roundtrip()?;
     tracked_stories::run_tracked_rectangle_roundtrip()?;
     tracked_stories::run_tracked_picture_roundtrip()?;
+    /* Steps 90 - 92 — issues #818 / #819 / #815: contextual and automatic
+    spacing survive an edit beside them byte for byte, indents are written
+    part by part with their explicit zeros, the spacing command writes only
+    the gap it sets. */
+    paragraph_spacing::run_paragraph_spacing_roundtrip()?;
     /* Step 95 — issue #191: cropped / padded / turned / mirrored pictures;
     a resize or a drag changes its own numbers only. */
     picture_framing::run_picture_framing_roundtrip()?;
@@ -470,6 +477,14 @@ fn run_default() -> Result<()> {
     page_setup::run_gutter_roundtrip()?;
     page_setup::run_section_columns_roundtrip()?;
     page_setup::run_column_bound_roundtrip()?;
+    /* Steps 105-109 — issues #803 / #765 / #746 / #825: lists count per
+    abstract definition, a list edit patches `numbering.xml`, what nothing
+    uses is not saved, one spelling of every counter. */
+    numbering_part::run_two_new_lists_roundtrip()?;
+    numbering_part::run_shared_abstract_roundtrip()?;
+    numbering_part::run_numbering_patch_roundtrip()?;
+    numbering_part::run_unused_nums_roundtrip()?;
+    numbering_part::run_counter_formats_roundtrip()?;
     /* Steps 250 / 251 — issues #610 / #874: mirrored margins switched in
     Page Setup; everything it can change, in one visit. */
     settings_toggles::run_mirror_margins_roundtrip()?;
@@ -5584,6 +5599,21 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
                     .collect(),
             ),
         },
+        /* Issues #826 / #816 / #818 / #819 / #815 — paragraph spacing and
+        indents on Word's default template: contextual and automatic gaps, a
+        spaced header, explicit zeros (the e2e `paragraph-spacing.spec.ts`
+        opens it; steps 90 - 92 edit it). Zero-edit drift 0. */
+        PrebuiltFixture {
+            name: "paragraph_spacing.docx",
+            bytes: format_docx::test_fixtures::paragraph_spacing_docx(),
+            entry: page_decor_fixture_entry(
+                /* The last text sits in the table's cell. */
+                format_docx::test_fixtures::PARAGRAPH_SPACING_TEXTS[..12]
+                    .iter()
+                    .map(|t| t.to_string())
+                    .collect(),
+            ),
+        },
         /* Issues #758 / #628 — lists (nested, interrupted, restarted,
         right-to-left, in a cell / header / footnote / text box) and
         headings (localized, numbered): the e2e
@@ -5597,6 +5627,32 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
                     .map(|t| t.to_string())
                     .collect(),
             ),
+        },
+        /* Issue #803 — nums over one definition, with and without start
+        overrides, a legal level, a level that never restarts, letters past
+        z: the markers are the ones Word drew (step 106; the e2e
+        `list-numbering-word.spec.ts` opens it). Zero-edit drift 0. */
+        PrebuiltFixture {
+            name: "shared_abstract_numbering.docx",
+            bytes: format_docx::test_fixtures::shared_abstract_docx(),
+            entry: page_decor_fixture_entry(
+                (1..=format_docx::test_fixtures::SHARED_ABSTRACT_ITEMS.len())
+                    .map(|i| format!("item {i}"))
+                    .chain(["Plain end".to_owned()])
+                    .collect(),
+            ),
+        },
+        /* Issue #765 — a numbering part with everything a level can hold,
+        as desktop Word and as Word for the web spell one (step 107). */
+        PrebuiltFixture {
+            name: "rich_numbering.docx",
+            bytes: format_docx::test_fixtures::rich_numbering_docx(),
+            entry: page_decor_fixture_entry(rich_list_texts()),
+        },
+        PrebuiltFixture {
+            name: "web_numbering.docx",
+            bytes: format_docx::test_fixtures::web_numbering_docx(),
+            entry: page_decor_fixture_entry(rich_list_texts()),
         },
         /* Issue #328 — drop caps (`<w:framePr w:dropCap>` rides the
         pPr grab bag; the visual-diff `drop-cap` golden loads it). */
@@ -5687,6 +5743,13 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
 
 /// Issue #326 — the manifest entry both hyphenation fixtures share.
 /// Issue #328 — the manifest entry of a page-decoration fixture.
+fn rich_list_texts() -> Vec<String> {
+    format_docx::test_fixtures::RICH_LIST_PARAGRAPHS
+        .iter()
+        .map(|(_, text)| (*text).to_owned())
+        .collect()
+}
+
 fn page_decor_fixture_entry(texts: Vec<String>) -> FixtureEntry {
     FixtureEntry {
         generator: "handcrafted".into(),

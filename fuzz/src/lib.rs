@@ -611,6 +611,7 @@ fn touches_point_fields(cmd: &bridge::Command) -> bool {
             | C::SetPageSetup { .. }
             | C::SetParagraphIndent { .. }
             | C::SetLineSpacing { .. }
+            | C::SetParagraphSpacing { .. }
             | C::SetTabStops { .. }
             | C::SetCellBorders { .. }
             | C::SetParagraphBorders { .. }

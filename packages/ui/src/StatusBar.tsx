@@ -128,7 +128,7 @@ export const StatusBar: Component<StatusBarProps> = (props) => {
                     {state.renderer() === 'vello' ? '⚡ Vello' : '🎨 Canvas2D'}
                 </span>
 
-                <ZoomControls bindShortcuts={false} />
+                <ZoomControls />
 
                 <SettingsMenu />
             </div>
