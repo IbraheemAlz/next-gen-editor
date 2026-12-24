@@ -897,6 +897,10 @@ fn one_tracked_pass_comes_to_what_one_replacement_at_a_time_does() {
             ("t", ""),
             ("قطة", "cat cat"),
             ("a", "é"),
+            ("cat", ""),
+            ("cat", "o"),
+            ("قطة", ""),
+            ("قطة", "ق"),
         ] {
             let changes: Vec<(u32, u32, &str)> = (p.text.match_indices(query))
                 .map(|(i, m)| (i as u32, (i + m.len()) as u32, text))

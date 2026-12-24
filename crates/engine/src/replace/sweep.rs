@@ -345,8 +345,11 @@ impl Paragraph {
             };
             let change = (window.inside(start), window.inside(end), text);
             let made = part.tracked_replace(change, &hidden, review);
+            /* An edit says where it was made, in a window as long as it was
+            then: always in the text between the margins. */
+            let left = window.left.len() as u32;
             edits.extend(made.into_iter().map(|e| TextEdit {
-                at: window.outside(e.at, part.text.len() as u32),
+                at: from + (e.at - left),
                 ..e
             }));
 
