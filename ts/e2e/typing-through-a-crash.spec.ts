@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, documentText, ribbonTool, settle } from './helpers/editor';
-import { crash, holdNextEngine } from './helpers/event-log';
+import { cancelNextQuestion, crash, holdNextEngine } from './helpers/event-log';
 
 /* Issue #98 - nobody stops typing because the engine crashed.
  *
@@ -60,10 +60,9 @@ test('when it takes long the crash dialog comes, and what was typed until then s
     await page.clock.fastForward(10_000);
     await expect(page.getByRole('button', { name: 'Reload engine' })).toBeFocused();
     /* No log has what waits: a page that goes would take it along. */
-    const question = page.waitForEvent('dialog');
+    const question = cancelNextQuestion(page);
     await page.getByRole('button', { name: /Reload page/ }).click();
-    expect((await question).type()).toBe('beforeunload');
-    await (await question).dismiss();
+    expect(await question).toBe('beforeunload');
 
     await engineComes();
     await expect(page.locator('.nge-trap')).toHaveCount(0);

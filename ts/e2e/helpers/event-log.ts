@@ -113,6 +113,18 @@ export async function holdNextEngine(page: Page): Promise<() => Promise<void>> {
     };
 }
 
+/** Answers the next question of the browser with Cancel, and resolves with its
+ *  type (`beforeunload`: whether the page may go). In a handler: the click that
+ *  leads to it does not return before it is answered. */
+export function cancelNextQuestion(page: Page): Promise<string> {
+    return new Promise((resolve) => {
+        page.once('dialog', (question) => {
+            void question.dismiss();
+            resolve(question.type());
+        });
+    });
+}
+
 /** The worker the engine runs in. */
 export async function engineWorker(page: Page): Promise<Worker> {
     const isEngine = (w: Worker): boolean => w.url().includes('engine.worker');

@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { troubleLog } from './helpers/blocked-log';
 import { boot, burst, documentText, settle } from './helpers/editor';
-import { holdNextEngine } from './helpers/event-log';
+import { cancelNextQuestion, holdNextEngine } from './helpers/event-log';
 
 /* Issues #98 and #1128 together - a browser that keeps nothing, and an engine that
  * dies. The page is all there is (the rest of a blocked log: `log-blocked.spec.ts`),
@@ -50,10 +50,9 @@ test('"Reload page" of the crash dialog is asked about when nothing is stored', 
     await expect(page.locator('.boot-overlay')).toContainText('Restoring your document');
     await page.clock.fastForward(10_000);
 
-    const question = page.waitForEvent('dialog');
+    const question = cancelNextQuestion(page);
     await page.getByRole('button', { name: /Reload page/ }).click();
-    expect((await question).type()).toBe('beforeunload');
-    await (await question).dismiss();
+    expect(await question).toBe('beforeunload');
 
     await page.getByRole('button', { name: 'Reload engine' }).click();
     await engineComes();
