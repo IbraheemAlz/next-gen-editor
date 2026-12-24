@@ -23,7 +23,7 @@ pub(super) fn raised_at(at: u32) -> engine::StyleRun {
     }
 }
 
-fn para(text: &str, refs: &[(u32, engine::InlineKind)]) -> engine::Paragraph {
+pub(super) fn para(text: &str, refs: &[(u32, engine::InlineKind)]) -> engine::Paragraph {
     let boxed = |kind: &engine::InlineKind| matches!(kind, engine::InlineKind::TextBox { .. });
     let marks = refs.iter().filter(|(_, kind)| !boxed(kind));
     engine::Paragraph {
@@ -43,14 +43,14 @@ fn para(text: &str, refs: &[(u32, engine::InlineKind)]) -> engine::Paragraph {
     }
 }
 
-fn footnote_ref(id: u32) -> engine::InlineKind {
+pub(super) fn footnote_ref(id: u32) -> engine::InlineKind {
     engine::InlineKind::FootnoteRef {
         id,
         custom_mark_follows: false,
     }
 }
 
-fn endnote_ref(id: u32) -> engine::InlineKind {
+pub(super) fn endnote_ref(id: u32) -> engine::InlineKind {
     engine::InlineKind::EndnoteRef {
         id,
         custom_mark_follows: false,
@@ -58,7 +58,7 @@ fn endnote_ref(id: u32) -> engine::InlineKind {
 }
 
 /// A paragraph `"<head>\u{FFFC}<tail>"` whose sentinel is `kind`.
-fn para_with(head: &str, kind: engine::InlineKind, tail: &str) -> engine::Paragraph {
+pub(super) fn para_with(head: &str, kind: engine::InlineKind, tail: &str) -> engine::Paragraph {
     para(
         &format!("{head}{SENTINEL}{tail}"),
         &[(head.len() as u32, kind)],
@@ -66,7 +66,7 @@ fn para_with(head: &str, kind: engine::InlineKind, tail: &str) -> engine::Paragr
 }
 
 /// Word's note body shape: the self-mark, a space, the text.
-fn note_story(kind: engine::NoteKind, id: i32, text: &str) -> engine::NoteStory {
+pub(super) fn note_story(kind: engine::NoteKind, id: i32, text: &str) -> engine::NoteStory {
     engine::NoteStory {
         id,
         kind,
@@ -80,7 +80,7 @@ fn note_story(kind: engine::NoteKind, id: i32, text: &str) -> engine::NoteStory 
     }
 }
 
-fn add_footnote(d: &mut DocumentTree, id: u32, text: &str) {
+pub(super) fn add_footnote(d: &mut DocumentTree, id: u32, text: &str) {
     d.footnote_stories.insert(
         id as i32,
         note_story(engine::NoteKind::Footnote, id as i32, text),
@@ -163,7 +163,7 @@ fn header_note_doc() -> DocumentTree {
     d
 }
 
-fn fn_anchor(id: u32) -> engine::NoteAnchor {
+pub(super) fn fn_anchor(id: u32) -> engine::NoteAnchor {
     engine::NoteAnchor {
         kind: engine::NoteKind::Footnote,
         id,
@@ -172,7 +172,7 @@ fn fn_anchor(id: u32) -> engine::NoteAnchor {
 
 /// Every reference mark shaped into `blocks` (cells and text-box
 /// sentinels excluded — the story paints separately), in line order.
-fn marks_in(blocks: &[LayoutBlock]) -> Vec<String> {
+pub(super) fn marks_in(blocks: &[LayoutBlock]) -> Vec<String> {
     let mut out = Vec::new();
     layout::boxes::for_each_paragraph_in_blocks(blocks, &mut |p: &ParagraphBox| {
         for g in p
@@ -191,7 +191,7 @@ fn marks_in(blocks: &[LayoutBlock]) -> Vec<String> {
     out
 }
 
-fn band(page: &PageBox) -> Vec<(u32, String)> {
+pub(super) fn band(page: &PageBox) -> Vec<(u32, String)> {
     page.footnotes
         .entries
         .iter()

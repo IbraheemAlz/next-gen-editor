@@ -542,6 +542,9 @@ mod media_sharing_tests;
 mod note_marks;
 #[cfg(test)]
 mod note_marks_tests;
+mod note_numbers;
+#[cfg(test)]
+mod note_numbers_tests;
 mod note_orphans;
 #[cfg(test)]
 mod note_orphans_tests;
@@ -9131,14 +9134,12 @@ impl DocumentTree {
         }
     }
 
-    /// Display marker per referenced note, derived in document order:
-    /// each kind runs its own sequence from `numStart`, restarting at
-    /// every section boundary under `eachSect`, formatted per `numFmt`.
-    /// A custom-marked reference contributes no number and maps to an
-    /// empty string (its mark is the author's following run). `eachPage`
-    /// numbers as `continuous` HERE (see [`NoteNumRestart`]); the layout
-    /// relabels those footnotes per page after pagination (issue #129,
-    /// driven by [`Self::each_page_note_numbering`]).
+    /// Display marker per note a reader sees, in document order
+    /// ([`Self::number_notes`]). `eachPage` numbers as `continuous` HERE (see
+    /// [`NoteNumRestart`]); the layout relabels those footnotes per page after
+    /// pagination (issue #129, driven by [`Self::each_page_note_numbering`]),
+    /// and numbers a document whose headers or footers refer to notes off its
+    /// pages (issue #319).
     pub fn note_markers(&self) -> std::collections::HashMap<NoteAnchor, String> {
         self.note_markers_under(self.hidden_text())
     }
@@ -9148,36 +9149,7 @@ impl DocumentTree {
         &self,
         hidden: HiddenText<'_>,
     ) -> std::collections::HashMap<NoteAnchor, String> {
-        let sections = self.effective_sections();
-        let refs = self.note_references_under(hidden);
-        let language = self.text_language();
-        let mut out = std::collections::HashMap::with_capacity(refs.len());
-        for kind in [NoteKind::Footnote, NoteKind::Endnote] {
-            let mut counter: Option<u32> = None;
-            let mut section_idx: Option<usize> = None;
-            for r in refs.iter().filter(|r| r.anchor.kind == kind) {
-                let si = sections
-                    .iter()
-                    .position(|s| r.top_block >= s.start_block && r.top_block < s.end_block)
-                    .unwrap_or(sections.len().saturating_sub(1));
-                let props = self.resolved_note_props(kind, sections.get(si));
-                let restart_here = counter.is_none()
-                    || (props.num_restart == NoteNumRestart::EachSect && section_idx != Some(si));
-                if restart_here {
-                    counter = Some(props.num_start);
-                }
-                section_idx = Some(si);
-                if r.custom_mark {
-                    out.entry(r.anchor).or_insert_with(String::new);
-                    continue;
-                }
-                let n = counter.unwrap_or(1);
-                out.entry(r.anchor)
-                    .or_insert_with(|| props.num_format.render(n, language));
-                counter = Some(n.saturating_add(1));
-            }
-        }
-        out
+        self.number_notes(&self.notes_in_order(hidden, &[]))
     }
 
     /// Issue #129 — the restart rule layout needs for per-page footnote

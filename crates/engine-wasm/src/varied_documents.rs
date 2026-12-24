@@ -176,8 +176,14 @@ impl Writer<'_> {
             return out;
         }
         if self.with.notes && self.rng.chance(12) {
-            self.footnotes += 1;
-            let id = self.footnotes;
+            /* Now and then a second reference to a note (issue #319). */
+            let again = self.footnotes > 0 && self.rng.chance(15);
+            let id = if again {
+                1 + self.rng.below(self.footnotes)
+            } else {
+                self.footnotes += 1;
+                self.footnotes
+            };
             let _ = write!(out, r#"<w:r><w:footnoteReference w:id="{id}"/></w:r>"#);
         }
         if self.with.notes && self.rng.chance(4) {

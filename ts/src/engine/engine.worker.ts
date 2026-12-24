@@ -1988,9 +1988,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
                stayed stale until the next real edit. `paint_geometry_seq`
                is the engine's own "a repaint just happened" counter,
                independent of `page_text_seq` (see
-               `Engine::paint_geometry_seq`); broadcast whenever it moved.
-               No accessibility delta here — the document's text didn't
-               change, only its painted scale / laid-out extent. */
+               `Engine::paint_geometry_seq`); broadcast whenever it moved. */
             const geometrySeq = engine.paint_geometry_seq();
             if (geometrySeq !== broadcastGeometrySeq) {
                 broadcastGeometrySeq = geometrySeq;
@@ -2004,6 +2002,14 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
                 }
                 /* Issue #387 — a zoom / expand repaint moves every rect. */
                 broadcastPageMarks();
+                /* Issue #237 — the text is what it was, but footnotes that
+                   count anew on each page have their numbers from the pages,
+                   and more of them may be laid out now. */
+                if (engine.note_numbers_moved()) {
+                    self.postMessage({
+                        evt: await dispatch({ type: 'REQUEST_ACCESSIBILITY_DELTA' }),
+                    });
+                }
             }
         }
         /* Issue #557 — a command that replaced the document without

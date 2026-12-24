@@ -64,6 +64,16 @@ paths:
   `LINK_TARGET.note`.
 - **What a reference shows outside the page (copy, export, tip) is `Engine::painted_note_markers`** (#238), handed to
   the model as `NoteLabels`; document order only without a layout.
+- **Notes count as a reader meets them (#319; not measured: Word offers no note in a band):** each page from its header
+  through its text to its footer. One note has one number and stands once, on the page of its first reference
+  (`notes_asked_for_again`, an input of the incremental layout). Whoever lists notes takes
+  `DocumentTree::notes_in_order`, never the references. A page that sections share has the header of the first.
+- **Where a header or a footer refers to a note, or footnotes count anew on each page, only the pages say the numbers**
+  (`engine-wasm/src/note_numbers.rs`): the layout is made with those of the last pages and checked, so typing costs one
+  (#236). Notes on pages not laid out yet have the number the text says; laying these out is no edit, so the worker asks
+  `note_numbers_moved` after a repaint and the screen reader's mirror follows (#237).
+- **Room for a footer's notes is kept from the top of its page** (`paginate/band_notes.rs`), they are placed when it is
+  turned; one that finds a note going on in front of it waits for the next page.
 - **A page break in a band, a note or a text box does nothing (#930),** as in a cell: `cell_breaks::in_story`.
 - A new field of `Paginator`, `PendingNote` or `NoteCarry` that changes the layout is part of a `FlowPoint`
   (`paginate/flow_point.rs`), or the incremental layout joins pages that differ.

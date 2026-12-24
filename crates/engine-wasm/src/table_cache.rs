@@ -63,6 +63,9 @@ const TABLE_CACHE_MAX_INTRINSIC: usize = 16384;
 pub(crate) struct LayoutCache {
     pub(crate) paragraphs: ParagraphCache,
     pub(crate) tables: TableCache,
+    /// Issue #236 — the note numbers the last pages showed: the first guess of
+    /// the next layout, which checks it, so [`Self::clear`] may leave it.
+    pub(crate) note_numbers: Option<crate::note_numbers::ShownNumbers>,
 }
 
 impl LayoutCache {
@@ -70,6 +73,7 @@ impl LayoutCache {
         Self {
             paragraphs: ParagraphCache::new(),
             tables: TableCache::new(),
+            note_numbers: None,
         }
     }
 

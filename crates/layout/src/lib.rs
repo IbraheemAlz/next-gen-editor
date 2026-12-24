@@ -97,8 +97,8 @@ pub use note_separator::{NOTE_RULE_RISE_PT, NoteSeparator, NoteSeparators};
 pub use page::{A4Page, Margins};
 pub use paginate::{
     FOOTNOTE_SEPARATOR_HEIGHT_PT, FlowPoint, HeaderBands, HeaderRole, NoteBody,
-    PageGeometry as PaginatePageGeometry, Paginator, collect_note_anchors, page_note_ordinals,
-    renumber_paragraphs, split_paragraph_at_line, stamp_page_count,
+    PageGeometry as PaginatePageGeometry, Paginator, collect_note_anchors, page_note_order,
+    page_note_ordinals, renumber_paragraphs, split_paragraph_at_line, stamp_page_count,
 };
 pub use para_border::{
     BorderJoin, DecorEdge, ParagraphBorders, ParagraphDecor, ParagraphFill, join_stacked,

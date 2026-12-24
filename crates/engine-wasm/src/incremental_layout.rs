@@ -47,6 +47,9 @@ struct Inputs {
     markers: HashMap<engine::NoteAnchor, String>,
     /// The notes in the order of their references.
     notes: Vec<engine::NoteAnchor>,
+    /// Those that stand with the first of several references: the paginator
+    /// asks this of the whole document (issue #319).
+    notes_once: Arc<HashSet<engine::NoteAnchor>>,
     cfg: RenderConfig,
     scale: u32,
     fonts: u64,
@@ -408,6 +411,7 @@ impl Inputs {
             bands: _,
             markers,
             notes: _,
+            notes_once,
             cfg,
             scale,
             fonts,
@@ -425,6 +429,7 @@ impl Inputs {
             && *story_band == other.story_band
             && *active_empty_part == other.active_empty_part
             && *markers == other.markers
+            && *notes_once == other.notes_once
             && same_rules(doc, &other.doc)
     }
 
@@ -1194,8 +1199,7 @@ impl Engine {
         }
         let doc = self.layout_doc(with_composition);
         let sections = doc.effective_sections();
-        if sections.iter().any(|s| s.line_numbering.is_some())
-            || !doc.each_page_note_numbering().is_empty()
+        if sections.iter().any(|s| s.line_numbering.is_some()) || NumberedByPage::of(&doc).is_some()
         {
             return None;
         }
@@ -1219,6 +1223,7 @@ impl Engine {
                 let references = doc.note_references_under(doc.hidden_text());
                 references.iter().map(|r| r.anchor).collect()
             },
+            notes_once: Arc::new(doc.notes_asked_for_again(doc.hidden_text())),
             scale: scale.to_bits(),
             fonts: self.font_stack(&cfg.font_id).fingerprint(),
             fields: self.field_env(),
