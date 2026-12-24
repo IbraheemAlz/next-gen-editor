@@ -12,7 +12,7 @@ use super::{ChartData, ChartEditError, ChartNow, ChartSource, chart_now, edited}
 use crate::media_plan::{CHART_CONTENT_TYPE, RELS_CONTENT_TYPE};
 use crate::opc::archive::media_entry;
 use crate::opc::part_names::rels_entry_name;
-use crate::opc::relationships::{TargetMode, parse_relationships};
+use crate::opc::relationships::{Relationship, TargetMode, parse_relationships};
 use crate::opc::rows::{EMPTY_RELS_XML, NewRel, add_relationships};
 use crate::parts::chart::parse_chart_xml;
 use crate::schema::family::{NsFamily, to_family};
@@ -28,6 +28,20 @@ pub(super) fn file<'a>(doc: &'a DocumentTree, entry: &str) -> Option<&'a [u8]> {
         Some(blob) => Some(&blob.data),
         None => doc.source_package.as_deref()?.entry(entry),
     }
+}
+
+/// The relationships of the chart `chart` as they are now, each with the file
+/// of the document it leads to; the package has those of before an edit.
+pub(crate) fn rows_of(doc: &DocumentTree, chart: &str) -> Vec<(Relationship, Option<String>)> {
+    let there = |e: &str| file(doc, e).is_some();
+    let rows = file(doc, &rels_entry_name(chart)).and_then(|r| parse_relationships(r).ok());
+    let rows = rows.map(|r| r.items).unwrap_or_default();
+    let with_file = |r: Relationship| {
+        let internal = r.target_mode == TargetMode::Internal;
+        let entry = internal.then(|| media_entry(&there, chart, &r.target));
+        (r, entry.filter(|e| there(e)))
+    };
+    rows.into_iter().map(with_file).collect()
 }
 
 /// Where the numbers of a chart are written down.
@@ -58,19 +72,17 @@ fn book_of<'a>(doc: &'a DocumentTree, name: &str, part: &[u8]) -> Book<'a> {
         let of = |a: &str| Some(a.split_once(":id=\"")?.1.split('"').next()?.to_string());
         tag.split_whitespace().find_map(of)
     };
-    let rows = file(doc, &rels_entry_name(name)).and_then(|r| parse_relationships(r).ok());
-    let (Some(id), Some(rows)) = (id(), rows) else {
+    let Some(id) = id() else {
         return Book::None;
     };
-    let Some(row) = rows.items.into_iter().find(|r| r.id == id) else {
+    let Some((row, entry)) = rows_of(doc, name).into_iter().find(|(r, _)| r.id == id) else {
         return Book::None;
     };
     if row.target_mode != TargetMode::Internal {
         return Book::Elsewhere;
     }
-    let entry = media_entry(&|e| file(doc, e).is_some(), name, &row.target);
-    match file(doc, &entry) {
-        Some(bytes) => Book::Here(entry, row.id, bytes),
+    match entry.and_then(|e| Some((file(doc, &e)?, e))) {
+        Some((bytes, entry)) => Book::Here(entry, row.id, bytes),
         None => Book::None,
     }
 }
@@ -193,14 +205,11 @@ pub(crate) fn own_workbooks<'a>(
     doc: &'a DocumentTree,
     chart: &str,
 ) -> Vec<(String, &'a ImageBlob)> {
-    let rows = file(doc, &rels_entry_name(chart)).and_then(|r| parse_relationships(r).ok());
-    let rows = rows.map(|r| r.items).unwrap_or_default();
-    let internal = rows
-        .iter()
-        .filter(|r| r.target_mode == TargetMode::Internal);
-    internal
-        .filter_map(|r| {
-            let entry = media_entry(&|e| file(doc, e).is_some(), chart, &r.target);
+    let files = rows_of(doc, chart)
+        .into_iter()
+        .filter_map(|(_, entry)| entry);
+    files
+        .filter_map(|entry| {
             let blob = doc.media.get(&entry)?;
             (blob.content_type == WORKBOOK_CONTENT_TYPE).then_some((entry, blob))
         })

@@ -2023,8 +2023,10 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   DOCUMENT (`DocumentTree::media`, under its name in the package,
   `chart_edit/files.rs`): undo and recovery hold it like a picture, a save puts
   it in the place of the package's (`saved_file`). So every reader of a chart
-  file asks the media FIRST. Two charts over one workbook (a copy): the edited
-  one gets its own.
+  file asks the media FIRST, its relationships through `chart_edit::rows_of`.
+  Two charts over one workbook (a copy): the edited one gets its own, the
+  original or the copy, and a save asks EVERY chart shown for such a workbook
+  (#1396): one that came with the file stands in no `Reference`.
 - **A new chart is an edited one** (`chart_edit/new.rs`, `Command::InsertChart`,
   `@nge/ui` `ChartsMenu`): the smallest chart and the smallest workbook are made
   in code and go through the edit of "Edit Data", so how a kind is written stays

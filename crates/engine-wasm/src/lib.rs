@@ -39850,6 +39850,8 @@ mod alt_text_tests;
 #[cfg(test)]
 mod chart_commands_tests;
 #[cfg(test)]
+mod chart_copies_tests;
+#[cfg(test)]
 mod insert_chart_tests;
 
 /// Issue #901 — a selection that ends at the very start of a paragraph
