@@ -322,9 +322,11 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         on(
             state.lastRecovery,
             (report) => {
-                if (report === undefined || recoveredWhole(report)) return;
+                if (report === undefined) return;
                 if (report.cause === 'session-restore') anotherDocument();
-                else saving.replaced();
+                else if (!recoveredWhole(report)) saving.replaced();
+                /* Issue #1258 - this page has never seen it. */
+                if (!docName() && report.documentName) setDocName(report.documentName);
             },
             { defer: true },
         ),
