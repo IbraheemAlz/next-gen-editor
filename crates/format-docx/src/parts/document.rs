@@ -16,7 +16,7 @@ use crate::parts::format_change::section_change;
 use crate::parts::omml;
 use crate::parts::table::parse_table_bytes_with_events;
 use crate::parts::textbox;
-use crate::schema::block_envelope::BlockEnvelopes;
+use crate::schema::block_envelope::{BlockEnvelopes, is_envelope_part};
 use crate::schema::breaks::BreakKind;
 use crate::schema::change_tag;
 use crate::schema::ct_pbdr::{PbdrLogical, apply_pbdr_edge};
@@ -33,7 +33,7 @@ use crate::schema::measure::{
 };
 use crate::schema::ruby;
 use crate::schema::source_markup::{
-    MarkupCapture, forget_start, is_balanced_fragment, is_inline_marker,
+    MarkupCapture, forget_start, is_balanced_fragment, is_empty_inline_marker, is_inline_marker,
     is_modeled_empty_run_child, is_modeled_textless_run_child, is_unread_run_child,
 };
 use crate::style_resolver::StyleResolver;
@@ -875,38 +875,6 @@ fn note_move_range(qname: &[u8], e: &BytesStart<'_>, open: &mut Vec<MoveRangeOpe
     }
 }
 
-/// Issue #120 — the self-contained elements a `<w:body>` / `<w:tc>` may
-/// hold between two blocks (ECMA-376 §17.2.2 `EG_RunLevelElements` at
-/// block level, plus `<w:altChunk>`) that the typed model does not
-/// represent. Each is preserved verbatim on the neighbouring block.
-/// `<w:commentRangeStart>` / `End` are deliberately absent: their own
-/// arms record the comment range AND preserve the marker.
-pub(crate) fn is_block_level_marker(qname: &[u8]) -> bool {
-    matches!(
-        qname,
-        b"w:bookmarkStart"
-            | b"w:bookmarkEnd"
-            | b"w:proofErr"
-            | b"w:permStart"
-            | b"w:permEnd"
-            | b"w:moveFromRangeStart"
-            | b"w:moveFromRangeEnd"
-            | b"w:moveToRangeStart"
-            | b"w:moveToRangeEnd"
-            | b"w:customXmlInsRangeStart"
-            | b"w:customXmlInsRangeEnd"
-            | b"w:customXmlDelRangeStart"
-            | b"w:customXmlDelRangeEnd"
-            | b"w:customXmlMoveFromRangeStart"
-            | b"w:customXmlMoveFromRangeEnd"
-            | b"w:customXmlMoveToRangeStart"
-            | b"w:customXmlMoveToRangeEnd"
-            | b"w:altChunk"
-            | b"w:sdt"
-            | b"w:customXml"
-    )
-}
-
 /// Where a block the walk met stands (issues #536 / #530 / #564): the
 /// class half of [`misplaced_block`]'s message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1036,10 +1004,8 @@ fn push_form_field(
 /// — between blocks, before / after `<w:body>`, directly in a header / footer
 /// root or a block-level `<w:sdtContent>`, inside the body's `<w:sectPr>` —
 /// used to put it into the paragraph accumulator all the same, where it
-/// landed on the NEXT paragraph that closed, while the writer replays no
-/// bytes for a run between blocks (the body-level markup it replays is only
-/// the [`is_block_level_marker`] elements), so a zero-edit save lost the text
-/// and `docx_roundtrip` read back a different document (#719). Word reports
+/// landed on the NEXT paragraph that closed, and a zero-edit save read back
+/// as a different document (#719). Word reports
 /// such a part as unreadable and there is no faithful repair (which paragraph
 /// did the producer mean the run to belong to?), so — like the misplaced
 /// blocks — the part is refused with `DocxError::MalformedXml` (the typed
@@ -1932,6 +1898,10 @@ pub(crate) fn parse_document_xml_with_events(
     has no single envelope to reproduce; the writer synthesizes. */
     let mut envelope_invalid = false;
     let mut tail_start: Option<usize> = None;
+    /* The block-level containers open, by name. */
+    let mut wrappers: Vec<Vec<u8>> = Vec::new();
+    /* Issue #290 — the ones between the runs of the open paragraph. */
+    let mut inline_wrappers: Vec<Vec<u8>> = Vec::new();
     let mut sect_pr_start: Option<usize> = None;
     /* A body whose only child is the `<w:sectPr>` (no block at all) has
     no section range to stamp; keep the accumulator so the trailing
@@ -2444,17 +2414,26 @@ pub(crate) fn parse_document_xml_with_events(
                     the enclosing paragraph. Inside a run the arm above
                     already captured it. */
                     b"w:txbxContent" | b"w:pict" | b"mc:Fallback" => {
-                        let _ = capture_subtree(xml, prev_pos, &mut reader, &e)?;
+                        let frag = capture_subtree(xml, prev_pos, &mut reader, &e)?;
+                        if at_block_level && !in_run {
+                            envelopes.push_verbatim(frag.unwrap_or_default());
+                        }
                         prev_pos = reader.buffer_position() as usize;
                         buf.clear();
                         continue;
                     }
                     /* Issue #120 — a block-level container (`<w:sdt>`
-                    content control, `<w:customXml>`): its inner blocks stay
-                    body blocks; the envelope around them is tracked. */
-                    b"w:sdt" | b"w:customXml" if at_block_level => {
+                    content control, `<w:customXml>`; issue #290 — any element
+                    the walk does not know): its inner blocks stay body
+                    blocks; the envelope around them is tracked. */
+                    n if at_block_level
+                        && !in_run
+                        && !is_envelope_part(n)
+                        && !matches!(n, b"w:p" | b"w:r" | b"w:sectPr") =>
+                    {
                         envelopes.open_container(prev_pos);
                         envelopes.set_blocks_at_open(out_blocks.len());
+                        wrappers.push(n.to_vec());
                         prev_pos = reader.buffer_position() as usize;
                         buf.clear();
                         continue;
@@ -2488,6 +2467,20 @@ pub(crate) fn parse_document_xml_with_events(
                     {
                         in_block_container = true;
                         prev_pos = reader.buffer_position() as usize;
+                        buf.clear();
+                        continue;
+                    }
+                    /* Issue #290 — an element between two runs that the walk
+                    does not know, or a marker in the long form: what it
+                    holds is read, its tags keep their places. */
+                    n if in_para && !in_ppr && is_inline_marker(n) => {
+                        let end = reader.buffer_position() as usize;
+                        let at = para_text.len() as u32;
+                        let close = [b"</", n, b">"].concat();
+                        inline_wrappers.push(n.to_vec());
+                        markup.wrapper_start(prev_pos);
+                        markup.wrapper_content_start(xml, end, at, &ns, false, &close);
+                        prev_pos = end;
                         buf.clear();
                         continue;
                     }
@@ -3035,7 +3028,7 @@ pub(crate) fn parse_document_xml_with_events(
                         && !in_run
                         && !in_ppr
                         && n != b"w:bookmarkStart"
-                        && is_inline_marker(n) =>
+                        && is_empty_inline_marker(n) =>
                     {
                         if let Some(frag) = slice_fragment(xml, prev_pos, here) {
                             markup.marker(para_text.len() as u32, frag, &ns);
@@ -3112,15 +3105,12 @@ pub(crate) fn parse_document_xml_with_events(
                     represent: verbatim, attached to the following block
                     (or after the last one). Comment range markers are
                     ALSO recorded as ranges in their own arms below. */
-                    /* Issue #358 — a self-closing `<mc:AlternateContent/>`
-                    between blocks has no branch to select: it rides the
-                    following block verbatim like a marker (it used to be
-                    dropped, so a zero-edit save lost its bytes). */
+                    /* Issues #358 / #290 — so does whatever else closes
+                    itself between two blocks. */
                     n if at_block_level
-                        && (is_block_level_marker(n)
-                            || ns.ignores_element(n)
-                            || omml::is_formula(n)
-                            || n == b"mc:AlternateContent") =>
+                        && !in_run
+                        && !is_envelope_part(n)
+                        && !matches!(n, b"w:commentRangeStart" | b"w:commentRangeEnd") =>
                     {
                         let end = reader.buffer_position() as usize;
                         if let Some(frag) = slice_fragment(xml, prev_pos, end) {
@@ -3206,6 +3196,9 @@ pub(crate) fn parse_document_xml_with_events(
                         sprint; the shaper substitutes U+0009 → U+0020
                         at shape time so the user sees a single space
                         instead of a `.notdef` tofu glyph. */
+                        if let Some(xml) = slice_fragment(xml, prev_pos, here) {
+                            markup.run_element(run_text.len() as u32, "<w:tab/>", xml, &ns);
+                        }
                         run_text.push('\u{0009}');
                     }
                     b"w:br" if in_run => {
@@ -3223,7 +3216,7 @@ pub(crate) fn parse_document_xml_with_events(
                         (`w:clear`) rides the source markup. */
                         let kind = BreakKind::of_br(&e);
                         if let Some(xml) = slice_fragment(xml, prev_pos, here) {
-                            markup.run_break(run_text.len() as u32, kind, xml, &ns);
+                            markup.run_element(run_text.len() as u32, kind.element(), xml, &ns);
                         }
                         run_text.push(kind.character());
                     }
@@ -3647,6 +3640,28 @@ pub(crate) fn parse_document_xml_with_events(
                     markup.whitespace(para_text.len() as u32, frag);
                 }
             }
+            /* Issue #290 — a comment between two runs, and the text of an
+            element the walk does not know. */
+            Event::Comment(_) | Event::PI(_)
+                if p_start_byte.is_some() && in_tbl == 0 && !in_run && !in_ppr =>
+            {
+                let end = reader.buffer_position() as usize;
+                if let Some(frag) = slice_fragment(xml, prev_pos, end) {
+                    markup.marker(para_text.len() as u32, frag, &ns);
+                }
+            }
+            Event::Text(_) | Event::CData(_)
+                if p_start_byte.is_some()
+                    && in_tbl == 0
+                    && !in_run
+                    && !in_ppr
+                    && !inline_wrappers.is_empty() =>
+            {
+                let end = reader.buffer_position() as usize;
+                if let Some(frag) = slice_fragment(xml, prev_pos, end) {
+                    markup.marker(para_text.len() as u32, frag, &ns);
+                }
+            }
             Event::Text(t)
                 if p_start_byte.is_some()
                     && in_tbl == 0
@@ -3736,6 +3751,20 @@ pub(crate) fn parse_document_xml_with_events(
                     markup.run_child_end();
                 }
                 match name.as_ref() {
+                    /* Issues #120 / #290 — a block-level container closes:
+                    its envelope lands on its first / last inner block (or,
+                    with no inner block, rides whole as one verbatim
+                    fragment). A run-level `</w:sdt>` (inside a paragraph)
+                    never gets here — `p_start_byte` is set. */
+                    n if p_start_byte.is_none()
+                        && !in_sect_pr
+                        && !in_run
+                        && wrappers.last().is_some_and(|w| w == n) =>
+                    {
+                        wrappers.pop();
+                        let end = reader.buffer_position() as usize;
+                        envelopes.close_container(xml, end, &mut out_blocks);
+                    }
                     /* Issue #245 — the run-level content control's content
                     and element close. */
                     b"w:sdtContent" if p_start_byte.is_some() && !in_run => {
@@ -3774,6 +3803,16 @@ pub(crate) fn parse_document_xml_with_events(
                             para_text.len() as u32,
                             &ns,
                         );
+                    }
+                    n if p_start_byte.is_some()
+                        && !in_run
+                        && !in_ppr
+                        && inline_wrappers.last().is_some_and(|w| w == n) =>
+                    {
+                        inline_wrappers.pop();
+                        let end = reader.buffer_position() as usize;
+                        markup.sdt_content_end(prev_pos);
+                        markup.sdt_end(xml, end, para_text.len() as u32, &ns);
                     }
                     /* Issues #272 / #384 — the in-paragraph wrapper's close. */
                     b"w:smartTag" | b"w:customXml"
@@ -3834,20 +3873,6 @@ pub(crate) fn parse_document_xml_with_events(
                     b"w:tabs" => {
                         in_tabs = false;
                         tab_list.end();
-                    }
-                    /* Issue #120 — a block-level container closes: its
-                    envelope lands on its first / last inner block (or, with
-                    no inner block, rides whole as one verbatim fragment). A
-                    run-level `</w:sdt>` (inside a paragraph) never gets
-                    here — `p_start_byte` is set. */
-                    b"w:sdt" | b"w:customXml"
-                        if in_block_container
-                            && p_start_byte.is_none()
-                            && !in_sect_pr
-                            && envelopes.in_container() =>
-                    {
-                        let end = reader.buffer_position() as usize;
-                        envelopes.close_container(xml, end, &mut out_blocks);
                     }
                     /* Issue #112 / #120 — the block container closes: pending
                     markers attach after the last block; for `<w:body>` the
@@ -3990,6 +4015,18 @@ pub(crate) fn parse_document_xml_with_events(
                         paragraph (see `misplaced_run`). */
                         if p_start_byte.is_none() && !run_text.is_empty() {
                             return Err(misplaced_run(run_start_byte, in_sect_pr));
+                        }
+                        /* One without content: markup between two blocks. */
+                        if p_start_byte.is_none()
+                            && in_block_container
+                            && !in_sect_pr
+                            && let Some(frag) = slice_fragment(
+                                xml,
+                                run_start_byte,
+                                reader.buffer_position() as usize,
+                            )
+                        {
+                            envelopes.push_verbatim(frag);
                         }
                         in_run = false;
                         let run_text_len = run_text.len();

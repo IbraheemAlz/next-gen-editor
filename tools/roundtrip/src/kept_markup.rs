@@ -1,12 +1,12 @@
-//! Steps 331 to 336 — what stands around and between the words of a
-//! paragraph (issues #151 / #272 / #306 / #450 / #458 / #466) and around the
-//! blocks of a header (#136): a letter typed anywhere in there is the only
-//! thing a save adds.
+//! Steps 331 to 337 — what stands around and between the words of a
+//! paragraph (issues #151 / #272 / #306 / #450 / #458 / #466), around the
+//! blocks of a header (#136) and in and around a table (#289 / #290): a
+//! letter typed anywhere in there is the only thing a save adds.
 
 use super::field_updates::{NS_W, document, package, part};
 use super::{assert_document_xml_well_formed, extract_doc_xml, read_docx, rewritten_region};
 use anyhow::{Context, Result, bail};
-use engine::{BlockPath, LogicalPos, StoryRef, StoryRoot};
+use engine::{BlockPath, LogicalPos, PathStep, StoryRef, StoryRoot};
 use format_docx::test_fixtures::docx_with_body;
 use format_docx::write_docx;
 
@@ -275,5 +275,60 @@ pub(super) fn run_header_root_roundtrip() -> Result<()> {
         }
     }
     println!("[roundtrip] step 336 OK — an edited header keeps its root and what is around it");
+    Ok(())
+}
+
+/// Step 337 — elements the editor does not know around a table, its rows, its
+/// cells and their text, comments between them, and start tags spelled in
+/// another way (issues #289 / #290).
+pub(super) fn run_table_markup_roundtrip() -> Result<()> {
+    let note =
+        "<!-- note --><acme:note xmlns:acme=\"urn:acme\">said <acme:b>so</acme:b></acme:note>";
+    let around = |inner: &str| format!("<acme:g xmlns:acme=\"urn:acme\">\n{inner} </acme:g>");
+    let cell = |word: &str| {
+        let words = run(word);
+        format!("<w:tc ><w:p w:rsidR='00AA11BB' >{words}</w:p>{note}</w:tc>")
+    };
+    let row = |one: &str, two: &str| {
+        let two = around(&cell(two));
+        format!(
+            "<w:tr  w:rsidR = \"00AA11BB\">{}{note}{two}</w:tr>",
+            cell(one)
+        )
+    };
+    let (first, second) = (row("alpha", "beta"), around(&row("gamma", "delta")));
+    let table = around(&format!(
+        "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"4000\"/><w:gridCol w:w=\"4000\"/>\
+         </w:tblGrid>{note}{first}\n{note}{second}</w:tbl>"
+    ));
+    let fixture = docx_with_body(&format!(
+        "<w:p/>{note}<w:sdt><w:sdtPr><w:id w:val=\"7\"/></w:sdtPr><w:sdtContent>{table}\
+         </w:sdtContent></w:sdt>{note}<w:p/>"
+    ));
+    let source = String::from_utf8(extract_doc_xml(&fixture)?)?;
+    let archive = read_docx(&fixture).context("337: read")?;
+    let doc = &archive.document;
+    if extract_doc_xml(&write_docx(&archive, doc)?)? != source.as_bytes() {
+        bail!("337: an unedited save differs");
+    }
+    let words = ["alpha", "beta", "gamma", "delta"];
+    for (i, word) in words.into_iter().enumerate() {
+        let (row, col) = (i as u32 / 2, i as u32 % 2);
+        let mut path = BlockPath::top(1);
+        path.steps.push(PathStep::Cell { row, col });
+        path.steps.push(PathStep::Block(0));
+        let edited = doc.insert_text(LogicalPos::new(path, 2), "X");
+        let saved = write_docx(&archive, &edited).with_context(|| format!("337: {word}"))?;
+        assert_document_xml_well_formed(&saved).with_context(|| format!("337: {word}"))?;
+        let out = String::from_utf8(extract_doc_xml(&saved)?)?;
+        let want = source.replace(word, &format!("{}X{}", &word[..2], &word[2..]));
+        if out != want {
+            bail!("337: typed into {word}\nwant {want}\ngot  {out}");
+        }
+    }
+    println!(
+        "[roundtrip] step 337 OK — {} cells typed into, all markup around and between them kept",
+        words.len()
+    );
     Ok(())
 }

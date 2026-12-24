@@ -40,7 +40,7 @@ fn acme(root: &str) -> String {
     )
 }
 
-fn package(body: &str, header: &str, footer: &str) -> Vec<u8> {
+pub(super) fn package(body: &str, header: &str, footer: &str) -> Vec<u8> {
     let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
     let document = format!(
         "{xml}<w:document xmlns:w=\"{W}\" xmlns:r=\"{R}\"><w:body>{body}</w:body></w:document>"
@@ -76,7 +76,7 @@ fn package(body: &str, header: &str, footer: &str) -> Vec<u8> {
 }
 
 /// A section with the header and the footer, and what else it says.
-fn section(more: &str) -> String {
+pub(super) fn section(more: &str) -> String {
     format!(
         "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"rId2\"/>\
          <w:footerReference w:type=\"default\" r:id=\"rId3\"/>{more}\
@@ -90,7 +90,7 @@ fn one_section(header: &str, footer: &str) -> Vec<u8> {
     package(&body, header, footer)
 }
 
-fn enter(e: &mut Engine, page: u32, area: Area) {
+pub(super) fn enter(e: &mut Engine, page: u32, area: Area) {
     let slot = None;
     apply(e, Command::EnterHeaderFooter { page, area, slot });
 }

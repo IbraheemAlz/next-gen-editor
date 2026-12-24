@@ -4476,7 +4476,7 @@ impl<'a> StyleContext<'a> {
         para: &'p engine::Paragraph,
     ) -> std::borrow::Cow<'p, engine::Paragraph> {
         let props = self.cascade.cell_props(para, self.para_defaults);
-        let text = cell_breaks::laid_out(&para.text);
+        let text = cell_breaks::laid_out(&para.text, cell_breaks::Place::Cell);
         if props.is_none() && text.is_none() {
             return std::borrow::Cow::Borrowed(para);
         }
@@ -11065,7 +11065,7 @@ fn build_a11y_nodes_of<'b>(
     for (i, b) in blocks.into_iter().enumerate() {
         push_a11y_block(&mut out, i, b, dirs, scope);
     }
-    cell_breaks::read_nodes(&mut out);
+    cell_breaks::read_nodes(&mut out, cell_breaks::Place::Story);
     out
 }
 
@@ -11261,7 +11261,7 @@ fn build_a11y_table(
                     push_a11y_paragraph(&mut nodes, p, cell_dirs, cell_scope, &cell_path);
                 }
             }
-            cell_breaks::read_nodes(&mut nodes);
+            cell_breaks::read_nodes(&mut nodes, cell_breaks::Place::Cell);
             out_cells.push(A11yCell {
                 row: r as u32,
                 col: region.map_or(c as u32, |g| g.left),
@@ -38988,6 +38988,12 @@ mod own_formatting_tests;
 /// Issue #136 — the root of an edited header or footer.
 #[cfg(test)]
 mod part_root_tests;
+/// Issue #105 — what "Modify style" leaves alone in `styles.xml`.
+#[cfg(test)]
+mod style_definition_tests;
+/// Issues #289 / #290 — markup around, in and between the parts of a table.
+#[cfg(test)]
+mod table_markup_tests;
 
 #[cfg(test)]
 mod geometry_window_tests;

@@ -2453,6 +2453,12 @@ pub struct SourceAttr {
     /// `None`, so a pre-#248 snapshot encodes unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ws: Option<String>,
+    /// Issue #290 — what the source wrote behind the name, when that is not
+    /// `="value"`: white space around the `=`, single quotes, and behind the
+    /// last attribute the white space at the end of the tag (a tag that has
+    /// only that holds one attribute without a name).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spelled: Option<String>,
 }
 
 /// Issues #199 / #106 — the paragraph's own `<w:pPr>` as read, plus the
@@ -22185,7 +22191,7 @@ mod source_markup_tests {
             attrs: vec![SourceAttr {
                 name: "w:rsidR".into(),
                 value: rsid.into(),
-                ws: None,
+                ..Default::default()
             }],
             ..SourceRun::default()
         }
@@ -22209,12 +22215,12 @@ mod source_markup_tests {
                     SourceAttr {
                         name: "w14:paraId".into(),
                         value: "1A2B3C4D".into(),
-                        ws: None,
+                        ..Default::default()
                     },
                     SourceAttr {
                         name: "w:rsidR".into(),
                         value: "00A1".into(),
-                        ws: None,
+                        ..Default::default()
                     },
                 ],
                 ppr: None,

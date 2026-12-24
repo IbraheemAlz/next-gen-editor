@@ -556,14 +556,17 @@ fn run_default() -> Result<()> {
     /* Step 330 — issues #217 / #431 / #1073: a stop, a line or a colour
     beside those of the style. */
     own_format::run_own_parts_roundtrip()?;
-    /* Steps 331 to 334 — issues #151 / #272 / #450 / #458 / #466: what stands
-    around and between the words of a paragraph outlives an edit beside it. */
+    /* Steps 331 to 337 — issues #136 / #151 / #272 / #289 / #290 / #306 /
+    #450 / #458 / #466: what stands around and between the words of a
+    paragraph, the blocks of a header and the cells of a table outlives an
+    edit beside it. */
     kept_markup::run_wrapper_roundtrip()?;
     kept_markup::run_run_content_roundtrip()?;
     kept_markup::run_phonetic_guide_roundtrip()?;
     kept_markup::run_field_code_roundtrip()?;
     kept_markup::run_change_tag_roundtrip()?;
     kept_markup::run_header_root_roundtrip()?;
+    kept_markup::run_table_markup_roundtrip()?;
     /* Step 242 — issue #872: exact margins keep their sign beside another
     page-setup change. */
     page_setup::run_exact_margins_roundtrip()?;
@@ -5984,8 +5987,8 @@ fn jc_tblind_table(tbl_pr: &str, a: &str, b: &str) -> String {
 /// the writer's canonical shape (CT_TblPrBase order: tblW, jc, tblInd,
 /// tblLayout) so a regenerated table is byte-identical to its source.
 const JC_TBLIND_CENTER: &str = r#"<w:tblPr><w:tblW w:w="4000" w:type="dxa"/><w:jc w:val="center"/><w:tblLayout w:type="fixed"/></w:tblPr>"#;
-const JC_TBLIND_END: &str = r#"<w:tblPr><w:tblW w:w="4000" w:type="dxa"/><w:jc w:val="end"/><w:tblLayout w:type="fixed"/></w:tblPr>"#;
-const JC_TBLIND_INDENT: &str = r#"<w:tblPr><w:tblW w:w="4000" w:type="dxa"/><w:jc w:val="start"/><w:tblInd w:w="720" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr>"#;
+const JC_TBLIND_END: &str = r#"<w:tblPr><w:tblW w:w="4000" w:type="dxa"/><w:jc w:val="right"/><w:tblLayout w:type="fixed"/></w:tblPr>"#;
+const JC_TBLIND_INDENT: &str = r#"<w:tblPr><w:tblW w:w="4000" w:type="dxa"/><w:jc w:val="left"/><w:tblInd w:w="720" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr>"#;
 
 /// Issue #173 fixture: a centred, an end-aligned and a start-aligned +
 /// 720-twip-indented fixed-width table, separated by paragraphs (Word

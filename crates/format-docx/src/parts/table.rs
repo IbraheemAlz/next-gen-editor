@@ -13,9 +13,10 @@
 //! render can paint correctly, never for write-back at PR 2.
 
 use crate::error::{DocxError, DocxWarning};
-use crate::parts::document::{BlockPlace, CommentEvent, is_block_level_marker, misplaced_block};
+use crate::parts::document::{BlockPlace, CommentEvent, misplaced_block};
+use crate::parts::omml;
 use crate::parts::styles::set_border_edge;
-use crate::schema::block_envelope::{BlockEnvelopes, PassthroughSlot};
+use crate::schema::block_envelope::{BlockEnvelopes, PassthroughSlot, is_envelope_part};
 use crate::schema::ct_ppr::parse_jc;
 use crate::schema::ct_rpr::{attr_val, parse_hex_color, toggle_on};
 use crate::schema::ct_tbl;
@@ -273,6 +274,67 @@ impl OpenElement {
     }
 }
 
+/// Where in a table something stands: among the blocks of a cell, the cells
+/// of a row or the rows. Each has its `BlockEnvelopes` tracker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TableLevel {
+    Cell,
+    Row,
+    Table,
+}
+
+/// The tracker of `level`, of the walk's `[cell, row, table]`.
+fn env_at(level: TableLevel, envs: [&mut BlockEnvelopes; 3]) -> &mut BlockEnvelopes {
+    let [cell, row, table] = envs;
+    match level {
+        TableLevel::Cell => cell,
+        TableLevel::Row => row,
+        TableLevel::Table => table,
+    }
+}
+
+/// An element around rows, cells or the blocks of a cell: they are read, and
+/// it stays around them as an envelope.
+struct Wrapper {
+    level: TableLevel,
+    /// Issue #351 — an `mc:AlternateContent`: its start tag, and whether a
+    /// branch was taken.
+    alt: Option<(BytesStart<'static>, bool)>,
+    /// The element stack's depth at its start.
+    depth: usize,
+}
+
+/// Whether `e`, a branch of the `mc:AlternateContent` last in `wrappers`, is
+/// the one to read.
+fn takes_branch(wrappers: &mut [Wrapper], e: &BytesStart<'_>) -> bool {
+    let alt = wrappers.last_mut().and_then(|w| w.alt.as_mut());
+    alt.is_some_and(|(tag, taken)| {
+        let take = !*taken
+            && (e.name().as_ref() == b"mc:Fallback" || mce::choice_selectable(Some(tag), e));
+        *taken |= take;
+        take
+    })
+}
+
+/// What the walk reads where rows, cells or the blocks of a cell may stand.
+/// Any other element there is a [`Wrapper`]: a content control, custom XML, an
+/// `mc:AlternateContent`, or one nobody knows (issue #290).
+fn is_read(qname: &[u8]) -> bool {
+    is_envelope_part(qname)
+        || matches!(
+            qname,
+            b"w:tbl"
+                | b"w:tblPr"
+                | b"w:tblGrid"
+                | b"w:tr"
+                | b"w:trPr"
+                | b"w:tblPrEx"
+                | b"w:tc"
+                | b"w:tcPr"
+                | b"w:p"
+        )
+}
+
 /// The recursive worker behind [`parse_table_bytes`]. `depth` is this
 /// table's nesting level (outermost = 0); nested tables recurse at
 /// `depth + 1` until [`MAX_TABLE_NESTING_DEPTH`], where the walk stops
@@ -284,17 +346,8 @@ impl OpenElement {
 /// `<w:trPr>` / `<w:tcPr>` bytes with the whitespace before each, and —
 /// through one [`BlockEnvelopes`] tracker per level (rows of the table,
 /// cells of the current row, blocks of the current cell) — everything
-/// between rows and between cells: whitespace, range markers and the
-/// `<w:sdt>` / `<w:customXml>` wrappers around rows or cells.
-/// Issue #351 — the table walker level a tracked `mc:AlternateContent`
-/// sits at (whose `BlockEnvelopes` tracker keeps it).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AltTableLevel {
-    Cell,
-    Row,
-    Table,
-}
-
+/// between rows and between cells: whitespace, range markers, elements the
+/// walk does not know and the wrappers around rows or cells.
 fn parse_table_bytes_at(
     xml: &[u8],
     resolver: &crate::style_resolver::StyleResolver<'_>,
@@ -358,9 +411,7 @@ fn parse_table_bytes_at(
     let mut open_grid: Option<OpenElement> = None;
     let mut open_tr_pr: Option<OpenElement> = None;
     let mut open_tc_pr: Option<OpenElement> = None;
-    /* Issue #351 — tracked `mc:AlternateContent` elements: `(level, start
-    tag, a branch was taken, element-stack depth at its start)`. */
-    let mut alt_stack: Vec<(AltTableLevel, BytesStart<'static>, bool, usize)> = Vec::new();
+    let mut wrappers: Vec<Wrapper> = Vec::new();
 
     loop {
         let event = reader.read_event_into(&mut buf)?;
@@ -370,6 +421,27 @@ fn parse_table_bytes_at(
         let row_level = nested_tbl_depth == 0 && cur_row.is_some() && cur_cell.is_none();
         let at_cell_level = nested_tbl_depth == 0 && cur_cell.is_some() && p_start_byte.is_none();
         let parent: &[u8] = stack.last().map(Vec::as_slice).unwrap_or(b"");
+        let wrapper = wrappers.last().filter(|w| w.depth + 1 == stack.len());
+        let in_alt = wrapper.is_some_and(|w| w.alt.is_some());
+        let wrapper_ends = wrapper.is_some();
+        /* Where a row, a cell or a block may stand here: not in a property
+        element, nor beside the branches of an `mc:AlternateContent`. */
+        let holds = matches!(
+            parent,
+            b"w:tbl" | b"w:tr" | b"w:tc" | b"w:sdtContent" | b"mc:Choice" | b"mc:Fallback"
+        );
+        let level = match (at_cell_level, row_level, table_level) {
+            _ if !holds && (in_alt || !wrapper_ends) => None,
+            (true, ..) => Some(TableLevel::Cell),
+            (_, true, _) => Some(TableLevel::Row),
+            (.., true) => Some(TableLevel::Table),
+            _ => None,
+        };
+        /* What stands between two rows, cells or blocks and is no element. */
+        let between = matches!(
+            event,
+            Event::Text(_) | Event::CData(_) | Event::Comment(_) | Event::PI(_)
+        );
         match event {
             Event::Start(e) => {
                 let name = e.name().as_ref().to_owned();
@@ -494,66 +566,46 @@ fn parse_table_bytes_at(
                         p_start_byte = Some(prev_pos);
                         cell_env.note_block_start(prev_pos);
                     }
-                    b"w:sdt" | b"w:customXml" if at_cell_level => {
-                        cell_env.open_container(prev_pos);
-                        if let Some(cell) = cur_cell.as_ref() {
-                            cell_env.set_blocks_at_open(cell.blocks.len());
+                    /* Issue #290 — what the root says to ignore (as in the
+                    body, #351) and a formula between two blocks: kept, and
+                    nothing in it is read. */
+                    n if level.is_some() && (ns.ignores_element(n) || omml::is_formula(n)) => {
+                        let frag = capture_subtree(xml, prev_pos, &mut reader, &e)?;
+                        if let (Some(level), Some(frag)) = (level, frag) {
+                            env_at(level, [&mut cell_env, &mut tc_env, &mut row_env])
+                                .push_verbatim(frag);
                         }
+                        prev_pos = reader.buffer_position() as usize;
+                        buf.clear();
+                        continue;
                     }
-                    /* Issue #351 — `mc:AlternateContent` between cell
-                    blocks, between cells or between rows: an envelope
-                    around the branch a consumer selects (its other branches
-                    ride the opener / closer bytes), so a cell's text is no
-                    longer read once per branch. */
-                    b"mc:AlternateContent" if at_cell_level || row_level || table_level => {
-                        let level = if at_cell_level {
-                            cell_env.open_container(prev_pos);
-                            if let Some(cell) = cur_cell.as_ref() {
-                                cell_env.set_blocks_at_open(cell.blocks.len());
-                            }
-                            AltTableLevel::Cell
-                        } else if row_level {
-                            tc_env.open_container(prev_pos);
-                            if let Some(row) = cur_row.as_ref() {
-                                tc_env.set_blocks_at_open(row.cells.len());
-                            }
-                            AltTableLevel::Row
-                        } else {
-                            row_env.open_container(prev_pos);
-                            row_env.set_blocks_at_open(rows.len());
-                            AltTableLevel::Table
+                    /* Issues #120 / #248 / #290 — an element around cell
+                    blocks, cells or rows. Issue #351 — of an
+                    `mc:AlternateContent` the branch a consumer selects is
+                    read (its other branches ride the opener / closer bytes),
+                    so a cell's text is not read once per branch. */
+                    n if level.is_some() && !is_read(n) => {
+                        let level = level.unwrap_or(TableLevel::Table);
+                        let held = match level {
+                            TableLevel::Cell => cur_cell.as_ref().map(|c| c.blocks.len()),
+                            TableLevel::Row => cur_row.as_ref().map(|r| r.cells.len()),
+                            TableLevel::Table => Some(rows.len()),
                         };
-                        alt_stack.push((level, e.clone().into_owned(), false, stack.len()));
+                        let env = env_at(level, [&mut cell_env, &mut tc_env, &mut row_env]);
+                        env.open_container(prev_pos);
+                        env.set_blocks_at_open(held.unwrap_or_default());
+                        let alt = n == b"mc:AlternateContent";
+                        wrappers.push(Wrapper {
+                            level,
+                            alt: alt.then(|| (e.clone().into_owned(), false)),
+                            depth: stack.len(),
+                        });
                     }
-                    b"mc:Choice" | b"mc:Fallback"
-                        if nested_tbl_depth == 0
-                            && p_start_byte.is_none()
-                            && alt_stack.last().is_some_and(|f| f.3 + 1 == stack.len()) =>
-                    {
-                        let frame = alt_stack.last_mut().expect("guarded");
-                        let take = !frame.2
-                            && (name.as_slice() == b"mc:Fallback"
-                                || mce::choice_selectable(Some(&frame.1), &e));
-                        if take {
-                            frame.2 = true;
-                        } else {
-                            let _ = capture_subtree(xml, prev_pos, &mut reader, &e)?;
-                            prev_pos = reader.buffer_position() as usize;
-                            buf.clear();
-                            continue;
-                        }
-                    }
-                    /* Issue #248 — a content control / custom-XML element
-                    wrapping cells of a row, or rows of the table. */
-                    b"w:sdt" | b"w:customXml" if row_level => {
-                        tc_env.open_container(prev_pos);
-                        if let Some(row) = cur_row.as_ref() {
-                            tc_env.set_blocks_at_open(row.cells.len());
-                        }
-                    }
-                    b"w:sdt" | b"w:customXml" if table_level => {
-                        row_env.open_container(prev_pos);
-                        row_env.set_blocks_at_open(rows.len());
+                    b"mc:Choice" | b"mc:Fallback" if in_alt && !takes_branch(&mut wrappers, &e) => {
+                        let _ = capture_subtree(xml, prev_pos, &mut reader, &e)?;
+                        prev_pos = reader.buffer_position() as usize;
+                        buf.clear();
+                        continue;
                     }
                     b"w:sdtPr" | b"w:sdtEndPr" | b"w:customXmlPr"
                         if (at_cell_level && cell_env.in_container())
@@ -686,23 +738,18 @@ fn parse_table_bytes_at(
                 if at_cell_level || row_level || table_level {
                     sink.block_level_marker(sink_base, &e, &rows, &cur_row, cur_cell.as_ref());
                 }
-                if (at_cell_level || row_level || table_level)
-                    && (is_block_level_marker(&name)
-                        || matches!(
-                            name.as_slice(),
-                            b"w:commentRangeStart" | b"w:commentRangeEnd"
-                        ))
+                if in_alt && matches!(name.as_slice(), b"mc:Choice" | b"mc:Fallback") {
+                    takes_branch(&mut wrappers, &e);
+                }
+                /* Issue #120 — a marker between two cell blocks; issue #248 —
+                between two cells of a row, or two rows; issue #290 — whatever
+                else stands there, a row or a cell with nothing in it too. */
+                if let Some(level) = level
+                    && (!is_read(&name) || matches!(name.as_slice(), b"w:tbl" | b"w:tr" | b"w:tc"))
                 {
-                    /* Issue #120 — a marker between two cell blocks; issue
-                    #248 — between two cells of a row, or two rows. */
                     if let Some(frag) = slice_fragment(xml, prev_pos, end_pos) {
-                        if at_cell_level {
-                            cell_env.push_verbatim(frag);
-                        } else if row_level {
-                            tc_env.push_verbatim(frag);
-                        } else {
-                            row_env.push_verbatim(frag);
-                        }
+                        env_at(level, [&mut cell_env, &mut tc_env, &mut row_env])
+                            .push_verbatim(frag);
                     }
                     prev_pos = end_pos;
                     buf.clear();
@@ -864,43 +911,24 @@ fn parse_table_bytes_at(
                             row_env.note_block_end(end_pos);
                         }
                     }
-                    /* Issue #351 — a tracked `mc:AlternateContent` closes
-                    (`stack` still holds its own name here). */
-                    b"mc:AlternateContent"
-                        if alt_stack.last().is_some_and(|f| f.3 + 1 == stack.len()) =>
-                    {
-                        match alt_stack.pop().map(|f| f.0) {
-                            Some(AltTableLevel::Cell) => {
-                                if let Some(cell) = cur_cell.as_mut() {
-                                    cell_env.close_container(xml, end_pos, &mut cell.blocks);
-                                }
+                    /* A wrapper closes (`stack` still holds its own name
+                    here). */
+                    _ if wrapper_ends => match wrappers.pop().map(|w| w.level) {
+                        Some(TableLevel::Cell) => {
+                            if let Some(cell) = cur_cell.as_mut() {
+                                cell_env.close_container(xml, end_pos, &mut cell.blocks);
                             }
-                            Some(AltTableLevel::Row) => {
-                                if let Some(row) = cur_row.as_mut() {
-                                    tc_env.close_container(xml, end_pos, &mut row.cells);
-                                }
+                        }
+                        Some(TableLevel::Row) => {
+                            if let Some(row) = cur_row.as_mut() {
+                                tc_env.close_container(xml, end_pos, &mut row.cells);
                             }
-                            Some(AltTableLevel::Table) => {
-                                row_env.close_container(xml, end_pos, &mut rows);
-                            }
-                            None => {}
                         }
-                    }
-                    /* Issue #120 — a cell-level container closes. */
-                    b"w:sdt" | b"w:customXml" if at_cell_level && cell_env.in_container() => {
-                        if let Some(cell) = cur_cell.as_mut() {
-                            cell_env.close_container(xml, end_pos, &mut cell.blocks);
+                        Some(TableLevel::Table) => {
+                            row_env.close_container(xml, end_pos, &mut rows);
                         }
-                    }
-                    /* Issue #248 — a container around cells / rows closes. */
-                    b"w:sdt" | b"w:customXml" if row_level && tc_env.in_container() => {
-                        if let Some(row) = cur_row.as_mut() {
-                            tc_env.close_container(xml, end_pos, &mut row.cells);
-                        }
-                    }
-                    b"w:sdt" | b"w:customXml" if table_level && row_env.in_container() => {
-                        row_env.close_container(xml, end_pos, &mut rows);
-                    }
+                        None => {}
+                    },
                     b"w:tc" if nested_tbl_depth == 0 => {
                         if let Some(mut cell) = cur_cell.take()
                             && let Some(row) = cur_row.as_mut()
@@ -951,26 +979,12 @@ fn parse_table_bytes_at(
                     stack.pop();
                 }
             }
-            Event::Text(t) if t.iter().all(u8::is_ascii_whitespace) => {
-                /* Issue #120 — whitespace between two cell blocks (a
-                pretty-printed part) rides the following block; issue
-                #248 — the same between cells and between rows. */
-                let container = matches!(
-                    parent,
-                    b"w:sdtContent"
-                        | b"w:customXml"
-                        | b"mc:AlternateContent"
-                        | b"mc:Choice"
-                        | b"mc:Fallback"
-                );
-                if let Some(frag) = slice_fragment(xml, prev_pos, end_pos) {
-                    if at_cell_level && (container || parent == b"w:tc") {
-                        cell_env.push_verbatim(frag);
-                    } else if row_level && (container || parent == b"w:tr") {
-                        tc_env.push_verbatim(frag);
-                    } else if table_level && (container || parent == b"w:tbl") {
-                        row_env.push_verbatim(frag);
-                    }
+            /* Issue #120 — whitespace between two cell blocks (a
+            pretty-printed part) rides the following block; issue #248 — the
+            same between cells and between rows; a comment too. */
+            _ if between => {
+                if let (Some(level), Some(frag)) = (level, slice_fragment(xml, prev_pos, end_pos)) {
+                    env_at(level, [&mut cell_env, &mut tc_env, &mut row_env]).push_verbatim(frag);
                 }
             }
             Event::Eof => break,

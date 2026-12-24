@@ -120,9 +120,9 @@ fn typing_keeps_but(what: &str, inner: &str, text: &str, own: Option<usize>) {
     for place in [Place::Body, Place::Cell] {
         let source = place.body(&format!("<w:p>{inner}</w:p>"));
         let file = docx_with_styles(&source, "");
-        assert_eq!(place.text(&open(file.clone())), text, "{what}, {place:?}");
+        let mut e = open(file);
+        assert_eq!(place.text(&e), text, "{what}, {place:?}");
         for at in (0..=text.len()).filter(|at| text.is_char_boundary(*at)) {
-            let mut e = open(file.clone());
             type_at(&mut e, place.at(at as u32), "X");
             let typed = place.text(&e);
             let saved = save(&mut e);
@@ -136,6 +136,8 @@ fn typing_keeps_but(what: &str, inner: &str, text: &str, own: Option<usize>) {
             let mut again = open(saved);
             assert_eq!(place.text(&again), typed, "{what}, {place:?}, at {at}");
             assert_eq!(body_of(&save(&mut again)), out, "{what}: an unedited save");
+            apply(&mut e, Command::Undo);
+            assert_eq!(body_of(&save(&mut e)), source, "{what}: undone");
         }
     }
 }
@@ -826,4 +828,35 @@ fn the_change_of_a_row_keeps_its_attributes_when_the_row_changes() {
         let height = "<w:trHeight w:val=\"600\" w:hRule=\"exact\"/>";
         assert_eq!(body_of(&save(&mut e)), row(&format!("{height}{change}")));
     }
+}
+
+/// Issue #290 — between two runs, elements the editor does not know, that hold
+/// nothing, or that are written in the long form.
+#[test]
+fn what_stands_between_two_runs_stays_there() {
+    let alt = "<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\">\
+               <mc:Choice xmlns:acme=\"urn:acme\" Requires=\"acme\"><acme:x/></mc:Choice>\
+               <mc:Fallback/></mc:AlternateContent>";
+    for x in [
+        "<!-- a note --><?acme x?>",
+        "<acme:empty xmlns:acme=\"urn:acme\" a='1' />",
+        "<acme:note xmlns:acme=\"urn:acme\">said <b>twice</b></acme:note>",
+        alt,
+        "<w:bookmarkStart w:id=\"4\" w:name=\"Here\"></w:bookmarkStart><w:bookmarkEnd w:id=\"4\"></w:bookmarkEnd>",
+        "<w:proofErr w:type=\"spellStart\"></w:proofErr><w:r w:rsidR=\"00AA11BB\"></w:r><w:r/>",
+        "<w:smartTag w:uri=\"urn:x\" w:element=\"place\"/><w:customXml w:element=\"place\"></w:customXml>",
+        "<w:subDoc xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" r:id=\"rId77\"/>",
+    ] {
+        let (a, b) = (run("a"), run("b"));
+        for inner in [format!("{x}{a}{b}"), format!("{a}\n{x} {b}{x}")] {
+            typing_keeps(x, &inner, "ab");
+        }
+    }
+    let foreign = around("<acme:g xmlns:acme=\"urn:acme\"> ", "\n</acme:g>");
+    typing_keeps("an element around a run", &foreign, "onetwosix");
+    let control = around(
+        "<w:sdt><!-- head --><w:sdtPr><w:id w:val=\"5\"/></w:sdtPr><?acme x?><w:sdtContent><!-- in -->",
+        "</w:sdtContent><!-- tail --></w:sdt>",
+    );
+    typing_keeps("comments in a control", &control, "onetwosix");
 }

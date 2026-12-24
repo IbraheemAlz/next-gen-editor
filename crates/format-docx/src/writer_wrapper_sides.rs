@@ -70,6 +70,14 @@ pub(super) fn places(
     /* An empty one is a mark like any other, but its two ends stay together
     and do not leave the wrapper they stand in. */
     let holds_text = |m: &OutMarker<'_>| m.pair.is_some_and(|p| p.start < p.end);
+    let mut before = vec![total; markers.len()];
+    let mut next = total;
+    for i in (0..markers.len()).rev() {
+        before[i] = next;
+        if holds_text(&markers[i]) {
+            next = out[i];
+        }
+    }
     let mut from = 0;
     let mut opened: HashMap<usize, usize> = HashMap::new();
     for i in 0..markers.len() {
@@ -80,12 +88,9 @@ pub(super) fn places(
         let Some(p) = markers[i].pair else {
             continue;
         };
-        let to = (i + 1..markers.len())
-            .find(|&k| holds_text(&markers[k]))
-            .map_or(total, |k| out[k]);
         out[i] = match opened.get(&p.pair) {
             Some(&at) => at,
-            None => out[i].clamp(from, to.max(from)),
+            None => out[i].clamp(from, before[i].max(from)),
         };
         opened.insert(p.pair, out[i]);
     }
@@ -190,8 +195,8 @@ impl Crossed {
             .map(|(_, s, e, _)| (s, e))
             .collect();
         let mut ends: Vec<(u32, u32)> = starts.iter().map(|&(s, e)| (e, s)).collect();
-        starts.sort_unstable();
-        ends.sort_unstable();
+        engine::sort::natural(&mut starts);
+        engine::sort::natural(&mut ends);
         Self { starts, ends }
     }
 
