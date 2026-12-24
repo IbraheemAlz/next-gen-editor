@@ -665,7 +665,7 @@ fn cell_margins([top, right, bottom, left]: [Option<i32>; 4]) -> CellMargins {
 
 /// The values of a CSS shorthand for the four sides: top, right, bottom,
 /// left.
-fn four(v: &str) -> [Option<&str>; 4] {
+pub(crate) fn four(v: &str) -> [Option<&str>; 4] {
     let mut words = crate::html::css_tokens(v);
     let top = words.next();
     let right = words.next().or(top);
@@ -869,6 +869,17 @@ impl Edge {
             ..BorderStroke::default()
         })
     }
+}
+
+/// Issue #1085 — the lines the declarations `css` draw around a paragraph, on
+/// the sides of the page; `None`: they say nothing about any.
+pub(crate) fn declared_borders(css: &str) -> Option<CellBorders> {
+    let edges = Edges {
+        across: [None, None],
+        ..Edges::read(css)
+    };
+    let says = edges.said || edges.word.iter().any(Option::is_some);
+    says.then(|| edges.strokes().unwrap_or_default())
 }
 
 /// A CSS `border` value as a stroke; `None`: it draws no line.

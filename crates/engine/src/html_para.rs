@@ -5,6 +5,7 @@
 use crate::html::{HtmlTarget, NO_DIRECTION, css_background_color};
 use crate::html_css::{declarations, value_of};
 use crate::html_list_read::{ItemTag, ListTag};
+use crate::html_para_look::{Declared, Origin};
 use crate::html_reader::Look;
 use crate::html_run::settle;
 use crate::html_tags::{attr, raw_attr};
@@ -55,8 +56,10 @@ pub(crate) struct ParaLook {
     pub dir: Option<Dir>,
     /// Issue #714 — CSS `text-align`, or the legacy `align` attribute.
     pub align: Option<CssAlign>,
-    /// Issue #714 — `data-nge-style`, else a heading element's `HeadingN`.
-    pub style: Option<Rc<str>>,
+    /// Issue #714 — `data-nge-style`.
+    pub style: Option<PStyle>,
+    /// A heading element's `HeadingN`, where the style is not known.
+    pub heading: Option<Rc<str>>,
     /// Issue #749 — a Word list paragraph (`mso-list:l0 level2 lfo1`).
     pub mso_list: Option<MsoList>,
     /// What stands behind its text from margin to margin.
@@ -64,12 +67,23 @@ pub(crate) struct ParaLook {
     /// Where a table in it goes: `<div align="center">` moves one, CSS
     /// `text-align` only its text.
     pub tables: Option<CssAlign>,
+    /// Issue #1085 — how far in it stands, its gaps, lines and tab stops.
+    pub declared: Declared,
+}
+
+/// Issue #1085 — the paragraph style a copy of ours names: its id there, and
+/// the name it goes by in every document.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct PStyle {
+    pub id: Rc<str>,
+    pub name: Option<Rc<str>>,
 }
 
 impl ParaLook {
     /// The paragraphs in the block element `name` (its tag `body`, its
     /// declarations `css`).
-    pub(crate) fn enter(&mut self, name: &str, body: &str, css: &str) {
+    pub(crate) fn enter(&mut self, name: &str, body: &str, css: &str, origin: Origin) {
+        self.declared.enter(name, body, css, origin);
         if raw_attr(body, NO_DIRECTION).is_some() {
             self.dir = Some(Dir::Unsaid);
         } else if let Some(dir) = declared_direction(body, css) {
@@ -91,12 +105,13 @@ impl ParaLook {
             [b'h', d @ b'1'..=b'6'] => Some(format!("Heading{}", char::from(*d))),
             _ => None,
         };
-        if let Some(style) = attr(body, "data-nge-style")
-            .filter(|s| !s.is_empty())
-            .map(|s| s.into_owned())
-            .or(heading)
-        {
-            self.style = Some(style.into());
+        let style = attr(body, "data-nge-style").filter(|s| !s.is_empty());
+        if style.is_some() || heading.is_some() {
+            self.style = style.map(|id| PStyle {
+                id: id.into(),
+                name: attr(body, STYLE_NAME).map(|name| name.into()),
+            });
+            self.heading = heading.map(Into::into);
         }
         if let Some(list) = declared_mso_list(css) {
             self.mso_list = Some(list);
@@ -118,6 +133,10 @@ impl ParaLook {
         }
     }
 }
+
+/// The name of the style beside its id (`data-nge-style`), where the id does
+/// not say it.
+pub(crate) const STYLE_NAME: &str = "data-nge-style-name";
 
 /// The colour an element's background is painted in; `None`: it says nothing
 /// or paints nothing.
@@ -227,11 +246,16 @@ pub(crate) fn declares_mso_list_ignore(css: &str) -> bool {
 /// an explicit, DIRECT direction, so `ApplyStyle` keeps it, issue #218, and
 /// the `.docx` writer emits `<w:bidi>`), and, issue #714, its alignment
 /// (direct), its paragraph style, and — inside the list `item` — its list
-/// membership ([`HtmlTarget::place_in_item`]). The target's style cascade then
+/// membership ([`HtmlTarget::place_in_item`]); issue #1085, everything else it
+/// looks like ([`Declared::direct`]). The target's style cascade then
 /// re-derives the resolved properties ([`HtmlTarget::cascade`]).
+///
+/// `styled`: the table around it, if there is one, gives it here what it gave
+/// it where it was copied.
 pub(crate) fn finish_paragraph(
     p: &mut Paragraph,
     look: &ParaLook,
+    styled: bool,
     item: Option<(&mut ListTag, &mut ItemTag)>,
     target: &mut HtmlTarget<'_>,
 ) {
@@ -239,14 +263,29 @@ pub(crate) fn finish_paragraph(
         Some(Dir::Auto) => first_strong(&p.text),
         said => said.and_then(Dir::fixed),
     };
+    let known = look.style.as_ref().and_then(|s| target.paragraph_style(s));
+    /* Its own style and its table's say the rest here as they did there. */
+    let styled = styled && known.is_some() == look.style.is_some();
+    let ours = look.declared.is_own();
+    p.style_id = known.or_else(|| {
+        let heading = look.heading.as_ref().filter(|_| !ours || !styled)?;
+        target.paragraph_style(&PStyle {
+            id: Rc::clone(heading),
+            name: None,
+        })
+    });
     if let Some(d) = declared {
-        p.props.direction = Some(d);
         p.direct_overrides.direction = Some(d);
     }
-    if let Some(align) = look.align {
-        /* Google Docs writes `right` on an Arabic paragraph without a
-        direction. */
-        let rtl = declared.or_else(|| first_strong(&p.text)) == Some(TextDirection::Rtl);
+    /* Google Docs writes `right` on an Arabic paragraph without a direction. */
+    let rtl = declared.or_else(|| first_strong(&p.text)) == Some(TextDirection::Rtl);
+    let in_list = item.is_some() || look.mso_list.is_some();
+    let given = target.given_to(p);
+    let own = look.declared.direct(rtl, (styled, in_list), &given);
+    p.direct_overrides = std::mem::take(&mut p.direct_overrides).merged_with(own);
+    /* What the style gave is in our CSS as well. */
+    let all = !(ours && styled);
+    if let Some(align) = look.align.filter(|_| all) {
         let a = match align {
             CssAlign::Start => Alignment::Start,
             CssAlign::End => Alignment::End,
@@ -257,14 +296,12 @@ pub(crate) fn finish_paragraph(
             CssAlign::Right if rtl => Alignment::Start,
             CssAlign::Right => Alignment::End,
         };
-        p.props.alignment = Some(a);
         p.direct_overrides.alignment = Some(a);
     }
-    if let Some(shade) = look.shade {
-        p.props.shading = Some(shade);
+    if let Some(shade) = look.shade.filter(|_| all) {
         p.direct_overrides.shading = Some(shade);
     }
-    p.style_id = look.style.as_deref().map(str::to_owned);
+    p.props = p.direct_overrides.clone();
     if let Some(item) = item {
         target.place_in_item(p, item);
         return;
@@ -401,12 +438,13 @@ impl Para {
 
     /// The paragraph, its text finished; `None`: there was only white space
     /// between two elements. `block` is what the block element around it
-    /// makes of its text, `item` the list item it is in, `space` learns
-    /// whether a space the page does not show stood at its end.
+    /// makes of its text, `styled` as for [`finish_paragraph`], `item` the
+    /// list item it is in, `space` learns whether a space the page does not
+    /// show stood at its end.
     pub(crate) fn finish(
         mut self,
         block: &Look,
-        para: &ParaLook,
+        (para, styled): (&ParaLook, bool),
         item: Option<(&mut ListTag, &mut ItemTag)>,
         target: &mut HtmlTarget<'_>,
         space: &mut bool,
@@ -473,7 +511,7 @@ impl Para {
         if block.hides {
             mark.vanish = Some(true);
         }
-        finish_paragraph(&mut p, para, item, target);
+        finish_paragraph(&mut p, para, styled, item, target);
         /* What is off where the paragraph's style has it off says nothing. */
         for run in &mut p.spans {
             let named = run.style.char_style.clone();

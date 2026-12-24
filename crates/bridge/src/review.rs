@@ -40,7 +40,8 @@ pub enum ChangeTarget {
     Next,
     /// The one before the selection, the last before the first.
     Previous,
-    /// The one with this `revision_id` (a row of the review pane).
+    /// The one the record with this `revision_id` is part of (a card of the
+    /// review pane).
     Change { id: u32 },
 }
 

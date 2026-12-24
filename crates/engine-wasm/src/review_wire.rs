@@ -210,6 +210,7 @@ impl Engine {
             | Event::FindResults { .. }
             | Event::FindHighlights { .. }
             | Event::TableStyleGallery { .. }
+            | Event::TextFields { .. }
             | Event::Announcement { .. }
             | Event::CommentHighlights { .. }
             | Event::ChangeBars { .. }

@@ -79,7 +79,9 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
     const [decisionError, setDecisionError] = createSignal<string | undefined>(undefined);
     const decide = async (action: 'recover' | 'discard', id?: string): Promise<void> => {
         if (busy()) return;
-        setBusy(true);
+        /* A discarded offer is gone at once; the others can be decided while
+           the browser still deletes it. */
+        setBusy(action === 'recover');
         setDecisionError(undefined);
         try {
             if (action === 'recover') await engine.recoverPreviousSession?.(id);

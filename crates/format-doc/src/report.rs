@@ -29,6 +29,9 @@ pub enum LegacyContent {
     /// The style sheet or the font table is damaged: the styles (or the
     /// font names) it could not read were not imported.
     Styles,
+    /// Tracked changes of a table's formatting, which the model does not hold
+    /// (issue #660), or the names of the authors, which are damaged.
+    TrackedChanges,
 }
 
 impl LegacyContent {
@@ -58,6 +61,10 @@ impl LegacyContent {
             LegacyContent::Styles => {
                 "the style sheet or font table, which is damaged: what could not be read was \
                  imported as direct formatting only"
+            }
+            LegacyContent::TrackedChanges => {
+                "tracked changes of a table's formatting, which show as accepted, or the names of \
+                 the authors, which are damaged"
             }
         }
     }

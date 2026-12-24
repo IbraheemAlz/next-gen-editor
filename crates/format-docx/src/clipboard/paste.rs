@@ -57,6 +57,7 @@ pub struct ObjectPaster<'a> {
     shown: OnceCell<HashSet<String>>,
     /// What is left of [`ROOM`].
     room: Cell<u64>,
+    in_line: bool,
 }
 
 impl<'a> ObjectPaster<'a> {
@@ -67,7 +68,15 @@ impl<'a> ObjectPaster<'a> {
             family: doc_family(target),
             shown: OnceCell::new(),
             room: Cell::new(ROOM),
+            in_line: false,
         }
+    }
+
+    /// With every object in the line, also one that floats where it comes
+    /// from.
+    pub fn in_line(mut self, in_line: bool) -> Self {
+        self.in_line = in_line;
+        self
     }
 
     /// With room for `bytes` unpacked bytes.
@@ -366,6 +375,10 @@ impl Place for Arriving<'_, '_> {
 
     fn takes_hidden(&self) -> bool {
         true
+    }
+
+    fn in_line(&self) -> bool {
+        self.paster.in_line
     }
 
     fn family(&self) -> NsFamily {

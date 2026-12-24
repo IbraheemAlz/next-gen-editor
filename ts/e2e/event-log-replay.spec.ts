@@ -287,10 +287,22 @@ async function editWithFailingSnapshots(page: Page, failures?: number) {
     await snapshotted(page);
     const tried = await failWrites(page, ['snapshots'], failures);
     const clock = await hurryWorker(page);
+    await page.evaluate(() => {
+        const w = window as any;
+        w.__warned = new Promise((resolve) =>
+            w.__engineClient.subscribe((evt: any) => {
+                if (evt.type === 'CHECKPOINT_STATE' && !evt.ok) resolve(evt.failures);
+            }),
+        );
+    });
     await insert(page, 'x');
     /** The waits before each retry (1.5 s is the idle snapshot's). */
     const retries = async () => (await clock.delays()).filter((ms) => ms !== 1500);
-    return { tried, retries };
+    /** How many writes had failed when the shell was warned. Not the count a
+     *  moment later: the banner takes room, the page reports its new size, and
+     *  the snapshot after that command fails as well. */
+    const warnedAfter = () => page.evaluate(() => (window as any).__warned as Promise<number>);
+    return { tried, retries, warnedAfter };
 }
 
 test('a failed snapshot write is retried without new commands; the third attempt lands (#333)', async ({
@@ -315,16 +327,13 @@ test('a failed snapshot write is retried without new commands; the third attempt
 test('exhausted snapshot-write retries raise the "not being checkpointed" warning (#333)', async ({
     page,
 }) => {
-    const { retries } = await editWithFailingSnapshots(page);
+    const { retries, warnedAfter } = await editWithFailingSnapshots(page);
     const banner = page.locator('.nge-recovery-banner');
     await expect(banner).toBeVisible();
     await expect(banner).toHaveAttribute('role', 'alert');
     await expect(banner).toHaveAttribute('data-kinds', 'checkpoint-failing');
     expect(await retries(), 'the last retry is what raises it').toEqual([2000, 4000, 8000]);
-    expect(
-        await page.evaluate(() => (window as any).__engineClient.checkpointFailures as number),
-        'initial write + 3 retries',
-    ).toBe(4);
+    expect(await warnedAfter(), 'initial write + 3 retries').toBe(4);
 
     /* The store heals: the next checkpoint lands and the warning goes. */
     await failWrites(page, ['snapshots'], 0);

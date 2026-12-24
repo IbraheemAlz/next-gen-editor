@@ -5,7 +5,7 @@ import { appendStoredEntry } from './zip-append';
  * stable `revision_id`, not by its range. Tika-792's shape (Apache POI
  * corpus, `tools/roundtrip` `TIKA_792_BODY`) has a deletion NESTED in a
  * move destination over the same byte range (`<w:moveTo><w:del>`): two
- * rows, one range — range addressing could only ever reach the inner
+ * changes, one range — range addressing could only ever reach the inner
  * one. Accepting / rejecting either half of the tracked move resolves
  * the whole move (both halves share its `move_name`). Assertions ride
  * the sidebar rows (engine truth from `revisions_snapshot`) and command
@@ -94,10 +94,17 @@ test('every sidebar row is addressable by id; a tracked move resolves as a pair'
     const refresh = sidebar.getByRole('button', { name: 'Refresh' });
     const rows = sidebar.locator('.nge-tc__row');
     await refresh.click();
-    await expect(rows).toHaveCount(5);
+    /* The two deletions touch: one change. */
+    await expect(rows.locator('.nge-tc__kind')).toHaveText([
+        'Deleted',
+        'Moved to',
+        'Inserted',
+        'Moved from',
+    ]);
+    await expect(rows.locator('.nge-tc__words')).toHaveText(['s.', '.', 'b', 'b']);
     const ids = await rows.evaluateAll((els) => els.map((e) => e.getAttribute('data-revision-id')));
     expect(ids.every((id) => id !== null && /^\d+$/.test(id))).toBe(true);
-    expect(new Set(ids).size).toBe(5);
+    expect(new Set(ids).size).toBe(4);
     /* The deletion and the move destination over "." share one range. */
     const moveTo = sidebar.locator('.nge-tc__row--move-to');
     await expect(moveTo).toHaveCount(1);
@@ -107,8 +114,8 @@ test('every sidebar row is addressable by id; a tracked move resolves as a pair'
        "b" goes, with the insertion nested in it); both deletions stay
        listed — one undo step. */
     await moveTo.getByRole('button', { name: 'Accept revision' }).click();
-    await expect(rows).toHaveCount(2);
-    await expect(sidebar.locator('.nge-tc__row--delete')).toHaveCount(2);
+    await expect(rows).toHaveCount(1);
+    await expect(sidebar.locator('.nge-tc__row--delete')).toContainText('s.');
     await expect(sidebar.locator('.nge-tc__row--move-from')).toHaveCount(0);
     expect(await depth(page)).toBe(before + 1);
 
@@ -116,7 +123,7 @@ test('every sidebar row is addressable by id; a tracked move resolves as a pair'
        deletion nested in it) goes too; the source keeps its insertion. */
     await page.evaluate(() => (window as any).__dispatch({ type: 'UNDO' }));
     await refresh.click();
-    await expect(rows).toHaveCount(5);
+    await expect(rows).toHaveCount(4);
     await sidebar
         .locator('.nge-tc__row--move-from')
         .getByRole('button', { name: 'Reject revision' })
