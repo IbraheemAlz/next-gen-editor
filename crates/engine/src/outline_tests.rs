@@ -52,7 +52,8 @@ fn headings_are_listed_in_document_order() {
                 cell(vec![heading("Covered", 1)], VMergeRole::Continue),
             ],
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     };
     let d = doc(vec![

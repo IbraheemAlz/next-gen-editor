@@ -7,6 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('./tab-session', () => ({
     claimTabSession: async () => ({ token: 't', db: 'engine-log', sweptArchives: 0 }),
+    keepSweeping: () => ({ look: async () => undefined, stop: () => undefined }),
+    makeRoom: async () => undefined,
+    waitingSessions: async () => 0,
 }));
 
 import { EngineClient } from './engine-client';
@@ -110,6 +113,26 @@ describe('the file of the worker does not come (#1135)', () => {
         newest().answer('RECOVER', RECOVERED);
         await second.done;
         expect(client.holdsDocument).toBe(true);
+    });
+
+    it('keeps for the next one what was typed when the last one died (#98)', async () => {
+        await booted();
+        for (const text of ['x', 'y', 'z']) {
+            client.dispatch({ type: 'INSERT_TEXT', at: undefined, text }).catch(() => undefined);
+        }
+        const { id } = newest().sent.at(-3)!;
+        newest().say({ id, ok: false, trap: true, error: 'unreachable' });
+        const recovery = await recover();
+        newest().onerror?.({});
+        await expect(recovery.done).rejects.toThrow('could not be loaded');
+
+        void client.restartInPlace();
+        await vi.waitFor(() => expect(onCrash).toHaveBeenCalledTimes(2));
+        await recover();
+        const { commands } = newest().sent.find((m) => m.type === 'RECOVER') as unknown as {
+            commands: { cmd: { text: string } }[];
+        };
+        expect(commands.map((row) => row.cmd.text).join('')).toBe('yz');
     });
 
     it('is told from a crash, which starts the next engine', async () => {

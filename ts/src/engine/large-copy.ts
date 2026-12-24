@@ -9,6 +9,7 @@
  *
  * Nothing but strings: the page names the pictures, the worker keeps them and
  * puts them back. */
+import type { Command } from './types';
 
 const TOO_LARGE = 'data-nge-media="too-large"';
 const COPY = 'data-nge-media-copy';
@@ -53,6 +54,12 @@ export function namedPictures(html: string): NamedPicture[] {
         return tag;
     });
     return found;
+}
+
+/** A paste the worker carries out in steps of its own (`large-paste.ts`), with
+ *  pictures that `cmd` only names: the event log gets those steps. */
+export function namesPictures(cmd: Command): cmd is Extract<Command, { type: 'PASTE_HTML' }> {
+    return cmd.type === 'PASTE_HTML' && namedPictures(cmd.html).length > 0;
 }
 
 /** `html` on its way to the clipboard as the copy `copy`. */

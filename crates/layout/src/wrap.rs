@@ -430,8 +430,10 @@ pub fn float_key(page: &PageBox, f: &FloatBox) -> Option<FloatKey> {
             match (b, cell) {
                 (LayoutBlock::Paragraph(p), None) => p.source_paragraph_id,
                 (LayoutBlock::Table(t), Some(c)) => {
-                    let inner = t.rows.get(c.row)?.cells.get(c.col)?.content.get(c.inner)?;
-                    inner.as_paragraph()?.source_paragraph_id
+                    let row = t.rows.get(c.row)?;
+                    let inner = row.cells.get(c.col)?.content.get(c.inner)?;
+                    row.first_paragraph
+                        .wrapping_add(inner.as_paragraph()?.source_paragraph_id)
                 }
                 _ => return None,
             }
