@@ -390,3 +390,131 @@ fn references_in_every_story_are_recorded() {
     let entries = e.undo.stored().revision_entries();
     assert!(!entries.is_empty() && entries.iter().all(|r| !r.at.story.is_body()));
 }
+
+/// One put in with review mode on stays an insertion through every update.
+#[test]
+fn a_new_table_of_contents_stays_an_insertion() {
+    let body = format!(
+        "{}{}{}{}",
+        p("In front."),
+        heading(1, "Boats"),
+        p("Some text."),
+        heading(2, "Ships")
+    );
+    let source = fixtures::docx_with_styles(&format!("{body}{A4}"), STYLES);
+    for at in [0, 3, 9] {
+        let mut e = open(&source);
+        track(&mut e, true);
+        let before = e.undo.stored().to_plain_text();
+        let evt = apply(
+            &mut e,
+            Command::InsertToc {
+                at: Some(bpos_top(0, at)),
+                switches: Default::default(),
+            },
+        );
+        assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+        let made = e.undo.stored().revision_entries().len();
+        /* One heading less, then one more, each taken back. */
+        for (says, to, from) in [
+            ("Boats", "Normal", "Heading1"),
+            ("Some text.", "Heading1", "Normal"),
+        ] {
+            for id in [to, from] {
+                let tree = e.undo.stored().clone();
+                let is = |b: &engine::Block| b.as_paragraph().is_some_and(|p| p.text == says);
+                let block = tree.blocks.iter().rposition(is).expect("the paragraph") as u32;
+                let range = BridgeLogicalRange {
+                    start: bpos_top(block, 0),
+                    end: bpos_top(block, 0),
+                };
+                track(&mut e, false);
+                apply(
+                    &mut e,
+                    Command::ApplyStyle {
+                        range: Some(range),
+                        style_id: Some(id.into()),
+                    },
+                );
+                track(&mut e, true);
+                update(&mut e);
+                let entries = e.undo.stored().revision_entries();
+                let added = |r: &&engine::RevisionEntry| r.revision.kind == RevisionKind::Insert;
+                assert_eq!(entries.iter().filter(added).count(), entries.len());
+                assert_eq!(entries.len() == made, id == from, "{at}: {says} {id}");
+            }
+        }
+        assert_eq!(e.undo.stored().revision_entries().len(), made, "{at}");
+        apply(&mut e, Command::RejectAllRevisions);
+        let tree = e.undo.stored();
+        assert_eq!(tree.to_plain_text(), before, "{at}");
+        assert!(tree.toc_regions().is_empty() && tree.revision_entries().is_empty());
+        let field = |b: &engine::Block| b.as_paragraph().is_some_and(|p| !p.fields.is_empty());
+        assert!(
+            !tree.blocks.iter().any(field),
+            "{at}: no end of the field stays"
+        );
+    }
+}
+
+/// A table of figures, whose entries have a style of their own.
+#[test]
+fn a_table_of_figures_brought_up_to_date_is_recorded() {
+    let listed = |says: &str, page: &str, lead: &str| {
+        format!(
+            "<w:p><w:pPr><w:pStyle w:val=\"TableofFigures\"/><w:tabs><w:tab w:val=\"right\" \
+             w:leader=\"dot\" w:pos=\"9016\"/></w:tabs></w:pPr>{lead}{}<w:r><w:tab/></w:r>{}</w:p>",
+            text(says),
+            text(page)
+        )
+    };
+    let begins = TOC_BEGINS.replace("TOC \\o \"1-3\" \\h \\z \\u", "TOC \\z \\c \"Figure\"");
+    let style = "<w:style w:type=\"paragraph\" w:styleId=\"TableofFigures\">\
+        <w:name w:val=\"table of figures\"/><w:basedOn w:val=\"Normal\"/></w:style>\
+        <w:style w:type=\"paragraph\" w:styleId=\"Caption\"><w:name w:val=\"caption\"/>\
+        <w:basedOn w:val=\"Normal\"/></w:style>";
+    for styles in [STYLES.to_owned() + style, STYLES.to_owned()] {
+        let named = styles.contains("TableofFigures");
+        let body = format!(
+            "{}{}<w:p>{FIELD_ENDS}</w:p>{}{}{}",
+            listed("Figure 1: Rafts", "3", &begins),
+            listed("Figure 2: Ships", "1", ""),
+            caption(1, "1", ": Boats"),
+            p("Between them."),
+            caption(2, "2", ": Ships")
+        );
+        let body = match named {
+            true => body,
+            false => body.replace("<w:pStyle w:val=\"TableofFigures\"/>", ""),
+        };
+        check(
+            &fixtures::docx_with_styles(&format!("{body}{A4}"), &styles),
+            &update,
+        );
+    }
+}
+
+/// Deleting a whole table of contents leaves nothing of the field, as without
+/// review mode, and is taken back whole.
+#[test]
+fn a_deleted_table_of_contents_goes_whole() {
+    let headings = [(1, "Boats"), (2, "Ships")];
+    let listed = [(1, "Boats", "1"), (2, "Ships", "1")];
+    for end in [End::Behind, End::InFrontOf, End::Inside] {
+        let source = contents(&listed, &headings, end);
+        let tree = open(&source);
+        let r = tree.undo.stored().toc_regions().remove(0);
+        for command in [Command::DeleteRange {
+            range: BridgeLogicalRange {
+                start: bpos_top(r.first, 0),
+                end: bpos_top(r.last, r.tail_end),
+            },
+        }] {
+            println!("{end:?} {command:?}");
+            check(&source, &|e| {
+                let evt = apply(e, command.clone());
+                assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+            });
+        }
+    }
+}
