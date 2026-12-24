@@ -882,3 +882,24 @@ fn any_keys_leave_a_formula_that_opens_as_it_was() {
         }
     }
 }
+
+/// L6 of the night review of 2026-12-24 - parentheses that begin with a script
+/// were read as prescripts whatever stood behind it, and that was lost.
+#[test]
+fn a_bracket_with_more_than_scripts_in_it_loses_nothing() {
+    for linear in [
+        "(^13 C)O",
+        "(^2 H+^3 H)n",
+        "(_a^b_c)x",
+        "(_a+b^c)x",
+        "(_^b)x",
+    ] {
+        let mut editor = MathEditor::new(false, MathJustify::CenterGroup);
+        assert!(editor.insert_linear(linear).is_ok(), "{linear}");
+        let (formula, _) = editor.close().unwrap();
+        let text = formula.linear_text();
+        for c in linear.chars().filter(|c| c.is_alphanumeric()) {
+            assert!(text.contains(c), "{linear}: {text}");
+        }
+    }
+}

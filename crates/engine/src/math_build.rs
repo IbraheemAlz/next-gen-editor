@@ -369,6 +369,14 @@ struct Part {
     group: bool,
 }
 
+/// What a script may begin with, or be: `x^-1`, `x^+`, `x^*`.
+fn is_sign(item: &Item) -> bool {
+    matches!(
+        item,
+        Item::Char('+' | '-' | '−' | '*' | '∗' | '±' | '∓' | '⊥' | '†' | '⋆', _)
+    )
+}
+
 impl Part {
     fn plain(row: Row) -> Self {
         Self { row, group: false }
@@ -716,16 +724,7 @@ impl Parser {
 
     fn simple_here(&mut self, signed: bool) -> Result<Part, MathTooLarge> {
         let mut row = Row::new();
-        if signed
-            && matches!(
-                self.input.get(self.at),
-                Some(Item::Char(
-                    '+' | '-' | '−' | '*' | '∗' | '±' | '∓' | '⊥' | '†' | '⋆',
-                    _
-                ))
-            )
-            && self.at < self.end
-        {
+        if signed && self.at < self.end && self.input.get(self.at).is_some_and(is_sign) {
             row.push(self.take());
         }
         let signs = row.len();
@@ -861,18 +860,19 @@ impl Parser {
             return Ok(None);
         };
         let from = self.at;
-        /* Only scripts between the parentheses, and something behind them. */
-        let mut at = from + 1;
+        /* Only one pair of scripts between the parentheses, and something
+        behind them: whatever else stands there (`(^13 C)O`) has no place in
+        prescripts and would be lost. */
+        let (mut at, mut last, mut turns) = (from + 1, None, 0);
         while at < close {
-            match class(&self.input[at]) {
-                Class::Script { .. } => at += 1,
+            let Class::Script { up } = class(&self.input[at]) else {
+                return Ok(None);
+            };
+            turns += usize::from(last.is_some_and(|before: bool| before != up));
+            last = Some(up);
+            match self.behind_operand(at + 1, close) {
+                Some(to) if turns < 2 => at = to,
                 _ => return Ok(None),
-            }
-            while at < close && !matches!(class(&self.input[at]), Class::Script { .. }) {
-                at = match self.partners[at] {
-                    Some(to) if to > at && to < close => to + 1,
-                    _ => at + 1,
-                };
             }
         }
         if self.class_at(close + 1).is_none_or(|c| {
@@ -896,6 +896,38 @@ impl Parser {
         ];
         let row = vec![self.make(MathKind::PreScripts, slots)?];
         self.scripts(row).map(Some)
+    }
+
+    /// Where the operand of a script ends that begins at `at`, in front of
+    /// `end`: letters and digits, a bracket or an object, with or without a
+    /// sign. `None` for anything else.
+    fn behind_operand(&self, at: usize, end: usize) -> Option<usize> {
+        let class_at = |i: usize| (i < end).then(|| class(&self.input[i]));
+        let signed = at < end && is_sign(&self.input[at]);
+        let mut to = at + usize::from(signed);
+        match class_at(to) {
+            None | Some(Class::Script { .. }) => signed.then_some(to),
+            Some(Class::Object | Class::Hole) => Some(to + 1),
+            Some(Class::Open) => {
+                let close = self.partners[to].filter(|&c| c > to + 1 && c < end);
+                close.map(|c| c + 1)
+            }
+            Some(Class::Letter | Class::Digit) => {
+                /* A mark stands on a letter. */
+                let mut on_letter = false;
+                while let Some(class) = class_at(to) {
+                    match class {
+                        Class::Letter => on_letter = true,
+                        Class::Digit => on_letter = false,
+                        Class::Mark if on_letter => {}
+                        _ => break,
+                    }
+                    to += 1;
+                }
+                Some(to)
+            }
+            _ => None,
+        }
     }
 
     /// `_a^b x`: with nothing in front of them, two scripts belong to what
