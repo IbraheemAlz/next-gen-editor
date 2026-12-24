@@ -9,7 +9,7 @@ fn bold() -> SpanStyle {
         char_style: Some("Strong".into()),
         lang: Some(Box::new(Lang {
             val: Some("en-GB".into()),
-            bidi: None,
+            ..Default::default()
         })),
         ..Default::default()
     }

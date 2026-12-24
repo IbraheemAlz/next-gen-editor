@@ -1546,34 +1546,31 @@ fn fold_rpr_child(xml: &[u8]) -> Option<SpanStyle> {
     if !matches!(reader.read_event_into(&mut buf).ok()?, Event::Eof) {
         return None;
     }
-    /* Issue #355 — a `Name` slot binding only records which slots the
-    element spells a name on; the names themselves are compared through
-    `font_family` / `raw_font_family` / `font_family_cs`. So a source
-    `<w:rFonts w:ascii="Cambria"/>` still reads like the regenerated
-    `w:ascii` + `w:hAnsi` spelling of the same model and keeps its own
-    bytes. Theme bindings are compared as read. */
-    if let Some(b) = style.font_bindings.take() {
-        let theme_only = |slot: Option<engine::FontBinding>| {
-            slot.filter(|v| matches!(v, engine::FontBinding::Theme(_)))
-        };
-        let b = engine::RunFontBindings {
-            ascii: theme_only(b.ascii),
-            h_ansi: theme_only(b.h_ansi),
-            east_asia: theme_only(b.east_asia),
-            cs: theme_only(b.cs),
-        };
-        style.font_bindings = (!b.is_empty()).then(|| Box::new(b));
+    /* Issue #355 — an empty name on `cs`, which the model cannot hold, is
+    not written: a source `<w:rFonts w:ascii="X" w:cs=""/>` reads like the
+    regenerated element without it and keeps its own bytes. */
+    let empty_cs = style.font_family_cs.is_none();
+    if let Some(mut b) = style.font_bindings.take() {
+        let name = Some(engine::FontBinding::Name);
+        if empty_cs && b.cs == name {
+            b.cs = None;
+        }
+        let pair = b.ascii == name && b.h_ansi == name;
+        let only_a_pair = pair && b.east_asia.is_none() && b.cs.is_none();
+        style.font_bindings = (!b.is_empty() && !only_a_pair).then_some(b);
     }
     Some(style)
 }
 
 /// Issue #249 — attributes of a modeled `<w:rPr>` child the model does not
-/// own: a CHANGED value keeps them (`w:eastAsia` / `w:hint` survive a font
-/// change, `w:color` an underline-style change). Everything else is owned
-/// — a stale `w:themeColor` must never override a new explicit colour.
-fn rpr_attr_is_unowned(elem: &[u8], attr: &[u8]) -> bool {
+/// own: a CHANGED value keeps them (`w:hint` survives a font change, and the
+/// name Word caches beside an East Asian theme font as long as `regenerated`
+/// still has that; `w:color` an underline-style change). Everything else is
+/// owned — a stale `w:themeColor` must never override a new explicit colour.
+fn rpr_attr_is_unowned(elem: &[u8], attr: &[u8], regenerated: &str) -> bool {
     match elem {
-        b"w:rFonts" => matches!(attr, b"w:eastAsia" | b"w:eastAsiaTheme" | b"w:hint"),
+        b"w:rFonts" if attr == b"w:eastAsia" => regenerated.contains(" w:eastAsiaTheme="),
+        b"w:rFonts" => attr == b"w:hint",
         b"w:u" => matches!(
             attr,
             b"w:color" | b"w:themeColor" | b"w:themeShade" | b"w:themeTint"
@@ -1661,7 +1658,7 @@ pub fn adopt_source_rpr_children(children: &mut Vec<(u16, String)>, source: &[u8
                 let extra: Vec<(Vec<u8>, Vec<u8>)> = twins[i]
                     .1
                     .iter()
-                    .filter(|(k, _)| rpr_attr_is_unowned(&name, k))
+                    .filter(|(k, _)| rpr_attr_is_unowned(&name, k, xml))
                     .cloned()
                     .collect();
                 if !extra.is_empty() {

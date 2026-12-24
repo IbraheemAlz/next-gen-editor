@@ -27,6 +27,7 @@ import {
 import { SdkShelf } from './sdk-bridge';
 import { AccessibilityTree } from './components/AccessibilityTree';
 import { Announcements } from './components/Announcements';
+import { declareEmojiFaces } from './emojiFaces';
 import { EngineClient, type RecoveryCause } from './engine/engine-client';
 import { onDocumentSwap } from './state/document-swap';
 import {
@@ -333,6 +334,9 @@ export function App() {
        loaded by either path is cached once. Manifest: public/fonts.json. */
     const fontRegistry = createFontRegistry(client);
     installDevHook('__fontRegistry', fontRegistry);
+    createEffect(() => {
+        if (fontRegistry.manifestReady()) void fontRegistry.loadManifest().then(declareEmojiFaces);
+    });
 
     /* Issue #86 — D5.7 telemetry opt-in flag, shared with `SettingsMenu`
        (via `TelemetryProvider`, wired in `SdkShelf`) and the collector

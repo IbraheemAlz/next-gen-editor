@@ -404,7 +404,7 @@ fn language_and_script_stay_and_the_unmodeled_look_is_carried() {
             SpanStyle {
                 lang: Some(Box::new(Lang {
                     val: Some("fr-FR".into()),
-                    bidi: None,
+                    ..Default::default()
                 })),
                 grab_bag: bag(&[
                     b"<w:spacing w:val=\"40\"/>",
@@ -421,8 +421,8 @@ fn language_and_script_stay_and_the_unmodeled_look_is_carried() {
             4,
             SpanStyle {
                 lang: Some(Box::new(Lang {
-                    val: None,
                     bidi: Some("ar-SA".into()),
+                    ..Default::default()
                 })),
                 rtl: Some(true),
                 grab_bag: bag(&[

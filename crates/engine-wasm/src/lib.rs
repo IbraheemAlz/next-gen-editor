@@ -104,6 +104,7 @@ mod mark_selection;
 /// fingerprints, so a re-minted key is decoded again).
 mod media_registry;
 mod missing_glyphs;
+mod mixed_look;
 mod note_nav;
 mod note_separators;
 /// Issues #1024 / #903 — a picture, shape or line selected as an object.
@@ -121,6 +122,7 @@ mod paragraph_cache_key;
 mod paragraph_decor;
 mod paragraph_gap;
 mod pdf_semantics;
+mod picked_font;
 /// Issue #853 — crop, turn, mirror, size and place of a picture.
 mod picture_commands;
 mod picture_insert;
@@ -1529,12 +1531,12 @@ type FaceMap = HashMap<String, Arc<LoadedFont>>;
 /// the run's size, raised by its sub / superscript shift. `None` when that
 /// face is not in `faces`.
 fn run_caret_extents(run: &layout::VisualRun, faces: &FaceMap) -> Option<(f32, f32)> {
-    let face = run
+    let metrics = run
         .metrics_font
         .as_deref()
-        .and_then(|id| faces.get(id))
-        .or_else(|| faces.get(&run.font))?;
-    let (ascent, descent) = face.line_metrics().caret_extents(run.attrs.px_size);
+        .and_then(|id| text_pipeline::line_metrics_of(faces, id))
+        .or_else(|| text_pipeline::line_metrics_of(faces, &run.font))?;
+    let (ascent, descent) = metrics.caret_extents(run.attrs.px_size);
     let shift = run.attrs.baseline_shift_px;
     (ascent.is_finite() && descent.is_finite() && shift.is_finite())
         .then_some((ascent + shift, descent - shift))
@@ -3343,13 +3345,6 @@ fn font_family_id(family: &EngineFontFamily) -> &str {
     family.id()
 }
 
-/// Parse a toolbar font-family id back to the document-model enum. Unknown ids
-/// (any font registered in `fonts.json` beyond the three seed faces) resolve to
-/// a `Custom` face rather than being dropped — issue #23.
-fn parse_font_family(id: &str) -> Option<EngineFontFamily> {
-    EngineFontFamily::from_id(id)
-}
-
 /// Phase 7 — Word's default hyperlink character style colour, mirroring the
 /// stock "Hyperlink" character style. Used as the overlay tint when a
 /// hyperlink range's underlying run carries the default (black) colour.
@@ -4447,65 +4442,38 @@ impl<'a> StyleContext<'a> {
         }
     }
 
-    /// Issue #355 — the layout font ids for a cascade-merged run style:
-    /// `(Latin slot, complex-script slot)`, theme bindings resolved
-    /// through the document theme (`SpanStyle::resolve_font`). Which of the
-    /// two a run shows is [`Self::run_face`]'s to say.
-    ///
-    /// `text` (the run's own characters) picks both: its non-complex
-    /// characters the Latin slot — `ascii` for ASCII text, `hAnsi` for
-    /// anything else (§17.3.2.26) — and its first complex-script
-    /// character the theme's supplemental script entry (`Arab` for Arabic,
-    /// `Hebr` for Hebrew, …; `Arab` when the run has none, e.g. the
-    /// empty composition probe).
-    fn run_font_ids(
-        &self,
-        style: &engine::SpanStyle,
-        text: &str,
-    ) -> (Option<String>, Option<String>) {
-        let id = |class, hint| {
-            style
-                .resolve_font(self.theme, class, hint)
-                .map(|r| font_family_id(&r.family).to_string())
-        };
-        let high_ansi = text
-            .chars()
-            .any(|c| !c.is_ascii() && !text_pipeline::is_complex_script(c));
-        let latin = if high_ansi {
-            engine::FontClass::HighAnsi
-        } else {
-            engine::FontClass::Latin
-        };
-        let script = text
-            .chars()
-            .find_map(text_pipeline::complex_script_tag)
-            .unwrap_or("Arab");
-        (
-            id(latin, None),
-            id(engine::FontClass::ComplexScript, Some(script)),
-        )
+    /// Issue #355 — the layout id of the font a cascade-merged run style
+    /// names for `class`, theme bindings resolved through the document theme
+    /// (`SpanStyle::resolve_font`; complex-script text in Arabic). For what
+    /// is set without a text to look at; the text of a run is
+    /// [`push_run_spans`]'s to cut.
+    fn font_id(&self, style: &engine::SpanStyle, class: engine::FontClass) -> Option<String> {
+        let script = (class == engine::FontClass::ComplexScript).then_some("Arab");
+        let font = style.resolve_font(self.theme, class, script)?;
+        Some(font_family_id(&font.family).to_string())
     }
 
-    /// Issue #852 — the size, weight, slant and face of a run whose
-    /// cascade-merged style is `style`. A run holds two sets of them and
+    /// Issue #852 — the size, weight and slant of a run whose cascade-merged
+    /// style is `style`, in the one `font` its text shows
+    /// (`SpanStyle::font_of`). A run holds two sets of them and
     /// shows all its characters in ONE: the complex-script set when it is
     /// marked (`SpanStyle::forces_complex_script`), whatever script its
     /// letters are in, else the Latin one. A value the set does not name is
     /// the document's default, never the other set's.
-    fn run_face(&self, style: &engine::SpanStyle, text: &str) -> RunFace {
-        let (latin, cs) = self.run_font_ids(style, text);
+    fn run_face(&self, style: &engine::SpanStyle, font: Option<&EngineFontFamily>) -> RunFace {
+        let family = font.map(|f| font_family_id(f).to_string());
         match style.forces_complex_script() {
             true => RunFace {
                 size: style.font_size_cs,
                 bold: style.bold_cs.unwrap_or(false),
                 italic: style.italic_cs.unwrap_or(false),
-                family: cs,
+                family,
             },
             false => RunFace {
                 size: style.font_size,
                 bold: style.bold.unwrap_or(false),
                 italic: style.italic.unwrap_or(false),
-                family: latin,
+                family,
             },
         }
     }
@@ -4629,22 +4597,20 @@ struct RunFace {
     family: Option<String>,
 }
 
-/// One layout span for `style` over `[start, end)` of `para_text`: the
+/// One layout span for `style` over `range`, whose text shows one `font`: the
 /// size (with the `<w:vertAlign>` shrink), colour, flags, resolved font
 /// id and order — before any caps split ([`push_caps_spans`]). Returns the
 /// span and its base px (the caps split's reference size).
-#[allow(clippy::too_many_arguments)]
 fn materialize_span(
-    para_text: &str,
     style: &engine::SpanStyle,
-    start: u32,
-    end: u32,
+    font: Option<&EngineFontFamily>,
+    range: std::ops::Range<u32>,
     sctx: StyleContext,
     default_size: f32,
     scale: f32,
 ) -> (StyleSpan, f32) {
-    let text = para_text.get(start as usize..end as usize).unwrap_or("");
-    let face = sctx.run_face(style, text);
+    let std::ops::Range { start, end } = range;
+    let face = sctx.run_face(style, font);
     let raw_base_px = face.size.unwrap_or(default_size) * scale;
     let vert = style.vert_align.unwrap_or(engine::VertAlign::Baseline);
     let (px_factor, shift_factor) = match vert {
@@ -4703,23 +4669,52 @@ fn build_style_spans(
     without `char_style`) takes the default character style over it. */
     let run_base = sctx.run_base(para.style_id.as_deref());
     let plain = sctx.text_style(&run_base, None);
-    let emit = |style: &engine::SpanStyle, start: u32, end: u32, out: &mut Vec<StyleSpan>| {
-        let (template, base_px) =
-            materialize_span(&para.text, style, start, end, sctx, default_size, scale);
-        push_caps_spans(&para.text, style, &template, base_px, out);
+    let mut emit = |style: &engine::SpanStyle, run: std::ops::Range<u32>| {
+        push_run_spans(
+            &para.text,
+            style,
+            run,
+            sctx,
+            default_size,
+            scale,
+            &mut spans,
+        );
     };
     for run in &para.spans {
         if run.start > cursor {
-            emit(&plain, cursor, run.start, &mut spans);
+            emit(&plain, cursor..run.start);
         }
         let effective = sctx.text_style(&run_base, Some(&run.style));
-        emit(&effective, run.start, run.end, &mut spans);
+        emit(&effective, run.start..run.end);
         cursor = run.end;
     }
     if cursor < len {
-        emit(&plain, cursor, len, &mut spans);
+        emit(&plain, cursor..len);
     }
     spans
+}
+
+/// The layout spans of `run`, a stretch of `text` in the cascade-merged
+/// `style`: one for each font its characters show (issue #415,
+/// `SpanStyle::font_stretches`), cut again where its capitals change size.
+fn push_run_spans(
+    text: &str,
+    style: &engine::SpanStyle,
+    run: std::ops::Range<u32>,
+    sctx: StyleContext,
+    default_size: f32,
+    scale: f32,
+    out: &mut Vec<StyleSpan>,
+) {
+    let shown = text.get(run.start as usize..run.end as usize);
+    style.font_stretches(sctx.theme, shown.unwrap_or(""), &mut |r, font| {
+        let part = match shown {
+            Some(_) => run.start + r.start as u32..run.start + r.end as u32,
+            None => run.clone(),
+        };
+        let (template, base_px) = materialize_span(style, font, part, sctx, default_size, scale);
+        push_caps_spans(text, style, &template, base_px, out);
+    });
 }
 
 /// Audit gap A.H3 — expand a single engine `StyleRun` into one or more
@@ -5120,15 +5115,21 @@ fn mark_line_metrics(
         &sctx.run_base(para.style_id.as_deref()),
         para.mark_style.as_deref(),
     );
-    let face = sctx.run_face(&style, "");
+    let face = sctx.run_face(&style, style.font_of(sctx.theme, "").as_ref());
     let script = match style.forces_complex_script() {
         true => text_pipeline::Script::Arabic,
         false => text_pipeline::Script::Latin,
     };
-    let r = fonts.resolve_detailed(script, face.family.as_deref(), face.bold, face.italic)?;
-    let measured = r.metrics_id.and_then(|id| fonts.face(id)).unwrap_or(r.face);
+    let r = layout::text_face(
+        fonts,
+        script,
+        face.family.as_deref(),
+        face.bold,
+        face.italic,
+    )?;
+    let measured = r.metrics_id.and_then(|id| fonts.line_metrics(id));
     Some((
-        measured.line_metrics(),
+        measured.unwrap_or(r.face.line_metrics()),
         face.size.unwrap_or(cfg.px_size) * scale,
     ))
 }
@@ -5683,7 +5684,7 @@ fn apply_page_decor(
         .run_defaults
         .clone()
         .merged_with(doc.line_number_style.clone().unwrap_or_default());
-    let number_family = sctx.run_font_ids(&number_run, "0").0;
+    let number_family = sctx.font_id(&number_run, engine::FontClass::Latin);
     let style = layout::decor::LineNumberStyle {
         family: number_family.as_deref(),
         px_size: number_run.font_size.unwrap_or(base_px) * scale,
@@ -7812,8 +7813,11 @@ fn empty_paragraph_mark(
     });
     let mark = sctx.text_style(&run_base, own_mark.as_ref());
     let doc_default = sctx.text_style(&sctx.run_base(None), None);
-    let (base_span, _) = materialize_span("", &doc_default, 0, 0, sctx, default_size, scale);
-    let (mark_span, _) = materialize_span("", &mark, 0, 0, sctx, default_size, scale);
+    let sized = |style: &engine::SpanStyle| {
+        let font = style.font_of(sctx.theme, "");
+        materialize_span(style, font.as_ref(), 0..0, sctx, default_size, scale).0
+    };
+    let (base_span, mark_span) = (sized(&doc_default), sized(&mark));
     let complex = mark.forces_complex_script();
     let pitch = match para.props.line_height {
         None | Some(engine::LineHeight::Auto { .. }) => {
@@ -9870,7 +9874,7 @@ struct CaretFontSlots {
 
 /// Issue #423 — the theme script tag for the complex-script slot at
 /// `offset`: the nearest complex-script character (back, then forward),
-/// as layout's `run_font_ids` takes the run's first; `Arab` when the
+/// as layout (`SpanStyle::font_of`) takes the run's first; `Arab` when the
 /// paragraph has none (the theme's Arabic row is the bidi default).
 fn caret_script_tag(para: &engine::Paragraph, offset: u32) -> &'static str {
     let text = para.text.as_str();
@@ -11509,21 +11513,25 @@ fn a11y_rows(
 ///
 /// Issues #359 / #104 / #249 — `font_slot` routes the size / weight /
 /// slant / family onto the Latin set, the complex-script twins, or (the
-/// default, Word's ribbon) both.
-fn patch_to_span_style(attrs: &TextAttrsPatch) -> SpanStyle {
-    let style = patch_to_latin_span_style(attrs);
+/// default, Word's ribbon) both. `family` is the one the patch's
+/// `font_family` names, `slot` where it goes ([`Engine::picked_font`]).
+fn patch_to_span_style(
+    attrs: &TextAttrsPatch,
+    family: Option<EngineFontFamily>,
+    slot: Option<bridge::FontSlot>,
+) -> SpanStyle {
+    let style = patch_to_latin_span_style(attrs, family);
     let style = text_effects::with_patch(style, attrs.effects)
         .with_color_behind(attrs.bg_color.map(|c| [c.r, c.g, c.b, c.a]));
-    match attrs.font_slot.unwrap_or_default() {
-        bridge::FontSlot::Both => style.with_cs_twins(),
-        bridge::FontSlot::Latin => style,
-        bridge::FontSlot::ComplexScript => style.into_cs_only(),
-    }
+    picked_font::into_font_slot(style, slot)
 }
 
 /// [`patch_to_span_style`] before the slot routing: every field on its
 /// Latin slot.
-fn patch_to_latin_span_style(attrs: &TextAttrsPatch) -> SpanStyle {
+fn patch_to_latin_span_style(
+    attrs: &TextAttrsPatch,
+    family: Option<EngineFontFamily>,
+) -> SpanStyle {
     SpanStyle {
         font_size: attrs.font_size,
         color: attrs.color.map(|c| text_color([c.r, c.g, c.b, c.a])),
@@ -11534,7 +11542,7 @@ fn patch_to_latin_span_style(attrs: &TextAttrsPatch) -> SpanStyle {
         strike: attrs.strike,
         bg_color: None,
         highlight: None,
-        font_family: attrs.font_family.as_deref().and_then(parse_font_family),
+        font_family: family,
         /* Audit gap A.H3 — closed: `TextAttrsPatch` now carries
         `caps` / `small_caps` so the toolbar's Caps controls
         round-trip through the same `ApplyFormatting` path as
@@ -13103,7 +13111,8 @@ impl Engine {
         attrs: TextAttrsPatch,
     ) -> Event {
         let default_size = self.layout_cfg.as_ref().map_or(16.0, |c| c.px_size);
-        let patch = patch_to_span_style(&attrs);
+        let (family, slot) = self.picked_font(attrs.font_family.as_deref(), attrs.font_slot);
+        let patch = patch_to_span_style(&attrs, family, slot);
         self.format_text("ApplyFormatting", range, patch, |range| {
             Event::FormattingChanged {
                 range,
@@ -13253,7 +13262,7 @@ impl Engine {
             let (start, end) = ordered(sel.anchor, sel.caret);
             let collapsed = start == end;
             let current = e.attrs_at(start.clone(), collapsed);
-            let mixed = e.attrs_mixed_over(&start, &end);
+            let mixed = e.attrs_mixed_over(&start, &end, "Arab").shown;
             /* Issue #509 — a range's target state comes from EVERY character
             it reaches (all on -> off, else on), cells and rectangles
             included; a caret, or a range with nothing to read, keeps the
@@ -19114,6 +19123,7 @@ impl Engine {
             self.caret_style(&self.first_shown(&start, &end), false)
         };
         let fonts = self.font_slots_of(&caret_style);
+        let mixed = self.attrs_mixed_over(&start, &end, caret_style.script_hint);
         let shown = self.shown_paragraph(&sel);
         let borders_apart = self.borders_apart_over(&start, &end);
         /* Issue #801 — a selection's: the one all of its text is in. */
@@ -19156,7 +19166,8 @@ impl Engine {
             can_undo: self.undo.can_undo(),
             can_redo: self.undo.can_redo(),
             selection_kind: sel.kind.clone(),
-            attrs_mixed: self.attrs_mixed_over(&start, &end),
+            slot_formats: mixed.marked_in(fonts.formats),
+            attrs_mixed: mixed.shown,
             paragraph_direction: self.paragraph_direction_over(&start, &end),
             section_geometry: self.section_geometry_for_caret(&sel.caret.path),
             cell_properties: self.cell_properties_for_caret(&sel.caret.path),
@@ -19179,7 +19190,6 @@ impl Engine {
             resolved_font_latin: fonts.resolved_latin,
             resolved_font_cs: fonts.resolved_cs,
             font_source: fonts.sources,
-            slot_formats: fonts.formats,
             caret_font_slot: fonts.caret_slot,
             /* Issue #345 — the body document's enforced restriction. */
             protection: self.protection_mode().map(bridge_protection_mode),
@@ -19515,102 +19525,6 @@ impl Engine {
                 apart.spaces,
             ))
         })
-    }
-
-    /// Compute the per-attribute "mixed across the selection" bitmap. A
-    /// collapsed caret has nothing to disagree over — all `false`. For
-    /// a real range we walk every paragraph the selection reaches (issue
-    /// #509: across cells, rows, a body -> table boundary, nested tables
-    /// and, for a `TABLE_CELLS` selection, exactly its rectangle —
-    /// [`Self::format_targets_in`]) and compare each character's
-    /// formatting against the first observed value; any disagreement
-    /// flips the attribute to mixed. An empty paragraph whose mark the
-    /// range covers contributes its mark style. Issue #773 — every
-    /// sample goes through the ONE text-style fold (#558, as
-    /// [`Self::range_flags`] and the caret read-back do), in the script
-    /// slot the text is laid out with, so the size / family compared are
-    /// the ones the toolbar would show for each character.
-    fn attrs_mixed_over(
-        &self,
-        start: &BridgeLogicalPos,
-        end: &BridgeLogicalPos,
-    ) -> bridge::AttrsMixed {
-        if start == end {
-            return bridge::AttrsMixed::default();
-        }
-        /* Phase 3 (#39) — story-aware: paths resolve against the story
-        tree while a header/footer is being edited. */
-        let doc = &self.selection_doc();
-        let styles = doc.style_cascade();
-        let theme = self.undo.current().theme.as_deref();
-        let default_size = self.layout_cfg.as_ref().map_or(16.0, |c| c.px_size);
-        /* The toggles compare across the runs (each read in the set it
-        shows); the size and the family compare within ONE set: Arabic
-        text at its `w:szCs` 14 pt beside Latin text at 11 pt is not a
-        mixed size, each set is uniform (the box shows the first
-        character's, as for a caret). */
-        type Flags = (bool, bool, engine::UnderlineStyle, bool);
-        type Face = (f32, Option<engine::FontFamily>);
-        /* What shows and, apart from it, the hidden text (issue #857): that
-        one has a say only where nothing else is selected. */
-        let mut firsts: [Option<Flags>; 2] = [None, None];
-        let mut first_faces: [[Option<Face>; 2]; 2] = Default::default();
-        let mut mixes = [bridge::AttrsMixed::default(); 2];
-        let mut record = |full: SpanStyle| {
-            let complex = full.forces_complex_script();
-            let s = full.shown_set();
-            let hidden = usize::from(s.vanish == Some(true));
-            let (first, first_face) = (&mut firsts[hidden], &mut first_faces[hidden]);
-            let mixed = &mut mixes[hidden];
-            let flags: Flags = (
-                s.bold.unwrap_or(false),
-                s.italic.unwrap_or(false),
-                s.underline.unwrap_or(engine::UnderlineStyle::None),
-                s.strike.unwrap_or(false),
-            );
-            let face: Face = (
-                s.font_size.unwrap_or(default_size),
-                s.resolve_font(theme, engine::FontClass::Latin, None)
-                    .map(|r| r.family),
-            );
-            match first {
-                None => *first = Some(flags),
-                Some(f) => {
-                    mixed.bold |= f.0 != flags.0;
-                    mixed.italic |= f.1 != flags.1;
-                    mixed.underline |= f.2 != flags.2;
-                    mixed.strike |= f.3 != flags.3;
-                }
-            }
-            match &first_face[usize::from(complex)] {
-                None => first_face[usize::from(complex)] = Some(face),
-                Some(f) => {
-                    mixed.font_size |= f.0 != face.0;
-                    mixed.font_family |= f.1 != face.1;
-                }
-            }
-        };
-        for t in self.format_targets_in(doc, start, end) {
-            let Some(p) = doc.paragraph_at_path(&t.path) else {
-                continue;
-            };
-            let base = styles.run(&doc.style_run_defaults, p.style_id.as_deref());
-            sample_paragraph_segments(p, t.lo, t.hi, &mut |raw| {
-                record(styles.text_style(&base, Some(&raw)));
-            });
-            if t.mark && p.text.is_empty() {
-                record(styles.text_style(&base, p.mark_style.as_deref()));
-            }
-        }
-        let [shown, hidden] = mixes;
-        match firsts {
-            [Some(_), Some(_)] => bridge::AttrsMixed {
-                hidden: Some(true),
-                ..shown
-            },
-            [Some(_), None] => shown,
-            _ => hidden,
-        }
     }
 
     /// Issue #509 — for each toggle flag, is it set on EVERY character of
@@ -20080,8 +19994,7 @@ impl Engine {
             font_family: style
                 .font_family
                 .as_ref()
-                .map(font_family_id)
-                .map(str::to_string)
+                .map(|f| self.shell_font_id(f).to_string())
                 .or_else(|| self.layout_cfg.as_ref().map(|c| c.font_id.clone()))
                 .unwrap_or_default(),
             font_size: style.font_size.unwrap_or(default_size),
@@ -20106,7 +20019,7 @@ impl Engine {
     }
 
     /// Issues #423 / #420 — `caret`'s formatting per script slot, fully
-    /// resolved the way layout resolves it (`StyleContext::run_font_ids`):
+    /// resolved the way layout resolves it (`SpanStyle::resolve_font`):
     /// the slot's theme binding through the document theme (the
     /// complex-script slot with the caret script's supplemental entry),
     /// else the slot's own name, else — nothing in the document names it
@@ -20147,19 +20060,19 @@ impl Engine {
                 let (bold, italic) = (bold.unwrap_or(false), italic.unwrap_or(false));
                 /* Issue #329 — a named family the engine does not have, served
                 by the substitution table, reports `Substituted`. */
-                let source = match &family {
-                    Some(f)
-                        if self.is_substituted(&stack, font_family_id(f), script, bold, italic) =>
-                    {
+                let id = family.as_ref().map(|f| self.shell_font_id(f).to_string());
+                let source = match &id {
+                    Some(id) if self.is_substituted(&stack, id, script, bold, italic) => {
                         bridge::FontSource::Substituted
                     }
                     _ => source,
                 };
-                let (id, name) = match family {
-                    Some(f) => (font_family_id(&f).to_string(), f.display_name().to_string()),
+                let (id, name) = match family.zip(id) {
+                    Some((f, id)) => (id, f.display_name().to_string()),
                     None => {
                         let id = self.default_face_for(&stack, script, bold, italic);
-                        let name = EngineFontFamily::from_id(&id)
+                        let name = self
+                            .picked_family(&id)
                             .map(|f| f.display_name().to_string())
                             .unwrap_or_default();
                         (id, name)
@@ -20170,6 +20083,7 @@ impl Engine {
                     font_size: size.unwrap_or(default_size),
                     bold,
                     italic,
+                    mixed: None,
                 };
                 (name, (source, from_theme), format)
             };
@@ -20244,7 +20158,8 @@ impl Engine {
 
     /// Issue #423 — the face layout shapes `script` text with when the run
     /// names no family for it (`FontStack::resolve` with no family): the
-    /// `Default` source's family id. The layout config's root face when
+    /// `Default` source's family id (its regular face, whichever file the
+    /// weight and slant come from: #474). The layout config's root face when
     /// the stack cannot answer; empty before the first `RenderPage`.
     /// `stack` caches the font stack across the two slots of one read-back.
     fn default_face_for(
@@ -20260,10 +20175,11 @@ impl Engine {
         if self.fonts.is_empty() {
             return cfg.font_id.clone();
         }
+        let stack = stack.get_or_init(|| self.font_stack(&cfg.font_id));
         stack
-            .get_or_init(|| self.font_stack(&cfg.font_id))
             .resolve(script, None, bold, italic)
-            .map_or_else(|| cfg.font_id.clone(), |(id, _, _)| id.clone())
+            .map_or(&*cfg.font_id, |(id, _, _)| stack.regular_face(id))
+            .to_string()
     }
 
     /// Commit a document edit: push undo, collapse the caret at `caret`,
@@ -24237,9 +24153,10 @@ impl Engine {
             }
             out
         });
-        /* Issue #359 — a style edit from the UI sets both script slots,
-        like direct formatting (`SpanStyle::with_cs_twins`). */
+        /* Issue #359 — a style edit sets both script slots, like direct
+        formatting, unless (issue #430) it names one. */
         let run_patch = props.run_props.map(|r| {
+            let (family, slot) = self.picked_font(r.font_family.as_deref(), r.font_slot);
             let patch = engine::SpanStyle {
                 bold: r.bold,
                 italic: r.italic,
@@ -24249,16 +24166,13 @@ impl Engine {
                 color: r.color.map(|c| text_color([c.r, c.g, c.b, c.a])),
                 bg_color: None,
                 highlight: None,
-                font_family: r
-                    .font_family
-                    .as_deref()
-                    .and_then(engine::FontFamily::from_id),
+                font_family: family,
                 caps: r.caps,
                 small_caps: r.small_caps,
                 vanish: None,
                 advanced: Default::default(),
                 vert_align: None,
-                raw_font_family: r.font_family,
+                raw_font_family: None,
                 font_theme: None,
                 grab_bag: None,
                 font_bindings: None,
@@ -24271,9 +24185,9 @@ impl Engine {
                 font_family_cs: None,
                 char_style: None,
             };
-            text_effects::with_patch(patch, r.effects)
-                .with_color_behind(r.bg_color.map(|c| [c.r, c.g, c.b, c.a]))
-                .with_cs_twins()
+            let patch = text_effects::with_patch(patch, r.effects)
+                .with_color_behind(r.bg_color.map(|c| [c.r, c.g, c.b, c.a]));
+            picked_font::into_font_slot(patch, slot)
         });
         let based_on = if props.clear_based_on == Some(true) {
             Some(None)
@@ -37611,6 +37525,25 @@ mod symbol_font_tests;
 /// Issues #861 / #790 / #763 — no typed or opened character is blank.
 #[cfg(test)]
 mod visible_text_tests;
+
+/// Issue #908 — the emoji face comes in parts, an emoji from one of them.
+#[cfg(test)]
+mod emoji_parts_tests;
+
+/// Issue #474 — which bold and italic files a document asks for, and a page
+/// set with them.
+#[cfg(test)]
+mod style_faces_tests;
+
+/// Issue #1196 — a font a document names and nobody has loaded.
+#[cfg(test)]
+mod named_fonts_tests;
+
+#[cfg(test)]
+mod picked_font_tests;
+
+#[cfg(test)]
+mod font_slot_layout_tests;
 
 /// Issue #210 — the real `DocumentTree::regenerate_tocs` (#81) → layout →
 /// `format_pdf::export_pdf` path, end to end (not the #144 acceptance

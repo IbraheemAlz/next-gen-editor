@@ -1069,7 +1069,8 @@ impl Engine {
                         .map(String::from)
                         .unwrap_or_default();
                     if glyph.font != other.font || !own_text {
-                        content.style.font_family = parse_font_family(&glyph.font);
+                        content.style.font_family =
+                            EngineFontFamily::from_display_name(&glyph.font);
                     }
                 }
                 doc.with_control_content(&c, &content, |xml| {

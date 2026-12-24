@@ -17,6 +17,9 @@
  * `undefined` (the same discipline as `emptyPatch()` in @nge/core).
  * A half with no touched field is sent as `undefined` wholesale.
  *
+ * Issue #430 — bold, italic and the size have a set for Latin text and one
+ * for the complex scripts; one box says which of them the dialog changes.
+ *
  * Failure path: the engine resolves `Event::Error` (e.g. unknown
  * style id) as a normal RPC reply, not a rejection — the message is
  * rendered inline and the dialog stays open.
@@ -29,6 +32,7 @@ import {
     type BridgeSpanStylePatch,
     type BridgeStyleProperties,
     type Color,
+    type FontSlot,
 } from '@nge/core';
 import { Dialog } from './Dialog';
 import { effectsPatch, effectsProblem, UNTOUCHED_EFFECTS, type EffectsDraft } from './fontEffects';
@@ -36,6 +40,7 @@ import { CharacterSpacing } from './FontEffectsSection';
 import { NumberField } from './NumberField';
 import { AUTOMATIC_COLOR, fromHex } from './pagePalette';
 import { MAX_SPACING_PT, SPACING_STEP_PT, formatSpacingPt, parseSpacingPt } from './spacingPt';
+import { TriCheckbox } from './TriCheckbox';
 import './StyleEditDialog.css';
 
 /** Small fixed swatch row — the discrete-palette discipline from
@@ -48,30 +53,6 @@ const TEXT_SWATCHES: string[] = [
 /** The text colour chosen: a swatch, or `'automatic'` (issue #1070). */
 const colorOf = (chosen: string): Color | undefined =>
     chosen === 'automatic' ? AUTOMATIC_COLOR : fromHex(chosen);
-
-/** Tri-state checkbox: `undefined` renders as the native indeterminate
- *  dash ("Leave unchanged"); a click resolves it to true/false. */
-const TriCheckbox: Component<{
-    id: string;
-    value: boolean | undefined;
-    onChange: (v: boolean) => void;
-}> = (props) => {
-    let el: HTMLInputElement | undefined;
-    createEffect(() => {
-        const v = props.value;
-        if (el) el.indeterminate = v === undefined;
-    });
-    return (
-        <input
-            ref={el}
-            id={props.id}
-            class="nge-style-edit__check"
-            type="checkbox"
-            checked={props.value === true}
-            onChange={(e) => props.onChange(e.currentTarget.checked)}
-        />
-    );
-};
 
 /** Per-field "back to Leave unchanged" affordance — only rendered
  *  once the field is touched, so blank state stays visually quiet. */
@@ -154,8 +135,9 @@ const TriRow: Component<{
         <div class="nge-form__inline">
             <TriCheckbox
                 id={`nge-style-edit-${props.id}`}
+                class="nge-style-edit__check"
                 value={props.value}
-                onChange={props.onChange}
+                onValue={props.onChange}
             />
             <span class="nge-style-edit__state">{triLabel(props.value)}</span>
             <ResetButton
@@ -189,6 +171,7 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
     const [bold, setBold] = createSignal<boolean | undefined>(undefined);
     const [italic, setItalic] = createSignal<boolean | undefined>(undefined);
     const [fontSize, setFontSize] = createSignal<number | undefined>(undefined);
+    const [fontSlot, setFontSlot] = createSignal<FontSlot>('Both');
     const [colorHex, setColorHex] = createSignal<string | undefined>(undefined);
     const [alignment, setAlignment] = createSignal<Alignment | ''>('');
     const [lineSpacing, setLineSpacing] = createSignal<'' | '1' | '1.15' | '1.5' | '2'>('');
@@ -209,6 +192,7 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
         setBold(undefined);
         setItalic(undefined);
         setFontSize(undefined);
+        setFontSlot('Both');
         setColorHex(undefined);
         setAlignment('');
         setLineSpacing('');
@@ -254,6 +238,7 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                   font_family: undefined,
                   caps: undefined,
                   small_caps: undefined,
+                  font_slot: fontSlot(),
                   ...(change ? { effects: change } : {}),
               }
             : undefined;
@@ -390,6 +375,23 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                             onReset={() => setFontSize(undefined)}
                         />
                     </div>
+                </div>
+
+                <div class="nge-form__row">
+                    <label class="nge-form__label" for="nge-style-edit-script">
+                        For text in
+                    </label>
+                    <select
+                        id="nge-style-edit-script"
+                        class="nge-form__select"
+                        title="Bold, italic and the size are kept apart for Latin text and for the complex scripts"
+                        value={fontSlot()}
+                        onChange={(e) => setFontSlot(e.currentTarget.value as FontSlot)}
+                    >
+                        <option value="Both">All scripts</option>
+                        <option value="Latin">Latin script</option>
+                        <option value="ComplexScript">Complex scripts (Arabic, Hebrew, …)</option>
+                    </select>
                 </div>
 
                 <div class="nge-form__row">

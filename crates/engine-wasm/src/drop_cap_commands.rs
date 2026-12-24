@@ -9,8 +9,8 @@
 
 use crate::{
     AnnouncementPriority, Engine, EngineFontFamily, SpanStyle, StoryTarget, StyleContext,
-    bridge_path_to_engine, full_page_rect, layout_paragraph_wrapped_uncached, parse_font_family,
-    to_bridge_pos, to_engine_pos,
+    bridge_path_to_engine, full_page_rect, layout_paragraph_wrapped_uncached, to_bridge_pos,
+    to_engine_pos,
 };
 use bridge::{
     BlockPath, BridgeDropCap, Command, DropCapKind, DropCapMeasure, ErrorKind, Event, LogicalPos,
@@ -28,7 +28,7 @@ const MAX_LINE_TWIPS: i32 = 31_680;
 /// The furthest `w:position` moves a letter (1584 pt), half-points.
 const MAX_LOWERED: i32 = 3_168;
 
-fn settings_to_bridge(s: Option<&DropCapSettings>) -> BridgeDropCap {
+fn settings_to_bridge(e: &Engine, s: Option<&DropCapSettings>) -> BridgeDropCap {
     let Some(DropCapSettings { cap, font }) = s else {
         return BridgeDropCap {
             lines: DEFAULT_LINES,
@@ -43,12 +43,18 @@ fn settings_to_bridge(s: Option<&DropCapSettings>) -> BridgeDropCap {
         },
         lines: u32::from(cap.lines),
         distance_pt: cap.h_space_pt,
-        font_family: family.map(|f| EngineFontFamily::id(f).to_owned()),
+        font_family: family.map(|f| e.shell_font_id(f).to_owned()),
     }
 }
 
-/// What `want` asks for at a paragraph that has `has` now.
-fn settings_to_engine(want: &BridgeDropCap, has: &DropCapSite) -> Option<DropCapSettings> {
+/// What `want` asks for, its font being `family`, at a paragraph that has
+/// `has` now.
+fn settings_to_engine(
+    e: &Engine,
+    want: &BridgeDropCap,
+    family: Option<EngineFontFamily>,
+    has: &DropCapSite,
+) -> Option<DropCapSettings> {
     let kind = match want.kind {
         DropCapKind::None => return None,
         DropCapKind::Dropped => engine::DropCapKind::Drop,
@@ -56,16 +62,15 @@ fn settings_to_engine(want: &BridgeDropCap, has: &DropCapSite) -> Option<DropCap
     };
     /* The font it has already stays as the file spells it. */
     let kept = has.current.as_ref().filter(|s| {
-        want.font_family.is_some() && settings_to_bridge(Some(s)).font_family == want.font_family
+        family.is_some() && settings_to_bridge(e, Some(s)).font_family == want.font_family
     });
-    let font = match (kept, want.font_family.as_deref()) {
-        (Some(s), _) => s.font.clone(),
-        (None, Some(id)) => SpanStyle {
-            font_family: parse_font_family(id),
+    let font = match kept {
+        Some(s) => s.font.clone(),
+        None => SpanStyle {
+            font_family: family,
             ..Default::default()
         }
         .with_cs_twins(),
-        (None, None) => SpanStyle::default(),
     };
     Some(DropCapSettings {
         cap: engine::DropCap {
@@ -174,10 +179,12 @@ impl Engine {
     ) -> Event {
         let doc = self.undo.current().clone();
         let site = doc.drop_cap_site(&bridge_path_to_engine(&at.path));
-        let has = settings_to_bridge(site.as_ref().and_then(|s| s.current.as_ref()));
+        let has = settings_to_bridge(self, site.as_ref().and_then(|s| s.current.as_ref()));
+        let (family, _) = self.picked_font(want.font_family.as_deref(), None);
         let want = BridgeDropCap {
             /* `w:hSpace` is whole twips. */
             distance_pt: (want.distance_pt * 20.0).round() / 20.0,
+            font_family: family.as_ref().map(|f| self.shell_font_id(f).to_owned()),
             ..want
         };
         if want == has || want.kind == DropCapKind::None && has.kind == DropCapKind::None {
@@ -193,7 +200,7 @@ impl Engine {
         if let Some(refused) = self.refuse_untracked("SetDropCap: a drop cap") {
             return refused;
         }
-        let wanted = settings_to_engine(&want, &site);
+        let wanted = settings_to_engine(self, &want, family, &site);
         let width = doc.section_for_block(site.block).column_width_pt();
         let changed = doc.try_set_drop_cap(&site, wanted.as_ref(), |text, letter| {
             let s = measured.map_or_else(
@@ -233,7 +240,7 @@ impl Engine {
     }
 
     /// The journal form of the `SetDropCap` just applied: with the size the
-    /// letter came to.
+    /// letter came to and its font by name.
     pub(crate) fn measured_drop_cap(&self, cmd: &Command) -> Option<Command> {
         let Command::SetDropCap { at, drop_cap, .. } = cmd else {
             return None;
@@ -244,7 +251,7 @@ impl Engine {
             .or_else(|| self.shown_paragraph_start())
             .and_then(|at| doc.drop_cap_site(&bridge_path_to_engine(&at.path)))
             .and_then(|site| doc.drop_cap_size(&site));
-        Some(Command::SetDropCap {
+        Some(self.with_named_font(Command::SetDropCap {
             at: at.clone(),
             drop_cap: drop_cap.clone(),
             measured: size.map(|s| DropCapMeasure {
@@ -252,7 +259,7 @@ impl Engine {
                 half_points: s.half_points,
                 lowered: s.lowered,
             }),
-        })
+        }))
     }
 
     /// `SelectionChanged.drop_cap`.
@@ -262,6 +269,6 @@ impl Engine {
         }
         let doc = self.undo.current();
         let site = doc.drop_cap_site(&bridge_path_to_engine(path))?;
-        Some(settings_to_bridge(site.current.as_ref()))
+        Some(settings_to_bridge(self, site.current.as_ref()))
     }
 }

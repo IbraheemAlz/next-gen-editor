@@ -375,8 +375,8 @@ fn hebrew_text_names_its_language_and_arabic_takes_it_off() {
     /* In one whose styles say Hebrew, only the Arabic has to say so. */
     let mut d = doc(vec![marked("", RTL)]);
     d.style_run_defaults.lang = Some(Box::new(Lang {
-        val: None,
         bidi: Some("he-IL".into()),
+        ..Default::default()
     }));
     let d = keys(d, &format!("{HE} @"));
     let p = d.nth_paragraph(0).unwrap();

@@ -1069,6 +1069,24 @@ pub enum Event {
         text: String,
         /// Meant as colour emoji: a colour face is wanted.
         emoji: String,
+        /// Issue #908 - the same, emoji by emoji: of each the characters one
+        /// colour face must have to draw it (a family is one picture, or it
+        /// falls apart into people). Additive: skipped on the wire when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        emoji_clusters: Vec<String>,
+        /// Issue #474 - the bold and italic text whose family has no such
+        /// file loaded: it is painted thickened or slanted, in letters of
+        /// another width. Additive: skipped on the wire when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        styles: Vec<MissingStyle>,
+        /// Issue #1196 - the font families the document names, as it spells
+        /// them, that no loaded face is of: their text is drawn in another
+        /// font. Additive: skipped on the wire when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        families: Vec<String>,
     },
 
     /// Issue #858 — the document holds a formula, on whatever page, and no
@@ -2203,6 +2221,16 @@ pub struct FontSubstitution {
     pub metric_compatible: bool,
 }
 
+/// Issue #474 — a weight and slant the document asks of a family and no loaded
+/// face of it has ([`Event::MissingGlyphs`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct MissingStyle {
+    /// The loaded id of the family's regular face (`"liberation-serif"`).
+    pub font_id: String,
+    pub bold: bool,
+    pub italic: bool,
+}
+
 /// Issue #423 — [`FontSource`] per script slot.
 ///
 /// Issue #474 — `*_from_theme` records the theme origin independently of
@@ -2240,6 +2268,23 @@ pub struct BridgeSlotFormat {
     pub font_family: String,
     /// Points.
     pub font_size: f32,
+    pub bold: bool,
+    pub italic: bool,
+    /// Issue #430 — what the selected text does not agree on in this slot;
+    /// absent when it agrees on everything, and for a caret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub mixed: Option<BridgeSlotMixed>,
+}
+
+/// Issue #430 — the values of one script slot that differ within the
+/// selection. Unlike [`AttrsMixed`], which reads each run in the set its text
+/// SHOWS, this reads the slot of every run: it is what a write to the slot
+/// (the Font dialog's section for it) replaces.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BridgeSlotMixed {
+    pub font_family: bool,
+    pub font_size: bool,
     pub bold: bool,
     pub italic: bool,
 }

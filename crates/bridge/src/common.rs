@@ -646,10 +646,12 @@ pub enum Script {
 /// is shaped with when its run names no font family (or a family nothing
 /// resolves), in preference order. `ids` are loaded font ids. The engine
 /// keeps the scripts its font stack distinguishes - `Latin`, `Arabic`,
-/// `Common` (script-neutral text) - and treats every other script as
-/// `Unknown` (one shared list). An id that is not loaded, or does not
-/// cover Latin / Arabic text for those two scripts, is skipped when the
-/// list is applied (see `text_pipeline::FontStack::with_priority`).
+/// `Common` (script-neutral text), the East Asian ones (`Han`, `Hiragana`,
+/// `Katakana`, `Hangul`: one list, reported as `Han`) - and treats every
+/// other script as `Unknown` (one shared list). An id that is not loaded, or
+/// does not cover Latin / Arabic / East Asian text for those scripts, is
+/// skipped when the list is applied (see
+/// `text_pipeline::FontStack::with_priority`).
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct FontPriority {

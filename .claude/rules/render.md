@@ -30,7 +30,9 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
 - Issues #359 / #104 / #249 / #852 — a run shows ONE of its two sets
   (size, weight, slant, family), picked by its mark in engine-wasm
   (`StyleContext::run_face`, `text-model.md`); the `StyleSpan` holds that
-  one. Only DrawingML text, which has no mark (a chart's labels), still
+  one. `push_run_spans` makes a run's spans, one per font its characters show
+  (issue #415, `docx.md`). Only DrawingML text, which has no mark (a chart's
+  labels), still
   carries a second set (`StyleSpan::cs`). `build_line` and the width probe
   segment by script AND complex-script class (`segment_by_script_class`)
   and shape each piece with `StyleSpan::face_for(complex)` — keep the two
@@ -358,7 +360,10 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   `resolve_family`; a substitution row's own family order stays the
   document's mapping and wins over it. The shell's Latin default is also
   its seed face (`cfg.font_id`, the fallback root), so scripts the stack
-  does not specialise take it.
+  does not specialise take it. `Script::EastAsian` (Han, kana, Hangul,
+  Bopomofo, issue #415) is a class like Latin and Arabic once ONE loaded face
+  has such letters (a host's: none is shipped); before that its text stays in
+  the run's font, whose line height it has.
 - **ONE walk order for "which face?" (issue #490).** `FontStack::walk_order`
   (the script's explicit priority, then the id-sorted covering faces, then
   the fallback chain) is the only place that order lives: `resolve_detailed`
@@ -392,6 +397,30 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   the Arabic default family. The line-fit probe (`layout::measure_text`)
   shares `shape_stretch` with `build_line` (#701), so it resolves with the
   span's weight / slant too — a real bold face has its own advances.
+- **Bold and italic letters are files of their own, loaded when text needs them
+  (issue #474).** `fonts.json` `styles` on a family's row; their ids
+  (`liberation:bold-italic`) hold a colon, so no family a document names
+  matches one, and none is fetched at boot. A place that picks the face of a
+  text run goes through `layout::text_face`: a style the family's face lacks
+  is reported like a missing character (`MissingGlyphs.styles`, once per
+  document and set of loaded faces; an opened document is read whole, so an
+  export waits for far pages too), and the registry loads what the family
+  ships, all of one report with ONE repaint. What ships no such file (Amiri,
+  Carlito, Caladea, Gelasio, Selawik, Cairo, Scheherazade New) stays
+  thickened or slanted.
+  - A style file never draws a character its regular face lacks
+    (`FontStack::walk_families`): two Liberation italics have private-use
+    signs, and a page must not depend on which file came first.
+  - What a user reads (the font box, the replaced fonts) is the family:
+    `FontStack::regular_face`, never the id of a style file.
+  - A family that no loaded face is of is named the same way
+    (`MissingGlyphs.families`, issue #1196): a font of the list that the boot
+    does not load (Cairo) comes for a document, a paste or a watermark that
+    names it (`namedFaces`), and again after a crash.
+  - `tools/harness-fonts/tests/style_faces.rs` checks each file against its
+    regular face (family, characters, line height). The page images load the
+    same files (`ts/src/harness/case-styles.ts`); the native harnesses have
+    regular faces only.
 - **Symbol-font code pages have ONE table (issue #730).** Word draws its
   default bullet as `lvlText` U+F0B7 in `Symbol`, a tick as U+F0FC in
   `Wingdings`: a private-use code (`U+F000 + code`) or a bare byte that means
@@ -460,7 +489,7 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   (`Event::MissingGlyphs`, each character once per document and set of
   loaded faces: `LoadFont` starts over) and `createFontRegistry` fetches the
   first face left to ask that declares each (`planOnDemand`) and sends a
-  `REQUEST_PAINT` as each arrives (ticks do not wait for 10 MB of emoji); the
+  `REQUEST_PAINT` as each arrives (ticks do not wait for emoji); the
   worker re-broadcasts the selection after it. A face is asked for once per
   engine (`reset()` on recovery), so nothing loops; one that cannot be fetched
   (an error, or a minute without a byte: `fetchFace.ts`) passes its characters
@@ -498,6 +527,17 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   an image XObject and keeps the text in an invisible layer beside it
   (`format-pdf/src/color_glyphs.rs`; a colour face is never embedded). A new
   painter branches on `is_color` before it asks for an outline or a mask.
+- **The emoji face comes in parts of at most 2 MB (issue #908):**
+  `tools/emoji-font/split.py` cuts it and says how. A part has EVERY picture
+  the face has for its characters, so any part with all characters of an emoji
+  draws it; characters of many sequences (skin tones, ZWJ, ❤, a rocket) are in
+  several parts. An emoji therefore comes from ONE part: the engine names whole
+  emoji (`emoji_clusters`), `planOnDemand` fetches the first part with all of
+  one, and nobody looks an emoji up character by character. Until that part is
+  loaded, and for a sequence no part has, the pictures of its pieces stand side
+  by side (`glyph_fallback::emoji_parts`). Never cut the face by ranges of
+  characters, and never name a part in code: the first one holds what text has
+  most of, the others follow from the font.
 - **Line pitch has ONE model (issue #475).** Every document — read from
   a Word package or built in the editor (the seeded page, `.txt` /
   `.html` opens, the `RenderPage` harness) — lays out with Word's
@@ -508,8 +548,12 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   external leading, typo metrics when `USE_TYPO_METRICS`), × the `auto`
   multiple / floored by `atLeast`, the extra space ABOVE the text; a
   runless line takes the paragraph mark's face. A substituted run whose
-  row names `metrics_from` measures that face
-  (`VisualRun::metrics_font`). Only `exact` is absolute. The configured
+  row names `metrics_from` is as high as in the font the document names
+  (`VisualRun::metrics_font`): that font's clone, or its own published
+  numbers where no shipped face measures like it (Cambria, Georgia, Tahoma,
+  three Arabic families: `substitution::PUBLISHED`, #474, two sources each,
+  none measured in Word). Ask `FontStack::line_metrics(id)`, never the face
+  behind the id. Only `exact` is absolute. The configured
   `RenderConfig::line_height` sets no line's pitch any more (it is the
   nominal fallback when no face can be measured), so a document typed
   here lays out identically after `SaveDocx` + reopen (pinned by the

@@ -43,7 +43,8 @@ pub(crate) fn set_formula(
     let base = sctx.run_base(para.style_id.as_deref());
     let over = para.style_at(at).of_formula();
     let style = sctx.text_style(&base, Some(&over));
-    let (family, family_cs) = sctx.run_font_ids(&style, "");
+    let family = sctx.font_id(&style, engine::FontClass::Latin);
+    let family_cs = sctx.font_id(&style, engine::FontClass::ComplexScript);
     let (start, end, first, hanging) = effective_layout_indents(para, scale);
     /* Issue #899 — a tracked change tints it as it tints a text
     ([`crate::tint`]). */

@@ -45,10 +45,9 @@ pub(crate) fn list_marker(
     let run_base = sctx.run_base(para.style_id.as_deref());
     let look = sctx.marker_look(para, &run_base);
     let ground = sctx.on(para.props.shading);
-    let end = text.len() as u32;
-    let (span, base_px) = materialize_span(&text, &look, 0, end, ground, cfg.px_size, scale);
+    let whole = 0..text.len() as u32;
     let mut spans = Vec::new();
-    push_caps_spans(&text, &look, &span, base_px, &mut spans);
+    push_run_spans(&text, &look, whole, ground, cfg.px_size, scale, &mut spans);
     let level = sctx.list_level(para);
     Some(layout::ListMarker {
         text,
