@@ -23707,7 +23707,7 @@ impl Engine {
         /* Issue #359 — a style edit from the UI sets both script slots,
         like direct formatting (`SpanStyle::with_cs_twins`). */
         let run_patch = props.run_props.map(|r| {
-            engine::SpanStyle {
+            let patch = engine::SpanStyle {
                 bold: r.bold,
                 italic: r.italic,
                 underline: r.underline.map(bridge_to_engine_underline),
@@ -23737,9 +23737,10 @@ impl Engine {
                 italic_cs: None,
                 font_family_cs: None,
                 char_style: None,
-            }
-            .with_color_behind(r.bg_color.map(|c| [c.r, c.g, c.b, c.a]))
-            .with_cs_twins()
+            };
+            text_effects::with_patch(patch, r.effects)
+                .with_color_behind(r.bg_color.map(|c| [c.r, c.g, c.b, c.a]))
+                .with_cs_twins()
         });
         let based_on = if props.clear_based_on == Some(true) {
             Some(None)

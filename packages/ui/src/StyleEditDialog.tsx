@@ -31,6 +31,8 @@ import {
     type Color,
 } from '@nge/core';
 import { Dialog } from './Dialog';
+import { effectsPatch, effectsProblem, UNTOUCHED_EFFECTS, type EffectsDraft } from './fontEffects';
+import { CharacterSpacing } from './FontEffectsSection';
 import { NumberField } from './NumberField';
 import { AUTOMATIC_COLOR, fromHex } from './pagePalette';
 import { MAX_SPACING_PT, SPACING_STEP_PT, formatSpacingPt, parseSpacingPt } from './spacingPt';
@@ -137,6 +139,37 @@ const SpacingField: Component<{
 const triLabel = (v: boolean | undefined): string =>
     v === undefined ? 'Leave unchanged' : v ? 'On' : 'Off';
 
+/** An on/off property of the style's text. */
+const TriRow: Component<{
+    id: string;
+    label: string;
+    hint?: string;
+    value: boolean | undefined;
+    onChange: (v: boolean | undefined) => void;
+}> = (props) => (
+    <div class="nge-form__row">
+        <label class="nge-form__label" for={`nge-style-edit-${props.id}`}>
+            {props.label}
+        </label>
+        <div class="nge-form__inline">
+            <TriCheckbox
+                id={`nge-style-edit-${props.id}`}
+                value={props.value}
+                onChange={props.onChange}
+            />
+            <span class="nge-style-edit__state">{triLabel(props.value)}</span>
+            <ResetButton
+                when={props.value !== undefined}
+                field={props.label.toLowerCase()}
+                onReset={() => props.onChange(undefined)}
+            />
+        </div>
+        <Show when={props.hint}>
+            <p class="nge-form__hint">{props.hint}</p>
+        </Show>
+    </div>
+);
+
 export interface StyleEditDialogProps {
     open: boolean;
     /** The `<w:style>` id to mutate (e.g. `Heading1`). */
@@ -162,6 +195,10 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
     /* Issue #815 — the style's space before / after, in points. */
     const [spaceBefore, setSpaceBefore] = createSignal<number | undefined>(undefined);
     const [spaceAfter, setSpaceAfter] = createSignal<number | undefined>(undefined);
+    /* Issue #917 — hidden, and the characters' scale, spacing, position. */
+    const [effects, setEffects] = createSignal(UNTOUCHED_EFFECTS);
+    const changeEffects = (patch: Partial<EffectsDraft>) =>
+        setEffects((e) => ({ ...e, ...patch }));
     const [error, setError] = createSignal<string | null>(null);
 
     /* Re-blank every field each time the dialog reopens — the patch
@@ -177,14 +214,18 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
         setLineSpacing('');
         setSpaceBefore(undefined);
         setSpaceAfter(undefined);
+        setEffects(UNTOUCHED_EFFECTS);
         setError(null);
     });
+
+    const effectsChange = () => effectsPatch(UNTOUCHED_EFFECTS, effects());
 
     const runTouched = () =>
         bold() !== undefined ||
         italic() !== undefined ||
         fontSize() !== undefined ||
-        colorHex() !== undefined;
+        colorHex() !== undefined ||
+        effectsChange() !== undefined;
 
     const paraTouched = () =>
         alignment() !== '' ||
@@ -200,6 +241,7 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
      *  fields to `undefined`) per exactOptionalPropertyTypes. */
     const buildProperties = (): BridgeStyleProperties => {
         const hex = colorHex();
+        const change = effectsChange();
         const run_props: BridgeSpanStylePatch | undefined = runTouched()
             ? {
                   bold: bold(),
@@ -212,6 +254,7 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                   font_family: undefined,
                   caps: undefined,
                   small_caps: undefined,
+                  ...(change ? { effects: change } : {}),
               }
             : undefined;
 
@@ -247,6 +290,11 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
         const fs = fontSize();
         if (fs !== undefined && (!Number.isFinite(fs) || fs < 1)) {
             setError('Font size must be a number ≥ 1 pt.');
+            return;
+        }
+        const problem = effectsProblem(effects());
+        if (problem) {
+            setError(problem);
             return;
         }
         try {
@@ -310,43 +358,17 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                     />
                 </div>
 
-                <div class="nge-form__row">
-                    <label class="nge-form__label" for="nge-style-edit-bold">
-                        Bold
-                    </label>
-                    <div class="nge-form__inline">
-                        <TriCheckbox
-                            id="nge-style-edit-bold"
-                            value={bold()}
-                            onChange={setBold}
-                        />
-                        <span class="nge-style-edit__state">{triLabel(bold())}</span>
-                        <ResetButton
-                            when={bold() !== undefined}
-                            field="bold"
-                            onReset={() => setBold(undefined)}
-                        />
-                    </div>
-                </div>
+                <TriRow id="bold" label="Bold" value={bold()} onChange={setBold} />
 
-                <div class="nge-form__row">
-                    <label class="nge-form__label" for="nge-style-edit-italic">
-                        Italic
-                    </label>
-                    <div class="nge-form__inline">
-                        <TriCheckbox
-                            id="nge-style-edit-italic"
-                            value={italic()}
-                            onChange={setItalic}
-                        />
-                        <span class="nge-style-edit__state">{triLabel(italic())}</span>
-                        <ResetButton
-                            when={italic() !== undefined}
-                            field="italic"
-                            onReset={() => setItalic(undefined)}
-                        />
-                    </div>
-                </div>
+                <TriRow id="italic" label="Italic" value={italic()} onChange={setItalic} />
+
+                <TriRow
+                    id="hidden"
+                    label="Hidden"
+                    hint="Hidden text stays in the document but is not shown, printed or copied."
+                    value={effects().hidden === 'mixed' ? undefined : effects().hidden === true}
+                    onChange={(v) => changeEffects({ hidden: v ?? 'mixed' })}
+                />
 
                 <div class="nge-form__row">
                     <label class="nge-form__label" for="nge-style-edit-size">
@@ -423,6 +445,14 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                     </div>
                 </div>
 
+                <CharacterSpacing
+                    id="nge-style-edit"
+                    command="MODIFY_STYLE"
+                    unset="Leave unchanged"
+                    draft={effects()}
+                    onChange={changeEffects}
+                />
+
                 <Show when={!props.character}>
                     <div class="nge-form__row">
                         <label class="nge-form__label" for="nge-style-edit-align">
@@ -470,11 +500,11 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                             <option value="2">Double (2.0)</option>
                         </select>
                     </div>
+
+                    <SpacingField side="before" value={spaceBefore()} onChange={setSpaceBefore} />
+
+                    <SpacingField side="after" value={spaceAfter()} onChange={setSpaceAfter} />
                 </Show>
-
-                <SpacingField side="before" value={spaceBefore()} onChange={setSpaceBefore} />
-
-                <SpacingField side="after" value={spaceAfter()} onChange={setSpaceAfter} />
 
                 <Show when={error()}>
                     <div class="nge-form__hint nge-style-edit__error" role="alert">

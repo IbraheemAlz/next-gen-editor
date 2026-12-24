@@ -2671,6 +2671,11 @@ pub struct BridgeSpanStylePatch {
     pub font_family: Option<String>,
     pub caps: Option<bool>,
     pub small_caps: Option<bool>,
+    /// Issue #917 — as [`TextAttrsPatch::effects`]: hidden text, character
+    /// spacing, scale and position.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub effects: Option<TextEffectsPatch>,
 }
 
 /// Issue #21 — the `ModifyStyle` payload. `based_on` re-parents when

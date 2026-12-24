@@ -2,10 +2,12 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { boot, settle } from './helpers/editor';
-import { openThroughFileMenu } from './helpers/review';
+import { openThroughFileMenu, partXml, saveThroughFileMenu } from './helpers/review';
+import { block, caretRectAt } from './helpers/tables';
 
 /* "Edit style" on a German document with a header, a footnote and a text box:
- * the page follows at once wherever the style is used (#966). */
+ * the page follows at once wherever the style is used (#966), and a style can
+ * space and hide its text (#917). */
 
 const GERMAN = readFileSync(
     fileURLToPath(
@@ -13,6 +15,7 @@ const GERMAN = readFileSync(
     ),
 );
 const mirror = (page: Page): Locator => page.locator('.a11y-mirror');
+const HEADING = 'Safety rules (draft)';
 
 test.beforeEach(async ({ page }) => {
     await boot(page);
@@ -82,4 +85,43 @@ test('the header, the footnote and the text box follow an edited style at once',
     await page.keyboard.press('Control+z');
     await settle(page);
     expect(await inks(page)).toEqual(all('black'));
+});
+
+test('a style expands its text, and hides it and shows it again', async ({ page }) => {
+    const width = async (): Promise<number> => {
+        const at = (offset: number) => caretRectAt(page, block(0), offset);
+        const [from, to] = [await at(0), await at(HEADING.length)];
+        return (to.x - from.x) / (await page.evaluate(() => window.devicePixelRatio));
+    };
+    const before = await width();
+    await editStyle(page, 'Heading 1', async (dialog) => {
+        const spacing = dialog.getByLabel('Spacing', { exact: true });
+        await expect(spacing.locator('option:checked')).toHaveText('Leave unchanged');
+        await spacing.selectOption({ label: 'Expanded' });
+        await expect(dialog.getByLabel('Spacing: by (pt)')).toHaveValue('1');
+    });
+    /* One point behind each letter. */
+    expect(Math.round(((await width()) - before) * 0.75)).toBe(HEADING.length);
+
+    const hide = (on: boolean) =>
+        editStyle(page, 'Kapitel', async (dialog) => {
+            const box = dialog.getByRole('checkbox', { name: 'Hidden' });
+            expect(await box.evaluate((el: HTMLInputElement) => el.indeterminate)).toBe(true);
+            await box.setChecked(true);
+            await box.setChecked(on);
+        });
+    await expect(mirror(page)).toContainText('Maintenance');
+    await hide(true);
+    await expect(mirror(page)).not.toContainText('Maintenance');
+    const saved = await saveThroughFileMenu(page);
+    await hide(false);
+    await expect(mirror(page)).toContainText('Maintenance');
+
+    const styles = partXml(saved, 'word/styles.xml');
+    expect(styles).toMatch(/w:styleId="berschrift1".*?<w:spacing w:val="20"\/>.*?<\/w:style>/);
+    expect(styles).toMatch(/w:styleId="Kapitel".*?<w:vanish\/>.*?<\/w:style>/);
+    await openThroughFileMenu(page, saved);
+    await expect(mirror(page)).toContainText('Note item');
+    await expect(mirror(page)).not.toContainText('Maintenance');
+    expect(Math.round(((await width()) - before) * 0.75)).toBe(HEADING.length);
 });

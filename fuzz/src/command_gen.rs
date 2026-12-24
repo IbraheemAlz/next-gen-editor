@@ -1604,6 +1604,12 @@ fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
             let first_line_pt = some(u).then(|| points_or_hostile(u, 200));
             let line_spacing_multiplier = some(u).then(|| multiplier_or_hostile(u));
             let (space_before_pt, space_after_pt) = (maybe_gap(u), maybe_gap(u));
+            let effects = some(u).then(|| bridge::TextEffectsPatch {
+                hidden: some(u).then(|| some(u)),
+                spacing_pt: some(u).then(|| points_or_hostile(u, 20)),
+                scale_pct: some(u).then(|| points_or_hostile(u, 600)),
+                position_pt: some(u).then(|| points_or_hostile(u, 20)),
+            });
             Command::ModifyStyle {
                 style_id: "Normal".to_string(),
                 properties: BridgeStyleProperties {
@@ -1614,6 +1620,10 @@ fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
                         line_spacing_multiplier,
                         space_before_pt,
                         space_after_pt,
+                        ..Default::default()
+                    }),
+                    run_props: Some(bridge::BridgeSpanStylePatch {
+                        effects,
                         ..Default::default()
                     }),
                     ..Default::default()

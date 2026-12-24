@@ -19,6 +19,7 @@ import {
     type Way,
 } from './fontEffects';
 import { NumberField } from './NumberField';
+import './FontDialog.css';
 
 export const FontEffectsSection: Component<{
     draft: EffectsDraft;
@@ -49,93 +50,132 @@ export const FontEffectsSection: Component<{
                 Hidden text stays in the document but is not shown, printed or copied. To bring it
                 back, select the text around it and clear this box.
             </p>
-            <div class="nge-font-dialog__offsets">
-                <div class="nge-font-dialog__field">
-                    <label class="nge-form__label" for="nge-font-dialog-scale">
-                        Scale (%)
-                    </label>
-                    <NumberField
-                        id="nge-font-dialog-scale"
-                        class="nge-form__input nge-font-dialog__size"
-                        min={MIN_SCALE_PCT}
-                        max={MAX_SCALE_PCT}
-                        step="1"
-                        value={props.draft.scale}
-                        data-nge-command="APPLY_FORMATTING"
-                        data-nge-field="scale"
-                        onNumber={(scale) => props.onChange({ scale })}
-                    />
-                </div>
-                <OffsetField
-                    id="nge-font-dialog-spacing"
-                    field="spacing"
-                    label="Spacing"
-                    ways={{ normal: 'Normal', more: 'Expanded', less: 'Condensed' }}
-                    first={FIRST_SPACING_PT}
-                    value={props.draft.spacing}
-                    onChange={(spacing) => props.onChange({ spacing })}
-                />
-                <OffsetField
-                    id="nge-font-dialog-position"
-                    field="position"
-                    label="Position"
-                    ways={{ normal: 'Normal', more: 'Raised', less: 'Lowered' }}
-                    first={FIRST_POSITION_PT}
-                    value={props.draft.position}
-                    onChange={(position) => props.onChange({ position })}
-                />
-            </div>
+            <CharacterSpacing
+                id="nge-font-dialog"
+                command="APPLY_FORMATTING"
+                draft={props.draft}
+                onChange={props.onChange}
+            />
         </fieldset>
     );
 };
 
+/** Scale, spacing and position; the style dialog (issue #917) has them too. */
+export const CharacterSpacing: Component<{
+    id: string;
+    command: 'APPLY_FORMATTING' | 'MODIFY_STYLE';
+    draft: EffectsDraft;
+    onChange: (patch: Partial<EffectsDraft>) => void;
+    /** What a field reads that is left as it is; without it none can be. */
+    unset?: string;
+}> = (props) => (
+    <div class="nge-font-dialog__offsets">
+        <div class="nge-font-dialog__field">
+            <label class="nge-form__label" for={`${props.id}-scale`}>
+                Scale (%)
+            </label>
+            <NumberField
+                id={`${props.id}-scale`}
+                class="nge-form__input nge-font-dialog__size"
+                min={MIN_SCALE_PCT}
+                max={MAX_SCALE_PCT}
+                step="1"
+                placeholder={props.unset}
+                value={props.draft.scale}
+                data-nge-command={props.command}
+                data-nge-field="scale"
+                onNumber={(scale) =>
+                    props.onChange({
+                        scale: props.unset !== undefined && Number.isNaN(scale) ? undefined : scale,
+                    })
+                }
+            />
+        </div>
+        <OffsetField
+            id={`${props.id}-spacing`}
+            command={props.command}
+            field="spacing"
+            label="Spacing"
+            ways={{ normal: 'Normal', more: 'Expanded', less: 'Condensed' }}
+            first={FIRST_SPACING_PT}
+            unset={props.unset}
+            value={props.draft.spacing}
+            onChange={(spacing) => props.onChange({ spacing })}
+        />
+        <OffsetField
+            id={`${props.id}-position`}
+            command={props.command}
+            field="position"
+            label="Position"
+            ways={{ normal: 'Normal', more: 'Raised', less: 'Lowered' }}
+            first={FIRST_POSITION_PT}
+            unset={props.unset}
+            value={props.draft.position}
+            onChange={(position) => props.onChange({ position })}
+        />
+    </div>
+);
+
 /** "Expanded by 1 pt": which way, and how far when it is not normal. */
 const OffsetField: Component<{
     id: string;
+    command: string;
     field: string;
     label: string;
     ways: Record<Way, string>;
     first: number;
-    value: Offset;
-    onChange: (value: Offset) => void;
-}> = (props) => (
-    <div class="nge-font-dialog__field">
-        <label class="nge-form__label" for={props.id}>
-            {props.label}
-        </label>
-        <div class="nge-font-dialog__family">
-            <select
-                id={props.id}
-                class="nge-form__select"
-                data-nge-command="APPLY_FORMATTING"
-                data-nge-field={props.field}
-                onChange={(e) =>
-                    props.onChange(
-                        withWay(props.value, e.currentTarget.value as Way, props.first),
-                    )
-                }
-            >
-                <For each={['normal', 'more', 'less'] as const}>
-                    {(way) => (
-                        <option value={way} selected={props.value.way === way}>
-                            {props.ways[way]}
+    unset: string | undefined;
+    value: Offset | undefined;
+    onChange: (value: Offset | undefined) => void;
+}> = (props) => {
+    const far = () => (props.value && props.value.way !== 'normal' ? props.value : undefined);
+    return (
+        <div class="nge-font-dialog__field">
+            <label class="nge-form__label" for={props.id}>
+                {props.label}
+            </label>
+            <div class="nge-font-dialog__family">
+                <select
+                    id={props.id}
+                    class="nge-form__select"
+                    data-nge-command={props.command}
+                    data-nge-field={props.field}
+                    onChange={(e) => {
+                        const way = e.currentTarget.value as Way | '';
+                        props.onChange(
+                            way === '' ? undefined : withWay(props.value, way, props.first),
+                        );
+                    }}
+                >
+                    <Show when={props.unset}>
+                        <option value="" selected={props.value === undefined}>
+                            {props.unset}
                         </option>
+                    </Show>
+                    <For each={['normal', 'more', 'less'] as const}>
+                        {(way) => (
+                            <option value={way} selected={props.value?.way === way}>
+                                {props.ways[way]}
+                            </option>
+                        )}
+                    </For>
+                </select>
+                <Show when={far()}>
+                    {(value) => (
+                        <NumberField
+                            class="nge-form__input nge-font-dialog__by"
+                            min={0}
+                            max={MAX_OFFSET_PT}
+                            step="0.1"
+                            value={value().by}
+                            aria-label={`${props.label}: by (pt)`}
+                            data-nge-command={props.command}
+                            data-nge-field={`${props.field}-by`}
+                            onNumber={(by) => props.onChange({ way: value().way, by })}
+                        />
                     )}
-                </For>
-            </select>
-            <Show when={props.value.way !== 'normal'}>
-                <NumberField
-                    class="nge-form__input nge-font-dialog__by"
-                    min={0}
-                    max={MAX_OFFSET_PT}
-                    step="0.1"
-                    value={props.value.by}
-                    aria-label={`${props.label}: by (pt)`}
-                    data-nge-command="APPLY_FORMATTING"
-                    data-nge-field={`${props.field}-by`}
-                    onNumber={(by) => props.onChange({ ...props.value, by })}
-                />
-            </Show>
+                </Show>
+            </div>
         </div>
-    </div>
-);
+    );
+};
