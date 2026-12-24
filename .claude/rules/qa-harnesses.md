@@ -101,7 +101,7 @@ paths:
     consumption changes) rather than hand-tuned raw bytes; regenerate them
     with `cargo run --manifest-path fuzz/Cargo.toml --example regen-seeds`,
     and `cargo test --manifest-path fuzz/Cargo.toml` (now also in `ci.yml`'s
-    `rust-native` job) fails loudly if they go stale.
+    `rust-lint` job) fails loudly if they go stale.
   - Bounded post-processing (`fuzz-nightly.yml`): crash minimization has a
     per-job budget (`minimize_budget_secs`, default 900 s; <= 180 s per
     artifact, crash/leak/oom only — `timeout-*` is never tmin'd; past the budget `.min` = the
