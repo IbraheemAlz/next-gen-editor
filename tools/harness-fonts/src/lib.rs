@@ -138,6 +138,7 @@ pub const MATH_FACE: (&str, &[u8]) = (
 #[cfg(test)]
 mod tests {
     use super::*;
+    use text_pipeline::test_fonts::emoji_faces;
 
     /// Issues #858 / #1029 — the math face is the manifest's, and ordinary
     /// text takes from it only what no other face has: everything the boot
@@ -440,14 +441,15 @@ mod tests {
             let face = LoadedFont::parse(id.to_string(), bytes.to_vec()).expect("parse");
             faces.insert(id.to_string(), Arc::new(face));
         }
-        for (id, file) in [
+        let others = [
             ("noto-symbols2", "fonts/NotoSansSymbols2-Regular.ttf"),
             ("noto-symbols", "fonts/NotoSansSymbols-Regular.ttf"),
-            ("noto-emoji", "fonts/NotoColorEmoji.ttf"),
             (MATH_FACE.0, "fonts/DejaVuMathTeXGyre.ttf"),
-        ] {
-            let face = LoadedFont::parse(id.to_string(), shipped_file(file)).expect("parse");
-            faces.insert(id.to_string(), Arc::new(face));
+        ]
+        .map(|(id, file)| (id.to_string(), shipped_file(file)));
+        for (id, bytes) in emoji_faces().into_iter().chain(others) {
+            let face = LoadedFont::parse(id.clone(), bytes).expect("parse");
+            faces.insert(id, Arc::new(face));
         }
         let mut full = FontStack::from_faces(faces, LATIN_ID);
         for (script, ids) in DEFAULTS_BY_SCRIPT {

@@ -114,6 +114,7 @@ fn asked(e: &mut Engine) -> Vec<MissingStyle> {
             text,
             emoji,
             styles,
+            ..
         }) => {
             assert_eq!((text.as_str(), emoji.as_str()), ("", ""));
             styles

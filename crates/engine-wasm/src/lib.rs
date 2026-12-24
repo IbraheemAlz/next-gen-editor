@@ -37067,6 +37067,10 @@ mod symbol_font_tests;
 #[cfg(test)]
 mod visible_text_tests;
 
+/// Issue #908 — the emoji face comes in parts, an emoji from one of them.
+#[cfg(test)]
+mod emoji_parts_tests;
+
 /// Issue #474 — which bold and italic files a document asks for, and a page
 /// set with them.
 #[cfg(test)]

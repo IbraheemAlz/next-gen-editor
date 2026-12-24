@@ -19,7 +19,7 @@ use crate::font_substitution::visit_document_faces;
 use bridge::Event;
 use engine::InlineKind;
 use engine::math::{MathFormula, MathKind};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use text_pipeline::FontStack;
 
 impl Engine {
@@ -71,16 +71,19 @@ impl Engine {
     pub(crate) fn missing_glyphs_event(&mut self) -> Option<Event> {
         self.read_document_glyphs();
         let named = layout::take_missing_text();
-        let mut fresh = |named: std::collections::BTreeSet<char>, emoji: bool| -> String {
-            let reported = if emoji {
-                &mut self.reported_missing.emoji
-            } else {
-                &mut self.reported_missing.text
-            };
-            named.into_iter().filter(|&c| reported.insert(c)).collect()
-        };
-        let text = fresh(named.text, false);
-        let emoji = fresh(named.emoji, true);
+        let reported = &mut self.reported_missing;
+        let text: String = named
+            .text
+            .into_iter()
+            .filter(|&c| reported.text.insert(c))
+            .collect();
+        let emoji_clusters: Vec<String> = named
+            .emoji
+            .into_iter()
+            .filter(|e| reported.emoji.insert(e.clone()))
+            .collect();
+        let characters: BTreeSet<char> = emoji_clusters.iter().flat_map(|e| e.chars()).collect();
+        let emoji = String::from_iter(characters);
         let styles: Vec<bridge::MissingStyle> = named
             .styles
             .into_iter()
@@ -95,6 +98,7 @@ impl Engine {
         any.then_some(Event::MissingGlyphs {
             text,
             emoji,
+            emoji_clusters,
             styles,
         })
     }

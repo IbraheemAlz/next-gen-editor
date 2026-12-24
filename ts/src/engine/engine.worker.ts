@@ -7,6 +7,7 @@ import type {
     RendererDowngrade,
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 import { commandMeta } from '@nge/core/command-meta';
+import type { OnDemandFont } from '@nge/core';
 import { MediaDecoder, mediaDecodePlan, runMediaPass, type MediaEntry } from './media-decode';
 import {
     openEventLog,
@@ -611,12 +612,17 @@ async function handleInit(msg: InitMsg): Promise<void> {
             self.postMessage({ type: 'FONT_LOADED_RESULT', event: e });
         }
     } else if (testCase === 'visible-text') {
-        /* Issues #861 / #763 — the on-demand faces, as the shell loads them. */
+        /* Issues #861 / #763 — the on-demand faces, as the shell loads them:
+           every part of the emoji face (#908) and the first symbols face. */
+        const base = import.meta.env.BASE_URL;
+        const manifest = await (await fetch(`${base}fonts.json`)).json();
+        const onDemand = (manifest.on_demand as OnDemandFont[]).filter(
+            ({ id, color }) => color || id === 'noto-symbols2',
+        );
         for (const [id, url] of [
             ['liberation', LATIN_URL],
             ['noto-naskh', ARABIC_URL],
-            ['noto-symbols2', `${import.meta.env.BASE_URL}fonts/NotoSansSymbols2-Regular.ttf`],
-            ['noto-emoji', `${import.meta.env.BASE_URL}fonts/NotoColorEmoji.ttf`],
+            ...onDemand.map((face) => [face.id, `${base}${face.url}`] as const),
         ] as const) {
             const e = await dispatch({
                 type: 'LOAD_FONT',

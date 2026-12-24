@@ -1046,6 +1046,12 @@ pub enum Event {
         text: String,
         /// Meant as colour emoji: a colour face is wanted.
         emoji: String,
+        /// Issue #908 - the same, emoji by emoji: of each the characters one
+        /// colour face must have to draw it (a family is one picture, or it
+        /// falls apart into people). Additive: skipped on the wire when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        emoji_clusters: Vec<String>,
         /// Issue #474 - the bold and italic text whose family has no such
         /// file loaded: it is painted thickened or slanted, in letters of
         /// another width. Additive: skipped on the wire when empty.

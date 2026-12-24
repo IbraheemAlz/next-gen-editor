@@ -78,6 +78,17 @@ pub fn renamed(data: &[u8], names: &[(u16, &str)]) -> Vec<u8> {
     with_table(data, b"name", &table)
 }
 
+/// The shipped parts of the colour emoji face (issue #908), each under its id
+/// of `ts/public/fonts.json`, in the order the shell asks for them.
+pub fn emoji_faces() -> Vec<(String, Vec<u8>)> {
+    let fonts = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ts/public/fonts");
+    let part = |i: u32| {
+        let bytes = std::fs::read(format!("{fonts}/NotoColorEmoji-{i}.ttf")).ok()?;
+        Some((format!("noto-emoji-{i}"), bytes))
+    };
+    (1..).map_while(part).collect()
+}
+
 /// `data` with a `cmap` of these characters alone, each drawn with the glyph
 /// of the second one: a font for a script none of the shipped ones has
 /// (issue #415).

@@ -486,14 +486,7 @@
     unicode-range: U+20C1, U+FD40-FD4F, U+FDFE-FDFF;
 }
 
-/* Issue #863 - the same for Insert > Emoji: the face the page paints them
-   with. Until it is there the system's own emoji stand in. */
-@font-face {
-    font-family: "NGE Emoji";
-    src: url("/fonts/NotoColorEmoji.ttf") format("truetype");
-    font-display: swap;
-}
-
+/* "NGE Emoji" is the same for Insert > Emoji: `emojiFaces.ts` declares it. */
 :root {
     --nge-font-symbols: "NGE Symbols", ui-sans-serif, system-ui, sans-serif;
     --nge-font-emoji: "NGE Emoji", ui-sans-serif, system-ui, sans-serif;

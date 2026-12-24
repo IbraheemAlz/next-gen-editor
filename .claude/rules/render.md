@@ -485,7 +485,7 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   (`Event::MissingGlyphs`, each character once per document and set of
   loaded faces: `LoadFont` starts over) and `createFontRegistry` fetches the
   first face left to ask that declares each (`planOnDemand`) and sends a
-  `REQUEST_PAINT` as each arrives (ticks do not wait for 10 MB of emoji); the
+  `REQUEST_PAINT` as each arrives (ticks do not wait for emoji); the
   worker re-broadcasts the selection after it. A face is asked for once per
   engine (`reset()` on recovery), so nothing loops; one that cannot be fetched
   (an error, or a minute without a byte: `fetchFace.ts`) passes its characters
@@ -523,6 +523,17 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   an image XObject and keeps the text in an invisible layer beside it
   (`format-pdf/src/color_glyphs.rs`; a colour face is never embedded). A new
   painter branches on `is_color` before it asks for an outline or a mask.
+- **The emoji face comes in parts of at most 2 MB (issue #908):**
+  `tools/emoji-font/split.py` cuts it and says how. A part has EVERY picture
+  the face has for its characters, so any part with all characters of an emoji
+  draws it; characters of many sequences (skin tones, ZWJ, ❤, a rocket) are in
+  several parts. An emoji therefore comes from ONE part: the engine names whole
+  emoji (`emoji_clusters`), `planOnDemand` fetches the first part with all of
+  one, and nobody looks an emoji up character by character. Until that part is
+  loaded, and for a sequence no part has, the pictures of its pieces stand side
+  by side (`glyph_fallback::emoji_parts`). Never cut the face by ranges of
+  characters, and never name a part in code: the first one holds what text has
+  most of, the others follow from the font.
 - **Line pitch has ONE model (issue #475).** Every document — read from
   a Word package or built in the editor (the seeded page, `.txt` /
   `.html` opens, the `RenderPage` harness) — lays out with Word's

@@ -12,7 +12,7 @@ use render::scene::DisplayCmd;
 /// An emoji family: one grapheme cluster, 18 bytes.
 const FAMILY: &str = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
 
-fn ok(e: &mut Engine, cmd: Command) -> Event {
+pub(super) fn ok(e: &mut Engine, cmd: Command) -> Event {
     let evt = apply(e, cmd);
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
     evt
@@ -28,7 +28,7 @@ fn type_text(e: &mut Engine, text: &str) {
     );
 }
 
-fn engine_typed(text: &str) -> Engine {
+pub(super) fn engine_typed(text: &str) -> Engine {
     let mut e = engine_with(DocumentTree::from_text(""));
     type_text(&mut e, text);
     e
@@ -38,7 +38,7 @@ fn body_text(e: &Engine) -> String {
     e.undo.current().nth_paragraph(0).unwrap().text.clone()
 }
 
-fn caret(e: &Engine) -> u32 {
+pub(super) fn caret(e: &Engine) -> u32 {
     let s = e.selection.clone().expect("a selection");
     assert_eq!(s.anchor, s.caret, "a collapsed caret");
     s.caret.offset
@@ -346,26 +346,19 @@ fn dingbat_bullets_paint_once_the_symbols_face_is_loaded() {
     assert!(!drawn.contains(&("test-latin".to_string(), boxed)));
 }
 
+/// The whole emoji face, every part of it (`emoji_parts_tests` loads them one
+/// by one).
 fn load_emoji(e: &mut Engine) {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../ts/public/fonts/NotoColorEmoji.ttf"
-    );
-    ok(
-        e,
-        Command::LoadFont {
-            id: "noto-emoji".into(),
-            bytes: std::fs::read(path).expect("font file"),
-        },
-    );
+    for (id, bytes) in text_pipeline::test_fonts::emoji_faces() {
+        ok(e, Command::LoadFont { id, bytes });
+    }
 }
 
 /// The colour pictures the page paints.
-fn pictures(e: &Engine) -> usize {
-    let face = &e.fonts["noto-emoji"];
+pub(super) fn pictures(e: &Engine) -> usize {
     painted(e)
         .iter()
-        .filter(|(font, id)| font == "noto-emoji" && face.color_glyph(*id).is_some())
+        .filter(|(font, id)| e.fonts[font].color_glyph(*id).is_some())
         .count()
 }
 
@@ -436,7 +429,9 @@ fn text_symbols_and_digits_do_not_become_pictures() {
     );
     load_symbols(&mut e);
     load_emoji(&mut e);
-    assert!(painted(&e).iter().all(|(font, _)| font != "noto-emoji"));
+    assert_eq!(pictures(&e), 0);
+    let colour = |font: &String| e.fonts[font].is_color();
+    assert!(!painted(&e).iter().any(|(font, _)| colour(font)));
     assert_eq!(reported(&mut e), None);
     type_text(&mut e, "\u{231A}");
     assert_eq!(pictures(&e), 1, "the same watch, as an emoji");

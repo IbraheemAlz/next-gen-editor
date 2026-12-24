@@ -493,8 +493,9 @@ export function createFontRegistry(
             const styles = planStyles(report.missing.styles ?? [], styled, failed).filter(fresh);
             for (const id of [...load, ...styles]) asked.add(id);
             /* The symbols are painted at once: they are not to wait for the
-             * emoji, a file many times as large. The files of a family are of
-             * one size, and each of them moves the lines: one paint. */
+             * emoji, larger files, nor one of those for the others. The files
+             * of a family are of one size, and each of them moves the lines:
+             * one paint. */
             const missed = (
                 await Promise.all([...load.map((id) => bring(id)), bring(...styles)])
             ).flat();

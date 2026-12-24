@@ -241,10 +241,11 @@ The license text ships beside them:
 
 ## Emoji font
 
-`ts/public/fonts/NotoColorEmoji.ttf` (version 2.051, copyright 2022 Google Inc.)
-is an unmodified file of the Noto project,
-<https://github.com/googlefonts/noto-emoji>, under the SIL Open Font License 1.1.
-The license text ships beside it:
+`ts/public/fonts/NotoColorEmoji-1.ttf` and the files numbered after it are Noto
+Color Emoji (version 2.051, copyright 2022 Google Inc.) of the Noto project,
+<https://github.com/googlefonts/noto-emoji>, under the SIL Open Font License 1.1,
+cut into parts by `tools/emoji-font/split.py`; the pictures are unchanged. The
+license text ships beside them:
 `ts/public/fonts/licenses/NotoColorEmoji-OFL.txt`.
 
 ## DejaVu Math TeX Gyre (font)

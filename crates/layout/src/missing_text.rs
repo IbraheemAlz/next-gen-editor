@@ -42,8 +42,11 @@ pub struct MissingStyle {
 pub struct MissingText {
     /// Meant as text: a text face will do, a colour one if there is no other.
     pub text: BTreeSet<char>,
-    /// Meant as colour emoji, and no loaded colour face has them.
-    pub emoji: BTreeSet<char>,
+    /// Meant as colour emoji, and no loaded colour face has them: of each the
+    /// characters that are meant to be seen, which ONE face must have
+    /// ([`FontStack::resolve_color_cluster`]; issue #908, the emoji face comes
+    /// in parts).
+    pub emoji: BTreeSet<String>,
     /// The styles that are made up.
     pub styles: BTreeSet<MissingStyle>,
 }
@@ -113,8 +116,11 @@ pub(crate) fn note_undrawn(text: &str, face: &LoadedFont) {
 /// digit of a keycap is not one of them: every text face has it, and a shell
 /// that looks it up among its emoji and symbols faces finds none.
 pub(crate) fn note_emoji(cluster: &str) {
-    let named = cluster.chars().filter(|&c| c > '\u{7e}' && needs_glyph(c));
-    MISSING.with_borrow_mut(|m| m.emoji.extend(named));
+    let seen = cluster.chars().filter(|&c| c > '\u{7e}' && needs_glyph(c));
+    let named: String = seen.collect();
+    if !named.is_empty() {
+        MISSING.with_borrow_mut(|m| m.emoji.insert(named));
+    }
 }
 
 /// Name what no face of `fonts` draws of a text that is not laid out yet (a
