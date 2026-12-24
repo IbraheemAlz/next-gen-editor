@@ -89,7 +89,7 @@ fn close_document_resets_to_the_seeded_empty_document() {
         editing_story,
         document_revision,
         ..
-    } = apply(&mut e, Command::CloseDocument)
+    } = apply(&mut e, Command::CloseDocument { defaults: None })
     else {
         panic!("CloseDocument answers SelectionChanged");
     };
@@ -135,7 +135,7 @@ fn close_document_drops_the_retained_source_package() {
     assert!(matches!(loaded, Event::DocumentLoaded { .. }), "{loaded:?}");
     assert!(e.undo.current().source_package.is_some());
 
-    apply(&mut e, Command::CloseDocument);
+    apply(&mut e, Command::CloseDocument { defaults: None });
     assert!(e.undo.current().source_package.is_none());
     assert!(e.detached_package.borrow().is_none());
     let saved = apply(&mut e, Command::SaveDocx);
@@ -156,13 +156,215 @@ fn close_document_exits_an_active_story() {
         },
     );
     assert!(e.story_active());
-    let closed = apply(&mut e, Command::CloseDocument);
+    let closed = apply(&mut e, Command::CloseDocument { defaults: None });
     let Event::SelectionChanged { editing_story, .. } = closed else {
         panic!("CloseDocument answers SelectionChanged, got {closed:?}");
     };
     assert!(editing_story.is_none());
     assert!(!e.story_active());
     assert_eq!(e.undo.current().to_plain_text(), "");
+}
+
+/// Issue #399 — File > New is a blank page of the HOST's page setup (the
+/// shape `OpenDocument.defaults` takes); a host that says nothing gets A4
+/// and Word's widow control, as before.
+#[test]
+fn a_new_document_takes_the_hosts_page_setup() {
+    let mut e = engine_with(DocumentTree::from_text("old"));
+    apply(
+        &mut e,
+        Command::CloseDocument {
+            defaults: Some(DocumentDefaults {
+                page_size: Some(WirePageSize::Letter),
+                widow_control: Some(false),
+            }),
+        },
+    );
+    let doc = e.undo.current();
+    assert_eq!(doc.to_plain_text(), "");
+    assert_eq!(doc.body_section.geometry, engine::PageGeometry::letter());
+    assert_eq!(
+        doc.settings.default_page_size,
+        engine::DefaultPageSize::Letter
+    );
+    assert!(!doc.settings.widow_control_default);
+
+    apply(&mut e, Command::CloseDocument { defaults: None });
+    let doc = e.undo.current();
+    assert_eq!(doc.body_section.geometry, engine::PageGeometry::a4());
+    assert!(doc.settings.widow_control_default);
+}
+
+/// Issue #399 — a new document has no past: Undo and Redo change nothing,
+/// whatever the previous document's history held.
+#[test]
+fn undo_in_a_new_document_does_not_bring_the_old_one_back() {
+    let mut e = engine_with(DocumentTree::from_text("hello world"));
+    for text in ["one ", "two "] {
+        apply(
+            &mut e,
+            Command::InsertText {
+                at: None,
+                text: text.into(),
+            },
+        );
+        apply(&mut e, Command::SplitParagraph { at: None });
+    }
+    apply(&mut e, Command::Undo);
+    assert!(e.undo.can_undo() && e.undo.can_redo());
+    apply(&mut e, Command::CloseDocument { defaults: None });
+    let seq = e.mutation_seq;
+    for _ in 0..3 {
+        apply(&mut e, Command::Undo);
+        assert_eq!(e.undo.current().to_plain_text(), "");
+    }
+    apply(&mut e, Command::Redo);
+    assert_eq!(e.undo.current().to_plain_text(), "");
+    assert_eq!(e.mutation_seq, seq, "nothing to save: it stays unedited");
+}
+
+/// A `.docx` whose package carries one part of its own (`marker`).
+fn docx_with_part(text: &str, marker: &str) -> Vec<u8> {
+    format_docx::test_fixtures::package_with_document_xml(
+        &format_docx::test_fixtures::document_xml_with_body(&format!(
+            "<w:p><w:r><w:t>{text}</w:t></w:r></w:p>"
+        )),
+        &[("customXml/item1.xml", marker.as_bytes())],
+    )
+}
+
+/// The bytes of `name` in the package an engine would save now.
+fn saved_part(e: &mut Engine, name: &str) -> Option<Vec<u8>> {
+    let Event::DocumentSaved { bytes, .. } = apply(e, Command::SaveDocx) else {
+        panic!("the save must succeed");
+    };
+    let mut fresh = engine_with(DocumentTree::from_text(""));
+    let loaded = open(&mut fresh, &bytes, DocFormat::Docx, "saved.docx");
+    assert!(matches!(loaded, Event::DocumentLoaded { .. }), "{loaded:?}");
+    let package = fresh.undo.current().source_package.clone()?;
+    package
+        .entries
+        .iter()
+        .find(|p| p.name == name)
+        .map(|p| p.data.clone())
+}
+
+/// Issue #399 — the second document of a session starts clean, whichever
+/// load brings it in: change tracking is what ITS settings say (off here),
+/// it saves with its own package, and nothing keeps the first document's
+/// package (megabytes, with embedded fonts) or name alive.
+#[test]
+fn a_second_open_after_a_tracked_session_starts_clean() {
+    for by_load_docx in [false, true] {
+        let mut e = engine_with(DocumentTree::from_text(""));
+        open(
+            &mut e,
+            &docx_with_part("first", "<first/>"),
+            DocFormat::Docx,
+            "first.docx",
+        );
+        apply(&mut e, Command::ToggleTrackChanges { enabled: true });
+        apply(
+            &mut e,
+            Command::InsertText {
+                at: None,
+                text: "tracked ".into(),
+            },
+        );
+        apply(
+            &mut e,
+            Command::SetSelection {
+                range: range(0, 0, 3),
+                caret: bpos_top(0, 3),
+            },
+        );
+        assert!(e.tracking_changes);
+        /* The worker's checkpoint: the package is stored beside the
+        snapshot and its key cached. */
+        let snapshot = apply(
+            &mut e,
+            Command::Snapshot {
+                seq: Some(1),
+                detach_package: Some(true),
+                known_package_hash: None,
+            },
+        );
+        assert!(
+            matches!(
+                snapshot,
+                Event::Snapshot {
+                    package: Some(_),
+                    ..
+                }
+            ),
+            "{snapshot:?}"
+        );
+        let first_package = Arc::downgrade(
+            e.undo
+                .current()
+                .source_package
+                .as_ref()
+                .expect("retained package"),
+        );
+
+        let second = docx_with_part("second", "<second/>");
+        let loaded = if by_load_docx {
+            apply(&mut e, Command::LoadDocx { bytes: second })
+        } else {
+            open(&mut e, &second, DocFormat::Docx, "second.docx")
+        };
+        assert!(matches!(loaded, Event::DocumentLoaded { .. }), "{loaded:?}");
+        assert!(!e.tracking_changes, "the second document tracks nothing");
+        assert!(
+            first_package.upgrade().is_none(),
+            "the first document's package is released"
+        );
+        assert_eq!(
+            e.document_name.as_deref(),
+            (!by_load_docx).then_some("second.docx"),
+            "never the first document's name"
+        );
+        assert_eq!(
+            saved_part(&mut e, "customXml/item1.xml").as_deref(),
+            Some(b"<second/>".as_slice()),
+            "saved with its own package"
+        );
+        /* Typing is a plain edit again. */
+        apply(
+            &mut e,
+            Command::InsertText {
+                at: None,
+                text: "x".into(),
+            },
+        );
+        let doc = e.undo.current();
+        assert_eq!(doc.to_plain_text(), "xsecond");
+        let p = doc.blocks[0].as_paragraph().expect("one paragraph");
+        assert!(p.revisions.is_empty(), "{:?}", p.revisions);
+    }
+}
+
+/// Issue #399 — a document whose own settings say it is tracked opens
+/// tracked (#354): the reset takes the NEW document's word, it is no
+/// blanket "off".
+#[test]
+fn a_tracked_document_still_opens_tracked_after_an_untracked_one() {
+    let mut e = engine_with(DocumentTree::from_text("plain"));
+    apply(&mut e, Command::ToggleTrackChanges { enabled: true });
+    let Event::DocumentSaved { bytes, .. } = apply(&mut e, Command::SaveDocx) else {
+        panic!("the save must succeed");
+    };
+    open(
+        &mut e,
+        &docx_with_part("plain", "<a/>"),
+        DocFormat::Docx,
+        "plain.docx",
+    );
+    assert!(!e.tracking_changes);
+    open(&mut e, &bytes, DocFormat::Docx, "tracked.docx");
+    assert!(e.tracking_changes);
+    apply(&mut e, Command::CloseDocument { defaults: None });
+    assert!(!e.tracking_changes, "a new document tracks nothing");
 }
 
 fn open(e: &mut Engine, bytes: &[u8], format: DocFormat, name: &str) -> Event {

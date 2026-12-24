@@ -1,0 +1,396 @@
+//! Small layout facts measured in Word's own page rendering (24 December
+//! 2026), end to end from a `.docx`: what justification stretches and what a
+//! soft break does to its line (issue #603), the empty sheet a two-sided
+//! document leaves in front of a restarted page number (issue #876), and a
+//! page break inside a table cell (issue #256).
+
+use super::*;
+use format_docx::test_fixtures::settings_docx;
+
+fn block_on<F: std::future::Future>(fut: F) -> F::Output {
+    use std::task::{Context, Poll, Waker};
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut fut = Box::pin(fut);
+    match fut.as_mut().poll(&mut cx) {
+        Poll::Ready(v) => v,
+        Poll::Pending => panic!("Engine::apply suspended in a native test"),
+    }
+}
+
+fn apply(e: &mut Engine, cmd: Command) -> Event {
+    let evt = block_on(e.apply(cmd));
+    assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+    evt
+}
+
+/// The document `bytes` opened in a native engine at scale 1 (one layout
+/// unit is one point).
+fn open(bytes: Vec<u8>) -> Engine {
+    let mut e = tests::test_engine_with_doc(DocumentTree::from_text(""));
+    if let Some(cfg) = e.layout_cfg.as_mut() {
+        cfg.scale = 1.0;
+        cfg.base_scale = 1.0;
+        cfg.zoom = 1.0;
+    }
+    apply(
+        &mut e,
+        Command::OpenDocument {
+            bytes,
+            format: DocFormat::Docx,
+            name: Some("word.docx".into()),
+            defaults: None,
+            limits: None,
+            password: None,
+        },
+    );
+    e
+}
+
+/// Every part of a package, by name.
+fn parts(package: &[u8]) -> std::collections::BTreeMap<String, Vec<u8>> {
+    use std::io::Read;
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(package)).expect("zip");
+    (0..zip.len())
+        .map(|i| {
+            let mut entry = zip.by_index(i).expect("entry");
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).expect("read");
+            (entry.name().to_string(), bytes)
+        })
+        .collect()
+}
+
+/// Saving `e` without an edit gives every part of `source` back, byte for
+/// byte.
+fn assert_saves_unchanged(e: &mut Engine, source: &[u8]) {
+    let evt = apply(
+        e,
+        Command::SaveDocument {
+            format: DocFormat::Docx,
+        },
+    );
+    let Event::DocumentSaved { bytes, .. } = evt else {
+        panic!("save: {evt:?}");
+    };
+    assert!(parts(&bytes) == parts(source), "a save without an edit");
+}
+
+fn build(e: &Engine) -> Vec<PageBox> {
+    let (pages, _, _, info) = e.build_pages(1.0, false, None).expect("layout");
+    assert!(info.degradations.is_empty(), "{:?}", info.degradations);
+    pages
+}
+
+/// An A4 `<w:sectPr>` with 1-inch margins, `front` children before the page
+/// size and `back` children behind the margins.
+fn sect_pr_with(front: &str, back: &str) -> String {
+    format!(
+        "<w:sectPr>{front}<w:pgSz w:w=\"11906\" w:h=\"16838\"/>\
+         <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" \
+         w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/>{back}</w:sectPr>"
+    )
+}
+
+fn sect_pr() -> String {
+    sect_pr_with("", "")
+}
+
+const TEXT_WIDTH: f32 = (11906 - 2 * 1440) as f32 / 20.0;
+
+fn near(got: f32, want: f32, what: &str) {
+    assert!((got - want).abs() < 0.05, "{what}: got {got}, want {want}");
+}
+
+/* ---------------- issue #603: justified lines ---------------- */
+
+/// A justified paragraph whose first line Shift+Enter ends.
+const SOFT_BROKEN: &str = "<w:p><w:pPr><w:jc w:val=\"both\"/></w:pPr>\
+<w:r><w:t>one two three</w:t><w:br/><w:t>four five</w:t></w:r></w:p>";
+
+fn first_line_width(e: &Engine) -> f32 {
+    let pages = build(e);
+    let p = pages[0].blocks[0].as_paragraph().expect("a paragraph");
+    assert_eq!(p.lines.len(), 2);
+    p.lines[0].width
+}
+
+/// Word fills the line; `<w:doNotExpandShiftReturn/>` keeps it as typed. The
+/// switch is read, never written: a save without an edit gives the file back.
+#[test]
+fn a_soft_break_fills_a_justified_line_unless_the_document_says_no() {
+    let word = settings_docx(SOFT_BROKEN, &sect_pr(), "", "");
+    let mut e = open(word.clone());
+    near(first_line_width(&e), TEXT_WIDTH, "filled");
+    assert_saves_unchanged(&mut e, &word);
+
+    let compat = settings_docx(SOFT_BROKEN, &sect_pr(), "", "<w:doNotExpandShiftReturn/>");
+    let mut e = open(compat.clone());
+    assert!(e.undo.current().settings.do_not_expand_shift_return);
+    assert!(first_line_width(&e) < TEXT_WIDTH / 2.0, "as typed");
+    assert_saves_unchanged(&mut e, &compat);
+}
+
+/// The switch is a layout input: the same paragraph under both settings
+/// never shares a cached box.
+#[test]
+fn the_shift_return_switch_is_in_the_paragraph_key() {
+    let e = open(settings_docx(SOFT_BROKEN, &sect_pr(), "", ""));
+    let cfg = e.layout_cfg.clone().expect("cfg");
+    let doc = e.undo.current();
+    let mut other = doc.clone();
+    other.settings.do_not_expand_shift_return = true;
+    let key = |doc: &DocumentTree| {
+        let engine::Block::Paragraph(p) = &doc.blocks[0] else {
+            panic!("a paragraph");
+        };
+        paragraph_cache_key::paragraph_layout_key(p, &cfg, 1.0, 300.0, StyleContext::of(doc))
+    };
+    assert_ne!(key(doc), key(&other));
+}
+
+/* ---------------- issue #876: blank sheets ---------------- */
+
+/// One section: the page its paragraph `text` is on, `kind` (`w:type`) and
+/// the number it restarts at.
+struct Section(&'static str, &'static str, Option<u32>);
+
+/// A document of one-page sections, each with a page border, under the
+/// settings `toggles`. The last paragraph shows the page count.
+fn sections_docx(toggles: &str, sections: &[Section]) -> Vec<u8> {
+    let border = "<w:pgBorders><w:top w:val=\"single\" w:sz=\"8\" w:space=\"4\" \
+                  w:color=\"000000\"/></w:pgBorders>";
+    let sect = |s: &Section| {
+        let start =
+            s.2.map_or(String::new(), |n| format!("<w:pgNumType w:start=\"{n}\"/>"));
+        let kind = format!("<w:type w:val=\"{}\"/>", s.1);
+        sect_pr_with(&kind, &format!("{border}{start}"))
+    };
+    let (last, before) = sections.split_last().expect("a section");
+    let mut body: String = before
+        .iter()
+        .map(|s| {
+            format!(
+                "<w:p><w:pPr>{}</w:pPr><w:r><w:t>{}</w:t></w:r></w:p>",
+                sect(s),
+                s.0
+            )
+        })
+        .collect();
+    body.push_str(&format!(
+        "<w:p><w:r><w:t xml:space=\"preserve\">{} </w:t></w:r>\
+         <w:fldSimple w:instr=\" NUMPAGES \"><w:r><w:t>0</w:t></w:r></w:fldSimple></w:p>",
+        last.0
+    ));
+    settings_docx(&body, &sect(last), toggles, "")
+}
+
+/// The pages of `e` as `(number, blank)`.
+fn sheets(e: &Engine) -> Vec<(u32, bool)> {
+    build(e)
+        .iter()
+        .map(|p| (p.page_number, p.blocks.is_empty()))
+        .collect()
+}
+
+const NEXT: &str = "nextPage";
+const TWO_SIDED: [&str; 2] = ["<w:mirrorMargins/>", "<w:evenAndOddHeaders/>"];
+
+/// Word's rows: page 1 and a restart at 1 leave one empty sheet between them
+/// in a two-sided document and none in any other; a restart at 4 needs none.
+#[test]
+fn a_restart_on_the_same_side_leaves_a_blank_sheet_in_a_two_sided_document() {
+    let at_one = [Section("one", NEXT, None), Section("again", NEXT, Some(1))];
+    let at_four = [Section("one", NEXT, None), Section("four", NEXT, Some(4))];
+    for toggle in TWO_SIDED {
+        let e = open(sections_docx(toggle, &at_one));
+        assert_eq!(sheets(&e), [(1, false), (2, true), (1, false)], "{toggle}");
+        let e = open(sections_docx(toggle, &at_four));
+        assert_eq!(sheets(&e), [(1, false), (4, false)], "{toggle}");
+    }
+    let e = open(sections_docx("", &at_one));
+    assert_eq!(sheets(&e), [(1, false), (1, false)], "one-sided");
+}
+
+/// The rows behind the restarts: page 4 and an `evenPage` section leave the
+/// sheet 5 empty, page 6 and an `oddPage` section nothing. The section
+/// numbers go on from the page in front, also where the restarts moved them
+/// away from the sheet count.
+#[test]
+fn even_and_odd_sections_count_on_from_the_page_in_front() {
+    let all = [
+        Section("one", NEXT, None),
+        Section("again", NEXT, Some(1)),
+        Section("four", NEXT, Some(4)),
+        Section("six", "evenPage", None),
+        Section("seven", "oddPage", None),
+        Section("eight", NEXT, None),
+    ];
+    let tail = [(4, false), (5, true), (6, false), (7, false), (8, false)];
+    let e = open(sections_docx("<w:evenAndOddHeaders/>", &all));
+    let mut want = vec![(1, false), (2, true), (1, false)];
+    want.extend(tail);
+    assert_eq!(sheets(&e), want, "two-sided");
+    let e = open(sections_docx("", &all));
+    let mut want = vec![(1, false), (1, false)];
+    want.extend(tail);
+    assert_eq!(sheets(&e), want, "one-sided");
+}
+
+/// The sheet is really empty (no page border either), the page count counts
+/// it, and the PDF prints it.
+#[test]
+fn the_blank_sheet_is_empty_counted_and_printed() {
+    let e = open(sections_docx(
+        "<w:mirrorMargins/>",
+        &[Section("one", NEXT, None), Section("again", NEXT, Some(1))],
+    ));
+    let pages = build(&e);
+    let blank = &pages[1];
+    assert!(blank.header.is_none() && blank.footer.is_none() && blank.floats.is_empty());
+    assert!(blank.decor.borders.is_none(), "no page border");
+    assert!(pages[0].decor.borders.is_some() && pages[2].decor.borders.is_some());
+    let last = pages[2].blocks[0].as_paragraph().expect("a paragraph");
+    assert_eq!(last.fields[0].evaluated_text.as_deref(), Some("3"));
+
+    let mut e = e;
+    let conformance = bridge::PdfConformance::A1b;
+    match apply(&mut e, Command::ExportPdf { conformance }) {
+        Event::PdfExported { pages, .. } => assert_eq!(pages, 3, "printed sheets"),
+        other => panic!("export: {other:?}"),
+    }
+}
+
+/* ---------------- issue #256: a page break in a cell ---------------- */
+
+const PAGE_BREAK: &str = "<w:br w:type=\"page\"/>";
+
+/// `before`, `between`, `after` in one run of the first cell of a table that
+/// sizes its columns to their content; a paragraph follows.
+fn cell_docx(between: &str) -> Vec<u8> {
+    let cell = |content: &str| format!("<w:tc><w:tcPr/><w:p><w:r>{content}</w:r></w:p></w:tc>");
+    let body = format!(
+        "<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/></w:tblPr><w:tblGrid>\
+         <w:gridCol w:w=\"0\"/><w:gridCol w:w=\"0\"/></w:tblGrid><w:tr>{}{}</w:tr></w:tbl>\
+         <w:p><w:r><w:t>below</w:t></w:r></w:p>",
+        cell(&format!("<w:t>before</w:t>{between}<w:t>after</w:t>")),
+        cell("<w:t>beside</w:t>"),
+    );
+    settings_docx(&body, &sect_pr(), "", "")
+}
+
+/// The one line of the first cell and the table's column widths.
+fn cell_line(e: &Engine) -> (LineBox, Vec<f32>) {
+    let pages = build(e);
+    assert_eq!(pages.len(), 1, "no new page");
+    let table = pages[0].blocks[0].as_table().expect("a table");
+    let text = table.rows[0].cells[0].content[0]
+        .as_paragraph()
+        .expect("text");
+    assert_eq!(text.lines.len(), 1, "no new line");
+    (text.lines[0].clone(), table.columns.clone())
+}
+
+/// `before`, a page break and `after` look exactly like `beforeafter`; the
+/// caret stops on both sides of the break at one place; the break is still
+/// in the text and saves back.
+#[test]
+fn a_page_break_in_a_table_cell_does_nothing() {
+    let source = cell_docx(PAGE_BREAK);
+    let mut e = open(source.clone());
+    let (broken, columns) = cell_line(&e);
+    let (plain, plain_columns) = cell_line(&open(cell_docx("")));
+    let ink = |line: &LineBox| -> Vec<(u16, f32)> {
+        let glyphs = line.runs.iter().flat_map(|r| &r.glyphs);
+        glyphs
+            .filter(|g| g.id != 0)
+            .map(|g| (g.id, g.x_advance))
+            .collect()
+    };
+    assert_eq!(ink(&broken), ink(&plain));
+    assert_eq!(ink(&plain).len(), "beforeafter".len());
+    near(broken.width, plain.width, "line width");
+    near(broken.height, plain.height, "line height");
+    assert_eq!(columns, plain_columns);
+
+    let geom = e.document_geometry().expect("geometry");
+    let stop = |byte: u32| {
+        let slot = geom[0].slots.iter().find(|s| s.byte == byte);
+        slot.unwrap_or_else(|| panic!("no stop at {byte}")).x
+    };
+    near(stop(7), stop(6), "both sides of the break");
+    assert!(stop(5) < stop(6) && stop(7) < stop(8));
+    assert_saves_unchanged(&mut e, &source);
+}
+
+/// What a screen reader and a PDF reader get is `beforeafter` too.
+#[test]
+fn a_page_break_in_a_table_cell_is_not_read() {
+    let mut e = open(cell_docx(PAGE_BREAK));
+    let tree = format!("{:?}", apply(&mut e, Command::RequestAccessibilityDelta));
+    assert!(tree.contains("beforeafter"), "{tree}");
+    let conformance = bridge::PdfConformance::Ua1;
+    let Event::PdfExported { bytes, .. } = apply(&mut e, Command::ExportPdf { conformance }) else {
+        panic!("export");
+    };
+    let text = format_pdf::test_support::extracted_text(&bytes).concat();
+    assert!(text.contains("beforeafter"), "{text:?}");
+}
+
+/// Outside a table the same run opens a new page, as before.
+#[test]
+fn a_page_break_in_the_body_still_opens_a_page() {
+    let body = format!("<w:p><w:r><w:t>before</w:t>{PAGE_BREAK}<w:t>after</w:t></w:r></w:p>");
+    let e = open(settings_docx(&body, &sect_pr(), "", ""));
+    assert_eq!(build(&e).len(), 2);
+}
+
+/// Issue #879 — `w:compatSetting compatibilityMode` decides whether a
+/// `<w:pageBreakBefore/>` paragraph keeps its space-before on top of the page:
+/// Word's own page has it in the modes 14 and 12 (the mode of a document that
+/// names none) and not in 15. The settings part is saved as it was read.
+#[test]
+fn an_older_documents_page_break_before_keeps_its_space() {
+    let body = "<w:p><w:r><w:t>one</w:t></w:r></w:p>\
+         <w:p><w:pPr><w:pageBreakBefore/><w:spacing w:before=\"600\"/></w:pPr>\
+         <w:r><w:t>two</w:t></w:r></w:p>";
+    let mode_15 = settings_docx(body, &sect_pr(), "", "");
+    let setting = |val: &str| {
+        format!(
+            "<w:compatSetting w:name=\"compatibilityMode\" \
+             w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"{val}\"/>"
+        )
+    };
+    let with_mode = |new: &str| {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, bytes) in parts(&mode_15) {
+            let bytes = if name == "word/settings.xml" {
+                let xml = String::from_utf8(bytes).expect("UTF-8");
+                assert!(xml.contains(&setting("15")));
+                xml.replace(&setting("15"), new).into_bytes()
+            } else {
+                bytes
+            };
+            let options = zip::write::SimpleFileOptions::default();
+            zip.start_file(name, options).expect("entry");
+            zip.write_all(&bytes).expect("write");
+        }
+        zip.finish().expect("zip").into_inner()
+    };
+    for (source, top) in [
+        (mode_15.clone(), 0.0),
+        (with_mode(&setting("14")), 30.0),
+        (with_mode(""), 30.0),
+    ] {
+        let mut e = open(source.clone());
+        let (pages, _, _, _) = e.build_pages(1.0, false, None).expect("layout");
+        assert_eq!(pages.len(), 2);
+        assert_eq!(pages[1].blocks[0].origin().y, top);
+        let Event::DocumentSaved { bytes, .. } = apply(&mut e, Command::SaveDocx) else {
+            panic!("saved");
+        };
+        let (was, is) = (parts(&source), parts(&bytes));
+        assert_eq!(is["word/settings.xml"], was["word/settings.xml"]);
+        assert_eq!(is["word/document.xml"], was["word/document.xml"]);
+    }
+}

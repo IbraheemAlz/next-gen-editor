@@ -10,4 +10,6 @@ description = "Shared native font stack for the QA harnesses (corpus-native, dif
 text-pipeline = { path = "../../crates/text-pipeline" }
 
 [dev-dependencies]
+engine = { path = "../../crates/engine" }
+layout = { path = "../../crates/layout" }
 serde_json = { workspace = true }

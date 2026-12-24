@@ -64,6 +64,7 @@ fn draws(e: &Engine) -> Vec<(kurbo::Rect, ImageCrop, Option<kurbo::Affine>)> {
                 rect,
                 media_key,
                 crop,
+                ..
             } => {
                 assert_eq!(media_key, KEY);
                 out.push((*rect, *crop, transform));
@@ -160,7 +161,7 @@ fn layout_reserves_the_turned_frame() {
             .runs
             .iter()
             .flat_map(|r| &r.glyphs)
-            .find(|g| g.inline_image_rel_id.is_some())
+            .find(|g| g.inline_picture.is_some())
             .expect("picture glyph")
     };
     for i in [0, 1, 3] {
@@ -180,7 +181,10 @@ fn layout_reserves_the_turned_frame() {
         "{turned} is one inch taller than {upright}"
     );
     /* A whole, upright picture carries nothing extra. */
-    assert!(glyph(0).inline_picture.is_none());
+    assert!(matches!(
+        glyph(0).inline_picture,
+        Some(layout::InlinePicture::Media(_))
+    ));
 
     let (at, size) = page.floats[0].painted_rect();
     let (bw, bh) = (160.707, 134.354);
@@ -262,7 +266,7 @@ fn a_turned_picture_is_broken_by_the_width_it_covers() {
                 l.runs
                     .iter()
                     .flat_map(|r| &r.glyphs)
-                    .any(|g| g.inline_image_rel_id.is_some())
+                    .any(|g| g.inline_picture.is_some())
             })
             .expect("picture")
     };
@@ -401,7 +405,7 @@ fn a_resized_turned_picture_reserves_its_new_bounding_box() {
         .runs
         .iter()
         .flat_map(|r| &r.glyphs)
-        .find(|g| g.inline_image_rel_id.is_some())
+        .find(|g| g.inline_picture.is_some())
         .expect("picture");
     assert_eq!((g.x_advance, g.inline_object_height), (36.0, 72.0));
 }

@@ -47,6 +47,8 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
         caps,
         small_caps,
         vert_align,
+        vanish,
+        advanced,
         raw_font_family,
         font_theme,
         // The only layout read of the grab bag is `forces_complex_script()`
@@ -73,6 +75,8 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
     caps.hash(h);
     small_caps.hash(h);
     vert_align.as_ref().map(std::mem::discriminant).hash(h);
+    vanish.hash(h);
+    advanced.hash(h);
     raw_font_family.hash(h);
     font_theme.hash(h);
     font_bindings.hash(h);
@@ -155,8 +159,11 @@ fn hash_inline_object<H: Hasher>(io: &engine::InlineObject, h: &mut H) {
         anchor,
         // Verbatim source markup for the writer.
         source_xml: _,
+        drawing,
     } = io;
     at.hash(h);
+    /* Issue #856 — everything it paints is lowered onto the glyph. */
+    drawing.hash(h);
     match kind {
         engine::InlineKind::Image {
             rel_id,
@@ -221,6 +228,20 @@ fn hash_inline_object<H: Hasher>(io: &engine::InlineObject, h: &mut H) {
             alignment.hash(h);
             relative_to.hash(h);
             leader.hash(h);
+        }
+        /* Issue #858 — what it is set from, and nothing else. */
+        engine::InlineKind::Math { formula } => {
+            8u8.hash(h);
+            formula.hash(h);
+        }
+        /* Issue #860 — both derive `Hash` over every field. */
+        engine::InlineKind::Watermark(w) => {
+            9u8.hash(h);
+            w.hash(h);
+        }
+        engine::InlineKind::HorizontalLine(l) => {
+            10u8.hash(h);
+            l.hash(h);
         }
     }
     match anchor.as_deref() {
@@ -350,18 +371,16 @@ pub(crate) fn paragraph_layout_key(
         }
     }
     suppress_auto_hyphens.hash(&mut h);
-    /* Audit gap A.M3 / issue #346 — tab stops steer glyph advances in the
-    line builder's post-pass: position AND kind AND leader (a left → right
-    change at the same position must not collide). */
-    (tab_stops.len() as u64).hash(&mut h);
-    for stop in tab_stops {
-        let engine::TabStop {
-            position_pt,
-            kind,
-            leader,
-        } = stop;
-        position_pt.to_bits().hash(&mut h);
-        hash_disc(kind, &mut h);
+    /* Audit gap A.M3 / issue #346 — tab stops steer glyph advances while a
+    line is filled: position AND kind AND leader (a left → right change at
+    the same position must not collide). Hashed as the layout gets them: a
+    decimal stop with the document's sign (#881) and whether it leads the
+    lines of a cell (#882); a bar is a decoration (#880). */
+    let stops = tab_stops_to_layout_px(tab_stops, scale, sctx);
+    (stops.len() as u64).hash(&mut h);
+    for (position, kind, leader) in stops {
+        position.to_bits().hash(&mut h);
+        kind.hash(&mut h);
         leader.hash(&mut h);
     }
 
@@ -394,25 +413,45 @@ pub(crate) fn paragraph_layout_key(
         // marker texts hashed below (issue #356: a table cell's style
         // layer rides the cascade, so `run_base` folds it).
         cascade: _,
+        // Issue #857 — what the paragraph hides follows from its spans,
+        // its mark and the run base hashed above.
+        hidden: _,
         run_defaults: _,
         note_markers: _,
         theme: _,
         theme_key,
         note_self_mark,
-        // The two settings a paragraph lays out with, hashed below: the
-        // automatic tab grid (#639) and automatic hyphenation (#326).
+        // The settings a paragraph lays out with: the automatic tab grid
+        // (#639) and automatic hyphenation (#326), hashed below, and the
+        // decimal sign (#881), hashed with the stops that align by it.
         settings: _,
+        // Issue #882 — only a decimal tab stop knows a table cell: hashed
+        // with the stops.
+        table_cell: _,
         // Issue #356 — read only by the table layout, which lays out a
         // cell paragraph with its layered properties
         // (`StyleContext::cell_paragraph`): hashed above as the
         // paragraph's `props`.
         table_styles: _,
         para_defaults: _,
+        /* Issue #846 — read by the IME preview only, never cached. */
+        link_styles: _,
+        charts,
     } = sctx;
     theme_key.hash(&mut h);
     /* Issue #639 — the document's automatic tab grid (`scale` is hashed
     below). */
     sctx.default_tab_twips().hash(&mut h);
+    /* Issue #859 — a chart object names a part; what it paints is the
+    chart read from it (two documents may both hold `chart1.xml`). Mixed in
+    only for charts, so every other paragraph keeps its key. */
+    for io in inline_objects {
+        let chart = chart_key(&io.kind, charts);
+        if chart != 0 {
+            0x859_u16.hash(&mut h);
+            chart.hash(&mut h);
+        }
+    }
     /* Issue #370 — an EMPTY paragraph's line is sized by its mark (the
     pilcrow's size / face). Mixed in only for empty paragraphs, so every
     paragraph with text keeps its key. */
@@ -491,6 +530,19 @@ pub(crate) fn paragraph_layout_key(
     a layout input: inserting a note renumbers every later reference
     without touching its paragraph's text. */
     for obj in inline_objects {
+        /* Issue #856 — the text of grouped shapes is set with the host (a
+        text box's own story is not): what its paragraphs take from the
+        styles is an input of the host. Their content is in the drawing's
+        hash above. */
+        if let Some(d) = obj.drawing.as_deref()
+            && !matches!(obj.kind, engine::InlineKind::TextBox { .. })
+        {
+            for story in d.stories() {
+                engine::for_each_paragraph_nested(&story.body, &mut |_, p| {
+                    paragraph_layout_key(p, cfg, scale, 0.0, sctx).hash(&mut h);
+                });
+            }
+        }
         match &obj.kind {
             engine::InlineKind::FootnoteRef { id, .. } => {
                 1u8.hash(&mut h);
@@ -524,7 +576,10 @@ pub(crate) fn paragraph_layout_key(
             }
             engine::InlineKind::Image { .. }
             | engine::InlineKind::Symbol { .. }
-            | engine::InlineKind::PositionalTab { .. } => {}
+            | engine::InlineKind::PositionalTab { .. }
+            | engine::InlineKind::Math { .. }
+            | engine::InlineKind::Watermark(_)
+            | engine::InlineKind::HorizontalLine(_) => {}
         }
     }
 
@@ -562,6 +617,13 @@ pub(crate) fn paragraph_layout_key(
             r.end.hash(&mut h);
             (*hy as *const text_pipeline::Hyphenator as usize).hash(&mut h);
         }
+    }
+    /* Issue #603 — what the break characters do to the lines. Mixed in only
+    where it is not the default, so every other key is unchanged. */
+    let breaks = sctx.break_rules();
+    if breaks != layout::BreakRules::default() {
+        0x603_u16.hash(&mut h);
+        breaks.hash(&mut h);
     }
     h.finish()
 }

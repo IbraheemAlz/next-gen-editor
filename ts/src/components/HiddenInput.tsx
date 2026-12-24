@@ -6,17 +6,27 @@
  * (pointer-events:none). `beforeinput` is captured and mapped to engine
  * commands; the textarea itself never accumulates text. */
 import { createEffect, onCleanup, onMount } from 'solid-js';
-import { formatPainterFor, headingShortcut, requestUi, shortcutChord } from '@nge/core';
+import {
+    formatPainterFor,
+    headingShortcut,
+    requestUi,
+    shortcutChord,
+    type EngineHandle,
+} from '@nge/core';
+import { linkDialogFor } from '@nge/ui';
 import type { EngineClient } from '../engine/engine-client';
 import type { Command, Event, MoveDirection } from '../engine/types';
 import type { EngineStore } from '../state/engine-store';
 import {
     activeStoryForKeys,
     clearSelectedImage,
+    coversPicture,
     editingStoryForPointer,
     fieldCodeViewForKeys,
     leaveImageSelection,
+    pictureJustInserted,
     sameImageAddr,
+    selectImage,
     selectedImageForKeys,
     type SelectedImageForKeys,
 } from '../state/engine-store';
@@ -24,11 +34,13 @@ import { editShortcut } from '../input/edit-shortcuts';
 import {
     caretAtEdge,
     isModifierOnly,
+    pasteOver,
     pictureSelection,
     planImageKey,
     runImageKey,
     selectsPicture,
     storyMatches,
+    type PictureView,
 } from '../input/image-keys';
 import {
     ClipboardWriteError,
@@ -38,6 +50,7 @@ import {
     isEmptyPayload,
     paste,
     writeSync,
+    type PasteOptions,
 } from '../input/clipboard';
 import { createClipboardPrefetch } from '../input/clipboard-cache';
 import { devHooksEnabled, installDevHook } from '../dev-hooks';
@@ -75,8 +88,44 @@ function mapInputEventToCommand(e: InputEvent): Command | null {
     }
 }
 
+/** Issue #789 — a page of scrolling keeps this much of the old view, CSS px
+ *  (about two lines). */
+const PAGE_SCROLL_OVERLAP_PX = 40;
+
 export function HiddenInput(props: { client: EngineClient; store: EngineStore }) {
     let ref: HTMLTextAreaElement | undefined;
+
+    /* Issue #846 — a selected picture is the shell's; the link dialog asks
+       the engine about its selection. */
+    const linkDialog = linkDialogFor(props.client as unknown as EngineHandle);
+    linkDialog.beforeShow = () => {
+        const img = selectedImageForKeys();
+        if (!img || !storyMatches(img, activeStoryForKeys())) return;
+        void props.client.dispatch(pictureSelection(img)).catch((err: unknown) => {
+            console.error('select the picture failed', err);
+        });
+    };
+    /* Issue #789 — Tab / Shift+Tab and PageUp / PageDown with a picture
+       selected move the object selection / the view, never the caret. */
+    const viewport = (): HTMLElement | null | undefined =>
+        ref?.closest<HTMLElement>('.editor-viewport');
+    const pictureView: PictureView = {
+        step: (forward) => {
+            void props.store
+                .stepSelectedImage(forward, () => {
+                    viewport()
+                        ?.querySelector('.image-handles')
+                        ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+                })
+                .catch((err: unknown) => console.error('select picture failed', err));
+        },
+        scrollPage: (forward) => {
+            const v = viewport();
+            if (!v) return;
+            const page = Math.max(v.clientHeight - PAGE_SCROLL_OVERLAP_PX, v.clientHeight / 2);
+            v.scrollTop += forward ? page : -page;
+        },
+    };
 
     /* Track the textarea to the caret so OS IME popups anchor at the caret. */
     createEffect(() => {
@@ -112,7 +161,9 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
        [role="dialog"] ancestor test. */
     const FOCUS_SINK =
         'input, textarea, select, option, label, ' +
-        '[contenteditable="true"], [role="dialog"], .nge-dialog-overlay';
+        '[contenteditable="true"], [role="dialog"], .nge-dialog-overlay, ' +
+        /* Issue #845 — a click in the Navigation pane keeps the focus there. */
+        '.nge-navigation';
     const onPointerUp = (e: PointerEvent): void => {
         const t = e.target;
         if (t instanceof Element && t.closest(FOCUS_SINK)) return;
@@ -207,22 +258,32 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
            first resolved against the picture: Delete / Backspace remove it,
            arrows collapse the selection to a caret at its edge (Up / Down
            then walk from the picture's own line), typing and Enter (#780)
-           put the caret AFTER it, Escape / Tab / Home / End before it (see
+           put the caret AFTER it, Escape / Home / End before it, Tab goes to
+           the next picture and PageUp / PageDown scroll (#789) (see
            `input/image-keys.ts`). The commands
            are posted synchronously, ahead of any `beforeinput` this key
            causes, so the worker applies them in key order.
 
-           Issue #506 — Ctrl+C / Ctrl+X keep the object selection (the copy
-           / cut handlers below act on the picture). A key that leaves it
+           Issues #506 / #789 — Ctrl+C / Ctrl+X / Ctrl+V keep the object
+           selection (the copy / cut / paste handlers below act on the
+           picture). A key that leaves it
            keeps the caret overlay hidden until the engine placed the caret,
            so the stale caret never flashes. The story is the one the next
            command runs in: a click that is still entering the picture's
            story counts as entered.
 
            Issue #848 — a formatting key formats the picture's own paragraph
-           and keeps the object selection (`postFormatting`). */
-        const formats =
-            headingShortcut(e) !== undefined || typeof editShortcut(e) === 'object';
+           and keeps the object selection (`postFormatting`).
+
+           Issue #846 — Ctrl+K before the picture's own keys: a selected
+           picture stays selected and is what the link goes on. */
+        const shortcut = editShortcut(e);
+        if (shortcut === 'link') {
+            e.preventDefault();
+            linkDialog.show();
+            return;
+        }
+        const formats = headingShortcut(e) !== undefined || typeof shortcut === 'object';
         if (!isModifierOnly(e.key) && !formats) {
             const img = selectedImageForKeys();
             const res = img
@@ -232,6 +293,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
                       props.client,
                       activeStoryForKeys(),
                       (what, err) => console.error(`${what} failed`, err),
+                      pictureView,
                   )
                 : undefined;
             if (!res?.keepObject) leaveImageSelection(res?.settled);
@@ -407,7 +469,6 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
            all (issue #678) - is left alone: the textarea types it and
            `beforeinput` delivers it. The default Ctrl+V is handled by the
            `onPaste` handler below via the native `paste` event. */
-        const shortcut = editShortcut(e);
         if (!shortcut) return;
         e.preventDefault();
         switch (shortcut) {
@@ -423,10 +484,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
             case 'paste-plain':
                 /* Paste Special: Unformatted Text. Bypass the HTML path so
                    the engine sees only plain text (UX_BEHAVIOR_SPEC §V.2). */
-                void paste(props.client, {
-                    forcePlain: true,
-                    caret: props.store.caretLogical,
-                });
+                void pasteHere({ forcePlain: true });
                 break;
             case 'font-dialog':
                 requestUi(props.client, shortcut);
@@ -568,12 +626,50 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
         }
         cut(props.client).catch(reportCutFailure);
     };
+    /* Issue #789 — a paste with a picture object-selected REPLACES the
+       picture (Word for the web), as ONE undo step: its sentinel becomes the
+       engine's selection right before the command that inserts is posted, so
+       nothing can come between the two, and nothing at all happens when there
+       is nothing to paste. The object selection ends there; the caret and the
+       selection stay undrawn until the paste is answered. A paste that is
+       refused (a protected document) or brings nothing leaves the engine's
+       selection on the picture, which is then shown selected again. A picture
+       that was only just put in stays, the paste goes behind it (`pasteOver`). */
+    const pasteHere = async (opts: Pick<PasteOptions, 'data' | 'forcePlain'>): Promise<void> => {
+        const target = { ...opts, caret: props.store.caretLogical };
+        const picture = selectedImageForKeys();
+        if (!picture) return paste(props.client, target);
+        /* Never into the stale text selection behind it. */
+        if (!storyMatches(picture, activeStoryForKeys())) return;
+        let answered = (): void => {};
+        const settled = new Promise<void>((resolve) => (answered = resolve));
+        try {
+            await paste(props.client, {
+                ...target,
+                replacing: () => {
+                    /* The user left the picture while the clipboard was
+                       being read: paste where the caret is now. */
+                    const now = selectedImageForKeys();
+                    if (!now || !sameImageAddr(now, picture)) return undefined;
+                    const over = pasteOver(picture, pictureJustInserted());
+                    if (over) void props.client.dispatch(over.select);
+                    leaveImageSelection(settled);
+                    return over?.at;
+                },
+            });
+        } finally {
+            answered();
+        }
+        if (props.store.selectedImage() || props.client.writesInFlight > 0) return;
+        const same = props.store.imageRects().find((im) => sameImageAddr(im, picture));
+        if (same && coversPicture(props.store.selection().range, same)) selectImage(same);
+    };
     const onPaste = (e: ClipboardEvent): void => {
         e.preventDefault();
         /* Issue #613 — the event's own `clipboardData` carries every
            flavour (a screenshot's picture file, Word's raw HTML); it is
            readable only now, inside the event. */
-        void paste(props.client, { data: e.clipboardData, caret: props.store.caretLogical });
+        void pasteHere({ data: e.clipboardData });
     };
 
     return (

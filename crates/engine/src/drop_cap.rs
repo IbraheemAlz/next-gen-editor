@@ -12,10 +12,11 @@
 //! How large the letter must be depends on the faces, which the model does not
 //! know: the caller measures ([`DropCapSize`]).
 
-use crate::page_decor::{attr_in_tag, drop_cap_from_bag, replace_in_bag};
+use crate::hidden_text::{HiddenText, SeamSide};
+use crate::page_decor::{drop_cap_from_bag, replace_in_bag};
 use crate::{
-    Block, BlockPath, DocumentTree, DropCap, DropCapKind, GrabBag, LineHeight, LogicalPos,
-    ParaProperties, Paragraph, PathStep, SpanStyle, text_input::OBJECT_SENTINEL,
+    Block, BlockPath, CharAdvanced, DocumentTree, DropCap, DropCapKind, GrabBag, LineHeight,
+    LogicalPos, ParaProperties, Paragraph, PathStep, SpanStyle, text_input::OBJECT_SENTINEL,
 };
 
 /// What a drop cap is made of.
@@ -87,21 +88,26 @@ fn opens_text(c: char) -> bool {
 
 /// The bytes a new drop cap takes from `p`: its first letter (or digit, or
 /// sign: a whole grapheme cluster) and an opening mark in front of it. `None`
-/// when the text does not begin with one, or nothing follows it.
-fn first_letter(p: &Paragraph) -> Option<u32> {
-    let start: usize = p
+/// when the text does not begin with one, or nothing follows it. The text is
+/// the one a reader sees: hidden text (issue #857) in front of the letter goes
+/// with it.
+fn first_letter(p: &Paragraph, hidden: &HiddenText<'_>) -> Option<u32> {
+    let seen = hidden.visible(p);
+    let start: usize = seen
         .text
         .chars()
         .take_while(|&c| opens_text(c))
         .map(char::len_utf8)
         .sum();
-    let first = p.text[start..].chars().next()?;
+    let first = seen.text[start..].chars().next()?;
     if first.is_whitespace() || first == OBJECT_SENTINEL {
         return None;
     }
-    let end = p.next_offset(start as u32);
+    let end = seen.paragraph(p).next_offset(start as u32);
+    let goes_on = end < seen.text.len() as u32;
+    let end = seen.to_stored(end, SeamSide::Before);
     let cuts_a_field = p.fields.iter().any(|f| f.span.is_some() || f.start < end);
-    (end < p.text.len() as u32 && !cuts_a_field).then_some(end)
+    (goes_on && !cuts_a_field).then_some(end)
 }
 
 /// The font fields of `style`.
@@ -113,14 +119,6 @@ fn font_of(style: &SpanStyle) -> SpanStyle {
         font_theme: style.font_theme.clone(),
         ..SpanStyle::default()
     }
-}
-
-/// The `<w:position>` a run carries.
-fn position_of(style: &SpanStyle) -> Option<Vec<u8>> {
-    GrabBag::fragments_of(&style.grab_bag)
-        .iter()
-        .find(|f| f.starts_with(b"<w:position"))
-        .cloned()
 }
 
 /// `style` in the cap's own font.
@@ -145,16 +143,14 @@ fn as_cap(mut style: SpanStyle, size: DropCapSize) -> SpanStyle {
     style.font_size = Some(pt);
     style.font_size_cs = Some(pt);
     style.vert_align = None;
-    let lowered = format!("<w:position w:val=\"{}\"/>", -size.lowered);
-    let lowered = (size.lowered != 0).then_some(lowered.as_bytes());
-    replace_in_bag(&mut style.grab_bag, "w:position", lowered);
+    style.advanced.position_half_pt = (size.lowered != 0).then_some(-size.lowered);
     style
 }
 
 /// ... and back in the text that begins with `like`.
 fn as_text(style: SpanStyle, like: &SpanStyle) -> SpanStyle {
     let font = font_of(like);
-    let mut style = SpanStyle {
+    SpanStyle {
         font_size: like.font_size,
         font_size_cs: like.font_size_cs,
         font_family: font.font_family,
@@ -162,14 +158,12 @@ fn as_text(style: SpanStyle, like: &SpanStyle) -> SpanStyle {
         raw_font_family: font.raw_font_family,
         font_theme: font.font_theme,
         vert_align: like.vert_align,
+        advanced: CharAdvanced {
+            position_half_pt: like.advanced.position_half_pt,
+            ..style.advanced
+        },
         ..style
-    };
-    replace_in_bag(
-        &mut style.grab_bag,
-        "w:position",
-        position_of(like).as_deref(),
-    );
-    style
+    }
 }
 
 /// The `<w:framePr>` Word writes for a drop cap. In the margin it is placed
@@ -262,7 +256,7 @@ impl DocumentTree {
         }
         Some(DropCapSite {
             block: at,
-            letter: first_letter(p)?,
+            letter: first_letter(p, &self.hidden_text())?,
             current: None,
         })
     }
@@ -293,15 +287,10 @@ impl DocumentTree {
             return None;
         };
         let letter = frame.style_at(0);
-        let raised = position_of(&letter).and_then(|p| {
-            attr_in_tag(std::str::from_utf8(&p).ok()?, "w:val")?
-                .parse::<i32>()
-                .ok()
-        });
         Some(DropCapSize {
             height_twips: twips,
             half_points: (letter.font_size? * 2.0).round() as u32,
-            lowered: -raised.unwrap_or(0),
+            lowered: -letter.advanced.position_half_pt.unwrap_or(0),
         })
     }
 

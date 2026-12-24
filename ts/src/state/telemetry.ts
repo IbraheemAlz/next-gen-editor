@@ -18,7 +18,7 @@
  * dispatched `Command.type` tags (e.g. `"INSERT_TEXT"`), never a command's
  * payload (which, for `InsertText`, IS document content). */
 import { errorCommand } from '@nge/core';
-import type { Command, ErrorKind, Event } from '../engine/types';
+import type { Command, ErrorKind, Event, ExportNoteKind } from '../engine/types';
 import { readWarningCounts, type ReadWarningCount } from './read-warning-counts';
 import { saveNoteCounts, type SaveNoteCount } from './save-note-counts';
 import { layoutCachesSample, type LayoutCachesSample } from './layout-cache-sample';
@@ -179,9 +179,16 @@ type TelemetryKind =
     /* Issue #485 - a save that carried write notes (a REPAIRED file): per-kind
        counts (kinds ascending, like the Rust `save_note_counts`) and the
        saved file's byte length. Only degraded saves sample. */
-    | { type: 'DOC_SAVE'; size_bytes: number; save_notes: SaveNoteCount[] };
-
-
+    | { type: 'DOC_SAVE'; size_bytes: number; save_notes: SaveNoteCount[] }
+    /* Issue #190 - a PDF export or a print that left something out of the
+       PDF: one count per kind (the engine sends each kind once), never a
+       format name. A complete export samples nothing. */
+    | {
+          type: 'DOC_EXPORT';
+          size_bytes: number;
+          pages: number;
+          export_notes: { kind: ExportNoteKind; count: number }[];
+      };
 
 interface TelemetryEvent {
     doc_id: string;
@@ -473,6 +480,18 @@ export function startTelemetry(client: TelemetryClient, options: TelemetryOption
                         type: 'DOC_SAVE',
                         size_bytes: e.size,
                         save_notes: saveNoteCounts(notes),
+                    }),
+                );
+            }
+        } else if (e.type === 'PDF_EXPORTED') {
+            const notes = e.notes ?? [];
+            if (notes.length > 0) {
+                pending.push(
+                    sample({
+                        type: 'DOC_EXPORT',
+                        size_bytes: e.bytes.byteLength,
+                        pages: e.pages,
+                        export_notes: notes.map(({ kind, count }) => ({ kind, count })),
                     }),
                 );
             }

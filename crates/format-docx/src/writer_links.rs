@@ -1,0 +1,332 @@
+//! Issues #60 / #242 / #285 — the relationships of the links a save writes.
+//!
+//! A link to an address is `<w:hyperlink r:id>`, and the id is a row of the
+//! rels part of the part the link is IN: `word/_rels/document.xml.rels` for
+//! the body and its text boxes, `word/_rels/header1.xml.rels`,
+//! `word/_rels/footnotes.xml.rels`, … for a story of its own. A paragraph the
+//! save replays keeps its markup and with it its ids. One it regenerates
+//! writes the link from the model, which holds the address: this module finds
+//! those links ([`regenerated_links`], ONE walk for every part) and gives
+//! each an id ([`link_ids`]) — its own source id while the row still says the
+//! address, else the row that already does, else a new row. A link to a place
+//! in the document (`#name`) is a `w:anchor` and needs no row.
+
+use super::{
+    EMPTY_RELS_XML, HYPERLINK_REL_TYPE, NewRel, add_relationships, comment_anchors, fam,
+    push_escaped_attr, regen_check,
+};
+use crate::error::DocxError;
+use crate::opc::relationships::{Relationship, Relationships, parse_relationships};
+use engine::{Block, Hyperlink, InlineKind, Paragraph};
+use std::collections::HashMap;
+
+/// What [`super::emit_blocks`] looks a link's relationship id up in: by
+/// address, and — for a link that keeps its own source id — by
+/// [`verified_rid_key`].
+pub(super) type LinkIds = HashMap<String, String>;
+
+/// `true` when a paragraph of `blocks` — in a table cell or a text box at any
+/// depth too — satisfies `test`.
+pub(super) fn any_paragraph<'a>(
+    blocks: impl IntoIterator<Item = &'a Block>,
+    test: &dyn Fn(&Paragraph) -> bool,
+) -> bool {
+    blocks.into_iter().any(|b| match b {
+        Block::Paragraph(p) => {
+            test(p)
+                || p.inline_objects.iter().any(|o| {
+                    matches!(&o.kind, InlineKind::TextBox { story, .. }
+                        if any_paragraph(&story.body, test))
+                })
+        }
+        Block::Table(t) => t
+            .rows
+            .iter()
+            .flat_map(|r| &r.cells)
+            .any(|c| any_paragraph(&c.blocks, test)),
+    })
+}
+
+/// Issue #81 — only a relationship-backed (`r:id`) link needs the `r`
+/// namespace on the part's root; a `w:anchor` link (a TOC entry) does not.
+/// Asked of clean paragraphs too: their replayed markup stands under OUR
+/// root element.
+pub(super) fn has_external_link(p: &Paragraph) -> bool {
+    p.hyperlinks.iter().any(is_external)
+}
+
+fn is_external(h: &Hyperlink) -> bool {
+    !h.target.starts_with('#')
+}
+
+/// Every external link of `blocks` that this save may write from the model,
+/// in document order, at every table depth and in every text box whose
+/// container is rewritten.
+///
+/// A paragraph is regenerated when it was edited, when it has no (readable)
+/// source bytes, when a comment endpoint must be spliced into it (issue #282:
+/// the splice diffs against the regenerated paragraph), when a splice of a
+/// text box it anchors is refused, and always under the regeneration probe
+/// (issue #384). Listing the links of a paragraph that is replayed after all
+/// costs nothing: its source ids are still good.
+pub(super) fn regenerated_links<'a>(
+    blocks: impl IntoIterator<Item = &'a Block>,
+    plan: Option<&comment_anchors::CommentPlan>,
+) -> Vec<&'a Hyperlink> {
+    fn walk<'a>(
+        blocks: impl IntoIterator<Item = &'a Block>,
+        plan: Option<&comment_anchors::CommentPlan>,
+        out: &mut Vec<&'a Hyperlink>,
+    ) {
+        for b in blocks {
+            match b {
+                Block::Paragraph(p) => {
+                    let replayed = !p.dirty
+                        && p.source_xml
+                            .as_deref()
+                            .is_some_and(|x| std::str::from_utf8(x).is_ok())
+                        && !crate::parts::textbox::has_dirty_text_box(p)
+                        && !plan.is_some_and(|plan| plan.needs_patch(p))
+                        && !regen_check::active();
+                    if !replayed {
+                        out.extend(p.hyperlinks.iter().filter(|h| is_external(h)));
+                    }
+                    for o in &p.inline_objects {
+                        if let InlineKind::TextBox { story, .. } = &o.kind
+                            && (story.dirty || story.source_xml.is_none())
+                        {
+                            walk(&story.body, plan, out);
+                        }
+                    }
+                }
+                Block::Table(t) => {
+                    for cell in t.rows.iter().flat_map(|r| &r.cells) {
+                        walk(&cell.blocks, plan, out);
+                    }
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(blocks, plan, &mut out);
+    out
+}
+
+/// Resolve each of `links` to a relationship id of a part whose rels are
+/// `existing`: the id map the emitters read, and the rows that are new (their
+/// ids from `mint`).
+pub(super) fn link_ids(
+    links: &[&Hyperlink],
+    existing: &Relationships,
+    mut mint: impl FnMut() -> String,
+) -> (LinkIds, Vec<NewRel<'static>>) {
+    let mut map = LinkIds::new();
+    let mut rows = Vec::new();
+    for h in links {
+        if note_verified_source_rid(h, existing, &mut map) || map.contains_key(&h.target) {
+            continue;
+        }
+        let id = match link_row(existing, &h.target) {
+            Some(row) => row.id.clone(),
+            None => {
+                let id = mint();
+                rows.push(new_link(id.clone(), h.target.clone()));
+                id
+            }
+        };
+        map.insert(h.target.clone(), id);
+    }
+    (map, rows)
+}
+
+/// The rels parts of the story parts (headers, footers, notes) this save
+/// adds link rows to: `replaced` had one in the source — rows are only ever
+/// added, so every id a replayed paragraph spells stays good — and `new` had
+/// none.
+#[derive(Default)]
+pub(super) struct PartRels {
+    pub(super) replaced: HashMap<String, Vec<u8>>,
+    pub(super) new: Vec<(String, Vec<u8>)>,
+}
+
+impl PartRels {
+    /// [`link_ids`] for a story part named `part`, its new rows recorded. The
+    /// ids are `ngeL1`, `ngeL2`, … — a prefix Word's `rIdN` never takes.
+    pub(super) fn link_ids(
+        &mut self,
+        part: &str,
+        links: &[&Hyperlink],
+        entries: &[(String, Vec<u8>)],
+    ) -> Result<LinkIds, DocxError> {
+        if links.is_empty() {
+            return Ok(LinkIds::new());
+        }
+        let rels_name = super::hf_part_rels_name(part);
+        let source = entries
+            .iter()
+            .find(|(n, _)| *n == rels_name)
+            .map(|(_, b)| b.as_slice());
+        let existing = source
+            .and_then(|b| parse_relationships(b).ok())
+            .unwrap_or_default();
+        let mut minted = 0u32;
+        let (map, rows) = link_ids(links, &existing, || {
+            loop {
+                minted += 1;
+                let id = format!("ngeL{minted}");
+                if existing.by_id(&id).is_none() {
+                    return id;
+                }
+            }
+        });
+        if !rows.is_empty() {
+            let base = source.unwrap_or(EMPTY_RELS_XML.as_bytes());
+            let bytes = add_relationships(&rels_name, base, &rows)?.into_owned();
+            if source.is_some() {
+                self.replaced.insert(rels_name, bytes);
+            } else {
+                self.new.push((rels_name, bytes));
+            }
+        }
+        Ok(map)
+    }
+}
+
+/// Issue #60 — the `<Relationship TargetMode="External">` row of a new link.
+fn new_link(id: String, target: String) -> NewRel<'static> {
+    NewRel {
+        id: id.into(),
+        rel_type: fam(HYPERLINK_REL_TYPE).into_owned().into(),
+        target: target.into(),
+        external: true,
+        named: true,
+    }
+}
+
+/// The hyperlink row of `rels` that already points at `target`, if any (a
+/// row of another type — a picture that shares the path — is no link).
+fn link_row<'r>(rels: &'r Relationships, target: &str) -> Option<&'r Relationship> {
+    rels.items
+        .iter()
+        .find(|r| r.target == target && r.rel_type.ends_with("/hyperlink"))
+}
+
+/// Issue #242 — the lookup key under which [`link_ids`] records a
+/// *verified* source `r:id` (the rels part still maps it to the link's
+/// target). A NUL prefix can never collide with a target URL key.
+fn verified_rid_key(rid: &str) -> String {
+    format!("\u{0}{rid}")
+}
+
+/// Issue #242 — the `r:id` a regenerated `<w:hyperlink>` carried in the
+/// source, if any.
+fn source_rid(h: &Hyperlink) -> Option<&str> {
+    h.attrs
+        .iter()
+        .find(|a| a.name == "r:id")
+        .map(|a| a.value.as_str())
+}
+
+/// Issue #242 — record `h`'s source `r:id` in `map` when the rels part
+/// still maps that id to the link's target (the link then keeps its own
+/// row, even when several rows share one URL). Returns whether it did.
+fn note_verified_source_rid(h: &Hyperlink, existing: &Relationships, map: &mut LinkIds) -> bool {
+    let Some(rid) = source_rid(h) else {
+        return false;
+    };
+    let verified = existing
+        .by_id(rid)
+        .is_some_and(|r| r.target == h.target && r.rel_type.ends_with("/hyperlink"));
+    if verified {
+        map.insert(verified_rid_key(rid), h.target.clone());
+    }
+    verified
+}
+
+/// Issue #242 — the relationship id an external link is written with: its
+/// own source `r:id` while verified (so links sharing a URL keep their own
+/// rows), else the per-target id the pre-pass resolved.
+fn resolve_hyperlink_rid<'m>(h: &Hyperlink, ids: &'m LinkIds) -> Option<&'m str> {
+    if let Some(rid) = source_rid(h)
+        && let Some((key, target)) = ids.get_key_value(&verified_rid_key(rid))
+        && *target == h.target
+    {
+        return Some(&key[1..]);
+    }
+    ids.get(&h.target).map(String::as_str)
+}
+
+/// Open one `<w:hyperlink>`. Returns `false` (nothing written) for an
+/// external link with no resolvable relationship — the runs then emit as
+/// plain text rather than a dangling `r:id`.
+///
+/// Issue #81 — `#name` is an internal bookmark anchor (a TOC entry);
+/// everything else resolves to a relationship. Issue #242 — a link read
+/// from `.docx` re-emits its source attributes in source order with the
+/// `r:id` / `w:anchor` value re-derived from the live target (verbatim
+/// when unchanged); an engine-authored link keeps the stock spelling.
+pub(super) fn open_hyperlink(h: &Hyperlink, ids: &LinkIds, out: &mut String) -> bool {
+    let anchor = h.target.strip_prefix('#');
+    let rid = match anchor {
+        Some(_) => None,
+        None => match resolve_hyperlink_rid(h, ids) {
+            Some(rid) => Some(rid),
+            None => return false,
+        },
+    };
+    if h.attrs.is_empty() {
+        match (anchor, rid) {
+            (Some(anchor), _) => {
+                out.push_str("<w:hyperlink w:anchor=\"");
+                push_escaped_attr(anchor, out);
+                out.push_str("\" w:history=\"1\">");
+            }
+            (None, Some(rid)) => out.push_str(&format!("<w:hyperlink r:id=\"{rid}\">")),
+            (None, None) => return false,
+        }
+        return true;
+    }
+    let mut escaped_anchor = String::new();
+    if let Some(a) = anchor {
+        push_escaped_attr(a, &mut escaped_anchor);
+    }
+    out.push_str("<w:hyperlink");
+    let mut wrote_rid = false;
+    let mut wrote_anchor = false;
+    for a in &h.attrs {
+        let value = match a.name.as_str() {
+            /* An internal link has no relationship. */
+            "r:id" => match rid {
+                Some(rid) => {
+                    wrote_rid = true;
+                    rid
+                }
+                None => continue,
+            },
+            /* External links may carry a location inside the target —
+            kept verbatim; an internal link's anchor IS the target. */
+            "w:anchor" if anchor.is_some() => {
+                wrote_anchor = true;
+                escaped_anchor.as_str()
+            }
+            _ => a.value.as_str(),
+        };
+        out.push(' ');
+        out.push_str(&a.name);
+        out.push_str("=\"");
+        out.push_str(value);
+        out.push('"');
+    }
+    if let Some(rid) = rid
+        && !wrote_rid
+    {
+        out.push_str(&format!(" r:id=\"{rid}\""));
+    }
+    if anchor.is_some() && !wrote_anchor {
+        out.push_str(" w:anchor=\"");
+        out.push_str(&escaped_anchor);
+        out.push('"');
+    }
+    out.push('>');
+    true
+}

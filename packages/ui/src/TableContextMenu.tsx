@@ -31,9 +31,17 @@ import {
     Show,
     type Component,
 } from 'solid-js';
-import { createEditorCommands, createEditorState, type BlockPath } from '@nge/core';
+import {
+    createEditorCommands,
+    createEditorState,
+    type BlockPath,
+    type TablePropertiesReport,
+} from '@nge/core';
 import { CellPropertiesDialog } from './CellPropertiesDialog';
+import { createTableTools } from './createTableTools';
 import { protectionGate } from './protectionGate';
+import { SortTableDialog } from './SortTableDialog';
+import { TablePropertiesDialog } from './TablePropertiesDialog';
 import './TableContextMenu.css';
 
 /** What the menu acts on: a table (at any depth) and a rectangle of its
@@ -65,6 +73,11 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
      * dismissal doesn't drop the selection mid-flight. */
     const [propsOpen, setPropsOpen] = createSignal(false);
     const [propsCtx, setPropsCtx] = createSignal<TableContext | undefined>(undefined);
+    /* Issue #864 — the table tools, shared with "Table layout". */
+    const tools = createTableTools(cmd, state);
+    const [tableProps, setTableProps] = createSignal<TablePropertiesReport>();
+    const [sorting, setSorting] = createSignal<TablePropertiesReport>();
+    let menuEl: HTMLUListElement | undefined;
 
     const ctx = createMemo<TableContext | undefined>(() => {
         const kind = state.selectionKind();
@@ -105,6 +118,9 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
         'deleteTable',
         'setCellShading',
         'setCellBorders',
+        'setTableProperties',
+        'distributeTable',
+        'sortTable',
     );
 
     const close = () => setOpen(false);
@@ -132,6 +148,14 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
             e.preventDefault();
             setPos({ x: e.clientX, y: e.clientY });
             setOpen(true);
+            void tools.read();
+            /* Keep the whole menu on the screen. */
+            const box = menuEl?.getBoundingClientRect();
+            if (!box) return;
+            setPos({
+                x: Math.max(0, Math.min(e.clientX, window.innerWidth - box.width)),
+                y: Math.max(0, Math.min(e.clientY, window.innerHeight - box.height)),
+            });
         };
         const onAwayClick = (e: MouseEvent) => {
             if (!open()) return;
@@ -222,6 +246,15 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
         await cmd.setTableBidiVisual(c.tablePath, !isRtlTable());
         close();
     };
+    const table = () => state.tableProperties();
+    const run = (action: () => Promise<void>) => {
+        close();
+        void action();
+    };
+    const openWith = async (show: (t: TablePropertiesReport | undefined) => void) => {
+        close();
+        show(await tools.read());
+    };
     const deleteTableFn = async () => {
         const c = ctx();
         if (!c) return;
@@ -233,6 +266,7 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
         <>
         <Show when={open() && isInTable()}>
             <ul
+                ref={menuEl}
                 class="nge-tcm"
                 role="menu"
                 aria-label="Table actions"
@@ -320,6 +354,54 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
                 <li role="none">
                     <button
                         class="nge-tcm__item nge-tcm__item--check"
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={table()?.header === true}
+                        disabled={gate.locked()}
+                        title={gate.title('Repeat the rows up to this one at the top of every page')}
+                        onClick={() => run(tools.toggleHeaderRows)}
+                    >
+                        <span class="nge-tcm__check" aria-hidden="true">
+                            {table()?.header === true ? '✓' : ''}
+                        </span>
+                        Repeat header rows
+                    </button>
+                </li>
+                <li role="none">
+                    <button class="nge-tcm__item" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={() => run(() => tools.distribute('Rows'))}>
+                        Distribute rows
+                    </button>
+                </li>
+                <li role="none">
+                    <button class="nge-tcm__item" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={() => run(() => tools.distribute('Columns'))}>
+                        Distribute columns
+                    </button>
+                </li>
+                <li role="none">
+                    <button
+                        class="nge-tcm__item"
+                        type="button"
+                        role="menuitem"
+                        disabled={gate.locked() || table()?.sortable === false}
+                        title={
+                            gate.refusal()?.title ??
+                            (table()?.sortable === false
+                                ? 'A table with cells merged across rows cannot be sorted'
+                                : undefined)
+                        }
+                        onClick={() => void openWith(setSorting)}
+                    >
+                        Sort…
+                    </button>
+                </li>
+                <li role="none">
+                    <button class="nge-tcm__item" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={() => void openWith(setTableProps)}>
+                        Table Properties…
+                    </button>
+                </li>
+                <li role="none">
+                    <button
+                        class="nge-tcm__item nge-tcm__item--check"
                         classList={{ 'nge-tcm__item--checked': isRtlTable() }}
                         type="button"
                         role="menuitemcheckbox"
@@ -350,6 +432,8 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
             row={propsCtx()?.top ?? 0}
             col={propsCtx()?.left ?? 0}
         />
+        <TablePropertiesDialog table={tableProps()} onClose={() => setTableProps(undefined)} />
+        <SortTableDialog table={sorting()} onClose={() => setSorting(undefined)} />
         </>
     );
 };

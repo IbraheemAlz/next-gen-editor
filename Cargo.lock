@@ -677,6 +677,8 @@ dependencies = [
 name = "harness-fonts"
 version = "0.5.0-beta.3"
 dependencies = [
+ "engine",
+ "layout",
  "serde_json",
  "text-pipeline",
 ]
@@ -953,6 +955,7 @@ name = "layout"
 version = "0.5.0-beta.3"
 dependencies = [
  "engine",
+ "format-docx",
  "text-pipeline",
 ]
 

@@ -21,7 +21,8 @@ const EngineContext = createContext<EngineHandle | undefined>(undefined);
  * `useEngine()`'s return type is unaffected — `undefined` (no
  * `<EngineProvider documentDefaults={...}>`, or no provider at all) means
  * "no host default", and `createEditorCommands().openDocument` then omits
- * `defaults` entirely: the pre-#221 wire shape.
+ * `defaults` entirely: the pre-#221 wire shape. Issue #399 — a new document
+ * (`closeDocument()`, File > New) starts from the same defaults.
  */
 const DocumentDefaultsContext = createContext<DocumentDefaults | undefined>(undefined);
 

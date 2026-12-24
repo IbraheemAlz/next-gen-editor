@@ -11,6 +11,10 @@
       "types": "./src/index.ts",
       "import": "./src/index.ts"
     },
+    "./error-owners": {
+      "types": "./src/errorOwners.ts",
+      "import": "./src/errorOwners.ts"
+    },
     "./theme.css": "./src/theme.css"
   },
   "files": [

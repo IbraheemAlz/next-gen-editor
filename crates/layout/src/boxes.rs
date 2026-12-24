@@ -114,6 +114,10 @@ pub struct TextAttrs {
     /// this from each glyph's pen Y when emitting paint commands.
     /// `0.0` for the baseline (the default — no per-glyph offset).
     pub baseline_shift_px: f32,
+    /// Issue #855 — the run's scale and position
+    /// ([`SpanFx::x_scale`], [`SpanFx::raise_px`]; the raise is part of
+    /// [`Self::baseline_shift_px`] already).
+    pub fx: SpanFx,
 }
 
 /// A resolved rich-text style span — a paragraph byte range `[start, end)` with
@@ -164,6 +168,51 @@ pub struct StyleSpan {
     /// formats exactly like the rest of the span (the engine leaves it
     /// `None` whenever the twins equal the Latin attributes).
     pub cs: Option<ComplexScriptAttrs>,
+    /// Issue #857 — what the run does to its text besides its face and
+    /// colour. `Default` is an ordinary run.
+    pub fx: SpanFx,
+}
+
+/// Issues #857 / #855 — see [`StyleSpan::fx`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpanFx {
+    /// `<w:vanish/>`: the span's bytes are hidden and never composed
+    /// ([`crate::hidden`]).
+    pub hidden: bool,
+    /// Set by [`crate::hidden`] only: hidden bytes were taken out right in
+    /// front of this span, so no glyph may stand for text on both sides.
+    pub seam: bool,
+    /// `<w:spacing>`: the advance added after every character
+    /// ([`crate::char_fx`]).
+    pub spacing_px: f32,
+    /// `<w:w>`: the horizontal scale of the glyphs and their advances.
+    pub x_scale: f32,
+    /// `<w:position>`: how far the run stands above the baseline; its line
+    /// grows by it.
+    pub raise_px: f32,
+}
+
+impl SpanFx {
+    /// What of it reaches a picture, a note marker or a symbol: they move
+    /// with their run, but are neither spaced nor scaled.
+    pub(crate) fn only_raised(&self) -> Self {
+        Self {
+            raise_px: self.raise_px,
+            ..Self::default()
+        }
+    }
+}
+
+impl Default for SpanFx {
+    fn default() -> Self {
+        Self {
+            hidden: false,
+            seam: false,
+            spacing_px: 0.0,
+            x_scale: 1.0,
+            raise_px: 0.0,
+        }
+    }
 }
 
 /// Issues #359 / #104 / #249 — a [`StyleSpan`]'s complex-script attribute
@@ -239,9 +288,9 @@ impl StyleSpan {
 /// no stored absolute x: it is the run pen plus the cumulative `x_advance` of
 /// the prior glyphs in the run.
 ///
-/// Phase 7 dropped `Copy`: inline-image glyphs carry the image's relationship
-/// id as a `String`, which is not `Copy`. Callers that previously moved the
-/// glyph by value now clone; the storage layout is unchanged.
+/// Phase 7 dropped `Copy`: inline-image glyphs carry the image's media key as
+/// a `String`, which is not `Copy`. Callers that previously moved the glyph by
+/// value now clone; the storage layout is unchanged.
 #[derive(Debug, Clone)]
 pub struct PositionedGlyph {
     pub id: u16,
@@ -255,11 +304,11 @@ pub struct PositionedGlyph {
     /// like any glyph, but skipped by caret / hit-test slot emission so the
     /// byte<->glyph map is not corrupted (Backlog #2).
     pub synthetic: bool,
-    /// Phase 7 — when set, this glyph anchors an inline image; the
-    /// renderer paints the image whose archive relationship id matches
-    /// this string at the glyph's pen position with `x_advance` as the
-    /// physical width. The text glyph itself is **not** drawn.
-    pub inline_image_rel_id: Option<String>,
+    /// Phase 7 / issue #856 — when set, this glyph anchors an in-line
+    /// picture or drawing: the renderer paints it at the glyph's pen
+    /// position, standing on the baseline, `x_advance` wide. The text
+    /// glyph itself is **not** drawn.
+    pub inline_picture: Option<crate::InlinePicture>,
     /// Phase 8a / issue #80 — when set, this glyph is the FIRST glyph of
     /// a note marker (`"1"`, `"iv"`, …): the marker text itself. The
     /// marker's digits are shaped into real glyphs at layout time (this
@@ -276,13 +325,8 @@ pub struct PositionedGlyph {
     /// pixels. Folded into the line's ascent so the line grows to host
     /// the image without clipping. Issue #191 — of a ROTATED picture, its
     /// bounding box (as `x_advance` is the box's width); the frame inside is
-    /// [`Self::inline_picture`].
+    /// [`Self::picture_frame_at`].
     pub inline_object_height: f32,
-    /// Issue #191 — set on an inline picture that is cropped, turned or
-    /// mirrored: its own frame, centred in the box the glyph reserves.
-    /// `None` = the whole picture upright, filling the box. Boxed — rare,
-    /// and glyphs are cloned by the million.
-    pub inline_picture: Option<Box<PictureFrame>>,
     /// Issue #69 — when set, this glyph is the U+FFFC sentinel of a
     /// FLOATING object (`<wp:anchor>`). The glyph itself reserves no
     /// width (`x_advance == 0`) and does not grow the line; the page
@@ -319,24 +363,25 @@ impl PositionedGlyph {
     ) -> (Point, Size, engine::ImageFraming) {
         let (w, h) = (self.x_advance, self.inline_object_height);
         let top = baseline - h;
-        match self.inline_picture.as_deref() {
-            None => (
+        let Some(crate::InlinePicture::Framed(p)) = &self.inline_picture else {
+            return (
                 Point { x: pen_x, y: top },
                 Size {
                     width: w,
                     height: h,
                 },
                 engine::ImageFraming::default(),
-            ),
-            Some(p) => (
-                Point {
-                    x: pen_x + (w - p.size.width) / 2.0,
-                    y: top + (h - p.size.height) / 2.0,
-                },
-                p.size,
-                p.framing,
-            ),
-        }
+            );
+        };
+        let PictureFrame { size, framing } = p.frame;
+        (
+            Point {
+                x: pen_x + (w - size.width) / 2.0,
+                y: top + (h - size.height) / 2.0,
+            },
+            size,
+            framing,
+        )
     }
 }
 
@@ -379,6 +424,8 @@ pub struct TextBoxGlyph {
     /// its anchor paragraph lands on. Empty for every story without a
     /// reference (the nominal path).
     pub note_anchors: Vec<(engine::NoteAnchor, String)>,
+    /// Issue #856 — the colour the shape's style gives text that names none.
+    pub text_color: Option<[u8; 4]>,
 }
 
 impl PartialEq for TextBoxGlyph {
@@ -390,6 +437,7 @@ impl PartialEq for TextBoxGlyph {
             && self.outline == other.outline
             && self.inline == other.inline
             && self.note_anchors == other.note_anchors
+            && self.text_color == other.text_color
     }
 }
 
@@ -452,6 +500,10 @@ pub struct FloatGlyph {
     pub wrap: FloatWrap,
     /// Issue #83 — `Some` when the floating object is a text box.
     pub text_box: Option<Box<TextBoxGlyph>>,
+    /// Issue #856 — `Some` when the object is a drawing instead of a
+    /// picture, or (beside `text_box`) the outline of a text box that is no
+    /// plain rectangle.
+    pub drawing: Option<std::sync::Arc<crate::DrawingBox>>,
 }
 
 /// Issue #69 — one positioning axis of a float in layout units. Mirrors
@@ -543,9 +595,20 @@ pub struct FloatBox {
     pub wrap: FloatWrap,
     /// Issue #83 — the text box this float is (`None` for a picture).
     pub text_box: Option<Box<TextBoxFrame>>,
+    /// Issue #856 — the drawing to paint at [`Self::origin`] instead of the
+    /// picture `rel_id` names; of a text box, the shape under its story.
+    pub drawing: Option<std::sync::Arc<crate::DrawingBox>>,
 }
 
 impl FloatBox {
+    /// `true` when the object paints. A hidden one is kept for hit-testing
+    /// only; a picture or text box of no area has nothing to show, while a
+    /// drawing may — a straight line is as flat as its box (issue #856).
+    pub fn paints(&self) -> bool {
+        let has_area = self.size.width > 0.0 && self.size.height > 0.0;
+        !self.hidden && (has_area || (self.drawing.is_some() && self.text_box.is_none()))
+    }
+
     /// Issue #191 — the rect the object covers: the bounding box of a turned
     /// picture's frame (it turns about the frame's centre), the frame itself
     /// for everything upright. Text wraps around it and the footnote band is
@@ -616,6 +679,10 @@ pub struct VisualRun {
     /// `ParagraphBox` (whose marker holds a whole run inline) under the
     /// `large_enum_variant` threshold of `LayoutBlock`.
     pub reads_as: Option<char>,
+    /// Issue #858 — the formula the run is: one glyph that draws nothing and
+    /// is as wide as the box, whose own glyphs and rules stand around the
+    /// run's baseline.
+    pub math: Option<std::sync::Arc<crate::math::MathBox>>,
 }
 
 /// One laid-out line. `origin` is relative to the parent [`ParagraphBox`];
@@ -757,9 +824,14 @@ pub struct ParagraphBox {
     pub borders: Option<Box<crate::ParagraphBorders>>,
     /// Sprint 6 (UI Edition) — `<w:pPr><w:shd>` paragraph shading.
     /// Painted by [`crate::paragraph_decor`] under the borders: the
-    /// border box of a bordered paragraph, else the paragraph's own rect.
+    /// border box of a bordered paragraph, else from indent to indent.
     /// `None` ⇒ no shading.
-    pub shading: Option<[u8; 4]>,
+    pub shading: Option<crate::ParagraphFill>,
+    /// Issue #880 — the paragraph's `bar` tab stops, in layout units from
+    /// its leading margin: a vertical line each over the paragraph's whole
+    /// height, painted by [`crate::paragraph_decor`]. Paint-only (not part
+    /// of any fingerprint); both halves of a split keep them.
+    pub bars: Vec<f32>,
     /// Issue #87 — `<w:keepNext/>`: keep this paragraph's last line on
     /// the same page as the next block's first line. The paginator
     /// honours it as an *optional* constraint: a chain of keep-next
@@ -827,6 +899,35 @@ pub struct ParaFlow {
 impl ParagraphBox {
     /// Sentinel for a paragraph not associated with a source-doc text.
     pub const NO_SOURCE_ID: u32 = u32::MAX;
+
+    /// Issue #857 — the box of a hidden paragraph: no line, no height. It
+    /// only keeps a container's boxes parallel to its model blocks; whoever
+    /// stacks it gives it no spacing, and the next block stands under the
+    /// one before it ([`LayoutBlock::last_shown`]).
+    pub fn collapsed(width: f32, direction: ShapingDirection) -> Self {
+        ParagraphBox {
+            origin: Point::default(),
+            size: Size { width, height: 0.0 },
+            lines: Vec::new(),
+            direction,
+            marker: None,
+            source_paragraph_id: Self::NO_SOURCE_ID,
+            fields: Vec::new(),
+            page_break_after_line: Vec::new(),
+            borders: None,
+            shading: None,
+            bars: Vec::new(),
+            keep_next: false,
+            flow: ParaFlow::default(),
+            review_mark: None,
+        }
+    }
+
+    /// Issue #857 — whether this is a hidden paragraph's box
+    /// ([`Self::collapsed`]).
+    pub fn is_collapsed(&self) -> bool {
+        self.lines.is_empty() && self.size.height == 0.0
+    }
 }
 
 /// A shaped list marker living in the paragraph's leading-edge gutter.
@@ -922,6 +1023,20 @@ impl LayoutBlock {
             LayoutBlock::Table(_) => (0.0, 0.0),
         }
     }
+
+    /// Issue #857 — whether this block is a hidden paragraph's
+    /// ([`ParagraphBox::collapsed`]).
+    pub fn is_collapsed(&self) -> bool {
+        self.as_paragraph().is_some_and(ParagraphBox::is_collapsed)
+    }
+
+    /// Issue #857 — the last of `stacked` that shows: what the next block
+    /// stands under. A hidden paragraph between two others does not
+    /// separate them.
+    pub fn last_shown(stacked: &mut [LayoutBlock]) -> Option<&mut LayoutBlock> {
+        stacked.iter_mut().rev().find(|b| !b.is_collapsed())
+    }
+
     pub fn as_paragraph(&self) -> Option<&ParagraphBox> {
         match self {
             LayoutBlock::Paragraph(p) => Some(p),
@@ -996,8 +1111,9 @@ impl StackCursor {
         self.y + self.rule.added_before(self.below, before)
     }
 
-    /// Place `block` right under `above` (the block placed last, `None` for
-    /// the first one) and move past it. The gap rule says how far apart the
+    /// Place `block` right under `above` (the last block that shows,
+    /// [`LayoutBlock::last_shown`]; `None` for the first one) and move past
+    /// it. The gap rule says how far apart the
     /// two stand; when they share a border box (issue #648,
     /// [`crate::join_stacked`]) the lower one then moves up by the room the
     /// line between them no longer takes. The spacing is stamped on the box
@@ -1031,11 +1147,15 @@ impl StackCursor {
     }
 
     /// The second half of [`Self::place`]: put `block` at `y` and move past
-    /// it and the space `after` it.
+    /// it and the space `after` it. Issue #857 — a hidden paragraph takes
+    /// nothing: the gap around it is its neighbours' alone.
     pub(crate) fn settle(&mut self, block: &mut LayoutBlock, y: f32, after: f32) {
         let mut o = block.origin();
         o.y = y;
         block.set_origin(o);
+        if block.is_collapsed() {
+            return;
+        }
         self.y = y + block.size().height + after;
         self.below = after;
     }
@@ -1110,6 +1230,15 @@ pub struct TableRowBox {
     /// for `atLeast` / `auto` rows, which grow to fit (nothing to clip).
     /// Exact rows are also `cant_split` (issue #155).
     pub exact_height: bool,
+    /// Issue #875 — the thickness of the row's bottom border: the room it
+    /// takes where nothing follows the row. Everywhere else the line is the
+    /// next row's top border, whose room that row's cells have in their
+    /// `padding_top`.
+    pub border_below: f32,
+    /// That room is part of `size.height` (and of the cells' heights and
+    /// `padding_bottom`): the row ends its table, or the part of it above a
+    /// page break ([`crate::close_last_row`]).
+    pub closed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1130,6 +1259,8 @@ pub struct TableCellBox {
     /// / Word stock defaults by the layout solver. The renderer
     /// offsets content origin by `(left, top)` and the cell's size
     /// already includes `(left + right, top + bottom)` of padding.
+    /// Issue #875 — with the room of the cell's borders (see
+    /// [`crate::table_border`]): `top` holds the row's top border.
     pub padding_left: f32,
     pub padding_top: f32,
     pub padding_right: f32,
@@ -1235,6 +1366,9 @@ pub struct PageBox {
 /// content).
 #[derive(Debug, Clone, Default)]
 pub struct PageDecor {
+    /// Issue #860 — the page's colour, over the whole page and under
+    /// everything on it. `None`: white paper.
+    pub background: Option<[u8; 3]>,
     pub borders: Option<PageBorderBox>,
     /// One shaped number per numbered line, page-relative (`origin` is
     /// the number's left edge at the line's top; `baseline` below it).
@@ -1248,6 +1382,11 @@ pub struct PageDecor {
     /// joins the fingerprint only through a separator line
     /// ([`ColumnRegion::separator_rules`]).
     pub columns: Vec<ColumnRegion>,
+    /// Issue #872 — the edges whose margin is exact, stamped by the
+    /// paginator like the column regions (the body's place is already in
+    /// the blocks' origins). [`PageBox::body_top`] and
+    /// [`PageBox::body_bottom`] read it.
+    pub exact_margins: engine::ExactMargins,
 }
 
 impl PageDecor {
@@ -1355,6 +1494,32 @@ impl PageBox {
             .as_ref()
             .map_or(0.0, HeaderFooterBox::content_height);
         self.size.height - self.footer_offset - content_h
+    }
+
+    /// Page-relative Y where the page's body begins: at the top margin, or
+    /// below a header that needs more room than the margin leaves (issue
+    /// #71: the paginator opens the page at that depth) — unless the margin
+    /// is exact (issue #872: the header prints over the text).
+    pub fn body_top(&self) -> f32 {
+        let margin = self.margins.top;
+        if self.decor.exact_margins.top {
+            return margin;
+        }
+        let header = self
+            .header
+            .as_ref()
+            .map_or(0.0, HeaderFooterBox::content_height);
+        margin.max(self.header_band_top() + header)
+    }
+
+    /// Page-relative Y where the page's body ends: the twin of
+    /// [`Self::body_top`] for the bottom margin and the footer.
+    pub fn body_bottom(&self) -> f32 {
+        let margin = self.size.height - self.margins.bottom;
+        if self.decor.exact_margins.bottom {
+            return margin;
+        }
+        margin.min(self.footer_band_top())
     }
 }
 

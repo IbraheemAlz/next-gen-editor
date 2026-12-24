@@ -8,7 +8,11 @@
 //! * #808 — the breaker fills a line with the advance the tab is painted
 //!   with: no line runs past its column, none wraps early, a tab without a
 //!   stop in reach and a word that does not fit behind a tab start the next
-//!   line, whatever the stop list.
+//!   line, whatever the stop list;
+//! * #884 — the word behind a tab moves with it, however long it is, and is
+//!   cut behind a tab that opens its line;
+//! * #881 — a decimal stop aligns a number's decimal sign, `1,234.50` too;
+//! * #882 — in a table cell it takes the paragraph's lines without a tab.
 
 use crate::boxes::{LineBox, ParagraphBox, StyleSpan, TabLeaderKind};
 use crate::paragraph::{
@@ -62,6 +66,7 @@ fn span(len: usize, px: f32) -> StyleSpan {
         caps_transform: false,
         baseline_shift_px: 0.0,
         cs: None,
+        fx: Default::default(),
     }
 }
 
@@ -156,6 +161,7 @@ impl Knobs {
             tab_stops_px: &self.stops,
             default_tab_px: self.grid,
             hyphenation: None,
+            breaks: Default::default(),
             font_line: None,
         }
     }
@@ -689,8 +695,9 @@ fn a_tab_without_a_stop_takes_a_line() {
     }
 }
 
-/// When the tab opens its line already only the word moves: the tab would
-/// not fare better on the next line.
+/// Issue #884 — a line never ends between a tab and the word behind it. The
+/// tab that opens its line has no better one to go to, so the word is cut
+/// behind it, even where a line of its own would hold it.
 #[test]
 fn a_tab_that_opens_its_line_stays() {
     let fonts = stack();
@@ -699,15 +706,25 @@ fn a_tab_that_opens_its_line_stays() {
     assert!(width(&fonts, &word) > 20.0 && width(&fonts, &word) < 100.0);
     let text = format!("\t{word} x");
     let laid = lay(&fonts, &text, &k);
-    assert_eq!(laid.lines(), ["\t", &format!("{word} x")[..]]);
+    assert_eq!(laid.lines(), ["\tww", "wwwwww x"]);
+    near(laid.word("ww").1, 80.0, "at the stop");
     let text = format!("a\t{word}");
     let laid = lay(&fonts, &text, &k);
+    assert_eq!(laid.lines(), ["a", "\tww", "wwwwww"]);
+    /* No room for one letter: the tab has the line to itself. */
+    let k = Knobs::ltr(100.0).stop(98.0, TabKind::Left);
+    let laid = lay(&fonts, &text, &k);
     assert_eq!(laid.lines(), ["a", "\t", &word[..]]);
+    /* Right-to-left the same. */
+    let k = Knobs::rtl(100.0).stop(80.0, TabKind::Left);
+    let laid = lay(&fonts, &text, &k);
+    assert_eq!(laid.lines(), ["a", "\tww", "wwwwww"]);
+    near(laid.word("ww").1, 80.0, "from the right");
 }
 
-/// A word longer than a whole line is cut anyway: it starts right behind
-/// its tab — `[1]`, a tab, a long address — instead of leaving the label
-/// alone.
+/// Issue #884 — a word longer than a whole line moves down with its tab like
+/// any other, and is cut there: `[1]`, a tab, a long address leaves the label
+/// alone on its line. Behind an aligned tab it fills the line from its start.
 #[test]
 fn a_word_longer_than_a_line_is_cut_behind_its_tab() {
     let fonts = stack();
@@ -719,18 +736,21 @@ fn a_word_longer_than_a_line_is_cut_behind_its_tab() {
     };
     let text = format!("[1]\t{long}");
     let laid = lay(&fonts, &text, &k);
-    assert!(laid.lines()[0].len() > 20, "{:?}", laid.lines());
-    near(laid.word("xxx").1, 30.0, "at the hanging stop");
-    for i in 0..laid.para.lines.len() {
+    assert_eq!(laid.lines()[0], "[1]");
+    assert_eq!(laid.word("xxx").0, 1, "{:?}", laid.lines());
+    near(laid.word("xxx").1, 36.0, "the first stop past the indent");
+    for i in 1..laid.para.lines.len() {
         assert!(laid.ink(i).1 <= 200.0 + EPS, "line {i}: {}", laid.ink(i).1);
         assert!(i + 1 == laid.para.lines.len() || laid.ink(i).1 > 200.0 - 6.0);
     }
-    /* No room for a letter of it: it moves like any word. */
-    let k = Knobs::ltr(100.0).stop(98.0, TabKind::Left);
     let text = format!("a\t{long}");
-    let laid = lay(&fonts, &text, &k);
-    assert_eq!(laid.lines()[..2], ["a", "\t"]);
-    assert_eq!(laid.word("xxx").0, 2);
+    for kind in [TabKind::Center, TabKind::Right, TabKind::DECIMAL_POINT] {
+        let laid = lay(&fonts, &text, &Knobs::ltr(200.0).stop(100.0, kind));
+        assert_eq!(laid.lines()[0], "a", "{kind:?}");
+        let (start, end) = laid.ink(1);
+        near(start, 0.0, "the tab gives way");
+        assert!(end > 200.0 - 5.0 && end <= 200.0 + EPS, "{kind:?}: {end}");
+    }
 }
 
 /// Center, right and decimal stops: the text is placed against the stop as
@@ -743,7 +763,7 @@ fn aligned_tabs_give_way_to_their_text() {
     let laid = lay(&fonts, "a\tmid", &k(TabKind::Center));
     let (_, lo, hi) = laid.word("mid");
     near((lo + hi) / 2.0, 100.0, "centred on the stop");
-    let laid = lay(&fonts, "a\t123.45", &k(TabKind::Decimal));
+    let laid = lay(&fonts, "a\t123.45", &k(TabKind::DECIMAL_POINT));
     near(laid.glyph("a\t123".len()).1, 100.0, "the point on the stop");
     let laid = lay(&fonts, "a\tend", &k(TabKind::Right));
     near(laid.word("end").2, 100.0, "ends at the stop");
@@ -754,12 +774,144 @@ fn aligned_tabs_give_way_to_their_text() {
     assert_eq!(laid.lines(), [text]);
     near(laid.word("wide").1, laid.word("front").2, "no gap");
     assert!(laid.word("enough").2 > 100.0);
-    for kind in [TabKind::Center, TabKind::Right, TabKind::Decimal] {
+    for kind in [TabKind::Center, TabKind::Right, TabKind::DECIMAL_POINT] {
         let text = "label\tsome words that do not all fit on the line behind it";
         let laid = lay(&fonts, text, &k(kind));
         assert!(laid.para.lines.len() >= 2);
         for i in 0..laid.para.lines.len() {
             assert!(laid.ink(i).1 <= 200.0 + EPS, "{kind:?} {i}");
+        }
+    }
+}
+
+/// Issue #881 — behind a decimal stop a number's integer part ends at it:
+/// at the document's decimal sign, not at the mark that groups its
+/// thousands; without a sign behind its last digit; without a digit the text
+/// ends there. Numbers run left to right, so it is the same physical point in
+/// a right-to-left paragraph, measured from the right margin.
+#[test]
+fn a_decimal_stop_aligns_the_decimal_sign() {
+    let fonts = stack();
+    /* `text`, and what stands left of the stop. */
+    let point: [(&str, &str); 16] = [
+        ("1,234.50", "1,234"),
+        ("1234.56 decimal", "1234"),
+        ("12.5", "12"),
+        ("7", "7"),
+        ("abc", "abc"),
+        ("-3.25", "-3"),
+        ("5 kg", "5"),
+        ("(12.50)", "(12"),
+        ("$12.50", "$12"),
+        (".5", ""),
+        ("No. 5 of 7.1", "No. 5"),
+        ("1,234", "1,234"),
+        ("1\u{A0}234.5", "1\u{A0}234"),
+        ("1'234.5", "1'234"),
+        ("12, 13.5", "12"),
+        (
+            "\u{0661}\u{066C}\u{0662}\u{0663}\u{0664}\u{066B}\u{0665}",
+            "\u{0661}\u{066C}\u{0662}\u{0663}\u{0664}",
+        ),
+    ];
+    let comma: [(&str, &str); 4] = [
+        ("1.234,50", "1.234"),
+        ("12,50", "12"),
+        ("1.234", "1.234"),
+        ("5 kg", "5"),
+    ];
+    let cases = point
+        .iter()
+        .map(|c| ('.', c))
+        .chain(comma.iter().map(|c| (',', c)));
+    for (sign, (text, left)) in cases {
+        for rtl in [false, true] {
+            let text = format!("\t{text}");
+            let k = if rtl {
+                Knobs::rtl(200.0)
+            } else {
+                Knobs::ltr(200.0)
+            };
+            let k = k.stop(100.0, TabKind::Decimal { sign, leads: false });
+            let laid = lay(&fonts, &text, &k);
+            assert_eq!(laid.lines(), [&text[..]]);
+            /* The physical right edge of what stands left of the stop. */
+            let edge = |at: usize| {
+                let (_, start, end) = laid.glyph(at);
+                if rtl { start } else { end }
+            };
+            let what = format!("{text:?} {sign:?} rtl {rtl}");
+            match left.char_indices().last() {
+                Some((at, _)) => near(edge(1 + at), 100.0, &what),
+                None => {
+                    let (_, start, end) = laid.glyph(1);
+                    near(if rtl { end } else { start }, 100.0, &what);
+                }
+            }
+        }
+    }
+}
+
+/// The decimal stop of a table cell's paragraph that has no other.
+const CELL_STOP: TabKind = TabKind::Decimal {
+    sign: '.',
+    leads: true,
+};
+
+/// Issue #882 — such a stop takes every line of the paragraph without a tab:
+/// the wrapped ones, the one a soft break opens, an empty one. Text wider
+/// than the room in front of it starts at the line's edge.
+#[test]
+fn a_cells_decimal_stop_takes_every_line_without_a_tab() {
+    let fonts = stack();
+    for rtl in [false, true] {
+        let knobs = |width: f32| {
+            let k = if rtl {
+                Knobs::rtl(width)
+            } else {
+                Knobs::ltr(width)
+            };
+            k.stop(50.0, CELL_STOP)
+        };
+        /* The physical right end of the integer part. */
+        let edge = |laid: &Laid, at: usize| {
+            let (_, start, end) = laid.glyph(at);
+            if rtl { start } else { end }
+        };
+        /* A second number that has the room it needs on both sides of the
+        stop, but not behind the first one. */
+        let (second, units) = if rtl {
+            ("1.2345678", 5)
+        } else {
+            ("1234567.2", 11)
+        };
+        let text = format!("12.5 {second}\u{2028}3.5");
+        let laid = lay(&fonts, &text, &knobs(65.0));
+        assert_eq!(laid.lines(), ["12.5 ", second, "3.5"], "rtl {rtl}");
+        for at in [1, units, 17] {
+            near(edge(&laid, at), 50.0, &format!("byte {at} rtl {rtl}"));
+        }
+        /* What stands in front of the stop there is the integer part in a
+        left-to-right line, the fraction in a right-to-left one. */
+        let (wide, first) = if rtl {
+            ("1.234567890123", 13)
+        } else {
+            ("123456789012.5", 0)
+        };
+        let wide = lay(&fonts, wide, &knobs(200.0));
+        near(wide.glyph(first).1, 0.0, "wider than the room");
+
+        /* An empty paragraph, and an empty line: the caret waits at the stop. */
+        for text in ["", "\u{2028}"] {
+            let laid = lay(&fonts, text, &knobs(80.0));
+            for line in &laid.para.lines {
+                let x = line.origin.x;
+                near(
+                    if rtl { 80.0 - x } else { x },
+                    50.0,
+                    &format!("{text:?} rtl {rtl}"),
+                );
+            }
         }
     }
 }
@@ -820,7 +972,7 @@ fn stops_past_the_end_of_the_line() {
             }
         };
         let text = format!("{a}\t{b}");
-        for kind in [TabKind::Right, TabKind::Center, TabKind::Decimal] {
+        for kind in [TabKind::Right, TabKind::Center, TabKind::DECIMAL_POINT] {
             let laid = lay(&fonts, &text, &base(0.0).stop(260.0, kind));
             assert_eq!(laid.lines(), [&text[..]]);
             near(laid.word(b).2, 200.0, "at the margin");
@@ -1142,7 +1294,7 @@ fn stops(rng: &mut Rng, max: f32) -> Vec<TabStopPx> {
         TabKind::Left,
         TabKind::Center,
         TabKind::Right,
-        TabKind::Decimal,
+        TabKind::DECIMAL_POINT,
     ];
     let mut stops: Vec<TabStopPx> = (0..rng.below(5))
         .map(|_| (rng.within(-20.0, max * 1.3), kinds[rng.below(4)], None))
@@ -1184,7 +1336,10 @@ fn generated_tabbed_paragraphs_fill_their_columns() {
             end: [0.0, rng.within(0.0, 20.0)][rng.below(2)],
             first_line: [0.0, rng.within(0.0, 20.0)][rng.below(2)],
             hanging: 0.0,
-            stops: stops(&mut rng, max),
+            stops: match rng.below(4) {
+                0 => vec![(rng.within(-10.0, max * 1.2), CELL_STOP, None)],
+                _ => stops(&mut rng, max),
+            },
             grid: [36.0, 18.0, rng.within(5.0, 60.0)][rng.below(3)],
             ..Knobs::ltr(max)
         };
@@ -1274,9 +1429,9 @@ fn hostile_stop_lists_terminate() {
         TabKind::Left,
         TabKind::Center,
         TabKind::Right,
-        TabKind::Decimal,
+        TabKind::DECIMAL_POINT,
     ];
-    let lists: Vec<Vec<TabStopPx>> = vec![
+    let mut lists: Vec<Vec<TabStopPx>> = vec![
         (0..64).map(|i| (f32::NAN, kinds[i % 4], None)).collect(),
         (0..64)
             .map(|i| (f32::INFINITY, kinds[i % 4], None))
@@ -1295,6 +1450,8 @@ fn hostile_stop_lists_terminate() {
             .map(|i| (i as f32 * 1.0e4, kinds[(i / 3) % 4], None))
             .collect(),
     ];
+    let odd = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1.0e-30, 50.0];
+    lists.extend(odd.map(|at| vec![(at, CELL_STOP, None)]));
     let texts = [
         "\t\t\t\t\t\t\t\t".to_string(),
         "a\tb\tc\td e f\tg".to_string(),

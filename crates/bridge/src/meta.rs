@@ -498,7 +498,7 @@ command_meta! {
     SaveDocument { .. } => M::QUERY.reads_clock() ; (),
     ExportPdf { .. } => M::QUERY.reads_clock() ; (),
     // Issue #338 — back to the seeded empty document.
-    CloseDocument => M::EDIT.new_document().exits_story() ; (),
+    CloseDocument { .. } => M::EDIT.new_document().exits_story() ; (),
     DeleteRange { .. } => M::EDIT.body_only().protection(P::Text) ; (),
     ReplaceRange { .. } => M::EDIT.body_only().protection(P::Text) ; (text: T::Body),
     ApplyFormatting { .. } => M::FORMAT.protection(P::Formatting) ; (attrs: T::Nested),
@@ -532,6 +532,8 @@ command_meta! {
     SetViewport { .. } => M::VIEW ; (),
     SetZoom { .. } => M::VIEW ; (),
     SetDeviceScale { .. } => M::VIEW ; (),
+    // Issue #906 - the boot layout config on a document that is already open.
+    SetLayoutConfig { .. } => M::VIEW ; (font_id: T::Exempt("font registry key, never stored"), base_direction: T::Exempt("enum spelling, parsed and never stored"), align: T::Exempt("enum spelling, parsed and never stored")),
     RequestPaint { .. } => M::QUERY ; (),
     ExpandLayout { .. } => M::VIEW ; (),
     // Issue #376 — fonts' bytes are leaked for a `'static` face; unloading
@@ -612,6 +614,7 @@ command_meta! {
     SuppressLineNumbers { .. } => M::FORMAT.body_only() ; (),
     // The letter's size reads the loaded fonts: journalled with it.
     SetDropCap { .. } => M::EDIT.body_only().no_reveal().journal_resolved() ; (drop_cap: T::Nested),
+    SetPageSetup { .. } => M::FORMAT.body_only() ; (),
     ToggleList { .. } => M::FORMAT ; (),
     ChangeListLevel { .. } => M::FORMAT ; (),
     // Issue #768 - Tab on a list's first item (through TabKey).
@@ -657,6 +660,14 @@ command_meta! {
     GetStyleGallery => M::QUERY ; (),
     // Issue #600 - InsertTable at the engine's live caret (the toolbar's).
     InsertTableAtCaret { .. } => M::EDIT ; (),
+    // Issue #864 - the Table Properties read-back (read-only).
+    GetTableProperties => M::QUERY ; (),
+    ApplyTableStyle { .. } => M::FORMAT ;
+        (style_id: T::Exempt("a style id the gallery lists")),
+    GetTableStyleGallery { .. } => M::QUERY ; (),
+    DistributeTable { .. } => M::FORMAT.journal_resolved() ; (),
+    AutoFitTable { .. } => M::FORMAT.journal_resolved() ; (),
+    SortTable { .. } => M::EDIT ; (),
     // Issue #847 - the engine refines the class of these two: what touches
     // characters only is `Formatting` (`protection_gate`).
     ClearFormatting { .. } => M::FORMAT ; (),
@@ -666,6 +677,35 @@ command_meta! {
     ChangeCase { .. } => M::FORMAT.protection(P::Text) ; (),
     // Issue #848 - a font-size step is `Formatting`, refined like the above.
     FormatSelection { .. } => M::FORMAT ; (),
+    // Issue #850 - Go to page. Which position starts page N is a fact of the
+    // laid-out document, so the journal keeps the resolved selection; a
+    // refused page leaves the story open (the command exits it, not the gate).
+    GoToPage { .. } => M::SELECT.exits_story().journal_resolved() ; (),
+    // Issues #850 / #846 - headings + bookmarks, in document order.
+    GetDocumentOutline => M::QUERY ; (),
+
+    /* Issue #845 — find and replace. A match is reached through the layout
+    (the page a header is shown on), so the journal keeps the selection it
+    left; a replacement reads only the document and the selection. */
+    GetFindSeed => M::QUERY ; (),
+    Find { .. } => M::QUERY ; (query: T::Exempt("compared with the document, never stored")),
+    GetFindHighlights { .. } => M::QUERY ; (query: T::Exempt("compared with the document, never stored")),
+    GoToMatch { .. } => M::SELECT.journal_resolved() ; (query: T::Exempt("compared with the document, never stored")),
+    ReplaceMatch { .. } => M::EDIT.protection(P::Text) ; (query: T::Exempt("compared with the document, never stored"), replacement: T::Body),
+    ReplaceAllMatches { .. } => M::EDIT.protection(P::Text) ; (query: T::Exempt("compared with the document, never stored"), replacement: T::Body),
+    // Issue #846 - a link is formatting to the document's protection:
+    // recorded under `trackedChanges`, refused under every other mode.
+    SetLink { .. } => M::EDIT.protection(P::Formatting) ; (target: T::Nested, text: T::Line),
+    RemoveLink => M::EDIT.protection(P::Formatting) ; (),
+    GetLinkContext => M::QUERY ; (),
+    ResolveLinkAtPoint { .. } => M::QUERY ; (),
+    // Issues #149 / #850 - resolved against the model, not the layout: the
+    // journal keeps it as sent.
+    GoToPlace { .. } => M::SELECT ; (place: T::Exempt("compared with the document's bookmarks, never stored")),
+    // Issue #860 - the page decorations of the whole document.
+    SetPageColor { .. } => M::FORMAT ; (),
+    SetWatermark { .. } => M::FORMAT ; (watermark: T::Nested),
+    InsertHorizontalLine => M::EDIT ; (),
 }
 
 impl CommandKind {
@@ -944,7 +984,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 126;
+    const EXPECTED_VARIANT_COUNT: usize = 150;
 
     #[test]
     fn command_meta_is_exhaustive() {
@@ -983,6 +1023,9 @@ mod tests {
             K::EndComposition,
             K::SetSelection,
             K::EnterHeaderFooter,
+            K::GoToPage,
+            K::GoToMatch,
+            K::ReplaceMatch,
         ] {
             assert!(k.meta().reveals_caret, "{k:?} reveals the caret");
         }
@@ -997,6 +1040,7 @@ mod tests {
             K::SelectAll,
             K::SetZoom,
             K::SetDeviceScale,
+            K::SetLayoutConfig,
             K::ExpandLayout,
             K::RequestPaint,
             K::ToggleFormatting,
@@ -1148,13 +1192,19 @@ mod tests {
                 K::EnterHeaderFooter,
                 K::SetDropCap,
                 K::SelectUnitsInPage,
+                K::DistributeTable,
+                K::AutoFitTable,
+                K::GoToPage,
+                K::GoToMatch,
             ],
             "a new layout-dependent command is journalled resolved (and the engine's \
              `journal_entry` knows its resolved form)"
         );
         for k in &resolved {
             let m = k.meta();
-            assert!(m.logged && m.moves_selection, "{k:?}");
+            /* Issue #864 — the table commands carry what they measured. */
+            let measured = matches!(k, K::DistributeTable | K::AutoFitTable);
+            assert!(m.logged && (m.moves_selection || measured), "{k:?}");
         }
         let restore = K::RestoreSelection.meta();
         assert_eq!(restore.journal, JournalForm::AsSent);

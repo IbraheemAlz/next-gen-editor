@@ -83,6 +83,7 @@ fn part_with_pictures(doc: &mut DocumentTree, label: &str, top_emu: i64) -> Vec<
                 ..engine::FloatAnchor::default()
             })),
             source_xml: None,
+            drawing: None,
         });
     }
     doc.media = part.media.clone();

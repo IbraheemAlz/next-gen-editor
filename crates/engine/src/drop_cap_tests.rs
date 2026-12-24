@@ -2,9 +2,9 @@
 //! making one writes, and that taking it away is the exact way back.
 
 use crate::{
-    Alignment, Block, BlockPath, DocumentTree, DropCap, DropCapKind, DropCapSettings, DropCapSite,
-    DropCapSize, FontFamily, GrabBag, LineHeight, ListItem, LogicalPos, Paragraph, SectionProps,
-    SpanStyle, StyleRun, TextDirection, page_decor::drop_cap_from_bag,
+    Alignment, Block, BlockPath, CharAdvanced, DocumentTree, DropCap, DropCapKind, DropCapSettings,
+    DropCapSite, DropCapSize, FontFamily, GrabBag, LineHeight, ListItem, LogicalPos, Paragraph,
+    SectionProps, SpanStyle, StyleRun, TextDirection, page_decor::drop_cap_from_bag,
 };
 
 const SIZE: DropCapSize = DropCapSize {
@@ -93,10 +93,7 @@ fn the_first_letter_moves_into_a_frame_of_its_own() {
     let letter = frame.style_at(0);
     assert_eq!(letter.font_size, Some(53.5));
     assert_eq!(letter.font_size_cs, Some(53.5));
-    assert_eq!(
-        GrabBag::fragments_of(&letter.grab_bag),
-        [b"<w:position w:val=\"-8\"/>".to_vec()]
-    );
+    assert_eq!(letter.advanced.position_half_pt, Some(-8), "lowered");
 
     assert_eq!(capped.drop_cap_size(&site(&capped, 1).unwrap()), Some(SIZE));
     assert_eq!(before.drop_cap_size(&site(&before, 0).unwrap()), None);
@@ -120,6 +117,12 @@ fn taking_it_away_is_the_exact_way_back() {
             font_size: Some(14.0),
             font_size_cs: Some(14.0),
             font_family: FontFamily::from_id("cairo"),
+            /* The text's own: it is not the cap's to take away. */
+            advanced: CharAdvanced {
+                position_half_pt: Some(2),
+                spacing_twips: Some(10),
+                scale_pct: None,
+            },
             ..Default::default()
         },
     }];
@@ -134,7 +137,10 @@ fn taking_it_away_is_the_exact_way_back() {
     assert_eq!(texts(&capped), ["first", "«O", "nce» upon a time.", "last"]);
     assert!(p(&capped, 1).section_end.is_none());
     assert!(p(&capped, 2).section_end.is_some(), "the text ends it");
-    assert_eq!(p(&capped, 1).style_at(0).bold, Some(true));
+    let letter = p(&capped, 1).style_at(0);
+    assert_eq!(letter.bold, Some(true));
+    assert_eq!(letter.advanced.spacing_twips, Some(10));
+    assert_eq!(letter.advanced.position_half_pt, Some(-8));
 
     /* The caret in the letter and in the text both mean this drop cap. */
     for block in [1, 2] {
@@ -204,6 +210,39 @@ fn the_letter_is_a_whole_cluster_with_its_opening_mark() {
         let len = site(&doc, 0).expect(text).letter as usize;
         assert_eq!(&text[..len], letter);
     }
+}
+
+/// Issue #857 — the letter is the first one a reader sees. Hidden text in
+/// front of it goes with it and comes back with it.
+#[test]
+fn hidden_text_is_no_letter() {
+    let hiding = |text: &str, start, end| {
+        let mut p = para(text);
+        let vanish = SpanStyle {
+            vanish: Some(true),
+            ..Default::default()
+        };
+        p.spans = vec![StyleRun {
+            start,
+            end,
+            style: vanish,
+        }];
+        p
+    };
+    let before = doc([
+        hiding("[note]Once", 0, 6),
+        hiding("O[nce]", 1, 6),
+        hiding("Once", 0, 4),
+    ]);
+    assert_eq!(site(&before, 0).map(|s| s.letter), Some(7));
+    assert_eq!(site(&before, 1), None, "nothing a reader sees follows");
+    assert_eq!(site(&before, 2), None, "nothing to see");
+
+    let capped = set(&before, 0, Some(&dropped(3))).expect("a change");
+    assert_eq!(texts(&capped)[..2], ["[note]O", "nce"]);
+    let back = set(&capped, 1, None).expect("a change");
+    assert_eq!(texts(&back), texts(&before));
+    assert_eq!(p(&back, 0).spans, p(&before, 0).spans);
 }
 
 #[test]

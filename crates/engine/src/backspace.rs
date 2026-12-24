@@ -11,6 +11,13 @@
 //! fatha, the next the shadda — Hebrew points, decomposed Latin accents,
 //! Thai tone marks.
 //!
+//! Issue #811 — so does an invisible JOINING character: a `U+200C` ZWNJ
+//! (Persian Shift+Space, `می‌خواهم`) or a `U+200D` ZWJ right before the
+//! caret goes alone and leaves its letter. Both are keys the user pressed,
+//! with a visible effect on the letters around them (Word for the web,
+//! 2026-12-24: `می` + ZWNJ + Backspace is `می`, `به` + ZWJ + Backspace is
+//! `به`). Only the ZWJ between two emoji is part of one symbol.
+//!
 //! What a reader sees as ONE symbol is never taken apart, and goes whole
 //! as before:
 //!
@@ -19,8 +26,9 @@
 //!   or its last mark is the enclosing keycap;
 //! - a character with an INVISIBLE mark (`Default_Ignorable_Code_Point`: a
 //!   variation selector on an ideograph or a Mongolian letter, the
-//!   combining grapheme joiner) — removing only that would look like a key
-//!   press that did nothing; it goes together with what it follows;
+//!   combining grapheme joiner; never a ZWNJ / ZWJ, above) — removing only
+//!   that would look like a key press that did nothing; it goes together
+//!   with what it follows;
 //! - Hangul jamo, a conjunct, CR LF: no combining mark at the end;
 //! - an inline object's `U+FFFC` sentinel.
 //!
@@ -35,6 +43,9 @@ use icu_properties::{CodePointMapData, CodePointSetData};
 /// one symbol with the digit under it.
 const KEYCAP: char = '\u{20E3}';
 
+const ZWNJ: char = '\u{200C}';
+const ZWJ: char = '\u{200D}';
+
 /// A combining mark: nonspacing (`Mn`) or enclosing (`Me`).
 fn is_combining_mark(c: char) -> bool {
     matches!(
@@ -44,21 +55,24 @@ fn is_combining_mark(c: char) -> bool {
 }
 
 /// The byte of the grapheme cluster `cluster` a Backspace right behind it
-/// deletes from: the start of its last combining mark (module docs), else
-/// `0` — the whole cluster.
-pub(crate) fn backspace_start(cluster: &str) -> usize {
-    let one_symbol = |base: char| {
-        base == OBJECT_SENTINEL || CodePointSetData::new::<ExtendedPictographic>().contains(base)
-    };
-    if cluster.chars().next().is_none_or(one_symbol) {
-        return 0;
-    }
+/// deletes from: the start of its trailing joiner or of its last combining
+/// mark (module docs), else `0` — the whole cluster. `next` is the
+/// character behind the caret: a ZWJ in front of an emoji joins it to the
+/// one before (a caret stop never lies there, an explicit offset may).
+pub(crate) fn backspace_start(cluster: &str, next: Option<char>) -> usize {
+    let emoji = CodePointSetData::new::<ExtendedPictographic>();
     let invisible = CodePointSetData::new::<DefaultIgnorableCodePoint>();
-    match cluster
+    let Some(base) = cluster.chars().next() else {
+        return 0;
+    };
+    let last = cluster
         .char_indices()
         .rev()
-        .find(|&(_, c)| !invisible.contains(c))
-    {
+        .find(|&(_, c)| matches!(c, ZWNJ | ZWJ) || !invisible.contains(c));
+    match last {
+        Some((_, ZWJ)) if emoji.contains(base) && next.is_some_and(|n| emoji.contains(n)) => 0,
+        Some((at, ZWNJ | ZWJ)) => at,
+        _ if base == OBJECT_SENTINEL || emoji.contains(base) => 0,
         Some((at, c)) if c != KEYCAP && is_combining_mark(c) => at,
         _ => 0,
     }

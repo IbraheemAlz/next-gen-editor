@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { bandBox, pageCard } from './helpers/bands';
 import { boot, settle } from './helpers/editor';
 
 /* Issue #615 — the Word for the web oracle (2026-12-23), through the REAL
@@ -13,7 +14,12 @@ import { boot, settle } from './helpers/editor';
  *    (row 3 untouched), the caret in `a1`;
  *  - Backspace removes `Before` AND rows 1-2 — only row 3 is left;
  *  - Cut (Ctrl+X: the copy, then the Backspace the shell sends) does what
- *    Backspace does and puts the snapped rows on the clipboard.
+ *    Backspace does and puts the snapped rows on the clipboard;
+ *  - issue #756 (2026-12-24): typing, a paste and Enter over it CLEAR rows
+ *    1-2 like Delete, and the text goes where the range starts — the first
+ *    cell when `Before` went, behind `Bef` when the range starts inside it;
+ *    Delete in an EMPTY paragraph above the table removes it and puts the
+ *    caret at the end of the paragraph above.
  *
  * Every action under test is a real pointer event on the page canvas
  * (`pointer.ts`: the Shift+click is `EXTEND_SELECTION_TO_POINT`) or a key
@@ -258,4 +264,151 @@ test('Cut over a selection snapped to whole rows copies them and removes them', 
         .toBe('Before\na1\ta2\ta3\nb1\tb2\tb3');
     await expect.poll(async () => (await mirror(page)).body).toEqual(['After']);
     expect(rows((await mirror(page)).cells)).toEqual([['c1', 'c2', 'c3']]);
+});
+
+const CLEARED = [
+    ['', '', ''],
+    ['', '', ''],
+    ['c1', 'c2', 'c3'],
+];
+
+/** `CLEARED` with `text` in its first cell. */
+const clearedWith = (text: string): string[][] => [[text, '', ''], ...CLEARED.slice(1)];
+
+test('typing, a paste and Enter over the snapped rows clear them and keep them (#756)', async ({
+    page,
+    context,
+}) => {
+    test.setTimeout(120_000);
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await oracleDoc(page);
+    const p = await targets(page);
+    const expectDoc = async (body: string[], cells: string[][]): Promise<void> => {
+        await expect
+            .poll(async () => {
+                const m = await mirror(page);
+                return { body: m.body, cells: rows(m.cells) };
+            })
+            .toEqual({ body, cells });
+    };
+    /* One Ctrl+Z brings back the text, the rows and the selection. */
+    const undo = async (start: string): Promise<void> => {
+        await page.keyboard.press('Control+z');
+        await expectDoc(['Before', 'After'], ORIGINAL);
+        const sel = await selection(page);
+        expect([sel.start, sel.end]).toEqual([start, 'B1/C1,2/B0@2']);
+    };
+
+    /* From the start of `Before`: the paragraph goes, `X` in the first cell. */
+    await selectIntoB2(page, p);
+    await page.keyboard.type('X');
+    await expectDoc(['After'], clearedWith('X'));
+    expect((await selection(page)).end).toBe('B0/C0,0/B0@1');
+    await undo('B0@0');
+
+    await page.evaluate(() => navigator.clipboard.writeText('pasted'));
+    await selectIntoB2(page, p);
+    await page.keyboard.press('Control+v');
+    await expectDoc(['After'], clearedWith('pasted'));
+    await undo('B0@0');
+
+    /* From inside it: `Bef` stays and the text follows it. */
+    const fromTheMiddle = async (): Promise<void> => {
+        await page.mouse.click(p.before.x, p.before.y);
+        for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowRight');
+        await page.keyboard.down('Shift');
+        await page.mouse.click(p.b2.x, p.b2.y);
+        await page.keyboard.up('Shift');
+        const sel = await selection(page);
+        expect([sel.start, sel.end]).toEqual(['B0@3', 'B1/C1,2/B0@2']);
+    };
+    await fromTheMiddle();
+    await page.keyboard.type('X');
+    await expectDoc(['BefX', 'After'], CLEARED);
+    await undo('B0@3');
+    await fromTheMiddle();
+    await page.keyboard.press('Enter');
+    await expectDoc(['Bef', '', 'After'], CLEARED);
+    expect((await selection(page)).end).toBe('B1@0');
+    await undo('B0@3');
+});
+
+test('Delete in an empty paragraph above a table goes to the end of the paragraph above (#756)', async ({
+    page,
+}) => {
+    test.setTimeout(120_000);
+    await oracleDoc(page);
+    const p = await targets(page);
+    const texts = async (): Promise<string[]> => (await mirror(page)).body;
+    const emptyLine = async (): Promise<void> => {
+        await page.mouse.click(p.before.x, p.before.y);
+        await page.keyboard.press('End');
+        await page.keyboard.press('Enter');
+        await expect.poll(texts).toEqual(['Before', '', 'After']);
+        expect((await selection(page)).end).toBe('B1@0');
+    };
+    await emptyLine();
+    await page.keyboard.press('Delete');
+    await expect.poll(texts).toEqual(['Before', 'After']);
+    expect((await selection(page)).end).toBe('B0@6');
+    await page.keyboard.type('Q');
+    await expect.poll(texts).toEqual(['BeforeQ', 'After']);
+    expect(rows((await mirror(page)).cells)).toEqual(ORIGINAL);
+    await page.keyboard.press('Backspace');
+
+    /* Review mode: the line is struck, not removed, until it is accepted. */
+    await emptyLine();
+    const track = page.getByRole('button', { name: 'Track changes', exact: true });
+    await track.click();
+    await expect(track).toHaveAttribute('aria-pressed', 'true');
+    await page.locator(INPUT).focus();
+    await page.keyboard.press('Delete');
+    await expect.poll(async () => (await selection(page)).end).toBe('B0@6');
+    expect(await texts()).toEqual(['Before', '', 'After']);
+    await page.getByRole('button', { name: 'Accept all revisions' }).click();
+    await expect.poll(texts).toEqual(['Before', 'After']);
+    expect(rows((await mirror(page)).cells)).toEqual(ORIGINAL);
+});
+
+test('the same over a table in a header, with and without review mode (#756)', async ({ page }) => {
+    test.setTimeout(120_000);
+    await boot(page);
+    const card = await pageCard(page, 0);
+    await page.mouse.dblclick((card.left + card.right) / 2, card.top + 30);
+    await bandBox(page, 0, false);
+    await page.keyboard.type('Head');
+    await page.getByRole('button', { name: 'Insert 3×3 table' }).click();
+    const banner = page.locator('.a11y-mirror [role="banner"]').first();
+    await expect(banner.locator('td')).toHaveCount(9);
+    await page.locator(INPUT).focus();
+    for (const label of ['a1', 'a2', 'a3', 'b1']) {
+        await page.keyboard.type(label);
+        await page.keyboard.press('Tab');
+    }
+    const shown = async (): Promise<string[]> => {
+        await settle(page);
+        return banner.evaluate((el) => [...el.querySelectorAll('p')].map((q) => q.textContent ?? ''));
+    };
+    const before = await shown();
+    expect(before.slice(0, 5)).toEqual(['Head', 'a1', 'a2', 'a3', 'b1']);
+
+    /* Shift+Down from the start of `Head` takes row 1 whole. */
+    await page.keyboard.press('Control+Home');
+    await page.keyboard.press('Shift+ArrowDown');
+    await page.keyboard.type('X');
+    await expect.poll(async () => (await shown()).slice(0, 4)).toEqual(['X', '', '', 'b1']);
+    await expect(banner.locator('td')).toHaveCount(9);
+    await page.keyboard.press('Control+z');
+    await expect.poll(shown).toEqual(before);
+
+    /* Review mode strikes the cells' text; once accepted the row is empty. */
+    const track = page.getByRole('button', { name: 'Track changes', exact: true });
+    await track.click();
+    await expect(track).toHaveAttribute('aria-pressed', 'true');
+    await page.locator(INPUT).focus();
+    await page.keyboard.type('X');
+    await expect.poll(async () => (await shown()).slice(0, 5)).toEqual(['XHead', 'a1', 'a2', 'a3', 'b1']);
+    await page.getByRole('button', { name: 'Accept all revisions' }).click();
+    await expect.poll(async () => (await shown()).slice(0, 5)).toEqual(['X', '', '', '', 'b1']);
+    await expect(banner.locator('td')).toHaveCount(9);
 });

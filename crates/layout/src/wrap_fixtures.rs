@@ -51,6 +51,7 @@ fn geometry() -> PageGeometry {
         margins: page.margin,
         header_offset: 36.0,
         footer_offset: 36.0,
+        exact: Default::default(),
     }
 }
 
@@ -69,6 +70,7 @@ fn span(len: usize) -> StyleSpan {
         caps_transform: false,
         baseline_shift_px: 0.0,
         cs: None,
+        fx: Default::default(),
     }
 }
 
@@ -166,8 +168,7 @@ fn pass(d: &Doc, fonts: &FontStack, plan: &WrapPlan) -> Vec<PageBox> {
                 width_px: OBJ_W,
                 height_px: OBJ_H,
                 kind: InlineObjectInfoKind::FloatingImage {
-                    rel_id: "rId1".into(),
-                    framing: engine::ImageFraming::default(),
+                    picture: crate::InlinePicture::Media("rId1".into()),
                     spec: *spec,
                     wrap: w.clone(),
                 },
@@ -193,6 +194,7 @@ fn pass(d: &Doc, fonts: &FontStack, plan: &WrapPlan) -> Vec<PageBox> {
             default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
+            breaks: Default::default(),
         };
         let cuts: &[WrapCutout] = plan.get(&(id as u32)).map_or(&[], |v| v.as_slice());
         let wrapped = layout_paragraph_wrapped(cfg, cuts);
@@ -475,6 +477,7 @@ fn empty_cutouts_are_the_unwrapped_composer_byte_for_byte() {
             default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
+            breaks: Default::default(),
         };
         let a = layout_paragraph(cfg());
         let b = layout_paragraph_wrapped(cfg(), &[]).paragraph;
@@ -538,6 +541,7 @@ fn the_band_cap_reports_float_wrap_capped_and_still_paints_all_text() {
             default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
+            breaks: Default::default(),
         };
         /* A square object in the middle of the column, ~7 bands tall. */
         let cuts = [WrapCutout {

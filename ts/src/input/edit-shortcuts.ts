@@ -18,9 +18,15 @@ import {
 
 export type EditKeyEvent = FormatKeyEvent;
 
-/** What a shortcut does: an editing action, or a formatting key's command
- *  to post / dialog to open. */
-export type EditShortcut = 'select-all' | 'undo' | 'redo' | 'paste-plain' | FormatShortcutAction;
+/** What a shortcut does: an editing action, the link dialog, or a
+ *  formatting key's command to post / dialog to open. */
+export type EditShortcut =
+    | 'select-all'
+    | 'undo'
+    | 'redo'
+    | 'paste-plain'
+    | 'link'
+    | FormatShortcutAction;
 
 /** The shortcut this keydown is, or `undefined` (type it / leave it to the
  *  browser). */
@@ -33,6 +39,7 @@ export function editShortcut(e: EditKeyEvent): EditShortcut | undefined {
         if (e.code === 'KeyY') return 'redo';
         if (e.code === 'KeyZ') return e.shiftKey ? 'redo' : 'undo';
         if (e.code === 'KeyA' && !e.shiftKey) return 'select-all';
+        if (e.code === 'KeyK' && !e.shiftKey) return 'link';
     }
     return formatShortcut(e);
 }

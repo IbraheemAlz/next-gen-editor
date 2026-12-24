@@ -29,19 +29,25 @@
 //!
 //! Exit 0 on PASS, non-zero on FAIL.
 
+mod char_effects;
+mod charts;
 mod comments;
 mod complex_script;
 mod default_char_style;
 mod default_style;
 mod field_updates;
+mod formulas;
 mod inline_spans;
+mod links;
 mod list_style;
 mod malformed;
 mod note_containers;
 mod numbering_part;
+mod own_format;
 mod package_families;
 mod package_rows;
 mod page_decor;
+mod page_marks;
 mod page_setup;
 mod paragraph_format;
 mod paragraph_spacing;
@@ -55,10 +61,12 @@ mod revision_ids;
 mod revisions;
 mod run_content;
 mod settings_toggles;
+mod shapes;
 mod styles_patch;
 mod table_markup;
 mod table_merge;
 mod table_toggles;
+mod table_tools;
 mod theme;
 mod tracked_coverage;
 mod tracked_format;
@@ -453,6 +461,8 @@ fn run_default() -> Result<()> {
     /* Step 76 — issue #732: a page-number restart at the top of its range
     survives every save. */
     reader_hardening::run_page_number_range_roundtrip()?;
+    /* Step 155 — issue #858: formulas keep their bytes. */
+    formulas::run_formulas_roundtrip()?;
     /* Step 80 — issue #782: DATE / TIME results saved in the language of
     their run (72 .. 79 belong to other branches). */
     field_updates::run_field_language_roundtrip()?;
@@ -486,10 +496,39 @@ fn run_default() -> Result<()> {
     numbering_part::run_numbering_patch_roundtrip()?;
     numbering_part::run_unused_nums_roundtrip()?;
     numbering_part::run_counter_formats_roundtrip()?;
+    /* Step 115 — issues #846 / #285 / #164: links in every kind of story. */
+    links::run_story_links_roundtrip()?;
+    /* Steps 145 / 146 — issues #857 / #855: hidden text and character
+    spacing / scale / position are written from the model. */
+    char_effects::run_hidden_text_roundtrip()?;
+    char_effects::run_character_spacing_roundtrip()?;
+    /* Steps 210-213 — issue #860: page colour, watermarks, horizontal lines. */
+    page_marks::run_page_marks_roundtrip()?;
+    /* Steps 230-233 — issue #865: page borders, line numbers, drop caps. */
     page_decor::run_page_borders_roundtrip()?;
     page_decor::run_line_numbers_roundtrip()?;
     page_decor::run_suppressed_lines_roundtrip()?;
     page_decor::run_drop_cap_roundtrip()?;
+    /* Issue #864 — the table tools (step 185). */
+    table_tools::run_table_tools_roundtrip()?;
+    /* Step 165 — issue #856: shapes, groups and VML are written from their
+    bytes; typing in one changes its text only. */
+    shapes::run_shapes_roundtrip()?;
+    /* Steps 205 – 208 — issues #859 / #949: charts are read and saved
+    unchanged, a resized one in its numbers. */
+    charts::run_charts_roundtrip()?;
+    /* Steps 250 / 251 — issues #610 / #874: mirrored margins switched in
+    Page Setup; everything it can change, in one visit. */
+    settings_toggles::run_mirror_margins_roundtrip()?;
+    page_setup::run_page_setup_roundtrip()?;
+    /* Steps 240 / 241 — issues #841 / #840: a style edit or another style
+    writes nothing into a paragraph's own formatting; its own widowControl
+    is read and kept. */
+    own_format::run_style_edit_roundtrip()?;
+    own_format::run_widow_control_roundtrip()?;
+    /* Step 242 — issue #872: exact margins keep their sign beside another
+    page-setup change. */
+    page_setup::run_exact_margins_roundtrip()?;
 
     println!("\nPASS");
     Ok(())
@@ -5585,6 +5624,15 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
                     .collect(),
             ),
         },
+        /* Issue #860 — a page colour, a watermark in each kind of header,
+        five horizontal lines (the visual-diff `page-marks` golden and the
+        e2e `page-marks.spec.ts` load it; steps 210-212 edit it). Zero-edit
+        drift 0. */
+        PrebuiltFixture {
+            name: "page_marks.docx",
+            bytes: format_docx::test_fixtures::page_marks_docx(),
+            entry: page_decor_fixture_entry(format_docx::test_fixtures::page_marks_texts()),
+        },
         /* Issues #630 / #451 / #432 — `Heading1` / `ListBullet` bind
         lists through their `<w:numPr>`, a paragraph's own `<w:numPr>`
         carries a tracked numbering change, `Boxed` draws a top border
@@ -5654,6 +5702,14 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
             name: "web_numbering.docx",
             bytes: format_docx::test_fixtures::web_numbering_docx(),
             entry: page_decor_fixture_entry(rich_list_texts()),
+        },
+        /* Issue #859 — ten charts (the visual-diff `charts` golden and
+        `charts.spec.ts` open it). Zero-edit drift 0; the default harness's
+        steps 205-208 edit it. */
+        PrebuiltFixture {
+            name: "charts.docx",
+            bytes: format_docx::test_fixtures::charts_docx(),
+            entry: page_decor_fixture_entry(charts::texts()),
         },
         /* Issue #328 — drop caps (`<w:framePr w:dropCap>` rides the
         pPr grab bag; the visual-diff `drop-cap` golden loads it). */

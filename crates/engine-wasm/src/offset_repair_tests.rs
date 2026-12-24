@@ -61,6 +61,7 @@ fn picture(at: u32) -> InlineObject {
         },
         anchor: None,
         source_xml: None,
+        drawing: None,
     }
 }
 
@@ -251,6 +252,7 @@ fn the_repair_reaches_cells_text_boxes_headers_and_notes() {
         },
         anchor: None,
         source_xml: None,
+        drawing: None,
     });
     let mut doc = DocumentTree::from_blocks([
         Block::Paragraph(para("lead")),
@@ -431,6 +433,7 @@ fn restored_drawing_measures_are_held_to_22_inches() {
         },
         anchor: Some(Box::new(anchor.clone())),
         source_xml: None,
+        drawing: None,
     });
     host.inline_objects.push(InlineObject {
         at: 3,
@@ -449,6 +452,7 @@ fn restored_drawing_measures_are_held_to_22_inches() {
         },
         anchor: Some(Box::new(anchor)),
         source_xml: None,
+        drawing: None,
     });
     let doc = three(host);
     assert!(engine::first_image_beyond_bound(&doc).is_some());

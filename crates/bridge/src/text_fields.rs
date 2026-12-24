@@ -30,7 +30,8 @@
 use std::ops::ControlFlow;
 
 use crate::{
-    BridgeDropCap, BridgeSpanStylePatch, BridgeStyleProperties, Command, ImageBlob, TextAttrsPatch,
+    BridgeDropCap, BridgeSpanStylePatch, BridgeStyleProperties, BridgeWatermark, Command,
+    DocumentPlace, FindQuery, ImageBlob, LinkAddress, TextAttrsPatch,
 };
 
 /// How a text-bearing field is treated at the input boundary.
@@ -156,6 +157,59 @@ impl TextSlots for Vec<crate::FontPriority> {
     }
 }
 
+/// `SetWatermark.watermark` (issue #860): one line of text and a family.
+impl TextSlots for BridgeWatermark {
+    fn visit_text(
+        &mut self,
+        _: &'static str,
+        _: TextClass,
+        f: &mut TextVisitor<'_>,
+    ) -> ControlFlow<()> {
+        let BridgeWatermark {
+            text,
+            font,
+            color: _,
+            semitransparent: _,
+            diagonal: _,
+        } = self;
+        text.visit_text("watermark.text", TextClass::Line, f)?;
+        font.visit_text("watermark.font", TextClass::Line, f)
+    }
+}
+
+impl TextSlots for Option<BridgeWatermark> {
+    fn visit_text(
+        &mut self,
+        path: &'static str,
+        class: TextClass,
+        f: &mut TextVisitor<'_>,
+    ) -> ControlFlow<()> {
+        match self {
+            Some(w) => w.visit_text(path, class, f),
+            None => ControlFlow::Continue(()),
+        }
+    }
+}
+
+/// `Find.query` and its siblings: the search pattern (issue #845).
+impl TextSlots for FindQuery {
+    fn visit_text(
+        &mut self,
+        path: &'static str,
+        class: TextClass,
+        f: &mut TextVisitor<'_>,
+    ) -> ControlFlow<()> {
+        let FindQuery {
+            text,
+            match_case: _,
+            whole_words: _,
+            match_harakat: _,
+            same_letters: _,
+        } = self;
+        f(path, class, text)
+    }
+}
+
 impl TextSlots for TextAttrsPatch {
     fn visit_text(
         &mut self,
@@ -177,6 +231,7 @@ impl TextSlots for TextAttrsPatch {
             caps: _,
             small_caps: _,
             font_slot: _,
+            effects: _,
         } = self;
         font_family.visit_text("attrs.font_family", TextClass::Line, f)?;
         language.visit_text("attrs.language", TextClass::Line, f)
@@ -264,6 +319,51 @@ impl TextSlots for ImageBlob {
             height: _,
         } = self;
         mime.visit_text("image.mime", TextClass::Line, f)
+    }
+}
+
+/// `GoToPlace.place` and, inside a [`LinkAddress`], what becomes the link's
+/// `w:anchor`: the declaration's class applies.
+impl TextSlots for DocumentPlace {
+    fn visit_text(
+        &mut self,
+        path: &'static str,
+        class: TextClass,
+        f: &mut TextVisitor<'_>,
+    ) -> ControlFlow<()> {
+        match self {
+            DocumentPlace::Bookmark { name } => f(path, class, name),
+            DocumentPlace::Heading { path: _ } => ControlFlow::Continue(()),
+        }
+    }
+}
+
+/// `SetLink.target`: ends up in a relationship or a `w:anchor`.
+impl TextSlots for LinkAddress {
+    fn visit_text(
+        &mut self,
+        _: &'static str,
+        _: TextClass,
+        f: &mut TextVisitor<'_>,
+    ) -> ControlFlow<()> {
+        match self {
+            LinkAddress::Url { url } => f("target.url", TextClass::Line, url),
+            LinkAddress::Place { place } => place.visit_text("target.place", TextClass::Line, f),
+        }
+    }
+}
+
+impl TextSlots for Option<LinkAddress> {
+    fn visit_text(
+        &mut self,
+        path: &'static str,
+        class: TextClass,
+        f: &mut TextVisitor<'_>,
+    ) -> ControlFlow<()> {
+        match self {
+            Some(target) => target.visit_text(path, class, f),
+            None => ControlFlow::Continue(()),
+        }
     }
 }
 
@@ -362,6 +462,7 @@ mod tests {
             caps: None,
             small_caps: None,
             font_slot: None,
+            effects: None,
         };
         let mut paths = Vec::new();
         let _ = patch.visit_text("attrs", TextClass::Nested, &mut |p, _, _| {
@@ -529,7 +630,8 @@ mod tests {
         false
     }
 
-    /// Struct names (and their fields) defined in the bridge sources.
+    /// Struct names (and their fields) defined in the bridge sources, and the
+    /// enums a command carries text in.
     fn struct_defs(srcs: &[String]) -> std::collections::BTreeMap<String, Vec<(String, String)>> {
         let mut defs = std::collections::BTreeMap::new();
         for src in srcs {
@@ -552,6 +654,15 @@ mod tests {
                     defs.insert(name, fields_of(body));
                 }
             }
+            for name in ["DocumentPlace", "LinkAddress"] {
+                if let Some(body) = body_after(src, &format!("pub enum {name}")) {
+                    let variants = split_top(body).into_iter();
+                    let fields = variants
+                        .filter_map(|v| v.split_once('{'))
+                        .flat_map(|(_, inner)| fields_of(inner.trim_end().trim_end_matches('}')));
+                    defs.insert(name.to_owned(), fields.collect());
+                }
+            }
         }
         defs
     }
@@ -564,10 +675,14 @@ mod tests {
     /// declaration is fixed.
     #[test]
     fn every_command_string_field_is_classified() {
-        let srcs: Vec<String> = [include_str!("command.rs"), include_str!("common.rs")]
-            .iter()
-            .map(|s| strip(s))
-            .collect();
+        let srcs: Vec<String> = [
+            include_str!("command.rs"),
+            include_str!("common.rs"),
+            include_str!("table.rs"),
+        ]
+        .iter()
+        .map(|s| strip(s))
+        .collect();
         let defs = struct_defs(&srcs);
         let variants = command_variants(&srcs[0]);
         assert_eq!(
@@ -612,10 +727,14 @@ mod tests {
     /// leaves are reached.
     #[test]
     fn every_nested_string_struct_has_a_text_slots_impl() {
-        let srcs: Vec<String> = [include_str!("command.rs"), include_str!("common.rs")]
-            .iter()
-            .map(|s| strip(s))
-            .collect();
+        let srcs: Vec<String> = [
+            include_str!("command.rs"),
+            include_str!("common.rs"),
+            include_str!("table.rs"),
+        ]
+        .iter()
+        .map(|s| strip(s))
+        .collect();
         let defs = struct_defs(&srcs);
         let this = include_str!("text_fields.rs");
         let variants = command_variants(&srcs[0]);

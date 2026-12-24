@@ -482,6 +482,7 @@ mod tests {
                 caps: None,
                 small_caps: None,
                 font_slot: None,
+                effects: None,
             },
         }
         .first_non_finite()

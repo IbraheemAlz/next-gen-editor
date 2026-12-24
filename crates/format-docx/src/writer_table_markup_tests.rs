@@ -255,7 +255,7 @@ fn deleted_row_is_a_pure_deletion() {
 }
 
 /// A merge regenerates only the owner's `<w:tcPr>` (now carrying the
-/// `gridSpan`) — its unchanged children adopt their source spelling, the
+/// `gridSpan`, and the width of the two columns it covers, issue #864) — its unchanged children adopt their source spelling, the
 /// `w:themeFill` included — and folds the merged-away cell's content into
 /// the owner (issue #263: Word appends it, row-major); `<w:tblPr>`,
 /// `<w:tblPrEx>` and `<w:trPr>` stay verbatim.
@@ -265,7 +265,7 @@ fn merge_regenerates_the_owner_tcpr_only() {
     let edited = archive.document.merge_cells(table_path(), 0, 0, 0, 1);
     let out = save(&archive, &edited);
     assert!(
-        out.contains(r#"<w:tcPr><w:tcW w:w="2400" w:type="dxa"/><w:gridSpan w:val="2"/><w:shd w:val="clear" w:color="auto" w:fill="FFEB78" w:themeFill="accent1"/></w:tcPr>"#),
+        out.contains(r#"<w:tcPr><w:tcW w:w="4800" w:type="dxa"/><w:gridSpan w:val="2"/><w:shd w:val="clear" w:color="auto" w:fill="FFEB78" w:themeFill="accent1"/></w:tcPr>"#),
         "{out}"
     );
     for kept in [

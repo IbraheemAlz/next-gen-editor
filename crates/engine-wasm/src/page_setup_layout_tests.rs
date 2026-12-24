@@ -1,8 +1,10 @@
-//! Issues #705 / #610 — page setup from the command to the page: columns of
-//! their own widths, the line between and the section direction
+//! Issues #705 / #610 / #874 — page setup from the command to the page:
+//! columns of their own widths, the line between and the section direction
 //! (`SetColumns.cols` / `.separator`, `SetSectionDirection`), the binding
-//! gutter in every width a page has, and the section read-back the Columns
-//! dialog, the Page Setup dialog and the ruler live on.
+//! gutter in every width a page has, one visit to Page Setup as one undo
+//! step (`SetPageSetup`), mirrored margins on the page and in the file, and
+//! the section read-back the Columns dialog, the Page Setup dialog and the
+//! ruler live on.
 
 use super::*;
 
@@ -406,4 +408,282 @@ fn a_margin_change_rescales_the_stored_columns_with_the_text_area() {
     let section = e.undo.current().body_section.clone();
     assert_eq!(section.geometry.margin_left, 72.0);
     assert_eq!(section.columns.cols[0].width_pt, 132.0);
+}
+
+// ---- one visit to Page Setup (issues #874 / #610) ------------------------------
+
+fn letter_margins(left_pt: f32, right_pt: f32) -> bridge::BridgePageMargins {
+    bridge::BridgePageMargins {
+        top_pt: 72.0,
+        right_pt,
+        bottom_pt: 72.0,
+        left_pt,
+    }
+}
+
+/// What the page setup of a document is, for a before / after comparison.
+fn setup(e: &Engine) -> Vec<u8> {
+    let doc = e.undo.current();
+    engine::snapshot::encode(&(&doc.body_section, &doc.settings, doc.settings_dirty))
+        .expect("encode")
+}
+
+fn refusal(evt: &Event) -> (Option<bridge::ErrorKind>, &str) {
+    match evt {
+        Event::Error { kind, message, .. } => (*kind, message),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+/// Issue #874 — turning the page and moving a margin in one visit took two
+/// Ctrl+Z. Everything Apply changes is one step now: one Undo takes all of
+/// it back, one Redo makes all of it again.
+#[test]
+fn one_page_setup_is_one_undo_step() {
+    let mut e = engine_with(letter_doc(2));
+    let (before, depth, pages) = (setup(&e), e.undo.depth(), pages_of(&e));
+    let evt = apply(
+        &mut e,
+        Command::SetPageSetup {
+            at: bpos_top(0, 0),
+            orientation: Some(BridgePageOrientation::Landscape),
+            direction: Some(Direction::Rtl),
+            margins: Some(letter_margins(144.0, 36.0)),
+            mirror_margins: Some(true),
+        },
+    );
+    assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
+    assert_eq!(e.undo.depth(), depth + 1);
+    let g = section(&e);
+    assert_eq!((g.width_pt, g.height_pt), (792.0, 612.0));
+    assert_eq!((g.margin_left_pt, g.margin_right_pt), (144.0, 36.0));
+    assert_eq!(g.orientation, BridgePageOrientation::Landscape);
+    assert_eq!(g.direction, Direction::Rtl);
+    assert!(g.mirror_margins);
+    let after = setup(&e);
+
+    apply(&mut e, Command::Undo);
+    assert_eq!(setup(&e), before);
+    assert!(!section(&e).mirror_margins);
+    assert_eq!(
+        layout::geometry_fingerprint(&pages_of(&e)),
+        layout::geometry_fingerprint(&pages)
+    );
+    apply(&mut e, Command::Redo);
+    assert_eq!(setup(&e), after);
+}
+
+/// Issue #812 for the whole visit: parts that say what is there take no step
+/// and leave nothing to save, and a refused one makes none of its parts.
+#[test]
+fn a_page_setup_is_made_as_a_whole_or_not_at_all() {
+    let mut e = engine_with(letter_doc(1));
+    let (before, depth) = (setup(&e), e.undo.depth());
+    let revision = e.document_mutation_seq();
+    for (orientation, direction, margins, mirror_margins) in [
+        (None, None, None, None),
+        (
+            Some(BridgePageOrientation::Portrait),
+            Some(Direction::Ltr),
+            Some(letter_margins(72.0, 72.0)),
+            Some(false),
+        ),
+    ] {
+        apply(
+            &mut e,
+            Command::SetPageSetup {
+                at: bpos_top(0, 0),
+                orientation,
+                direction,
+                margins,
+                mirror_margins,
+            },
+        );
+        assert_eq!((setup(&e), e.undo.depth()), (before.clone(), depth));
+        assert_eq!(e.document_mutation_seq(), revision);
+    }
+
+    /* 4.25 in on either side: nothing left of a portrait page, 2.5 in of a
+    landscape one. The mirror switch goes with the refusal. */
+    let visit = |orientation| Command::SetPageSetup {
+        at: bpos_top(0, 0),
+        orientation: Some(orientation),
+        direction: Some(Direction::Rtl),
+        margins: Some(letter_margins(306.0, 306.0)),
+        mirror_margins: Some(true),
+    };
+    let evt = block_on(e.apply(visit(BridgePageOrientation::Portrait)));
+    let (kind, message) = refusal(&evt);
+    assert_eq!(kind, Some(bridge::ErrorKind::OutOfRange));
+    assert!(
+        message.starts_with("SetPageSetup: left_pt + right_pt "),
+        "{message}"
+    );
+    assert_eq!((setup(&e), e.undo.depth()), (before, depth));
+    apply(&mut e, visit(BridgePageOrientation::Landscape));
+    assert_eq!(e.undo.depth(), depth + 1);
+
+    /* And a margin past Word's 22 in names its field. */
+    let evt = block_on(e.apply(Command::SetPageSetup {
+        at: bpos_top(0, 0),
+        orientation: None,
+        direction: None,
+        margins: Some(letter_margins(72.0, 1585.0)),
+        mirror_margins: None,
+    }));
+    let (kind, message) = refusal(&evt);
+    assert_eq!(kind, Some(bridge::ErrorKind::OutOfRange));
+    assert!(
+        message.starts_with("SetPageSetup: margins.right_pt 1585 "),
+        "{message}"
+    );
+}
+
+/// Issue #610 — "Multiple pages: Mirror margins" on the open document: the
+/// even pages turn their margins around at once, and back.
+#[test]
+fn mirrored_margins_are_switched_on_the_laid_out_document() {
+    let mut e = engine_with(letter_doc(3));
+    let mirror = |on: bool| Command::SetPageSetup {
+        at: bpos_top(0, 0),
+        orientation: None,
+        direction: None,
+        margins: on.then(|| letter_margins(108.0, 54.0)),
+        mirror_margins: Some(on),
+    };
+    let sides = |e: &Engine| -> Vec<(f32, f32)> {
+        pages_of(e)
+            .iter()
+            .map(|p| (p.margins.left, p.margins.right))
+            .collect()
+    };
+    apply(&mut e, mirror(true));
+    assert_eq!(sides(&e), [(108.0, 54.0), (54.0, 108.0), (108.0, 54.0)]);
+    /* The caret of the even page stands where its text now starts. */
+    let evt = apply(
+        &mut e,
+        Command::SetSelection {
+            range: BridgeLogicalRange {
+                start: bpos_top(1, 0),
+                end: bpos_top(1, 0),
+            },
+            caret: bpos_top(1, 0),
+        },
+    );
+    let Event::SelectionChanged { caret, .. } = evt else {
+        panic!("a caret");
+    };
+    assert!(approx(caret.x, 54.0), "{caret:?}");
+    apply(&mut e, mirror(false));
+    assert_eq!(sides(&e), [(108.0, 54.0); 3]);
+    assert!(!section(&e).mirror_margins);
+}
+
+fn parts(zip: &[u8]) -> std::collections::BTreeMap<String, Vec<u8>> {
+    use std::io::Read;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip)).expect("zip");
+    (0..archive.len())
+        .map(|i| {
+            let mut entry = archive.by_index(i).expect("entry");
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).expect("read");
+            (entry.name().to_string(), bytes)
+        })
+        .collect()
+}
+
+fn saved(e: &mut Engine) -> std::collections::BTreeMap<String, Vec<u8>> {
+    match apply(e, Command::SaveDocx) {
+        Event::DocumentSaved { bytes, .. } => parts(&bytes),
+        other => panic!("not saved: {other:?}"),
+    }
+}
+
+/// Issue #610, the acceptance: the saved `settings.xml` gains and loses
+/// exactly `<w:mirrorMargins/>`, and no other part moves a byte.
+#[test]
+fn switching_mirrored_margins_writes_that_element_and_nothing_else() {
+    let mirror = |on: bool| Command::SetPageSetup {
+        at: bpos_top(0, 0),
+        orientation: None,
+        direction: None,
+        margins: None,
+        mirror_margins: Some(on),
+    };
+    let source = format_docx::test_fixtures::mirror_margins_docx();
+    let with = parts(&source);
+    let settings = String::from_utf8(with["word/settings.xml"].clone()).expect("utf-8");
+    assert_eq!(settings.matches("<w:mirrorMargins/>").count(), 1);
+    let without = settings.replace("<w:mirrorMargins/>", "");
+
+    let mut e = engine_with(letter_doc(1));
+    apply(
+        &mut e,
+        Command::LoadDocx {
+            bytes: source.clone(),
+        },
+    );
+    for (on, want) in [(false, &without), (true, &settings)] {
+        apply(&mut e, mirror(on));
+        let now = saved(&mut e);
+        assert_eq!(
+            String::from_utf8_lossy(&now["word/settings.xml"]),
+            want.as_str()
+        );
+        assert_eq!(
+            now.keys().collect::<Vec<_>>(),
+            with.keys().collect::<Vec<_>>()
+        );
+        for (name, bytes) in with.iter().filter(|(n, _)| *n != "word/settings.xml") {
+            assert_eq!(&now[name], bytes, "{name}");
+        }
+    }
+}
+
+/// Recovery replays the journal without a layout: the visit is one step
+/// there too, and one Undo takes all of it back.
+#[test]
+fn a_recovered_page_setup_is_still_one_undo_step() {
+    let mut cold = engine_with(letter_doc(1));
+    let evt = apply(
+        &mut cold,
+        Command::Recover {
+            snapshot: Vec::new(),
+            log_tail: vec![
+                Command::OpenDocument {
+                    bytes: b"one line".to_vec(),
+                    format: bridge::DocFormat::PlainText,
+                    name: None,
+                    defaults: None,
+                    limits: None,
+                    password: None,
+                },
+                Command::SetPageSetup {
+                    at: bpos_top(0, 0),
+                    orientation: Some(BridgePageOrientation::Landscape),
+                    direction: None,
+                    margins: Some(letter_margins(144.0, 36.0)),
+                    mirror_margins: Some(true),
+                },
+            ],
+            renderer_downgrade: None,
+            package: None,
+        },
+    );
+    let Event::Recovered {
+        applied_commands, ..
+    } = evt
+    else {
+        panic!("not recovered: {evt:?}");
+    };
+    assert_eq!(applied_commands, 2);
+    assert!(cold.undo.can_undo());
+    let doc = cold.undo.current();
+    let g = doc.body_section.geometry;
+    assert!(g.width > g.height && g.margin_left == 144.0 && doc.settings.mirror_margins);
+    let _ = block_on(cold.apply(Command::Undo));
+    let doc = cold.undo.current();
+    let g = doc.body_section.geometry;
+    assert!(g.width < g.height && g.margin_left == 72.0 && !doc.settings.mirror_margins);
+    assert!(!cold.undo.can_undo());
 }

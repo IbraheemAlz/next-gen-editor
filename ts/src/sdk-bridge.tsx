@@ -34,6 +34,9 @@ import {
     CommentConnectors,
     TableContextMenu,
     LayoutControls,
+    PageColorMenu,
+    WatermarkMenu,
+    HorizontalLineButton,
     FileMenu,
     StylesDropdown,
     ListButtons,
@@ -51,12 +54,19 @@ import {
     ColorPickers,
     AlignmentButtons,
     InsertTableButton,
+    TableDesignButton,
+    TableLayoutButton,
+    SymbolPicker,
     HeaderFooterButtons,
     FieldButtons,
+    LinkButton,
+    LinkCard,
     NoteButtons,
     TextBoxButton,
     HistoryButtons,
     CapsButtons,
+    NavigationPane,
+    FindButton,
 } from '@nge/ui';
 import type { EngineClient } from './engine/engine-client';
 import { devHooksEnabled } from './dev-hooks';
@@ -78,13 +88,19 @@ export interface SdkShelfProps {
     telemetryEndpoint?: string | undefined;
     /** Editor canvas + overlays mount here, inside the main grid track. */
     children: JSX.Element;
-    /** True once the worker has finished INIT. Defaults to true if omitted
-     *  so callers without a boot signal still mount the rails. */
+    /** True once the worker has finished INIT and the first page is up.
+     *  Defaults to true if omitted so callers without a boot signal still
+     *  mount the rails. Issue #906 — until then the whole shell is `inert`:
+     *  the loading screen covers it, and a control the user cannot see must
+     *  not take a key press. */
     engineReady?: () => boolean;
     /** Issue #254 — scroll the engine caret into view (the comments rail
      *  just moved the selection onto a comment's text). The host owns the
      *  scrolling viewport. */
     onRevealCaret?: () => void;
+    /** Issue #850 — the page the user is looking at, 1-based, for the
+     *  status bar's page counter (the host owns the scrolling viewport). */
+    pageInView?: () => number | undefined;
 }
 
 export const SdkShelf: Component<SdkShelfProps> = (props) => {
@@ -102,12 +118,13 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
         >
           <FontRegistryProvider registry={props.fontRegistry}>
           <TelemetryProvider config={props.telemetry}>
-            <div class="nge-root nge-shell">
+            <div class="nge-root nge-shell" inert={!ready()}>
                 <header class="nge-shell__topbar">
                     <div class="nge-shell__toolbar-row">
-                        <FileMenu />
+                        <FileMenu acceptDrops />
                         <StylesDropdown />
                         <HistoryButtons />
+                        <FindButton />
                     </div>
                     <div class="nge-shell__toolbar-row">
                         <FontPickers />
@@ -123,11 +140,18 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
                         <ParagraphControls />
                         <InsertImageButton />
                         <InsertTableButton />
+                        <TableDesignButton />
+                        <TableLayoutButton />
+                        <SymbolPicker />
+                        <HorizontalLineButton />
                         <HeaderFooterButtons />
                         <FieldButtons />
+                        <LinkButton />
                         <NoteButtons />
                         <TextBoxButton />
                         <LayoutControls />
+                        <PageColorMenu />
+                        <WatermarkMenu />
                         <ReviewControls />
                     </div>
                 </header>
@@ -135,6 +159,8 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
                     <Ruler />
                 </div>
                 <main class="nge-shell__main">
+                    {/* Issue #845 - headings, find and replace. */}
+                    <NavigationPane onReveal={() => props.onRevealCaret?.()} />
                     <div class="nge-shell__canvas">{props.children}</div>
                 </main>
                 <aside class="nge-shell__rails">
@@ -148,10 +174,12 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
                     <CommentConnectors />
                 </Show>
                 <footer class="nge-shell__statusbar">
-                    <StatusBar />
+                    <StatusBar pageInView={props.pageInView} />
                     <ZoomControls />
                 </footer>
                 <TableContextMenu />
+                {/* Issue #846 - what a clicked link leads to. */}
+                <LinkCard />
                 <DevHud pollMs={1000} />
                 <TrapOverlay />
                 {/* Issue #315 — a degraded crash recovery says what was

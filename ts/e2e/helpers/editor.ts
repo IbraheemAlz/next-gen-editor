@@ -176,6 +176,12 @@ export async function settle(page: Page): Promise<void> {
  *    of its own
  *  - `{ click }`: a `click()` on the element the CSS selector `click`
  *    matches (a toolbar button — its real handler), issue #600
+ *  - `{ into, text }` / `{ into, press }`: the user's input in the text box
+ *    the selector `into` matches (issue #845): `text` letter by letter (the
+ *    box's value and its `input` event), or a keydown of the key `press`
+ *  - `{ paste }`: a `paste` ClipboardEvent carrying that plain text on the
+ *    hidden textarea (what Ctrl+V fires after its keydown), through the
+ *    shell's real paste handler (issue #789)
  *  - any other string: an `insertText` beforeinput carrying that text */
 export type BurstStep =
     | string
@@ -191,7 +197,10 @@ export type BurstStep =
           types?: string;
       }
     | { wheel: { dy: number } }
-    | { click: string };
+    | { paste: string }
+    | { click: string }
+    | { into: string; text: string }
+    | { into: string; press: string; shift?: boolean };
 
 /** Fire `steps` as ONE synchronous burst on the main thread (see the file
  *  header). Resolves once the burst has been POSTED; read results through
@@ -251,10 +260,38 @@ export async function burst(page: Page, steps: BurstStep[]): Promise<void> {
         };
         for (const s of steps) {
             if (typeof s !== 'string') {
-                if ('click' in s) {
+                if ('into' in s) {
+                    const el = document.querySelector<HTMLInputElement>(s.into);
+                    if (!el) throw new Error(`burst text box ${s.into} missing`);
+                    if ('text' in s) {
+                        for (const ch of s.text) {
+                            el.value += ch;
+                            el.dispatchEvent(new InputEvent('input', { data: ch, bubbles: true }));
+                        }
+                    } else {
+                        el.dispatchEvent(
+                            new KeyboardEvent('keydown', {
+                                key: s.press,
+                                shiftKey: s.shift === true,
+                                bubbles: true,
+                                cancelable: true,
+                            }),
+                        );
+                    }
+                } else if ('click' in s) {
                     const el = document.querySelector<HTMLElement>(s.click);
                     if (!el) throw new Error(`burst click target ${s.click} missing`);
                     el.click();
+                } else if ('paste' in s) {
+                    const clipboardData = new DataTransfer();
+                    clipboardData.setData('text/plain', s.paste);
+                    ta.dispatchEvent(
+                        new ClipboardEvent('paste', {
+                            clipboardData,
+                            bubbles: true,
+                            cancelable: true,
+                        }),
+                    );
                 } else if ('wheel' in s) {
                     const v = document.querySelector<HTMLElement>('.editor-viewport');
                     if (!v) throw new Error('editor viewport missing');

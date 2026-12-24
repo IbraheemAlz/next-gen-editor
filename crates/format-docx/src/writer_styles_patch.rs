@@ -8,13 +8,15 @@
 //! paragraph style whose model (name, `basedOn`, `next`, pPr, rPr) still
 //! equals what the source element produced keeps its bytes, an edited one
 //! is spliced child by child ([`super::ppr_splice::splice_style`]), a new
-//! one is appended before `</w:styles>`, and `<w:docDefaults>` is
-//! regenerated only when the defaults changed. Every other byte — the
+//! one is appended before `</w:styles>` (the character style of the first
+//! link too, issue #846), and `<w:docDefaults>` is regenerated only when the
+//! defaults changed. Every other byte — the
 //! prolog, the root, `<w:latentStyles>`, the other styles — is copied.
 
 use super::ppr_splice::{StyleParts, splice_style};
 use super::{
-    emit_doc_defaults, emit_paragraph_style, emit_ppr, emit_rpr, ppr_children, rpr_children,
+    emit_builtin_table_styles, emit_doc_defaults, emit_link_style, emit_paragraph_style, emit_ppr,
+    emit_rpr, ppr_children, rpr_children,
 };
 use crate::parts::styles::{StyleDef, StyleKind, parse_styles_xml};
 use engine::{DocumentTree, ParagraphStyle};
@@ -238,21 +240,21 @@ pub(super) fn patch_styles_xml(source: &[u8], doc: &DocumentTree) -> Option<Vec<
 
     /* Styles the source does not have (engine-authored, e.g. the TOC
     levels a regenerated TOC needs), before `</w:styles>`. */
-    let mut fresh: Vec<&String> = doc
-        .styles
-        .keys()
-        .filter(|id| {
-            !layout
-                .styles
-                .iter()
-                .any(|s| s.id.as_deref() == Some(id.as_str()))
-        })
-        .collect();
+    let in_source = |id: &str| layout.styles.iter().any(|s| s.id.as_deref() == Some(id));
+    let mut fresh: Vec<&String> = doc.styles.keys().filter(|id| !in_source(id)).collect();
     fresh.sort();
     let mut appended = String::new();
     for id in fresh {
         emit_paragraph_style(id, &doc.styles[id], &mut appended);
     }
+    for style in doc.link_styles.iter().filter(|s| !in_source(&s.id)) {
+        emit_link_style(style, table.default_character.as_deref(), &mut appended);
+    }
+    emit_builtin_table_styles(
+        doc,
+        |id| layout.styles.iter().any(|s| s.id.as_deref() == Some(id)),
+        &mut appended,
+    );
     replace(&mut out, &mut copied, layout.close, layout.close, &appended);
     out.push_str(&text[copied..]);
     Some(out.into_bytes())

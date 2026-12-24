@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+    PAGE_TOP_GAP_PX,
     caretMoved,
     deviceRatioFor,
+    pageTopScroll,
     revealScroll,
     type CaretPlacement,
     type ScrollView,
@@ -57,6 +59,52 @@ describe('revealScroll (issue #387)', () => {
                 { top: 900, left: 0, width: 2, height: 20 },
             ),
         ).toBeNull();
+    });
+});
+
+describe('pageTopScroll (issue #850: Go to page shows the page from its top)', () => {
+    /* Engine px = 2 x CSS px; the page stack starts 40 CSS px down the
+       scroll content. Pages of 1000 CSS px, 60 apart. */
+    const pages = { tops: [0, 2120, 4240], heights: [2000, 2000, 2000] };
+    const boxOf = (caretY: number, caretH = 40) => ({
+        top: 40 + caretY / 2,
+        left: 100,
+        width: 1,
+        height: caretH / 2,
+    });
+
+    it('puts the top edge of the caret`s page just below the top of the view', () => {
+        const y = 4240 + 192; // the first line, one inch below the top of page 3
+        const to = pageTopScroll(view(0), { y, h: 40 }, boxOf(y), pages, 32);
+        expect(to).toEqual({ top: 40 + 4240 / 2 - PAGE_TOP_GAP_PX, left: 0 });
+    });
+
+    it('scrolls up as well as down', () => {
+        const to = pageTopScroll(view(5000), { y: 192, h: 40 }, boxOf(192), pages, 32);
+        expect(to?.top).toBe(40 - PAGE_TOP_GAP_PX);
+    });
+
+    it('shows the caret rather than the page edge when the first line is far down', () => {
+        const y = 2120 + 1700; // 850 CSS px below the page's top, in a 600 px view
+        const to = pageTopScroll(view(0), { y, h: 40 }, boxOf(y), pages, 32);
+        const box = boxOf(y);
+        expect(to?.top).toBe(box.top + box.height + 32 - 600);
+    });
+
+    it('waits for the geometry of a page that is laid out but not painted', () => {
+        const y = 6360 + 192; // page 4: not among the pages
+        expect(pageTopScroll(view(0), { y, h: 40 }, boxOf(y), pages, 32)).toBeUndefined();
+        expect(
+            pageTopScroll(view(0), { y: 10, h: 40 }, boxOf(10), { tops: [], heights: [] }, 32),
+        ).toBeUndefined();
+    });
+
+    it('reveals sideways only when the caret is out of view there', () => {
+        const wide = { ...boxOf(192), left: 1200 };
+        expect(pageTopScroll(view(0, 0), { y: 192, h: 40 }, wide, pages, 32)?.left).toBe(
+            1200 + 1 + 32 - 800,
+        );
+        expect(pageTopScroll(view(0, 7), { y: 192, h: 40 }, boxOf(192), pages, 32)?.left).toBe(7);
     });
 });
 

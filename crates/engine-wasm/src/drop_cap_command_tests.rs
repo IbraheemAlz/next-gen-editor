@@ -131,6 +131,12 @@ fn ink(line: &LineBox) -> (f32, f32) {
     (line.origin.x, line.origin.x + width)
 }
 
+/// Where a line's first run stands, from the top of its paragraph: on the
+/// line's baseline, moved by its `w:position`.
+fn stands_at(line: &LineBox) -> f32 {
+    line.origin.y + line.baseline - line.runs[0].attrs.baseline_shift_px
+}
+
 /// How tall a capital of the line's first run is.
 fn capital(e: &Engine, line: &LineBox) -> f32 {
     let run = &line.runs[0];
@@ -170,7 +176,7 @@ fn the_letter_fills_its_lines_and_the_text_goes_around_it() {
         assert!(edge.abs() < 0.01, "at the leading edge, not {edge}");
 
         /* From the first line's capitals to the third line's baseline. */
-        let baseline = frame.origin.y + letter.origin.y + letter.baseline;
+        let baseline = frame.origin.y + stands_at(letter);
         let line = |i: usize| &body.lines[i];
         let base = |i: usize| body.origin.y + line(i).origin.y + line(i).baseline;
         assert!((baseline - base(2)).abs() < 0.01);
@@ -238,7 +244,7 @@ fn a_text_shorter_than_its_letter_makes_room_for_it() {
             "{text}: another size"
         );
 
-        let baseline = frame.origin.y + letter.origin.y + letter.baseline;
+        let baseline = frame.origin.y + stands_at(letter);
         let top = baseline - capital(&e, letter);
         let capitals = body.origin.y + first.origin.y + first.baseline - capital(&e, first);
         assert!((top - capitals).abs() < 0.6, "{top} beside {capitals}");
@@ -292,18 +298,42 @@ fn an_alignment_does_not_move_the_letter_and_an_indent_does() {
     }
 }
 
-/// The two paragraphs are one on the page: both start the next one.
+/// Issue #992 — the two paragraphs are one on the page: a page break before
+/// either of them comes before the letter.
 #[test]
 fn a_page_break_before_the_paragraph_comes_before_its_letter() {
-    let mut e = engine(LATIN, |p| {
-        p.props.page_break_before = true;
-        p.direct_overrides.page_break_before = true;
-    });
-    assert_eq!(pages_of(&e).len(), 2);
-    apply(&mut e, set(1, cap(DropCapKind::Dropped)));
-    let pages = pages_of(&e);
-    let blocks: Vec<usize> = pages.iter().map(|p| p.blocks.len()).collect();
-    assert_eq!(blocks, [1, 3], "before | letter, text, after");
+    let breaks = |p: &mut engine::Paragraph, on: bool| {
+        p.props.page_break_before = on;
+        p.direct_overrides.page_break_before = on;
+    };
+    let mut made = engine(LATIN, |p| breaks(p, true));
+    assert_eq!(pages_of(&made).len(), 2);
+    apply(&mut made, set(1, cap(DropCapKind::Dropped)));
+
+    let of_file = |frame: bool, text: bool| {
+        let mut e = engine(LATIN, |_| {});
+        apply(&mut e, set(1, cap(DropCapKind::Dropped)));
+        let mut doc = e.undo.current().clone();
+        for (block, on) in [(1, frame), (2, text)] {
+            breaks(doc.blocks[block].as_paragraph_mut().expect("text"), on);
+        }
+        e.undo = UndoStack::new(doc, 100);
+        e
+    };
+    for (what, e) in [
+        ("made here", made),
+        ("on both", of_file(true, true)),
+        ("on the text", of_file(false, true)),
+        ("on the letter", of_file(true, false)),
+    ] {
+        let pages = pages_of(&e);
+        let blocks: Vec<usize> = pages.iter().map(|p| p.blocks.len()).collect();
+        assert_eq!(blocks, [1, 3], "{what}: before | letter, text, after");
+        let blocks = paragraphs(&pages[1]);
+        let (letter, text) = (blocks[0], blocks[1]);
+        assert_eq!(letter.origin.y, text.origin.y, "{what}");
+        assert!(text.lines[0].origin.x > 10.0, "{what}: beside the letter");
+    }
 }
 
 #[test]

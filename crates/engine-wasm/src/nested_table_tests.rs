@@ -371,6 +371,11 @@ fn test_fonts() -> FontStack {
 fn empty_sctx() -> StyleContext<'static> {
     StyleContext {
         cascade: engine::StyleCascade::new(Box::leak(Box::default())),
+        hidden: engine::HiddenText::new(
+            engine::StyleCascade::new(Box::leak(Box::default())),
+            Box::leak(Box::default()),
+            Box::leak(Box::default()),
+        ),
         run_defaults: Box::leak(Box::default()),
         note_markers: None,
         note_self_mark: None,
@@ -379,6 +384,9 @@ fn empty_sctx() -> StyleContext<'static> {
         settings: None,
         table_styles: Box::leak(Box::default()),
         para_defaults: Box::leak(Box::default()),
+        link_styles: &[],
+        charts: None,
+        table_cell: false,
     }
 }
 

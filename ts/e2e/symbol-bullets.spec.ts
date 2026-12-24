@@ -131,12 +131,6 @@ async function gutter(page: Page): Promise<Gutter> {
 const MARKERS: Array<[title: string, lvlText: string, font: string, filled: boolean]> = [
     ["Word's default bullet: U+F0B7 in Symbol is a solid bullet", '\uF0B7', 'Symbol', true],
     ['the Wingdings U+F0A7 is the small black square', '\uF0A7', 'Wingdings', true],
-    [
-        'the Wingdings check mark U+F0FC is ✔ — no shipped face draws it (#763), so the page paints the hollow stand-in',
-        '\uF0FC',
-        'Wingdings',
-        false,
-    ],
     ['Courier New "o" stays an `o` (an ordinary face is not read through a table)', 'o', 'Courier New', false],
 ];
 
@@ -159,6 +153,26 @@ for (const [title, lvlText, font, filled] of MARKERS) {
         expect(got.filled, 'a solid glyph, or the hollow stand-in').toBe(filled);
     });
 }
+
+/* Issue #763 - the boot faces have no Dingbats: the check mark is the hollow
+ * stand-in until the symbols face the page asked for is there. */
+test('a list marker paints: the Wingdings check mark U+F0FC is ✔, from the symbols face', async ({ page }) => {
+    test.setTimeout(60_000);
+    await boot(page);
+    await openThroughFileMenu(page, bulletDocx(LIST_ITEM, numberingXml('\uF0FC', 'Wingdings')));
+    /* Fetched (in time or not is no matter), then painted with. */
+    await expect
+        .poll(() => page.evaluate(() => (window as any).__fontRegistry.isLoaded('noto-symbols2')))
+        .toBe(true);
+    await page.evaluate(() => (window as any).__fontRegistry.settled());
+    const check = await gutter(page);
+    expect(check.ink).toBeGreaterThan(8);
+    /* An unrelated character without a face still is the box: other ink. */
+    await openThroughFileMenu(page, bulletDocx(LIST_ITEM, numberingXml('\u4E2D', 'Arial')));
+    const box = await gutter(page);
+    expect(box.filled).toBe(false);
+    expect(box.ink).not.toBe(check.ink);
+});
 
 test('a Symbol run and a Wingdings <w:sym> read as their characters; the stored codes survive a save', async ({
     page,

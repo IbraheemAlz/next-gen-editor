@@ -236,7 +236,7 @@ fn selection_changed_reports_the_enforced_mode() {
         selection_protection(&mut e),
         Some(bridge::ProtectionMode::Forms)
     );
-    let evt = apply(&mut e, Command::CloseDocument);
+    let evt = apply(&mut e, Command::CloseDocument { defaults: None });
     assert!(
         matches!(
             evt,
@@ -610,7 +610,7 @@ fn tracked_changes_protection_forces_review_mode() {
     );
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
     /* Leaving the document releases the forced review mode. */
-    apply(&mut e, Command::CloseDocument);
+    apply(&mut e, Command::CloseDocument { defaults: None });
     assert!(!e.tracking_changes);
 }
 
@@ -752,6 +752,33 @@ fn forms_protection_confines_edits_to_form_content() {
     assert!(name_ctl < lovelace && lovelace < name_end, "{xml}");
     assert!(xml.contains("FORMTEXT"), "the field survives: {xml}");
     assert!(xml.contains("Cair"), "{xml}");
+}
+
+/// Issue #789 — a paste that brings nothing (the text door dropped every
+/// character) leaves a selected form field and content control as they are:
+/// the gate used to replace their text by nothing. Outside a field there is
+/// nothing to refuse either.
+#[test]
+fn forms_protection_keeps_a_field_a_paste_brings_nothing_to() {
+    let mut e = forms_engine();
+    for (block, from, to, text) in [
+        (1, 6, 20, "Name: Your name here."),
+        (2, 6, 21, "City: "),
+        (0, 0, 6, "Please fill in the form below."),
+    ] {
+        select(&mut e, (block, from), (block, to));
+        let (before, seq) = (text_of(&e, block), e.mutation_seq);
+        assert!(before.starts_with(text), "{before:?}");
+        let evt = apply(
+            &mut e,
+            Command::PastePlain {
+                text: "\u{FFFC}".into(),
+            },
+        );
+        assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
+        assert_eq!(text_of(&e, block), before);
+        assert_eq!(e.mutation_seq, seq, "no edit");
+    }
 }
 
 /// Issue #345 — the forms gate is state-free on refusal: a refused IME

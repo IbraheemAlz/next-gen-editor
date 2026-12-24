@@ -26,6 +26,11 @@ export function PageSelectionOverlay(props: { store: EngineStore; pageIdx: numbe
            engine's text range (the stale one the click left behind, or the
            picture's own sentinel after Ctrl+C) is not highlighted. */
         if (props.store.selectedImage()) return [];
+        /* Issue #789 — a key just left the object selection (a paste over the
+           picture selects its sentinel first): until the reply that ends it
+           lands, the engine's range is not the user's, like the caret
+           (`CaretOverlay`). */
+        if (props.store.caretHeld()) return [];
         const top = pageTopCss();
         const bottom = pageBottomCss();
         return props.store

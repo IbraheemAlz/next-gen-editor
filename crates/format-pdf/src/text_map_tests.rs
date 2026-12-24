@@ -7,7 +7,8 @@
 //! issue #681 / #711 export notes.
 
 use super::test_support::{
-    content_streams, decode_codes, extracted_pieces, extracted_text, text_blocks, to_unicode_cmaps,
+    content_streams, decode_codes, extracted_pieces, extracted_text, searchable_text, text_blocks,
+    to_unicode_cmaps,
 };
 use super::*;
 use layout::{Margins, ParagraphConfig, Size, StyleSpan, layout_paragraph};
@@ -57,6 +58,7 @@ fn span(text: &str, family: &str) -> StyleSpan {
         caps_transform: false,
         baseline_shift_px: 0.0,
         cs: None,
+        fx: Default::default(),
     }
 }
 
@@ -124,6 +126,7 @@ fn page(stack: &FontStack, paras: &[Para<'_>]) -> PageBox {
             default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
+            breaks: Default::default(),
         });
         para.source_paragraph_id = i as u32;
         para.origin.y = y;
@@ -370,6 +373,71 @@ pub(super) fn text_layer_fixture() -> (FontStack, PageBox, Vec<&'static str>) {
 }
 
 /* ================================================================
+Issue #861 — colour emoji: pictures on the page, text in the layer.
+================================================================ */
+
+const EMOJI: &str = "Hi \u{1F600} \u{1F44D}\u{1F3FD} \u{2764}\u{FE0F} \
+    \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} 1\u{FE0F}\u{20E3}!";
+
+/// The `tools/pdf-validate --native` emoji document: one line, and its text.
+pub(super) fn emoji_fixture() -> (FontStack, PageBox, Vec<&'static str>) {
+    let mut faces: HashMap<String, Arc<LoadedFont>> = HashMap::new();
+    for (id, file) in [
+        ("liberation", "../../ts/fonts/LiberationSans-Regular.ttf"),
+        ("noto-emoji", "../../ts/public/fonts/NotoColorEmoji.ttf"),
+    ] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
+        let face = LoadedFont::parse(id.into(), std::fs::read(path).expect("font file"));
+        faces.insert(id.into(), Arc::new(face.expect("parse font")));
+    }
+    let stack = FontStack::from_faces(faces, "liberation");
+    let page = page(&stack, &[Para::ltr(EMOJI)]);
+    (stack, page, vec![EMOJI])
+}
+
+#[test]
+fn emoji_are_pictures_that_read_as_their_text() {
+    let (stack, page, texts) = emoji_fixture();
+    for profile in [
+        PdfProfile::Plain,
+        PdfProfile::A1b,
+        PdfProfile::A2u,
+        PdfProfile::X3,
+        PdfProfile::Ua1,
+    ] {
+        let mut pdf = Vec::new();
+        let report = export_pdf_with_media(
+            std::slice::from_ref(&page),
+            &stack,
+            &texts,
+            &HashMap::new(),
+            profile,
+            &mut pdf,
+        )
+        .expect("export");
+        assert_eq!(report, PdfExportReport::default(), "{profile:?}");
+        assert_eq!(extracted_text(&pdf)[0], format!("{EMOJI}\n"), "{profile:?}");
+        let content = content_streams(&pdf).concat();
+        let painted = |name: &str| {
+            let op = format!("/{name} Do");
+            content
+                .windows(op.len())
+                .filter(|w| *w == op.as_bytes())
+                .count()
+        };
+        for i in 0..5 {
+            assert_eq!(painted(&format!("Em{i}")), 1, "{profile:?}: Em{i}");
+        }
+        /* The megabytes of the face stay out; PDF/A-1 and X-3 have no
+        transparency. */
+        assert!(pdf.len() < 200_000, "{profile:?}: {} bytes", pdf.len());
+        let masks = searchable_text(&pdf).matches("/SMask").count();
+        let opaque = matches!(profile, PdfProfile::A1b | PdfProfile::X3);
+        assert_eq!(masks, if opaque { 0 } else { 5 }, "{profile:?}");
+    }
+}
+
+/* ================================================================
 Issue #681 — text that cannot reach the page is reported, never
 silently dropped; a non-finite operand never reaches a stream.
 ================================================================ */
@@ -391,9 +459,10 @@ fn export_report(page: &PageBox, stack: &FontStack, texts: &[&str]) -> (Vec<u8>,
 #[test]
 fn characters_without_a_glyph_are_reported() {
     let stack = stack();
-    /* Liberation Sans has no CJK: one cluster shapes to `.notdef`. A FORM
-    FEED (the engine's page break) is never a missing glyph. */
-    let text = "a\u{6F22}b\u{C}";
+    /* Liberation Sans has no CJK: one cluster draws the stand-in (issue
+    #861) and is reported. A FORM FEED (the engine's page break) is never a
+    missing glyph, and neither is a box the author typed. */
+    let text = "a\u{6F22}b\u{25A1}\u{C}";
     let paras = [Para::ltr(text)];
     let page = page(&stack, &paras);
     let (pdf, report) = export_report(&page, &stack, &[text]);
@@ -404,7 +473,61 @@ fn characters_without_a_glyph_are_reported() {
         "{:?}",
         report.warnings
     );
-    assert_eq!(extracted_text(&pdf)[0], "ab\n", "`.notdef` is never shown");
+    assert_eq!(
+        extracted_text(&pdf)[0],
+        "a\u{6F22}b\u{25A1}\n",
+        "the stand-in reads as the character it stands for"
+    );
+}
+
+/// Issue #861 — text no face draws: every box extracts as its own cluster's
+/// text (one `/ToUnicode` decode cannot say it for a glyph that stands for
+/// four different clusters), an emoji sequence whole, a run in either
+/// direction.
+#[test]
+fn stand_ins_extract_as_the_text_they_stand_for() {
+    let stack = stack();
+    let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+    let ltr = format!("ok \u{2714} \u{4E2D}\u{6587} {family}!");
+    let rtl = "\u{062F} \u{2714} \u{0631}";
+    let export = |para: Para<'_>, text: &str| {
+        let page = page(&stack, &[para]);
+        let (pdf, report) = export_report(&page, &stack, &[text]);
+        let count = report.warnings.iter().find_map(|w| match w {
+            PdfWarning::MissingGlyphs { count } => Some(*count),
+            _ => None,
+        });
+        (extracted_pieces(&pdf).concat(), count)
+    };
+    let (pieces, count) = export(Para::ltr(&ltr), &ltr);
+    assert_eq!(pieces.concat(), format!("{ltr}\n"));
+    assert_eq!(count, Some(4));
+    /* Pieces are in visual order: a right-to-left line reads backwards. */
+    let (mut pieces, count) = export(Para::arabic(rtl), rtl);
+    pieces.reverse();
+    assert_eq!(pieces.concat().trim(), rtl);
+    assert_eq!(count, Some(1));
+}
+
+/// Issue #790 — a letter borrowed from another loaded face is embedded with
+/// that face and extracts as itself; nothing is missing.
+#[test]
+fn text_borrowed_from_another_face_extracts() {
+    let stack = stack();
+    /* Carlito has no Hebrew; Liberation Sans does. */
+    let text = "a \u{05D0}\u{05D1} b";
+    let page = page(
+        &stack,
+        &[Para {
+            face: "carlito",
+            ..Para::ltr(text)
+        }],
+    );
+    let (pdf, report) = export_report(&page, &stack, &[text]);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_eq!(to_unicode_cmaps(&pdf).len(), 2, "both faces are embedded");
+    /* The Hebrew word is a right-to-left run: visual order. */
+    assert_eq!(extracted_text(&pdf)[0], "a \u{05D1}\u{05D0} b\n");
 }
 
 #[test]

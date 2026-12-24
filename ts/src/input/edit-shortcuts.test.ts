@@ -26,6 +26,7 @@ const TABLE = [
     ['KeyZ', 'Z', true, 'redo'],
     ['KeyY', 'y', false, 'redo'],
     ['KeyV', 'V', true, 'paste-plain'],
+    ['KeyK', 'k', false, 'link'],
     ['KeyB', 'b', false, { type: 'TOGGLE_FORMATTING', attr: 'Bold' }],
     ['KeyI', 'i', false, { type: 'TOGGLE_FORMATTING', attr: 'Italic' }],
     ['KeyU', 'u', false, { type: 'TOGGLE_FORMATTING', attr: 'Underline' }],

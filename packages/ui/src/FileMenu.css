@@ -115,12 +115,23 @@
     letter-spacing: 0.04em;
 }
 
-.nge-fm__error {
+/* The File menu's messages, bottom-centre: what a print is doing (issue
+   #849) above the banner for a refused open / save / export. */
+.nge-fm__messages {
     position: fixed;
     bottom: var(--nge-space-4);
     left: 50%;
     transform: translateX(-50%);
     z-index: var(--nge-z-overlay);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--nge-space-2);
+    width: max-content;
+    max-width: min(480px, calc(100vw - var(--nge-space-4) * 2));
+}
+
+.nge-fm__error {
     padding: var(--nge-space-2) var(--nge-space-4);
     background: var(--nge-color-bg);
     border: 1px solid var(--nge-color-danger);
@@ -129,8 +140,44 @@
     box-shadow: var(--nge-shadow-md);
     color: var(--nge-color-danger);
     font: 500 var(--nge-font-size-sm)/1.4 var(--nge-font-ui);
-    max-width: 480px;
     word-break: break-word;
+}
+
+.nge-fm__note {
+    display: flex;
+    align-items: center;
+    gap: var(--nge-space-3);
+    padding: var(--nge-space-2) var(--nge-space-4);
+    background: var(--nge-color-bg);
+    border: 1px solid var(--nge-color-border-strong);
+    border-radius: var(--nge-radius-md);
+    box-shadow: var(--nge-shadow-md);
+    color: var(--nge-color-text);
+    font: 500 var(--nge-font-size-sm)/1.4 var(--nge-font-ui);
+}
+
+.nge-fm__note .nge-btn {
+    flex: none;
+}
+
+.nge-fm__spinner {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    border: 2px solid var(--nge-color-border-strong);
+    border-top-color: var(--nge-color-primary);
+    border-radius: 999px;
+    animation: nge-fm-spin 900ms linear infinite;
+}
+
+@keyframes nge-fm-spin {
+    to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .nge-fm__spinner {
+        animation: none;
+    }
 }
 
 /* Issue #345 — the password prompt for an encrypted document. */

@@ -20,15 +20,33 @@
  *    re-checks only when the layout settled late (a repaint that grew the
  *    document resized the host's DOM, or the first write was clamped);
  *  - when it cannot place the caret yet, that frame pass places it;
+ *  - when it can only estimate the place (issue #845: a jump past the
+ *    pages laid out so far is answered before their cards are mounted, and
+ *    the estimate is off by the rounding of every card in between), the
+ *    pass is repeated after each paint until the caret's page is there;
  *  - either way the reveal stands down if a user scroll intent arrived
  *    after the command was sent (`revealIntent.ts`): `wheel`, `touchmove`,
  *    a press on the scrollbar, a key pressed on the scroller itself, or a
  *    `scroll` event that is not the echo of the reveal's own write.
+ *
+ * Issue #850 — "Go to page" is the one move that shows more than its caret:
+ * the page is scrolled to from its TOP (`caretReveal.ts` `pageTopScroll`).
+ * It lives here, not in a second scroller beside this one, so both obey the
+ * same ledger of user scrolls. `createEditorCommands().goToPage` calls
+ * `revealCaretPage(engine, sentAt)` once the engine moved the caret (also
+ * when the caret already was there: the user may have scrolled away). A page
+ * this very command laid out is not painted when its reply arrives, so the
+ * request waits for the paint that brings its geometry.
  */
-import { createEffect, on, onCleanup, untrack } from 'solid-js';
-import { useEngine } from './EngineProvider';
+import { createEffect, on, onCleanup, onMount, untrack } from 'solid-js';
+import { useEngine, type EngineHandle } from './EngineProvider';
 import { createEditorState } from './createEditorState';
-import { CARET_REVEAL_MARGIN_PX, keepBoxVisible, type ViewBox } from './caretReveal';
+import {
+    CARET_REVEAL_MARGIN_PX,
+    keepBoxVisible,
+    pageTopScroll,
+    type ViewBox,
+} from './caretReveal';
 import {
     ScrollIntentLedger,
     decideSync,
@@ -53,6 +71,20 @@ export interface CaretRevealOptions {
 
 const now = (): number => performance.now();
 
+/** Issue #850 — a page asked for that never paints (a trapped worker, a host
+ *  without page geometry) leaves no scroll behind for a later paint. */
+const PAGE_REQUEST_TTL_MS = 3000;
+
+const pageHosts = new WeakMap<EngineHandle, (sentAt: number) => void>();
+
+/** Issue #850 — scroll the page that holds the caret into view from its top.
+ *  Called by the facade's `goToPage` with the time its command was sent (a
+ *  user scroll after that wins). A no-op for an engine no host mounted
+ *  {@link createCaretReveal} for. Internal to `@nge/core`. */
+export function revealCaretPage(engine: EngineHandle, sentAt: number): void {
+    pageHosts.get(engine)?.(sentAt);
+}
+
 export function createCaretReveal(opts: CaretRevealOptions): void {
     const state = createEditorState();
     const engine = useEngine();
@@ -62,6 +94,10 @@ export function createCaretReveal(opts: CaretRevealOptions): void {
     /** The reveal waiting for its verification pass (the newest event wins:
      *  a burst of keystrokes is one pass per frame). */
     let pending: RevealRequest | undefined;
+    /** Issue #850 — the page waiting to be shown from its top. */
+    let page: (RevealRequest & { placed: boolean }) | undefined;
+    /** The reveal that was placed by estimate, until its page is there. */
+    let estimated: RevealRequest | undefined;
 
     /* ---- user scroll intent: listeners on the current viewport ---- */
     let watched: HTMLElement | undefined;
@@ -121,15 +157,22 @@ export function createCaretReveal(opts: CaretRevealOptions): void {
         fallback = undefined;
     };
 
-    /** Scroll `box` into view, marking the write as the reveal's own so
-     *  its `scroll` event is not mistaken for the user's. */
-    const apply = (viewport: HTMLElement, box: ViewBox): void => {
+    /** Run `write`, marking what it did to the scroll offsets as the
+     *  reveal's own so its `scroll` event is not mistaken for the user's. */
+    const scrolling = (viewport: HTMLElement, write: () => void): void => {
         const beforeTop = viewport.scrollTop;
         const beforeLeft = viewport.scrollLeft;
-        if (!keepBoxVisible(viewport, box, opts.margin ?? CARET_REVEAL_MARGIN_PX)) return;
+        write();
         if (viewport.scrollTop !== beforeTop || viewport.scrollLeft !== beforeLeft) {
             ledger.noteOwnWrite(viewport.scrollTop, viewport.scrollLeft);
         }
+    };
+
+    const margin = (): number => opts.margin ?? CARET_REVEAL_MARGIN_PX;
+
+    /** Scroll `box` into view. */
+    const apply = (viewport: HTMLElement, box: ViewBox): void => {
+        scrolling(viewport, () => keepBoxVisible(viewport, box, margin()));
     };
 
     const boxFor = (viewport: HTMLElement): ViewBox | undefined => {
@@ -139,18 +182,80 @@ export function createCaretReveal(opts: CaretRevealOptions): void {
 
     const enabled = (): boolean => !opts.enabled || untrack(opts.enabled);
 
+    /** One frame from now (a timer where rAF is paused: a hidden tab), the
+     *  verification pass; a burst shares one. */
+    const schedule = (): void => {
+        if (frame === undefined) frame = requestAnimationFrame(verify);
+        if (fallback === undefined) fallback = setTimeout(verify, 120);
+    };
+
+    /** Issue #850 — show the requested page from its top, if it can be
+     *  placed yet; a user scroll since the request ends it. */
+    const placePage = (): void => {
+        const req = page;
+        if (!req) return;
+        const viewport = opts.viewport();
+        watch(viewport);
+        const late = now() - req.eventAt > PAGE_REQUEST_TTL_MS;
+        if (!viewport || !enabled() || late || ledger.supersedes(req)) {
+            page = undefined;
+            return;
+        }
+        const caret = untrack(state.caret);
+        const box = boxFor(viewport);
+        const to =
+            caret && box
+                ? pageTopScroll(viewport, caret, box, untrack(state.pageGeometry), margin())
+                : undefined;
+        if (!to) return;
+        scrolling(viewport, () => {
+            viewport.scrollTop = to.top;
+            viewport.scrollLeft = to.left;
+        });
+        req.placed = true;
+    };
+
     /* The frame / timer pass. */
     const verify = (): void => {
         const req = pending;
         cancelTimers();
         pending = undefined;
+        /* Issue #850 — a page shown from its top is placed once more now that
+           the page cards have settled, and is done: it shows the caret too,
+           so the minimal reveal has nothing left to do. */
+        placePage();
+        if (page?.placed) {
+            page = undefined;
+            return;
+        }
         if (!req || !enabled()) return;
         const viewport = opts.viewport();
         watch(viewport);
         if (!viewport) return;
         const box = boxFor(viewport);
-        if (decideVerify(ledger, req, box !== undefined) === 'reveal' && box) apply(viewport, box);
+        if (decideVerify(ledger, req, box !== undefined) === 'reveal' && box) {
+            apply(viewport, box);
+            if (box.estimated) estimated = req;
+        }
     };
+
+    const verifySoon = (req: RevealRequest): void => {
+        pending = req;
+        schedule();
+    };
+
+    createEffect(
+        on(
+            state.pageGeometry,
+            () => {
+                if (estimated === undefined || pending !== undefined) return;
+                const req = estimated;
+                estimated = undefined;
+                verifySoon(req);
+            },
+            { defer: true },
+        ),
+    );
 
     createEffect(
         on(
@@ -163,6 +268,9 @@ export function createCaretReveal(opts: CaretRevealOptions): void {
                    that does not say falls back to "the reply arrived". */
                 const sentAt = Math.min(engine.lastSelectionMoveSentAt ?? eventAt, eventAt);
                 const req: RevealRequest = { sentAt, eventAt };
+                /* A newer caret move is where the user is now. */
+                page = undefined;
+                estimated = undefined;
                 const viewport = opts.viewport();
                 watch(viewport);
                 if (!viewport) return;
@@ -174,18 +282,43 @@ export function createCaretReveal(opts: CaretRevealOptions): void {
                     return;
                 }
                 if (verdict === 'now' && box) apply(viewport, box);
-                /* Verification: coalesces a burst into one pass per frame;
-                   the timeout covers a hidden tab, where rAF is paused. */
-                pending = req;
-                if (frame === undefined) frame = requestAnimationFrame(verify);
-                if (fallback === undefined) fallback = setTimeout(verify, 120);
+                verifySoon(req);
             },
             { defer: true },
         ),
     );
+
+    /* Issue #850 — the paint that brings the geometry of the page asked for.
+       A microtask, because this event reaches the host's own `PAINTED`
+       handler too, in either order: the page cards are up to date then. */
+    createEffect(
+        on(
+            [state.paintVersion, state.pageGeometry],
+            () => {
+                if (!page) return;
+                queueMicrotask(placePage);
+                schedule();
+            },
+            { defer: true },
+        ),
+    );
+    const showPage = (sentAt: number): void => {
+        if (!enabled()) return;
+        const eventAt = now();
+        page = { sentAt: Math.min(sentAt, eventAt), eventAt, placed: false };
+        placePage();
+        schedule();
+    };
+    pageHosts.set(engine, showPage);
+    /* A scroll made between the first command and its reply counts too. */
+    onMount(() => watch(opts.viewport()));
+
     onCleanup(() => {
+        if (pageHosts.get(engine) === showPage) pageHosts.delete(engine);
         cancelTimers();
         pending = undefined;
+        page = undefined;
+        estimated = undefined;
         unwatch?.();
         unwatch = undefined;
         watched = undefined;

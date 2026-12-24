@@ -23,6 +23,14 @@ export const MARGIN_PRESETS: readonly { id: string; label: string; margins: Marg
     },
 ];
 
+/** What a side margin is called: in a document with mirrored margins
+ *  (`<w:mirrorMargins/>`, issue #610) the left margin of an odd page is the
+ *  right one of an even page, so Word names the two by the binding. */
+export function sideLabel(side: 'left' | 'right', mirrored: boolean): string {
+    if (side === 'left') return mirrored ? 'Inside' : 'Left';
+    return mirrored ? 'Outside' : 'Right';
+}
+
 type SectionPage = Pick<
     BridgeSectionGeometry,
     | 'width_pt'

@@ -22,6 +22,7 @@ pub(crate) fn span(len: u32) -> StyleSpan {
         caps_transform: false,
         baseline_shift_px: 0.0,
         cs: None,
+        fx: Default::default(),
     }
 }
 
@@ -82,6 +83,7 @@ pub(crate) fn para(
         default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
         font_line: None,
         hyphenation: None,
+        breaks: Default::default(),
     });
     p.source_paragraph_id = id;
     p
@@ -912,6 +914,7 @@ fn highlights_and_decorations_are_artifacts() {
         default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
         font_line: None,
         hyphenation: None,
+        breaks: Default::default(),
     });
     p.source_paragraph_id = 0;
     let pages = vec![page(vec![LayoutBlock::Paragraph(p)])];

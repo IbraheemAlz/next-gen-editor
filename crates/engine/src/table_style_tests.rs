@@ -174,13 +174,15 @@ fn tbl_look_switches_each_condition_off() {
             );
         }
     }
-    /* No `<w:tblLook>` at all: every attribute absent = off, so the bands
-    (the `no*Band` switches) are ON and nothing else. */
+    /* Issue #864 — no `<w:tblLook>` at all: Word shows such a table with
+    its header row and first column on, and no bands. */
     let mut t = grid_table(3, 3, Some("All"), TableLook::default());
     t.props.look = None;
     let f = resolve_table_format(&t, &s);
-    assert_eq!(winner(&f, 0, 0), Some(TableRegion::Band1Horz));
-    assert_eq!(winner(&f, 1, 0), Some(TableRegion::Band2Horz));
+    assert_eq!(winner(&f, 0, 0), Some(TableRegion::NwCell));
+    assert_eq!(winner(&f, 0, 1), Some(TableRegion::FirstRow));
+    assert_eq!(winner(&f, 1, 0), Some(TableRegion::FirstCol));
+    assert_eq!(winner(&f, 1, 1), Some(TableRegion::WholeTable));
     /* The hex mask: 04A0 = first row, first column, no vertical bands. */
     let look = TableLook::from_bits(0x04A0);
     assert!(look.first_row && look.first_column && look.no_v_band);
@@ -729,7 +731,13 @@ fn new_cells_copy_their_neighbours_direct_cell_formatting() {
     assert_eq!(new.props.borders.as_ref(), Some(&red));
     assert_eq!(new.props.shading, Some([0xEE, 0xEE, 0xEE, 255]));
     assert_eq!(new.props.v_align, VerticalAlign::Center);
-    assert_eq!(new.props.width, None, "its own width");
+    /* Issue #864 — its own column's width, where the table's cells state
+    theirs. */
+    assert_eq!(
+        new.props.width,
+        Some(CellWidth::Dxa(table_at(&rows).grid[0])),
+        "its own width"
+    );
 
     let cols = doc.insert_column_beside(path.clone(), 1, true);
     let new = &table_at(&cols).rows[0].cells[2];
@@ -759,10 +767,12 @@ fn new_cells_copy_their_neighbours_direct_cell_formatting() {
         .expect("the inserted table");
     let grown = fresh.insert_row(BlockPath::top(at as u32), 2);
     let t = grown.blocks[at].as_table().unwrap();
+    let format = grown.table_format(t);
+    let (new, old) = (format.cell(2, 0).unwrap(), format.cell(1, 0).unwrap());
+    assert!(new.borders.bottom.is_some());
     assert_eq!(
-        t.rows[2].cells[0].props.borders,
-        Some(default_word_borders()),
-        "a new row of an editor-made table keeps Word's default grid"
+        new.borders, old.borders,
+        "a new row of an editor-made table keeps its grid"
     );
 }
 

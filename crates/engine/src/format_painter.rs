@@ -30,8 +30,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::clear_format::{paragraph_look_fragments, repainted_run};
 use crate::{
-    BlockPath, DocumentTree, FormatReview, LogicalPos, ParaProperties, Paragraph, RangeTarget,
-    SpanStyle, StyleCascade, UnderlineStyle, VertAlign, mutate_format_in_top,
+    BlockPath, CharAdvanced, DocumentTree, FormatReview, LogicalPos, ParaProperties, Paragraph,
+    RangeTarget, SpanStyle, StyleCascade, UnderlineStyle, VertAlign, mutate_format_in_top,
 };
 
 /// Issue #847 — what the Format Painter carries (module docs).
@@ -99,9 +99,13 @@ fn spelled(defaults: &SpanStyle, style: SpanStyle) -> SpanStyle {
         &mut s.strike,
         &mut s.caps,
         &mut s.small_caps,
+        &mut s.vanish,
     ] {
         flag.get_or_insert(false);
     }
+    s.advanced.spacing_twips.get_or_insert(0);
+    s.advanced.scale_pct.get_or_insert(100);
+    s.advanced.position_half_pt.get_or_insert(0);
     s.underline.get_or_insert(UnderlineStyle::None);
     s.vert_align.get_or_insert(VertAlign::Baseline);
     if s.color.is_none() && s.color_theme.is_none() {
@@ -130,13 +134,13 @@ fn direct_formatting(source: &CopiedText, base: &SpanStyle) -> SpanStyle {
         }
     }
     macro_rules! field {
-        ($name:ident) => {
+        ($($name:ident).+) => {
             pick(
                 styled,
-                own.$name.is_some(),
-                own.$name.clone(),
-                look.$name.clone(),
-                base.$name.clone(),
+                own.$($name).+.is_some(),
+                own.$($name).+.clone(),
+                look.$($name).+.clone(),
+                base.$($name).+.clone(),
                 None,
             )
         };
@@ -205,6 +209,12 @@ fn direct_formatting(source: &CopiedText, base: &SpanStyle) -> SpanStyle {
         caps: field!(caps),
         small_caps: field!(small_caps),
         vert_align: field!(vert_align),
+        vanish: field!(vanish),
+        advanced: CharAdvanced {
+            spacing_twips: field!(advanced.spacing_twips),
+            scale_pct: field!(advanced.scale_pct),
+            position_half_pt: field!(advanced.position_half_pt),
+        },
         grab_bag: own.grab_bag.clone(),
         lang: None,
     }

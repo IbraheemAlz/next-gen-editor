@@ -116,9 +116,12 @@ fn each_choice_of_pages_frames_those_pages_and_reads_back() {
         assert_eq!(got, framed, "{pages:?}");
         for page in &laid {
             if let Some(b) = &page.decor.borders {
-                /* 24 pt inside the page's edge, Word's distance. */
-                assert_eq!((b.origin.x, b.origin.y), (24.0, 24.0));
-                assert!((b.size.width - (page.size.width - 48.0)).abs() < 0.01);
+                /* Word's distance: 24 pt from the page's edge to the outer
+                side of the line. The box is the line's centre. */
+                let stroke = b.edges.top.as_ref().expect("a line");
+                let at = 24.0 + f32::from(stroke.size_eighth_pt) / 16.0;
+                assert_eq!((b.origin.x, b.origin.y), (at, at));
+                assert!((b.size.width - (page.size.width - 2.0 * at)).abs() < 0.01);
             }
         }
         /* The menu says so from either section (it shows what a change

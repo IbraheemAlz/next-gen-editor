@@ -65,6 +65,9 @@ pub fn first_font_size_beyond_bound(doc: &crate::DocumentTree) -> Option<String>
     if let Some(why) = doc.default_char_style.as_ref().and_then(scan_style) {
         return Some(format!("default character style: {why}"));
     }
+    if let Some(why) = doc.link_styles.iter().find_map(|s| scan_style(&s.run)) {
+        return Some(format!("link style: {why}"));
+    }
     let mut style_ids: Vec<&String> = doc.styles.keys().collect();
     style_ids.sort();
     for id in style_ids {
@@ -154,9 +157,8 @@ fn scan_paragraph(para: &crate::Paragraph, depth: u32) -> Option<String> {
             return Some(format!("tracked format change: {why}"));
         }
     }
-    for io in &para.inline_objects {
-        if let crate::InlineKind::TextBox { story, .. } = &io.kind
-            && depth < MAX_SCAN_DEPTH
+    for story in para.inline_objects.iter().flat_map(|io| io.stories()) {
+        if depth < MAX_SCAN_DEPTH
             && let Some(why) = scan_blocks(story.body.iter(), depth + 1)
         {
             return Some(why);

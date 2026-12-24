@@ -19,13 +19,22 @@ export function alongFrame(dx: number, dy: number, degrees: number): { dx: numbe
     return { dx: dx * cos + dy * sin, dy: dy * cos - dx * sin };
 }
 
+/** A frame thinner than this (CSS px) takes a press beside it: a horizontal
+ *  line (issue #860) is 2 px high. */
+const MIN_HIT = 8;
+
 /** `true` when the point lies on the turned picture - not merely in the
  *  bounding box around it. */
 export function onFrame(r: FrameRect, degrees: number, x: number, y: number): boolean {
+    const [px, py] = [Math.max(0, MIN_HIT - r.w) / 2, Math.max(0, MIN_HIT - r.h) / 2];
     const p = alongFrame(x - (r.x + r.w / 2), y - (r.y + r.h / 2), degrees);
     /* An upright frame keeps the plain comparison (no centre round trip). */
-    if (degrees === 0) return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
-    return Math.abs(p.dx) <= r.w / 2 && Math.abs(p.dy) <= r.h / 2;
+    if (degrees === 0) {
+        return (
+            x >= r.x - px && x <= r.x + r.w + px && y >= r.y - py && y <= r.y + r.h + py
+        );
+    }
+    return Math.abs(p.dx) <= r.w / 2 + px && Math.abs(p.dy) <= r.h / 2 + py;
 }
 
 /** The turned frame's bounding box - what the layout reserves and what the

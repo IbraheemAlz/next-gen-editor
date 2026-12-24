@@ -44,9 +44,11 @@ pub enum BorderLine {
     DotDash,
     DotDotDash,
     DashDotStroked,
-    /// `thinThick*Gap` — a thin line OUTSIDE a thick one.
+    /// `thinThick*Gap` — a thick line, then a thin one, read from the top
+    /// down or from the left to the right on every side (the two names say
+    /// it the other way round; Word's page rendering decides, issue #644).
     ThinThick(BorderGap),
-    /// `thickThin*Gap` — a thick line outside a thin one.
+    /// `thickThin*Gap` — a thin line, then a thick one, in that order.
     ThickThin(BorderGap),
     /// `thinThickThin*Gap` — a thick line between two thin ones.
     ThinThickThin(BorderGap),
