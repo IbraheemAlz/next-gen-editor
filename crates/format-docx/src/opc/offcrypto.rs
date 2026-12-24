@@ -65,7 +65,7 @@ pub enum HashAlg {
 }
 
 impl HashAlg {
-    fn from_name(name: &str) -> Option<Self> {
+    pub(super) fn from_name(name: &str) -> Option<Self> {
         Some(match name.to_ascii_uppercase().replace('-', "").as_str() {
             "SHA1" => Self::Sha1,
             "SHA256" => Self::Sha256,
@@ -142,13 +142,27 @@ impl HashAlg {
     /// The iterated password hash: `H0 = H(salt ‖ UTF-16LE(password))`,
     /// `Hn = H(LE32(n - 1) ‖ Hn-1)` for `spin` rounds.
     pub fn password_hash(self, salt: &[u8], password: &str, spin: u32) -> Vec<u8> {
-        fn run<D: Digest>(salt: &[u8], pw: &[u8], spin: u32) -> Vec<u8> {
+        self.spun(salt, password, spin, true)
+    }
+
+    /// [`Self::password_hash`]; the number of a round stands in front of the
+    /// hash (`number_first`) or behind it.
+    pub(super) fn spun(
+        self,
+        salt: &[u8],
+        password: &str,
+        spin: u32,
+        number_first: bool,
+    ) -> Vec<u8> {
+        fn run<D: Digest>(salt: &[u8], pw: &[u8], spin: u32, number_first: bool) -> Vec<u8> {
             let mut h = D::new().chain_update(salt).chain_update(pw).finalize();
             for i in 0..spin {
-                h = D::new()
-                    .chain_update(i.to_le_bytes())
-                    .chain_update(&h)
-                    .finalize();
+                let number = i.to_le_bytes();
+                let round = match number_first {
+                    true => D::new().chain_update(number).chain_update(&h),
+                    false => D::new().chain_update(&h).chain_update(number),
+                };
+                h = round.finalize();
             }
             h.to_vec()
         }
@@ -157,10 +171,10 @@ impl HashAlg {
             .flat_map(|u| u.to_le_bytes())
             .collect();
         match self {
-            Self::Sha1 => run::<sha1::Sha1>(salt, &pw, spin),
-            Self::Sha256 => run::<sha2::Sha256>(salt, &pw, spin),
-            Self::Sha384 => run::<sha2::Sha384>(salt, &pw, spin),
-            Self::Sha512 => run::<sha2::Sha512>(salt, &pw, spin),
+            Self::Sha1 => run::<sha1::Sha1>(salt, &pw, spin, number_first),
+            Self::Sha256 => run::<sha2::Sha256>(salt, &pw, spin, number_first),
+            Self::Sha384 => run::<sha2::Sha384>(salt, &pw, spin, number_first),
+            Self::Sha512 => run::<sha2::Sha512>(salt, &pw, spin, number_first),
         }
     }
 }

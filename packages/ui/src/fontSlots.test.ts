@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BridgeSlotFormat } from '@nge/core';
-import { sizeProblem, slotPatch, slotSeed, type SlotDraft } from './fontSlots';
+import { sizeProblem, slotCommands, slotPatch, slotSeed, type SlotDraft } from './fontSlots';
 
 const format = (mixed?: BridgeSlotFormat['mixed']): BridgeSlotFormat => ({
     font_family: 'cairo',
@@ -46,6 +46,18 @@ describe('a section of the Font dialog', () => {
             bold: true,
             italic: false,
         });
+    });
+
+    it('sends what both sets are given alike once', () => {
+        const both = { fontSize: 14, bold: true };
+        const effects = { hidden: true };
+        expect(slotCommands(both, { ...both })).toEqual([['Both', both]]);
+        expect(slotCommands({ ...both, effects }, both)).toEqual([['Both', { ...both, effects }]]);
+        expect(slotCommands({ effects }, {})).toEqual([['Both', { effects }]]);
+        expect(slotCommands(both, { fontSize: 14 })).toEqual([
+            ['Latin', both],
+            ['ComplexScript', { fontSize: 14 }],
+        ]);
     });
 
     it('refuses a size Word refuses, and an emptied box that had one', () => {

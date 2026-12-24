@@ -63,8 +63,9 @@ import { createMenu } from './createMenu';
 import { focusEditorInput } from './focus';
 import { Chevron, Icon } from './icons';
 import { interfaceLanguage, t } from './language';
-import { keepInWindow } from './keepInWindow';
+import { staysInWindow } from './keepInWindow';
 import { addLandmark, goRound } from './landmarks';
+import { numberKeys } from './numberKeys';
 import { PopupHost } from './popupHost';
 import {
     fitGroups,
@@ -429,6 +430,7 @@ export const Ribbon: ParentComponent<RibbonProps> = (props) => {
             class="nge-ribbon"
             data-folded={row().folded ? '' : undefined}
             onKeyDown={onRootKey}
+            onBeforeInput={numberKeys}
         >
             <div
                 ref={strip}
@@ -714,8 +716,7 @@ export const RibbonGroup: ParentComponent<RibbonGroupProps> = (props) => {
         if (!open()) return;
         const box = popover();
         if (box === undefined) return;
-        const place = () => keepInWindow(box);
-        place();
+        onCleanup(staysInWindow(box));
         const onPointerDown = (e: PointerEvent) => {
             /* A control of the same group beside the box is outside too: the
                colours that open from it would lie under the box. */
@@ -739,14 +740,11 @@ export const RibbonGroup: ParentComponent<RibbonGroupProps> = (props) => {
         };
         document.addEventListener('pointerdown', onPointerDown, true);
         document.addEventListener('keydown', onKey, true);
-        window.addEventListener('resize', place);
         box.addEventListener('click', onClick);
         onCleanup(() => {
             document.removeEventListener('pointerdown', onPointerDown, true);
             document.removeEventListener('keydown', onKey, true);
-            window.removeEventListener('resize', place);
             box.removeEventListener('click', onClick);
-            box.style.translate = '';
         });
     });
 

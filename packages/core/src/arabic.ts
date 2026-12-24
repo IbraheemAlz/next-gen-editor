@@ -57,6 +57,39 @@ export const ARABIC: Words = {
     Width: 'العرض',
     Height: 'الارتفاع',
 
+    /* The numbers of a chart */
+    Data: 'البيانات',
+    'Edit Data…': 'تحرير البيانات…',
+    'The numbers of the chart, its type, title and legend':
+        'أرقام المخطط ونوعه وعنوانه ووسيلة الإيضاح',
+    'Edit Chart Data': 'تحرير بيانات المخطط',
+    'Chart type': 'نوع المخطط',
+    'Column chart': 'مخطط عمودي',
+    'Bar chart': 'مخطط شريطي',
+    'Line chart': 'مخطط خطي',
+    'Area chart': 'مخطط مساحي',
+    'Pie chart': 'مخطط دائري',
+    'Doughnut chart': 'مخطط دائري مجوف',
+    'Combination chart (as it is)': 'مخطط مختلط (كما هو)',
+    Legend: 'وسيلة الإيضاح',
+    'Top right': 'أعلى اليمين',
+    'Show the numbers on the chart': 'إظهار الأرقام على المخطط',
+    'Numbers of the chart': 'أرقام المخطط',
+    Title: 'العنوان',
+    Categories: 'الفئات',
+    'Category {n}': 'الفئة {n}',
+    'Series {n}': 'سلسلة {n}',
+    'Name of series {n}': 'اسم السلسلة {n}',
+    '{series}, {category}': '{series}، {category}',
+    'Insert series after': 'إدراج سلسلة بعدها',
+    'Delete series': 'حذف السلسلة',
+    '“{text}” is no number.': '«{text}» ليس رقمًا.',
+    'This chart is no longer in the document.': 'لم يعد هذا المخطط موجودًا في المستند.',
+    'The numbers of this kind of chart cannot be changed here.':
+        'لا يمكن تغيير أرقام هذا النوع من المخططات هنا.',
+    'The numbers of this chart come from cells that cannot be changed here. Its type, title, legend and labels can be.':
+        'تأتي أرقام هذا المخطط من خلايا لا يمكن تغييرها هنا. ويمكن تغيير نوعه وعنوانه ووسيلة الإيضاح والتسميات.',
+
     /* Bookmarks, links and cross-references */
     Bookmark: 'إشارة مرجعية',
     'Delete this bookmark; its text stays': 'حذف هذه الإشارة المرجعية؛ ويبقى نصها',
@@ -79,8 +112,6 @@ export const ARABIC: Words = {
     '{name} (footnote)': '{name} (حاشية سفلية)',
     '{name} (endnote)': '{name} (تعليق ختامي)',
     '{name} (text box)': '{name} (مربع نص)',
-    'The link was not made because the editor restarted. Try again.':
-        'لم يُنشأ الارتباط لأن المحرر أُعيد تشغيله. حاول مرة أخرى.',
     'This address cannot be used for a link.': 'لا يمكن استخدام هذا العنوان لارتباط.',
     'This place is no longer in the document.': 'لم يعد هذا الموضع موجودًا في المستند.',
     Link: 'ارتباط',
@@ -186,6 +217,10 @@ export const ARABIC: Words = {
     'Count by': 'العد بمقدار',
     'Enter a step from {min} to {max}.': 'أدخل مقدارًا للعد من {min} إلى {max}.',
     Numbering: 'الترقيم',
+    'Footnote and Endnote Options': 'خيارات الحواشي السفلية والتعليقات الختامية',
+    'Note Options': 'خيارات الحواشي',
+    'How footnotes and endnotes are numbered': 'طريقة ترقيم الحواشي السفلية والتعليقات الختامية',
+    Footnotes: 'الحواشي السفلية',
     'Page Number Settings': 'إعدادات رقم الصفحة',
     'Number format': 'تنسيق الأرقام',
     'Page numbering': 'ترقيم الصفحات',
@@ -227,6 +262,8 @@ export const ARABIC: Words = {
     'Multiple pages': 'صفحات متعددة',
     'Mirror margins: for a document printed on both sides, the inside margin is at the binding of every page':
         'هوامش معكوسة: لمستند يُطبع على وجهي الورق، يكون الهامش الداخلي عند موضع التجليد في كل صفحة',
+    'Mirrored margins cannot be recorded as a tracked change: this document is protected (tracked changes only)':
+        'لا يمكن تسجيل الهوامش المعكوسة كتغيير متعقب: هذا المستند محمي (التغييرات المتعقبة فقط)',
     Normal: 'عادي',
     'Mirror margins': 'هوامش معكوسة',
     Units: 'الوحدات',
@@ -383,6 +420,7 @@ export const ARABIC: Words = {
     'Moved from': 'تم النقل من',
     'Moved to': 'تم النقل إلى',
     'Section formatted': 'تم تنسيق مقطع',
+    'Table formatted': 'تم تنسيق جدول',
     'Paragraph formatted': 'تم تنسيق فقرة',
     'Paragraph split': 'تم تقسيم فقرة',
     'Paragraph mark formatted': 'تم تنسيق علامة فقرة',
@@ -599,8 +637,8 @@ export const ARABIC: Words = {
     'Language of the selected text': 'لغة النص المحدد',
     'English (US)': 'الإنجليزية (الولايات المتحدة)',
     'English (UK)': 'الإنجليزية (المملكة المتحدة)',
-    'Arabic (EG)': 'العربية (مصر)',
-    'Arabic (SA)': 'العربية (السعودية)',
+    'Arabic (Egypt)': 'العربية (مصر)',
+    'Arabic (Saudi Arabia)': 'العربية (السعودية)',
     French: 'الفرنسية',
     German: 'الألمانية',
     Spanish: 'الإسبانية',
@@ -1494,6 +1532,7 @@ export const ARABIC: Words = {
     'Spacing before the paragraph, in points': 'التباعد قبل الفقرة بالنقاط',
     'Spacing after the paragraph, in points': 'التباعد بعد الفقرة بالنقاط',
     'Page color': 'لون الصفحة',
+    'Enter a colour such as #1F4E79.': 'أدخل لونًا مثل \u2066#1F4E79\u2069.',
     'Page Color': 'لون الصفحة',
     'Theme Colors': 'ألوان النسق',
     'Standard Colors': 'الألوان القياسية',
@@ -1880,7 +1919,6 @@ export const ARABIC: Words = {
         few: 'تم تحميل المستند: {n} كتل.',
         other: 'تم تحميل المستند: {n} كتلة.',
     },
-    'Error: {message}': 'خطأ: {message}',
     '{band} — double-click the body or press Esc to finish':
         '{band}: انقر نقرًا مزدوجًا فوق نص المستند أو اضغط Esc للإنهاء',
     '{band} (same as previous)': '{band} (كما في السابق)',
@@ -1988,6 +2026,7 @@ export const ARABIC: Words = {
     'Remove Page Border': 'إزالة حد الصفحة',
     'Page Break': 'فاصل صفحات',
     'Column Break': 'فاصل أعمدة',
+    'Text Wrapping Break': 'فاصل التفاف النص',
     Breaks: 'فواصل',
     'Insert break': 'إدراج فاصل',
     'Insert a page, column or section break': 'إدراج فاصل صفحات أو أعمدة أو مقاطع',
@@ -1995,6 +2034,8 @@ export const ARABIC: Words = {
         'إدراج فاصل صفحات عند المؤشر — يبدأ النص الذي يليه في صفحة جديدة',
     'Insert a column break at the caret — the text after it goes on in the next column':
         'إدراج فاصل أعمدة عند المؤشر — يستمر النص الذي يليه في العمود التالي',
+    'Insert a text wrapping break at the caret — the text after it goes on below the pictures beside the line':
+        'إدراج فاصل التفاف النص عند المؤشر — يستمر النص الذي يليه أسفل الصور المجاورة للسطر',
     'Page breaks cannot be inserted inside a table': 'لا يمكن إدراج فواصل الصفحات داخل جدول',
     'Column breaks cannot be inserted inside a table': 'لا يمكن إدراج فواصل الأعمدة داخل جدول',
     'Section breaks cannot be inserted inside a table': 'لا يمكن إدراج فواصل المقاطع داخل جدول',
@@ -2113,6 +2154,8 @@ export const ARABIC: Words = {
     'Save as…': 'حفظ باسم…',
     'Saving…': 'جارٍ الحفظ…',
     'Print…': 'طباعة…',
+    'Print background colors': 'طباعة ألوان الخلفية',
+    'Print the page color too': 'طباعة لون الصفحة أيضًا',
     Export: 'تصدير',
     'PDF…': 'PDF…',
     HTML: 'HTML',
@@ -2217,6 +2260,8 @@ export const ARABIC: Words = {
 
     /* The style dialog */
     'Leave unchanged': 'ترك دون تغيير',
+    'Leave unchanged (on)': 'ترك دون تغيير (مفعّل)',
+    'Leave unchanged (off)': 'ترك دون تغيير (غير مفعّل)',
     On: 'مفعّل',
     Off: 'غير مفعّل',
     'Reset {field} to "Leave unchanged"': 'إعادة {field} إلى «ترك دون تغيير»',
@@ -2228,13 +2273,11 @@ export const ARABIC: Words = {
     hidden: 'المخفي',
     'font size': 'حجم الخط',
     'text colour': 'لون الخط',
-    'Font size must be a number ≥ 1 pt.': 'يجب أن يكون حجم الخط رقمًا لا يقل عن 1 نقطة.',
+    'Font size must be between {min} and {max} pt.': 'يجب أن يكون حجم الخط بين {min} و{max} نقطة.',
     'Edit style — {name}': 'تعديل النمط: {name}',
     'Blank fields are left unchanged. Applied changes show wherever the document uses this style.':
         'تُترك الحقول الفارغة دون تغيير. وتظهر التغييرات المطبّقة حيثما استُخدم هذا النمط في المستند.',
     'Modify the "{name}" definition': 'تعديل تعريف «{name}»',
-    'Every field is "Leave unchanged" — nothing to apply':
-        'كل الحقول «ترك دون تغيير»: لا شيء لتطبيقه',
     'Display name': 'الاسم المعروض',
     'Single (1.0)': 'مفرد (1.0)',
     'Double (2.0)': 'مزدوج (2.0)',
@@ -2369,6 +2412,8 @@ export const ARABIC: Words = {
 
     /* What the opened file is */
 
+    /* What the opened file is */
+
     /* Equations */
     Equation: 'معادلة',
     'Insert an equation': 'إدراج معادلة',
@@ -2414,6 +2459,26 @@ export const ARABIC: Words = {
     'It takes effect when you save.': 'يسري ذلك عند الحفظ.',
     'Type the password a second time.': 'اكتب كلمة المرور مرة ثانية.',
     'The passwords do not match.': 'كلمتا المرور غير متطابقتين.',
+
+    /* Restrict Editing: what others may do in the document */
+    Protect: 'حماية',
+    'Restrict Editing': 'تقييد التحرير',
+    'Choose what others may change in this document': 'اختيار ما يمكن للآخرين تغييره في هذا المستند',
+    'What others may do in this document': 'ما يمكن للآخرين فعله في هذا المستند',
+    'No changes (read only)': 'بلا تغييرات (للقراءة فقط)',
+    'It can be read, but not edited.': 'يمكن قراءته ولا يمكن تحريره.',
+    'Comments can be added. The text stays as it is.': 'يمكن إضافة تعليقات، ويبقى النص كما هو.',
+    'It can be edited, and every change is marked.': 'يمكن تحريره، ويظهر كل تغيير معلَّمًا.',
+    'Only form fields and content controls can be filled in.':
+        'لا يمكن سوى ملء حقول النماذج وعناصر التحكم في المحتوى.',
+    'Password (optional)': 'كلمة المرور (اختيارية)',
+    'With a password, only who knows it can end this. The file is not encrypted: anybody can open and read it. What was done so far cannot be undone afterwards.':
+        'إذا وضعت كلمة مرور، فلا ينهي هذا التقييد إلا من يعرفها. الملف غير مشفّر: يمكن لأي شخص فتحه وقراءته. ولا يمكن بعد ذلك التراجع عما سبق.',
+    'Start protection': 'بدء الحماية',
+    'Stop protection': 'إيقاف الحماية',
+    'Click to stop the protection.': 'انقر لإيقاف الحماية.',
+    'Type the password.': 'اكتب كلمة المرور.',
+    'Capital and small letters are different.': 'تختلف الأحرف الكبيرة عن الصغيرة.',
     'This document has a password. Type a new one to change it.':
         'لهذا المستند كلمة مرور. اكتب كلمة جديدة لتغييرها.',
     'Nobody can open the saved file without this password.':
@@ -2779,6 +2844,7 @@ export const ENGINE_ARABIC: Words = {
     'Bookmark {name} deleted': 'تم حذف الإشارة المرجعية {name}',
     'Page break inserted': 'تم إدراج فاصل صفحات',
     'Column break inserted': 'تم إدراج فاصل أعمدة',
+    'Text wrapping break inserted': 'تم إدراج فاصل التفاف النص',
     'Section break (next page) inserted': 'تم إدراج فاصل مقطعي (الصفحة التالية)',
     'Section breaks (next page) inserted': 'تم إدراج فاصلين مقطعيين (الصفحة التالية)',
     'Section break (continuous) inserted': 'تم إدراج فاصل مقطعي (مستمر)',
@@ -2887,6 +2953,18 @@ export const ENGINE_ARABIC: Words = {
         'لا يتوفر ذلك داخل رؤوس الصفحات وتذييلاتها والحواشي ومربعات النص.',
     'Track Changes cannot be turned off.': 'لا يمكن إيقاف تعقب التغييرات.',
     'this change is not allowed.': 'هذا التغيير غير مسموح به.',
+    'this page has no header or footer here, and none can be added.':
+        'لا يوجد في هذا الموضع من الصفحة رأس ولا تذييل، ولا يمكن إضافة أحدهما.',
+    'This document is protected now.': 'أصبح هذا المستند محميًا.',
+    'This document is not protected any more.': 'لم يعد هذا المستند محميًا.',
+    'the password of this document is stored in a way that cannot be checked here':
+        'كلمة مرور هذا المستند محفوظة بطريقة لا يمكن التحقق منها هنا',
+    'checking the password of this document would take too long':
+        'يستغرق التحقق من كلمة مرور هذا المستند وقتًا طويلًا جدًا',
+    'the password is not known any more': 'لم تعد كلمة المرور معروفة',
+    'this browser gives no random numbers, and without them there is no password':
+        'لا يوفر هذا المتصفح أرقامًا عشوائية، ولا يمكن وضع كلمة مرور بدونها',
+    'a password has at most {n} characters': 'لا يزيد طول كلمة المرور على {n} حرفًا',
     'The original is shown, without its changes. Choose another markup view to edit.':
         'يظهر الأصل من دون تغييراته. اختر عرضًا آخر للعلامات لتتمكن من التحرير.',
 
@@ -2958,7 +3036,6 @@ export const ENGINE_ARABIC: Words = {
     /* The names Word gives its own styles (`style_gallery.rs`, `builtin_table_styles.rs`) */
     'No Spacing': 'بلا تباعد',
     'Heading {n}': 'عنوان {n}',
-    Title: 'العنوان',
     Subtitle: 'عنوان فرعي',
     Quote: 'اقتباس',
     'Intense Quote': 'اقتباس مكثف',

@@ -53,12 +53,14 @@ fn a_reference_repeats_its_target_and_follows_it() {
     assert_eq!(para(&doc, 0).text, "see The heading.");
     assert_eq!(para(&doc, 0).fields[0].instruction, "REF _Ref100000001 \\h");
     assert!(
-        doc.updated_references(&env(&doc)).is_none(),
+        doc.updated_references(&env(&doc), None).is_none(),
         "it is current"
     );
 
     let doc = doc.insert_text(at(1, 4), "new ");
-    let doc = doc.updated_references(&env(&doc)).expect("it changed");
+    let doc = doc
+        .updated_references(&env(&doc), None)
+        .expect("it changed");
     assert_eq!(para(&doc, 0).text, "see The new heading.");
 
     /* One more to the same place uses the mark that is there. */
@@ -134,7 +136,9 @@ fn a_caption_is_referred_to_by_its_parts_and_renumbered_with_it() {
 
     let doc = refer(&doc, at(0, 4), at(2, 0), ReferenceContent::LabelAndNumber);
     let doc = below(&doc, 0, "In front");
-    let doc = doc.updated_references(&env(&doc)).expect("it moved on");
+    let doc = doc
+        .updated_references(&env(&doc), None)
+        .expect("it moved on");
     assert_eq!(para(&doc, 0).text, "see Figure 2");
 }
 
@@ -156,7 +160,9 @@ fn a_note_is_referred_to_by_its_number() {
     );
 
     let (doc, _) = doc.insert_note_at(at(1, 0), NoteKind::Footnote);
-    let doc = doc.updated_references(&env(&doc)).expect("it counts on");
+    let doc = doc
+        .updated_references(&env(&doc), None)
+        .expect("it counts on");
     assert_eq!(para(&doc, 0).text, "see 2");
 }
 
@@ -178,7 +184,9 @@ fn what_cannot_be_told_stays_and_what_is_gone_is_said_as_word_does() {
     let doc = doc_of(&["see ", "target"]);
     let doc = refer(&doc, at(0, 4), at(1, 0), ReferenceContent::Text);
     let gone = doc.without_bookmark("_Ref100000001").expect("it is there");
-    let gone = gone.updated_references(&env(&gone)).expect("no source");
+    let gone = gone
+        .updated_references(&env(&gone), None)
+        .expect("no source");
     assert_eq!(para(&gone, 0).text, format!("see {NO_SOURCE}"));
 
     let with_code = |code: &str| {
@@ -195,7 +203,7 @@ fn what_cannot_be_told_stays_and_what_is_gone_is_said_as_word_does() {
         "REF _Ref100000001 \\d -",
     ] {
         let doc = with_code(code);
-        let next = doc.updated_references(&ReferenceEnv::default());
+        let next = doc.updated_references(&ReferenceEnv::default(), None);
         let told = code.starts_with("PAGEREF");
         assert_eq!(next.is_some(), told, "{code}");
     }
@@ -203,7 +211,9 @@ fn what_cannot_be_told_stays_and_what_is_gone_is_said_as_word_does() {
         .with_bookmark(&StoryRef::body(), "All", &at(0, 0), &at(0, 7))
         .expect("marked")
         .insert_field_at(at(0, 4), "REF All", "x");
-    let itself = itself.updated_references(&env(&itself)).expect("refused");
+    let itself = itself
+        .updated_references(&env(&itself), None)
+        .expect("refused");
     assert_eq!(para(&itself, 0).text, format!("one {ITSELF}two"));
 }
 

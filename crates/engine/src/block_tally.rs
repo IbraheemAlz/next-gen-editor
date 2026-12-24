@@ -57,9 +57,11 @@ impl BlockTally {
     }
 }
 
+/// The table `t` with these rows alone; how it is set counts each time.
 fn rows_of(t: &Table, rows: Range<usize>) -> Block {
     Block::Table(Table {
         rows: t.rows.part(rows),
+        props: t.props.clone(),
         ..Table::default()
     })
 }

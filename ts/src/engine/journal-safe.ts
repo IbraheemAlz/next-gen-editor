@@ -4,7 +4,10 @@
  * worker journals every logged command to IndexedDB, and a plaintext password
  * there would outlive the session. The row of an open leaves it out, the row
  * of a password that was set says only that there is one (`withheld`). How a
- * replay gets it back is `file-passwords.ts`.
+ * replay gets it back is `file-passwords.ts`. Issue #447 - the password of a
+ * protection nobody gets back: the engine says in the row what became of it
+ * (`protection_commands.rs`). Where it could not, a replay protects nothing that
+ * nobody could unlock, and unlocks nothing.
  *
  * Issue #708 - a command resolved against the LAID-OUT document (a click's
  * pixel point, an arrow key over the line geometry, the page a header band
@@ -14,6 +17,11 @@
  * elsewhere. Which commands is `CommandMeta.journal` (`bridge::meta`, ONE
  * classification); what they resolved to is the engine's answer
  * (`Engine.journal_entry`).
+ *
+ * Issue #831 - the row of a command that recorded tracked changes or a comment
+ * says when (`recordedAt`). A change is named by a hash of its author, time,
+ * text and place, so a decision in the same tail of the log finds its change
+ * again only when the replay records it at that time (`replayOf`).
  *
  * A pure module (no wasm, no DOM) so the worker imports it and vitest
  * covers it. */
@@ -30,6 +38,10 @@ export function journalSafe(cmd: Command): Command {
     }
     if (cmd.type === 'SET_DOCUMENT_PASSWORD' && cmd.password !== undefined) {
         return passwordOf(cmd) === undefined ? { type: cmd.type } : { type: cmd.type, withheld: true };
+    }
+    if (cmd.type === 'STOP_PROTECTION' && cmd.password !== undefined) return { type: cmd.type };
+    if (cmd.type === 'PROTECT_DOCUMENT' && cmd.password !== undefined) {
+        return { type: cmd.type, mode: cmd.mode, withheld: true };
     }
     return cmd;
 }
@@ -90,4 +102,23 @@ export function journalEntry(
         console.warn('[worker] journal entry not resolved; logging the command as sent', e);
         return journalSafe(cmd);
     }
+}
+
+/** A command in the journal, and when it recorded something. */
+type Row = Command & { recorded_at?: string };
+
+/** The row of `cmd`, which recorded something at `time` (`Engine.review_clock`;
+ *  `undefined`: nothing). One command stays one row: both sides count them
+ *  (`log-tail.ts`). */
+export function recordedAt(cmd: Command, time: string | undefined): Command {
+    if (time === undefined) return cmd;
+    const row: Row = { ...cmd, recorded_at: time };
+    return row;
+}
+
+/** What a replay runs for the row `cmd`. */
+export function replayOf(cmd: Command): Command[] {
+    const { recorded_at: date, ...own } = cmd as Row;
+    if (date === undefined) return [cmd];
+    return [{ type: 'SET_REVIEW_IDENTITY', author: '', date, next_only: true }, own as Command];
 }

@@ -2,11 +2,13 @@
  * LineNumbersDialog — Word's "Line Numbers" (issue #865), for the sections
  * the selection touches: on or off, the first number, the distance from the
  * text, which numbers show, and where the count restarts. A draft until OK,
- * which gives all of them what it shows in ONE `Command::SetLineNumbering`.
+ * which gives all of them what it shows in ONE `Command::SetLineNumbering`,
+ * once something was changed.
  */
 import { createEffect, createSignal, createUniqueId, For, on, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
 import { Dialog } from './Dialog';
+import { restarted } from './dialogAnswer';
 import { refusalText } from './ErrorToast';
 import { t } from './language';
 import {
@@ -20,6 +22,7 @@ import {
     type LineNumbersDraft,
 } from './lineNumbersModel';
 import { MEASURE_STEP, measureLabel, measureText, readMeasure } from './measure';
+import { showNumber } from './numberKeys';
 import './OptionsForm.css';
 
 export interface LineNumbersDialogProps {
@@ -43,6 +46,9 @@ export const LineNumbersDialog: Component<LineNumbersDialogProps> = (props) => {
        dialog open: the user has not seen yet that the value went back. */
     let refused = false;
     const newPress = () => (refused = false);
+    /** What it opened with: selected sections that differ stay as they are
+     *  until the user changes something. */
+    let opened = draft();
 
     /* The section as the dialog opens; later selection events must not take
        the user's draft away. */
@@ -51,7 +57,8 @@ export const LineNumbersDialog: Component<LineNumbersDialogProps> = (props) => {
             () => props.open,
             (open) => {
                 if (!open) return;
-                setDraft(lineNumbersDraft(state.sectionGeometry()));
+                opened = lineNumbersDraft(state.sectionGeometry());
+                setDraft(opened);
                 setMessage('');
                 newPress();
             },
@@ -96,18 +103,22 @@ export const LineNumbersDialog: Component<LineNumbersDialogProps> = (props) => {
         } else {
             edit({ fromText: pt });
         }
-        input.value = distance();
+        showNumber(input, distance());
     };
 
     const apply = async () => {
         if (refused || busy()) return;
+        if (draft() === opened) {
+            props.onClose();
+            return;
+        }
         setBusy(true);
         try {
-            const evt = await cmd.setLineNumbering(lineNumbersPatch(draft()));
+            const evt = await cmd.setLineNumbering(lineNumbersPatch(draft(), opened));
             if (evt.type === 'ERROR') setMessage(refusalText(evt));
             else props.onClose();
-        } catch (e) {
-            setMessage(e instanceof Error ? e.message : String(e));
+        } catch {
+            setMessage(restarted());
         } finally {
             setBusy(false);
         }
@@ -184,6 +195,7 @@ export const LineNumbersDialog: Component<LineNumbersDialogProps> = (props) => {
                         id={`${id}-distance`}
                         class="nge-form__input"
                         type="number"
+                        data-nge-typed=""
                         min={0}
                         max={measureText(MAX_FROM_TEXT_PT, 'in')}
                         step={MEASURE_STEP.in}

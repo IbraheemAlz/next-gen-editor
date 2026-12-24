@@ -4,7 +4,7 @@
  * state object and injects the two effects:
  *
  *   - `engineSnapshot(seq, known)` - the `SNAPSHOT` dispatch;
- *   - `persist(seq, bytes, pkg, { pin, alone })` - `persistSnapshot`.
+ *   - `persist(seq, bytes, pkg, { pin, alone, parts })` - `persistSnapshot`.
  *
  * What lives here, and nowhere else:
  *   - skip a position already snapshotted (`seq <= lastSnapshotAt`);
@@ -18,9 +18,11 @@
  *     position is snapshotted again rather than skipped as "taken";
  *   - forgetting the package when its write failed (#314);
  *   - the snapshot that is alone in the log after the document got a password
- *     or lost it (#446): it brings its package along, whatever is stored.
+ *     or lost it (#446): it brings its package along, whatever is stored;
+ *   - the pictures and package parts the snapshot names (#1150): it brings those
+ *     the store is not known to hold, and what is not known is forgotten.
  */
-import type { SnapshotPackage } from './event-log';
+import { PackageMissingError, type SnapshotPackage } from './event-log';
 
 /** The worker-owned snapshot bookkeeping. Mutated in place by
  *  [`takeSnapshotFlow`] and by the worker on recovery / new documents. */
@@ -35,6 +37,8 @@ export interface SnapshotState {
     /** Issue #314 - package bytes the engine shipped whose write has not
      *  committed yet. */
     pendingPackage: { hash: string; bytes: Uint8Array } | undefined;
+    /** Issue #1150 - the pictures and package parts it is known to hold. */
+    storedParts: Set<string>;
     /** Issue #268 - the next persisted snapshot becomes the pinned base. */
     pinNextSnapshot: boolean;
     /** Issue #446 - the next persisted snapshot takes every older row out of
@@ -48,6 +52,7 @@ export function newSnapshotState(): SnapshotState {
         lastTriedAt: 0,
         committedPackageHash: undefined,
         pendingPackage: undefined,
+        storedParts: new Set(),
         pinNextSnapshot: false,
         aloneNextSnapshot: false,
     };
@@ -68,6 +73,7 @@ export interface SnapshotReply {
     bytes?: Uint8Array;
     package_hash?: string | undefined;
     package?: Uint8Array | undefined;
+    parts?: string[] | undefined;
 }
 
 export interface SnapshotFlowDeps {
@@ -75,12 +81,14 @@ export interface SnapshotFlowDeps {
     hasEngine(): boolean;
     /** The `SNAPSHOT` dispatch (detached package, `known_package_hash`). */
     engineSnapshot(seq: number, known: string | undefined): Promise<SnapshotReply>;
+    /** Issue #1150 - a part the document has and that is not among `stored`. */
+    partToStore(stored: string[]): Required<SnapshotPackage> | undefined;
     /** `persistSnapshot`; rejects when the IndexedDB write fails. */
     persist(
         seq: number,
         bytes: Uint8Array,
         pkg: SnapshotPackage | undefined,
-        opts: { pin: boolean; alone: boolean },
+        opts: { pin: boolean; alone: boolean; parts?: SnapshotPackage[] },
     ): Promise<void>;
     /** The snapshot retry machine (`createSnapshotRetry`). */
     retry: { noteFailed(reason: unknown): void; noteOk(): void };
@@ -124,6 +132,23 @@ export function planSnapshotPackage(
     return { pkg: { hash }, pendingPackage: state.pendingPackage };
 }
 
+/** The parts a snapshot `names`, with the bytes of those that are not stored. */
+function partsBeside(
+    names: readonly string[],
+    stored: ReadonlySet<string>,
+    next: SnapshotFlowDeps['partToStore'],
+): SnapshotPackage[] {
+    const beside = new Map(names.map((hash): [string, SnapshotPackage] => [hash, { hash }]));
+    const held = new Set(stored);
+    while (names.some((name) => !held.has(name))) {
+        const part = next([...held]);
+        if (part === undefined) break;
+        held.add(part.hash);
+        beside.set(part.hash, part);
+    }
+    return [...beside.values()];
+}
+
 /** Take an engine snapshot at log position `seq` and persist it. Must run
  *  on the serial queue with no command in flight (see the worker). */
 export async function takeSnapshotFlow(
@@ -139,6 +164,7 @@ export async function takeSnapshotFlow(
         if (alone) {
             state.committedPackageHash = undefined;
             state.pendingPackage = undefined;
+            state.storedParts.clear();
         }
         const known = state.committedPackageHash ?? state.pendingPackage?.hash;
         const evt = await deps.engineSnapshot(seq, known);
@@ -156,13 +182,16 @@ export async function takeSnapshotFlow(
         const hash = evt.package_hash;
         const plan = planSnapshotPackage(state, evt);
         state.pendingPackage = plan.pendingPackage;
+        const parts = partsBeside(evt.parts ?? [], state.storedParts, deps.partToStore);
         /* Issue #268 - the document's first snapshot is its pinned base. */
         const pin = state.pinNextSnapshot || alone;
         state.pinNextSnapshot = false;
         state.aloneNextSnapshot = false;
-        const write = deps.persist(seq, evt.bytes, plan.pkg, { pin, alone }).then(
+        const opts = { pin, alone, ...(parts.length > 0 ? { parts } : {}) };
+        const write = deps.persist(seq, evt.bytes, plan.pkg, opts).then(
             () => {
                 deps.retry.noteOk();
+                state.storedParts = new Set(parts.map((part) => part.hash));
                 if (hash === undefined) return;
                 /* Issue #314 - only now is the package known stored. */
                 state.committedPackageHash = hash;
@@ -182,6 +211,7 @@ export async function takeSnapshotFlow(
                     if (state.committedPackageHash === hash) state.committedPackageHash = undefined;
                     if (state.pendingPackage?.hash === hash) state.pendingPackage = undefined;
                 }
+                if (e instanceof PackageMissingError) state.storedParts.clear();
                 /* Nor the pin, nor what was to go: that is up to the next one. */
                 if (pin) state.pinNextSnapshot = true;
                 if (alone) state.aloneNextSnapshot = true;

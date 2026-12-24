@@ -554,6 +554,7 @@ impl Stretch {
             let old_len = para.text.len() as u32;
             if r.text.len() as u32 == r.len {
                 para.splice_text(r.at, r.len, &r.text);
+                para.note_corrected(r.at, r.at + r.len);
                 continue;
             }
             /* As `fields::restamp_paragraph`: the overlays, then the source
@@ -567,6 +568,7 @@ impl Stretch {
                 r.at + r.len,
                 inserted,
             );
+            para.note_corrected(r.at, r.at + inserted);
             edits.push(TextEdit {
                 at: r.at,
                 removed: r.len,

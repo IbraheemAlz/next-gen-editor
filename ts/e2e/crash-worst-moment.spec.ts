@@ -59,7 +59,13 @@ test('two tabs with a picture, a table of 1,000 rows and typing crash at once', 
         const [line, ...table] = (await documentText(page)).split('\n');
         expect(line).toBe(`${names[i]} `);
         expect(table, 'the rows, and the paragraph behind them').toHaveLength(ROWS + 1);
-        expect(table[0], 'the letter it died in is lost').toBe('uvxyz\t');
+        /* The trap counts what the view sends too (`SET_VIEWPORT`): which letter
+           it dies in depends on what was still on its way. */
+        const left = table[0]!.trimEnd();
+        expect(left, 'the others are in their order').toBe(
+            [...'uvwxyz'].filter((letter) => left.includes(letter)).join(''),
+        );
+        expect(left.length, 'only the letter it died in is lost').toBeGreaterThanOrEqual(5);
         await expect(page.locator('[data-kind="previous-session"]')).toHaveCount(0);
     }
 });

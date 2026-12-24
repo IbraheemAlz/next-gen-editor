@@ -11,10 +11,6 @@
       "types": "./src/index.ts",
       "import": "./src/index.ts"
     },
-    "./error-owners": {
-      "types": "./src/errorOwners.ts",
-      "import": "./src/errorOwners.ts"
-    },
     "./picture-model": {
       "types": "./src/pictureModel.ts",
       "import": "./src/pictureModel.ts"

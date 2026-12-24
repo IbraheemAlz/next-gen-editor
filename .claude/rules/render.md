@@ -1084,9 +1084,20 @@ hard failure so CI catches a new loop instead of a silent recovery.
   is dropped). Beside a float the outline and the fill follow the shortened
   lines, no side line there (`para_border::Steps`, #823). Never stroke a
   `ParagraphBox` rect.
-- **What text lands on is noticed by the back end** (`canvas2d_text::Painted`,
-  #900, above). `render::ground` (#936: `GlyphRun::{bg_color, composite}`) said
-  it from the scene before; no painter reads that any more, and it goes (#1248).
+- **In a cell it stands between the lines of the cell:** those are painted over
+  it on whole pixels, their room in the layout is exact. `layout::seen_in_cell`
+  says between which heights a line inside is seen, `seen_between` moves an edge
+  in by what was rounded.
+- **What belongs to a text stands on whole pixels too (#1213).** The canvas cuts
+  the place of a letter to a pixel row, so everything counts from that row,
+  `BorderUnits::row`: `render/src/text_lines.rs` (underline, strike, leaders; a
+  pattern goes on over runs of one look), the highlight, the rules of formulas,
+  check boxes, the lines between columns and above notes. `span` / `line` /
+  `thick` round (two that touch still do), nothing is a literal pixel. Turned
+  text has no rows: `units_under` hands it exact units, as the PDF's painter
+  has. `whole_pixel_tests` reads whole pages: a new kind of line joins it.
+- What text lands on is noticed by the back end (`canvas2d_text::Painted`, #900,
+  above); the scene says nothing about it.
 
 ## Drawn check boxes (issues #862 / #275)
 
@@ -1239,8 +1250,10 @@ hard failure so CI catches a new loop instead of a silent recovery.
   `DocumentSettings::shown_page_color()`: a colour AND
   `<w:displayBackgroundShape/>`) is the first thing scene, Vello and PDF paint,
   edge to edge. Whatever blends with "the paper" (glyph edges on Canvas2D, the
-  flattened alpha of PDF/A-1b and PDF/X-3) mixes with it, never with white. The
-  export has one switch, `PdfExportOptions::with_page_background`.
+  flattened alpha of PDF/A-1b and PDF/X-3) mixes with it, never with white. A
+  print goes without it: `Engine::export_pdf_on_white` lays the document out as
+  if it had none (#937), `PdfExportOptions::with_page_background` only skips the
+  fill.
 - **A watermark is ONE path** in a behind-text header float
   (`engine-wasm/src/page_marks.rs` `watermark_drawing`): the shaped line's
   advance fills the shape's width and its faces' `em_extents` the height, each
@@ -1311,8 +1324,9 @@ hard failure so CI catches a new loop instead of a silent recovery.
 - **A chart is an `InlineKind::Image` without a picture whose `media_key` names
   the chart part** (`InlineKind::chart_part`); what the part says is
   `engine::chart::ChartSpec` in the ONE derived table `DocumentTree::charts`
-  (never serialized, never written back; a recovery rebuilds it from the
-  retained package, `chart::restore_charts`). No spec, no plot, an unread kind
+  (never serialized; `chart_commands.rs` changes it with the part it was read
+  from, a recovery rebuilds it from the retained package and the media of each
+  step, `chart::restore_charts`). No spec, no plot, an unread kind
   or too many points = the chart's own frame with "Chart: <title>" in it, never
   a grey box.
 - **ONE drawing module, `engine-wasm/src/chart/`.** `draw.rs` turns a spec into
@@ -1326,6 +1340,18 @@ hard failure so CI catches a new loop instead of a silent recovery.
   45 then 90 degrees, else every n-th one shows: they never overlap
   (`category_row`, the one place). Data labels are collected (`note`) and
   painted over the whole plot, held inside the chart's box.
+- **Two pairs of axes are two `Pair`s over ONE `Plane`** (`draw/axes.rs`, issue
+  #948): each has a scale of its own from its own plots, `Room` says what every
+  side of the plane needs and is the only place that takes room away, for an
+  axis, its title, a data table (`draw/table.rs`) alike. A plot asks its own
+  pair where a value is, never the first one. A trend line (`draw/trend.rs`)
+  counts for the scale of its pair, a forecast adds empty categories.
+- **A place given by hand (`ChartPlace`) changes what it names and nothing
+  else**: a title or legend that was moved leaves the plot as wide as it was, a
+  plot at a place takes its labels with it (`outer`) or has them outside
+  (`inner`). Single labels, the words of a label and a slice pulled out are of a
+  POINT (`ChartLabels::at`, `ChartSeries::explosion`): never read them off the
+  series.
 - **The first plot WITH a series decides the kind** (`Painter::chart` hands it
   down). A file may name a group and put nothing into it: never index
   `spec.plots[0]` or its series, a panic there is a crash on open that the
@@ -1388,7 +1414,7 @@ hard failure so CI catches a new loop instead of a silent recovery.
   from SHOWN glyphs only (a single-glyph cluster's text, first seen wins;
   else the character the face's cmap draws with it; else the cluster's
   leftover text); a cluster whose shown glyphs that map cannot spell
-  (letter + harakah, a glyph shared by different text, Kashida tatweels)
+  (a glyph shared by different text; right to left see #797 below)
   is wrapped in `/Span << /ActualText >>` — after `SemCtx::glyph`, so it
   nests inside a tagged export's sequence. A U+FFFC segment keeps its
   glyph decodes (a note reference uses its marker text). What a run shows
@@ -1396,6 +1422,28 @@ hard failure so CI catches a new loop instead of a silent recovery.
   character, or the text with a field's value of this page (#784,
   `field_layout::to_source_offsets`; a band's box addresses the part's own
   text too). Never add a second glyph → text path.
+- **A line is one line to a reader (issue #797).** Readers collect codes from
+  left to right, turn a right-to-left line round letter by letter, and PDFium
+  (Chrome, Edge) begins a new line where a code leaves the baseline. So (1) no
+  code stands for several right-to-left letters: a glyph they share (لله in Noto
+  Naskh) keeps its last letter, the others follow as invisible text, each behind
+  its own vowel signs (`letter_slots.rs`); (2) every code stands at the pen on the
+  baseline: what is drawn beside it (a vowel sign, a lifted letter, the alef of
+  لا) is a composite glyph with the way in it (`moved_glyphs.rs`, TrueType only),
+  with a thousandth of an em of room (pdf.js) and one point down among the letters
+  (PDFium in a heading); (3) an `/ActualText` is turned round with its line too, and
+  pdf.js cuts the line there, so right-to-left text must do without: the harvest
+  gives signs to the glyphs without room, the order of the signs of one letter does
+  not count (`text_map::same_text`), and what several glyphs draw for ONE letter (the
+  lam of لك in Amiri, a Kashida) is one composite that reads as it
+  (`moved_glyphs::joined`; a joiner, a no-break space too); (4) a letter whose room
+  on the line is far from its own (a twentieth of an em more, a sixth less: spaced
+  text, زي and ذك in Amiri) is a composite with that advance. All of it changes the
+  copy of the face that is subset,
+  `/W` and the program alike. Look at a change here with PDFium, pdf.js, poppler
+  and MuPDF.
+- Text below the frame of a box is not in the file (`shown_above`), as on the
+  canvas: a clip hides it from the eye only.
 - **Pictures are prepared, compressed and dropped one at a time (issue
   #710).** `encode_image` deflates a decoded image as soon as it is
   prepared (a JPEG is BORROWED from the media blob), and the export's

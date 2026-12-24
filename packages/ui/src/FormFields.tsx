@@ -23,6 +23,10 @@ const UNIT_HINT = {
     in: 'Inches, or a number with cm, mm or pt',
 } as const;
 
+/** What a box for a length says of the units it takes. */
+export const unitHint = (unit: string): string | undefined =>
+    unit === 'pt' || unit === 'in' ? t(UNIT_HINT[unit]) : undefined;
+
 export const NumberBox: Component<NumberBoxProps> = (props) => (
     <span class="nge-form__inline">
         <input
@@ -31,9 +35,7 @@ export const NumberBox: Component<NumberBoxProps> = (props) => (
             inputmode="decimal"
             id={props.id}
             aria-label={props.label}
-            title={
-                props.unit === 'pt' || props.unit === 'in' ? t(UNIT_HINT[props.unit]) : undefined
-            }
+            title={unitHint(props.unit)}
             value={props.value}
             disabled={props.disabled ?? false}
             onInput={(e) => props.onInput(e.currentTarget.value)}

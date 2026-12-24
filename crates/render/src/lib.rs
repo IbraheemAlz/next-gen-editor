@@ -16,12 +16,12 @@ mod color_canvas;
 pub mod dirty;
 #[cfg(test)]
 mod drawing_tests;
-mod ground;
-#[cfg(test)]
-mod ground_tests;
 pub mod outline;
 pub mod path;
 pub mod scene;
 mod synth;
+mod text_lines;
+#[cfg(test)]
+mod text_lines_tests;
 pub mod vello_backend;
 pub mod washout;

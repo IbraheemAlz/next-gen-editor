@@ -782,7 +782,9 @@ impl Engine {
                 cut_html: None,
             };
         };
-        self.clipboard_payload(part.linear_text(), blocks, None, None, include_docx, false)
+        let source = self.undo.current();
+        let text = part.linear_text();
+        self.clipboard_payload(source, text, (blocks, None), None, include_docx, false)
     }
 
     /* ---- what the shell is told ---- */

@@ -42,7 +42,6 @@ class Doc implements LargePasteIo {
     asked: string[] = [];
     refuseInsert: Event | undefined;
     refusePaste: Event | undefined;
-    private fresh: MediaEntry[] = [];
 
     constructor(
         private own: MediaEntry[] = [],
@@ -50,7 +49,6 @@ class Doc implements LargePasteIo {
     ) {}
 
     media = (): readonly MediaEntry[] => this.own;
-    freshMedia = (): readonly MediaEntry[] => this.fresh;
     selection = (): Event => selection(4, 9);
     selectionAgain = (): Command => AGAIN;
     kept = async (copy: string): Promise<KeptPicture[] | undefined> => {
@@ -62,8 +60,8 @@ class Doc implements LargePasteIo {
         if (cmd.type === 'INSERT_IMAGE') {
             if (this.refuseInsert) return this.refuseInsert;
             const images = [cmd.image, ...(cmd.more ?? [])];
-            this.fresh = images.map((p, i) => media(`minted_${i + 1}`, p.bytes));
-            this.own = [...this.own, ...this.fresh];
+            const fresh = images.map((p, i) => media(`minted_${i + 1}`, p.bytes));
+            this.own = [...this.own, ...fresh];
             const end = 4 + 3 * images.length;
             return selection(end - 3, end);
         }

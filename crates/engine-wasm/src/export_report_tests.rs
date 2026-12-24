@@ -18,7 +18,10 @@ fn block_on<F: std::future::Future>(fut: F) -> F::Output {
 
 /// The export through the dispatcher: `(pdf, pages, notes)`.
 fn export(e: &mut Engine, conformance: PdfConformance) -> (Vec<u8>, u32, Vec<ExportNote>) {
-    match block_on(e.apply(Command::ExportPdf { conformance })) {
+    match block_on(e.apply(Command::ExportPdf {
+        conformance,
+        page_background: None,
+    })) {
         Event::PdfExported {
             bytes,
             pages,

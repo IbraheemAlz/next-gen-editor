@@ -22,10 +22,10 @@ import {
 } from '@nge/core';
 import { NUMBERS, numbered, offeredLabels, suggested } from './captionModel';
 import { Dialog } from './Dialog';
+import { createAnswer, createQuestion } from './dialogAnswer';
 import { refusalText } from './ErrorToast';
 import { focusEditorInput } from './focus';
 import { t } from './language';
-import { oneAtATime } from './oneAtATime';
 import { protectionGate } from './protectionGate';
 import './References.css';
 
@@ -58,19 +58,22 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
     const [number, setNumber] = createSignal<CaptionNumber>('Arabic');
     const [above, setAbove] = createSignal(false);
     const [withoutLabel, setWithoutLabel] = createSignal(false);
-    const [message, setMessage] = createSignal('');
     let last: string | undefined;
-    /** What a caption would caption is known: Enter can come before it. */
-    let ready: Promise<void> = Promise.resolve();
     /** What was chosen before it was: a suggestion does not undo a choice. */
     let chosen = { label: false, place: false };
+
+    const close = () => {
+        props.onClose();
+        focusEditorInput();
+    };
+    const answer = createAnswer(close);
 
     const label = () => (choice() === NEW_LABEL ? ownLabel() : choice()).trim();
 
     const read = async () => {
         const evt = await cmd.getCaptionContext();
         if (evt.type !== 'CAPTION_CONTEXT') {
-            if (evt.type === 'ERROR') setMessage(refusalText(evt));
+            if (evt.type === 'ERROR') answer.say(refusalText(evt));
             return;
         }
         const labels = offeredLabels(evt.labels, evt.rtl);
@@ -88,39 +91,32 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
                 if (!open) return;
                 setText('');
                 setOwnLabel('');
-                setMessage('');
+                answer.say('');
                 chosen = { label: false, place: false };
-                ready = read();
             },
         ),
     );
+    /** What a caption would caption. */
+    const told = createQuestion(() => props.open, read);
 
-    const close = () => {
-        props.onClose();
-        focusEditorInput();
-    };
-
-    const insert = oneAtATime(async () => {
-        await ready;
-        if (gate.locked()) return;
-        if (label() === '') {
-            setMessage(t('Enter a label.'));
-            return;
-        }
-        const evt = await cmd.insertCaption({
-            label: label(),
-            text: text(),
-            number: number(),
-            above: above(),
-            withoutLabel: withoutLabel(),
+    const insert = () =>
+        answer.send(async () => {
+            await told();
+            if (gate.locked()) return false;
+            if (label() === '') {
+                answer.say(t('Enter a label.'));
+                return false;
+            }
+            const evt = await cmd.insertCaption({
+                label: label(),
+                text: text(),
+                number: number(),
+                above: above(),
+                withoutLabel: withoutLabel(),
+            });
+            if (evt.type !== 'ERROR') last = label();
+            return evt;
         });
-        if (evt.type === 'ERROR') {
-            setMessage(refusalText(evt));
-            return;
-        }
-        last = label();
-        close();
-    });
 
     return (
         <Dialog
@@ -188,7 +184,7 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
                         onChange={(e) => {
                             chosen.label = true;
                             setChoice(e.currentTarget.value);
-                            setMessage('');
+                            answer.say('');
                         }}
                     >
                         <For each={offered()}>
@@ -215,7 +211,7 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
                             onInput={(e) => {
                                 chosen.label = true;
                                 setOwnLabel(e.currentTarget.value);
-                                setMessage('');
+                                answer.say('');
                             }}
                         />
                     </label>
@@ -266,7 +262,7 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
                     {t('Number only, without the label')}
                 </label>
                 <p class="nge-form__message" id={`${id}-message`} role="alert">
-                    {message()}
+                    {answer.problem()}
                 </p>
             </form>
         </Dialog>

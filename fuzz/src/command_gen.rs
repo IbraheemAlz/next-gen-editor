@@ -43,11 +43,12 @@ use arbitrary::{Arbitrary, Unstructured};
 use bridge::{
     Alignment, BlockPath, BridgeBorderStroke, BridgeBorderStyle, BridgeCellBorders, BridgeColumn,
     BridgeDropCap, BridgePageMargins, BridgeParaPropertiesPatch, BridgeStyleProperties,
-    BridgeTabKind, BridgeTabStop, Command, Direction, DocumentPlace, FieldKind, HeaderFooterArea,
-    ImageBlob, ImageFit, ImageWrapMode, InsertSide, LineNumberingPatch, ListKind, LogicalPos,
-    LogicalRange, MoveDirection, PageBordersPatch, PageOrientation, PaperSize, PictureFraming,
-    PictureOffset, PictureSize, SectionBreakKind, SelectionModifier, ShapeInsets, ShapeLookPatch,
-    ShapePreset, TablePropertiesPatch, TextAttrsPatch, TextBoxHop, UnderlineStyle,
+    BridgeTabKind, BridgeTabStop, ChartData, ChartSeriesData, Command, Direction, DocumentPlace,
+    FieldKind, HeaderFooterArea, ImageBlob, ImageFit, ImageWrapMode, InsertSide,
+    LineNumberingPatch, ListKind, LogicalPos, LogicalRange, MoveDirection, PageBordersPatch,
+    PageOrientation, PaperSize, PictureFraming, PictureOffset, PictureSize, SectionBreakKind,
+    SelectionModifier, ShapeInsets, ShapeLookPatch, ShapePreset, TablePropertiesPatch,
+    TextAttrsPatch, TextBoxHop, UnderlineStyle,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -2061,10 +2062,35 @@ fn gen_reference_command(u: &mut Unstructured) -> Option<Command> {
 /// the story-aware selection / edit paths see real note stories, not just
 /// the blind half's rarely-well-formed positions.
 fn gen_note_command(u: &mut Unstructured) -> Option<Command> {
-    Some(match small(u, 3) {
+    use bridge::{LineNumberRestart, NoteNumbering};
+    Some(match small(u, 5) {
         0 => Command::InsertFootnote { at: Some(pos(u)) },
         1 => Command::InsertEndnote { at: Some(pos(u)) },
         2 => Command::GoToNote,
+        /* Issue #1339 */
+        3 | 4 => {
+            let format = u.choose(&["decimal", "upperRoman", "custom", "none"]);
+            let format = (*format.ok()?).to_owned();
+            let pattern = *u
+                .choose(&["١, ٢, ٣, ...", "001, 002, ...", "", "ç, a"])
+                .ok()?;
+            Command::SetNoteNumbering {
+                endnotes: u.ratio(1, 2).unwrap_or(false),
+                numbering: NoteNumbering {
+                    pattern: (format == "custom").then(|| pattern.to_owned()),
+                    format,
+                    start_at: *u.choose(&[1, 5, 16_383, 0, u32::MAX]).ok()?,
+                    restart: *u
+                        .choose(&[
+                            LineNumberRestart::Continuous,
+                            LineNumberRestart::EachSection,
+                            LineNumberRestart::EachPage,
+                        ])
+                        .ok()?,
+                },
+                whole_document: u.ratio(1, 2).unwrap_or(false),
+            }
+        }
         _ => Command::ExitHeaderFooter,
     })
 }
@@ -2157,7 +2183,7 @@ fn gen_list_command(u: &mut Unstructured) -> Option<Command> {
 /// path + byte offset — curated so it actually hits an image often,
 /// with every wrap mode, instead of only the blind half's reject path.
 fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
-    Some(match small(u, 8) {
+    Some(match small(u, 9) {
         0 => Command::InsertImage {
             at: Some(pos(u)),
             image: ImageBlob {
@@ -2289,6 +2315,38 @@ fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
             },
             washout: u.ratio(1, 2).unwrap_or(true),
         },
+        /* Issue #947 - other numbers for the chart there, often of another
+        size than it had. */
+        9 => {
+            let rows = small(u, 6) as usize;
+            let series = (0..small(u, 4))
+                .map(|i| {
+                    let values = (0..rows).map(|_| u.arbitrary().unwrap_or(None)).collect();
+                    ChartSeriesData {
+                        name: text(u),
+                        values,
+                        source: u.ratio(3, 4).unwrap_or(true).then_some(i),
+                    }
+                })
+                .collect();
+            Command::SetChart {
+                path: BlockPath::top(small(u, 3)),
+                at: if u.ratio(3, 4).unwrap_or(true) {
+                    0
+                } else {
+                    small(u, 40)
+                },
+                data: ChartData {
+                    kind: u.arbitrary().ok()?,
+                    title: u.ratio(1, 2).unwrap_or(false).then(|| text(u)),
+                    legend: u.arbitrary().ok()?,
+                    labels: u.arbitrary().ok()?,
+                    categories: (0..rows).map(|_| text(u)).collect(),
+                    series,
+                },
+                story: story_chain(u),
+            }
+        }
         _ => {
             let at = pos(u);
             Command::SetImageWrap {
@@ -2859,6 +2917,12 @@ classify_variants! {
     InsertShape { .. } => true, // gen_image_command (#1305)
     NewStyle { .. } => true, // gen_style_command (#1298)
     UpdateStyle { .. } => true, // gen_style_command (#1299)
+    InsertTextWrappingBreak => false, // #1077 - the blind draw reaches it
+    StopProtection { .. } => false,     // #447 - the blind draw reaches both
+    ProtectDocument { .. } => false,
+    GetChart { .. } => false,
+    SetChart { .. } => true, // gen_image_command (#947)
+    SetNoteNumbering { .. } => true, // gen_note_command (#1339)
 }
 
 thread_local! {
@@ -3661,7 +3725,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 196;
+        const EXPECTED_VARIANT_COUNT: usize = 202;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

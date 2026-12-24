@@ -12,6 +12,15 @@
 use super::column_balance::ColumnText;
 use super::*;
 
+/// Issue #929 — the columns a section gives its footnotes itself, with the
+/// scale and the direction of the section.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct NoteSpec {
+    columns: ColumnSpec,
+    scale: f32,
+    rtl: bool,
+}
+
 /// The notes of one text, set.
 pub(super) struct SetNotes {
     /// In the order of the text, hidden paragraphs included.
@@ -59,6 +68,27 @@ pub(super) enum NoRoom {
     Wait,
 }
 
+impl<'a> ColumnNotes<'a> {
+    /// The notes at the end of `band`, `more` behind them, that stand in
+    /// `columns`, in the room they take.
+    pub(super) fn behind(
+        band: &'a [PendingNote],
+        columns: &'a ColumnLayout,
+        more: &'a [PendingNote],
+    ) -> Self {
+        let other = |n: &PendingNote| n.columns != *columns;
+        let others = band.iter().rposition(other);
+        let (front, run) = band.split_at(others.map_or(0, |i| i + 1));
+        let placed: Vec<&PendingNote> = run.iter().chain(more).collect();
+        Self {
+            columns,
+            room: placed.iter().map(|n| n.height).sum(),
+            above: band_space_below(front),
+            placed,
+        }
+    }
+}
+
 impl PlacedNotes {
     pub(super) fn height(&self) -> f32 {
         self.notes.iter().map(|n| n.height).sum()
@@ -66,9 +96,39 @@ impl PlacedNotes {
 }
 
 impl<'r> Paginator<'r> {
+    /// Issue #929 — the footnotes of the active section stand in `columns`
+    /// (points, `scale` layout units each) whatever the columns of its text
+    /// are. `None`: in those.
+    pub fn set_footnote_columns(&mut self, columns: Option<ColumnSpec>, scale: f32, rtl: bool) {
+        self.note_spec = columns.map(|columns| NoteSpec {
+            columns,
+            scale,
+            rtl,
+        });
+    }
+
+    /// The columns of the footnotes on a page of the section's own.
+    pub(super) fn own_note_columns(&self) -> ColumnLayout {
+        match &self.note_spec {
+            None => self.own_columns(),
+            Some(s) => ColumnLayout::resolve(&s.columns, self.content_width(), s.scale, s.rtl),
+        }
+    }
+
+    /// The same on the page being filled.
+    pub(super) fn note_columns(&self) -> ColumnLayout {
+        if self.note_spec.is_none() {
+            return self.columns.clone();
+        }
+        match self.section_shift() {
+            0.0 => self.own_note_columns(),
+            dx => self.own_note_columns().shifted(dx),
+        }
+    }
+
     /// Whole notes of the active section.
     pub(super) fn uncut_notes(&self, notes: Vec<(NoteAnchor, String, NoteBody)>) -> Vec<NoteCarry> {
-        let columns = self.own_columns();
+        let columns = self.own_note_columns();
         let uncut = |(anchor, marker, blocks)| NoteCarry {
             anchor,
             marker,
@@ -87,16 +147,7 @@ impl<'r> Paginator<'r> {
         columns: &'a ColumnLayout,
         more: &'a [PendingNote],
     ) -> ColumnNotes<'a> {
-        let other = |n: &PendingNote| n.columns != *columns;
-        let others = self.cur_notes.iter().rposition(other);
-        let (front, run) = self.cur_notes.split_at(others.map_or(0, |i| i + 1));
-        let placed: Vec<&PendingNote> = run.iter().chain(more).collect();
-        ColumnNotes {
-            columns,
-            room: placed.iter().map(|n| n.height).sum(),
-            above: band_space_below(front),
-            placed,
-        }
+        ColumnNotes::behind(&self.cur_notes, columns, more)
     }
 
     /// Put `notes` into the band. The ones that wait for the next page are handed
@@ -118,8 +169,8 @@ impl<'r> Paginator<'r> {
     /// Where notes laid out for `columns` stand on the page being filled: with
     /// the active section when they are its own (issue #1003).
     pub(super) fn placed_columns(&self, columns: &ColumnLayout) -> ColumnLayout {
-        if *columns == self.own_columns() {
-            self.columns.clone()
+        if *columns == self.own_note_columns() {
+            self.note_columns()
         } else {
             columns.clone()
         }

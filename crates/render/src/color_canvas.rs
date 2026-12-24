@@ -29,10 +29,7 @@ pub(crate) fn paint_run(
     font: &LoadedFont,
     run: &GlyphRun,
 ) -> Result<(), JsValue> {
-    ctx.save();
-    /* The pictures are drawn several times smaller than they are. */
-    js_sys::Reflect::set(ctx, &"imageSmoothingQuality".into(), &"high".into())?;
-    let painted = PICTURES.with_borrow_mut(|pictures| {
+    PICTURES.with_borrow_mut(|pictures| {
         for g in &run.glyphs {
             let key = (font.serial(), g.glyph_id);
             let picture = pictures.get_or_insert(key, || load(font, g.glyph_id).ok().flatten());
@@ -51,9 +48,7 @@ pub(crate) fn paint_run(
             )?;
         }
         Ok(())
-    });
-    ctx.restore();
-    painted
+    })
 }
 
 fn load(font: &LoadedFont, gid: u16) -> Result<Picture, JsValue> {

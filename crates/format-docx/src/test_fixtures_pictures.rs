@@ -299,3 +299,40 @@ pub fn framed_pictures_docx() -> Vec<u8> {
         ("word/media/image1.png", png.as_slice()),
     ])
 }
+
+/// Issue #1089 — a page with the picture beside its text: at the right margin,
+/// with a dashed red border, a shadow and a description.
+pub fn bordered_picture_docx() -> Vec<u8> {
+    let (cx, cy) = FRAMED_EXTENT;
+    let picture = format!(
+        "<w:document xmlns:w=\"{W_NS}\" xmlns:r=\"{R_NS}\" xmlns:wp=\"{WP_NS}\" \
+         xmlns:a=\"{A_NS}\" xmlns:pic=\"{PIC_NS}\"><w:body><w:p>\
+         <w:r><w:drawing><wp:anchor distT=\"45720\" distB=\"45720\" distL=\"114300\" \
+         distR=\"228600\" simplePos=\"0\" relativeHeight=\"251658240\" behindDoc=\"0\" \
+         locked=\"0\" layoutInCell=\"1\" allowOverlap=\"1\"><wp:simplePos x=\"0\" y=\"0\"/>\
+         <wp:positionH relativeFrom=\"margin\"><wp:align>right</wp:align></wp:positionH>\
+         <wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>25400</wp:posOffset>\
+         </wp:positionV><wp:extent cx=\"{cx}\" cy=\"{cy}\"/>\
+         <wp:effectExtent l=\"19050\" t=\"19050\" r=\"19050\" b=\"19050\"/>\
+         <wp:wrapSquare wrapText=\"bothSides\"/>\
+         <wp:docPr id=\"7\" name=\"Picture 7\" descr=\"A flag\"/><wp:cNvGraphicFramePr/>\
+         <a:graphic><a:graphicData uri=\"{PIC_NS}\"><pic:pic>\
+         <pic:nvPicPr><pic:cNvPr id=\"7\" name=\"flag.png\"/><pic:cNvPicPr/></pic:nvPicPr>\
+         <pic:blipFill><a:blip r:embed=\"rId7\"/><a:stretch><a:fillRect/></a:stretch>\
+         </pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/>\
+         <a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/>\
+         </a:prstGeom><a:ln w=\"25400\"><a:solidFill><a:srgbClr val=\"C00000\"/></a:solidFill>\
+         <a:prstDash val=\"dash\"/></a:ln><a:effectLst><a:outerShdw blurRad=\"50800\" \
+         dist=\"38100\" dir=\"2700000\"><a:srgbClr val=\"000000\"><a:alpha val=\"40000\"/>\
+         </a:srgbClr></a:outerShdw></a:effectLst></pic:spPr></pic:pic></a:graphicData>\
+         </a:graphic></wp:anchor></w:drawing></w:r><w:r><w:t>beside it</w:t></w:r></w:p>\
+         </w:body></w:document>"
+    );
+    let png = flag_png();
+    let image = format!("{R_NS}/image");
+    super::docx_of(
+        &picture,
+        &[("word/media/image1.png", png.as_slice())],
+        &[("rId7", image.as_str(), "media/image1.png")],
+    )
+}

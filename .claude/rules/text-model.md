@@ -61,6 +61,10 @@ paths:
   spelling of the substitution table, else as it stands). The family's id is the slug of its name, before and after a
   save; the shell is answered with the id the face is LOADED under (`Engine::shell_font_id`), so the font list shows the
   entry that was picked. Never store or compare the id a host sent, never build a name from an id beside these.
+- **A run names three languages, a letter speaks that of its script (#1154, `text_language.rs`).** A command names one:
+  it goes to the slot of its own script (English for all of a mixed line leaves the Arabic Arabic), and of text without
+  such a letter to the slot of the text. `SpanStyle::formatted_with` writes it into the typed copy AND the `<w:lang>`
+  of the grab bag; the writer spells no language of its own. The list (`LanguageList.tsx`) shows what the engine says.
 - **What a selection does not agree on is one walk, `mixed_look.rs`.** `attrs_mixed` compares what each run SHOWS (the
   toolbar), `slot_formats[*].mixed` each script's set over ALL runs, shown or not: a write to a slot reaches them all, so
   the Font dialog leaves such a value empty and sends it only when the user says one (`fontSlots.ts`).
@@ -86,7 +90,8 @@ paths:
 - **A style of one's own (#1298 / #1299) is made from the LOOK of the text, never from its runs** (`engine/src/own_styles.rs`,
   `NewStyle` / `UpdateStyle`). Property by property (`UNITS`; a test holds the table to `SpanStyle`: a new field gets a row): of
   the characters what all the text a reader sees agrees on, of the paragraph all it says itself. Language, script direction,
-  hidden text and the highlight are no look and stay with the text; "Update" leaves the paragraph's direction out too.
+  hidden text and the highlight are no look and stay with the text; "Update" leaves the paragraph's direction out too. What is
+  only read (kerning, ligatures) gets no row: a definition could not say it, and page and file would part.
   - **The text the look is from looks the same afterwards, to the letter** (`settled`): what the style gives goes from the text,
     what it cannot give here stays (bold in a style of bold text switches it off, a table's style may lie between). All other
     text of an updated style follows it.
@@ -96,6 +101,9 @@ paths:
     (`with_story_edit` compares the style tables).
   - The first paragraph a reader sees of the selection is the one the style is made from; a bare caret is its paragraph, for a
     character style its word, and counts what is armed for typing.
+  - A paragraph that comes into a style hands it the formatting of ALL its text, so locked content anywhere in it refuses the
+    command (`Engine::styled_targets`, asked by `control_gate`); a character style and an update of the style it is in already
+    are about the selected text alone.
   - In the menu each row has a list of its own (`StyleRow`: "…", right click, forward arrow), opened UNDER the row: the menu
     scrolls and would cut off one beside it. A new thing to do with a style is an item there.
 

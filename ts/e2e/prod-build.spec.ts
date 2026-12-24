@@ -124,7 +124,10 @@ test('a production build exposes no engine hooks on window (#340)', async ({ pag
            settings alone. */
         await page.getByRole('button', { name: 'Settings' }).click();
         await expect(page.locator('.nge-settings__menu')).toBeVisible();
-        await expect(page.locator('.nge-settings__menu').getByRole('menuitem')).toHaveCount(0);
+        await expect(page.locator('.nge-settings__menu').getByRole('menuitem')).toHaveText([
+            /^Keyboard shortcuts…/,
+            /^Your name…/,
+        ]);
         await expect(
             page.getByRole('menuitemcheckbox', { name: /telemetry/ }),
         ).toBeVisible();

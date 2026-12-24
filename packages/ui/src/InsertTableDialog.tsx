@@ -5,7 +5,7 @@
 import { createEffect, createSignal, createUniqueId, on, type Component } from 'solid-js';
 import { createEditorCommands } from '@nge/core';
 import { Dialog } from './Dialog';
-import { refusalText } from './ErrorToast';
+import { createAnswer } from './dialogAnswer';
 import { focusEditorInput } from './focus';
 import { t } from './language';
 import { LIMITS, typedSize } from './tableSizeModel';
@@ -21,7 +21,11 @@ export const InsertTableDialog: Component<InsertTableDialogProps> = (props) => {
     const id = createUniqueId();
     const [cols, setCols] = createSignal('');
     const [rows, setRows] = createSignal('');
-    const [message, setMessage] = createSignal('');
+    const close = () => {
+        props.onClose();
+        focusEditorInput();
+    };
+    const { problem, say, busy, send } = createAnswer(close);
 
     createEffect(
         on(
@@ -31,24 +35,15 @@ export const InsertTableDialog: Component<InsertTableDialogProps> = (props) => {
                 /* What Word's dialog starts with. */
                 setCols('5');
                 setRows('2');
-                setMessage('');
+                say('');
             },
         ),
     );
 
-    const close = () => {
-        props.onClose();
-        focusEditorInput();
-    };
-    const apply = async () => {
+    const apply = () => {
         const size = typedSize(cols(), rows());
-        if ('refusal' in size) {
-            setMessage(size.refusal);
-            return;
-        }
-        const evt = await cmd.insertTableAtCaret(size.rows, size.cols);
-        if (evt.type === 'ERROR') setMessage(refusalText(evt));
-        else close();
+        if ('refusal' in size) say(size.refusal);
+        else void send(() => cmd.insertTableAtCaret(size.rows, size.cols));
     };
     const field = (
         of: keyof typeof LIMITS,
@@ -70,7 +65,7 @@ export const InsertTableDialog: Component<InsertTableDialogProps> = (props) => {
                 value={value()}
                 onInput={(e) => {
                     set(e.currentTarget.value);
-                    setMessage('');
+                    say('');
                 }}
             />
         </>
@@ -91,6 +86,7 @@ export const InsertTableDialog: Component<InsertTableDialogProps> = (props) => {
                         class="nge-btn nge-btn--primary"
                         type="submit"
                         form={`${id}-form`}
+                        disabled={busy()}
                         data-nge-command="INSERT_TABLE_AT_CARET"
                     >
                         {t('OK')}
@@ -104,7 +100,7 @@ export const InsertTableDialog: Component<InsertTableDialogProps> = (props) => {
                 noValidate
                 onSubmit={(e) => {
                     e.preventDefault();
-                    void apply();
+                    apply();
                 }}
             >
                 <div class="nge-options__grid nge-options__grid--names">
@@ -112,7 +108,7 @@ export const InsertTableDialog: Component<InsertTableDialogProps> = (props) => {
                     {field('rows', t('Rows'), rows, setRows)}
                 </div>
                 <p class="nge-form__message" role="alert">
-                    <bdi>{message()}</bdi>
+                    <bdi>{problem()}</bdi>
                 </p>
             </form>
         </Dialog>

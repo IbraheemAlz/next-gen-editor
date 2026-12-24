@@ -41,6 +41,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use text_pipeline::{ShapingDirection, TypedKind, TypedMark, first_strong_direction, typed_marks};
 
+use crate::text_language::LangSlot;
 use crate::tracked_format::Look;
 use crate::{
     Block, DocumentTree, GrabBag, InlineKind, Lang, NoteKind, NoteStory, Paragraph, ReviewStamp,
@@ -763,7 +764,8 @@ impl Edit<'_> {
                 if let Some(hebrew) = s.hebrew {
                     let shown = self.now.cascade.text_style(&marks.runs, Some(&style));
                     if shown.lang.as_deref().is_some_and(Lang::is_hebrew) != hebrew {
-                        style.name_bidi_language(if hebrew { HEBREW } else { ARABIC });
+                        let tag = if hebrew { HEBREW } else { ARABIC };
+                        style.name_language(LangSlot::ComplexScript, tag);
                     }
                 }
                 style
@@ -781,9 +783,9 @@ impl Edit<'_> {
             {
                 p.record_mark_format_change(review.author, review.date);
             }
-            let mut mark = p.mark_style.take().map_or_else(Default::default, |m| *m);
+            let mut mark = p.mark_look();
             mark.rtl = own;
-            p.mark_style = (mark != SpanStyle::default()).then(|| Box::new(mark));
+            p.set_mark_look(mark);
             p.dirty = true;
             p.source_xml = None;
             p.drop_restored_mark_change(&look(p));
@@ -1030,26 +1032,34 @@ fn values(text: &[Char], numbers: [Option<bool>; 2]) -> Vec<bool> {
 }
 
 impl SpanStyle {
-    /// Issue #852 — the run names `tag` as the language of its complex-script
-    /// text: in [`Self::lang`] and in the `<w:lang>` a save writes.
-    pub(crate) fn name_bidi_language(&mut self, tag: &str) {
-        self.lang.get_or_insert_default().bidi = Some(tag.to_owned());
+    /// Issue #852 — the run names `tag` as the language of its text of `slot`:
+    /// in [`Self::lang`] and in the `<w:lang>` a save writes.
+    pub(crate) fn name_language(&mut self, slot: LangSlot, tag: &str) {
+        self.lang = Lang::merged_with(self.lang.take(), Some(Box::new(Lang::named(slot, tag))));
         let bag = self.grab_bag.get_or_insert_default();
         let named = bag.fragments.iter_mut().find_map(|f| {
-            let renamed = with_bidi_language(f, tag)?;
+            let renamed = with_language(f, slot, tag)?;
             *f = renamed;
             Some(())
         });
         if named.is_none() {
-            let lang = format!("<w:lang w:bidi=\"{tag}\"/>");
+            let lang = format!("<w:lang {}\"{tag}\"/>", attribute_of(slot));
             GrabBag::push_into(&mut self.grab_bag, lang.into_bytes());
         }
     }
 }
 
-/// The `<w:lang>` element `fragment` with `w:bidi` saying `tag`; `None` for
-/// another element.
-fn with_bidi_language(fragment: &[u8], tag: &str) -> Option<Vec<u8>> {
+fn attribute_of(slot: LangSlot) -> &'static str {
+    match slot {
+        LangSlot::Latin => "w:val=",
+        LangSlot::EastAsian => "w:eastAsia=",
+        LangSlot::ComplexScript => "w:bidi=",
+    }
+}
+
+/// The `<w:lang>` element `fragment` with the attribute of `slot` saying
+/// `tag`; `None` for another element.
+fn with_language(fragment: &[u8], slot: LangSlot, tag: &str) -> Option<Vec<u8>> {
     let text = std::str::from_utf8(fragment).ok()?;
     let rest = text.strip_prefix("<w:lang")?;
     if !rest.starts_with(|c: char| c.is_whitespace() || matches!(c, '/' | '>')) {
@@ -1067,7 +1077,7 @@ fn with_bidi_language(fragment: &[u8], tag: &str) -> Option<Vec<u8>> {
         false
     })?;
     let start_tag = &text[..end.0];
-    let name = "w:bidi=";
+    let name = attribute_of(slot);
     let named = start_tag.match_indices(name).find(|(at, _)| {
         let before = start_tag[..*at].chars().next_back();
         before.is_some_and(char::is_whitespace)
@@ -1086,7 +1096,7 @@ fn with_bidi_language(fragment: &[u8], tag: &str) -> Option<Vec<u8>> {
                 true => "",
                 false => " ",
             };
-            format!("{}{gap}w:bidi=\"{tag}\"{}", &text[..at], &text[at..])
+            format!("{}{gap}{name}\"{tag}\"{}", &text[..at], &text[at..])
         }
     };
     Some(out.into_bytes())

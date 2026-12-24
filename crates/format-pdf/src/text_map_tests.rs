@@ -15,7 +15,7 @@ use layout::{Margins, ParagraphConfig, Size, StyleSpan, layout_paragraph};
 use std::sync::Arc;
 use text_pipeline::{Alignment, ShapingDirection};
 
-fn stack() -> FontStack {
+pub(super) fn stack() -> FontStack {
     let mut faces: HashMap<String, Arc<LoadedFont>> = HashMap::new();
     for (id, bytes) in [
         (
@@ -82,7 +82,7 @@ impl<'a> Para<'a> {
         }
     }
 
-    fn arabic(text: &'a str) -> Self {
+    pub(super) fn arabic(text: &'a str) -> Self {
         Self {
             text,
             face: "amiri",
@@ -187,7 +187,7 @@ fn logical(pieces: &[String], rtl: bool) -> String {
 }
 
 /// How many `/ActualText` spans the page's content streams carry.
-fn spans(pdf: &[u8]) -> usize {
+pub(super) fn spans(pdf: &[u8]) -> usize {
     content_streams(pdf)
         .iter()
         .map(|s| String::from_utf8_lossy(s).matches("/ActualText").count())
@@ -273,10 +273,11 @@ fn arabic_harakat_and_fi_ligature_extract_exactly() {
         assert_eq!(logical(&objs[0], true), HARAKAT, "{profile:?}");
         assert_eq!(logical(&objs[1], false), latin, "{profile:?}");
         assert_eq!(logical(&objs[2], true), nbsp, "{profile:?}");
-        /* Exactly the two shared glyphs' second meanings need a span:
-        U+FB01 (the ligature's `fi` came first) and the NBSP or the
-        space (whichever the harvest met second). */
-        assert_eq!(spans(&pdf), 2, "{profile:?}");
+        /* Exactly one shared glyph's second meaning needs a span: U+FB01
+        (the ligature's `fi` came first). The NBSP or the space, whichever
+        the harvest met second, stands in Arabic text: it has a code of its
+        own (`moved_glyphs::joined`). */
+        assert_eq!(spans(&pdf), 1, "{profile:?}");
     }
 }
 
@@ -302,8 +303,7 @@ fn a_ligature_glyph_decodes_to_every_character_it_consumed() {
 }
 
 /// Kashida-justified Arabic extracts as its source text: the tatweels
-/// layout inserted keep their U+0640 `/ToUnicode` entry (PDF/A) but sit
-/// inside their cluster's `/ActualText`.
+/// layout inserted are part of the letter they stretch (`moved_glyphs::joined`).
 #[test]
 fn kashida_tatweels_stay_out_of_the_extracted_text() {
     let stack = stack();
@@ -343,7 +343,7 @@ fn kashida_tatweels_stay_out_of_the_extracted_text() {
     let got = logical(&objects(&pdf)[0], true);
     assert_eq!(got, expected);
     assert!(!got.contains('\u{0640}'), "no tatweel in the text: {got}");
-    assert!(spans(&pdf) > 0, "the elongated clusters carry spans");
+    assert_eq!(spans(&pdf), 0, "nothing has to be explained");
 }
 
 /// The kashida paragraph's text (justified, so tatweels are injected).

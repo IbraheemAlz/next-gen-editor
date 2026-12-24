@@ -8,15 +8,18 @@
 //! into those items, [`scale`] holds the arithmetic of the axes.
 
 use super::*;
-use engine::chart::{ChartSpec, ChartTable};
+use engine::chart::{ChartSpec, ChartTable, MAX_CHARTS};
+use format_docx::parts::chart::parse_chart_xml;
 
 mod draw;
 mod scale;
 
 /// Rebuild [`DocumentTree::charts`] of a restored history from the package it
-/// re-attached and the charts a paste brought (`DocumentTree::media`): every
-/// part any step shows is read once and shared. A history whose package was
-/// lost keeps its chart objects, which then paint as labelled frames.
+/// re-attached and the files the document has itself (`DocumentTree::media`:
+/// the charts a paste brought, and those whose numbers were changed, issue
+/// #947): each step shows what a part said THEN, and what several of them say
+/// alike is read once and shared. A history whose package was lost keeps its
+/// chart objects, which then paint as labelled frames.
 pub(crate) fn restore_charts(history: &mut [DocumentTree]) {
     let mut parts = std::collections::BTreeSet::new();
     for d in history.iter() {
@@ -27,23 +30,42 @@ pub(crate) fn restore_charts(history: &mut [DocumentTree]) {
     }
     let package = history.iter().find_map(|d| d.source_package.clone());
     let theme = history.iter().find_map(|d| d.theme.clone());
-    /* A part name is never given twice in one history (`ObjectPaster`). */
-    let mut pasted = std::collections::HashMap::new();
-    for part in &parts {
-        if let Some(blob) = history.iter().find_map(|d| d.media.get(part)) {
-            pasted.insert(part.clone(), blob.data.clone());
-        }
+    type Files<'a> = Vec<Option<&'a [u8]>>;
+    let mut before: Option<(Files, Option<Arc<ChartTable>>)> = None;
+    let mut tables = Vec::with_capacity(history.len());
+    for d in history.iter() {
+        let files: Files = parts
+            .iter()
+            .map(|part| match d.media.get(part) {
+                Some(blob) => Some(&blob.data[..]),
+                None => package.as_deref()?.entry(part),
+            })
+            .collect();
+        let table = match before.take() {
+            Some((same, table)) if same == files => table,
+            last => {
+                let known = last.as_ref();
+                let read = parts
+                    .iter()
+                    .zip(&files)
+                    .enumerate()
+                    .filter_map(|(i, (p, file))| {
+                        let file = (*file)?;
+                        /* What the step before says alike is the same chart. */
+                        let same = known.filter(|(old, _)| old[i] == Some(file));
+                        let spec = same.and_then(|(_, t)| t.as_ref()?.get(p).cloned());
+                        let read = || Arc::new(parse_chart_xml(file, theme.as_deref()));
+                        Some((p.clone(), spec.unwrap_or_else(read)))
+                    });
+                let table: ChartTable = read.take(MAX_CHARTS).collect();
+                (!table.is_empty()).then(|| Arc::new(table))
+            }
+        };
+        tables.push(table.clone());
+        before = Some((files, table));
     }
-    let table = format_docx::parts::chart::read_chart_table(
-        &parts,
-        |name| {
-            let package = package.as_ref().and_then(|p| p.entry(name));
-            package.or_else(|| pasted.get(name).map(|data| &data[..]))
-        },
-        theme.as_deref(),
-    );
-    for d in history {
-        d.charts.clone_from(&table);
+    for (d, table) in history.iter_mut().zip(tables) {
+        d.charts = table;
     }
 }
 
@@ -94,3 +116,10 @@ pub(crate) fn chart_picture(
 #[cfg(test)]
 #[path = "chart_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "chart_axes_tests.rs"]
+mod axes_tests;
+#[cfg(test)]
+#[path = "chart_looks_tests.rs"]
+mod looks_tests;

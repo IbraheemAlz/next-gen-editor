@@ -2,8 +2,8 @@
 //! `<w:del/>`): read as `RowProperties::revisions`, re-emitted verbatim
 //! while unchanged (the verified `<w:trPr>` passthrough), regenerated in
 //! schema order with a package-unique id when the engine records or
-//! resolves one; the row's `<w:trPrChange>` / the table's
-//! `<w:tblPrChange>` history rides the grab bags untouched.
+//! resolves one. The row's `<w:trPrChange>` / the table's `<w:tblPrChange>`
+//! (issue #660: `writer_table_change_tests`) stay beside them.
 
 use super::tests::document_xml_of;
 use super::*;
@@ -102,7 +102,7 @@ fn row_revisions_read_into_the_model_not_the_grab_bag() {
                 .all(|f| !f.starts_with(b"<w:del") && !f.starts_with(b"<w:ins"))
         }));
     }
-    /* The property history stays verbatim in the bags. */
+    /* The records of the properties ride the bags. */
     let bag = t.rows[0].props.grab_bag.as_deref().expect("trPr bag");
     assert!(
         bag.fragments
@@ -165,7 +165,7 @@ fn resolving_the_rows_rewrites_trpr_without_them() {
                 !xml.contains("<w:del ") && !xml.contains("<w:ins "),
                 "{xml}"
             );
-            assert!(xml.contains("<w:trPrChange w:id=\"2\""), "{xml}");
+            assert!(!xml.contains("PrChange"), "{xml}");
             let reread = read_docx(&bytes).unwrap().document;
             assert_eq!(texts(&reread), want);
             assert!(!reread.has_revisions());
