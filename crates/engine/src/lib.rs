@@ -528,6 +528,8 @@ mod own_styles;
 #[cfg(test)]
 mod own_styles_tests;
 pub use own_styles::{NewStyle, StyleKind, StyleRefusal};
+/// Issue #1189 — the small text over a word.
+pub mod phonetic_guide;
 /// What a style says, and a change of it (issue #1348).
 mod style_change;
 mod style_family;
@@ -3018,6 +3020,12 @@ impl SourceMarker {
                 .xml
                 .get(4)
                 .is_some_and(|c| *c == b'>' || c.is_ascii_whitespace())
+    }
+
+    /// Issue #1189 — whether a phonetic guide begins here.
+    pub(crate) fn begins_a_guide(&self) -> bool {
+        matches!(self.role, MarkerRole::Open { .. })
+            && content_control::is_phonetic_guide(&self.xml)
     }
 
     /// Issue #450 — whether this [`MarkerRole::Inside`] is the start tag of a

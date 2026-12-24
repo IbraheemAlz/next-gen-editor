@@ -297,6 +297,12 @@ impl<'a> Head<'a> {
         decode(&inner[..to.unwrap_or(inner.len())])
     }
 
+    /// Element `i` from its start tag to its end tag.
+    pub(crate) fn bytes(&self, i: usize) -> &'a [u8] {
+        let n = &self.nodes[i];
+        &self.xml[n.tag.start..n.end.max(n.tag.end)]
+    }
+
     /// `ST_OnOff`: an element without a value is on.
     pub(crate) fn on(&self, i: usize) -> bool {
         !matches!(self.val(i).as_deref(), Some("0" | "false" | "off"))
@@ -1880,7 +1886,7 @@ pub(crate) fn pairs(markers: &[SourceMarker]) -> Vec<(usize, usize)> {
 
 /// The same of every wrapper around text: the smart tags, custom XML
 /// elements and `mc:AlternateContent` too.
-fn wrapper_pairs(markers: &[SourceMarker]) -> Vec<(usize, usize)> {
+pub(crate) fn wrapper_pairs(markers: &[SourceMarker]) -> Vec<(usize, usize)> {
     let mut stack: Vec<(u32, usize)> = Vec::new();
     let mut out = Vec::new();
     for (i, mk) in markers.iter().enumerate() {
