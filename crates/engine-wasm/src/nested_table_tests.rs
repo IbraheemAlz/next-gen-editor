@@ -153,28 +153,38 @@ fn nested_tower_geometry_is_pinned() {
     assert_eq!(fp, PINNED_PLAIN_TOWER_9, "nested-table fixture moved");
 
     /* A multi-page table whose rows each carry a small nested tower: the
-    paginator splits rows around nested content (#91 / #159 shapes). */
-    let towers = rows_of_towers(40);
-    let written = letters(&towers);
-    let engine = tests::test_engine_with_doc(doc_with(towers));
-    let (pages, _, _, info) = engine.build_pages(2.0, false, None).expect("layout");
-    assert!(info.degradations.is_empty(), "{:?}", info.degradations);
-    assert!(pages.len() > 1, "the fixture must span pages");
-    let (mut shown, mut placed) = (0, 0);
-    for page in &pages {
-        for t in page.blocks.iter().filter_map(LayoutBlock::as_table) {
-            let y = page.margins.top + t.origin.y;
-            shown += glyphs_above(t, y, page.body_bottom());
-            placed += glyphs_above(t, y, f32::INFINITY);
+    paginator splits rows around nested content (#91 / #159 shapes). Issue
+    #172 — without widow control the rows are cut where they were before it
+    held in cells. */
+    for (widow_control, pinned) in [
+        (false, PINNED_ROWS_OF_TOWERS_40_AT_ANY_LINE),
+        (true, PINNED_ROWS_OF_TOWERS_40),
+    ] {
+        let towers = rows_of_towers(40);
+        let written = letters(&towers);
+        let mut doc = doc_with(towers);
+        doc.settings.widow_control_default = widow_control;
+        let engine = tests::test_engine_with_doc(doc);
+        let (pages, _, _, info) = engine.build_pages(2.0, false, None).expect("layout");
+        assert!(info.degradations.is_empty(), "{:?}", info.degradations);
+        assert!(pages.len() > 1, "the fixture must span pages");
+        let (mut shown, mut placed) = (0, 0);
+        for page in &pages {
+            for t in page.blocks.iter().filter_map(LayoutBlock::as_table) {
+                let y = page.margins.top + t.origin.y;
+                shown += glyphs_above(t, y, page.body_bottom());
+                placed += glyphs_above(t, y, f32::INFINITY);
+            }
         }
+        assert_eq!((shown, placed), (written, written), "between the margins");
+        let fp = layout::geometry_fingerprint(&pages);
+        eprintln!(
+            "NESTED TABLE FINGERPRINT rows_of_towers_40, widow control \
+             {widow_control} = {fp:#x} ({} pages)",
+            pages.len()
+        );
+        assert_eq!(fp, pinned, "widow control {widow_control}: fixture moved");
     }
-    assert_eq!((shown, placed), (written, written), "between the margins");
-    let fp = layout::geometry_fingerprint(&pages);
-    eprintln!(
-        "NESTED TABLE FINGERPRINT rows_of_towers_40 = {fp:#x} ({} pages)",
-        pages.len()
-    );
-    assert_eq!(fp, PINNED_ROWS_OF_TOWERS_40, "nested-table fixture moved");
 }
 
 /// How many characters the cells of `t` hold, at any depth.
@@ -240,9 +250,14 @@ fn rows_of_towers(rows: usize) -> engine::Table {
 /// #159 — a tower at a page end is cut where its lines end instead of moving
 /// on whole. One of the two alone made the rows of towers
 /// `0xd2fad35dafe17d69` or `0xfe6a1fad19ee58e7`.
+///
+/// Issue #172 — widow control holds in cells, so a page parts the rows of
+/// towers at other lines; without it they are what they were
+/// (`..._AT_ANY_LINE`).
 const PINNED_MIXED_TOWER_7: u64 = 0x989e666b5baf579e;
 const PINNED_PLAIN_TOWER_9: u64 = 0xa85fb93315b4310d;
-const PINNED_ROWS_OF_TOWERS_40: u64 = 0x675048770f195812;
+const PINNED_ROWS_OF_TOWERS_40: u64 = 0x5d4ebc6127aa0b5a;
+const PINNED_ROWS_OF_TOWERS_40_AT_ANY_LINE: u64 = 0x675048770f195812;
 
 /// Grid layouts (memo misses) the body build of `doc` runs.
 fn grid_layouts_for(doc: DocumentTree) -> (u64, Vec<PageBox>, LazyLayoutInfo) {

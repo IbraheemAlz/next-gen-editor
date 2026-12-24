@@ -100,6 +100,7 @@ fn insert(
             image,
             fit,
             more: Vec::new(),
+            pasted: false,
         },
     );
     let doc = e.undo.current();

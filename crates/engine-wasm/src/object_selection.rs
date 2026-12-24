@@ -5,6 +5,11 @@
 //! over: what is typed or put in goes behind it ([`bridge::CommandMeta::inserts`]),
 //! and everything else — formatting, a delete, a copy, a link, a caption — reads
 //! the one selection there is.
+//!
+//! Issue #1388 — it is that kind whoever made it: a selection that is exactly one
+//! object is the object ([`Engine::object_after`]), so Shift and an arrow reach
+//! what a click reaches. What the next arrow does is decided here too
+//! ([`Engine::face_object`]): the page may not have heard yet what is selected.
 
 use super::*;
 use bridge::{CommandKind, HeaderFooterArea};
@@ -14,6 +19,11 @@ pub(super) fn is_object(kind: &engine::InlineKind) -> bool {
     kind.has_frame()
 }
 
+/// As far apart as the two sides of an object.
+fn is_object_long(a: &BridgeLogicalPos, b: &BridgeLogicalPos) -> bool {
+    a.offset.abs_diff(b.offset) == OBJECT_LEN as u32 && a.path == b.path
+}
+
 /// One object and no text lies between the two ends.
 pub(super) fn is_one_object(
     doc: &DocumentTree,
@@ -21,8 +31,7 @@ pub(super) fn is_one_object(
     b: &BridgeLogicalPos,
 ) -> bool {
     let at = a.offset.min(b.offset);
-    a.path == b.path
-        && a.offset.max(b.offset) - at == OBJECT_LEN as u32
+    is_object_long(a, b)
         && doc
             .paragraph_at_path(&bridge_to_engine_path(a.path.clone()))
             .is_some_and(|p| {
@@ -66,8 +75,25 @@ pub(super) fn object_selection(path: BridgeBlockPath, at: u32, inserted: bool) -
         anchor: edge(at),
         caret: edge(at.saturating_add(OBJECT_LEN as u32)),
         ideal_x: None,
-        kind: SelectionKind::Object { inserted },
+        kind: SelectionKind::Object {
+            inserted,
+            marked: false,
+        },
     }
+}
+
+/// Whether what `cmd` selects stays text, one object or not: Tab takes the
+/// content of a cell, and the next Tab the next cell's; a selection out of the
+/// journal is what it was.
+fn selects_text(cmd: &Command) -> bool {
+    matches!(
+        cmd,
+        Command::RestoreSelection { .. }
+            | Command::MoveCaret {
+                direction: MoveDirection::NextCell | MoveDirection::PrevCell,
+                ..
+            }
+    )
 }
 
 /// The object selected before a command ([`Engine::object_before`]).
@@ -77,6 +103,8 @@ pub(super) struct ObjectBefore {
     left: bool,
     /// Into the text of a selected text box: the session it left.
     entered: Option<text_box_object::Outside>,
+    /// [`selects_text`].
+    text: bool,
     document: (u64, u64),
 }
 
@@ -141,6 +169,86 @@ impl Engine {
                 .is_some_and(|s| self.with_selection_doc(|d| covers_object(d, s)))
     }
 
+    /// Issue #1388 — the selection is exactly one object, and not the mark of
+    /// its paragraph too.
+    fn is_exactly_an_object(&self) -> bool {
+        self.selection.as_ref().is_some_and(|s| {
+            is_object_long(&s.anchor, &s.caret)
+                && self.live_mark_selection().is_none()
+                && self.with_selection_doc(|d| covers_object(d, s))
+        })
+    }
+
+    /// Whether Right (else Left) leads from in front of an object over it. An
+    /// object of a right-to-left run lies the other way round than its
+    /// paragraph may say; one that floats stands in no line.
+    pub(super) fn leads_over(
+        &self,
+        front: &BridgeLogicalPos,
+        behind: &BridgeLogicalPos,
+        going_right: bool,
+    ) -> bool {
+        let geom = self.geometry_at_caret(front).unwrap_or_default();
+        let (affinity, hint) = (CaretAffinity::default(), LineHint::Following);
+        let over = |right| {
+            let step = visual_walk::step(&geom, front, affinity, hint, right);
+            self.end_of_step(front, &geom, step, right).0 == *behind
+        };
+        let rtl = self.paragraph_direction_at(&front.path) == ShapingDirection::Rtl;
+        over(going_right) || !over(!going_right) && going_right != rtl
+    }
+
+    /// Issue #1388 — the ends of `sel`, a selected object, for a key that moves
+    /// the caret. With Shift an object that was marked from the text keeps
+    /// them, as marked text does. One taken as a whole has no moving end yet:
+    /// it grows to the side of the key. Without Shift the caret starts on the
+    /// object's own line, on that side of it; Left and Right alone end there
+    /// and do not come here.
+    pub(super) fn face_object(
+        &mut self,
+        sel: &mut SelectionState,
+        direction: MoveDirection,
+        extend: bool,
+    ) {
+        use MoveDirection as D;
+        match sel.kind {
+            SelectionKind::Object { marked, .. } if !(marked && extend) => {}
+            _ => return,
+        }
+        let (front, behind) = ordered(sel.anchor.clone(), sel.caret.clone());
+        let rtl = self.paragraph_direction_at(&front.path) == ShapingDirection::Rtl;
+        let ahead = match direction {
+            D::Left | D::Right => self.leads_over(&front, &behind, direction == D::Right),
+            D::WordLeft | D::WordRight => (direction == D::WordRight) != rtl,
+            D::Down | D::PageDown | D::ParagraphDown | D::DocEnd => true,
+            D::LineEnd => extend,
+            _ => false,
+        };
+        self.caret_affinity = CaretAffinity::default();
+        self.caret_line_hint = if ahead {
+            LineHint::Preceding
+        } else {
+            LineHint::Following
+        };
+        let (anchor, caret) = if ahead {
+            (front, behind)
+        } else {
+            (behind, front)
+        };
+        sel.anchor = if extend { anchor } else { caret.clone() };
+        sel.caret = caret;
+    }
+
+    /// Where a selection that grows to `to` begins (Shift + click) while an
+    /// object that was taken as a whole is selected: it stays in it.
+    pub(super) fn object_anchor(&self, to: &BridgeLogicalPos) -> Option<BridgeLogicalPos> {
+        let sel = self.selection.as_ref()?;
+        let whole = matches!(sel.kind, SelectionKind::Object { marked: false, .. });
+        let (front, behind) = ordered(sel.anchor.clone(), sel.caret.clone());
+        let back = ordered(to.clone(), front.clone()).0 == *to;
+        whole.then_some(if back { behind } else { front })
+    }
+
     /// The selection is an object's exactly while it covers one.
     pub(super) fn check_object(&mut self) {
         if self.object_is_gone()
@@ -161,9 +269,15 @@ impl Engine {
         take itself. */
         let object = self.object_is_selected() || self.in_equation() && !formula_edit::takes(cmd);
         let selected = self.selection.clone().filter(|_| object);
-        let pastes = matches!(cmd, Command::PastePlain { .. } | Command::PasteHtml { .. });
-        let goes_behind = |s: &SelectionState| {
-            cmd.meta().inserts || pastes && s.kind == SelectionKind::Object { inserted: true }
+        let pastes = matches!(
+            cmd,
+            Command::PastePlain { .. }
+                | Command::PasteHtml { .. }
+                | Command::InsertImage { pasted: true, .. }
+        );
+        let goes_behind = |s: &SelectionState| match pastes {
+            true => matches!(s.kind, SelectionKind::Object { inserted: true, .. }),
+            false => cmd.meta().inserts,
         };
         let entered = match cmd {
             Command::InsertText { at: None, .. } | Command::BeginComposition { at: None } => {
@@ -182,15 +296,16 @@ impl Engine {
             selected,
             left,
             entered,
+            text: selects_text(cmd),
             document,
         }
     }
 
     /// After it: an object the command was to go behind is selected again when
     /// nothing was put in, a refusal above all; one that was formatted, linked
-    /// or moved by an edit elsewhere stays selected; and the Undo or Redo that
-    /// goes back to exactly an object selects it. A command that selects says
-    /// itself what is selected.
+    /// or moved by an edit elsewhere stays selected; and what selects exactly
+    /// an object selects it as one, whichever command it is (issue #1388), an
+    /// Undo or Redo that goes back to it too.
     pub(super) fn object_after(
         &mut self,
         was: ObjectBefore,
@@ -219,13 +334,22 @@ impl Engine {
         let undone = changed && matches!(command, CommandKind::Undo | CommandKind::Redo);
         let kept = was.selected.map(|s| s.kind);
         let kept = kept.filter(|_| meta.mutates_doc || !meta.moves_selection);
+        let made = undone || meta.moves_selection && !was.text;
+        let made = made && self.is_exactly_an_object();
         if let Some(sel) = self.selection.as_mut() {
             sel.kind = match (&sel.kind, kept) {
                 (SelectionKind::TableCells { .. } | SelectionKind::Equation { .. }, _) => {
                     sel.kind.clone()
                 }
-                _ if undone => SelectionKind::Object { inserted: false },
+                _ if undone && made => SelectionKind::Object {
+                    inserted: false,
+                    marked: false,
+                },
                 (SelectionKind::Linear, Some(kept)) => kept,
+                (SelectionKind::Linear, None) if made => SelectionKind::Object {
+                    inserted: false,
+                    marked: true,
+                },
                 _ => sel.kind.clone(),
             };
         }
@@ -236,6 +360,7 @@ impl Engine {
             selection_kind,
             rects,
             selection_words,
+            link_at_caret,
             ..
         } = evt
             && let Some(sel) = &self.selection
@@ -245,6 +370,7 @@ impl Engine {
             if matches!(sel.kind, SelectionKind::Object { .. }) {
                 rects.clear();
                 *selection_words = None;
+                *link_at_caret = self.link_at_caret(&[], sel);
             }
             if self.in_equation() {
                 *evt = self.selection_changed();

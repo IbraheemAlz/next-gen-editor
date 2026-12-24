@@ -29,9 +29,11 @@ async function writeNote(page: Page, kind: string, text: string, picture = false
     await settle(page);
 }
 
-/** The saved file, part by part, each as text. */
+/** The saved file, part by part, each as text; without the part that says when
+ *  and how often it was saved (#1068), which every save writes anew. */
 async function saved(page: Page): Promise<Record<string, string>> {
     const parts = zipEntries(await saveFile(page));
+    parts.delete('docProps/core.xml');
     return Object.fromEntries(
         [...parts].map(([name, read]) => [name, Buffer.from(read()).toString('latin1')]),
     );
