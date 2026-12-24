@@ -960,11 +960,21 @@ impl Covered {
                 out.names.push(b.name);
             }
         }
+        crate::sort::by(&mut out.ends, |(a, _), (b, _)| {
+            a.path.cmp_doc_order(&b.path)
+        });
         out
     }
 
+    /// Those that stand in the paragraph at `path`.
+    fn of(&self, path: &BlockPath) -> &[(LogicalPos, Vec<u8>)] {
+        let in_front = |(at, _): &(LogicalPos, Vec<u8>)| at.path.cmp_doc_order(path).is_lt();
+        let from = &self.ends[self.ends.partition_point(in_front)..];
+        &from[..from.iter().take_while(|(at, _)| at.path == *path).count()]
+    }
+
     pub(crate) fn any_in(&self, path: &BlockPath) -> bool {
-        self.ends.iter().any(|(at, _)| at.path == *path)
+        !self.of(path).is_empty()
     }
 
     /// Put those of the paragraph of `target` into `clip`, what is copied of
@@ -976,7 +986,7 @@ impl Covered {
         shown: &dyn Fn(u32) -> u32,
     ) {
         let from = shown(target.lo);
-        for (at, xml) in self.ends.iter().filter(|(at, _)| at.path == target.path) {
+        for (at, xml) in self.of(&target.path) {
             clip.push_marker(shown(at.offset).saturating_sub(from), xml.clone());
         }
     }
