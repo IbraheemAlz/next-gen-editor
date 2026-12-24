@@ -46,15 +46,24 @@ function visibleBottom(el: HTMLElement): number {
     return bottom;
 }
 
+/** How far from a selected picture (CSS px), so that its handles and the knob
+ *  that turns it stay free (issue #894). */
+export const PICTURE_ROOM = { below: 10, above: 36 };
+
 /** Where `el` goes: under the link; above it when the view ends there, and
  *  never past the page's right edge (in a right-to-left text most links
- *  start there). */
-export function placeBy(on: HTMLElement, box: LinkBox, el: HTMLElement): { x: number; y: number } {
-    const below = box.y + box.h;
+ *  start there). `room` is how far from it. */
+export function placeBy(
+    on: HTMLElement,
+    box: LinkBox,
+    el: HTMLElement,
+    room = { below: 0, above: 0 },
+): { x: number; y: number } {
+    const below = box.y + box.h + room.below;
     const end = on.getBoundingClientRect().top + below + el.offsetHeight;
     return {
         x: Math.max(0, Math.min(box.x, on.clientWidth - el.offsetWidth)),
-        y: end > visibleBottom(on) ? box.y - el.offsetHeight : below,
+        y: end > visibleBottom(on) ? box.y - room.above - el.offsetHeight : below,
     };
 }
 

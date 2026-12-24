@@ -6,7 +6,8 @@
  * rests on ({@link LinkTip}, issue #891).
  *
  * A cross-reference has the card too (issue #1035), without the tools: its
- * field decides what it says and where it leads.
+ * field decides what it says and where it leads. So has a picture with a link
+ * (issue #894), at its frame.
  *
  * The full stored address is always shown (`shownAddress`): a link's text can
  * say anything.
@@ -26,7 +27,7 @@ import {
 } from '@nge/core';
 import { focusEditorInput } from './focus';
 import { linkDialogFor } from './linkDialogState';
-import { deadLink, linkBox, onBox, pageOf, placeBy } from './linkPlace';
+import { PICTURE_ROOM, deadLink, linkBox, onBox, pageOf, placeBy } from './linkPlace';
 import { LinkTip } from './LinkTip';
 import { protectionGate } from './protectionGate';
 import './LinkCard.css';
@@ -58,7 +59,8 @@ export const LinkCard: Component = () => {
     const [at, setAt] = createSignal({ x: 0, y: 0 });
     createEffect(() => {
         const now = shown();
-        if (now && cardEl) setAt(placeBy(now.on, now.box, cardEl));
+        const room = state.selectionKind()?.kind === 'OBJECT' ? PICTURE_ROOM : undefined;
+        if (now && cardEl) setAt(placeBy(now.on, now.box, cardEl, room));
     });
 
     const hide = (): void => {
@@ -91,9 +93,9 @@ export const LinkCard: Component = () => {
             const x = e.clientX - origin.left;
             const y = e.clientY - origin.top;
             /* The query is queued behind the click's caret placement: once it
-               answers, the caret the state shows is the clicked one. A press
-               that placed none (a picture, another story) misses the link's
-               box. */
+               answers, the caret or the picture the state shows is the
+               clicked one. A press that placed none (outside the story being
+               edited) misses the link's box. */
             void cmd.getLinkContext().then(() => {
                 const box = act === acts ? linkBox(state, on, state.linkAtCaret()) : undefined;
                 if (box && onBox(box, x, y)) setPage(on);

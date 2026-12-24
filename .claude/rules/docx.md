@@ -1836,8 +1836,8 @@ Moved to `.claude/rules/doc-import.md`.
   joins the levels above it unless its `lvlText` spells them (`%1.%2`).
 - F9 order, `Engine::updated_references_and_tocs`: `SEQ`, `REF` / `NOTEREF`,
   the tables, then `PAGEREF`. A save updates none of them.
-- Not built: following a reference by Ctrl+click, chapter numbers, captions in
-  stories, bookmarks on the clipboard (#1035); citations (#1034).
+- Not built: chapter numbers, captions in stories, bookmarks on the clipboard
+  (#1035); citations (#1034).
 - Both tables inserted in review mode are recorded, and an update keeps the
   record (`toc_recorded`, `inserted_by`).
 - `caption` and `table of figures` are Word's built-in definitions
