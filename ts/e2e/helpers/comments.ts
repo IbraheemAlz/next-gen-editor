@@ -16,6 +16,8 @@ export interface CommentRow {
     text: string;
     resolved: boolean;
     parent_id?: number;
+    start_offset: number;
+    end_offset: number;
 }
 
 export const commentRows = (page: Page): Promise<CommentRow[]> =>

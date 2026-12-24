@@ -5,7 +5,8 @@
  *   - `TrackChangesButton`, `EditingModeMenu` — whether changes are recorded:
  *     one engine state (`state.isTrackingChanges()`, on every
  *     `SELECTION_CHANGED`), two places, as in Word for the web.
- *   - `NewCommentButton` — on the selected text; also stands on Insert.
+ *   - `NewCommentButton` — on the selected text; also stands on Insert. Its
+ *     words stay until the document has them (`commentDrafts`, issue #1164).
  *   - `CommentTools` — delete the comment the caret is in, go to the one
  *     before / after it, through the comments list itself (`commentFocus`).
  *   - `ShowCommentsButton` — the review column beside the page
@@ -35,6 +36,7 @@ import {
     type EngineHandle,
 } from '@nge/core';
 import { commentBeside } from './commentConnector';
+import { NEW_COMMENT, answerOf, commentDraftsFor, placeAgain } from './commentDrafts';
 import { commentFocusFor } from './commentFocus';
 import { createMenu } from './createMenu';
 import { createPopover } from './createPopover';
@@ -178,7 +180,8 @@ export const NewCommentButton: Component = () => {
     const state = createEditorState();
     const engine = useEngine();
     const [author, setAuthor] = authorOf(engine);
-    const [text, setText] = createSignal('');
+    const drafts = commentDraftsFor(engine);
+    const text = () => drafts.words(NEW_COMMENT) ?? '';
     /* Admitted by comments-only and tracked-changes protection, refused by
      * read-only and forms (issue #345). A comment stands in the body. */
     const gate = protectionGate(state, 'insertComment');
@@ -190,17 +193,32 @@ export const NewCommentButton: Component = () => {
     let box: HTMLTextAreaElement | undefined;
     const draft = createPopover({
         onOpen: () => {
-            setText('');
+            const range = state.selection();
+            const revision = state.documentRevision();
+            const begun = text() === '' ? undefined : placeAgain(drafts.place, range, revision);
+            if (begun !== undefined) void cmd.setSelection(begun, begun.end);
+            else drafts.place = range && { range, revision };
             box?.focus();
         },
     });
     const submit = async () => {
         const words = text().trim();
         if (words === '') return;
+        /* Closed at once: what is typed next is for the document. */
+        drafts.drop(NEW_COMMENT);
         draft.close();
         reviewPaneFor(engine).showNew();
-        await cmd.insertComment(words, author());
+        const answer = await answerOf(cmd.insertComment(words, author()));
+        if (answer !== undefined && answer.type !== 'ERROR') return;
+        /* Before what was written in the meantime. */
+        drafts.write(NEW_COMMENT, text() === '' ? words : `${words}\n${text()}`);
+        if (answer !== undefined) draft.show();
     };
+    const cancel = () => {
+        drafts.drop(NEW_COMMENT);
+        draft.close();
+    };
+    const waiting = () => text().trim() !== '' && !draft.open();
 
     return (
         <div class="nge-menu-button">
@@ -208,12 +226,20 @@ export const NewCommentButton: Component = () => {
                 class="nge-btn"
                 type="button"
                 aria-label={t('New comment')}
-                title={blocked() ?? t('New comment on selected range')}
+                title={
+                    blocked() ??
+                    t(waiting()
+                        ? 'Go on writing the comment you began'
+                        : 'New comment on selected range')
+                }
                 disabled={state.selection() === undefined || blocked() !== undefined}
                 {...draft.trigger}
             >
                 <Icon name="comment-add" />
                 <span class="nge-btn__word">{t('New Comment')}</span>
+                <Show when={waiting()}>
+                    <span class="nge-review__waiting" aria-hidden="true" />
+                </Show>
             </button>
             <Show when={draft.open()}>
                 <form
@@ -241,10 +267,10 @@ export const NewCommentButton: Component = () => {
                         placeholder={t('Comment text…')}
                         value={text()}
                         rows={3}
-                        onInput={(e) => setText(e.currentTarget.value)}
+                        onInput={(e) => drafts.write(NEW_COMMENT, e.currentTarget.value)}
                     />
                     <div class="nge-review__draft-actions">
-                        <button class="nge-btn" type="button" onClick={() => draft.close()}>
+                        <button class="nge-btn" type="button" onClick={cancel}>
                             {t('Cancel')}
                         </button>
                         <button

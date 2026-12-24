@@ -1503,6 +1503,7 @@ export const ARABIC: Words = {
         'غير متوفر أثناء تحرير رأس صفحة أو تذييل أو حاشية أو مربع نص',
     'New comment': 'تعليق جديد',
     'New comment on selected range': 'تعليق جديد على النص المحدد',
+    'Go on writing the comment you began': 'متابعة كتابة التعليق الذي بدأته',
     'New Comment': 'تعليق جديد',
     'Comment text': 'نص التعليق',
     'Comment text…': 'نص التعليق…',

@@ -29,11 +29,14 @@
  * (`commentFocusFor`): clicking a comment's on-canvas highlight
  * (`CommentHighlights`) selects its card here and scrolls it into view;
  * "Go to comment" sets the same focus, which emphasizes the highlight.
+ *
+ * Issue #1164 — an answer that is being written is kept outside the rail
+ * (`commentDrafts`): only the document that has taken it, Cancel and another
+ * document end it.
  */
 import {
     createEffect,
     createMemo,
-    createSignal,
     For,
     Show,
     onCleanup,
@@ -49,6 +52,7 @@ import {
     type LogicalPos,
     type LogicalRange,
 } from '@nge/core';
+import { answerOf, answerTo, commentDraftsFor } from './commentDrafts';
 import { commentFocusFor } from './commentFocus';
 import { createDocumentRows, createRowsInFlight } from './documentRows';
 import { Icon } from './icons';
@@ -164,10 +168,9 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
     const resolveGate = protectionGate(editorState, 'resolveComment');
     const deleteGate = protectionGate(editorState, 'deleteComment');
     const { rows, error, refresh } = createDocumentRows(engine, 'commentsSnapshot');
-    /* Issue #27 — one reply draft open at a time, keyed by the
-     * top-level comment id it replies to. */
-    const [replyFor, setReplyFor] = createSignal<number | null>(null);
-    const [replyText, setReplyText] = createSignal('');
+    const drafts = commentDraftsFor(engine);
+    createEffect(() => drafts.listed(rows() ?? []));
+    const answer = (c: CommentSnapshot) => drafts.words(answerTo(c));
     /* Issue #254 — the thread whose anchor the selection was moved to;
        issue #387 — shared with the on-canvas highlights. */
     const focus = commentFocusFor(engine);
@@ -238,27 +241,40 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
     });
     onCleanup(() => focus.setList(undefined));
 
-    const toggleReplyDraft = (id: number) => {
-        setReplyText('');
-        setReplyFor((cur) => (cur === id ? null : id));
+    const inCard = (id: number, selector: string) =>
+        listEl?.querySelector<HTMLElement>(`[data-comment-id="${id}"] ${selector}`);
+    /** Reply: the box with the answer begun there, or an empty one, which a
+     *  second press closes. An empty one elsewhere closes, one with words in it
+     *  stays in sight. */
+    const openAnswer = (c: CommentSnapshot) => {
+        const begun = answer(c);
+        for (const { root } of threads()) {
+            if (answer(root) === '') drafts.drop(answerTo(root));
+        }
+        if (begun === '') return;
+        if (begun === undefined) drafts.write(answerTo(c), '');
+        inCard(c.id, '.nge-cm__reply-textarea')?.focus();
     };
-
-    /* Focus the reply textarea only on an actual open (issue #35
-     * family). A creation-time ref would also re-fire when refresh()
-     * rebuilds the referentially-keyed thread list and remounts an
-     * open draft — yanking focus from wherever the user put it. The
-     * effect runs post-render, so the textarea ref is connected. */
-    let replyTextareaEl: HTMLTextAreaElement | undefined;
-    createEffect(() => {
-        if (replyFor() !== null) replyTextareaEl?.focus();
-    });
-    const submitReply = async (parentId: number) => {
-        const text = replyText().trim();
+    /** The box goes; the focus that was in it goes to the button it hangs
+     *  from. */
+    const closeAnswer = (c: CommentSnapshot) => {
+        const held = inCard(c.id, '.nge-cm__reply-draft')?.contains(document.activeElement);
+        drafts.drop(answerTo(c));
+        if (held) inCard(c.id, '.nge-cm__answer')?.focus();
+    };
+    const sending = createRowsInFlight<string>();
+    const submitAnswer = (c: CommentSnapshot) => {
+        const text = answer(c)?.trim() ?? '';
         if (text === '') return;
-        await cmd.replyToComment(parentId, text, props.defaultAuthor ?? 'You');
-        setReplyText('');
-        setReplyFor(null);
-        await refresh();
+        void sending.run(answerTo(c), async () => {
+            const reply = await answerOf(
+                cmd.replyToComment(c.id, text, props.defaultAuthor ?? 'You'),
+            );
+            /* Refused, or the engine stopped: the words stay in the box. */
+            if (reply === undefined || reply.type === 'ERROR') return;
+            closeAnswer(c);
+            await refresh();
+        });
     };
 
     /* Issue #254 / #266 — refetch on every document mutation, not only on
@@ -272,8 +288,6 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
         const unsub = engine.subscribe((evt) => {
             if (evt.type === 'DOCUMENT_LOADED' || evt.type === 'DOCUMENT_CLOSED') {
                 setActiveId(null);
-                /* The draft answers a comment of the last document. */
-                setReplyFor(null);
             } else if (evt.type === 'RECOVERED') {
                 setActiveId(null);
             } else if (evt.type === 'PAINTED') {
@@ -385,13 +399,13 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                 </Show>
                                 <div class="nge-cm__actions">
                                     <button
-                                        class="nge-btn nge-cm__action"
+                                        class="nge-btn nge-cm__action nge-cm__answer"
                                         type="button"
                                         aria-label={t('Reply to comment')}
-                                        aria-expanded={replyFor() === thread.root.id}
+                                        aria-expanded={answer(thread.root) !== undefined}
                                         disabled={replyGate.locked()}
                                         title={replyGate.title(t('Reply'))}
-                                        onClick={() => toggleReplyDraft(thread.root.id)}
+                                        onClick={() => openAnswer(thread.root)}
                                     >
                                         {t('Reply')}
                                     </button>
@@ -417,34 +431,42 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                         {t('Delete')}
                                     </button>
                                 </div>
-                                <Show when={replyFor() === thread.root.id}>
+                                <Show when={answer(thread.root) !== undefined}>
                                     <div
                                         class="nge-cm__reply-draft"
                                         role="form"
                                         aria-label={t('Reply to comment')}
                                     >
                                         <textarea
-                                            ref={(el) => (replyTextareaEl = el)}
                                             class="nge-cm__reply-textarea"
-                                            dir={replyText() === '' ? undefined : 'auto'}
+                                            dir={answer(thread.root) === '' ? undefined : 'auto'}
                                             placeholder={t('Reply…')}
                                             rows={2}
-                                            value={replyText()}
-                                            onInput={(e) => setReplyText(e.currentTarget.value)}
+                                            readOnly={sending.has(answerTo(thread.root))}
+                                            value={answer(thread.root) ?? ''}
+                                            onInput={(e) =>
+                                                drafts.write(
+                                                    answerTo(thread.root),
+                                                    e.currentTarget.value,
+                                                )
+                                            }
                                         />
                                         <div class="nge-cm__reply-draft-actions">
                                             <button
                                                 class="nge-btn nge-cm__action"
                                                 type="button"
-                                                onClick={() => toggleReplyDraft(thread.root.id)}
+                                                onClick={() => closeAnswer(thread.root)}
                                             >
                                                 {t('Cancel')}
                                             </button>
                                             <button
                                                 class="nge-btn nge-btn--primary nge-cm__action"
                                                 type="button"
-                                                disabled={replyText().trim() === '' || replyGate.locked()}
-                                                onClick={() => void submitReply(thread.root.id)}
+                                                disabled={
+                                                    !answer(thread.root)?.trim() ||
+                                                    replyGate.locked()
+                                                }
+                                                onClick={() => submitAnswer(thread.root)}
                                             >
                                                 {t('Reply')}
                                             </button>
