@@ -119,6 +119,26 @@ impl<K: Eq + Hash, V> Shared<Parts<K, V>> {
     }
 }
 
+impl<K: Clone + Eq + Hash, V: Clone + PartialEq> Shared<Parts<K, V>> {
+    /// Made anew, it is the very same table as `before` where it says the
+    /// same, and has the very same entries where those do.
+    pub(crate) fn share(&mut self, before: &Self) {
+        if self.same(before) {
+            return;
+        }
+        let mut same = self.len() == before.len();
+        for (key, now) in &mut self.0 {
+            match before.0.get(key) {
+                Some(then) if then == now => *now = then.clone(),
+                _ => same = false,
+            }
+        }
+        if same {
+            *self = before.clone();
+        }
+    }
+}
+
 impl<K, V> Default for Parts<K, V> {
     fn default() -> Self {
         Self(HashMap::new())

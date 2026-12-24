@@ -132,6 +132,11 @@ fn rows_of(e: &mut Engine, rounds: usize, page: usize) -> String {
         rows[6].push(keystroke(e, drag));
         e.selection = caret;
     }
+    medians(&rows)
+}
+
+/// The median of each of `rows`, as (command + broadcasts).
+fn medians(rows: &[Vec<(f64, f64)>]) -> String {
     let cells = rows.iter().map(|r| {
         let cmd = median(r.iter().map(|x| x.0).collect());
         let after = median(r.iter().map(|x| x.1).collect());
@@ -224,6 +229,43 @@ fn profile_long_document() {
                 ),
                 if whole { "all pages" } else { "first pages" },
             );
+        }
+    }
+}
+
+/// Issue #1337 — a letter and Backspace in a footnote and in a header of 500
+/// pages, with the first pages only and with every page laid out.
+#[test]
+#[ignore = "manual timing harness, not a correctness gate"]
+fn profile_a_letter_beside_the_text() {
+    let note = Command::InsertFootnote {
+        at: Some(bpos_top(1, 0)),
+    };
+    let header = Command::EnterHeaderFooter {
+        page: 0,
+        area: bridge::HeaderFooterArea::Header,
+        slot: None,
+    };
+    for (name, enter) in [("footnote", note), ("header", header)] {
+        for whole in [false, true] {
+            let mut e = shell_engine("500p");
+            if whole {
+                e.lazy_layout.min_target_y = 1.0e9;
+            }
+            place_caret(&mut e, 0, 0);
+            keystroke(&mut e, enter.clone());
+            keystroke(&mut e, insert("some words"));
+            let mut rows = [Vec::new(), Vec::new()];
+            for _ in 0..9 {
+                rows[0].push(keystroke(&mut e, insert("x")));
+                let delete = Command::DeleteAtCaret {
+                    forward: false,
+                    by_word: false,
+                };
+                rows[1].push(keystroke(&mut e, delete));
+            }
+            let pages = e.layout_snapshot.borrow().as_ref().map(|s| s.pages.len());
+            eprintln!("{name:<9} whole={whole:<5} {pages:?}  {}", medians(&rows));
         }
     }
 }
