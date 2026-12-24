@@ -114,6 +114,9 @@ fn resolve_list_markers(doc: &mut DocumentTree) {
 }
 
 fn to_layout_geometry(g: &engine::PageGeometry) -> LayoutPageGeometry {
+    /* Issue #872 — an exact margin: the distance, and that it is one. */
+    let exact = g.exact_margins();
+    let g = g.with_margin_distances();
     LayoutPageGeometry {
         width: g.width,
         height: g.height,
@@ -125,6 +128,7 @@ fn to_layout_geometry(g: &engine::PageGeometry) -> LayoutPageGeometry {
         },
         header_offset: g.header_offset,
         footer_offset: g.footer_offset,
+        exact,
     }
 }
 

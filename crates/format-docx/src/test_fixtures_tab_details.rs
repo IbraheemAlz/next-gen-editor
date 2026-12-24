@@ -105,10 +105,13 @@ pub const NUMBER_CELL_TEXTS: [&str; 6] = ["1,234.50", "12.5", "7", "abc", "-3.25
 /// The width of its cells, twips: they have no padding.
 pub const NUMBER_CELL_TWIPS: u32 = 1600;
 
-/// Its columns: the tab stops `(kind, twips)` of the column's paragraphs, the
-/// properties behind them, and what stands in front of their text. The last
-/// two are the columns of a table of their own.
-pub const NUMBER_CELL_COLUMNS: [(&[(&str, u32)], &str, &str); 8] = [
+/// A column of [`word_number_cells_docx`]: the tab stops `(kind, twips)` of its
+/// paragraphs, the properties behind them, and what stands in front of their
+/// text.
+pub type NumberColumn = (&'static [(&'static str, u32)], &'static str, &'static str);
+
+/// Its columns. The last two are those of a table of their own.
+pub const NUMBER_CELL_COLUMNS: [NumberColumn; 8] = [
     (&[("decimal", 1000)], "", ""),
     (&[("left", 400), ("decimal", 1000)], "", ""),
     (&[("decimal", 600), ("decimal", 1200)], "", ""),
@@ -122,7 +125,7 @@ pub const NUMBER_CELL_COLUMNS: [(&[(&str, u32)], &str, &str); 8] = [
 /// Issue #882 — [`NUMBER_CELL_TEXTS`] in cells whose paragraphs hold a decimal
 /// tab stop, and no tab but where the column says so.
 pub fn word_number_cells_docx() -> Vec<u8> {
-    let table = |columns: &[(&[(&str, u32)], &str, &str)]| {
+    let table = |columns: &[NumberColumn]| {
         let width = NUMBER_CELL_TWIPS as usize * columns.len();
         let grid = format!("<w:gridCol w:w=\"{NUMBER_CELL_TWIPS}\"/>").repeat(columns.len());
         let rows: String = NUMBER_CELL_TEXTS

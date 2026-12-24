@@ -66,6 +66,9 @@ fn twips_pt(twips: i32) -> f32 {
 }
 
 fn to_paginate_geometry(g: engine::PageGeometry) -> layout::PaginatePageGeometry {
+    /* Issue #872 — an exact margin: the distance, and that it is one. */
+    let exact = g.exact_margins();
+    let g = g.with_margin_distances();
     layout::PaginatePageGeometry {
         width: g.width,
         height: g.height,
@@ -77,6 +80,7 @@ fn to_paginate_geometry(g: engine::PageGeometry) -> layout::PaginatePageGeometry
         },
         header_offset: g.header_offset,
         footer_offset: g.footer_offset,
+        exact,
     }
 }
 
