@@ -7,6 +7,7 @@
 
 use engine::form_field::FormField;
 use engine::html::escape_attr_into;
+use engine::text_input::{REPLACEMENT, is_xml_char};
 use engine::{FieldInstruction, FieldSource, MAX_FONT_SIZE_PT, MIN_FONT_SIZE_PT};
 
 use crate::le::{u16_at, u32_at};
@@ -58,18 +59,24 @@ impl Rest<'_> {
         Some(v)
     }
 
-    /// As many characters as the word in front of them says.
+    /// As many characters as the word in front of them says, in one line and
+    /// without those no XML can hold.
     fn counted(&mut self) -> Option<String> {
         let (text, rest) = {
             let len = 2 * usize::from(self.word()?);
             (self.0.get(..len)?, &self.0[len..])
         };
-        let units: Vec<u16> = text
+        let units = text
             .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .collect();
+            .map(|c| u16::from_le_bytes([c[0], c[1]]));
         self.0 = rest;
-        Some(String::from_utf16_lossy(&units))
+        let clean = |c: char| match c {
+            c if c < ' ' => ' ',
+            c if is_xml_char(c) => c,
+            _ => REPLACEMENT,
+        };
+        let chars = char::decode_utf16(units).map(|c| clean(c.unwrap_or(REPLACEMENT)));
+        Some(chars.collect())
     }
 
     /// An `Xstz` (2.9.355): the same with a zero behind it.
@@ -188,6 +195,12 @@ impl Form {
             data,
             is_text: kind == 0,
         })
+    }
+
+    /// How long it is as `<w:ffData>`: an entry of a list takes two bytes in
+    /// the file at least, and more here.
+    pub(crate) fn len(&self) -> usize {
+        self.data.len()
     }
 
     /// `true` for a place to type in.

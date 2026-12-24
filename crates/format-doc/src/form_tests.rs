@@ -6,7 +6,8 @@ use engine::form_field::{self, FormField};
 use engine::{Block, DocumentTree, InlineKind, MarkerRole, Paragraph, ProtectionEdit};
 
 use crate::describe::assert_survives_a_save;
-use crate::test_builder::{DocSpec, Para, Run, build, run, sprm};
+use crate::test_builder::forms::{First, data, field, plain, special};
+use crate::test_builder::{DocSpec, Para, Run, build, sprm};
 use crate::{LegacyContent, NotImported, read_doc};
 
 /// The document as it is after a save, and what the import left out.
@@ -21,79 +22,6 @@ fn import(spec: &DocSpec) -> (DocumentTree, Vec<(LegacyContent, u32)>) {
 fn paragraphs(d: &DocumentTree) -> Vec<Paragraph> {
     let own = |b: &Block| b.as_paragraph().cloned();
     d.blocks.iter().filter_map(own).collect()
-}
-
-fn xstz(text: &str) -> Vec<u8> {
-    let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
-    let mut out = (units.len() as u16 - 1).to_le_bytes().to_vec();
-    out.extend(units.iter().flat_map(|u| u.to_le_bytes()));
-    out
-}
-
-/// A place to type in with its first text, or a box or a list with its first
-/// state.
-enum First {
-    Text(&'static str),
-    State(u16),
-}
-
-/// The data of a form field: its bits, the longest text and the size of the
-/// box, its name, how it is at first, and format, help and status line.
-fn data(
-    bits: u16,
-    [longest, size]: [u16; 2],
-    name: &str,
-    first: First,
-    texts: [&str; 3],
-    entries: &[&str],
-) -> Vec<u8> {
-    let mut b = vec![0u8; 0x44];
-    b[4] = 0x44;
-    b.extend([0xFF; 4]);
-    for word in [bits, longest, size] {
-        b.extend(word.to_le_bytes());
-    }
-    b.extend(xstz(name));
-    match first {
-        First::Text(text) => b.extend(xstz(text)),
-        First::State(state) => b.extend(state.to_le_bytes()),
-    }
-    for text in texts.into_iter().chain(["", ""]) {
-        b.extend(xstz(text));
-    }
-    if bits & 3 == 2 {
-        b.extend([0xFF, 0xFF]);
-        b.extend((entries.len() as u16).to_le_bytes());
-        b.extend([0, 0]);
-        for entry in entries {
-            let entry = xstz(entry);
-            b.extend(&entry[..entry.len() - 2]);
-        }
-    }
-    let length = b.len() as u32;
-    b[..4].copy_from_slice(&length.to_le_bytes());
-    b
-}
-
-fn special(c: &str) -> Run {
-    run(c, sprm::special(true))
-}
-
-fn plain(text: &str) -> Run {
-    run(text, Vec::new())
-}
-
-/// The field `code` whose data stands at `at`, with its result.
-fn field(code: &str, at: usize, result: &str) -> Vec<Run> {
-    let mut runs = vec![
-        special("\u{13}"),
-        plain(&format!(" {code} ")),
-        run("\u{1}", sprm::field_data(at as u32)),
-        special("\u{14}"),
-    ];
-    runs.extend((!result.is_empty()).then(|| plain(result)));
-    runs.push(special("\u{15}"));
-    runs
 }
 
 /// `before`, the field, `after`.
@@ -327,6 +255,24 @@ fn damaged_form_fields_are_counted() {
         let import = read_doc(&build(&spec)).expect("the built document imports");
         assert_eq!(import.not_imported.len(), 1, "cut at {cut}");
     }
+}
+
+/// Whatever stands in the texts of a form field, the document can be saved.
+#[test]
+fn a_form_field_says_nothing_that_no_xml_can_hold() {
+    let bad = "a\u{1}\r\u{B}\u{FFFF}\"<&\u{0}b";
+    let mut spec = DocSpec::new(vec![asks("", field("FORMDROPDOWN", 0, ""), "")]);
+    spec.data = data(2, [0, 0], bad, First::State(0), [bad, bad, bad], &[bad]);
+    let (d, lost) = import(&spec);
+    assert_eq!(lost, []);
+    let p = paragraphs(&d);
+    let (list, xml) = the_field(&p[0]);
+    let clean = "a   \u{FFFD}\"<& b".to_owned();
+    let one = FormField::DropDown {
+        entries: vec![clean],
+        selected: 0,
+    };
+    assert_eq!((list, xml.chars().any(|c| c < ' ')), (&one, false));
 }
 
 /// What may be changed in a protected document, by the bits of its properties.

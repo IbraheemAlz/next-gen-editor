@@ -46,6 +46,7 @@
 
 pub mod art;
 pub mod changes;
+pub mod forms;
 pub mod lists;
 pub mod protect;
 pub mod stories;
@@ -184,6 +185,13 @@ pub struct DocSpec {
     pub physical_order: Vec<usize>,
     /// `Prc` grpprls a Prm1 can name.
     pub prcs: Vec<Vec<u8>>,
+    /// Pieces the file says to have its text for behind its own end.
+    pub lost_pieces: Vec<usize>,
+    /// The runs and paragraphs one page of formatting holds at most; 0 = as
+    /// many as fit.
+    pub runs_per_page: usize,
+    /// No page says anything about the run in front of its first one.
+    pub gaps: bool,
     /// Sections: `(end_cp, sepx grpprl)`. Empty = no `PlcfSed`.
     pub sections: Vec<(u32, Vec<u8>)>,
     /// The `Data` stream's bytes (written only when not empty).
@@ -240,6 +248,9 @@ impl DocSpec {
             pieces: Vec::new(),
             physical_order: Vec::new(),
             prcs: Vec::new(),
+            lost_pieces: Vec::new(),
+            runs_per_page: 0,
+            gaps: false,
             sections: Vec::new(),
             data: Vec::new(),
             fast_saved: false,
@@ -1148,8 +1159,12 @@ fn entries<'a>(mut ranges: Vec<(u32, u32, Option<&'a [u8]>)>) -> Vec<Entry<'a>> 
 
 /// Pack `entries` into FKP pages appended to `word`; returns the bin
 /// table (aFc[n + 1] + aPn[n]).
-fn write_fkps(word: &mut Vec<u8>, entries: &[Entry<'_>], papx: bool) -> Vec<u8> {
-    let max_runs = if papx { 0x1D } else { 0x65 };
+fn write_fkps(spec: &DocSpec, word: &mut Vec<u8>, entries: &[Entry<'_>], papx: bool) -> Vec<u8> {
+    let max_runs = match spec.runs_per_page {
+        0 if papx => 0x1D,
+        0 => 0x65,
+        n => n,
+    };
     let per_run = if papx { 13 } else { 1 };
     let mut fcs: Vec<u32> = Vec::new();
     let mut pns: Vec<u32> = Vec::new();
@@ -1161,6 +1176,7 @@ fn write_fkps(word: &mut Vec<u8>, entries: &[Entry<'_>], papx: bool) -> Vec<u8> 
         /* Property data grows down from byte 511 (the crun byte). */
         let mut top = 511usize;
         let mut offsets: Vec<u8> = Vec::new();
+        i += usize::from(spec.gaps && i > 0 && i + 1 < entries.len());
         let first = i;
         while i < entries.len() && offsets.len() < max_runs {
             let crun = offsets.len() + 1;
@@ -1344,8 +1360,8 @@ pub fn streams(spec: &DocSpec) -> (Vec<u8>, Vec<u8>) {
             (fc, fc + len, Some(grpprl_and_istd[*pi].as_slice()))
         })
         .collect();
-    let plc_chpx = write_fkps(&mut word, &entries(chpx_ranges), false);
-    let plc_papx = write_fkps(&mut word, &entries(papx_ranges), true);
+    let plc_chpx = write_fkps(spec, &mut word, &entries(chpx_ranges), false);
+    let plc_papx = write_fkps(spec, &mut word, &entries(papx_ranges), true);
 
     /* Sepx: cb + grpprl, at even offsets. */
     let mut sepx_at = Vec::new();
@@ -1374,6 +1390,12 @@ pub fn streams(spec: &DocSpec) -> (Vec<u8>, Vec<u8>) {
             Encoding::Compressed => (piece_byte[pi] * 2) | 0x4000_0000,
             Encoding::Utf16 => piece_byte[pi],
         };
+        let fc = fc
+            + if spec.lost_pieces.contains(&pi) {
+                1 << 24
+            } else {
+                0
+            };
         plc_pcd.extend_from_slice(&0u16.to_le_bytes());
         plc_pcd.extend_from_slice(&fc.to_le_bytes());
         plc_pcd.extend_from_slice(&p.prm.to_le_bytes());

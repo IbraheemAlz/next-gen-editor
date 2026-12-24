@@ -737,6 +737,10 @@ fn the_values_replay_from_the_journal() {
 #[path = "form_field_tests.rs"]
 mod form_fields;
 
+/// Issue #1083 — those of a Word 97-2003 `.doc`.
+#[path = "doc_form_tests.rs"]
+mod old_doc_forms;
+
 fn query(text: &str) -> bridge::FindQuery {
     bridge::FindQuery {
         text: text.into(),

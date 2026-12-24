@@ -785,6 +785,7 @@ impl<'a> Walk<'a> {
         {
             self.budget.copied(bytes.len())?;
             let form = Form::read(bytes, code);
+            self.budget.copied(form.as_ref().map_or(0, Form::len))?;
             fields.is_form(form);
         }
         Ok(())
