@@ -40,6 +40,7 @@ const C_F_ITALIC: u16 = 0x0836;
 const C_F_STRIKE: u16 = 0x0837;
 const C_F_SMALL_CAPS: u16 = 0x083A;
 const C_F_CAPS: u16 = 0x083B;
+const C_F_VANISH: u16 = 0x083C;
 const C_F_D_STRIKE: u16 = 0x2A53;
 const C_KUL: u16 = 0x2A3E;
 const C_ICO: u16 = 0x2A42;
@@ -55,6 +56,9 @@ const C_F_BIDI: u16 = 0x085A;
 const C_F_BOLD_BI: u16 = 0x085C;
 const C_F_ITALIC_BI: u16 = 0x085D;
 const C_HPS_BI: u16 = 0x4A61;
+const C_DXA_SPACE: u16 = 0x8840;
+const C_HPS_POS: u16 = 0x4845;
+const C_CHAR_SCALE: u16 = 0x4852;
 
 // Paragraph sprms (2.6.2).
 const P_ISTD: u16 = 0x4600;
@@ -176,7 +180,8 @@ const T_BOLD_CS: usize = 3;
 const T_ITALIC_CS: usize = 4;
 const T_CAPS: usize = 5;
 const T_SMALL_CAPS: usize = 6;
-const TOGGLED: usize = 7;
+const T_VANISH: usize = 7;
+const TOGGLED: usize = 8;
 
 /// The engine slot of toggled property `i`.
 fn toggled(s: &mut SpanStyle, i: usize) -> &mut Option<bool> {
@@ -187,6 +192,7 @@ fn toggled(s: &mut SpanStyle, i: usize) -> &mut Option<bool> {
         T_BOLD_CS => &mut s.bold_cs,
         T_ITALIC_CS => &mut s.italic_cs,
         T_CAPS => &mut s.caps,
+        T_VANISH => &mut s.vanish,
         _ => &mut s.small_caps,
     }
 }
@@ -231,6 +237,7 @@ impl CharProps {
             C_F_ITALIC_BI => self.toggles[T_ITALIC_CS] = toggle,
             C_F_CAPS => self.toggles[T_CAPS] = toggle,
             C_F_SMALL_CAPS => self.toggles[T_SMALL_CAPS] = toggle,
+            C_F_VANISH => self.toggles[T_VANISH] = toggle,
             C_F_BIDI => self.rtl = toggle,
             /* Kul (2.9.135), mapped by meaning onto the variants the
             renderer draws — the same folding the .docx reader applies to
@@ -271,6 +278,26 @@ impl CharProps {
             C_HPS_BI => {
                 if let Some(h) = u16_of(p) {
                     s.font_size_cs = Some(half_points(h));
+                }
+            }
+            /* Issue #855 — character spacing (twips), position (half-points)
+            and scale (percent). */
+            C_DXA_SPACE => {
+                if let Some(v) = u16_of(p) {
+                    s.advanced.spacing_twips = Some(i32::from(v as i16));
+                    s.advanced = s.advanced.clamped();
+                }
+            }
+            C_HPS_POS => {
+                if let Some(v) = u16_of(p) {
+                    s.advanced.position_half_pt = Some(i32::from(v as i16));
+                    s.advanced = s.advanced.clamped();
+                }
+            }
+            C_CHAR_SCALE => {
+                if let Some(v) = u16_of(p) {
+                    s.advanced.scale_pct = Some(v);
+                    s.advanced = s.advanced.clamped();
                 }
             }
             C_ISTD => self.istd = u16_of(p),

@@ -127,7 +127,7 @@ const OffsetField: Component<{
             </select>
             <Show when={props.value.way !== 'normal'}>
                 <input
-                    class="nge-form__input nge-font-dialog__size"
+                    class="nge-form__input nge-font-dialog__by"
                     type="number"
                     min={0}
                     max={MAX_OFFSET_PT}

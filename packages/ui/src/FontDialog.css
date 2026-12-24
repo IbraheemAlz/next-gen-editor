@@ -59,8 +59,14 @@
 
 .nge-font-dialog__offsets {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    grid-template-columns: 1fr 2fr 2fr;
     gap: var(--nge-space-3);
+}
+
+.nge-font-dialog__by {
+    flex: none;
+    width: 68px;
+    font-variant-numeric: tabular-nums;
 }
 
 .nge-font-dialog__size {
@@ -105,4 +111,10 @@
 /* The toolbar opener (`FontPickers`). */
 .nge-font__more {
     white-space: nowrap;
+}
+
+@media (max-width: 560px) {
+    .nge-font-dialog__offsets {
+        grid-template-columns: 1fr;
+    }
 }

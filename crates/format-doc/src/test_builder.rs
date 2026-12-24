@@ -599,6 +599,22 @@ pub mod sprm {
     pub fn small_caps(on: bool) -> Vec<u8> {
         prl(0x083A, &[u8::from(on)])
     }
+    /// `sprmCFVanish` with a raw ToggleOperand.
+    pub fn hidden_operand(operand: u8) -> Vec<u8> {
+        prl(0x083C, &[operand])
+    }
+    /// `sprmCDxaSpace`: character spacing in twips.
+    pub fn char_spacing(twips: i16) -> Vec<u8> {
+        prl(0x8840, &twips.to_le_bytes())
+    }
+    /// `sprmCCharScale`: percent.
+    pub fn char_scale(percent: u16) -> Vec<u8> {
+        prl(0x4852, &percent.to_le_bytes())
+    }
+    /// `sprmCHpsPos`: half-points above the baseline.
+    pub fn char_position(half_points: i16) -> Vec<u8> {
+        prl(0x4845, &half_points.to_le_bytes())
+    }
     /// `sprmCIss`: 0 normal, 1 superscript, 2 subscript.
     pub fn vert_align(iss: u8) -> Vec<u8> {
         prl(0x2A48, &[iss])

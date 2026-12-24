@@ -1102,6 +1102,45 @@ fn toggle_operands_resolve_against_the_style_chain() {
     assert_eq!(at(ps[1], "bold").bold, Some(true));
 }
 
+/// Issues #857 / #855 — hidden text of a `.doc` stays hidden (its text and
+/// its mark), and the character spacing, scale and position come across.
+#[test]
+fn hidden_text_and_character_spacing_come_across() {
+    let mut spec = styled_sample();
+    spec.paragraphs = vec![
+        Para::new(
+            vec![
+                run("seen", Vec::new()),
+                run("SECRET", sprm::hidden_operand(1)),
+                run(
+                    "wide",
+                    cat(&[
+                        sprm::char_spacing(-15),
+                        sprm::char_scale(150),
+                        sprm::char_position(-12),
+                    ]),
+                ),
+            ],
+            Vec::new(),
+        ),
+        Para {
+            mark_chpx: sprm::hidden_operand(1),
+            ..Para::new(vec![run("GONE", sprm::hidden_operand(1))], Vec::new())
+        },
+        Para::new(vec![run("shown", sprm::hidden_operand(0))], Vec::new()),
+    ];
+    let doc = import(&spec).document;
+    let text = doc.to_plain_text();
+    assert_eq!(text.trim_end(), "seenwide\nshown");
+    let ps = paragraphs(&doc);
+    assert_eq!(ps[0].text, "seenSECRETwide", "it is in the document");
+    let wide = style_at(ps[0], 11).advanced;
+    assert_eq!(
+        (wide.spacing_twips, wide.scale_pct, wide.position_half_pt),
+        (Some(-15), Some(150), Some(-12))
+    );
+}
+
 /// Direct fonts name the font table's faces; an index past the table is
 /// ignored; the mark's own formatting becomes `mark_style`.
 #[test]
