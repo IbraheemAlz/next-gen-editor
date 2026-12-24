@@ -337,6 +337,13 @@ fn a_crash_loses_nothing_of_it() {
     assert_eq!(record.created, at("2026-12-24T16:30:05Z"));
     assert_eq!(record.saved, at("2026-12-24T19:30:05Z"));
     assert_eq!(record.revision, Some(2));
+
+    /* An opened file says it itself, and whether it was changed is kept. */
+    let source = bound_docx("<w:p><w:r><w:t>text</w:t></w:r></w:p>", "T");
+    let mut e = open(&source);
+    assert_eq!(parts(&save(&mut crash(&e))), parts(&source));
+    typed(&mut e, "new ");
+    assert_eq!(said(&save(&mut crash(&e))).record.revision, Some(4));
 }
 
 #[test]

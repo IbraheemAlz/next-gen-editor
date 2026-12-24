@@ -39,9 +39,10 @@ impl FileSays {
         self.written.then_some(&self.record)
     }
 
-    /// For a crash snapshot; nothing when there is nothing to say.
-    pub(crate) fn captured(&self, seq: u64) -> Option<FileSays> {
-        let says = self.written || self.record != FileRecord::default();
+    /// For a crash snapshot: what neither the `opened` file nor, without
+    /// one, an empty record says.
+    pub(crate) fn captured(&self, seq: u64, opened: bool) -> Option<FileSays> {
+        let says = self.written || !opened && self.record != FileRecord::default();
         says.then(|| FileSays {
             changed: self.changed || self.seq != seq,
             ..self.clone()
