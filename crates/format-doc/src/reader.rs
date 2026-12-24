@@ -28,7 +28,8 @@
 //! character style.
 //!
 //! What is no text of its own (a field's characters, a note's number, a
-//! bookmark's end) comes from [`crate::fields`] and [`crate::anchors`].
+//! bookmark's end, a picture) comes from [`crate::fields`],
+//! [`crate::anchors`] and [`crate::art`].
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
