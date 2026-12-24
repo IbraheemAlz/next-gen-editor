@@ -216,7 +216,10 @@ fn the_old_file_goes_with_the_last_picture_that_shows_it() {
             slot: None,
         },
     );
-    let logo = the_picture(&mut e);
+    let logo = pictures(&mut e)
+        .into_iter()
+        .find(|im| im.story_area.is_some())
+        .expect("the one in the header");
     apply(&mut e, replace(&logo));
     let package = Package::of(save(&mut e));
     assert!(
