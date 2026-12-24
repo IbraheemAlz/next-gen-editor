@@ -49,6 +49,8 @@ written back. */
 mod tab_stop_tests;
 #[doc(hidden)]
 pub mod test_fixtures;
+#[cfg(test)]
+mod word_look_tests;
 pub mod writer;
 
 pub use error::{DocxError, DocxWarning, WriteNote};

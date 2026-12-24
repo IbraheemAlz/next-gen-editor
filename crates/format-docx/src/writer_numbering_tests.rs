@@ -118,14 +118,25 @@ fn a_list_switched_off_again_leaves_nothing_behind() {
     assert_eq!((count("<w:num "), count("<w:abstractNum ")), (1, 1));
 
     /* A package that never had the part does not get one for nothing: no
-    part, no relationship, no content type. */
+    part, no relationship, no content type. What stays is the definition of
+    "List Paragraph", as in a file Word saves (#932). */
     let plain = docx_with_body("<w:p><w:r><w:t>one</w:t></w:r></w:p>");
     let archive = read_docx(&plain).expect("read");
     let on = toggled(&archive.document, 0, Number);
     let off = on.clear_list_item_on_range(at(0), at(0));
     assert!(off.numbering.dirty);
+    let mut unlisted = off.clone();
+    unlisted.styles.clone_from(&archive.document.styles);
+    unlisted
+        .char_styles
+        .clone_from(&archive.document.char_styles);
+    unlisted.styles_dirty = false;
     let zero_edit = write_docx(&archive, &archive.document).expect("write");
-    assert_eq!(write_docx(&archive, &off).expect("write"), zero_edit);
+    assert_eq!(write_docx(&archive, &unlisted).expect("write"), zero_edit);
+    let package = write_docx(&archive, &off).expect("write");
+    let again = read_docx(&package).expect("read");
+    assert!(again.document.styles.contains_key("ListParagraph"));
+    assert_eq!(again.document.nth_paragraph(0).unwrap().style_id, None);
     assert_eq!(
         saved(&archive, &on).matches("<w:num ").count(),
         1,

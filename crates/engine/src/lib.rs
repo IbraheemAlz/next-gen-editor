@@ -408,6 +408,8 @@ pub mod theme;
 pub mod toc;
 /// Issue #860 — the text watermark of the headers.
 pub mod watermark;
+/// Issue #932 - what a document that does not say looks like, and a new one.
+pub mod word_defaults;
 /// Epic #555 rows 20 / 22, issue #598 — the ONE word model (double-click,
 /// drag by words, Ctrl+arrows, Ctrl+Backspace / Delete).
 pub mod words;
@@ -10905,13 +10907,22 @@ impl DocumentTree {
         ) {
             half.run = half.run.clone().merged_with(patch);
         }
-        let mut styles = self.styles.clone();
-        styles.insert(style_id.to_string(), def);
-        /* Re-resolve every paragraph's cascaded para props against the
-        mutated table (the run half folds at span-materialize time, so
-        it re-cascades for free). Recomputing unstyled paragraphs too
-        is a harmless idempotent fold — cheaper than chain-membership
-        bookkeeping and immune to basedOn re-parenting edge cases. */
+        let mut next = Self {
+            char_styles,
+            styles_dirty: true,
+            ..self.clone()
+        };
+        next.styles.insert(style_id.to_string(), def);
+        Some(next.with_styles_applied())
+    }
+
+    /// Every paragraph of the body, the headers and the footers resolved
+    /// again against the style table and the document defaults (the run half
+    /// folds at span-materialize time, so it re-cascades for free).
+    /// Recomputing unstyled paragraphs too is a harmless idempotent fold —
+    /// cheaper than chain-membership bookkeeping and immune to basedOn
+    /// re-parenting edge cases.
+    pub(crate) fn with_styles_applied(mut self) -> Self {
         fn recompute_block(b: &mut Block, cascade: &StyleCascade<'_>, defaults: &ParaProperties) {
             match b {
                 Block::Paragraph(p) => cascade.recompute(p, defaults),
@@ -10928,12 +10939,11 @@ impl DocumentTree {
         }
         /* Issue #556 — the default paragraph style looked up once for
         the whole sweep (unstyled paragraphs re-cascade through it). */
-        let cascade = StyleCascade::new(&styles);
-        let mut blocks = self.blocks.clone();
-        for i in 0..blocks.len() {
-            let mut b = blocks[i].clone();
+        let cascade = StyleCascade::new(&self.styles);
+        for i in 0..self.blocks.len() {
+            let mut b = self.blocks[i].clone();
             recompute_block(&mut b, &cascade, &self.style_defaults);
-            blocks.set(i, b);
+            self.blocks.set(i, b);
         }
         /* Design review B5 — header/footer paragraphs carry the SAME
         baked cascade; skipping them left band paragraphs styled with
@@ -10941,30 +10951,14 @@ impl DocumentTree {
         every part; dirty tracking is untouched (a pure cascade
         recompute does not change the part's serialized styling —
         `pStyle` stays; the writer re-resolves at emission). */
-        let mut headers = self.headers.clone();
-        for part in headers.values_mut() {
+        for part in self.headers.values_mut().chain(self.footers.values_mut()) {
             for b in part.iter_mut() {
                 recompute_block(b, &cascade, &self.style_defaults);
             }
         }
-        let mut footers = self.footers.clone();
-        for part in footers.values_mut() {
-            for b in part.iter_mut() {
-                recompute_block(b, &cascade, &self.style_defaults);
-            }
-        }
-        let next = Self {
-            blocks,
-            headers,
-            footers,
-            styles,
-            char_styles,
-            styles_dirty: true,
-            ..self.clone()
-        };
         /* Issue #630 — a re-cascade can bind / unbind lists (a style's
         `<w:numPr>`): re-stamp the markers. */
-        Some(next.with_list_markers_refreshed())
+        self.with_list_markers_refreshed()
     }
 
     /// Sprint 11 (#13) — replace `<w:pPr><w:tabs>` on every paragraph
@@ -11208,16 +11202,23 @@ impl DocumentTree {
         `<w:numPr>`, so a later restyle keeps it. A paragraph already in
         the list (through its own `<w:numPr>` or its style's) is left as
         it is (#690). */
-        let cascade = self.style_cascade();
-        let changed = mutate_changed_paragraphs_in_top(&mut blocks, &paths, |_, para| {
+        let target_of = |para: &Paragraph| ListItem {
             /* Issue #1004 — an item keeps its level, so a nested list stays
             nested when its kind changes. */
-            let target = ListItem {
-                num_id,
-                ilvl: para.list_item.map_or(0, |item| item.ilvl),
-            };
+            num_id,
+            ilvl: para.list_item.map_or(0, |item| item.ilvl),
+        };
+        let (styled, list_style) =
+            self.with_list_paragraph_style(&paths, |para| para.list_item != Some(target_of(para)));
+        let cascade = styled.style_cascade();
+        let changed = mutate_changed_paragraphs_in_top(&mut blocks, &paths, |_, para| {
+            let target = target_of(para);
             if para.list_item == Some(target) {
                 return false;
+            }
+            if self.is_unstyled(para) {
+                para.style_id.clone_from(&list_style);
+                cascade.recompute(para, &self.style_defaults);
             }
             cascade.bind_list(para, &self.style_defaults, Some(target));
             /* resolved_marker is re-stamped by the document-wide
@@ -11248,14 +11249,14 @@ impl DocumentTree {
             comment_ranges: self.comment_ranges.clone(),
             deleted_comments: self.deleted_comments.clone(),
             settings: self.settings.clone(),
-            styles: self.styles.clone(),
+            styles: styled.styles.clone(),
             table_styles: self.table_styles.clone(),
             style_defaults: self.style_defaults.clone(),
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
             default_char_style: self.default_char_style.clone(),
-            char_styles: self.char_styles.clone(),
-            styles_dirty: self.styles_dirty,
+            char_styles: styled.char_styles.clone(),
+            styles_dirty: styled.styles_dirty,
             numbering: next_numbering,
             hf_dirty: self.hf_dirty.clone(),
             hf_copied_from: self.hf_copied_from.clone(),
@@ -11387,6 +11388,10 @@ impl DocumentTree {
         let changed = mutate_changed_paragraphs_in_top(&mut blocks, &paths, |_, para| {
             if para.list_item.is_none() {
                 return false;
+            }
+            if self.is_list_paragraph(para) {
+                para.style_id = None;
+                cascade.recompute(para, &self.style_defaults);
             }
             cascade.bind_list(para, &self.style_defaults, None);
             para.resolved_marker = None;

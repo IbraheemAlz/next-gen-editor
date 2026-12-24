@@ -3,8 +3,8 @@
 use super::{assert_document_xml_well_formed, extract_doc_xml, read_docx};
 use anyhow::{Context, Result, bail};
 use engine::{BlockPath, DocumentTree, LogicalPos};
-use format_docx::test_fixtures::package_with_styles;
-use format_docx::{DocxArchive, write_docx};
+use format_docx::test_fixtures::{docx_with_body, docx_with_styles, package_with_styles};
+use format_docx::{DocxArchive, build_minimal_docx, write_docx};
 
 fn at(block: u32, offset: usize) -> LogicalPos {
     LogicalPos {
@@ -79,5 +79,51 @@ pub(super) fn run_typed_direction_roundtrip() -> Result<()> {
     println!(
         "[roundtrip] step 255 OK — a run keeps the spelling of its direction, typed Arabic says its own"
     );
+    Ok(())
+}
+
+/// Step 256 — issue #932: the look of a document that says none is read, not
+/// written. A file whose styles part is silent, and one without the part,
+/// save as they are, and an edit adds its text only; a new document says its
+/// look in `styles.xml` and nothing of it on a paragraph.
+pub(super) fn run_silent_look_roundtrip() -> Result<()> {
+    let body = "<w:p><w:r><w:t>text</w:t></w:r></w:p>";
+    for (what, fixture) in [
+        ("a silent styles part", docx_with_styles(body, "")),
+        ("no styles part", docx_with_body(body)),
+    ] {
+        let archive = read_docx(&fixture).context(what)?;
+        let doc = &archive.document;
+        let source = String::from_utf8(extract_doc_xml(&fixture)?)?;
+        same(what, &saved(&archive, doc)?, &source)?;
+        let typed = write_docx(&archive, &doc.insert_text(at(0, 4), "ed"))?;
+        same(
+            what,
+            &String::from_utf8(extract_doc_xml(&typed)?)?,
+            &source.replacen("text", "texted", 1),
+        )?;
+        let parts = |bytes: &[u8]| Ok::<_, anyhow::Error>(read_docx(bytes)?.other_entries);
+        if parts(&typed)? != parts(&fixture)? {
+            bail!("{what}: typing changed another part");
+        }
+    }
+
+    let new = DocumentTree::new_document().insert_text(at(0, 0), "text");
+    let package = build_minimal_docx(&new)?;
+    let document = String::from_utf8(extract_doc_xml(&package)?)?;
+    for direct in ["<w:sz", "<w:rFonts", "<w:spacing", "<w:pStyle"] {
+        if document.contains(direct) {
+            bail!("a new document's look is on its text: {document}");
+        }
+    }
+    let again = read_docx(&package)?.document;
+    let look = |doc: &DocumentTree| {
+        let run = doc.resolve_text_style(None, None);
+        (doc.style_defaults.clone(), run.font_size, run.font_family)
+    };
+    if look(&again) != look(&new) {
+        bail!("a new document's look does not come back");
+    }
+    println!("[roundtrip] step 256 OK — a silent look is not written, a new document's is");
     Ok(())
 }

@@ -31,7 +31,8 @@
 //!    an unnamed style by its id.
 //! 5. **Latent built-ins** — every Word built-in `ApplyStyle` can
 //!    materialize (`builtin_styles::BUILTIN_PARAGRAPH_STYLES`, issue #785:
-//!    `Normal`, `Title`, `Subtitle`, `Heading 1`–`9`) is offered even in a
+//!    `Normal`, `No Spacing`, `Title`, `Subtitle`, `Heading 1`–`9`, the two
+//!    quotes, `List Paragraph`) is offered even in a
 //!    document whose `styles.xml` does not define it (Word lists them as
 //!    latent styles until used; an engine-authored document has no style
 //!    table at all), unless the table holds a style of that id or that
@@ -394,7 +395,11 @@ impl DocumentTree {
             /* Issue #785 — applying it materializes Word's definition
             (based on the default paragraph style): the preview is what
             that definition will look like. */
-            let base = cascade.run(&self.style_run_defaults, None);
+            let base = if def.based_on.is_some() || id == "Normal" {
+                cascade.run(&self.style_run_defaults, None)
+            } else {
+                self.style_run_defaults.clone()
+            };
             let preview = cascade.text_style(&base.merged_with(def.run.clone()), None);
             rows.push((
                 priority,

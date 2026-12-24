@@ -164,7 +164,8 @@ fn covered_text_does_not_move() {
         "/tests/fixtures/long_single_section.docx"
     );
     let bytes = std::fs::read(path).expect("fixture");
-    let mut e = engine_with(format_docx::read_docx(&bytes).expect("read").document);
+    let doc = format_docx::read_docx(&bytes).expect("read").document;
+    let mut e = engine_with(tests::with_config_look(doc));
     let amiri = include_bytes!("../../../ts/fonts/Amiri-Regular.ttf").to_vec();
     let amiri = LoadedFont::parse("amiri".into(), amiri).expect("parse");
     e.fonts.insert("amiri".into(), Arc::new(amiri));

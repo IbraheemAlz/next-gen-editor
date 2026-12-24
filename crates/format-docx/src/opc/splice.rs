@@ -220,8 +220,12 @@ mod tests {
         SourcePackage::from_entries(parts.iter().map(|(n, d)| (n.to_string(), d.to_vec())))
     }
 
+    /// Issue #932 — with the look of a file without styles, so the writer
+    /// makes no style part of its own.
     fn styled_doc() -> DocumentTree {
         let mut doc = DocumentTree::default();
+        (doc.style_defaults, doc.style_run_defaults) =
+            engine::word_defaults::without_a_styles_part();
         doc.blocks.push_back(engine::Block::Paragraph(Paragraph {
             text: "Package title".into(),
             style_id: Some("Heading1".into()),

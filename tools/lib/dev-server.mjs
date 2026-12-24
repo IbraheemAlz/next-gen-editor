@@ -142,7 +142,7 @@ export async function ensureDevServer(opts = {}) {
     const started = Date.now();
     const child = spawn(command, argv, {
         cwd,
-        env: { ...env, VITE_NGE_DEV_HOOKS: '1' },
+        env: { ...env, VITE_NGE_DEV_HOOKS: '1', VITE_NGE_DEMO_PAGE: '1' },
         detached: true, // own process group: one signal reaches pnpm AND vite AND esbuild
         stdio: ['ignore', 'pipe', 'pipe'],
     });

@@ -36,6 +36,38 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
+describe('FontRegistry.documentFont (#932)', () => {
+    const face = { id: 'liberation', label: 'Liberation Sans', url: 'l.ttf' };
+    const document_font = { id: 'arial', label: 'Arial', drawn_with: 'liberation' };
+    const refused: Event = { type: 'ERROR', message: 'x' };
+
+    it('is offered first, by its own name, and loads the face that draws it', async () => {
+        const { registry, sent } = registryFor(
+            manifest({ fonts: [face], document_font }),
+            () => refused,
+        );
+        await registry.loadManifest();
+        expect(registry.fonts().map((f) => f.label)).toEqual(['Arial', 'Liberation Sans']);
+        expect(registry.documentFont()).toEqual(document_font);
+        vi.stubGlobal('document', { baseURI: 'http://localhost/' });
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async () => ({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(4) })),
+        );
+        await expect(registry.ensureFont('arial')).rejects.toThrow(/liberation/);
+        expect(sent.map((c) => c.type === 'LOAD_FONT' && c.id)).toEqual(['liberation']);
+        expect(registry.stateOf('arial')).toBe('error');
+        expect(registry.stateOf('arial')).toBe(registry.stateOf('liberation'));
+    });
+
+    it('is not offered when no face here draws it', async () => {
+        const { registry } = registryFor(manifest({ document_font }), () => refused);
+        await registry.loadManifest();
+        expect(registry.fonts()).toEqual([]);
+        expect(registry.documentFont()).toBeUndefined();
+    });
+});
+
 describe('FontRegistry.loadMathFont (#858)', () => {
     const math = { id: 'math', label: 'Math', url: 'math.ttf' };
     /* What the manifest's URLs are relative to. */

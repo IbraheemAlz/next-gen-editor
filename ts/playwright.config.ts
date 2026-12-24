@@ -105,7 +105,9 @@ export default defineConfig({
             /* Issue #340 - the dev hooks (window.__dispatch, ...) are build-time
              * gated; a dev server has them already, the flag keeps the contract
              * explicit (and covers a future non-dev e2e server). */
-            env: { VITE_NGE_DEV_HOOKS: '1' },
+            /* The specs stand on the demo line, not on the empty page a
+             * user gets (`demoStartPage`, ts/src/dev-hooks.ts). */
+            env: { VITE_NGE_DEV_HOOKS: '1', VITE_NGE_DEMO_PAGE: '1' },
             url: BASE_URL,
             reuseExistingServer: REUSE_SERVER,
             timeout: 60_000,

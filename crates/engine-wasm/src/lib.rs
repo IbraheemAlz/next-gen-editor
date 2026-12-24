@@ -5989,6 +5989,36 @@ fn in_word_2013_mode(mut doc: DocumentTree) -> DocumentTree {
     doc
 }
 
+impl Engine {
+    /// Issue #932 — `doc` for a package of its own, saying what the screen
+    /// shows: a page a host seeds with `RenderPage` names no size and no
+    /// font, and is laid out with the configured ones. A reader of the file
+    /// would take its own ([`engine::word_defaults`]).
+    fn with_shown_look(&self, mut doc: DocumentTree) -> DocumentTree {
+        let named = &doc.style_run_defaults;
+        if doc.source_package.is_some() || named.font_size.is_some() {
+            return doc;
+        }
+        let Some(cfg) = &self.layout_cfg else {
+            return doc;
+        };
+        let stack = self.font_stack(&cfg.font_id);
+        let shown = |script| {
+            let (_, face, _) = stack.resolve(script, None, false, false)?;
+            engine::FontFamily::from_display_name(face.family_names().first()?)
+        };
+        doc.style_run_defaults = SpanStyle {
+            font_size: Some(cfg.px_size),
+            font_size_cs: Some(cfg.px_size),
+            font_family: shown(text_pipeline::Script::Latin),
+            font_family_cs: shown(text_pipeline::Script::Arabic),
+            ..SpanStyle::default()
+        }
+        .merged_with(doc.style_run_defaults);
+        doc
+    }
+}
+
 /// Issue #731 — the one-paragraph document `RenderPage` seeds: `text`
 /// typed into a fresh document's empty paragraph, so the typing rule
 /// ([`typed_text_direction`]) decides its direction — an Arabic seed is an
@@ -11686,7 +11716,7 @@ impl Engine {
                     let text = engine::text_input::sanitize_input_text_lossy(&text);
                     let doc = if matches!(format, DocFormat::Html) {
                         let parsed = engine::html::from_html_document(&text);
-                        if parsed.blocks.is_empty() {
+                        let doc = if parsed.blocks.is_empty() {
                             DocumentTree::from_text("")
                         } else {
                             /* Issue #579 — the file's `data:` pictures
@@ -11698,10 +11728,12 @@ impl Engine {
                             if let Some(styled) = &parsed.styled {
                                 doc.adopt_styles_of(styled);
                             }
-                            doc.with_list_markers_refreshed()
-                        }
+                            doc
+                        };
+                        doc.with_new_document_look(true)
                     } else {
                         DocumentTree::from_paragraphs(plain_text_paragraphs(&text))
+                            .with_new_document_look(false)
                     };
                     self.open_synthesized_document(doc, defaults)
                 }
@@ -22437,7 +22469,7 @@ impl Engine {
             the source root's bindings (the #100 rule, as on the save
             path), or the save-side gate refuses the fragment. */
             let source = self.undo.current();
-            let fragment_doc = source.clipboard_fragment(block_slice);
+            let fragment_doc = self.with_shown_look(source.clipboard_fragment(block_slice));
             let source_package = source.source_package.clone();
             format_docx::build_clipboard_fragment_docx(&fragment_doc, source_package.as_deref())
                 .unwrap_or_default()
@@ -23728,10 +23760,10 @@ impl Engine {
     }
 
     /// Issue #338 — `Command::CloseDocument` (File > New and File >
-    /// Close, issue #399): back to the seeded empty document (the
-    /// interactive boot's `RenderPage { text: "" }` tree — one empty
-    /// paragraph, one section), keeping the session (fonts, layout config,
-    /// zoom, review identity, render clock). The page is the host's
+    /// Close, issue #399; the program's start page): a new empty document
+    /// in Word's look for one (`DocumentTree::new_document`, issue #932),
+    /// keeping the session (fonts, layout config, zoom, review identity,
+    /// render clock). The page is the host's
     /// (`defaults`, the shape `OpenDocument` takes: `None` = A4).
     /// Selection, undo history, comments, revisions, media, the retained
     /// source package (#134 — the next save goes through the
@@ -23746,12 +23778,16 @@ impl Engine {
         at the commit point (the gate no longer exits for us). */
         self.exit_story_to_body();
         self.document_name = None;
-        let mut doc = in_word_2013_mode(DocumentTree::from_text(""));
+        let mut doc = in_word_2013_mode(DocumentTree::new_document());
         apply_host_defaults(&mut doc, defaults, true);
         if let Err(e) = self.install_new_document(doc) {
             return *e;
         }
-        self.announce(AnnouncementPriority::Polite, "Document closed");
+        /* The start of the program is this command too, sent before
+        anything can be painted: no document was closed then. */
+        if self.layout_cfg.is_some() {
+            self.announce(AnnouncementPriority::Polite, "Document closed");
+        }
         self.selection_changed()
     }
 
@@ -23881,6 +23917,7 @@ impl Engine {
         writer patches `settings.xml` only when it differs from the
         source part. */
         doc.settings.track_revisions = self.saved_track_revisions(&doc);
+        let doc = self.with_shown_look(doc);
         /* Issue #134 — a document opened from `.docx` saves against its
         retained source package (`write_docx`: every sibling part
         byte-identical); an engine-authored one through the minimal-package
@@ -28149,7 +28186,7 @@ mod tests {
         );
         let bytes = std::fs::read(path).expect("read long_single_section.docx fixture");
         let archive = format_docx::read_docx(&bytes).expect("parse long_single_section.docx");
-        let engine = test_engine_with_doc(archive.document);
+        let engine = test_engine_with_doc(with_config_look(archive.document));
 
         /* A ~2-page band must NOT lay out the whole document. The runway
         slack admits a few pages past the target, but two dozen means the
@@ -31469,6 +31506,29 @@ mod tests {
             .as_str()
     }
 
+    /// Issue #932 — `doc` as if nothing named a size, a font or a spacing
+    /// for the document: laid out with the layout config's. The geometry
+    /// pinned over files that name none was taken like that, before such a
+    /// file got the look Word gives it.
+    pub(crate) fn with_config_look(mut doc: DocumentTree) -> DocumentTree {
+        doc.style_run_defaults = SpanStyle::default();
+        doc.style_defaults = engine::ParaProperties::default();
+        let (styles, defaults) = (doc.styles.clone(), doc.style_defaults.clone());
+        for p in engine::rendered_paragraphs_mut(doc.blocks.iter_mut()) {
+            engine::recompute_paragraph_props(p, &styles, &defaults);
+        }
+        for story in doc
+            .footnote_stories
+            .values_mut()
+            .chain(doc.endnote_stories.values_mut())
+        {
+            for p in engine::rendered_paragraphs_mut(story.body.iter_mut()) {
+                engine::recompute_paragraph_props(p, &styles, &defaults);
+            }
+        }
+        doc
+    }
+
     /// Shared scaffold: a native Engine over `doc` with a real Latin font
     /// and a cached layout config, mirroring the interactive boot state.
     pub(crate) fn test_engine_with_doc(doc: DocumentTree) -> Engine {
@@ -31565,7 +31625,7 @@ mod tests {
             archive.document.paragraph_count()
         );
 
-        let mut engine = test_engine_with_doc(archive.document);
+        let mut engine = test_engine_with_doc(with_config_look(archive.document));
 
         let doc = engine.undo.current().clone();
         let t = Instant::now();
@@ -33581,7 +33641,10 @@ mod tests {
         );
         let bytes = std::fs::read(path).expect("read long_single_section.docx fixture");
         let archive = format_docx::read_docx(&bytes).expect("parse long_single_section.docx");
-        let engine = test_engine_with_doc(with_widow_control(archive.document, widow));
+        let engine = test_engine_with_doc(with_widow_control(
+            with_config_look(archive.document),
+            widow,
+        ));
         let mut out = Vec::new();
         let (pages, _, _, info) = engine.build_pages(2.0, false, None).expect("full");
         out.push(("50p_full_x2", pages, info.degradations));
@@ -33667,7 +33730,10 @@ mod tests {
         );
         let bytes = std::fs::read(path).expect("read long_single_section.docx fixture");
         let archive = format_docx::read_docx(&bytes).expect("parse long_single_section.docx");
-        let engine = test_engine_with_doc(with_widow_control_default(archive.document, default_on));
+        let engine = test_engine_with_doc(with_widow_control_default(
+            with_config_look(archive.document),
+            default_on,
+        ));
         let mut out = Vec::new();
         let (pages, _, _, info) = engine.build_pages(2.0, false, None).expect("full");
         out.push(("50p_full_x2", pages, info.degradations));
@@ -36335,9 +36401,8 @@ mod snapshot_tests {
             "the style definition itself resolves"
         );
 
-        /* A document with no retained package never gains a styles.xml —
-        the no-package path stays exactly `build_minimal_docx`'s output. */
-        let mut plain = engine();
+        /* A document with no retained package: the no-package path. */
+        let mut plain = super::tests::test_engine_with_doc(DocumentTree::from_text(""));
         let evt = apply(&mut plain, insert("hello world"));
         assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
         plain.selection = Some(SelectionState {
@@ -36353,11 +36418,12 @@ mod snapshot_tests {
         else {
             panic!("expected ClipboardPayload");
         };
-        assert!(
-            !zip_entries(&plain_fragment)
-                .iter()
-                .any(|(n, _)| n == "word/styles.xml"),
-            "a document with no retained package never gains a styles.xml"
+        let reread = format_docx::read_docx(&plain_fragment).expect("re-read");
+        let shown = plain.layout_cfg.as_ref().expect("a layout config").px_size;
+        assert_eq!(
+            reread.document.style_run_defaults.font_size,
+            Some(shown),
+            "a document that names no size is copied with the one on screen (#932)"
         );
     }
 
@@ -37305,6 +37371,11 @@ mod style_gallery;
 /// Issue #658 — the gallery reply through `Engine::apply`.
 #[cfg(test)]
 mod style_gallery_tests;
+
+/// Issues #932 / #1016 — the look of a file that says none and of a new
+/// document, laid out and read back.
+#[cfg(test)]
+mod word_look_tests;
 
 /// Issue #407 — the command-boundary finiteness guard (`InvalidArgument`).
 #[cfg(test)]

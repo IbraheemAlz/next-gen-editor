@@ -175,9 +175,9 @@ pub(crate) fn run_package_rows_roundtrip() -> Result<()> {
                     bail!("step 72b: {what}: {name} has no content type of its own");
                 }
             }
-            /* image, comments, footnotes, numbering. */
-            if reached != 4 {
-                bail!("step 72b: {what}: {reached} parts reached, want 4: {rows:?}");
+            /* image, comments, footnotes, numbering, styles (the list's). */
+            if reached != 5 {
+                bail!("step 72b: {what}: {reached} parts reached, want 5: {rows:?}");
             }
 
             let back = read_docx(&bytes).with_context(|| format!("step 72c: {what}: re-read"))?;

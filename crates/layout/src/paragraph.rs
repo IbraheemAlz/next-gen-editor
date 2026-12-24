@@ -1320,14 +1320,16 @@ fn line_extents(
 /// single height is the largest `ascent + line gap` plus the largest
 /// `descent` among the line's runs (Word's rule, `text_pipeline::
 /// LineMetrics`; a run's [`VisualRun::metrics_font`] stands in for its
-/// face), an inline image raising the ascent; a line with no text run
-/// takes [`FontLinePitch::empty`]. Issue #463 — the paragraph's `last`
+/// face); a line with no text run takes [`FontLinePitch::empty`]. Issue #463 — the paragraph's `last`
 /// line also holds the paragraph mark ([`FontLinePitch::empty`] folded
 /// into the maxima, as Word sizes it), and nothing else floors a line:
 /// no document default, so 8 pt text gets an 8 pt line. The line is
 /// `multiple ×` that, at least [`FontLinePitch::at_least`], and the extra
 /// (or missing) space goes ABOVE the text, as in Word: the baseline sits
-/// one descent above the line's bottom.
+/// one descent above the line's bottom. Issue #932 — a picture stands on the
+/// baseline and gets the room it needs, no more: line spacing stretches the
+/// text of a line, not the pictures in it (measured on Word's pages: a
+/// 170 pt chart in 278/240 lines takes 173 pt, not 200).
 fn font_line_extents(
     line: &LineBox,
     fonts: &FontStack,
@@ -1373,11 +1375,16 @@ fn font_line_extents(
         ascent = ascent.max(pitch.empty.0);
         descent = descent.max(pitch.empty.1);
     }
-    let ascent = ascent.max(inline_image_h);
     let single = ascent + descent;
     /* Issue #855 — a raised or lowered run makes room on top of that. */
     let (above, below) = crate::char_fx::growth(&raised, (ascent, descent));
+    let picture = if inline_image_h > 0.0 {
+        inline_image_h + descent + below
+    } else {
+        0.0
+    };
     let total = (single * pitch.multiple + above + below)
+        .max(picture)
         .max(pitch.at_least)
         .max(0.0);
     let line_ascent = (total - descent - below).max(0.0);

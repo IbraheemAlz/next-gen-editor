@@ -107,6 +107,7 @@ export { createFontRegistry, normalizeScriptDefaults, SCRIPT_KEYS } from './crea
 export type { OnDemandFont } from './onDemandFonts';
 export type {
     FontRegistry,
+    DocumentFont,
     FontDescriptor,
     FontManifest,
     FontLoadState,

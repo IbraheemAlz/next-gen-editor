@@ -41,7 +41,7 @@ fn open() -> Engine {
     let doc = format_docx::read_docx(&framed_pictures_docx())
         .expect("read")
         .document;
-    crate::tests::test_engine_with_doc(doc)
+    crate::tests::test_engine_with_doc(crate::tests::with_config_look(doc))
 }
 
 fn pages(e: &Engine) -> Vec<layout::PageBox> {

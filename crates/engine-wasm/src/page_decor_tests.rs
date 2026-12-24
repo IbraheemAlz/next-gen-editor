@@ -977,7 +977,9 @@ fn a_double_table_border_paints_two_lines_per_edge() {
     let text: f32 = cell.content.iter().map(|b| b.size().height).sum();
     let margins = 2.0 * (cell.padding_top - 3.0);
     assert_eq!(cell.padding_top, cell.padding_bottom);
-    assert!((table.size.height - (text + margins + 6.0)).abs() < 0.01);
+    /* Issue #932 — the file has no styles part: Word's 8 pt after its one
+    paragraph. */
+    assert!((table.size.height - (text + 8.0 + margins + 6.0)).abs() < 0.01);
     let scene = render::scene::build_document_scene(&pages[..1], 0.0);
     assert_eq!(fill_rects(&scene, [0, 0, 0, 255]).len(), 2 * edges);
     let plain = streams(&pdf(&engine, format_pdf::PdfProfile::Plain));
