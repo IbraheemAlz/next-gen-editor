@@ -2475,7 +2475,6 @@ export const ARABIC: Words = {
     Tilde: 'تيلدا',
     Dot: 'نقطة',
     'Two dots': 'نقطتان',
-    Arrow: 'سهم',
     Overbar: 'خط علوي',
     Underbar: 'خط سفلي',
     'Brace above, with text': 'حاصرة علوية مع نص',
