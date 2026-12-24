@@ -48,7 +48,7 @@
 //! frame a drop cap sits in, the section break, a recorded revision.
 
 use crate::{
-    DocumentTree, FormatReview, GrabBag, InlineKind, ParaProperties, Paragraph, RangeTarget,
+    DocumentTree, GrabBag, InlineKind, ParaProperties, Paragraph, RangeTarget, ReviewStamp,
     SpanStyle, StyleCascade, TextDirection, mutate_format_in_top,
 };
 
@@ -435,7 +435,7 @@ impl DocumentTree {
         &self,
         targets: &[RangeTarget],
         scope: ClearScope,
-        review: FormatReview<'_>,
+        review: Option<ReviewStamp<'_>>,
     ) -> Option<Self> {
         /* Issue #901 — a paragraph the selection only ends at the start of
         keeps its own formatting. */
@@ -454,7 +454,7 @@ impl DocumentTree {
                 *para = para.with_cleared_text(lo, hi);
                 /* An included paragraph is cleared whole, its mark too. */
                 if target.mark || (scope == ClearScope::All && included) {
-                    para.clear_mark(review.runs.is_none());
+                    para.clear_mark(review.is_none());
                 }
             }
             match scope {

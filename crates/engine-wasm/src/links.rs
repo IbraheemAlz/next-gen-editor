@@ -202,9 +202,6 @@ impl Engine {
             return self.selection_changed();
         };
         if let Some(at) = &at_caret {
-            /* Paragraph formatting inside a story is not recorded yet
-            (#368). */
-            let review = review.filter(|_| story.is_none());
             edited = with_typed_direction(edited, &at.path, &at.path, typed, review);
             if was_empty {
                 edited = edited.mark_follows_text(&bridge_to_engine_path(at.path.clone()));

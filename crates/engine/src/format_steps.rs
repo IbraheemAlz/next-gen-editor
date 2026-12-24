@@ -21,9 +21,9 @@
 use crate::numbering::{ListSynthesisKind, NumFmt};
 use crate::point_bounds::MAX_POINT_FIELD_TWIPS;
 use crate::{
-    Alignment, BlockPath, DocumentTree, FormatReview, INDENT_STOP_TWIPS, Indent, LineHeight,
-    LogicalPos, MAX_FONT_SIZE_PT, ParaProperties, Paragraph, RangeTarget, SpanStyle, TextDirection,
-    mutate_format_in_top, order_positions,
+    Alignment, BlockPath, DocumentTree, INDENT_STOP_TWIPS, Indent, LineHeight, LogicalPos,
+    MAX_FONT_SIZE_PT, ParaProperties, Paragraph, RangeTarget, ReviewStamp, SpanStyle,
+    TextDirection, mutate_format_in_top, order_positions,
 };
 
 /// The sizes of Word's font-size box: Ctrl+Shift+> / Ctrl+Shift+< walk it.
@@ -275,7 +275,7 @@ impl DocumentTree {
         targets: &[RangeTarget],
         step: FontSizeStep,
         defaults: &SpanStyle,
-        review: FormatReview<'_>,
+        review: Option<ReviewStamp<'_>>,
     ) -> Option<Self> {
         let paths: Vec<BlockPath> = targets.iter().map(|t| t.path.clone()).collect();
         let cascade = self.style_cascade();

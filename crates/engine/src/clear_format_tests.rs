@@ -107,7 +107,7 @@ fn para(d: &DocumentTree, at: u32) -> &Paragraph {
 
 fn clear(d: &DocumentTree, a: LogicalPos, b: LogicalPos, scope: ClearScope) -> DocumentTree {
     let targets = d.range_targets(&a, &b);
-    d.try_clear_formatting(&targets, scope, FormatReview::default())
+    d.try_clear_formatting(&targets, scope, None)
         .expect("something to clear")
 }
 
@@ -149,7 +149,7 @@ fn dressed() -> DocumentTree {
 fn clear_all_returns_a_paragraph_to_plain_normal_text() {
     let d = dressed();
     let c = d
-        .try_clear_formatting(&whole(0, 11), ClearScope::All, FormatReview::default())
+        .try_clear_formatting(&whole(0, 11), ClearScope::All, None)
         .expect("cleared");
     let p = para(&c, 0);
     assert_eq!(p.text, "Hello world");
@@ -333,7 +333,7 @@ fn a_character_style_goes_with_all_it_gave() {
     let kept = d.try_clear_formatting(
         &d.range_targets(&pos(0, 0), &pos(0, 9)),
         ClearScope::Paragraph,
-        FormatReview::default(),
+        None,
     );
     assert!(kept.is_none(), "Ctrl+Q leaves the characters alone");
 }
@@ -402,8 +402,7 @@ fn clearing_plain_text_changes_nothing() {
         ClearScope::Paragraph,
     ] {
         assert!(
-            d.try_clear_formatting(&whole(0, 5), scope, FormatReview::default())
-                .is_none(),
+            d.try_clear_formatting(&whole(0, 5), scope, None).is_none(),
             "{scope:?}"
         );
     }
@@ -411,7 +410,7 @@ fn clearing_plain_text_changes_nothing() {
     let named = edit(&d, 0, |p| p.style_id = Some("Normal".into()));
     assert!(
         named
-            .try_clear_formatting(&whole(0, 5), ClearScope::All, FormatReview::default())
+            .try_clear_formatting(&whole(0, 5), ClearScope::All, None)
             .is_none()
     );
     /* A heading with nothing direct on it: only the button changes it. */
@@ -423,7 +422,7 @@ fn clearing_plain_text_changes_nothing() {
     ] {
         assert_eq!(
             heading
-                .try_clear_formatting(&whole(1, 7), scope, FormatReview::default())
+                .try_clear_formatting(&whole(1, 7), scope, None)
                 .is_some(),
             changes,
             "{scope:?}"
@@ -449,7 +448,7 @@ fn a_list_item_leaves_its_list() {
     assert_eq!(markers(&d)[2].as_deref(), Some("3."));
     for scope in [ClearScope::All, ClearScope::Paragraph] {
         let c = d
-            .try_clear_formatting(&whole(1, 3), scope, FormatReview::default())
+            .try_clear_formatting(&whole(1, 3), scope, None)
             .expect("cleared");
         assert_eq!(para(&c, 1).list_item, None);
         assert_eq!(para(&c, 1).direct_overrides.list_item, None);
@@ -458,7 +457,7 @@ fn a_list_item_leaves_its_list() {
     }
     /* Ctrl+Space leaves it in the list. */
     assert!(
-        d.try_clear_formatting(&whole(1, 3), ClearScope::Character, FormatReview::default())
+        d.try_clear_formatting(&whole(1, 3), ClearScope::Character, None)
             .is_none()
     );
 
@@ -478,7 +477,7 @@ fn a_list_item_leaves_its_list() {
         p.props.list_item = Some(NumPr::NO_LIST);
     });
     let c = styled
-        .try_clear_formatting(&whole(1, 3), ClearScope::Paragraph, FormatReview::default())
+        .try_clear_formatting(&whole(1, 3), ClearScope::Paragraph, None)
         .expect("cleared");
     assert_eq!(
         para(&c, 1).list_item,
@@ -486,7 +485,7 @@ fn a_list_item_leaves_its_list() {
         "the style's list is back"
     );
     let c = c
-        .try_clear_formatting(&whole(1, 3), ClearScope::All, FormatReview::default())
+        .try_clear_formatting(&whole(1, 3), ClearScope::All, None)
         .expect("cleared");
     assert_eq!(para(&c, 1).list_item, None, "and goes with the style");
 }
@@ -509,7 +508,7 @@ fn the_marks_recorded_formatting_goes_too() {
     let d = with_mark(rpr);
     for scope in [ClearScope::All, ClearScope::Character] {
         let c = d
-            .try_clear_formatting(&whole(0, 5), scope, FormatReview::default())
+            .try_clear_formatting(&whole(0, 5), scope, None)
             .expect("cleared");
         let p = para(&c, 0);
         assert_eq!(p.mark_style.as_deref(), Some(&SpanStyle::default()));
@@ -557,7 +556,7 @@ fn a_cell_rectangle_is_cleared_and_an_untouched_cell_is_left_alone() {
     let d = d.with_blocks(blocks);
     let targets = d.cell_rect_targets(&table, (0, 0), (0, 1));
     let c = d
-        .try_clear_formatting(&targets, ClearScope::All, FormatReview::default())
+        .try_clear_formatting(&targets, ClearScope::All, None)
         .expect("cleared");
     let first = c.paragraph_at_path(&cell(0)).expect("cell");
     assert_eq!(first.style_at(0), SpanStyle::default());
@@ -598,7 +597,7 @@ fn formatting(
 #[test]
 fn review_mode_records_both_halves() {
     let d = dressed();
-    let review = FormatReview::both(Some(stamp()));
+    let review = Some(stamp());
     let c = d
         .try_clear_formatting(&whole(0, 11), ClearScope::All, review)
         .expect("cleared");
@@ -622,16 +621,6 @@ fn review_mode_records_both_halves() {
         c.try_clear_formatting(&whole(0, 11), ClearScope::All, review)
             .is_none()
     );
-    /* A story records its characters only. */
-    let story = FormatReview {
-        runs: Some(stamp()),
-        paragraphs: None,
-    };
-    let c = d
-        .try_clear_formatting(&whole(0, 11), ClearScope::All, story)
-        .expect("cleared");
-    assert_eq!(para(&c, 0).revisions.len(), 1);
-    assert!(para(&c, 0).props_change().is_none());
 }
 
 /// Only what the clear covered is recorded, and clearing what a pending
@@ -643,7 +632,7 @@ fn a_clear_that_restores_the_recorded_look_drops_the_record() {
     let targets = d.range_targets(&pos(0, 0), &pos(0, 5));
     let bold = d.tracked_apply_style_targets(&targets, bold_big(), "Bob", "2026-01-01T00:00:00Z");
     assert_eq!(para(&bold, 0).revisions.len(), 1);
-    for review in [FormatReview::default(), FormatReview::both(Some(stamp()))] {
+    for review in [None, Some(stamp())] {
         let c = bold
             .try_clear_formatting(&targets, ClearScope::Character, review)
             .expect("cleared");
@@ -655,7 +644,7 @@ fn a_clear_that_restores_the_recorded_look_drops_the_record() {
         .try_clear_formatting(
             &dressed().range_targets(&pos(0, 2), &pos(0, 5)),
             ClearScope::All,
-            FormatReview::both(Some(stamp())),
+            Some(stamp()),
         )
         .expect("cleared");
     let p = para(&c, 0);
@@ -678,11 +667,7 @@ fn a_tracked_clear_leaves_the_marks_unmodeled_children() {
         p.direct_overrides.grab_bag = bag(&[rpr]);
     });
     let c = d
-        .try_clear_formatting(
-            &whole(0, 5),
-            ClearScope::All,
-            FormatReview::both(Some(stamp())),
-        )
+        .try_clear_formatting(&whole(0, 5), ClearScope::All, Some(stamp()))
         .expect("cleared");
     let p = para(&c, 0);
     assert_eq!(p.mark_style.as_deref(), Some(&SpanStyle::default()));

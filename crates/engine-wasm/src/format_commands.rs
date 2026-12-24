@@ -9,7 +9,7 @@
 //! answers that nothing changed. The rules are the model's
 //! (`engine::{clear_format, format_painter, change_case, format_steps}`).
 
-use engine::{AlignTo, CopiedFormat, FontSizeStep, FormatReview, LetterCase, RangeTarget};
+use engine::{AlignTo, CopiedFormat, FontSizeStep, LetterCase, RangeTarget, ReviewStamp};
 
 use super::*;
 
@@ -31,7 +31,7 @@ impl Engine {
 
     /// The tree the selection addresses, owned: the body or the edited
     /// story's. `None` when that story is gone.
-    fn format_doc(&self) -> Option<DocumentTree> {
+    pub(crate) fn format_doc(&self) -> Option<DocumentTree> {
         if self.story_active() {
             self.story_doc()
         } else {
@@ -39,16 +39,11 @@ impl Engine {
         }
     }
 
-    /// Run `edit` with who records what it changes: runs everywhere,
-    /// paragraph properties in the body only (a story's are not recorded,
-    /// issue #368).
-    fn with_review<R>(&self, edit: impl FnOnce(FormatReview<'_>) -> R) -> R {
+    /// Run `edit` with who records what it changes: `None` with review mode
+    /// off.
+    pub(crate) fn with_review<R>(&self, edit: impl FnOnce(Option<ReviewStamp<'_>>) -> R) -> R {
         let date = self.tracking_changes.then(|| self.current_review_date());
-        let runs = self.review_stamp(date.as_deref());
-        edit(FormatReview {
-            runs,
-            paragraphs: runs.filter(|_| !self.story_active()),
-        })
+        edit(self.review_stamp(date.as_deref()))
     }
 
     /// What layout falls back to for text no level sizes or names a font
@@ -222,7 +217,7 @@ impl Engine {
             L::Toggle => Some(LetterCase::Toggle),
         };
         let changed = case.and_then(|case| {
-            self.with_review(|review| doc.try_change_case(&targets, case, review.runs))
+            self.with_review(|review| doc.try_change_case(&targets, case, review))
         });
         let (Some(change), Some(sel)) = (changed, self.selection.clone()) else {
             return self.selection_changed();
@@ -282,7 +277,7 @@ impl Engine {
         let Some(doc) = self.format_doc() else {
             return self.story_vanished();
         };
-        let changed = self.fold_pieces_in(&doc, &start, &end, !self.story_active(), f);
+        let changed = self.fold_pieces_in(&doc, &start, &end, f);
         self.commit_format(changed, said)
     }
 

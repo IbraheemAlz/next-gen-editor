@@ -94,7 +94,7 @@ fn copy(d: &DocumentTree, from: RangeTarget) -> CopiedFormat {
 }
 
 fn paint(d: &DocumentTree, copied: &CopiedFormat, to: RangeTarget) -> DocumentTree {
-    d.try_paste_formatting(&[to], copied, &defaults(), FormatReview::default())
+    d.try_paste_formatting(&[to], copied, &defaults(), None)
         .expect("painted")
 }
 
@@ -180,12 +180,7 @@ fn a_painted_word_looks_like_its_source() {
                 assert!(!copied.has_paragraph());
                 let word = target(1, 2, 8, false);
                 let painted = d
-                    .try_paste_formatting(
-                        std::slice::from_ref(&word),
-                        &copied,
-                        &defaults(),
-                        FormatReview::default(),
-                    )
+                    .try_paste_formatting(std::slice::from_ref(&word), &copied, &defaults(), None)
                     .unwrap_or_else(|| d.clone());
                 let case = format!("{source:?} onto {target_look:?}");
                 assert_eq!(look(&painted, 1, 2), look(&d, 0, 0), "{case}");
@@ -200,12 +195,7 @@ fn a_painted_word_looks_like_its_source() {
                 assert_eq!(para(&painted, 1).style_id, para(&d, 1).style_id);
                 assert!(
                     painted
-                        .try_paste_formatting(
-                            &[word],
-                            &copied,
-                            &defaults(),
-                            FormatReview::default()
-                        )
+                        .try_paste_formatting(&[word], &copied, &defaults(), None)
                         .is_none(),
                     "painting again changes nothing: {case}"
                 );
@@ -544,11 +534,7 @@ fn painting_never_turns_a_paragraph_around() {
     assert_eq!(para(&painted, 1).style_id.as_deref(), Some("Heading1"));
     assert_eq!(para(&painted, 1).props.direction, Some(TextDirection::Ltr));
     let cleared = d
-        .try_clear_formatting(
-            &[target(0, 0, 10, true)],
-            ClearScope::All,
-            FormatReview::default(),
-        )
+        .try_clear_formatting(&[target(0, 0, 10, true)], ClearScope::All, None)
         .expect("cleared");
     assert_eq!(para(&cleared, 0).style_id, None);
     assert_eq!(para(&cleared, 0).props.direction, Some(TextDirection::Rtl));
@@ -594,7 +580,7 @@ fn cells_are_sources_and_targets() {
     let copied = copy(&d, target(0, 0, 5, true));
     let targets = d.cell_rect_targets(&table, (0, 0), (0, 1));
     let painted = d
-        .try_paste_formatting(&targets, &copied, &defaults(), FormatReview::default())
+        .try_paste_formatting(&targets, &copied, &defaults(), None)
         .expect("painted");
     for col in 0..2 {
         let p = painted.paragraph_at_path(&cell(col)).expect("cell");
@@ -629,7 +615,7 @@ fn review_mode_records_the_painted_paragraph() {
             &[target(1, 0, 3, false)],
             &copy(&d, target(0, 0, 5, true)),
             &defaults(),
-            FormatReview::both(Some(stamp)),
+            Some(stamp),
         )
         .expect("painted");
     let p = para(&painted, 1);
@@ -798,6 +784,6 @@ fn the_brush_takes_a_styles_shading_off() {
     let painted = paint(&d, &copied, target(1, 0, 4, false));
     assert_eq!(shading(&painted), None);
     let to = [target(2, 0, 4, false)];
-    let again = d.try_paste_formatting(&to, &copied, &defaults(), FormatReview::default());
+    let again = d.try_paste_formatting(&to, &copied, &defaults(), None);
     assert!(again.is_none(), "nothing to change");
 }

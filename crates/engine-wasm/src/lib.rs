@@ -6193,7 +6193,7 @@ fn composition_base_direction(
 /// Stamp a [`typed_text_direction`] answer on the paragraphs `from..=to`
 /// (one paragraph when equal) as a direct override — `set_direction`, the
 /// toolbar's own write, so `ApplyStyle` keeps it and the writer emits it.
-/// Issue #662 — with `review` (review mode on, in the body) the stamp is a
+/// Issue #662 — with `review` (review mode on) the stamp is a
 /// paragraph-property change like the toolbar's: recorded through the ONE
 /// recorder ([`DocumentTree::paragraph_command`]), so rejecting the typing
 /// gives the paragraph its direction back too.
@@ -16578,21 +16578,19 @@ impl Engine {
         end: &BridgeLogicalPos,
         mut f: impl FnMut(&DocumentTree, EnginePos, EnginePos) -> Option<DocumentTree>,
     ) -> Option<DocumentTree> {
-        self.fold_pieces_in(self.undo.current(), start, end, true, &mut f)
+        self.fold_pieces_in(self.undo.current(), start, end, &mut f)
     }
 
     /// [`Self::fold_changed_pieces`] over `doc`, the tree the selection
-    /// addresses (issue #848: the edited story's too); `record`: with review
-    /// mode on each changed paragraph records its change (the body's do).
+    /// addresses (issue #848: the edited story's too).
     fn fold_pieces_in(
         &self,
         doc: &DocumentTree,
         start: &BridgeLogicalPos,
         end: &BridgeLogicalPos,
-        record: bool,
         mut f: impl FnMut(&DocumentTree, EnginePos, EnginePos) -> Option<DocumentTree>,
     ) -> Option<DocumentTree> {
-        let date = (record && self.tracking_changes).then(|| self.current_review_date());
+        let date = self.tracking_changes.then(|| self.current_review_date());
         let review = self.review_stamp(date.as_deref());
         let mut changed: Option<DocumentTree> = None;
         for (s, e) in self.format_pieces(doc, start, end) {
@@ -16605,8 +16603,7 @@ impl Engine {
     }
 
     /// [`Self::fold_changed_pieces`] for the story being edited, committed:
-    /// one undo step, the selection kept, none when `f` changed nothing. (A
-    /// story's paragraph changes are not recorded in review mode, #368.)
+    /// one undo step, the selection kept, none when `f` changed nothing.
     fn format_story_paragraphs(
         &mut self,
         start: &BridgeLogicalPos,
@@ -16616,7 +16613,7 @@ impl Engine {
         let Some(doc) = self.story_doc() else {
             return self.story_vanished();
         };
-        let changed = self.fold_pieces_in(&doc, start, end, false, f);
+        let changed = self.fold_pieces_in(&doc, start, end, f);
         self.story_mutate_changed(move |_| changed, start.clone(), true)
     }
 
@@ -19963,7 +19960,7 @@ impl Engine {
                     None => self.selection_changed(),
                 }
             }
-            CollapsedDelete::Outdent(para) => match temp.backspace_outdent_at(&para) {
+            CollapsedDelete::Outdent(para) => match self.outdented(&temp, &para) {
                 Some(new_doc) => self.commit_story_edit(&new_doc, sel.caret),
                 None => self.selection_changed(),
             },
@@ -19985,6 +19982,14 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// [`CollapsedDelete::Outdent`] in `doc`; review mode records what it
+    /// takes away (issue #867).
+    fn outdented(&self, doc: &DocumentTree, para: &EngineBlockPath) -> Option<DocumentTree> {
+        let after = doc.backspace_outdent_at(para)?;
+        let path = std::slice::from_ref(para);
+        Some(self.with_review(|review| after.settle_paragraph_changes(doc, path, review)))
     }
 
     /// [`Self::format_text`] in a story — span patch over the selection (or
@@ -20066,15 +20071,12 @@ impl Engine {
         if typed. */
         let typed = multiline_typed_direction(&base, &start, &text);
         /* Issue #368 — recorded like the body's paste (#366). */
-        let (new_doc, caret_pos) = if self.tracking_changes {
-            base.tracked_insert_multiline(
-                to_engine_pos(start.clone()),
-                &text,
-                &self.review_author,
-                &self.current_review_date(),
-            )
-        } else {
-            base.insert_multiline(to_engine_pos(start.clone()), &text)
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let review = self.review_stamp(date.as_deref());
+        let at = to_engine_pos(start.clone());
+        let (new_doc, caret_pos) = match review {
+            Some(r) => base.tracked_insert_multiline(at, &text, r.author, r.date),
+            None => base.insert_multiline(at, &text),
         };
         let caret = BridgeLogicalPos {
             path: engine_to_bridge_path(caret_pos.path),
@@ -20087,7 +20089,7 @@ impl Engine {
                 &block_path_plus(&start.path, line),
                 &caret.path,
                 Some(d),
-                None,
+                review,
             ),
             None => new_doc,
         };
@@ -21745,10 +21747,8 @@ impl Engine {
         } else {
             base.insert_text(at.clone(), text)
         };
-        /* Issue #662 — with review mode on the direction is recorded too, but
-        not in a story yet (#368). */
-        let recorded = self.tracking_changes && !self.story_active();
-        let review = recorded.then_some(engine::ReviewStamp {
+        /* Issue #662 — with review mode on the direction is recorded too. */
+        let review = self.tracking_changes.then_some(engine::ReviewStamp {
             author: &author,
             date: &date,
         });
@@ -21893,17 +21893,11 @@ impl Engine {
         };
         /* Epic #555 row 33 (cursor memo §10) — Enter in an EMPTY list
         item ends the list there instead of splitting. Issue #662 — with
-        review mode on too, in the body: the numbering change is recorded
-        as the paragraph's `<w:pPrChange>`. A story records no tracked
-        change (the review pane resolves the body only), so there the
-        tracked split stays. */
+        review mode on too: the numbering change is recorded as the
+        paragraph's `<w:pPrChange>`. */
         let collapsed = self.selection.as_ref().is_none_or(|s| s.anchor == s.caret);
-        let date = self.tracking_changes.then(|| self.current_review_date());
-        let review = self.review_stamp(date.as_deref());
-        if collapsed
-            && (review.is_none() || !self.story_active())
-            && let Some(exited) = self.with_selection_doc(|d| empty_list_item_exit(d, &at, review))
-        {
+        let exited = |d: &DocumentTree| self.with_review(|r| empty_list_item_exit(d, &at, r));
+        if collapsed && let Some(exited) = self.with_selection_doc(exited) {
             self.layout_cache.get_mut().clear();
             if self.story_active() {
                 return self.commit_story_edit(&exited, at);
@@ -22013,8 +22007,7 @@ impl Engine {
                     None => self.selection_changed(),
                 }
             }
-            CollapsedDelete::Outdent(para) => match self.undo.current().backspace_outdent_at(&para)
-            {
+            CollapsedDelete::Outdent(para) => match self.outdented(self.undo.current(), &para) {
                 Some(new_doc) => {
                     /* The marker / indent moved: the layout caches key
                     paragraphs by content, but a renumbered tail is
@@ -24084,7 +24077,8 @@ impl Engine {
     /// `at` (`Command::ShiftListIndent`, `Command::SetListNumbering`), in
     /// the body or in the edited story: `edit` answers the new tree, or
     /// `None` when nothing changes — then no undo step, no repaint, the
-    /// selection answered (#690).
+    /// selection answered (#690). Review mode records every paragraph that
+    /// goes to another list (issue #867).
     fn list_edit_at(
         &mut self,
         at: BridgeLogicalPos,
@@ -24092,11 +24086,15 @@ impl Engine {
         announcement: &str,
     ) -> Event {
         let path = bridge_to_engine_path(at.path.clone());
+        let Some(doc) = self.format_doc() else {
+            return self.story_vanished();
+        };
+        let new_doc = edit(&doc, &path)
+            .map(|after| self.with_review(|review| after.settle_list_changes(&doc, review)));
         if self.story_active() {
             /* Story branches skip `announce`. */
-            return self.story_mutate_changed(move |d| edit(d, &path), at, true);
+            return self.story_mutate_changed(move |_| new_doc, at, true);
         }
-        let new_doc = edit(self.undo.current(), &path);
         if !self.undo.push_if_changed(new_doc) {
             return self.selection_changed();
         }
@@ -38913,6 +38911,9 @@ mod live_place_tests;
 mod review_record_tests;
 
 /// ... of a command that changes sections (issue #967).
+#[cfg(test)]
+mod review_paragraph_tests;
+
 #[cfg(test)]
 mod review_section_tests;
 
