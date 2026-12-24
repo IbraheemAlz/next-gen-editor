@@ -394,12 +394,12 @@ async function goneTabs(self: string, live: Set<string> | undefined): Promise<Cl
 }
 
 /** The ring is about to take one more: its oldest offer moves into a database of
- *  its own, as if its tab had only been closed. */
+ *  its own, with the beat of a tab whose page is dead. */
 async function moveOldestOut(): Promise<void> {
     const oldest = (await offers())[ARCHIVE_RING_SIZE - 1];
     if (!oldest) return;
     const token = newId();
-    writeBeat(token, { at: oldest.closedAt, instance: token, left: true });
+    writeBeat(token, { at: oldest.closedAt, instance: token, lock: true });
     await restoreArchive(oldest.id, secondaryName(token));
 }
 
