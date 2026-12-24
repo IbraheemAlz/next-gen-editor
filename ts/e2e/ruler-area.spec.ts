@@ -67,10 +67,9 @@ test('in a table the ruler is over the cell', async ({ page }) => {
     const first = await area(page);
     await keys('Tab')(page);
     const second = await area(page);
-    /* The cells stand beside each other, their text within their borders. */
+    /* The cells stand beside each other, and have no margins here. */
     expect(Math.abs(second[0] - first[0] - 4000 * PX)).toBeLessThan(1.5);
-    expect(second[1] - second[0]).toBeLessThan(4000 * PX);
-    expect(second[1] - second[0]).toBeGreaterThan(4000 * PX - 20);
+    expect(Math.abs(second[1] - second[0] - 4000 * PX)).toBeLessThan(1.5);
     await clickedStop(page, 'the second cell', 1);
     await keys('Tab', 'Tab')(page);
     await clickedStop(page, 'an Arabic cell', -1);
