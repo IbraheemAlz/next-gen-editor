@@ -9,6 +9,11 @@
     white-space: normal;
 }
 
+/* The user's name, however long. */
+.nge-settings__menu .nge-menu__aside {
+    overflow-wrap: anywhere;
+}
+
 /* Under the names of the rows, behind the place of their tick. */
 .nge-settings__note {
     padding-block-end: var(--nge-space-1);

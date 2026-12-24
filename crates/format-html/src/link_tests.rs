@@ -50,11 +50,30 @@ fn a_link_is_a_link_and_a_place_can_be_gone_to() {
     );
     assert!(html.contains(">web</a>") && html.contains("href=\"mailto:someone@example.org\""));
     assert!(html.contains("href=\"#Results\""), "{html}");
-    assert!(html.contains("<a id=\"Results\"></a>Results"), "{html}");
+    assert!(
+        html.contains("<span id=\"Results\"></span>Results"),
+        "{html}"
+    );
     assert!(
         html.contains(" bad end") && !html.contains("script:"),
         "{html}"
     );
+}
+
+/// Word names the text of a link itself (`_Hlk…`): an `<a>` for the place
+/// would end the link in front of its text.
+#[test]
+fn a_place_in_a_link_leaves_it_whole() {
+    let mut p = text("see it");
+    p.hyperlinks = vec![link(0, 6, "https://example.org/")];
+    p.bookmarks = vec![Bookmark {
+        name: "_Hlk1".into(),
+        id: Some(1),
+    }];
+    let html = exported(vec![p]);
+    assert!(html.contains("<span id=\"_Hlk1\"></span>"), "{html}");
+    assert_eq!(html.matches("<a ").count(), 1, "{html}");
+    assert!(html.contains("see it</a>"), "{html}");
 }
 
 #[test]

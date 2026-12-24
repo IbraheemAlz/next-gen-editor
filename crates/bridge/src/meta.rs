@@ -196,7 +196,8 @@ pub enum JournalForm {
     /// Journalled as the engine's RESOLVED effect
     /// (`engine-wasm` `Engine::journal_entry`): the selection session the
     /// command left (`Command::RestoreSelection`), or for a band entry the
-    /// command with the band it resolved (`EnterHeaderFooter.slot`). The
+    /// command with the band it resolved (`EnterHeaderFooter.slot`, and the
+    /// same of the two switches that enter the open band again). The
     /// worker asks the engine right after the reply (the reply goes out
     /// first, D2.8). The resolved form replays without layout:
     /// `RestoreSelection` is [`Self::AsSent`], and a band entry that
@@ -656,8 +657,9 @@ command_meta! {
     // Close keep the view too; the next keystroke reveals the caret).
     ExitHeaderFooter => M::SELECT.no_reveal() ; (),
     SetHeaderFooterLink { .. } => M::FORMAT ; (),
-    SetTitlePage { .. } => M::FORMAT ; (),
-    SetEvenOddHeaders { .. } => M::FORMAT ; (),
+    // Issue #750 - in an open header they enter the band its page now shows.
+    SetTitlePage { .. } => M::FORMAT.journal_resolved() ; (),
+    SetEvenOddHeaders { .. } => M::FORMAT.journal_resolved() ; (),
     InsertField { .. } => M::EDIT.reads_clock().inserts() ; (),
     InsertFootnote { .. } => M::EDIT.body_only().inserts() ; (),
     InsertEndnote { .. } => M::EDIT.body_only().inserts() ; (),
@@ -828,6 +830,13 @@ command_meta! {
     // without the password (`ts/src/engine/journal-safe.ts`).
     SetDocumentPassword { .. } => M::VIEW.stored() ; (),
     SetPictureWatermark { .. } => M::FORMAT ; (image: T::Nested),
+    // Issue #1221 - over the live selection, like the list buttons.
+    SetListFormat { .. } => M::FORMAT ; (format: T::Nested),
+    GetNumbering => M::QUERY ; (),
+    // Issue #1224 - the styles, like ModifyStyle.
+    SetHeadingNumbers { .. } => M::FORMAT ; (numbers: T::Nested),
+    // Issue #1261 - paint; the page tells every engine anew (`TOLD_ANEW`).
+    SetFormattingMarks { .. } => M::VIEW ; (names: T::Nested),
 }
 
 impl CommandKind {
@@ -1121,7 +1130,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 183;
+    const EXPECTED_VARIANT_COUNT: usize = 187;
 
     #[test]
     fn command_meta_is_exhaustive() {
@@ -1367,6 +1376,8 @@ mod tests {
                 K::SelectParagraphAt,
                 K::SelectCellAt,
                 K::EnterHeaderFooter,
+                K::SetTitlePage,
+                K::SetEvenOddHeaders,
                 K::SetDropCap,
                 K::SelectUnitsInPage,
                 K::DistributeTable,
@@ -1384,11 +1395,13 @@ mod tests {
         );
         for k in &resolved {
             let m = k.meta();
-            /* Issues #864 / #1050 / #137 — these carry what they read off the
-            layout; issue #47 — a decision the change it was about. */
+            /* Issues #864 / #1050 / #137 / #750 — these carry what they read
+            off the layout; issue #47 — a decision the change it was about. */
             let carries = matches!(
                 k,
                 K::SetImageWrap
+                    | K::SetTitlePage
+                    | K::SetEvenOddHeaders
                     | K::DistributeTable
                     | K::AutoFitTable
                     | K::InsertPageNumbers

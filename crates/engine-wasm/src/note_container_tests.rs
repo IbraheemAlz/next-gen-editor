@@ -11,9 +11,24 @@ use super::*;
 
 const SENTINEL: char = '\u{FFFC}';
 
+/// The look of a note's mark, as a file spells it out.
+pub(super) fn raised_at(at: u32) -> engine::StyleRun {
+    engine::StyleRun {
+        start: at,
+        end: at + SENTINEL.len_utf8() as u32,
+        style: engine::SpanStyle {
+            vert_align: Some(engine::VertAlign::Superscript),
+            ..Default::default()
+        },
+    }
+}
+
 pub(super) fn para(text: &str, refs: &[(u32, engine::InlineKind)]) -> engine::Paragraph {
+    let boxed = |kind: &engine::InlineKind| matches!(kind, engine::InlineKind::TextBox { .. });
+    let marks = refs.iter().filter(|(_, kind)| !boxed(kind));
     engine::Paragraph {
         text: text.to_string(),
+        spans: marks.map(|(at, _)| raised_at(*at)).collect(),
         inline_objects: refs
             .iter()
             .map(|(at, kind)| engine::InlineObject {
@@ -28,14 +43,14 @@ pub(super) fn para(text: &str, refs: &[(u32, engine::InlineKind)]) -> engine::Pa
     }
 }
 
-fn footnote_ref(id: u32) -> engine::InlineKind {
+pub(super) fn footnote_ref(id: u32) -> engine::InlineKind {
     engine::InlineKind::FootnoteRef {
         id,
         custom_mark_follows: false,
     }
 }
 
-fn endnote_ref(id: u32) -> engine::InlineKind {
+pub(super) fn endnote_ref(id: u32) -> engine::InlineKind {
     engine::InlineKind::EndnoteRef {
         id,
         custom_mark_follows: false,
@@ -51,7 +66,7 @@ pub(super) fn para_with(head: &str, kind: engine::InlineKind, tail: &str) -> eng
 }
 
 /// Word's note body shape: the self-mark, a space, the text.
-fn note_story(kind: engine::NoteKind, id: i32, text: &str) -> engine::NoteStory {
+pub(super) fn note_story(kind: engine::NoteKind, id: i32, text: &str) -> engine::NoteStory {
     engine::NoteStory {
         id,
         kind,
@@ -65,7 +80,7 @@ fn note_story(kind: engine::NoteKind, id: i32, text: &str) -> engine::NoteStory 
     }
 }
 
-fn add_footnote(d: &mut DocumentTree, id: u32, text: &str) {
+pub(super) fn add_footnote(d: &mut DocumentTree, id: u32, text: &str) {
     d.footnote_stories.insert(
         id as i32,
         note_story(engine::NoteKind::Footnote, id as i32, text),
@@ -149,7 +164,7 @@ fn header_note_doc() -> DocumentTree {
     d
 }
 
-fn fn_anchor(id: u32) -> engine::NoteAnchor {
+pub(super) fn fn_anchor(id: u32) -> engine::NoteAnchor {
     engine::NoteAnchor {
         kind: engine::NoteKind::Footnote,
         id,
@@ -158,7 +173,7 @@ fn fn_anchor(id: u32) -> engine::NoteAnchor {
 
 /// Every reference mark shaped into `blocks` (cells and text-box
 /// sentinels excluded — the story paints separately), in line order.
-fn marks_in(blocks: &[LayoutBlock]) -> Vec<String> {
+pub(super) fn marks_in(blocks: &[LayoutBlock]) -> Vec<String> {
     let mut out = Vec::new();
     layout::boxes::for_each_paragraph_in_blocks(blocks, &mut |p: &ParagraphBox| {
         for g in p
@@ -177,7 +192,7 @@ fn marks_in(blocks: &[LayoutBlock]) -> Vec<String> {
     out
 }
 
-fn band(page: &PageBox) -> Vec<(u32, String)> {
+pub(super) fn band(page: &PageBox) -> Vec<(u32, String)> {
     page.footnotes
         .entries
         .iter()
@@ -367,8 +382,11 @@ fn endnote_references_paint_only_in_the_trailing_band() {
 
 /// Issue #329 — moved by Word's font-derived line pitch for a document
 /// read from a Word package; was `0x5f524151979df92b`. Issue #928 — and by
-/// the separators being its own paragraphs; was `0xf2d2b78a29326154`.
-const PINNED_FOOTNOTES_ENDNOTES: u64 = 0xd29c981dfd76f6fb;
+/// the separators being its own paragraphs; was `0xf2d2b78a29326154`. Issue
+/// #1115 — and by its marks looking as their runs say: raised once in the
+/// text, on the line in the notes, whose character style the file does not
+/// define; was `0x48375585d4ae44dc`.
+const PINNED_FOOTNOTES_ENDNOTES: u64 = 0xc8927561d8f625e;
 
 /// A header note spans sections: a NextPage section break builds a fresh
 /// paginator, which must not place the note a second time.

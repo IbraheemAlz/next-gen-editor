@@ -4,7 +4,8 @@
 //! is opened and resolved revisions aside): it marks the direction of the text
 //! the edit brought in on its runs, whatever command made it, through the one
 //! rule of the model ([`DocumentTree::with_run_marks`]). So no command has to
-//! know about it, and none can forget it.
+//! know about it, and none can forget it. Likewise the data parts behind the
+//! content controls follow the words ([`Engine::follow_bound_data`], #1190).
 //!
 //! Issue #1177 — nor about a field over several paragraphs that lost one of
 //! its ends ([`DocumentTree::with_whole_fields`]); resolved revisions come
@@ -22,8 +23,13 @@ impl Engine {
     /// no step). Answers whether there was one.
     pub(crate) fn push_edit_if_changed(&mut self, doc: Option<DocumentTree>) -> bool {
         let before = self.undo.current();
-        let doc = doc.map(|doc| self.with_run_marks(before, doc.with_whole_fields(before)));
-        self.undo.push_if_changed(doc)
+        let doc = doc.map(|doc| {
+            let doc = self.follow_bound_data(before, doc.with_whole_fields(before));
+            self.with_run_marks(before, doc)
+        });
+        let changed = self.undo.push_if_changed(doc);
+        self.reclamp_stashed_selection();
+        changed
     }
 
     /// `edited`, an edit of `before` (the body or a story's tree), as it is

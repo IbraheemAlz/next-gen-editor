@@ -179,12 +179,8 @@ impl<T> Vector<T> {
     /// `before` do not share, counted from both ends; the range here and the
     /// one there.
     pub fn changed_since(&self, before: &Self) -> (Range<usize>, Range<usize>) {
-        let same = |(a, b): &(&Arc<T>, &Arc<T>)| Arc::ptr_eq(a, b);
-        let front = self.iter_shared().zip(before.iter_shared());
-        let front = front.take_while(same).count();
-        let most = self.len().min(before.len()) - front;
-        let back = self.iter_shared().rev().zip(before.iter_shared().rev());
-        let back = back.take(most).take_while(same).count();
+        let (front, back) = self.common_ends(before);
+        let back = back.min(self.len().min(before.len()) - front);
         (front..self.len() - back, front..before.len() - back)
     }
 
@@ -198,6 +194,49 @@ impl<T> Vector<T> {
                     .iter_shared()
                     .zip(other.iter_shared())
                     .all(|(a, b)| Arc::ptr_eq(a, b)))
+    }
+
+    /// How many elements the two share at their front and at their back, each
+    /// counted on its own: in two equal lists all of them, twice.
+    pub fn common_ends(&self, other: &Self) -> (usize, usize) {
+        let same = |(a, b): &(&Arc<T>, &Arc<T>)| Arc::ptr_eq(a, b);
+        let front = self.iter_shared().zip(other.iter_shared());
+        let back = self.iter_shared().rev().zip(other.iter_shared().rev());
+        (
+            front.take_while(same).count(),
+            back.take_while(same).count(),
+        )
+    }
+}
+
+impl<T: PartialEq> Vector<T> {
+    /// This list, where it says the same as `before`, made of the very same
+    /// elements: from either end up to the first one that says something else.
+    pub fn sharing(mut self, before: &Self) -> Self {
+        fn alike<'a, T: PartialEq>(
+            pairs: impl Iterator<Item = (&'a Arc<T>, &'a Arc<T>)>,
+        ) -> Vec<&'a Arc<T>> {
+            pairs
+                .take_while(|(now, then)| Arc::ptr_eq(now, then) || now == then)
+                .map(|(_, then)| then)
+                .collect()
+        }
+        let len = self.len();
+        let front = alike(self.iter_shared().zip(before.iter_shared()));
+        let rest = len.min(before.len()) - front.len();
+        let back = self.iter_shared().rev().zip(before.iter_shared().rev());
+        let back = alike(back.take(rest));
+        let front = front.into_iter().enumerate();
+        let back = back.into_iter().enumerate().map(|(i, b)| (len - 1 - i, b));
+        let new: Vec<(usize, Arc<T>)> = front
+            .chain(back)
+            .filter(|(i, then)| self.shared(*i).is_some_and(|now| !Arc::ptr_eq(now, then)))
+            .map(|(i, then)| (i, then.clone()))
+            .collect();
+        for (i, then) in new {
+            self.items.set(i, then);
+        }
+        self
     }
 }
 

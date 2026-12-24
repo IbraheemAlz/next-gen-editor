@@ -8,11 +8,26 @@
 //! in front of it, or behind it when it leads the run, and with the script the
 //! face. The probe looks the letters up, so what it measures is what the line
 //! paints.
+//!
+//! Issue #1160 — a line reads what it holds, not what is left of the text: of a
+//! piece that goes on for pages only the beginning is shaped, as much of it as
+//! overflows the line ([`Probe::opening`]).
 
-use crate::paragraph::{ParagraphConfig, measure_text, paragraph_bidi};
+use crate::paragraph::{ParagraphConfig, ink_end, measure_clusters, measure_text, paragraph_bidi};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ops::Range;
-use text_pipeline::{ParagraphBidi, Script, ShapingDirection, is_complex_script, script_of};
+use std::rc::Rc;
+use text_pipeline::{
+    ParagraphBidi, Script, ShapingDirection, grapheme_boundaries, is_complex_script, script_of,
+};
+
+/// Issue #1160 — a piece of more bytes than this is not measured whole to learn
+/// that it does not fit.
+pub(crate) const LONG_PIECE: usize = 256;
+
+/// How many cluster boundaries at the end of an [`Opening`] do not count yet:
+/// what follows may still change the letters in front of them.
+const UNSETTLED: usize = 8;
 
 /// A script and its complex-script class, what one shaped piece has one of.
 type ScriptClass = (Script, bool);
@@ -28,6 +43,37 @@ pub(crate) struct Probe<'c, 'a> {
     last: Cell<(usize, usize, Option<ScriptClass>, f32)>,
     /// How wide a U+0020 is: by style span, and by the script it stands in.
     spaces: RefCell<Vec<(SpaceKind, f32)>>,
+    /// The last opening, and the start of the line it was measured for.
+    opening: RefCell<Option<(usize, Rc<Opening>)>>,
+    /// How many bytes the last opening took to overflow its line: the next
+    /// line will hardly need more.
+    pace: Cell<usize>,
+    /// The last ink end found: `(from, to, ink)`.
+    ink: Cell<(usize, usize, usize)>,
+}
+
+/// Issue #1160 — the beginning of a piece of text, shaped as one: as much of
+/// it as overflows a line, or all of it.
+#[derive(Debug)]
+pub(crate) struct Opening {
+    pub(crate) range: Range<usize>,
+    /// The grapheme cluster boundaries inside it, ascending, each with the
+    /// width of the text in front of it.
+    pub(crate) stops: Vec<(usize, f32)>,
+}
+
+impl Opening {
+    /// Whether its text is wider than `room` whatever comes behind it.
+    pub(crate) fn overflows(&self, room: f32) -> bool {
+        let settled = self.stops.len().checked_sub(UNSETTLED);
+        /* Not by a rounding error: the caller measures what is that close. */
+        settled.is_some_and(|k| self.stops[k].1 > room + 0.1)
+    }
+
+    /// How many of its stops the text reaches within `room`.
+    pub(crate) fn within(&self, room: f32) -> usize {
+        self.stops.partition_point(|&(_, width)| width <= room)
+    }
 }
 
 type SpaceKind = (usize, ShapingDirection, Option<ScriptClass>);
@@ -93,18 +139,28 @@ impl<'c, 'a> Probe<'c, 'a> {
             runs: OnceCell::new(),
             last: Cell::new((0, 0, None, 0.0)),
             spaces: RefCell::default(),
+            opening: RefCell::new(None),
+            pace: Cell::new(0),
+            ink: Cell::new((0, 0, 0)),
         }
     }
 
-    /// The advance of `text[piece]` on a line that starts at byte `line`.
-    pub(crate) fn advance(&self, line: usize, piece: Range<usize>) -> f32 {
-        let cfg = self.cfg;
-        let runs = self.runs.get_or_init(|| Runs::of(cfg.text, &self.bidi));
+    /// The parts of `text[piece]` that are shaped apart, ascending, on a line
+    /// that starts at byte `line`: one per directional run, with the script
+    /// class of the neutral characters it starts with.
+    fn parts(
+        &self,
+        line: usize,
+        piece: Range<usize>,
+    ) -> impl Iterator<Item = (Range<usize>, ShapingDirection, Option<ScriptClass>)> {
+        let runs = self
+            .runs
+            .get_or_init(|| Runs::of(self.cfg.text, &self.bidi));
         let first = runs.order.partition_point(|(r, _)| r.end <= piece.start);
-        let mut parts = runs.order[first..]
+        runs.order[first..]
             .iter()
-            .take_while(|(run, _)| run.start < piece.end)
-            .map(|(run, direction)| {
+            .take_while(move |(run, _)| run.start < piece.end)
+            .map(move |(run, direction)| {
                 let from = run.start.max(piece.start);
                 (
                     from..run.end.min(piece.end),
@@ -112,7 +168,12 @@ impl<'c, 'a> Probe<'c, 'a> {
                     runs.around(run, line, from),
                 )
             })
-            .peekable();
+    }
+
+    /// The advance of `text[piece]` on a line that starts at byte `line`.
+    pub(crate) fn advance(&self, line: usize, piece: Range<usize>) -> f32 {
+        let cfg = self.cfg;
+        let mut parts = self.parts(line, piece.clone()).peekable();
         /* Behind its first part a piece is the same on every line. */
         let lead = parts.peek().and_then(|(.., lead)| *lead);
         let (from, to, same, advance) = self.last.get();
@@ -169,5 +230,77 @@ impl<'c, 'a> Probe<'c, 'a> {
             };
         }
         wide
+    }
+
+    /// Issue #1160 — the beginning of `text[piece]` on a line that starts at
+    /// byte `line`: all of it, or as much as overflows `room` whatever comes
+    /// behind it.
+    pub(crate) fn opening(&self, line: usize, piece: Range<usize>, room: f32) -> Rc<Opening> {
+        if let Some((of, last)) = &*self.opening.borrow()
+            && (*of, last.range.start) == (line, piece.start)
+            && last.range.end <= piece.end
+            && last.overflows(room)
+        {
+            return Rc::clone(last);
+        }
+        let text = self.cfg.text;
+        let mut len = self.pace.get().max(LONG_PIECE / 8);
+        let opening = loop {
+            let end = piece.start.saturating_add(len).min(piece.end);
+            let end = (end..piece.end)
+                .find(|&at| text.is_char_boundary(at))
+                .unwrap_or(piece.end);
+            let opening = self.measured(line, piece.start..end);
+            if end == piece.end || opening.overflows(room) {
+                break Rc::new(opening);
+            }
+            /* The whole beginning anew, twice as long: twice the work of the
+            last round, however many there are. */
+            len = len.saturating_mul(2);
+        };
+        if let Some(&(at, _)) = opening.stops.get(opening.within(room) + UNSETTLED) {
+            let took = at - piece.start;
+            self.pace.set(took + took / 8);
+        }
+        *self.opening.borrow_mut() = Some((line, Rc::clone(&opening)));
+        opening
+    }
+
+    /// `text[piece]`, shaped as a whole and measured cluster by cluster.
+    fn measured(&self, line: usize, piece: Range<usize>) -> Opening {
+        let cfg = self.cfg;
+        let mut clusters: Vec<(usize, f32)> = Vec::new();
+        for (part, direction, lead) in self.parts(line, piece.clone()) {
+            measure_clusters(cfg, part, direction, lead, &mut clusters);
+        }
+        let mut clusters = clusters.into_iter().peekable();
+        let mut width = 0.0;
+        let stops = grapheme_boundaries(&cfg.text[piece.clone()])
+            .skip(1)
+            .map(|at| piece.start + at)
+            .take_while(|&at| at < piece.end)
+            .map(|at| {
+                while let Some((_, advance)) = clusters.next_if(|&(from, _)| from < at) {
+                    width += advance;
+                }
+                (at, width)
+            })
+            .collect();
+        Opening {
+            range: piece,
+            stops,
+        }
+    }
+
+    /// The end of the ink of `text[from..to]` ([`ink_end`]). The lines of a
+    /// long word ask for the end of the same white space.
+    pub(crate) fn ink_end(&self, from: usize, to: usize) -> usize {
+        let (first, end, ink) = self.ink.get();
+        if end == to && first <= from {
+            return ink.max(from);
+        }
+        let ink = ink_end(self.cfg.text, from, to);
+        self.ink.set((from, to, ink));
+        ink
     }
 }

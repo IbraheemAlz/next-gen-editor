@@ -1,0 +1,43 @@
+/* File > Recent files (issue #1188). */
+.nge-recent__row {
+    display: flex;
+    align-items: center;
+}
+
+.nge-recent__row > .nge-menu__item {
+    flex: 1;
+    min-width: 0;
+}
+
+.nge-recent__row bdi {
+    min-width: 0;
+    overflow-x: clip;
+    text-overflow: ellipsis;
+}
+
+.nge-recent__off {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: none;
+    border-radius: var(--nge-radius-md);
+    background: transparent;
+    color: var(--nge-color-text-muted);
+    cursor: pointer;
+}
+
+.nge-recent__off:hover {
+    background: var(--nge-color-surface-alt);
+    color: var(--nge-color-text);
+}
+
+.nge-recent__hint {
+    /* Never what makes the list wide. */
+    width: 0;
+    min-width: 100%;
+    box-sizing: border-box;
+    padding: var(--nge-space-1) var(--nge-space-2);
+}

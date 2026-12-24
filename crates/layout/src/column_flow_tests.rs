@@ -121,6 +121,7 @@ fn word_paragraph(id: u32, range: Range<usize>, width: f32) -> ParagraphBox {
         keep_next: false,
         flow: ParaFlow::default(),
         review_mark: None,
+        source: None,
     }
 }
 

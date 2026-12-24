@@ -13,12 +13,12 @@ use super::column_balance::ColumnText;
 use super::*;
 
 /// The notes of one text, set.
-struct SetNotes {
+pub(super) struct SetNotes {
     /// In the order of the text, hidden paragraphs included.
     pieces: Vec<Piece>,
     /// Down to the deepest line, and to the end of the space under it.
     text: f32,
-    whole: f32,
+    pub whole: f32,
 }
 
 /// A block of a note, or the part of it in one column.
@@ -81,31 +81,21 @@ impl<'r> Paginator<'r> {
     }
 
     /// The notes at the end of the band, `more` behind them, that are one text
-    /// with a note of the active section, in the room they take.
-    pub(super) fn column_notes<'a>(&'a self, more: &'a [PendingNote]) -> ColumnNotes<'a> {
-        let other = |n: &PendingNote| n.columns != self.columns;
+    /// with a note in `columns`, in the room they take.
+    pub(super) fn column_notes<'a>(
+        &'a self,
+        columns: &'a ColumnLayout,
+        more: &'a [PendingNote],
+    ) -> ColumnNotes<'a> {
+        let other = |n: &PendingNote| n.columns != *columns;
         let others = self.cur_notes.iter().rposition(other);
         let (front, run) = self.cur_notes.split_at(others.map_or(0, |i| i + 1));
         let placed: Vec<&PendingNote> = run.iter().chain(more).collect();
         ColumnNotes {
-            columns: &self.columns,
+            columns,
             room: placed.iter().map(|n| n.height).sum(),
             above: band_space_below(front),
             placed,
-        }
-    }
-
-    /// Carried notes in `columns` at the end of the band, with `room` for them.
-    pub(super) fn carried_notes<'a>(
-        &self,
-        columns: &'a ColumnLayout,
-        room: f32,
-    ) -> ColumnNotes<'a> {
-        ColumnNotes {
-            columns,
-            placed: Vec::new(),
-            above: band_space_below(&self.cur_notes),
-            room,
         }
     }
 
@@ -136,7 +126,12 @@ impl<'r> Paginator<'r> {
     }
 
     /// `notes` in `columns`, under a note that leaves `above` below itself.
-    fn set_notes(&self, columns: &ColumnLayout, notes: &[&[LayoutBlock]], above: f32) -> SetNotes {
+    pub(super) fn set_notes(
+        &self,
+        columns: &ColumnLayout,
+        notes: &[&[LayoutBlock]],
+        above: f32,
+    ) -> SetNotes {
         let shown = |blocks: &&[LayoutBlock]| blocks.iter().any(|b| !b.is_collapsed());
         let first = notes.iter().find(|n| shown(n)).copied().unwrap_or_default();
         let before = space_above(first);
@@ -316,7 +311,7 @@ impl<'r> Paginator<'r> {
     }
 
     /// The note `c` on the page being filled.
-    fn pending(&self, c: NoteCarry, height: f32, goes_on: bool) -> PendingNote {
+    pub(super) fn pending(&self, c: NoteCarry, height: f32, goes_on: bool) -> PendingNote {
         PendingNote {
             anchor: c.anchor,
             marker: c.marker,

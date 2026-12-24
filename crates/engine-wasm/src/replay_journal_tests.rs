@@ -491,7 +491,10 @@ fn every_resolved_selection_move_replays_exactly_without_layout() {
 fn a_band_entry_journals_the_slot_it_resolved() {
     let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
     s.run(open_text("body"));
-    s.run(Command::SetTitlePage { enabled: true });
+    s.run(Command::SetTitlePage {
+        enabled: true,
+        slot: None,
+    });
     let evt = s.run(Command::EnterHeaderFooter {
         page: 0,
         area: HeaderFooterArea::Header,
@@ -517,13 +520,116 @@ fn a_band_entry_journals_the_slot_it_resolved() {
     );
 }
 
+/// Issues #750 / #1118 — in an open header the two switches go to the band
+/// its page shows from then on, and make it when there is none: the journal
+/// says which, so the replay makes the same part and the same steps, and what
+/// is typed next stands in it.
+#[test]
+fn a_header_switch_journals_the_band_it_went_to() {
+    for area in [HeaderFooterArea::Header, HeaderFooterArea::Footer] {
+        for title in [true, false] {
+            let switch = |enabled| {
+                if title {
+                    Command::SetTitlePage {
+                        enabled,
+                        slot: None,
+                    }
+                } else {
+                    Command::SetEvenOddHeaders {
+                        enabled,
+                        slot: None,
+                    }
+                }
+            };
+            let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
+            s.run(open_text("one\u{000C}\ntwo"));
+            s.run(Command::EnterHeaderFooter {
+                page: u32::from(!title),
+                area,
+                slot: None,
+            });
+            s.run(type_text("every page"));
+            s.run(switch(true));
+            let kind = if title {
+                bridge::BridgeHfRole::First
+            } else {
+                bridge::BridgeHfRole::Even
+            };
+            assert!(
+                matches!(
+                    s.journal.last(),
+                    Some(
+                        Command::SetTitlePage { slot: Some(slot), .. }
+                        | Command::SetEvenOddHeaders { slot: Some(slot), .. }
+                    ) if slot.role == kind
+                ),
+                "journalled {:?}",
+                s.journal.last()
+            );
+            s.run(type_text("this kind"));
+            for cmd in [
+                Command::Undo,
+                Command::Undo,
+                Command::Redo,
+                Command::Redo,
+                switch(false),
+                type_text("again "),
+                switch(true),
+            ] {
+                s.run(cmd);
+            }
+            for n in 1..=s.journal.len() {
+                let (b, evt) = recover(&s.journal[..n]);
+                assert_eq!(counts(&evt), (n as u32, 0, 0, 0), "{evt:?}");
+                if n == s.journal.len() {
+                    assert!(
+                        state_parts(&b) == state_parts(&s.e),
+                        "{area:?}, title page {title}: the recovered engine equals the live one"
+                    );
+                }
+            }
+            /* As it was sent, it needs the page: the recovery says so. */
+            let (_, evt) = recover(&s.raw);
+            assert!(counts(&evt).2 > 0, "{evt:?}");
+        }
+    }
+}
+
+/// From the text the switches read no page: nothing to say.
+#[test]
+fn a_header_switch_from_the_text_journals_no_band() {
+    let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
+    s.run(open_text("body"));
+    s.run(Command::SetTitlePage {
+        enabled: true,
+        slot: None,
+    });
+    assert!(matches!(
+        s.journal.last(),
+        Some(Command::SetTitlePage {
+            enabled: true,
+            slot: None
+        })
+    ));
+    s.run(Command::SetEvenOddHeaders {
+        enabled: true,
+        slot: None,
+    });
+    let (b, evt) = recover(&s.journal);
+    assert_eq!(counts(&evt), (3, 0, 0, 0), "{evt:?}");
+    assert!(state_parts(&b) == state_parts(&s.e));
+}
+
 /// Issue #1050 — a page number goes to the kind of page the caret stands on,
 /// which only the layout knows: the journal keeps the answer.
 #[test]
 fn page_numbers_journal_the_kind_of_page() {
     let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
     s.run(open_text("body"));
-    s.run(Command::SetTitlePage { enabled: true });
+    s.run(Command::SetTitlePage {
+        enabled: true,
+        slot: None,
+    });
     s.run(Command::InsertPageNumbers {
         area: HeaderFooterArea::Footer,
         place: bridge::PageNumberPlace::Center,

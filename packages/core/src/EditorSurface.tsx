@@ -28,6 +28,7 @@ import { createCaretReveal } from './createCaretReveal';
 import { createEditorState } from './createEditorState';
 import { createZoomAnchor } from './createZoomAnchor';
 import { offsetInViewport, type ViewBox } from './caretReveal';
+import { t } from './i18n';
 import { surfaceCaretBox, surfacePages } from './surfaceMap';
 import type { Rect } from './types';
 
@@ -169,7 +170,7 @@ export const EditorSurface: Component<EditorSurfaceProps> = (props) => {
                 }}
                 spellcheck={false}
                 autocomplete="off"
-                aria-label="Editor input"
+                aria-label={t('Editor input')}
             />
             {props.overlays}
         </div>

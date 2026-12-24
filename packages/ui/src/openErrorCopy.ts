@@ -5,7 +5,8 @@
  * These kinds are `'own'` in `ERROR_KIND_PRESENTATION` (ErrorToast.tsx): the
  * File menu's `.nge-fm__error` banner shows them, never the toast.
  */
-import type { ErrorKind } from '@nge/core';
+import { tEngine, tError, type ErrorKind } from '@nge/core';
+import { t } from './language';
 
 /** `OpenDocument: word/document.xml: …` -> `word/document.xml: …`. The
  *  engine prefixes every refusal with the command name. */
@@ -21,19 +22,23 @@ export function stripCommandPrefix(message: string): string {
  *  and the offset and carries no document bytes (`engine-wasm`
  *  `open_error::scrub_detail`), so the banner shows it after the lead. */
 export function openErrorMessage(kind: ErrorKind | undefined, message: string): string {
+    const lead = (text: string) => `${text} ${tError(message)}`;
     switch (kind) {
         case 'PackageTooLarge':
-            return `This document is too large or too deeply nested to open safely. ${message}`;
+            return lead(t('This document is too large or too deeply nested to open safely.'));
         case 'EncryptedDocument':
-            return (
-                'This document is encrypted with a password. Open it from the File menu to ' +
-                `enter the password. ${message}`
+            return lead(
+                t(
+                    'This document is encrypted with a password. Open it from the File menu to enter the password.',
+                ),
             );
         case 'WrongPassword':
-            return `The password does not open this document. ${message}`;
+            return lead(t('The password does not open this document.'));
         case 'DocumentUnreadable':
-            return `This document is damaged and cannot be opened: ${stripCommandPrefix(message)}`;
+            return t('This document is damaged and cannot be opened: {why}', {
+                why: tEngine(stripCommandPrefix(message)),
+            });
         default:
-            return message;
+            return tError(message);
     }
 }

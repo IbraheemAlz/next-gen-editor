@@ -6,32 +6,52 @@
  * window, or none: an open, a close or a recovery empties the list in the task
  * that says so, and it stays unknown until the engine has answered (issue
  * #960).
+ *
+ * The engine walks the whole document for a list (issue #1168). So the edits
+ * ask for it together, when they pause; one question is on its way at a time,
+ * and there is none for a list nobody sees.
  */
-import { createSignal, onCleanup, type Accessor } from 'solid-js';
-import type { CommentSnapshot, EngineHandle, RevisionSnapshot } from '@nge/core';
+import { createComputed, createEffect, createSignal, onCleanup, type Accessor } from 'solid-js';
+import { createStore, reconcile } from 'solid-js/store';
+import type { CommentSnapshot, EngineHandle, Event, RevisionSnapshot } from '@nge/core';
 
 interface Snapshots {
     revisionsSnapshot: RevisionSnapshot;
     commentsSnapshot: CommentSnapshot;
 }
 
+/** The document has rested this long (ms) when its rows are asked for. */
+export const SETTLE_MS = 200;
+
 export interface DocumentRows<T> {
     /** `undefined` while nobody knows what the document holds. */
     rows: Accessor<readonly T[] | undefined>;
     /** Why there is no answer. */
     error: Accessor<string | undefined>;
-    /** Ask again: the pane knows after which edits. */
+    /** Ask now, after a command of the pane's own; settles when the rows are
+     *  the ones it left. */
     refresh(): Promise<void>;
+    /** Whether they are being asked for, or will be: the document was edited
+     *  since. */
+    stale(): boolean;
 }
 
+/** The state of the document an event tells of. */
+function revisionOf(evt: Event): number | undefined {
+    if (evt.type === 'PAINTED') return evt.mutation_seq;
+    return evt.type === 'SELECTION_CHANGED' ? evt.document_revision : undefined;
+}
+
+/** `shown`: whether somebody sees the list. */
 export function createDocumentRows<K extends keyof Snapshots>(
     engine: Pick<EngineHandle, 'subscribe' | K>,
     snapshot: K,
+    shown: Accessor<boolean> = () => true,
 ): DocumentRows<Snapshots[K]> {
     const [rows, setRows] = createSignal<readonly Snapshots[K][] | undefined>();
     const [error, setError] = createSignal<string | undefined>();
     const source = engine as { [S in K]?: () => Promise<Snapshots[K][]> };
-    const refresh = async () => {
+    const ask = async () => {
         try {
             const answer = await source[snapshot]?.();
             const missing = `The engine does not list ${String(snapshot)}`;
@@ -41,6 +61,28 @@ export function createDocumentRows<K extends keyof Snapshots>(
             setError(String(e));
         }
     };
+
+    let settling: ReturnType<typeof setTimeout> | undefined;
+    let asking: Promise<void> | undefined;
+    let next: Promise<void> | undefined;
+    const rest = () => {
+        clearTimeout(settling);
+        settling = undefined;
+    };
+    const refresh = (): Promise<void> => {
+        rest();
+        if (asking === undefined) {
+            asking = ask().finally(() => (asking = undefined));
+            return asking;
+        }
+        next ??= asking.then(() => {
+            next = undefined;
+            return refresh();
+        });
+        return next;
+    };
+
+    let revision: number | undefined;
     onCleanup(
         engine.subscribe((evt) => {
             if (
@@ -49,12 +91,33 @@ export function createDocumentRows<K extends keyof Snapshots>(
                 evt.type === 'RECOVERED'
             ) {
                 setRows(undefined);
-                void refresh();
+                if (shown()) void refresh();
+                return;
             }
+            const now = revisionOf(evt);
+            if (now === undefined || now === revision) return;
+            revision = now;
+            rest();
+            if (shown()) settling = setTimeout(() => void refresh(), SETTLE_MS);
+            else setRows(undefined);
         }),
     );
-    void refresh();
-    return { rows, error, refresh };
+    onCleanup(rest);
+    createEffect(() => {
+        if (shown()) void refresh();
+    });
+    const stale = () => settling !== undefined || asking !== undefined;
+    return { rows, error, refresh, stale };
+}
+
+/** `list` with one object per `id` for as long as the id is in it: a `<For>`
+ *  keeps the card, and the card the focus and what is typed in it. */
+export function createKeptList<
+    List extends readonly { readonly id: number | undefined }[] | undefined,
+>(list: Accessor<List>): Accessor<List> {
+    const [kept, setKept] = createStore<{ list?: unknown }>({});
+    createComputed(() => setKept('list', reconcile(list(), { key: 'id' })));
+    return () => kept.list as List;
 }
 
 /** The rows whose command is on its way. */

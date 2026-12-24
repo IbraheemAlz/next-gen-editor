@@ -3,7 +3,7 @@ import { boot, openTab, settle } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
 import { pixels } from './helpers/images';
 import { openFile, saveFile } from './helpers/files';
-import { pickTableSize } from './helpers/tables';
+import { openTableMenu, pickTableSize } from './helpers/tables';
 
 /* Issue #864 - the table tools: "Table design" (Word's table style gallery,
  * Table Color, Style Options), "Table layout" (alignment, header rows,
@@ -360,12 +360,8 @@ test('Sort orders the rows and refuses a table merged across rows', async ({ pag
     await page.keyboard.press('Shift+ArrowUp');
     await settle(page);
     const menu = async (name: string) => {
-        await page.evaluate(() =>
-            document.body.dispatchEvent(
-                new MouseEvent('contextmenu', { clientX: 300, clientY: 1300, bubbles: true, cancelable: true }),
-            ),
-        );
-        return page.getByRole('menu', { name: 'Table actions' }).getByRole('menuitem', { name });
+        await openTableMenu(page);
+        return page.getByRole('menuitem', { name });
     };
     await (await menu('Merge cells')).click();
     await settle(page);

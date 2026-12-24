@@ -14,6 +14,7 @@ import { BorderEditor } from './BorderEditor';
 import { cellPatch, openCellForm, type CellPropertiesForm } from './cellPropertiesForm';
 import { Dialog } from './Dialog';
 import { refusalText } from './ErrorToast';
+import { t, tn } from './language';
 
 export interface CellPropertiesDialogProps {
     /** The table as the engine read it when the dialog was opened;
@@ -23,12 +24,11 @@ export interface CellPropertiesDialogProps {
 }
 
 /** Which cells the dialog is about. */
-function described(t: TablePropertiesReport): string {
-    const rows = t.to_row - t.from_row + 1;
-    const cols = t.to_col - t.from_col + 1;
-    return rows * cols > 1
-        ? `${rows * cols} cells selected`
-        : `Row ${t.from_row + 1}, Column ${t.from_col + 1}`;
+function described(at: TablePropertiesReport): string {
+    const cells = (at.to_row - at.from_row + 1) * (at.to_col - at.from_col + 1);
+    return cells > 1
+        ? tn(cells, '1 cell selected', '{n} cells selected')
+        : t('Row {row}, Column {column}', { row: at.from_row + 1, column: at.from_col + 1 });
 }
 
 export const CellPropertiesDialog: Component<CellPropertiesDialogProps> = (props) => {
@@ -49,15 +49,15 @@ export const CellPropertiesDialog: Component<CellPropertiesDialogProps> = (props
         setForm((f) => (f ? { ...f, ...change } : f));
 
     const apply = async () => {
-        const [t, f] = [props.table, form()];
-        if (!t || !f || !opened) return;
-        const answer = cellPatch(opened, f, t);
+        const [table, f] = [props.table, form()];
+        if (!table || !f || !opened) return;
+        const answer = cellPatch(opened, f, table);
         if ('error' in answer) {
             setError(answer.error);
             return;
         }
         if (answer.patch) {
-            const evt = await cmd.setTableProperties(t.table_path, answer.patch);
+            const evt = await cmd.setTableProperties(table.table_path, answer.patch);
             if (evt.type === 'ERROR') {
                 setError(refusalText(evt));
                 return;
@@ -69,21 +69,21 @@ export const CellPropertiesDialog: Component<CellPropertiesDialogProps> = (props
     return (
         <Dialog
             open={props.table !== undefined}
-            title="Cell Properties"
+            title={t('Cell Properties')}
             description={props.table && described(props.table)}
             onClose={props.onClose}
             size="md"
             footer={
                 <>
                     <button class="nge-btn" type="button" onClick={props.onClose}>
-                        Cancel
+                        {t('Cancel')}
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
                         type="button"
                         onClick={() => void apply()}
                     >
-                        Apply
+                        {t('Apply')}
                     </button>
                 </>
             }
@@ -93,7 +93,7 @@ export const CellPropertiesDialog: Component<CellPropertiesDialogProps> = (props
                     <form class="nge-form" onSubmit={(e) => e.preventDefault()}>
                         <div class="nge-form__row">
                             <label class="nge-form__label" for="nge-cell-shading">
-                                Shading
+                                {t('Shading')}
                             </label>
                             <div class="nge-form__inline">
                                 <input
@@ -102,7 +102,7 @@ export const CellPropertiesDialog: Component<CellPropertiesDialogProps> = (props
                                     type="color"
                                     value={f().shading || '#ffffff'}
                                     onInput={(e) => set({ shading: e.currentTarget.value })}
-                                    aria-label="Shading colour picker"
+                                    aria-label={t('Shading colour picker')}
                                 />
                                 <input
                                     id="nge-cell-shading"
@@ -110,7 +110,7 @@ export const CellPropertiesDialog: Component<CellPropertiesDialogProps> = (props
                                     type="text"
                                     dir="ltr"
                                     placeholder={
-                                        f().shading === undefined ? 'Different colours' : '#RRGGBB'
+                                        f().shading === undefined ? t('Different colours') : '#RRGGBB'
                                     }
                                     value={f().shading ?? ''}
                                     onInput={(e) => set({ shading: e.currentTarget.value })}
@@ -119,16 +119,16 @@ export const CellPropertiesDialog: Component<CellPropertiesDialogProps> = (props
                                     class="nge-btn nge-btn--sm"
                                     type="button"
                                     aria-pressed={f().shading === ''}
-                                    title="Take the fill away, also one the table style gives"
+                                    title={t('Take the fill away, also one the table style gives')}
                                     onClick={() => set({ shading: '' })}
                                 >
-                                    No Color
+                                    {t('No Color')}
                                 </button>
                             </div>
                         </div>
 
                         <div class="nge-form__row nge-form__row--block">
-                            <span class="nge-form__label">Borders</span>
+                            <span class="nge-form__label">{t('Borders')}</span>
                             <BorderEditor
                                 value={f().borders}
                                 onChange={(borders) => set({ borders })}
