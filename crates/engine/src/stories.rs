@@ -16,8 +16,8 @@ use std::collections::HashSet;
 use crate::nesting::{MAX_TEXT_BOX_NESTING, for_each_paragraph_nested};
 use crate::{
     Block, BlockPath, DocumentTree, HeaderFooterRefs, InlineKind, InlineObject, NoteAnchor,
-    NoteContainer, NoteKind, NoteType, PageGeometry, PathStep, SectionProps, TextBoxStory,
-    block_at_descend, emu_to_pt, walk_block_note_refs,
+    NoteContainer, NoteKind, NoteType, PageGeometry, PathStep, TextBoxStory, block_at_descend,
+    emu_to_pt, walk_block_note_refs,
 };
 
 /// The part of the document a story belongs to.
@@ -260,15 +260,6 @@ impl DocumentTree {
             found?;
         }
         found
-    }
-
-    /// The properties of every section, in order.
-    fn section_props(&self) -> impl Iterator<Item = &SectionProps> {
-        self.blocks
-            .iter()
-            .filter_map(Block::as_paragraph)
-            .filter_map(|p| p.section_end.as_deref())
-            .chain(std::iter::once(&self.body_section))
     }
 
     /// The page the story at `at` stands on, its side margins as far apart as
