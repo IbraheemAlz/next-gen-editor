@@ -230,6 +230,7 @@ fn a_document_made_here_defines_the_styles_of_its_lists() {
         above: false,
         without_label: false,
         picture: None,
+        chapter: None,
     };
     let contents = Command::InsertToc {
         at: Some(bpos_top(0, 0)),

@@ -174,7 +174,7 @@ fn footnotes_among(nodes: &[A11yNode], out: &mut HashSet<engine::NoteAnchor>) {
                     footnotes_among(&cell.nodes, out);
                 }
             }
-            A11yNode::Paragraph(_) | A11yNode::Story(_) => {}
+            A11yNode::Paragraph(_) | A11yNode::Story(_) | A11yNode::Comment(_) => {}
         }
     }
 }
@@ -217,7 +217,7 @@ fn shift_node(node: &mut A11yNode, by: i64) -> bool {
                     named
                 }
                 /* Their boxes are addressed by the note, by the part. */
-                A11yNode::Note(_) | A11yNode::Story(_) => false,
+                A11yNode::Note(_) | A11yNode::Story(_) | A11yNode::Comment(_) => false,
             };
         }
         any
@@ -286,9 +286,11 @@ impl Engine {
         /* Issues #552 / #731 — the DOCUMENT's default direction, and what
         each paragraph resolves its own from. */
         let headings = engine::toc::HeadingLevels::of(doc);
+        let threads = a11y_review::Threads::of(doc);
         let (document, base) = self.a11y_directions();
         let dirs = A11yDirs {
             headings: &headings,
+            threads: &threads,
             document: match document {
                 ShapingDirection::Rtl => Direction::Rtl,
                 ShapingDirection::Ltr => Direction::Ltr,
@@ -501,6 +503,7 @@ impl Engine {
             && same_rules(&last.doc, doc)
             && last.doc.body_section == doc.body_section
             && ends_open(&last.doc) == ends_open(doc)
+            && a11y_review::threads_go_on((&last.doc, &(first..old_end)), (doc, &(first..new_end)))
             && marks(&last.doc, first..old_end).eq(marks(doc, first..new_end));
         let Some((stories, with_notes)) = stories.filter(|_| goes_on) else {
             let now = self.read_a11y_in_full();
@@ -600,7 +603,10 @@ impl Engine {
                         None
                     }
                 }
-                A11yNode::Paragraph(_) | A11yNode::Table(_) | A11yNode::TextBox(_) => None,
+                A11yNode::Paragraph(_)
+                | A11yNode::Table(_)
+                | A11yNode::TextBox(_)
+                | A11yNode::Comment(_) => None,
             };
             let Some(now) = now else { continue };
             let was = std::mem::replace(&mut last.nodes[index], now);

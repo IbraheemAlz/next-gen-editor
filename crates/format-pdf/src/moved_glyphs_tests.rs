@@ -181,8 +181,12 @@ fn assert_ink(pdf: &[u8], wanted: &[Option<[f32; 4]>], about: &str) {
 #[test]
 fn the_ink_stays_where_the_layout_has_it() {
     let stack = stack();
-    for face in ["amiri", "noto-naskh"] {
-        let paras = [in_face(face, VERSE)];
+    for (face, text) in [
+        ("amiri", VERSE),
+        ("noto-naskh", VERSE),
+        ("amiri", "سالم محمد بحجم"),
+    ] {
+        let paras = [in_face(face, text)];
         let page = page(&stack, &paras);
         let own = stack.face(face).expect("the face").face_rustybuzz();
         let wanted: Vec<_> = laid_out(&page, own).into_iter().map(|w| w.1).collect();
@@ -283,14 +287,18 @@ fn height(program: &[u8], code: u16) -> Option<[i16; 2]> {
     Some([be16(glyph, 4)? as i16, be16(glyph, 8)? as i16])
 }
 
-/// In a heading PDFium ends the line between two glyphs of which no part is
-/// equally high. So a sign over a letter reaches down among the letters, by a
-/// point that draws nothing.
+/// PDFium ends the line between two glyphs of which no part is equally high. So a
+/// sign over a letter in a heading reaches down among the letters, by a point that
+/// draws nothing, and so does the first letter of محمد in Amiri.
 #[test]
 fn a_sign_over_a_letter_is_as_high_as_the_letter_somewhere() {
     let stack = stack();
-    for face in ["amiri", "noto-naskh"] {
-        let paras = [in_face(face, VERSE)];
+    for (face, text) in [
+        ("amiri", VERSE),
+        ("noto-naskh", VERSE),
+        ("amiri", "قال سالم محمد بن إبراهيم محمد: الكلام بحجم محدود"),
+    ] {
+        let paras = [in_face(face, text)];
         let page = page(&stack, &paras);
         let pdf = export(&page, &stack, &paras, PdfProfile::Plain);
         let program = program(&pdf);

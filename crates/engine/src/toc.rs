@@ -194,7 +194,7 @@ pub fn is_toc_bookmark(name: &str) -> bool {
 /// (`Heading1`, `heading 1`, `Heading 1`). Word's stock heading styles
 /// carry `<w:outlineLvl>`; this fallback covers stylesheets (and
 /// engine-created documents) that reference them without defining them.
-fn heading_style_level(id_or_name: &str) -> Option<u8> {
+pub(crate) fn heading_style_level(id_or_name: &str) -> Option<u8> {
     let s: String = id_or_name
         .chars()
         .filter(|c| !c.is_whitespace())
@@ -267,6 +267,17 @@ pub(crate) fn entry_text_at(
     entry_text_of(p, &hidden.visible_at(doc, path, p), 0, Kept::default())
 }
 
+/// [`entry_text`] of a part of `p` as `shown` shows it: the visible bytes
+/// `from` up to `to`.
+pub(crate) fn entry_text_between(
+    p: &Paragraph,
+    shown: &VisibleText<'_>,
+    from: u32,
+    to: u32,
+) -> String {
+    entry_text_within(p, shown, (from, to), Kept::default())
+}
+
 /// What stays as it is in the text of an entry instead of a space.
 #[derive(Clone, Copy, Default)]
 struct Kept {
@@ -277,8 +288,18 @@ struct Kept {
 
 /// [`entry_text`] of `p` as `shown` shows it, from the visible byte `from`.
 fn entry_text_of(p: &Paragraph, shown: &VisibleText<'_>, from: u32, kept: Kept) -> String {
+    entry_text_within(p, shown, (from, u32::MAX), kept)
+}
+
+fn entry_text_within(
+    p: &Paragraph,
+    shown: &VisibleText<'_>,
+    (from, to): (u32, u32),
+    kept: Kept,
+) -> String {
     let p = shown.paragraph(p);
-    let text = p.displayed_slice_with_symbols(from as usize, p.text.len(), ObjectText::Left);
+    let to = p.text.len().min(to as usize);
+    let text = p.displayed_slice_with_symbols(from as usize, to, ObjectText::Left);
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {

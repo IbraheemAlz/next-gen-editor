@@ -100,8 +100,10 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
         const cards = [...document.querySelectorAll<HTMLElement>('[data-page-index]')];
         const ratio = deviceRatioFor(state.zoom(), window.devicePixelRatio || 1);
         const y = (at.top + at.bottom) / 2;
-        /* A caret stands on the edge between two characters: its left. */
-        for (const x of at.left === at.right ? [at.left] : [at.left - 1, at.left + 1]) {
+        /* The caret's bar stands beside the edge between two characters: to its
+           right, in Arabic text to its left (issue #1233). */
+        const bar = (state.caret()?.w ?? 0) / ratio;
+        for (const x of at.left === at.right ? [at.left] : [at.left - 1, at.left + bar + 1]) {
             const card = cards.find((on) => {
                 const box = on.getBoundingClientRect();
                 return x >= box.left && x < box.right && y >= box.top && y < box.bottom;

@@ -1972,6 +1972,7 @@ fn gen_field_command(u: &mut Unstructured) -> Option<Command> {
                     FieldKind::Date,
                     FieldKind::LongDate,
                     FieldKind::HijriDate,
+                    FieldKind::ChapterTitle,
                 ])
                 .ok()?,
         },
@@ -2029,7 +2030,10 @@ fn gen_reference_command(u: &mut Unstructured) -> Option<Command> {
             content: u.arbitrary().ok()?,
             link: u.arbitrary().ok()?,
         },
-        4 => Command::GetCaptionContext { picture: None },
+        4 => Command::GetCaptionContext {
+            picture: None,
+            chapter: u.arbitrary().ok()?,
+        },
         7 => Command::InsertTableOfFigures {
             label: (*u
                 .choose(&["Figure", "\u{634}\u{643}\u{644}", "a \"b\\ c", ""])
@@ -2047,6 +2051,7 @@ fn gen_reference_command(u: &mut Unstructured) -> Option<Command> {
             above: u.arbitrary().ok()?,
             without_label: u.arbitrary().ok()?,
             picture: None,
+            chapter: u.arbitrary().ok()?,
         },
         0 | 1 => Command::AddBookmark { name: name(u)? },
         2 => Command::GoToPlace {
@@ -2923,6 +2928,7 @@ classify_variants! {
     GetChart { .. } => false,
     SetChart { .. } => true, // gen_image_command (#947)
     SetNoteNumbering { .. } => true, // gen_note_command (#1339)
+    SetCaretReading { .. } => false, // #1322 - the blind draw reaches it
 }
 
 thread_local! {
@@ -3725,7 +3731,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 202;
+        const EXPECTED_VARIANT_COUNT: usize = 203;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

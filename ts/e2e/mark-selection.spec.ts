@@ -1,6 +1,6 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { boot, documentText, settle } from './helpers/editor';
-import { savedXml } from './helpers/outline';
+import { marksOfSize } from './helpers/outline';
 
 /* Issue #608 — who selects a whole paragraph has its mark (Word's "smart
  * paragraph selection"), and a mark selected alone takes a size at once.
@@ -47,14 +47,7 @@ async function lines(page: Page, n: number): Promise<Box[]> {
     return boxes();
 }
 
-/** For each paragraph of the file: does its mark have the size SMALL? */
-async function smallMarks(page: Page): Promise<boolean[]> {
-    const paragraphs = (await savedXml(page)).match(/<w:p[ >].*?<\/w:p>/gs) ?? [];
-    return paragraphs.map((p) => {
-        const mark = /<w:pPr>.*?<w:rPr>(.*?)<\/w:rPr>.*?<\/w:pPr>/s.exec(p)?.[1] ?? '';
-        return mark.includes(`<w:sz w:val="${SMALL * 2}"/>`);
-    });
-}
+const smallMarks = (page: Page): Promise<boolean[]> => marksOfSize(page, SMALL);
 
 const caretHeight = (page: Page): Promise<number> =>
     page

@@ -46,6 +46,10 @@ paths:
   to the styles (`with_list_rebound`), "None" on one heading is `numId` 0. A style belongs to one level: the old one
   lets it go (`unlink_heading_levels`). A style's change is not tracked, what a heading itself loses is. It reaches
   every story at once (`restamp_other_stories`, behind `with_styles_applied`).
+- **An item is never put on a level its list does not have (#1250, `engine/src/list_levels.rs`):** nothing would stand in
+  front of it. Word's own styles "List Bullet" to "List Bullet 5" and "List Number" are lists of ONE level: a level key
+  goes on to the next style of the family that has a mark (found by its English name), and where the document has none the
+  item stays on its level and stands one indent step further in. Back the same way, the step first. Not measured.
 - **"Start at…" (#1222)** is a restart with a number, `start_numbering_at`; its box shows `item_number`.
 - A new property of a level goes into: the reader, `writer_numbering::level_children`, the layout key, `bounds_repair`.
   roundtrip 260-262 hold `numbering.xml` to "changes only where it must".

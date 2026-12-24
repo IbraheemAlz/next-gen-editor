@@ -10,6 +10,7 @@ fn caption(label: &str, text: &str) -> Caption {
         format: PageNumFormat::Decimal,
         above: false,
         without_label: false,
+        chapter: None,
     }
 }
 

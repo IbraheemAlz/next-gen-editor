@@ -197,7 +197,8 @@ test('a shape is described like a picture; a horizontal line has nothing to say'
     await expect.poll(async () => (await images(page)).length).toBeGreaterThan(10);
     const all = await images(page);
 
-    await clickRect(page, all[0]!.rect);
+    /* One that stands in the text: over a floating one lies text. */
+    await clickRect(page, all.find((i) => !i.floating)!.rect);
     await describe(page, 'Shape');
     await box(page).fill('A blue rectangle');
     await ok(page).click();

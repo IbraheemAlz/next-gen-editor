@@ -25,7 +25,7 @@ paths:
 
 - **One writer, one reader, one module per matter** (`engine/src/html*.rs`): `html_css` (the ONE answer to what
   CSS an element gets), `html_text` (white space, `<br>`), `html_run`, `html_para`, `html_list`, `html_table` +
-  `html_grid`, `html_field`, `html_object`, `html_note`, `html_hidden`. Whoever adds a property adds it to both directions.
+  `html_grid`, `html_field`, `html_bookmark`, `html_object`, `html_note`, `html_hidden`. Whoever adds a property adds it to both directions.
 - **HTML that comes in is untrusted.** Every reader has its bounds beside it (sheet, nesting, spans, a field's code
   2048 bytes, objects 500 and 64 MiB of them unpacked) and looks at a byte a fixed number of times. Addresses go
   through `safe_link_target`, a field code through the allow-list `html_field::PASTED`: nothing that reads a file,
@@ -62,6 +62,10 @@ paths:
   #373 / #1107): text of the target that its mark still ends keeps the target's look, whatever was put in front of it. A
   paragraph that says nothing (empty, or only struck text) takes the whole look of what comes in, its mark's formatting
   too; review mode records that (`settle_replaced_look`), or a rejected paste would leave the paragraph formatted.
+- **Items pasted into an item of another list of the document are items of that list** (`paste_list.rs`, #1244: Word's
+  "Merge pasted lists with existing lists"; not measured): the paragraph at the caret decides, the outermost of the
+  pasted items stand on its level, the others keep their distance. Between lines of text a list stays its own, so does
+  one from another document (#970); a numbered heading neither joins nor is joined.
 - **A pasted line of plain text is typed text** (`paste_lines.rs`, #1094 / #309 / #1124): every line is a paragraph like
   the one it goes into, all in the ONE look typing has at that place (the first replaced character's, armed formatting,
   a link's without the link). One line goes the way of typing itself (`plain_paste.rs`). The blocks are made first and

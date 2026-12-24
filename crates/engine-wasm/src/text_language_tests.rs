@@ -155,6 +155,21 @@ fn a_word_in_latin_letters_may_be_arabic() {
     assert_eq!(languages(&mut e), said);
 }
 
+/// The vowel marks and the tatweel of a word are of its letters: nothing in it
+/// is English, and all of it takes the language chosen.
+#[test]
+fn a_vocalised_arabic_word_is_arabic_all_through() {
+    let word = "\u{645}\u{64E}\u{62F}\u{652}\u{640}\u{640}\u{629}";
+    let mut e = open(&settings_docx(&p(word), A4, "", ""));
+    for at in (2..=14).step_by(2) {
+        caret(&mut e, 0, at);
+        assert_eq!(shown(&mut e), ("ar-SA".into(), false), "{at}");
+    }
+    select(&mut e, 0, 0, 14);
+    ok(&mut e, speaks("en-GB"));
+    assert_eq!(shown(&mut e), ("en-GB".into(), false));
+}
+
 #[test]
 fn text_typed_next_is_in_the_language_chosen_at_the_caret() {
     let mut e = open(&settings_docx(&p("one two"), A4, "", ""));
