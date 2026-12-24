@@ -44,6 +44,7 @@ function canvasSizeForCase(testCase: string): { w: number; h: number } {
         testCase === 'border-styles' ||
         testCase === 'picture-framing' ||
         testCase === 'visible-text' ||
+        testCase === 'page-marks' ||
         testCase === 'drop-cap'
     ) {
         return { w: 595, h: 842 };

@@ -7,8 +7,8 @@ use crate::command::{
     BridgeCellBorders, BridgeTabStop, FontSlot, HeaderFooterArea, PageOrientation,
 };
 use crate::common::{
-    Alignment, BlockPath, BridgeColumn, Color, Direction, DocFormat, FontPriority, ImageRect,
-    LogicalPos, LogicalRange, Rect, RendererDowngrade, Script, SelectionKind, TextAttrs,
+    Alignment, BlockPath, BridgeColumn, BridgePageMarks, Color, Direction, DocFormat, FontPriority,
+    ImageRect, LogicalPos, LogicalRange, Rect, RendererDowngrade, Script, SelectionKind, TextAttrs,
 };
 
 /// `serde(default)` for the user-zoom fields: an absent value means the
@@ -566,6 +566,11 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         protection: Option<ProtectionMode>,
+        /// Issue #860 — the page colour and the watermark; absent when the
+        /// pages have neither.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        page_marks: Option<BridgePageMarks>,
         /// Issue #387 — the command this event answers moved the caret
         /// by keyboard or programmatically (navigation, typing, an edit,
         /// undo / redo — `bridge::CommandMeta::reveals_caret`), so the
@@ -2105,6 +2110,9 @@ pub enum A11yObjectKind {
     /// Issue #858 — a formula: `alt` is what it reads as in one line
     /// (`x=(-b±√(b^2-4ac))/2a`), `id` is empty.
     Math,
+    /// Issue #860 — a horizontal line, mirrored as a `role="separator"`
+    /// (no `id`, no `alt`).
+    HorizontalLine,
 }
 
 /// Issue #215 — the inline image / text box a run's `U+FFFC` placeholder

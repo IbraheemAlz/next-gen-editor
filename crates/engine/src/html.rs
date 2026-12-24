@@ -789,6 +789,10 @@ fn emit_inline_object(obj: &InlineObject, w: &mut Writer<'_>, out: &mut String) 
         InlineKind::Math { formula } => {
             crate::html_math::formula_html(formula, obj.source_xml.as_deref(), out);
         }
+        /* Issue #860 — a horizontal line is HTML's own; a watermark
+        belongs to the pages, not to the text that is copied. */
+        InlineKind::HorizontalLine(l) => out.push_str(&l.to_html()),
+        InlineKind::Watermark(_) => {}
     }
 }
 
@@ -3036,6 +3040,26 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
                         && let Some(obj) = parse_img(tag_body, target)
                     {
                         cur.push_object(obj);
+                    }
+                    continue;
+                }
+                /* Issue #860 — a line of ours stands where it was in its
+                paragraph; any other `<hr>` is a paragraph of its own. */
+                if name == "hr" && ignoring == 0 {
+                    let (line, own) = crate::horizontal_line::HorizontalLine::from_html(|a| {
+                        extract_attr(tag_body, a)
+                    });
+                    if !own && let Some(p) = finish_paragraph(&mut cur, &frames, target) {
+                        paras.push(p);
+                    }
+                    cur.push_object(InlineObject {
+                        at: 0,
+                        kind: InlineKind::HorizontalLine(line),
+                        anchor: None,
+                        source_xml: None,
+                    });
+                    if !own && let Some(p) = finish_paragraph(&mut cur, &frames, target) {
+                        paras.push(p);
                     }
                     continue;
                 }

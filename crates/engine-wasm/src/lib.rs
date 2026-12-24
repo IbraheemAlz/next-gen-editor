@@ -70,6 +70,8 @@ mod media_registry;
 mod missing_glyphs;
 /// Issue #491 — open-time `DocxError` → typed `Event::Error` (one table).
 mod open_error;
+/// Issue #860 — the drawings of a text watermark and a horizontal line.
+mod page_marks;
 /// Issue #379 — the content-keyed table layout cache that survives
 /// between paints.
 mod paragraph_cache;
@@ -3234,6 +3236,10 @@ fn inline_picture_bounds(size: layout::Size, framing: &engine::ImageFraming) -> 
 /// one inch, one inch is 72 pt, so `px = emu * scale / 12700`. The
 /// resulting `width_px` / `height_px` flow through to the line's ascent
 /// and the renderer's image-paint command.
+///
+/// `max_width` is the band the paragraph lies in, its indents not yet taken
+/// off: a horizontal line (issue #860) and a formula on a line of its own
+/// (issue #858) are as wide as the text line they stand in.
 fn build_inline_object_infos(
     para: &engine::Paragraph,
     fonts: &FontStack,
@@ -3245,6 +3251,41 @@ fn build_inline_object_infos(
     para.inline_objects
         .iter()
         .map(|obj| match &obj.kind {
+            /* Issue #860 — a watermark is a drawing that floats behind the
+            text and takes no room in it. */
+            engine::InlineKind::Watermark(w) => {
+                let drawing = page_marks::watermark_drawing(w, fonts, scale);
+                let stock = engine::watermark::watermark_anchor();
+                let anchor = obj.anchor.as_deref().unwrap_or(&stock);
+                layout::paragraph::InlineObjectInfo {
+                    at: obj.at,
+                    width_px: drawing.size.width,
+                    height_px: drawing.size.height,
+                    kind: layout::paragraph::InlineObjectInfoKind::FloatingImage {
+                        picture: layout::InlinePicture::Drawing(std::sync::Arc::new(drawing)),
+                        spec: float_spec_from_anchor(anchor, scale),
+                        wrap: float_wrap_from_anchor(anchor, scale),
+                    },
+                }
+            }
+            engine::InlineKind::HorizontalLine(l) => {
+                let (ind_s, ind_e, first_line, _) = effective_layout_indents(para, scale);
+                let content = max_width - ind_s - ind_e;
+                let indent = if obj.at == 0 {
+                    first_line.max(0.0)
+                } else {
+                    0.0
+                };
+                let drawing = page_marks::line_drawing(l, content - indent, scale);
+                layout::paragraph::InlineObjectInfo {
+                    at: obj.at,
+                    width_px: drawing.size.width,
+                    height_px: drawing.size.height,
+                    kind: layout::paragraph::InlineObjectInfoKind::Image {
+                        picture: layout::InlinePicture::Drawing(std::sync::Arc::new(drawing)),
+                    },
+                }
+            }
             /* Issue #188 — layout, the display list, the canvas image
             cache and the PDF all key pictures by the part-resolved MEDIA
             key (`word/media/image2.png`), never by the part-scoped
@@ -3269,25 +3310,23 @@ fn build_inline_object_infos(
                 Issue #191 — of a turned picture, the line reserves the
                 bounding box of its frame (`<wp:effectExtent>`: "the
                 appropriate line height for inline objects"). */
+                let picture = layout::InlinePicture::new(
+                    kind.image_media_key().unwrap_or_default().to_string(),
+                    size,
+                    *framing,
+                );
                 let (reserved, kind) = match obj.anchor.as_deref() {
                     Some(anchor) => (
                         size,
                         layout::paragraph::InlineObjectInfoKind::FloatingImage {
-                            rel_id: kind.image_media_key().unwrap_or_default().to_string(),
-                            framing: *framing,
+                            picture,
                             spec: float_spec_from_anchor(anchor, scale),
                             wrap: float_wrap_from_anchor(anchor, scale),
                         },
                     ),
                     None => (
                         inline_picture_bounds(size, framing),
-                        layout::paragraph::InlineObjectInfoKind::Image {
-                            rel_id: kind.image_media_key().unwrap_or_default().to_string(),
-                            frame: (!framing.is_identity()).then_some(layout::PictureFrame {
-                                size,
-                                framing: *framing,
-                            }),
-                        },
+                        layout::paragraph::InlineObjectInfoKind::Image { picture },
                     ),
                 };
                 layout::paragraph::InlineObjectInfo {
@@ -3387,6 +3426,7 @@ fn build_inline_object_infos(
                         spec,
                         wrap,
                         text_box: Box::new(glyph),
+                        drawing: None,
                     },
                 }
             }
@@ -4725,6 +4765,7 @@ fn layout_note_paragraph_with_composition(
         scale,
     );
     let (text, spans) = (preview.text, preview.spans);
+    let (ind_s, ind_e, ind_fl, ind_h) = effective_layout_indents(para, scale);
     let mut infos = build_inline_object_infos(&preview.base, fonts, cfg, scale, max_width, sctx);
     for info in &mut infos {
         if info.at >= off {
@@ -4734,7 +4775,6 @@ fn layout_note_paragraph_with_composition(
     /* Issue #731 — previews in the direction the commit gives the
     paragraph it lands in (the replaced selection taken out). */
     let base_direction = composition_base_direction(&preview.base, &c.text, cfg, sctx);
-    let (ind_s, ind_e, ind_fl, ind_h) = effective_layout_indents(para, scale);
     let (lh_px, lh_exact, font_line) =
         paragraph_line_rule(para, cfg, scale, sctx, fonts, base_direction);
     layout_paragraph(ParagraphConfig {
@@ -8016,8 +8056,9 @@ fn collect_table_line_geom_at(
     }
 }
 
-/// Issue #44 — collect on-canvas rects for every inline image in a
-/// paragraph box. Mirrors the display-list image math in `render::scene`
+/// Issue #44 — collect on-canvas rects for every inline image (and, since
+/// issue #856, drawing: no media key) in a paragraph box. Mirrors the
+/// display-list image math in `render::scene`
 /// exactly: the image's bottom edge sits flush with the line baseline,
 /// its height is the glyph's `inline_object_height` (the grown ascent),
 /// and its width is the reserved glyph advance — issue #191: of a turned
@@ -8041,7 +8082,8 @@ fn collect_paragraph_image_rects(
         let mut pen = 0.0_f32;
         for run in &line.runs {
             for g in &run.glyphs {
-                if let Some(rel) = g.inline_image_rel_id.as_deref() {
+                if let Some(picture) = &g.inline_picture {
+                    let rel = picture.media_key().unwrap_or_default();
                     /* Issue #191 — the picture's own (unrotated) frame. */
                     let (at, size, framing) = g.picture_frame_at(line_x + pen, baseline);
                     out.push(bridge::ImageRect {
@@ -10388,6 +10430,23 @@ fn a11y_inline_marks(
                     }),
                 });
             }
+            /* Issue #860 — a separator; a watermark says nothing. */
+            engine::InlineKind::HorizontalLine(_) => marks.push(A11ySentinelMark {
+                at: io.at,
+                text: String::new(),
+                note_ref: None,
+                object: Some(bridge::A11yObjectRef {
+                    kind: bridge::A11yObjectKind::HorizontalLine,
+                    id: String::new(),
+                    alt: None,
+                }),
+            }),
+            engine::InlineKind::Watermark(_) => marks.push(A11ySentinelMark {
+                at: io.at,
+                text: String::new(),
+                note_ref: None,
+                object: None,
+            }),
             /* Issue #357 — a symbol reads as its Unicode equivalent, a
             positional tab as a tab: never the U+FFFC placeholder. */
             engine::InlineKind::Symbol { font, char } => marks.push(A11ySentinelMark {
@@ -11658,6 +11717,9 @@ impl Engine {
             Command::SetHeaderFooterLink { linked } => self.do_set_header_footer_link(linked),
             Command::SetTitlePage { enabled } => self.do_set_title_page(enabled),
             Command::SetEvenOddHeaders { enabled } => self.do_set_even_odd_headers(enabled),
+            Command::SetPageColor { color } => self.do_set_page_color(color),
+            Command::SetWatermark { watermark } => self.do_set_watermark(watermark),
+            Command::InsertHorizontalLine => self.do_insert_horizontal_line(),
             Command::InsertField { at, kind } => self.do_insert_field(at, kind),
             Command::InsertToc { at, switches } => self.do_insert_toc(at, switches),
             Command::InsertFootnote { at } => self.do_insert_note(at, engine::NoteKind::Footnote),
@@ -14527,6 +14589,11 @@ impl Engine {
             });
             emitted_paths.push(Vec::new());
         }
+        /* Issue #860 — the page colour, one for the whole document. */
+        let background = doc.settings.shown_page_color();
+        for page in &mut emitted_pages {
+            page.decor.background = background;
+        }
         /* Audit gap C.H1 — fold the cull bookkeeping into the result. */
         degradations.extend(drain_layout_notes());
         let info = LazyLayoutInfo {
@@ -16613,6 +16680,18 @@ impl Engine {
                 im.height_emu = *height_emu;
                 /* Issue #82 — the wrap picker's checked state. */
                 im.wrap = io.anchor.as_deref().map(image_wrap_mode);
+            } else if let Some(io) = io
+                && let engine::InlineKind::HorizontalLine(l) = &io.kind
+            {
+                /* Issue #860 — the object is as wide as its text line; what
+                is selected and resized is the bar in it. */
+                let scale = self.scale();
+                let (x, width) = l.bar(im.rect.w, scale);
+                im.rect.x += x;
+                im.rect.w = width;
+                let emu_per_px = engine::EMU_PER_PT as f32 / scale.max(f32::MIN_POSITIVE);
+                im.width_emu = (width * emu_per_px).round() as i64;
+                im.height_emu = l.height_emu;
             }
         }
         Ok(out)
@@ -17635,6 +17714,7 @@ impl Engine {
             caret_font_slot: fonts.caret_slot,
             /* Issue #345 — the body document's enforced restriction. */
             protection: self.protection_mode().map(bridge_protection_mode),
+            page_marks: self.page_marks_state(),
             /* Issue #387 — `apply` stamps the command's classification. */
             reveal_caret: false,
             /* Issue #616 — set by the paste that left pictures behind. */
@@ -25692,11 +25772,10 @@ mod tests {
             x_offset: 0.0,
             y_offset: 0.0,
             synthetic,
-            inline_image_rel_id: None,
+            inline_picture: None,
             inline_footnote_marker: None,
             inline_note_anchor: None,
             inline_object_height: 0.0,
-            inline_picture: None,
             float: None,
             leader: None,
         };
@@ -36308,6 +36387,14 @@ mod image_fit_tests;
 #[cfg(test)]
 mod band_picture_tests;
 
+/// Issue #860 — page colour, watermarks and horizontal lines from the opened
+/// document to the display list and the PDF.
+#[cfg(test)]
+mod page_marks_tests;
+
+/// Issue #860 — the commands that set them (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod page_marks_command_tests;
 /// Issue #191 — cropped, turned and mirrored pictures from the opened file to
 /// the display list, the PDF, the reported rects and the saved file.
 #[cfg(test)]

@@ -7,8 +7,8 @@ use super::*;
 use engine::ImageBlob;
 use layout::paragraph::InlineObjectInfoKind;
 use layout::{
-    FloatAnchorRef, FloatBox, FloatWrap, InlineObjectInfo, Margins, ParagraphConfig, Point, Size,
-    StyleSpan, layout_paragraph,
+    FloatAnchorRef, FloatBox, FloatWrap, InlineObjectInfo, InlinePicture, Margins, ParagraphConfig,
+    Point, Size, StyleSpan, layout_paragraph,
 };
 use std::io::Read;
 use std::sync::Arc;
@@ -86,6 +86,7 @@ fn float(rel: &str, behind: bool, origin: Point, size: Size, z: u32) -> FloatBox
         frame_origin: Point { x: 0.0, y: 0.0 },
         wrap: FloatWrap::default(),
         text_box: None,
+        drawing: None,
     }
 }
 
@@ -101,8 +102,7 @@ fn image_page(stack: &FontStack) -> PageBox {
             width_px: 40.0,
             height_px: 30.0,
             kind: InlineObjectInfoKind::Image {
-                rel_id: "rIdPng".into(),
-                frame: None,
+                picture: InlinePicture::Media("rIdPng".into()),
             },
         },
         InlineObjectInfo {
@@ -110,8 +110,7 @@ fn image_page(stack: &FontStack) -> PageBox {
             width_px: 50.0,
             height_px: 20.0,
             kind: InlineObjectInfoKind::Image {
-                rel_id: "rIdJpg".into(),
-                frame: None,
+                picture: InlinePicture::Media("rIdJpg".into()),
             },
         },
     ];
@@ -320,7 +319,7 @@ fn inline_rect(page: &PageBox, rel: &str) -> (f32, f32, f32, f32) {
         let mut pen = 0.0;
         for run in &line.runs {
             for g in &run.glyphs {
-                if g.inline_image_rel_id.as_deref() == Some(rel) {
+                if g.inline_picture.as_ref().and_then(InlinePicture::media_key) == Some(rel) {
                     let x = page.margins.left + para.origin.x + line.origin.x + pen;
                     let baseline = page.margins.top + para.origin.y + line.origin.y + line.baseline;
                     return (x, baseline, g.x_advance, g.inline_object_height);
@@ -483,7 +482,7 @@ fn inline_image_glyphs_are_not_shown_as_text() {
         .iter()
         .flat_map(|l| &l.runs)
         .flat_map(|r| &r.glyphs)
-        .filter(|g| g.inline_image_rel_id.is_none() && g.float.is_none())
+        .filter(|g| g.inline_picture.is_none() && g.float.is_none())
         .count();
     let (pdf, _) = export(PdfProfile::Plain);
     let content = page_content(&objects(&pdf));
@@ -1437,16 +1436,17 @@ fn a_turned_inline_picture_paints_in_the_box_the_line_reserves() {
         .runs
         .iter_mut()
         .flat_map(|r| r.glyphs.iter_mut())
-        .find(|g| g.inline_image_rel_id.as_deref() == Some("rIdPng"))
+        .find(|g| g.inline_picture.as_ref().and_then(|p| p.media_key()) == Some("rIdPng"))
         .expect("inline picture");
     /* A 30 x 40 frame lying on its side fills the 40 x 30 box. */
-    glyph.inline_picture = Some(Box::new(layout::PictureFrame {
-        size: Size {
+    glyph.inline_picture = Some(InlinePicture::new(
+        "rIdPng".into(),
+        Size {
             width: 30.0,
             height: 40.0,
         },
         framing,
-    }));
+    ));
     let (x, baseline, w, h) = inline_rect(&page, "rIdPng");
     assert_eq!((w, h), (40.0, 30.0));
     let (left, bottom) = (x, page.size.height - baseline);
@@ -1487,18 +1487,19 @@ pub(super) fn framed_pictures_fixture()
         .runs
         .iter_mut()
         .flat_map(|r| r.glyphs.iter_mut())
-        .filter(|g| g.inline_image_rel_id.as_deref() == Some("rIdPng"))
+        .filter(|g| g.inline_picture.as_ref().and_then(|p| p.media_key()) == Some("rIdPng"))
     {
-        glyph.inline_picture = Some(Box::new(layout::PictureFrame {
-            size: Size {
+        glyph.inline_picture = Some(InlinePicture::new(
+            "rIdPng".into(),
+            Size {
                 width: 30.0,
                 height: 40.0,
             },
-            framing: engine::ImageFraming {
+            engine::ImageFraming {
                 rotation: 5_400_000,
                 ..Default::default()
             },
-        }));
+        ));
     }
     (stack, page, media(), TEXT)
 }

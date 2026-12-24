@@ -325,6 +325,26 @@ impl LoadedFont {
         self.line_metrics
     }
 
+    /// Issue #860 — the face's `(ascent, descent)` in em as text stretched
+    /// to a shape fills it: the design's own em where the typographic
+    /// metrics name one (`ascent + descent` = 1 em, Calibri's 0.75 + 0.25,
+    /// measured in Word's page rendering), else the `hhea` extent.
+    pub fn em_extents(&self) -> (f32, f32) {
+        let tables = self.face_rustybuzz().tables();
+        let upem = i32::from(tables.head.units_per_em.max(1));
+        let em = |a: i32, d: i32| (a as f32 / upem as f32, d as f32 / upem as f32);
+        if let Some(os2) = tables.os2 {
+            let a = i32::from(os2.typographic_ascender());
+            let d = -i32::from(os2.typographic_descender());
+            if a > 0 && d >= 0 && a + d == upem {
+                return em(a, d);
+            }
+        }
+        let a = i32::from(tables.hhea.ascender).max(0);
+        let d = (-i32::from(tables.hhea.descender)).max(0);
+        if a + d > 0 { em(a, d) } else { (0.8, 0.2) }
+    }
+
     pub fn id(&self) -> &str {
         &self.id
     }

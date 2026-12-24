@@ -6,6 +6,7 @@
 //! Canvas2D remains the active render path — `VelloRenderer` is constructed
 //! only via `Engine::init_vello`, which the worker does not call yet.
 
+use crate::path;
 use crate::scene::{DisplayCmd, DisplayList};
 use kurbo::{Affine, Stroke};
 use peniko::{Color, Fill, FontData};
@@ -94,13 +95,13 @@ pub fn render_vello(
                         );
                 }
             }
-            DisplayCmd::DrawPageCard { rect } => {
+            DisplayCmd::DrawPageCard { rect, color } => {
                 /* UI polish — Vello has no built-in CSS-style shadow
                 primitive; paint the white page only. The full shadow
                 ships with the Vello activation (BACKLOG #4); Canvas2D
                 is the active renderer until then. */
-                let white = peniko::Brush::Solid(peniko::Color::from_rgba8(0xff, 0xff, 0xff, 0xff));
-                scene.fill(Fill::NonZero, transform, &white, None, rect);
+                let paper = peniko::Brush::Solid(*color);
+                scene.fill(Fill::NonZero, transform, &paper, None, rect);
             }
             DisplayCmd::DrawImage {
                 rect,
@@ -117,6 +118,23 @@ pub fn render_vello(
                 let placeholder =
                     peniko::Brush::Solid(peniko::Color::from_rgba8(0xdd, 0xdd, 0xdd, 0xff));
                 scene.fill(Fill::NonZero, transform, &placeholder, None, rect);
+            }
+            DisplayCmd::DrawPath { item, at } => {
+                /* `None` also for an item with a non-finite number: Vello's
+                encoder must never see one. */
+                if path::painted_rect(item, *at).is_none() {
+                    continue;
+                }
+                let xf = transform * path::placed(item, *at);
+                let shape = path::bez_path(&item.path);
+                if let Some(fill) = item.visible_fill() {
+                    let (brush, map) = path::brush(fill);
+                    scene.fill(path::fill_rule(item), xf, &brush, map, &shape);
+                }
+                if let Some(s) = item.visible_stroke() {
+                    let (brush, map) = path::brush(&s.paint);
+                    scene.stroke(&path::stroke_style(item, s), xf, &brush, map, &shape);
+                }
             }
             DisplayCmd::PushTransform(affine) => {
                 transform_stack.push(transform);

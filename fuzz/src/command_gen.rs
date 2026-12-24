@@ -2051,6 +2051,9 @@ classify_variants! {
     GetLinkContext => false,
     ResolveLinkAtPoint { .. } => false,
     GoToPlace { .. } => false,
+    SetPageColor { .. } => false,
+    SetWatermark { .. } => false,
+    InsertHorizontalLine => false,
 }
 
 thread_local! {
@@ -2851,7 +2854,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 135;
+        const EXPECTED_VARIANT_COUNT: usize = 138;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

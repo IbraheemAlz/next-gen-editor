@@ -1618,3 +1618,9 @@ pub use lists_headings::*;
 /// Issue #858 — Office Math.
 #[path = "test_fixtures_formulas.rs"]
 pub mod formulas;
+
+/* Issue #860 — a page colour, a watermark in every kind of header and
+Word's horizontal lines. */
+#[path = "test_fixtures_page_marks.rs"]
+mod page_marks;
+pub use page_marks::*;

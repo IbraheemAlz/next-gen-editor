@@ -19,6 +19,11 @@
 pub mod error;
 mod media_plan;
 pub mod opc;
+mod page_background;
+/// Issue #860 — page colour, watermarks and horizontal lines through read,
+/// save and edit.
+#[cfg(test)]
+mod page_marks_tests;
 pub mod parts;
 /// Issue #191 — crop, rotation and flips through read, save, resize, drag.
 #[cfg(test)]

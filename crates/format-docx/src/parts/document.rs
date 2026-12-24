@@ -2142,7 +2142,30 @@ pub(crate) fn parse_document_xml_with_events(
                                     .map(|v| (v.width_emu, v.height_emu, v.anchor, v.story))
                             };
                             let at = (para_text.len() + run_text.len()) as u32;
-                            if let Some((width_emu, height_emu, anchor, mut story)) = text_box {
+                            /* Issue #860 — Word's watermark and horizontal
+                            line: VML shapes with a meaning of their own. */
+                            let page_vml = crate::parts::page_vml::read(selected);
+                            if let Some(v) = page_vml {
+                                use crate::parts::page_vml::PageVml;
+                                let (kind, anchor) = match v {
+                                    PageVml::Watermark(w, a) => {
+                                        (engine::InlineKind::Watermark(Box::new(w)), Some(a))
+                                    }
+                                    PageVml::Line(l) => {
+                                        (engine::InlineKind::HorizontalLine(l), None)
+                                    }
+                                };
+                                run_text.push('\u{FFFC}');
+                                let keep_source = bound_by_root(&frag, &ns);
+                                para_inline_objects.push(engine::InlineObject {
+                                    at,
+                                    kind,
+                                    anchor,
+                                    source_xml: keep_source.then_some(frag),
+                                });
+                            } else if let Some((width_emu, height_emu, anchor, mut story)) =
+                                text_box
+                            {
                                 story.story_ranges =
                                     textbox::element_ranges(&frag, b"w:txbxContent")
                                         .into_iter()
@@ -3907,6 +3930,8 @@ pub(crate) fn parse_document_xml_with_events(
     a validated tail) is worth re-emitting; anything less means the
     writer synthesizes the stock header + footer as before. */
     if envelope.is_captured() && !envelope_invalid {
+        /* Issue #860 — the page colour stands before the body. */
+        tree.settings.page_color = crate::page_background::read_color(&envelope.root_to_body);
         tree.document_envelope = envelope;
     }
     Ok((tree, comment_events))

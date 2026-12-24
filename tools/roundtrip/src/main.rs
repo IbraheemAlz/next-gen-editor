@@ -44,6 +44,7 @@ mod note_containers;
 mod numbering_part;
 mod package_families;
 mod package_rows;
+mod page_marks;
 mod page_setup;
 mod paragraph_format;
 mod paragraph_spacing;
@@ -496,6 +497,8 @@ fn run_default() -> Result<()> {
     spacing / scale / position are written from the model. */
     char_effects::run_hidden_text_roundtrip()?;
     char_effects::run_character_spacing_roundtrip()?;
+    /* Steps 210-213 — issue #860: page colour, watermarks, horizontal lines. */
+    page_marks::run_page_marks_roundtrip()?;
 
     println!("\nPASS");
     Ok(())
@@ -5590,6 +5593,15 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
                     .map(|t| t.to_string())
                     .collect(),
             ),
+        },
+        /* Issue #860 — a page colour, a watermark in each kind of header,
+        five horizontal lines (the visual-diff `page-marks` golden and the
+        e2e `page-marks.spec.ts` load it; steps 210-212 edit it). Zero-edit
+        drift 0. */
+        PrebuiltFixture {
+            name: "page_marks.docx",
+            bytes: format_docx::test_fixtures::page_marks_docx(),
+            entry: page_decor_fixture_entry(format_docx::test_fixtures::page_marks_texts()),
         },
         /* Issues #630 / #451 / #432 — `Heading1` / `ListBullet` bind
         lists through their `<w:numPr>`, a paragraph's own `<w:numPr>`

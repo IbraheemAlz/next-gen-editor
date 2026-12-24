@@ -4114,11 +4114,10 @@ mod tests {
             x_offset: 0.0,
             y_offset: 0.0,
             synthetic: false,
-            inline_image_rel_id: None,
+            inline_picture: None,
             inline_footnote_marker: None,
             inline_note_anchor: None,
             inline_object_height: 0.0,
-            inline_picture: None,
             float: float.map(Box::new),
             leader: None,
         };
@@ -4137,6 +4136,7 @@ mod tests {
                         spec,
                         wrap: crate::boxes::FloatWrap::default(),
                         text_box: None,
+                        drawing: None,
                     }),
                 ),
                 glyph(4, 10.0, None),
@@ -5739,11 +5739,10 @@ mod tests {
             x_offset: 0.0,
             y_offset: 0.0,
             synthetic: false,
-            inline_image_rel_id: None,
+            inline_picture: None,
             inline_footnote_marker: Some(anchor.id.to_string()),
             inline_note_anchor: Some(anchor),
             inline_object_height: 0.0,
-            inline_picture: None,
             float: None,
             leader: None,
         };
@@ -8064,6 +8063,7 @@ mod tests {
                 inline: true,
                 note_anchors: vec![(fn_anchor(3), "3".to_string())],
             })),
+            drawing: None,
         }));
         assert!(paragraph_has_note_anchors(&host));
         let mut pag = Paginator::with_default_bands(geom, None, None)

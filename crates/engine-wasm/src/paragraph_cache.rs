@@ -213,11 +213,15 @@ fn opt_str_bytes(s: &Option<String>) -> usize {
 /// glyph `Vec`). Nearly always zero: the owned strings and the boxed float
 /// payload are rare.
 fn glyph_heap_bytes(g: &layout::PositionedGlyph) -> usize {
-    let mut bytes =
-        opt_str_bytes(&g.inline_image_rel_id) + opt_str_bytes(&g.inline_footnote_marker);
-    if g.inline_picture.is_some() {
-        bytes += size_of::<layout::PictureFrame>() + ALLOC_OVERHEAD;
-    }
+    let mut bytes = opt_str_bytes(&g.inline_footnote_marker)
+        + match &g.inline_picture {
+            Some(layout::InlinePicture::Media(key)) => str_bytes(key),
+            Some(layout::InlinePicture::Framed(p)) => {
+                size_of::<layout::FramedPicture>() + ALLOC_OVERHEAD + str_bytes(&p.media_key)
+            }
+            Some(layout::InlinePicture::Drawing(d)) => drawing_bytes(d),
+            None => 0,
+        };
     if let Some(float) = &g.float {
         bytes += size_of::<layout::FloatGlyph>()
             + ALLOC_OVERHEAD
@@ -226,7 +230,8 @@ fn glyph_heap_bytes(g: &layout::PositionedGlyph) -> usize {
                 .wrap
                 .polygon
                 .as_ref()
-                .map_or(0, |p| alloc_bytes::<layout::Point>(p.len()));
+                .map_or(0, |p| alloc_bytes::<layout::Point>(p.len()))
+            + float.drawing.as_deref().map_or(0, drawing_bytes);
         if let Some(text_box) = &float.text_box {
             bytes += size_of::<layout::TextBoxGlyph>()
                 + ALLOC_OVERHEAD
@@ -239,6 +244,38 @@ fn glyph_heap_bytes(g: &layout::PositionedGlyph) -> usize {
         }
     }
     bytes
+}
+
+/// Issue #856 — bytes of a laid-out drawing: its items with their paths,
+/// gradients, keys and laid-out text. A drawing two holders share is charged
+/// to both, so the budget may over-count, never under-count.
+fn drawing_bytes(d: &layout::DrawingBox) -> usize {
+    size_of::<layout::DrawingBox>()
+        + ALLOC_OVERHEAD
+        + alloc_bytes::<layout::DrawingItem>(d.items.len())
+        + d.items
+            .iter()
+            .map(|item| match item {
+                layout::DrawingItem::Path(path) => {
+                    size_of::<layout::PathItem>() + ALLOC_OVERHEAD + path.heap_bytes()
+                }
+                layout::DrawingItem::Image(image) => str_bytes(&image.media_key),
+                layout::DrawingItem::Text(text) => {
+                    alloc_bytes::<LayoutBlock>(text.blocks.len())
+                        + text.blocks.iter().map(block_bytes).sum::<usize>()
+                        + alloc_bytes::<String>(text.texts.len())
+                        + text.texts.iter().map(|t| str_bytes(t)).sum::<usize>()
+                }
+            })
+            .sum::<usize>()
+}
+
+/// Bytes of one laid-out block, whichever kind.
+fn block_bytes(b: &LayoutBlock) -> usize {
+    match b {
+        LayoutBlock::Paragraph(p) => paragraph_box_bytes(p),
+        LayoutBlock::Table(t) => crate::table_cache::table_box_bytes(t),
+    }
 }
 
 /// Bytes behind one run's glyph buffer, glyphs included (the run's own

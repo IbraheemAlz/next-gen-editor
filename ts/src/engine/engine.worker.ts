@@ -64,6 +64,8 @@ import FRAMED_PICTURES_DOCX_URL from '../../../crates/format-docx/tests/fixtures
 /* Issue #858 — the `formulas` golden (its document part, as text). */
 import FORMULAS_XML from '../../../crates/format-docx/tests/fixtures/formulas_document.xml?raw';
 import { storedDocx } from '../harness/stored-docx';
+/* Issue #860 — the `page-marks` golden. */
+import PAGE_MARKS_DOCX_URL from '../../../crates/format-docx/tests/fixtures/page_marks.docx?url';
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -1257,11 +1259,14 @@ async function handleInit(msg: InitMsg): Promise<void> {
         case 'line-numbers':
         case 'cell-paragraph-decor':
         case 'border-styles':
+        case 'page-marks':
         case 'drop-cap': {
             /* Issue #328 — `<w:pgBorders>` / `<w:lnNumType>` /
                `<w:framePr w:dropCap>` fixtures (`tools/roundtrip
                --gen-seed`), A4 at 1:1. Issue #487 — `border-styles`: a
-               double page border + one paragraph per line style. */
+               double page border + one paragraph per line style. Issue
+               #860 — `page-marks`: a page colour, a diagonal watermark and
+               Word's horizontal lines (page 1 of 3). */
             await dispatch({
                 type: 'RENDER_PAGE',
                 text: '',
@@ -1282,7 +1287,9 @@ async function handleInit(msg: InitMsg): Promise<void> {
                             ? CELL_DECOR_DOCX_URL
                             : testCase === 'border-styles'
                               ? BORDER_STYLES_DOCX_URL
-                              : DROP_CAP_DOCX_URL,
+                              : testCase === 'page-marks'
+                                ? PAGE_MARKS_DOCX_URL
+                                : DROP_CAP_DOCX_URL,
                 ),
             } as Command);
             break;

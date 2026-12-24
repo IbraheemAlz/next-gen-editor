@@ -51,27 +51,24 @@ pub struct InlineObjectInfo {
 /// space for. The self-mark heading a note body has no anchor.
 #[derive(Debug, Clone)]
 pub enum InlineObjectInfoKind {
-    Image {
-        rel_id: String,
-        /// Issue #191 — the frame of a cropped, turned or mirrored picture;
-        /// the owning `width_px` / `height_px` are then what the line
-        /// reserves for it: the turned frame's bounding box.
-        frame: Option<crate::boxes::PictureFrame>,
-    },
+    /// An in-line picture or (issue #856) drawing. Issue #191 — of a
+    /// cropped, turned or mirrored picture the owning `width_px` /
+    /// `height_px` are what the line reserves for it: the bounding box of
+    /// the turned frame the picture carries.
+    Image { picture: crate::InlinePicture },
     NoteMarker {
         text: String,
         anchor: Option<engine::NoteAnchor>,
     },
-    /// Issue #69 — a FLOATING image (`<wp:anchor>`). The sentinel glyph
+    /// Issue #69 — a FLOATING image or drawing (`<wp:anchor>`). The sentinel glyph
     /// reserves no width; `width_px` / `height_px` on the owning
     /// [`InlineObjectInfo`] are the object's own extent, carried to the
     /// paginator through [`crate::boxes::FloatGlyph`] together with the
     /// frame-relative positioning `spec`.
     FloatingImage {
-        rel_id: String,
-        /// Issue #191 — crop, rotation and flips; `width_px` / `height_px`
-        /// stay the unrotated frame.
-        framing: engine::ImageFraming,
+        /// Issue #191 — of a turned picture too, the owning `width_px` /
+        /// `height_px` are the UNROTATED frame.
+        picture: crate::InlinePicture,
         spec: crate::boxes::FloatSpec,
         /// Issue #82 — the object's wrap contract (kind, side, distances,
         /// polygon) in layout px, carried to the paginator on the
@@ -87,6 +84,9 @@ pub enum InlineObjectInfoKind {
         spec: crate::boxes::FloatSpec,
         wrap: crate::boxes::FloatWrap,
         text_box: Box<crate::boxes::TextBoxGlyph>,
+        /// Issue #856 — the shape's own geometry when it is no plain
+        /// rectangle (an ellipse, a rounded rectangle, a turned box).
+        drawing: Option<std::sync::Arc<crate::DrawingBox>>,
     },
     /// Issue #357 — a `<w:sym>`: the sentinel shapes as `text` (the
     /// symbol's Unicode equivalent, `engine::run_content::symbol_char`)
@@ -1057,11 +1057,10 @@ fn shape_marker(cfg: &ParagraphConfig<'_>) -> Option<MarkerBox> {
             x_offset: g.x_offset,
             y_offset: g.y_offset,
             synthetic: false,
-            inline_image_rel_id: None,
+            inline_picture: None,
             inline_footnote_marker: None,
             inline_note_anchor: None,
             inline_object_height: 0.0,
-            inline_picture: None,
             float: None,
             leader: None,
         })
@@ -1255,7 +1254,7 @@ fn line_extents(
         }
         /* Phase 7 — inline images can grow the line beyond `line_height`. */
         for g in &run.glyphs {
-            if g.inline_image_rel_id.is_some() {
+            if g.inline_picture.is_some() {
                 inline_image_h = inline_image_h.max(g.inline_object_height);
             }
         }
@@ -1335,7 +1334,7 @@ fn font_line_extents(
             .and_then(|id| fonts.face(id))
             .or_else(|| fonts.face(&run.font));
         if let Some(face) = face
-            && run.glyphs.iter().any(|g| g.inline_image_rel_id.is_none())
+            && run.glyphs.iter().any(|g| g.inline_picture.is_none())
         {
             let (a, d) = face.line_metrics().scaled(run.attrs.px_size);
             ascent = ascent.max(a);
@@ -1351,7 +1350,7 @@ fn font_line_extents(
             descent = descent.max(math.descent);
         }
         for g in &run.glyphs {
-            if g.inline_image_rel_id.is_some() {
+            if g.inline_picture.is_some() {
                 inline_image_h = inline_image_h.max(g.inline_object_height);
             }
         }
@@ -2297,11 +2296,10 @@ pub(crate) fn build_line(
                         x_offset: 0.0,
                         y_offset: 0.0,
                         synthetic: false,
-                        inline_image_rel_id: None,
+                        inline_picture: None,
                         inline_footnote_marker: None,
                         inline_note_anchor: None,
                         inline_object_height: 0.0,
-                        inline_picture: None,
                         float: None,
                         leader: None,
                     }],
@@ -2346,33 +2344,29 @@ pub(crate) fn build_line(
                     their own piece above), so only image anchors
                     (inline or floating) override the glyph. */
                     let info = sentinel_object(cfg.inline_objects, abs_cluster);
-                    let picture_frame = match info.map(|i| &i.kind) {
-                        Some(InlineObjectInfoKind::Image { frame, .. }) => frame.map(Box::new),
-                        _ => None,
-                    };
-                    let (image_rel, float) = match info.map(|i| &i.kind) {
-                        Some(InlineObjectInfoKind::Image { rel_id, .. }) => {
-                            (Some(rel_id.clone()), None)
+                    let (picture, float) = match info.map(|i| &i.kind) {
+                        Some(InlineObjectInfoKind::Image { picture }) => {
+                            (Some(picture.clone()), None)
                         }
                         /* Issue #69 — a floating object's sentinel: the
                         glyph reserves NO width and grows NO line; the
                         payload rides to the paginator, which positions
                         the object against its reference frame. */
                         Some(InlineObjectInfoKind::FloatingImage {
-                            rel_id,
-                            framing,
+                            picture,
                             spec,
                             wrap,
                         }) => (
                             None,
                             Some(Box::new(crate::boxes::FloatGlyph {
-                                rel_id: rel_id.clone(),
+                                rel_id: picture.media_key().unwrap_or_default().to_string(),
                                 width: info.map_or(0.0, |i| i.width_px),
                                 height: info.map_or(0.0, |i| i.height_px),
-                                framing: *framing,
+                                framing: picture.framing(),
                                 spec: *spec,
                                 wrap: wrap.clone(),
                                 text_box: None,
+                                drawing: picture.drawing().cloned(),
                             })),
                         ),
                         /* Issue #83 — a text box rides the float path;
@@ -2381,6 +2375,7 @@ pub(crate) fn build_line(
                             spec,
                             wrap,
                             text_box,
+                            drawing,
                         }) => (
                             None,
                             Some(Box::new(crate::boxes::FloatGlyph {
@@ -2391,6 +2386,7 @@ pub(crate) fn build_line(
                                 spec: *spec,
                                 wrap: wrap.clone(),
                                 text_box: Some(text_box.clone()),
+                                drawing: drawing.clone(),
                             })),
                         ),
                         _ => (None, None),
@@ -2406,7 +2402,7 @@ pub(crate) fn build_line(
                         x_offset: g.x_offset,
                         y_offset: g.y_offset,
                         synthetic: false,
-                        inline_image_rel_id: image_rel,
+                        inline_picture: picture,
                         inline_footnote_marker: None,
                         inline_note_anchor: None,
                         inline_object_height: if is_float {
@@ -2414,7 +2410,6 @@ pub(crate) fn build_line(
                         } else {
                             info.map_or(0.0, |i| i.height_px)
                         },
-                        inline_picture: picture_frame,
                         float,
                         leader: None,
                     }
@@ -2497,11 +2492,10 @@ fn shape_note_marker(
                 x_offset: g.x_offset,
                 y_offset: g.y_offset,
                 synthetic: !glyphs.is_empty(),
-                inline_image_rel_id: None,
+                inline_picture: None,
                 inline_footnote_marker: None,
                 inline_note_anchor: None,
                 inline_object_height: 0.0,
-                inline_picture: None,
                 float: None,
                 leader: None,
             });
@@ -2516,11 +2510,10 @@ fn shape_note_marker(
             x_offset: 0.0,
             y_offset: 0.0,
             synthetic: false,
-            inline_image_rel_id: None,
+            inline_picture: None,
             inline_footnote_marker: None,
             inline_note_anchor: None,
             inline_object_height: 0.0,
-            inline_picture: None,
             float: None,
             leader: None,
         });
@@ -2584,11 +2577,10 @@ fn shape_symbol(
             x_offset: g.x_offset,
             y_offset: g.y_offset,
             synthetic: i > 0,
-            inline_image_rel_id: None,
+            inline_picture: None,
             inline_footnote_marker: None,
             inline_note_anchor: None,
             inline_object_height: 0.0,
-            inline_picture: None,
             float: None,
             leader: None,
         })
@@ -2602,11 +2594,10 @@ fn shape_symbol(
             x_offset: 0.0,
             y_offset: 0.0,
             synthetic: false,
-            inline_image_rel_id: None,
+            inline_picture: None,
             inline_footnote_marker: None,
             inline_note_anchor: None,
             inline_object_height: 0.0,
-            inline_picture: None,
             float: None,
             leader: None,
         });
@@ -3196,11 +3187,10 @@ fn inject_kashida(run: &mut VisualRun, gap: usize, extra: f32, fonts: &FontStack
         x_offset: 0.0,
         y_offset: 0.0,
         synthetic: true,
-        inline_image_rel_id: None,
+        inline_picture: None,
         inline_footnote_marker: None,
         inline_note_anchor: None,
         inline_object_height: 0.0,
-        inline_picture: None,
         float: None,
         leader: None,
     };
@@ -3359,11 +3349,10 @@ mod tests {
             x_offset: 0.0,
             y_offset: 0.0,
             synthetic: false,
-            inline_image_rel_id: None,
+            inline_picture: None,
             inline_footnote_marker: None,
             inline_note_anchor: None,
             inline_object_height: 0.0,
-            inline_picture: None,
             float: None,
             leader: None,
         }

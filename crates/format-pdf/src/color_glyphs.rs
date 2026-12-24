@@ -40,6 +40,12 @@ pub(crate) fn for_each_run(page: &PageBox, f: &mut impl FnMut(&VisualRun)) {
     for tb in page.floats.iter().filter_map(|f| f.text_box.as_deref()) {
         tb.for_each_story_blocks(&mut |blocks| for_each_paragraph(blocks, &mut collect));
     }
+    /* Issue #856 — the text of drawings. */
+    crate::for_each_drawing(page, &mut |d| {
+        for t in d.texts() {
+            for_each_paragraph(&t.blocks, &mut collect);
+        }
+    });
     for n in &page.decor.line_numbers {
         f(&n.run);
     }

@@ -175,12 +175,16 @@
 //! image budget — issue #710), text that could not be shown (a face not
 //! embedded, characters no face covers, non-finite geometry — issue #681),
 //! a tagged figure without alternate text, a tagged file kept unpacked
-//! (issue #711).
+//! (issue #711), a see-through colour a profile without transparency made
+//! opaque (issue #856, see the `drawing` module).
 
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use font_program::{FontProgram, GlyphCodes, Outlines};
-use layout::{BorderSide, LayoutBlock, PageBox, ParagraphBox, TabLeaderKind, TableBox, VisualRun};
+use layout::{
+    BorderSide, DrawingBox, InlinePicture, LayoutBlock, PageBox, ParagraphBox, TabLeaderKind,
+    TableBox, VisualRun,
+};
 use pdf_writer::types::{
     CidFontType, OutputIntentSubtype, PageMode, SystemInfo, TabOrder, TextRenderingMode,
     TrappingStatus, UnicodeCmap,
@@ -196,6 +200,9 @@ use text_pipeline::{FontStack, LoadedFont};
 #[cfg(test)]
 mod cff_test_font;
 mod color_glyphs;
+mod drawing;
+#[cfg(test)]
+mod drawing_tests;
 mod font_descriptor;
 mod font_program;
 mod formula;
@@ -493,6 +500,7 @@ impl FontObj {
 /// (`LoadedFont::glyph_id` / `glyph_metrics`) for the dot/hyphen/
 /// underscore fill character, which the `(String, FontObj)` resource
 /// table alone cannot answer.
+#[derive(Clone, Copy)]
 struct Res<'a> {
     fonts: &'a [(String, FontObj)],
     images: &'a HashMap<String, String>,
@@ -511,6 +519,8 @@ struct Res<'a> {
     para_texts: &'a [&'a str],
     /// Issue #681 — text the emitters could not put on the page.
     notes: &'a RefCell<TextNotes>,
+    /// Issue #856 — the graphics states and gradients the drawings use.
+    drawings: &'a RefCell<drawing::DrawingResources>,
 }
 
 /// Issue #681 — shaped text the content emitters could not show, counted
@@ -522,7 +532,8 @@ struct TextNotes {
     font_missing: BTreeMap<String, usize>,
     /// Clusters whose text is not drawn (`text_map::text_not_drawn`).
     missing_glyphs: usize,
-    /// Glyphs dropped for a non-finite position or run size.
+    /// Glyphs (and items of a drawing) dropped for a non-finite position or
+    /// size.
     non_finite: usize,
 }
 
@@ -560,14 +571,19 @@ pub enum PdfWarning {
     /// when no face has even that, since PDF/A forbids showing `.notdef` —
     /// and still extracts as the character itself.
     MissingGlyphs { count: usize },
-    /// Issue #681 — `count` glyphs had a non-finite position or size and
-    /// were left out: a `NaN` operand would make the whole page's content
-    /// stream unreadable.
+    /// Issue #681 — `count` glyphs (or items of a drawing) had a non-finite
+    /// position or size and were left out: a `NaN` operand would make the
+    /// whole page's content stream unreadable.
     NonFiniteGeometry { count: usize },
+    /// Issue #856 — `count` see-through fills or lines of drawings were
+    /// written opaque, mixed with white paper: PDF/A-1b and PDF/X-3 allow no
+    /// transparency, so what lies under them is hidden.
+    TransparencyFlattened { count: usize },
     /// Issue #711 — a tagged export's picture has no alternate text in the
     /// document (`<wp:docPr descr>`), so its `/Alt` is the generic
     /// "Image": the file is formally PDF/UA-1, but a screen reader learns
-    /// nothing about the picture. One warning per relationship id.
+    /// nothing about the picture. One warning per relationship id (empty for
+    /// the drawings, which have none).
     FigureWithoutAlt { rel_id: String },
     /// Issue #711 — the tagged file's dictionaries could not be packed into
     /// an object stream (`objstm::pack` refused the writer's layout); it is
@@ -654,6 +670,10 @@ pub struct PdfExportOptions {
     /// PDF/A-2u, whose untagged output stays byte-identical to the
     /// pre-#360 exporter (and smaller); `Ua1` *is* the tagged A-2u.
     pub tagged: bool,
+    /// Issue #860 — fill the pages with the document's page colour, as they
+    /// look on screen. On by default (Word's own PDF of a page shows it);
+    /// off is Word's print option "Print background colors" unticked.
+    pub page_background: bool,
 }
 
 impl PdfExportOptions {
@@ -662,7 +682,14 @@ impl PdfExportOptions {
         Self {
             profile,
             tagged: profile == PdfProfile::Ua1,
+            page_background: true,
         }
+    }
+
+    /// Issue #860 — with or without the page colour.
+    pub fn with_page_background(mut self, on: bool) -> Self {
+        self.page_background = on;
+        self
     }
 
     /// Tag the export (or not — `Ua1` stays tagged regardless).
@@ -888,12 +915,15 @@ pub fn export_pdf_document(
     contribute clusters from both halves into the same source text — the
     union is what the CMap actually wants. */
     let to_unicode = text_map::harvest(pages, para_texts, fonts);
-    let (contents, programs, collected, notes) = loop {
+    let (contents, programs, collected, notes, drawings) = loop {
         /* Issue #360 — a fresh collector per round: a rebuilt round
         re-reports every placement (and, issue #681, every dropped
         glyph). */
         let sem_ctx = semantic::SemCtx::new(semantics, para_texts, !pdfx, tagged);
         let notes = RefCell::new(TextNotes::default());
+        let drawings = RefCell::new(drawing::DrawingResources::new(
+            alpha_mode == AlphaMode::FlattenOnWhite,
+        ));
         let res = Res {
             fonts: &font_objs,
             images: &image_names,
@@ -903,12 +933,15 @@ pub fn export_pdf_document(
             to_unicode: &to_unicode,
             para_texts,
             notes: &notes,
+            drawings: &drawings,
         };
         let contents: Vec<Vec<u8>> = pages
             .iter()
             .enumerate()
             .map(|(i, page)| {
                 sem_ctx.begin_page(i, page.size.height);
+                let paper = page.decor.background.filter(|_| options.page_background);
+                drawings.borrow_mut().begin_page(i, paper);
                 build_page_content(page, &res)
             })
             .collect();
@@ -931,7 +964,13 @@ pub fn export_pdf_document(
             }
         }
         if !rejected {
-            break (contents, programs, sem_ctx.finish(), notes.into_inner());
+            break (
+                contents,
+                programs,
+                sem_ctx.finish(),
+                notes.into_inner(),
+                drawings.into_inner(),
+            );
         }
         for (_, fo) in &font_objs {
             let mut codes = fo.codes.borrow_mut();
@@ -941,6 +980,11 @@ pub fn export_pdf_document(
         }
     };
     report.warnings.extend(notes.into_warnings());
+    if drawings.flattened() > 0 {
+        report.warnings.push(PdfWarning::TransparencyFlattened {
+            count: drawings.flattened(),
+        });
+    }
     report
         .warnings
         .extend(collected.figures_without_alt().iter().map(|rel_id| {
@@ -980,6 +1024,7 @@ pub fn export_pdf_document(
     let root_lang = meta.lang.clone().unwrap_or_else(|| "en-US".to_string());
     let structure =
         tagged.then(|| collected.plan_structure(&annots, pages.len(), &root_lang, &mut alloc));
+    let drawing_objs = drawings.write(&mut pdf, &mut alloc);
     if conformant {
         let mut hash_in: Vec<u8> = Vec::new();
         for c in &contents {
@@ -1103,6 +1148,7 @@ pub fn export_pdf_document(
                 }
             }
         }
+        drawings.write_page(page_idx, &drawing_objs, &mut resources);
     }
 
     for (((id, fo), program), cid_set) in font_objs.iter().zip(&programs).zip(&cid_sets) {
@@ -1322,7 +1368,7 @@ fn page_image_rels<'a>(page: &'a PageBox) -> Vec<&'a str> {
         for line in &para.lines {
             for run in &line.runs {
                 for g in &run.glyphs {
-                    if let Some(rel) = g.inline_image_rel_id.as_deref()
+                    if let Some(rel) = g.inline_picture.as_ref().and_then(InlinePicture::media_key)
                         && g.x_advance > 0.0
                         && g.inline_object_height > 0.0
                     {
@@ -1341,20 +1387,66 @@ fn page_image_rels<'a>(page: &'a PageBox) -> Vec<&'a str> {
     if let Some(hf) = &page.footer {
         for_each_paragraph(&hf.blocks, &mut collect);
     }
-    let visible = |f: &&layout::FloatBox| !f.hidden && f.size.width > 0.0 && f.size.height > 0.0;
     let mut frame_floats: Vec<&'a str> = Vec::new();
-    for f in page.floats.iter().filter(visible) {
+    for f in page.floats.iter().filter(|f| f.paints()) {
         if let Some(tb) = f.text_box.as_deref() {
             collect_frame_image_rels(tb, &mut collect, &mut frame_floats);
         }
     }
+    let mut in_drawings: Vec<&'a str> = Vec::new();
+    for_each_drawing(page, &mut |d| {
+        in_drawings.extend(d.media_keys());
+        for t in d.texts() {
+            for_each_paragraph(&t.blocks, &mut collect);
+        }
+    });
     rels.extend(frame_floats);
-    for f in page.floats.iter().filter(visible) {
-        if f.text_box.is_none() {
+    for f in page.floats.iter().filter(|f| f.paints()) {
+        if f.text_box.is_none() && f.drawing.is_none() {
             rels.push(&f.rel_id);
         }
     }
+    rels.extend(in_drawings);
     rels
+}
+
+/// Issue #856 — visit every drawing [`build_page_content`] can paint on
+/// `page`: at a glyph of any story, as a visible float, as the shape of a
+/// text box — and the drawings inside the text of those.
+fn for_each_drawing<'a>(page: &'a PageBox, visit: &mut dyn FnMut(&'a DrawingBox)) {
+    fn tree<'a>(d: &'a DrawingBox, visit: &mut dyn FnMut(&'a DrawingBox)) {
+        visit(d);
+        for t in d.texts() {
+            for_each_paragraph(&t.blocks, &mut |p| in_paragraph(p, visit));
+        }
+    }
+    fn in_paragraph<'a>(p: &'a ParagraphBox, visit: &mut dyn FnMut(&'a DrawingBox)) {
+        for g in p.lines.iter().flat_map(|l| &l.runs).flat_map(|r| &r.glyphs) {
+            if let Some(InlinePicture::Drawing(d)) = &g.inline_picture {
+                tree(d, visit);
+            }
+        }
+    }
+    fn in_floats<'a>(floats: &'a [layout::FloatBox], visit: &mut dyn FnMut(&'a DrawingBox)) {
+        for f in floats.iter().filter(|f| f.paints()) {
+            if let Some(d) = f.drawing.as_deref() {
+                tree(d, visit);
+            }
+            if let Some(tb) = f.text_box.as_deref() {
+                for_each_paragraph(&tb.blocks, &mut |p| in_paragraph(p, visit));
+                in_floats(&tb.floats, visit);
+            }
+        }
+    }
+    for_each_paragraph(&page.blocks, &mut |p| in_paragraph(p, visit));
+    for hf in [&page.header, &page.footer].into_iter().flatten() {
+        for_each_paragraph(&hf.blocks, &mut |p| in_paragraph(p, visit));
+    }
+    page.footnotes
+        .for_each_paragraph(&mut |p| in_paragraph(p, visit));
+    page.endnotes
+        .for_each_paragraph(&mut |p| in_paragraph(p, visit));
+    in_floats(&page.floats, visit);
 }
 
 /// Issue #165 / #197 — the images one visible text-box frame paints:
@@ -1367,12 +1459,10 @@ fn collect_frame_image_rels<'a>(
     rels: &mut Vec<&'a str>,
 ) {
     for_each_paragraph(&tb.blocks, &mut |p| collect(p));
-    for f in &tb.floats {
-        if f.hidden || f.size.width <= 0.0 || f.size.height <= 0.0 {
-            continue;
-        }
+    for f in tb.floats.iter().filter(|f| f.paints()) {
         match f.text_box.as_deref() {
             Some(inner) => collect_frame_image_rels(inner, collect, rels),
+            None if f.drawing.is_some() => {}
             None => rels.push(&f.rel_id),
         }
     }
@@ -1421,6 +1511,7 @@ fn build_content_noted(
             to_unicode: &HashMap::new(),
             para_texts: &[],
             notes: &notes,
+            drawings: &RefCell::new(drawing::DrawingResources::new(false)),
         },
     );
     (content, notes.into_inner())
@@ -1432,6 +1523,18 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
     let content_y = page.margins.top;
     let mut content = Content::new();
 
+    /* Issue #860 — the page colour, edge to edge, under everything. */
+    let paper = res.drawings.borrow().paper();
+    if let Some([r, g, b]) = paper {
+        decoration_pass(&mut content, res, |c| {
+            c.save_state();
+            let unit = |v: u8| f32::from(v) / 255.0;
+            c.set_fill_rgb(unit(r), unit(g), unit(b));
+            c.rect(0.0, 0.0, page.size.width, page_h);
+            c.fill_nonzero();
+            c.restore_state();
+        });
+    }
     /* Issue #83 / #121 — the behind-text float group (pictures + text
     boxes, z-ordered) paints first (scene.rs order). */
     emit_floats(&mut content, page, true, res);
@@ -1743,13 +1846,10 @@ fn emit_float_group(
 ) {
     let mut group: Vec<&layout::FloatBox> = floats
         .iter()
-        .filter(|f| f.behind_doc == behind && !f.hidden)
+        .filter(|f| f.behind_doc == behind && f.paints())
         .collect();
     group.sort_by_key(|f| f.z_order);
     for f in group {
-        if f.size.width <= 0.0 || f.size.height <= 0.0 {
-            continue;
-        }
         /* Issue #360 — a float anchored in a header / footer band is part
         of that pagination artifact. */
         let band = match f.anchor {
@@ -1760,9 +1860,14 @@ fn emit_float_group(
         if let Some(kind) = band {
             artifact_begin(content, res, kind);
         }
-        match f.text_box.as_deref() {
-            Some(tb) => emit_text_box(content, page_h, f, tb, base_x, base_y, res),
-            None => {
+        match (f.text_box.as_deref(), f.drawing.as_deref()) {
+            (Some(tb), _) => emit_text_box(content, page_h, f, tb, base_x, base_y, res),
+            (None, Some(d)) => {
+                let anchor = anchor_paragraph(blocks, f.anchor);
+                let (x, y) = (base_x + f.origin.x, base_y + f.origin.y);
+                emit_figure_drawing(content, page_h, d, (x, y), anchor, f.at, res);
+            }
+            (None, None) => {
                 let anchor = anchor_paragraph(blocks, f.anchor);
                 let mark = figure_begin(content, res, &f.rel_id, anchor, f.at);
                 emit_image(
@@ -1801,14 +1906,43 @@ fn figure_begin(
 ) -> FigureMark {
     match res.sem {
         Some(sem) if res.images.contains_key(rel_id) => {
-            let meta = parent.and_then(|id| {
-                sem.sem
-                    .paragraph(id)
-                    .and_then(|m| m.objects.iter().find(|o| o.at == at))
-            });
+            let meta = object_semantics(sem, parent, at);
             sem.figure_begin(content, rel_id, parent, at, meta)
         }
         _ => FigureMark::None,
+    }
+}
+
+/// The side-table entry of the object at byte `at` of paragraph `parent`.
+fn object_semantics<'s>(
+    sem: &semantic::SemCtx<'s>,
+    parent: Option<u32>,
+    at: u32,
+) -> Option<&'s semantic::ObjectSemantics> {
+    sem.sem
+        .paragraph(parent?)
+        .and_then(|m| m.objects.iter().find(|o| o.at == at))
+}
+
+/// Issue #856 — paint a drawing at the layout point `(x, y)` as one figure
+/// with the alternate text the document gives it (or, when decorative, as an
+/// artifact); its text is part of the figure.
+fn emit_figure_drawing(
+    content: &mut Content,
+    page_h: f32,
+    d: &DrawingBox,
+    (x, y): (f32, f32),
+    parent: Option<u32>,
+    at: u32,
+    res: &Res<'_>,
+) {
+    let mark = match res.sem {
+        Some(sem) => sem.figure_begin(content, "", parent, at, object_semantics(sem, parent, at)),
+        None => FigureMark::None,
+    };
+    drawing::emit_drawing(content, page_h, d, x, y, res);
+    if let Some(sem) = res.sem {
+        sem.figure_end(content, mark);
     }
 }
 
@@ -1839,8 +1973,7 @@ fn emit_image(
     if !(w > 0.0 && h > 0.0 && x.is_finite() && top.is_finite() && w.is_finite() && h.is_finite()) {
         return;
     }
-    let placed = framing.crop.picture_rect();
-    if placed.is_none() {
+    if framing.crop.picture_rect().is_none() {
         /* The crop leaves nothing to show. */
         return;
     }
@@ -1850,7 +1983,18 @@ fn emit_image(
     } else {
         content.transform(turned_unit_square(framing, [x, top, w, h], page_h));
     }
-    if let Some([px, py, pw, ph]) = placed.filter(|_| !framing.crop.is_none()) {
+    show_cropped(content, name, &framing.crop);
+    content.restore_state();
+}
+
+/// Issue #191 — paint the image `name` in the frame that is the current unit
+/// square (y up): whole, or the window its crop leaves. The caller has saved
+/// the graphics state.
+fn show_cropped(content: &mut Content, name: &str, crop: &engine::ImageCrop) {
+    let Some([px, py, pw, ph]) = crop.picture_rect() else {
+        return;
+    };
+    if !crop.is_none() {
         content.rect(0.0, 0.0, 1.0, 1.0);
         content.clip_nonzero();
         content.end_path();
@@ -1866,7 +2010,6 @@ fn emit_image(
         ]);
     }
     content.x_object(Name(name.as_bytes()));
-    content.restore_state();
 }
 
 /// Issue #191 — the matrix taking the image unit square (y up) onto the frame
@@ -1902,6 +2045,13 @@ fn emit_text_box(
 ) {
     let (x, w, h) = (base_x + f.origin.x, f.size.width, f.size.height);
     let pdf_y = page_h - (base_y + f.origin.y + h);
+    /* Issue #856 — a shape that is no plain rectangle: its own geometry,
+    under the story, an artifact like the rectangle's fill and line. */
+    if let Some(d) = f.drawing.as_deref() {
+        artifact_begin(content, res, ArtifactKind::Decoration);
+        drawing::emit_drawing(content, page_h, d, x, base_y + f.origin.y, res);
+        artifact_end(content, res);
+    }
     if let Some([r, g, b, _]) = tb.source.fill {
         artifact_begin(content, res, ArtifactKind::Decoration);
         content.save_state();
@@ -2115,21 +2265,22 @@ fn emit_paragraph_text(
         artifact_end(content, res);
     }
 
-    /* Issue #121 — inline images, over the highlights and under the
-    glyphs. Same rect as `render/scene.rs::paint_paragraph`: the pen
-    position, `x_advance` wide, bottom edge flush with the LINE baseline,
-    `inline_object_height` tall. */
-    if !res.images.is_empty() {
-        for line in &para.lines {
-            let line_x = para_x + line.origin.x;
-            let baseline = para_y + line.origin.y + line.baseline;
-            let mut pen = 0.0_f32;
-            for run in &line.runs {
-                for glyph in &run.glyphs {
-                    if let Some(rel) = glyph.inline_image_rel_id.as_deref() {
-                        let h = glyph.inline_object_height;
+    /* Issue #121 — inline images (and, issue #856, drawings), over the
+    highlights and under the glyphs. Same rect as
+    `render/scene.rs::paint_paragraph`: the pen position, `x_advance` wide,
+    bottom edge flush with the LINE baseline, `inline_object_height` tall. */
+    for line in &para.lines {
+        let line_x = para_x + line.origin.x;
+        let baseline = para_y + line.origin.y + line.baseline;
+        let mut pen = 0.0_f32;
+        for run in &line.runs {
+            for glyph in &run.glyphs {
+                let at = run.source_range.start + glyph.cluster;
+                let h = glyph.inline_object_height;
+                match &glyph.inline_picture {
+                    Some(picture @ (InlinePicture::Media(_) | InlinePicture::Framed(_))) => {
+                        let rel = picture.media_key().unwrap_or_default();
                         let mark = if h > 0.0 && glyph.x_advance > 0.0 {
-                            let at = run.source_range.start + glyph.cluster;
                             figure_begin(content, res, rel, Some(id), at)
                         } else {
                             FigureMark::None
@@ -2147,8 +2298,13 @@ fn emit_paragraph_text(
                             sem.figure_end(content, mark);
                         }
                     }
-                    pen += glyph.x_advance;
+                    Some(InlinePicture::Drawing(d)) => {
+                        let place = (line_x + pen, baseline - h);
+                        emit_figure_drawing(content, page_h, d, place, Some(id), at, res);
+                    }
+                    None => {}
                 }
+                pen += glyph.x_advance;
             }
         }
     }
@@ -4771,21 +4927,34 @@ mod tests {
             )
             .expect("export the text-layer page");
             std::fs::write(dir.join("text-layer.pdf"), &pdf).expect("write text-layer.pdf");
-            let ids = ["liberation", "amiri", "carlito", "noto-naskh"];
-            let sizes: Vec<String> = ids
-                .iter()
-                .filter_map(|id| {
-                    stack
-                        .face(id)
-                        .map(|f| format!("\"{id}\": {}", f.data().len()))
-                })
-                .collect();
+            let sizes_of = |ids: &[&str]| {
+                let sizes: Vec<String> = ids
+                    .iter()
+                    .filter_map(|id| {
+                        stack
+                            .face(id)
+                            .map(|f| format!("\"{id}\": {}", f.data().len()))
+                    })
+                    .collect();
+                format!("{{ {} }}\n", sizes.join(", "))
+            };
             std::fs::write(
                 dir.join("text-layer.font-sizes.json"),
-                format!("{{ {} }}\n", sizes.join(", ")),
+                sizes_of(&["liberation", "amiri", "carlito", "noto-naskh"]),
             )
             .expect("write font-size sidecar");
             eprintln!("wrote {}", dir.join("text-layer.pdf").display());
+            /* Issue #856 — every paint of a drawing: colours, alpha,
+            gradients, a fading one, dashes, turned text, a picture. */
+            let path = dir.join("drawings.pdf");
+            std::fs::write(&path, drawing_tests::every_paint(profile))
+                .unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
+            std::fs::write(
+                dir.join("drawings.font-sizes.json"),
+                sizes_of(&["liberation"]),
+            )
+            .expect("write font-size sidecar");
+            eprintln!("wrote {}", path.display());
             /* Issue #191 — cropped, padded, turned and mirrored pictures:
             the clip and the matrices inside `q` / `Q` (and, under ua1,
             inside each picture's `Figure` sequence). */
@@ -5078,11 +5247,10 @@ mod tests {
                 x_offset: 0.0,
                 y_offset: 0.0,
                 synthetic: false,
-                inline_image_rel_id: None,
+                inline_picture: None,
                 inline_footnote_marker: None,
                 inline_note_anchor: None,
                 inline_object_height: 0.0,
-                inline_picture: None,
                 float: None,
                 leader: None,
             }],

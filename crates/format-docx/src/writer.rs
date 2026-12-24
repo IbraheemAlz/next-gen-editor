@@ -2857,6 +2857,19 @@ thread_local! {
     static FORBIDDEN_REPLACED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
+thread_local! {
+    /// Issue #860 — how many VML shapes the running save has written: Word
+    /// wants their ids apart.
+    static VML_SHAPES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+fn next_vml_id() -> u32 {
+    VML_SHAPES.with(|n| {
+        n.set(n.get().wrapping_add(1));
+        n.get()
+    })
+}
+
 /// Run one save with the writer's notes collected (restoring an enclosing
 /// collector afterwards) and the #467 replacement count folded in as the
 /// last note.
@@ -2865,6 +2878,8 @@ fn run_collecting_notes<T>(
 ) -> Result<(T, Vec<WriteNote>), DocxError> {
     let outer = WRITE_NOTES.with(|c| c.borrow_mut().replace(Vec::new()));
     let outer_count = FORBIDDEN_REPLACED.with(|n| n.replace(0));
+    /* Two saves of one document are the same bytes. */
+    VML_SHAPES.with(|n| n.set(0));
     let res = f();
     let replaced = FORBIDDEN_REPLACED.with(|n| n.replace(outer_count));
     let notes = WRITE_NOTES.with(|c| std::mem::replace(&mut *c.borrow_mut(), outer));
@@ -3205,6 +3220,21 @@ fn emit_inline_object(
             if let Some(leaf) = object_leaf_xml(obj) {
                 open_source_run(style, src, out);
                 out.push_str(&leaf);
+                out.push_str("</w:r>");
+            }
+        }
+        /* Issue #860 — the source element while it says what the model
+        says, else Word's own VML for it. */
+        InlineKind::Watermark(_) | InlineKind::HorizontalLine(_) => {
+            use crate::parts::page_vml;
+            let source = obj
+                .source_xml
+                .as_deref()
+                .filter(|s| page_vml::is_current(obj, s))
+                .map(|s| String::from_utf8_lossy(s).into_owned());
+            if let Some(xml) = source.or_else(|| page_vml::element(obj, next_vml_id())) {
+                open_source_run(style, src, out);
+                out.push_str(&xml);
                 out.push_str("</w:r>");
             }
         }
@@ -4308,7 +4338,10 @@ fn build_document_xml_with_root(
             &envelope.root_tag,
             &bindings_used_by(&body, needs_wps),
         ));
-        push_utf8(&envelope.root_to_body, &mut out);
+        push_utf8(
+            &crate::page_background::patched(&envelope.root_to_body, doc.settings.page_color),
+            &mut out,
+        );
         push_utf8(&envelope.body_tag, &mut out);
         out.push_str(&body);
         push_utf8(&envelope.tail, &mut out);
@@ -4331,6 +4364,12 @@ fn build_document_xml_with_root(
             /* Every header constant closes the root tag right before
             `<w:body>`; splice the carried declarations in there. */
             out.push_str(&header.replacen("><w:body>", &format!("{extra}><w:body>"), 1));
+        }
+        if let Some(c) = doc.settings.page_color {
+            debug_assert!(out.ends_with("<w:body>"));
+            out.truncate(out.len() - "<w:body>".len());
+            out.push_str(&crate::page_background::element(c));
+            out.push_str("<w:body>");
         }
         out.push_str(&body);
         out.push_str("</w:body></w:document>");
@@ -10991,6 +11030,11 @@ mod tests {
                     );
                     ("<textbox>".into(), *width_emu, *height_emu)
                 }
+                /* Issue #860 — as wide as its text line. */
+                InlineKind::HorizontalLine(l) => {
+                    assert_eq!(l.width, engine::horizontal_line::HorizontalLineWidth::Full);
+                    ("<line>".into(), 0, l.height_emu)
+                }
                 other => panic!("{other:?}"),
             })
             .collect();
@@ -10998,7 +11042,7 @@ mod tests {
             kinds,
             [
                 ("<textbox>".into(), 1_828_800, 914_400),
-                (String::new(), 0, 19_050),
+                ("<line>".into(), 0, 19_050),
                 ("rId9".into(), 914_400, 457_200)
             ]
         );

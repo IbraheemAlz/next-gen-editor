@@ -406,6 +406,7 @@ fn place_float(
                 floats: Vec::new(),
             })
         }),
+        drawing: f.drawing.clone(),
     }
 }
 
@@ -476,11 +477,10 @@ mod tests {
             x_offset: 0.0,
             y_offset: 0.0,
             synthetic: false,
-            inline_image_rel_id: None,
+            inline_picture: None,
             inline_footnote_marker: None,
             inline_note_anchor: None,
             inline_object_height: 0.0,
-            inline_picture: None,
             float: float.map(Box::new),
             leader: None,
         }
@@ -510,6 +510,7 @@ mod tests {
             spec,
             wrap: crate::boxes::FloatWrap::default(),
             text_box: None,
+            drawing: None,
         };
         let line = LineBox {
             origin: Point { x: 0.0, y: 0.0 },

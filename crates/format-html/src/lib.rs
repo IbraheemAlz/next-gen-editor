@@ -534,6 +534,10 @@ fn emit_inline_object(obj: &InlineObject, media: &Media<'_>, out: &mut String) {
         /* Issue #357 — a positional tab exports as a tab character. */
         InlineKind::PositionalTab { .. } => out.push('\t'),
         InlineKind::Math { formula } => engine::html_math::formula_html(formula, None, out),
+        /* Issue #860 — the pages' watermark has no place in a flow of
+        text; a horizontal line is an `<hr>`. */
+        InlineKind::HorizontalLine(l) => out.push_str(&l.to_html()),
+        InlineKind::Watermark(_) => {}
     }
 }
 

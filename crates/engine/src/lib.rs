@@ -318,6 +318,7 @@ pub use hidden_text::{HiddenText, SeamSide, VisibleText, visible_pieces};
 /// Issue #782 — the language of DATE / TIME names (tables + resolution).
 pub mod date_language;
 pub use date_language::{ArabicMonths, DateLanguage};
+pub mod horizontal_line;
 pub mod html;
 /// Issue #858 — a formula across the HTML clipboard.
 pub mod html_math;
@@ -348,6 +349,8 @@ pub mod text_input;
 pub mod theme;
 
 pub mod toc;
+/// Issue #860 — the text watermark of the headers.
+pub mod watermark;
 /// Epic #555 rows 20 / 22, issue #598 — the ONE word model (double-click,
 /// drag by words, Ctrl+arrows, Ctrl+Backspace / Delete).
 pub mod words;
@@ -1443,6 +1446,17 @@ pub struct DocumentSettings {
     /// [`Self::mirror_margins`]; [`Self::gutter_on_top`] is the rule.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub gutter_at_top: bool,
+    /// Issue #860 — `<w:displayBackgroundShape/>` (§17.15.1.25): the page
+    /// colour is shown. Absent from snapshots while off.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub display_background: bool,
+    /// Issue #860 — the page colour, `<w:background w:color>` of
+    /// `document.xml` (§17.2.1; it stands before `<w:body>`, and like the
+    /// settings it belongs to no paragraph). `None` for an absent or
+    /// `auto` colour. What the pages show is
+    /// [`Self::shown_page_color`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_color: Option<[u8; 3]>,
 }
 
 impl DocumentSettings {
@@ -1456,6 +1470,13 @@ impl DocumentSettings {
 
     /// Issue #326 — Word's default hyphenation zone: 360 twips (¼ inch).
     pub const DEFAULT_HYPHENATION_ZONE: u32 = 360;
+
+    /// Issue #860 — the colour every page is painted in, `None` for white
+    /// paper: Word shows the background only with
+    /// `<w:displayBackgroundShape/>`.
+    pub fn shown_page_color(&self) -> Option<[u8; 3]> {
+        self.page_color.filter(|_| self.display_background)
+    }
 
     /// Issue #326 — the effective hyphenation zone, in twips.
     pub fn hyphenation_zone_twips(&self) -> u32 {
@@ -1499,6 +1520,8 @@ impl Default for DocumentSettings {
             no_html_auto_spacing: false,
             default_tab_stop: None,
             gutter_at_top: false,
+            display_background: false,
+            page_color: None,
         }
     }
 }
@@ -3160,6 +3183,11 @@ pub enum InlineKind {
         #[serde(with = "math::shared")]
         formula: std::sync::Arc<math::MathFormula>,
     },
+    /// Issue #860 — a text watermark; it stands in a header and floats
+    /// ([`InlineObject::anchor`]), behind the text of every page.
+    Watermark(Box<watermark::Watermark>),
+    /// Issue #860 — Word's horizontal line, as wide as its text line.
+    HorizontalLine(horizontal_line::HorizontalLine),
 }
 
 impl InlineKind {
@@ -5600,7 +5628,13 @@ impl Paragraph {
                         Some((at, run_content::symbol_char(font, char).to_string()))
                     }
                     InlineKind::Math { formula } => Some((at, formula.linear_text())),
-                    InlineKind::Image { .. } if !keep_pictures => Some((at, String::new())),
+                    InlineKind::Image { .. }
+                    | InlineKind::HorizontalLine(_)
+                    | InlineKind::Watermark(_)
+                        if !keep_pictures =>
+                    {
+                        Some((at, String::new()))
+                    }
                     _ => None,
                 }
             })
@@ -8892,12 +8926,15 @@ impl DocumentTree {
     /// The walk is bounded by the tree's own (finite) story nesting.
     ///
     /// Issue #717 — every rendered paragraph is walked, nested tables
-    /// included ([`walk_paragraphs`]).
+    /// included ([`walk_paragraphs`]). Issue #860 — a horizontal line is
+    /// selected like a picture and counts.
     pub fn count_inline_images(&self) -> u32 {
         fn count(p: &Paragraph, n: &mut u32) {
             for io in &p.inline_objects {
                 match &io.kind {
-                    InlineKind::Image { .. } => *n = n.saturating_add(1),
+                    InlineKind::Image { .. } | InlineKind::HorizontalLine(_) => {
+                        *n = n.saturating_add(1);
+                    }
                     InlineKind::TextBox { story, .. } => {
                         walk_paragraphs(&story.body, &mut |sp: &Paragraph| count(sp, n));
                     }
@@ -9891,6 +9928,22 @@ impl DocumentTree {
         }
         let mut next = self.clone();
         next.settings.even_and_odd_headers = enabled;
+        next.settings_dirty = true;
+        Some(next)
+    }
+
+    /// Issue #860 — set (or clear) the page colour. Word turns
+    /// `<w:displayBackgroundShape/>` on with the colour, and white paper
+    /// needs neither. `None` when the pages already look like that.
+    pub fn try_set_page_color(&self, color: Option<[u8; 3]>) -> Option<Self> {
+        if self.settings.shown_page_color() == color
+            && (color.is_some() || self.settings.page_color.is_none())
+        {
+            return None;
+        }
+        let mut next = self.clone();
+        next.settings.page_color = color;
+        next.settings.display_background = color.is_some();
         next.settings_dirty = true;
         Some(next)
     }
@@ -11317,6 +11370,17 @@ impl DocumentTree {
                 (*w, *h) = extent;
                 return true;
             }
+            /* Issue #860 - the handles of a horizontal line set its own size. */
+            if let InlineKind::HorizontalLine(l) = &mut io.kind {
+                let sized = horizontal_line::HorizontalLine {
+                    width: horizontal_line::HorizontalLineWidth::Emu(extent.0),
+                    height_emu: extent.1,
+                    ..l.clone()
+                };
+                let changed = *l != sized;
+                *l = sized;
+                return changed;
+            }
             false
         })
     }
@@ -11335,7 +11399,12 @@ impl DocumentTree {
         mutate_changed_paragraphs_in_top(&mut blocks, std::slice::from_ref(path), |_, para| {
             let mut changed = false;
             for io in &mut para.inline_objects {
-                if io.at == at && matches!(io.kind, InlineKind::Image { .. }) {
+                if io.at == at
+                    && matches!(
+                        io.kind,
+                        InlineKind::Image { .. } | InlineKind::HorizontalLine(_)
+                    )
+                {
                     changed |= f(io);
                 }
             }
@@ -13761,6 +13830,8 @@ fn push_paragraph_plain(p: &Paragraph, out: &mut String) {
             InlineKind::Symbol { font, char } => out.push(run_content::symbol_char(font, char)),
             InlineKind::PositionalTab { .. } => out.push('\t'),
             InlineKind::Math { formula } => out.push_str(&formula.linear_text()),
+            /* Issue #860 — decoration: no words of the text. */
+            InlineKind::Watermark(_) | InlineKind::HorizontalLine(_) => {}
         }
         /* Skip the 3-byte U+FFFC sentinel. Snapped (issue #115): an
         object offset that does not sit on its sentinel must not leave the
@@ -14583,7 +14654,9 @@ fn walk_block_note_refs(
                     | InlineKind::NoteSelfRef { .. }
                     | InlineKind::Symbol { .. }
                     | InlineKind::PositionalTab { .. }
-                    | InlineKind::Math { .. } => continue,
+                    | InlineKind::Math { .. }
+                    | InlineKind::Watermark(_)
+                    | InlineKind::HorizontalLine(_) => continue,
                 };
                 out.push(NoteReference {
                     top_block: top,

@@ -34,6 +34,9 @@ import {
     CommentConnectors,
     TableContextMenu,
     LayoutControls,
+    PageColorMenu,
+    WatermarkMenu,
+    HorizontalLineButton,
     FileMenu,
     StylesDropdown,
     ListButtons,
@@ -133,12 +136,15 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
                         <InsertImageButton />
                         <InsertTableButton />
                         <SymbolPicker />
+                        <HorizontalLineButton />
                         <HeaderFooterButtons />
                         <FieldButtons />
                         <LinkButton />
                         <NoteButtons />
                         <TextBoxButton />
                         <LayoutControls />
+                        <PageColorMenu />
+                        <WatermarkMenu />
                         <ReviewControls />
                     </div>
                 </header>

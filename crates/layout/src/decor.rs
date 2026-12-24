@@ -99,11 +99,10 @@ pub fn shape_gutter_run(
             x_offset: g.x_offset,
             y_offset: g.y_offset,
             synthetic: false,
-            inline_image_rel_id: None,
+            inline_picture: None,
             inline_footnote_marker: None,
             inline_note_anchor: None,
             inline_object_height: 0.0,
-            inline_picture: None,
             float: None,
             leader: None,
         })

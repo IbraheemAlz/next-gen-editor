@@ -307,6 +307,35 @@ pub struct Color {
     pub a: u8,
 }
 
+/// Issue #860 — a text watermark as Word's dialog describes it; the engine
+/// sizes it to the page.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct BridgeWatermark {
+    pub text: String,
+    /// The font family; absent for the document's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub font: Option<String>,
+    /// `a` is not read: see `semitransparent`.
+    pub color: Color,
+    pub semitransparent: bool,
+    /// Bottom left to top right; `false` is horizontal.
+    pub diagonal: bool,
+}
+
+/// Issue #860 — what decorates every page (`SelectionChanged.page_marks`).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug)]
+pub struct BridgePageMarks {
+    /// The page colour that shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub color: Option<Color>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub watermark: Option<BridgeWatermark>,
+}
+
 /// Underline decoration style.
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]

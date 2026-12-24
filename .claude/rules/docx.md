@@ -232,6 +232,19 @@ paths:
   `measure::attr_crop_edge` / `attr_angle` read them, `repair_bounds` holds a
   restored one, `first_image_beyond_bound` scans it. A picture inside a group,
   canvas or shape has no framing of its own.
+- **Page colour, watermark, horizontal line (issue #860).**
+  `parts/page_vml.rs` reads exactly two VML shapes, `v:shape` + `v:textpath`
+  (absolute: a text watermark) and `v:rect o:hr="t"` (a horizontal line); any
+  other `<w:pict>` goes on to the text box / picture readers. The source element
+  is written back while `is_current`, else `element` writes Word's own markup.
+  `DocumentTree::try_set_watermark` is the one writer of watermarks: every header
+  part the sections show, first and even ones included, a missing one created,
+  the header text kept. The page colour is two facts in two parts,
+  `<w:background w:color>` (`page_background.rs`) and the
+  `displayBackgroundShape` toggle; a `<v:background>` fill (picture, gradient)
+  is kept in the file and not drawn (#935). A picture watermark (`v:imagedata`)
+  is kept too and not drawn: the scan gives an absolutely placed VML shape no
+  size (#934).
 - **Font sizes (issue #501).** Word holds a character at 1 pt .. 1638 pt
   (`<w:sz w:val>` 2..=3276 half-points): `engine::MIN_FONT_SIZE_PT` /
   `MAX_FONT_SIZE_PT` are the ONE pair. The reader's `<w:sz>` / `<w:szCs>`
@@ -1289,8 +1302,9 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
 ## `settings.xml` toggles are patched only when they change (issue #354)
 
 `settings.xml` rides the passthrough; `parts::settings::parse_settings_xml`
-is its ONE parse. The writer owns three toggles (`writer_settings_patch.rs`:
-`evenAndOddHeaders`, `trackRevisions`, `mirrorMargins`) and compares each
+is its ONE parse. The writer owns four toggles (`writer_settings_patch.rs`:
+`evenAndOddHeaders`, `trackRevisions`, `mirrorMargins`,
+`displayBackgroundShape` (#860)) and compares each
 live value with what that parse reads from the SOURCE part — not
 `settings_dirty`: equal → bytes kept (any spelling); on → every
 occurrence removed and the bare element inserted at its CT_Settings rank

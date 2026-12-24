@@ -123,6 +123,14 @@ fn paragraph_semantics(
             .inline_objects
             .iter()
             .filter_map(|o| {
+                /* Issue #860 — a horizontal line is decoration, no figure. */
+                if let engine::InlineKind::HorizontalLine(_) = o.kind {
+                    return Some(ObjectSemantics {
+                        at: o.at,
+                        alt: None,
+                        decorative: true,
+                    });
+                }
                 let (name, descr) = o.image_label()?;
                 Some(ObjectSemantics {
                     at: o.at,

@@ -1,0 +1,191 @@
+//! Steps 210-213 — issue #860: page colour, watermarks and horizontal lines.
+//!
+//! What each command changes in the package is only its own markup:
+//! `<w:background>` and `<w:displayBackgroundShape/>`, the watermark's run in
+//! the header parts, one run with the line's `<w:pict>`.
+
+use super::{assert_document_xml_well_formed, read_docx, zip_entries};
+use anyhow::{Context, Result, bail, ensure};
+use engine::horizontal_line::HorizontalLine;
+use engine::watermark::{WATERMARK_DIAGONAL, Watermark};
+use engine::{Block, BlockPath, DocumentTree, InlineKind, LogicalPos};
+use format_docx::test_fixtures::{HORIZONTAL_LINES, page_marks_docx};
+use std::collections::BTreeMap;
+
+type Parts = BTreeMap<String, String>;
+
+fn parts(docx: &[u8]) -> Result<Parts> {
+    let text = |b: Vec<u8>| String::from_utf8(b).context("a part is no text");
+    zip_entries(docx)?
+        .into_iter()
+        .map(|(name, bytes)| Ok((name, text(bytes)?)))
+        .collect()
+}
+
+/// `doc` saved on both paths.
+fn save(step: &str, archive: &format_docx::DocxArchive, doc: &DocumentTree) -> Result<[Parts; 2]> {
+    let one = |bytes: Vec<u8>| -> Result<Parts> {
+        assert_document_xml_well_formed(&bytes).with_context(|| step.to_string())?;
+        parts(&bytes)
+    };
+    Ok([
+        one(format_docx::write_docx(archive, doc).with_context(|| format!("{step} write"))?)?,
+        one(format_docx::save_docx(doc).with_context(|| format!("{step} ui save"))?)?,
+    ])
+}
+
+/// The names of the parts that are not the same in both packages.
+fn changed(a: &Parts, b: &Parts) -> Vec<String> {
+    let names: std::collections::BTreeSet<_> = a.keys().chain(b.keys()).collect();
+    names
+        .into_iter()
+        .filter(|n| a.get(*n) != b.get(*n))
+        .cloned()
+        .collect()
+}
+
+/// `xml` without what stands between the first `open` and the next `close`.
+fn without(xml: &str, open: &str, close: &str) -> String {
+    let Some(at) = xml.find(open) else {
+        return xml.to_string();
+    };
+    let end = xml[at..]
+        .find(close)
+        .map_or(xml.len(), |i| at + i + close.len());
+    format!("{}{}", &xml[..at], &xml[end..])
+}
+
+pub(crate) fn run_page_marks_roundtrip() -> Result<()> {
+    let bytes = page_marks_docx();
+    let source = parts(&bytes)?;
+    let archive = read_docx(&bytes).context("step 210: read")?;
+    let doc = &archive.document;
+
+    /* 210 — nothing changes without an edit; typing beside each line keeps
+    its `<w:pict>` byte for byte. */
+    for saved in save("step 210", &archive, doc)? {
+        ensure!(
+            changed(&source, &saved).is_empty(),
+            "step 210: a save without an edit changed {:?}",
+            changed(&source, &saved)
+        );
+    }
+    let mut typed = doc.clone();
+    for i in 0..HORIZONTAL_LINES.len() as u32 {
+        for offset in [3, 0] {
+            let at = LogicalPos {
+                path: BlockPath::top(1 + 2 * i),
+                offset,
+            };
+            typed = typed.insert_text(at, "x");
+        }
+    }
+    let picts = |xml: &str| -> Vec<String> {
+        xml.split("<w:pict")
+            .skip(1)
+            .filter_map(|s| s.split("</w:pict>").next().map(str::to_string))
+            .collect()
+    };
+    for saved in save("step 210 typed", &archive, &typed)? {
+        ensure!(changed(&source, &saved) == ["word/document.xml"]);
+        ensure!(
+            picts(&saved["word/document.xml"]) == picts(&source["word/document.xml"]),
+            "step 210: a line's markup changed"
+        );
+    }
+    println!("[roundtrip] step 210 OK — no edit, no change; typing beside a line keeps it");
+
+    /* 211 — the page colour: two elements. */
+    let blue = doc
+        .try_set_page_color(Some([0xDD, 0xEB, 0xF7]))
+        .context("step 211: no change")?;
+    let none = blue.try_set_page_color(None).context("step 211: clear")?;
+    for (doc, want) in [(&blue, Some("DDEBF7")), (&none, None)] {
+        for saved in save("step 211", &archive, doc)? {
+            let xml = &saved["word/document.xml"];
+            let strip = |x: &str| without(x, "<w:background", "/>");
+            ensure!(strip(xml) == strip(&source["word/document.xml"]));
+            ensure!(want.map_or(!xml.contains("w:background"), |c| {
+                xml.contains(&format!("<w:background w:color=\"{c}\"/>"))
+            }));
+            let (a, b) = (&saved["word/settings.xml"], &source["word/settings.xml"]);
+            let strip = |x: &str| without(x, "<w:displayBackgroundShape", "/>");
+            ensure!(strip(a) == strip(b), "step 211: settings.xml: {a}");
+            let others = changed(&source, &saved);
+            ensure!(
+                others
+                    .iter()
+                    .all(|n| n.contains("document.xml") || n.contains("settings.xml")),
+                "step 211: {others:?}"
+            );
+        }
+    }
+    println!("[roundtrip] step 211 OK — page colour: only <w:background> and its switch change");
+
+    /* 212 — the watermark: one run in each header part. */
+    let mark = Watermark {
+        text: "ممنوع النسخ".into(),
+        font: "Arial".into(),
+        rotation: WATERMARK_DIAGONAL,
+        ..Default::default()
+    };
+    let marked = doc.try_set_watermark(Some(&mark)).context("step 212")?;
+    let bare = marked.try_set_watermark(None).context("step 212: remove")?;
+    for (doc, text) in [(&marked, Some(mark.text.as_str())), (&bare, None)] {
+        for saved in save("step 212", &archive, doc)? {
+            ensure!(
+                changed(&source, &saved)
+                    == ["word/header1.xml", "word/header2.xml", "word/header3.xml"],
+                "step 212: {:?}",
+                changed(&source, &saved)
+            );
+            for name in changed(&source, &saved) {
+                let xml = &saved[&name];
+                let picts = picts(xml);
+                match text {
+                    Some(t) => ensure!(
+                        picts.len() == 1
+                            && picts[0].contains("PowerPlusWaterMarkObject")
+                            && picts[0].contains(&format!("string=\"{t}\"")),
+                        "step 212: {name}: {xml}"
+                    ),
+                    None => ensure!(picts.is_empty(), "step 212: {name}: {xml}"),
+                }
+                /* The header's own text stays. */
+                let text = |x: &str| {
+                    let t = x.split("<w:t xml:space=\"preserve\">").nth(1);
+                    t.and_then(|t| t.split('<').next()).map(str::to_string)
+                };
+                ensure!(text(xml) == text(&source[&name]) && text(xml).is_some());
+            }
+        }
+    }
+    println!(
+        "[roundtrip] step 212 OK — watermark: one shape per header part, the header text stays"
+    );
+
+    /* 213 — a new line in a document whose root declares no VML. */
+    let at = LogicalPos {
+        path: BlockPath::top(0),
+        offset: 4,
+    };
+    let (lined, _) = DocumentTree::from_text("Text")
+        .insert_horizontal_line_at(&at, HorizontalLine::default(), None)
+        .context("step 213")?;
+    let docx = format_docx::save_docx(&lined).context("step 213: save")?;
+    assert_document_xml_well_formed(&docx).context("step 213")?;
+    let back = read_docx(&docx).context("step 213: read")?.document;
+    let line = back
+        .blocks
+        .front()
+        .and_then(Block::as_paragraph)
+        .and_then(|p| p.inline_objects.first());
+    match line.map(|o| &o.kind) {
+        Some(InlineKind::HorizontalLine(l)) if *l == HorizontalLine::default() => {}
+        other => bail!("step 213: the line came back as {other:?}"),
+    }
+    println!(
+        "[roundtrip] step 213 OK — horizontal line: written as Word's rectangle, read back the same"
+    );
+    Ok(())
+}

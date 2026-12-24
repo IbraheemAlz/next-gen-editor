@@ -712,6 +712,10 @@ pub fn geometry_fingerprint(pages: &[PageBox]) -> u64 {
                 if let Some(tb) = f.text_box.as_deref() {
                     hash_text_box_frame(&mut h, tb);
                 }
+                /* Issue #856 — and a drawing its content key. */
+                if let Some(d) = f.drawing.as_deref() {
+                    d.key.hash(&mut h);
+                }
             }
         }
         /* Issue #328 — page borders and line numbers join ONLY when
@@ -849,11 +853,16 @@ fn hash_paragraph(h: &mut impl Hasher, p: &ParagraphBox) {
                 g.id.hash(h);
                 g.cluster.hash(h);
                 hash_f32(h, g.x_advance);
-                /* Issue #191 — only a framed picture adds anything. */
-                if let Some(p) = g.inline_picture.as_deref() {
-                    hash_f32(h, p.size.width);
-                    hash_f32(h, p.size.height);
-                    hash_framing(h, &p.framing);
+                /* Issues #191 / #856 — only a framed picture or a drawing
+                adds anything. */
+                match &g.inline_picture {
+                    Some(crate::InlinePicture::Framed(p)) => {
+                        hash_f32(h, p.frame.size.width);
+                        hash_f32(h, p.frame.size.height);
+                        hash_framing(h, &p.frame.framing);
+                    }
+                    Some(crate::InlinePicture::Drawing(d)) => d.key.hash(h),
+                    Some(crate::InlinePicture::Media(_)) | None => {}
                 }
                 hash_f32(h, g.x_offset);
                 hash_f32(h, g.y_offset);
