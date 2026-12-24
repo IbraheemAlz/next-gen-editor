@@ -204,6 +204,12 @@ discipline.
   there, entered at the chosen one (#1371). e2e: `ts/e2e/menu-keyboard.spec.ts`.
   A press beside a `Dialog` closes it only until something was entered in it
   (issue #1164).
+- **A number is typed into one of four boxes (issues #979 / #1346):**
+  `NumberField` (the dialog hears every number), `CountField` (a whole number
+  as text, read at OK), `MeasureField` (a length, read when the box is left),
+  `ToolbarNumber` (the ribbon). What is typed stays as it is until it is read,
+  and what is none gets a sentence: never `value` with `onInput` on a number
+  box, and always `data-nge-typed` (`ts/src/number-boxes.test.ts`).
 - **The menu of the page (issues #1185 / #1167)** is `PageMenu.tsx`: the right
   button, the Menu key, Shift+F10 and a held finger. Which rows a place has is
   the pure `pageMenuModel.ts`; a row is a `MenuRow` whose `why()` is the reason it is
