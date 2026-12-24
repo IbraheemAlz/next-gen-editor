@@ -98,6 +98,8 @@ export interface PageBorderView {
     weight: number | undefined;
     style: BridgeBorderStyle | undefined;
     color: string | undefined;
+    /** Every line has one (issue #1170). */
+    shadow: boolean;
     pages: PageBorderPages;
 }
 
@@ -111,6 +113,7 @@ export function pageBorderView(
             weight: undefined,
             style: undefined,
             color: undefined,
+            shadow: false,
             pages: g.page_border_pages ?? 'ThisSection',
         };
     }
@@ -132,6 +135,7 @@ export function pageBorderView(
         weight: shared((s) => s.size_eighth_pt, 8),
         style: shared<BridgeBorderStyle>((s) => s.style, 'Single'),
         color: shared((s) => (s.color === undefined ? AUTOMATIC : hex(s.color)), AUTOMATIC),
+        shadow: lines.length > 0 && lines.every((s) => s.shadow === true),
         pages: g.page_border_pages ?? 'WholeDocument',
     };
 }

@@ -85,7 +85,7 @@ fn base() -> engine::Paragraph {
         start: 9,
         end: 15,
         target: "https://example.com".into(),
-        attrs: Vec::new(),
+        ..Default::default()
     }];
     p.revisions = vec![revision(engine::RevisionKind::Delete)];
     p.inline_objects = vec![engine::InlineObject {
@@ -305,6 +305,9 @@ fn every_hashed_paragraph_field_changes_the_key() {
         ("hyperlinks.start", |p| p.hyperlinks[0].start = 10),
         ("hyperlinks.end", |p| p.hyperlinks[0].end = 16),
         // An internal anchor link renders in the run's own look.
+        ("hyperlinks.in_drawing", |p| {
+            p.hyperlinks[0].in_drawing = true
+        }),
         ("hyperlinks.internal_target", |p| {
             p.hyperlinks[0].target = "#bookmark".into()
         }),
@@ -347,7 +350,7 @@ fn layout_irrelevant_fields_do_not_change_the_key() {
         ("props.keep_next", |p| p.props.keep_next = Some(true)),
         ("props.keep_lines", |p| p.props.keep_lines = Some(true)),
         ("props.page_break_before", |p| {
-            p.props.page_break_before = true
+            p.props.page_break_before = Some(true)
         }),
         ("props.borders", |p| {
             p.props.borders = Some(engine::CellBorders::default())

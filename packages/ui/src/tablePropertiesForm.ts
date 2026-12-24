@@ -17,7 +17,9 @@ import type {
     TableRowHeight,
     TableWidth,
 } from '@nge/core';
-import { toWesternDigits, typedDecimal } from './typedNumber';
+import { t } from './language';
+import { typedLength } from './measure';
+import { typedDecimal } from './typedNumber';
 
 /** `''` = the selection is mixed. */
 export type Mixed<T extends string> = T | '';
@@ -138,8 +140,15 @@ export function suggestedMeasure(kind: string, shownPt: number | undefined): str
 const MAX_PT = 1584;
 const MAX_PERCENT = 600;
 
-/** Points per unit a measure may be typed in, as in Word's boxes. */
-const UNITS: Record<string, number> = { pt: 1, in: 72, '"': 72, cm: 72 / 2.54, mm: 72 / 25.4 };
+/** What a message calls the box it is about. */
+const BOX = {
+    rowHeight: 'Row height',
+    indent: 'Indent from start',
+    tableWidth: 'Preferred width',
+    columnWidth: 'Column width',
+    margins: 'Default cell margin',
+    cellMargins: 'Cell margin',
+} as const;
 
 /** The number in `raw`, or why it is none. A measure in points also takes
  *  "2 cm", "20 mm", "1 in"; a percentage its sign. */
@@ -150,13 +159,17 @@ function measure(
     unit: 'pt' | 'percent',
     min = 0,
 ): number | { error: string } {
-    const [, digits = '', suffix = ''] =
-        toWesternDigits(raw.trim()).match(/^(-?[\d.,\u066B]+)\s*(\D*)$/) ?? [];
-    const factor =
-        suffix === '' ? 1 : unit === 'pt' ? UNITS[suffix.toLowerCase()] : suffix === '%' ? 1 : undefined;
-    const value = typedDecimal(digits) * (factor ?? NaN);
+    const value =
+        unit === 'pt' ? typedLength(raw, 'pt') : typedDecimal(raw.trim().replace(/\s*[%٪]$/, ''));
     return !Number.isFinite(value) || value < min || value > max
-        ? { error: `${label}: type a number from ${min} to ${max} ${unit}.` }
+        ? {
+              error: t(
+                  unit === 'pt'
+                      ? '{what}: type a number from {min} to {max} pt.'
+                      : '{what}: type a number from {min} to {max} percent.',
+                  { what: t(label), min, max },
+              ),
+          }
         : value;
 }
 
@@ -170,7 +183,7 @@ function widthFrom(kind: WidthKind, raw: string, label: string): TableWidth | { 
 
 function heightFrom(kind: HeightKind, raw: string): TableRowHeight | { error: string } {
     if (kind === 'AUTO') return { kind };
-    const value = measure(raw, 'Row height', MAX_PT, 'pt');
+    const value = measure(raw, BOX.rowHeight, MAX_PT, 'pt');
     return typeof value === 'number' ? { kind, points: value } : value;
 }
 
@@ -185,7 +198,8 @@ function marginsFrom(
     const sides: CellMarginSides = {};
     for (const [side, name] of marginSides(rtl)) {
         if (now[side] === opened[side] && !(every && now[side] !== '')) continue;
-        const value = measure(now[side], `${label}, ${name.toLowerCase()}`, MAX_PT, 'pt');
+        const which = [t(label), t(name.toLowerCase())].join(t(', '));
+        const value = measure(now[side], which, MAX_PT, 'pt');
         if (typeof value !== 'number') return value;
         sides[side] = value;
     }
@@ -207,12 +221,12 @@ export function patchFrom(
 
     if (changed('alignment')) patch.alignment = form.alignment;
     if (changed('indent')) {
-        const indent = measure(form.indent, 'Indent from start', MAX_PT, 'pt', -MAX_PT);
+        const indent = measure(form.indent, BOX.indent, MAX_PT, 'pt', -MAX_PT);
         if (typeof indent !== 'number') return indent;
         patch.indent_pt = indent;
     }
     if (changed('widthKind', 'width')) {
-        const width = widthFrom(form.widthKind, form.width, 'Preferred width');
+        const width = widthFrom(form.widthKind, form.width, BOX.tableWidth);
         if ('error' in width) return width;
         patch.width = width;
     }
@@ -226,11 +240,11 @@ export function patchFrom(
     if (changed('header') && form.header !== '') rows.header = form.header === 'yes';
     if (Object.keys(rows).length > 2) patch.rows = rows;
     if (changed('columnKind', 'column') && form.columnKind !== '') {
-        const width = widthFrom(form.columnKind, form.column, 'Column width');
+        const width = widthFrom(form.columnKind, form.column, BOX.columnWidth);
         if ('error' in width) return width;
         patch.columns = { from: t.from_col, to: t.to_col, width };
     }
-    const table = marginsFrom(opened.margins, form.margins, 'Default cell margin', t.bidi_visual);
+    const table = marginsFrom(opened.margins, form.margins, BOX.margins, t.bidi_visual);
     if ('error' in table) return table;
     if (some(table.sides)) patch.cell_margins = table.sides;
     const cells: TableCellsPatch = {
@@ -247,7 +261,7 @@ export function patchFrom(
         const own = marginsFrom(
             opened.cellMargins,
             form.cellMargins,
-            'Cell margin',
+            BOX.cellMargins,
             t.bidi_visual,
             every,
         );

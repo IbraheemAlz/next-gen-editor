@@ -10,9 +10,10 @@
  * wraps the answer in the two things a control reads — whether it is
  * locked, and what its tooltip says.
  *
- * Issue #1113 — page breaks, paper and margins are commands of the body: a
- * control that sends nothing else is closed while a header, a footer, a note
- * or a text box is edited, and its tooltip says what to close first.
+ * Issue #1113 — page breaks are commands of the body, and paper and margins
+ * of the body, a header and a footer (whose page says which section they are
+ * for): a control that sends nothing else is closed while something else is
+ * edited, and its tooltip says what to close first.
  *
  * The accessors are reactive (they read `protection()` and
  * `editingStory()`), so call them in JSX / effects.
@@ -23,16 +24,28 @@ import {
     type EditorCommands,
     type EditorState,
     type ProtectionRefusal,
+    type StoryPolicy,
 } from '@nge/core';
+import { t } from './language';
 
 export interface ProtectionGate {
     /** The refusal the engine would answer, or `undefined`. */
     refusal: () => ProtectionRefusal | undefined;
     /** `true` while the control must be `disabled` for protection. */
     locked: () => boolean;
-    /** `base` normally; the refusal's reason while locked, and what to close
-     *  first where the engine takes the commands from the body only. */
+    /** `true` while what is edited takes none of the commands. */
+    closed: () => boolean;
+    /** `base` normally; the refusal's reason while locked, what to close
+     *  first while closed. */
     title: (base: string) => string;
+}
+
+type Area = NonNullable<ReturnType<EditorState['editingStory']>>['area'];
+
+/** Whether a command is refused while `area` is edited (`Engine::story_gate`). */
+function refusedIn(area: Area, story: StoryPolicy): boolean {
+    const band = area === 'Header' || area === 'Footer';
+    return story === 'body_only' || (story === 'body_and_bands' && !band);
 }
 
 /** What is open in front of the body. */
@@ -41,12 +54,12 @@ function closeFirst(state: Pick<EditorState, 'editingStory'>): string | undefine
         case undefined:
             return undefined;
         case 'TextBox':
-            return 'Close the text box first';
+            return t('Close the text box first');
         case 'Footnote':
         case 'Endnote':
-            return 'Close the note first';
+            return t('Close the note first');
         default:
-            return 'Close the header or footer first';
+            return t('Close the header or footer first');
     }
 }
 
@@ -55,14 +68,19 @@ export function protectionGate(
     ...methods: (keyof EditorCommands)[]
 ): ProtectionGate {
     const refusal = () => state.protectionRefusal(...methods);
-    const bodyOnly = methods.every((method) => {
-        const commands = FACADE_METHOD_COMMANDS[method];
-        if (typeof commands === 'string') return false;
-        return commands.every((command) => commandMeta(command).story === 'body_only');
-    });
+    const closed = () => {
+        const area = state.editingStory()?.area;
+        if (area === undefined) return false;
+        return methods.every((method) => {
+            const commands = FACADE_METHOD_COMMANDS[method];
+            if (typeof commands === 'string') return false;
+            return commands.every((command) => refusedIn(area, commandMeta(command).story));
+        });
+    };
     return {
         refusal,
         locked: () => refusal() !== undefined,
-        title: (base) => refusal()?.title ?? (bodyOnly ? closeFirst(state) : undefined) ?? base,
+        closed,
+        title: (base) => refusal()?.title ?? (closed() ? closeFirst(state) : undefined) ?? base,
     };
 }

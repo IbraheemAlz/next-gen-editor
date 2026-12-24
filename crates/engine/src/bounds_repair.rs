@@ -132,6 +132,7 @@ pub fn repair_span_style_sizes(style: &mut SpanStyle) -> u32 {
         vert_align: _,
         vanish: _,
         advanced,
+        typography: _,
         rtl: _,
         raw_font_family: _,
         font_theme: _,
@@ -182,6 +183,7 @@ fn repair_list_level(level: &mut crate::numbering::LvlDef) -> u32 {
         align: _,
         tab_stops,
         marker_style,
+        style: _,
     } = level;
     let style = marker_style.as_deref_mut();
     repair_indent(indent) + repair_tab_stops(tab_stops) + style.map_or(0, repair_span_style_sizes)
@@ -223,7 +225,6 @@ pub(crate) fn repair_para_props(p: &mut ParaProperties) -> u32 {
         keep_next: _,
         keep_lines: _,
         page_break_before: _,
-        page_break_before_off: _,
         borders,
         border_spelling: _,
         tab_stops,

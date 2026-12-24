@@ -965,6 +965,7 @@ fn block_lines(
                     width: 0.0,
                     claim: NO_CLAIM,
                     cells: &[],
+                    blanks: &[],
                 },
                 &BridgeBlockPath {
                     steps: vec![BridgePathStep::Block { idx }],
@@ -973,7 +974,16 @@ fn block_lines(
                 &mut out,
             ),
             LayoutBlock::Table(t) => {
-                collect_table_line_geom(t, idx, x + t.origin.x, y + t.origin.y, faces, &mut out);
+                collect_table_line_geom(
+                    t,
+                    idx,
+                    (x + t.origin.x, y + t.origin.y),
+                    TableLines {
+                        copies: true,
+                        ..TableLines::of(faces)
+                    },
+                    &mut out,
+                );
             }
         }
     }

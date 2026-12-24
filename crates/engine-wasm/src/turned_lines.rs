@@ -142,6 +142,8 @@ impl LineGeom {
 /// the cell's place among [`LineGeom::cells`].
 pub(crate) fn turn_lines(lines: &mut [LineGeom], inside: Transform, level: usize) {
     for line in lines {
+        /* No page step goes by the cells inside turned text. */
+        line.blanks.retain(|b| b.level <= level);
         for cell in line.cells.iter_mut().skip(level + 1) {
             let [x0, y0, x1, y1] = inside.map_rect([cell.x0, cell.y0, cell.x1, cell.y1]);
             *cell = HitRect { x0, y0, x1, y1 };
@@ -174,7 +176,8 @@ pub(crate) fn line_beside<'a>(
     let next = geom
         .iter()
         .filter(|l| l.shares_space_with(cur) && l.path.steps.starts_with(cell))
-        .filter(beyond)
+        /* Issue #255 — no key goes to a line its cell has no room for. */
+        .filter(|l| l.cut_by.is_none() && beyond(l))
         .min_by(|a, b| {
             let off = |l: &LineGeom| (l.y_top - cur.y_top).abs();
             off(a)
@@ -187,6 +190,10 @@ pub(crate) fn line_beside<'a>(
     let turn = cur.turn?;
     let edge = *cur.cells.get(turn.level)?;
     let (x, y) = point(turn.map, along, cur.baseline);
+    /* Beside the cell, not past its corner: a line begins on the very edge of
+    it, and the lower one is the next row's ([`HitRect::contains`]). */
+    let x = x.min(edge.x1 - 0.5).max(edge.x0);
+    let y = y.min(edge.y1 - 0.5).max(edge.y0);
     let [a, b, c, d, ..] = turn.map.0;
     let step = if back { -1.0 } else { 1.0 };
     /* The lines follow each other along the space's y axis: `(c, d)`. */

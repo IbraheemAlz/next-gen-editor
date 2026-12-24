@@ -10,7 +10,7 @@
 //! file.
 
 use super::filter::{Markup, Place, filtered};
-use super::{LISTS, MAIN, is_chart, is_picture, note_of, package};
+use super::{CONTROL_END, LISTS, MAIN, is_chart, is_picture, note_of, package};
 use crate::media_plan::{
     CHART_CONTENT_TYPE, CHART_REL_TYPE, IMAGE_REL_TYPE, Package, RELS_CONTENT_TYPE, StoryPart,
     media_extension_and_type,
@@ -181,6 +181,27 @@ impl ObjectReader for ObjectPaster<'_> {
         };
         let source = field.source.as_deref().filter(|_| field.is_local())?;
         (field.keyword() == "FORMTEXT").then(|| source.clone())
+    }
+
+    fn control(&self, bytes: &[u8]) -> Option<Vec<u8>> {
+        const CONTENT: &str = "<w:sdtContent>";
+        let mut place = Arriving {
+            paster: self,
+            rows: Vec::new(),
+            lists: HashMap::new(),
+            taken: &|_| true,
+            names: BTreeMap::new(),
+            out: Brought::default(),
+            new: Vec::new(),
+            there: &Package::of_entries(&[]),
+        };
+        let main = filtered(bytes, Markup::Control, &mut place)?;
+        let main = std::str::from_utf8(&main).ok()?;
+        /* One control, and nothing in it. */
+        let control = &main[main.find("<w:sdt")?..];
+        let (open, rest) = control.split_at(control.find(CONTENT)? + CONTENT.len());
+        let nothing_else = rest.strip_prefix(CONTROL_END)? == "</w:p></w:body></w:document>";
+        nothing_else.then(|| open.as_bytes().to_vec())
     }
 }
 

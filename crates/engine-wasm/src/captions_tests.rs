@@ -255,7 +255,9 @@ fn a_table_of_figures_prints_the_page_of_the_row_its_caption_is_in() {
     assert_eq!(shown[1..3], ["Figure 1 row 0\t1", "Figure 2 row 1\t2"]);
     assert_eq!(e.undo.depth(), steps + 1);
     let caret = e.selection.as_ref().expect("a caret").caret.path.clone();
-    assert_eq!(caret, BridgeBlockPath::top(4), "the text behind it");
+    let mut behind = cell(0);
+    behind.steps[0] = BridgePathStep::Block { idx: 3 };
+    assert_eq!(caret, behind, "what follows it: the table");
 
     /* A caption renamed and one more: the field update brings both in. */
     caret_at(&mut e, BridgeBlockPath::top(0), 3);

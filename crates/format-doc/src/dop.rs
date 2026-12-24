@@ -2,7 +2,10 @@
 //! the whole document. Each version of Word wrote a longer structure with the
 //! older one at its front, so what an old file does not have reads as absent.
 
-use engine::{DocumentSettings, MAX_POINT_FIELD_TWIPS, NotePosition, NoteProps, PageNumFormat};
+use engine::{
+    DocumentProtection, DocumentSettings, MAX_POINT_FIELD_TWIPS, NotePosition, NoteProps,
+    PageNumFormat, ProtectionEdit,
+};
 
 use crate::le::{u16_at, u32_at};
 use crate::sepx::{note_format, note_restart, note_start};
@@ -17,10 +20,13 @@ const OFF_DXA_HOT_Z: usize = 14;
 const OFF_CONSEC_HYP_LIM: usize = 16;
 const OFF_ENDNOTES: usize = 52;
 const OFF_ENDNOTE_PLACE: usize = 54;
+const OFF_PROTECTION_KEY: usize = 78;
 const OFF_ZOOM: usize = 82;
 const OFF_NFC_FOOTNOTES: usize = 492;
 const OFF_NFC_ENDNOTES: usize = 494;
 const OFF_COPTS: usize = 508;
+/// Behind the 594 bytes of 2.7.6 `Dop2002`: what 2.7.7 `Dop2003` adds.
+const OFF_FLAGS_2003: usize = 594;
 
 /// The last version whose notes are numbered as the `Dop` says. In every
 /// later one the sections say it (2.6.4 `sprmSRncFtn` and its like).
@@ -29,6 +35,38 @@ const LAST_WITH_NOTES: u16 = 0x00D9;
 /// What a `.doc` is laid out by ([MS-DOCX] 2.3.5 `compatibilityMode`: 11 is
 /// "features specified in \[MS-DOC\]").
 const COMPATIBILITY_MODE: u32 = 11;
+
+/// What may still be changed in a protected document (issue #1083): the fields
+/// of its forms (`fProtEnabled`), anything if it is tracked (`fLockRev`), its
+/// comments (`fLockAtn`). Word 2003 took the last one for "nothing" as well
+/// (`fTreatLockAtnAsReadOnly`), and for a hint to older versions of itself
+/// that means nothing (`fFakeLockAtn`).
+fn protection(dop: &[u8]) -> Option<DocumentProtection> {
+    let more = u32_at(dop, OFF_MORE_FLAGS)?;
+    let later = u16_at(dop, OFF_FLAGS_2003).unwrap_or(0);
+    let edit = if more >> 25 & 1 != 0 {
+        ProtectionEdit::Forms
+    } else if more >> 30 & 1 != 0 {
+        ProtectionEdit::TrackedChanges
+    } else if more >> 20 & 1 == 0 || later >> 6 & 1 != 0 {
+        return None;
+    } else if later & 1 != 0 {
+        ProtectionEdit::ReadOnly
+    } else {
+        ProtectionEdit::Comments
+    };
+    Some(DocumentProtection {
+        edit: Some(edit),
+        enforcement: true,
+        ..DocumentProtection::default()
+    })
+}
+
+/// `true` when a password takes the document's protection away. All the file
+/// has of it is a number of 32 bits, which no `.docx` knows.
+pub(crate) fn protected_by_password(dop: &[u8]) -> bool {
+    protection(dop).is_some() && u32_at(dop, OFF_PROTECTION_KEY).is_some_and(|key| key != 0)
+}
 
 /// The document's settings; `dop` is empty in a file that has none.
 pub(crate) fn settings(dop: &[u8]) -> DocumentSettings {
@@ -54,6 +92,7 @@ pub(crate) fn settings(dop: &[u8]) -> DocumentSettings {
         gutter_at_top: flag(zoom, 15),
         no_html_auto_spacing: flag(copts, 2),
         compatibility_mode: Some(COMPATIBILITY_MODE),
+        protection: protection(dop),
         ..DocumentSettings::default()
     }
 }

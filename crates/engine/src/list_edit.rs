@@ -29,6 +29,7 @@
 use std::sync::Arc;
 
 use crate::builtin_styles::LIST_PARAGRAPH;
+use crate::numbering::{ListCounter, NumFmt};
 use crate::{
     BlockPath, DocumentTree, Indent, ListItem, Paragraph, ReviewStamp,
     mutate_changed_paragraphs_in_top, numbering, visit_rendered_paragraphs,
@@ -125,6 +126,13 @@ impl DocumentTree {
             .any(|li| li.num_id == num_id || (!own_count && defs.count_together(li.num_id, num_id)))
     }
 
+    /// Does a level key at the paragraph at `path` move its whole list (issue
+    /// #768)? At the first item it does, but a heading whose level is its
+    /// style's takes the style of the next one (issue #1224).
+    pub fn level_key_moves_list(&self, path: &BlockPath) -> bool {
+        !self.has_level_of_its_style(path) && self.is_first_list_item(path)
+    }
+
     /// Issue #752 — does a collapsed Backspace at offset 0 of the
     /// paragraph at `path` undo formatting ([`Self::backspace_outdent_at`])
     /// instead of joining it to the previous paragraph?
@@ -169,7 +177,7 @@ impl DocumentTree {
             let mut own = para.direct_overrides.indent;
             own.set_start(shown.start_twips);
             let kept = kept
-                .zeros_over(&inherited)
+                .zeros_over(&inherited, &para.direct_overrides.indent)
                 .without_inherited(&inherited, &own);
             mutate_changed_paragraphs_in_top(&mut blocks, std::slice::from_ref(path), |_, p| {
                 cascade.bind_list(p, &self.style_defaults, None);
@@ -246,6 +254,42 @@ impl DocumentTree {
         self.renumbered_as(out)
     }
 
+    /// Issue #1222 — "Start at …" on the item at `path`: as
+    /// [`Self::restart_numbering_at`], with the number `first` in front of it.
+    pub fn start_numbering_at(&self, path: &BlockPath, first: i32) -> Option<Self> {
+        let item = self.paragraph_at_path(path)?.list_item?;
+        let mut numbering = self.numbering.clone();
+        let numbers = Arc::make_mut(&mut numbering);
+        let fresh = numbers.restart_list_at(item.num_id, item.ilvl, first)?;
+        let mut out = self.rebind_list_from(path, item.num_id, fresh)?;
+        out.numbering = numbering;
+        self.renumbered_as(out)
+    }
+
+    /// Issue #1222 — the number of the item at `path`, whatever its marker
+    /// makes of it. `None` for a bullet, and outside a list.
+    pub fn item_number(&self, path: &BlockPath) -> Option<i32> {
+        let own = self.paragraph_at_path(path)?.list_item?;
+        let level = self.numbering.level_for(own.num_id, own.ilvl)?;
+        if matches!(level.num_fmt, NumFmt::Bullet | NumFmt::None) {
+            return None;
+        }
+        let mut counter = ListCounter::default();
+        let mut found = None;
+        visit_rendered_paragraphs(self.blocks.iter(), &mut Vec::new(), 0, &mut |at, p| {
+            if found.is_none()
+                && let Some(item) = p.list_item
+            {
+                let numbers = counter.count(&self.numbering, item);
+                if at == path.steps {
+                    let own = numbers.and_then(|n| n.get(usize::from(item.ilvl)).copied());
+                    found = Some(own.flatten());
+                }
+            }
+        });
+        found.flatten()
+    }
+
     /// Issue #744 — "Continue numbering" on the item at `path`: it and
     /// every later paragraph of its list join the list of the closest
     /// PREVIOUS item (numbering order) that is in another list of the same
@@ -296,11 +340,30 @@ impl DocumentTree {
     fn rebind_list_from(&self, path: &BlockPath, from: u32, to: u32) -> Option<Self> {
         let bindings = self.rendered_list_bindings();
         let at = bindings.iter().position(|(p, _)| p == path)?;
+        self.rebind(&bindings[at..], from, to)
+    }
+
+    /// Issue #1221 — every paragraph of the list `from` rebound to `to`, as
+    /// [`Self::rebind_list_from`] does; those that are in it because the level
+    /// belongs to their style (issue #1224) through the style, so the next
+    /// heading is one of them.
+    pub(crate) fn with_list_rebound(&self, from: u32, to: u32) -> Option<Self> {
+        let styled = self.with_styles_rebound(from, to);
+        let doc = styled.as_ref().unwrap_or(self);
+        let moved = doc.rebind(&doc.rendered_list_bindings(), from, to);
+        moved.or(styled)
+    }
+
+    fn rebind(
+        &self,
+        bindings: &[(BlockPath, Option<ListItem>)],
+        from: u32,
+        to: u32,
+    ) -> Option<Self> {
         let targets: Vec<BlockPath> = bindings
-            .into_iter()
-            .skip(at)
+            .iter()
             .filter(|(_, li)| li.is_some_and(|li| li.num_id == from))
-            .map(|(p, _)| p)
+            .map(|(p, _)| p.clone())
             .collect();
         let cascade = self.style_cascade();
         let mut blocks = self.blocks.clone();

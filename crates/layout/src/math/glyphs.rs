@@ -249,6 +249,7 @@ impl<'a> Faces<'a> {
                             italic,
                             caps: false,
                             apart: false,
+                            unkerned: false,
                             formula: math,
                             name_missing: self.settled(),
                         };

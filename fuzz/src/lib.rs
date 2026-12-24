@@ -11,6 +11,7 @@
 pub mod command_gen;
 pub mod doc_gen;
 pub mod docx_gen;
+pub mod html_gen;
 pub mod layout_gen;
 pub mod metafile_gen;
 pub mod package_check;
@@ -73,6 +74,55 @@ pub fn run_doc_reader(data: &[u8]) {
     }
     if let Some(bytes) = doc_gen::spliced(data) {
         check_doc_import(&bytes);
+    }
+}
+
+/// `html_reader` (issue #1145) — HTML of generated pieces (see `html_gen`),
+/// opened as a file and pasted: the readers end, and a table they build has
+/// rows with cells, inside the grid a table may have.
+/// An input that is markup (a committed seed, a mutation of one) is read as
+/// it stands too.
+pub fn run_html_reader(data: &[u8]) {
+    if data.starts_with(b"<") {
+        check_html(&String::from_utf8_lossy(data));
+    }
+    check_html(&html_gen::gen_html(&mut Unstructured::new(data)));
+}
+
+fn check_html(html: &str) {
+    let page = engine::html::from_html_document(html);
+    let notes = page.notes.iter().flat_map(|note| &note.body);
+    for block in page.blocks.iter().chain(notes) {
+        check_read_table(block);
+    }
+    let pasted = engine::html::from_html_blocks(html);
+    pasted.iter().for_each(check_read_table);
+    if let Some(cells) = engine::copied_cells(&pasted) {
+        let doc = engine::DocumentTree::from_text("x");
+        let table = engine::BlockPath::top(0);
+        let doc = doc.insert_table(table.clone(), 1, 1);
+        let _ = doc.paste_cells(&table, (0, 0), cells, None);
+    }
+}
+
+fn check_read_table(block: &engine::Block) {
+    let Some(table) = block.as_table() else {
+        return;
+    };
+    let spans = table.row_spans();
+    assert_eq!(spans.len(), table.rows.len());
+    assert!(table.grid_width() <= engine::MAX_TABLE_COLS as usize);
+    for row in &table.rows {
+        assert!(!row.cells.is_empty(), "html_reader: a row without cells");
+        for (_, start, span) in row.grid_extents() {
+            assert!(
+                start + span <= table.grid_width(),
+                "html_reader: a cell outside the grid"
+            );
+        }
+        for cell in &row.cells {
+            cell.blocks.iter().for_each(check_read_table);
+        }
     }
 }
 
@@ -676,6 +726,7 @@ fn touches_point_fields(cmd: &bridge::Command) -> bool {
             | C::SetParagraphIndent { .. }
             | C::SetLineSpacing { .. }
             | C::SetParagraphSpacing { .. }
+            | C::SetParagraphProperties { .. }
             | C::SetTabStops { .. }
             | C::SetCellBorders { .. }
             | C::SetTableProperties { .. }
@@ -730,6 +781,8 @@ fn touches_images(cmd: &bridge::Command) -> bool {
             | C::SetImageWrap { .. }
             | C::SetImageFraming { .. }
             | C::SetImageAltText { .. }
+            | C::SetShapeLook { .. }
+            | C::InsertShape { .. }
             | C::PasteHtml { .. }
     )
 }
@@ -1695,14 +1748,15 @@ mod tests {
         run_format_pdf_image_decode(&[]);
     }
 
-    /// Issue #358 — `dictionaries/docx.dict` parses as a libFuzzer
+    /// Issues #358 / #583 — `dictionaries/<name>` parses as a libFuzzer
     /// dictionary (`[name=]"value"` per line, `\\` / `\"` / `\xNN`
     /// escapes, `#` comments) and every word fits libFuzzer's 64-byte
     /// limit, so a typo cannot silently weaken the nightly `-dict=` legs.
-    #[test]
-    fn docx_dictionary_is_well_formed() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("dictionaries/docx.dict");
-        let dict = std::fs::read_to_string(&path).expect("fuzz/dictionaries/docx.dict");
+    fn dictionary(name: &str) -> std::collections::HashSet<Vec<u8>> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("dictionaries")
+            .join(name);
+        let dict = std::fs::read_to_string(&path).expect(name);
         let mut words = std::collections::HashSet::new();
         for (n, line) in dict.lines().enumerate() {
             let line = line.trim();
@@ -1761,8 +1815,18 @@ mod tests {
             );
             assert!(words.insert(word), "line {}: duplicate word", n + 1);
         }
-        assert!(words.len() > 150, "only {} words", words.len());
-        assert!(words.contains(b"<w:fldChar w:fldCharType=\"begin\"/>".as_slice()));
+        words
+    }
+
+    #[test]
+    fn dictionaries_are_well_formed() {
+        let docx = dictionary("docx.dict");
+        assert!(docx.len() > 150, "only {} words", docx.len());
+        assert!(docx.contains(b"<w:fldChar w:fldCharType=\"begin\"/>".as_slice()));
+        let doc = dictionary("doc.dict");
+        for code in doc_gen::SPRMS {
+            assert!(doc.contains(code.to_le_bytes().as_slice()), "{code:#06X}");
+        }
     }
 
     /// Issues #439 / #434 (and #482 / #483, #491 / #492 / #511 / #530 /

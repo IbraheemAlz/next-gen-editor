@@ -16,8 +16,8 @@ use std::collections::HashSet;
 use crate::nesting::{MAX_TEXT_BOX_NESTING, for_each_paragraph_nested};
 use crate::{
     Block, BlockPath, DocumentTree, HeaderFooterRefs, InlineKind, InlineObject, NoteAnchor,
-    NoteContainer, NoteKind, NoteType, PageGeometry, PathStep, TextBoxStory, block_at_descend,
-    emu_to_pt, walk_block_note_refs,
+    NoteContainer, NoteKind, NoteType, PageGeometry, ParagraphStyle, PathStep, TextBoxStory,
+    block_at_descend, emu_to_pt, walk_block_note_refs,
 };
 
 /// The part of the document a story belongs to.
@@ -83,7 +83,11 @@ fn text_boxes_in<'a>(blocks: &[&'a Block]) -> Vec<(BlockPath, u32, &'a [Block])>
 
 /// `at` with its blocks, then every text box inside it (each followed by
 /// the boxes inside THAT one, down to the model's nesting bound).
-fn push_story<'a>(at: StoryRef, blocks: Vec<&'a Block>, out: &mut Vec<(StoryRef, Vec<&'a Block>)>) {
+pub(crate) fn push_story<'a>(
+    at: StoryRef,
+    blocks: Vec<&'a Block>,
+    out: &mut Vec<(StoryRef, Vec<&'a Block>)>,
+) {
     let inner = if (at.boxes.len() as u32) < MAX_TEXT_BOX_NESTING {
         text_boxes_in(&blocks)
     } else {
@@ -460,8 +464,18 @@ impl DocumentTree {
             blocks.push(Block::Paragraph(edited.new_paragraph()));
         }
         let mut out = self.with_story_blocks(at, blocks)?;
+        let in_another_list = |(id, own): (&String, &ParagraphStyle)| {
+            let edited = edited.styles.get(id);
+            edited.is_some_and(|edited| edited.para.list_item != own.para.list_item)
+        };
+        let relisted = !out.styles.same(&edited.styles) && out.styles.iter().any(in_another_list);
         out.take_shared(edited);
-        Some(out)
+        /* Issue #1224 — the headings of the other stories follow their style. */
+        Some(if relisted {
+            out.with_styles_applied()
+        } else {
+            out
+        })
     }
 
     /// The story at `at` as a tree of its own ([`Self::rooted_in`]); `None`

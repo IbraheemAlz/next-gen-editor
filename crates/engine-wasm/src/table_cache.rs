@@ -64,6 +64,9 @@ const TABLE_CACHE_MAX_INTRINSIC: usize = 16384;
 pub(crate) struct LayoutCache {
     pub(crate) paragraphs: ParagraphCache,
     pub(crate) tables: TableCache,
+    /// Issue #236 — the note numbers the last pages showed: the first guess of
+    /// the next layout, which checks it, so [`Self::clear`] may leave it.
+    pub(crate) note_numbers: Option<crate::note_numbers::ShownNumbers>,
 }
 
 impl LayoutCache {
@@ -71,6 +74,7 @@ impl LayoutCache {
         Self {
             paragraphs: ParagraphCache::new(),
             tables: TableCache::new(),
+            note_numbers: None,
         }
     }
 
@@ -475,6 +479,7 @@ pub(crate) fn table_content_key(
         hash_debug(revisions, &mut h);
         (header, header_off).hash(&mut h);
         (cant_split, cant_split_off).hash(&mut h);
+        keeps_with_next(row).hash(&mut h);
         cells.len().hash(&mut h);
         for (ci, cell) in cells.iter().enumerate() {
             let engine::TableCell {
@@ -766,6 +771,7 @@ pub(crate) fn cached_table_tree_is_consistent(
         let exact = matches!(props.height, Some(engine::RowHeight::Exact { twips }) if twips > 0);
         if row_box.header != props.header
             || row_box.cant_split != stays_whole(&props)
+            || row_box.keep_next != keeps_with_next(row)
             || row_box.exact_height != exact
             || row_box.border_below.to_bits() != styled.rooms.below(ri).to_bits()
             || [row_box.border_opening, row_box.border_closing] != styled.rooms.part(ri)

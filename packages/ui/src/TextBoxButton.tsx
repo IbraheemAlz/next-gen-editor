@@ -20,6 +20,7 @@ import { Show, createMemo, type Component } from 'solid-js';
 import { bandOf, createEditorCommands, createEditorState } from '@nge/core';
 import { focusEditorInput } from './focus';
 import { Icon } from './icons';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 
 export const TextBoxButton: Component = () => {
@@ -43,8 +44,8 @@ export const TextBoxButton: Component = () => {
     const why = (): string | undefined => {
         const refusal = gate.refusal();
         if (refusal !== undefined) return refusal.title;
-        if (story() !== undefined) return 'Return to the document body first';
-        if (inNestedTable()) return 'A table inside a table cannot hold a text box yet';
+        if (story() !== undefined) return t('Return to the document body first');
+        if (inNestedTable()) return t('A table inside a table cannot hold a text box yet');
         return undefined;
     };
 
@@ -69,25 +70,31 @@ export const TextBoxButton: Component = () => {
                 <button
                     class="nge-btn"
                     type="button"
-                    aria-label="Insert text box"
-                    title={why() ?? 'Insert a text box at the caret'}
+                    aria-label={t('Insert text box')}
+                    title={why() ?? t('Insert a text box at the caret')}
                     disabled={!canInsert()}
                     onClick={() => void insert()}
                 >
                     <Icon name="text-box" />
-                    <span class="nge-btn__word">Text Box</span>
+                    <span class="nge-btn__word">{t('Text Box')}</span>
                 </button>
             }
         >
             <button
                 class="nge-btn"
                 type="button"
-                aria-label="Close text box editing"
-                title={band() ? `Return to the ${band()?.toLowerCase()}` : 'Return to the document body'}
+                aria-label={t('Close text box editing')}
+                title={t(
+                    band() === 'Header'
+                        ? 'Return to the header'
+                        : band() === 'Footer'
+                          ? 'Return to the footer'
+                          : 'Return to the document body',
+                )}
                 onClick={() => void close()}
             >
                 <Icon name="close" />
-                <span class="nge-btn__word">Close Text Box</span>
+                <span class="nge-btn__word">{t('Close Text Box')}</span>
             </button>
         </Show>
     );

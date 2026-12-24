@@ -12,6 +12,7 @@
 //! needs there is no object.
 
 use crate::parts::omml::has_whole_fields;
+use crate::schema::ct_rpr::rpr_child_rank;
 use crate::schema::family::{self, NsFamily};
 use crate::schema::mce;
 use crate::writer::{push_escaped, push_escaped_attr};
@@ -51,6 +52,9 @@ pub(crate) enum Markup {
     Object,
     /// A chart part: what it names stays behind, and it is a chart still.
     Chart,
+    /// A main part whose only paragraph holds an empty content control: what
+    /// is in one is read as the text it is (issue #1088).
+    Control,
 }
 
 /// `xml` for `place`. `None`: nothing of it goes there.
@@ -82,9 +86,9 @@ const DIAGRAM: &str = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
 const CHART_EX: &str = "http://schemas.microsoft.com/office/drawing/2014/chartex";
 
 /// The namespaces an object is made of.
-pub(super) const PREFIXES: [&str; 18] = [
-    "w", "r", "wp", "wp14", "w14", "a", "pic", "m", "mc", "v", "o", "w10", "wps", "wpg", "wpc",
-    "c", "cx", "dgm",
+pub(super) const PREFIXES: [&str; 19] = [
+    "w", "r", "wp", "wp14", "w14", "w15", "a", "pic", "m", "mc", "v", "o", "w10", "wps", "wpg",
+    "wpc", "c", "cx", "dgm",
 ];
 
 pub(super) fn uri_of(prefix: &str) -> &'static str {
@@ -261,7 +265,7 @@ impl<'p> Filter<'p> {
                     self.declaring = Some((at, self.open.len(), BTreeSet::new()));
                 }
                 self.uses(name.0);
-                if self.open.is_empty() && self.markup == Markup::Object {
+                if self.open.is_empty() && self.markup != Markup::Chart {
                     let w = family::uri_in(uri_of("w"), self.place.family());
                     self.out.push_str(&format!(" xmlns:w=\"{w}\""));
                 }
@@ -291,6 +295,7 @@ impl<'p> Filter<'p> {
     fn is_top(&self, name: &Name) -> bool {
         match self.markup {
             Markup::Chart => true,
+            Markup::Control => self.depth() == 3,
             Markup::Object => match self.depth() {
                 3 => name.0 == "mc",
                 4 => self.inside("w", "r"),
@@ -343,6 +348,7 @@ impl<'p> Filter<'p> {
         let structure = match self.markup {
             Markup::Object => 4,
             Markup::Chart => 1,
+            Markup::Control => usize::MAX,
         };
         if self.depth() >= structure {
             push_escaped(text, &mut self.out);
@@ -359,7 +365,7 @@ impl<'p> Filter<'p> {
             (Markup::Chart, 0) => {
                 return (prefix == "c" && local == "chartSpace").then_some(Fate::Keep);
             }
-            (Markup::Object, depth @ 0..=2) => {
+            (Markup::Object | Markup::Control, depth @ 0..=2) => {
                 let want = ["document", "body", "p"][depth];
                 if prefix == "w" && local == want {
                     self.paragraphs += usize::from(depth == 2);
@@ -377,6 +383,7 @@ impl<'p> Filter<'p> {
                     _ => Fate::Leave,
                 });
             }
+            (Markup::Control, _) => return self.control_fate(name, reader, e),
             _ => {}
         }
         let keep_if = |yes: bool| if yes { Fate::Keep } else { Fate::Leave };
@@ -408,6 +415,80 @@ impl<'p> Filter<'p> {
             }
             ("wp", _) if self.place.in_line() && local.starts_with("wrap") => Fate::Leave,
             _ => Fate::Keep,
+        })
+    }
+
+    /// A content control is what its properties say (ECMA-376 §17.5.2,
+    /// [MS-DOCX] 2.4 and 2.5), and nothing else is one.
+    fn control_fate(
+        &mut self,
+        (prefix, local): &Name,
+        reader: &NsReader<&[u8]>,
+        e: &BytesStart<'_>,
+    ) -> Option<Fate> {
+        let local = local.as_str();
+        if self.around().any(|(p, l)| *p == "w" && l == "rPr") {
+            /* What is no run property ranks behind them all. */
+            let known = |name: String| rpr_child_rank(name.as_bytes()) < u16::MAX - 1;
+            return match *prefix {
+                "w" if known(format!("w:{local}")) => self.word_fate(local, reader, e),
+                "w14" => Some(Fate::Keep),
+                _ => Some(Fate::Leave),
+            };
+        }
+        let around = self.around().next().map(|(p, l)| (*p, l.as_str()))?;
+        let known: &[&str] = match (around, *prefix) {
+            (("w", "p"), "w") => &["sdt"],
+            (("w", "sdt"), "w") => &["sdtPr", "sdtEndPr", "sdtContent"],
+            (("w", "sdtPr"), "w") => &[
+                "rPr",
+                "alias",
+                "tag",
+                "id",
+                "lock",
+                "placeholder",
+                "temporary",
+                "showingPlcHdr",
+                "dataBinding",
+                "label",
+                "tabIndex",
+                "equation",
+                "comboBox",
+                "date",
+                "docPartObj",
+                "docPartList",
+                "dropDownList",
+                "picture",
+                "richText",
+                "text",
+                "citation",
+                "group",
+                "bibliography",
+            ],
+            (("w", "sdtPr"), "w14") => &["checkbox"],
+            (("w", "sdtPr"), "w15") => &[
+                "appearance",
+                "color",
+                "dataBinding",
+                "repeatingSection",
+                "repeatingSectionItem",
+            ],
+            (("w", "sdtEndPr"), "w") => &["rPr"],
+            (("w", "placeholder"), "w") => &["docPart"],
+            (("w", "comboBox" | "dropDownList"), "w") => &["listItem"],
+            (("w", "date"), "w") => &["dateFormat", "lid", "storeMappedDataAs", "calendar"],
+            (("w", "docPartObj" | "docPartList"), "w") => {
+                &["docPartGallery", "docPartCategory", "docPartUnique"]
+            }
+            (("w14", "checkbox"), "w14") => &["checked", "checkedState", "uncheckedState"],
+            (("w15", "repeatingSection"), "w15") => {
+                &["sectionTitle", "doNotAllowInsertDeleteSection"]
+            }
+            _ => &[],
+        };
+        Some(match known.contains(&local) {
+            true => Fate::Keep,
+            false => Fate::Leave,
         })
     }
 
@@ -543,6 +624,7 @@ impl<'p> Filter<'p> {
                 ResolveResult::Unknown(_) => continue,
             };
             match (prefix, local) {
+                (None, _) if self.markup == Markup::Control => {}
                 /* A file, a page, a place to go to; another copy of the
                 object in a format of its own. */
                 (None, "src" | "href" | "target") => {}
@@ -565,7 +647,7 @@ impl<'p> Filter<'p> {
                     let uri = family::to_family(&uri, self.place.family());
                     self.attribute(None, local, &uri);
                 }
-                (Some("r"), _) if value.is_empty() => {}
+                (Some("r"), _) if value.is_empty() || self.markup == Markup::Control => {}
                 (Some("r"), _) => {
                     match self.place.relationship(&value) {
                         Some(there) => self.attribute(prefix, local, &there),

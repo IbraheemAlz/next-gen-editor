@@ -21,9 +21,10 @@
 //!   there it lands BEHIND the control, and inside an EMPTY control it
 //!   lands inside ([`markers_before_insertion`]);
 //! - deleting more than a control's content takes the control along
-//!   ([`drop_covered_controls`]); deleting exactly the content leaves it
+//!   ([`drop_covered_wrappers`]); deleting exactly the content leaves it
 //!   empty, and the engine brings the placeholder back.
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 use crate::{
@@ -229,7 +230,7 @@ pub(crate) struct Head<'a> {
 impl<'a> Head<'a> {
     /// `None` when the bytes do not open a `<w:sdt>` (the same transport
     /// carries `<w:customXml>`, `<w:smartTag>` and `mc:AlternateContent`).
-    fn parse(xml: &'a [u8]) -> Option<Self> {
+    pub(crate) fn parse(xml: &'a [u8]) -> Option<Self> {
         if !is_control(xml) {
             return None;
         }
@@ -260,6 +261,11 @@ impl<'a> Head<'a> {
 
     pub(crate) fn child(&self, of: usize, name: &[u8]) -> Option<usize> {
         self.children(of).find(|&i| self.name(i) == name)
+    }
+
+    /// The children of `<w:sdtPr>`.
+    pub(crate) fn props(&self) -> impl Iterator<Item = usize> + '_ {
+        self.pr.into_iter().flat_map(|pr| self.children(pr))
     }
 
     /// A direct child of `<w:sdtPr>`.
@@ -314,6 +320,53 @@ impl<'a> Head<'a> {
         out.extend_from_slice(with);
         out.extend_from_slice(&self.xml[range.end..]);
         out
+    }
+
+    /// The bytes without the control's properties of the names `gone`.
+    fn without(&self, gone: &[&[u8]]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.xml.len());
+        let mut done = 0;
+        for i in self.pr.into_iter().flat_map(|pr| self.children(pr)) {
+            if gone.contains(&self.name(i)) {
+                out.extend_from_slice(&self.xml[done..self.nodes[i].tag.start]);
+                done = self.nodes[i].end;
+            }
+        }
+        out.extend_from_slice(&self.xml[done..]);
+        out
+    }
+
+    /// `element` added to the control's properties, behind the last of those
+    /// that `CT_SdtPr` has up to `behind`.
+    fn with_prop(&self, element: &str, behind: &[u8]) -> Option<Vec<u8>> {
+        const FIRST: [&[u8]; 7] = [
+            b"rPr",
+            b"alias",
+            b"tag",
+            b"id",
+            b"lock",
+            b"placeholder",
+            b"temporary",
+        ];
+        let Some(pr) = self.pr else {
+            /* A control with no properties at all. */
+            let at = self.nodes.first()?.tag.end;
+            let all = format!("<w:sdtPr>{element}</w:sdtPr>");
+            return Some(self.splice(at..at, all.as_bytes()));
+        };
+        let tag = self.nodes[pr].tag.clone();
+        if self.nodes[pr].empty {
+            let rest = format!(">{element}</w:sdtPr>");
+            return Some(self.splice(tag.end - 2..tag.end, rest.as_bytes()));
+        }
+        let up_to = FIRST.iter().position(|n| *n == behind)?;
+        let at = self
+            .children(pr)
+            .filter(|&i| FIRST[..=up_to].contains(&self.name(i)))
+            .map(|i| self.nodes[i].end)
+            .max()
+            .unwrap_or(tag.end);
+        Some(self.splice(at..at, element.as_bytes()))
     }
 
     /// Attribute `name` of element `i` set to `value` (`None` removes it):
@@ -372,6 +425,19 @@ pub struct ListEntry {
     pub value: String,
 }
 
+/// `<w:storeMappedDataAs>`: how a date control's day stands in the data part
+/// it is bound to (issue #1190).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StoredDate {
+    /// As the control shows it; so without the element too.
+    #[default]
+    Text,
+    /// `2026-12-24`
+    Date,
+    /// `2026-12-24T00:00:00`
+    DateTime,
+}
+
 /// `<w:date>`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DateSpec {
@@ -383,6 +449,7 @@ pub struct DateSpec {
     pub language: String,
     /// `<w:calendar>`.
     pub calendar: DateCalendar,
+    pub stored_as: StoredDate,
 }
 
 /// What a control is.
@@ -459,7 +526,7 @@ fn parse_hex_color(v: &str) -> Option<[u8; 3]> {
 }
 
 /// `2026-12-24T00:00:00Z` → `(2026, 12, 24)`.
-fn parse_full_date(v: &str) -> Option<(i32, u32, u32)> {
+pub(crate) fn parse_full_date(v: &str) -> Option<(i32, u32, u32)> {
     let mut parts = v.split('T').next()?.splitn(3, '-');
     let y = parts.next()?.parse().ok()?;
     let m = parts.next()?.parse().ok()?;
@@ -509,6 +576,19 @@ impl ContentControl {
                 | ControlKind::Date(_)
                 | ControlKind::RepeatingSection
                 | ControlKind::RepeatingSectionItem
+                | ControlKind::Other
+        )
+    }
+
+    /// Whether a paragraph more, or a table, can be in it. The others hold
+    /// text alone.
+    pub fn holds_blocks(&self) -> bool {
+        matches!(
+            self.kind,
+            ControlKind::RichText
+                | ControlKind::RepeatingSection
+                | ControlKind::RepeatingSectionItem
+                | ControlKind::Group
                 | ControlKind::Other
         )
     }
@@ -612,6 +692,11 @@ impl Head<'_> {
                         },
                         language: val(b"lid"),
                         calendar: DateCalendar::from_token(&val(b"calendar")),
+                        stored_as: match val(b"storeMappedDataAs").as_str() {
+                            "date" => StoredDate::Date,
+                            "dateTime" => StoredDate::DateTime,
+                            _ => StoredDate::Text,
+                        },
                     })
                 }
                 b"picture" => ControlKind::Picture,
@@ -686,27 +771,92 @@ pub fn with_placeholder_flag(open_xml: &[u8], on: bool) -> Option<Vec<u8>> {
     if !on {
         return Some(open_xml.to_vec());
     }
-    let Some(pr) = h.pr else {
-        /* A control with no properties at all. */
-        let at = h.nodes.first()?.tag.end;
-        return Some(h.splice(at..at, b"<w:sdtPr><w:showingPlcHdr/></w:sdtPr>"));
+    h.with_prop("<w:showingPlcHdr/>", b"temporary")
+}
+
+/// Why a control is made from another one ([`as_another`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Another {
+    /// It is the rest of it, behind a cut.
+    Half,
+    /// It is a copy of it.
+    Copy,
+}
+
+/// The ids a control made from one that says `unnamed` can get, the first one
+/// first: positive, as Word writes them, and always the same, so a session
+/// replayed after a crash has the ids it had.
+fn ids_of(why: Another, unnamed: &[u8]) -> impl Iterator<Item = i64> {
+    let first = hash(&[why as u8]) ^ hash(unnamed);
+    std::iter::successors(Some(first), |h| Some(hash(&h.to_le_bytes())))
+        .map(|h| i64::from((h >> 16) as i32 & i32::MAX))
+        .filter(|id| *id != 0)
+}
+
+/// FNV-1a.
+pub(crate) fn hash(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// The opener of a control that is made from this one: it gets an id that is
+/// not in `taken` (and is from now on). The rest of a cut one has no data
+/// binding (one node of the custom XML is all of a control's text), a copy
+/// shows the same data. `None` when it is no control.
+pub(crate) fn as_another(
+    open_xml: &[u8],
+    why: Another,
+    taken: &mut HashSet<i64>,
+) -> Option<Vec<u8>> {
+    let h = Head::parse(open_xml)?;
+    let unnamed = h.without(&[b"id", b"dataBinding"]);
+    let id = ids_of(why, &unnamed).find(|id| taken.insert(*id))?;
+    let xml = match why {
+        Another::Half => h.without(&[b"dataBinding"]),
+        Another::Copy => open_xml.to_vec(),
     };
-    let tag = h.nodes[pr].tag.clone();
-    if h.nodes[pr].empty {
-        return Some(h.splice(tag.end - 2..tag.end, b"><w:showingPlcHdr/></w:sdtPr>"));
+    let h = Head::parse(&xml)?;
+    match h.prop(b"id") {
+        Some(i) => Some(h.with_attr(i, "val", Some(&id.to_string()))),
+        None => h.with_prop(&format!("<w:id w:val=\"{id}\"/>"), b"tag"),
     }
-    let at = h
-        .children(pr)
-        .filter(|&i| {
-            matches!(
-                h.name(i),
-                b"rPr" | b"alias" | b"tag" | b"id" | b"lock" | b"placeholder" | b"temporary"
-            )
-        })
-        .map(|i| h.nodes[i].end)
-        .max()
-        .unwrap_or(tag.end);
-    Some(h.splice(at..at, flag))
+}
+
+/// The opener without what it names in other parts of its file: the data it is
+/// bound to, the entry its prompt is from.
+pub(crate) fn without_parts(open_xml: &[u8]) -> Vec<u8> {
+    let head = Head::parse(open_xml);
+    head.map_or_else(
+        || open_xml.to_vec(),
+        |h| h.without(&[b"dataBinding", b"placeholder"]),
+    )
+}
+
+/// Whether what the control shows is not its text but the control itself: its
+/// prompt, a check box, a picture. It goes where that goes.
+pub(crate) fn goes_with_content(open_xml: &[u8]) -> bool {
+    ContentControl::parse(open_xml).is_some_and(|k| k.placeholder || !k.has_placeholder())
+}
+
+/// Whether the control `second` was cut off `first`, perhaps before the file
+/// was saved: the two say the same but for the id, and its id is one that only
+/// a cut gives.
+pub(crate) fn is_half_of(first: &[u8], second: &[u8]) -> bool {
+    /* More than anybody cuts one control. */
+    const PIECES: usize = 64;
+    let read = |xml: &[u8]| {
+        let h = Head::parse(xml)?;
+        Some((h.without(&[b"id", b"dataBinding"]), h.prop_val(b"id")))
+    };
+    let (Some((first, _)), Some((unnamed, id))) = (read(first), read(second)) else {
+        return false;
+    };
+    let id: Option<i64> = id.parse().ok();
+    first == unnamed
+        && ids_of(Another::Half, &unnamed)
+            .take(PIECES)
+            .any(|half| Some(half) == id)
 }
 
 /* ===========================================================
@@ -765,11 +915,11 @@ impl PlacedControl {
 }
 
 /// An unparsed control on the walk.
-struct Found<'a> {
-    site: ControlSite,
-    start: LogicalPos,
-    end: LogicalPos,
-    xml: &'a [u8],
+pub(crate) struct Found<'a> {
+    pub(crate) site: ControlSite,
+    pub(crate) start: LogicalPos,
+    pub(crate) end: LogicalPos,
+    pub(crate) xml: &'a [u8],
     placeholder: Option<&'a str>,
 }
 
@@ -785,11 +935,11 @@ impl Found<'_> {
     }
 }
 
-fn first_pos(block: &Block, steps: &mut Vec<PathStep>) -> LogicalPos {
+pub(crate) fn first_pos(block: &Block, steps: &mut Vec<PathStep>) -> LogicalPos {
     edge_pos(block, steps, false)
 }
 
-fn last_pos(block: &Block, steps: &mut Vec<PathStep>) -> LogicalPos {
+pub(crate) fn last_pos(block: &Block, steps: &mut Vec<PathStep>) -> LogicalPos {
     edge_pos(block, steps, true)
 }
 
@@ -941,6 +1091,14 @@ pub(crate) fn begins_in_control(p: &Paragraph, end: u32) -> bool {
     found.iter().any(|f| f.start.offset < end)
 }
 
+/// The bytes of `p` that each control inside the line holds.
+pub(crate) fn control_ranges(p: &Paragraph) -> Vec<(u32, u32)> {
+    let mut found = Vec::new();
+    run_controls(p, &[], &mut found);
+    let ranges = found.iter().map(|f| (f.start.offset, f.end.offset));
+    ranges.collect()
+}
+
 /// The control whose prompt is the text `[start, end)` of `p`: one inside the
 /// line, or the innermost around the paragraph alone.
 pub fn prompt_control(p: &Paragraph, start: u32, end: u32) -> Option<ContentControl> {
@@ -992,8 +1150,51 @@ pub(crate) fn search_walls(p: &Paragraph) -> Vec<(u32, u32)> {
     out
 }
 
-fn walk<'a>(
+/// Which part of a list of blocks or cells a walk is asked about (issue
+/// #1144): the steps left to its first and its last place, none where the
+/// list lies on this side of it whole.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Reach<'p> {
+    from: &'p [PathStep],
+    to: &'p [PathStep],
+}
+
+impl<'p> Reach<'p> {
+    fn between(start: &'p LogicalPos, end: &'p LogicalPos) -> Self {
+        Self {
+            from: &start.path.steps,
+            to: &end.path.steps,
+        }
+    }
+
+    /// The part inside the block or cell `at`; `None` when it is outside.
+    fn into(self, at: PathStep) -> Option<Self> {
+        let place = |step: PathStep| match step {
+            PathStep::Block(n) => (n, 0),
+            PathStep::Cell { row, col } => (row, col),
+        };
+        let left = |steps: &'p [PathStep], outside: std::cmp::Ordering| {
+            let Some((first, rest)) = steps.split_first() else {
+                return Some(steps);
+            };
+            match place(at).cmp(&place(*first)) {
+                std::cmp::Ordering::Equal => Some(rest),
+                order => (order != outside).then_some(&[][..]),
+            }
+        };
+        Some(Self {
+            from: left(self.from, std::cmp::Ordering::Less)?,
+            to: left(self.to, std::cmp::Ordering::Greater)?,
+        })
+    }
+}
+
+/// The controls of `blocks` that can hold a place of `reach`: all that are
+/// around blocks, rows or cells there, and those inside a paragraph it
+/// touches. A key asks for one place: the cells of other tables are not read.
+pub(crate) fn walk<'a>(
     blocks: impl Iterator<Item = &'a Block>,
+    reach: Reach<'_>,
     steps: &mut Vec<PathStep>,
     out: &mut Vec<Found<'a>>,
 ) {
@@ -1001,8 +1202,13 @@ fn walk<'a>(
     let mut last: Option<(usize, &'a Block)> = None;
     for (i, block) in blocks.enumerate() {
         let bx = block.body_xml();
+        let inside = reach.into(PathStep::Block(i as u32));
         /* Every keystroke walks the document: a block without markup of
         its own costs no allocation. */
+        if bx.is_none() && inside.is_none() {
+            last = Some((i, block));
+            continue;
+        }
         if bx.is_none()
             && let Block::Paragraph(p) = block
             && p.source_markup
@@ -1026,9 +1232,10 @@ fn walk<'a>(
                 fragment: k,
             },
         );
-        match block {
-            Block::Paragraph(p) => run_controls(p, &here, out),
-            Block::Table(t) => walk_table(t, steps, out),
+        match (block, inside) {
+            (Block::Paragraph(p), Some(_)) => run_controls(p, &here, out),
+            (Block::Table(t), Some(reach)) => walk_table(t, reach, steps, out),
+            _ => {}
         }
         close_fragments(bx, &mut stack, out, &|| last_pos(block, &mut here.clone()));
         steps.pop();
@@ -1049,7 +1256,20 @@ fn walk<'a>(
     }
 }
 
-fn walk_table<'a>(t: &'a Table, steps: &mut Vec<PathStep>, out: &mut Vec<Found<'a>>) {
+#[cfg(test)]
+thread_local! {
+    /// The tables whose rows were read for controls.
+    pub(crate) static TABLES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) fn walk_table<'a>(
+    t: &'a Table,
+    reach: Reach<'_>,
+    steps: &mut Vec<PathStep>,
+    out: &mut Vec<Found<'a>>,
+) {
+    #[cfg(test)]
+    TABLES_READ.set(TABLES_READ.get() + 1);
     let table = steps.clone();
     let cell_pos = |row: usize, cell: usize, last: bool| -> LogicalPos {
         let mut s = table.clone();
@@ -1082,8 +1302,14 @@ fn walk_table<'a>(t: &'a Table, steps: &mut Vec<PathStep>, out: &mut Vec<Found<'
                 fragment: k,
             }
         });
+        let row_of = |step: Option<&PathStep>| match step {
+            Some(PathStep::Cell { row, .. }) => Some(*row as usize),
+            _ => None,
+        };
+        let read = row_of(reach.from.first()).is_none_or(|from| from <= r)
+            && row_of(reach.to.first()).is_none_or(|to| r <= to);
         let mut cells: OpenStack = Vec::new();
-        for (c, cell) in row.cells.iter().enumerate() {
+        for (c, cell) in row.cells.iter().enumerate().take_while(|_| read) {
             let cbx = cell
                 .source_markup
                 .as_deref()
@@ -1098,12 +1324,15 @@ fn walk_table<'a>(t: &'a Table, steps: &mut Vec<PathStep>, out: &mut Vec<Found<'
                     fragment: k,
                 }
             });
-            steps.push(PathStep::Cell {
+            let step = PathStep::Cell {
                 row: r as u32,
                 col: c as u32,
-            });
-            walk(cell.blocks.iter(), steps, out);
-            steps.pop();
+            };
+            if let Some(reach) = reach.into(step) {
+                steps.push(step);
+                walk(cell.blocks.iter(), reach, steps, out);
+                steps.pop();
+            }
             close_fragments(cbx, &mut cells, out, &|| cell_pos(r, c, true));
         }
         close_fragments(bx, &mut rows, out, &|| {
@@ -1112,8 +1341,26 @@ fn walk_table<'a>(t: &'a Table, steps: &mut Vec<PathStep>, out: &mut Vec<Found<'
     }
 }
 
+/// The controls of the story `blocks` whose opener `pick` takes, each with
+/// that opener, in the order they open.
+pub(crate) fn controls_where<'a>(
+    blocks: &[&'a Block],
+    pick: &dyn Fn(&[u8]) -> bool,
+) -> Vec<(PlacedControl, &'a [u8])> {
+    let mut found = Vec::new();
+    let all = Reach::default();
+    walk(blocks.iter().copied(), all, &mut Vec::new(), &mut found);
+    let picked = found.into_iter().filter(|f| pick(f.xml));
+    picked
+        .filter_map(|f| {
+            let xml = f.xml;
+            Some((f.place()?, xml))
+        })
+        .collect()
+}
+
 /// `a <= b` in document order.
-fn at_or_before(a: &LogicalPos, b: &LogicalPos) -> bool {
+pub(crate) fn at_or_before(a: &LogicalPos, b: &LogicalPos) -> bool {
     match a.path.cmp_doc_order(&b.path) {
         std::cmp::Ordering::Less => true,
         std::cmp::Ordering::Equal => a.offset <= b.offset,
@@ -1161,8 +1408,18 @@ impl DocumentTree {
     /// one before those inside it).
     pub fn content_controls(&self) -> Vec<PlacedControl> {
         let mut found = Vec::new();
-        walk(self.blocks.iter(), &mut Vec::new(), &mut found);
+        let all = Reach::default();
+        walk(self.blocks.iter(), all, &mut Vec::new(), &mut found);
         found.into_iter().filter_map(Found::place).collect()
+    }
+
+    /// Those of them whose content `[start, end]` touches, not parsed yet.
+    pub(crate) fn controls_touching(&self, start: &LogicalPos, end: &LogicalPos) -> Vec<Found<'_>> {
+        let mut found = Vec::new();
+        let reach = Reach::between(start, end);
+        walk(self.blocks.iter(), reach, &mut Vec::new(), &mut found);
+        found.retain(|f| at_or_before(&f.start, end) && at_or_before(start, &f.end));
+        found
     }
 
     /// The controls whose content `[start, end]` holds (both boundaries of
@@ -1170,9 +1427,8 @@ impl DocumentTree {
     /// that meet at a collapsed position, the one in front comes first:
     /// text typed there continues it.
     pub fn content_controls_at(&self, start: &LogicalPos, end: &LogicalPos) -> Vec<PlacedControl> {
-        let mut found = Vec::new();
-        walk(self.blocks.iter(), &mut Vec::new(), &mut found);
-        let mut out: Vec<PlacedControl> = found
+        let mut out: Vec<PlacedControl> = self
+            .controls_touching(start, end)
             .into_iter()
             .filter(|f| at_or_before(&f.start, start) && at_or_before(end, &f.end))
             .filter_map(Found::place)
@@ -1214,12 +1470,10 @@ impl DocumentTree {
         let inside = |c: &PlacedControl, p: &LogicalPos| {
             c.start != *p && c.end != *p && at_or_before(&c.start, p) && at_or_before(p, &c.end)
         };
-        let mut found = Vec::new();
-        walk(self.blocks.iter(), &mut Vec::new(), &mut found);
         let (mut s, mut e) = (start.clone(), end.clone());
-        for c in found
+        for c in self
+            .controls_touching(start, end)
             .into_iter()
-            .filter(|f| at_or_before(&f.start, end) && at_or_before(start, &f.end))
             .filter_map(Found::place)
             .filter(|c| c.control.placeholder)
         {
@@ -1259,11 +1513,9 @@ impl DocumentTree {
         end: &LogicalPos,
         inserts: bool,
     ) -> Option<ControlRefusal> {
-        let mut found = Vec::new();
-        walk(self.blocks.iter(), &mut Vec::new(), &mut found);
-        let controls: Vec<PlacedControl> = found
+        let controls: Vec<PlacedControl> = self
+            .controls_touching(start, end)
             .into_iter()
-            .filter(|f| at_or_before(&f.start, end) && at_or_before(start, &f.end))
             .filter_map(Found::place)
             .collect();
         /* Innermost first: the control that is hit says why. */
@@ -1606,7 +1858,7 @@ How markers travel around a control.
 =========================================================== */
 
 /// The marker index range `(opener, closer)` of every `<w:sdt>` pair.
-fn pairs(markers: &[SourceMarker]) -> Vec<(usize, usize)> {
+pub(crate) fn pairs(markers: &[SourceMarker]) -> Vec<(usize, usize)> {
     let mut out = wrapper_pairs(markers);
     out.retain(|&(o, _)| is_control(&markers[o].xml));
     out
@@ -1723,8 +1975,7 @@ pub fn is_phonetic_guide(open_xml: &[u8]) -> bool {
 /// would keep the text in the branch for older readers.
 fn goes_with_its_text(open_xml: &[u8]) -> bool {
     if is_control(open_xml) {
-        return ContentControl::parse(open_xml)
-            .is_some_and(|k| k.placeholder || !k.has_placeholder());
+        return goes_with_content(open_xml);
     }
     !open_xml.starts_with(b"<w:customXml")
 }
@@ -1753,7 +2004,7 @@ pub(crate) fn drop_covered_wrappers(markers: &mut Vec<SourceMarker>, s: u32, e: 
             gone.extend([o, c]);
         }
     }
-    gone.sort_unstable();
+    crate::sort::natural(&mut gone);
     for i in gone.into_iter().rev() {
         markers.remove(i);
     }

@@ -49,6 +49,11 @@ paths:
   layout that holds one is made in full, never from the last one (`Reuse::held`).
 - **A picture's relationship belongs to the part it stands in** (`media_plan.rs`): the same picture in the body and
   in a header is one file and two rows. An inserted picture nothing shows any more is not written.
+- **A part is a picture because an IMAGE relationship leads to it** (#223), wherever it lies: an embedded object or a
+  film in `word/media/` is none. Its name may be escaped in the relationship or in the archive (`target_candidates`).
+- **A picture whose file is not in the document** (#225, `TargetMode="External"`) is a frame that names the file:
+  `UnsupportedDrawing::LinkedPicture`, its words from `InlineObject::external_picture()`. The address stays in the
+  file's own bytes: nothing opens it, no copy carries it. Linked AND in the file, the copy in the file is shown.
 - **A drawing is spliced, not rewritten** (`drawing_patch.rs`, `drawing_places.rs`): size, crop, turn, place, wrap,
   in-line <-> floating change only their own elements; the result is re-read before it is used.
 - **The description lives in the object's own markup** (`object_props.rs`: `wp:docPr descr`, Word's decorative
@@ -78,6 +83,16 @@ paths:
   drawing); `ImageRect.can_turn` is that answer for every tool. A group's turn lies in the frames of its members
   (`Drawing::turns`), so nothing that paints asks for it; `ShapeFrame::carried` / `uncarried` are the one arithmetic.
   An importer that builds a `Drawing` for a group hands it to `into_group`.
+- **How a shape or a box is painted is ONE command (#1304): `SetShapeLook`** (`format-docx/src/shape_look.rs`): fill,
+  outline, weight, dashes, the space around the text, "Resize shape to fit text" (#1254). It splices the object's own
+  bytes, every branch of an `<mc:AlternateContent>`, and reads the view back from them; an object without bytes gets its
+  markup first (`drawing_xml`), so there is no second way to write a shape. `ImageRect.look` is what the Shape tab
+  checks; it is absent for what is not one shape (a group, a chart), and the tools say so.
+- **A new shape is its markup from the first moment (#1305, `format-docx/src/new_shape.rs`):** Word's `<wps:wsp>` with
+  its style, the view read back from it. `engine-wasm/src/shape_insert.rs` puts it in front of the text
+  (`DocumentTree::new_anchor_at`: a quarter of an inch beside one that stands there) in the body, a cell, a header or a
+  footer. Enter on a shape without words (`SplitParagraph` with no place), or a letter typed on it, makes it a text box
+  in the same bytes (`with_text`), a step of its own; not a line, a group, a turned one (#166).
 
 ## A text box is an object and a story (#167)
 

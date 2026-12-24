@@ -16,6 +16,7 @@ import type {
     PictureAddress,
     PictureOffset,
     PictureSize,
+    ShapeLook,
 } from '@nge/core';
 import { sameFraming, type Framing } from './pictureModel';
 
@@ -31,6 +32,9 @@ export interface ToolPicture extends PictureAddress {
     readonly canTurn: boolean;
     /** Issue #167 — a text box. */
     readonly textBox: boolean;
+    /** Issue #1304 — how it is painted; `undefined` for what is not one shape
+     *  or one text box: a picture, a chart, a group. */
+    readonly look: ShapeLook | undefined;
     /** Word's horizontal line: it has a size and nothing else. */
     readonly line: boolean;
     readonly floating: boolean;

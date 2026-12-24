@@ -1,5 +1,6 @@
 //! Issue #833 — cells pasted over a table's cells (`table_paste.rs`).
 
+use crate::offset_repair::check_text_offsets;
 use crate::{
     Block, BlockPath, CellWidth, CommentRange, DocumentTree, LogicalPos, Paragraph, PathStep,
     ReviewStamp, Table, TextDirection, VMergeRole, copied_cells,
@@ -229,6 +230,56 @@ fn review_mode_records_the_old_text_the_new_text_and_the_new_rows() {
     assert_eq!(texts(&rejected), texts(&source));
 }
 
+/// Issue #1134 — the reviewer's own new text really goes, and the comments
+/// in the cell move as with any deletion.
+#[test]
+fn comments_in_a_cell_with_own_new_text_stay_with_their_words() {
+    let pasted = |typed: &str, start: LogicalPos, end: LogicalPos| {
+        let (mut source, _) =
+            doc("t", 2, 2).tracked_insert_multiline(at(0, 0, 0), typed, REVIEW.author, REVIEW.date);
+        source
+            .comment_ranges
+            .push(CommentRange { id: 1, start, end });
+        let pasted = source.paste_cells(&path(), (0, 0), &cells("s", 1, 1), Some(REVIEW));
+        let (out, caret) = pasted.expect("recorded");
+        assert_eq!(texts(&out)[0], ["t00s00", "t01"]);
+        assert_eq!(caret, at(0, 0, 6));
+        check_text_offsets(&out).expect("every anchor on a text");
+        let range = &out.comment_ranges[0];
+        (range.start.clone(), range.end.clone())
+    };
+    let second = |offset| {
+        let mut pos = at(0, 0, offset);
+        pos.path.steps.pop();
+        pos.path.steps.push(PathStep::Block(1));
+        pos
+    };
+    /* The text is gone: where it was. */
+    assert_eq!(
+        pasted("one\ntwo", second(0), second(3)),
+        (at(0, 0, 0), at(0, 0, 0))
+    );
+    /* Own text in front of the commented text. */
+    assert_eq!(
+        pasted("own ", at(0, 0, 4), at(0, 0, 7)),
+        (at(0, 0, 0), at(0, 0, 3))
+    );
+    assert_eq!(
+        pasted("one\ntwo", second(4), second(6)),
+        (at(0, 0, 1), at(0, 0, 3))
+    );
+    /* One end of it in another cell, or outside the table. */
+    assert_eq!(
+        pasted("own ", at(0, 0, 5), at(1, 1, 2)),
+        (at(0, 0, 1), at(1, 1, 2))
+    );
+    let before = LogicalPos::new(BlockPath::top(0), 2);
+    assert_eq!(
+        pasted("own ", before.clone(), at(0, 0, 6)),
+        (before, at(0, 0, 2))
+    );
+}
+
 #[test]
 fn what_is_no_set_of_cells_or_does_not_fit_is_not_pasted_this_way() {
     let cells_alone = Block::Table(cells("s", 1, 1));
@@ -262,4 +313,18 @@ fn a_large_paste_copies_the_table_a_few_times_not_once_per_cell() {
         assert_eq!(table(&out).rows.len(), 3000);
     }
     assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}
+
+/// Issue #1145 — 30,000 copied rows merged into one cell: the cell each of
+/// them lands in is found in one pass, not by a walk up the merge per row.
+#[test]
+fn a_tall_merged_cell_is_pasted_in_one_pass() {
+    let mut source = cells("n", 2, 1);
+    source.rows[0].cells[0].props.v_merge = VMergeRole::Restart;
+    source.rows[1].cells[0].props.v_merge = VMergeRole::Continue;
+    let covered = source.rows[1].clone();
+    source.rows.extend(std::iter::repeat_n(covered, 29_998));
+    let (out, _) = paste(&doc("o", 1, 1), (0, 0), &source);
+    let spans = table(&out).row_spans();
+    assert_eq!((spans.len(), spans[0][0]), (30_000, 30_000));
 }

@@ -83,6 +83,14 @@ describe('shortcut chords', () => {
         expect(shortcutChord(press('KeyI', 'c', 'cag'))).toBe('none');
     });
 
+    it('Ctrl+Alt+M on an Arabic keyboard: its letters are the keys\' own (#1280)', () => {
+        expect(shortcutChord(press('KeyM', 'ة', 'ca'))).toBe('ctrl-alt');
+        expect(shortcutChord(press('KeyC', 'ؤ', 'ca'))).toBe('ctrl-alt');
+        expect(shortcutChord(press('KeyM', 'ة', 'cag'))).toBe('none');
+        /* Ukrainian has a letter of its own script behind AltGr. */
+        expect(shortcutChord(press('KeyU', 'ґ', 'ca'))).toBe('none');
+    });
+
     it('Cmd+Option on a Mac types nothing, whatever `key` reads', () => {
         expect(shortcutChord(press('Digit1', '¡', 'ma'))).toBe('ctrl-alt');
         /* Firefox reports Option as AltGraph there. */

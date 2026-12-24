@@ -17,6 +17,7 @@ import {
 } from '@nge/core';
 import { createMenu } from './createMenu';
 import { Chevron, Icon } from './icons';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 import './UnderlineStyleDropdown.css';
 
@@ -52,6 +53,7 @@ export const UnderlineStyleDropdown: Component<UnderlineStyleDropdownProps> = (p
         const attrs = state.attrsAtCaret();
         return attrs ? attrs.underline !== 'None' : false;
     };
+    const isMixed = () => state.attrsMixed()?.underline === true;
 
     /* Issue #286 — engine-side toggle; `lastStyle` is what turns ON. */
     const applyToggle = async () => {
@@ -75,12 +77,12 @@ export const UnderlineStyleDropdown: Component<UnderlineStyleDropdownProps> = (p
             <button
                 class="nge-btn nge-btn--icon"
                 type="button"
-                aria-label="Underline"
-                aria-pressed={isActive()}
+                aria-label={t('Underline')}
+                aria-pressed={isMixed() ? 'mixed' : isActive()}
                 data-active={isActive()}
-                data-mixed={state.attrsMixed()?.underline === true}
+                data-mixed={isMixed()}
                 disabled={gate.locked()}
-                title={gate.title(withShortcut('Underline', 'underline'))}
+                title={gate.title(withShortcut(t('Underline'), 'underline'))}
                 onClick={() => void applyToggle()}
             >
                 <Icon name="underline" />
@@ -88,9 +90,9 @@ export const UnderlineStyleDropdown: Component<UnderlineStyleDropdownProps> = (p
             <button
                 class="nge-btn nge-split__arrow"
                 type="button"
-                aria-label="Underline style"
+                aria-label={t('Underline style')}
                 disabled={gate.locked()}
-                title={gate.title('Underline style')}
+                title={gate.title(t('Underline style'))}
                 {...menu.trigger}
             >
                 <Chevron />
@@ -107,7 +109,7 @@ export const UnderlineStyleDropdown: Component<UnderlineStyleDropdownProps> = (p
                                     type="button"
                                     onClick={() => void choose(s.value)}
                                 >
-                                    {s.label}
+                                    {t(s.label)}
                                     <span
                                         class="nge-menu__aside nge-underline__preview"
                                         style={{ 'text-decoration-style': s.line }}
@@ -127,7 +129,7 @@ export const UnderlineStyleDropdown: Component<UnderlineStyleDropdownProps> = (p
                             type="button"
                             onClick={() => void choose('None')}
                         >
-                            Clear underline
+                            {t('Clear underline')}
                         </button>
                     </li>
                 </ul>

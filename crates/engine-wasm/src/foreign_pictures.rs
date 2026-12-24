@@ -154,7 +154,7 @@ impl ShapeContext<'_> {
         };
         let label = format!("Picture in the format {format}");
         let mut items = Vec::new();
-        self.placeholder(&label, self.emu(size), &mut items);
+        self.placeholder(&[label.as_str(), format], self.emu(size), &mut items);
         /* The frame and its words stand in what the crop leaves. */
         for item in &mut items {
             move_item(item, Transform::translate(-dx, -dy));

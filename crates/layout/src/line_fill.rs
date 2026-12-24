@@ -10,6 +10,9 @@
 //!   hangs past the margin (#702, [`segment_fits`]);
 //! * a U+00AD is a line end only when the hyphen it then draws fits too
 //!   (#335), and an overflowing word may hyphenate (#326);
+//! * a justified line squeezes its spaces to take one more word (#1241,
+//!   [`takes_by_squeezing`]), the paragraph's last line too: it ends where the
+//!   word does, at the column's edge;
 //! * a word longer than a whole line is cut inside, on a cluster boundary
 //!   (#703, [`char_break_fit_width`]);
 //! * a tab takes its REAL advance while the line is filled (#808), from the
@@ -25,6 +28,9 @@
 //! so a paragraph costs O(breaks) measurements, not the O(breaks²) of
 //! measuring every growing prefix. The widths add up because an opportunity
 //! falls on a space, where no ligature, kerning or cursive join crosses it.
+//! Of a segment longer than a line only the line's share is shaped (#1160,
+//! [`crate::probe::Probe::opening`]): whatever a line asks of the text is
+//! bounded by what it holds, never by what is left.
 //!
 //! Termination: every line takes at least one byte. It ends behind text it
 //! holds, behind a tab it holds, in front of a tab that is not its first
@@ -32,20 +38,22 @@
 //! none is a paragraph's first, when it only has room for the item's number.
 
 use crate::boxes::{LineBox, LineHyphen};
+use crate::break_rules::{NoteMark, line_opportunities, takes_by_squeezing};
 use crate::hyphen::{
     append_break_hyphen, auto_hyphen_point, break_hyphen_advance, ends_at_soft_hyphen,
 };
 use crate::marker::MarkerLead;
 use crate::paragraph::{
-    InlineObjectInfoKind, ParagraphConfig, build_line, char_break_fit_width, ink_end, segment_fits,
+    InlineObjectInfo, InlineObjectInfoKind, ParagraphConfig, build_line, char_break_fit_width,
+    ink_end, segment_fits,
 };
-use crate::probe::Probe;
+use crate::probe::{LONG_PIECE, Probe};
 use crate::tabs::{
     LineFrame, PlacedTab, Reach, TabAt, TabRules, apply_placed_tabs, pen_at, tabs_of,
 };
 use std::ops::Range;
 use std::sync::Arc;
-use text_pipeline::{Alignment, break_opportunities};
+use text_pipeline::Alignment;
 
 /// One composed line before it is positioned: the shaped box, and how it
 /// was filled — what justification and alignment go by.
@@ -64,6 +72,8 @@ pub(crate) struct ComposedLine {
     /// The last tab on the line: justification only stretches the text
     /// behind it.
     pub last_tab: Option<PlacedTab>,
+    /// The text is wider than the line: justification squeezes its spaces.
+    pub squeezed: bool,
     /// Issue #882 — the room the line leaves in front of its text, along the
     /// reading direction: the tab of its own it leads in with, and the number
     /// in front of that.
@@ -81,6 +91,7 @@ pub(crate) struct LineFit {
     tabs: Vec<PlacedTab>,
     width: f32,
     to_margin: bool,
+    squeezed: bool,
     /// Issue #1071 — the line takes all the text up to `hi`, none of it a
     /// tab, and does so in every line at least this wide: each test it passed
     /// asked whether a part of this advance fits.
@@ -98,6 +109,7 @@ impl LineFit {
             tabs: Vec::new(),
             width: frame.width,
             to_margin: false,
+            squeezed: false,
             needs: None,
         }
     }
@@ -141,6 +153,7 @@ impl Filling {
             width: self.frame.width,
             to_margin: false,
             tabs: self.tabs,
+            squeezed: false,
             needs: None,
         }
     }
@@ -154,6 +167,7 @@ impl Filling {
             width,
             to_margin: width > self.frame.width,
             tabs: self.tabs,
+            squeezed: false,
             needs: None,
         }
     }
@@ -173,7 +187,8 @@ pub(crate) struct LineFiller<'c, 'a> {
     pub cfg: &'c ParagraphConfig<'a>,
     /// The paragraph's order (#706) and the widths of its text.
     probe: Probe<'c, 'a>,
-    /// UAX #14 opportunities over the whole text, ascending.
+    /// Where a line may end, over the whole text, ascending
+    /// ([`line_opportunities`]).
     breaks: Vec<usize>,
     /// Every tab of the text, ascending, and the stops they choose from.
     tabs: Vec<TabAt>,
@@ -188,7 +203,7 @@ impl<'c, 'a> LineFiller<'c, 'a> {
         LineFiller {
             cfg,
             probe: Probe::new(cfg),
-            breaks: break_opportunities(cfg.text),
+            breaks: line_opportunities(cfg.text, cfg.inline_objects.iter().filter_map(note_mark)),
             tabs: tabs_of(cfg.text, cfg.inline_objects),
             rules: TabRules::of(cfg, number),
             displays: displays_of(cfg),
@@ -266,8 +281,16 @@ impl<'c, 'a> LineFiller<'c, 'a> {
                 let tab = tabs.next_if(|t| t.at < b);
                 let to = tab.map_or(b, |t| t.at);
                 if f.placed < to {
+                    if self.overflows(start, f.placed, to, width - f.advance) {
+                        return self.wrap(f, to, width, whole, previous);
+                    }
                     let advance = self.probe.advance(start, f.placed..to);
                     if !segment_fits(&self.probe, start, width, f.advance, f.placed, to, advance) {
+                        if tab.is_none() && self.squeezes(&f, to, width) {
+                            let mut fit = f.end(to, LineHyphen::None);
+                            fit.squeezed = true;
+                            return Some(fit);
+                        }
                         return self.wrap(f, to, width, whole, previous);
                     }
                     f.advance += advance;
@@ -306,6 +329,42 @@ impl<'c, 'a> LineFiller<'c, 'a> {
             needs,
             ..f.end(hi, LineHyphen::None)
         })
+    }
+
+    /// Issue #1241 — the text `[f.placed..to)` overflows `f`: does the line
+    /// squeeze its spaces and take it? Only those behind its last tab, which
+    /// justification moves; text a center, right or decimal tab placed stays.
+    fn squeezes(&self, f: &Filling, to: usize, width: f32) -> bool {
+        let text = self.cfg.text;
+        let tab = f.tabs.last();
+        if self.cfg.alignment != Alignment::Justify
+            || !self.cfg.breaks.squeeze_spaces
+            || tab.is_some_and(|tab| tab.is_aligned())
+            || ends_at_soft_hyphen(text, to)
+        {
+            return false;
+        }
+        let from = tab.map_or(f.start, |tab| tab.end);
+        let ink = ink_end(text, f.placed, to);
+        let over = f.advance + self.probe.advance(f.start, f.placed..ink) - width;
+        let with = self.probe.spaces(f.start, from..ink);
+        let ended = ink_end(text, from, f.placed);
+        let without = self.probe.spaces(f.start, from..ended);
+        /* The spaces the line ends with without the word hang. */
+        let short = width - (f.advance - self.probe.spaces(f.start, ended..f.placed));
+        takes_by_squeezing(over, with, short, without)
+    }
+
+    /// Issue #1160 — whether the ink of the text `[from..to)` is wider than
+    /// `room` without a doubt, asked of a long text only: a word of 100,000
+    /// letters goes over a thousand lines, and none of them has to shape all
+    /// that is left of it to learn that it does not fit. `false`: measure it.
+    fn overflows(&self, line: usize, from: usize, to: usize, room: f32) -> bool {
+        if to - from <= LONG_PIECE {
+            return false;
+        }
+        let ink = self.probe.ink_end(from, to);
+        ink - from > LONG_PIECE && self.probe.opening(line, from..ink, room).overflows(room)
     }
 
     /// `f` is full: the text `[f.placed..to)` overflows it. Where does the
@@ -454,6 +513,7 @@ impl<'c, 'a> LineFiller<'c, 'a> {
             width: fit.width,
             to_margin: fit.to_margin,
             last_tab,
+            squeezed: fit.squeezed,
             lead,
             needs: fit.needs,
         }
@@ -469,6 +529,7 @@ impl<'c, 'a> LineFiller<'c, 'a> {
             width: frame.width,
             to_margin: false,
             last_tab: None,
+            squeezed: false,
             lead: blank_lead(&self.rules, frame),
             needs: None,
         }
@@ -481,6 +542,17 @@ pub(crate) fn blank_lead(rules: &TabRules<'_>, frame: LineFrame) -> f32 {
     match rules.leading(0, frame) {
         Some(Reach::Stop(tab) | Reach::Beyond { alone: tab }) => tab.alone().min(frame.width),
         None => 0.0,
+    }
+}
+
+/// The number of a note, as far as line breaking goes.
+fn note_mark(o: &InlineObjectInfo) -> Option<NoteMark> {
+    match &o.kind {
+        InlineObjectInfoKind::NoteMarker { text, anchor } => Some(NoteMark {
+            at: o.at as usize,
+            own_mark_follows: text.is_empty() && anchor.is_some(),
+        }),
+        _ => None,
     }
 }
 

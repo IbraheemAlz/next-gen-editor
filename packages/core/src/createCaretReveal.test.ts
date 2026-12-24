@@ -279,6 +279,45 @@ describe('goToPage through the caret reveal (#850)', () => {
     });
 });
 
+describe('what an input method composes (#132)', () => {
+    /** The engine's answer to `UPDATE_COMPOSITION`, with the caret behind the
+     *  composed text at `y`, or without one. */
+    const composed = (y?: number): Event =>
+        ({
+            type: 'COMPOSITION_UPDATED',
+            at: POS,
+            text: 'text',
+            ...(y === undefined ? {} : { caret_behind: { x: 90, y, w: 1, h: 20 } }),
+        }) as unknown as Event;
+
+    it('stays in view while it grows, and a scroll of the user holds until it grows again', async () => {
+        const h = await mount((p) => selectionChanged(pageTop(p) + FIRST_LINE));
+        paint(h.viewport, 3);
+        emit(selectionChanged(CLIENT_H - 60));
+        await later();
+        expect(h.viewport.scrollTop).toBe(0);
+
+        /* It reaches the next line, half below the edge of the window. */
+        emit(composed(CLIENT_H - 10));
+        expect(h.state.caret()?.y).toBe(CLIENT_H - 10);
+        const shown = h.viewport.scrollTop;
+        expect(shown).toBe(10 + CARET_REVEAL_MARGIN_PX);
+        await later();
+
+        h.viewport.wheelTo(400);
+        await later();
+        emit(composed(CLIENT_H - 10));
+        emit(composed());
+        await later();
+        expect(h.viewport.scrollTop, 'the caret did not move').toBe(400);
+        expect(h.state.caret()?.y).toBe(CLIENT_H - 10);
+        emit(composed(CLIENT_H + 900));
+        await later();
+        expect(h.viewport.scrollTop).toBe(920 + CARET_REVEAL_MARGIN_PX);
+        h.dispose();
+    });
+});
+
 describe('other paper through the caret reveal (#1112)', () => {
     /** The caret's line before and behind the turn of the page. */
     const [LINE, TURNED] = [pageTop(20) + 500, pageTop(25) + 140];
@@ -358,6 +397,30 @@ describe('other paper through the caret reveal (#1112)', () => {
         await later();
         expect(h.viewport.scrollTop).toBe(TURNED * 0.75 - 300);
         h.dispose();
+    });
+
+    it('holds it however long the engine lays out the pages for that zoom', async () => {
+        const real = performance.now.bind(performance);
+        for (const [untilAnswer, untilPaint, to] of [
+            [4000, 0, TURNED * 0.75 - 300],
+            /* A paint that belongs to something else by then. */
+            [0, 4000, LINE - 300],
+        ] as const) {
+            const h = await onPage20();
+            await h.cmd.setPageOrientationAtCaret('Landscape');
+            let ahead = 0;
+            const clock = vi.spyOn(performance, 'now').mockImplementation(() => real() + ahead);
+            const zoomed = h.cmd.setZoom(0.75);
+            ahead += untilAnswer;
+            emit(selectionChanged(TURNED * 0.75, { ...NEW_PAPER, zoom: 0.75 }));
+            await zoomed;
+            ahead += untilPaint;
+            paint(h.viewport, 50);
+            await later();
+            expect(h.viewport.scrollTop).toBe(to);
+            clock.mockRestore();
+            h.dispose();
+        }
     });
 
     it('the page stands still when the caret is in the window as before', async () => {

@@ -581,8 +581,7 @@ fn run_level_sdt_survives_edits_outside_and_inside() {
 }
 
 /// Deleting all of a control's text keeps the (now empty) control;
-/// splitting inside a control keeps both halves well-formed (the left
-/// half's control closes at its end; the orphaned closer is dropped).
+/// splitting inside a control gives each half its own (issue #273).
 #[test]
 fn run_level_sdt_stays_well_formed_through_delete_and_split() {
     let (_, archive) = open(SDT_P0);
@@ -596,8 +595,9 @@ fn run_level_sdt_stays_well_formed_through_delete_and_split() {
 
     let split = archive.document.split_paragraph(at(0, 12));
     let out = save(&archive, &split);
-    assert_eq!(out.matches("<w:sdt>").count(), 1, "{out}");
-    assert_eq!(out.matches("</w:sdt>").count(), 1, "{out}");
+    assert_eq!(out.matches("<w:sdt>").count(), 2, "{out}");
+    assert_eq!(out.matches("</w:sdt>").count(), 2, "{out}");
+    assert_eq!(out.matches("<w:id w:val=\"1001\"/>").count(), 1, "{out}");
     let back = read_docx(&write_docx(&archive, &split).unwrap()).unwrap();
     assert_eq!(back.document.paragraph_text(0), Some("Before SDT R"));
     assert_eq!(back.document.paragraph_text(1), Some("un with RPr After"));
@@ -634,7 +634,7 @@ fn run_level_sdt_crossing_a_wrapper_is_widened_and_noted() {
         start: 3,
         end: 12,
         target: "#target".into(),
-        attrs: Vec::new(),
+        ..Default::default()
     });
     edited.blocks.set(0, engine::Block::Paragraph(p));
     let (bytes, notes) = write_docx_with_notes(&archive, &edited).expect("write");
@@ -746,11 +746,11 @@ fn restamped_simple_field_keeps_its_form_and_the_bookmark_after_it() {
     );
 }
 
-/// A changed instruction regenerates the standard complex form (the
-/// source bytes spell the old one).
+/// Issue #274 — a changed instruction stands in the element that spelled the
+/// old one.
 #[test]
-fn simple_field_with_a_new_instruction_regenerates() {
-    let (_, archive) = open(FLD_SIMPLE_P);
+fn simple_field_with_a_new_instruction_stays_simple() {
+    let (xml, archive) = open(FLD_SIMPLE_P);
     let mut doc = archive.document.clone();
     let Some(engine::Block::Paragraph(mut p)) = doc.blocks.get(0).cloned() else {
         panic!("paragraph");
@@ -759,13 +759,8 @@ fn simple_field_with_a_new_instruction_regenerates() {
     p.dirty = true;
     p.source_xml = None;
     doc.blocks.set(0, engine::Block::Paragraph(p));
-    let out = save(&archive, &doc);
-    assert!(!out.contains("<w:fldSimple"), "{out}");
-    assert!(
-        out.contains(r#"<w:fldChar w:fldCharType="begin"/>"#),
-        "{out}"
-    );
-    assert!(out.contains(r#"w:name="_GoBack""#), "{out}");
+    let want = xml.replacen(r"FILENAME   \* MERGEFORMAT", "PAGE", 1);
+    assert_eq!(save(&archive, &doc), want);
 }
 
 /// A `<w:fldSimple>` that would cross a regenerated wrapper (a hyperlink

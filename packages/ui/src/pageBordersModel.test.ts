@@ -44,6 +44,7 @@ describe('the Page Borders menu (#865)', () => {
             weight: 8,
             style: 'Single',
             color: AUTOMATIC,
+            shadow: false,
             pages: 'WholeDocument',
         });
     });
@@ -60,6 +61,7 @@ describe('the Page Borders menu (#865)', () => {
             weight: undefined,
             style: undefined,
             color: undefined,
+            shadow: false,
             pages: 'ThisSection',
         });
     });
@@ -83,6 +85,18 @@ describe('the Page Borders menu (#865)', () => {
         expect(view.style).toBe('Single');
         expect(view.color).toBe('#ff0000');
         expect(view.pages).toBe('FirstPage');
+    });
+
+    it('has a shadow when every line has one (#1170)', () => {
+        const shadow = (...sides: BridgeBorderStroke[]): boolean => {
+            const [top, left, bottom, right] = sides;
+            const page_borders = { top, left, bottom, right };
+            return pageBorderView({ page_borders, page_border_pages: 'WholeDocument' }).shadow;
+        };
+        expect(shadow(line({ shadow: true }), line({ shadow: true }))).toBe(true);
+        expect(shadow(line({ shadow: true }), line({ shadow: false }))).toBe(false);
+        expect(shadow(line()), 'a 3-D line').toBe(false);
+        expect(shadow()).toBe(false);
     });
 
     it('sends a swatch as its RGB and "Automatic" by name', () => {
