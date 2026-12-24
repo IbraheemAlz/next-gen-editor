@@ -785,8 +785,9 @@ export interface EditorCommands {
     /** Issue #75 — Word's Ctrl+Enter: insert a manual page break
      *  (`<w:br w:type="page"/>`), replacing any selection; the text behind it
      *  starts a new paragraph on the next page (issue #1041). Without `at`
-     *  the engine puts it at its own caret. Rejected with `Event::Error`
-     *  inside a table cell. */
+     *  the engine puts it at its own caret. In an open header or footer it
+     *  only starts a line (issue #1302). Rejected with `Event::Error` inside
+     *  a table cell, a note and a text box. */
     insertPageBreak(at?: LogicalPos): Promise<Event>;
     /** Issue #871 — Word's Ctrl+Shift+Enter: the text behind the caret goes
      *  on in the next column (`<w:br w:type="column"/>`). Rejected like
@@ -852,9 +853,9 @@ export interface EditorCommands {
      *  update (Word parity). `at` defaults to the live caret; pass
      *  `fieldAtCaret().end` to address a field explicitly. */
     setFieldInstruction(instruction: string, at?: LogicalPos): Promise<Event>;
-    /** Issue #81 — insert a Table of Contents at the caret (a top-level
-     *  body paragraph; the engine rejects table cells, header / footer /
-     *  note stories and carets inside an existing TOC with
+    /** Issue #81 — insert a Table of Contents at the caret (a paragraph of
+     *  the body or, issue #1147, of a table cell; the engine rejects header /
+     *  footer / note stories and carets inside an existing TOC with
      *  `Event::Error`). The entries are generated immediately from the
      *  document's headings with live page numbers; `updateFields()` (F9)
      *  regenerates them. Unset switches take Word's defaults

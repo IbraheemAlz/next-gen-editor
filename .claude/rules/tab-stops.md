@@ -25,7 +25,9 @@ Where text stands at a stop is `render.md` "Tab stops have ONE model".
   sends its whole list). `tab_stops::own_for` turns that into the paragraph's own
   list: what it had and still means, a stop the styles do not give, a `Clear` for
   one of theirs that goes. Asked for what it shows already, nothing changes and
-  there is no undo step.
+  there is no undo step. "Edit style" says it of a style by the same rule
+  (`ModifyStyle`'s `tab_stops`, #1375; the wire is `engine-wasm/src/tab_wire.rs`,
+  the dialog's rows `tabStopForm.ts`).
 - **The file says each stop where it was said.** `schema::ct_tabs::TabsReader`
   reads every `<w:tabs>` (body, styles, numbering levels, at most 64 stops);
   `writer::own_tab_stops` leaves out what the paragraph only inherits. A `.doc`

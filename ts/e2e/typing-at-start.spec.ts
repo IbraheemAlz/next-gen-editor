@@ -12,6 +12,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, documentText, settle } from './helpers/editor';
 import { documentXml, storedDocx } from './helpers/docx';
+import { reading, slowDisk } from './helpers/files';
 
 const TEXT = 'The document that was opened';
 const DOCX = Buffer.from(
@@ -64,25 +65,6 @@ async function typeWhenThePageAppears(page: Page): Promise<void> {
         }).observe(document, { childList: true, subtree: true });
     });
 }
-
-/** The reading of every file waits for the function this answers with. */
-async function slowDisk(page: Page): Promise<() => Promise<void>> {
-    await page.evaluate(() => {
-        const read = Blob.prototype.arrayBuffer;
-        const w = window as unknown as { __reading: number; __read: () => void };
-        w.__reading = 0;
-        const wait = new Promise<void>((resolve) => (w.__read = resolve));
-        Blob.prototype.arrayBuffer = async function () {
-            w.__reading += 1;
-            await wait;
-            return read.call(this);
-        };
-    });
-    return () => page.evaluate(() => (window as any).__read());
-}
-
-const reading = (page: Page) =>
-    page.waitForFunction(() => (window as any).__reading > 0);
 
 /** Every command that changes a document, in the order it was sent. */
 async function recordEdits(page: Page): Promise<() => Promise<string[]>> {

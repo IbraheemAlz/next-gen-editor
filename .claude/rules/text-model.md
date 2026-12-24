@@ -52,8 +52,17 @@ paths:
   (`style_report.rs`), nothing of its own beside the caret's and the Paragraph dialog's read-back. `styleForm.ts` sends what
   differs from that, both sets of a run, the effects and the paragraph in one `ModifyStyle`; `engine/src/style_change.rs`
   leaves a paragraph setting to the style beneath where that says the same. OK without a change writes nothing. The lines, the
-  capitals, the height and the colour behind the text are there too (#1375; borders, tab stops, language and lists not yet): a
+  capitals, the height and the colour behind the text are there too (#1375; paragraph shading and lists not yet): a
   character style that says nothing of one leaves it to the paragraph (`StyleSilence`), and the form shows that as no choice.
+  One of Word's own that nothing is in yet is asked and changed the same way (#1262): `with_style_defined` brings its
+  definition, in the step of the change.
+  - **What a paragraph command has a rule for, a style takes from it:** `edited_as_paragraph` lays the definition over what lies
+    beneath it, as a paragraph lies over its style, and runs that rule (tab stops, borders). So what the style beneath gives is
+    left to it, and what goes is said (`clear`, `none`). Never a second rule for styles.
+  - Of the lines only the edges that look otherwise than at opening are sent (`bordersChange`): a picture border or a 3-D line
+    nobody touched stays as the file has it.
+  - Each set of a run shows the language of its own text and offers those of its scripts, because a language goes to the text
+    of its script whatever patch names it. The one of East Asian text is not shown and stays.
 - **Which style a built-in id names has ONE answer, `DocumentTree::style_answering_to` (#844):** the id itself, else the
   style with Word's English name (`heading 1` under `berschrift1`), for `Normal` the default style. A gallery row says it
   (`builtin_id`): a label or a key asks for that, never for the row's id.
@@ -73,7 +82,8 @@ paths:
 - **A run names three languages, a letter speaks that of its script (#1154, `text_language.rs`).** A command names one:
   it goes to the slot of its own script (English for all of a mixed line leaves the Arabic Arabic), and of text without
   such a letter to the slot of the text. `SpanStyle::formatted_with` writes it into the typed copy AND the `<w:lang>`
-  of the grab bag; the writer spells no language of its own. The list (`LanguageList.tsx`) shows what the engine says.
+  of the grab bag; the writer spells none but a style's (`definition_run`). The list (`LanguageList.tsx`) shows what the
+  engine says.
 - **What a selection does not agree on is one walk, `mixed_look.rs`.** `attrs_mixed` compares what each run SHOWS (the
   toolbar; scale, spacing and position too, #1344), `slot_formats[*].mixed` each script's set over ALL runs, shown or not: a
   write to a slot reaches them all, so the Font dialog leaves such a value empty and sends it only when the user says one,
@@ -115,9 +125,11 @@ paths:
     text of an updated style follows it.
   - A style made from a list item owns its LEVEL (`NumberingDefinitions::give_level`, `<w:lvl><w:pStyle>`, #1398): Word reads on
     which level a style stands off the list, never off the style. A level another style has stays its: the new one gets a list
-    of its own that looks the same, and the text it was made from stays in the old one.
+    of its own that looks the same, and the text it was made from stays in the old one, with its number and its indent: it names
+    that list itself then, though a style (a numbered heading's) had put it there.
   - Its character half stands on the half of the style beneath (`beneath_half`, #1399), so words in it look like it, and moves
-    with another `basedOn`; a style whose text looks like the default one's has no half.
+    with another `basedOn`; a style whose text looks like the default one's has no half. What a style without a half says
+    is copied into the halves over it, and the copy goes with that style (`renew_halves_over`).
   - The id is the Latin letters and digits of the name, else `Style1`, free over ALL tables, the opened file and what text names;
     a name Word has for a style of its own is taken, whatever its case. The writer marks such a style `w:customStyle`.
   - Only the text's change is recorded in review mode. A definition changed in a header or a note reaches the body

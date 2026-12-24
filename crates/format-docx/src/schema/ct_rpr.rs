@@ -500,9 +500,10 @@ pub fn apply_rpr(name: &[u8], e: &BytesStart, style: &mut SpanStyle) {
             }
         }
         /* Issue #326 — READ-ONLY: `<w:lang>` stays an unmodeled child
-        (`rpr_child_is_modeled`), so the element rides the grab bag and is
-        never regenerated; the typed copy feeds hyphenation and cascades
-        through docDefaults → styles → runs. */
+        (`rpr_child_is_modeled`), so the element of a run rides the grab bag
+        and is never regenerated; the typed copy feeds hyphenation, cascades
+        through docDefaults → styles → runs, and is what a style says that was
+        changed or made here (#1375). */
         b"w:lang" => {
             let attr = |k: &[u8]| attr_val(e, k).filter(|v| !v.trim().is_empty());
             let lang = engine::Lang {

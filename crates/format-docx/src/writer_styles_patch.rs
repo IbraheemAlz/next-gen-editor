@@ -17,8 +17,8 @@
 
 use super::ppr_splice::{StyleParts, splice_style};
 use super::{
-    emit_builtin_table_styles, emit_character_style, emit_doc_defaults, emit_paragraph_style,
-    emit_ppr, emit_rpr, ppr_children, rpr_children,
+    definition_run, emit_builtin_table_styles, emit_character_style, emit_doc_defaults,
+    emit_paragraph_style, emit_ppr, emit_rpr, ppr_children, rpr_children,
 };
 use crate::parts::styles::{StyleDef, StyleKind, parse_styles_xml};
 use engine::{CharacterStyle, DocumentTree, ParagraphStyle};
@@ -160,6 +160,7 @@ fn parts<'a>(
     bytes. */
     let mut ppr = String::new();
     emit_ppr(para, None, para.list_item, None, None, &mut ppr);
+    let run = &definition_run(run);
     let mut rpr = String::new();
     emit_rpr(run, &mut rpr);
     StyleParts {

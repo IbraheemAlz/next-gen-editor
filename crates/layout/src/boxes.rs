@@ -1150,6 +1150,25 @@ impl ParagraphBox {
         last.map_or(0.0, |i| self.lines[i].origin.y + self.lines[i].needs())
     }
 
+    /// Issue #172 — how many of its lines stay above a page break in a cell that
+    /// has room for `fit` of them ([`ParaFlow::lines_above`]). The parts of a
+    /// line that an object cuts are one (issue #82).
+    pub(crate) fn lines_above(&self, fit: usize) -> usize {
+        let n = self.lines.len();
+        let ends_line = |i: &usize| {
+            let Some(next) = self.lines.get(*i) else {
+                return true;
+            };
+            let this = &self.lines[i - 1];
+            let parts = !this.segments.is_empty() && !next.segments.is_empty();
+            !parts || this.origin.y != next.origin.y
+        };
+        let ends: Vec<usize> = (1..=n).filter(ends_line).collect();
+        let room = ends.partition_point(|&end| end <= fit);
+        let above = self.flow.lines_above(room, ends.len());
+        above.checked_sub(1).map_or(0, |i| ends[i])
+    }
+
     /// Issue #857 — the box of a hidden paragraph: no line, no height. It
     /// only keeps a container's boxes parallel to its model blocks; whoever
     /// stacks it gives it no spacing, and the next block stands under the
@@ -1559,6 +1578,16 @@ pub struct TableRowBox {
     /// for `atLeast` / `auto` rows, which grow to fit (nothing to clip).
     /// Exact rows are also `cant_split` (issue #155).
     pub exact_height: bool,
+    /// Issue #1357 — how high the row is at least ([`Self::own_height`]), as its
+    /// `<w:trHeight>` says. Of a row that a page break cuts, the part below has
+    /// what the part above left of it. `0`: the row says nothing, or an exact
+    /// height, which no break cuts.
+    pub at_least: f32,
+    /// Issue #875 — how much of the row's height its `<w:trHeight>` does not
+    /// count, the room that closes the table aside: the line above it, or all
+    /// the lines and the space around cells that stand apart (issue #877). None
+    /// of an exact height, but for the frame above such cells.
+    pub beside: f32,
     /// Issue #875 — the room of the line the row begins with, part of its
     /// height (an `exact` height holds it) and of its cells' `padding_top`:
     /// the thicker one of its own top border and the bottom border of the
@@ -1671,6 +1700,11 @@ impl TableRowBox {
     /// shows may stand in front of it.
     pub fn opens_table(&self) -> bool {
         self.source_row == 0 || self.first_shown
+    }
+
+    /// How high the row is, or this part of it, as `<w:trHeight>` would say it.
+    pub fn own_height(&self) -> f32 {
+        self.size.height - self.closing() - self.beside
     }
 
     /// The model cell (row, cell index) whose content the box of the row's
@@ -1846,8 +1880,9 @@ pub struct PageDecor {
     /// alignment, stamped by the paginator (the blocks stand there): what is
     /// placed on the page moves with it.
     pub text_down: f32,
-    /// Issue #47 — the bars beside the page's changed lines.
-    pub change_bars: crate::change_bars::ChangeBars,
+    /// Issue #47 — how the bars beside the page's changed lines look. The
+    /// bars: [`PageBox::change_bars`].
+    pub change_bars: crate::change_bars::ChangeBarLook,
     /// Issue #1006 — the page's number as a `PAGE` field shows it, stamped by
     /// the paginator for what is laid out behind it (text boxes). `None`
     /// where fields do not show their values (the field-code view).

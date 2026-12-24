@@ -751,7 +751,12 @@ impl DocumentTree {
         author: &str,
         date: &str,
     ) -> Vec<TextEdit> {
-        if from >= to {
+        /* Issue #1446 — what is struck already stays the very same block: no
+        step to undo, no byte of the file written anew. */
+        if self
+            .paragraph_at_path(path)
+            .is_none_or(|p| Taken::of(p, from, to, author).is_nothing())
+        {
             return Vec::new();
         }
         let mut edits = Vec::new();
@@ -860,6 +865,7 @@ impl DocumentTree {
         let to = to.min((t.rows.len() as u32).saturating_sub(1));
         let mut own = Vec::new();
         let mut marked = Vec::new();
+        let mut fresh = false;
         let mut t = t.clone();
         for r in from..=to {
             let Some(row) = t.rows.get_mut(r as usize) else {
@@ -875,14 +881,17 @@ impl DocumentTree {
             }
             if !revs.iter().any(|x| x.kind == RevisionKind::Delete) {
                 revs.push(mark_change(RevisionKind::Delete, author, date));
+                fresh = true;
             }
             marked.push((r, row.cells.len() as u32));
         }
-        t.dirty = true;
-        t.source_xml = None;
-        let mut top = self.blocks.clone();
-        let _ = crate::replace_block_in_top(&mut top, table, Block::Table(t));
-        self.blocks = top;
+        if fresh {
+            t.dirty = true;
+            t.source_xml = None;
+            let mut top = self.blocks.clone();
+            let _ = crate::replace_block_in_top(&mut top, table, Block::Table(t));
+            self.blocks = top;
+        }
         /* The contents of every marked row, cell by cell (issue #440 —
         at every depth the revision walkers reach). */
         for (r, cells) in marked {
@@ -1376,6 +1385,52 @@ fn child(container: &[PathStep], i: u32) -> BlockPath {
     BlockPath { steps }
 }
 
+/// What the deletion of some text of a paragraph by one author comes to.
+struct Taken {
+    /// Text that is marked deleted.
+    marked: Vec<(u32, u32)>,
+    /// The author's own insertions: they go at once.
+    own: Vec<(u32, u32)>,
+}
+
+impl Taken {
+    /// ... of the bytes `[s, e)` of `para`, by `author`.
+    fn of(para: &Paragraph, s: u32, e: u32, author: &str) -> Self {
+        let (s, e) = (para.snap_offset(s), para.snap_offset(e));
+        if s >= e {
+            return Self {
+                marked: Vec::new(),
+                own: Vec::new(),
+            };
+        }
+        /* Issue #115 — every boundary the deletion stores is a char boundary,
+        whatever offsets an existing revision carries. */
+        let snap = |o: u32| crate::snap_offset(&para.text, o);
+        let clipped = |r: &Revision| (snap(r.start.max(s)), snap(r.end.min(e)));
+        let own = union(
+            para.revisions
+                .iter()
+                .filter(|r| r.kind == RevisionKind::Insert && r.author == author)
+                .map(clipped),
+        );
+        let dead = union(
+            para.revisions
+                .iter()
+                .filter(|r| matches!(r.kind, RevisionKind::Delete | RevisionKind::MoveFrom))
+                .map(clipped),
+        );
+        Self {
+            marked: subtract(&subtract(&[(s, e)], &own), &dead),
+            own,
+        }
+    }
+
+    /// All of it is struck already.
+    fn is_nothing(&self) -> bool {
+        self.marked.is_empty() && self.own.is_empty()
+    }
+}
+
 /// Record the tracked deletion of bytes `[s, e)` of `para` by `author`
 /// (see [`DocumentTree::try_tracked_delete_range`]); returns the text
 /// edits performed, in order, for the caller's comment-anchor remap.
@@ -1386,32 +1441,17 @@ pub(crate) fn tracked_delete_span(
     author: &str,
     date: &str,
 ) -> Vec<TextEdit> {
-    let (s, e) = (para.snap_offset(s), para.snap_offset(e));
-    if s >= e {
+    let taken = Taken::of(para, s, e, author);
+    if taken.is_nothing() {
         return Vec::new();
     }
-    /* Issue #115 — every boundary the deletion stores is a char boundary,
-    whatever offsets an existing revision carries. */
-    let snap = |o: u32| crate::snap_offset(&para.text, o);
-    let clipped = |r: &Revision| (snap(r.start.max(s)), snap(r.end.min(e)));
-    let own = union(
-        para.revisions
-            .iter()
-            .filter(|r| r.kind == RevisionKind::Insert && r.author == author)
-            .map(clipped),
-    );
-    let dead = union(
-        para.revisions
-            .iter()
-            .filter(|r| matches!(r.kind, RevisionKind::Delete | RevisionKind::MoveFrom))
-            .map(clipped),
-    );
-    for (a, b) in subtract(&subtract(&[(s, e)], &own), &dead) {
+    for (a, b) in taken.marked {
         mark_deleted(para, a, b, author, date);
     }
     /* Remove the own insertions back to front, so each edit's offsets
     are valid when it runs (and in the order the caller remaps them). */
-    let edits = own
+    let edits = taken
+        .own
         .iter()
         .rev()
         .map(|&(a, b)| crate::revisions::remove_text(para, a, b))

@@ -818,8 +818,9 @@ fn a_row_cut_between_paragraphs_shares_the_gap() {
         (60.0, false, (20, 10), [(60.0, 0.0), (60.0, 0.0)]),
         (60.0, false, (0, 20), [(40.0, 0.0), (80.0, 20.0)]),
         (60.0, true, (10, 20), [(50.0, 0.0), (80.0, 20.0)]),
-        /* A cut inside a paragraph has no gap to share. */
-        (85.0, false, (10, 20), [(80.0, 0.0), (40.0, 0.0)]),
+        /* Issue #172 — room for one line of the lower one's three: it goes on
+        whole, with its part of the gap. */
+        (85.0, false, (10, 20), [(50.0, 0.0), (70.0, 10.0)]),
     ] {
         let got = cut_row(room, sum, two(gap.0, gap.1));
         let what = format!("{room} pt left, {gap:?}, added {sum}");
@@ -830,13 +831,18 @@ fn a_row_cut_between_paragraphs_shares_the_gap() {
         vec![None, Some((120.0, 0.0))],
         "no room for the space-after",
     );
-    let apart = |mut cell: Vec<engine::Paragraph>| {
-        cell[0].props.widow_control = Some(false);
+    let apart = |i: usize, mut cell: Vec<engine::Paragraph>| {
+        cell[i].props.widow_control = Some(false);
         cell
     };
+    near(
+        cut_row(85.0, false, apart(1, two(10, 20))),
+        vec![Some((80.0, 0.0)), Some((40.0, 0.0))],
+        "a cut inside a paragraph has no gap to share",
+    );
     let parts = vec![Some((20.0, 0.0)), Some((100.0, 0.0))];
     near(
-        cut_row(45.0, false, apart(two(10, 20))),
+        cut_row(45.0, false, apart(0, two(10, 20))),
         parts.clone(),
         "no widow control",
     );
@@ -849,7 +855,7 @@ fn a_row_cut_between_paragraphs_shares_the_gap() {
         row_parts(&pages)
     };
     near(laid(&e), vec![None, Some((120.0, 0.0))], "cold");
-    e.undo.push(row_doc(45.0, false, apart(two(10, 20))));
+    e.undo.push(row_doc(45.0, false, apart(0, two(10, 20))));
     near(laid(&e), parts.clone(), "switched off");
     near(laid(&e), parts, "warm");
 }

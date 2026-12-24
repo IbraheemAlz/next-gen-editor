@@ -444,6 +444,37 @@ impl DocumentTree {
         (self.default_char_style_id(), says)
     }
 
+    /// What the character half of the paragraph style `id` is based on and says
+    /// when it is made ([`Self::beneath_half`]).
+    fn half_as_made(&self, id: &str) -> Option<(Option<String>, SpanStyle)> {
+        let style = self.styles.get(id)?;
+        let (based_on, says) = self.beneath_half(style.based_on.as_deref());
+        Some((based_on, says.merged_with(style.run.clone())))
+    }
+
+    /// Issue #1399 — the paragraph style `id` has changed since `before`, or is
+    /// gone. The halves of the styles based on it hold a copy of what those
+    /// beneath without a half say: it is made anew. A half that said something
+    /// else in `before` is left alone.
+    pub(crate) fn renew_halves_over(&mut self, id: &str, before: &Self) {
+        for heir in before.heirs_of_style(id) {
+            let Some(half) = before.character_half(heir) else {
+                continue;
+            };
+            let said = Some((half.based_on.clone(), half.run.clone()));
+            let now = self.half_as_made(heir);
+            if now == said || before.half_as_made(heir) != said {
+                continue;
+            }
+            if let Some((based_on, run)) = now
+                && let Some(half) = self.char_styles.get_mut(&half.id)
+            {
+                half.based_on = based_on;
+                half.run = run;
+            }
+        }
+    }
+
     /// Give the just materialized paragraph style `id` the character half Word
     /// defines with it (`Heading1` → `Heading1Char`, named `heading 1 Char`):
     /// the same run formatting, linked both ways, and based as it is.
@@ -454,13 +485,13 @@ impl DocumentTree {
         if style.link.is_some() {
             return;
         }
-        let (name, run) = (style_display_name(id, &style.name), style.run.clone());
-        let parent = style.based_on.clone();
+        let name = style_display_name(id, &style.name);
         if self.default_char_style_id().is_none() {
             self.add_default_char_style();
         }
-        let (based_on, says) = self.beneath_half(parent.as_deref());
-        let run = says.merged_with(run);
+        let Some((based_on, run)) = self.half_as_made(id) else {
+            return;
+        };
         let half = self.free_style_id(&format!("{id}Char"));
         let plain = format!("{name} Char");
         let name = std::iter::once(plain.clone())

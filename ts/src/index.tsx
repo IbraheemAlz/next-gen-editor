@@ -2,7 +2,8 @@
  *
  * Two modes share this entry:
  *   - `?test=<case>` present → boot the visual-diff harness and never mount
- *     Solid, so the golden screenshot is the bare engine canvas.
+ *     Solid, so the golden screenshot is the bare engine canvas
+ *     (`?test=editor-surface`: a host that has the SDK's surface alone).
  *   - otherwise → mount the Solid editor app on #root. */
 import { render } from 'solid-js/web';
 import { startFormattingMarks, startLanguage, startRuler, startTheme } from '@nge/ui';
@@ -70,6 +71,9 @@ if (testCase === '') {
     startRuler();
     startFormattingMarks();
     render(() => <App />, root);
+} else if (testCase === 'editor-surface') {
+    /* Issue #1272 - the SDK's own surface, without the shell. */
+    void import('./harness/surface-host').then((m) => m.runSurfaceHost());
 } else {
     /* Visual-diff harness — dynamically imported so it never weighs down the
        interactive app bundle. */

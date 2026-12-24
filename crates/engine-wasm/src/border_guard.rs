@@ -13,6 +13,7 @@
 //! | the same two (issue #824) | `borders.*.space_pt` | `0 ..= 31`, what Word's dialog takes |
 //! | `SetTableProperties` (issue #1023) | `patch.cells.borders.….size_eighth_pt` | the same |
 //! | `ApplyFormatting`, `ApplyFormattingPatches`, `ModifyStyle` (issue #1208) | `effects.border.…`, the box around text | the same |
+//! | `ModifyStyle` (issue #1375) | `properties.borders.lines.….{size_eighth_pt, space_pt}` | the same |
 //! | `SetPageBorders` (issue #865) | `borders.size_eighth_pt` | the same, by `borders.style` |
 //!
 //! A value outside is refused with `Event::Error { kind: OutOfRange }`
@@ -82,6 +83,23 @@ fn first_refused(cmd: &Command) -> Option<Refused> {
             "patch.cells.borders",
             patch.cells.as_ref()?.borders.as_ref()?,
         ),
+        /* Issue #1375 — the lines around the paragraph; issue #1208 — the box
+        around its text. */
+        Command::ModifyStyle { properties: p, .. } => {
+            let of = |field: &str, set: &Option<bridge::BridgeSpanStylePatch>| {
+                stroke(field, &set.as_ref()?.effects.as_ref()?.border)
+            };
+            let lines = p.borders.as_ref();
+            lines
+                .and_then(|b| borders("properties.borders.lines", &b.lines))
+                .or_else(|| of("properties.run_props.effects.border", &p.run_props))
+                .or_else(|| {
+                    of(
+                        "properties.complex_script.effects.border",
+                        &p.complex_script,
+                    )
+                })
+        }
         /* Issue #1208 — the box around text. */
         Command::ApplyFormatting { attrs, .. } => {
             stroke("attrs.effects.border", &attrs.effects.as_ref()?.border)
@@ -90,17 +108,6 @@ fn first_refused(cmd: &Command) -> Option<Refused> {
             patches.iter().enumerate().find_map(|(i, patch)| {
                 let border = &patch.effects.as_ref()?.border;
                 stroke(&format!("patches[{i}].effects.border"), border)
-            })
-        }
-        Command::ModifyStyle { properties: p, .. } => {
-            let of = |field: &str, set: &Option<bridge::BridgeSpanStylePatch>| {
-                stroke(field, &set.as_ref()?.effects.as_ref()?.border)
-            };
-            of("properties.run_props.effects.border", &p.run_props).or_else(|| {
-                of(
-                    "properties.complex_script.effects.border",
-                    &p.complex_script,
-                )
             })
         }
         Command::SetPageBorders { borders: b, .. } => b.size_eighth_pt.and_then(|size| {

@@ -1008,7 +1008,7 @@ fn emit_paragraph_style(id: &str, def: &engine::ParagraphStyle, out: &mut String
     /* Issue #451 — the style's list binding (`List Bullet`, a numbered
     heading) is its `<w:numPr>`, in schema order with the rest. */
     emit_ppr(&def.para, None, def.para.list_item, None, None, out);
-    emit_rpr(&def.run, out);
+    emit_style_rpr(&def.run, out);
     out.push_str("</w:style>");
 }
 
@@ -1027,8 +1027,46 @@ fn emit_character_style(def: &CharacterStyle, out: &mut String) {
         },
         out,
     );
-    emit_rpr(&def.run, out);
+    emit_style_rpr(&def.run, out);
     out.push_str("</w:style>");
+}
+
+/// The `<w:rPr>` of a style.
+fn emit_style_rpr(run: &SpanStyle, out: &mut String) {
+    emit_rpr(&definition_run(run), out);
+}
+
+/// What a style says of text, with its languages, which are only read of a run.
+/// A run brings their bytes along, and so does a style of a `.doc` (issue
+/// #1365); one that was read from a `.docx` keeps none, so they are written from
+/// what was read (#1375).
+fn definition_run(run: &SpanStyle) -> SpanStyle {
+    let mut run = run.clone();
+    let kept = engine::GrabBag::fragments_of(&run.grab_bag);
+    if let Some(lang) = run.lang.as_deref().map(lang_xml)
+        && !kept.iter().any(|f| fragment_qname(f) == b"w:lang")
+    {
+        engine::GrabBag::push_into(&mut run.grab_bag, lang.into_bytes());
+    }
+    run
+}
+
+/// `<w:lang>`, as Word orders its attributes.
+fn lang_xml(lang: &engine::Lang) -> String {
+    let mut out = String::from("<w:lang");
+    for (name, tag) in [
+        ("w:val", &lang.val),
+        ("w:eastAsia", &lang.east_asia),
+        ("w:bidi", &lang.bidi),
+    ] {
+        if let Some(tag) = tag {
+            out.push_str(&format!(" {name}=\""));
+            push_escaped_attr(tag, &mut out);
+            out.push('"');
+        }
+    }
+    out.push_str("/>");
+    out
 }
 
 /// What a `<w:style>` says before its properties.

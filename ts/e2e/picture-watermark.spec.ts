@@ -28,6 +28,19 @@ async function customWatermark(page: Page) {
     return dialog;
 }
 
+/** From now on a file takes its time: until the page is told to go on. */
+async function slowFiles(page: Page): Promise<() => Promise<unknown>> {
+    await page.evaluate(() => {
+        const read = Blob.prototype.arrayBuffer;
+        const goOn = new Promise((done) => addEventListener('go-on', done, { once: true }));
+        Blob.prototype.arrayBuffer = async function (this: Blob) {
+            await goOn;
+            return read.call(this);
+        };
+    });
+    return () => page.evaluate(() => dispatchEvent(new Event('go-on')));
+}
+
 test('a picture from this device stands pale behind the text', async ({ page }) => {
     await boot(page);
     await openTab(page, 'Layout');
@@ -129,21 +142,32 @@ test('Cancel while the picture is being read leaves the page as it is', async ({
         buffer: Buffer.from(png(40, 10, [0xc0, 0, 0])),
     });
     await expect(dialog.getByText('seal.png')).toBeVisible();
-    /* From now on a file takes its time. */
-    await page.evaluate(() => {
-        const read = Blob.prototype.arrayBuffer;
-        const goOn = new Promise((done) => addEventListener('go-on', done, { once: true }));
-        Blob.prototype.arrayBuffer = async function (this: Blob) {
-            await goOn;
-            return read.call(this);
-        };
-    });
+    const goOn = await slowFiles(page);
     await dialog.getByRole('button', { name: 'OK' }).click();
     await dialog.getByRole('button', { name: 'Cancel' }).click();
     await expect(dialog).toHaveCount(0);
-    await page.evaluate(() => dispatchEvent(new Event('go-on')));
+    await goOn();
     await settle(page);
     expect(await beside(page, 290)).toEqual(WHITE);
+});
+
+test('OK means the picture chosen last, also while it is being read', async ({ page }) => {
+    await boot(page);
+    await openTab(page, 'Layout');
+    const dialog = await customWatermark(page);
+    const picture = (name: string, color: [number, number, number]) => ({
+        name,
+        mimeType: 'image/png',
+        buffer: Buffer.from(png(40, 10, color)),
+    });
+    await dialog.getByLabel('Picture file').setInputFiles(picture('red.png', [0xc0, 0, 0]));
+    await expect(dialog.getByText('red.png')).toBeVisible();
+    const goOn = await slowFiles(page);
+    await dialog.getByLabel('Picture file').setInputFiles(picture('blue.png', [0, 0, 0xc0]));
+    await dialog.getByRole('button', { name: 'OK' }).click();
+    await goOn();
+    await expect(dialog).toHaveCount(0);
+    await expect.poll(() => beside(page, 290)).toEqual([...PALE].reverse());
 });
 
 test('OK over a text watermark nobody changed is no step to undo', async ({ page }) => {

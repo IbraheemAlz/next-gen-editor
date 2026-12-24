@@ -8,6 +8,9 @@ use super::*;
 use crate::opc::archive::read_docx;
 use engine::{BlockPath, DocumentTree, LogicalPos, TocPlace};
 
+#[path = "writer_toc_cell_tests.rs"]
+mod cell_tests;
+
 const STYLES_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>"#;
 

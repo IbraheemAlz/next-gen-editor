@@ -10,8 +10,10 @@
  */
 import {
     tEngine,
+    type BridgeCellBorders,
     type BridgeSpanStylePatch,
     type BridgeStyleProperties,
+    type BridgeTabStop,
     type Color,
     type FontSlot,
     type SlotFormatPatch,
@@ -21,6 +23,7 @@ import {
     type UnderlineStyle,
     type VerticalScript,
 } from '@nge/core';
+import { bordersChange, NO_BORDERS } from './borderDraft';
 import {
     effectsPatch,
     effectsProblem,
@@ -32,6 +35,7 @@ import { sizeProblem, slotFormats, slotPatch, slotSeed, type SlotDraft } from '.
 import { t } from './language';
 import { AUTOMATIC_COLOR, fromHex, toHex } from './pagePalette';
 import { openForm, patchFrom, type NumberField, type ParagraphForm } from './paragraphForm';
+import { stopsChange } from './tabStopForm';
 
 /** The colour that goes by what is behind the text (issue #1070). */
 export const AUTOMATIC = 'automatic';
@@ -52,9 +56,16 @@ export interface StyleForm {
     caps: boolean | undefined;
     small_caps: boolean | undefined;
     script: VerticalScript | undefined;
+    /** Of its Latin and of its complex-script text. */
+    language: string | undefined;
+    language_cs: string | undefined;
     effects: EffectsDraft;
     /** Absent for a character style. */
     paragraph: ParagraphForm | undefined;
+    /** Those of its paragraphs, like the lines around them; a character style
+     *  has none. */
+    tab_stops: readonly BridgeTabStop[];
+    borders: BridgeCellBorders;
     /** The id of the style it is based on; empty: on none. */
     based_on: string;
     /** The id of the style of the next paragraph; a character style has none. */
@@ -77,6 +88,8 @@ export function openStyle(style: StyleReport): StyleForm {
         caps: said('caps', attrs.caps),
         small_caps: said('small_caps', attrs.small_caps),
         script: said('script', attrs.script),
+        language: said('language', attrs.language),
+        language_cs: said('language_cs', style.language_cs),
         effects: {
             hidden: silent?.hidden ? 'mixed' : effects.hidden,
             scale: silent?.scale ? undefined : effects.scale,
@@ -89,6 +102,8 @@ export function openStyle(style: StyleReport): StyleForm {
             ligatures: silent?.ligatures ? undefined : effects.ligatures,
         },
         paragraph: style.paragraph && openForm(style.paragraph),
+        tab_stops: style.tab_stops,
+        borders: style.borders ?? NO_BORDERS,
         based_on: style.based_on?.id ?? '',
         next: style.next?.id,
     };
@@ -208,7 +223,12 @@ const said = (patch: BridgeSpanStylePatch | undefined): BridgeSpanStylePatch | u
         : undefined;
 
 /** The box a refused value stands in: the end of its id. */
-export type StyleBox = 'name' | 'latin-size' | 'cs-size' | `paragraph-${NumberField}`;
+export type StyleBox =
+    | 'name'
+    | 'latin-size'
+    | 'cs-size'
+    | `paragraph-${NumberField}`
+    | `tab-${number}-at`;
 
 export type StyleAnswer =
     /** `undefined`: nothing was changed. */
@@ -244,17 +264,23 @@ export function styleChange(
     if (paragraph && 'error' in paragraph) {
         return { error: paragraph.error, box: `paragraph-${paragraph.field}` };
     }
+    const tabs = stopsChange(opened.tab_stops, form.tab_stops);
+    if ('error' in tabs) return { error: tabs.error, box: `tab-${tabs.row}-at` };
+    const borders = bordersChange(opened.borders, form.borders);
 
     /* What is said once for all text stands with the first set. */
     const latin = slotPatch(opened.latin, form.latin);
     const complex = slotPatch(opened.complex_script, form.complex_script);
     const alike = slotFormats(latin, complex).every(([slot]) => slot === 'Both');
     const first = inSlot(alike ? 'Both' : 'Latin', latin, nameOf);
-    const second = alike ? undefined : inSlot('ComplexScript', complex, nameOf);
+    const second = inSlot('ComplexScript', alike ? {} : complex, nameOf);
     const changed = effectsPatch(opened.effects, effects);
-    const newly = <K extends 'underline' | 'strike' | 'caps' | 'small_caps' | 'script'>(
+    const newly = <K extends keyof Letters | 'underline' | 'language' | 'language_cs'>(
         key: K,
-    ): StyleForm[K] => (form[key] === opened[key] ? undefined : form[key]);
+    ): StyleForm[K] | undefined => (form[key] === opened[key] ? undefined : form[key]);
+    /* A language goes to the text of its script, whichever patch says it: one
+       patch says one. */
+    const speaks = (language: string | undefined) => (language === undefined ? {} : { language });
     const picked = (key: 'color' | 'behind'): Color | undefined => {
         const color = form[key];
         if (color === undefined || color === opened[key]) return undefined;
@@ -271,8 +297,9 @@ export function styleChange(
         small_caps: newly('small_caps'),
         ...(script === undefined ? {} : { script }),
         ...(changed ? { effects: changed } : {}),
+        ...speaks(newly('language')),
     });
-    const complex_script = said(second);
+    const complex_script = said({ ...second, ...speaks(newly('language_cs')) });
     const display_name = name === opened.name ? undefined : name;
     const settings = paragraph?.patch;
     const moved = form.based_on !== opened.based_on;
@@ -281,6 +308,8 @@ export function styleChange(
         !run_props &&
         !complex_script &&
         !settings &&
+        !tabs.stops &&
+        !borders &&
         !moved &&
         next === undefined &&
         display_name === undefined
@@ -297,6 +326,8 @@ export function styleChange(
             ...(next === undefined ? {} : { next }),
             ...(complex_script ? { complex_script } : {}),
             ...(settings ? { paragraph: settings } : {}),
+            ...(tabs.stops ? { tab_stops: tabs.stops } : {}),
+            ...(borders ? { borders } : {}),
         },
     };
 }

@@ -330,6 +330,12 @@ impl Writer<'_> {
             if self.rng.chance(10) {
                 props.push_str("<w:cantSplit/>");
             }
+            /* Issue #1357 — of a height it states, a cut row's parts have
+            each their share. No random number for it, or every document
+            would be another one. */
+            if (r + 2 * cols) % 5 == 4 {
+                let _ = write!(props, r#"<w:trHeight w:val="{}"/>"#, 1200 * cols);
+            }
             let _ = write!(out, "<w:tr><w:trPr>{props}</w:trPr>");
             for c in 0..cols {
                 let merge = match (merged && c == 0 && r >= headers, r == headers) {
