@@ -257,6 +257,18 @@ Epic #555 row 28, Word for the web (2026-12-23), one planner for the body and ev
 2. **Delete in an EMPTY paragraph right before a table** removes that paragraph (joined into the first cell, `join_paragraph_into_next_table`), caret at the first cell's start — not observed in Word for the web (#756); kept because it destroys no content, matches Word desktop, and is the only keyboard way to remove a blank line above a table that starts its story. Untracked only, and never across a section break (then it only moves, as 1).
 3. **Backspace at the start of the paragraph right after a table**, and any collapsed Delete / Backspace at a cell's edge, deletes nothing and leaves the caret (memo §7). `[DONE]`
 
+### IV.12 — Table tools (styles, properties, distribute, sort)
+
+Issue #864, after Word for the web (measured 2026-12-24; what it does not have is Word desktop's). Every command is one undo step, and none when it changes nothing. They act on the innermost table the selection is in.
+
+1. **Table style.** The gallery changes `<w:tblStyle>` only: the style options and what a cell sets itself stay. "Clear" removes the style. A table that states no options has Header Row and First Column on, no bands. "Table Color" keeps the pattern of the current style and changes its accent.
+2. **Table Properties** shows the value the selected rows / columns / cells share; a value they do not share is an empty box. OK changes only what was edited. Boxes take points, `cm`, `mm` and `in`.
+3. **Distribute Columns / Rows** evens out the selected columns / rows, the whole table when only one is selected; together they stay as wide (columns), and a row is never lower than its fullest cell needs.
+4. **AutoFit** Contents clears every preferred width, Window makes the table 100 % of the text width, Fixed keeps the columns as they are.
+5. **Repeat Header Rows** makes the rows from the first down to the selected one repeat on every page; again: none.
+6. **Sort** orders rows by up to three columns as text, number or date; equal rows keep their order; repeating header rows, and the first row when it is said to be a heading, stay. A table with cells merged across rows is refused with a message. Order of text: `engine/src/table_sort.rs`.
+7. **Cell Properties** shows the lines the cell draws, its own or its table style's. Switched off is off, whatever the style says. Over several cells only what was touched is applied. The line between two cells also belongs to the other one (#954). `[DONE]`
+
 ---
 
 ## V. Clipboard Operations
