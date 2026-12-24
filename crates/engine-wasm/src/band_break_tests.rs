@@ -108,13 +108,14 @@ fn a_break_in_a_band_starts_a_line_there() {
             let mut e = between_two_letters(area);
             let pages = pages_of(&e);
             let depth = e.undo.depth();
-            let above = top_of_caret(&caret_to(&mut e, 1));
             let below = top_of_caret(&run(&mut e, cmd));
-            assert!(below > above + 5.0, "{text:?}: {above} to {below}");
             assert_eq!(pages_of(&e), pages);
             assert_eq!(story_texts(&e), [text]);
             assert_eq!(e.selection.as_ref().unwrap().caret, bpos_top(0, 2));
             assert_eq!(e.undo.depth(), depth + 1);
+            /* A footer grows upwards: the line above is where it is now. */
+            let above = top_of_caret(&caret_to(&mut e, 1));
+            assert!(below > above + 5.0, "{text:?}: {above} to {below}");
 
             /* The file says it, and opened again it looks the same. */
             let package = save(&mut e);

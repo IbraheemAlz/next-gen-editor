@@ -33,16 +33,18 @@ for (const { area, y, band: mine } of [
         ];
         for (const [kind, insert] of breaks) {
             await keys(page, 'Home', 'ArrowRight');
-            const above = (await caretAt(page))!;
             await oneStep(page, insert, kind);
             const below = (await caretAt(page))!;
-            expect(below.page).toBe(0);
-            expect(below.y, 'the caret is a line lower').toBeGreaterThan(above.y + 5);
             await expect(band, `the ${area} is still open`).toHaveCount(1);
             await expect(page.locator('.editor-page[data-page-index]')).toHaveCount(1);
             const file = await parts(page);
             expect(file[`word/${area}1.xml`]).toContain(`<w:br w:type="${kind}"/>`);
             expect(file['word/document.xml']).not.toContain('<w:br');
+            /* A footer grows upwards: the line above is where it is now. */
+            await keys(page, 'ArrowLeft');
+            const above = (await caretAt(page))!;
+            expect([above.page, below.page]).toEqual([0, 0]);
+            expect(below.y, 'the caret was a line lower').toBeGreaterThan(above.y + 5);
             await keys(page, 'Control+z');
         }
 
