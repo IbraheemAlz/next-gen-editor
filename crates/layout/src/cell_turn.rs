@@ -29,8 +29,10 @@ impl TableCellBox {
     /// The height its content takes between its margins; a turned cell's is
     /// the length its lines were given.
     pub fn content_height(&self) -> f32 {
-        self.turn
-            .map_or_else(|| stacked_height(&self.content), |t| t.length)
+        self.turn.map_or_else(
+            || crate::cell_content_height(&self.content, self.inner_width()),
+            |t| t.length,
+        )
     }
 
     /// Maps the space `content` is laid out in onto the space of the row.

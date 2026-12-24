@@ -15,9 +15,9 @@ use web_sys::{ImageData, OffscreenCanvas, OffscreenCanvasRenderingContext2d};
 /// Decoded pictures kept: about 70 KB each in Noto Color Emoji.
 const CAPACITY: NonZeroUsize = NonZeroUsize::new(256).expect("non-zero");
 
-/// The face (its bytes never move) and the glyph.
-type Key = (usize, u16);
-type Picture = Option<(ColorGlyph, OffscreenCanvas)>;
+/// The face ([`LoadedFont::serial`]) and the glyph.
+type Key = (u64, u16);
+type Picture = Option<(ColorGlyph<'static>, OffscreenCanvas)>;
 
 thread_local! {
     static PICTURES: RefCell<LruCache<Key, Picture>> = RefCell::new(LruCache::new(CAPACITY));
@@ -34,7 +34,7 @@ pub(crate) fn paint_run(
     js_sys::Reflect::set(ctx, &"imageSmoothingQuality".into(), &"high".into())?;
     let painted = PICTURES.with_borrow_mut(|pictures| {
         for g in &run.glyphs {
-            let key = (font.data_static().as_ptr() as usize, g.glyph_id);
+            let key = (font.serial(), g.glyph_id);
             let picture = pictures.get_or_insert(key, || load(font, g.glyph_id).ok().flatten());
             let Some((glyph, canvas)) = picture else {
                 continue;
@@ -71,5 +71,5 @@ fn load(font: &LoadedFont, gid: u16) -> Result<Picture, JsValue> {
         bitmap.height,
     )?;
     ctx.put_image_data(&pixels, 0.0, 0.0)?;
-    Ok(Some((glyph, canvas)))
+    Ok(Some((glyph.place(), canvas)))
 }

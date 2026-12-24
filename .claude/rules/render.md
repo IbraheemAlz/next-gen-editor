@@ -344,14 +344,17 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   lowers it there with `w:position`, so that shift is part of the way, never on
   top of it (`into_frame`). A page break before either paragraph is before both
   (#992), and the paragraph's automatic gap is the frame's. Beside a text of
-  fewer lines the letter hangs from the first line's capitals and what follows
-  begins below it (`DropCapCarry::place`; Word sets the next lines beside it:
-  #983). A command makes the letter as large as reaches from the first line's
+  fewer lines the letter hangs from the first line's capitals
+  (`DropCapCarry::place`) and the lines behind the text run beside it (#983):
+  `layout::dropped_letter` knows how deep the letter reaches though its box has
+  no height, the wrap loop cuts what follows as a floating object does, a table,
+  another letter and the endnotes begin below it. A paragraph that would fit there
+  only uncut goes to the next column or page (`WrapCutout::MOVES_ON`), or it would
+  come and go with every pass. The letter stands whole on its page or goes to the
+  next one with its text (#1192, measured). A command makes the letter as large as reaches from the first line's
   capitals to the last baseline (`Engine::drop_cap_size`): the column's real
   lines, without the paragraph mark, which is in the taller Arabic face in a
-  right-to-left paragraph. A letter without room for ALL the lines it stands
-  beside begins the next page or column, and its paragraph with it (#1192,
-  measured; `place_step` asks the letter's line, its box has no height).
+  right-to-left paragraph.
 
 ## Font substitution and line pitch (issue #329)
 
@@ -1144,14 +1147,37 @@ hard failure so CI catches a new loop instead of a silent recovery.
   Scene, PDF and the click sorts read `FloatBox::layer()`, never `behind_doc`.
   Word also pales the bands while the body is edited (#1243).
 - A fixed offset places the frame, an alignment keyword the painted box; a
-  wrap polygon turns with the picture. Neither is verified against Word yet
-  (#868).
+  wrap polygon turns with the picture (#868, measured).
 - The layout cache keys hash the framing (a crop moves no geometry). A test of
   that needs a page WITHOUT a wrapping float: one makes every paragraph of its
   page lay out again uncached, which hides a key that misses a field (#870).
 - The shell turns the selection overlay with ONE CSS rotation
   (`ImageRect.rotation_deg`), reads a drag along the frame's own axes and
   hit-tests the turned shape (`ts/src/input/picture-frame.ts`).
+
+## Text around objects (issues #82 / #138 / #1283)
+
+- **One loop, `layout::wrap`.** A finished page says what its objects cut out of each paragraph (`derive_plan`), the
+  text is laid out again, until the two agree (`WrapConvergence`). The body runs round every object of its page, those
+  of the header and footer too: it begins at its margin and the object stays (measured in Word's reading view).
+- **A header or footer, a table cell and a text box are pages of their own for that loop:** `layout::story_wrap` makes
+  the page, engine-wasm `story_wrap::settle` drives it, and the function that lays the story out anyway takes the
+  `WrapPlan`; never add a second one. In a band every object counts where it is painted, a logo placed from the page
+  too. In a cell only one placed from its column or its text does: placed from the page it is somewhere else for every
+  row.
+- **`Through` lets text into the openings of the wrap polygon, `Tight` stays outside its left and right extents** (#139,
+  ECMA-376; `layout::wrap_through`): an opening counts where it is free at every height of the line. The inch below
+  closes narrow ones too; a polygon of too many corners is wrapped by its extents.
+- **A cell is as high as its objects:** `cell_content_height` is the one measure for row heights, `vAlign` and page
+  cuts, and a row moves on whole before a cut goes through one. What a cell's text is cut by follows from the cell and
+  its width, so the table caches key it already; but such a paragraph never only moves to another width
+  (`ParaFlow::fits_from` is off).
+- **Text goes beside an object only where an inch is left** (`ROOM_BESIDE_PT`, #1283; Word's documented rule, not
+  measured), counted from the edge of the column or from the next object. The plan closes the narrow strips, the line
+  composer knows nothing of it; its own limit (1.5 line heights) is for dropped letters and indents.
+- Limits: a band is laid out once per kind of page, so in a section with mirrored margins an object placed from the
+  page cuts the header's text as on the first page; a merged cell cut by a page ignores its objects; a note shows no
+  floating picture.
 
 ## Formulas (issue #858)
 

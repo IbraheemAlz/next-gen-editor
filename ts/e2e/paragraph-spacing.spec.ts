@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { boot, documentText, openTab, settle } from './helpers/editor';
+import { boot, documentText, openTab, settle, styleTool } from './helpers/editor';
 import { docxPackage, NS, REL, type Rel, sectPr, XML } from './helpers/picture-docx';
 import { block, caretRectAt, client, drag, inCell, openDocx, selectionBoxes } from './helpers/tables';
 
@@ -438,8 +438,7 @@ test('the style dialog sets the space before / after of a style', async ({ page 
     await openDocx(page, 'paragraph_spacing.docx', FIXTURE);
     await expect.poll(() => documentText(page), { timeout: 15_000 }).toContain('Web cell');
     await clickParagraph(page, 1);
-    await page.locator('.nge-styles__trigger').click();
-    await page.getByRole('menuitem', { name: 'Edit style Heading 1' }).click();
+    await (await styleTool(page, 'Heading 1', 'Edit style…')).click();
     const dialog = page.getByRole('dialog');
     /* Typed key by key: a number box reads "42." as no value at all, and the
        field must not take the 42 away for it. */
