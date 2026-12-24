@@ -10,7 +10,8 @@ import { cancelNextQuestion, crash, holdNextEngine } from './helpers/event-log';
  *
  * Real keys. The recovery is held back until all of them are pressed. */
 
-test.describe.configure({ timeout: 60_000 });
+/* Two starts of the engine in each. */
+test.describe.configure({ timeout: 120_000 });
 
 const input = (page: Page) => page.locator('textarea[data-nge-hidden-input]');
 

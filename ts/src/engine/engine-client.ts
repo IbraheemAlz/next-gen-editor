@@ -1409,11 +1409,13 @@ export class EngineClient {
      * from the log instead of starting a new session (which would clear
      * it). A plain reload without this call still starts a new session.
      *
-     * Issue #98 - where the log does not take the document nothing is prepared:
-     * the reload is like any other, and the browser asks before the page goes.
+     * Issue #98 - where the log did not take all of the document the browser
+     * asks before the page goes, as for any reload with unsaved edits. Whoever
+     * leaves then gets what is stored, and is told of the gap (#390).
      */
     async prepareCarryOver(): Promise<void> {
         let restart: (() => void) | undefined;
+        let whole = true;
         if (!this.recoveryPending && !this.recovering && !this.retiring) {
             this.retiring = true;
             const generation = this.generations;
@@ -1423,20 +1425,20 @@ export class EngineClient {
             } finally {
                 this.retiring = false;
             }
-            if (retired.unlogged) return;
-            restart = () => {
-                if (this.recovering || this.generations !== generation) return;
-                this.respawnAfterRetire('engine-reload', retired.ok);
-            };
+            /* A worker that says so goes on: there is none to start again. */
+            if (retired.unlogged) whole = false;
+            else {
+                restart = () => {
+                    if (this.recovering || this.generations !== generation) return;
+                    this.respawnAfterRetire('engine-reload', retired.ok);
+                };
+            }
         }
         /* Issue #98 - this page is about to go, and its rows with it: also while an
            engine is coming up that would write them, or never comes up. */
-        if (!(await this.storeTail())) {
-            restart?.();
-            return;
-        }
+        if (whole) whole = await this.storeTail();
         writeCarryOver(this.documentId, this.logSession);
-        this.carryOverPrepared = true;
+        this.carryOverPrepared = whole;
         this.watchCarryOver(restart);
     }
 
