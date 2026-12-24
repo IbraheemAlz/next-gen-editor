@@ -83,6 +83,44 @@ fn a_key_over_struck_text_moves_the_caret_alone() {
     }
 }
 
+/// A range that is named, not selected (a cut whose selection moved on, a
+/// host's replacement with nothing): the same.
+#[test]
+fn a_struck_range_that_is_named_is_struck_once() {
+    let lines = ["one two three", "four five", "end"].map(p);
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    for cell in [false, true] {
+        let body = match cell {
+            true => in_a_cell(&lines),
+            false => lines.concat(),
+        };
+        let mut e = open(&docx_with_styles(&body, ""));
+        track(&mut e, true);
+        for (from, to) in [((0, 4), (0, 8)), ((0, 13), (1, 4))] {
+            select(&mut e, cell, from, to);
+            let sel = e.selection.clone().expect("the range");
+            let (start, end) = (sel.anchor, sel.caret);
+            let range = BridgeLogicalRange {
+                start: start.clone(),
+                end: end.clone(),
+            };
+            let delete = Command::DeleteRange {
+                range: range.clone(),
+            };
+            let text = String::new();
+            let replace = Command::ReplaceRange { range, text };
+            select(&mut e, cell, (2, 3), (2, 3));
+            done(apply(&mut e, delete.clone()));
+            for (cmd, lands) in [(delete, end), (replace, start)] {
+                let what = format!("cell {cell}, {cmd:?}");
+                select(&mut e, cell, (2, 3), (2, 3));
+                only_moves(&mut e, &what, &|e| done(apply(e, cmd.clone())));
+                assert_eq!(caret(&e), lands, "{what}");
+            }
+        }
+    }
+}
+
 #[test]
 fn it_is_so_in_every_story() {
     for area in [

@@ -20603,8 +20603,9 @@ impl Engine {
         self.selection_changed()
     }
 
-    /// `new` is what a deletion made of `doc`, the tree the selection is in
-    /// (the body, or the open story's), and `caret` where the caret goes.
+    /// `new` is what a deletion, or a text in the place of another one, made
+    /// of `doc`, the tree the selection is in (the body, or the open story's),
+    /// and `caret` where the caret goes.
     /// Issue #1446 — in review mode all of it can be struck already: then
     /// `new` is `doc` itself and the caret goes over it. It may go far: struck
     /// text stays, and the page behind a long passage is not laid out yet.
@@ -20615,11 +20616,12 @@ impl Engine {
         caret: BridgeLogicalPos,
     ) -> Event {
         let laid_out = self.lazy_layout.min_target_y;
-        let nothing_new = new.blocks.ptr_eq(&doc.blocks);
-        let reply = match self.story_active() {
-            _ if nothing_new => self.caret_goes_over(caret),
-            true => self.commit_story_edit(&new, caret),
-            false => self.commit_edit(new, caret),
+        let reply = if new.blocks.ptr_eq(&doc.blocks) {
+            self.caret_goes_over(caret)
+        } else if self.story_active() {
+            self.commit_story_edit(&new, caret)
+        } else {
+            self.commit_edit(new, caret)
         };
         self.caret_arrived(laid_out, reply)
     }
@@ -22552,7 +22554,7 @@ impl Engine {
         } else {
             base.insert_text(at.clone(), &text)
         };
-        let doc = self.undo.current();
+        let doc = self.undo.current().clone();
         let new_doc = doc.text_in_its_control(new_doc, (&from, &to), &at, text.len() as u32);
         let new_doc = restyle_replacement(new_doc, replaced, &start, text.len());
         /* Issue #512 audit: `start` came out of `resolve_edit_range`, i.e.
@@ -22561,7 +22563,7 @@ impl Engine {
             path: start.path,
             offset: start.offset + text.len() as u32,
         };
-        self.commit_edit(new_doc, caret)
+        self.commit_deletion(&doc, new_doc, caret)
     }
 
     /// Sprint 14 (#14) — when track-changes is on, mark the range as
