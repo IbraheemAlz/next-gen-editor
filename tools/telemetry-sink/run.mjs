@@ -19,6 +19,7 @@
  * Usage:
  *   node run.mjs                      — port 4319, ./telemetry.jsonl
  *   node run.mjs --port 4500 --out /tmp/x.jsonl
+ *   node run.mjs --port 4500,4501     — the first of them that is free
  *
  * Endpoints:
  *   POST /telemetry  — ingest one TelemetryBatch (JSON body; `sendBeacon`'s
@@ -33,6 +34,8 @@
 import { createServer } from 'node:http';
 import { appendFile, mkdir } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
+import { listenOnFirstFree } from '../lib/listen.mjs';
+import { parsePort } from '../lib/port.mjs';
 
 const argv = process.argv.slice(2);
 const argValue = (flag, fallback) => {
@@ -40,7 +43,7 @@ const argValue = (flag, fallback) => {
     return i >= 0 && i + 1 < argv.length ? argv[i + 1] : fallback;
 };
 
-const port = Number.parseInt(argValue('--port', '4319'), 10);
+const ports = argValue('--port', '4319').split(',').map((p) => parsePort(p, '--port'));
 const outPath = resolve(argValue('--out', './telemetry.jsonl'));
 const ingestPath = argValue('--path', '/telemetry');
 
@@ -84,7 +87,7 @@ const server = createServer((req, res) => {
         return;
     }
 
-    const url = new URL(req.url ?? '/', `http://localhost:${port}`);
+    const url = new URL(req.url ?? '/', 'http://localhost');
 
     if (req.method === 'GET' && url.pathname === '/health') {
         res.writeHead(200, { 'Content-Type': 'text/plain' });
@@ -129,7 +132,16 @@ const server = createServer((req, res) => {
     res.end();
 });
 
-server.listen(port, () => {
-    console.log(`[telemetry-sink] listening on http://localhost:${port}${ingestPath}`);
-    console.log(`[telemetry-sink] writing JSONL to ${outPath}`);
-});
+const port = await listenOnFirstFree(
+    ports,
+    (port) =>
+        new Promise((done, failed) => {
+            server.once('error', failed);
+            server.listen(port, () => {
+                server.off('error', failed);
+                done();
+            });
+        }),
+);
+console.log(`[telemetry-sink] writing JSONL to ${outPath}`);
+console.log(`[telemetry-sink] listening on http://localhost:${port}${ingestPath}`);

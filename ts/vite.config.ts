@@ -22,7 +22,8 @@ const REPO_ROOT = path.resolve(__dirname, '..');
  * (or a developer) hits `localhost:<port>`, it has no way to tell *which*
  * checkout answered short of this line. Printing the served absolute path
  * + short commit SHA on every boot makes a mismatch visible at a glance
- * instead of specs silently exercising the wrong tree.
+ * instead of specs silently exercising the wrong tree. The `X-NGE-Root` header
+ * (below) says the same to `tools/lib/dev-server.mjs`.
  */
 function printCheckoutBanner(): Plugin {
     return {
@@ -68,7 +69,7 @@ export default defineConfig({
     base: './',
     plugins: [solid(), printCheckoutBanner(), slowEngineOnDemand()],
     server: {
-        headers: isolationHeaders,
+        headers: { ...isolationHeaders, 'X-NGE-Root': encodeURIComponent(REPO_ROOT) },
         port: 5173,
         strictPort: true,
         /**

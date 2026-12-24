@@ -796,14 +796,16 @@ flag. The SDK packages (`@nge/core`, `@nge/ui`) install no globals.
   Playwright ports are per-checkout too (issue #205): `ts/playwright.config.ts`
   derives its port from a stable hash of the absolute repo path (5200–5999)
   instead of a fixed 5173, so a sibling worktree's already-running Vite
-  server can no longer be silently reused as the wrong tree under test —
-  override with `PW_PORT`, or opt back into reuse with `PW_REUSE_SERVER=1`.
+  server can no longer be silently reused as the wrong tree under test. Two
+  checkouts can hash to one port: a server takes the next one when it is held
+  and tells Playwright which (issue #621). `PW_PORT` / `PW_TELEMETRY_PORT`
+  (issue #792) are an order; `PW_REUSE_SERVER=1` opts back into reuse.
   The `tools/*` browser harnesses (`perf`, `memory-profile`, `pdf-validate`,
   `visual-diff`) resolve the very same port (issue #470): the derivation
   lives in ONE module, `tools/lib/port.mjs` (imported by
   `playwright.config.ts`, the telemetry specs and the harnesses), and
   `tools/lib/dev-server.mjs` `ensureDevServer` picks the origin as `URL` >
-  `PW_PORT` > the path hash, reuses a server already answering there and
+  `PW_PORT` > the path hash, reuses this checkout's server there and
   otherwise boots `pnpm exec vite --port N --strictPort` itself (stopped on
   exit). Each report header names the measured URL; they no longer assume
   5173 (`URL=http://localhost:5173` still pins a harness to a server you
