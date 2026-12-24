@@ -53,6 +53,8 @@ mod tab_stop_tests;
 #[doc(hidden)]
 pub mod test_fixtures;
 #[cfg(test)]
+mod text_color_tests;
+#[cfg(test)]
 mod text_ground_tests;
 #[cfg(test)]
 mod word_look_tests;

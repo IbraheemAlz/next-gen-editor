@@ -145,7 +145,9 @@ fn tile(
         for c in 0..n {
             let run = format.layer(r, c).map(|l| &l.run);
             let mut out = bridge::TableStyleTileCell {
-                text: run.and_then(|r| r.color).map(css),
+                text: run
+                    .and_then(|r| r.resolve_color(doc.theme.as_deref()))
+                    .map(css),
                 bold: run.and_then(|r| r.bold).unwrap_or(false),
                 ..Default::default()
             };

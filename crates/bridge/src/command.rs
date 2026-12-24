@@ -2665,6 +2665,7 @@ pub struct BridgeSpanStylePatch {
     pub underline: Option<UnderlineStyle>,
     pub strike: Option<bool>,
     pub font_size: Option<f32>,
+    /// As [`TextAttrsPatch::color`]: transparent = "Automatic".
     pub color: Option<Color>,
     pub bg_color: Option<Color>,
     pub font_family: Option<String>,
@@ -2734,7 +2735,10 @@ pub struct TextAttrsPatch {
     pub strike: Option<bool>,
     pub font_family: Option<String>,
     pub font_size: Option<f32>,
+    /// The text's colour. Fully transparent = "Automatic" (issue #1070):
+    /// black or white by what the text stands on, whatever its style says.
     pub color: Option<Color>,
+    /// The colour behind the text. Fully transparent = none.
     pub bg_color: Option<Color>,
     pub script: Option<VerticalScript>,
     pub language: Option<String>,

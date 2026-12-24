@@ -32,6 +32,7 @@ import {
 } from '@nge/core';
 import { Dialog } from './Dialog';
 import { NumberField } from './NumberField';
+import { AUTOMATIC_COLOR, fromHex } from './pagePalette';
 import { MAX_SPACING_PT, SPACING_STEP_PT, formatSpacingPt, parseSpacingPt } from './spacingPt';
 import './StyleEditDialog.css';
 
@@ -42,12 +43,9 @@ const TEXT_SWATCHES: string[] = [
     '#ff9900', '#38761d', '#1155cc', '#9900ff',
 ];
 
-function hexToColor(hex: string): Color | undefined {
-    const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
-    if (!m) return undefined;
-    const v = parseInt(m[1]!, 16);
-    return { r: (v >> 16) & 0xff, g: (v >> 8) & 0xff, b: v & 0xff, a: 255 };
-}
+/** The text colour chosen: a swatch, or `'automatic'` (issue #1070). */
+const colorOf = (chosen: string): Color | undefined =>
+    chosen === 'automatic' ? AUTOMATIC_COLOR : fromHex(chosen);
 
 /** Tri-state checkbox: `undefined` renders as the native indeterminate
  *  dash ("Leave unchanged"); a click resolves it to true/false. */
@@ -209,7 +207,7 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                   underline: undefined,
                   strike: undefined,
                   font_size: fontSize(),
-                  color: hex !== undefined ? hexToColor(hex) : undefined,
+                  color: hex !== undefined ? colorOf(hex) : undefined,
                   bg_color: undefined,
                   font_family: undefined,
                   caps: undefined,
@@ -382,6 +380,19 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                             role="group"
                             aria-labelledby="nge-style-edit-color-label"
                         >
+                            <button
+                                class="nge-btn nge-btn--sm"
+                                type="button"
+                                aria-pressed={colorHex() === 'automatic'}
+                                data-active={colorHex() === 'automatic'}
+                                onClick={() =>
+                                    setColorHex(
+                                        colorHex() === 'automatic' ? undefined : 'automatic',
+                                    )
+                                }
+                            >
+                                Automatic
+                            </button>
                             <For each={TEXT_SWATCHES}>
                                 {(sw) => (
                                     <button

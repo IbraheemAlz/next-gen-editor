@@ -422,10 +422,11 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
             None => {}
         }
     }
-    if style.color.is_some() || style.color_theme.is_some() {
-        /* Issue #355 — `w:val` stays the cached RGB (`auto` when only the
-        theme half is known); the theme attributes follow as read. */
-        let mut s = match style.color {
+    if style.says_color() {
+        /* Issue #355 — `w:val` stays the cached RGB (`auto` for the automatic
+        colour and when only the theme half is known); the theme attributes
+        follow as read. */
+        let mut s = match style.named_color() {
             Some([r, g, b, _]) => format!("<w:color w:val=\"{r:02X}{g:02X}{b:02X}\""),
             None => String::from("<w:color w:val=\"auto\""),
         };

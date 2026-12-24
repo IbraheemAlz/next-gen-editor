@@ -19,7 +19,7 @@ use bridge::{
 use engine::snapshot::SnapshotError;
 /* Issue #598 — the ONE word model (Ctrl+arrows, Ctrl+Backspace / Delete;
 double-click and the drag by words read it through `Paragraph::word_bounds`). */
-use engine::text_ground::automatic_text_color;
+use engine::text_ground::{automatic_text_color, text_color};
 use engine::words::{word_stop_backward, word_stop_forward};
 use engine::{
     Alignment as EngineAlignment, BlockPath as EngineBlockPath, DocumentTree,
@@ -3154,12 +3154,13 @@ fn resolved_attrs(patch: &TextAttrsPatch, default_size: f32) -> TextAttrs {
         strike: patch.strike.unwrap_or(false),
         font_family: patch.font_family.clone().unwrap_or_default(),
         font_size: patch.font_size.unwrap_or(default_size),
-        color: patch.color.unwrap_or(Color {
+        color: patch.color.filter(|c| c.a != 0).unwrap_or(Color {
             r: 0,
             g: 0,
             b: 0,
             a: 255,
         }),
+        color_automatic: patch.color.is_none_or(|c| c.a == 0),
         bg_color: patch.bg_color,
         script: patch.script.unwrap_or(VerticalScript::Normal),
         language: patch.language.clone().unwrap_or_default(),
@@ -11227,7 +11228,7 @@ fn patch_to_span_style(attrs: &TextAttrsPatch) -> SpanStyle {
 fn patch_to_latin_span_style(attrs: &TextAttrsPatch) -> SpanStyle {
     SpanStyle {
         font_size: attrs.font_size,
-        color: attrs.color.map(|c| [c.r, c.g, c.b, c.a]),
+        color: attrs.color.map(|c| text_color([c.r, c.g, c.b, c.a])),
         bold: attrs.bold,
         italic: attrs.italic,
         /* Bridge → engine underline variant mapping (1:1 by name). */
@@ -19525,7 +19526,8 @@ impl Engine {
             caret.full.clone()
         };
         let default_size = self.layout_cfg.as_ref().map_or(16.0, |c| c.px_size);
-        let [r, g, b, a] = style.color.unwrap_or(caret.automatic_color);
+        let named = style.resolve_color(self.undo.current().theme.as_deref());
+        let [r, g, b, a] = named.unwrap_or(caret.automatic_color);
         let underline =
             engine_to_bridge_underline(style.underline.unwrap_or(engine::UnderlineStyle::None));
         TextAttrs {
@@ -19543,6 +19545,7 @@ impl Engine {
                 .unwrap_or_default(),
             font_size: style.font_size.unwrap_or(default_size),
             color: Color { r, g, b, a },
+            color_automatic: named.is_none(),
             bg_color: style.shading().map(|[r, g, b, a]| Color { r, g, b, a }),
             /* Map the engine's `VertAlign` (Baseline / Superscript /
             Subscript) to the bridge's `VerticalScript`
@@ -23710,7 +23713,7 @@ impl Engine {
                 underline: r.underline.map(bridge_to_engine_underline),
                 strike: r.strike,
                 font_size: r.font_size,
-                color: r.color.map(|c| [c.r, c.g, c.b, c.a]),
+                color: r.color.map(|c| text_color([c.r, c.g, c.b, c.a])),
                 bg_color: None,
                 highlight: None,
                 font_family: r
@@ -37534,6 +37537,10 @@ mod word_look_tests;
 /// shading.
 #[cfg(test)]
 mod text_ground_tests;
+
+/// Issue #1070 — the text colour "Automatic".
+#[cfg(test)]
+mod text_color_tests;
 
 /// Issue #913 — toggle properties set in several styles.
 #[cfg(test)]

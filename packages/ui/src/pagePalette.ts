@@ -62,6 +62,9 @@ export const STANDARD_COLORS: readonly PaletteColor[] = [
     { hex: '#7030a0', name: 'Purple' },
 ];
 
+/** Word's "Automatic" for the colour of text (issue #1070). */
+export const AUTOMATIC_COLOR: Color = { r: 0, g: 0, b: 0, a: 0 };
+
 export function toHex(c: Color): string {
     return `#${[c.r, c.g, c.b].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
 }

@@ -6,12 +6,15 @@
  * Each click on a swatch and each Enter in the hex box is exactly one command
  * (an `<input type="color">` wheel sent one per mouse move and flooded the
  * worker). The bar shows the colour at the caret; the highlight shows the last
- * one used where the text has none.
+ * one used where the text has none. The text's first colour is Word's
+ * "Automatic" (issue #1070): black or white by what the text stands on, over
+ * whatever its style says.
  */
 import { createSignal, For, Show, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
 import { createPopover } from './createPopover';
 import { Chevron, Icon, type IconName } from './icons';
+import { AUTOMATIC_COLOR } from './pagePalette';
 import { protectionGate, type ProtectionGate } from './protectionGate';
 import './ColorPickers.css';
 
@@ -53,6 +56,9 @@ export interface ColorButtonProps {
     color: string | undefined;
     /** The button that takes the colour away. */
     clearLabel: string;
+    /** It is the first row, above the colours, and says whether it is what
+     *  the text has. */
+    automatic?: boolean | undefined;
     disabled?: boolean;
     gate: ProtectionGate;
     onPick: (rgb: Rgb, hex: string) => void;
@@ -115,9 +121,26 @@ const Palette: Component<
         onHex: (hex: string) => void;
     }
 > = (props) => {
-    const [draft, setDraft] = createSignal(props.color ?? '');
+    const shown = () => (props.automatic ? undefined : props.color?.toLowerCase());
+    const [draft, setDraft] = createSignal(shown() ?? '');
     return (
         <div class="nge-popover nge-color__popover" aria-label={props.label} {...props.box}>
+            <Show when={props.automatic !== undefined}>
+                <button
+                    class="nge-btn nge-color__automatic"
+                    type="button"
+                    aria-pressed={props.automatic}
+                    data-active={props.automatic}
+                    onClick={() => props.onClear()}
+                >
+                    <span
+                        class="nge-color__ink"
+                        style={{ background: '#000000' }}
+                        aria-hidden="true"
+                    />
+                    {props.clearLabel}
+                </button>
+            </Show>
             <div class="nge-color__grid" role="grid">
                 <For each={props.swatches}>
                     {(swatch) => (
@@ -128,7 +151,7 @@ const Palette: Component<
                             aria-label={swatch}
                             title={swatch}
                             style={{ background: swatch }}
-                            data-active={swatch === props.color?.toLowerCase()}
+                            data-active={swatch === shown()}
                             onClick={() => props.onHex(swatch)}
                         />
                     )}
@@ -152,9 +175,15 @@ const Palette: Component<
                         }}
                     />
                 </label>
-                <button class="nge-btn nge-btn--sm" type="button" onClick={() => props.onClear()}>
-                    {props.clearLabel}
-                </button>
+                <Show when={props.automatic === undefined}>
+                    <button
+                        class="nge-btn nge-btn--sm"
+                        type="button"
+                        onClick={() => props.onClear()}
+                    >
+                        {props.clearLabel}
+                    </button>
+                </Show>
             </div>
         </div>
     );
@@ -195,10 +224,14 @@ export const ColorPickers: Component = () => {
                 icon="text-color"
                 swatches={TEXT_SWATCHES}
                 color={text()}
-                clearLabel="Reset"
+                clearLabel="Automatic"
+                automatic={state.attrsAtCaret()?.color_automatic ?? false}
                 gate={gate}
                 onPick={([r, g, b]) => void cmd.setColor(r, g, b)}
-                onClear={() => void cmd.setColor(0, 0, 0)}
+                onClear={() => {
+                    const { r, g, b, a } = AUTOMATIC_COLOR;
+                    void cmd.setColor(r, g, b, a);
+                }}
             />
         </>
     );

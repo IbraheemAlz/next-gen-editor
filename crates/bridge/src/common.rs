@@ -575,7 +575,13 @@ pub struct TextAttrs {
     pub strike: bool,
     pub font_family: String,
     pub font_size: f32,
+    /// The colour the text is shown in.
     pub color: Color,
+    /// Issue #1070 — nothing gives the text a colour, or it says "automatic":
+    /// `color` is black or white, by what the text stands on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[tsify(optional)]
+    pub color_automatic: bool,
     pub bg_color: Option<Color>,
     pub script: VerticalScript,
     pub language: String,

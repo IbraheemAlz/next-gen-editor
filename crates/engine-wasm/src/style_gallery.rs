@@ -11,18 +11,17 @@ impl Engine {
     /// story is being edited.
     pub(crate) fn do_get_style_gallery(&self) -> Event {
         let doc = self.undo.current();
+        let rows = |entries: Vec<engine::GalleryEntry>| {
+            entries.into_iter().map(|e| on_the_wire(e, doc)).collect()
+        };
         Event::StyleGallery {
-            paragraph_styles: doc.style_gallery().into_iter().map(on_the_wire).collect(),
-            character_styles: doc
-                .character_gallery()
-                .into_iter()
-                .map(on_the_wire)
-                .collect(),
+            paragraph_styles: rows(doc.style_gallery()),
+            character_styles: rows(doc.character_gallery()),
         }
     }
 }
 
-fn on_the_wire(entry: engine::GalleryEntry) -> bridge::StyleGalleryEntry {
+fn on_the_wire(entry: engine::GalleryEntry, doc: &DocumentTree) -> bridge::StyleGalleryEntry {
     bridge::StyleGalleryEntry {
         preview: entry.preview.map(|run| bridge::StylePreview {
             font_size_pt: run.font_size,
@@ -32,7 +31,9 @@ fn on_the_wire(entry: engine::GalleryEntry) -> bridge::StyleGalleryEntry {
             strike: run.strike.unwrap_or(false),
             caps: run.caps.unwrap_or(false),
             small_caps: run.small_caps.unwrap_or(false),
-            color: run.color.map(rgba_to_bridge_color),
+            color: run
+                .resolve_color(doc.theme.as_deref())
+                .map(rgba_to_bridge_color),
         }),
         id: entry.id,
         name: entry.name,

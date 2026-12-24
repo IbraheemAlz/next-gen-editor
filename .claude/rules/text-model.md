@@ -36,10 +36,13 @@ paths:
 - A list button puts a paragraph of the default style into List Paragraph and takes it out again. A line that holds only a
   picture is not stretched by the line spacing.
 - **The colour of text that names none (#1019)** is black on a light ground, white on a dark one:
-  `engine::text_ground::automatic_text_color` (luma below 60; `w:color auto` = none). The ground is the nearest of run
+  `engine::text_ground::automatic_text_color` (luma below 60). The ground is the nearest of run
   shading, paragraph shading, cell, text box, page; a highlight never counts, nor does a gradient (not measured). Layout
   carries it in `StyleContext::ground` (`on(fill)` where a container opens), so every painter and cache key has it; the
   caret asks `text_ground_at` / `text_box_look`. It is read, NEVER written: no colour goes into the model or the file.
+- **"Automatic" is a value of its own (#1070):** `w:color auto` and the first row of the colour menu are
+  `SpanStyle::color = AUTOMATIC` (transparent, on the wire too), which switches off the colour of every style below it.
+  Whoever wants to know the text's colour asks `SpanStyle::{named_color, resolve_color}`, never the field.
 - **Two colours lie behind text (#1026):** `SpanStyle::highlight` (`<w:highlight>`) over `bg_color` (`<w:shd>`), each with a
   "none" (`NO_COLOR`) that switches off what a style gives. Painters, clipboard and exports read `shading()`; a tool sets
   both through `with_color_behind` (Word's 16 colours are a highlight, any other a shading).

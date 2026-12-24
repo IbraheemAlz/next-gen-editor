@@ -3147,6 +3147,8 @@ pub struct SpanStyle {
     /// as before.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font_size_cs: Option<f32>,
+    /// `<w:color w:val>`; `auto` is [`text_ground::AUTOMATIC`]. What text is
+    /// painted in is [`Self::resolve_color`]'s to say.
     pub color: Option<[u8; 4]>,
     pub bold: Option<bool>,
     /// Issue #104 — `<w:bCs>`: the complex-script twin of [`Self::bold`].
@@ -3490,6 +3492,7 @@ impl SpanStyle {
         `w:hAnsi`) claims those two, a complex-script one (`w:cs`) the
         `cs` slot, so a Latin-only font pick leaves the Arabic text on
         its theme face. */
+        let recolors = patch.says_color();
         let names_latin = patch.names_latin_family();
         let claims = theme::SlotClaims {
             latin: patch.font_bindings.is_none() && names_latin,
@@ -3515,7 +3518,7 @@ impl SpanStyle {
         };
         /* Issue #355 — a level that sets a colour (`<w:color>`, the colour
         picker) replaces the theme binding with its own (or none). */
-        let color_theme = if patch.color.is_some() || patch.color_theme.is_some() {
+        let color_theme = if recolors {
             patch.color_theme
         } else {
             self.color_theme

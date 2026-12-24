@@ -1700,8 +1700,8 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   regenerated `w:hAnsi`); a
   changed `<w:rFonts>` / `<w:u>` keeps its unowned attributes
   (`w:eastAsia`, `w:hint`, `w:color`); a source child the model reads as
-  nothing (`<w:rFonts w:hint="cs"/>`, `<w:color w:val="auto"/>`) is
-  re-emitted. `<w:rStyle>` is never resurrected.
+  nothing (`<w:rFonts w:hint="cs"/>`) is re-emitted (`w:color auto` is a
+  value, #1070). `<w:rStyle>` is never resurrected.
 - `raw_font_family` (a family the registry does not ship) follows the
   chosen `font_slot` like `font_family` does (issue #424): a
   complex-script-only edit writes it to `w:cs` and leaves the Latin

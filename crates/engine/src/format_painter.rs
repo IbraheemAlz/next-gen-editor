@@ -37,7 +37,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bounds_repair::{repair_para_props, repair_span_style_sizes};
 use crate::clear_format::{paragraph_look_fragments, repainted_run};
-use crate::text_ground::NO_COLOR;
+use crate::text_ground::{AUTOMATIC, NO_COLOR};
 use crate::{
     BlockPath, CharAdvanced, DocumentTree, LogicalPos, ParaProperties, Paragraph, RangeTarget,
     ReviewStamp, SpanStyle, StyleCascade, UnderlineStyle, VertAlign, mutate_format_in_top,
@@ -109,8 +109,9 @@ struct CopiedParagraph {
 
 /// `style` with every formatting property spelled: a size and a font no
 /// level names from `defaults` (what layout falls back to), an unset on/off
-/// property as off, no underline, the baseline, black, no highlight. Only the
-/// formatting: no character style, language or unmodeled child.
+/// property as off, no underline, the baseline, the automatic colour, no
+/// highlight. Only the formatting: no character style, language or unmodeled
+/// child.
 fn spelled(defaults: &SpanStyle, style: SpanStyle) -> SpanStyle {
     let mut s = style;
     s.font_size = s.font_size.or(defaults.font_size);
@@ -143,8 +144,8 @@ fn spelled(defaults: &SpanStyle, style: SpanStyle) -> SpanStyle {
     s.vert_align.get_or_insert(VertAlign::Baseline);
     s.highlight.get_or_insert(NO_COLOR);
     s.bg_color.get_or_insert(NO_COLOR);
-    if s.color.is_none() && s.color_theme.is_none() {
-        s.color = Some([0, 0, 0, 255]);
+    if !s.says_color() {
+        s.color = Some(AUTOMATIC);
     }
     s.char_style = None;
     s.lang = None;
