@@ -508,7 +508,7 @@ impl Search<'_> {
                     boxes.push((io.at, &story.body));
                 }
             }
-            boxes.sort_by_key(|(at, _)| *at);
+            crate::sort::by_key(&mut boxes, |(at, _)| *at);
         }
         if found.is_empty() && boxes.is_empty() {
             return;

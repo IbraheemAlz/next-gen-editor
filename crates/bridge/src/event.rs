@@ -853,6 +853,10 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         link: Option<LinkInfo>,
+        /// Issue #133 — the note whose reference is there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        note: Option<NoteTip>,
     },
 
     /// Issue #845 — reply to [`crate::Command::Find`].
@@ -1144,6 +1148,17 @@ pub struct CaptionLabel {
     pub below: Vec<String>,
 }
 
+/// Issue #133 — what a pointer resting on a note's reference is shown.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq)]
+pub struct NoteTip {
+    /// The note's text, a line per paragraph; a long one is cut.
+    pub text: String,
+    /// The reference, as `LinkInfo.rect`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub rect: Option<Rect>,
+}
+
 /// Issues #846 / #149 — one link of the document.
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq)]
 pub struct LinkInfo {
@@ -1385,8 +1400,8 @@ error_kinds! {
     /// The command is body-only (or text-box-only) and a note, text box,
     /// header or footer is being edited.
     InStory,
-    /// The command is not supported inside a table cell (fields, notes,
-    /// text boxes, page / section breaks).
+    /// The command is not supported inside a table cell (text boxes,
+    /// section breaks).
     InTableCell,
     /// `SetFieldInstruction` found no field at the caret.
     NoFieldAtCaret,
@@ -2669,7 +2684,7 @@ pub struct A11yCell {
 /// One incremental patch to the mirrored accessibility tree (Backlog #10).
 ///
 /// Patches in a delta apply in order against the current node list: a
-/// `Shift` first, then every `Update`, then either the `Insert`s (ascending
+/// `Shift` first, then every `Update` and `UpdateRegion`, then either the `Insert`s (ascending
 /// index) or the `Remove`s — a prefix/suffix diff only ever grows or shrinks one contiguous
 /// region, so a single delta never mixes inserts and removes — and last the
 /// `Relabel`s, whose indices are therefore those of the final list.
@@ -2683,6 +2698,16 @@ pub enum A11yPatch {
     /// Replace the node at `index` in place — its content or structure
     /// changed (the common case: a keystroke lands in one paragraph).
     Update { index: u32, node: A11yNode },
+    /// Issue #216 — replace one region inside the node at `index`, a table or
+    /// a header / footer part of which nothing else changed: the note or the
+    /// text box whose [`A11yNote::id`] / [`A11yTextBox::id`] is `id`, wherever
+    /// it stands in there. A letter typed in the note of a cell says that note,
+    /// not its table.
+    UpdateRegion {
+        index: u32,
+        id: String,
+        node: A11yNode,
+    },
     /// Insert a new node at `index`, shifting later nodes down.
     Insert { index: u32, node: A11yNode },
     /// Remove the node at `index`, shifting later nodes up.

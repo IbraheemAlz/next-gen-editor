@@ -45,6 +45,8 @@ mod reader_hardening_tests;
 mod reader_well_formed_tests;
 mod restored_settings;
 pub mod schema;
+#[cfg(test)]
+mod schema_required_tests;
 pub mod style_resolver;
 #[cfg(test)]
 mod style_tabs_tests;

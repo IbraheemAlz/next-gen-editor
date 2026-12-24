@@ -26,14 +26,14 @@
 
 use crate::{
     Alignment, DocumentTheme, DocumentTree, FontBinding, Indent, LineHeight, ParaProperties,
-    ParagraphStyle, RunFontBindings, SpanStyle, StyleCascade, TabKind, TabLeader, TabStop,
-    ThemeColorRef,
+    Paragraph, ParagraphStyle, RunFontBindings, SpanStyle, StyleCascade, TabKind, TabLeader,
+    TabStop, ThemeColorRef,
 };
 
 /// Word's built-in paragraph-style ids a style menu offers before a
 /// document defines them. [`builtin_paragraph_style`] also knows the ones
 /// only a command of their own brings in (`Caption`, `TableofFigures`,
-/// `Header`, `Footer`).
+/// `Header`, `Footer`, `FootnoteText`, `EndnoteText`).
 pub const BUILTIN_PARAGRAPH_STYLES: [&str; 16] = [
     "Normal",
     "NoSpacing",
@@ -297,6 +297,19 @@ pub fn builtin_paragraph_style(id: &str, normal: &str) -> Option<ParagraphStyle>
                 SpanStyle::default(),
             )
         }
+        /* Issue #1069 — the text of a note: 10 pt, single lines, no gap. */
+        "FootnoteText" | "EndnoteText" => (
+            if id == "FootnoteText" {
+                "footnote text".to_owned()
+            } else {
+                "endnote text".to_owned()
+            },
+            ParaProperties {
+                line_height: Some(LineHeight::Auto { twips: 240 }),
+                ..spaced(0, 0)
+            },
+            run(Some(10.0), None, false),
+        ),
         _ => {
             let level = id.strip_prefix("Heading")?.parse::<u8>().ok()?;
             if !(1..=9).contains(&level) {
@@ -306,13 +319,17 @@ pub fn builtin_paragraph_style(id: &str, normal: &str) -> Option<ParagraphStyle>
         }
     };
     let alone = id == "NoSpacing";
-    let stays = alone || matches!(id, LIST_PARAGRAPH | "Header" | "Footer");
+    let stays = alone
+        || matches!(
+            id,
+            LIST_PARAGRAPH | "Header" | "Footer" | "FootnoteText" | "EndnoteText"
+        );
     Some(ParagraphStyle {
         id: id.into(),
         based_on: (!alone).then(|| normal.into()),
         para,
         run,
-        /* Enter in a header goes on in it. */
+        /* Enter in a header or a note goes on in it. */
         next: (!stays).then(|| normal.into()),
         is_default: false,
         /* Issue #658 — Word's own definition carries its gallery
@@ -326,6 +343,15 @@ pub fn builtin_paragraph_style(id: &str, normal: &str) -> Option<ParagraphStyle>
 }
 
 impl DocumentTree {
+    /// Issue #1069 — the empty paragraph a new header, footer or note opens
+    /// with: in Word's style for it (`id`, a built-in one), or in the document's
+    /// own of that name; and this document with that style.
+    pub fn with_paragraph_styled(&self, id: &str) -> (Self, Paragraph) {
+        let (doc, style) = self.with_style_for(id);
+        let paragraph = doc.new_paragraph_in_style(Some(style));
+        (doc, paragraph)
+    }
+
     /// Word's definition of the paragraph style `id` as THIS document gets it
     /// ([`builtin_paragraph_style`], [`settle`]).
     pub(crate) fn builtin_style(&self, id: &str, normal: &str) -> Option<ParagraphStyle> {

@@ -66,7 +66,7 @@ pub fn first_font_size_beyond_bound(doc: &crate::DocumentTree) -> Option<String>
         return Some(format!("default character style: {why}"));
     }
     let mut style_ids: Vec<&String> = doc.styles.keys().collect();
-    style_ids.sort();
+    crate::sort::natural(&mut style_ids);
     for id in style_ids {
         if let Some(why) = doc.styles.get(id).and_then(|s| scan_style(&s.run)) {
             return Some(format!("style {id}: {why}"));
@@ -74,7 +74,7 @@ pub fn first_font_size_beyond_bound(doc: &crate::DocumentTree) -> Option<String>
     }
     /* Issue #801 - the character styles. */
     let mut char_ids: Vec<&String> = doc.char_styles.keys().collect();
-    char_ids.sort();
+    crate::sort::natural(&mut char_ids);
     for id in char_ids {
         if let Some(why) = doc.char_styles.get(id).and_then(|s| scan_style(&s.run)) {
             return Some(format!("character style {id}: {why}"));
@@ -82,7 +82,7 @@ pub fn first_font_size_beyond_bound(doc: &crate::DocumentTree) -> Option<String>
     }
     /* Issue #356 - every table-style part's run properties. */
     let mut table_ids: Vec<&String> = doc.table_styles.keys().collect();
-    table_ids.sort();
+    crate::sort::natural(&mut table_ids);
     for id in table_ids {
         if let Some(why) = doc.table_styles[id]
             .parts
@@ -105,7 +105,7 @@ pub fn first_font_size_beyond_bound(doc: &crate::DocumentTree) -> Option<String>
     }
     let mut stories: Vec<(&String, &Vec<crate::Block>)> =
         doc.headers.iter().chain(doc.footers.iter()).collect();
-    stories.sort_by(|a, b| a.0.cmp(b.0));
+    crate::sort::by(&mut stories, |a, b| a.0.cmp(b.0));
     for (id, blocks) in stories {
         if let Some(why) = scan_blocks(blocks.iter(), 0) {
             return Some(format!("story {id}: {why}"));
@@ -116,7 +116,7 @@ pub fn first_font_size_beyond_bound(doc: &crate::DocumentTree) -> Option<String>
         .iter()
         .chain(doc.endnote_stories.iter())
         .collect();
-    notes.sort_by_key(|(id, _)| **id);
+    crate::sort::by_key(&mut notes, |(id, _)| **id);
     for (id, note) in notes {
         if let Some(why) = scan_blocks(note.body.iter(), 0) {
             return Some(format!("note {id}: {why}"));

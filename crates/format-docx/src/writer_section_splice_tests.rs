@@ -160,7 +160,7 @@ fn a_page_that_changed_says_its_size_and_its_margins() {
     let a4 = PageGeometry::a4();
     let tw = |pt: f32| (pt * 20.0).round() as i64;
     let want = format!(
-        r#"<w:sectPr w:rsidR="00B2"><w:pgSz w:w="{}" w:h="{}"/><w:pgMar w:top="720" w:right="{}" w:bottom="{}" w:left="{}" w:header="{}" w:footer="{}"/><w:docGrid w:linePitch="360"/></w:sectPr>"#,
+        r#"<w:sectPr w:rsidR="00B2"><w:pgSz w:w="{}" w:h="{}"/><w:pgMar w:top="720" w:right="{}" w:bottom="{}" w:left="{}" w:header="{}" w:footer="{}" w:gutter="0"/><w:docGrid w:linePitch="360"/></w:sectPr>"#,
         tw(a4.width),
         tw(a4.height),
         tw(a4.margin_right),

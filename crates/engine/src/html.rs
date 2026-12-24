@@ -813,19 +813,21 @@ pub struct ClipboardHtml {
 /// bulleted (`<ul>`) or numbered (`<ol>`) and which paragraphs are
 /// headings (`<h1>`…`<h6>`).
 pub fn to_clipboard_html(blocks: &[Block], source: &crate::DocumentTree) -> ClipboardHtml {
-    clipboard_html(blocks, source, None, &[])
+    clipboard_html(blocks, source, None, &[], &|| source.note_markers())
 }
 
 /// Issue #968 — [`to_clipboard_html`] with `objects` to write what HTML has no
-/// element for, and (issue #1086) the `notes` that go along
-/// ([`crate::DocumentTree::copied_notes`]).
+/// element for, (issue #1086) the `notes` that go along
+/// ([`crate::DocumentTree::copied_notes`]) and `labels`: the numbers the notes
+/// have on the page (#238).
 pub fn to_clipboard_html_with(
     blocks: &[Block],
     source: &crate::DocumentTree,
     objects: &dyn ObjectWriter,
     notes: &[CopiedNote],
+    labels: crate::NoteLabels,
 ) -> ClipboardHtml {
-    clipboard_html(blocks, source, Some(objects), notes)
+    clipboard_html(blocks, source, Some(objects), notes, labels)
 }
 
 fn clipboard_html(
@@ -833,10 +835,12 @@ fn clipboard_html(
     source: &crate::DocumentTree,
     objects: Option<&dyn ObjectWriter>,
     notes: &[CopiedNote],
+    labels: crate::NoteLabels,
 ) -> ClipboardHtml {
     let in_notes = [crate::NoteKind::Footnote, crate::NoteKind::Endnote]
         .map(|kind| (kind, objects.map(|write| write.in_notes(kind))));
     let mut w = Writer {
+        labels: Some(labels),
         source: Some(source),
         objects: Objects::new(objects),
         embed: true,
@@ -902,7 +906,8 @@ struct Writer<'a> {
     /// The lists whose `data-nge-list-id` is written: their first element
     /// carries it.
     named: Vec<u32>,
-    /// What the document shows for its notes, once one is copied.
+    /// What the document shows for its notes, asked once one is copied.
+    labels: Option<crate::NoteLabels<'a>>,
     markers: OnceCell<HashMap<crate::NoteAnchor, String>>,
     /// Issue #1086 — the notes that are written behind the text.
     notes: &'a [CopiedNote],
@@ -934,6 +939,7 @@ impl Writer<'_> {
     fn pointers_only() -> Self {
         Writer {
             source: None,
+            labels: None,
             objects: Objects::new(None),
             embed: false,
             budget: 0,
@@ -951,8 +957,8 @@ impl Writer<'_> {
 
     /// The number the note `at` shows.
     fn note_marker(&self, at: crate::NoteAnchor) -> String {
-        let shown = self.source.and_then(|doc| {
-            let markers = self.markers.get_or_init(|| doc.note_markers());
+        let shown = self.labels.and_then(|labels| {
+            let markers = self.markers.get_or_init(labels);
             markers.get(&at).cloned()
         });
         shown.unwrap_or_else(|| at.id.to_string())
@@ -1469,7 +1475,7 @@ impl<'a> HtmlTarget<'a> {
                 None => skipped.push((why, 1)),
             }
         }
-        skipped.sort();
+        crate::sort::natural(&mut skipped);
         HtmlAdoption {
             media: self.media.added,
             charts: self.charts,

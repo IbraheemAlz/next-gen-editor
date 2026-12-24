@@ -136,7 +136,8 @@ pub(crate) fn run_page_marks_roundtrip() -> Result<()> {
     println!("[roundtrip] step 211 OK — page colour: only <w:background> and its switch change");
 
     /* 212 — the watermark: one run in each header part. The first section has
-    no header for a first page and gets one, as from Word. */
+    no header for a first page and gets one, as from Word, in the Header style:
+    this package has no `styles.xml` to define it, so it gets one too. */
     let mark = Watermark {
         text: "ممنوع النسخ".into(),
         font: "Arial".into(),
@@ -150,19 +151,26 @@ pub(crate) fn run_page_marks_roundtrip() -> Result<()> {
             let (headers, others): (Vec<_>, Vec<_>) = changed(&source, &saved)
                 .into_iter()
                 .partition(|n| n.starts_with("word/header"));
-            let added = saved.keys().filter(|n| !source.contains_key(*n)).count();
+            let added: Vec<_> = saved.keys().filter(|n| !source.contains_key(*n)).collect();
             ensure!(
-                headers.len() == 4 && added == 1 && saved.len() == source.len() + 1,
-                "step 212: {headers:?}"
+                headers.len() == 4
+                    && added == ["word/header4.xml", "word/styles.xml"]
+                    && source.keys().all(|n| saved.contains_key(n)),
+                "step 212: {headers:?}, new: {added:?}"
             );
             ensure!(
                 others
                     == [
                         "[Content_Types].xml",
                         "word/_rels/document.xml.rels",
-                        "word/document.xml"
+                        "word/document.xml",
+                        "word/styles.xml"
                     ],
                 "step 212: {others:?}"
+            );
+            ensure!(
+                saved["word/styles.xml"].contains("w:styleId=\"Header\""),
+                "step 212: the new header's style is not defined"
             );
             ensure!(
                 without_header_references(&saved["word/document.xml"])
