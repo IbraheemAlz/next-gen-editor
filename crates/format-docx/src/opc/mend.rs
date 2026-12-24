@@ -94,7 +94,9 @@ fn is_of_an_object(name: &[u8]) -> bool {
     let theirs = matches!(
         &name[..colon],
         b"wp"
+            | b"wp14"
             | b"a"
+            | b"a14"
             | b"pic"
             | b"wps"
             | b"wpg"
@@ -359,8 +361,8 @@ impl Mender {
         true
     }
 
-    /// A run is next. No drawing holds one but in a box, and a formula holds
-    /// runs of its own: an object that is open here lost its end.
+    /// A run or its text is next. No drawing holds one but in a box, and a
+    /// formula holds runs of its own: an object that is open here lost its end.
     fn leave_object(&mut self) {
         let Some(at) = self.object_around() else {
             return;
@@ -401,23 +403,68 @@ impl Mender {
         if self.open.last().is_some_and(|o| o.kind == Kind::InRun) {
             self.close(None);
         }
-        let around = self.nearest(STRUCTURE, &[]).map(|at| self.open[at].kind);
-        if !matches!(around, None | Some(Kind::Run)) {
-            self.room_for_run();
-            self.begin(b"w:r");
+        /* `<mc:Fallback>` holds text, nothing else in an object does. */
+        let in_reading = self.open.last().is_some_and(|o| o.kind == Kind::Wrapper);
+        if !in_reading && self.nearest(STRUCTURE, &[]) < self.object_around() {
+            self.leave_object();
+        }
+        match self.nearest(STRUCTURE, &[]) {
+            None => {}
+            Some(run) if self.open[run].kind == Kind::Run => {
+                let mut inside = self.open[run + 1..].iter();
+                if let Some(properties) = inside.position(|o| o.name == b"w:rPr") {
+                    self.close_down_to(run + 1 + properties);
+                }
+            }
+            Some(_) => {
+                self.room_for_run();
+                self.begin(b"w:r");
+            }
         }
     }
 
-    /// One reading of a choice is next; in a run a choice that lost its start
-    /// gets another.
-    fn room_for_reading(&mut self) {
+    /// The element `name` is next, in no object: one that is an object stands
+    /// in a run, a formula beside the runs.
+    fn room_for_object(&mut self, name: &[u8]) {
+        let around = self.nearest(STRUCTURE, &[]).map(|at| self.open[at].kind);
+        let in_run = around == Some(Kind::Run);
+        match name {
+            b"w:drawing" | b"w:pict" | b"w:object" => self.room_for_text(),
+            b"mc:AlternateContent" if in_run => self.room_for_text(),
+            b"m:oMath" | b"m:oMathPara" if in_run => self.room_for_run(),
+            _ => {}
+        }
+    }
+
+    /// One reading of a choice is next. A choice that lost its start gets
+    /// another one, in front of its first reading; `false`: the tag of an older
+    /// reading that is left of a choice stays out, its content stands alone.
+    fn room_for_reading(&mut self, name: &[u8]) -> bool {
         let Some(at) = self.nearest(STRUCTURE, &[]) else {
-            return;
+            return true;
         };
         let mut inside = self.open[at + 1..].iter();
-        if self.open[at].kind == Kind::Run && !inside.any(|o| o.name == b"mc:AlternateContent") {
+        if inside.any(|o| o.name == b"mc:AlternateContent") {
+            return true;
+        }
+        let first = name == b"mc:Choice";
+        if first {
             self.begin(b"mc:AlternateContent");
         }
+        first
+    }
+
+    /// Whether the innermost element is a choice that has a reading: what is
+    /// none stands behind its lost end.
+    fn has_readings(&self) -> bool {
+        let choice = self.open.last();
+        let Some(choice) = choice.filter(|o| o.name == b"mc:AlternateContent") else {
+            return false;
+        };
+        let inside = &self.out[choice.content..];
+        let last = inside.iter().rposition(|&b| b == b'<').unwrap_or(0);
+        let readings = [&b"</mc:Choice"[..], b"</mc:Fallback", b"<mc:Fallback"];
+        readings.iter().any(|tag| inside[last..].starts_with(tag))
     }
 
     fn room_for_section(&mut self) {
@@ -443,14 +490,13 @@ impl Mender {
             self.breaks_objects();
             return true;
         };
-        if matches!(tag, Cow::Owned(_)) {
-            /* An attribute is gone. */
+        let mut attributes = e.attributes();
+        if matches!(tag, Cow::Owned(_)) || attributes.with_checks(false).any(|a| a.is_err()) {
+            /* An attribute is gone, or goes when the part is read. */
             self.breaks_objects();
         }
         let reading = matches!(name, b"mc:Choice" | b"mc:Fallback");
-        let choice = |o: &Open| o.name == b"mc:AlternateContent";
-        if !reading && self.open.last().is_some_and(choice) {
-            /* Nothing else stands right in a choice: its end is missing. */
+        if !reading && self.has_readings() {
             self.close(None);
         }
         if empty && self.is_loose(name) {
@@ -481,11 +527,12 @@ impl Mender {
                 true
             }
             _ => {
-                if reading {
-                    self.room_for_reading();
+                if self.object_around().is_none() {
+                    self.room_for_object(name);
                 }
+                let fits = !reading || self.room_for_reading(name);
                 /* Nothing stands beside the root. */
-                !self.rooted || !self.open.is_empty()
+                fits && (!self.rooted || !self.open.is_empty())
             }
         };
         if !fits {
@@ -520,7 +567,13 @@ impl Mender {
             _ => &[],
         };
         let found = self.open.iter().rposition(|o| o.name == name);
-        let Some(at) = found else { return };
+        let Some(at) = found else {
+            if is_xml_name(name) {
+                /* Its start is lost. */
+                self.breaks_objects();
+            }
+            return;
+        };
         if self.open[at + 1..].iter().any(|o| walls.contains(&o.kind)) {
             return;
         }
@@ -536,6 +589,12 @@ impl Mender {
             Event::Decl(_) if self.out.is_empty() => raw,
             _ => return,
         };
+        /* `;v:rect/>` is a tag that lost its beginning. */
+        let holds_text = |o: &Open| o.kind == Kind::InRun || o.name == b"m:t";
+        let in_text = self.open.last().is_some_and(holds_text);
+        if !in_text && matches!(event, Event::Text(_)) && written.contains(&b'>') {
+            self.breaks_objects();
+        }
         let blank = written.iter().all(u8::is_ascii_whitespace);
         if !self.open.is_empty() || blank || matches!(event, Event::Decl(_)) {
             self.out.extend_from_slice(written);
@@ -835,7 +894,11 @@ mod tests {
             ("cx=", "c;x="),
             /* The quote that is gone hides the tag up to the end. */
             ("cx=\"1\"", "cx=\"1"),
+            ("cx=\"1\"", "cx=;\"1\""),
             ("<wp:docPr", "<!p:docPr"),
+            ("<wp:docPr", ";wp:docPr"),
+            ("<wp:inline>", ";wp:inline>"),
+            ("<wp:inline>", ""),
             ("<w:drawing>", "<w;drawing>"),
             ("<w:drawing><wp:inline><wp:extent", "<w;"),
             ("<w:drawing><wp:inline>", ""),
@@ -882,12 +945,83 @@ mod tests {
                 "{tag}"
             );
         }
+        /* Its first reading is lost: the older one is a shape like any other. */
+        let start = "<mc:AlternateContent><mc:Choice Requires=\"wps\">";
+        let hit = whole.replacen(start, "", 1);
+        let drawings = "<w:drawing><wp:inline/></w:drawing><w:pict><v:rect/></w:pict>";
+        assert_eq!(
+            mend_and_say(&format!("{hit}{TAIL}")),
+            (format!("<w:p><w:r>{drawings}</w:r></w:p>"), false)
+        );
+        let hit = whole.replacen("<mc:Choice", "<mc;Choice", 1);
+        assert_eq!(
+            mend_and_say(&format!("{hit}{TAIL}")),
+            ("<w:p><w:r></w:r></w:p>".to_string(), true)
+        );
         let around = "<mc:AlternateContent><mc:Choice><w:p/></mc:Choice></mc:AlternateContent>\
                       <w:p><w:r><w:t>b</w:t></w:r></w:p>";
         let hit = around.replacen("</mc:A", "</mc;A", 1);
         assert_eq!(
             mend_and_say(&format!("{hit}{TAIL}")),
             (around.to_string(), false)
+        );
+    }
+
+    /// An object is whole, and a tag beside it is lost: it stands in a run, a
+    /// formula beside the runs, and no text stands in it.
+    #[test]
+    fn an_object_stands_where_it_can_be_read() {
+        let picture = "<w:drawing><wp:inline/></w:drawing>";
+        let formula = "<m:oMath><m:r><m:t>1</m:t></m:r></m:oMath>";
+        let text = "<w:r><w:t>b</w:t></w:r>";
+        for (hit, mended) in [
+            (
+                format!("<w:p>{picture}</w:r>{text}</w:p>"),
+                format!("<w:p><w:r>{picture}</w:r>{text}</w:p>"),
+            ),
+            (
+                format!("{picture}</w:r>{text}</w:p>"),
+                format!("<w:p><w:r>{picture}</w:r>{text}</w:p>"),
+            ),
+            (
+                format!("<w:p><w:r><w:rPr><w:b/>{picture}</w:r></w:p>"),
+                format!("<w:p><w:r><w:rPr><w:b/></w:rPr>{picture}</w:r></w:p>"),
+            ),
+            (
+                "<w:p><w:r><w:rPr><w:b/><w:t>b</w:t></w:r></w:p>".to_string(),
+                "<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>b</w:t></w:r></w:p>".to_string(),
+            ),
+            (
+                format!("<w:p><w:r><w:t>a{formula}{text}</w:p>"),
+                format!("<w:p><w:r><w:t>a</w:t></w:r>{formula}{text}</w:p>"),
+            ),
+            (
+                format!(
+                    "<w:p>{}<w:t>b</w:t></w:r></w:p>",
+                    &formula[..formula.len() - 10]
+                ),
+                format!("<w:p>{formula}{text}</w:p>"),
+            ),
+            (
+                format!(
+                    "<w:p><w:r>{}<w:t>b</w:t></w:r></w:p>",
+                    &picture[..picture.len() - 12]
+                ),
+                format!("<w:p><w:r>{picture}<w:t>b</w:t></w:r></w:p>"),
+            ),
+        ] {
+            assert_eq!(
+                mend_and_say(&format!("{hit}{TAIL}")),
+                (mended, false),
+                "{hit}"
+            );
+        }
+        /* A letter of the older reading is no object that lost its end. */
+        let emoji = "<w:p><w:r><mc:AlternateContent><mc:Choice Requires=\"w16se\"/><mc:Fallback>\
+                     <w:t>☺</w:t></mc:Fallback></mc:AlternateContent></w:r></w:p>";
+        assert_eq!(
+            mend_and_say(&format!("{emoji}{TAIL}")),
+            (emoji.to_string(), false)
         );
     }
 
