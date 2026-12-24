@@ -1593,8 +1593,15 @@ fn gen_reference_command(u: &mut Unstructured) -> Option<Command> {
         ];
         Some((*u.choose(&names).ok()?).to_string())
     };
-    Some(match small(u, 6) {
+    Some(match small(u, 7) {
         4 => Command::GetCaptionContext { picture: None },
+        7 => Command::InsertTableOfFigures {
+            label: (*u
+                .choose(&["Figure", "\u{634}\u{643}\u{644}", "a \"b\\ c", ""])
+                .ok()?)
+            .to_string(),
+            with_number: u.arbitrary().ok()?,
+        },
         5 | 6 => Command::InsertCaption {
             label: (*u
                 .choose(&["Figure", "Table", "\u{634}\u{643}\u{644}", "a \"b\\ c", ""])
@@ -2046,7 +2053,8 @@ classify_variants! {
     GetStyleGallery => false,
     InsertTableAtCaret { .. } => false,
     GetBookmarks => false,
-    AddBookmark { .. } => true, // gen_reference_command (#866)
+    InsertTableOfFigures { .. } => true, // gen_reference_command (#866)
+    AddBookmark { .. } => true,
     DeleteBookmark { .. } => true,
     GoToBookmark { .. } => true,
 }
@@ -2849,7 +2857,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 122;
+        const EXPECTED_VARIANT_COUNT: usize = 123;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

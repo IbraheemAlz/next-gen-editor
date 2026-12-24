@@ -38,6 +38,7 @@
 //!    update is the same pass with a resolver that regenerates the
 //!    entry text.
 
+use crate::captions::sequence_name;
 use crate::nesting::for_each_paragraph_nested;
 use crate::{
     Block, BlockPath, DateLanguage, DocumentTree, Field, LogicalPos, Paragraph, PathStep,
@@ -268,9 +269,18 @@ pub enum TypedField {
     },
 }
 
+/// Issue #866 — the captions a table of figures lists: `\c "Figure"`, or
+/// `\a "Figure"`, which leaves the label and the number out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TocCaptions {
+    /// The label, or the name of its `SEQ` fields.
+    pub label: String,
+    pub with_number: bool,
+}
+
 /// Issue #81 — the `TOC` switches the engine honours. TC-entry switches
-/// (`\f`, `\l`), SEQ captions (`\c`, `\a`) and bookmark scoping (`\b`)
-/// are out of scope and round-trip verbatim in the instruction.
+/// (`\f`, `\l`) and bookmark scoping (`\b`) are out of scope and
+/// round-trip verbatim in the instruction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TocSwitches {
     /// `\o "a-b"` — heading outline levels, 1-based inclusive. `None`
@@ -288,6 +298,9 @@ pub struct TocSwitches {
     pub no_page_numbers: Option<(u8, u8)>,
     /// `\t "Style,level,Style,level"` — custom styles mapped to levels.
     pub custom_styles: Vec<(String, u8)>,
+    /// `\c` / `\a`: a table of figures. It lists these captions, no
+    /// headings.
+    pub captions: Option<TocCaptions>,
 }
 
 impl Default for TocSwitches {
@@ -300,6 +313,7 @@ impl Default for TocSwitches {
             use_outline_levels: true,
             no_page_numbers: None,
             custom_styles: Vec::new(),
+            captions: None,
         }
     }
 }
@@ -318,6 +332,16 @@ fn parse_level_range(arg: Option<&str>) -> Option<(u8, u8)> {
 }
 
 impl TocSwitches {
+    /// Word's Insert › Table of Figures: `TOC \h \z \c "Figure"`.
+    pub fn figures(captions: TocCaptions) -> Self {
+        Self {
+            outline_levels: None,
+            use_outline_levels: false,
+            captions: Some(captions),
+            ..Self::default()
+        }
+    }
+
     /// Read the TOC switches off a parsed instruction.
     pub fn from_instruction(ins: &FieldInstruction) -> Self {
         let outline_levels = if ins.has_switch("o") {
@@ -346,7 +370,14 @@ impl TocSwitches {
                 custom_styles.push((name.to_string(), lvl.clamp(1, 9)));
             }
         }
+        let captions = |switch: &str| {
+            ins.switch_arg(switch).map(|label| TocCaptions {
+                label: label.to_owned(),
+                with_number: switch == "c",
+            })
+        };
         Self {
+            captions: captions("c").or_else(|| captions("a")),
             outline_levels,
             hyperlinks: ins.has_switch("h"),
             hide_in_web: ins.has_switch("z"),
@@ -367,6 +398,11 @@ impl TocSwitches {
         }
         if self.hide_in_web {
             out.push_str(" \\z");
+        }
+        if let Some(c) = &self.captions {
+            let switch = if c.with_number { 'c' } else { 'a' };
+            let name = sequence_name(&c.label);
+            out.push_str(&format!(" \\{switch} \"{name}\""));
         }
         if let Some((a, b)) = self.no_page_numbers {
             out.push_str(&format!(" \\n \"{a}-{b}\""));
@@ -1509,6 +1545,7 @@ mod tests {
                     use_outline_levels: false,
                     no_page_numbers: None,
                     custom_styles: vec![],
+                    captions: None,
                 }
             }
         );

@@ -692,6 +692,7 @@ fn toc_switches_from_bridge(s: &bridge::TocSwitches) -> engine::TocSwitches {
         use_outline_levels: s.use_outline_levels,
         no_page_numbers: (!s.page_numbers).then_some((1, 9)),
         custom_styles: Vec::new(),
+        captions: None,
     }
 }
 
@@ -11409,6 +11410,9 @@ impl Engine {
             // `Table.dirty = true` so the writer regenerates on save.
             Command::InsertTable { at, rows, cols } => self.do_insert_table(at, rows, cols),
             Command::InsertTableAtCaret { rows, cols } => self.do_insert_table_at_caret(rows, cols),
+            Command::InsertTableOfFigures { label, with_number } => {
+                self.do_insert_table_of_figures(label, with_number)
+            }
             Command::GetBookmarks => self.do_get_bookmarks(),
             Command::GetCaptionContext { picture } => self.do_get_caption_context(picture),
             Command::InsertCaption {
@@ -19880,22 +19884,11 @@ impl Engine {
                     BandScope::Saved,
                 )
                 .ok()?;
-            let mut first_page: HashMap<u32, usize> = HashMap::new();
-            for (pi, paths) in page_paths.iter().enumerate() {
-                for path in paths {
-                    if let [engine::PathStep::Block(b)] = path.steps.as_slice() {
-                        first_page.entry(*b).or_insert(pi);
-                    }
-                }
-            }
+            let labels = field_layout::first_page_labels(d, &pages, &page_paths);
             Some(
-                d.toc_content_blocks()
-                    .into_iter()
-                    .map(|b| {
-                        let pi = *first_page.get(&b)?;
-                        let n = pages.get(pi)?.page_number;
-                        Some(d.section_for_block(b).page_num.format.render(n))
-                    })
+                d.toc_content_paths()
+                    .iter()
+                    .map(|path| labels.get(path).cloned())
                     .collect(),
             )
         };
@@ -19921,18 +19914,34 @@ impl Engine {
             );
         }
         let sw = toc_switches_from_bridge(&switches);
-        let Some((stub_doc, first)) = self
-            .undo
-            .current()
-            .insert_toc_at(&to_engine_pos(at.clone()), &sw)
-        else {
-            return Event::error_kind(
-                bridge::ErrorKind::UnsupportedHere,
-                "InsertToc: place the caret in a body paragraph outside tables and \
-                          other tables of contents",
-            );
-        };
-        let (new_doc, _) = self.regenerate_tocs_converged(&stub_doc);
+        self.insert_toc(&to_engine_pos(at), &sw, "Table of contents inserted")
+            .unwrap_or_else(|| {
+                Event::error_kind(
+                    bridge::ErrorKind::UnsupportedHere,
+                    "InsertToc: place the caret in a body paragraph outside tables and \
+                              other tables of contents",
+                )
+            })
+    }
+
+    /// Insert the TOC `sw` at `at` and build it; `None` where none can go.
+    pub(crate) fn insert_toc(
+        &mut self,
+        at: &EnginePos,
+        sw: &engine::TocSwitches,
+        said: &str,
+    ) -> Option<Event> {
+        let (stub_doc, first) = self.undo.current().insert_toc_at(at, sw)?;
+        let (mut new_doc, _) = self.regenerate_tocs_converged(&stub_doc);
+        if self.tracking_changes {
+            let len = self.undo.current().paragraph_at_path(&at.path)?.text.len() as u32;
+            let date = self.current_review_date();
+            let review = engine::ReviewStamp {
+                author: &self.review_author,
+                date: &date,
+            };
+            new_doc = new_doc.toc_recorded(first, 0 < at.offset && at.offset < len, review);
+        }
         let after = new_doc
             .toc_regions()
             .into_iter()
@@ -19956,8 +19965,8 @@ impl Engine {
             }
         };
         self.invalidate_layout_snapshot();
-        self.announce(AnnouncementPriority::Polite, "Table of contents inserted");
-        self.commit_edit(new_doc, caret)
+        self.announce(AnnouncementPriority::Polite, said);
+        Some(self.commit_edit(new_doc, caret))
     }
 
     /// `Command::InsertField` (issue #43) — author a PAGE / NUMPAGES /
@@ -33905,7 +33914,7 @@ mod tests {
             let want = format!(
                 "{}\t{}",
                 h.text,
-                page_of(h.block).expect("heading laid out")
+                page_of(h.path.last_block_index().unwrap()).expect("heading laid out")
             );
             assert_eq!(e, &want, "entry for `{}`", h.text);
         }

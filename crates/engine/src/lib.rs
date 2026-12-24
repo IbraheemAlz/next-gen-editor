@@ -296,7 +296,7 @@ pub mod toc;
 pub mod words;
 pub use fields::{
     FieldCodeRefusal, FieldEnv, FieldInstruction, FieldSite, FieldStory, FieldSwitch, PageContext,
-    TocSwitches, TypedField, render_date_time_picture,
+    TocCaptions, TocSwitches, TypedField, render_date_time_picture,
 };
 pub use package::{MediaRef, PackageEntry, SourcePackage};
 pub use protection::{DocumentProtection, FormEdit, FormRegion, ProtectionEdit};

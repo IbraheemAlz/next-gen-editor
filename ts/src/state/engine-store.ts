@@ -14,6 +14,7 @@ import type {
     AttrsMixed,
     BlockPath,
     BridgeStoryRef,
+    Command,
     Direction,
     Event,
     HeaderFooterArea,
@@ -413,6 +414,12 @@ export function selectedPictureRange(): LogicalRange | undefined {
     return { start: at(img.at), end: at(img.at + SENTINEL_LEN) };
 }
 
+const LEAVES_PICTURE: ReadonlySet<string> = new Set<Command['type']>([
+    'INSERT_CAPTION',
+    'INSERT_TABLE_OF_FIGURES',
+    'GO_TO_BOOKMARK',
+]);
+
 /** Clear any selected-image state (e.g. on a caret-placing click). */
 export function clearSelectedImage(): void {
     setSelectedImageSig(null);
@@ -691,8 +698,9 @@ export function createEngineStore(client: EngineClient) {
     /* Issue #866 — these put the caret or the selection somewhere else: the
        picture that was selected no longer is. */
     client.onCommandReply((cmd, evt) => {
-        const leaves = cmd.type === 'INSERT_CAPTION' || cmd.type === 'GO_TO_BOOKMARK';
-        if (leaves && evt.type === 'SELECTION_CHANGED') setSelectedImageSig(null);
+        if (LEAVES_PICTURE.has(cmd.type) && evt.type === 'SELECTION_CHANGED') {
+            setSelectedImageSig(null);
+        }
     });
 
     client.onCommandReply((cmd, evt) => {

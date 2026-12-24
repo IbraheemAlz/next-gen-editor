@@ -192,3 +192,101 @@ fn a_field_update_numbers_the_captions_again() {
     apply(&mut e, Command::UpdateFields);
     assert_eq!(e.undo.depth(), steps + 1, "current fields are no edit");
 }
+
+fn figures(label: &str) -> Command {
+    Command::InsertTableOfFigures {
+        label: label.into(),
+        with_number: true,
+    }
+}
+
+fn cell(row: u32) -> BridgeBlockPath {
+    BridgeBlockPath {
+        steps: vec![
+            BridgePathStep::Block { idx: 1 },
+            BridgePathStep::Cell { row, col: 0 },
+            BridgePathStep::Block { idx: 0 },
+        ],
+    }
+}
+
+/// `top`, a table over two pages (its second row starts the second page),
+/// captioned in both rows.
+fn captioned_table() -> Engine {
+    let mut e = engine_with(
+        DocumentTree::from_paragraphs(["top".into(), "end".into()]).insert_table(
+            EngineBlockPath::top(1),
+            2,
+            1,
+        ),
+    );
+    for row in [0, 1] {
+        caret_at(&mut e, cell(row), 0);
+        let tall = "tall\n".repeat(if row == 0 { 25 } else { 20 });
+        apply(&mut e, Command::PastePlain { text: tall });
+        let caret = e.selection.as_ref().expect("a caret").caret.path.clone();
+        let at = BridgeLogicalPos {
+            path: caret,
+            offset: 0,
+        };
+        let doc = e.undo.current();
+        let caption = Caption {
+            label: "Figure".into(),
+            text: format!("row {row}"),
+            format: PageNumFormat::Decimal,
+            above: false,
+            without_label: false,
+        };
+        let (doc, _) = doc
+            .insert_caption(&to_engine_pos(at).path, &caption, false, None)
+            .expect("in the cell");
+        e.undo.push(doc);
+    }
+    e
+}
+
+#[test]
+fn a_table_of_figures_prints_the_page_of_the_row_its_caption_is_in() {
+    let mut e = captioned_table();
+    caret_at(&mut e, BridgeBlockPath::top(0), 3);
+    let steps = e.undo.depth();
+    apply(&mut e, figures("Figure"));
+    let shown = texts(&e);
+    assert_eq!(shown[1..3], ["Figure 1 row 0\t1", "Figure 2 row 1\t2"]);
+    assert_eq!(e.undo.depth(), steps + 1);
+    let caret = e.selection.as_ref().expect("a caret").caret.path.clone();
+    assert_eq!(caret, BridgeBlockPath::top(4), "the text behind it");
+
+    /* A caption renamed and one more: the field update brings both in. */
+    caret_at(&mut e, BridgeBlockPath::top(0), 3);
+    apply(&mut e, insert("Figure", "first", false));
+    apply(&mut e, Command::UpdateFields);
+    let shown = texts(&e);
+    assert_eq!(
+        shown[2..5],
+        [
+            "Figure 1 first\t1",
+            "Figure 2 row 0\t1",
+            "Figure 3 row 1\t2"
+        ]
+    );
+}
+
+#[test]
+fn a_table_of_figures_is_recorded_in_review_mode_and_refused_in_a_cell() {
+    let mut e = captioned_table();
+    let before = texts(&e);
+    caret_at(&mut e, cell(0), 0);
+    let Event::Error { kind, .. } = apply(&mut e, figures("Figure")) else {
+        panic!("a table in a cell")
+    };
+    assert_eq!(kind, Some(ErrorKind::UnsupportedHere));
+
+    apply(&mut e, Command::ToggleTrackChanges { enabled: true });
+    caret_at(&mut e, BridgeBlockPath::top(0), 1);
+    apply(&mut e, figures("Figure"));
+    assert!(texts(&e).len() > before.len());
+    let back = e.undo.current().resolve_all_revisions(false);
+    e.undo.push(back);
+    assert_eq!(texts(&e), before);
+}

@@ -1266,6 +1266,15 @@ pub enum Command {
         #[serde(default)]
         picture: Option<LogicalPos>,
     },
+    /// Issue #866 — a table of figures at the caret: a `TOC` field that
+    /// lists the captions of one label with their pages (Word's
+    /// `TOC \h \z \c "Figure"`). Placed and refused like
+    /// [`Self::InsertToc`], and rebuilt by `UpdateFields` with it.
+    InsertTableOfFigures {
+        label: String,
+        /// `false` lists the texts alone, without label and number.
+        with_number: bool,
+    },
 }
 
 /// Issue #866 — how a caption writes its number: the `\*` switch of its

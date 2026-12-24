@@ -7,6 +7,7 @@ import { createEditorState, type LogicalRange } from '@nge/core';
 import { BookmarkDialog } from './BookmarkDialog';
 import { CaptionDialog } from './CaptionDialog';
 import { createMenu } from './createMenu';
+import { FiguresDialog } from './FiguresDialog';
 import './References.css';
 
 export interface ReferencesMenuProps {
@@ -15,7 +16,7 @@ export interface ReferencesMenuProps {
     selectedPicture?: (() => LogicalRange | undefined) | undefined;
 }
 
-type Open = 'bookmark' | 'caption';
+type Open = 'bookmark' | 'caption' | 'figures';
 
 export const ReferencesMenu: Component<ReferencesMenuProps> = (props) => {
     const state = createEditorState();
@@ -26,6 +27,12 @@ export const ReferencesMenu: Component<ReferencesMenuProps> = (props) => {
 
     /* A caption counts in the body of the document. */
     const inStory = () => state.editingStory() !== undefined;
+    /** Why no table of figures can stand at the caret. */
+    const noFigures = () => {
+        if (inStory()) return 'A table of figures belongs in the body of the document';
+        if (state.cellProperties()) return 'A table of figures stands outside other tables';
+        return undefined;
+    };
 
     const show = (which: Open) => {
         setPicture(props.selectedPicture?.());
@@ -67,6 +74,18 @@ export const ReferencesMenu: Component<ReferencesMenuProps> = (props) => {
                             role="menuitem"
                             class="nge-refs-menu__item"
                             type="button"
+                            disabled={noFigures() !== undefined}
+                            title={noFigures() ?? 'List the captions with their pages'}
+                            onClick={() => show('figures')}
+                        >
+                            Table of figures…
+                        </button>
+                    </li>
+                    <li role="none">
+                        <button
+                            role="menuitem"
+                            class="nge-refs-menu__item"
+                            type="button"
                             title="Name the selection, or go to a named place"
                             onClick={() => show('bookmark')}
                         >
@@ -80,6 +99,7 @@ export const ReferencesMenu: Component<ReferencesMenuProps> = (props) => {
                 picture={picture()}
                 onClose={() => setOpen(undefined)}
             />
+            <FiguresDialog open={open() === 'figures'} onClose={() => setOpen(undefined)} />
             <BookmarkDialog
                 open={open() === 'bookmark'}
                 picture={picture()}

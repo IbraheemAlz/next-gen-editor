@@ -475,6 +475,7 @@ fn run_default() -> Result<()> {
     a table of figures. */
     references::run_bookmark_roundtrip()?;
     references::run_caption_roundtrip()?;
+    references::run_figures_roundtrip()?;
 
     println!("\nPASS");
     Ok(())

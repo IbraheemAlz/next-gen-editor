@@ -177,6 +177,33 @@ impl Engine {
     }
 }
 
+impl Engine {
+    /// `Command::InsertTableOfFigures`: like a table of contents, at the
+    /// caret.
+    pub(crate) fn do_insert_table_of_figures(&mut self, label: String, with_number: bool) -> Event {
+        let refuse =
+            |kind, why: &str| Event::error_kind(kind, format!("InsertTableOfFigures: {why}"));
+        if label.trim().is_empty() {
+            return refuse(ErrorKind::InvalidArgument, "no label");
+        }
+        let Some(caret) = self
+            .selection
+            .as_ref()
+            .map(|s| to_engine_pos(s.caret.clone()))
+        else {
+            return refuse(ErrorKind::NoSelection, "no caret (set a selection first)");
+        };
+        let sw = engine::TocSwitches::figures(engine::TocCaptions { label, with_number });
+        self.insert_toc(&caret, &sw, "Table of figures inserted")
+            .unwrap_or_else(|| {
+                refuse(
+                    ErrorKind::UnsupportedHere,
+                    "place the caret in a paragraph outside tables and tables of contents",
+                )
+            })
+    }
+}
+
 /// The engine's caption for the wire's.
 pub(crate) fn caption_from_wire(
     label: String,

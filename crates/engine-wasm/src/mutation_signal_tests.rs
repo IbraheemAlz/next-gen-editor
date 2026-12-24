@@ -180,6 +180,15 @@ fn mutating_cases() -> Vec<Case> {
             },
         ),
         case(
+            "captions: table of figures",
+            text_doc,
+            vec![],
+            Command::InsertTableOfFigures {
+                label: "Figure".into(),
+                with_number: true,
+            },
+        ),
+        case(
             "bookmarks: delete",
             bookmark_doc,
             vec![],

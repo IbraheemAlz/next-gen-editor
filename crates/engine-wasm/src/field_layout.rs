@@ -149,6 +149,41 @@ pub(crate) fn for_each_field_paragraph(
     }
 }
 
+/// The page each body block and each paragraph with a field starts on, as
+/// its number shows there: what a table of contents or of figures (issue
+/// #866: a caption in a table cell too) and a `PAGEREF` print.
+pub(crate) fn first_page_labels(
+    doc: &DocumentTree,
+    pages: &[PageBox],
+    page_paths: &[Vec<EngineBlockPath>],
+) -> HashMap<EngineBlockPath, String> {
+    let mut first: HashMap<EngineBlockPath, usize> = HashMap::new();
+    for (pi, (page, paths)) in pages.iter().zip(page_paths).enumerate() {
+        for (block, path) in page.blocks.iter().zip(paths) {
+            if let [EnginePathStep::Block(b)] = path.steps.as_slice() {
+                first.entry(path.clone()).or_insert(pi);
+                if let (LayoutBlock::Table(_), Some(source)) = (block, doc.blocks.get(*b as usize))
+                {
+                    for_each_field_paragraph(block, source, path, &mut |inner, _, _| {
+                        first.entry(inner.clone()).or_insert(pi);
+                    });
+                }
+            }
+        }
+    }
+    first
+        .into_iter()
+        .filter_map(|(path, pi)| {
+            let [EnginePathStep::Block(b), ..] = path.steps.as_slice() else {
+                return None;
+            };
+            let section = doc.section_for_block(*b);
+            let label = section.page_num.format.render(pages[pi].page_number);
+            Some((path, label))
+        })
+        .collect()
+}
+
 /// Splice every value the paginator resolved inside `block` into `source`,
 /// a clone of the model block it renders. Returns whether `source` changed.
 pub(crate) fn splice_block_fields(source: &mut engine::Block, block: &LayoutBlock) -> bool {

@@ -5,7 +5,9 @@
 use super::package_families::extract_part;
 use super::{assert_document_xml_well_formed, extract_doc_xml, read_docx};
 use anyhow::{Context, Result, bail};
-use engine::{BlockPath, Caption, DocumentTree, LogicalPos, PageNumFormat, StoryRef};
+use engine::{
+    BlockPath, Caption, DocumentTree, LogicalPos, PageNumFormat, StoryRef, TocCaptions, TocSwitches,
+};
 use format_docx::test_fixtures::package_with_document_xml;
 use format_docx::{save_docx, write_docx};
 
@@ -174,5 +176,81 @@ pub(super) fn run_caption_roundtrip() -> Result<()> {
     }
     println!("[roundtrip] step 236a OK — a caption is its own paragraph and field");
     println!("[roundtrip] step 236b OK — read again, the captions count on");
+    Ok(())
+}
+
+/// Step 239 — a table of figures is the `TOC` field Word inserts.
+///
+/// a. Its field code, its entries in Word's style with their link and
+///    `PAGEREF`, the captions bookmarked; nothing else moves.
+/// b. Read again it is current, and lists a caption added since.
+pub(super) fn run_figures_roundtrip() -> Result<()> {
+    let caption = |text: &str| {
+        format!(
+            "<w:p><w:r><w:t xml:space=\"preserve\">Figure </w:t></w:r><w:fldSimple \
+             w:instr=\" SEQ Figure \\* ARABIC \"><w:r><w:t>1</w:t></w:r></w:fldSimple><w:r>\
+             <w:t xml:space=\"preserve\"> {text}</w:t></w:r></w:p>"
+        )
+    };
+    let intro = "<w:p><w:r><w:t>intro</w:t></w:r></w:p>";
+    let fixture = package(&format!("{intro}{}", caption("A chart")));
+    let archive = read_docx(&fixture).context("read the captioned fixture")?;
+    let figures = TocSwitches::figures(TocCaptions {
+        label: "Figure".into(),
+        with_number: true,
+    });
+    let (stub, _) = archive
+        .document
+        .insert_toc_at(&at(0, 5), &figures)
+        .context("a place for it")?;
+    let page = |_: usize| Some("1".to_owned());
+    let (doc, _) = stub.regenerate_tocs(&page);
+    for saved in [write_docx(&archive, &doc)?, save_docx(&doc)?] {
+        let xml = doc_xml(&saved)?;
+        for piece in [
+            r#"TOC \h \z \c "Figure""#,
+            r#"<w:pStyle w:val="TableofFigures"/>"#,
+            r#"<w:hyperlink w:anchor="_Toc"#,
+            r#" w:name="_Toc"#,
+            "PAGEREF _Toc",
+        ] {
+            /* `"` may be written as itself or as its reference. */
+            if !xml.replace("&quot;", "\"").contains(piece) {
+                bail!("the table of figures has no `{piece}`:\n{xml}");
+            }
+        }
+        if !xml.contains(intro) {
+            bail!("the paragraph in front of it was rewritten:\n{xml}");
+        }
+        let styles = String::from_utf8(extract_part(&saved, "word/styles.xml")?)?;
+        if !styles.contains("<w:name w:val=\"table of figures\"/>") {
+            bail!("the style it needs was not saved");
+        }
+
+        let again = read_docx(&saved)?.document;
+        let shown = ["intro", "Figure 1 A chart\t1", "Figure 1 A chart"];
+        if texts(&again) != shown {
+            bail!("it reads {:?}", texts(&again));
+        }
+        if again.regenerate_tocs(&page).1 {
+            bail!("an update would rewrite a table that is right");
+        }
+        let more = Caption {
+            label: "Figure".into(),
+            text: "More".into(),
+            format: PageNumFormat::Decimal,
+            above: false,
+            without_label: false,
+        };
+        let (more, _) = again
+            .insert_caption(&BlockPath::top(2), &more, false, None)
+            .context("one more caption")?;
+        let (more, changed) = more.regenerate_tocs(&page);
+        if !changed || texts(&more)[1..3] != ["Figure 1 A chart\t1", "Figure 2 More\t1"] {
+            bail!("updated, it reads {:?}", texts(&more));
+        }
+    }
+    println!("[roundtrip] step 239a OK — a table of figures is Word's TOC field");
+    println!("[roundtrip] step 239b OK — read again, it updates from the captions");
     Ok(())
 }

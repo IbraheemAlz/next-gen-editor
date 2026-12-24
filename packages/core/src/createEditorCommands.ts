@@ -476,6 +476,9 @@ export interface EditorCommands {
     /** Issue #866 — Word's Insert Caption: a `Caption` paragraph with the
      *  label, its next number (a `SEQ` field) and the text. */
     insertCaption(caption: CaptionOptions): Promise<Event>;
+    /** Issue #866 — a table of figures at the caret: the captions of one
+     *  label with their pages. `updateFields()` (F9) rebuilds it. */
+    insertTableOfFigures(label: string, withNumber?: boolean): Promise<Event>;
     /** Issue #80 — author a footnote referenced at the caret (body
      *  paragraphs only; the engine rejects table cells and story
      *  carets with `Event::Error`). The engine splices the reference,
@@ -966,6 +969,8 @@ function build(
         goToBookmark: (name) => dispatch({ type: 'GO_TO_BOOKMARK', name }),
         getCaptionContext: (picture) =>
             dispatch({ type: 'GET_CAPTION_CONTEXT', picture }),
+        insertTableOfFigures: (label, withNumber = true) =>
+            dispatch({ type: 'INSERT_TABLE_OF_FIGURES', label, with_number: withNumber }),
         insertCaption: (c) =>
             dispatch({
                 type: 'INSERT_CAPTION',
