@@ -346,7 +346,7 @@ fn paint_note_band(
     cmds: &mut Vec<DisplayCmd>,
 ) {
     let band_top = page_top + band.y;
-    if let Some((x, y, w, h)) = band.separator_rule(page) {
+    for (x, y, w, h) in band.separator_rules(page) {
         cmds.push(DisplayCmd::FillRect {
             rect: Rect::new(
                 x as f64,

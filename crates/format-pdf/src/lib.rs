@@ -1765,7 +1765,7 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
     every entry's blocks. */
     for band in [&page.endnotes, &page.footnotes] {
         let band_top = band.y;
-        if let Some((rule_x, rule_y, rule_w, rule_h)) = band.separator_rule(page) {
+        for (rule_x, rule_y, rule_w, rule_h) in band.separator_rules(page) {
             artifact_begin(&mut content, res, ArtifactKind::Layout);
             content.save_state();
             content.set_fill_rgb(

@@ -75,8 +75,6 @@ impl<'r> Paginator<'r> {
             cur_footnote_height,
             footnote_carry,
             cur_endnotes,
-            cur_endnote_band_y,
-            cur_endnote_band_continuation,
             page_num,
             doc_page_offset,
             numbered_from,
@@ -141,8 +139,6 @@ impl<'r> Paginator<'r> {
                 cur_footnote_height: *cur_footnote_height,
                 footnote_carry: footnote_carry.clone(),
                 cur_endnotes: cur_endnotes.clone(),
-                cur_endnote_band_y: *cur_endnote_band_y,
-                cur_endnote_band_continuation: *cur_endnote_band_continuation,
                 page_num: *page_num,
                 doc_page_offset: *doc_page_offset,
                 numbered_from: *numbered_from,
@@ -280,8 +276,6 @@ impl FlowPoint {
             cur_footnote_height,
             footnote_carry,
             cur_endnotes,
-            cur_endnote_band_y,
-            cur_endnote_band_continuation,
             page_num,
             doc_page_offset,
             numbered_from,
@@ -314,8 +308,6 @@ impl FlowPoint {
             && *keeps_cut_blocks == b.keeps_cut_blocks
             && *note_separators == b.note_separators
             && *cur_footnote_height == b.cur_footnote_height
-            && *cur_endnote_band_y == b.cur_endnote_band_y
-            && *cur_endnote_band_continuation == b.cur_endnote_band_continuation
             && *geometry == b.geometry
             && *title_pg == b.title_pg
             && *next_geometry == b.next_geometry

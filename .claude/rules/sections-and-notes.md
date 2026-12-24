@@ -34,7 +34,13 @@ paths:
 - **Block paths are read off the finished pages** (`block_paths.rs`, by paragraph id), never predicted while
   blocks are pushed.
 - **The separator over the notes is a paragraph of the document (#928, `note_separators.rs`):** its formatting
-  is the room, the side and the indent of the line. 2 inches, 3.9 pt above the end of its paragraph.
+  is the room, the side and the indent of the line. 2 inches long, a fixed way above the baseline of its paragraph
+  (`layout::note_rule_rise`). The space in front of the first note counts whole, below the separator's own (#931).
+- **Endnotes stand below the text of their section, `paginate/endnote_bands.rs` (#1183).** Text in columns above them is
+  evened out first, whatever break follows (measured), and a page laid out only so far there is provisional. Where
+  sections share a page a band opens wherever text stands above the next note: one `NoteBand`, the later separators in
+  `NoteBand::reopened`; painters read `separator_rules`. Footnotes "below the text" stand below the endnotes of the
+  page (that order is not measured).
 - **Notes stand in the columns of the section they are referred to from (#722, `paginate/note_columns.rs`).**
   The notes of a page with the same columns are ONE text, set by the balance's trial flow. `set_notes`
   depends on its arguments alone, so what the fitter reserved is what the finished page shows: never position
@@ -50,6 +56,8 @@ paths:
   What makes it small and raised is Word's character style, `NoteKind::mark_style`; every door that makes a mark puts it
   there, without the height of the text beside it. A mark whose run says nothing stands on the line. Never give marks a
   size of their own again.
+- **The number in front of a note is no text for a delete key (#1191, Word):** `Paragraph::step_beside_own_number`; only
+  a selection over it takes it, there too as in Word.
 - **A note goes with its last reference (#1117), and that is decided by the SAVE.** The story stays in the model, so
   that Undo is whole; `writer::written_notes` writes the notes something refers to
   (`DocumentTree::all_note_reference_anchors`: struck and hidden text and a header no page shows count), and what only

@@ -41,9 +41,11 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 mod band_notes;
+mod endnote_bands;
 mod flow_point;
 mod note_columns;
 mod page_valign;
+use endnote_bands::EndnoteBand;
 pub use flow_point::{FlowPoint, renumber_paragraphs};
 use note_columns::NoRoom;
 
@@ -485,12 +487,8 @@ pub struct Paginator<'r> {
     /// Issue #80 — note remainders waiting to open the next page's
     /// footnote band. Applied in `flush_page`, drained by `finish`.
     footnote_carry: Vec<NoteCarry>,
-    /// Issue #80 — endnotes committed to the current page (trailing
-    /// band beneath the body) and the content-relative Y its first
-    /// entry opens at.
-    cur_endnotes: Vec<PendingNote>,
-    cur_endnote_band_y: f32,
-    cur_endnote_band_continuation: bool,
+    /// Issue #80 — endnotes committed to the current page, below the text.
+    cur_endnotes: Vec<EndnoteBand>,
     /// Audit gap A.M11 — the `<w:pgNumType>` in force: a restart counts from
     /// its `start`, anything else from [`Self::doc_page_offset`].
     page_num: engine::PageNumType,
@@ -603,8 +601,6 @@ impl<'r> Paginator<'r> {
             cur_footnote_height: 0.0,
             footnote_carry: Vec::new(),
             cur_endnotes: Vec::new(),
-            cur_endnote_band_y: 0.0,
-            cur_endnote_band_continuation: false,
             page_num: engine::PageNumType::default(),
             doc_page_offset: 0,
             numbered_from: 0,
@@ -978,7 +974,6 @@ impl<'r> Paginator<'r> {
             .fold(self.cur_y, f32::max);
         self.cur_y = deepest;
         self.cur_below = deepest - column_balance::deepest_bottom(blocks);
-        self.end_section_here();
     }
 
     /// What is placed from here on belongs to the next section, whose columns
@@ -1946,135 +1941,6 @@ impl<'r> Paginator<'r> {
             let page = self.cur_page_index();
             self.watchdog.note(DegradeReason::FootnoteOverflow, page);
         }
-    }
-
-    /// Issue #80 — append note stories as a TRAILING band beneath the
-    /// body (endnotes at section / document end). Entries stack in the
-    /// given order below the current cursor with the separator gap; a
-    /// note that does not fit splits at a line boundary and continues
-    /// at the top of the next page (the continuation separator paints
-    /// full-width). Multi-column sections drop below their deepest
-    /// column first — the band spans the content width.
-    pub fn push_trailing_notes(&mut self, notes: Vec<(NoteAnchor, String, NoteBody)>) {
-        if notes.is_empty() {
-            return;
-        }
-        if self.columns.is_multi() {
-            let deepest = self.cur_blocks[self.cur_section_start_idx.min(self.cur_blocks.len())..]
-                .iter()
-                .map(|b| b.origin().y + b.size().height)
-                .fold(0.0_f32, f32::max);
-            self.cur_y = self.cur_y.max(deepest);
-            self.cur_below = 0.0;
-            self.cur_column_index = 0;
-        }
-        let notice_h = self.notice().map_or(0.0, blocks_height);
-        let mut queue: VecDeque<NoteCarry> = notes
-            .into_iter()
-            .filter(|(_, _, b)| !b.is_empty())
-            .map(|(anchor, marker, blocks)| NoteCarry {
-                anchor,
-                marker,
-                blocks,
-                first_block_index: 0,
-                continued: false,
-                columns: ColumnLayout::default(),
-            })
-            .collect();
-        while let Some(c) = queue.pop_front() {
-            /* Issue #278 — a page the endnotes open still shows its
-            header / footer notes (a no-op once seeded). */
-            self.seed_band_notes();
-            let band_open = !self.cur_endnotes.is_empty();
-            let sep = if band_open {
-                0.0
-            } else {
-                self.note_separator(engine::NoteKind::Endnote, c.continued)
-                    .height
-            };
-            let remaining = self.body_budget() - sep;
-            let above = band_space_below(&self.cur_endnotes);
-            let room = NoteRoom::new(above, &c.blocks, self.gap_rule);
-            let fits = if self.capped {
-                Some(room.whole)
-            } else {
-                room.within(0.0, remaining)
-            };
-            if let Some(h) = fits {
-                self.place_endnote(c, h, sep, false);
-                continue;
-            }
-            let split_budget = remaining - notice_h + room.lift;
-            let (mut head, mut tail, mut tail_first) = if split_budget > 0.0 {
-                split_note_blocks(&c.blocks, split_budget, self.gap_rule)
-            } else {
-                (Vec::new(), c.blocks.clone(), 0)
-            };
-            if head.is_empty() {
-                let fresh = self.cur_blocks.is_empty() && !band_open && !self.band_is_open();
-                if !fresh {
-                    /* Nothing of it fits here: close the page and retry on
-                    a fresh one (the fresh page always makes progress). */
-                    queue.push_front(c);
-                    self.flush_page();
-                    continue;
-                }
-                let (h0, t0, f0) = first_note_slice(&c.blocks, self.gap_rule);
-                head = h0;
-                tail = t0;
-                tail_first = f0;
-                let page = self.cur_page_index();
-                self.watchdog.note(DegradeReason::FootnoteOverflow, page);
-            }
-            let continues = !tail.is_empty();
-            if continues {
-                if let Some(notice) = self.notice() {
-                    append_stacked(&mut head, notice);
-                }
-                queue.push_front(NoteCarry {
-                    anchor: c.anchor,
-                    marker: c.marker.clone(),
-                    blocks: tail,
-                    first_block_index: c.first_block_index + tail_first,
-                    continued: true,
-                    columns: ColumnLayout::default(),
-                });
-            }
-            let hh = room.slice(&head, self.gap_rule);
-            let cut = NoteCarry {
-                anchor: c.anchor,
-                marker: c.marker,
-                blocks: head,
-                first_block_index: c.first_block_index,
-                continued: c.continued,
-                columns: c.columns,
-            };
-            self.place_endnote(cut, hh, sep, continues);
-            if continues {
-                self.flush_page();
-            }
-        }
-    }
-
-    /// Issue #80 — stack one endnote entry (or slice) onto the current
-    /// page's trailing band and advance the cursor past it.
-    fn place_endnote(&mut self, c: NoteCarry, height: f32, sep: f32, continues: bool) {
-        if self.cur_endnotes.is_empty() {
-            self.cur_endnote_band_y = self.cur_y + sep;
-            self.cur_endnote_band_continuation = c.continued;
-            self.cur_y = self.cur_endnote_band_y;
-        }
-        self.cur_endnotes.push(PendingNote {
-            anchor: c.anchor,
-            marker: c.marker,
-            blocks: c.blocks,
-            height,
-            first_block_index: c.first_block_index,
-            continued_from_previous: c.continued,
-            continues_on_next: continues,
-            columns: self.text_column(),
-        });
-        self.advance_past(height, 0.0);
     }
 
     /// Place `block` at the cursor in the current column, whatever its
@@ -3238,6 +3104,7 @@ impl<'r> Paginator<'r> {
             .first()
             .is_some_and(|n| n.continued_from_previous);
         let separator = self.note_separator(engine::NoteKind::Footnote, footnote_band_continuation);
+        let mut endnotes = self.turn_endnotes();
         let footnote_band_y = if self.cur_notes.is_empty() {
             0.0
         } else {
@@ -3248,7 +3115,12 @@ impl<'r> Paginator<'r> {
                         - self.footer_intrusion(role)
                         - band_content_h
                 }
-                _ => self.geometry.margins.top + body_bottom + separator.height,
+                /* Issue #1183 — below the endnotes too, if there are any
+                (which come first there is not measured in Word). */
+                _ => {
+                    let text = self.geometry.margins.top + body_bottom;
+                    text.max(endnote_bands::last_line(&endnotes)) + separator.height
+                }
             }
         };
         let notes = std::mem::take(&mut self.cur_notes);
@@ -3259,26 +3131,9 @@ impl<'r> Paginator<'r> {
             continuation: footnote_band_continuation,
             separator,
             columns,
+            reopened: Vec::new(),
         };
         self.cur_footnote_height = 0.0;
-        let notes = std::mem::take(&mut self.cur_endnotes);
-        let (entries, columns) = self.set_band(notes);
-        let mut endnotes = NoteBand {
-            y: if entries.is_empty() {
-                0.0
-            } else {
-                self.geometry.margins.top + self.cur_endnote_band_y
-            },
-            continuation: self.cur_endnote_band_continuation,
-            separator: self.note_separator(
-                engine::NoteKind::Endnote,
-                self.cur_endnote_band_continuation,
-            ),
-            entries,
-            columns,
-        };
-        self.cur_endnote_band_y = 0.0;
-        self.cur_endnote_band_continuation = false;
 
         /* Phase 2 audit (gap D.1) — PAGE field evaluation: stamp every body
         block + header + footer paragraph the page owns;
@@ -4210,6 +4065,11 @@ mod note_columns_tests;
 #[cfg(test)]
 #[path = "band_note_tests.rs"]
 mod band_note_tests;
+
+/// Issue #1183 — the notes of sections that share a page.
+#[cfg(test)]
+#[path = "shared_page_note_tests.rs"]
+mod shared_page_note_tests;
 
 /// Issues #131 / #160 / #170 — the notes of table rows.
 #[cfg(test)]

@@ -1789,6 +1789,10 @@ pub struct NoteBand {
     /// text: `first_block` is the first entry in them, `top` and `bottom` count
     /// from the band's top.
     pub columns: Vec<ColumnRegion>,
+    /// Issue #1183 — the entries with text of the page above them, each with
+    /// the separator over it: sections that share the page have endnotes of
+    /// their own there.
+    pub reopened: Vec<(usize, NoteSeparator)>,
 }
 
 impl NoteBand {
@@ -1801,11 +1805,28 @@ impl NoteBand {
     /// line. Paint and PDF share it. It stands over the first note, so over
     /// the first column of notes in columns (measured, issue #722).
     pub fn separator_rule(&self, page: &PageBox) -> Option<(f32, f32, f32, f32)> {
-        let first = self.entries.first()?;
-        let (x, top, width, height) =
-            self.separator
-                .rule(first.width, self.y, self.continuation, page.scale)?;
-        Some((page.margins.left + first.origin.x + x, top, width, height))
+        self.rule_over(0, &self.separator, self.continuation, page)
+    }
+
+    /// Every separator line of the band: that one, and those over the notes
+    /// that follow text (issue #1183).
+    pub fn separator_rules(&self, page: &PageBox) -> Vec<(f32, f32, f32, f32)> {
+        let again = self.reopened.iter();
+        let again = again.filter_map(|(i, separator)| self.rule_over(*i, separator, false, page));
+        self.separator_rule(page).into_iter().chain(again).collect()
+    }
+
+    fn rule_over(
+        &self,
+        entry: usize,
+        separator: &NoteSeparator,
+        continued: bool,
+        page: &PageBox,
+    ) -> Option<(f32, f32, f32, f32)> {
+        let note = self.entries.get(entry)?;
+        let y = self.y + note.origin.y;
+        let (x, top, width, height) = separator.rule(note.width, y, continued, page.scale)?;
+        Some((page.margins.left + note.origin.x + x, top, width, height))
     }
 
     /// Issue #722 — the lines between columns of notes, as page-relative

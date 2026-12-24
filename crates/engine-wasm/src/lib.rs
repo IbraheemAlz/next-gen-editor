@@ -15061,9 +15061,10 @@ impl Engine {
                         /* Issue #93 — stopping inside a multi-column
                         section that a continuous section follows leaves
                         its balance pass pending: the in-progress page is
-                        provisional. */
+                        provisional. So do endnotes below it (#1183). */
                         let balance_pending = section.columns.is_multi()
-                            && section_start::shares_page(&sections, sect_idx + 1);
+                            && (section_start::shares_page(&sections, sect_idx + 1)
+                                || !doc.endnote_stories.is_empty());
                         /* Issue #181 — stopping while a footnote cut on
                         the in-progress page still waits for its
                         continuation: `finish` drains it onto notes-only
@@ -37165,6 +37166,10 @@ mod note_label_tests;
 /// Issue #319 — the notes count as a reader meets them.
 #[cfg(test)]
 mod note_order_tests;
+
+/// Issue #1183 — the endnotes of sections that share a page.
+#[cfg(test)]
+mod section_endnote_tests;
 
 /// Issue #1208 — the line through text goes through its letters.
 #[cfg(test)]
