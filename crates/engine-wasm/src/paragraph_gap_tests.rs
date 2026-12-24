@@ -534,7 +534,7 @@ fn a_new_document_is_one_of_word_2013() {
     let mut e = tests::test_engine_with_doc(DocumentTree::new());
     e.do_close_document(None);
     let new = e.undo.current().clone();
-    e.open_synthesized_document(DocumentTree::from_text("text"), None);
+    e.open_synthesized_document(DocumentTree::from_text("text"), None, Vec::new());
     let text_file = e.undo.current().clone();
     for (what, mut doc) in [
         ("the start page", seeded_document("")),

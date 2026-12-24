@@ -75,3 +75,22 @@ test('a small .html with a table opens with the table and dir="rtl" honoured', a
     expect(serialized).toContain('<table');
     for (const cell of ['A1', 'B1', 'A2', 'B2']) expect(serialized).toContain(cell);
 });
+
+/* Issue #805 — a saved page has its pictures beside it, and the picker hands
+ * over the page alone. */
+test('an opened page says which pictures it only links to', async ({ page }) => {
+    await boot(page);
+    await openThroughFileMenu(page, {
+        name: 'page.html',
+        mimeType: 'text/html',
+        buffer: Buffer.from(
+            '<p>text <img src="page_files/a.png"><img src="https://example.com/b.png"></p>',
+            'utf8',
+        ),
+    });
+    const banner = page.locator('.nge-open-warnings');
+    await expect(banner).toContainText('2 pictures were not loaded');
+    await banner.locator('summary').click();
+    await expect(banner).toContainText('only linked to a web address');
+    await expect(banner).toContainText('only linked to another file');
+});

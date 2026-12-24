@@ -1510,6 +1510,9 @@ pub enum ReadWarningKind {
     /// too damaged to read — issue #575); the detail names the class, the
     /// count how many. A save writes a `.docx`.
     LegacyContentNotImported,
+    /// Issue #805 — a `.html` file has pictures the document does not: one
+    /// entry per reason (the detail), the count how many.
+    PictureNotLoaded,
 }
 
 /// Issue #579 - one picture blob a [`Event::ClipboardPayload`] carries:

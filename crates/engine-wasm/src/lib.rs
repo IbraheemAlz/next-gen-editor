@@ -11912,8 +11912,10 @@ impl Engine {
                     byte): the same table as typed text. */
                     let text = decode_text_file(&bytes);
                     let text = engine::text_input::sanitize_input_text_lossy(&text);
+                    let mut warnings = Vec::new();
                     let doc = if matches!(format, DocFormat::Html) {
                         let parsed = engine::html::from_html_document(&text);
+                        warnings = read_report::pictures_not_loaded_warnings(&parsed.skipped);
                         if parsed.blocks.is_empty() {
                             DocumentTree::from_text("")
                         } else {
@@ -11931,7 +11933,7 @@ impl Engine {
                     } else {
                         DocumentTree::from_paragraphs(plain_text_paragraphs(&text))
                     };
-                    self.open_synthesized_document(doc, defaults)
+                    self.open_synthesized_document(doc, defaults, warnings)
                 }
                 DocFormat::Pdf => Event::error_kind(
                     bridge::ErrorKind::UnsupportedHere,
@@ -23999,8 +24001,9 @@ impl Engine {
         &mut self,
         doc: DocumentTree,
         defaults: Option<DocumentDefaults>,
+        warnings: Vec<bridge::ReadWarning>,
     ) -> Event {
-        self.open_built_document(in_word_2013_mode(doc), defaults, true, true, Vec::new())
+        self.open_built_document(in_word_2013_mode(doc), defaults, true, true, warnings)
     }
 
     /// [`Self::open_synthesized_document`]'s body. `host_page_setup`:
@@ -37239,6 +37242,9 @@ mod clipboard_media_tests;
 /// clipboard whole (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod clipboard_object_tests;
+/// Issue #805 — the pictures an opened page only links to (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod open_html_tests;
 /// Issues #616 / #614 / #613 - a paste that leaves pictures behind says
 /// why; a pasted picture replaces the selection (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
