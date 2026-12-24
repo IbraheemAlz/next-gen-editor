@@ -250,9 +250,14 @@ test('clearing the formatting takes the style too; the Format Painter carries it
     await burst(page, ['-']);
     expect(await inCode()).toEqual(['ma', 'in']);
 
-    /* The toolbar's button at a caret: the whole paragraph. The style itself
-       stays in the document. */
-    await page.locator('button[aria-label="Clear all formatting"]').click();
+    /* The toolbar's button at a caret: the word it stands in (issue #905). The
+       style itself stays in the document. */
+    const clear = page.locator('button[aria-label="Clear all formatting"]');
+    await clear.click();
+    await settle(page);
+    expect(await inCode()).toEqual(['ma']);
+    await press(page, 'Control+a');
+    await clear.click();
     await settle(page);
     expect(await inCode()).toEqual([]);
     expect((await save(page)).styles).toContain('w:styleId="Code"');

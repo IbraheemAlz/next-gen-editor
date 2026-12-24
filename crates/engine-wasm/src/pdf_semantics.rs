@@ -222,7 +222,7 @@ fn paragraph_semantics(
             .map(|_| outline_title(doc, hidden, p))
             .unwrap_or_default(),
         links: p
-            .links()
+            .followed_links()
             .into_iter()
             .map(|l| LinkSpan {
                 start: l.start,
@@ -254,7 +254,9 @@ fn paragraph_semantics(
                 }
                 let (name, descr) = o.image_label()?;
                 /* Issue #859 — a chart nobody described: kind and title. */
-                let name = crate::chart::chart_description(&o.kind, doc.charts.as_deref()).or(name);
+                let name = crate::chart::chart_description(&o.kind, doc.charts.as_deref())
+                    .or_else(|| o.external_picture())
+                    .or(name);
                 Some(ObjectSemantics {
                     at: o.at,
                     alt: descr.or(name),
@@ -351,7 +353,8 @@ pub(crate) fn document_metadata(doc: &engine::DocumentTree) -> format_pdf::Docum
             let name = format_docx::opc::part_names::PartNames::core_props_name(&get);
             pkg.entry(&name)
         })
-        .and_then(|xml| format_docx::parts::core_props::parse_core_props_xml(xml).ok())
+        .map(|xml| format_docx::parts::bound_data::core_part(xml, &doc.settings.bound.changed))
+        .and_then(|xml| format_docx::parts::core_props::parse_core_props_xml(&xml).ok())
         .unwrap_or_default();
     format_pdf::DocumentMetadata {
         title: core.title,

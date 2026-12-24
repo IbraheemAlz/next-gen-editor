@@ -78,10 +78,9 @@ export function appendStoredEntry(zip: Uint8Array, name: string, data: Uint8Arra
     );
 }
 
-/** Issue #420 — read one entry of a plain OPC zip (stored or deflated),
- *  located through the central directory; `undefined` when absent. Enough
- *  to inspect a saved `.docx`'s `word/document.xml` in a spec. */
-export function readZipEntry(zip: Uint8Array, name: string): Uint8Array | undefined {
+/** Every entry of a plain OPC zip (stored or deflated), in the order of the
+ *  central directory: its name, and what reads it. */
+export function zipEntries(zip: Uint8Array): Map<string, () => Uint8Array> {
     const src = Buffer.from(zip.buffer, zip.byteOffset, zip.byteLength);
     let eocd = -1;
     for (let i = src.length - 22; i >= 0; i--) {
@@ -90,12 +89,13 @@ export function readZipEntry(zip: Uint8Array, name: string): Uint8Array | undefi
             break;
         }
     }
-    if (eocd < 0) throw new Error('readZipEntry: no end-of-central-directory record');
+    if (eocd < 0) throw new Error('zipEntries: no end-of-central-directory record');
+    const out = new Map<string, () => Uint8Array>();
     const entries = src.readUInt16LE(eocd + 10);
     let at = src.readUInt32LE(eocd + 16);
     for (let n = 0; n < entries; n++) {
         if (src.readUInt32LE(at) !== CENTRAL_SIG) {
-            throw new Error('readZipEntry: bad central directory');
+            throw new Error('zipEntries: bad central directory');
         }
         const method = src.readUInt16LE(at + 10);
         const compressed = src.readUInt32LE(at + 20);
@@ -103,22 +103,26 @@ export function readZipEntry(zip: Uint8Array, name: string): Uint8Array | undefi
         const extraLen = src.readUInt16LE(at + 30);
         const commentLen = src.readUInt16LE(at + 32);
         const local = src.readUInt32LE(at + 42);
-        const entryName = src.subarray(at + 46, at + 46 + nameLen).toString('utf8');
-        if (entryName === name) {
+        out.set(src.subarray(at + 46, at + 46 + nameLen).toString('utf8'), () => {
             if (src.readUInt32LE(local) !== LOCAL_SIG) {
-                throw new Error('readZipEntry: bad local header');
+                throw new Error('zipEntries: bad local header');
             }
             const start =
                 local + 30 + src.readUInt16LE(local + 26) + src.readUInt16LE(local + 28);
             const data = src.subarray(start, start + compressed);
             if (method === 0) return new Uint8Array(data);
             if (method === 8) return new Uint8Array(inflateRawSync(data));
-            throw new Error(`readZipEntry: unsupported method ${method}`);
-        }
+            throw new Error(`zipEntries: unsupported method ${method}`);
+        });
         at += 46 + nameLen + extraLen + commentLen;
     }
-    return undefined;
+    return out;
 }
+
+/** Issue #420 — one entry of a zip ({@link zipEntries}); `undefined` when
+ *  absent. Enough to inspect a saved `.docx`'s `word/document.xml` in a spec. */
+export const readZipEntry = (zip: Uint8Array, name: string): Uint8Array | undefined =>
+    zipEntries(zip).get(name)?.();
 
 /** Deterministic incompressible bytes (xorshift32) — font-like payload. */
 export function pseudoRandomBytes(len: number, seed = 0x2127_2120): Uint8Array {

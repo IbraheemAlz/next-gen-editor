@@ -69,7 +69,12 @@ export type {
     FieldKind,
     TocSwitches,
     ListKind,
+    HeadingNumbering,
+    HeadingNumbers,
     ListNumbering,
+    ListFormat,
+    ListFormatInUse,
+    ListScheme,
     LogicalPos,
     LogicalRange,
     BlockPath,
@@ -146,6 +151,7 @@ export type {
     RendererDowngradeReason,
     CommentHighlight,
     MarkupView,
+    FormattingMarkNames,
     ChangeTarget,
     ChangeBar,
     OutlineHeading,
@@ -192,6 +198,7 @@ export type {
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 
 import type { PictureLeftOut } from './pasteNotes';
+import type { WordFormat } from './wordFiles';
 import type {
     BlockPath,
     Command,
@@ -301,13 +308,14 @@ export interface EngineClientLike {
      */
     readonly writesInFlight?: number;
     /**
-     * Issue #895 - a save into a FILE. Any other `.docx` save counts as done
+     * Issue #895 - a save into a FILE of the kind `format` (issue #1193; a
+     * `.docx` without one). Any other save of the document counts as done
      * when the engine has answered (`hasUnsavedChanges` is `false` then);
      * this one only when the file is on the disk: write `evt.bytes`, then
      * call `written()`. A document that changed meanwhile stays unsaved.
      * `isForFile` tells such a reply from a save somebody may download.
      */
-    saveForFile?(): Promise<FileSave>;
+    saveForFile?(format?: WordFormat): Promise<FileSave>;
     isForFile?(evt: Event): boolean;
     /**
      * Issue #445 - optional: whether the document in the window has a password,

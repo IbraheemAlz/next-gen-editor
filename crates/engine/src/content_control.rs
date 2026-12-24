@@ -229,7 +229,7 @@ pub(crate) struct Head<'a> {
 impl<'a> Head<'a> {
     /// `None` when the bytes do not open a `<w:sdt>` (the same transport
     /// carries `<w:customXml>`, `<w:smartTag>` and `mc:AlternateContent`).
-    fn parse(xml: &'a [u8]) -> Option<Self> {
+    pub(crate) fn parse(xml: &'a [u8]) -> Option<Self> {
         if !is_control(xml) {
             return None;
         }
@@ -260,6 +260,11 @@ impl<'a> Head<'a> {
 
     pub(crate) fn child(&self, of: usize, name: &[u8]) -> Option<usize> {
         self.children(of).find(|&i| self.name(i) == name)
+    }
+
+    /// The children of `<w:sdtPr>`.
+    pub(crate) fn props(&self) -> impl Iterator<Item = usize> + '_ {
+        self.pr.into_iter().flat_map(|pr| self.children(pr))
     }
 
     /// A direct child of `<w:sdtPr>`.
@@ -372,6 +377,19 @@ pub struct ListEntry {
     pub value: String,
 }
 
+/// `<w:storeMappedDataAs>`: how a date control's day stands in the data part
+/// it is bound to (issue #1190).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StoredDate {
+    /// As the control shows it; so without the element too.
+    #[default]
+    Text,
+    /// `2026-12-24`
+    Date,
+    /// `2026-12-24T00:00:00`
+    DateTime,
+}
+
 /// `<w:date>`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DateSpec {
@@ -383,6 +401,7 @@ pub struct DateSpec {
     pub language: String,
     /// `<w:calendar>`.
     pub calendar: DateCalendar,
+    pub stored_as: StoredDate,
 }
 
 /// What a control is.
@@ -459,7 +478,7 @@ fn parse_hex_color(v: &str) -> Option<[u8; 3]> {
 }
 
 /// `2026-12-24T00:00:00Z` → `(2026, 12, 24)`.
-fn parse_full_date(v: &str) -> Option<(i32, u32, u32)> {
+pub(crate) fn parse_full_date(v: &str) -> Option<(i32, u32, u32)> {
     let mut parts = v.split('T').next()?.splitn(3, '-');
     let y = parts.next()?.parse().ok()?;
     let m = parts.next()?.parse().ok()?;
@@ -612,6 +631,11 @@ impl Head<'_> {
                         },
                         language: val(b"lid"),
                         calendar: DateCalendar::from_token(&val(b"calendar")),
+                        stored_as: match val(b"storeMappedDataAs").as_str() {
+                            "date" => StoredDate::Date,
+                            "dateTime" => StoredDate::DateTime,
+                            _ => StoredDate::Text,
+                        },
                     })
                 }
                 b"picture" => ControlKind::Picture,
@@ -992,8 +1016,51 @@ pub(crate) fn search_walls(p: &Paragraph) -> Vec<(u32, u32)> {
     out
 }
 
+/// Which part of a list of blocks or cells a walk is asked about (issue
+/// #1144): the steps left to its first and its last place, none where the
+/// list lies on this side of it whole.
+#[derive(Clone, Copy, Default)]
+struct Reach<'p> {
+    from: &'p [PathStep],
+    to: &'p [PathStep],
+}
+
+impl<'p> Reach<'p> {
+    fn between(start: &'p LogicalPos, end: &'p LogicalPos) -> Self {
+        Self {
+            from: &start.path.steps,
+            to: &end.path.steps,
+        }
+    }
+
+    /// The part inside the block or cell `at`; `None` when it is outside.
+    fn into(self, at: PathStep) -> Option<Self> {
+        let place = |step: PathStep| match step {
+            PathStep::Block(n) => (n, 0),
+            PathStep::Cell { row, col } => (row, col),
+        };
+        let left = |steps: &'p [PathStep], outside: std::cmp::Ordering| {
+            let Some((first, rest)) = steps.split_first() else {
+                return Some(steps);
+            };
+            match place(at).cmp(&place(*first)) {
+                std::cmp::Ordering::Equal => Some(rest),
+                order => (order != outside).then_some(&[][..]),
+            }
+        };
+        Some(Self {
+            from: left(self.from, std::cmp::Ordering::Less)?,
+            to: left(self.to, std::cmp::Ordering::Greater)?,
+        })
+    }
+}
+
+/// The controls of `blocks` that can hold a place of `reach`: all that are
+/// around blocks, rows or cells there, and those inside a paragraph it
+/// touches. A key asks for one place: the cells of other tables are not read.
 fn walk<'a>(
     blocks: impl Iterator<Item = &'a Block>,
+    reach: Reach<'_>,
     steps: &mut Vec<PathStep>,
     out: &mut Vec<Found<'a>>,
 ) {
@@ -1001,8 +1068,13 @@ fn walk<'a>(
     let mut last: Option<(usize, &'a Block)> = None;
     for (i, block) in blocks.enumerate() {
         let bx = block.body_xml();
+        let inside = reach.into(PathStep::Block(i as u32));
         /* Every keystroke walks the document: a block without markup of
         its own costs no allocation. */
+        if bx.is_none() && inside.is_none() {
+            last = Some((i, block));
+            continue;
+        }
         if bx.is_none()
             && let Block::Paragraph(p) = block
             && p.source_markup
@@ -1026,9 +1098,10 @@ fn walk<'a>(
                 fragment: k,
             },
         );
-        match block {
-            Block::Paragraph(p) => run_controls(p, &here, out),
-            Block::Table(t) => walk_table(t, steps, out),
+        match (block, inside) {
+            (Block::Paragraph(p), Some(_)) => run_controls(p, &here, out),
+            (Block::Table(t), Some(reach)) => walk_table(t, reach, steps, out),
+            _ => {}
         }
         close_fragments(bx, &mut stack, out, &|| last_pos(block, &mut here.clone()));
         steps.pop();
@@ -1049,7 +1122,20 @@ fn walk<'a>(
     }
 }
 
-fn walk_table<'a>(t: &'a Table, steps: &mut Vec<PathStep>, out: &mut Vec<Found<'a>>) {
+#[cfg(test)]
+thread_local! {
+    /// The tables whose rows were read for controls.
+    static TABLES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn walk_table<'a>(
+    t: &'a Table,
+    reach: Reach<'_>,
+    steps: &mut Vec<PathStep>,
+    out: &mut Vec<Found<'a>>,
+) {
+    #[cfg(test)]
+    TABLES_READ.set(TABLES_READ.get() + 1);
     let table = steps.clone();
     let cell_pos = |row: usize, cell: usize, last: bool| -> LogicalPos {
         let mut s = table.clone();
@@ -1082,8 +1168,14 @@ fn walk_table<'a>(t: &'a Table, steps: &mut Vec<PathStep>, out: &mut Vec<Found<'
                 fragment: k,
             }
         });
+        let row_of = |step: Option<&PathStep>| match step {
+            Some(PathStep::Cell { row, .. }) => Some(*row as usize),
+            _ => None,
+        };
+        let read = row_of(reach.from.first()).is_none_or(|from| from <= r)
+            && row_of(reach.to.first()).is_none_or(|to| r <= to);
         let mut cells: OpenStack = Vec::new();
-        for (c, cell) in row.cells.iter().enumerate() {
+        for (c, cell) in row.cells.iter().enumerate().take_while(|_| read) {
             let cbx = cell
                 .source_markup
                 .as_deref()
@@ -1098,18 +1190,39 @@ fn walk_table<'a>(t: &'a Table, steps: &mut Vec<PathStep>, out: &mut Vec<Found<'
                     fragment: k,
                 }
             });
-            steps.push(PathStep::Cell {
+            let step = PathStep::Cell {
                 row: r as u32,
                 col: c as u32,
-            });
-            walk(cell.blocks.iter(), steps, out);
-            steps.pop();
+            };
+            if let Some(reach) = reach.into(step) {
+                steps.push(step);
+                walk(cell.blocks.iter(), reach, steps, out);
+                steps.pop();
+            }
             close_fragments(cbx, &mut cells, out, &|| cell_pos(r, c, true));
         }
         close_fragments(bx, &mut rows, out, &|| {
             cell_pos(r, row.cells.len() - 1, true)
         });
     }
+}
+
+/// The controls of the story `blocks` whose opener `pick` takes, each with
+/// that opener, in the order they open.
+pub(crate) fn controls_where<'a>(
+    blocks: &[&'a Block],
+    pick: &dyn Fn(&[u8]) -> bool,
+) -> Vec<(PlacedControl, &'a [u8])> {
+    let mut found = Vec::new();
+    let all = Reach::default();
+    walk(blocks.iter().copied(), all, &mut Vec::new(), &mut found);
+    let picked = found.into_iter().filter(|f| pick(f.xml));
+    picked
+        .filter_map(|f| {
+            let xml = f.xml;
+            Some((f.place()?, xml))
+        })
+        .collect()
 }
 
 /// `a <= b` in document order.
@@ -1161,8 +1274,18 @@ impl DocumentTree {
     /// one before those inside it).
     pub fn content_controls(&self) -> Vec<PlacedControl> {
         let mut found = Vec::new();
-        walk(self.blocks.iter(), &mut Vec::new(), &mut found);
+        let all = Reach::default();
+        walk(self.blocks.iter(), all, &mut Vec::new(), &mut found);
         found.into_iter().filter_map(Found::place).collect()
+    }
+
+    /// Those of them whose content `[start, end]` touches, not parsed yet.
+    fn controls_touching(&self, start: &LogicalPos, end: &LogicalPos) -> Vec<Found<'_>> {
+        let mut found = Vec::new();
+        let reach = Reach::between(start, end);
+        walk(self.blocks.iter(), reach, &mut Vec::new(), &mut found);
+        found.retain(|f| at_or_before(&f.start, end) && at_or_before(start, &f.end));
+        found
     }
 
     /// The controls whose content `[start, end]` holds (both boundaries of
@@ -1170,9 +1293,8 @@ impl DocumentTree {
     /// that meet at a collapsed position, the one in front comes first:
     /// text typed there continues it.
     pub fn content_controls_at(&self, start: &LogicalPos, end: &LogicalPos) -> Vec<PlacedControl> {
-        let mut found = Vec::new();
-        walk(self.blocks.iter(), &mut Vec::new(), &mut found);
-        let mut out: Vec<PlacedControl> = found
+        let mut out: Vec<PlacedControl> = self
+            .controls_touching(start, end)
             .into_iter()
             .filter(|f| at_or_before(&f.start, start) && at_or_before(end, &f.end))
             .filter_map(Found::place)
@@ -1214,12 +1336,10 @@ impl DocumentTree {
         let inside = |c: &PlacedControl, p: &LogicalPos| {
             c.start != *p && c.end != *p && at_or_before(&c.start, p) && at_or_before(p, &c.end)
         };
-        let mut found = Vec::new();
-        walk(self.blocks.iter(), &mut Vec::new(), &mut found);
         let (mut s, mut e) = (start.clone(), end.clone());
-        for c in found
+        for c in self
+            .controls_touching(start, end)
             .into_iter()
-            .filter(|f| at_or_before(&f.start, end) && at_or_before(start, &f.end))
             .filter_map(Found::place)
             .filter(|c| c.control.placeholder)
         {
@@ -1259,11 +1379,9 @@ impl DocumentTree {
         end: &LogicalPos,
         inserts: bool,
     ) -> Option<ControlRefusal> {
-        let mut found = Vec::new();
-        walk(self.blocks.iter(), &mut Vec::new(), &mut found);
-        let controls: Vec<PlacedControl> = found
+        let controls: Vec<PlacedControl> = self
+            .controls_touching(start, end)
             .into_iter()
-            .filter(|f| at_or_before(&f.start, end) && at_or_before(start, &f.end))
             .filter_map(Found::place)
             .collect();
         /* Innermost first: the control that is hit says why. */

@@ -1,7 +1,7 @@
 /* Issue #938 - the names of the theme's colours. */
-import { describe, expect, it } from 'vitest';
-import type { ThemeSwatch } from '@nge/core';
-import { colorWord, fromHex, themePalette } from './pagePalette';
+import { afterEach, describe, expect, it } from 'vitest';
+import { setInterfaceLanguage, type ThemeSwatch } from '@nge/core';
+import { colorWord, fromHex, STANDARD_COLORS, swatchName, themePalette } from './pagePalette';
 
 const word = (hex: string): string => colorWord(fromHex(hex)!);
 
@@ -61,4 +61,36 @@ it('a shade is named after the colour at the top of its column', () => {
         'Blue, Accent 1, Darker 25%',
     ]);
     expect(palette[11]).toMatchObject({ hex: '#d9e2f3', theme: { slot: 'Accent1', shade: 80 } });
+});
+
+/* `t` cannot tell which words a colour will be called by; this can. */
+describe('swatchName, in Arabic (issue #454)', () => {
+    afterEach(() => setInterfaceLanguage('en'));
+
+    it('has a word for every colour, place and shade', () => {
+        setInterfaceLanguage('ar');
+        const steps = Array.from({ length: 18 }, (_, i) => i * 15);
+        const words = new Set<string>(STANDARD_COLORS.map(({ name }) => name));
+        for (const r of steps) {
+            for (const g of steps) for (const b of steps) words.add(colorWord({ r, g, b, a: 255 }));
+        }
+        expect(words.size).toBeGreaterThan(30);
+        const slots = ['Background1', 'Background2', 'Text1', 'Text2', 'Accent1', 'Accent2'] as const;
+        const more = ['Accent3', 'Accent4', 'Accent5', 'Accent6'] as const;
+        const names = [
+            ...[...words].map((name) => swatchName({ hex: '', name })),
+            ...[...slots, ...more].flatMap((slot) =>
+                [0, 80, -25].map((shade) => swatchName({ hex: '', name: 'Red', theme: { slot, shade } })),
+            ),
+        ];
+        expect(names.filter((name) => /[a-z]/i.test(name))).toEqual([]);
+    });
+
+    it('reads like the English one, piece by piece', () => {
+        const blue = { hex: '', name: 'Blue, Accent 1, Lighter 80%' };
+        const theme = { slot: 'Accent1', shade: 80 } as const;
+        expect(swatchName({ ...blue, theme })).toBe('Blue, Accent 1, Lighter 80%');
+        setInterfaceLanguage('ar');
+        expect(swatchName({ ...blue, theme })).toBe('أزرق، تمييز 1، أفتح 80%');
+    });
 });

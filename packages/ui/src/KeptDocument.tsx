@@ -6,6 +6,7 @@
  */
 import { Show, type Component } from 'solid-js';
 import type { PreviousSessionInfo } from '@nge/core';
+import { t } from './language';
 import './KeptDocument.css';
 
 export interface KeptDocumentProps {
@@ -22,7 +23,7 @@ export const KeptDocument: Component<KeptDocumentProps> = (props) => (
             <Show
                 when={props.entry.firstWords}
                 fallback={
-                    <span class="nge-kept-document__none">A document without text</span>
+                    <span class="nge-kept-document__none">{t('A document without text')}</span>
                 }
             >
                 {(words) => (
@@ -35,7 +36,10 @@ export const KeptDocument: Component<KeptDocumentProps> = (props) => (
         <Show when={props.lastEdit}>
             {(time) => (
                 <span class="nge-kept-document__edits">
-                    {`Last edit ${time()} \u00b7 ${props.entry.commandCount} edits`}
+                    {t('Last edit {time} · {n} edits', {
+                        time: time(),
+                        n: props.entry.commandCount,
+                    })}
                 </span>
             )}
         </Show>
