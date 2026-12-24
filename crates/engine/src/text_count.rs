@@ -275,14 +275,17 @@ fn is_unspaced_script(c: char) -> bool {
     matches!(c, '\u{E01}'..='\u{EFF}' | '\u{1000}'..='\u{109F}' | '\u{1780}'..='\u{17FF}')
 }
 
-/// Issue #17 — UAX #29 word count with the segmenter's dictionaries. The
-/// data tables are the line breaker's, already linked.
+/// Issue #17 — UAX #29 word count of a run of Thai, Lao, Burmese or Khmer.
+/// Its language models are the line breaker's, already linked. Never
+/// `new_auto` here: that is this constructor plus the Chinese and Japanese
+/// dictionary, 2.0 MB of the shipped file, and no ideograph comes this way
+/// ([`WordCounter::push`] counts each as a word).
 fn dictionary_words(text: &str) -> u32 {
     use icu_segmenter::options::WordBreakInvariantOptions;
     use icu_segmenter::{WordSegmenter, WordSegmenterBorrowed};
     thread_local! {
         static SEGMENTER: WordSegmenterBorrowed<'static> =
-            WordSegmenter::new_auto(WordBreakInvariantOptions::default());
+            WordSegmenter::new_lstm(WordBreakInvariantOptions::default());
     }
     SEGMENTER.with(|seg| {
         let words = seg
@@ -293,3 +296,7 @@ fn dictionary_words(text: &str) -> u32 {
         u32::try_from(words).unwrap_or(u32::MAX)
     })
 }
+
+#[cfg(test)]
+#[path = "text_count_models_tests.rs"]
+mod models_tests;

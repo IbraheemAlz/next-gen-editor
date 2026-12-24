@@ -274,8 +274,9 @@ fn computed_field_results_stay() {
     }
 }
 
-/// Shift+F3: lowercase → capitalized → UPPERCASE → lowercase, read off the
-/// text; a form that changes nothing is skipped.
+/// Shift+F3: lowercase → Capitalize Each Word → UPPERCASE → lowercase, read
+/// off the text; a form that changes nothing is skipped. The texts are the
+/// ones pressed in Word for the web on 2026-12-24.
 #[test]
 fn shift_f3_cycles() {
     use LetterCase::*;
@@ -294,15 +295,14 @@ fn shift_f3_cycles() {
         cycle("two words", 4),
         ["Two Words", "TWO WORDS", "two words", "Two Words"]
     );
+    /* Sentences are words too. */
     assert_eq!(
-        cycle("a sentence. or two.", 3),
-        [
-            "A sentence. Or two.",
-            "A SENTENCE. OR TWO.",
-            "a sentence. or two."
-        ]
+        cycle("one. two three", 3),
+        ["One. Two Three", "ONE. TWO THREE", "one. two three"]
     );
-    assert_eq!(cycle("mIxEd", 2), ["MIXED", "mixed"]);
+    assert_eq!(cycle("One Two", 3), ["ONE TWO", "one two", "One Two"]);
+    assert_eq!(cycle("ONE", 3), ["one", "One", "ONE"]);
+    assert_eq!(cycle("oNE tWO", 3), ["ONE TWO", "one two", "One Two"]);
     assert_eq!(cycle("a", 3), ["A", "a", "A"]);
     /* From the middle of a word there are two forms. */
     let d = doc(&["word"]);

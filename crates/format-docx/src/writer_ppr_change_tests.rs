@@ -105,9 +105,7 @@ fn rejecting_restores_the_recorded_properties() {
     assert!(!xml.contains("pPrChange"), "{xml}");
     assert!(xml.contains(r#"<w:pStyle w:val="Quote"/>"#), "{xml}");
     assert!(xml.contains(r#"<w:framePr w:w="2880"/>"#), "{xml}");
-    /* The writer spells the end alignment `end` (`jc_val`); the re-read
-    below proves it reads back as the recorded `right`. */
-    assert!(xml.contains(r#"<w:jc w:val="end"/>"#), "{xml}");
+    assert!(xml.contains(r#"<w:jc w:val="right"/>"#), "{xml}");
     assert!(
         xml.contains("<w:rPr><w:b/></w:rPr>"),
         "the mark keeps its run properties: {xml}"
@@ -260,7 +258,7 @@ fn an_editor_made_change_is_written_and_reads_back() {
 /// `<w:spacing>` changes in its one attribute only.
 #[test]
 fn a_recorded_explicit_zero_is_written_and_restored() {
-    let source = r#"<w:p><w:pPr><w:pStyle w:val="Quote"/><w:spacing w:before="0" w:after="160"/><w:ind w:start="0" w:firstLine="0"/></w:pPr><w:r><w:t>zero</w:t></w:r></w:p>"#;
+    let source = r#"<w:p><w:pPr><w:pStyle w:val="Quote"/><w:spacing w:before="0" w:after="160"/><w:ind w:left="0" w:firstLine="0"/></w:pPr><w:r><w:t>zero</w:t></w:r></w:p>"#;
     let (_, archive) = open(source);
     let was = archive.document.nth_paragraph(0).unwrap().clone();
     assert!(was.direct_overrides.spacing_zero.before);
@@ -273,11 +271,11 @@ fn a_recorded_explicit_zero_is_written_and_restored() {
         .expect("changed");
     let out = save(&archive, &spaced);
     assert!(
-        out.contains(r#"<w:pStyle w:val="Quote"/><w:spacing w:before="240" w:after="160"/><w:ind w:start="0" w:firstLine="0"/><w:pPrChange "#),
+        out.contains(r#"<w:pStyle w:val="Quote"/><w:spacing w:before="240" w:after="160"/><w:ind w:left="0" w:firstLine="0"/><w:pPrChange "#),
         "{out}"
     );
     assert!(
-        out.contains(r#"<w:pPr><w:pStyle w:val="Quote"/><w:spacing w:before="0" w:after="160"/><w:ind w:start="0" w:firstLine="0"/></w:pPr></w:pPrChange>"#),
+        out.contains(r#"<w:pPr><w:pStyle w:val="Quote"/><w:spacing w:before="0" w:after="160"/><w:ind w:left="0" w:firstLine="0"/></w:pPr></w:pPrChange>"#),
         "{out}"
     );
     let rejected = reread(&archive, &spaced).resolve_all_revisions(false);
@@ -298,7 +296,7 @@ fn an_editor_made_change_on_an_engine_paragraph_records_an_empty_ppr() {
         .expect("changed");
     let bytes = crate::save_docx(&changed).expect("save");
     let xml = document_xml_of(&bytes);
-    assert!(xml.contains(r#"<w:ind w:start="720"/>"#), "{xml}");
+    assert!(xml.contains(r#"<w:ind w:left="720"/>"#), "{xml}");
     assert!(
         xml.contains(r#"" w:author="Rev &amp; Co" w:date="2026-12-23T00:00:00Z"><w:pPr/></w:pPrChange></w:pPr>"#),
         "{xml}"
