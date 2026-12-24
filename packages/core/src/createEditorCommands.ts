@@ -1515,7 +1515,12 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             dispatch({ type: 'INSERT_PAGE_NUMBERS', area, place, with_count }),
         removePageNumbers: () => dispatch({ type: 'REMOVE_PAGE_NUMBERS' }),
         setPageNumbering: (format, start_at, chapter) =>
-            dispatch({ type: 'SET_PAGE_NUMBERING', format, start_at, chapter }),
+            dispatch({
+                type: 'SET_PAGE_NUMBERING',
+                format,
+                start_at,
+                ...(chapter && { chapter }),
+            }),
         setNoteNumbering: (notes, numbering, whole_document) =>
             dispatch({
                 type: 'SET_NOTE_NUMBERING',
