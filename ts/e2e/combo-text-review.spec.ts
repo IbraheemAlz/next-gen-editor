@@ -118,8 +118,8 @@ for (const what of ['Accept', 'Reject'] as const) {
             expect(all.document).toEqual([
                 'P(pStyle=Heading1): "Annual sales report"',
                 'P: "first "<i iCs>"year "<>"was good."',
-                'P(pStyle=ListParagraph numPr(ilvl=0 numId=2)): "Buy"',
-                'P(pStyle=ListParagraph ind=left:1440): "Sell"',
+                'P(pStyle=ListParagraph numPr(ilvl=1 numId=2)): "Buy"',
+                'P(pStyle=ListParagraph ind=left:720): "Sell"',
                 'P(bidi jc=center rPr(rtl)): <rtl>"النتائج جيدة جدا"',
                 'ROW',
                 '  CELL',
@@ -138,11 +138,12 @@ for (const what of ['Accept', 'Reject'] as const) {
         await page.keyboard.press('Control+Home');
         let decisions = 0;
         for (; waiting(await said(page)); decisions++) {
-            expect(decisions, 'every press decides something').toBeLessThan(20);
+            expect(decisions, 'every press gets on').toBeLessThan(20);
             await step(page, `${what} and move to next`);
         }
         expect(await said(page)).toEqual(all);
-        expect(decisions).toBe(OF_EVERY_KIND.length);
+        /* The first press goes to the first change, each other one decides one. */
+        expect(decisions).toBe(1 + OF_EVERY_KIND.length);
     });
 }
 
