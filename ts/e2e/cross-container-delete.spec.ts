@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { copied } from './helpers/clipboard';
 import { boot, documentText, settle } from './helpers/editor';
 
 /* Issue #561 — a selection whose ends sit in different containers (body
@@ -182,34 +183,18 @@ test('Ctrl+C copies a Tab-selected cell, and a body selection into the table cel
     context,
 }) => {
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);
-    const plain = (): Promise<string> =>
-        page.evaluate(async () => {
-            /* A read racing the shell's write throws "Clipboard data has
-               changed": poll again. */
-            try {
-                for (const item of await navigator.clipboard.read()) {
-                    if (item.types.includes('text/plain')) {
-                        return (await item.getType('text/plain')).text();
-                    }
-                }
-            } catch {
-                /* fall through */
-            }
-            return '';
-        });
-    await page.evaluate(() => navigator.clipboard.writeText('before'));
+    const copy = async () =>
+        (await copied(page, () => page.keyboard.press('Control+c')))['text/plain'];
 
     await clickInto(page, cell(0, 0), 1);
     await page.keyboard.press('Tab');
     await settle(page);
-    await page.keyboard.press('Control+c');
-    await expect.poll(plain, { timeout: 10_000 }).toBe('b1');
+    expect(await copy()).toBe('b1');
 
     /* Before #561: `tro` — the start paragraph's tail alone. Since #615
        the whole rows the selection entered. */
     await selectFromIntroIntoRow1(page);
-    await page.keyboard.press('Control+c');
-    await expect.poll(plain, { timeout: 10_000 }).toBe('tro\na1\tb1\nc1\td1');
+    expect(await copy()).toBe('tro\na1\tb1\nc1\td1');
     /* Copy leaves the document alone. */
     expect(await documentText(page)).toBe('intro\na1\tb1\nc1\td1\noutro');
 });

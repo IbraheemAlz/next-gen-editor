@@ -1,8 +1,9 @@
 /**
  * ColumnsMenu — Word's Layout > Columns (issue #705): One, Two, Three, Left,
- * Right, then "More Columns" (`ColumnsDialog`). A choice lays out the section
- * containing the caret (`Command::SetColumns`); the "Line between" it has
- * stays. The checked item is the section's own, read back from the engine.
+ * Right, then "More Columns" (`ColumnsDialog`). A choice lays out every section
+ * the selection touches, a caret's own (`Command::SetColumns`, issue #998); the
+ * "Line between" each has stays. The checked item is what they have, read back
+ * from the engine; none while they differ.
  */
 import { createMemo, createSignal, For, Show, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
@@ -19,6 +20,7 @@ import { ColumnsDialog } from './ColumnsDialog';
 import { createMenu } from './createMenu';
 import { Chevron } from './icons';
 import { ColumnsIcon } from './layoutIcons';
+import { differ, sectionWords } from './pageSetupModel';
 import { protectionGate } from './protectionGate';
 import './LayoutMenu.css';
 
@@ -45,7 +47,7 @@ export const ColumnsMenu: Component<ColumnsMenuProps> = (props) => {
     const rtl = () => state.sectionGeometry()?.direction === 'Rtl';
     const current = createMemo(() => {
         const c = columns();
-        return c && presetOf(c, rtl());
+        return c && !differ(state.sectionGeometry(), 'Columns') ? presetOf(c, rtl()) : undefined;
     });
 
     const choose = async (preset: ColumnPreset) => {
@@ -64,7 +66,7 @@ export const ColumnsMenu: Component<ColumnsMenuProps> = (props) => {
             <button
                 class="nge-btn"
                 type="button"
-                title={gate.title('Lay the section out in columns')}
+                title={gate.title(`Lay ${sectionWords(state.sectionGeometry())} out in columns`)}
                 disabled={columns() === undefined || gate.locked()}
                 {...menu.trigger}
             >

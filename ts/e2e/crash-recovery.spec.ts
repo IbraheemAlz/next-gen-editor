@@ -1,7 +1,13 @@
-import { test, expect, type Page, type Worker as PwWorker } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { appendStoredEntry, pseudoRandomBytes } from './zip-append';
 import { boot, settle } from './helpers/editor';
+import {
+    bootWithoutSnapshots,
+    engineWorker,
+    hurryWorker,
+    snapshotted,
+} from './helpers/event-log';
 
 /* D2.7 exit gate: crash recovery. Force a worker trap, then verify the UI
    shell handles the crash callback — swaps in a fresh <canvas>, respawns the
@@ -175,10 +181,7 @@ for (const withSnapshot of [false, true]) {
         withSnapshot ? 'snapshot + tail' : 'tail only'
     })`, async ({ page }) => {
         test.setTimeout(90_000);
-        await page.goto('/');
-        await page.waitForFunction(() => (window as any).__paintIdle === true, undefined, {
-            timeout: 15_000,
-        });
+        await (withSnapshot ? boot(page) : bootWithoutSnapshots(page));
 
         /* Grow the document until the paginator reports ≥ 3 pages. */
         const lines = Array.from(
@@ -214,8 +217,7 @@ for (const withSnapshot of [false, true]) {
         /* Baseline: all three pages carry ink before the trap. */
         await expect.poll(minInk, { timeout: 10_000 }).toBeGreaterThan(500);
 
-        /* The worker's idle snapshot fires 1.5 s after the last logged command. */
-        if (withSnapshot) await page.waitForTimeout(2_500);
+        if (withSnapshot) await snapshotted(page);
         await page.evaluate(() => {
             (window as any).__prePageCanvases = Array.from(
                 document.querySelectorAll('.editor-page canvas'),
@@ -342,10 +344,9 @@ test('embedded-font document: snapshots stay small, the package is stored once, 
         'word/fonts/font1.odttf',
         pseudoRandomBytes(FONT_BYTES),
     );
-    await page.goto('/');
-    await page.waitForFunction(() => (window as any).__paintIdle === true, undefined, {
-        timeout: 15_000,
-    });
+    await boot(page);
+    /* The idle snapshots come at once. */
+    await hurryWorker(page);
 
     const result = await page.evaluate(async (b64: string) => {
         const w = window as any;
@@ -489,10 +490,9 @@ test('a missing package row: recovery prefers an older snapshot that still has i
         'word/fonts/font1.odttf',
         pseudoRandomBytes(64 * 1024),
     );
-    await page.goto('/');
-    await page.waitForFunction(() => (window as any).__paintIdle === true, undefined, {
-        timeout: 15_000,
-    });
+    await boot(page);
+    /* The idle snapshots come at once. */
+    await hurryWorker(page);
 
     const result = await page.evaluate(
         async ([a64, b64]: [string, string]) => {
@@ -650,18 +650,9 @@ test('a missing package row: recovery prefers an older snapshot that still has i
    and a snapshot taken during an in-flight write carries the bytes
    itself (written only if still absent).
    Reproduced with a mocked IndexedDB failure inside the engine worker:
-   the FIRST `packages` put keeps its transaction open for a few seconds
-   and then aborts it — long enough for the idle snapshot after one more
-   edit to be taken in between, which is exactly the race. */
-async function engineWorker(page: Page): Promise<PwWorker> {
-    for (let i = 0; i < 100; i++) {
-        const w = page.workers().find((x) => x.url().includes('engine.worker'));
-        if (w) return w;
-        await page.waitForTimeout(50);
-    }
-    throw new Error('engine worker not found');
-}
-
+   the FIRST `packages` put keeps its transaction open until the idle
+   snapshot after one more edit has been taken and its own write waits
+   behind that one, then aborts it: exactly the race. */
 test('a failed package write never leaves a snapshot naming a missing package (#314)', async ({
     page,
 }) => {
@@ -671,20 +662,24 @@ test('a failed package write never leaves a snapshot naming a missing package (#
         'word/fonts/font1.odttf',
         pseudoRandomBytes(64 * 1024),
     );
-    await page.goto('/');
-    await page.waitForFunction(() => (window as any).__paintIdle === true, undefined, {
-        timeout: 15_000,
-    });
+    await boot(page);
+    await hurryWorker(page);
 
     /* The mock: count `packages` puts; the first one's transaction is
-       held open (chained no-op requests) for HOLD_MS, then aborted. */
-    const HOLD_MS = 4_000;
+       held open (chained no-op requests) until the next snapshot write has
+       begun, then aborted. */
     const worker = await engineWorker(page);
-    await worker.evaluate((holdMs: number) => {
+    await worker.evaluate(() => {
         const g = globalThis as any;
         g.__pkgPuts = 0;
         g.__pkgFailing = false;
         g.__pkgFailed = false;
+        g.__snapshotWrites = 0;
+        const begin = IDBDatabase.prototype.transaction;
+        IDBDatabase.prototype.transaction = function (stores: string[], ...options) {
+            if (stores.includes('packages')) g.__snapshotWrites++;
+            return begin.call(this, stores, ...options);
+        };
         const realPut = IDBObjectStore.prototype.put;
         IDBObjectStore.prototype.put = function (
             this: IDBObjectStore,
@@ -696,9 +691,9 @@ test('a failed package write never leaves a snapshot naming a missing package (#
                 g.__pkgFailing = true;
                 const store = this;
                 const tx = this.transaction;
-                const deadline = Date.now() + holdMs;
+                const own = g.__snapshotWrites;
                 const spin = (): void => {
-                    if (Date.now() >= deadline) {
+                    if (g.__snapshotWrites > own) {
                         tx.abort();
                         g.__pkgFailed = true;
                         return;
@@ -709,7 +704,7 @@ test('a failed package write never leaves a snapshot naming a missing package (#
             }
             return req;
         };
-    }, HOLD_MS);
+    });
     const workerFlag = (name: string): Promise<unknown> =>
         worker.evaluate((n: string) => (globalThis as any)[n], name);
 
@@ -727,8 +722,8 @@ test('a failed package write never leaves a snapshot naming a missing package (#
     }, Buffer.from(docx).toString('base64'));
     await expect.poll(() => workerFlag('__pkgFailing'), { timeout: 15_000 }).toBe(true);
 
-    /* 2. One more edit while that write is in flight: its idle snapshot
-          is taken before the write fails. */
+    /* 2. One more edit while that write is in flight: only its idle snapshot
+          lets the write fail. */
     await page.evaluate(() =>
         (window as any).__dispatch({ type: 'INSERT_TEXT', at: undefined, text: 'R' }),
     );
@@ -1037,10 +1032,9 @@ test('a hostile snapshot is clamped on recovery and the banner says so (#503)', 
     page,
 }) => {
     test.setTimeout(90_000);
-    await page.goto('/');
-    await page.waitForFunction(() => (window as any).__paintIdle === true, undefined, {
-        timeout: 15_000,
-    });
+    await boot(page);
+    /* The idle snapshots come at once. */
+    await hurryWorker(page);
 
     const result = await page.evaluate(async () => {
         const w = window as any;
@@ -1265,9 +1259,9 @@ test('a click, a double-click, arrow keys and typing survive a real trap exactly
     });
     expect(setup.opened).toBe('DOCUMENT_LOADED');
 
-    /* The document's snapshot lands on the idle timer (1.5 s): wait it out,
-       so the gestures below are replayed from the journal. */
-    await page.waitForTimeout(2500);
+    /* The document's snapshot first, so the gestures below are replayed from
+       the journal. */
+    await snapshotted(page);
 
     const box = await page.locator('.editor-page[data-page-index="0"] canvas').first().boundingBox();
     if (!box) throw new Error('page 0 canvas has no box');

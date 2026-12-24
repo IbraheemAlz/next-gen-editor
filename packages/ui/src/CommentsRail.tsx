@@ -2,8 +2,8 @@
  * CommentsRail — callout column listing every `<w:comment>` the
  * engine has parsed from the loaded `.docx`.
  *
- * Consumes `engine.commentsSnapshot()`. Same lifecycle pattern as
- * TrackChangesSidebar: initial fetch + refresh on document events.
+ * Consumes `engine.commentsSnapshot()` through `documentRows.ts`, as the
+ * TrackChangesSidebar does its own: another document empties the rail at once.
  *
  * Resolve / Delete / Reply are all wired end-to-end. Resolve and
  * Delete dispatch `Command::ResolveComment` / `Command::DeleteComment`
@@ -49,6 +49,7 @@ import {
     type LogicalRange,
 } from '@nge/core';
 import { commentFocusFor } from './commentFocus';
+import { createDocumentRows, createRowsInFlight } from './documentRows';
 import { Icon } from './icons';
 import { protectionGate } from './protectionGate';
 import { reviewPaneFor } from './reviewPane';
@@ -117,7 +118,7 @@ function describePos(p: LogicalPos): string {
  *  `parent_id` transitively so replies-to-replies land in the same
  *  flat list, Word-style). A reply whose parent is missing from the
  *  snapshot is promoted to a top-level card rather than dropped. */
-function groupThreads(rows: CommentSnapshot[]): CommentThread[] {
+function groupThreads(rows: readonly CommentSnapshot[]): CommentThread[] {
     const byId = new Map<number, CommentSnapshot>(rows.map((c) => [c.id, c]));
     const rootOf = (c: CommentSnapshot): CommentSnapshot => {
         let cur = c;
@@ -160,8 +161,7 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
     const replyGate = protectionGate(editorState, 'replyToComment');
     const resolveGate = protectionGate(editorState, 'resolveComment');
     const deleteGate = protectionGate(editorState, 'deleteComment');
-    const [comments, setComments] = createSignal<CommentSnapshot[]>([]);
-    const [error, setError] = createSignal<string | null>(null);
+    const { rows, error, refresh } = createDocumentRows(engine, 'commentsSnapshot');
     /* Issue #27 — one reply draft open at a time, keyed by the
      * top-level comment id it replies to. */
     const [replyFor, setReplyFor] = createSignal<number | null>(null);
@@ -172,8 +172,9 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
     const activeId = focus.activeId;
     const setActiveId = focus.setActiveId;
     let listEl: HTMLUListElement | undefined;
+    const threads = createMemo(() => groupThreads(rows() ?? []));
     const places = createMemo(() =>
-        groupThreads(comments()).map((t) => ({ id: t.root.id, range: anchorOf(t.root) })),
+        threads().map((t) => ({ id: t.root.id, range: anchorOf(t.root) })),
     );
     /* Issue #465 - the caret drives the active card: the thread whose
        range holds the selection start (innermost wins). The shared focus
@@ -192,26 +193,14 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
         card?.scrollIntoView?.({ block: 'nearest' });
     });
 
-    const threads = () => groupThreads(comments());
-
-    /* Issue #690 — a comment whose Delete is in flight: its button is
-       disabled until the reply lands, and a second press (a double click
-       queues both before the first reply) is ignored, so it never reaches
-       the engine as a delete of an id that no longer exists (which the
-       engine answers with a `NoSuchTarget` error toast). */
-    const [deleting, setDeleting] = createSignal<ReadonlySet<number>>(new Set());
-    const remove = async (id: number) => {
-        if (deleting().has(id)) return;
-        setDeleting(new Set([...deleting(), id]));
-        try {
+    /* Issue #690 — a second press never reaches the engine as a delete of an
+       id that no longer exists (a `NoSuchTarget` toast). */
+    const deleting = createRowsInFlight<number>();
+    const remove = (id: number) =>
+        deleting.run(id, async () => {
             await cmd.deleteComment(id);
             await refresh();
-        } finally {
-            const rest = new Set(deleting());
-            rest.delete(id);
-            setDeleting(rest);
-        }
-    };
+        });
     const toggleResolved = async (c: CommentSnapshot) => {
         await cmd.resolveComment(c.id, !c.resolved);
         await refresh();
@@ -227,11 +216,11 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
     };
     /* Issue #863 — the buttons of the Review tab act on this list. */
     const pane = reviewPaneFor(engine);
-    createEffect(() => pane.report('comments', comments().length));
+    createEffect(() => pane.report('comments', rows()?.length ?? 0));
     focus.setList({
         threads: places,
         goTo: (id) => {
-            const comment = comments().find((c) => c.id === id);
+            const comment = rows()?.find((c) => c.id === id);
             if (comment) void goTo(comment);
         },
         remove: (id) => void remove(id),
@@ -261,22 +250,6 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
         await refresh();
     };
 
-    const refresh = async () => {
-        if (!engine.commentsSnapshot) {
-            setError('Engine does not expose commentsSnapshot');
-            return;
-        }
-        try {
-            const rows = await engine.commentsSnapshot();
-            setComments(rows);
-            setError(null);
-        } catch (e) {
-            setError(String(e));
-        }
-    };
-
-    void refresh();
-
     /* Issue #254 / #266 — refetch on every document mutation, not only on
        load: a comment added from the toolbar must appear, and typing
        before an anchor moves its listed offset. `PAINTED.mutation_seq`
@@ -286,13 +259,12 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
     let lastMutationSeq: number | null = null;
     createEffect(() => {
         const unsub = engine.subscribe((evt) => {
-            if (
-                evt.type === 'DOCUMENT_LOADED' ||
-                evt.type === 'DOCUMENT_CLOSED' ||
-                evt.type === 'RECOVERED'
-            ) {
+            if (evt.type === 'DOCUMENT_LOADED' || evt.type === 'DOCUMENT_CLOSED') {
                 setActiveId(null);
-                void refresh();
+                /* The draft answers a comment of the last document. */
+                setReplyFor(null);
+            } else if (evt.type === 'RECOVERED') {
+                setActiveId(null);
             } else if (evt.type === 'PAINTED') {
                 const seq = evt.mutation_seq ?? null;
                 if (lastMutationSeq !== null && seq !== lastMutationSeq) {
@@ -308,17 +280,15 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
         <aside class="nge-cm" aria-label="Comments">
             <header class="nge-cm__head">
                 <h3 class="nge-cm__title">{props.title ?? 'Comments'}</h3>
-                <span class="nge-cm__count">{comments().length}</span>
+                <span class="nge-cm__count">{rows()?.length}</span>
             </header>
             <Show when={error()}>
                 <div class="nge-cm__error" role="alert">{error()}</div>
             </Show>
-            <Show
-                when={threads().length > 0}
-                fallback={
-                    <div class="nge-cm__empty">No comments in this document.</div>
-                }
-            >
+            <Show when={rows()?.length === 0}>
+                <div class="nge-cm__empty">No comments in this document.</div>
+            </Show>
+            <Show when={threads().length > 0}>
                 <ul class="nge-cm__list" ref={(el) => (listEl = el)}>
                     <For each={threads()}>
                         {(t) => (
@@ -428,7 +398,7 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                         class="nge-btn nge-cm__action nge-cm__action--danger"
                                         type="button"
                                         aria-label="Delete comment"
-                                        disabled={deleteGate.locked() || deleting().has(t.root.id)}
+                                        disabled={deleteGate.locked() || deleting.has(t.root.id)}
                                         title={deleteGate.title('Delete comment (removes its replies too)')}
                                         onClick={() => void remove(t.root.id)}
                                     >

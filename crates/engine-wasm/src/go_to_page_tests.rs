@@ -209,7 +209,7 @@ fn repeated_table_header_rows_are_passed_over() {
 #[test]
 fn a_blank_page_gives_the_next_line() {
     let mut e = test_engine_with_doc(DocumentTree::from_text("hello world"));
-    e.do_insert_section_break(bpos_top(0, 5), SectionBreakKind::OddPage);
+    e.do_insert_section_break(Some(bpos_top(0, 5)), bridge::SectionBreakKind::OddPage);
     assert_eq!(page_count(&e), 3, "content, blank filler, section start");
     let reply = go(&mut e, 2);
     assert_eq!(drawn_on(&e, &reply).0, 3);

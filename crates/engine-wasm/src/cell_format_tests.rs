@@ -692,7 +692,7 @@ fn a_bullet_on_a_cell_paragraph_gets_a_marker_that_paints_inside_the_cell() {
     ok(
         &mut e,
         Command::ToggleList {
-            range: range(cell_pos(0, 1, 1), cell_pos(0, 1, 1)),
+            range: Some(range(cell_pos(0, 1, 1), cell_pos(0, 1, 1))),
             kind: ListKind::Bullet,
         },
     );
@@ -747,7 +747,7 @@ fn a_bullet_on_a_cell_paragraph_gets_a_marker_that_paints_inside_the_cell() {
     ok(
         &mut e,
         Command::ToggleList {
-            range: range(cell_pos(0, 1, 1), cell_pos(0, 1, 1)),
+            range: Some(range(cell_pos(0, 1, 1), cell_pos(0, 1, 1))),
             kind: ListKind::Off,
         },
     );
@@ -763,7 +763,7 @@ fn a_numbered_list_runs_through_cells_and_the_body_in_document_order() {
     ok(
         &mut e,
         Command::ToggleList {
-            range: range(cell_pos(0, 0, 0), cell_pos(1, 1, 2)),
+            range: Some(range(cell_pos(0, 0, 0), cell_pos(1, 1, 2))),
             kind: ListKind::Number,
         },
     );
@@ -785,7 +785,7 @@ fn a_numbered_list_runs_through_cells_and_the_body_in_document_order() {
     ok(
         &mut e,
         Command::ToggleList {
-            range: range(bpos_top(2, 0), bpos_top(2, 0)),
+            range: Some(range(bpos_top(2, 0), bpos_top(2, 0))),
             kind: ListKind::Number,
         },
     );
@@ -821,7 +821,7 @@ fn a_bullet_over_a_rectangle_lists_exactly_the_selected_cells() {
     ok(
         &mut e,
         Command::ToggleList {
-            range: range(cell_pos(0, 0, 0), cell_pos(1, 1, 4)),
+            range: Some(range(cell_pos(0, 0, 0), cell_pos(1, 1, 4))),
             kind: ListKind::Bullet,
         },
     );
@@ -848,14 +848,14 @@ fn paragraph_formatting_reaches_cell_paragraphs_singly_and_over_a_rectangle() {
     ok(
         &mut e,
         Command::SetParagraphAlign {
-            range: range(at.clone(), at.clone()),
+            range: Some(range(at.clone(), at.clone())),
             align: bridge::Alignment::Center,
         },
     );
     ok(
         &mut e,
         Command::SetParagraphIndent {
-            range: range(at.clone(), at.clone()),
+            range: Some(range(at.clone(), at.clone())),
             start_pt: Some(36.0),
             end_pt: Some(0.0),
             first_line_pt: Some(0.0),
@@ -864,7 +864,7 @@ fn paragraph_formatting_reaches_cell_paragraphs_singly_and_over_a_rectangle() {
     ok(
         &mut e,
         Command::SetParagraphShading {
-            range: range(at.clone(), at.clone()),
+            range: Some(range(at.clone(), at.clone())),
             color: Some(bridge::Color {
                 r: 255,
                 g: 255,
@@ -881,7 +881,7 @@ fn paragraph_formatting_reaches_cell_paragraphs_singly_and_over_a_rectangle() {
     ok(
         &mut e,
         Command::SetParagraphBorders {
-            range: range(at.clone(), at.clone()),
+            range: Some(range(at.clone(), at.clone())),
             borders: BridgeCellBorders {
                 top: Some(edge.clone()),
                 left: Some(edge.clone()),
@@ -893,7 +893,7 @@ fn paragraph_formatting_reaches_cell_paragraphs_singly_and_over_a_rectangle() {
     ok(
         &mut e,
         Command::SetLineSpacing {
-            range: range(at.clone(), at),
+            range: Some(range(at.clone(), at)),
             multiplier: 2.0,
         },
     );
@@ -916,7 +916,7 @@ fn paragraph_formatting_reaches_cell_paragraphs_singly_and_over_a_rectangle() {
     ok(
         &mut e,
         Command::SetParagraphAlign {
-            range: range(cell_pos(1, 1, 0), cell_pos(2, 2, 4)),
+            range: Some(range(cell_pos(1, 1, 0), cell_pos(2, 2, 4))),
             align: bridge::Alignment::End,
         },
     );
@@ -939,7 +939,7 @@ fn a_docx_round_trip_keeps_a_cell_bullet_and_the_reader_numbers_cells() {
     ok(
         &mut e,
         Command::ToggleList {
-            range: range(cell_pos(0, 1, 0), cell_pos(0, 1, 0)),
+            range: Some(range(cell_pos(0, 1, 0), cell_pos(0, 1, 0))),
             kind: ListKind::Number,
         },
     );

@@ -90,12 +90,8 @@ fn an_indent_box_changes_its_own_side_only() {
     let mut e = engine(&["one", "two"]);
     let set = |e: &mut Engine, from: u32, to: u32, sides: [Option<f32>; 3]| {
         select(e, from, to);
-        let sel = e.selection.clone().unwrap();
         e.apply_sync(Command::SetParagraphIndent {
-            range: LogicalRange {
-                start: sel.anchor,
-                end: sel.caret,
-            },
+            range: None,
             start_pt: sides[0],
             end_pt: sides[1],
             first_line_pt: sides[2],

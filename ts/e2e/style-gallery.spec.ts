@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, documentText, settle } from './helpers/editor';
 import { documentXml, storedDocx, stylesXml } from './helpers/docx';
+import { openFile } from './helpers/files';
 
 /* Issue #658 — the paragraph-style menu lists the DOCUMENT's styles, the way
  * Word's gallery does, and applies any of them. It used to offer five
@@ -69,7 +70,7 @@ test('the style menu lists the document styles Word-like and applies a custom Qu
 }) => {
     test.setTimeout(60_000);
     await boot(page);
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name: 'styles-658.docx',
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         buffer: Buffer.from(DOCX),
@@ -147,7 +148,7 @@ test('keyboard: the rows are style, edit button, next style; a "More styles" ent
 }) => {
     test.setTimeout(60_000);
     await boot(page);
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name: 'styles-658.docx',
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         buffer: Buffer.from(DOCX),

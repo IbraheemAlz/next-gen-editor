@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { boot, documentText, ribbonTool, settle } from './helpers/editor';
 import { caretBox } from './helpers/images';
 import { REL, docxPackage, sectPr } from './helpers/picture-docx';
+import { openFile } from './helpers/files';
 
 /* Issues #758 / #628 — lists and headings in the screen-reader mirror,
  * through the REAL UI.
@@ -31,7 +32,7 @@ const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.doc
 const INPUT = 'textarea[data-nge-hidden-input]';
 
 async function open(page: Page, bytes: Uint8Array, last: string): Promise<void> {
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name: 'lists.docx',
         mimeType: DOCX,
         buffer: Buffer.from(bytes),

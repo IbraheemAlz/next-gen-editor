@@ -13,11 +13,11 @@ use engine::{
 use format_docx::test_fixtures::{line_numbers_docx, package_with_sect_extra, page_borders_docx};
 use format_docx::write_docx;
 
-/// The fixtures' section as a change writes it (a gutter of 0 is the default
-/// and is left out).
+/// The start of the fixtures' section, which no change of its decoration
+/// touches.
 const A4: &str = "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/>\
      <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" \
-     w:header=\"720\" w:footer=\"720\"/>";
+     w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/>";
 
 fn sides(sides: BorderSides) -> PageBordersPatch {
     PageBordersPatch {
@@ -44,7 +44,7 @@ pub(super) fn run_page_borders_roundtrip() -> Result<()> {
     let edited = archive
         .document
         .try_set_page_borders_at(
-            &start(),
+            start(),
             &sides(BorderSides::ALL),
             PageBorderScope::FirstPage,
         )
@@ -86,7 +86,7 @@ pub(super) fn run_page_borders_roundtrip() -> Result<()> {
     };
     let edited = archive
         .document
-        .try_set_page_borders_at(&start(), &dashed, PageBorderScope::Document)
+        .try_set_page_borders_at(start(), &dashed, PageBorderScope::Document)
         .context("dashed is a change")?;
     let edge = |e: &str| {
         format!("<w:{e} w:val=\"dashed\" w:sz=\"24\" w:space=\"24\" w:color=\"1F3864\"/>")
@@ -106,7 +106,7 @@ pub(super) fn run_page_borders_roundtrip() -> Result<()> {
 
     let none = sides(BorderSides::default());
     let removed = edited
-        .try_set_page_borders_at(&start(), &none, PageBorderScope::Document)
+        .try_set_page_borders_at(start(), &none, PageBorderScope::Document)
         .context("removing is a change")?;
     only_the_section_changed(
         &source,
@@ -115,7 +115,7 @@ pub(super) fn run_page_borders_roundtrip() -> Result<()> {
         "no page border",
     )?;
     if removed
-        .try_set_page_borders_at(&start(), &none, PageBorderScope::Document)
+        .try_set_page_borders_at(start(), &none, PageBorderScope::Document)
         .is_some()
     {
         bail!("removing a border that is not there is a change");
@@ -133,7 +133,7 @@ pub(super) fn run_line_numbers_roundtrip() -> Result<()> {
     let edited = archive
         .document
         .try_set_line_numbering_at(
-            &start(),
+            start(),
             Some(LineNumberingPatch {
                 restart: Some(LineNumberRestart::Continuous),
                 count_by: Some(5),
@@ -157,7 +157,7 @@ pub(super) fn run_line_numbers_roundtrip() -> Result<()> {
         bail!("the numbering changed on the way");
     }
     let off = edited
-        .try_set_line_numbering_at(&start(), None)
+        .try_set_line_numbering_at(start(), None)
         .context("none is a change")?;
     if doc_xml(&write_docx(&archive, &off)?)? != source {
         bail!("no numbers: not the document it was");

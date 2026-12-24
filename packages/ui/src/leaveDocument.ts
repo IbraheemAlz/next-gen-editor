@@ -13,8 +13,9 @@
  * nothing is under way; otherwise the question waits for the engine to catch
  * up. Never lose an edit because it was typed 5 ms before the click.
  */
-import type { EngineClientLike, Event } from '@nge/core';
-import { stripCommandPrefix } from './openErrorCopy';
+import type { EngineClientLike } from '@nge/core';
+import type { PickedFile } from './fileAccess';
+import type { SaveOutcome } from './saveFlow';
 
 /** What is about to replace the document. */
 export type LeaveReason = 'new' | 'close' | 'open';
@@ -67,16 +68,19 @@ export interface LeaveQuestion {
     readonly saving: boolean;
     /** Why that save did not work. */
     readonly error?: string;
+    /** Another place may take the document: the box offers "Save as...". */
+    readonly elsewhere?: true;
 }
 
 export interface LeaveFlowDeps {
     /** {@link mustAskBeforeLeaving}. */
     mustAsk(): Promise<boolean>;
-    /** Save as .docx; resolves with the engine's reply. */
-    save(): Promise<Event>;
+    /** Save the document: into its file (`as`: into one to be chosen), or as
+     *  a download. */
+    save(as: boolean): Promise<SaveOutcome>;
     /** The document may go: put a blank one, or `file`, in its place. No
      *  `file` for "open": let the user pick one. */
-    replace(reason: LeaveReason, file: File | undefined): Promise<void>;
+    replace(reason: LeaveReason, file: PickedFile | undefined): Promise<void>;
     /** Say something no open box can say. */
     say(message: string): void;
     onQuestion(question: LeaveQuestion | undefined): void;
@@ -84,30 +88,17 @@ export interface LeaveFlowDeps {
 
 export interface LeaveFlow {
     /** New, Close or Open was asked for (`file`: a dropped one). */
-    request(reason: LeaveReason, file?: File): Promise<void>;
-    save(): Promise<void>;
+    request(reason: LeaveReason, file?: PickedFile): Promise<void>;
+    save(as?: boolean): Promise<void>;
     discard(): Promise<void>;
     cancel(): void;
-}
-
-/** Why the document is not saved, given the answer to the save; `undefined`
- *  when it is saved. No answer: the editor restarted under it. */
-function saveFailure(evt: Event | undefined): string | undefined {
-    if (evt === undefined) {
-        return 'The document could not be saved because the editor restarted. Try again.';
-    }
-    if (evt.type === 'DOCUMENT_SAVED') return undefined;
-    const why = evt.type === 'ERROR' ? stripCommandPrefix(evt.message) : '';
-    return why
-        ? `The document could not be saved: ${why}`
-        : 'The document could not be saved. Try again.';
 }
 
 export function createLeaveFlow(deps: LeaveFlowDeps): LeaveFlow {
     /* Compared by identity. Cancel does not stop a save that is under way, so
      * New can ask again, about newer text, before the first save has answered:
      * that answer is about the first question, whatever the second one is. */
-    let open: { question: LeaveQuestion; readonly file: File | undefined } | undefined;
+    let open: { question: LeaveQuestion; readonly file: PickedFile | undefined } | undefined;
 
     const close = () => {
         open = undefined;
@@ -123,7 +114,7 @@ export function createLeaveFlow(deps: LeaveFlowDeps): LeaveFlow {
             open = { question: { reason, saving: false }, file };
             deps.onQuestion(open.question);
         },
-        async save() {
+        async save(as = false) {
             const asked = open;
             if (asked === undefined || asked.question.saving) return;
             const { reason } = asked.question;
@@ -132,24 +123,28 @@ export function createLeaveFlow(deps: LeaveFlowDeps): LeaveFlow {
                 deps.onQuestion(question);
             };
             show({ reason, saving: true });
-            const evt = await deps.save().catch(() => undefined);
-            const failure = saveFailure(evt);
+            const outcome = await deps.save(as);
             /* The user went back to the document meanwhile: it stays. */
             if (open !== asked) {
-                if (failure !== undefined) deps.say(failure);
+                if (outcome.kind === 'not-saved') deps.say(outcome.why);
                 return;
             }
-            if (failure !== undefined) {
-                show({ reason, saving: false, error: failure });
+            /* A cancelled box, a refused permission, a full disk (issues #895 /
+             * #1022): the document is in no file, so it does not go. */
+            if (outcome.kind === 'not-saved') {
+                show({
+                    reason,
+                    saving: false,
+                    error: outcome.why,
+                    ...(outcome.elsewhere ? { elsewhere: true } : {}),
+                });
                 return;
             }
             close();
             /* Issue #485 — the save had to repair something, so the file is not
              * quite the document: stay, so that the banner saying so is read.
              * The next New / Close / Open does not ask again, it is saved. */
-            if (evt?.type === 'DOCUMENT_SAVED' && evt.notes !== undefined && evt.notes.length > 0) {
-                return;
-            }
+            if (outcome.repaired) return;
             await deps.replace(reason, asked.file);
         },
         async discard() {

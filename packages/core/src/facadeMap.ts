@@ -130,6 +130,7 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SET_TABLE_PROPERTIES: 'setTableProperties',
     SET_COLUMNS: 'setColumns',
     INSERT_PAGE_BREAK: 'insertPageBreak',
+    INSERT_COLUMN_BREAK: 'insertColumnBreak',
     INSERT_SECTION_BREAK: 'insertSectionBreak',
     ENTER_HEADER_FOOTER: 'enterHeaderFooter',
     EXIT_HEADER_FOOTER: 'exitHeaderFooter',
@@ -209,6 +210,10 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     DISTRIBUTE_TABLE: 'distributeTable',
     AUTO_FIT_TABLE: 'autoFitTable',
     SORT_TABLE: 'sortTable',
+    /* ---- Review: views and steps (#47 / #67) ---------------------------- */
+    SET_MARKUP_VIEW: 'setMarkupView',
+    GO_TO_CHANGE: 'goToChange',
+    RESOLVE_SELECTED_CHANGES: 'resolveSelectedChanges',
 };
 
 /** What a facade member dispatches: live command types, `'host'` (a host
@@ -301,6 +306,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         setColumns: ['SET_COLUMNS'],
         setColumnsAtCaret: ['SET_COLUMNS'],
         insertPageBreak: ['INSERT_PAGE_BREAK'],
+        insertColumnBreak: ['INSERT_COLUMN_BREAK'],
         insertSectionBreak: ['INSERT_SECTION_BREAK'],
         enterHeaderFooter: ['ENTER_HEADER_FOOTER'],
         exitHeaderFooter: ['EXIT_HEADER_FOOTER'],
@@ -327,8 +333,8 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         toggleList: ['TOGGLE_LIST'],
         setListNumbering: ['SET_LIST_NUMBERING'],
         setParagraphIndent: ['SET_PARAGRAPH_INDENT'],
-        increaseIndent: ['SET_PARAGRAPH_INDENT'],
-        decreaseIndent: ['SET_PARAGRAPH_INDENT'],
+        increaseIndent: ['FORMAT_SELECTION'],
+        decreaseIndent: ['FORMAT_SELECTION'],
         setLineSpacing: ['SET_LINE_SPACING'],
         setParagraphSpacing: ['SET_PARAGRAPH_SPACING'],
         setParagraphShading: ['SET_PARAGRAPH_SHADING'],
@@ -354,6 +360,9 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         distributeTable: ['DISTRIBUTE_TABLE'],
         autoFitTable: ['AUTO_FIT_TABLE'],
         sortTable: ['SORT_TABLE'],
+        setMarkupView: ['SET_MARKUP_VIEW'],
+        goToChange: ['GO_TO_CHANGE'],
+        resolveSelectedChanges: ['RESOLVE_SELECTED_CHANGES'],
         setPageMargins: ['SET_PAGE_MARGINS'],
         setPageMarginsAtCaret: ['SET_PAGE_MARGINS'],
         setPageOrientation: ['SET_PAGE_ORIENTATION'],

@@ -16,6 +16,7 @@ import {
     BreaksMenu,
     CapsButtons,
     CaptionButton,
+    ChangeButtons,
     ChangeCaseMenu,
     ClearFormattingButton,
     ClipboardButton,
@@ -53,6 +54,7 @@ import {
     LineSpacingMenu,
     LinkButton,
     ListButtons,
+    MarkupViewMenu,
     NavigationButton,
     NewCommentButton,
     NoteButtons,
@@ -185,7 +187,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
 
             <RibbonTab label="Insert">
                 <RibbonGroup label="Pages" icon={<Icon name="page-break" />} keep={2}>
-                    <PageBreakButton />
+                    <PageBreakButton beforeInsert={props.beforeTyping} />
                 </RibbonGroup>
                 <RibbonGroup label="Objects" icon={<Icon name="picture" />} keep={5}>
                     <InsertTableButton />
@@ -248,7 +250,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                 >
                     <PageSetupMenus />
                     <ColumnsMenu />
-                    <BreaksMenu />
+                    <BreaksMenu beforeInsert={props.beforeTyping} />
                 </RibbonGroup>
                 <RibbonGroup label="Indent" icon={<Icon name="indent" />} keep={2}>
                     <IndentBoxes />
@@ -293,9 +295,15 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                 </RibbonGroup>
                 <RibbonGroup label="Tracking" icon={<Icon name="track-changes" />} keep={2}>
                     <TrackChangesButton />
+                    <MarkupViewMenu />
                 </RibbonGroup>
-                <RibbonGroup label="Changes" icon={<Icon name="accept" />} keep={1}>
-                    <AllRevisionsButtons />
+                <RibbonGroup
+                    label="Changes"
+                    icon={<Icon name="accept" />}
+                    keep={3}
+                    more={<AllRevisionsButtons />}
+                >
+                    <ChangeButtons />
                 </RibbonGroup>
             </RibbonTab>
 

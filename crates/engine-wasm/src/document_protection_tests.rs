@@ -375,15 +375,17 @@ fn read_only_refuses_every_change() {
             underline_style: None,
         },
         Command::InsertComment {
-            range: BridgeLogicalRange {
+            range: Some(BridgeLogicalRange {
                 start: bpos_top(0, 0),
                 end: bpos_top(0, 5),
-            },
+            }),
             text: "note".into(),
             author: "A".into(),
         },
         Command::ToggleTrackChanges { enabled: true },
-        Command::InsertPageBreak { at: bpos_top(0, 0) },
+        Command::InsertPageBreak {
+            at: Some(bpos_top(0, 0)),
+        },
         /* Issues #847 / #848. */
         Command::ClearFormatting {
             scope: bridge::ClearFormattingScope::All,
@@ -467,10 +469,10 @@ fn comments_protection_allows_comments_and_blocks_text() {
     let evt = apply(
         &mut e,
         Command::InsertComment {
-            range: BridgeLogicalRange {
+            range: Some(BridgeLogicalRange {
                 start: bpos_top(0, 0),
                 end: bpos_top(0, 2),
-            },
+            }),
             text: "Reviewed".into(),
             author: "Reviewer".into(),
         },
@@ -585,10 +587,10 @@ fn tracked_changes_protection_forces_review_mode() {
         Command::AcceptAllRevisions,
         Command::RejectAllRevisions,
         Command::SetParagraphAlign {
-            range: BridgeLogicalRange {
+            range: Some(BridgeLogicalRange {
                 start: bpos_top(0, 0),
                 end: bpos_top(0, 0),
-            },
+            }),
             align: BridgeAlignment::Center,
         },
     ] {
@@ -600,10 +602,10 @@ fn tracked_changes_protection_forces_review_mode() {
     let evt = apply(
         &mut e,
         Command::InsertComment {
-            range: BridgeLogicalRange {
+            range: Some(BridgeLogicalRange {
                 start: bpos_top(0, 0),
                 end: bpos_top(0, 2),
-            },
+            }),
             text: "c".into(),
             author: "R".into(),
         },

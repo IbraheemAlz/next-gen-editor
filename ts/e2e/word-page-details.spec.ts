@@ -128,7 +128,7 @@ for (const exact of [true, false]) {
         page,
     }) => {
         const lines = ['Opening', 'Second', 'Third', 'Closing'];
-        await open(page, lines.map(p).join('') + letter(exact ? -1440 : 1440), 'Closing');
+        await open(page, lines.map((line) => p(line)).join('') + letter(exact ? -1440 : 1440), 'Closing');
         await page.keyboard.press('ControlOrMeta+Home');
         const before = await caret(page);
         expect(before.page).toBe('0');

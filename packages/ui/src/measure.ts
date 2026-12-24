@@ -21,6 +21,12 @@ export const MEASURE_STEP: Record<MeasureUnit, number> = { in: 0.1, pt: 1 };
 
 const round2 = (v: number): number => Math.round(v * 100) / 100;
 
+/** The file stores twentieths of a point: lengths (pt) closer than that are
+ *  the same. */
+export function sameLength(a: number, b: number): boolean {
+    return Math.abs(a - b) < 0.05;
+}
+
 /** What a field shows: two decimals at most, no trailing zeros. */
 export function measureText(pt: number, unit: MeasureUnit): string {
     return String(round2(pt / PT_PER[unit]));

@@ -60,8 +60,7 @@ pub fn margin_in_bound(pt: f32) -> bool {
     (0.0..=MAX_POINT_FIELD_PT).contains(&pt)
 }
 
-/// Issue #863 — a side of the paper the command path accepts, the reader's
-/// own bound: `7.2 ..= 1584` pt.
+/// A side of a page the command path accepts: `7.2 ..= 1584` pt.
 pub fn page_side_in_bound(pt: f32) -> bool {
     (MIN_PAGE_SIDE_PT..=MAX_POINT_FIELD_PT).contains(&pt)
 }

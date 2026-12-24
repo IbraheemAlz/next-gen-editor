@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { boot, burst, ribbonTool, settle } from './helpers/editor';
 import { reviewRows } from './helpers/review';
 import { documentXml, protectionSettingsXml, readZipEntry, storedDocx } from './helpers/docx';
+import { expectNoMessage, toast } from './helpers/messages';
 
 /* Issues #745 / #601 - the real Tab key in a table's LAST cell appends a row
  * (Word), and that is an edit although it travels as a caret move:
@@ -33,7 +34,6 @@ const BODY =
     '<w:sectPr/>';
 
 const tableRows = (page: Page) => page.locator('table[role="table"] tr[role="row"]');
-const toast = (page: Page) => page.locator('.nge-toast__message');
 
 /** Boot and open the fixture, protected as `edit` when given. */
 async function open(page: Page, edit?: Parameters<typeof protectionSettingsXml>[0]): Promise<void> {
@@ -123,7 +123,7 @@ for (const [edit, why] of [
         await clickCell(page, 0);
         await page.keyboard.press('Tab');
         expect(await caretCell(page), 'Tab walks the cells').toEqual([0, 1]);
-        await expect(toast(page)).toHaveCount(0);
+        await expectNoMessage(toast(page));
         expect(await unsaved(page), 'a cell step is no edit').toBe(false);
 
         await page.keyboard.press('Tab');

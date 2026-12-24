@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use im::Vector;
+use crate::Vector;
 
 use crate::direct_borders::is_drawn;
 use crate::drawing::{Shape, ShapeFill};
@@ -21,8 +21,8 @@ use crate::nesting::for_each_paragraph_nested;
 use crate::{
     Alignment, Block, BlockList, BlockPath, CellBorders, DocumentTree, Field, HeaderFooterRefs,
     HeaderFooterRole, InlineKind, InlineObject, LogicalPos, PageNumType, Paragraph, PathStep,
-    Section, Table, TextDirection, block_at_descend, envelope, insert_block_after_path_in_top,
-    mutate_paragraph_in_top, resolve_hf_inheritance, snap_offset,
+    Section, SectionScope, Table, TextDirection, block_at_descend, envelope,
+    insert_block_after_path_in_top, mutate_paragraph_in_top, resolve_hf_inheritance, snap_offset,
 };
 
 /// The side of the paper the number stands on, in a right-to-left document
@@ -466,15 +466,15 @@ impl DocumentTree {
         changed.then_some(next)
     }
 
-    /// `<w:pgNumType>` of the section `pos` is in: the format of its page
-    /// numbers and the number its first page has (`None` = it goes on from
-    /// the section before). `None` when it counts like that already.
+    /// `<w:pgNumType>` of the sections in `scope`: the format of their page
+    /// numbers and the number their first page has (`None` = it goes on from
+    /// the section before). `None` when they count like that already.
     pub fn try_set_page_numbering_at(
         &self,
-        pos: &LogicalPos,
+        scope: impl Into<SectionScope>,
         numbering: PageNumType,
     ) -> Option<Self> {
-        self.try_update_section_props_at(pos, |s| s.page_num = numbering)
+        self.try_update_sections_in(&scope.into(), |s| s.page_num = numbering)
     }
 
     fn with_band(&self, header: bool, rid: &str, blocks: Vec<Block>) -> Self {

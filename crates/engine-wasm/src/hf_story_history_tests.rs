@@ -200,7 +200,7 @@ fn redo_of_a_section_break_in_front_follows_the_section() {
     apply(
         &mut e,
         Command::InsertSectionBreak {
-            at: bpos_top(0, 2),
+            at: Some(bpos_top(0, 2)),
             kind: bridge::SectionBreakKind::NextPage,
         },
     );
@@ -245,7 +245,12 @@ fn redo_of_a_section_break_in_front_follows_the_section() {
 fn the_anchor_page_follows_the_section_to_its_new_first_page() {
     let mut e = engine_with(sectioned(&[&["alpha", "end one"], &["gamma"]]));
     put_body_caret(&mut e, 0, 5);
-    apply(&mut e, Command::InsertPageBreak { at: bpos_top(0, 5) });
+    apply(
+        &mut e,
+        Command::InsertPageBreak {
+            at: Some(bpos_top(0, 5)),
+        },
+    );
     let entered = apply(
         &mut e,
         Command::EnterHeaderFooter {

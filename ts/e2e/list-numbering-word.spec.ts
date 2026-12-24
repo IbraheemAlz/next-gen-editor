@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { boot, ribbonTool, settle } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
 import { packageMarkers, type ListLine } from './helpers/lists';
+import { openFile, saveFile } from './helpers/files';
 
 /* Issues #803 / #765 / #746 — the numbers the editor shows are the numbers
  * Word shows for the saved file.
@@ -29,7 +30,7 @@ const fixture = (name: string): Uint8Array =>
     );
 
 async function open(page: Page, bytes: Uint8Array, last: string): Promise<void> {
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name: 'lists.docx',
         mimeType: DOCX,
         buffer: Buffer.from(bytes),
@@ -41,10 +42,7 @@ async function open(page: Page, bytes: Uint8Array, last: string): Promise<void> 
 /** File → Save, the downloaded package's bytes. */
 async function save(page: Page): Promise<Uint8Array> {
     await settle(page);
-    const download = page.waitForEvent('download', { timeout: 20_000 });
-    await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm__item[data-nge-command="SAVE_DOCUMENT"]').first().click();
-    const bytes = new Uint8Array(readFileSync(await (await download).path()));
+    const bytes = await saveFile(page);
     await page.locator(INPUT).focus();
     return bytes;
 }

@@ -631,12 +631,12 @@ fn a_section_counts_its_pages_as_told() {
         start: Some(3),
         format: PageNumFormat::LowerRoman,
     };
-    let next = doc.try_set_page_numbering_at(&at(1, 0), roman).unwrap();
+    let next = doc.try_set_page_numbering_at(at(1, 0), roman).unwrap();
     let of = |d: &DocumentTree| -> Vec<PageNumType> {
         d.effective_sections().iter().map(|s| s.page_num).collect()
     };
     assert_eq!(of(&next), [PageNumType::default(), roman]);
-    assert!(next.try_set_page_numbering_at(&at(1, 0), roman).is_none());
-    let back = next.try_set_page_numbering_at(&at(1, 0), PageNumType::default());
+    assert!(next.try_set_page_numbering_at(at(1, 0), roman).is_none());
+    let back = next.try_set_page_numbering_at(at(1, 0), PageNumType::default());
     assert_eq!(of(&back.unwrap()), [PageNumType::default(); 2]);
 }

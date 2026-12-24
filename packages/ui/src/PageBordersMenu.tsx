@@ -8,9 +8,10 @@
  * box with it. What is checked is read back from the engine. The sides are
  * the page's own, so the buttons do not mirror in a right-to-left document.
  *
- * The borders belong to the section, and a tracked section change is one the
- * engine cannot record yet: with Track Changes on the menu is closed and says
- * so (`untrackedReason`).
+ * The borders belong to the section ("This section": every one the selection
+ * touches, issue #998), and a tracked section change is one the engine cannot
+ * record yet: with Track Changes on the menu is closed and says so
+ * (`untrackedReason`).
  */
 import { createMemo, For, Show, type Component, type JSX } from 'solid-js';
 import {

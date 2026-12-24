@@ -178,13 +178,6 @@
     font: 600 var(--nge-font-size-xs)/1.3 var(--nge-font-ui);
 }
 
-/* The rows of a heading, inside the list. */
-.nge-menu__group {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-}
-
 /* The mark of a row that is on (`Tick`); its place when it is off. */
 .nge-menu__check {
     display: inline-flex;

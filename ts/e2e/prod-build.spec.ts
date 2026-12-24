@@ -1,11 +1,11 @@
 import { test, expect } from '@playwright/test';
-import { spawn, execFile, type ChildProcess } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { preview } from 'vite';
 
 const run = promisify(execFile);
 const TS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -21,18 +21,6 @@ const TS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
    `window.__lastStats`, the `?clipboardPrefetch=0` URL parameter and the
    Settings menu's URL-driven renderer switch. */
 
-function freePort(): Promise<number> {
-    return new Promise((resolvePort, reject) => {
-        const srv = createServer();
-        srv.once('error', reject);
-        srv.listen(0, '127.0.0.1', () => {
-            const addr = srv.address();
-            const port = typeof addr === 'object' && addr ? addr.port : 0;
-            srv.close(() => resolvePort(port));
-        });
-    });
-}
-
 function envWithout(...names: string[]): NodeJS.ProcessEnv {
     const env = { ...process.env };
     for (const n of names) delete env[n];
@@ -42,30 +30,20 @@ function envWithout(...names: string[]): NodeJS.ProcessEnv {
 async function buildAndServe(
     outDir: string,
     env: NodeJS.ProcessEnv,
-): Promise<{ url: string; stop: () => void }> {
+): Promise<{ url: string; stop: () => Promise<void> }> {
     await run(
         'pnpm',
         ['exec', 'vite', 'build', '--outDir', outDir, '--emptyOutDir', '--sourcemap', 'false'],
         { cwd: TS_DIR, env, maxBuffer: 64 * 1024 * 1024 },
     );
-    const port = await freePort();
-    const child: ChildProcess = spawn(
-        'pnpm',
-        ['exec', 'vite', 'preview', '--outDir', outDir, '--port', String(port), '--strictPort'],
-        { cwd: TS_DIR, env, stdio: 'ignore' },
-    );
-    const url = `http://localhost:${port}/`;
-    for (let i = 0; i < 100; i++) {
-        try {
-            const res = await fetch(url);
-            if (res.ok) return { url, stop: () => child.kill('SIGTERM') };
-        } catch {
-            /* not listening yet */
-        }
-        await new Promise((r) => setTimeout(r, 200));
-    }
-    child.kill('SIGTERM');
-    throw new Error('vite preview did not start');
+    /* It takes the next port when another run holds this one. */
+    const server = await preview({
+        root: TS_DIR,
+        logLevel: 'error',
+        build: { outDir },
+        preview: { strictPort: false },
+    });
+    return { url: server.resolvedUrls!.local[0]!, stop: () => server.close() };
 }
 
 const HOOKS = [
@@ -135,7 +113,7 @@ test('a production build exposes no engine hooks on window (#340)', async ({ pag
         expect(init.length).toBeGreaterThan(0);
         expect(init.every((m) => m.mockBackend === undefined)).toBe(true);
     } finally {
-        server.stop();
+        await server.stop();
         rmSync(outDir, { recursive: true, force: true });
     }
 });
@@ -182,7 +160,7 @@ test('a build made with VITE_NGE_DEV_HOOKS=1 installs the hooks (#340)', async (
         const init = await page.evaluate(() => (window as any).__initMsgs as Array<Record<string, unknown>>);
         expect(init.some((m) => m.mockBackend === 'vello')).toBe(true);
     } finally {
-        server.stop();
+        await server.stop();
         rmSync(outDir, { recursive: true, force: true });
     }
 });

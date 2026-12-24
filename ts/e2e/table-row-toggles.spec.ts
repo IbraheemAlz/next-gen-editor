@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
-import { readFileSync } from 'node:fs';
 import { boot, ribbonTool, settle } from './helpers/editor';
 import { documentXml, readZipEntry, storedDocx } from './helpers/docx';
+import { openFile, saveFile } from './helpers/files';
 
 /* Issues #735 / #736 — a table's row flags and its style id survive a save.
  *
@@ -46,7 +46,7 @@ function body(style: string | null): string {
 }
 
 async function open(page: Page, name: string, bytes: Uint8Array): Promise<void> {
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name,
         mimeType: DOCX,
         buffer: Buffer.from(bytes),
@@ -55,10 +55,7 @@ async function open(page: Page, name: string, bytes: Uint8Array): Promise<void> 
 
 /** File → Save, the downloaded package's bytes. */
 async function saveBytes(page: Page): Promise<Uint8Array> {
-    const download = page.waitForEvent('download', { timeout: 20_000 });
-    await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm__item[data-nge-command="SAVE_DOCUMENT"]').first().click();
-    return new Uint8Array(readFileSync(await (await download).path()));
+    return saveFile(page);
 }
 
 /** File → Save, the downloaded package's `word/document.xml`. */

@@ -14,7 +14,7 @@
 //! | --- | --- | --- |
 //! | `SetPageMargins` | `top_pt` / `right_pt` / `bottom_pt` / `left_pt` | `0 ..= 1584` |
 //! | `SetPageSetup` | `margins.{top_pt, right_pt, bottom_pt, left_pt}` | `0 ..= 1584` (issue #874) |
-//! | `SetPageSetup` | `paper.{width_pt, height_pt}` | `7.2 ..= 1584` (issue #863) |
+//! | `SetPageSetup` | `paper.{width_pt, height_pt}` | `7.2 ..= 1584`, Word's 0.1 to 22 in |
 //! | `SetColumns` | `count` | `1 ..= 45`, Word's column limit (issue #729) |
 //! | `SetColumns` | `gutter_pt` / `cols[i].space_pt` | `0 ..= 1584` |
 //! | `SetColumns` | `cols[i].width_pt` | above 0, at most 1584 (issue #705) |
@@ -67,12 +67,11 @@ fn margin(field: &str, value: f32) -> Option<Refused> {
     })
 }
 
-/// Issue #863 — a side of the paper, as the `.docx` reader takes it.
 fn page_side(field: &str, value: f32) -> Option<Refused> {
     (!page_side_in_bound(value)).then(|| Refused {
         field: field.to_string(),
         value,
-        range: format!("{MIN_PAGE_SIDE_PT}..={MAX_POINT_FIELD_PT}, Word's paper limits"),
+        range: format!("{MIN_PAGE_SIDE_PT}..={MAX_POINT_FIELD_PT}, Word's page size limits"),
     })
 }
 
@@ -260,18 +259,22 @@ fn first_refused(cmd: &Command) -> Option<Refused> {
             .or_else(|| margin("right_pt", *right_pt))
             .or_else(|| margin("bottom_pt", *bottom_pt))
             .or_else(|| margin("left_pt", *left_pt)),
-        Command::SetPageSetup { margins, paper, .. } => paper
-            .and_then(|p| {
+        Command::SetPageSetup { margins, paper, .. } => {
+            let m = margins.unwrap_or_default();
+            [
+                ("margins.top_pt", m.top_pt),
+                ("margins.right_pt", m.right_pt),
+                ("margins.bottom_pt", m.bottom_pt),
+                ("margins.left_pt", m.left_pt),
+            ]
+            .into_iter()
+            .find_map(|(field, value)| margin(field, value?))
+            .or_else(|| {
+                let p = paper.as_ref()?;
                 page_side("paper.width_pt", p.width_pt)
                     .or_else(|| page_side("paper.height_pt", p.height_pt))
             })
-            .or_else(|| {
-                let m = (*margins)?;
-                margin("margins.top_pt", m.top_pt)
-                    .or_else(|| margin("margins.right_pt", m.right_pt))
-                    .or_else(|| margin("margins.bottom_pt", m.bottom_pt))
-                    .or_else(|| margin("margins.left_pt", m.left_pt))
-            }),
+        }
         Command::SetColumns {
             count,
             gutter_pt,

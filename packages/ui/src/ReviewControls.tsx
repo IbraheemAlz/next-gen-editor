@@ -11,7 +11,8 @@
  *   - `ShowCommentsButton` — the review column beside the page
  *     (`reviewPane`).
  *   - `AllRevisionsButtons` — accept / reject everything, one engine command
- *     and one undo step each (issue #262).
+ *     and one undo step each (issue #262). One change after the other is
+ *     `ChangeButtons`, how the page shows them `MarkupViewMenu`.
  *
  * Whoever writes is one name per engine: the box of the comment draft sets it,
  * `ReviewIdentity` (mounted once) hands it to the engine, so recorded changes
@@ -353,7 +354,7 @@ export const AllRevisionsButtons: Component = () => {
                 disabled={disabled()}
                 onClick={() => void cmd.acceptAllRevisions()}
             >
-                <Icon name="accept" />
+                <Icon name="accept-all" />
                 <span class="nge-btn__word">Accept All</span>
             </button>
             <button
@@ -364,7 +365,7 @@ export const AllRevisionsButtons: Component = () => {
                 disabled={disabled()}
                 onClick={() => void cmd.rejectAllRevisions()}
             >
-                <Icon name="reject" />
+                <Icon name="reject-all" />
                 <span class="nge-btn__word">Reject All</span>
             </button>
         </>

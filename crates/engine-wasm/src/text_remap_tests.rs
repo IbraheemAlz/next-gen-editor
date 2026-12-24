@@ -63,10 +63,10 @@ fn commented_engine() -> Engine {
     apply(
         &mut e,
         Command::InsertComment {
-            range: BridgeLogicalRange {
+            range: Some(BridgeLogicalRange {
                 start: bpos_top(1, 6),
                 end: bpos_top(1, 12),
-            },
+            }),
             text: "note".into(),
             author: "me".into(),
         },

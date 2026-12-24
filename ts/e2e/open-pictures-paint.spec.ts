@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 import { boot } from './helpers/editor';
 import { GREEN, RED, expectPainted, pixels, waitForImages } from './helpers/images';
 import { pictureDocx } from './helpers/picture-docx';
+import { openFile } from './helpers/files';
 
 /* Issue #574 — the pictures of an OPENED document paint as their bitmaps
  * without any further input. The worker decodes a new document's pictures
@@ -30,7 +31,7 @@ test('a document opened through File > Open paints its pictures before any edit'
     await expect(page.locator('.editor-page')).toHaveCount(1);
 
     await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name: 'pictures.docx',
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         buffer: Buffer.from(pictureDocx()),

@@ -139,6 +139,9 @@ async function client(page: Page, x: number, y: number): Promise<{ x: number; y:
 }
 
 async function clickAt(page: Page, x: number, y: number): Promise<void> {
+    /* The shell finds a picture in its own list, asked for after each paint:
+       the engine having the picture does not say the shell has it, too. */
+    await settle(page);
     const c = await client(page, x, y);
     await page.mouse.click(c.x, c.y);
 }
@@ -208,19 +211,30 @@ test('row 02: Left/Right step one grapheme cluster and a click never lands insid
         const b = await caretAt(page, c.block, utf8(text));
         const lo = Math.min(a.x, b.x) - 6;
         const hi = Math.max(a.x, b.x) + 6;
-        const y = a.y + a.h / 2;
-        const landed = new Set<number>();
-        for (let x = lo; x <= hi; x += 1.5) {
-            await clickAt(page, x, y);
-            const at = await caretOffset(page);
-            expect(at.block).toBe(c.block);
-            expect(stops, `block ${c.block}: click at x=${x.toFixed(1)} -> ${at.offset}`).toContain(
-                at.offset,
-            );
-            landed.add(at.offset);
+        const line = await client(page, 0, a.y + a.h / 2);
+        const right = await client(page, 1, 0);
+        const xs = Array.from({ length: Math.floor((hi - lo) / 1.5) + 1 }, (_, i) => lo + i * 1.5);
+        await settle(page);
+        await page.evaluate(() => ((window as any).__selLog.length = 0));
+        /* The answers come in the order of the clicks. */
+        for (const x of xs) await page.mouse.click(line.x + x * (right.x - line.x), line.y);
+        await settle(page);
+        const landed = await page.evaluate(() =>
+            (window as any).__selLog.map(({ range: { start, end } }: any) => ({
+                collapsed: JSON.stringify(start) === JSON.stringify(end),
+                block: start.path.steps[0].idx,
+                offset: start.offset,
+            })),
+        );
+        expect(landed, 'one answer for each click').toHaveLength(xs.length);
+        for (const [i, at] of landed.entries()) {
+            const click = `block ${c.block}: click at x=${xs[i]!.toFixed(1)} -> ${at.offset}`;
+            expect(at, click).toMatchObject({ collapsed: true, block: c.block });
+            expect(stops, click).toContain(at.offset);
         }
         /* The sweep reached more than the two ends. */
-        expect(landed.size, `block ${c.block}: distinct click stops`).toBeGreaterThan(2);
+        const distinct = new Set(landed.map((at: { offset: number }) => at.offset));
+        expect(distinct.size, `block ${c.block}: distinct click stops`).toBeGreaterThan(2);
     }
 });
 

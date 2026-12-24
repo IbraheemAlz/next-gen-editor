@@ -1,14 +1,15 @@
 /**
  * layoutIcons — the little pages of the layout menus: a sheet with its text
- * (or its margins, its borders) drawn as lines, in the current text colour. They show the
- * PAGE, so they do not mirror in a right-to-left host. Decorative
- * (`aria-hidden`): the label beside them names the choice.
+ * (or its margins, its borders) drawn as lines, in the current text colour.
+ * They show the PAGE, so they do not mirror in a right-to-left host.
+ * Decorative (`aria-hidden`): the label beside them names the choice.
  */
 import { For, type Component, type ParentComponent } from 'solid-js';
 import type { PageBorderSides, PageNumberPlace } from '@nge/core';
 import type { ColumnPreset } from './columnsModel';
 import type { Margins } from './marginPresets';
 import type { NumberedArea } from './pageNumbersModel';
+import { PAGE_SIZES, upright, type Paper } from './pageSizes';
 
 const PAGE = { x: 4.5, y: 2.5, width: 15, height: 19 };
 
@@ -44,9 +45,10 @@ const COLUMN_BANDS: Record<ColumnPreset | 'more', readonly (readonly [number, nu
     ],
 };
 
-const Sheet: ParentComponent<{ size?: number | undefined; landscape?: boolean | undefined }> = (
-    props,
-) => (
+/** The distance between two lines of text. */
+const lineGap = (size: number | undefined): number => (isSmall(size) ? 4 : 2.5);
+
+const Drawing: ParentComponent<{ size?: number | undefined }> = (props) => (
     <svg
         class="nge-icon"
         width={props.size ?? 24}
@@ -55,28 +57,15 @@ const Sheet: ParentComponent<{ size?: number | undefined; landscape?: boolean | 
         style={{ 'stroke-width': isSmall(props.size) ? '1.6' : '1' }}
         aria-hidden="true"
     >
-        <rect
-            x={PAGE.x}
-            y={PAGE.y}
-            width={PAGE.width}
-            height={PAGE.height}
-            rx="0.5"
-            transform={props.landscape ? 'rotate(90 12 12)' : undefined}
-        />
         {props.children}
     </svg>
 );
 
-/** A bare sheet, upright or on its side; `measured`: with an arrow along two
- *  of its sides. */
-export const PageIcon: Component<{ landscape?: boolean; measured?: boolean; size?: number }> = (
-    props,
-) => (
-    <Sheet size={props.size} landscape={props.landscape}>
-        {props.measured && (
-            <path d="M8 17.5h8M9.7 15.8 8 17.5l1.7 1.7M14.3 15.8l1.7 1.7-1.7 1.7M12 5.5v7M10.3 7.2 12 5.5l1.7 1.7M10.3 10.8l1.7 1.7 1.7-1.7" />
-        )}
-    </Sheet>
+const Sheet: ParentComponent<{ size?: number | undefined }> = (props) => (
+    <Drawing size={props.size}>
+        <rect x={PAGE.x} y={PAGE.y} width={PAGE.width} height={PAGE.height} rx="0.5" />
+        {props.children}
+    </Drawing>
 );
 
 /** A sheet laid out in the preset's columns. */
@@ -85,9 +74,8 @@ export const ColumnsIcon: Component<{ columns: ColumnPreset | 'more'; size?: num
 ) => {
     const lines = () => {
         const out: string[] = [];
-        const gap = isSmall(props.size) ? 4 : 2.5;
         for (const [x, width] of COLUMN_BANDS[props.columns]) {
-            for (let y = 6; y <= 18.5; y += gap) out.push(`M${x} ${y}h${width}`);
+            for (let y = 6; y <= 18.5; y += lineGap(props.size)) out.push(`M${x} ${y}h${width}`);
         }
         return out.join('');
     };
@@ -160,6 +148,37 @@ export const DropCapIcon: Component<{ inMargin?: boolean; size?: number }> = (pr
         <path d={props.inMargin ? 'M6 6h3M7.5 6v6' : 'M7.5 6h4M9.5 6v6'} stroke-width="1.75" />
     </Sheet>
 );
+
+/** The longest sheet of the list fills the picture's height. */
+const LONGEST_PT = Math.max(...PAGE_SIZES.map(({ paper }) => paper.height));
+/** The least a side is drawn with: a small sheet stays a sheet. */
+const LEAST = 6;
+
+/** A sheet of this size as it lies, its text running across it. The sizes are
+ *  drawn closer to each other than they are. */
+export const PageIcon: Component<{ page: Paper; size?: number }> = (props) => {
+    const box = () => {
+        const { width, height } = props.page;
+        const long = 12 + 9 * Math.min(1, upright(props.page).height / LONGEST_PT);
+        const k = long / Math.max(width, height, 1);
+        const [w, h] = [Math.max(LEAST, width * k), Math.max(LEAST, height * k)];
+        return { x: 12 - w / 2, y: 12 - h / 2, w, h };
+    };
+    const lines = () => {
+        const { x, y, w, h } = box();
+        const out: string[] = [];
+        for (let at = y + 3; at <= y + h - 2.5; at += lineGap(props.size)) {
+            out.push(`M${x + 2.5} ${at}h${w - 5}`);
+        }
+        return out.join('');
+    };
+    return (
+        <Drawing size={props.size}>
+            <rect x={box().x} y={box().y} width={box().w} height={box().h} rx="0.5" />
+            <path d={lines()} />
+        </Drawing>
+    );
+};
 
 /** A sheet with the margins drawn to scale (a letter page). */
 export const MarginsIcon: Component<{ margins: Margins; size?: number }> = (props) => {

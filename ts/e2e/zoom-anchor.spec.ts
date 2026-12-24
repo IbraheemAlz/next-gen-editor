@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, settle } from './helpers/editor';
+import { boot, viewAtRest } from './helpers/editor';
 
 /* Issue #312 - a zoom keeps what the user is looking at where it is: the
  * caret when it is in view, otherwise the centre of the viewport. Before,
@@ -45,17 +45,6 @@ const caretAt = (idx: number) => ({
     range: { start: top(idx, 0), end: top(idx, 0) },
     caret: top(idx, 0),
 });
-
-/** Two frames and a timer: the zoom's repaint, the anchor's frame pass and
- *  the scroll-driven viewport / layout traffic it triggers have all run. */
-async function afterPaint(page: Page): Promise<void> {
-    await page.evaluate(
-        () =>
-            new Promise<void>((resolve) =>
-                requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 300))),
-            ),
-    );
-}
 
 interface View {
     zoom: number;
@@ -128,7 +117,7 @@ async function pickZoom(page: Page, zoom: number): Promise<void> {
             ),
         )
         .toBe(true);
-    await afterPaint(page);
+    await viewAtRest(page);
 }
 
 /** Scroll `.editor-viewport` so the caret overlay sits `frac` of the way
@@ -145,7 +134,7 @@ async function scrollCaretTo(page: Page, frac: number): Promise<void> {
             v.scrollTop += have - want;
             return have - want;
         }, frac);
-        await afterPaint(page);
+        await viewAtRest(page);
         if (Math.abs(delta) < 1) return;
     }
 }
@@ -158,8 +147,7 @@ test('the caret stays where it is through 100 -> 150 -> 75 -> 100 %', async ({ p
     /* A caret deep in the document (page 2), then the view moved so the
        caret is mid-viewport. SET_SELECTION is setup; the zoom is the user's. */
     await page.evaluate((c) => (window as any).__dispatch(c), caretAt(70));
-    await settle(page);
-    await afterPaint(page);
+    await viewAtRest(page);
     await scrollCaretTo(page, 0.5);
 
     /* Every selection event after this point must NOT ask for a reveal:
@@ -205,15 +193,14 @@ test('with the caret out of view the viewport centre stays put', async ({ page }
 
     /* The caret at the very top; the user scrolled down to page 2. */
     await page.evaluate((c) => (window as any).__dispatch(c), caretAt(2));
-    await settle(page);
-    await afterPaint(page);
+    await viewAtRest(page);
     await page.evaluate(() => {
         const v = document.querySelector<HTMLElement>('.editor-viewport')!;
         const card = document.querySelector<HTMLElement>('.editor-page[data-page-index="1"]')!;
         const vr = v.getBoundingClientRect();
         v.scrollTop += card.getBoundingClientRect().top - vr.top + 300;
     });
-    await afterPaint(page);
+    await viewAtRest(page);
 
     let prev = await view(page);
     expect(prev.scrollTop).toBeGreaterThan(800);
@@ -244,21 +231,20 @@ test('the zoom button and Fit width anchor too (the same facade call)', async ({
     await boot(page);
     await openLongDoc(page);
     await page.evaluate((c) => (window as any).__dispatch(c), caretAt(70));
-    await settle(page);
-    await afterPaint(page);
+    await viewAtRest(page);
     await scrollCaretTo(page, 0.4);
 
     const before = await view(page);
     await page.locator('.nge-zoom').getByRole('button', { name: 'Zoom in' }).click();
     await expect.poll(async () => (await view(page)).zoom).toBeGreaterThan(1.05);
-    await afterPaint(page);
+    await viewAtRest(page);
     const stepped = await view(page);
     expect(Math.abs(stepped.caretY! - before.caretY!)).toBeLessThan(2);
 
     /* Fit width: a different source of the same facade call. */
     await page.locator('.nge-zoom').getByRole('button', { name: 'Fit page width' }).click();
     await expect.poll(async () => (await view(page)).zoom).not.toBe(stepped.zoom);
-    await afterPaint(page);
+    await viewAtRest(page);
     const fit = await view(page);
     expect(Math.abs(fit.caretY! - stepped.caretY!)).toBeLessThan(2);
 });

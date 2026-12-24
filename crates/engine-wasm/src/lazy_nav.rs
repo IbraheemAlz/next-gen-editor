@@ -124,6 +124,67 @@ fn band_covers_block(s: &LayoutSnapshot, block: u32) -> bool {
     last_page_of_block(s, block).is_some_and(|k| k + NAV_PAGES_AHEAD < settled_pages(s))
 }
 
+/// How far a line is from the depth `y`; `0.0` when `y` is on it.
+pub(crate) fn depth_dist(l: &LineGeom, y: f32) -> f32 {
+    if y >= l.y_top && y < l.y_top + l.height {
+        0.0
+    } else {
+        (l.y_top - y).abs().min((l.y_top + l.height - y).abs())
+    }
+}
+
+/// The line a step to the depth `y` lands on from the line at the depth
+/// `from`, `down` or up: the line at that depth, else the nearest by depth;
+/// ties (same-row table cells) by distance to the ideal x.
+pub(crate) fn line_at_depth(
+    geom: &[LineGeom],
+    y: f32,
+    from: f32,
+    ideal: f32,
+    down: bool,
+) -> Option<&LineGeom> {
+    let everywhere = vec![true; geom.len()];
+    reachable_line_at_depth(geom, y, from, ideal, down)
+        .or_else(|| nearest_at_depth(geom, &everywhere, y, from, ideal, down))
+}
+
+/// [`line_at_depth`] among the lines the ideal x reaches ([`reachable_at_x`]).
+pub(crate) fn reachable_line_at_depth(
+    geom: &[LineGeom],
+    y: f32,
+    from: f32,
+    ideal: f32,
+    down: bool,
+) -> Option<&LineGeom> {
+    nearest_at_depth(geom, &reachable_at_x(geom, ideal), y, from, ideal, down)
+}
+
+fn nearest_at_depth<'a>(
+    geom: &'a [LineGeom],
+    among: &[bool],
+    y: f32,
+    from: f32,
+    ideal: f32,
+    down: bool,
+) -> Option<&'a LineGeom> {
+    let beyond = |l: &LineGeom| {
+        if down {
+            l.y_top > from + 0.5
+        } else {
+            l.y_top + 0.5 < from
+        }
+    };
+    let by = |a: f32, b: f32| a.partial_cmp(&b).unwrap_or(core::cmp::Ordering::Equal);
+    geom.iter()
+        .zip(among)
+        .filter(|(l, among)| **among && beyond(l))
+        .map(|(l, _)| l)
+        .min_by(|a, b| {
+            by(depth_dist(a, y), depth_dist(b, y))
+                .then_with(|| by(x_distance_to_line(a, ideal), x_distance_to_line(b, ideal)))
+        })
+}
+
 impl Engine {
     /// Lazy navigation runs for the BODY story under a cached layout
     /// config. Header / footer / note / text-box stories lay out their
@@ -465,7 +526,7 @@ impl Engine {
         let caret = &sel.caret;
         let hint = self.caret_line_hint;
         let (cur_y, cur_h, ideal) = {
-            let geom = self.document_geometry()?;
+            let geom = self.geometry_at_caret(caret)?;
             let Some(cur) = caret_line(&geom, caret, hint) else {
                 return Ok((caret.clone(), sel.ideal_x, hint));
             };
@@ -484,44 +545,8 @@ impl Engine {
                 complete > 0 && page_bottom_px(s, complete - 1, gap) >= need
             })?;
         }
-        let geom = self.document_geometry()?;
-        let beyond = |l: &LineGeom| {
-            if down {
-                l.y_top > cur_y + 0.5
-            } else {
-                l.y_top + 0.5 < cur_y
-            }
-        };
-        /* The line whose band holds the target depth, else the nearest by
-        depth; ties (same-row table cells) by distance to the ideal x. */
-        let dist = |l: &LineGeom| {
-            if target_y >= l.y_top && target_y < l.y_top + l.height {
-                0.0
-            } else {
-                (l.y_top - target_y)
-                    .abs()
-                    .min((l.y_top + l.height - target_y).abs())
-            }
-        };
-        let reachable = reachable_at_x(&geom, ideal);
-        let pick = |only_reachable: bool| {
-            geom.iter()
-                .zip(&reachable)
-                .filter(|(l, ok)| beyond(l) && (**ok || !only_reachable))
-                .map(|(l, _)| l)
-                .min_by(|a, b| {
-                    dist(a)
-                        .partial_cmp(&dist(b))
-                        .unwrap_or(core::cmp::Ordering::Equal)
-                        .then_with(|| {
-                            x_distance_to_line(a, ideal)
-                                .partial_cmp(&x_distance_to_line(b, ideal))
-                                .unwrap_or(core::cmp::Ordering::Equal)
-                        })
-                })
-        };
-        let best = pick(true).or_else(|| pick(false));
-        Ok(match best {
+        let geom = self.geometry_at_depth(target_y, cur_y, ideal, down)?;
+        Ok(match line_at_depth(&geom, target_y, cur_y, ideal, down) {
             Some(line) => {
                 let offset =
                     nearest_slot_by_x(&line.slots, ideal).map_or(line.start_byte, |s| s.byte);

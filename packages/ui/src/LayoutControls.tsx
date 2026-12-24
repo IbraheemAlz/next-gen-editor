@@ -2,17 +2,18 @@
  * LayoutControls — the single buttons of the ribbon's Layout tab (and Page
  * Break, which stands on Insert). The menus with a file of their own are
  * `ColumnsMenu` (issue #705), `LineNumbersMenu`, `PageBordersMenu` and
- * `DropCapMenu` (issue #865), `MarginsMenu`, `OrientationMenu` and
- * `PageSizeMenu` (issue #863).
+ * `DropCapMenu` (issue #865), `MarginsMenu`, `OrientationMenu` (issue #974)
+ * and `SizeMenu` (issue #998).
  *
- *   - `BreaksMenu` (Phase 3, #40) — Page Break plus the
+ *   - `BreaksMenu` (Phase 3, #40) — Page Break (a manual
+ *     `<w:br w:type="page"/>`, issue #75), Column Break (issue #871) and the
  *     REAL section breaks (`Command::InsertSectionBreak` Next Page /
  *     Continuous / Even / Odd, which split the document into sections with
  *     independent `<w:sectPr>` geometry). Every entry disables inside table
- *     cells: the engine rejects a cell-anchored page or section break, and
- *     Honest UX forbids a button that silently errors.
- *   - `PageBreakButton` — a manual `<w:br w:type="page"/>` at the caret
- *     (issue #75). It owns Ctrl+Enter.
+ *     cells: the engine rejects a cell-anchored break, and Honest UX forbids
+ *     a button that silently errors. Their keys are rows of `@nge/core`
+ *     `formatShortcuts.ts`; the host's input binds them.
+ *   - `PageBreakButton` — the first of them, on Insert.
  *   - `ParagraphBordersButton` → `ParagraphBordersDialog`, the full per-edge
  *     style / width / colour picker (issue #41). Its pressed look reflects
  *     the live `paragraph_borders` read-back.
@@ -20,30 +21,26 @@
  *     and the one `PageSetupDialog` behind "Custom Margins", "More Paper
  *     Sizes" and Page Setup.
  */
-import {
-    createEffect,
-    createMemo,
-    createSignal,
-    For,
-    onCleanup,
-    Show,
-    type Component,
-} from 'solid-js';
+import { createMemo, createSignal, For, onCleanup, Show, type Component } from 'solid-js';
 import {
     createEditorCommands,
     createEditorState,
+    formatShortcutLabel,
     onUiRequest,
     requestUi,
     useEngine,
+    withShortcut,
+    type Event,
     type SectionBreakKind,
 } from '@nge/core';
 import { createMenu } from './createMenu';
 import { Chevron, Icon } from './icons';
 import { MarginsMenu } from './MarginsMenu';
-import { OrientationMenu, PageSizeMenu } from './PageMenus';
-import { PageSetupDialog, type PageSetupPart } from './PageSetupDialog';
+import { OrientationMenu } from './OrientationMenu';
+import { PageSetupDialog } from './PageSetupDialog';
 import { ParagraphBordersDialog } from './ParagraphBordersDialog';
 import { protectionGate } from './protectionGate';
+import { SizeMenu } from './SizeMenu';
 
 const SECTION_BREAKS: readonly {
     kind: SectionBreakKind;
@@ -72,67 +69,62 @@ const SECTION_BREAKS: readonly {
     },
 ];
 
+export interface BreakProps {
+    /** Runs right before a break is inserted, in the same task: the host puts
+     *  the engine's caret where the user sees it (behind a selected picture,
+     *  issue #1024). `false`: there is no place for a break, insert none. */
+    beforeInsert?: () => boolean;
+}
+
 /** Where a break can go: the body, outside its tables (the engine rejects a
  *  cell-anchored one: Word never paginates it). */
-function createBreaks() {
+function createBreaks(props: BreakProps) {
     const cmd = createEditorCommands();
     const state = createEditorState();
     /* Issue #449 - breaks are refused by every protection mode. */
-    const gate = protectionGate(state, 'insertPageBreak', 'insertSectionBreak');
+    const gate = protectionGate(
+        state,
+        'insertPageBreak',
+        'insertColumnBreak',
+        'insertSectionBreak',
+    );
     const inBody = () => state.selection() !== undefined && state.editingStory() === undefined;
     const inTable = createMemo(() => state.cellProperties() !== undefined);
-    const possible = () => inBody() && !inTable();
+    const insert = (send: () => Promise<Event>) => {
+        if (!inBody() || inTable() || props.beforeInsert?.() === false) return;
+        void send();
+    };
     return {
         gate,
         inBody,
         inTable,
-        insertPage: async () => {
-            if (possible()) await cmd.insertPageBreak();
-        },
-        insertSection: async (kind: SectionBreakKind) => {
-            if (possible()) await cmd.insertSectionBreak(kind);
-        },
+        /** What a button for a `kind` break says of itself. */
+        title: (kind: string, what: string) =>
+            inTable() ? `${kind} breaks cannot be inserted inside a table` : what,
+        page: () => insert(() => cmd.insertPageBreak()),
+        column: () => insert(() => cmd.insertColumnBreak()),
+        section: (kind: SectionBreakKind) => insert(() => cmd.insertSectionBreak(kind)),
     };
 }
 
-const PAGE_BREAK_TITLE =
-    'Insert a page break at the caret — the text after it starts a new page (Ctrl+Enter)';
+const PAGE_BREAK_TITLE = withShortcut(
+    'Insert a page break at the caret — the text after it starts a new page',
+    'page-break',
+);
+const COLUMN_BREAK_TITLE = withShortcut(
+    'Insert a column break at the caret — the text after it goes on in the next column',
+    'column-break',
+);
 
-export interface PageBreakButtonProps {
-    /** Whether Ctrl+Enter inserts one too. Default true. */
-    bindShortcut?: boolean;
-}
-
-export const PageBreakButton: Component<PageBreakButtonProps> = (props) => {
-    const breaks = createBreaks();
-
-    /* Ctrl+Enter — Word's page-break shortcut: the document's, not that of
-     * a dialog open over it. */
-    createEffect(() => {
-        if (props.bindShortcut === false) return;
-        const handler = (e: KeyboardEvent) => {
-            if (e.target instanceof Element && e.target.closest('[aria-modal="true"]')) return;
-            const ctrl = e.ctrlKey || e.metaKey;
-            if (ctrl && e.key === 'Enter') {
-                e.preventDefault();
-                void breaks.insertPage();
-            }
-        };
-        window.addEventListener('keydown', handler);
-        onCleanup(() => window.removeEventListener('keydown', handler));
-    });
-
+export const PageBreakButton: Component<BreakProps> = (props) => {
+    const breaks = createBreaks(props);
     return (
         <button
             class="nge-btn"
             type="button"
-            title={breaks.gate.title(
-                breaks.inTable()
-                    ? 'Page breaks cannot be inserted inside a table'
-                    : PAGE_BREAK_TITLE,
-            )}
+            title={breaks.gate.title(breaks.title('Page', PAGE_BREAK_TITLE))}
             disabled={!breaks.inBody() || breaks.inTable() || breaks.gate.locked()}
-            onClick={() => void breaks.insertPage()}
+            onClick={breaks.page}
         >
             <Icon name="page-break" />
             <span class="nge-btn__word">Page Break</span>
@@ -140,18 +132,43 @@ export const PageBreakButton: Component<PageBreakButtonProps> = (props) => {
     );
 };
 
-export const BreaksMenu: Component = () => {
-    const breaks = createBreaks();
+export const BreaksMenu: Component<BreakProps> = (props) => {
+    const breaks = createBreaks(props);
     /* Issue #682 - the shared menu primitive owns the popup's open state,
      * focus, arrow-key model, Escape / Tab and dismissal. */
     const menu = createMenu();
+    const Entry: Component<{
+        label: string;
+        title: string;
+        aside?: string | undefined;
+        insert: () => void;
+    }> = (entry) => (
+        <li role="none">
+            <button
+                role="menuitem"
+                class="nge-menu__item"
+                type="button"
+                disabled={breaks.inTable()}
+                title={entry.title}
+                onClick={() => {
+                    menu.close();
+                    entry.insert();
+                }}
+            >
+                {entry.label}
+                <Show when={entry.aside}>
+                    <span class="nge-menu__aside">{entry.aside}</span>
+                </Show>
+            </button>
+        </li>
+    );
     return (
         <div class="nge-menu-button">
             <button
                 class="nge-btn"
                 type="button"
                 aria-label="Insert break"
-                title={breaks.gate.title('Insert a page or section break')}
+                title={breaks.gate.title('Insert a page, column or section break')}
                 disabled={!breaks.inBody() || breaks.gate.locked()}
                 {...menu.trigger}
             >
@@ -161,48 +178,26 @@ export const BreaksMenu: Component = () => {
             </button>
             <Show when={menu.open()}>
                 <ul class="nge-menu" {...menu.list}>
-                    <li role="none">
-                        <button
-                            role="menuitem"
-                            class="nge-menu__item"
-                            type="button"
-                            disabled={breaks.inTable()}
-                            title={
-                                breaks.inTable()
-                                    ? 'Page breaks cannot be inserted inside a table'
-                                    : PAGE_BREAK_TITLE
-                            }
-                            onClick={() => {
-                                menu.close();
-                                void breaks.insertPage();
-                            }}
-                        >
-                            Page Break
-                            <span class="nge-menu__aside">Ctrl+Enter</span>
-                        </button>
-                    </li>
+                    <Entry
+                        label="Page Break"
+                        title={breaks.title('Page', PAGE_BREAK_TITLE)}
+                        aside={formatShortcutLabel('page-break')}
+                        insert={breaks.page}
+                    />
+                    <Entry
+                        label="Column Break"
+                        title={breaks.title('Column', COLUMN_BREAK_TITLE)}
+                        aside={formatShortcutLabel('column-break')}
+                        insert={breaks.column}
+                    />
                     <li role="separator" class="nge-menu__separator" />
                     <For each={SECTION_BREAKS}>
                         {({ kind, label, what }) => (
-                            <li role="none">
-                                <button
-                                    role="menuitem"
-                                    class="nge-menu__item"
-                                    type="button"
-                                    disabled={breaks.inTable()}
-                                    title={
-                                        breaks.inTable()
-                                            ? 'Section breaks cannot be inserted inside a table'
-                                            : what
-                                    }
-                                    onClick={() => {
-                                        menu.close();
-                                        void breaks.insertSection(kind);
-                                    }}
-                                >
-                                    {label}
-                                </button>
-                            </li>
+                            <Entry
+                                label={label}
+                                title={breaks.title('Section', what)}
+                                insert={() => breaks.section(kind)}
+                            />
                         )}
                     </For>
                 </ul>
@@ -253,13 +248,13 @@ export const ParagraphBordersButton: Component = () => {
 /** Margins, Orientation, Size, and the dialog behind all three. */
 export const PageSetupMenus: Component = () => {
     /** Closed, or what Page Setup opens on. */
-    const [part, setPart] = createSignal<PageSetupPart | undefined>();
+    const [part, setPart] = createSignal<'page' | 'margins' | undefined>();
     onCleanup(onUiRequest(useEngine(), 'page-setup', () => setPart('page')));
     return (
         <>
             <MarginsMenu onCustom={() => setPart('margins')} />
             <OrientationMenu />
-            <PageSizeMenu onCustom={() => setPart('paper')} />
+            <SizeMenu onCustom={() => setPart('page')} />
             <PageSetupDialog
                 open={part() !== undefined}
                 startAt={part() ?? 'page'}
@@ -280,7 +275,7 @@ export const PageSetupButton: Component = () => {
             type="button"
             aria-label="Page setup"
             aria-haspopup="dialog"
-            title={gate.title('Page setup (paper, orientation, section direction, margins)')}
+            title={gate.title('Page setup (paper size, orientation, section direction, margins)')}
             disabled={
                 state.selection() === undefined ||
                 state.editingStory() !== undefined ||

@@ -11,6 +11,9 @@ import {
     viewportScroll,
 } from './helpers/editor';
 import { answerWith, holdReplies, releaseReplies } from './helpers/print';
+import { firePaste } from './helpers/clipboard';
+import { openFile } from './helpers/files';
+import { expectNoMessage } from './helpers/messages';
 
 /* Issue #399 - File > New and File > Close leave a blank document in the
  * window, and never throw unsaved work away without asking: Save, Don't save
@@ -110,7 +113,7 @@ test("New, Don't save: a blank page, and no Ctrl+Z brings the old document back"
 
 test('New, Save: the changes are saved first, then the page is blank', async ({ page }) => {
     await boot(page);
-    await page.locator('.nge-fm input[type="file"]').setInputFiles(FIXTURE);
+    await openFile(page, FIXTURE);
     await settle(page);
     await typeInto(page, 'Kept in the file');
     await fileMenu(page, /^New/);
@@ -124,7 +127,7 @@ test('New, Save: the changes are saved first, then the page is blank', async ({ 
 
     /* The file really holds the text. */
     const saved = readFileSync(await file.path());
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name: 'again.docx',
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         buffer: saved,
@@ -183,7 +186,7 @@ test('a save that fails keeps the document and says why; Close asks in its own w
     await expect(dialog(page).getByRole('alert')).toHaveText(
         'The document could not be saved: the disk is full',
     );
-    await expect(page.locator('.nge-fm__error')).toHaveCount(0);
+    await expectNoMessage(page.locator('.nge-fm__error'));
     await page.keyboard.press('Escape');
     expect(await documentText(page)).toBe('Do not lose me');
 
@@ -237,7 +240,7 @@ test('after New, the view starts at the top and a long new document lays out as 
 }) => {
     test.setTimeout(90_000);
     await boot(page);
-    await page.locator('.nge-fm input[type="file"]').setInputFiles(PERF_50P);
+    await openFile(page, PERF_50P);
     await settle(page);
     await scrollViewportTo(page, 40_000);
     await fileMenu(page, /^New/);
@@ -246,15 +249,8 @@ test('after New, the view starts at the top and a long new document lays out as 
 
     /* A paste long enough for many pages. The lazy layout must follow the
        scroll again: how deep it once went belonged to the old document. */
-    await page.evaluate(() => {
-        const ta = document.querySelector<HTMLTextAreaElement>('textarea[data-nge-hidden-input]')!;
-        const data = new DataTransfer();
-        data.setData(
-            'text/plain',
-            Array.from({ length: 600 }, (_, i) => `Line ${i + 1} of the new document`).join('\n'),
-        );
-        ta.focus();
-        ta.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    await firePaste(page, {
+        'text/plain': Array.from({ length: 600 }, (_, i) => `Line ${i + 1} of the new document`).join('\n'),
     });
     await settle(page);
     await page.keyboard.press('ControlOrMeta+Home');

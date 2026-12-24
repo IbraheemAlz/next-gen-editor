@@ -8,7 +8,8 @@
 use super::{assert_document_xml_well_formed, entry_bytes, extract_doc_xml, read_docx};
 use anyhow::{Context, Result, anyhow, bail};
 use engine::{
-    BlockPath, ColumnDef, ColumnSpec, DocumentTree, LogicalPos, PageMargins, PageSetupChange, Paper,
+    BlockPath, ColumnDef, ColumnSpec, DocumentTree, LogicalPos, PageMargins, PageSetupChange,
+    PaperSize,
 };
 use format_docx::test_fixtures::{
     GUTTER_TEXTS, gutter_docx, package_with_sect_extra, page_margins_docx,
@@ -55,9 +56,9 @@ pub(super) fn only_the_section_changed(
 
 /// a. `w:gutter` is read beside the margins and the text area is narrower
 ///    by it; the zero-edit save is byte-identical (both save paths).
-/// b. New margins: the regenerated `<w:pgMar>` still says the gutter (it
-///    used to be dropped with the first margin edited) and nothing else in
-///    the package changes.
+/// b. New margins: the new `<w:pgMar>` still says the gutter (it used to be
+///    dropped with the first margin edited), the rest of the section keeps
+///    its bytes (#102) and nothing else in the package changes.
 pub(super) fn run_gutter_roundtrip() -> Result<()> {
     let fixture = gutter_docx(true, false);
     let archive = read_docx(&fixture).context("read gutter fixture")?;
@@ -85,7 +86,8 @@ pub(super) fn run_gutter_roundtrip() -> Result<()> {
         &saved,
         "<w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/>\
          <w:pgMar w:top=\"1440\" w:right=\"1080\" w:bottom=\"1440\" w:left=\"1080\" \
-         w:header=\"720\" w:footer=\"720\" w:gutter=\"720\"/></w:sectPr>",
+         w:header=\"720\" w:footer=\"720\" w:gutter=\"720\"/>\
+         <w:cols w:space=\"720\"/><w:docGrid w:linePitch=\"360\"/></w:sectPr>",
         "new margins",
     )?;
     let back = read_docx(&saved).context("reread new margins")?;
@@ -130,7 +132,7 @@ pub(super) fn run_section_columns_roundtrip() -> Result<()> {
         &format!(
             "{pages}<w:cols w:num=\"2\" w:sep=\"1\" w:space=\"720\" w:equalWidth=\"0\">\
              <w:col w:w=\"2400\" w:space=\"720\"/><w:col w:w=\"5520\"/></w:cols>\
-             <w:bidi/></w:sectPr>"
+             <w:bidi/><w:docGrid w:linePitch=\"360\"/></w:sectPr>"
         ),
         "the Left preset",
     )?;
@@ -162,7 +164,10 @@ pub(super) fn run_section_columns_roundtrip() -> Result<()> {
     only_the_section_changed(
         &source,
         &saved,
-        &format!("{pages}<w:cols w:num=\"2\" w:sep=\"1\" w:space=\"720\"/><w:bidi/></w:sectPr>"),
+        &format!(
+            "{pages}<w:cols w:num=\"2\" w:sep=\"1\" w:space=\"720\"/>\
+             <w:bidi/><w:docGrid w:linePitch=\"360\"/></w:sectPr>"
+        ),
         "back to equal columns",
     )?;
     println!("[roundtrip] step 101c OK — equal columns drop the width list, keep the line");
@@ -218,21 +223,17 @@ pub(super) fn run_page_setup_roundtrip() -> Result<()> {
     let archive = read_docx(&fixture).context("read gutter fixture")?;
     let change = PageSetupChange {
         landscape: Some(true),
-        paper: Some(Paper {
+        paper: Some(PaperSize {
             width: 595.3,
             height: 841.9,
         }),
         rtl: Some(true),
-        margins: Some(PageMargins {
-            top: 36.0,
-            right: 54.0,
-            bottom: 36.0,
-            left: 90.0,
-        }),
+        margins: PageMargins::all(36.0, 54.0, 36.0, 90.0),
         mirror_margins: Some(true),
+        ..PageSetupChange::default()
     };
     let set_up = |doc: &DocumentTree| {
-        doc.try_set_page_setup_at(&start(), &change)
+        doc.try_set_page_setup_at(start(), &change)
             .map_err(|refused| anyhow!("{refused}"))
     };
     let edited = set_up(&archive.document)?.context("the setup is a change")?;
@@ -242,7 +243,8 @@ pub(super) fn run_page_setup_roundtrip() -> Result<()> {
         &saved,
         "<w:sectPr><w:pgSz w:w=\"16838\" w:h=\"11906\" w:orient=\"landscape\"/>\
          <w:pgMar w:top=\"720\" w:right=\"1080\" w:bottom=\"720\" w:left=\"1800\" \
-         w:header=\"720\" w:footer=\"720\" w:gutter=\"720\"/><w:bidi/></w:sectPr>",
+         w:header=\"720\" w:footer=\"720\" w:gutter=\"720\"/>\
+         <w:cols w:space=\"720\"/><w:bidi/><w:docGrid w:linePitch=\"360\"/></w:sectPr>",
         "one page setup",
     )?;
     let back = read_docx(&saved).context("reread the page setup")?;
@@ -281,7 +283,7 @@ pub(super) fn run_exact_margins_roundtrip() -> Result<()> {
         "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"rId7\"/>\
          <w:pgSz w:w=\"12240\" w:h=\"15840\"/>\
          <w:pgMar w:top=\"-1440\" w:right=\"1080\" w:bottom=\"-720\" w:left=\"1080\" \
-         w:header=\"720\" w:footer=\"720\"/></w:sectPr>",
+         w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>",
         "step 242",
     )?;
     let back = read_docx(&saved).context("step 242: re-read")?;

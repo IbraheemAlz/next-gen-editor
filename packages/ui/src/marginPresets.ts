@@ -3,7 +3,8 @@
  * 2026-12-24) and what a set of margins leaves of a page. Points, DOM-free.
  */
 import type { BridgeSectionGeometry } from '@nge/core';
-import type { Sides } from './paperSizes';
+import { sameLength } from './measure';
+import type { Paper } from './pageSizes';
 
 export interface Margins {
     top: number;
@@ -43,12 +44,6 @@ type SectionPage = Pick<
     | 'text_width_pt'
 >;
 
-/** The section's page as it lies. */
-export const sectionPage = (g: SectionPage): Sides => ({
-    width: g.width_pt,
-    height: g.height_pt,
-});
-
 export function sectionMargins(g: SectionPage): Margins {
     return {
         top: g.margin_top_pt,
@@ -58,14 +53,12 @@ export function sectionMargins(g: SectionPage): Margins {
     };
 }
 
-/** The file stores twentieths of a point: closer than that is the same. */
 export function sameMargins(a: Margins, b: Margins): boolean {
-    const near = (x: number, y: number) => Math.abs(x - y) < 0.05;
     return (
-        near(a.top, b.top) &&
-        near(a.right, b.right) &&
-        near(a.bottom, b.bottom) &&
-        near(a.left, b.left)
+        sameLength(a.top, b.top) &&
+        sameLength(a.right, b.right) &&
+        sameLength(a.bottom, b.bottom) &&
+        sameLength(a.left, b.left)
     );
 }
 
@@ -76,12 +69,17 @@ const MIN_TEXT_AREA_PT = 7.2;
 /** Do `margins` leave room for text on the section's page, or on the `page`
  *  it is about to get? A binding gutter keeps its share of the width. The
  *  engine has the last word; this answers before anything is sent. */
-export function marginsFit(g: SectionPage, margins: Margins, page = sectionPage(g)): boolean {
+export function marginsFit(
+    g: SectionPage,
+    margins: Margins,
+    page: Paper = { width: g.width_pt, height: g.height_pt },
+): boolean {
+    const { width, height } = page;
     const between = g.width_pt - g.margin_left_pt - g.margin_right_pt;
     const gutter = Math.max(0, between - (g.text_width_pt ?? between));
     const slack = 0.01;
     return (
-        page.width - margins.left - margins.right - gutter >= MIN_TEXT_AREA_PT - slack &&
-        page.height - margins.top - margins.bottom >= MIN_TEXT_AREA_PT - slack
+        width - margins.left - margins.right - gutter >= MIN_TEXT_AREA_PT - slack &&
+        height - margins.top - margins.bottom >= MIN_TEXT_AREA_PT - slack
     );
 }

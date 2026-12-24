@@ -71,7 +71,7 @@
     gap: 2px;
 }
 
-.nge-layout-menu__name {
+.nge-layout-menu__stack .nge-layout-menu__name {
     font-weight: 600;
 }
 

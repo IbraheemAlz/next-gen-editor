@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { ribbonTool } from './helpers/editor';
+import { replyTo } from './helpers/replies';
 
 /* Issue #262 — the toolbar's "Accept all" / "Reject all" are ONE engine
  * command each (`ACCEPT_ALL_REVISIONS` / `REJECT_ALL_REVISIONS`), not a
@@ -69,9 +70,13 @@ test('Accept all is one engine command: one undo step, tracked text kept', async
     await expect.poll(async () => (await state(page)).depth).toBe(before + 1);
     expect((await state(page)).plain).toBe('alpha beta');
     /* Nothing left to resolve: a second click pushes no undo step. */
-    await (await ribbonTool(page, 'Review', 'Accept all revisions')).click();
-    await (await ribbonTool(page, 'Review', 'Reject all revisions')).click();
-    await page.waitForTimeout(200);
+    for (const [name, command] of [
+        ['Accept all revisions', 'ACCEPT_ALL_REVISIONS'],
+        ['Reject all revisions', 'REJECT_ALL_REVISIONS'],
+    ] as const) {
+        const button = await ribbonTool(page, 'Review', name);
+        await replyTo(page, [command], () => button.click());
+    }
     const after = await state(page);
     expect(after.depth).toBe(before + 1);
     expect(after.plain).toBe('alpha beta');

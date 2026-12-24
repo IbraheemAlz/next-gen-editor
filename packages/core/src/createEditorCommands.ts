@@ -15,15 +15,14 @@
  * `exactOptionalPropertyTypes: true` every field must be set explicitly,
  * so `emptyPatch()` provides the canonical zero state for `TextAttrsPatch`.
  *
- * Formatting helpers (setBold, setUnderline, …) omit `range` by default so
- * the ENGINE binds the patch to its own live selection — the UI mirror is
- * async and can be stale while a mutation is in flight. Paragraph / caret
- * helpers still resolve from an internal `createEditorState` subscription.
- * Pass an explicit `range` to override.
+ * Issue #964 — a method takes a place (`at`, `range`) only to override the
+ * engine's own caret / selection: left out, nothing goes on the wire and the
+ * ENGINE decides when the command's turn comes. The facade never reads the
+ * mirrored selection, which is one reply behind.
  */
 import { useEngine, useDocumentDefaults, type EngineHandle } from './EngineProvider';
 import { revealCaretPage } from './createCaretReveal';
-import { clearOpenWarnings, createEditorState, type EditorState } from './createEditorState';
+import { clearOpenWarnings } from './createEditorState';
 import { beginZoomAnchor } from './createZoomAnchor';
 import { formatPainterFor } from './formatPainter';
 import type {
@@ -31,6 +30,7 @@ import type {
     Event,
     DocFormat,
     DocumentDefaults,
+    ChangeTarget,
     TextAttrsPatch,
     TextEffectsPatch,
     UnderlineStyle,
@@ -51,6 +51,7 @@ import type {
     ControlValue,
     LogicalPos,
     LogicalRange,
+    MarkupView,
     Rect,
     BlockPath,
     BridgeWatermark,
@@ -64,6 +65,7 @@ import type {
     BridgeTabStop,
     InsertSide,
     PageOrientation,
+    PageSetupScope,
     SectionBreakKind,
     HeaderFooterArea,
     FieldKind,
@@ -177,35 +179,48 @@ export interface ColumnOptions {
  * part is optional; one left out stays as it is.
  */
 export interface PageSetupPatch {
+    /** New paper: its two sides in points, in any order. The page keeps the
+     *  way it lies (`orientation` turns it) and its margins. */
+    paper?: { width: number; height: number };
+    /** The margins turn with the page, as in Word (issue #974). */
     orientation?: PageOrientation;
     /** Word's "Section direction" (see `setSectionDirection`). */
     direction?: Direction;
-    /** All four, in points. In a document with mirrored margins `left` is
-     *  the inside margin and `right` the outside one. */
-    margins?: { top: number; right: number; bottom: number; left: number };
-    /** The sheet, in points: its two sides, whichever is named first. It
-     *  lies the way `orientation` says, else the way the page lies now. */
-    paper?: { width: number; height: number };
+    /** In points, of the page as it lies in the end; a side left out stays.
+     *  In a document with mirrored margins `left` is the inside margin and
+     *  `right` the outside one. */
+    margins?: { top?: number; right?: number; bottom?: number; left?: number };
     /** Word's "Multiple pages: Mirror margins" — of the whole DOCUMENT; the
-     *  other parts are those of one section. Read back on
+     *  other parts are those of sections. Read back on
      *  `sectionGeometry().mirror_margins`. */
     mirrorMargins?: boolean;
+    /** Issue #998 — Word's "Apply to": the sections the selection touches
+     *  (default), or the whole document. */
+    applyTo?: PageSetupScope;
 }
 
+/** Issue #964 — a place the caller names. Without one the key stays off the
+ *  wire: the engine acts at its own caret or selection. */
+const placed = (at?: LogicalPos): { at?: LogicalPos } => (at === undefined ? {} : { at });
+const over = (range?: LogicalRange): { range?: LogicalRange } =>
+    range === undefined ? {} : { range };
+
 /** Only the parts `setup` names go on the wire. */
-function pageSetupCommand(at: LogicalPos, setup: PageSetupPatch): Command {
-    const { orientation, direction, margins, paper, mirrorMargins } = setup;
+function pageSetupCommand(setup: PageSetupPatch, at?: LogicalPos): Command {
+    const { paper, orientation, direction, margins, mirrorMargins, applyTo } = setup;
     return {
         type: 'SET_PAGE_SETUP',
-        at,
+        ...placed(at),
+        ...(applyTo && { apply_to: applyTo }),
+        ...(paper && { paper: { width_pt: paper.width, height_pt: paper.height } }),
         ...(orientation !== undefined && { orientation }),
         ...(direction !== undefined && { direction }),
         ...(margins && {
             margins: {
-                top_pt: margins.top,
-                right_pt: margins.right,
-                bottom_pt: margins.bottom,
-                left_pt: margins.left,
+                ...(margins.top !== undefined && { top_pt: margins.top }),
+                ...(margins.right !== undefined && { right_pt: margins.right }),
+                ...(margins.bottom !== undefined && { bottom_pt: margins.bottom }),
+                ...(margins.left !== undefined && { left_pt: margins.left }),
             },
         }),
         ...(paper && { paper: { width_pt: paper.width, height_pt: paper.height } }),
@@ -590,9 +605,15 @@ export interface EditorCommands {
         options?: ColumnOptions,
     ): Promise<Event>;
     /** Issue #75 — Word's Ctrl+Enter: insert a manual page break
-     *  (`<w:br w:type="page"/>`) at the caret, replacing any selection.
-     *  Rejected with `Event::Error` inside a table cell. */
+     *  (`<w:br w:type="page"/>`), replacing any selection; the text behind it
+     *  starts a new paragraph on the next page (issue #1041). Without `at`
+     *  the engine puts it at its own caret. Rejected with `Event::Error`
+     *  inside a table cell. */
     insertPageBreak(at?: LogicalPos): Promise<Event>;
+    /** Issue #871 — Word's Ctrl+Shift+Enter: the text behind the caret goes
+     *  on in the next column (`<w:br w:type="column"/>`). Rejected like
+     *  `insertPageBreak`. */
+    insertColumnBreak(): Promise<Event>;
     /** Phase 3 (#40) — insert a REAL section break (splits the caret
      *  paragraph into two sections; the following section begins per
      *  `kind`). Distinct from `insertPageBreak`, which inserts a manual
@@ -712,8 +733,10 @@ export interface EditorCommands {
         sides: { startPt?: number; endPt?: number; firstLinePt?: number },
         range?: LogicalRange,
     ): Promise<Event>;
-    increaseIndent(stepPt?: number, range?: LogicalRange): Promise<Event>;
-    decreaseIndent(stepPt?: number, range?: LogicalRange): Promise<Event>;
+    /** `formatSelection('IndentMore')` / `('IndentLess')`: each paragraph
+     *  steps from its own indent. */
+    increaseIndent(): Promise<Event>;
+    decreaseIndent(): Promise<Event>;
     setLineSpacing(multiplier: number, range?: LogicalRange): Promise<Event>;
     /**
      * Issue #815 — the space before / after every paragraph the range
@@ -774,6 +797,16 @@ export interface EditorCommands {
     acceptAllRevisions(): Promise<Event>;
     /** Issue #262 — reject every tracked change in one engine command. */
     rejectAllRevisions(): Promise<Event>;
+    /** Issues #47 / #67 — how the page shows tracked changes: with every
+     *  mark, or clean, or as it was. A view, never a change of the document;
+     *  `state.markupView()` mirrors it. */
+    setMarkupView(view: MarkupView): Promise<Event>;
+    /** Selects a tracked change and brings it into view, in whatever story
+     *  it is; a view that hides the changes gives way to All Markup. */
+    goToChange(to: ChangeTarget): Promise<Event>;
+    /** Accepts (or rejects) the tracked changes the selection touches, or the
+     *  one the caret is in: one undo step. */
+    resolveSelectedChanges(accept: boolean): Promise<Event>;
     insertComment(
         text: string,
         author: string,
@@ -820,7 +853,13 @@ export interface EditorCommands {
      *  and `.characterStyleGallery()`. */
     getStyleGallery(): Promise<Event>;
 
-    /* Page setup (Sprint 4 UI Edition). All margin units are points. */
+    /* Page setup (Sprint 4 UI Edition). All margin units are points.
+     *
+     * Issue #998 — a setter with `at` changes the section there; the
+     * `…AtCaret` twins, and the setters whose `at` is optional, change every
+     * section the engine's selection touches (a caret: its own) in one undo
+     * step. `sectionGeometry()` says how many that are and what they do not
+     * agree on (`selected_sections`, `mixed`). */
     setPageMargins(
         at: LogicalPos,
         topPt: number,
@@ -834,6 +873,7 @@ export interface EditorCommands {
         bottomPt: number,
         leftPt: number,
     ): Promise<Event>;
+    /** Turn the page; its margins turn with it, as in Word (issue #974). */
     setPageOrientation(at: LogicalPos, orientation: PageOrientation): Promise<Event>;
     setPageOrientationAtCaret(orientation: PageOrientation): Promise<Event>;
     /** Issue #705 — Word's "Section direction": the columns of the section
@@ -852,7 +892,7 @@ export interface EditorCommands {
         at?: LogicalPos,
     ): Promise<Event>;
     /** Issue #865 — Word's Layout > Line Numbers for the section at `at`
-     *  (default: the caret's): `undefined` stops numbering, a field left
+     *  (default: the selected ones): `undefined` stops numbering, a field left
      *  out keeps the section's value. Refused (`CannotTrackChange`) while
      *  Track Changes is on. */
     setLineNumbering(
@@ -968,35 +1008,9 @@ export interface EditorCommands {
     raw(cmd: LiveCommand, transfer?: Transferable[]): Promise<Event>;
 }
 
-function build(
-    engine: EngineHandle,
-    state: EditorState,
-    documentDefaults?: DocumentDefaults,
-): EditorCommands {
+function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): EditorCommands {
     const dispatch = (cmd: Command, transfer: Transferable[] = []) =>
         engine.dispatch(cmd, transfer);
-
-    /* Selection helpers — throw clearly if no selection exists yet, so
-     * callers see a programming error rather than a silent no-op. */
-    const currentRange = (override?: LogicalRange): LogicalRange => {
-        if (override) return override;
-        const sel = state.selection();
-        if (!sel) {
-            throw new Error(
-                '[@nge/core] formatting command requires a range; no current selection (engine has not emitted SELECTION_CHANGED yet).',
-            );
-        }
-        return sel;
-    };
-    const currentCaret = (): LogicalPos => {
-        const sel = state.selection();
-        if (!sel) {
-            throw new Error(
-                '[@nge/core] insert-at-caret requires a caret; no current selection yet.',
-            );
-        }
-        return sel.end;
-    };
 
     /* `undefined` range (never `null` — tsify renders `Option<T>` as
      * `T | undefined`) makes the ENGINE resolve its authoritative live
@@ -1099,13 +1113,13 @@ function build(
         setParagraphAlign: (align, range) =>
             dispatch({
                 type: 'SET_PARAGRAPH_ALIGN',
-                range: currentRange(range),
+                ...over(range),
                 align,
             }),
         setParagraphDirection: (direction, range) =>
             dispatch({
                 type: 'SET_PARAGRAPH_DIRECTION',
-                range: currentRange(range),
+                ...over(range),
                 direction,
             }),
 
@@ -1114,7 +1128,7 @@ function build(
                 image.bytes.buffer as ArrayBuffer,
             ]),
         insertImageAtCaret: (image, fit = 'FitWidth') =>
-            dispatch({ type: 'INSERT_IMAGE', at: currentCaret(), image, fit }, [
+            dispatch({ type: 'INSERT_IMAGE', image, fit }, [
                 image.bytes.buffer as ArrayBuffer,
             ]),
         resizeImage: (path, at, widthEmu, heightEmu, story) =>
@@ -1241,17 +1255,17 @@ function build(
         setColumnsAtCaret: (count, gutter_pt = 36, options) =>
             dispatch({
                 type: 'SET_COLUMNS',
-                at: currentCaret(),
                 count,
                 gutter_pt,
                 ...options,
             }),
         insertPageBreak: (at) =>
-            dispatch({ type: 'INSERT_PAGE_BREAK', at: at ?? currentCaret() }),
+            dispatch({ type: 'INSERT_PAGE_BREAK', ...placed(at) }),
+        insertColumnBreak: () => dispatch({ type: 'INSERT_COLUMN_BREAK' }),
         insertSectionBreak: (kind, at) =>
             dispatch({
                 type: 'INSERT_SECTION_BREAK',
-                at: at ?? currentCaret(),
+                ...placed(at),
                 kind,
             }),
         enterHeaderFooter: (page, area) =>
@@ -1265,7 +1279,7 @@ function build(
         insertField: (kind, at) =>
             dispatch({
                 type: 'INSERT_FIELD',
-                at: at ?? currentCaret(),
+                ...placed(at),
                 kind,
             }),
         updateFields: () => dispatch({ type: 'UPDATE_FIELDS' }),
@@ -1274,13 +1288,13 @@ function build(
         setFieldInstruction: (instruction, at) =>
             dispatch({
                 type: 'SET_FIELD_INSTRUCTION',
-                at: at ?? currentCaret(),
+                ...placed(at),
                 instruction,
             }),
         insertToc: (switches, at) =>
             dispatch({
                 type: 'INSERT_TOC',
-                at: at ?? currentCaret(),
+                ...placed(at),
                 switches: { ...DEFAULT_TOC_SWITCHES, ...switches },
             }),
         addBookmark: (name) => dispatch({ type: 'ADD_BOOKMARK', name }),
@@ -1309,84 +1323,68 @@ function build(
                 picture: c.picture,
             }),
         insertFootnote: (at) =>
-            dispatch({ type: 'INSERT_FOOTNOTE', at: at ?? currentCaret() }),
+            dispatch({ type: 'INSERT_FOOTNOTE', ...placed(at) }),
         insertEndnote: (at) =>
-            dispatch({ type: 'INSERT_ENDNOTE', at: at ?? currentCaret() }),
+            dispatch({ type: 'INSERT_ENDNOTE', ...placed(at) }),
         insertTextBox: (widthEmu = 1_828_800, heightEmu = 914_400, at) =>
             dispatch({
                 type: 'INSERT_TEXT_BOX',
-                at: at ?? currentCaret(),
+                ...placed(at),
                 width_emu: widthEmu,
                 height_emu: heightEmu,
             }),
         setParagraphBorders: (borders, range) =>
             dispatch({
                 type: 'SET_PARAGRAPH_BORDERS',
-                range: currentRange(range),
+                ...over(range),
                 borders,
             }),
         toggleList: (kind, range) =>
             dispatch({
                 type: 'TOGGLE_LIST',
-                range: currentRange(range),
+                ...over(range),
                 kind,
             }),
         setListNumbering: (mode, at) =>
             dispatch({
                 type: 'SET_LIST_NUMBERING',
-                at: at ?? currentCaret(),
+                ...placed(at),
                 mode,
             }),
 
         setParagraphIndent: ({ startPt, endPt, firstLinePt }, range) =>
             dispatch({
                 type: 'SET_PARAGRAPH_INDENT',
-                range: currentRange(range),
+                ...over(range),
                 start_pt: startPt,
                 end_pt: endPt,
                 first_line_pt: firstLinePt,
             }),
-        /* One step of the leading indent, from what the caret's paragraph
-         * has, never into the margin. */
-        increaseIndent: (step_pt = 36, range) =>
-            dispatch({
-                type: 'SET_PARAGRAPH_INDENT',
-                range: currentRange(range),
-                start_pt: Math.max(0, state.paragraphIndent().start_pt + step_pt),
-                end_pt: undefined,
-                first_line_pt: undefined,
-            }),
-        decreaseIndent: (step_pt = 36, range) =>
-            dispatch({
-                type: 'SET_PARAGRAPH_INDENT',
-                range: currentRange(range),
-                start_pt: Math.max(0, state.paragraphIndent().start_pt - step_pt),
-                end_pt: undefined,
-                first_line_pt: undefined,
-            }),
+        increaseIndent: () => dispatch({ type: 'FORMAT_SELECTION', op: 'IndentMore' }),
+        decreaseIndent: () => dispatch({ type: 'FORMAT_SELECTION', op: 'IndentLess' }),
         setLineSpacing: (multiplier, range) =>
             dispatch({
                 type: 'SET_LINE_SPACING',
-                range: currentRange(range),
+                ...over(range),
                 multiplier,
             }),
         setParagraphSpacing: ({ beforePt, afterPt }, range) =>
             dispatch({
                 type: 'SET_PARAGRAPH_SPACING',
-                range: currentRange(range),
+                ...over(range),
                 before_pt: beforePt,
                 after_pt: afterPt,
             }),
         setParagraphShading: (color, range) =>
             dispatch({
                 type: 'SET_PARAGRAPH_SHADING',
-                range: currentRange(range),
+                ...over(range),
                 color,
             }),
         setTabStops: (stops, range) =>
             dispatch({
                 type: 'SET_TAB_STOPS',
-                range: currentRange(range),
+                ...over(range),
                 stops,
             }),
 
@@ -1415,10 +1413,14 @@ function build(
             }),
         acceptAllRevisions: () => dispatch({ type: 'ACCEPT_ALL_REVISIONS' }),
         rejectAllRevisions: () => dispatch({ type: 'REJECT_ALL_REVISIONS' }),
+        setMarkupView: (view) => dispatch({ type: 'SET_MARKUP_VIEW', view }),
+        goToChange: (to) => dispatch({ type: 'GO_TO_CHANGE', to }),
+        resolveSelectedChanges: (accept) =>
+            dispatch({ type: 'RESOLVE_SELECTED_CHANGES', accept }),
         insertComment: (text, author, range) =>
             dispatch({
                 type: 'INSERT_COMMENT',
-                range: currentRange(range),
+                ...over(range),
                 text,
                 author,
             }),
@@ -1458,7 +1460,6 @@ function build(
         setPageMarginsAtCaret: (top_pt, right_pt, bottom_pt, left_pt) =>
             dispatch({
                 type: 'SET_PAGE_MARGINS',
-                at: currentCaret(),
                 top_pt,
                 right_pt,
                 bottom_pt,
@@ -1467,52 +1468,44 @@ function build(
         setPageOrientation: (at, orientation) =>
             dispatch({ type: 'SET_PAGE_ORIENTATION', at, orientation }),
         setPageOrientationAtCaret: (orientation) =>
-            dispatch({
-                type: 'SET_PAGE_ORIENTATION',
-                at: currentCaret(),
-                orientation,
-            }),
+            dispatch({ type: 'SET_PAGE_ORIENTATION', orientation }),
         setSectionDirection: (at, direction) =>
             dispatch({ type: 'SET_SECTION_DIRECTION', at, direction }),
         setSectionDirectionAtCaret: (direction) =>
-            dispatch({
-                type: 'SET_SECTION_DIRECTION',
-                at: currentCaret(),
-                direction,
-            }),
+            dispatch({ type: 'SET_SECTION_DIRECTION', direction }),
         setPageBorders: (borders, pages = 'WholeDocument', at) =>
             dispatch({
                 type: 'SET_PAGE_BORDERS',
-                at: at ?? currentCaret(),
+                ...placed(at),
                 borders,
                 pages,
             }),
         setLineNumbering: (numbering, at) =>
             dispatch({
                 type: 'SET_LINE_NUMBERING',
-                at: at ?? currentCaret(),
+                ...placed(at),
                 ...(numbering === undefined ? {} : { numbering }),
             }),
         suppressLineNumbers: (suppress, range) =>
             dispatch({
                 type: 'SUPPRESS_LINE_NUMBERS',
-                range: currentRange(range),
+                ...over(range),
                 suppress,
             }),
         setDropCap: (dropCap, at) =>
             dispatch({
                 type: 'SET_DROP_CAP',
-                at: at ?? currentCaret(),
+                ...placed(at),
                 drop_cap: dropCap,
             }),
-        setPageSetup: (at, setup) => dispatch(pageSetupCommand(at, setup)),
-        setPageSetupAtCaret: (setup) => dispatch(pageSetupCommand(currentCaret(), setup)),
+        setPageSetup: (at, setup) => dispatch(pageSetupCommand(setup, at)),
+        setPageSetupAtCaret: (setup) => dispatch(pageSetupCommand(setup)),
         setControlValue: (at, value) => dispatch({ type: 'SET_CONTROL_VALUE', at, value }),
 
         clearParagraphBorders: (range) =>
             dispatch({
                 type: 'SET_PARAGRAPH_BORDERS',
-                range: currentRange(range),
+                ...over(range),
                 borders: {
                     top: undefined,
                     left: undefined,
@@ -1592,10 +1585,7 @@ function build(
 
 /**
  * Returns the typed command facade bound to the engine + state supplied
- * via context. Internally instantiates a `createEditorState` so the
- * formatting / caret helpers can auto-resolve `range` from the current
- * selection. Components that also need to read state should call
- * `createEditorState()` themselves — subscriptions are cheap.
+ * via context. A component that also reads state calls `createEditorState()`.
  */
 /** Issue #81 — Word's Insert › Table of Contents defaults
  *  (`TOC \o "1-3" \h \z \u`), merged under `insertToc`'s overrides. */
@@ -1610,10 +1600,9 @@ export const DEFAULT_TOC_SWITCHES: TocSwitches = {
 
 export function createEditorCommands(): EditorCommands {
     const engine = useEngine();
-    const state = createEditorState();
     /* Issue #221 — the host's `<EngineProvider documentDefaults={...}>`
      * fallback for `openDocument`'s `defaults` option; `undefined` outside
      * any provider, which is the common, non-error case here. */
     const documentDefaults = useDocumentDefaults();
-    return build(engine, state, documentDefaults);
+    return build(engine, documentDefaults);
 }

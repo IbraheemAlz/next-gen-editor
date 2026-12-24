@@ -1,5 +1,5 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
-import { boot, ribbonTool, settle, viewportScroll } from './helpers/editor';
+import { boot, ribbonTool, settle, viewAtRest, viewportScroll } from './helpers/editor';
 
 /* Issue #387 — through the REAL worker + WASM engine and the shell:
  *
@@ -100,13 +100,12 @@ test('arrow down 60 lines scrolls the caret into view; a pointer click does not 
     });
     expect(caretPara).toBeGreaterThanOrEqual(59);
 
-    /* A pointer click inside the visible page area places the caret but
-       leaves the scroll where it is. */
+    /* A pointer click places the caret but leaves the scroll where it is,
+       also on the last line in view, where a reveal would make room. */
     const before = await scrollTop(page);
     const box = (await page.locator('.editor-viewport').boundingBox())!;
-    await page.mouse.click(box.x + box.width / 2, box.y + box.height * 0.8);
-    await settle(page);
-    await page.waitForTimeout(250);
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height - 12);
+    await viewAtRest(page);
     expect(await scrollTop(page)).toBe(before);
 });
 

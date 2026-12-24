@@ -157,10 +157,10 @@ fn a_direction_flip_patches_only_that_paragraph() {
     apply(
         &mut e,
         Command::SetParagraphDirection {
-            range: BridgeLogicalRange {
+            range: Some(BridgeLogicalRange {
                 start: bpos_top(0, 0),
                 end: bpos_top(0, 0),
-            },
+            }),
             direction: Direction::Rtl,
         },
     );
@@ -185,7 +185,7 @@ fn region_paragraphs_resolve_independently() {
     let evt = apply(
         &mut e,
         Command::InsertTextBox {
-            at: bpos_top(0, 5),
+            at: Some(bpos_top(0, 5)),
             width_emu: 914_400,
             height_emu: 457_200,
         },

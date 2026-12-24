@@ -49,8 +49,8 @@ export type { InsertImageButtonProps } from './InsertImageButton';
 
 export { ImageWrapPicker } from './ImageWrapPicker';
 export type { ImageWrapPickerProps, ImageWrapTarget } from './ImageWrapPicker';
-export { PictureSizeBoxes, WrapTextMenu } from './PictureTools';
-export type { PictureTarget, PictureToolProps } from './PictureTools';
+export { PictureSizeBoxes, WrapTextMenu } from './PictureTabTools';
+export type { PictureTarget, PictureToolProps } from './PictureTabTools';
 
 export { TrackChangesSidebar } from './TrackChangesSidebar';
 export type { TrackChangesSidebarProps } from './TrackChangesSidebar';
@@ -83,7 +83,6 @@ export {
     PageSetupMenus,
     ParagraphBordersButton,
 } from './LayoutControls';
-export { OrientationMenu, PageSizeMenu } from './PageMenus';
 export { PageColorMenu } from './PageColorMenu';
 export { WatermarkMenu } from './WatermarkMenu';
 export { PageNumbersMenu } from './PageNumbersMenu';
@@ -124,8 +123,11 @@ export type { ParagraphBordersDialogProps } from './ParagraphBordersDialog';
 export { BorderEditor } from './BorderEditor';
 export type { BorderEditorProps } from './BorderEditor';
 
+export { OrientationMenu } from './OrientationMenu';
 export { PageSetupDialog } from './PageSetupDialog';
 export type { PageSetupDialogProps } from './PageSetupDialog';
+export { SizeMenu } from './SizeMenu';
+export type { SizeMenuProps } from './SizeMenu';
 
 export { StylesDropdown } from './StylesDropdown';
 export { ListButtons, RemoveListButton } from './ListButtons';
@@ -145,6 +147,10 @@ export {
     ShowCommentsButton,
     TrackChangesButton,
 } from './ReviewControls';
+export { MarkupViewMenu } from './MarkupViewMenu';
+export { ChangeButtons } from './ChangeButtons';
+export { ChangeBars } from './ChangeBars';
+export type { ChangeBarsProps } from './ChangeBars';
 
 export { StatusBar } from './StatusBar';
 export type { StatusBarProps } from './StatusBar';

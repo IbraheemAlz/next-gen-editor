@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, burst, documentText, ribbonTool, settle } from './helpers/editor';
 import { RED, clickRect, images, insertPng, waitForImages } from './helpers/images';
+import { expectNoMessage, toast } from './helpers/messages';
 
 /* Issue #866 — bookmarks through the References menu: the dialog marks the
  * selection, lists by name and by place, goes to one wherever it is and
@@ -133,7 +134,7 @@ test('a name Word does not take is refused in the dialog, with the reason', asyn
     await add.click();
     await expect(why).toContainText('starts with a letter');
     await expect(dialog(page)).toBeVisible();
-    await expect(page.locator('.nge-toast')).toHaveText('');
+    await expectNoMessage(toast(page));
     await expect(dialog(page).getByRole('button', { name: 'Go to' })).toBeDisabled();
     await dialog(page).getByRole('textbox').fill('second');
     await add.click();

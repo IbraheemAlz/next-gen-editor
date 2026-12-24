@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { bandBox, pageCard } from './helpers/bands';
+import { copied } from './helpers/clipboard';
 import { boot, ribbonTool, settle } from './helpers/editor';
 import { pickTableSize } from './helpers/tables';
 
@@ -241,28 +242,9 @@ test('Cut over a selection snapped to whole rows copies them and removes them', 
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     await oracleDoc(page);
     const p = await targets(page);
-    await page.evaluate(() => navigator.clipboard.writeText('before'));
     await selectIntoB2(page, p);
-    await page.keyboard.press('Control+x');
-    await expect
-        .poll(
-            () =>
-                page.evaluate(async () => {
-                    /* A read racing the shell's write throws: poll again. */
-                    try {
-                        for (const item of await navigator.clipboard.read()) {
-                            if (item.types.includes('text/plain')) {
-                                return (await item.getType('text/plain')).text();
-                            }
-                        }
-                    } catch {
-                        /* fall through */
-                    }
-                    return '';
-                }),
-            { timeout: 10_000 },
-        )
-        .toBe('Before\na1\ta2\ta3\nb1\tb2\tb3');
+    const clip = await copied(page, () => page.keyboard.press('Control+x'));
+    expect(clip['text/plain']).toBe('Before\na1\ta2\ta3\nb1\tb2\tb3');
     await expect.poll(async () => (await mirror(page)).body).toEqual(['After']);
     expect(rows((await mirror(page)).cells)).toEqual([['c1', 'c2', 'c3']]);
 });

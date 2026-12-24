@@ -53,12 +53,13 @@ fn letter_engine() -> Engine {
 
 fn on(width_pt: f32, height_pt: f32) -> Command {
     Command::SetPageSetup {
-        at: bpos_top(0, 0),
+        at: None,
+        apply_to: Default::default(),
         orientation: None,
         direction: None,
         margins: None,
         mirror_margins: None,
-        paper: Some(bridge::BridgePaper {
+        paper: Some(bridge::PaperSize {
             width_pt,
             height_pt,
         }),
@@ -67,7 +68,7 @@ fn on(width_pt: f32, height_pt: f32) -> Command {
 
 /// The page as it is laid out, as the section reads back, and how far its
 /// lines reach.
-fn page(e: &Engine) -> ((f32, f32), (f32, f32), f32) {
+fn page(e: &mut Engine) -> ((f32, f32), (f32, f32), f32) {
     let (pages, _, _, _) = e.build_pages(1.0, false, None).expect("layout");
     let read = match e.selection_changed() {
         Event::SelectionChanged {
@@ -88,20 +89,20 @@ fn page(e: &Engine) -> ((f32, f32), (f32, f32), f32) {
 #[test]
 fn a_new_paper_is_one_step_and_the_pages_follow() {
     let mut e = letter_engine();
-    let before = page(&e);
+    let before = page(&mut e);
     let depth = e.undo.depth();
     apply(&mut e, on(612.0, 792.0));
     assert_eq!(e.undo.depth(), depth, "Letter on Letter is no step");
 
     apply(&mut e, on(841.9, 1190.55));
     assert_eq!(e.undo.depth(), depth + 1);
-    let (laid, read, widest) = page(&e);
+    let (laid, read, widest) = page(&mut e);
     assert_eq!(laid, (841.9, 1190.55));
     assert_eq!(read, (841.9, 1190.55));
     assert!(widest > before.2 + 100.0, "{widest} after {}", before.2);
 
     apply(&mut e, Command::Undo);
-    assert_eq!(page(&e), before);
+    assert_eq!(page(&mut e), before);
 }
 
 /// The section's `<w:pgSz>` as a save writes it.
@@ -142,7 +143,7 @@ fn the_file_says_the_new_paper() {
     apply(
         &mut e,
         Command::SetPageOrientation {
-            at: bpos_top(0, 0),
+            at: None,
             orientation: BridgePageOrientation::Landscape,
         },
     );
@@ -158,7 +159,7 @@ fn the_file_says_the_new_paper() {
 #[test]
 fn an_impossible_paper_is_refused() {
     let mut e = letter_engine();
-    let (before, depth) = (page(&e), e.undo.depth());
+    let (before, depth) = (page(&mut e), e.undo.depth());
     for (paper, says) in [
         (on(1585.0, 700.0), "SetPageSetup: paper.width_pt 1585 "),
         (on(700.0, 7.0), "SetPageSetup: paper.height_pt 7 "),
@@ -171,6 +172,6 @@ fn an_impossible_paper_is_refused() {
             }
             other => panic!("{paper:?} was taken: {other:?}"),
         }
-        assert_eq!((page(&e), e.undo.depth()), (before, depth));
+        assert_eq!((page(&mut e), e.undo.depth()), (before, depth));
     }
 }

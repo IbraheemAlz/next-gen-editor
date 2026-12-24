@@ -35,7 +35,11 @@ impl Engine {
                 );
             }
         };
-        self.numbered_role = role.map_or_else(|| self.page_role_at_caret(), hf_role_to_engine);
+        /* The page the reader sees it on (#47). */
+        self.numbered_role = role.map_or_else(
+            || self.in_view(|e| e.page_role_at_caret()),
+            hf_role_to_engine,
+        );
         let new = NewPageNumber {
             header,
             place: match place {
@@ -69,13 +73,21 @@ impl Engine {
                 "SetPageNumbering: no such number format",
             );
         };
-        let (block, _) = self.section_anchor_for_toggles();
-        let at = EnginePos::new(EngineBlockPath::top(block), 0);
+        /* Issue #998 - every section the selection touches; the one a header
+        or a note stands in. */
+        let story = self.story_active().then(|| {
+            let (block, _) = self.section_anchor_for_toggles();
+            to_bridge_pos(EnginePos::new(EngineBlockPath::top(block), 0))
+        });
+        let scope = match self.section_scope("SetPageNumbering", story) {
+            Ok(scope) => scope,
+            Err(e) => return *e,
+        };
         let numbering = PageNumType { start, format };
         let doc = self
             .undo
             .current()
-            .try_set_page_numbering_at(&at, numbering);
+            .try_set_page_numbering_at(scope, numbering);
         self.commit_section_decor(doc, "SetPageNumbering: how pages are numbered")
     }
 

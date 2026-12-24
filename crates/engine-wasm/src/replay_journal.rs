@@ -24,6 +24,7 @@
 //!   got the same answer).
 
 use super::*;
+use crate::review_view::view_from_wire;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -42,7 +43,7 @@ pub(crate) struct SelectionSession {
     selection: Option<SelectionState>,
     stashed_body_selection: Option<SelectionState>,
     active_story: StoryTarget,
-    pending_format: Option<SpanStyle>,
+    pending_format: Option<TypingFormat>,
     mark_selection: Option<(BridgeLogicalPos, BridgeLogicalPos)>,
     caret_affinity: CaretAffinity,
     caret_line_hint: LineHint,
@@ -53,6 +54,9 @@ pub(crate) struct SelectionSession {
     /// replayed engine's undo revision counts differently, so a restore
     /// re-stamps them with its own.
     placed_ends: Option<JournalPlacedEnds>,
+    /// Issue #47 — how the page showed changes: going to one shows them all.
+    /// `None` in an older journal: as it is.
+    markup_view: Option<bridge::MarkupView>,
 }
 
 /// Issue #615 — the journalled part of a live [`PlacedEnds`]: the snapped
@@ -229,6 +233,7 @@ impl Engine {
                 anchor: p.anchor.clone(),
                 caret: p.caret.clone(),
             }),
+            markup_view: Some(self.markup_view()),
         }
     }
 
@@ -281,6 +286,10 @@ impl Engine {
                 with_count,
                 role: Some(hf_role_to_bridge(self.numbered_role)),
             };
+        }
+        /* Issue #47 — the change that was at hand. */
+        if ok && let Some(decided) = self.decided_changes(cmd) {
+            return decided;
         }
         /* Issue #864 — Distribute / AutoFit work from the laid-out sizes. */
         if let Some(entry) = self.table_journal_entry(cmd) {
@@ -349,7 +358,7 @@ impl Engine {
             }
         };
         if let Some(pending) = session.pending_format.as_mut() {
-            engine::repair_span_style_sizes(pending);
+            engine::repair_span_style_sizes(&mut pending.patch);
         }
         /* Issue #728 — the live command switched the edited story while a
         composition was open (a click into a text box / note band or back
@@ -360,6 +369,11 @@ impl Engine {
         refused restore changes nothing, #341). */
         if self.composition.is_some() && session.active_story.part() != self.active_story.part() {
             self.flush_composition_for_story_switch();
+        }
+        if let Some(view) = session.markup_view.map(view_from_wire)
+            && view != self.review.view
+        {
+            self.switch_view(view);
         }
         self.selection = session.selection;
         self.stashed_body_selection = session.stashed_body_selection;

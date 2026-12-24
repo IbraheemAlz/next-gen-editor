@@ -494,18 +494,45 @@ fn characters_without_a_glyph_are_reported() {
     let paras = [Para::ltr(text)];
     let page = page(&stack, &paras);
     let (pdf, report) = export_report(&page, &stack, &[text]);
-    assert!(
-        report
-            .warnings
-            .contains(&PdfWarning::MissingGlyphs { count: 1 }),
-        "{:?}",
-        report.warnings
+    assert_eq!(
+        report.warnings,
+        [PdfWarning::MissingGlyphs {
+            count: 1,
+            characters: vec!["\u{6F22}".into()],
+        }]
     );
     assert_eq!(
         extracted_text(&pdf)[0],
         "a\u{6F22}b\u{25A1}\n",
         "the stand-in reads as the character it stands for"
     );
+}
+
+/// Issue #1025 — the report names what is not drawn, each character once, and
+/// stays short whatever the document holds.
+#[test]
+fn a_report_names_a_few_of_the_characters_that_are_not_drawn() {
+    let stack = stack();
+    let named = |text: &str| {
+        let page = page(&stack, &[Para::ltr(text)]);
+        let (_, report) = export_report(&page, &stack, &[text]);
+        match &report.warnings[..] {
+            [PdfWarning::MissingGlyphs { count, characters }] => (*count, characters.clone()),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(
+        named("\u{4E2D}a\u{6587}\u{4E2D}"),
+        (3, vec!["\u{4E2D}".to_string(), "\u{6587}".to_string()])
+    );
+    let many: String = ('\u{4E00}'..'\u{4E20}').collect();
+    let (count, names) = named(&many);
+    assert_eq!((count, names.len()), (32, 9));
+    assert_eq!(names[7], "\u{4E07}");
+    assert_eq!(names[8], "\u{2026}");
+    let marked = format!("\u{4E2D}{}", "\u{301}".repeat(500));
+    let (_, names) = named(&marked);
+    assert_eq!(names[0].chars().count(), 16);
 }
 
 /// Issue #861 — text no face draws: every box extracts as its own cluster's
@@ -522,7 +549,7 @@ fn stand_ins_extract_as_the_text_they_stand_for() {
         let page = page(&stack, &[para]);
         let (pdf, report) = export_report(&page, &stack, &[text]);
         let count = report.warnings.iter().find_map(|w| match w {
-            PdfWarning::MissingGlyphs { count } => Some(*count),
+            PdfWarning::MissingGlyphs { count, .. } => Some(*count),
             _ => None,
         });
         (extracted_pieces(&pdf).concat(), count)

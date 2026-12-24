@@ -3,11 +3,11 @@
 
 use crate::*;
 
-const A4: Paper = Paper {
+const A4: PaperSize = PaperSize {
     width: 595.3,
     height: 841.9,
 };
-const LEGAL: Paper = Paper {
+const LEGAL: PaperSize = PaperSize {
     width: 612.0,
     height: 1008.0,
 };
@@ -37,7 +37,7 @@ fn at(block: u32) -> LogicalPos {
     LogicalPos::new(BlockPath::top(block), 0)
 }
 
-fn on(paper: Paper) -> PageSetupChange {
+fn on(paper: PaperSize) -> PageSetupChange {
     PageSetupChange {
         paper: Some(paper),
         ..PageSetupChange::default()
@@ -54,16 +54,16 @@ fn sides(doc: &DocumentTree, block: u32) -> (f32, f32) {
 #[test]
 fn a_paper_keeps_the_way_the_page_lies_and_the_other_sections() {
     let doc = two_sections();
-    let turned = Paper {
+    let turned = PaperSize {
         width: A4.height,
         height: A4.width,
     };
     for paper in [A4, turned] {
-        let first = doc.try_set_page_setup_at(&at(0), &on(paper));
+        let first = doc.try_set_page_setup_at(at(0), &on(paper));
         let first = first.expect("it fits").expect("a change");
         assert_eq!(sides(&first, 0), (595.3, 841.9));
         assert_eq!(sides(&first, 1), (792.0, 612.0));
-        let second = doc.try_set_page_setup_at(&at(1), &on(paper));
+        let second = doc.try_set_page_setup_at(at(1), &on(paper));
         let second = second.expect("it fits").expect("a change");
         assert_eq!(sides(&second, 0), (612.0, 792.0));
         assert_eq!(sides(&second, 1), (841.9, 595.3));
@@ -80,7 +80,7 @@ fn a_paper_and_an_orientation_are_one_change() {
             ..on(LEGAL)
         };
         for block in [0, 1] {
-            let next = doc.try_set_page_setup_at(&at(block), &change);
+            let next = doc.try_set_page_setup_at(at(block), &change);
             let next = next.expect("it fits").expect("a change");
             assert_eq!(sides(&next, block), want);
         }
@@ -108,7 +108,7 @@ fn a_paper_moves_no_margin_and_keeps_the_columns_in_proportion() {
     let doc = doc
         .try_set_section_columns_at(at(0), cols, None)
         .expect("an edit");
-    let next = doc.try_set_page_setup_at(&at(0), &on(A4));
+    let next = doc.try_set_page_setup_at(at(0), &on(A4));
     let next = next.expect("it fits").expect("a change");
     let (was, now) = (
         doc.section_geometry_at(&at(0)),
@@ -137,18 +137,18 @@ fn a_paper_moves_no_margin_and_keeps_the_columns_in_proportion() {
 #[test]
 fn a_paper_is_no_change_or_refused_where_it_must_be() {
     let doc = two_sections();
-    let letter = Paper {
+    let letter = PaperSize {
         width: 612.0,
         height: 792.0,
     };
     for block in [0, 1] {
-        let same = doc.try_set_page_setup_at(&at(block), &on(letter));
+        let same = doc.try_set_page_setup_at(at(block), &on(letter));
         assert!(matches!(same, Ok(None)), "{same:?}");
-        let small = Paper {
+        let small = PaperSize {
             width: 150.0,
             height: 400.0,
         };
-        let refused = doc.try_set_page_setup_at(&at(block), &on(small));
+        let refused = doc.try_set_page_setup_at(at(block), &on(small));
         let refused = refused.expect_err("6 pt of text");
         let axis = [TextAreaAxis::Horizontal, TextAreaAxis::Vertical][block as usize];
         assert_eq!(refused.axis, axis);

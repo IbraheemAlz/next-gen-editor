@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { pageCard } from './helpers/bands';
-import { boot, type RibbonTab, ribbonTool, settle } from './helpers/editor';
+import { boot, ribbonTool, settle, type RibbonTab } from './helpers/editor';
 import {
     decide,
     decideAll,
@@ -79,14 +79,14 @@ const STORIES: Story[] = [
         badge: 'Footnote 1',
         area: 'Footnote',
         part: 'word/footnotes.xml',
-        opens: '\u{FFFC} ',
+        opens: ' ',
         enter: button('References', 'Insert footnote'),
     },
     {
         badge: 'Endnote 1',
         area: 'Endnote',
         part: 'word/endnotes.xml',
-        opens: '\u{FFFC} ',
+        opens: ' ',
         enter: button('References', 'Insert endnote'),
     },
     {

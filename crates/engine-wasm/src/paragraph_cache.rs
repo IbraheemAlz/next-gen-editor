@@ -304,7 +304,9 @@ fn run_heap_bytes(run: &layout::VisualRun) -> usize {
 pub(crate) fn paragraph_box_bytes(p: &ParagraphBox) -> usize {
     let mut bytes = size_of::<ParagraphBox>() + alloc_bytes::<LineBox>(p.lines.len());
     for line in &p.lines {
-        bytes += alloc_bytes::<layout::VisualRun>(line.runs.len())
+        /* The runs stand behind the shared pointer of `layout::LineRuns`. */
+        bytes += alloc_bytes::<Vec<layout::VisualRun>>(1)
+            + alloc_bytes::<layout::VisualRun>(line.runs.len())
             + alloc_bytes::<layout::LineSegment>(line.segments.len());
         for run in &line.runs {
             bytes += run_heap_bytes(run);
@@ -321,5 +323,9 @@ pub(crate) fn paragraph_box_bytes(p: &ParagraphBox) -> usize {
     /* Issue #648 — a stamped box (the table cache holds those). */
     bytes += alloc_bytes::<layout::ParagraphBorders>(usize::from(p.borders.is_some()));
     bytes += alloc_bytes::<f32>(p.bars.len());
+    if let Some(marks) = &p.review_mark {
+        bytes +=
+            alloc_bytes::<layout::ReviewMarks>(1) + alloc_bytes::<(u32, u32)>(marks.changed.len());
+    }
     bytes + alloc_bytes::<usize>(p.page_break_after_line.len())
 }

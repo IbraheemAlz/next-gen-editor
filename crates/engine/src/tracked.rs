@@ -5,7 +5,8 @@
 //! multi-line or rich) with review mode on records its text and every
 //! paragraph mark it creates as inserted. Issue #618 — a deletion over a
 //! CELL RECTANGLE marks the contents of its cells and nothing else. Issue
-//! #804 — an inserted picture. The other text-level recorders
+//! #804 — an inserted picture, and like it (issue #830) a note's reference, a
+//! text box and a field. The other text-level recorders
 //! (`tracked_insert_text` in `lib.rs`, `tracked_apply_style_targets` in
 //! `tracked_format.rs`) live beside it; resolution (accept / reject) lives in
 //! `revisions.rs`. Every recorder works on whatever tree it is called on:
@@ -225,12 +226,39 @@ pub(crate) fn record_replacement(
 }
 
 impl DocumentTree {
-    /// Issue #804 — [`Self::insert_inline_image_at`] with review mode on:
-    /// the picture's `U+FFFC` sentinel is recorded as inserted by `author`,
-    /// like one typed character ([`record_insertion`]). Rejecting it takes
-    /// the sentinel and the picture with it (`revisions::remove_text`),
-    /// accepting keeps both, and the writer wraps the drawing's run in
-    /// `<w:ins>`.
+    /// This tree, in which an object or a field of `len` bytes was just put in
+    /// at `at` of `before`, with it recorded as `review`'s insertion
+    /// ([`record_insertion`]): a picture (issue #804), a note's reference, a
+    /// text box, a field's result (issue #830). Rejecting it takes the bytes
+    /// and what stands on them (`revisions::remove_text`), accepting keeps
+    /// both, and the writer wraps their runs in `<w:ins>`. An `at` in no
+    /// paragraph is the last one's, where the untracked insertions put it.
+    pub fn insertion_recorded(
+        mut self,
+        before: &Self,
+        at: &LogicalPos,
+        len: u32,
+        review: ReviewStamp<'_>,
+    ) -> Self {
+        let last = || self.path_to_last_top_paragraph();
+        let path = match self.paragraph_at_path(&at.path) {
+            Some(_) => Some(at.path.clone()),
+            None => last(),
+        };
+        let Some((path, was)) = path.and_then(|p| before.paragraph_at_path(&p).map(|w| (p, w)))
+        else {
+            return self;
+        };
+        let off = was.snap_offset(at.offset);
+        let _ = mutate_paragraph_in_top(&mut self.blocks, &path, |p| {
+            let (author, date) = (review.author, review.date);
+            record_insertion(p, &was.revisions, off, len, author, date);
+        });
+        self
+    }
+
+    /// Issue #804 — [`Self::insert_inline_image_at`] with review mode on
+    /// ([`Self::insertion_recorded`]).
     pub fn tracked_insert_inline_image_at(
         &self,
         at: LogicalPos,
@@ -241,24 +269,8 @@ impl DocumentTree {
         date: &str,
     ) -> Self {
         const SENTINEL_LEN: u32 = '\u{FFFC}'.len_utf8() as u32;
-        let mut out = self.insert_inline_image_at(at.clone(), blob, width_emu, height_emu);
-        /* Where it landed: the untracked insert's rule for a stale path. */
-        let path = if self.paragraph_at_path(&at.path).is_some() {
-            at.path
-        } else {
-            self.path_to_last_top_paragraph()
-                .unwrap_or(BlockPath::top(0))
-        };
-        let Some(before) = self.paragraph_at_path(&path) else {
-            return out;
-        };
-        let off = before.snap_offset(at.offset);
-        let mut blocks = out.blocks.clone();
-        let _ = mutate_paragraph_in_top(&mut blocks, &path, |p| {
-            record_insertion(p, &before.revisions, off, SENTINEL_LEN, author, date);
-        });
-        out.blocks = blocks;
-        out
+        self.insert_inline_image_at(at.clone(), blob, width_emu, height_emu)
+            .insertion_recorded(self, &at, SENTINEL_LEN, ReviewStamp { author, date })
     }
 
     /// Issue #301 — a paragraph break typed with review mode on: split

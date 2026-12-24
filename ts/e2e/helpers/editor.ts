@@ -125,6 +125,28 @@ export async function viewportScroll(page: Page): Promise<ViewportScroll> {
     });
 }
 
+/** Wait until the view stands still: nothing moved it while every command
+ *  already posted was answered and the caret reveal or zoom anchor those
+ *  answers asked for had its turn. Both act in the next frame or, where frames
+ *  are paused, after 120 ms; the timers of one page fire in the order they are
+ *  due, so the longer one here comes last on any machine. */
+export async function viewAtRest(page: Page): Promise<void> {
+    for (let before: ViewportScroll | undefined; ; ) {
+        const now = await viewportScroll(page);
+        if (JSON.stringify(now) === JSON.stringify(before)) return;
+        before = now;
+        await settle(page);
+        await page.evaluate(
+            () =>
+                new Promise<void>((resolve) =>
+                    requestAnimationFrame(() =>
+                        requestAnimationFrame(() => setTimeout(resolve, 150)),
+                    ),
+                ),
+        );
+    }
+}
+
 /* Issue #473 - WHY a scroll precondition must be re-applied and checked for
  * stability, not set once.
  *
@@ -165,6 +187,8 @@ export async function scrollViewportTo(
     opts: { timeout?: number } = {},
 ): Promise<ViewportScroll> {
     const deadline = Date.now() + (opts.timeout ?? 30_000);
+    /* A move that is not answered yet would reveal its caret later still. */
+    await settle(page);
     for (;;) {
         const got = await page.evaluate(async (y) => {
             const v = document.querySelector<HTMLElement>('.editor-viewport')!;
@@ -219,6 +243,15 @@ export async function settle(page: Page): Promise<void> {
         await new Promise<void>((resolve) =>
             requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
         );
+    });
+}
+
+/** Every command posted so far is answered, its events included: enough for
+ *  what the engine says. What the page draws comes a frame later, that is
+ *  {@link settle}; a walk of 400 keys has no need to wait 800 frames. */
+export async function answered(page: Page): Promise<void> {
+    await page.evaluate(async () => {
+        await (window as any).__dispatch({ type: 'GET_SELECTION_AS_CLIPBOARD' });
     });
 }
 

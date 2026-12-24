@@ -16,6 +16,7 @@ use crate::parts::omml;
 use crate::parts::table::parse_table_bytes_with_events;
 use crate::parts::textbox;
 use crate::schema::block_envelope::BlockEnvelopes;
+use crate::schema::breaks::BreakKind;
 use crate::schema::ct_pbdr::{PbdrLogical, apply_pbdr_edge};
 use crate::schema::ct_ppr::{apply_ppr, ppr_child_is_modeled, ppr_child_is_read_only};
 use crate::schema::ct_rpr::{apply_rpr, attr_val, mark_rpr_style, rpr_child_is_modeled};
@@ -672,6 +673,14 @@ pub(crate) fn split_mark_revisions(mut frag: Vec<u8>) -> (Vec<engine::Revision>,
     }
 }
 
+/// Whether what [`split_mark_revisions`] left is a start tag and its end tag.
+/// Such an element was there for the changes and goes with them: kept, it
+/// stayed behind as an empty `<w:rPr>` once they were decided.
+fn holds_nothing(frag: &[u8]) -> bool {
+    frag.strip_suffix(b"</w:rPr>")
+        .is_some_and(|open| open.iter().position(|b| *b == b'>') == open.len().checked_sub(1))
+}
+
 /// [`split_mark_revisions`]'s step: the FIRST paragraph-mark revision of
 /// `frag` and the fragment without its bytes.
 fn split_mark_revision(frag: Vec<u8>) -> (Option<engine::Revision>, Vec<u8>) {
@@ -1089,7 +1098,7 @@ fn lower_text_box(
 /// role enum. Unknown / absent values default to `Default` — matches the
 /// spec's behaviour: a `<w:headerReference>` with no `w:type` covers
 /// every page where no more-specific variant is selected.
-fn parse_header_footer_role(v: Option<&str>) -> HeaderFooterRole {
+pub(crate) fn parse_header_footer_role(v: Option<&str>) -> HeaderFooterRole {
     match v.map(str::trim) {
         Some("first") => HeaderFooterRole::First,
         Some("even") => HeaderFooterRole::Even,
@@ -1456,9 +1465,9 @@ impl SectPrAccum {
 /// would lower it in place. The writer runs this over a section's
 /// `source_xml` and compares the result to the live properties: equal ⇒
 /// the bytes still describe the section and are written verbatim (a
-/// *verified* passthrough); different ⇒ page setup or the section type
-/// changed and the element regenerates (another header reference alone is put
-/// into the bytes, issue #102). `source_xml` is left `None` on the result so
+/// *verified* passthrough); different ⇒ page setup, the section type or its
+/// headers changed, and the children that say so are written into the bytes
+/// (issue #102). `source_xml` is left `None` on the result so
 /// the comparison is purely on properties.
 pub(crate) fn parse_sect_pr_fragment(
     xml: &[u8],
@@ -2393,6 +2402,7 @@ pub(crate) fn parse_document_xml_with_events(
                             all of them); the bag keeps the rest and the
                             writer re-injects them. */
                             let (mut marks, frag) = split_mark_revisions(frag);
+                            let only_changes = !marks.is_empty() && holds_nothing(&frag);
                             /* Issue #372 — a recorded unmodeled child is
                             re-emitted with the record: only one whose
                             prefixes the root binds. */
@@ -2419,7 +2429,9 @@ pub(crate) fn parse_document_xml_with_events(
                             if bound_by_root(&frag, &ns) {
                                 para_mark_style = Some(Box::new(mark_rpr_style(&frag)));
                             }
-                            stash(&mut direct_ppr.grab_bag, frag, &ns);
+                            if !only_changes {
+                                stash(&mut direct_ppr.grab_bag, frag, &ns);
+                            }
                         }
                     }
                     b"w:rPr" => {
@@ -3039,14 +3051,13 @@ pub(crate) fn parse_document_xml_with_events(
                         class; the paginator inspects the cluster to
                         force a page flush). Issue #871 — a column break
                         is a character of its own, or an edit would save
-                        it as a line break. */
-                        let kind = attr_val(&e, b"w:type").unwrap_or_default();
-                        let ch = match kind.trim() {
-                            "page" => engine::text_input::PAGE_BREAK,
-                            "column" => engine::text_input::COLUMN_BREAK,
-                            _ => engine::text_input::LINE_BREAK,
-                        };
-                        run_text.push(ch);
+                        it as a line break; what else the element says
+                        (`w:clear`) rides the source markup. */
+                        let kind = BreakKind::of_br(&e);
+                        if let Some(xml) = slice_fragment(xml, prev_pos, here) {
+                            markup.run_break(run_text.len() as u32, kind, xml, &ns);
+                        }
+                        run_text.push(kind.character());
                     }
                     /* Issue #719 — like text (#482), a note reference lives
                     only in a RUN (`CT_R`). One outside every run used to
@@ -3983,6 +3994,7 @@ pub(crate) fn parse_document_xml_with_events(
                             body_xml: envelopes.take_before(),
                             source_markup,
                             mark_revisions: std::mem::take(&mut para_mark_revisions),
+                            changed: Vec::new(),
                             mark_style: para_mark_style.take(),
                         }));
                         envelopes.note_block_end(p_end_byte);
@@ -4039,14 +4051,14 @@ pub(crate) fn parse_document_xml_with_events(
         tree.body_section =
             engine::SectionProps::from(&acc.into_section(0, 0, default_page_geometry));
     }
-    tree.comment_ranges = pair_comment_events(&comment_events);
+    tree.comment_ranges = pair_comment_events(&comment_events).into();
     /* Issue #112 — only a complete envelope (root tag, `<w:body>` tag and
     a validated tail) is worth re-emitting; anything less means the
     writer synthesizes the stock header + footer as before. */
     if envelope.is_captured() && !envelope_invalid {
         /* Issue #860 — the page colour stands before the body. */
         tree.settings.page_color = crate::page_background::read_color(&envelope.root_to_body);
-        tree.document_envelope = envelope;
+        tree.document_envelope = envelope.into();
     }
     Ok((tree, comment_events))
 }

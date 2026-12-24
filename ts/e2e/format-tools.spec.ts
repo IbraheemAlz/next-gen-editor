@@ -2,7 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { boot, burst, ribbonTool, settle } from './helpers/editor';
 import { documentXml, readZipEntry, storedDocx, stylesXml } from './helpers/docx';
 import { pageCard } from './helpers/bands';
-import { block, caretRectAt, client, drag, inCell, openDocx, p, tbl, type Step } from './helpers/tables';
+import { block, caretRectsAt, client, drag, inCell, openDocx, p, tbl, type Step } from './helpers/tables';
 
 /* Issue #847 - Clear All Formatting, the Format Painter and Change Case,
  * through the toolbar, the keys and the mouse. The evidence is the saved
@@ -66,12 +66,11 @@ const paragraph = (xml: string, text: string): string =>
 /** Client points at `offsets` of the paragraph at `steps` (moves the caret:
  *  look them up before the act). */
 async function points(page: Page, steps: Step[], ...offsets: number[]) {
-    const out: { x: number; y: number }[] = [];
-    for (const o of offsets) {
-        const r = await caretRectAt(page, steps, o);
-        out.push({ x: r.x, y: r.y + r.h / 2 });
-    }
-    return out;
+    const rects = await caretRectsAt(
+        page,
+        offsets.map((offset) => ({ steps, offset })),
+    );
+    return rects.map((r) => ({ x: r.x, y: r.y + r.h / 2 }));
 }
 
 const click = async (page: Page, at: { x: number; y: number }): Promise<void> => {
@@ -186,8 +185,8 @@ test('the brush survives the double click that enters the header and paints ther
     await expect(painter, 'not used up on the body').toHaveAttribute('aria-pressed', 'true');
     await page.keyboard.type('head');
     const bold = tool(page, 'Bold');
-    await expect(bold).toHaveAttribute('aria-pressed', 'false');
     await settle(page);
+    await expect(bold).toHaveAttribute('aria-pressed', 'false');
     const caret = (await page.locator('.caret').first().boundingBox())!;
     await page.mouse.click(caret.x - 6, caret.y + caret.height / 2);
     await expect(painter).toHaveAttribute('aria-pressed', 'false');

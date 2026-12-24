@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { boot, ribbonTool } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
+import { openFile, saveFile } from './helpers/files';
 
 /* Issue #354 — `word/settings.xml` `<w:trackRevisions/>` and
  * `<w:mirrorMargins/>` were never read.
@@ -33,7 +34,7 @@ const fixture = (name: string): Buffer =>
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
 async function openDocx(page: Page, name: string, buffer: Buffer): Promise<void> {
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name,
         mimeType: DOCX,
         buffer,
@@ -42,11 +43,7 @@ async function openDocx(page: Page, name: string, buffer: Buffer): Promise<void>
 
 /** File → Save, the downloaded package's bytes. */
 async function saveViaMenu(page: Page): Promise<Uint8Array> {
-    const download = page.waitForEvent('download');
-    await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm__item[data-nge-command="SAVE_DOCUMENT"]').first().click();
-    const path = await (await download).path();
-    return new Uint8Array(readFileSync(path));
+    return saveFile(page);
 }
 
 test('a document saved with Track Changes on opens in review mode; turning it off is saved', async ({

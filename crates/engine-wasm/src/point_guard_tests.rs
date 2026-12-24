@@ -111,7 +111,7 @@ fn first_paragraph(e: &Engine) -> engine::Paragraph {
 
 fn margins(top: f32, right: f32, bottom: f32, left: f32) -> Command {
     Command::SetPageMargins {
-        at: bpos_top(0, 0),
+        at: Some(bpos_top(0, 0)),
         top_pt: top,
         right_pt: right,
         bottom_pt: bottom,
@@ -202,7 +202,7 @@ fn margins_that_swallow_a_letter_page_are_refused_and_the_section_is_untouched()
 
 fn columns(count: u8, gutter_pt: f32, cols: Vec<BridgeColumn>) -> Command {
     Command::SetColumns {
-        at: bpos_top(0, 0),
+        at: Some(bpos_top(0, 0)),
         count,
         gutter_pt,
         cols,
@@ -324,7 +324,7 @@ fn margins_the_gutter_leaves_no_room_for_are_refused() {
 #[test]
 fn set_drop_cap_refuses_what_the_dialog_cannot_hold() {
     let with = |kind, lines, distance_pt| Command::SetDropCap {
-        at: bpos_top(0, 0),
+        at: Some(bpos_top(0, 0)),
         drop_cap: bridge::BridgeDropCap {
             kind,
             lines,
@@ -365,7 +365,7 @@ fn set_drop_cap_refuses_what_the_dialog_cannot_hold() {
 #[test]
 fn set_line_numbering_refuses_what_the_dialog_cannot_hold() {
     let with = |patch| Command::SetLineNumbering {
-        at: bpos_top(0, 0),
+        at: Some(bpos_top(0, 0)),
         numbering: Some(patch),
     };
     let by = |n| bridge::LineNumberingPatch {
@@ -413,7 +413,7 @@ fn set_line_numbering_refuses_what_the_dialog_cannot_hold() {
 
 fn indent(start: f32, end: f32, first_line: f32) -> Command {
     Command::SetParagraphIndent {
-        range: whole(),
+        range: Some(whole()),
         start_pt: Some(start),
         end_pt: Some(end),
         first_line_pt: Some(first_line),
@@ -460,7 +460,7 @@ fn set_paragraph_indent_accepts_the_bound_and_negative_outdents() {
 #[test]
 fn set_paragraph_spacing_refuses_each_gap_outside_0_to_1584() {
     let set = |before_pt, after_pt| Command::SetParagraphSpacing {
-        range: whole(),
+        range: Some(whole()),
         before_pt,
         after_pt,
     };
@@ -490,7 +490,7 @@ fn set_line_spacing_refuses_a_multiplier_outside_the_bound() {
         let mut e = engine_over("hello");
         let before = e.state_fingerprint_for_fuzzing();
         let evt = e.apply_sync(Command::SetLineSpacing {
-            range: whole(),
+            range: Some(whole()),
             multiplier: bad,
         });
         assert_refused(&e, &evt, before, "SetLineSpacing", "multiplier");
@@ -512,11 +512,11 @@ fn set_line_spacing_accepts_the_range_and_keeps_zero_and_below_as_clear() {
         let mut e = engine_over("hello");
         // Give it something to clear.
         e.apply_sync(Command::SetLineSpacing {
-            range: whole(),
+            range: Some(whole()),
             multiplier: 2.0,
         });
         let evt = e.apply_sync(Command::SetLineSpacing {
-            range: whole(),
+            range: Some(whole()),
             multiplier: m,
         });
         assert_accepted(&e, &evt, &format!("{m}"));
@@ -550,7 +550,7 @@ fn set_tab_stops_refuses_a_position_outside_plus_minus_1584_naming_the_index() {
             let mut e = engine_over("hello");
             let before = e.state_fingerprint_for_fuzzing();
             let evt = e.apply_sync(Command::SetTabStops {
-                range: whole(),
+                range: Some(whole()),
                 stops,
             });
             assert_refused(
@@ -569,7 +569,7 @@ fn set_tab_stops_accepts_the_bound() {
     for v in [-1584.0, 0.0, 36.0, 1584.0] {
         let mut e = engine_over("hello");
         let evt = e.apply_sync(Command::SetTabStops {
-            range: whole(),
+            range: Some(whole()),
             stops: vec![stop(v)],
         });
         assert_accepted(&e, &evt, &format!("{v}"));

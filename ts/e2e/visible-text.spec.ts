@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, documentText, settle } from './helpers/editor';
+import { snapshotted } from './helpers/event-log';
 import { caretBox, pixels } from './helpers/images';
 
 /* Issues #861 / #763 - every character a user types is visible. The symbols
@@ -233,10 +234,9 @@ test('the face comes back after a crash, for the restored document', async ({ pa
     await page.keyboard.insertText('x \u0633\u0644\u0627\u0645 \u2122 \u2714');
     await settle(page);
     await fontsSettled(page);
-    /* Past the idle snapshot (1.5 s): the replayed tail then holds no
-       LOAD_FONT, so the face can only come from the recovered engine naming
-       the character again. */
-    await page.waitForTimeout(2_500);
+    /* With a snapshot the replayed tail holds no LOAD_FONT, so the face can
+       only come from the recovered engine naming the character again. */
+    await snapshotted(page);
     await page.evaluate(async () => {
         const w = window as any;
         await w.__engineClient.armTrap(1);

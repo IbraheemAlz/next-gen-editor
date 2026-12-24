@@ -1,7 +1,6 @@
-import { readFileSync } from 'node:fs';
 import { test, expect, type Page } from '@playwright/test';
 import { boot, burst, ribbonTool, settle } from './helpers/editor';
-import { readZipEntry } from './zip-append';
+import { openThroughFileMenu, partXml, saveThroughFileMenu } from './helpers/review';
 
 /* Issue #381 — a formatting change made with Track Changes on survives a
  * save. Before the fix the engine recorded the change in memory only: the
@@ -27,25 +26,6 @@ async function seed(page: Page): Promise<void> {
             range: { start: pos(6), end: pos(6) },
             caret: pos(6),
         });
-    });
-}
-
-/** File → Save; the downloaded `.docx` bytes. */
-async function saveThroughFileMenu(page: Page): Promise<Buffer> {
-    const download = page.waitForEvent('download');
-    await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm__item[data-nge-command="SAVE_DOCUMENT"]').first().click();
-    const path = await (await download).path();
-    return readFileSync(path);
-}
-
-/** File → Open of `bytes`. */
-async function openThroughFileMenu(page: Page, bytes: Buffer): Promise<void> {
-    await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
-        name: 'tracked.docx',
-        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-        buffer: bytes,
     });
 }
 
@@ -79,16 +59,14 @@ test('a tracked Ctrl+B is saved as a formatting revision that reopens, accepts a
     /* The saved package carries the change as the run's <w:rPrChange>,
      * holding the previous (empty) run properties. */
     const saved = await saveThroughFileMenu(page);
-    const xml = new TextDecoder().decode(readZipEntry(saved, 'word/document.xml'));
+    const xml = partXml(saved, 'word/document.xml');
     expect(xml).toMatch(
         /<w:rPr><w:b\/><w:bCs\/><w:rPrChange w:id="\d+" w:author="[^"]*" w:date="[^"]*"><w:rPr\/><\/w:rPrChange><\/w:rPr><w:t xml:space="preserve">brave<\/w:t>/,
     );
 
     /* Reopen the download: the review pane lists the formatting change. */
     await openThroughFileMenu(page, saved);
-    await expect(page.locator('.nge-fm__error')).toHaveCount(0);
-    await expect(spans).toHaveText(['Hello ', 'brave', ' world'], { timeout: 15_000 });
-    await sidebar.getByRole('button', { name: 'Refresh' }).click();
+    await expect(spans).toHaveText(['Hello ', 'brave', ' world']);
     await expect(rows).toHaveCount(1);
     await expect(rows.first()).toContainText('Formatted');
 
@@ -99,7 +77,6 @@ test('a tracked Ctrl+B is saved as a formatting revision that reopens, accepts a
 
     /* Reopen again; Reject restores the plain word. */
     await openThroughFileMenu(page, saved);
-    await sidebar.getByRole('button', { name: 'Refresh' }).click();
     await expect(rows).toHaveCount(1);
     await rows.first().getByRole('button', { name: 'Reject revision' }).click();
     await expect(rows).toHaveCount(0);

@@ -191,7 +191,7 @@ fn undo_of_typing_in_front_of_the_anchor_keeps_the_box_open() {
 fn undo_of_the_open_box_itself_returns_to_the_body() {
     let mut e = two_boxes();
     let insert = Command::InsertTextBox {
-        at: bpos_top(2, 0),
+        at: Some(bpos_top(2, 0)),
         width_emu: 914_400,
         height_emu: 685_800,
     };
@@ -202,7 +202,7 @@ fn undo_of_the_open_box_itself_returns_to_the_body() {
     assert_eq!(boxes(&e), ["one", "two"]);
     /* A box that came in front of the open one goes without it. */
     let insert = Command::InsertTextBox {
-        at: bpos_top(2, 0),
+        at: Some(bpos_top(2, 0)),
         width_emu: 914_400,
         height_emu: 685_800,
     };
@@ -219,7 +219,12 @@ fn undo_of_the_open_box_itself_returns_to_the_body() {
 #[test]
 fn the_story_reports_the_page_the_box_went_to() {
     let mut e = two_boxes();
-    apply(&mut e, Command::InsertPageBreak { at: bpos_top(1, 4) });
+    apply(
+        &mut e,
+        Command::InsertPageBreak {
+            at: Some(bpos_top(1, 4)),
+        },
+    );
     let (page, _) = point_in_box(&e, 0);
     assert_eq!(page, 1);
     click_box(&mut e, 0);

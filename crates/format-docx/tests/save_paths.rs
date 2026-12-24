@@ -45,7 +45,7 @@ fn read_docx_carries_root_attrs_on_the_tree() {
         archive.document.document_root_attrs
     );
     assert_eq!(
-        archive.document.document_root_attrs,
+        *archive.document.document_root_attrs,
         archive.document_root_attrs
     );
 }
@@ -82,7 +82,7 @@ fn root_attrs_survive_the_snapshot_envelope() {
     let back: engine::snapshot::Decoded<engine::DocumentTree> =
         engine::snapshot::decode(&bytes).expect("decode");
     assert_eq!(
-        back.payload.document_root_attrs,
+        *back.payload.document_root_attrs,
         archive.document_root_attrs
     );
 }

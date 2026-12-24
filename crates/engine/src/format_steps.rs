@@ -173,7 +173,7 @@ impl DocumentTree {
     /// aligns ([`Self::try_align_to`]).
     pub fn align_key_back(&self, targets: &[RangeTarget], to: AlignTo) -> Option<Alignment> {
         let mut back = None;
-        for t in targets {
+        for t in self.paragraph_targets(targets) {
             let para = self.paragraph_at_path(&t.path)?;
             let shown = self.laid_out_props(&t.path, para).alignment;
             let align = to.in_paragraph(self.lays_out_rtl(&t.path, para));
@@ -259,6 +259,7 @@ impl DocumentTree {
     /// Issue #863 — the kind of list every paragraph of `targets` shows a
     /// marker of; `None` when one shows none, or another.
     pub fn shown_list_kind(&self, targets: &[RangeTarget]) -> Option<ListSynthesisKind> {
+        let targets = self.paragraph_targets(targets);
         let mut kinds = targets.iter().map(|t| {
             let item = self.paragraph_at_path(&t.path)?.list_item?;
             match self.numbering.level_for(item.num_id, item.ilvl)?.num_fmt {

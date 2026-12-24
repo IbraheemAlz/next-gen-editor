@@ -1,7 +1,8 @@
-import { readFileSync } from 'node:fs';
 import { expect, type Locator, type Page } from '@playwright/test';
 import { readZipEntry } from '../zip-append';
-import { ribbonTool } from './editor';
+import { openTab, ribbonTool, settle } from './editor';
+import { openFile } from './files';
+import { DOCX_MIME } from './tables';
 
 /* The review shelf as a user drives it (issues #618 / #804 / #368): the
  * Track changes toggle, the review pane's rows and their buttons, and
@@ -27,26 +28,44 @@ export async function decide(row: Locator, what: 'Accept' | 'Reject'): Promise<v
 /** The toolbar's Accept all / Reject all. */
 export async function decideAll(page: Page, what: 'Accept' | 'Reject'): Promise<void> {
     await (await ribbonTool(page, 'Review', `${what} all revisions`)).click();
+    /* The answer, then the list the pane asks for when it has it: the pane may
+       be empty now because the changes themselves have not come yet. */
+    await settle(page);
+    await settle(page);
     await expect(reviewRows(page)).toHaveCount(0);
 }
 
-/** File -> Save; the downloaded `.docx`. */
-export async function saveThroughFileMenu(page: Page): Promise<Buffer> {
-    const download = page.waitForEvent('download');
-    await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm__item[data-nge-command="SAVE_DOCUMENT"]').first().click();
-    return readFileSync(await (await download).path());
+export type MarkupViewName = 'All Markup' | 'Simple Markup' | 'No Markup' | 'Original';
+
+/** The button that says how the page shows tracked changes. */
+export const viewButton = (page: Page, name: MarkupViewName): Locator =>
+    page.getByRole('button', { name: `Markup view: ${name}` });
+
+/** Choose a markup view from its menu. */
+export async function showMarkup(page: Page, name: MarkupViewName): Promise<void> {
+    await openTab(page, 'Review');
+    await page.getByRole('button', { name: /^Markup view:/ }).click();
+    await page.getByRole('menuitemradio', { name, exact: true }).click();
+    await expect(viewButton(page, name)).toBeVisible();
 }
 
+/** Press Previous / Next change, or Accept / Reject and move to next. */
+export async function step(
+    page: Page,
+    what: 'Previous change' | 'Next change' | 'Accept and move to next' | 'Reject and move to next',
+): Promise<void> {
+    await openTab(page, 'Review');
+    await page.getByRole('button', { name: what, exact: true }).click();
+    await settle(page);
+}
+
+/** File -> Save; the downloaded `.docx`. */
+export { saveFile as saveThroughFileMenu } from './files';
+
 /** File -> Open of `bytes`. */
-export async function openThroughFileMenu(page: Page, bytes: Buffer): Promise<void> {
-    await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
-        name: 'reviewed.docx',
-        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-        buffer: bytes,
-    });
-    await expect(page.locator('.nge-fm__error')).toHaveCount(0);
+export async function openThroughFileMenu(page: Page, bytes: Uint8Array): Promise<void> {
+    const buffer = Buffer.from(bytes);
+    await openFile(page, { name: 'reviewed.docx', mimeType: DOCX_MIME, buffer });
 }
 
 /** One part of a saved package as text. */

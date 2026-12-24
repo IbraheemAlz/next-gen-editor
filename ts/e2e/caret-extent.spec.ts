@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { bandBox, box, pageCard } from './helpers/bands';
-import { boot, scrollViewportTo, settle, viewportScroll } from './helpers/editor';
+import { boot, scrollViewportTo, settle, viewAtRest, viewportScroll } from './helpers/editor';
 
 /* Issue #557 (cursor matrix #555 row 38, clean-room memo §11) — the caret
  * is drawn from the caret run's FONT, not the line box: its top is the
@@ -136,10 +136,10 @@ test('every arrow press restarts the caret blink', async ({ page }) => {
     const at = await caretOf(page, 0);
     await page.mouse.click(at.left + 2, at.top + at.height / 2);
     await settle(page);
-    /* Let the blink run well into its cycle. */
-    await page.waitForTimeout(700);
     const before = await page.evaluate(() => {
         const a = document.querySelector('.caret')!.getAnimations()[0]!;
+        /* Well into its cycle, as if it had been blinking for 700 ms. */
+        a.currentTime = 700;
         return {
             startTime: Number(a.startTime),
             now: Number(document.timeline.currentTime),
@@ -213,14 +213,7 @@ test('Escape out of a footer entered at a scrolled position keeps the view (no j
 
     await page.keyboard.press('Escape');
     await expect(page.locator('.story-band')).toHaveCount(0);
-    await settle(page);
-    /* Two frames and the reveal's timer fallback: any pending reveal ran. */
-    await page.evaluate(
-        () =>
-            new Promise<void>((resolve) =>
-                requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 250))),
-            ),
-    );
+    await viewAtRest(page);
     const after = (await viewportScroll(page)).scrollTop;
     expect(Math.abs(after - inFooter), `scrollTop ${inFooter} -> ${after}`).toBeLessThan(40);
 });
@@ -238,13 +231,7 @@ test('a key that leaves the caret where it was does not scroll back to it', asyn
        already at the end of its line, so nothing moves and the view stays. */
     await scrollViewportTo(page, 0);
     await page.keyboard.press('End');
-    await settle(page);
-    await page.evaluate(
-        () =>
-            new Promise<void>((resolve) =>
-                requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 250))),
-            ),
-    );
+    await viewAtRest(page);
     expect((await viewportScroll(page)).scrollTop).toBeLessThan(5);
     /* A key that DOES move the caret still reveals it. */
     await page.keyboard.press('ArrowLeft');

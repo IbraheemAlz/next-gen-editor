@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { boot, documentText, ribbonTool, settle } from './helpers/editor';
 import { caretBox, pixels } from './helpers/images';
 import { readZipEntry } from './helpers/docx';
+import { openFile, saveFile } from './helpers/files';
 
 /* Issues #630 and #432, through the REAL UI.
  *
@@ -40,17 +41,14 @@ const INPUT = 'textarea[data-nge-hidden-input]';
 type Probe = { __engineClient: { probePageInk(): Promise<Record<number, number>> } };
 
 async function open(page: Page, name: string, buffer: Buffer): Promise<void> {
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({ name, mimeType: DOCX, buffer });
+    await openFile(page, { name, mimeType: DOCX, buffer });
     await expect.poll(() => documentText(page), { timeout: 15_000 }).toContain('Boxed paragraph');
     await expect(page.locator('.a11y-mirror p')).toHaveCount(6);
 }
 
 /** File -> Save; resolves with the downloaded bytes. */
 async function save(page: Page): Promise<Buffer> {
-    const download = page.waitForEvent('download');
-    await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm__item[data-nge-command="SAVE_DOCUMENT"]').first().click();
-    return readFileSync(await (await download).path());
+    return saveFile(page);
 }
 
 /** The caret to the start of the document, through the hidden textarea. */

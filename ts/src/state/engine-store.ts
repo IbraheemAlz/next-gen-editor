@@ -759,17 +759,18 @@ export function createEngineStore(client: EngineClient) {
 
     /* Issue #506 — after inserting a picture, the picture is object-selected
        (clean-room memo `onlyoffice-cursor-memo.md` §9), exactly as if it had
-       been clicked: handles, no caret. The engine puts the sentinel at the
-       insert's `at` (the caret the toolbar sends) and answers with the
-       caret moved past it; an address that names no picture (the engine
-       fell back to another paragraph) is dropped by the first rect refresh
-       that does not list it. Runs before the reply fans out, so the caret
-       the reply moves is never drawn behind the new picture. */
+       been clicked: handles, no caret. Its place is read off the REPLY, which
+       leaves the caret right behind the sentinel: the command names none (it
+       went to the engine's caret, issue #964). An address that names no
+       picture is dropped by the first rect refresh that does not list it.
+       Runs before the reply fans out, so the caret the reply moves is never
+       drawn behind the new picture. */
     client.onCommandReply((cmd, evt) => {
         if (cmd.type !== 'INSERT_IMAGE' || evt.type !== 'SELECTION_CHANGED') return;
+        const behind = evt.range.end;
         setSelectedImageSig({
-            path: cmd.at.path,
-            at: cmd.at.offset,
+            path: behind.path,
+            at: behind.offset - SENTINEL_LEN,
             story: [],
             unlisted: { rtl: evt.paragraph_direction === 'Rtl' },
             inserted: true,

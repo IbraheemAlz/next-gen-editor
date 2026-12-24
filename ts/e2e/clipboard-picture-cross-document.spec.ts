@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { copied } from './helpers/clipboard';
 import { boot } from './helpers/editor';
 import {
     expectPainted,
@@ -43,20 +44,6 @@ async function prepare(page: Page, text: string): Promise<void> {
     await originalSize(page);
 }
 
-/** Every flavour on the system clipboard: text ones as text, others as
- *  their byte length. */
-const clipboard = (page: Page): Promise<Record<string, string | number>> =>
-    page.evaluate(async () => {
-        const out: Record<string, string | number> = {};
-        for (const item of await navigator.clipboard.read()) {
-            for (const t of item.types) {
-                const blob = await item.getType(t);
-                out[t] = t.startsWith('text/') ? await blob.text() : blob.size;
-            }
-        }
-        return out;
-    });
-
 test('a picture copied in one tab pastes into another document with its own pixels (#579)', async ({
     context,
 }) => {
@@ -71,11 +58,8 @@ test('a picture copied in one tab pastes into another document with its own pixe
     const [source] = await waitForImages(a, 1);
     await expectPainted(a, source!.rect, RED);
     await expect(a.locator('.image-handles')).toHaveCount(1);
-    await a.keyboard.press('Control+c');
-    await expect
-        .poll(async () => String((await clipboard(a))['text/html'] ?? ''), { timeout: 10_000 })
-        .toContain('src="data:image/png;base64,');
-    const clip = await clipboard(a);
+    const clip = await copied(a, () => a.keyboard.press('Control+c'));
+    expect(clip['text/html']).toContain('src="data:image/png;base64,');
     /* A picture has no plain-text form; a lone PNG also travels as an
        image for applications that read no HTML. */
     expect(clip['text/plain'] ?? '').toBe('');

@@ -1,7 +1,8 @@
 /**
  * LineNumbersMenu — Word's Layout > Line Numbers (issue #865): none, one
- * count to the end, one per page or one per section for the section of the
- * caret (`Command::SetLineNumbering`), "Suppress for Current Paragraph"
+ * count to the end, one per page or one per section for the sections the
+ * selection touches (`Command::SetLineNumbering`; none is checked while they
+ * differ, issue #998), "Suppress for Current Paragraph"
  * (`Command::SuppressLineNumbers`) and the options dialog.
  *
  * With Track Changes on, the section's numbering is closed with the reason
@@ -15,6 +16,7 @@ import { Chevron } from './icons';
 import { LineNumbersIcon } from './layoutIcons';
 import { LineNumbersDialog } from './LineNumbersDialog';
 import { LINE_NUMBER_RESTARTS } from './lineNumbersModel';
+import { differ } from './pageSetupModel';
 import { protectionGate } from './protectionGate';
 import { untrackedReason } from './reviewGate';
 import './LayoutMenu.css';
@@ -30,6 +32,11 @@ export const LineNumbersMenu: Component = () => {
         state.editingStory() === undefined ? state.sectionGeometry() : undefined,
     );
     const untracked = () => untrackedReason(state);
+    /** `null` = no numbers, `undefined` = the selected sections differ. */
+    const current = (): LineNumberRestart | null | undefined => {
+        const g = section();
+        return differ(g, 'LineNumbering') ? undefined : (g?.line_numbering?.restart ?? null);
+    };
 
     /** `undefined` = none. A choice keeps the section's other settings. */
     const choose = async (restart: LineNumberRestart | undefined) => {
@@ -54,68 +61,66 @@ export const LineNumbersMenu: Component = () => {
                 <span class="nge-btn__word">Line Numbers</span>
                 <Chevron />
             </button>
-            <Show when={menu.open() ? section() : undefined}>
-                {(g) => (
-                    <ul class="nge-menu" {...menu.list}>
-                        <li role="none">
-                            <button
-                                role="menuitemradio"
-                                aria-checked={g().line_numbering === undefined}
-                                class="nge-menu__item"
-                                type="button"
-                                disabled={untracked() !== undefined}
-                                title={untracked()}
-                                onClick={() => void choose(undefined)}
-                            >
-                                <span>None</span>
-                            </button>
-                        </li>
-                        <For each={LINE_NUMBER_RESTARTS}>
-                            {(r) => (
-                                <li role="none">
-                                    <button
-                                        role="menuitemradio"
-                                        aria-checked={g().line_numbering?.restart === r.id}
-                                        class="nge-menu__item"
-                                        type="button"
-                                        disabled={untracked() !== undefined}
-                                        title={untracked()}
-                                        onClick={() => void choose(r.id)}
-                                    >
-                                        <span>{r.item}</span>
-                                    </button>
-                                </li>
-                            )}
-                        </For>
-                        <li role="none">
-                            <button
-                                role="menuitemcheckbox"
-                                aria-checked={state.lineNumbersSuppressed()}
-                                class="nge-menu__item"
-                                type="button"
-                                onClick={() => void suppress(!state.lineNumbersSuppressed())}
-                            >
-                                <span>Suppress for Current Paragraph</span>
-                            </button>
-                        </li>
-                        <li role="separator" class="nge-menu__separator" />
-                        <li role="none">
-                            <button
-                                role="menuitem"
-                                class="nge-menu__item"
-                                type="button"
-                                disabled={untracked() !== undefined}
-                                title={untracked()}
-                                onClick={() => {
-                                    menu.close();
-                                    setDialogOpen(true);
-                                }}
-                            >
-                                <span>Line Numbering Options...</span>
-                            </button>
-                        </li>
-                    </ul>
-                )}
+            <Show when={menu.open() && section()}>
+                <ul class="nge-menu" {...menu.list}>
+                    <li role="none">
+                        <button
+                            role="menuitemradio"
+                            aria-checked={current() === null}
+                            class="nge-menu__item"
+                            type="button"
+                            disabled={untracked() !== undefined}
+                            title={untracked()}
+                            onClick={() => void choose(undefined)}
+                        >
+                            <span>None</span>
+                        </button>
+                    </li>
+                    <For each={LINE_NUMBER_RESTARTS}>
+                        {(r) => (
+                            <li role="none">
+                                <button
+                                    role="menuitemradio"
+                                    aria-checked={current() === r.id}
+                                    class="nge-menu__item"
+                                    type="button"
+                                    disabled={untracked() !== undefined}
+                                    title={untracked()}
+                                    onClick={() => void choose(r.id)}
+                                >
+                                    <span>{r.item}</span>
+                                </button>
+                            </li>
+                        )}
+                    </For>
+                    <li role="none">
+                        <button
+                            role="menuitemcheckbox"
+                            aria-checked={state.lineNumbersSuppressed()}
+                            class="nge-menu__item"
+                            type="button"
+                            onClick={() => void suppress(!state.lineNumbersSuppressed())}
+                        >
+                            <span>Suppress for Current Paragraph</span>
+                        </button>
+                    </li>
+                    <li role="separator" class="nge-menu__separator" />
+                    <li role="none">
+                        <button
+                            role="menuitem"
+                            class="nge-menu__item"
+                            type="button"
+                            disabled={untracked() !== undefined}
+                            title={untracked()}
+                            onClick={() => {
+                                menu.close();
+                                setDialogOpen(true);
+                            }}
+                        >
+                            <span>Line Numbering Options...</span>
+                        </button>
+                    </li>
+                </ul>
             </Show>
             <LineNumbersDialog open={dialogOpen()} onClose={() => setDialogOpen(false)} />
         </div>
