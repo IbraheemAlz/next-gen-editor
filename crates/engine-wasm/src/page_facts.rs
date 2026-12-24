@@ -28,6 +28,9 @@ pub(super) struct PageFacts {
     /// The page's body lines, and the space they answer a click in, lie
     /// between these depths, counted from the page's top edge.
     reach: (f32, f32),
+    /// A picture of the body, or whatever else is selected like one, stands on
+    /// the page: in a line, beside the text or in a text box.
+    pub(super) pictures: bool,
 }
 
 /// What the first text of a page has to do with the last one of the page in
@@ -115,8 +118,28 @@ pub(super) fn extend(
             blocks: tops().min().zip(tops().max()),
             opens,
             reach: (reach.top, reach.bottom),
+            pictures: holds_pictures(page),
         });
     }
+}
+
+/// Whether [`Engine::image_geometry`] finds something of the body on `page`.
+fn holds_pictures(page: &PageBox) -> bool {
+    fn in_block(block: &LayoutBlock) -> bool {
+        match block {
+            LayoutBlock::Paragraph(p) => {
+                let runs = p.lines.iter().flat_map(|l| &l.runs);
+                runs.flat_map(|r| r.glyphs.iter())
+                    .any(|g| g.inline_picture.is_some())
+            }
+            LayoutBlock::Table(t) => {
+                let cells = t.rows.iter().flat_map(|r| &r.cells);
+                cells.flat_map(|c| &c.content).any(in_block)
+            }
+        }
+    }
+    let of_body = |f: &layout::FloatBox| matches!(f.anchor, layout::FloatAnchorRef::Body { .. });
+    page.floats.iter().any(of_body) || page.blocks.iter().any(in_block)
 }
 
 /// Add the facts the last layout had of the pages behind: the same pages,
@@ -222,6 +245,31 @@ fn place_of(path: &BridgeBlockPath) -> Option<Place> {
     Some((idx, row))
 }
 
+/// Finds the pages of a place without a look at each of them, and where they
+/// stand.
+#[derive(Default)]
+pub(super) struct PageOrder {
+    /// Per page: one past the last block on it or in front of it.
+    done: Vec<u32>,
+    /// Per page: the first block on it or behind it.
+    ahead: Vec<u32>,
+    tops: Vec<f32>,
+}
+
+impl PageOrder {
+    /// All pages that may hold a line of the blocks from `first` to `last`.
+    fn pages_for(&self, first: u32, last: u32) -> Range<usize> {
+        let start = self.done.partition_point(|&done| done <= first);
+        let end = self.ahead.partition_point(|&ahead| ahead <= last);
+        start..end.max(start)
+    }
+
+    /// The top edge of page `i`, from the document's.
+    pub(super) fn top_of(&self, i: usize) -> f32 {
+        self.tops.get(i).copied().unwrap_or_default()
+    }
+}
+
 impl LayoutSnapshot {
     /// Whether page `i` has a line from `from` to `to`.
     fn holds(&self, i: usize, from: Place, to: Place) -> bool {
@@ -254,14 +302,50 @@ impl LayoutSnapshot {
         start: &BridgeBlockPath,
         end: &BridgeBlockPath,
     ) -> Option<Range<usize>> {
+        self.pages_between(&self.order(0.0), start, end)
+    }
+
+    /// [`Self::pages_of`] for one place of many.
+    pub(super) fn pages_between(
+        &self,
+        order: &PageOrder,
+        start: &BridgeBlockPath,
+        end: &BridgeBlockPath,
+    ) -> Option<Range<usize>> {
         let (from, to) = (place_of(start)?, place_of(end)?);
-        let mut pages = 0..self.pages.len();
+        let mut pages = order.pages_for(from.0, to.0);
         let first = pages.find(|&i| self.holds(i, from, to))?;
         let last = pages
             .rev()
             .find(|&i| self.holds(i, from, to))
             .unwrap_or(first);
         Some(first..last + 1)
+    }
+
+    /// The order the pages stand in, `gap` apart.
+    pub(super) fn order(&self, gap: f32) -> PageOrder {
+        let mut order = PageOrder::default();
+        let (mut done, mut top) = (0, 0.0);
+        for (page, facts) in self.pages.iter().zip(&self.facts) {
+            done = facts.blocks.map_or(done, |(_, last)| done.max(last + 1));
+            order.done.push(done);
+            order.tops.push(top);
+            top += page.size.height + gap;
+        }
+        let mut ahead = u32::MAX;
+        let from_the_end = self.facts.iter().rev().map(|facts| {
+            ahead = facts.blocks.map_or(ahead, |(first, _)| ahead.min(first));
+            ahead
+        });
+        order.ahead = from_the_end.collect();
+        order.ahead.reverse();
+        order
+    }
+
+    /// The first top-level block with a line on one of `pages`.
+    pub(super) fn first_block_on(&self, pages: Range<usize>) -> Option<u32> {
+        let blocks = self.facts[pages].iter().filter_map(|f| f.blocks);
+        blocks.map(|(first, _)| first).min()
     }
 
     /// The first page the paragraph at `path`, or its table row, is on.

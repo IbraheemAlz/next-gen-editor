@@ -176,6 +176,9 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     CHANGE_LIST_LEVEL: 'internal', // API; the Tab key reaches it engine-side through TAB_KEY (#664)
     SHIFT_LIST_INDENT: 'internal', // Tab on a list's first item, resolved engine-side from TAB_KEY (#768)
     SET_LIST_NUMBERING: 'setListNumbering',
+    SET_LIST_FORMAT: 'setListFormat',
+    GET_NUMBERING: 'getNumbering',
+    SET_HEADING_NUMBERS: 'setHeadingNumbers',
     SET_PARAGRAPH_INDENT: 'setParagraphIndent',
     SET_LINE_SPACING: 'setLineSpacing',
     SET_PARAGRAPH_SPACING: 'setParagraphSpacing',
@@ -360,6 +363,9 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         clearParagraphBorders: ['SET_PARAGRAPH_BORDERS'],
         toggleList: ['TOGGLE_LIST'],
         setListNumbering: ['SET_LIST_NUMBERING'],
+        setListFormat: ['SET_LIST_FORMAT'],
+        getNumbering: ['GET_NUMBERING'],
+        setHeadingNumbers: ['SET_HEADING_NUMBERS'],
         setParagraphIndent: ['SET_PARAGRAPH_INDENT'],
         increaseIndent: ['FORMAT_SELECTION'],
         decreaseIndent: ['FORMAT_SELECTION'],

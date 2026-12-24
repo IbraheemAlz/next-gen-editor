@@ -98,8 +98,8 @@ export { ReviewColumn } from './ReviewColumn';
 export { reviewPaneFor } from './reviewPane';
 export type { ReviewPane } from './reviewPane';
 
-export { TableContextMenu } from './TableContextMenu';
-export type { TableContextMenuProps } from './TableContextMenu';
+export { PageMenu } from './PageMenu';
+export type { PageMenuProps } from './PageMenu';
 
 export {
     BreaksMenu,
@@ -135,6 +135,10 @@ export type { MarginsMenuProps } from './MarginsMenu';
 
 export { FileMenu } from './FileMenu';
 export type { FileMenuProps } from './FileMenu';
+/* Issue #1186 - what the document is called; a host may put it in its title. */
+export { DocumentName } from './DocumentName';
+export { documentNameFor, tabTitle } from './documentName';
+export type { DocumentNameState } from './documentName';
 export { UnsavedChangesDialog } from './UnsavedChangesDialog';
 export type { UnsavedChangesDialogProps } from './UnsavedChangesDialog';
 export { mustAskBeforeLeaving } from './leaveDocument';
@@ -160,6 +164,7 @@ export type { SizeMenuProps } from './SizeMenu';
 
 export { StylesDropdown } from './StylesDropdown';
 export { ListButtons, RemoveListButton } from './ListButtons';
+export { HeadingNumbersMenu } from './HeadingNumbersMenu';
 export {
     IndentBoxes,
     IndentButtons,

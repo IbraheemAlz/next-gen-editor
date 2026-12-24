@@ -10,12 +10,17 @@
 
 use crate::boxes::{LineBox, LineHyphen, PositionedGlyph};
 use crate::line_fill::ComposedLine;
-use crate::paragraph::ParagraphConfig;
+use crate::paragraph::{ParagraphConfig, style_at};
 use crate::probe::Probe;
 use std::ops::Range;
 use text_pipeline::{
-    FontStack, Hyphenator, LoadedFont, ShapingDirection, is_complex_script, segment_by_script_class,
+    FontStack, Hyphenator, LoadedFont, Script, ShapingDirection, is_complex_script, script_of,
 };
+
+/// Issue #1160 — a word of more letters is not hyphenated (a key, a DNA
+/// sequence): it goes on over many lines, and each would read all of it again.
+/// The longest words of a dictionary have not half of them.
+const MAX_WORD_LETTERS: usize = 200;
 
 /// Issue #326 — automatic hyphenation for one paragraph
 /// (`<w:autoHyphenation/>` on, `<w:suppressAutoHyphens/>` off).
@@ -76,45 +81,44 @@ pub(crate) fn auto_hyphen_point(
     let cfg = probe.cfg;
     let (seg_from, seg_end) = (segment.start, segment.end);
     if hy.consecutive_limit > 0 {
-        let run = previous
-            .iter()
-            .rev()
-            .take_while(|l| !l.line.hyphen.is_none())
-            .count();
-        if run >= hy.consecutive_limit as usize {
+        let limit = hy.consecutive_limit as usize;
+        let last = previous.iter().rev().take(limit);
+        if last.take_while(|l| !l.line.hyphen.is_none()).count() == limit {
             return None;
         }
     }
     if max_width - line_width <= hy.zone_px {
         return None;
     }
-    let seg = cfg.text.get(seg_from..seg_end)?;
-    let lead = seg.find(|c: char| c.is_alphabetic())?;
+    let segment = cfg.text.get(seg_from..seg_end)?;
+    let (lead, _) = segment
+        .char_indices()
+        .take(MAX_WORD_LETTERS)
+        .find(|(_, c)| c.is_alphabetic())?;
     /* Issue #761 — back to the word's real start over the letters before
     `seg_from` (there when `seg_from` is an earlier line's hyphenation
     point). Points at or before `seg_from` are skipped below, so a word
     that began on an earlier line only lends its context. */
-    let word_start = seg_from + lead;
-    let word_start = word_start
-        - cfg.text[..word_start]
-            .chars()
-            .rev()
+    let first = seg_from + lead;
+    let letters = |chars: &mut dyn Iterator<Item = char>| {
+        chars
             .take_while(|c| c.is_alphabetic())
-            .map(char::len_utf8)
-            .sum::<usize>();
-    let word_len = cfg.text[word_start..seg_end]
-        .find(|c: char| !c.is_alphabetic())
-        .unwrap_or(seg_end - word_start);
-    let word_end = word_start + word_len;
+            .take(MAX_WORD_LETTERS + 1)
+            .fold((0, 0), |(n, bytes), c| (n + 1, bytes + c.len_utf8()))
+    };
+    let (before, back) = letters(&mut cfg.text[..first].chars().rev());
+    let (behind, on) = letters(&mut segment[lead..].chars());
+    if before + behind > MAX_WORD_LETTERS {
+        return None;
+    }
+    let (word_start, word_end) = (first - back, first + on);
     let word = &cfg.text[word_start..word_end];
     /* Only trailing punctuation / spaces after the word inside its
     segment: an apostrophe, digit or hyphen joins a compound. */
-    let tail = &cfg.text[word_end..seg_end];
-    let tail_word = tail.split(char::is_whitespace).next().unwrap_or("");
-    if tail_word
+    let mut tail = cfg.text[word_end..seg_end]
         .chars()
-        .any(|c| c.is_alphanumeric() || c == '\'' || c == '\u{2019}')
-    {
+        .take_while(|c| !c.is_whitespace());
+    if tail.any(|c| c.is_alphanumeric() || c == '\'' || c == '\u{2019}') {
         return None;
     }
     /* Never the paragraph's last word. */
@@ -127,10 +131,13 @@ pub(crate) fn auto_hyphen_point(
     if hy.no_caps && !word.chars().any(char::is_lowercase) {
         return None;
     }
+    let next = hy
+        .ranges
+        .partition_point(|(r, _)| (r.end as usize) < word_end);
     let (_, hyphenator) = hy
         .ranges
-        .iter()
-        .find(|(r, _)| r.start as usize <= word_start && word_end <= r.end as usize)?;
+        .get(next)
+        .filter(|(r, _)| r.start as usize <= word_start)?;
     let char_starts: Vec<usize> = word.char_indices().map(|(i, _)| i).collect();
     for &ci in hyphenator.hyphenate(word).iter().rev() {
         let at = word_start + *char_starts.get(ci)?;
@@ -180,19 +187,19 @@ pub fn break_hyphen_advance(cfg: &ParagraphConfig<'_>, line_start: usize, end: u
         return 0.0;
     };
     let prev_at = end - prev.len_utf8();
-    let Some(span) = cfg
-        .spans
-        .iter()
-        .find(|s| (prev_at as u32) >= s.start && (prev_at as u32) < s.end)
-    else {
+    let Some(span) = style_at(cfg.spans, prev_at as u32) else {
         return 0.0;
     };
-    /* The script class of the word the break sits in: the last segment of
-    the line's text (a Common soft hyphen joins the run before it). */
-    let (script, complex) = segment_by_script_class(&cfg.text[line_start..end])
-        .last()
-        .map(|(_, s, c)| (*s, *c))
-        .unwrap_or((text_pipeline::Script::Common, false));
+    /* The script class of the word the break sits in: that of the line's last
+    letter (a Common soft hyphen joins the run before it). */
+    let letter = cfg.text[line_start..end]
+        .chars()
+        .rev()
+        .take(MAX_WORD_LETTERS)
+        .find(|&c| script_of(c) != Script::Common);
+    let (script, complex) = letter.map_or((Script::Common, false), |c| {
+        (script_of(c), is_complex_script(c))
+    });
     let sf = span.face_for(complex);
     let Some((_, face, _)) = cfg
         .fonts

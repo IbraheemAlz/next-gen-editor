@@ -81,6 +81,8 @@ import type {
     FieldKind,
     TocSwitches,
     ListKind,
+    HeadingNumbers,
+    ListFormat,
     ListNumbering,
     BridgeStyleProperties,
     BridgeColumn,
@@ -815,9 +817,22 @@ export interface EditorCommands {
     /** Issue #744 — Word's "Restart at 1" (`'Restart'`) / "Continue
      *  Numbering" (`'Continue'`) on the list item at `at` (default: the
      *  caret): it and the rest of its list move to a fresh numbering
-     *  instance, or join the closest previous list of the same kind. A
-     *  request that changes nothing takes no undo step. */
+     *  instance, or join the closest previous list of the same kind.
+     *  Issue #1222 — `{ StartAt: { value } }`: at any number from 0 to 32767.
+     *  A request that changes nothing takes no undo step. */
     setListNumbering(mode: ListNumbering, at?: LogicalPos): Promise<Event>;
+    /** Issues #1221 / #1223 — the bullet, the number format or the levels of
+     *  the lists the selection reaches: a list changes whole, on the level of
+     *  the item, and paragraphs in none become one. A format that is there
+     *  already takes no undo step. */
+    setListFormat(format: ListFormat, range?: LogicalRange): Promise<Event>;
+    /** Issue #1221 — the format the caret's item has, and how the headings
+     *  number themselves; answers `NUMBERING`. */
+    getNumbering(): Promise<Event>;
+    /** Issue #1224 — number the headings (`1`, `1.1`, `1.1.1`; with a word in
+     *  front of those of the first level), or take their numbers off:
+     *  `undefined`. It is the heading STYLES that change. */
+    setHeadingNumbers(numbers: HeadingNumbers | undefined): Promise<Event>;
 
     /* Paragraph formatting (Sprint 6 UI Edition). Units are points. */
     /** The indents of the selected paragraphs; a side left out stays what each
@@ -1521,6 +1536,18 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 type: 'SET_LIST_NUMBERING',
                 ...placed(at),
                 mode,
+            }),
+        setListFormat: (format, range) =>
+            dispatch({
+                type: 'SET_LIST_FORMAT',
+                ...over(range),
+                format,
+            }),
+        getNumbering: () => dispatch({ type: 'GET_NUMBERING' }),
+        setHeadingNumbers: (numbers) =>
+            dispatch({
+                type: 'SET_HEADING_NUMBERS',
+                ...(numbers === undefined ? {} : { numbers }),
             }),
 
         setParagraphIndent: ({ startPt, endPt, firstLinePt }, range) =>

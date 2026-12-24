@@ -177,18 +177,31 @@ export function formatShortcut(
     return undefined;
 }
 
+/** A key and what is held with it: also those outside this table, for the
+ *  list of all keys (`@nge/ui` `keyList.ts`). */
+export type KeyChord = readonly [Mods | 'none' | 'alt' | 'cmd-alt-shift', string];
+
 const KEY_NAMES: Readonly<Record<string, string>> = {
     Equal: '=',
     Minus: '-',
     Slash: '/',
     BracketLeft: '[',
     BracketRight: ']',
+    ArrowLeft: '←',
+    ArrowRight: '→',
+    ArrowUp: '↑',
+    ArrowDown: '↓',
+    PageUp: 'Page Up',
+    PageDown: 'Page Down',
+    Escape: 'Esc',
+    ContextMenu: 'Menu',
 };
-/** macOS keeps these with Cmd (Spotlight, Quit, Minimise): there the key is
- *  Control. */
-const CONTROL_ON_APPLE = new Set(['Space', 'KeyQ', 'KeyM']);
+/** macOS keeps these with Cmd (Spotlight, Quit, Minimise, Hide): there the key
+ *  is Control. */
+const CONTROL_ON_APPLE = new Set(['Space', 'KeyQ', 'KeyM', 'KeyH']);
 
-function chordLabel(mods: Mods, code: string, apple: boolean): string {
+/** `Ctrl+Shift+>`, on a Mac `⇧⌘>`. */
+export function chordLabel([mods, code]: KeyChord, apple = onApple()): string {
     const shifted = mods.includes('shift');
     const name =
         code === 'Period'
@@ -199,23 +212,26 @@ function chordLabel(mods: Mods, code: string, apple: boolean): string {
               ? shifted
                   ? '<'
                   : ','
-              : (KEY_NAMES[code] ?? code.replace(/^(Key|Digit)/, ''));
-    if (!apple) {
-        const parts = mods.split('-').map((m) => m[0]!.toUpperCase() + m.slice(1));
-        return [...parts, name].join('+');
-    }
+              : (KEY_NAMES[code] ?? code.replace(/^(Key|Digit|Numpad)/, ''));
+    const held = mods === 'none' ? [] : mods.split('-');
+    if (!apple) return [...held.map((m) => m[0]!.toUpperCase() + m.slice(1)), name].join('+');
     const ctrl = CONTROL_ON_APPLE.has(code) ? '⌃' : '';
     const cmd = /ctrl|cmd/.test(mods) && !ctrl ? '⌘' : '';
     return `${ctrl}${mods.includes('alt') ? '⌥' : ''}${shifted ? '⇧' : ''}${cmd}${name}`;
 }
 
+/** The chords of a row that this platform has. */
+export function formatShortcutKeys(id: FormatShortcutId, apple = onApple()): readonly KeyChord[] {
+    return ROWS[id].keys.filter(([mods]) =>
+        apple ? !mods.startsWith('alt') : mods !== 'cmd-shift',
+    );
+}
+
 /** The key as a tooltip or a menu row shows it (`Ctrl+Shift+>`, `⌥⌘C`), if
  *  this platform has one. */
 export function formatShortcutLabel(id: FormatShortcutId, apple = onApple()): string | undefined {
-    const chord = ROWS[id].keys.find(([mods]) =>
-        apple ? !mods.startsWith('alt') : mods !== 'cmd-shift',
-    );
-    return chord && chordLabel(chord[0], chord[1], apple);
+    const [first] = formatShortcutKeys(id, apple);
+    return first && chordLabel(first, apple);
 }
 
 /** `title` with the shortcut behind it: `Bold (Ctrl+B)`. */

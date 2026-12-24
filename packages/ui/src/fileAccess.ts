@@ -91,6 +91,17 @@ export function fileBoxes(host: BoxHost): FileBoxes {
     return boxes;
 }
 
+/** The same file as it is now: the question about unsaved changes may have been
+ *  answered by a save into this very one, and what was read before is void. */
+export async function asItIsNow({ file, onDisk }: PickedFile): Promise<PickedFile> {
+    if (onDisk === undefined) return { file };
+    try {
+        return { file: await (onDisk as FileHandle).getFile(), onDisk };
+    } catch {
+        return { file, onDisk };
+    }
+}
+
 type DropItem = Pick<DataTransferItem, 'kind'> & {
     getAsFileSystemHandle?(): Promise<FileHandle | null>;
 };

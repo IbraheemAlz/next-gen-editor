@@ -828,6 +828,11 @@ command_meta! {
     // without the password (`ts/src/engine/journal-safe.ts`).
     SetDocumentPassword { .. } => M::VIEW.stored() ; (),
     SetPictureWatermark { .. } => M::FORMAT ; (image: T::Nested),
+    // Issue #1221 - over the live selection, like the list buttons.
+    SetListFormat { .. } => M::FORMAT ; (format: T::Nested),
+    GetNumbering => M::QUERY ; (),
+    // Issue #1224 - the styles, like ModifyStyle.
+    SetHeadingNumbers { .. } => M::FORMAT ; (numbers: T::Nested),
     // Issue #1261 - paint; the page tells every engine anew (`TOLD_ANEW`).
     SetFormattingMarks { .. } => M::VIEW ; (names: T::Nested),
 }
@@ -1123,7 +1128,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 184;
+    const EXPECTED_VARIANT_COUNT: usize = 187;
 
     #[test]
     fn command_meta_is_exhaustive() {

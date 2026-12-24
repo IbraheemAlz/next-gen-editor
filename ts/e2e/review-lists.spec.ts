@@ -52,6 +52,7 @@ test('typing asks for the lists when it pauses, and not for one nobody sees', as
     await comment(page, 'Check this', 0, 3);
     const asked = await counting(page);
     await page.keyboard.type('twenty more letters.');
+    await settle(page);
     await expect(reviewRows(page).first()).toContainText('twenty more letters.');
     const open = await asked();
     expect(open.comments).toBeLessThan(5);

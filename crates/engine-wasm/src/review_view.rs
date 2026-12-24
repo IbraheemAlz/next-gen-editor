@@ -25,10 +25,9 @@
 use std::cell::RefCell;
 
 use super::*;
-use engine::{Reach, ReviewLens, ReviewView, StoryRef};
+use engine::{BlockTally, ChangeTally, Reach, ReviewLens, ReviewView, StoryRef};
 
 /// How the page shows tracked changes.
-#[derive(Default)]
 pub(crate) struct ReviewPage {
     pub(crate) view: ReviewView,
     /// Counts the switches ([`Engine::page_revision`]).
@@ -37,13 +36,29 @@ pub(crate) struct ReviewPage {
     lens: Option<(LensKey, Option<Arc<ReviewLens>>)>,
     /// `Some` while the shown document stands in front of the stored one.
     viewing: Option<Box<Viewing>>,
-    /// The document of this state, and whether it has changes
-    /// ([`Engine::has_changes`]).
-    changes: RefCell<Option<(StateKey, DocumentTree, bool)>>,
+    /// Asked after every key ([`Engine::has_changes`],
+    /// [`Engine::shown_image_count`]).
+    changes: RefCell<ChangeTally>,
+    pictures: RefCell<BlockTally>,
     /// Where the reviewer is among the changes (`review_nav.rs`), and what the
     /// last decision was about.
     pub(crate) at_hand: Option<crate::review_nav::ChangeAtHand>,
     pub(crate) decided: Option<Vec<u32>>,
+}
+
+impl Default for ReviewPage {
+    fn default() -> Self {
+        ReviewPage {
+            view: ReviewView::default(),
+            switches: 0,
+            lens: None,
+            viewing: None,
+            changes: RefCell::default(),
+            pictures: RefCell::new(BlockTally::of_pictures()),
+            at_hand: None,
+            decided: None,
+        }
+    }
 }
 
 /// A state of the stored document: the undo step, and the revision in it.
@@ -283,7 +298,14 @@ impl Engine {
         let key = self.lens_key()?;
         match &self.review.lens {
             Some((k, lens)) if *k == key => lens.clone(),
-            _ => ReviewLens::new(self.undo.stored(), self.review.view).map(Arc::new),
+            before => {
+                let lens = ReviewLens::new(self.undo.stored(), self.review.view)?;
+                let before = before.as_ref().and_then(|(_, lens)| lens.as_ref());
+                Some(Arc::new(match before {
+                    Some(before) => lens.sharing(before),
+                    None => lens,
+                }))
+            }
         }
     }
 
@@ -298,24 +320,18 @@ impl Engine {
     /// How many pictures the body shows, and its text boxes
     /// ([`Self::picture_count`]).
     pub(crate) fn shown_image_count(&self) -> u32 {
-        match self.lens() {
-            Some(lens) => lens.shown().count_framed_objects(),
-            None => self.undo.current().count_framed_objects(),
-        }
+        let lens = self.lens();
+        let blocks = match &lens {
+            Some(lens) => &lens.shown().blocks,
+            None => &self.undo.current().blocks,
+        };
+        self.review.pictures.borrow_mut().sum(blocks)
     }
 
     /// Whether the document holds a tracked change.
     pub(crate) fn has_changes(&self) -> bool {
-        let key = self.state_key();
-        let doc = self.undo.stored();
-        let mut known = self.review.changes.borrow_mut();
-        let has = match &*known {
-            Some((k, _, has)) if *k == key => return *has,
-            Some((_, before, false)) => doc.has_revisions_since(before),
-            _ => doc.has_revisions(),
-        };
-        *known = Some((key, doc.clone(), has));
-        has
+        let mut changes = self.review.changes.borrow_mut();
+        changes.holds(self.undo.stored())
     }
 
     /// The lens, and the stored story that was open when the page was put up.

@@ -166,8 +166,9 @@ export const EditingModeMenu: Component = () => {
 };
 
 /** The box a comment is written in. Several doors lead to one, so what was
- *  begun in it stands in all of them. */
-function createNewComment() {
+ *  begun in it stands in all of them. `place` puts one that hangs from no
+ *  button. */
+export function createNewComment(place?: (box: HTMLElement) => void) {
     const cmd = createEditorCommands();
     const state = createEditorState();
     const engine = useEngine();
@@ -183,7 +184,8 @@ function createNewComment() {
             : undefined);
     let box: HTMLTextAreaElement | undefined;
     const draft = createPopover({
-        onOpen: () => {
+        onOpen: (popover) => {
+            place?.(popover);
             const range = state.selection();
             const revision = state.documentRevision();
             const begun = text() === '' ? undefined : placeAgain(drafts.place, range, revision);

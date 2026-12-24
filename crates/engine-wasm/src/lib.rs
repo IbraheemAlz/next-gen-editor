@@ -31,9 +31,11 @@ use engine::{
 };
 use hidden_view::{CaretWalk, OBJECT_LEN};
 use kurbo::Rect;
+#[cfg(test)]
+use layout::layout_paragraph;
 use layout::{
     A4Page, LayoutBlock, LineBox, PageBox, ParagraphBox, ParagraphConfig, Point, Size, StyleSpan,
-    TableBox, TableCellBox, TableRowBox, layout_paragraph,
+    TableBox, TableCellBox, TableRowBox,
     paginate::{PageGeometry as PaginatorGeometry, Paginator},
 };
 use lru::LruCache;
@@ -75,6 +77,8 @@ mod chart;
 mod column_breaks;
 use chart::{chart_description, chart_key, chart_picture, restore_charts};
 mod comment_edit;
+/// Issue #1163 — what is drawn over commented text.
+mod comment_marks;
 mod content_controls;
 mod control_text;
 mod error_reply;
@@ -93,6 +97,7 @@ mod formula_edit;
 mod geometry_window;
 /// Epic #555 row 2 — caret stops on grapheme cluster boundaries only.
 mod grapheme_slots;
+mod heading_numbers;
 mod hidden_view;
 /// Issue #922 — the screen layout, made from the last one.
 mod incremental_layout;
@@ -101,6 +106,7 @@ mod kept_table;
 mod kept_table_tests;
 /// Issues #846 / #149 / #850 - links, and the places they point to.
 mod links;
+mod list_format;
 mod list_marker;
 mod live_fields;
 /// Issue #964 — where a command that names no place acts.
@@ -1030,8 +1036,9 @@ impl Drop for ForcedWrapBandCap {
 /// (`layout::layout_paragraph_wrapped`): a capped composition painted the
 /// rest of the paragraph with its cutouts ignored, and that escape hatch
 /// is reported as a `FloatWrapCapped` note like every other
-/// (`.claude/rules/render.md`, "Layout self-defense"). Never call the
-/// layout function directly from the engine.
+/// (`.claude/rules/render.md`, "Layout self-defense"). So is a line with too
+/// many Kashida strokes, wherever it is (issue #1159: no `cuts`). Never call
+/// the layout function directly from the engine.
 fn lay_out_wrapped(cfg: ParagraphConfig<'_>, cuts: &[layout::WrapCutout]) -> ParagraphBox {
     let band_cap = layout::wrap_band_cap(cfg.text.len(), cuts.len());
     #[cfg(test)]
@@ -1093,6 +1100,7 @@ fn bridge_reason(reason: layout::DegradeReason) -> LayoutDegradeReason {
         R::FloatWrapCapped => LayoutDegradeReason::FloatWrapCapped,
         R::ColumnBalanceFallback => LayoutDegradeReason::ColumnBalanceFallback,
         R::BorderPatternCapped => LayoutDegradeReason::BorderPatternCapped,
+        R::KashidaCapped => LayoutDegradeReason::KashidaCapped,
     }
 }
 
@@ -1652,6 +1660,8 @@ pub struct Engine {
     layout_memory: RefCell<Option<incremental_layout::LayoutMemory>>,
     /// Issue #1055 — the blocks laid out with live values in their text.
     live_fields: RefCell<live_fields::LiveFields>,
+    /// Issue #1163 — the rectangles over commented text, per comment.
+    comment_marks: comment_marks::CommentMarks,
     /// Phase 3 (#40) — revision-keyed memo of the derived
     /// `effective_sections()` table. Sections now derive from paragraph
     /// markers by walking the block list, and the lookup sits on the
@@ -1935,6 +1945,7 @@ fn assemble_engine(
         layout_snapshot: RefCell::new(None),
         layout_memory: RefCell::new(None),
         live_fields: RefCell::default(),
+        comment_marks: comment_marks::CommentMarks::default(),
         sections_memo: RefCell::new(None),
         detached_package: RefCell::new(None),
         active_story: StoryTarget::Body,
@@ -2344,12 +2355,14 @@ impl Engine {
     /// current document and geometry (per-line rects of every commented
     /// range), or `undefined` when the document has no comments. The
     /// worker calls this whenever the document or its painted geometry
-    /// moved and posts the event on the subscribe path.
+    /// moved and posts the event on the subscribe path; `null` when every
+    /// range is still where it was posted last (issue #1163).
     pub fn comment_highlights(&mut self) -> Result<JsValue, JsValue> {
-        match self.comment_highlights_event() {
-            Some(evt) => serde_wasm_bindgen::to_value(&evt)
+        match self.comment_highlights_to_post() {
+            Some(Some(evt)) => serde_wasm_bindgen::to_value(&evt)
                 .map_err(|e| JsValue::from_str(&format!("encode comment highlights: {e}"))),
-            None => Ok(JsValue::UNDEFINED),
+            Some(None) => Ok(JsValue::UNDEFINED),
+            None => Ok(JsValue::NULL),
         }
     }
 }
@@ -5412,7 +5425,7 @@ fn layout_note_paragraph_with_composition(
     paragraph it lands in (the replaced selection taken out). */
     let base_direction = composition_base_direction(&preview.base, &c.text, cfg, sctx);
     let (lh_px, lh_exact, font_line) = paragraph_line_rule(&preview.base, cfg, scale, sctx, fonts);
-    layout_paragraph(ParagraphConfig {
+    let line_cfg = ParagraphConfig {
         text: &text,
         fonts,
         spans: &spans,
@@ -5433,7 +5446,8 @@ fn layout_note_paragraph_with_composition(
         font_line,
         hyphenation: None,
         breaks: sctx.break_rules(),
-    })
+    };
+    lay_out_wrapped(line_cfg, &[])
 }
 
 /// Issue #80 — the per-paint note tables the paginator consumes: every
@@ -6165,7 +6179,7 @@ fn lay_out_header_footer_box(
                         }
                     }
                 }
-                let mut p = layout_paragraph(ParagraphConfig {
+                let line_cfg = ParagraphConfig {
                     text: &text,
                     fonts,
                     spans: &spans,
@@ -6186,7 +6200,8 @@ fn lay_out_header_footer_box(
                     font_line,
                     hyphenation: None,
                     breaks: sctx.break_rules(),
-                });
+                };
+                let mut p = lay_out_wrapped(line_cfg, &[]);
                 /* Phase 2 audit (gap D.1) — propagate field overlays so
                 the paginator can re-evaluate PAGE / NUMPAGES per page.
                 Identical plumbing to the body-paragraph path. Skipped
@@ -7916,13 +7931,16 @@ fn layout_paragraph_cached(
 ) -> ParagraphBox {
     let key = paragraph_layout_key(para, cfg, scale, max_width, sctx);
     let key = text_box_fit::keyed(key, para, fonts, cfg, scale, sctx);
-    if let Some(cached) = cache.get(&key) {
+    if let Some((cached, note)) = cache.get(&key) {
         /* Issue #87 — verified fast path at the paragraph tier. A cache
         hit predicts "this paragraph's layout is what it was"; check the
         cheap post-conditions before trusting it. A key collision or an
         input the key forgot to mix in would otherwise paint a stale
         box forever. */
         if cached_paragraph_is_consistent(cached, para, max_width) {
+            if let Some(reason) = note {
+                note_layout_degradation(reason);
+            }
             return cached.clone();
         }
     }
@@ -7930,8 +7948,10 @@ fn layout_paragraph_cached(
         cache.pop(&key);
         note_layout_degradation(LayoutDegradeReason::CacheMismatch);
     }
-    let laid = layout_paragraph_wrapped_uncached(para, fonts, cfg, scale, max_width, sctx, &[]);
-    cache.put(key, laid.clone());
+    let (laid, notes) = table_cache::with_captured_notes(|| {
+        layout_paragraph_wrapped_uncached(para, fonts, cfg, scale, max_width, sctx, &[])
+    });
+    cache.put_noted(key, laid.clone(), notes.first().copied());
     laid
 }
 
@@ -10611,27 +10631,6 @@ fn geometry_to_source_offsets_in(mut geom: Vec<LineGeom>, doc: &DocumentTree) ->
     geom
 }
 
-/// Issue #387 — width (layout pt, × the paint scale) of the marker a
-/// collapsed (point) comment gets: wide enough to hover.
-const COMMENT_POINT_MARK_W: f32 = 3.0;
-
-/// Issue #387 — the marker rect of a collapsed comment anchored at `pos`:
-/// `w` wide, centred on the caret slot, on the line holding `pos`; `None`
-/// when no laid-out line holds it (never the first line's fallback
-/// [`caret_rect_geom`] uses for the caret).
-fn point_comment_rect(geom: &[LineGeom], pos: &BridgeLogicalPos, w: f32) -> Option<BridgeRect> {
-    let line = geom
-        .iter()
-        .find(|l| l.path == pos.path && pos.offset >= l.start_byte && pos.offset <= l.end_byte)?;
-    let x = slot_x_for_byte_with_affinity(line, pos.offset, CaretAffinity::LeadingX);
-    Some(line.on_page(BridgeRect {
-        x: x - w / 2.0,
-        y: line.y_top,
-        w,
-        h: line.height,
-    }))
-}
-
 /// The formatting of a replaced character: as it was, and — issue #846 — for
 /// text that takes its place outside the link it was in.
 struct ReplacedStyle {
@@ -11941,7 +11940,7 @@ impl Engine {
             if !shift {
                 let first = collapsed
                     && self.with_selection_doc(|d| {
-                        d.is_first_list_item(&bridge_to_engine_path(start.path.clone()))
+                        d.level_key_moves_list(&bridge_to_engine_path(start.path.clone()))
                     });
                 return if first {
                     Command::ShiftListIndent {
@@ -12794,6 +12793,8 @@ impl Engine {
             Command::SetDocumentPassword { password, withheld } => {
                 self.do_set_document_password(password, withheld)
             }
+            Command::GetNumbering => self.do_get_numbering(),
+            Command::SetHeadingNumbers { numbers } => self.do_set_heading_numbers(numbers),
             Command::MergeCells {
                 table_path,
                 from_row,
@@ -13000,6 +13001,9 @@ impl Engine {
             Command::ToggleList { range, kind } => {
                 self.over_selection(range, |e, r| e.do_toggle_list(r, kind))
             }
+            Command::SetListFormat { range, format } => {
+                self.over_selection(range, |e, r| e.do_set_list_format(r, format))
+            }
             Command::ChangeListLevel { range, delta } => {
                 self.over_selection(range, |e, r| e.do_change_list_level(r, delta))
             }
@@ -13020,10 +13024,14 @@ impl Engine {
                     move |d, p| match mode {
                         bridge::ListNumbering::Restart => d.restart_numbering_at(p),
                         bridge::ListNumbering::Continue => d.continue_numbering_at(p),
+                        bridge::ListNumbering::StartAt { value } => {
+                            d.start_numbering_at(p, i32::try_from(value).ok()?)
+                        }
                     },
                     match mode {
                         bridge::ListNumbering::Restart => "Numbering restarted",
                         bridge::ListNumbering::Continue => "Numbering continued",
+                        bridge::ListNumbering::StartAt { .. } => "Number changed",
                     },
                 )
             }),
@@ -17949,65 +17957,6 @@ impl Engine {
         empty.then(|| (rid.clone(), is_header))
     }
 
-    /// Issue #387 — per-line highlight rectangles for every top-level
-    /// comment, built from the BODY's laid-out lines exactly like
-    /// selection rectangles ([`selection_rects_geom`]); `None` when the
-    /// document has no comment ranges (the worker then broadcasts nothing
-    /// — or one empty list when the last comment went). Replies ride
-    /// their root's range and are skipped. A collapsed (point) comment
-    /// gets one narrow marker at its anchor; an anchor past the laid-out
-    /// band gets no rects until layout reaches it.
-    fn comment_highlights_event(&mut self) -> Option<Event> {
-        self.in_view(|e| e.comment_highlights_on_page())
-    }
-
-    fn comment_highlights_on_page(&self) -> Option<Event> {
-        let doc = self.undo.current();
-        if doc.comment_ranges.is_empty() {
-            return None;
-        }
-        let scale = self.scale();
-        /* Issue #922 — the lines of the pages the last comment is on: the
-        comments of a page come one after another. */
-        let mut near: Option<(std::ops::Range<usize>, Vec<LineGeom>)> = None;
-        let highlights = doc
-            .comment_ranges
-            .iter()
-            .filter_map(|r| {
-                let def = doc.comment_defs.get(&r.id);
-                if def.and_then(|d| d.parent_id).is_some() {
-                    return None;
-                }
-                let (start, end) = ordered(
-                    BridgeLogicalPos {
-                        path: engine_to_bridge_path(r.start.path.clone()),
-                        offset: r.start.offset,
-                    },
-                    BridgeLogicalPos {
-                        path: engine_to_bridge_path(r.end.path.clone()),
-                        offset: r.end.offset,
-                    },
-                );
-                let geom = self.lines_of_comment(&start.path, &end.path, &mut near)?;
-                let rects = if start == end {
-                    point_comment_rect(geom, &start, COMMENT_POINT_MARK_W * scale)
-                        .into_iter()
-                        .collect()
-                } else {
-                    selection_rects_geom(geom, &start, &end)
-                };
-                Some(bridge::CommentHighlight {
-                    id: r.id,
-                    author: def.map(|d| d.author.clone()).unwrap_or_default(),
-                    resolved: def.is_some_and(|d| d.resolved),
-                    rects,
-                    rtl: geom.iter().any(|l| l.rtl && l.path == start.path),
-                })
-            })
-            .collect();
-        Some(Event::CommentHighlights { highlights })
-    }
-
     /// Issue #44 — flatten the current document into absolute-device-px
     /// image rectangles (with resize addresses) for the shell's
     /// resize-handle overlay + image hit-testing. Reuses the cached
@@ -18054,54 +18003,12 @@ impl Engine {
         let mut out: Vec<bridge::ImageRect> = Vec::new();
         let mut page_top: f32 = 0.0;
         for (pi, page) in pages.iter().enumerate() {
-            let content_x = page.margins.left;
-            let content_y = page_top + page.margins.top;
-            let paths = page_paths.get(pi).map(|v| v.as_slice()).unwrap_or(&[]);
-            /* Issue #69 — floating objects were positioned by the
-            paginator (`PageBox::floats`, page-relative px). Map each
-            anchor back to a body block path so the shell can select and
-            drag it. Header / footer floats are objects only while their
-            part is edited (issue #573, below). Issues #83 / #167 — a text
-            box is one too, with the objects in its text on top of it (issue
-            #206). The whole list is in paint order: of the objects under a
-            point the last one is seen. */
-            let floats = picture_rects::from_below(&page.floats);
-            let list = |behind: bool, out: &mut Vec<bridge::ImageRect>| {
-                for f in floats.iter().filter(|f| f.behind_doc == behind) {
-                    if let Some(host) = float_host_path(paths, f) {
-                        picture_rects::list_float(f, host, (0.0, page_top), &[], out);
-                    }
-                }
-            };
-            list(true, &mut out);
-            for (i, layout_block) in page.blocks.iter().enumerate() {
-                let Some(path) = paths.get(i) else {
-                    continue;
-                };
-                match layout_block {
-                    LayoutBlock::Paragraph(para_box) => {
-                        let column_x = content_x + page.column_band_of(i).x;
-                        collect_paragraph_image_rects(
-                            para_box,
-                            (content_x, column_x),
-                            content_y,
-                            &engine_to_bridge_path(path.clone()),
-                            &mut out,
-                        );
-                    }
-                    LayoutBlock::Table(table_box) => {
-                        let table_block_idx = path.last_block_index().unwrap_or(0);
-                        collect_table_image_rects(
-                            table_box,
-                            table_block_idx,
-                            content_x + table_box.origin.x,
-                            content_y + table_box.origin.y,
-                            &mut out,
-                        );
-                    }
-                }
+            /* Issue #1163 — asked after every key: of the pages without a
+            picture nothing is read. */
+            if snap.facts[pi].pictures {
+                let paths = page_paths.get(pi).map_or(&[][..], Vec::as_slice);
+                picture_rects::collect_body(page, paths, page_top, &mut out);
             }
-            list(false, &mut out);
             if let Some(band) = &band_story
                 && band.page as usize == pi
             {
@@ -18389,14 +18296,16 @@ impl Engine {
             Ok(p) => p,
             Err(e) => return *e,
         };
-        let geom = match self.document_geometry() {
-            Ok(geom) => geom,
-            Err(e) => return *e,
-        };
-        let object = self.clicked_object(&geom, &pos, point);
+        let object = self.clicked_object(&pos, point);
         /* Issue #898 — a click on a formula goes into it. */
-        if object.is_none() && self.press_in_equation(&geom, point) {
-            return self.selection_changed();
+        if object.is_none() {
+            let geom = match self.geometry_at_point(point) {
+                Ok(geom) => geom,
+                Err(e) => return *e,
+            };
+            if self.press_in_equation(&geom, point) {
+                return self.selection_changed();
+            }
         }
         let (start, end) = object.unwrap_or_else(|| (pos.clone(), pos));
         let reply = self.do_set_selection(
@@ -24543,6 +24452,9 @@ impl Engine {
         self.copied_format = None;
         self.caret_affinity = CaretAffinity::default();
         self.a11y_cache = None;
+        /* Issue #1163 — the shell takes the old marks down: they are posted
+        again, also where they stand as before. */
+        self.comment_marks = comment_marks::CommentMarks::default();
         self.image_cache.clear();
         self.forget_painted_pages();
         self.last_paint_dims = LastPaintDims::default();
@@ -26357,6 +26269,7 @@ mod tests {
             layout_snapshot: RefCell::new(None),
             layout_memory: RefCell::new(None),
             live_fields: RefCell::default(),
+            comment_marks: comment_marks::CommentMarks::default(),
             sections_memo: RefCell::new(None),
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
@@ -27252,6 +27165,7 @@ mod tests {
             layout_snapshot: RefCell::new(None),
             layout_memory: RefCell::new(None),
             live_fields: RefCell::default(),
+            comment_marks: comment_marks::CommentMarks::default(),
             sections_memo: RefCell::new(None),
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
@@ -27331,6 +27245,7 @@ mod tests {
             layout_snapshot: RefCell::new(None),
             layout_memory: RefCell::new(None),
             live_fields: RefCell::default(),
+            comment_marks: comment_marks::CommentMarks::default(),
             sections_memo: RefCell::new(None),
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
@@ -27401,6 +27316,7 @@ mod tests {
             layout_snapshot: RefCell::new(None),
             layout_memory: RefCell::new(None),
             live_fields: RefCell::default(),
+            comment_marks: comment_marks::CommentMarks::default(),
             sections_memo: RefCell::new(None),
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
@@ -27554,6 +27470,7 @@ mod tests {
             layout_snapshot: RefCell::new(None),
             layout_memory: RefCell::new(None),
             live_fields: RefCell::default(),
+            comment_marks: comment_marks::CommentMarks::default(),
             sections_memo: RefCell::new(None),
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
@@ -28293,6 +28210,7 @@ mod tests {
                 layout_snapshot: RefCell::new(None),
                 layout_memory: RefCell::new(None),
                 live_fields: RefCell::default(),
+                comment_marks: comment_marks::CommentMarks::default(),
                 sections_memo: RefCell::new(None),
                 detached_package: RefCell::new(None),
                 active_story: StoryTarget::Body,
@@ -32132,6 +32050,7 @@ mod tests {
             layout_snapshot: RefCell::new(None),
             layout_memory: RefCell::new(None),
             live_fields: RefCell::default(),
+            comment_marks: comment_marks::CommentMarks::default(),
             sections_memo: RefCell::new(None),
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
@@ -37437,6 +37356,9 @@ mod clipboard_note_tests;
 /// clipboard whole (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod clipboard_object_tests;
+/// Issue #1163 — the comments' rectangles and the pictures, per key.
+#[cfg(test)]
+mod comment_marks_tests;
 /// Issue #805 — the pictures an opened page only links to (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod open_html_tests;
@@ -37619,6 +37541,9 @@ mod toc_page_tests;
 /// Issues #1171 / #1218 — a second list, behind or right at the first one.
 #[cfg(test)]
 mod second_list_tests;
+/// Issue #1171 — two lists that meet in one paragraph.
+#[cfg(test)]
+mod toc_meeting_tests;
 
 /// Issue #258 — the rest of the `tools/pdf-validate` tier-a corpus:
 /// images, a bordered/shaded table, justified Arabic (Kashida), and
@@ -38000,6 +37925,10 @@ mod tracked_format_save_tests;
 #[cfg(test)]
 mod revision_address_tests;
 
+/// Issues #1224 / #1222 — numbered headings, and a list that starts at any
+/// number.
+#[cfg(test)]
+mod heading_numbers_tests;
 #[cfg(test)]
 mod list_comment_noop_tests;
 
@@ -38013,6 +37942,10 @@ mod comment_story_tests;
 /// Continue numbering, RTL list geometry.
 #[cfg(test)]
 mod list_edit_tests;
+/// Issues #1221 / #1223 — the bullet, the number format and the scheme of a
+/// list.
+#[cfg(test)]
+mod list_format_tests;
 /// Issue #565 — Backspace / Delete inside a header table cell.
 #[cfg(test)]
 mod story_delete_tests;
@@ -39230,6 +39163,10 @@ mod paragraph_cache_key_tests;
 /// (`FloatWrapCapped`) and a hard failure under the strict note sink.
 #[cfg(test)]
 mod float_wrap_cap_tests;
+
+/// Issue #1159 — so is a line with too many Kashida strokes.
+#[cfg(test)]
+mod kashida_cap_tests;
 
 /// Issue #457 — the paragraph layout cache is weighted in bytes.
 #[cfg(test)]

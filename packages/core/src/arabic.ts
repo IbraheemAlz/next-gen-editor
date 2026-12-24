@@ -8,6 +8,8 @@
  * about a number of things has the six forms of `Intl.PluralRules`; one that
  * is left out reads as `other`.
  */
+import { SHELL_ARABIC } from './arabicShell';
+
 export interface ArabicPlural {
     readonly zero?: string;
     readonly one?: string;
@@ -20,6 +22,8 @@ export interface ArabicPlural {
 type Words = Readonly<Record<string, string | ArabicPlural>>;
 
 export const ARABIC: Words = {
+    ...SHELL_ARABIC,
+
     /* Settings */
     Settings: 'الإعدادات',
     'Language of the interface': 'لغة الواجهة',
@@ -1192,12 +1196,47 @@ export const ARABIC: Words = {
     'Clear underline': 'إزالة التسطير',
     'Bulleted list': 'تعداد نقطي',
     'Numbered list': 'تعداد رقمي',
+    'Bullet options': 'خيارات التعداد النقطي',
+    'Round bullet': 'نقطة دائرية',
+    'Hollow bullet': 'دائرة مفرغة',
+    'Square bullet': 'مربع',
+    Dash: 'شرطة',
+    Arrow: 'سهم',
+    'Check mark': 'علامة صح',
+    'Hollow square': 'مربع مفرغ',
+    Star: 'نجمة',
+    'Plus sign': 'علامة زائد',
+    Diamond: 'معيّن',
+    'Hollow diamond': 'معيّن مفرغ',
+    'Four diamonds': 'أربعة معيّنات',
+    Arrowhead: 'رأس سهم',
+    'Smiling face': 'وجه مبتسم',
+    'Frowning face': 'وجه عابس',
+    Cross: 'علامة ضرب',
+    'Box with a shadow': 'مربع بظل',
+    'Four diamonds, arrowhead, square': 'أربعة معيّنات، رأس سهم، مربع',
+    'Bullet Library': 'مكتبة الرموز النقطية',
+    'Document Bullets': 'الرموز النقطية في المستند',
+    'Numbering Library': 'مكتبة الترقيم',
+    'Document Number Formats': 'تنسيقات الأرقام في المستند',
+    'Lists with several levels': 'قوائم متعددة المستويات',
+    'Define New Bullet…': 'تعريف رمز نقطي جديد…',
+    'Bullet symbol': 'رمز التعداد النقطي',
     'Numbering options': 'خيارات الترقيم',
     'Place the caret in a list item': 'ضع المؤشر في عنصر من قائمة',
     'Restart at 1': 'إعادة البدء من 1',
     'Start this list again at 1': 'بدء هذه القائمة من 1 من جديد',
     'Continue numbering': 'متابعة الترقيم',
     'Continue the numbering of the previous list': 'متابعة ترقيم القائمة السابقة',
+    'Start at…': 'البدء بـ…',
+    'Place the caret in a numbered item': 'ضع المؤشر في عنصر مرقّم',
+    'Give this item a number, the ones behind it count on':
+        'تعيين رقم لهذا العنصر، ويستمر العد من بعده',
+    'Number of this item': 'رقم هذا العنصر',
+    'Enter a number from {min} to {max}.': 'أدخل رقمًا من {min} إلى {max}.',
+    'Numbered headings': 'عناوين مرقّمة',
+    'Numbered headings: a number in front of every Heading 1, Heading 2, …':
+        'عناوين مرقّمة: رقم أمام كل عنوان 1 وعنوان 2 …',
     'Remove list': 'إزالة القائمة',
     'Remove the bullet or number from the selected paragraphs':
         'إزالة الرمز النقطي أو الرقم من الفقرات المحددة',
@@ -1266,6 +1305,7 @@ export const ARABIC: Words = {
     '{symbol} inserted': 'أُدرج الرمز «{symbol}»',
     'em dash': 'شرطة طويلة',
     'thumbs up': 'إبهام لأعلى',
+    arrow: 'سهم',
 
     /* Header, footer, page numbers, fields */
     'Edit header': 'تحرير رأس الصفحة',
@@ -2548,6 +2588,11 @@ export const ENGINE_ARABIC: Words = {
     'List cleared': 'تمت إزالة القائمة',
     'List level demoted': 'تم خفض مستوى القائمة',
     'List level promoted': 'تم رفع مستوى القائمة',
+    'Numbering restarted': 'تمت إعادة بدء الترقيم',
+    'Numbering continued': 'تمت متابعة الترقيم',
+    'Number changed': 'تم تغيير الرقم',
+    'Headings numbered': 'تم ترقيم العناوين',
+    'Heading numbers removed': 'تمت إزالة أرقام العناوين',
     'Tab stops updated': 'تم تحديث علامات الجدولة',
     'Page {n}': 'الصفحة {n}',
     'Field codes shown': 'تظهر الآن رموز الحقول',
