@@ -266,38 +266,50 @@ fn a_line_of_the_next_paragraph_beside_the_letter_is_clicked() {
     }
 }
 
-/// A random document comes to rest with its letters as it does without them:
-/// one that does not is laid out in full after every key.
+/// Whatever follows a letter near the foot of a page or a column, in balanced
+/// columns too, the layout comes to rest (`pages_of`) and no line stands over a
+/// letter.
 #[test]
-fn letters_bring_no_unrest_into_a_document() {
-    use crate::varied_documents::{Rng, With, varied_document};
-    let seeds = std::env::var("SEEDS").ok().and_then(|n| n.parse().ok());
-    let mut unrest = Vec::new();
-    for seed in 0..seeds.unwrap_or(8_u64) {
-        let doc = varied_document(&mut Rng::new(seed), 30, With::EVERYTHING);
-        let is_letter = |b: &engine::Block| {
-            let p = b.as_paragraph();
-            p.is_some_and(|p| engine::page_decor::drop_cap_from_bag(&p.props.grab_bag).is_some())
-        };
-        let mut without = doc.clone();
-        without.blocks = doc
-            .blocks
-            .iter()
-            .filter(|b| !is_letter(b))
-            .cloned()
-            .collect();
-        let letters = doc.blocks.len() - without.blocks.len();
-        let rests = |doc| {
-            let e = tests::test_engine_with_doc(doc);
-            let (_, _, _, info) = e.build_pages(2.0, false, None).expect("layout");
-            let swings = LayoutDegradeReason::WrapOscillation;
-            info.degradations.iter().all(|n| n.reason != swings)
-        };
-        let (with, bare) = (rests(doc), rests(without));
-        println!("{seed}: {letters} letters, rests with them {with}, without {bare}");
-        if bare && !with {
-            unrest.push(seed);
+fn what_follows_a_letter_always_comes_to_rest() {
+    let filler = text("", "filler");
+    let fits = paragraphs(&pages_of(&open(&filler.repeat(60), ""))[0]).len();
+    let columns = "<w:cols w:num=\"2\" w:space=\"200\"/>";
+    let balanced = format!(
+        "<w:p><w:pPr><w:sectPr><w:pgSz w:w=\"8000\" w:h=\"8000\"/><w:pgMar w:top=\"1000\" \
+         w:right=\"1000\" w:bottom=\"1000\" w:left=\"1000\" w:header=\"400\" w:footer=\"400\" \
+         w:gutter=\"0\"/>{columns}</w:sectPr></w:pPr></w:p>"
+    );
+    let layouts = [
+        ("", ""),
+        ("", columns),
+        (&*balanced, "<w:type w:val=\"continuous\"/>"),
+    ];
+    for (i, (end, sect)) in layouts.into_iter().enumerate() {
+        for room in 3..=6 {
+            for (props, words) in [("", 14), ("<w:keepLines/>", 22), ("<w:keepNext/>", 12)] {
+                let next = text(props, &"word ".repeat(words));
+                let above = if i < 2 { fits - room } else { room };
+                let body = filler.repeat(above)
+                    + &letter("drop", 3, false)
+                    + &text("", "One line")
+                    + &next.repeat(3)
+                    + &filler
+                    + end;
+                let what = format!("layout {i}, room for {room}, {props}{words} words");
+                for page in &pages_of(&open(&body, sect)) {
+                    let all = paragraphs(page);
+                    let is_letter = |p: &ParagraphBox| p.dropped_letter().is_some();
+                    for l in all.iter().filter(|p| is_letter(p)) {
+                        let [x0, top, x1, bottom] = taken(l);
+                        let others = all.iter().filter(|p| !is_letter(p));
+                        for (y, left, right) in others.flat_map(|p| lines_of(p)) {
+                            let beside = y + 13.0 > top && y < bottom - 1.0;
+                            let over = left < x1 - 0.1 && right > x0 + 0.1;
+                            assert!(!(beside && over), "{what}: a line at {y}, {left}");
+                        }
+                    }
+                }
+            }
         }
     }
-    assert!(unrest.is_empty(), "{unrest:?}");
 }

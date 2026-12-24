@@ -121,20 +121,38 @@ pub(crate) fn stamp_text(
         x1,
         y1,
     ]| {
+        let line = BridgeRect {
+            x: x0,
+            y: y0,
+            w: x1 - x0,
+            h: y1 - y0,
+        };
         for im in objects.iter_mut() {
-            let (sin, cos) = im.rotation_deg.to_radians().sin_cos();
-            let (sin, cos, r) = (sin.abs(), cos.abs(), im.rect);
-            /* Half of what the turned frame covers, about its centre. */
-            let (w, h) = ((r.w * cos + r.h * sin) / 2.0, (r.w * sin + r.h * cos) / 2.0);
-            let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
-            if x0 < cx + w && cx - w < x1 && y0 < cy + h && cy - h < y1 {
-                im.text_over.push(BridgeRect {
-                    x: x0,
-                    y: y0,
-                    w: x1 - x0,
-                    h: y1 - y0,
-                });
+            /* However it is turned: a drawing's turn is told last. */
+            let reach = im.rect.w.hypot(im.rect.h) / 2.0;
+            if meets(im.rect, (reach, reach), &line) {
+                im.text_over.push(line);
             }
         }
     });
+}
+
+/// Of the lines near `im`, which knows its turn by now, those over its frame
+/// stay.
+pub(crate) fn settle(im: &mut bridge::ImageRect) {
+    let (sin, cos) = im.rotation_deg.to_radians().sin_cos();
+    let (sin, cos, frame) = (sin.abs(), cos.abs(), im.rect);
+    /* Half of what the turned frame covers, about its centre. */
+    let half = (
+        (frame.w * cos + frame.h * sin) / 2.0,
+        (frame.w * sin + frame.h * cos) / 2.0,
+    );
+    im.text_over.retain(|line| meets(frame, half, line));
+}
+
+/// Whether `line` lies over what reaches `(w, h)` to every side of the centre
+/// of `frame`.
+fn meets(frame: BridgeRect, (w, h): (f32, f32), line: &BridgeRect) -> bool {
+    let (x, y) = (frame.x + frame.w / 2.0, frame.y + frame.h / 2.0);
+    line.x < x + w && x - w < line.x + line.w && line.y < y + h && y - h < line.y + line.h
 }

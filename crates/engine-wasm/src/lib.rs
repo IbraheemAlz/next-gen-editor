@@ -18282,6 +18282,7 @@ impl Engine {
                 im.width_emu = (width * emu_per_px).round() as i64;
                 im.height_emu = l.height_emu;
             }
+            text_over::settle(im);
         }
         Ok(out)
     }
