@@ -110,10 +110,15 @@ fn same_line(a: &Option<BorderStroke>, b: &Option<BorderStroke>) -> bool {
     drawn(a).map(key) == drawn(b).map(key)
 }
 
+/// Two edges both have a shadow, a 3-D line, or neither.
+fn same_effect(a: &Option<BorderStroke>, b: &Option<BorderStroke>) -> bool {
+    let key = |s: &BorderStroke| (s.shadow, s.frame);
+    drawn(a).map(key) == drawn(b).map(key)
+}
+
 /// Two edges have the same line at the same distance from the text.
 fn same_look(a: &Option<BorderStroke>, b: &Option<BorderStroke>) -> bool {
-    let key = |s: &BorderStroke| (s.shadow, s.frame);
-    same_line(a, b) && space(a) == space(b) && drawn(a).map(key) == drawn(b).map(key)
+    same_line(a, b) && space(a) == space(b) && same_effect(a, b)
 }
 
 /// The explicit "no border" a paragraph or a cell writes to remove an edge
@@ -129,7 +134,7 @@ fn removal() -> BorderStroke {
 /// The direct edge that makes one edge look like `want`: `own` is what it
 /// says now, `shown` how it looks, `inherited` how it would look without a
 /// direct edge. What `want` does not say (`w:space`, when it is `None`;
-/// `w:shadow` and `w:frame`, which no command carries) stays as shown, and an
+/// `w:shadow` and `w:frame`, unless `says_shadow`) stays as shown, and an
 /// edge drawn where none was takes the inherited space, else `new_space`.
 fn direct_edge(
     want: &Option<BorderStroke>,
@@ -137,6 +142,7 @@ fn direct_edge(
     shown: &Option<BorderStroke>,
     inherited: &Option<BorderStroke>,
     new_space: Option<u16>,
+    says_shadow: bool,
 ) -> Option<BorderStroke> {
     let next = drawn(want).cloned().map(|want| {
         let now = drawn(shown);
@@ -145,8 +151,13 @@ fn direct_edge(
             space_pt: want
                 .space_pt
                 .or_else(|| before.map_or(new_space, |s| s.space_pt)),
-            shadow: now.is_some_and(|s| s.shadow),
-            frame: now.is_some_and(|s| s.frame),
+            shadow: if says_shadow {
+                want.shadow
+            } else {
+                now.is_some_and(|s| s.shadow)
+            },
+            /* Neither Word's "Box" nor its "Shadow" is its "3-D". */
+            frame: !says_shadow && now.is_some_and(|s| s.frame),
             ..want
         }
     });
@@ -179,7 +190,14 @@ pub(crate) fn cell_borders_showing(
     } in EDGES
     {
         if *named(&mut edges) {
-            *set(&mut next) = direct_edge(get(want), get(&had), get(shown), get(inherited), None);
+            *set(&mut next) = direct_edge(
+                get(want),
+                get(&had),
+                get(shown),
+                get(inherited),
+                None,
+                false,
+            );
         }
     }
     if next == had {
@@ -195,6 +213,8 @@ pub struct BordersApart {
     pub lines: BorderEdges,
     /// They stand at several distances from the text.
     pub spaces: BorderEdges,
+    /// Some have a shadow or a 3-D line there (issue #1170).
+    pub effects: BorderEdges,
 }
 
 impl DocumentTree {
@@ -219,6 +239,7 @@ impl DocumentTree {
                 let (a, b) = (get(first), get(next));
                 *named(&mut apart.lines) |= !same_line(a, b);
                 *named(&mut apart.spaces) |= space(a) != space(b);
+                *named(&mut apart.effects) |= !same_effect(a, b);
             }
             if apart.lines == ALL {
                 break;
@@ -230,7 +251,8 @@ impl DocumentTree {
 
 impl StyleCascade<'_> {
     /// Issue #432 — make `para` show exactly `visible` on its edges `edges`
-    /// (the physical sides of the paragraph as laid out) through its DIRECT
+    /// (the physical sides of the paragraph as laid out), with or without a
+    /// shadow on its edges `shadows` (issue #1170), through its DIRECT
     /// `<w:pBdr>` (`direct_overrides.borders`), then re-derive the shown
     /// borders from the cascade ([`Self::resolve`]) — so a later restyle
     /// keeps them and the writer has them to write. Every other edge stays
@@ -255,6 +277,7 @@ impl StyleCascade<'_> {
         style_defaults: &ParaProperties,
         visible: &CellBorders,
         mut edges: BorderEdges,
+        mut shadows: BorderEdges,
     ) {
         let style_id = para.style_id.as_deref();
         /* Borders never move the direction: the final one is known. */
@@ -298,6 +321,7 @@ impl StyleCascade<'_> {
                     get(&shown),
                     get(&inherited),
                     Some(space),
+                    *named(&mut shadows),
                 );
             }
         }

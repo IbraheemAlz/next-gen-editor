@@ -111,3 +111,17 @@ paths:
   `direct_overrides.borders` (`StyleCascade::set_direct_borders`). Never set a
   resolved `props` field alone from a command: the next re-cascade drops it.
   Details: `.claude/rules/docx.md` "List bindings" / "Paragraph borders".
+- **The settings of a paragraph are ONE module, `engine/src/paragraph_settings.rs`
+  (issues #1214 / #1200):** what a paragraph shows (`paragraph_settings`), and a patch
+  that leaves the least of its own: nothing where it shows that already, no
+  value where its style or its list says the same, else the DIRECT one, "off"
+  and zero included. `GET_PARAGRAPH_PROPERTIES` / `SET_PARAGRAPH_PROPERTIES`
+  carry it; the Paragraph dialog, the indent and the spacing boxes all send that
+  patch, never a command of their own. An absent field: the paragraphs differ,
+  or nobody asked. What typed text means is `paragraphForm.ts`. A side of the
+  page is not a side of the text: over paragraphs of both directions "Align
+  right" names the PAGE's. `requestUi(engine, 'paragraph-dialog')` opens the
+  dialog from anywhere.
+- **Hyphenation is a setting of the document (issue #1215):** `SetAutoHyphenation`
+  changes `settings.xml` at that one element and is never tracked. Patterns exist
+  for `en-us` only; Arabic is never divided.

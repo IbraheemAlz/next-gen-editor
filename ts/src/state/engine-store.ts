@@ -25,7 +25,7 @@ import type {
     TextAttrs,
 } from '../engine/types';
 import { topPos } from '../engine/types';
-import { t, tEngine, tn } from '@nge/core';
+import { t, tEngine, tError, tn } from '@nge/core';
 import { isShownByItsControl } from '@nge/ui/error-owners';
 import { framingOf, type Framing } from '@nge/ui/picture-model';
 import {
@@ -894,7 +894,7 @@ export function createEngineStore(client: EngineClient) {
                page box, a print) announces it in its own words. */
             setAssertiveAnnouncement('');
             queueMicrotask(() =>
-                setAssertiveAnnouncement(t('Error: {message}', { message: tEngine(ev.message) })),
+                setAssertiveAnnouncement(t('Error: {message}', { message: tError(ev.message) })),
             );
         }
     };

@@ -10,7 +10,7 @@
 import { setInterfaceLanguage, type InterfaceLanguage } from '@nge/core';
 import { keep, kept } from './browserStore';
 
-export { t, tn, tParts } from '@nge/core';
+export { interfaceLanguage, t, tn, tParts } from '@nge/core';
 
 const KEY = 'nge.language';
 
@@ -29,6 +29,7 @@ function apply(next: InterfaceLanguage): void {
     host ??= { lang: root.lang, dir: root.dir };
     root.lang = next === 'ar' ? 'ar' : host.lang;
     root.dir = next === 'ar' ? 'rtl' : host.dir;
+    root.dataset['ngeLanguage'] = next;
     /* The words last: what measures itself for them finds the new side. */
     setInterfaceLanguage(next);
 }

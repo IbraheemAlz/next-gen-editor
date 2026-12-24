@@ -2309,6 +2309,14 @@ pub struct BridgeBorderStroke {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub space_pt: Option<u16>,
+    /// Issue #1170 — a paragraph's or a page's box has a shadow
+    /// (`w:shadow`). Absent in a command: the edge keeps what it has; said,
+    /// it is Word's "Box" or "Shadow", so not its "3-D" (`w:frame`). Absent
+    /// in an answer: the edge is 3-D, the selected paragraphs differ, or it
+    /// is a cell's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub shadow: Option<bool>,
 }
 
 /// Issue #998 — Word's "Apply to" in Page Setup
@@ -2348,6 +2356,9 @@ pub struct PageBordersPatch {
     pub size_eighth_pt: Option<u16>,
     #[tsify(optional)]
     pub color: Option<BorderColor>,
+    /// Issue #1170 — Word's settings "Shadow" and "Box".
+    #[tsify(optional)]
+    pub shadow: Option<bool>,
 }
 
 /// Issue #865 — the sides of a page. Physical: Word's page borders do not

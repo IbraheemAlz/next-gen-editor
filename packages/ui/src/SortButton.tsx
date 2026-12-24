@@ -29,7 +29,9 @@ export const SortButton: Component = () => {
     };
     const why = () => {
         if (state.selection() === undefined) return undefined;
-        if (!tools.inTable() && !overSeveral()) return 'Sort: select the paragraphs to sort first';
+        if (!tools.inTable() && !overSeveral()) {
+            return t('Sort: select the paragraphs to sort first');
+        }
         return untrackedReason(state);
     };
     const open = async () => {

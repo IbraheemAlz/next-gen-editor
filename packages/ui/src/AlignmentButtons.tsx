@@ -40,9 +40,9 @@ const PLACES: readonly Place[] = [
 /** The accessible name says what the paragraphs get, whichever way they read;
  *  where some read one way and some the other, it is the side of the page. */
 const nameOf = ({ side, title }: Place, direction: Direction | undefined): string => {
-    if (side === 'Center') return 'Align center';
-    if (side === 'Justify' || direction === undefined) return title;
-    return (side === 'Left') === (direction === 'Ltr') ? 'Align start' : 'Align end';
+    if (side === 'Center') return t('Align center');
+    if (side === 'Justify' || direction === undefined) return t(title);
+    return (side === 'Left') === (direction === 'Ltr') ? t('Align start') : t('Align end');
 };
 
 const DIRECTIONS: readonly { value: Direction; label: string; icon: IconName }[] = [
@@ -66,7 +66,7 @@ export const AlignmentButtons: Component = () => {
                         <button
                             class="nge-btn nge-btn--icon nge-align__btn"
                             type="button"
-                            aria-label={t(nameOf(place, state.paragraphDirection()))}
+                            aria-label={nameOf(place, state.paragraphDirection())}
                             aria-pressed={on()}
                             data-active={on()}
                             title={gate.title(withShortcut(t(place.title), place.shortcut))}

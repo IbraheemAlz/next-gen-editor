@@ -78,7 +78,10 @@ export const SettingsMenu: Component = () => {
                                 type="button"
                                 role="menuitemradio"
                                 aria-checked={interfaceLanguage() === language.id}
-                                onClick={() => chooseLanguage(language.id)}
+                                onClick={() => {
+                                    chooseLanguage(language.id);
+                                    menu.close();
+                                }}
                             >
                                 <Tick on={interfaceLanguage() === language.id} />
                                 <span lang={language.id} dir="auto">

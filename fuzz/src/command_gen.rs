@@ -255,6 +255,10 @@ fn border_stroke(u: &mut Unstructured) -> Option<BridgeBorderStroke> {
             .choose(&[None, Some(0), Some(1), Some(31), Some(32)])
             .copied()
             .unwrap_or_default(),
+        shadow: u
+            .choose(&[None, Some(false), Some(true)])
+            .copied()
+            .unwrap_or_default(),
     })
 }
 
@@ -1476,6 +1480,7 @@ fn gen_page_decor_command(u: &mut Unstructured) -> Command {
                     style: line.as_ref().map(|s| s.style),
                     size_eighth_pt: line.map(|s| s.size_eighth_pt),
                     color: u.arbitrary().unwrap_or_default(),
+                    shadow: None,
                 },
                 pages: u.arbitrary().unwrap_or_default(),
             }

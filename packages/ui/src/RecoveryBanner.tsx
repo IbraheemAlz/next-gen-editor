@@ -76,8 +76,8 @@ import {
     type SaveNote,
 } from '@nge/core';
 import { KeptDocument } from './KeptDocument';
-import { openFilesFor } from './openFiles';
 import { t } from './language';
+import { openFilesFor } from './openFiles';
 import './RecoveryBanner.css';
 
 function localTime(ms: number): string {
@@ -262,7 +262,7 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                                             type="button"
                                             onClick={() => void cmd.retryGpuRenderer()}
                                         >
-                                            Retry
+                                            {t('Retry')}
                                         </button>
                                     </div>
                                 </Show>

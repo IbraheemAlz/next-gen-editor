@@ -101,6 +101,7 @@ Each file is loaded when a file it is about is read; read it yourself before you
 - `qa-harnesses.md`: Fuzzing, memory, performance and picture harnesses
 - `doc-import.md`: Legacy `.doc` import (issue #567)
 - `docx.md`: `.docx` round-trip rules
+- `interface-language.md`: The interface in English and Arabic (issue #454)
 - `page-numbers.md`: Page numbers (issues #1050 / #1051 / #784)
 - `performance.md`: Speed of long documents (issues #922 / #870 / #829)
 - `render.md`: Render / layout rules

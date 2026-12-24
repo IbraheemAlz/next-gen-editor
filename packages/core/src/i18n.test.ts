@@ -7,6 +7,7 @@ import {
     setInterfaceLanguage,
     t,
     tEngine,
+    tError,
     tn,
     tParts,
 } from './i18n';
@@ -115,6 +116,14 @@ describe('the words of the interface (issue #454)', () => {
         );
         /* A heading of the user's own that only begins like Word's. */
         expect(tEngine('Heading of mine')).toBe('Heading of mine');
+    });
+
+    it('leaves out the command in front of an error it has words for', () => {
+        const error = 'OpenDocument: the password is incorrect';
+        expect(tError(error)).toBe(error);
+        setInterfaceLanguage('ar');
+        expect(tError(error)).toBe('كلمة المرور غير صحيحة');
+        expect(tError('OpenDocument: something new')).toBe('OpenDocument: something new');
     });
 
     it('formats with Latin digits and the Gregorian calendar', () => {

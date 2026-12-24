@@ -187,7 +187,7 @@ export const ParagraphShadingButton: Component = () => {
             label={t('Paragraph shading colour')}
             icon="shading"
             color={last()}
-            clearLabel="No colour"
+            clearLabel={t('No colour')}
             gate={gate}
             onPick={(color) => {
                 setLast(toHex(color));

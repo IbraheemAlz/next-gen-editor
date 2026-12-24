@@ -130,6 +130,7 @@ export {
     setInterfaceLanguage,
     t,
     tEngine,
+    tError,
     tn,
     tParts,
 } from './i18n';

@@ -185,7 +185,7 @@ export const NewCommentButton: Component = () => {
     const blocked = () =>
         gate.refusal()?.title ??
         (state.editingStory() !== undefined
-            ? 'Not available while editing a header, footer, note or text box'
+            ? t('Not available while editing a header, footer, note or text box')
             : undefined);
     let box: HTMLTextAreaElement | undefined;
     const draft = createPopover({
@@ -336,7 +336,7 @@ export const ShowCommentsButton: Component<{ word?: string }> = (props) => {
             onClick={() => pane.toggle()}
         >
             <Icon name="comments" />
-            <span class="nge-btn__word">{props.word ?? t('Show Comments')}</span>
+            <span class="nge-btn__word">{t(props.word ?? 'Show Comments')}</span>
         </button>
     );
 };

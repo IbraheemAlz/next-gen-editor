@@ -15,6 +15,7 @@ import {
     gridStep,
     PALETTE_COLUMNS,
     STANDARD_COLORS,
+    swatchName,
     themePalette,
     type PaletteColor,
 } from './pagePalette';
@@ -26,17 +27,6 @@ export interface ColorPaletteProps {
     inMenu?: boolean;
     onPick: (color: PaletteColor) => void;
 }
-
-/** "Blue, Accent 1, Lighter 80%", part by part: the colours and the places of
- *  a document's theme meet in too many ways for a table of whole names. */
-const drawnName = (name: string) =>
-    name
-        .split(', ')
-        .map((part) => {
-            const [words, n] = [part.replace(/\d+/, '{n}'), /\d+/.exec(part)?.[0]];
-            return n === undefined ? t(part) : t(words, { n });
-        })
-        .join(t(', '));
 
 export const ColorPalette: Component<ColorPaletteProps> = (props) => {
     const swatches = createThemeColors();
@@ -65,12 +55,12 @@ export const ColorPalette: Component<ColorPaletteProps> = (props) => {
         return (
             <>
                 <div class="nge-palette__heading" aria-hidden="true">
-                    {t(group.label)}
+                    {group.label}
                 </div>
                 <div
                     class="nge-palette__grid"
                     role={props.inMenu ? 'group' : 'radiogroup'}
-                    aria-label={t(group.label)}
+                    aria-label={group.label}
                     onKeyDown={onKey}
                 >
                     <For each={group.colors}>
@@ -80,8 +70,8 @@ export const ColorPalette: Component<ColorPaletteProps> = (props) => {
                                 type="button"
                                 role={props.inMenu ? 'menuitemradio' : 'radio'}
                                 aria-checked={c === checked()}
-                                aria-label={drawnName(c.name)}
-                                title={drawnName(c.name)}
+                                aria-label={swatchName(c)}
+                                title={swatchName(c)}
                                 tabIndex={props.inMenu || c === stop() ? 0 : -1}
                                 style={{ 'background-color': c.hex }}
                                 onClick={() => props.onPick(c)}
@@ -95,8 +85,8 @@ export const ColorPalette: Component<ColorPaletteProps> = (props) => {
 
     return (
         <>
-            <Group label="Theme Colors" colors={theme()} />
-            <Group label="Standard Colors" colors={STANDARD_COLORS} />
+            <Group label={t('Theme Colors')} colors={theme()} />
+            <Group label={t('Standard Colors')} colors={STANDARD_COLORS} />
         </>
     );
 };

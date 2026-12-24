@@ -60,7 +60,7 @@ export const CaptionButton: Component = () => {
             blocked={
                 /* It counts in the body. */
                 state.editingStory()
-                    ? 'A caption belongs in the body of the document'
+                    ? t('A caption belongs in the body of the document')
                     : gate.refusal()?.title
             }
         />
@@ -78,9 +78,9 @@ export const FiguresButton: Component = () => {
             title={t('List the captions with their pages')}
             blocked={
                 state.editingStory()
-                    ? 'A table of figures belongs in the body of the document'
+                    ? t('A table of figures belongs in the body of the document')
                     : state.cellProperties()
-                      ? 'A table of figures stands outside other tables'
+                      ? t('A table of figures stands outside other tables')
                       : gate.refusal()?.title
             }
         />

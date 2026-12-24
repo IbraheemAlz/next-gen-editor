@@ -188,7 +188,7 @@ test('a line between paragraphs is painted once per seam, in a box or without on
     await expect(button).toHaveAttribute('aria-pressed', 'true');
 
     dialog = await openDialog(page);
-    await dialog.getByRole('button', { name: 'All', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Box', exact: true }).click();
     await apply(page, dialog);
     expect(await redLines(page)).toHaveLength(4);
 

@@ -38,6 +38,7 @@ import {
 } from '@nge/core';
 import { CellPropertiesDialog } from './CellPropertiesDialog';
 import { createTableTools, type TableCells } from './createTableTools';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 import { untrackedReason } from './reviewGate';
 import { SortDialog } from './SortDialog';
@@ -168,39 +169,39 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
                 ref={menuEl}
                 class="nge-tcm"
                 role="menu"
-                aria-label="Table actions"
+                aria-label={t('Table actions')}
                 style={{
                     left: `${pos().x}px`,
                     top: `${pos().y}px`,
                 }}
             >
-                <li role="presentation" class="nge-tcm__group">Rows</li>
+                <li role="presentation" class="nge-tcm__group">{t('Rows')}</li>
                 <li role="none">
                     <button class="nge-tcm__item" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={() => run(() => tools.insertRow('Before'))}>
-                        Insert row above
+                        {t('Insert row above')}
                     </button>
                 </li>
                 <li role="none">
                     <button class="nge-tcm__item" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={() => run(() => tools.insertRow('After'))}>
-                        Insert row below
+                        {t('Insert row below')}
                     </button>
                 </li>
                 <li role="none">
                     <button class="nge-tcm__item nge-tcm__item--danger" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={() => run(tools.deleteRow)}>
-                        Delete row
+                        {t('Delete row')}
                     </button>
                 </li>
 
                 <li role="presentation" class="nge-tcm__separator" />
-                <li role="presentation" class="nge-tcm__group">Columns</li>
+                <li role="presentation" class="nge-tcm__group">{t('Columns')}</li>
                 <li role="none">
                     <button class="nge-tcm__item" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={() => run(() => tools.insertColumn('Left'))}>
-                        Insert column left
+                        {t('Insert column left')}
                     </button>
                 </li>
                 <li role="none">
                     <button class="nge-tcm__item" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={() => run(() => tools.insertColumn('Right'))}>
-                        Insert column right
+                        {t('Insert column right')}
                     </button>
                 </li>
                 <li role="none">
@@ -212,12 +213,12 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
                         title={gate.refusal()?.title ?? untrackedReason(state)}
                         onClick={() => run(tools.deleteColumn)}
                     >
-                        Delete column
+                        {t('Delete column')}
                     </button>
                 </li>
 
                 <li role="presentation" class="nge-tcm__separator" />
-                <li role="presentation" class="nge-tcm__group">Cells</li>
+                <li role="presentation" class="nge-tcm__group">{t('Cells')}</li>
                 <li role="none">
                     <button
                         class="nge-tcm__item"
@@ -226,11 +227,11 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
                         disabled={!tools.canMerge() || gate.locked()}
                         title={
                             gate.refusal()?.title ??
-                            (tools.canMerge() ? 'Merge selected cells' : 'Select multiple cells to merge')
+                            (tools.canMerge() ? t('Merge selected cells') : t('Select multiple cells to merge'))
                         }
                         onClick={() => run(tools.merge)}
                     >
-                        Merge cells
+                        {t('Merge cells')}
                     </button>
                 </li>
                 <li role="none">
@@ -241,22 +242,22 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
                         disabled={!tools.canSplit() || gate.locked()}
                         title={
                             gate.refusal()?.title ??
-                            (tools.canSplit() ? 'Split the merged cell' : 'Only a merged cell can be split')
+                            (tools.canSplit() ? t('Split the merged cell') : t('Only a merged cell can be split'))
                         }
                         onClick={() => run(tools.split)}
                     >
-                        Split cell
+                        {t('Split cell')}
                     </button>
                 </li>
 
                 <li role="presentation" class="nge-tcm__separator" />
                 <li role="none">
                     <button class="nge-tcm__item" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={openCellProperties}>
-                        Cell Properties…
+                        {t('Cell Properties…')}
                     </button>
                 </li>
                 <li role="presentation" class="nge-tcm__separator" />
-                <li role="presentation" class="nge-tcm__group">Table</li>
+                <li role="presentation" class="nge-tcm__group">{t('Table')}</li>
                 <li role="none">
                     <button
                         class="nge-tcm__item nge-tcm__item--check"
@@ -264,23 +265,23 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
                         role="menuitemcheckbox"
                         aria-checked={table()?.header === true}
                         disabled={gate.locked()}
-                        title={gate.title('Repeat the rows up to this one at the top of every page')}
+                        title={gate.title(t('Repeat the rows up to this one at the top of every page'))}
                         onClick={() => run(tools.toggleHeaderRows)}
                     >
                         <span class="nge-tcm__check" aria-hidden="true">
                             {table()?.header === true ? '✓' : ''}
                         </span>
-                        Repeat header rows
+                        {t('Repeat header rows')}
                     </button>
                 </li>
                 <li role="none">
                     <button class="nge-tcm__item" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={() => run(() => tools.distribute('Rows'))}>
-                        Distribute rows
+                        {t('Distribute rows')}
                     </button>
                 </li>
                 <li role="none">
                     <button class="nge-tcm__item" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={() => run(() => tools.distribute('Columns'))}>
-                        Distribute columns
+                        {t('Distribute columns')}
                     </button>
                 </li>
                 <li role="none">
@@ -296,19 +297,19 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
                         title={
                             gate.refusal()?.title ??
                             (table()?.sortable === false
-                                ? 'A table with cells merged across rows cannot be sorted'
+                                ? t('A table with cells merged across rows cannot be sorted')
                                 : untrackedReason(state))
                         }
                         onClick={() =>
                             void openWith((t) => setSorting(t && { of: 'rows', table: t }))
                         }
                     >
-                        Sort…
+                        {t('Sort…')}
                     </button>
                 </li>
                 <li role="none">
                     <button class="nge-tcm__item" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={() => void openWith(setTableProps)}>
-                        Table Properties…
+                        {t('Table Properties…')}
                     </button>
                 </li>
                 <li role="none">
@@ -319,18 +320,18 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
                         role="menuitemcheckbox"
                         aria-checked={isRtlTable()}
                         disabled={gate.locked()}
-                        title={gate.title('Right-to-left table: the first column is shown on the right')}
+                        title={gate.title(t('Right-to-left table: the first column is shown on the right'))}
                         onClick={() => void toggleRtlTable()}
                     >
                         <span class="nge-tcm__check" aria-hidden="true">
                             {isRtlTable() ? '✓' : ''}
                         </span>
-                        Right-to-left table
+                        {t('Right-to-left table')}
                     </button>
                 </li>
                 <li role="none">
                     <button class="nge-tcm__item nge-tcm__item--danger" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={() => run(tools.deleteTable)}>
-                        Delete table
+                        {t('Delete table')}
                     </button>
                 </li>
             </ul>

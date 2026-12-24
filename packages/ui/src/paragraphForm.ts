@@ -170,14 +170,24 @@ export function styleForm(style: ParagraphValues, now: ParagraphForm): Paragraph
     return { ...form, direction };
 }
 
+/** What a message calls the box it is about. */
+const BOX: Readonly<Record<NumberField, string>> = {
+    start: 'Before text',
+    end: 'After text',
+    by: 'By',
+    before: 'Before',
+    after: 'After',
+    at: 'Line spacing',
+};
+
 /** What a box holds, in points or lines, or why it holds nothing usable. */
 type Typed = number | { error: string; field: NumberField };
 
-function typed(field: NumberField, raw: string, label: string, min: number, unit: MeasureUnit): Typed {
+function typed(field: NumberField, raw: string, min: number, unit: MeasureUnit): Typed {
     const value = typedLength(raw, unit);
     if (value >= min - 0.001 && value <= MAX_PT + 0.001) return value;
     const [least, most] = [measureText(min, unit), measureText(MAX_PT, unit)];
-    const range = { what: t(label), min: least, max: most };
+    const range = { what: t(BOX[field]), min: least, max: most };
     return {
         field,
         error: t(
@@ -192,7 +202,7 @@ function typed(field: NumberField, raw: string, label: string, min: number, unit
 function typedLines(raw: string): Typed {
     const lines = typedDecimal(raw);
     if (lines >= MIN_LINES && lines <= MAX_LINES) return lines;
-    const range = { what: t('Line spacing'), min: MIN_LINES, max: MAX_LINES };
+    const range = { what: t(BOX.at), min: MIN_LINES, max: MAX_LINES };
     return { field: 'at', error: t('{what}: type a number from {min} to {max} lines.', range) };
 }
 
@@ -230,14 +240,9 @@ export function patchFrom(opened: ParagraphForm, form: ParagraphForm, fromStyle:
     const changed = (...keys: (keyof ParagraphForm)[]) => keys.some((k) => form[k] !== opened[k]);
     let wrong: { error: string; field: NumberField } | undefined;
     /** The box's number, if it was edited and not emptied. */
-    const box = (
-        field: NumberField,
-        label: string,
-        min: number,
-        unit: MeasureUnit,
-    ): number | undefined => {
+    const box = (field: NumberField, min: number, unit: MeasureUnit): number | undefined => {
         if (wrong || !changed(field) || form[field].trim() === '') return undefined;
-        const value = typed(field, form[field], label, min, unit);
+        const value = typed(field, form[field], min, unit);
         if (typeof value === 'number') return value;
         wrong = value;
         return undefined;
@@ -251,28 +256,25 @@ export function patchFrom(opened: ParagraphForm, form: ParagraphForm, fromStyle:
        dialog shows it, whichever way it read before. */
     if (changed('align', 'direction') && form.align !== '') set.align = form.align;
     if (changed('level') && form.level !== '') set.outline_level = Number(form.level);
-    measure('start_pt', box('start', 'Before text', -MAX_PT, INDENT_UNIT));
-    measure('end_pt', box('end', 'After text', -MAX_PT, INDENT_UNIT));
+    measure('start_pt', box('start', -MAX_PT, INDENT_UNIT));
+    measure('end_pt', box('end', -MAX_PT, INDENT_UNIT));
 
     if (form.special === 'none' && changed('special')) {
         set.first_line_pt = 0;
     } else if (!wrong && changed('special', 'by') && (changed('special') || form.by.trim() !== '')) {
-        const by = typed('by', form.by, 'By', 0, INDENT_UNIT);
+        const by = typed('by', form.by, 0, INDENT_UNIT);
         if (typeof by === 'number') set.first_line_pt = form.special === 'hanging' ? -by : by;
         else wrong = by;
     }
-    measure('before_pt', box('before', 'Before', 0, 'pt'));
-    measure('after_pt', box('after', 'After', 0, 'pt'));
+    measure('before_pt', box('before', 0, 'pt'));
+    measure('after_pt', box('after', 0, 'pt'));
 
     const unit = lineUnit(form.line);
     if (unit === undefined) {
         const lines = form.line === '' ? undefined : LINES[form.line];
         if (changed('line') && lines !== undefined) set.line = { rule: 'MULTIPLE', lines };
     } else if (!wrong && changed('line', 'at') && (changed('line') || form.at.trim() !== '')) {
-        const at =
-            unit === 'lines'
-                ? typedLines(form.at)
-                : typed('at', form.at, 'Line spacing', MIN_LINE_PT, 'pt');
+        const at = unit === 'lines' ? typedLines(form.at) : typed('at', form.at, MIN_LINE_PT, 'pt');
         if (typeof at !== 'number') wrong = at;
         else if (unit === 'lines') set.line = { rule: 'MULTIPLE', lines: at };
         else set.line = { rule: form.line === 'exactly' ? 'EXACTLY' : 'AT_LEAST', pt: at };

@@ -116,7 +116,6 @@ export function recoveryNotices(
         });
     }
     if (report.tailDropped) {
-
         notices.push({
             kind: 'tail-dropped',
             title: t('Recovered an earlier version of your document'),
@@ -172,8 +171,7 @@ export function recoveryNotices(
             detail: tn(
                 n,
                 'The editor crashed before it had made it, so the recovered document is missing it.',
-                'The editor crashed before it had made them, so the recovered document is missing ' +
-                    'them.',
+                'The editor crashed before it had made them, so the recovered document is missing them.',
             ),
             action: t('Look at the place where you were working and repeat what is missing.'),
         });
@@ -253,8 +251,8 @@ export function recoveryNotices(
             title: t('The GPU renderer is not available here'),
             detail: t(
                 'This browser has no graphics adapter for it, so the editor goes on drawing ' +
-                    'with {renderer}. Your document is intact.',
-                { renderer: report.renderer },
+                    'with {name}. Your document is intact.',
+                { name: report.renderer },
             ),
             action: t('Check whether the browser has graphics acceleration switched on.'),
         });
@@ -356,27 +354,29 @@ export function previousSessionNotice(
                 kind: 'previous-session',
                 title: t('Recover a previous document?'),
                 detail: [
-                    t(
-                        '{n} earlier documents were kept aside (the newest: last edit around {time}).',
-                        { n: list.length, time: when },
-                    ),
-                    waiting > 0 &&
-                        tn(
-                            waiting,
-                            'An older one is kept, too, and offered when you have decided on one ' +
-                                'of these.',
-                            '{n} older ones are kept, too, and offered when you have decided on ' +
-                                'one of these.',
-                        ),
-                    gone > 0 &&
-                        tn(
-                            gone,
-                            'An older one is gone: only the latest are kept.',
-                            '{n} older ones are gone: only the latest are kept.',
-                        ),
-                ]
-                    .filter(Boolean)
-                    .join(' '),
+                    t('{n} earlier documents were kept aside (the newest: last edit around {time}).', {
+                        n: list.length,
+                        time: when,
+                    }),
+                    ...(waiting > 0
+                        ? [
+                              tn(
+                                  waiting,
+                                  'An older one is kept, too, and offered when you have decided on one of these.',
+                                  '{n} older ones are kept, too, and offered when you have decided on one of these.',
+                              ),
+                          ]
+                        : []),
+                    ...(gone > 0
+                        ? [
+                              tn(
+                                  gone,
+                                  'An older one is gone: only the latest are kept.',
+                                  '{n} older ones are gone: only the latest are kept.',
+                              ),
+                          ]
+                        : []),
+                ].join(' '),
                 action: t('Recover the one you want to carry on with, or discard them.'),
             },
         ];
@@ -416,11 +416,12 @@ export function openElsewhereNotice(name: string | undefined): RecoveryNotice[] 
     return [
         {
             kind: 'open-elsewhere',
-            title: `“${name}” is also open in another tab.`,
-            detail: 'What you change there does not appear here, nor the other way round.',
-            action:
+            title: t('“{file}” is also open in another tab.', { file: name }),
+            detail: t('What you change there does not appear here, nor the other way round.'),
+            action: t(
                 'Work in one of the two. If you save in both, you are asked before one ' +
-                'replaces the other.',
+                    'replaces the other.',
+            ),
         },
     ];
 }

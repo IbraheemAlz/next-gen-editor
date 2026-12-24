@@ -94,7 +94,7 @@
     margin: 0;
     color: var(--nge-color-text-muted);
     white-space: nowrap;
-    overflow: hidden;
+    overflow-x: clip;
     text-overflow: ellipsis;
 }
 

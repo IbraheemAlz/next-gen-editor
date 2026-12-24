@@ -104,6 +104,7 @@ test('by the keyboard, saved, opened again, and one paragraph left out (#1215)',
     await page.keyboard.press('ArrowDown');
     await page.keyboard.press('Enter');
     await expect(page.getByRole('menu')).toHaveCount(0);
+    await page.keyboard.press('Escape');
     await expect(page.locator('textarea[data-nge-hidden-input]')).toBeFocused();
     await settle(page);
     await setTracking(page, false);
