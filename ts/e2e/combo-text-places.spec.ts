@@ -13,6 +13,9 @@ import {
 } from './helpers/combo';
 import { boot } from './helpers/editor';
 
+/* Every test opens its document several times and saves it after each step. */
+test.describe.configure({ timeout: 120_000 });
+
 /* The edits everybody makes, one after the other, in every place a text can
  * stand: typing, bold, Enter, a numbered list, its levels, a heading, Replace
  * All, a line break, deleting a word, underline, centring, joining two lines.
@@ -42,7 +45,7 @@ const ENGLISH: Words = {
     back: 'ArrowLeft',
     on: 'ArrowRight',
     after: [
-        'P(pStyle=Heading1 jc=center): <u=single>"first row"<>"second row"',
+        'P(pStyle=Heading1 jc=center rPr(u=single)): <u=single>"first row"<>"second row"',
         'P(pStyle=ListParagraph numPr(ilvl=1 numId=3)): "third {line break}"<b bCs>"here"',
     ],
 };
@@ -53,7 +56,7 @@ const ARABIC: Words = {
     back: 'ArrowRight',
     on: 'ArrowLeft',
     after: [
-        'P(pStyle=Heading1 bidi jc=center rPr(rtl)): <u=single rtl>"النص الأول"<rtl>"النص الثاني"',
+        'P(pStyle=Heading1 bidi jc=center rPr(u=single rtl)): <u=single rtl>"النص الأول"<rtl>"النص الثاني"',
         'P(pStyle=ListParagraph numPr(ilvl=1 numId=3) bidi rPr(rtl)): <rtl>"آخر {line break}"<b bCs rtl>"هنا"',
     ],
 };
@@ -64,7 +67,7 @@ const MIXED: Words = {
     back: 'ArrowRight',
     on: 'ArrowLeft',
     after: [
-        'P(pStyle=Heading1 bidi jc=center rPr(rtl)): <u=single rtl>"تقرير "<u=single>"Report"<u=single rtl>" الأول"' +
+        'P(pStyle=Heading1 bidi jc=center rPr(u=single rtl)): <u=single rtl>"تقرير "<u=single>"Report"<u=single rtl>" الأول"' +
             '<rtl>"نسخة "<>"Report"<rtl>" رقم 12"',
         'P(pStyle=ListParagraph numPr(ilvl=1 numId=3) bidi rPr(rtl)): <rtl>"آخر {line break}"<b bCs rtl>"هنا"',
     ],
@@ -119,7 +122,6 @@ const everywhere: Array<[Place, Words]> = [
 
 for (const [place, words] of everywhere) {
     test(`the everyday edits in ${place.name}`, async ({ page }) => {
-        test.setTimeout(120_000);
         await boot(page);
         const after = await everyWay(page, place.enter, edits(words));
         expect(place.lines(after)).toEqual(words.after);

@@ -145,3 +145,10 @@ paths:
   only its own cells' text, whichever key (#618, `tracked_delete_cell_rect`).
   Spec: UX_BEHAVIOR_SPEC §IV.3 / §IV.10 / §IV.11.
 - **A floating object is stepped over like hidden text (issue #987).** `CaretWalk::steps` is the text of a paragraph without the places of its floating objects; the arrows, Backspace / Delete (`collapsed_delete_plan`), whole words and the ends of a selection inside one paragraph read it. The caret rests in FRONT of such an object (`before_floats`), so Home and an arrow leave it at one place. The object goes when it is selected itself, or with its paragraph's mark. Native: `floating_steps_tests.rs`; e2e: `floating-object-keys.spec.ts`.
+
+# A finger on the page (issue #1137)
+
+- **A touch means nothing yet when it comes down:** the browser may take it for scrolling (`pointercancel`, never a `pointerup`). `pointer.ts` acts on the browser's `click` (a tap, the code of a mouse press) and `input/finger.ts` on a finger that rests half a second: it takes the word and sends the `contextmenu` event itself, because iOS and Linux have none and Windows sends it on release. A pen is a mouse.
+- **A drag belongs to one pointer** and ends with its `pointerup`, `pointercancel` or `lostpointercapture`, or at a move without the button. The mouse events behind a tap are the browser's imitation: `mousedown` there is prevented, or it takes the keys from the text.
+- **A place is counted from the page it is on (#1178).** Pages are centred over each other, a landscape one begins further left. The page a drag began on holds the pointer, so `dragPlace` looks up the page under it and names that one; inside a header, a note or a text box it stays on the page of the press.
+- Specs: `fingerOf(page)` (`ts/e2e/helpers/finger.ts`) sends real touches; the spec needs `test.use({ hasTouch: true })`.

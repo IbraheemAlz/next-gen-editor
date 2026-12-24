@@ -19,6 +19,9 @@ import {
 import { boot } from './helpers/editor';
 import { replyTo } from './helpers/replies';
 
+/* Every test opens its document several times and saves it after each step. */
+test.describe.configure({ timeout: 120_000 });
+
 /* Cut, copied and pasted with what stands around it: a whole document taken
  * out and put back, an item moved with the items under it, a piece of a web page
  * and lines of plain text dropped into a list, a heading, a right-to-left line
