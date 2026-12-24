@@ -34,6 +34,7 @@ fn figure() -> Command {
         above: false,
         without_label: false,
         picture: None,
+        chapter: None,
     }
 }
 

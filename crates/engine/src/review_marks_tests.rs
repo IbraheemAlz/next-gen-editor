@@ -69,6 +69,7 @@ fn figure() -> Caption {
         format: PageNumFormat::Decimal,
         above: false,
         without_label: false,
+        chapter: None,
     }
 }
 

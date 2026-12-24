@@ -1142,6 +1142,7 @@ fn caption(picture: Option<BridgeLogicalPos>) -> Command {
         above: false,
         without_label: false,
         picture,
+        chapter: None,
     }
 }
 

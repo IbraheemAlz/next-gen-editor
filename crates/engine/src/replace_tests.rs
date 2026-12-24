@@ -636,11 +636,7 @@ fn one_by_one(p: &Paragraph, matches: &[(u32, u32)], text: &str) -> Paragraph {
         if first < end {
             p = p.delete_text(first, end);
         }
-        let len = p.text.len() as u32;
-        let mut next = p.with_spliced_range(start, first, text);
-        let new = text.len() as u32;
-        SourceMarkup::note_replace(&mut next.source_markup, len, start, first, new);
-        p = next;
+        p = p.with_spliced_range(start, first, text);
     }
     p
 }
