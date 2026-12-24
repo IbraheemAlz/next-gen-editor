@@ -7,6 +7,8 @@ justify   how far a justified line may squeeze its spaces (`justify-14`: the sam
 kern      when letters are kerned and joined
 fonts     the line of each common font
 justify-more, justify-arabic, page-end-more    the same questions beside tabs, in cells, in Arabic, under borders and notes
+justify-strokes  where the letters of a line are drawn out, and what `distribute` does where there is no space
+arabic-lines     where Arabic lines end and how strokes look in a face of ours, which travels in the document
 raised    how large superscripts, subscripts and note marks are, how far they stand from the baseline, and whether they make a line higher
 """
 import random
@@ -212,6 +214,105 @@ def justify_arabic(path):
     k.save(path, ''.join(out), section())
 
 
+def justify_strokes(path):
+    """What `justify-arabic` leaves open: `distribute` without a space, which final letters take a stroke first, signs, typed strokes."""
+    k = Package(size=12, after=80, line=240)
+    out = []
+    times = dict(font='Times New Roman', size=14)
+    look = run_look(size=14, font='Times New Roman')
+
+    def part(name):
+        out.append(p(r(f'== {name}', size=8, font='Courier New'), keep_next=True))
+
+    def latin(text, value='distribute', right=2600):
+        out.append(p(r(text, **times), jc=value, right=right, mark=look))
+
+    def arabic(text, value='distribute', right=2600, font='Times New Roman', size=14):
+        out.append(p(r(text, font=font, size=size, rtl=True), bidi=True, jc=value, right=right, mark=run_look(size=size, font=font)))
+
+    part('distribute, Latin letters')
+    latin(' '.join(ENGLISH[:2]))
+    for text in ('Distributed', 'two words', '2026', 'well-known', 'no\u00a0break', 'one\nthen the second line of three words', 'tab\tone'):
+        latin(text)
+    part('distribute, Arabic letters')
+    for text in ('المحاكم', 'دار', 'العقد الأول', 'Word',
+                 'المحاكم\nهذا العقد'):
+        arabic(text)
+    # Every joined final letter, in words without seen or sad, so that nothing takes a stroke before them.
+    finals = """حبيب بيت حديث خليج فتح بطيخ بعيد نبيذ كبير
+        عزيز محيط حفيظ بديع بليغ لطيف عميق مليك جميل كريم
+        ثمين فقيه دلو علي فتى كتا بأ لئ لؤلؤ جملة بلا گفت توپ
+        می بک بگ مچ بژ لله الله له بها""".split()
+    dice = random.Random(77)
+    for value, right in (('lowKashida', 1200), ('lowKashida', 2000), ('mediumKashida', 1200), ('mediumKashida', 2000), ('highKashida', 1600)):
+        part(f'finals {value}')
+        for _ in range(2):
+            words = finals[:]
+            dice.shuffle(words)
+            arabic(' '.join(words), value, right)
+    seen = """قصص شمس نصص تشس سطر صف ضرب بسط فصل مسس قسم سنة مشار بشلا سلام
+        فضيلة حساب مـسجد كتـاب بـيت علـي""".split()
+    signs = """مُحَمَّدٌ رَسُولُ اللهِ بِسْمِ كِتَابٌ مَدْرَسَةٌ فِي مَكْتَبَةِ البَيْتِ""".split()
+    for name, pool in (('seen and typed strokes', seen), ('signs', signs)):
+        for value in ('lowKashida', 'highKashida'):
+            part(f'{name} {value}')
+            for right in (1200, 2300):
+                arabic(' '.join(dice.choice(pool) for _ in range(34)), value, right)
+    pool = [w for s in ARABIC for w in s.split()]
+    part('narrow highKashida')
+    for right in (5200, 5900, 6600):
+        arabic(' '.join(dice.choice(pool) for _ in range(20)), 'highKashida', right)
+    part('other faces lowKashida')
+    for font, size in (('Arial', 11), ('Calibri', 11), ('Traditional Arabic', 16), ('Times New Roman', 28)):
+        arabic(' '.join(dice.choice(pool) for _ in range(44)), 'lowKashida', 1200, font, size)
+    part('lines that Shift+Enter ends')
+    for value in ('both', 'lowKashida', 'highKashida'):
+        arabic('المحاكم\nتسليم العقد\n' + ' '.join(pool[:7]), value)
+    part('Latin text in a Kashida paragraph')
+    for value in ('lowKashida', 'mediumKashida', 'highKashida'):
+        latin(' '.join(ENGLISH[2:6]), value)
+    k.save(path, ''.join(out), section())
+
+
+LONG = ('الفقرة رقم 1: هذا نص عربي تجريبي لاختبار محاذاة النص وضبط المسافات بين الكلمات. يهدف هذا النص إلى قياس جودة التبرير في الفقرات '
+        'الطويلة عبر عدة أسطر متتالية. تتكرر بعض الكلمات لضمان وجود فرص كافية لتمديد الحروف المتصلة عند الحاجة إلى الكشيدة. نأمل أن يوفر '
+        'هذا المحتوى تغطية كافية لاختبار المحرك مقابل ليبر أوفيس.')
+ABOVE = 'الجامعة الحكومة ثم لم المجلس المحكمة نحو نجم بحر حجم لحم محمد في كي سمير يحيى'
+
+
+def arabic_lines(path):
+    """Issue #108: the paragraph of `tools/differential/fixtures/arabic/long_document.docx`, in Word's font and in Amiri."""
+    k = Package(size=10, after=120, line=240, fonts='Times New Roman')
+    k.embed('Amiri', (Path(__file__).parents[2] / 'ts/fonts/Amiri-Regular.ttf').read_bytes())
+    out = []
+
+    def arabic(text, jc='both', right=0, **look):
+        out.append(p(r(text, rtl=True, **look), bidi=True, jc=jc, right=right, mark=run_look(**look) if look else None))
+
+    def part(name):
+        out.append(p(r(f'== {name}', size=8, font='Courier New'), keep_next=True))
+
+    part('no font')
+    for jc in ('both', 'start', 'lowKashida'):
+        arabic(LONG, jc)
+    pool = [w for s in ARABIC for w in s.split()]
+    for size in (12, 16):
+        look = dict(font='Amiri', size=size)
+        for jc in ('both', 'start'):
+            part(f'Amiri {size} {jc}')
+            dice = random.Random(size)
+            for right in (0, 900, 1700, 2600, 3300):
+                arabic(LONG, jc, right, **look)
+                arabic(' '.join(dice.choice(pool) for _ in range(40)), jc, right, **look)
+        for jc in ('lowKashida', 'mediumKashida', 'highKashida'):
+            part(f'Amiri {size} {jc}')
+            arabic(' '.join([ABOVE] * 3), jc, 1300, **look)
+    part('Amiri strokes')
+    for word in ABOVE.split():
+        arabic(f'{word}\n{word} {word}', 'lowKashida', 6200, font='Amiri', size=16)
+    k.save(path, ''.join(out), section(), settings_more='<w:embedTrueTypeFonts/>')
+
+
 def page_end_more(path):
     """One page per case, lines of 12 pt Arial: rows, bordered and shaded paragraphs at double spacing, a note, exact and least heights."""
     k = Package(size=12, after=0, line=240, fonts='Arial')
@@ -263,7 +364,7 @@ def raised(path):
 
 
 PROBES = {'lines': lines, 'page-end': page_end, 'justify': justify, 'justify-14': lambda path: justify(path, 14, 0.4), 'kern': kern, 'fonts': fonts,
-          'justify-more': justify_more, 'justify-arabic': justify_arabic, 'page-end-more': page_end_more, 'raised': raised}
+          'justify-more': justify_more, 'justify-arabic': justify_arabic, 'justify-strokes': justify_strokes, 'arabic-lines': arabic_lines, 'page-end-more': page_end_more, 'raised': raised}
 
 if __name__ == '__main__':
     folder = Path(sys.argv[1])

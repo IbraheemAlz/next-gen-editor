@@ -278,6 +278,9 @@ pub use format_painter::CopiedFormat;
 mod format_steps;
 #[cfg(test)]
 mod format_steps_tests;
+/// Issue #1271 — the ways to justify.
+#[cfg(test)]
+mod justified_ways_tests;
 pub use format_steps::{AlignTo, FONT_SIZE_LIST, FontSizeStep};
 mod change_steps;
 #[cfg(test)]
@@ -5010,7 +5013,7 @@ pub struct ImageBlob {
 
 /// Paragraph text alignment (Backlog #9). `Start` / `End` are
 /// writing-direction-relative — they resolve against the base direction at
-/// layout time; `Center` and `Justify` are absolute. Mirrors
+/// layout time; the others are absolute. Mirrors
 /// `text_pipeline::Alignment`; kept here so the pure document model carries no
 /// dependency on the text-shaping crate.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -5018,7 +5021,15 @@ pub enum Alignment {
     Start,
     End,
     Center,
+    /// `w:jc="both"`: from margin to margin, by the spaces.
     Justify,
+    /// Issue #1271 — `distribute`: the last line as well.
+    Distribute,
+    /// Issue #1271 — `lowKashida`, `mediumKashida`, `highKashida`: from margin
+    /// to margin, by drawing Arabic letters out.
+    LowKashida,
+    MediumKashida,
+    HighKashida,
 }
 
 /// Paragraph indentation. OOXML carries these as twips (1/1440 inch); the

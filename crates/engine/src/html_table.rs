@@ -535,6 +535,10 @@ pub(crate) fn align_token(a: Alignment) -> &'static str {
         Alignment::End => "end",
         Alignment::Center => "center",
         Alignment::Justify => "justify",
+        Alignment::Distribute => "distribute",
+        Alignment::LowKashida => "low-kashida",
+        Alignment::MediumKashida => "medium-kashida",
+        Alignment::HighKashida => "high-kashida",
     }
 }
 
@@ -544,6 +548,10 @@ pub(crate) fn read_align(v: &str) -> Option<Alignment> {
         "end" => Some(Alignment::End),
         "center" => Some(Alignment::Center),
         "justify" => Some(Alignment::Justify),
+        "distribute" => Some(Alignment::Distribute),
+        "low-kashida" => Some(Alignment::LowKashida),
+        "medium-kashida" => Some(Alignment::MediumKashida),
+        "high-kashida" => Some(Alignment::HighKashida),
         _ => None,
     }
 }

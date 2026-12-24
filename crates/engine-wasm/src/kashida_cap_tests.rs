@@ -8,8 +8,8 @@ use crate::font_substitution_tests::engine_with_editor_faces;
 use format_docx::test_fixtures::{note_reference, note_separators, note_xml, notes_docx};
 
 /// Two letters at 1 % of their width, and behind them a word that takes the
-/// next line: the first one is justified.
-const JUSTIFIED: &str = "<w:bidi/><w:jc w:val=\"both\"/>";
+/// next line: the first one is drawn out.
+const DRAWN_OUT: &str = "<w:bidi/><w:jc w:val=\"lowKashida\"/>";
 
 fn runs() -> String {
     let word = "\u{0645}".repeat(60);
@@ -41,7 +41,7 @@ fn told(doc: DocumentTree) -> [Vec<LayoutDegradeReason>; 2] {
 
 #[test]
 fn the_text_says_so_on_every_paint() {
-    let body = format!("<w:p><w:pPr>{JUSTIFIED}</w:pPr>{}</w:p>", runs());
+    let body = format!("<w:p><w:pPr>{DRAWN_OUT}</w:pPr>{}</w:p>", runs());
     let capped = vec![LayoutDegradeReason::KashidaCapped];
     assert_eq!(told(opened(&body, "")), [capped.clone(), capped]);
 }
@@ -52,11 +52,11 @@ fn a_footnote_and_a_header_say_so() {
     let note = note_xml(
         "footnote",
         1,
-        JUSTIFIED,
+        DRAWN_OUT,
         &format!("</w:t></w:r>{}<w:r><w:t>", runs()),
     );
     let header = {
-        let body = format!("<w:p><w:pPr>{JUSTIFIED}</w:pPr>{}</w:p>", runs());
+        let body = format!("<w:p><w:pPr>{DRAWN_OUT}</w:pPr>{}</w:p>", runs());
         two_page_doc_with_header(vec![opened(&body, "").blocks[0].clone()])
     };
     for (place, doc) in [("note", opened(&body, &note)), ("header", header)] {

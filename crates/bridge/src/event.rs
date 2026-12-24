@@ -2220,7 +2220,7 @@ pub struct BridgeParagraphSpacing {
     #[serde(default)]
     pub end_pt: Option<f32>,
     /// Issue #1200 — the side of the page all of them stand at: `Left`,
-    /// `Right`, `Center` or `Justify`, never `Start` / `End`.
+    /// `Right`, `Center` or one of the justified ones, never `Start` / `End`.
     #[serde(default)]
     pub align: Option<Alignment>,
     /// Issue #1200 — the indents from the left and the right margin.

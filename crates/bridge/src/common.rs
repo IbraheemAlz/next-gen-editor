@@ -760,8 +760,10 @@ pub struct PaperSize {
 /// direction at layout time; `Center` and `Justify` are absolute. `Left` and
 /// `Right` are the sides of the page, what the tools mean (issue #1200): each
 /// paragraph's own direction decides whether one is its start or its end, so
-/// one command puts Arabic and English paragraphs on the same side. Serializes
-/// as the bare variant string (`"Start"`, `"Center"`, …).
+/// one command puts Arabic and English paragraphs on the same side.
+/// `Distribute` and the three Kashida values are justified too (issue #1271):
+/// `<w:jc>` `distribute`, `lowKashida`, `mediumKashida`, `highKashida`.
+/// Serializes as the bare variant string (`"Start"`, `"Center"`, …).
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum Alignment {
@@ -771,6 +773,10 @@ pub enum Alignment {
     Justify,
     Left,
     Right,
+    Distribute,
+    LowKashida,
+    MediumKashida,
+    HighKashida,
 }
 
 /// Unicode script, reported when a glyph needs a font the engine lacks.

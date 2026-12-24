@@ -68,6 +68,7 @@ use layout::{LineBox, MarkerBox, PageBox, ParagraphBox, PositionedGlyph, ReadsAs
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
+use text_pipeline::justify_kashida::TATWEEL;
 use text_pipeline::{FontStack, LoadedFont, ShapingDirection, needs_glyph};
 
 /// One font's glyph id → Unicode decode (the `/ToUnicode` CMap before it
@@ -450,6 +451,17 @@ impl Harvest {
             let Some(text) = c.source_text() else {
                 continue;
             };
+            /* Issue #258 — the strokes that draw an Arabic letter out
+            (`layout`'s `kashida`) are no text of the source, and PDF/A wants
+            each glyph to say what it is (ISO 19005-2 §6.2.11.7.2; veraPDF).
+            Which glyph a face draws one with depends on the letters around it
+            (issue #1225). Issue #680: no reader extracts them. They are part
+            of their letter's code, or under its cluster's `/ActualText`. */
+            for g in &run.glyphs[c.glyphs.clone()] {
+                if g.synthetic && !c.note_marker && shows(g) {
+                    insert_first_seen(map, g.id, vec![TATWEEL]);
+                }
+            }
             /* Only a glyph that reaches a `Tj` has a decode worth
             keeping: a leadered tab's glyph (often the space glyph) must
             not decide what every real space extracts as. */
@@ -546,7 +558,6 @@ pub(crate) fn harvest(
                     h.run(run, &RunSource::body(text, line, run, fonts));
                     let map = h.maps.entry(run.font.clone()).or_default();
                     add_leader_mappings(run, fonts, map);
-                    add_kashida_mappings(run, fonts, map);
                     add_hyphen_mappings(line, run, fonts, map);
                     crate::formula::add_mappings(run, &mut h.maps);
                 }
@@ -643,29 +654,5 @@ fn add_leader_mappings(run: &VisualRun, fonts: &FontStack, map: &mut UnicodeMap)
             continue;
         };
         map.entry(gid).or_insert_with(|| vec![ch]);
-    }
-}
-
-/// Issue #258 (found via the `tools/pdf-validate` tier-a Arabic-Kashida
-/// corpus fixture — veraPDF flagged it under PDF/A-2u, ISO 19005-2
-/// §6.2.11.7.2, "glyph can not be mapped to Unicode") — `inject_kashida`
-/// (`crates/layout/src/paragraph.rs`) synthesizes a real Tatweel glyph
-/// (U+0640) to elongate a justified Arabic line; it is `synthetic` (no
-/// source cluster of its own), so the cluster harvest skips it. Map every
-/// synthetic occurrence of the face's Tatweel glyph to `'\u{0640}'` — the
-/// character the glyph draws, which PDF/A's every-glyph-maps rule needs.
-/// Issue #680: it is not in the extracted text, which is the source text: it
-/// is part of its letter's code, or under its cluster's `/ActualText`.
-fn add_kashida_mappings(run: &VisualRun, fonts: &FontStack, map: &mut UnicodeMap) {
-    let Some(face) = fonts.face(&run.font) else {
-        return;
-    };
-    let Some(tatweel_gid) = face.glyph_id('\u{0640}') else {
-        return;
-    };
-    for glyph in &run.glyphs {
-        if glyph.synthetic && glyph.leader.is_none() && glyph.id == tatweel_gid {
-            map.entry(glyph.id).or_insert_with(|| vec!['\u{0640}']);
-        }
     }
 }

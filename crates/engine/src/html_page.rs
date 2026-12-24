@@ -23,8 +23,9 @@ use std::borrow::Cow;
 
 use crate::format_painter::{beyond, spelled};
 use crate::html::{CellText, color_to_hex, twips_to_css_pt};
+use crate::html_para::push_alignment;
 use crate::html_run::{Css, page_look};
-use crate::html_table::{align_token, border_css};
+use crate::html_table::border_css;
 use crate::text_ground::{NO_COLOR, automatic_text_color};
 use crate::{
     Alignment, Block, BorderStroke, BorderStyle, CellBorders, DocumentTree, FontFamily, Indent,
@@ -216,7 +217,7 @@ impl<'d> PageLook<'d> {
         block.push("text-indent", "0");
         block.push("line-height", &self.line);
         if self.align != Alignment::Start {
-            block.push("text-align", align_token(self.align));
+            push_alignment(&mut block, self.align);
         }
         rule(PARAGRAPHS, &block.0);
         /* What stands in a centred paragraph is not centred for that. */
@@ -308,7 +309,10 @@ impl<'d> PageLook<'d> {
         let mut css = Css::default();
         let align = shown.alignment.unwrap_or(Alignment::Start);
         if align != self.align {
-            css.push("text-align", align_token(align));
+            push_alignment(&mut css, align);
+            if self.align == Alignment::Distribute {
+                css.push("text-align-last", "auto");
+            }
         }
         let indent = indent_of(p, shown);
         let beside = at.around.map(Beside::of);

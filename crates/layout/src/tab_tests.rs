@@ -1052,27 +1052,37 @@ fn justification_stretches_the_text_behind_the_last_tab() {
         "the tab gives way",
     );
     near(laid.ink(0).1, 200.0, "the spaces do not");
-    /* Arabic behind a tab: kashidas and spaces, behind the tab only. */
+    /* Arabic behind a tab: its spaces, or its letters too, behind the tab
+    only. */
     let arabic = "كتاب\tقلم مدرسة كتاب قلم مدرسة كتاب قلم مدرسة";
-    let k = Knobs {
-        alignment: Alignment::Justify,
-        ..Knobs::rtl(120.0)
-    };
-    let laid = lay(&fonts, arabic, &k);
-    let plain = lay(
-        &fonts,
-        arabic,
-        &Knobs {
-            alignment: Alignment::Start,
-            ..k.clone()
-        },
-    );
-    assert_eq!(laid.lines(), plain.lines());
-    let (_, lo, hi) = laid.word("كتاب");
-    let (_, plo, phi) = plain.word("كتاب");
-    near(lo, plo, "the word in front of the tab");
-    near(hi, phi, "is not stretched");
-    near(laid.ink(0).1, 120.0, "the line is full");
+    for alignment in [Alignment::Justify, Alignment::LowKashida] {
+        let k = Knobs {
+            alignment,
+            ..Knobs::rtl(120.0)
+        };
+        let laid = lay(&fonts, arabic, &k);
+        let plain = lay(
+            &fonts,
+            arabic,
+            &Knobs {
+                alignment: Alignment::Start,
+                ..k.clone()
+            },
+        );
+        assert_eq!(laid.lines(), plain.lines());
+        let (_, lo, hi) = laid.word("كتاب");
+        let (_, plo, phi) = plain.word("كتاب");
+        near(lo, plo, "the word in front of the tab");
+        near(hi, phi, "is not stretched");
+        near(laid.ink(0).1, 120.0, "the line is full");
+        let (_, lo, hi) = laid.word("مدرسة");
+        let (_, plo, phi) = plain.word("مدرسة");
+        let longer = (hi - lo) - (phi - plo);
+        match alignment.draws_out() {
+            true => assert!(longer > 0.5, "drawn out by {longer}"),
+            false => near(longer, 0.0, "a word keeps its width"),
+        }
+    }
 }
 
 /// A tab is measured from where the text in front of it really ends: with
@@ -1331,7 +1341,9 @@ fn generated_tabbed_paragraphs_fill_their_columns() {
                 Alignment::Justify,
                 Alignment::Center,
                 Alignment::End,
-            ][rng.below(5)],
+                Alignment::Distribute,
+                Alignment::LowKashida,
+            ][rng.below(7)],
             start,
             end: [0.0, rng.within(0.0, 20.0)][rng.below(2)],
             first_line: [0.0, rng.within(0.0, 20.0)][rng.below(2)],

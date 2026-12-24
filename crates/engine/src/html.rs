@@ -35,13 +35,14 @@ use crate::html_note::{self, NoteTexts};
 pub use crate::html_note::{CopiedNote, PastedNote};
 use crate::html_object::{self, ObjectReader, ObjectWriter, Objects};
 pub use crate::html_page::{PageLook, PagePlace, WrittenText, list_room};
-use crate::html_para::{Dir, MsoList, PStyle, STYLE_NAME, declared_direction, implied_mark};
+use crate::html_para::{
+    Dir, MsoList, PStyle, STYLE_NAME, declared_direction, implied_mark, push_alignment,
+};
 use crate::html_para_look::{Standing, push_look};
 pub use crate::html_picture::{PicturePlace, corners_of, picture_place};
 use crate::html_reader::{MAX_READ_AGAIN, Source, read_html};
-use crate::html_run::push_mark;
+use crate::html_run::{Css, push_mark};
 pub use crate::html_run::{WrittenRun, push_run};
-use crate::html_table::align_token;
 pub use crate::html_table::{CellContent, TableHtml, push_table};
 use crate::html_tags::{attr, next_tag, raw_attr};
 pub use crate::html_text::push_text;
@@ -440,7 +441,9 @@ fn push_paragraph_attrs(p: &Paragraph, around: bool, w: &Writer<'_>, out: &mut S
         };
         push_look(p, shown.as_ref().unwrap_or(&p.props), at, out);
     } else if let Some(a) = p.props.alignment {
-        push_attr(out, "style", &format!("text-align:{}", align_token(a)));
+        let mut css = Css::default();
+        push_alignment(&mut css, a);
+        push_attr(out, "style", css.0.trim_end_matches(';'));
     }
     let Some(id) = &p.style_id else { return };
     push_attr(out, "data-nge-style", id);

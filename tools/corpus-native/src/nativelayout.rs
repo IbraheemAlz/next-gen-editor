@@ -90,6 +90,10 @@ fn convert_alignment(a: Option<engine::Alignment>) -> Alignment {
         Some(engine::Alignment::End) => Alignment::End,
         Some(engine::Alignment::Center) => Alignment::Center,
         Some(engine::Alignment::Justify) => Alignment::Justify,
+        Some(engine::Alignment::Distribute) => Alignment::Distribute,
+        Some(engine::Alignment::LowKashida) => Alignment::LowKashida,
+        Some(engine::Alignment::MediumKashida) => Alignment::MediumKashida,
+        Some(engine::Alignment::HighKashida) => Alignment::HighKashida,
     }
 }
 

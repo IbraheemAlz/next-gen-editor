@@ -105,7 +105,13 @@ fn a_paragraph_no_cutout_meets_is_laid_out_as_without_them() {
         let indent = |rng: &mut Rng| 20.0 * rng.below(4) as f32 - 20.0;
         let line_height = 10.0 + 6.0 * rng.below(4) as f32;
         let exact = rng.below(5) == 0;
-        let alignment = [Alignment::Start, Alignment::End, Alignment::Justify][rng.below(3)];
+        let alignment = [
+            Alignment::Start,
+            Alignment::End,
+            Alignment::Justify,
+            Alignment::Distribute,
+            Alignment::HighKashida,
+        ][rng.below(5)];
         let (start, end, first) = (indent(&mut rng), indent(&mut rng), indent(&mut rng));
         let marker = (rng.below(4) == 0).then(|| crate::ListMarker::from("12."));
         let cfg = || ParagraphConfig {

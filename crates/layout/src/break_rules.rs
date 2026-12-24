@@ -48,17 +48,12 @@ impl BreakRules<'_> {
         let found = (self.clearing).binary_search_by_key(&at, |(b, _)| *b as usize);
         found.ok().map(|i| self.clearing[i].1)
     }
-
-    /// Is `line` of `text` stretched although it did not wrap?
-    pub(crate) fn stretches(self, line: &LineBox, text: &str) -> bool {
-        self.expand_soft_break && ends_at_soft_break(line, text)
-    }
 }
 
 /// Does a soft break stand right behind `line`? The composer keeps the break
 /// character out of every line, so it is the first character past the line's
 /// last byte.
-fn ends_at_soft_break(line: &LineBox, text: &str) -> bool {
+pub(crate) fn ends_at_soft_break(line: &LineBox, text: &str) -> bool {
     let start = line.source_start as usize;
     let end = line
         .runs

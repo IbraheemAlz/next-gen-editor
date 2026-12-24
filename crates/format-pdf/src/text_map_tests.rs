@@ -67,7 +67,8 @@ pub(super) struct Para<'a> {
     pub(super) text: &'a str,
     pub(super) face: &'a str,
     pub(super) rtl: bool,
-    pub(super) justify: bool,
+    /// Its letters are drawn out by tatweels (`w:jc` `mediumKashida`).
+    pub(super) drawn_out: bool,
     pub(super) width: f32,
 }
 
@@ -77,7 +78,7 @@ impl<'a> Para<'a> {
             text,
             face: "liberation",
             rtl: false,
-            justify: false,
+            drawn_out: false,
             width: 451.0,
         }
     }
@@ -87,7 +88,7 @@ impl<'a> Para<'a> {
             text,
             face: "amiri",
             rtl: true,
-            justify: false,
+            drawn_out: false,
             width: 451.0,
         }
     }
@@ -110,8 +111,8 @@ pub(super) fn page(stack: &FontStack, paras: &[Para<'_>]) -> PageBox {
             max_width: p.width,
             line_height: 30.0,
             line_height_exact: false,
-            alignment: if p.justify {
-                Alignment::Justify
+            alignment: if p.drawn_out {
+                Alignment::MediumKashida
             } else {
                 Alignment::Start
             },
@@ -302,14 +303,14 @@ fn a_ligature_glyph_decodes_to_every_character_it_consumed() {
     assert_eq!(spans(&pdf), 0);
 }
 
-/// Kashida-justified Arabic extracts as its source text: the tatweels
+/// Drawn-out Arabic extracts as its source text: the tatweels
 /// layout inserted are part of the letter they stretch (`moved_glyphs::joined`).
 #[test]
 fn kashida_tatweels_stay_out_of_the_extracted_text() {
     let stack = stack();
     let text = "الحمد لله الذي جعل السلام طريقا للتفاهم بين الأمم وجعل التسامح أساسا للتعايش المشترك";
     let paras = [Para {
-        justify: true,
+        drawn_out: true,
         width: 300.0,
         ..Para::arabic(text)
     }];
@@ -317,15 +318,14 @@ fn kashida_tatweels_stay_out_of_the_extracted_text() {
     let LayoutBlock::Paragraph(p) = &page.blocks[0] else {
         unreachable!("one paragraph")
     };
-    assert!(p.lines.len() >= 2, "wraps, so a justified line exists");
-    let tatweel = stack.face("amiri").unwrap().glyph_id('\u{0640}').unwrap();
+    assert!(p.lines.len() >= 2, "wraps, so a line is drawn out");
     assert!(
         p.lines
             .iter()
             .flat_map(|l| &l.runs)
             .flat_map(|r| &r.glyphs)
-            .any(|g| g.synthetic && g.id == tatweel),
-        "precondition: the justified line carries injected tatweels"
+            .any(|g| g.synthetic),
+        "precondition: the line carries tatweels"
     );
     let pdf = export(&page, &stack, &paras, PdfProfile::A2u);
     /* The paragraph is ONE text object and each line reads right to left
@@ -346,7 +346,7 @@ fn kashida_tatweels_stay_out_of_the_extracted_text() {
     assert_eq!(spans(&pdf), 0, "nothing has to be explained");
 }
 
-/// The kashida paragraph's text (justified, so tatweels are injected).
+/// The kashida paragraph's text, whose lines carry tatweels.
 const KASHIDA: &str =
     "الحمد لله الذي جعل السلام طريقا للتفاهم بين الأمم وجعل التسامح أساسا للتعايش المشترك";
 
@@ -367,7 +367,7 @@ pub(super) fn text_layer_fixture() -> (FontStack, PageBox, Vec<&'static str>) {
             ..Para::arabic("بَيْتٌ\u{A0}كَبِيرٌ جَمِيلٌ")
         },
         Para {
-            justify: true,
+            drawn_out: true,
             width: 300.0,
             ..Para::arabic(KASHIDA)
         },

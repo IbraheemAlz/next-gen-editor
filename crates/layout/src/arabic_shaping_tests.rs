@@ -13,15 +13,26 @@
 
 use super::*;
 use crate::boxes::StyleSpan;
+use crate::line_fill::ComposedLine;
 use std::collections::HashMap;
 use std::sync::Arc;
+use text_pipeline::justify_kashida::{JoinRole, join_role, joint};
 
 const PX: f32 = 24.0;
 const RED: [u8; 4] = [255, 0, 0, 255];
 const BLACK: [u8; 4] = [0, 0, 0, 255];
 
+/// Every Arabic face of the application.
+pub(crate) const SHIPPED: [&str; 5] = [
+    "amiri",
+    "noto-naskh",
+    "noto-naskh-bold",
+    "cairo",
+    "scheherazade",
+];
+
 /// One Arabic face (and Liberation Sans for Latin) under the given id.
-pub(super) fn stack(arabic: &str) -> FontStack {
+pub(crate) fn stack(arabic: &str) -> FontStack {
     let face = |id: &str, bytes: &[u8]| {
         Arc::new(text_pipeline::LoadedFont::parse(id.into(), bytes.to_vec()).expect("font"))
     };
@@ -36,6 +47,11 @@ pub(super) fn stack(arabic: &str) -> FontStack {
     let bytes: &[u8] = match arabic {
         "amiri" => include_bytes!("../../../ts/fonts/Amiri-Regular.ttf"),
         "noto-naskh" => include_bytes!("../../../ts/fonts/NotoNaskhArabic-Regular.ttf"),
+        "noto-naskh-bold" => {
+            include_bytes!("../../../ts/public/fonts/NotoNaskhArabic-Bold.ttf")
+        }
+        "cairo" => include_bytes!("../../../ts/public/fonts/Cairo-Regular.ttf"),
+        "scheherazade" => include_bytes!("../../../ts/public/fonts/ScheherazadeNew-Regular.ttf"),
         other => panic!("unknown face {other}"),
     };
     faces.insert(arabic.to_string(), face(arabic, bytes));
@@ -46,7 +62,7 @@ pub(super) fn stack(arabic: &str) -> FontStack {
 
 const ARABIC_FACES: [&str; 2] = ["amiri", "noto-naskh"];
 
-pub(super) fn span(start: usize, end: usize) -> StyleSpan {
+pub(crate) fn span(start: usize, end: usize) -> StyleSpan {
     StyleSpan {
         start: start as u32,
         end: end as u32,
@@ -86,7 +102,7 @@ fn coloured(text: &str, red: &[(usize, usize)]) -> Vec<StyleSpan> {
     out
 }
 
-pub(super) fn config<'a>(
+pub(crate) fn config<'a>(
     fonts: &'a FontStack,
     text: &'a str,
     spans: &'a [StyleSpan],
@@ -117,14 +133,31 @@ pub(super) fn config<'a>(
     }
 }
 
-/// `text` shaped as one line, then justified `extra` px wider.
+/// `text` shaped as one line that wrapped, then drawn out by `extra` px.
 fn justified(fonts: &FontStack, text: &str, extra: f32) -> LineBox {
     let spans = [span(0, text.len())];
-    let cfg = config(fonts, text, &spans, Alignment::Justify, 10_000.0);
-    let mut line = build_line(&cfg, &paragraph_bidi(&cfg), 0, text.len());
-    let target = line.width + extra;
-    justify_line(&mut line, target, text, fonts, true, None);
-    line
+    drawn_out(
+        &config(fonts, text, &spans, Alignment::LowKashida, 10_000.0),
+        extra,
+    )
+}
+
+/// The text of `cfg` as one line that wrapped, with `extra` px of room.
+pub(crate) fn drawn_out(cfg: &ParagraphConfig<'_>, extra: f32) -> LineBox {
+    let bidi = paragraph_bidi(cfg);
+    let line = build_line(cfg, &bidi, 0, cfg.text.len());
+    let mut line = ComposedLine {
+        broke: true,
+        width: line.width + extra,
+        line,
+        to_margin: false,
+        last_tab: None,
+        squeezed: false,
+        lead: 0.0,
+        needs: None,
+    };
+    justify(&mut line, cfg, &bidi);
+    line.line
 }
 
 /// Characters of the shaped cluster that `run.glyphs[gi]` belongs to.
@@ -236,7 +269,7 @@ fn assert_sites_are_junctions(line: &LineBox, text: &str, face: &str) {
         let after = last_non_mark(site.earlier.1);
         let next = first_non_mark(site.later.1);
         assert!(
-            kashida_point(after, next).is_some(),
+            joint(after, next, false).is_some(),
             "{face}: Tatweel after {after:?} (U+{:04X}) before {next:?}: {site:?}",
             after as u32
         );
@@ -305,7 +338,7 @@ fn kashida_never_stretches_al_awwal() {
 
 /// `كَتَبَ` — every letter carries a fatha. A mark is never separated
 /// from its base by the elongation and nothing stretches after the final
-/// beh: the site is kaf → teh or teh → beh.
+/// beh: the sites are kaf → teh and teh → beh.
 #[test]
 fn kashida_keeps_every_haraka_on_its_base() {
     let text = "كَتَبَ";
@@ -314,10 +347,10 @@ fn kashida_keeps_every_haraka_on_its_base() {
         let line = justified(&fonts, text, 30.0);
         assert_sites_are_junctions(&line, text, face);
         let sites = kashida_sites(&line, text);
-        assert_eq!(sites.len(), 1, "{face}: {sites:?}");
+        assert_eq!(sites.len(), 2, "{face}: {sites:?}");
         let beh = text.find('ب').unwrap();
         assert!(
-            sites[0].earlier.0 < beh,
+            sites.iter().all(|site| site.earlier.0 < beh),
             "{face}: a Tatweel after the final beh: {sites:?}"
         );
         /* The glyph right of the block (the logically earlier side's
@@ -331,15 +364,15 @@ fn kashida_keeps_every_haraka_on_its_base() {
     }
 }
 
-/// A whole justified paragraph — several lines of the four words —
-/// keeps every elongation on a junction (the `layout_paragraph` path).
+/// A whole paragraph — several lines of the four words — keeps every
+/// elongation on a junction (the `layout_paragraph` path).
 #[test]
 fn justified_paragraph_elongates_only_at_junctions() {
     let text = "كلام الأمر الأول كَتَبَ كلام الأمر الأول كَتَبَ كلام الأمر الأول كَتَبَ";
     for face in ARABIC_FACES {
         let fonts = stack(face);
         let spans = [span(0, text.len())];
-        let para = layout_paragraph(config(&fonts, text, &spans, Alignment::Justify, 260.0));
+        let para = layout_paragraph(config(&fonts, text, &spans, Alignment::LowKashida, 260.0));
         assert!(para.lines.len() > 1, "{face}: the text must wrap");
         let mut stretched = 0;
         for line in &para.lines {

@@ -50,7 +50,7 @@ pub const HELD: [&str; 13] = [
 
 /// Which formatting a change can be about, in the order a card lists it
 /// (Word's: "Italic, Underline, Font Size, Font Color, Highlight, Font").
-pub const LOOKS: [&str; 39] = [
+pub const LOOKS: [&str; 43] = [
     "style",
     "list",
     "bold",
@@ -80,6 +80,10 @@ pub const LOOKS: [&str; 39] = [
     "language",
     "centered",
     "justified",
+    "distributed",
+    "justified-low",
+    "justified-medium",
+    "justified-high",
     "align-left",
     "align-right",
     "indent",
@@ -415,6 +419,10 @@ fn paragraph_look(p: &Paragraph, was: &ParaPropsChange, out: &mut Vec<&'static s
     let edge = match (p.props.alignment.unwrap_or(Alignment::Start), rtl) {
         (Alignment::Center, _) => "centered",
         (Alignment::Justify, _) => "justified",
+        (Alignment::Distribute, _) => "distributed",
+        (Alignment::LowKashida, _) => "justified-low",
+        (Alignment::MediumKashida, _) => "justified-medium",
+        (Alignment::HighKashida, _) => "justified-high",
         (Alignment::Start, false) | (Alignment::End, true) => "align-left",
         (Alignment::End, false) | (Alignment::Start, true) => "align-right",
     };

@@ -741,16 +741,17 @@ fn wrap_fixtures_are_pinned_by_geometry_fingerprint() {
 /// 0..171 -> 0..180) and every line after it moves; the LTR face's never
 /// crossed a fit.
 /// Re-pinned for issue #1241: a justified line squeezes its spaces to take one
-/// more word.
+/// more word. The right-to-left ones for issue #1271: the same lines, filled at
+/// their spaces and no longer by strokes.
 const PINNED: &[(&str, u64)] = &[
     ("Ltr/None", 5280054008363808751),
     ("Ltr/Square", 8736208001118124706),
     ("Ltr/TopAndBottom", 7456247194598618380),
     ("Ltr/Tight", 5648265585734395371),
     ("Ltr/Through", 5648265585734395371),
-    ("Rtl/None", 10496448418135543046),
-    ("Rtl/Square", 8738307090528889100),
-    ("Rtl/TopAndBottom", 9794430722499814182),
-    ("Rtl/Tight", 935815928319610281),
-    ("Rtl/Through", 935815928319610281),
+    ("Rtl/None", 304465951463959187),
+    ("Rtl/Square", 15109659953196561410),
+    ("Rtl/TopAndBottom", 429835971859463441),
+    ("Rtl/Tight", 5740258275597653397),
+    ("Rtl/Through", 5740258275597653397),
 ];

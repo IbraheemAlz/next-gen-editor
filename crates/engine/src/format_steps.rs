@@ -105,6 +105,10 @@ pub enum AlignTo {
     Start,
     /// ... and the other one.
     End,
+    Distribute,
+    LowKashida,
+    MediumKashida,
+    HighKashida,
 }
 
 impl AlignTo {
@@ -115,6 +119,10 @@ impl AlignTo {
             (Self::End, _) | (Self::Right, false) | (Self::Left, true) => Alignment::End,
             (Self::Center, _) => Alignment::Center,
             (Self::Justify, _) => Alignment::Justify,
+            (Self::Distribute, _) => Alignment::Distribute,
+            (Self::LowKashida, _) => Alignment::LowKashida,
+            (Self::MediumKashida, _) => Alignment::MediumKashida,
+            (Self::HighKashida, _) => Alignment::HighKashida,
         }
     }
 
@@ -125,6 +133,10 @@ impl AlignTo {
             Alignment::End => Self::End,
             Alignment::Center => Self::Center,
             Alignment::Justify => Self::Justify,
+            Alignment::Distribute => Self::Distribute,
+            Alignment::LowKashida => Self::LowKashida,
+            Alignment::MediumKashida => Self::MediumKashida,
+            Alignment::HighKashida => Self::HighKashida,
         }
     }
 
@@ -133,8 +145,7 @@ impl AlignTo {
         match (align, rtl) {
             (Alignment::Start, false) | (Alignment::End, true) => Self::Left,
             (Alignment::End, false) | (Alignment::Start, true) => Self::Right,
-            (Alignment::Center, _) => Self::Center,
-            (Alignment::Justify, _) => Self::Justify,
+            (align, _) => Self::logical(align),
         }
     }
 }

@@ -114,11 +114,17 @@ pub(crate) fn parse_jc(v: &str) -> Option<Alignment> {
         /* Word emits `start` / `end` (writing-direction-relative) in modern
         docs and `left` / `right` (absolute) in older / Strict ones; treat
         both forms as writing-direction-relative because that's how the
-        engine resolves them at layout time. `both` is justified. */
+        engine resolves them at layout time. `both` is justified, and so is
+        Thai text, whose own spacing the model does not have. */
         "start" | "left" => Some(Alignment::Start),
         "end" | "right" => Some(Alignment::End),
         "center" => Some(Alignment::Center),
-        "both" | "distribute" => Some(Alignment::Justify),
+        "both" | "thaidistribute" => Some(Alignment::Justify),
+        /* Issue #1271. */
+        "distribute" => Some(Alignment::Distribute),
+        "lowkashida" => Some(Alignment::LowKashida),
+        "mediumkashida" => Some(Alignment::MediumKashida),
+        "highkashida" => Some(Alignment::HighKashida),
         _ => None,
     }
 }

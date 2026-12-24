@@ -95,15 +95,24 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   the margin (`decor.rs`) do not yet.
   Word's Arial, Times New Roman and Cambria have no ligatures: a face that
   stands in for them must have none in `liga` either (tested).
-- **Kashida sites are cluster JUNCTIONS (issue #700).**
-  `distribute_to_kashida_points` walks `line_clusters` (glyphs sharing a
-  cluster value), reads each cluster's joining off ALL its characters
-  (first non-mark letter receives, last one gives), treats mark-only
-  clusters as riding with the letter before them, and never stretches a
-  LAM-group letter into an ALEF-group one (`kashida_point`, the lam-alef
-  ligature even when a face draws it as two glyphs). The Tatweel gap sits
-  on the later letter's side facing the earlier one, so a mark is never
-  separated from its base.
+- **Letters are drawn out for `w:jc` `lowKashida` / `mediumKashida` /
+  `highKashida` and nothing else (#1271, read from Word's own PDFs:
+  `tools/layout-compare`, `justify-arabic`, `justify-strokes`).** `both` moves
+  the spaces, in Arabic as in Latin text. The three differ in how full a line
+  gets before it wraps (`Alignment::fill`: 100, 90, 80 %; none squeezes), not in
+  who gets what: which joint, in which turn, says
+  `text_pipeline::justify_kashida::joint`, how much the table in
+  `layout/src/kashida.rs`. A joint is a JUNCTION of shaped clusters, read off
+  ALL their characters, never inside a lam-alef (#700). It is opened by SHAPING
+  the line again with a stroke in the text (#1225): beside a stroke Amiri draws
+  other letters, and one laid over its own joint crosses them. Strokes are
+  `synthetic` glyphs: no text, no caret stop, part of their letter in the PDF.
+- **`distribute` (#1271, measured) fills every line, the last one too**
+  (`layout::justify::spread`): the spaces take half their width, then every two
+  neighbours alike. Arabic letters and all text of a right-to-left run stay
+  together; a line in one piece is centred. Whoever asks for a WIDTH only (table
+  columns, `tcFitText`) lays out with `StyleContext::measuring`: there it is
+  `both`, or the text would be as wide as the endless line.
 - **A run's formatting has ONE fold (issue #558).** `docDefaults <w:rPr>
   → pStyle chain <w:rPr>` (`StyleContext::run_base`) `→ the character
   style the run names, else the default one → the run's own span`:
@@ -124,7 +133,7 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   (1) White space a line ends with HANGS (#702): a segment fits when its
   INK does (`segment_fits`), the alignment offset and the justify target
   use the ink (`hanging_advance` → `alignment_origin_x(.., hang, ..)`,
-  `justify_line` drops trailing-space slots), a wrapped line hangs all of
+  `justify::justify` ends its text there), a wrapped line hangs all of
   it, the last line / a line before a soft break only what overflows; an
   RTL line's hanging space is its visually LEFTMOST part (UAX #9 L1), so
   its origin sits `hang` left of the aligned ink. The glyphs stay (caret,
@@ -141,7 +150,7 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   content width − `first_line_offset_px(i)` of the line's ABSOLUTE index
   (soft-break lines counted; a #460 fragment that does not start the
   paragraph has no first line). The fit test, the soft-hyphen and
-  automatic-hyphenation probes, the forced break, `justify_line`, the
+  automatic-hyphenation probes, the forced break, `justify::justify`, the
   alignment offset, the empty paragraph's line and the float-wrap
   composer's first band all read it — never `cfg.max_width` or the bare
   content width. (5) The width probe measures what is painted (#767): a
@@ -152,7 +161,7 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   space hangs). (6) Automatic hyphenation offers the WHOLE word's points
   (#761): the word starts where its letters do — before `seg_from` when an
   earlier line hyphenated it — and only points past `seg_from` qualify. (7)
-  Justification stretches U+0020 and nothing else (#603,
+  `both` stretches U+0020 and nothing else (#603,
   `break_rules::is_justify_space`, the ONE predicate for the shares of a
   Latin and of a mixed line): a no-break, em or ideographic space keeps its
   width, and a Latin line without a U+0020 is not stretched. The same spaces
@@ -163,8 +172,8 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   widths share the room of a line by their widths up to half of them, the rest
   alike (`break_rules::SpaceShares`, #1363, measured). `word_line_ends_tests`
   holds Word's own line ends. A soft break
-  (U+2028, `<w:cr/>`) stretches the line it ends like a wrapped one, at its
-  spaces only (no Kashida), unless `<w:doNotExpandShiftReturn/>`
+  (U+2028, `<w:cr/>`) stretches the line it ends like a wrapped one, unless
+  `<w:doNotExpandShiftReturn/>`
   (`DocumentSettings::do_not_expand_shift_return`); what a break character
   does to the lines around it is `ParagraphConfig::breaks`
   (`layout::BreakRules`), built by `StyleContext::break_rules` and part of
@@ -693,7 +702,7 @@ hard failure so CI catches a new loop instead of a silent recovery.
   `ForcedWrapBandCap` - a new cap in a layout function gets the same
   treatment: a reason, a return channel the caller cannot ignore, and a
   forced-cap test.
-  The strokes of a justified Arabic line (#1159) are the other one: past
+  The strokes of a drawn-out Arabic line (#1159) are the other one: past
   `MAX_LINE_STROKES` the rest of its room stays white
   (`KashidaCapped`); `paragraph_cache` keeps the note with the paragraph and
   says it again on a hit, and notes and bands lay their lines out through the

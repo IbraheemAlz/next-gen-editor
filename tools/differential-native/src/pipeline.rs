@@ -150,6 +150,10 @@ fn map_alignment(a: EngineAlignment) -> TpAlignment {
         EngineAlignment::End => TpAlignment::End,
         EngineAlignment::Center => TpAlignment::Center,
         EngineAlignment::Justify => TpAlignment::Justify,
+        EngineAlignment::Distribute => TpAlignment::Distribute,
+        EngineAlignment::LowKashida => TpAlignment::LowKashida,
+        EngineAlignment::MediumKashida => TpAlignment::MediumKashida,
+        EngineAlignment::HighKashida => TpAlignment::HighKashida,
     }
 }
 

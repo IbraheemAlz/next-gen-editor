@@ -22,6 +22,7 @@ use crate::html::{
 };
 use crate::html_css::declarations;
 use crate::html_grid::{declared_borders, four, parse_border};
+use crate::html_para::push_alignment;
 use crate::html_run::Css;
 use crate::html_table::{align_token, border_css, entries, push_lines_css, read_align};
 use crate::html_tags::attr;
@@ -65,7 +66,7 @@ pub(crate) struct Standing<'t> {
 pub(crate) fn push_look(p: &Paragraph, shown: &ParaProperties, at: Standing<'_>, out: &mut String) {
     let mut css = Css::default();
     if let Some(a) = shown.alignment {
-        css.push("text-align", align_token(a));
+        push_alignment(&mut css, a);
     }
     let indent = if p.list_item.is_some() {
         /* The list puts its items where they stand: a margin goes on top. */

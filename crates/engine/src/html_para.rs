@@ -10,7 +10,7 @@ use crate::html_css::{declarations, value_of};
 use crate::html_list_read::{ItemTag, ListTag};
 use crate::html_para_look::{Declared, Origin};
 use crate::html_reader::Look;
-use crate::html_run::settle;
+use crate::html_run::{Css, settle};
 use crate::html_tags::{attr, raw_attr};
 use crate::html_text::{Ending, LINE_BREAK, LineText};
 use crate::text_input::OBJECT_SENTINEL;
@@ -175,6 +175,52 @@ pub(crate) enum CssAlign {
     Right,
     Center,
     Justify,
+    /// Issue #1271 — justified in another way ([`push_alignment`]).
+    Filled(Alignment),
+}
+
+/// `a` as CSS. Issue #1271 — CSS has one `justify`; in which way the lines are
+/// filled stands beside it in the words Word writes into its HTML
+/// (`text-kashida` is the part of a line it keeps for the strokes).
+pub(crate) fn push_alignment(css: &mut Css, a: Alignment) {
+    let (align, by) = match a {
+        Alignment::Start => ("start", None),
+        Alignment::End => ("end", None),
+        Alignment::Center => ("center", None),
+        Alignment::Justify => ("justify", None),
+        Alignment::Distribute => ("justify", Some(("distribute-all-lines", None))),
+        Alignment::LowKashida => ("justify", Some(("kashida", Some("0%")))),
+        Alignment::MediumKashida => ("justify", Some(("kashida", Some("10%")))),
+        Alignment::HighKashida => ("justify", Some(("kashida", Some("20%")))),
+    };
+    css.push("text-align", align);
+    let Some((by, kashida)) = by else { return };
+    css.push("text-justify", by);
+    match kashida {
+        Some(part) => css.push("text-kashida", part),
+        /* What a browser goes by. */
+        None => css.push("text-align-last", "justify"),
+    }
+}
+
+/// How the lines of justified text are filled that declares `css`
+/// ([`push_alignment`]).
+fn filled(css: &str) -> CssAlign {
+    let says =
+        |name, value: &str| value_of(css, name).is_some_and(|v| v.eq_ignore_ascii_case(value));
+    if says("text-justify", "distribute-all-lines") || says("text-align-last", "justify") {
+        return CssAlign::Filled(Alignment::Distribute);
+    }
+    if !says("text-justify", "kashida") {
+        return CssAlign::Justify;
+    }
+    let part =
+        value_of(css, "text-kashida").and_then(|v| v.trim_end_matches('%').trim().parse().ok());
+    CssAlign::Filled(match part.unwrap_or(0.0_f32) {
+        part if part >= 20.0 => Alignment::HighKashida,
+        part if part > 0.0 => Alignment::MediumKashida,
+        _ => Alignment::LowKashida,
+    })
 }
 
 impl CssAlign {
@@ -194,9 +240,13 @@ impl CssAlign {
 /// The alignment a start tag declares: CSS `text-align`, else the legacy
 /// `align` attribute (`<p align=center>`, Word's clipboard HTML).
 fn declared_alignment(body: &str, css: &str) -> Option<CssAlign> {
-    value_of(css, "text-align")
+    let align = value_of(css, "text-align")
         .and_then(CssAlign::parse)
-        .or_else(|| attr(body, "align").and_then(|v| CssAlign::parse(&v)))
+        .or_else(|| attr(body, "align").and_then(|v| CssAlign::parse(&v)))?;
+    Some(match align {
+        CssAlign::Justify => filled(css),
+        align => align,
+    })
 }
 
 /// Issue #749 — Word's list membership of a paragraph in its clipboard /
@@ -294,6 +344,7 @@ pub(crate) fn finish_paragraph(
             CssAlign::End => Alignment::End,
             CssAlign::Center => Alignment::Center,
             CssAlign::Justify => Alignment::Justify,
+            CssAlign::Filled(a) => a,
             CssAlign::Left if rtl => Alignment::End,
             CssAlign::Left => Alignment::Start,
             CssAlign::Right if rtl => Alignment::Start,

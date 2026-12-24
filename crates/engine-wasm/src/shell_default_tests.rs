@@ -65,13 +65,7 @@ fn shell_default_is_the_ts_boot_config() {
         f64::from(cfg.line_height),
         number_after(boot, "line_height:")
     );
-    let align = match cfg.alignment {
-        Alignment::Start => "START",
-        Alignment::End => "END",
-        Alignment::Center => "CENTER",
-        Alignment::Justify => "JUSTIFY",
-    };
-    assert_eq!(align, quoted_after(boot, "align:"));
+    assert_eq!(align_name(cfg.alignment), quoted_after(boot, "align:"));
     let direction = match cfg.base_direction {
         ShapingDirection::Rtl => "RTL",
         ShapingDirection::Ltr => "LTR",
